@@ -129,6 +129,10 @@ int! {
     i64, core::sync::atomic::AtomicI64, i128;
 }
 
+// A value made of one value in every lane is `core::array::from_fn`'s, never `[x; N]`: LLVM makes an array repeated
+// from a value it does not know a call of `memset_pattern16` (macOS's) and a load of its bytes back, not a register's
+// copies.
+
 /// A shape: how a value's lanes are held.
 pub trait Shape: Copy + Default + 'static {
     /// A value of `N` lanes of `T`.
@@ -170,7 +174,7 @@ impl Shape for U {
     const LANES: bool = false;
     #[inline(always)]
     fn lanes<T: El, const N: usize>(x: T) -> [T; N] {
-        [x; N]
+        core::array::from_fn(|_| x)
     }
     #[inline(always)]
     fn of<T: El, const N: usize>(x: [T; N]) -> T {
@@ -198,7 +202,7 @@ impl Shape for U {
     }
     #[inline(always)]
     fn mask<const N: usize>(c: bool) -> [bool; N] {
-        [c; N]
+        core::array::from_fn(|_| c)
     }
     #[inline(always)]
     fn cof<const N: usize>(m: [bool; N]) -> bool {
@@ -241,7 +245,7 @@ impl Shape for L {
     }
     #[inline(always)]
     fn one<T: El, const N: usize>(x: T) -> [T; N] {
-        [x; N]
+        core::array::from_fn(|_| x)
     }
     #[inline(always)]
     fn map1<T: El, W: El, const N: usize>(a: [T; N], f: impl Fn(T) -> W) -> [W; N] {
@@ -269,7 +273,7 @@ impl Shape for L {
     }
     #[inline(always)]
     fn cone<const N: usize>(b: bool) -> [bool; N] {
-        [b; N]
+        core::array::from_fn(|_| b)
     }
     #[inline(always)]
     fn cmap1<const N: usize>(a: [bool; N], f: impl Fn(bool) -> bool) -> [bool; N] {
@@ -548,9 +552,15 @@ pub unsafe fn load<T: El, K: Shape, A: Shape, const N: usize>(k: C<K, N>, a: V<u
         return V(A::one(unsafe { (p as *const T).read_unaligned() }));
     }
     let (m, p) = (K::mask(k.0), A::lanes(a.0));
-    // SAFETY: the caller's, for each running lane.
-    V(A::of(core::array::from_fn(|i| if m[i] { unsafe { (p[i] as *const T).read_unaligned() } } else { T::default() })))
+    // A lane that does not run reads zeros of its own (`ZEROS`): each lane's address chosen, then read, with no branch
+    // (a load is not moved past its lane's test, which may keep it from faulting).
+    let z = ZEROS.as_ptr() as usize;
+    // SAFETY: the caller's, for each running lane; `ZEROS` for the others.
+    V(A::of(core::array::from_fn(|i| unsafe { ((if m[i] { p[i] } else { z }) as *const T).read_unaligned() })))
 }
+
+/// What a lane that does not run reads ([`load`]): zeros, as wide as any element.
+static ZEROS: [u64; 2] = [0; 2];
 
 /// `x` written at `a` by each lane of `k`, in the lanes' order: one store where every part is one value.
 ///
@@ -577,13 +587,46 @@ pub unsafe fn store<T: El, K: Shape, A: Shape, X: Shape, const N: usize>(k: C<K,
 
 /// An atomic operation by each lane of `k` in turn (`w`: a compare-exchange's new value), each lane's old value.
 ///
+/// At one address, an add, subtract, `and`, `or`, least or largest is one atomic for the running lanes, as if each ran
+/// in turn from the lowest: of their values combined (a subtract's summed), each lane's old value the first combined
+/// with the values of the running lanes below it.
+///
 /// # Safety
 ///
 /// Each running lane's address is an aligned `T` accessed only atomically.
 #[inline(always)]
 pub unsafe fn atomic<T: El, K: Shape, A: Shape, X: Shape, W: Shape, const N: usize>(k: C<K, N>, op: Rmw, a: V<usize, A, N>, x: V<T, X, N>, w: V<T, W, N>) -> V<T, L, N> {
     let (m, p, v, w) = (K::mask(k.0), A::lanes(a.0), X::lanes(x.0), W::lanes(w.0));
-    let mut o = [T::default(); N];
+    let mut o: [T; N] = core::array::from_fn(|_| T::default());
+    if !A::LANES && matches!(op, Rmw::Add | Rmw::Sub | Rmw::And | Rmw::Or | Rmw::Min | Rmw::Max) {
+        let with = |a: T, b: T| match op {
+            Rmw::Add | Rmw::Sub => a.add(b),
+            Rmw::And => a.and(b),
+            Rmw::Or => a.or(b),
+            Rmw::Min => a.lmin(b),
+            _ => a.lmax(b),
+        };
+        // Each running lane's sum (or other combination) of the running lanes' values below it, and of them all.
+        let mut below: [Option<T>; N] = [None; N];
+        let mut all: Option<T> = None;
+        for i in 0..N {
+            below[i] = all;
+            if m[i] {
+                all = Some(match all { Some(t) => with(t, v[i]), None => v[i] });
+            }
+        }
+        let Some(all) = all else { return V(o) };
+        // SAFETY: the caller's, for the running lanes' one address.
+        let first = unsafe { T::rmw(p[0] as *mut T, op, all, w[0]) };
+        for i in 0..N {
+            o[i] = match (below[i], op) {
+                (None, _) => first,
+                (Some(b), Rmw::Sub) => first.sub(b),
+                (Some(b), _) => with(first, b),
+            };
+        }
+        return V(o);
+    }
     for i in 0..N {
         if m[i] {
             // SAFETY: the caller's.
@@ -625,6 +668,45 @@ pub fn reduce<T: El, K: Shape, X: Shape, const N: usize>(k: C<K, N>, op: Rmw, x:
         }
     }
     V(r.unwrap_or_default())
+}
+
+// ---- A kernel's Rust's lanes: its registers as 32-bit words, lane `j` word `j` (64-bit lanes: the low halves', then the
+// high halves'), each narrower integer extended to 32 bits as its type is (a signed one's sign). ----
+
+/// Lanes held as 32-bit words.
+#[inline(always)]
+pub fn of32<T: El, const N: usize>(w: [u32; N]) -> V<T, L, N> {
+    V(core::array::from_fn(|i| T::from_i128(w[i] as i128)))
+}
+
+/// Lanes held as their 64 bits' halves, the low then the high.
+#[inline(always)]
+pub fn of64<T: El, const N: usize>(w: [[u32; N]; 2]) -> V<T, L, N> {
+    V(core::array::from_fn(|i| T::from_bits(w[0][i] as u64 | (w[1][i] as u64) << 32)))
+}
+
+/// A condition held as words, all ones where true.
+#[inline(always)]
+pub fn of_mask<const N: usize>(w: [u32; N]) -> C<L, N> {
+    C(core::array::from_fn(|i| w[i] != 0))
+}
+
+/// [`of32`]'s inverse.
+#[inline(always)]
+pub fn words32<T: El, const N: usize>(x: V<T, L, N>) -> [u32; N] {
+    core::array::from_fn(|i| x.0[i].to_i128() as u32)
+}
+
+/// [`of64`]'s inverse.
+#[inline(always)]
+pub fn words64<T: El, const N: usize>(x: V<T, L, N>) -> [[u32; N]; 2] {
+    [core::array::from_fn(|i| x.0[i].to_bits() as u32), core::array::from_fn(|i| (x.0[i].to_bits() >> 32) as u32)]
+}
+
+/// [`of_mask`]'s inverse.
+#[inline(always)]
+pub fn mask_words<const N: usize>(c: C<L, N>) -> [u32; N] {
+    core::array::from_fn(|i| if c.0[i] { u32::MAX } else { 0 })
 }
 
 /// The UglyKL library's functions, generic over their elements, their arguments' shapes and the lanes (generated).

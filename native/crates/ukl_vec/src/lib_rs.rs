@@ -14,9 +14,10 @@
 //! assignment converting into it (`V::set`, `V::at`).
 //!
 //! Control flow is the running lanes': every branch, loop and early exit keeps a condition of the lanes still running
-//! it (`m*`), of the one shape every such condition of the function has (`Fun::masks`: the union of its conditions'
-//! shapes), and a statement that leaves (`return`, `break`, `continue`) takes its lanes off each condition up to where
-//! they go. Where every shape is one value, every condition is a `bool` and every test a branch: the scalar C.
+//! it (`m*`), and a statement that leaves (`return`, `break`, `continue`) takes its lanes off each condition up to where
+//! they go. Each condition has its own shape (`Fun::msets`): its enclosing one's and its test's, and those of the
+//! conditions lanes leave it from. So a test of one value (a width, a flag) stays a branch of one value however its
+//! function's other tests vary; where every shape is one value, every condition is a `bool`: the scalar C.
 //!
 //! A function this does not yet write (a variable by address or in parts, threadgroup or constant memory, a barrier,
 //! a thread's id, a float) is refused with why, and so is every function that calls it: those stay each kernel's own.
@@ -230,12 +231,13 @@ pub struct Callee {
 
 impl Callee {
     /// A call's Rust with arguments `args` (the running lanes first), its types given: the shapes and lanes inferred.
-    pub fn call(&self, args: &[String]) -> String {
+    /// `lanes`: the lanes' count's text (`N` in a library's own functions).
+    pub fn call(&self, args: &[String], lanes: &str) -> String {
         if self.types.is_empty() {
             return format!("{}({})", self.name, args.join(", "));
         }
         let shapes = vec!["_"; args.len()].join(", ");
-        format!("{}::<{}, {shapes}, N>({})", self.name, self.types.join(", "), args.join(", "))
+        format!("{}::<{}, {shapes}, {lanes}>({})", self.name, self.types.join(", "), args.join(", "))
     }
 }
 
@@ -284,13 +286,13 @@ fn unmark(text: &str) -> String {
 }
 
 /// A set of shapes: bit `i` parameter `i`'s, `LANES` a lane each whatever the arguments.
-type Set = u64;
-const LANES: Set = 1 << 63;
+pub type Set = u64;
+pub const LANES: Set = 1 << 63;
 
 /// A function's shapes as its callers see them: its result's, over its parameters'.
 #[derive(Clone, Copy)]
 pub struct Summary {
-    ret: Set,
+    pub ret: Set,
 }
 
 /// The shape a set is: `U`, `L`, a parameter's, or their joins.
@@ -351,8 +353,9 @@ struct Fun<'a> {
     ret: M,
     /// Each variable's type and shape, by its number.
     vars: BTreeMap<u32, (M, Set)>,
-    /// The shape of every running-lanes condition of the function: the union of its conditions' shapes.
-    masks: Set,
+    /// Each running-lanes condition's shape, by its name (the passes name them alike): its enclosing condition's, its
+    /// test's, and the conditions' lanes leave it from.
+    msets: HashMap<String, Set>,
     /// The shape of its result.
     ret_set: Set,
     out: String,
@@ -385,7 +388,7 @@ impl<'a> Fun<'a> {
         if np > 62 {
             return Err("more than 62 parameters".into());
         }
-        Ok(Fun { p, v, id, node, sums, callees, params, ret, vars, masks: 0, ret_set: 0, out: String::new(), ind: 0, tmp: 0, stack: Vec::new(), dry: true })
+        Ok(Fun { p, v, id, node, sums, callees, params, ret, vars, msets: HashMap::new(), ret_set: 0, out: String::new(), ind: 0, tmp: 0, stack: Vec::new(), dry: true })
     }
 
     fn summary(&self) -> Summary {
@@ -417,13 +420,12 @@ impl<'a> Fun<'a> {
         self.check()?;
         let body = self.v.child(self.node, 0);
         for _ in 0..64 {
-            let before = (self.vars.clone(), self.masks, self.ret_set);
+            let before = (self.vars.clone(), self.msets.clone(), self.ret_set);
             self.dry = true;
             self.tmp = 0;
-            self.masks = self.conds(body)?;
             self.stack = vec![("mf".into(), Scope::Function)];
             self.stmt(body, false)?;
-            if (self.vars.clone(), self.masks, self.ret_set) == before {
+            if (self.vars.clone(), self.msets.clone(), self.ret_set) == before {
                 break;
             }
         }
@@ -439,11 +441,11 @@ impl<'a> Fun<'a> {
         }
         let ret = if self.ret == M::VOID { String::new() } else { format!(" -> {}", ty(self.ret, self.ret_set)?) };
         let _ = writeln!(self.out, "/// `{}` (FILES).", f.name);
-        let _ = writeln!(self.out, "#[inline(always)]");
+        let _ = writeln!(self.out, "#[inline]");
         let generics = if gens.is_empty() { String::new() } else { format!("{}, ", gens.join(", ")) };
         let _ = writeln!(self.out, "pub unsafe fn NAME<K: Shape, {generics}const N: usize>({}){ret} {{", args.join(", "));
         self.ind = 1;
-        self.line(format!("let mut mf: C<{}, N> = every::<N>().at();", shape(self.masks)));
+        self.line(format!("let mut mf: C<{}, N> = every::<N>().at();", shape(self.mset("mf"))));
         if self.ret != M::VOID {
             self.line(format!("let mut res: {} = {};", ty(self.ret, self.ret_set)?, zero(self.ret, self.ret_set)?));
         }
@@ -519,36 +521,19 @@ impl<'a> Fun<'a> {
         Ok(())
     }
 
-    /// The union of the shapes of every condition within `n` (its own included): branches', loops', a `?:`'s and a
-    /// short circuit's first operand.
-    fn conds(&mut self, n: usize) -> Result<Set, String> {
-        let mut s = 0;
-        for i in n..n + self.v.size(n) {
-            let c = match self.v.kind(i) {
-                Kind::If | Kind::While | Kind::Cond | Kind::Logic => Some(self.v.child(i, 0)),
-                Kind::Do => Some(self.v.child(i, 1)),
-                Kind::For => Some(self.v.child(i, 0)),
-                _ => None,
-            };
-            if let Some(c) = c {
-                s |= self.set_of(c)?;
-            }
-        }
-        Ok(s)
+    /// Condition `m`'s shape (none yet: one value).
+    fn mset(&self, m: &str) -> Set {
+        self.msets.get(m).copied().unwrap_or(0)
     }
 
-    /// The shape of expression `n` (the analysis's: no text).
-    fn set_of(&mut self, n: usize) -> Result<Set, String> {
-        let (dry, out, tmp) = (self.dry, std::mem::take(&mut self.out), self.tmp);
-        self.dry = true;
-        let r = self.expr(n, "k").map(|e| e.set);
-        (self.dry, self.out, self.tmp) = (dry, out, tmp);
-        r
+    /// Condition `m`'s shape, with `s`'s.
+    fn widen(&mut self, m: &str, s: Set) {
+        *self.msets.entry(m.to_string()).or_insert(0) |= s;
     }
 
     /// Variable `var` assigned a value of shape `s`, under the lanes running here.
     fn assigned(&mut self, var: u32, m: M, s: Set) {
-        let under = if self.stack.len() > 1 { self.masks } else { 0 };
+        let under = self.mset(&self.cur());
         let e = self.vars.entry(var).or_insert((m, 0));
         e.1 |= s | under;
     }
@@ -568,7 +553,7 @@ impl<'a> Fun<'a> {
                     self.stmt(c, _in_loop)?;
                     // Past a statement that may leave: the rest only where a lane still runs.
                     if self.leaves(c) && j + 1 < kids.len() && !matches!(v.kind(c), Kind::Return | Kind::Break | Kind::Continue) {
-                        let r = self.run();
+                        let r = self.cur();
                         self.line(format!("if {r}.any() {{"));
                         self.ind += 1;
                         opened += 1;
@@ -588,16 +573,20 @@ impl<'a> Fun<'a> {
                 let c = self.cond(v.child(n, 0))?;
                 let cn = self.t();
                 self.line(format!("let {cn} = {};", c.code));
-                let s = shape(self.masks);
                 let cur = self.cur();
                 for (j, neg) in [(1usize, ""), (2, "!")] {
                     if j >= v.children(n).count() {
                         break;
                     }
                     let mt = self.t();
+                    self.widen(&format!("m{mt}"), self.mset(&cur) | c.set);
+                    let s = shape(self.mset(&format!("m{mt}")));
                     self.line(format!("{{ let mut m{mt}: C<{s}, N> = ({cur} & {neg}{cn}).at();"));
                     self.ind += 1;
-                    self.line(format!("if (k & m{mt}).any() {{"));
+                    // A branch is taken where its condition holds, whatever lanes run: what it does to memory is
+                    // the running lanes' (`k`), so it does nothing where none run; and a test of one value is a
+                    // `bool`'s, which the compiler follows (a loop's test keeps `k`: its rounds end by what it reads).
+                    self.line(format!("if m{mt}.any() {{"));
                     self.ind += 1;
                     self.stack.push((format!("m{mt}"), Scope::Branch));
                     self.stmt(v.child(n, j), _in_loop)?;
@@ -615,10 +604,10 @@ impl<'a> Fun<'a> {
                     Kind::For => (v.child(n, 0), v.child(n, 1), Some(v.child(n, 2))),
                     _ => (v.child(n, 0), v.child(n, 1), None),
                 };
-                let s = shape(self.masks);
                 let cur = self.cur();
                 let ml = format!("m{}", self.t());
-                self.line(format!("{{ let mut {ml}: C<{s}, N> = {cur}.at();"));
+                self.widen(&ml, self.mset(&cur));
+                self.line(format!("{{ let mut {ml}: C<{}, N> = {cur}.at();", shape(self.mset(&ml))));
                 self.ind += 1;
                 self.line("loop {");
                 self.ind += 1;
@@ -629,6 +618,7 @@ impl<'a> Fun<'a> {
                 }
                 let test = |me: &mut Self| -> Result<(), String> {
                     let c = me.cond(cond)?;
+                    me.widen(&ml, c.set);
                     me.line(format!("{ml} = ({ml} & {}).at();", c.code));
                     me.line(format!("if !(k & {ml}).any() {{ break; }}"));
                     Ok(())
@@ -644,7 +634,8 @@ impl<'a> Fun<'a> {
                     test(self)?;
                 }
                 let mi = format!("m{}", self.t());
-                self.line(format!("{{ let mut {mi}: C<{s}, N> = {ml};"));
+                self.widen(&mi, self.mset(&ml));
+                self.line(format!("{{ let mut {mi}: C<{}, N> = {ml}.at();", shape(self.mset(&mi))));
                 self.ind += 1;
                 self.stack.push((mi.clone(), Scope::Round));
                 self.stmt(body, true)?;
@@ -668,7 +659,7 @@ impl<'a> Fun<'a> {
                 };
                 if v.kind(n) == Kind::Return && v.w(n, 0) == 1 {
                     let e = self.expr(v.child(n, 0), &self.run())?;
-                    let under = if self.stack.len() > 1 { self.masks } else { 0 };
+                    let under = self.mset(&self.cur());
                     self.ret_set |= e.set | under;
                     let cur = self.cur();
                     self.line(format!("res = res.set({cur}, {});", e.code));
@@ -679,7 +670,10 @@ impl<'a> Fun<'a> {
                 // The lanes leave every condition up to the one they go to (a `break` its loop's too).
                 let upto = self.stack.iter().rposition(|(_, s)| *s == target).ok_or("a break or continue out of no loop")?;
                 let names: Vec<String> = self.stack[upto..].iter().map(|(m, _)| m.clone()).collect();
+                let leaving = self.mset(&cur);
                 for m in names {
+                    // A condition lanes of another shape leave is of theirs too.
+                    self.widen(&m, leaving);
                     self.line(format!("{m} = ({m} & !{b}).at();"));
                 }
             }
@@ -894,7 +888,7 @@ impl<'a> Fun<'a> {
                         set |= s;
                     }
                 }
-                let call = self.callees[&c].call(&args);
+                let call = self.callees[&c].call(&args, "N");
                 if m == M::VOID {
                     self.line(format!("{call};"));
                     Ex { code: String::new(), set: 0, m }
@@ -1039,4 +1033,134 @@ fn zero(m: M, s: Set) -> Result<String, String> {
         Some(t) => format!("V(<{} as Shape>::one::<{t}, N>(Default::default()))", shape(s)),
         None => format!("C(<{} as Shape>::cone::<N>(false))", shape(s)),
     })
+}
+
+// ---- The libraries a kernel's Rust calls. ----
+
+/// The headers a kernel includes with its own defines (templates, a set of reads apart), which no one source holds.
+const NOT_IN_SOURCE: &[&str] = &["lex_run.h", "long.h", "pp.h", "tape_z.h", "tape_f16z.h", "view.h"];
+
+/// Every library header's functions in one source (`rerail_ukl::LIBRARY`'s headers): the UglyKL library's (`ukl/`)
+/// and the engine's reads (`ukl/reads`, the tape's view, its writers' and lexers' headers), but for the templates a
+/// kernel includes with its own defines (`ukl/body/`, the lexer's runs, the long pass, the preprocessor's), and the
+/// 16z reads and the views' reads on them (a source has one set of tape reads: format 16's), with the CPU's tape
+/// format (16) as the label passes' Rust has it.
+pub fn source() -> crate::Source {
+    let mut text = format!(
+        "#define UKL_CONSTANT_0 16\n#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n#include <ukl/tape_view.h>\n",
+        std::mem::offset_of!(rerail_reads::view::TapeView, format)
+    );
+    let mut hs: Vec<&str> = rerail_ukl::LIBRARY
+        .iter()
+        .map(|(p, _)| *p)
+        .filter(|p| p.ends_with(".h"))
+        .filter(|p| p.strip_prefix("ukl/").is_some_and(|r| !r.contains('/') || r.strip_prefix("reads/").is_some_and(|r| !r.contains('/'))))
+        .filter(|p| !NOT_IN_SOURCE.iter().any(|n| p.ends_with(&format!("/{n}"))))
+        .collect();
+    // The library's own headers, then the reads', each in name order.
+    hs.sort_by_key(|p| (p.matches('/').count(), *p));
+    for h in hs {
+        text += &format!("#include <{h}>\n");
+    }
+    crate::source("/<kernels>/library.uglykl", &text, &[]).unwrap_or_else(|e| panic!("the libraries' source: {}", e.0))
+}
+
+/// A library function as a kernel's Rust calls it: the Rust module it is in, its name and types, and its result's
+/// shape (`Summary::ret`) over its parameters'.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub module: &'static str,
+    pub callee: Callee,
+    pub ret: Set,
+}
+
+/// The libraries, written once a process: the UglyKL library's (rerail-ukl-lanes' `lib_ukl`) and the engine's reads'
+/// (rerail-reads' `lanes`), and each written function by its body's digest (`digests`).
+pub struct Libraries {
+    pub ukl: Library,
+    pub reads: Library,
+    pub by_digest: HashMap<u64, Entry>,
+}
+
+const ALLOW: &str = "#![allow(unused_mut, unused_variables, unused_parens, unused_assignments, unsafe_op_in_unsafe_fn, clippy::all)]\n";
+
+/// The libraries (once a process).
+pub fn libraries() -> &'static Libraries {
+    static LIBS: std::sync::OnceLock<Libraries> = std::sync::OnceLock::new();
+    LIBS.get_or_init(|| {
+        let src = source();
+        let tape = crate::c_tape(&src).unwrap_or_else(|e| panic!("the libraries' source: {}", e.0));
+        let p = crate::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("the libraries' source: {e}"));
+        let of = origins(&p);
+        let generated = |what: &str| format!("// @generated by rerail-ukl-vec (`lib_rs`) from {what}. DO NOT EDIT.\n// UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec the_librarys_generic_rust writes it again.\n{ALLOW}");
+        let ukl = library(&p, |id| of[id as usize] == Origin::Ukl, &format!("{}use crate::*;\n", generated("the UglyKL library's headers")), None);
+        let reads = library(&p, |id| of[id as usize] == Origin::Rerail, &format!("{}use rerail_ukl_lanes::lib_ukl::*;\nuse rerail_ukl_lanes::*;\n", generated("the engine's reads in UglyKL (`ukl/reads`, `ukl/tape_view.h`, ..)")), Some(&ukl));
+        let digest = digests(&p);
+        let mut by_digest = HashMap::new();
+        for (lib, module) in [(&ukl, "::rerail_ukl_lanes::lib_ukl"), (&reads, "::rerail_reads::lanes")] {
+            for (&id, c) in &lib.callees {
+                by_digest.insert(digest[id as usize], Entry { module, callee: c.clone(), ret: lib.sums[&id].ret });
+            }
+        }
+        Libraries { ukl, reads, by_digest }
+    })
+}
+
+/// Each function of `p` the libraries have, the same body (its digest the library's): what a kernel's Rust calls.
+pub fn matches(p: &Program) -> Vec<Option<Entry>> {
+    let libs = libraries();
+    digests(p).into_iter().map(|d| libs.by_digest.get(&d).cloned()).collect()
+}
+
+/// Each function's digest: its name, its signature and its body's nodes, every callee by its own digest; the places
+/// in the source (sites) left out, so the same function of two programs has one.
+fn digests(p: &Program) -> Vec<u64> {
+    let v = View::new(&p.tape);
+    let mut memo: Vec<Option<u64>> = vec![None; p.funcs.len()];
+    (0..p.funcs.len() as u32).map(|id| digest(p, &v, id, &mut memo)).collect()
+}
+
+fn digest(p: &Program, v: &View, id: u32, memo: &mut Vec<Option<u64>>) -> u64 {
+    if let Some(d) = memo[id as usize] {
+        return d;
+    }
+    // A cycle (none in a kernel's program) digests as its name alone.
+    memo[id as usize] = Some(fnv(p.funcs[id as usize].name.as_bytes(), 0xcbf2_9ce4_8422_2325));
+    let f = &p.funcs[id as usize];
+    let mut h = fnv(f.name.as_bytes(), 0xcbf2_9ce4_8422_2325);
+    if let Some(n) = f.node {
+        for i in n..n + v.size(n) {
+            let k = v.kind(i);
+            let words = if i + 1 < v.len() { v.start(i + 1) - v.start(i) } else { v.p(i).len() };
+            let ws = v.ws(i, 0, words);
+            h = fnv(&(k as u16).to_le_bytes(), h);
+            h = fnv(&(v.size(i) as u32).to_le_bytes(), h);
+            for (j, &w) in ws.iter().enumerate() {
+                let site = match k {
+                    Kind::Func => j == 0,
+                    Kind::Expr | Kind::If | Kind::While | Kind::Do | Kind::For | Kind::Break | Kind::Continue | Kind::Switch => j == 0,
+                    Kind::Return => j == 1,
+                    Kind::Builtin => j == 3,
+                    _ => false,
+                };
+                let w = if site {
+                    0
+                } else if k == Kind::Call && j == 0 {
+                    digest(p, v, w, memo)
+                } else {
+                    w as u64
+                };
+                h = fnv(&w.to_le_bytes(), h);
+            }
+        }
+    }
+    memo[id as usize] = Some(h);
+    h
+}
+
+fn fnv(bytes: &[u8], mut h: u64) -> u64 {
+    for &b in bytes {
+        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    h
 }

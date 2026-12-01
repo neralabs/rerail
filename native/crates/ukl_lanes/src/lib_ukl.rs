@@ -4,9 +4,9 @@
 use crate::*;
 
 /// `extract_bits` (/<ukl>/mldb/builtin/vec/ukl/ukl_vec_shim.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn extract_bits<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u16, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<P2, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u16, P1, N> = a1.at();
@@ -19,7 +19,7 @@ pub unsafe fn extract_bits<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: u
 }
 
 /// `ukl_simdgroup_ballot` (/<ukl>/mldb/builtin/vec/ukl/ukl_vec_shim.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_simdgroup_ballot<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: C<P0, N>, a1: V<u16, P1, N>, a2: V<usize, P2, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -33,7 +33,7 @@ pub unsafe fn ukl_simdgroup_ballot<K: Shape, P0: Shape, P1: Shape, P2: Shape, co
 }
 
 /// `ukl_simdgroup_sum` (/<ukl>/mldb/builtin/vec/ukl/ukl_vec_shim.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_simdgroup_sum<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u16, P1, N>, a2: V<usize, P2, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -47,7 +47,7 @@ pub unsafe fn ukl_simdgroup_sum<K: Shape, P0: Shape, P1: Shape, P2: Shape, const
 }
 
 /// `ukl_prefix_exclusive_sum_bitmask` (/<ukl>/mldb/builtin/vec/ukl/ukl_vec_shim.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_prefix_exclusive_sum_bitmask<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u16, P1, N>) -> V<u32, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
@@ -60,7 +60,7 @@ pub unsafe fn ukl_prefix_exclusive_sum_bitmask<K: Shape, P0: Shape, P1: Shape, c
 }
 
 /// `ukl_simdgroup_prefix_exclusive_sum_bools` (/<ukl>/mldb/builtin/vec/ukl/ukl_vec_shim.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_simdgroup_prefix_exclusive_sum_bools<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: C<P0, N>, a1: V<u16, P1, N>, a2: V<usize, P2, N>) -> V<u32, P1, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P1, N> = V(<P1 as Shape>::one::<u32, N>(Default::default()));
@@ -75,7 +75,7 @@ pub unsafe fn ukl_simdgroup_prefix_exclusive_sum_bools<K: Shape, P0: Shape, P1: 
 }
 
 /// `ukl_simdgroup_broadcast_first` (/<ukl>/mldb/builtin/vec/ukl/ukl_vec_shim.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_simdgroup_broadcast_first<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u16, P1, N>, a2: V<usize, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -89,7 +89,7 @@ pub unsafe fn ukl_simdgroup_broadcast_first<K: Shape, P0: Shape, P1: Shape, P2: 
 }
 
 /// `ukl_popcount32` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_popcount32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -101,7 +101,7 @@ pub unsafe fn ukl_popcount32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0
 }
 
 /// `ukl_popcount64` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_popcount64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -113,7 +113,7 @@ pub unsafe fn ukl_popcount64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0
 }
 
 /// `ukl_clz32` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_clz32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -125,7 +125,7 @@ pub unsafe fn ukl_clz32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u
 }
 
 /// `ukl_clz64` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_clz64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -137,7 +137,7 @@ pub unsafe fn ukl_clz64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u
 }
 
 /// `ukl_mulhi64` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mulhi64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<i64, P0, N>, a1: V<i64, P1, N>) -> V<i64, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<i64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<i64, N>(Default::default()));
@@ -150,7 +150,7 @@ pub unsafe fn ukl_mulhi64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 }
 
 /// `ukl_umulhi64` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_umulhi64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>, a1: V<u64, P1, N>) -> V<u64, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
@@ -163,9 +163,9 @@ pub unsafe fn ukl_umulhi64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
 }
 
 /// `ukl_ctz32` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ctz32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
-    let mut mf: C<P0, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let t1 = v0.eq(c::<u32, N>(0));
@@ -176,9 +176,9 @@ pub unsafe fn ukl_ctz32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u
 }
 
 /// `ukl_ctz64` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ctz64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>) -> V<u32, P0, N> {
-    let mut mf: C<P0, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u64, P0, N> = a0.at();
     let t1 = v0.eq(c::<u64, N>(0));
@@ -189,7 +189,7 @@ pub unsafe fn ukl_ctz64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u
 }
 
 /// `ukl_sg_shuffle` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_shuffle<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -202,7 +202,7 @@ pub unsafe fn ukl_sg_shuffle<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: 
 }
 
 /// `ukl_sg_ballot` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_ballot<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: C<P0, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -214,7 +214,7 @@ pub unsafe fn ukl_sg_ballot<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
 }
 
 /// `ukl_sg_sum_native` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_sum_native<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -226,7 +226,7 @@ pub unsafe fn ukl_sg_sum_native<K: Shape, P0: Shape, const N: usize>(k: C<K, N>,
 }
 
 /// `ukl_sg_min_native` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_min_native<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -238,7 +238,7 @@ pub unsafe fn ukl_sg_min_native<K: Shape, P0: Shape, const N: usize>(k: C<K, N>,
 }
 
 /// `ukl_sg_max_native` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_max_native<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -250,7 +250,7 @@ pub unsafe fn ukl_sg_max_native<K: Shape, P0: Shape, const N: usize>(k: C<K, N>,
 }
 
 /// `ukl_atomic_load` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_load<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -263,7 +263,7 @@ pub unsafe fn ukl_atomic_load<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
 }
 
 /// `ukl_atomic_poll` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_poll<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -276,7 +276,7 @@ pub unsafe fn ukl_atomic_poll<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
 }
 
 /// `ukl_atomic_store` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_store<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) {
     let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
@@ -285,7 +285,7 @@ pub unsafe fn ukl_atomic_store<K: Shape, P0: Shape, P1: Shape, const N: usize>(k
 }
 
 /// `ukl_atomic_add` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_add<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -299,7 +299,7 @@ pub unsafe fn ukl_atomic_add<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: 
 }
 
 /// `ukl_atomic_sub` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_sub<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -313,7 +313,7 @@ pub unsafe fn ukl_atomic_sub<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: 
 }
 
 /// `ukl_atomic_or` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_or<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -327,7 +327,7 @@ pub unsafe fn ukl_atomic_or<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
 }
 
 /// `ukl_atomic_and` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_and<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -341,7 +341,7 @@ pub unsafe fn ukl_atomic_and<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: 
 }
 
 /// `ukl_atomic_exchange` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_exchange<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -355,7 +355,7 @@ pub unsafe fn ukl_atomic_exchange<K: Shape, P0: Shape, P1: Shape, const N: usize
 }
 
 /// `ukl_atomic_min` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_min<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -369,7 +369,7 @@ pub unsafe fn ukl_atomic_min<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: 
 }
 
 /// `ukl_atomic_max` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_max<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -383,7 +383,7 @@ pub unsafe fn ukl_atomic_max<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: 
 }
 
 /// `ukl_atomic_cas` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_cas<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -398,13 +398,13 @@ pub unsafe fn ukl_atomic_cas<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N:
 }
 
 /// `ukl_fence_device` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_fence_device<K: Shape, const N: usize>(k: C<K, N>) {
     let mut mf: C<U, N> = every::<N>().at();
 }
 
 /// `ukl_atomic_add_local` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_add_local<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -418,7 +418,7 @@ pub unsafe fn ukl_atomic_add_local<K: Shape, P0: Shape, P1: Shape, const N: usiz
 }
 
 /// `ukl_atomic_load_local` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_load_local<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -431,7 +431,7 @@ pub unsafe fn ukl_atomic_load_local<K: Shape, P0: Shape, const N: usize>(k: C<K,
 }
 
 /// `ukl_atomic_store_local` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_store_local<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) {
     let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
@@ -440,7 +440,7 @@ pub unsafe fn ukl_atomic_store_local<K: Shape, P0: Shape, P1: Shape, const N: us
 }
 
 /// `ukl_mask_count` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mask_count<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -453,7 +453,7 @@ pub unsafe fn ukl_mask_count<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0
 }
 
 /// `ukl_mask_lowest` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mask_lowest<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -466,7 +466,7 @@ pub unsafe fn ukl_mask_lowest<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a
 }
 
 /// `ukl_mask_lane` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mask_lane<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -478,9 +478,9 @@ pub unsafe fn ukl_mask_lane<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
 }
 
 /// `ukl_mask_below` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mask_below<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
-    let mut mf: C<P0, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let t1 = v0.ge((c::<u32, N>(8) * c::<u64, N>(4).cast::<u32>()));
@@ -492,7 +492,7 @@ pub unsafe fn ukl_mask_below<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0
 }
 
 /// `ukl_mask_rank` (ukl/backend.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mask_rank<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
@@ -507,9 +507,9 @@ pub unsafe fn ukl_mask_rank<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
 }
 
 /// `ukl_min` (ukl/tape_view.h, ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_min<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<T0, P0, N>, a1: V<T0, P1, N>) -> V<T0, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<T0, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<T0, N>(Default::default()));
     let mut v0: V<T0, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -521,9 +521,9 @@ pub unsafe fn ukl_min<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
 }
 
 /// `ukl_max` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_max<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<T0, P0, N>, a1: V<T0, P1, N>) -> V<T0, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<T0, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<T0, N>(Default::default()));
     let mut v0: V<T0, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -535,9 +535,9 @@ pub unsafe fn ukl_max<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
 }
 
 /// `ukl_mask32` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mask32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
-    let mut mf: C<P0, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let t1 = v0.ge(c::<u32, N>(32));
@@ -548,9 +548,9 @@ pub unsafe fn ukl_mask32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<
 }
 
 /// `ukl_mask64` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mask64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u64, P0, N> {
-    let mut mf: C<P0, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, P0, N> = V(<P0 as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let t1 = v0.ge(c::<u32, N>(64));
@@ -561,7 +561,7 @@ pub unsafe fn ukl_mask64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<
 }
 
 /// `ukl_reverse32` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_reverse32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -581,7 +581,7 @@ pub unsafe fn ukl_reverse32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
 }
 
 /// `ukl_reverse64` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_reverse64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>) -> V<u64, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, P0, N> = V(<P0 as Shape>::one::<u64, N>(Default::default()));
@@ -595,9 +595,9 @@ pub unsafe fn ukl_reverse64<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
 }
 
 /// `ukl_bits32` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_bits32<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<P1, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -611,9 +611,9 @@ pub unsafe fn ukl_bits32<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usi
 }
 
 /// `ukl_bits64` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_bits64<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<P1, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<u64, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -627,7 +627,7 @@ pub unsafe fn ukl_bits64<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usi
 }
 
 /// `ukl_rank32` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_rank32<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
@@ -642,7 +642,7 @@ pub unsafe fn ukl_rank32<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K,
 }
 
 /// `ukl_rank64` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_rank64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
@@ -657,7 +657,7 @@ pub unsafe fn ukl_rank64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K,
 }
 
 /// `ukl_select32` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_select32<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
     let mut mf: C<J<P0, P1>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
@@ -669,14 +669,14 @@ pub unsafe fn ukl_select32<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
     let t1 = ukl_popcount32((k & mf), v0);
     let t2 = v1.ge(t1);
     { let mut mt3: C<J<P0, P1>, N> = (mf & t2).at();
-        if (k & mt3).any() {
+        if mt3.any() {
             res = res.set(mt3, c::<u32, N>(32));
             let t4 = mt3;
             mf = (mf & !t4).at();
             mt3 = (mt3 & !t4).at();
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t5 = c::<u32, N>(0);
         v2 = v2.set(mf, t5);
         let t6 = c::<u32, N>(16);
@@ -685,14 +685,14 @@ pub unsafe fn ukl_select32<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
             loop {
                 mt7 = (mt7 & v3.gt(c::<u32, N>(0))).at();
                 if !(k & mt7).any() { break; }
-                { let mut mt9: C<J<P0, P1>, N> = mt7;
+                { let mut mt9: C<J<P0, P1>, N> = mt7.at();
                     let t10 = ukl_mask32((k & mt9), v3);
                     let t11 = ukl_popcount32((k & mt9), (v0 & t10));
                     let t12 = t11;
                     v4 = v4.set(mt9, t12);
                     let t13 = v1.ge(v4);
                     { let mut mt14: C<J<P0, P1>, N> = (mt9 & t13).at();
-                        if (k & mt14).any() {
+                        if mt14.any() {
                             let t15 = v1;
                             v1 = v1.set(mt14, (v1 - v4));
                             let t16 = v0;
@@ -714,7 +714,7 @@ pub unsafe fn ukl_select32<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
 }
 
 /// `ukl_select64` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_select64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
     let mut mf: C<J<P0, P1>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
@@ -726,14 +726,14 @@ pub unsafe fn ukl_select64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
     let t1 = ukl_popcount64((k & mf), v0);
     let t2 = v1.ge(t1);
     { let mut mt3: C<J<P0, P1>, N> = (mf & t2).at();
-        if (k & mt3).any() {
+        if mt3.any() {
             res = res.set(mt3, c::<u32, N>(64));
             let t4 = mt3;
             mf = (mf & !t4).at();
             mt3 = (mt3 & !t4).at();
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t5 = c::<u32, N>(0);
         v2 = v2.set(mf, t5);
         let t6 = c::<u32, N>(32);
@@ -742,14 +742,14 @@ pub unsafe fn ukl_select64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
             loop {
                 mt7 = (mt7 & v3.gt(c::<u32, N>(0))).at();
                 if !(k & mt7).any() { break; }
-                { let mut mt9: C<J<P0, P1>, N> = mt7;
+                { let mut mt9: C<J<P0, P1>, N> = mt7.at();
                     let t10 = ukl_mask64((k & mt9), v3);
                     let t11 = ukl_popcount64((k & mt9), (v0 & t10));
                     let t12 = t11;
                     v4 = v4.set(mt9, t12);
                     let t13 = v1.ge(v4);
                     { let mut mt14: C<J<P0, P1>, N> = (mt9 & t13).at();
-                        if (k & mt14).any() {
+                        if mt14.any() {
                             let t15 = v1;
                             v1 = v1.set(mt14, (v1 - v4));
                             let t16 = v0;
@@ -771,7 +771,7 @@ pub unsafe fn ukl_select64<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
 }
 
 /// `ukl_bitset_test` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_bitset_test<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> C<J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: C<J<P0, P1>, N> = C(<J<P0, P1> as Shape>::cone::<N>(false));
@@ -784,7 +784,7 @@ pub unsafe fn ukl_bitset_test<K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
 }
 
 /// `ukl_bitset_set` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_bitset_set<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> C<L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
@@ -801,7 +801,7 @@ pub unsafe fn ukl_bitset_set<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: 
 }
 
 /// `ukl_bitset_next` (ukl/bits.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_bitset_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
     let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
@@ -810,18 +810,18 @@ pub unsafe fn ukl_bitset_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
     let mut v2: V<u32, P2, N> = a2.at();
     let mut v3: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, P1, N> = V(<P1 as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = v2.ge(v1);
     { let mut mt2: C<J<P0, J<P1, P2>>, N> = (mf & t1).at();
-        if (k & mt2).any() {
+        if mt2.any() {
             res = res.set(mt2, c::<u32, N>(4294967295));
             let t3 = mt2;
             mf = (mf & !t3).at();
             mt2 = (mt2 & !t3).at();
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t4 = (v2 >> c::<i32, N>(5).cast::<u32>());
         v3 = v3.set(mf, t4);
         let t5 = ukl_mask32((k & mf), (v2 & c::<u32, N>(31)));
@@ -833,10 +833,10 @@ pub unsafe fn ukl_bitset_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
             loop {
                 mt8 = (mt8 & v4.eq(c::<u32, N>(0))).at();
                 if !(k & mt8).any() { break; }
-                { let mut mt10: C<J<P0, J<P1, P2>>, N> = mt8;
+                { let mut mt10: C<J<P0, J<P1, P2>>, N> = mt8.at();
                     let t11 = v3.eq(v5);
                     { let mut mt12: C<J<P0, J<P1, P2>>, N> = (mt10 & t11).at();
-                        if (k & mt12).any() {
+                        if mt12.any() {
                             res = res.set(mt12, c::<u32, N>(4294967295));
                             let t13 = mt12;
                             mf = (mf & !t13).at();
@@ -845,7 +845,7 @@ pub unsafe fn ukl_bitset_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
                             mt12 = (mt12 & !t13).at();
                         }
                     }
-                    if (k & mt10).any() {
+                    if mt10.any() {
                         let t14 = v3;
                         v3 = v3.set(mt10, (v3 + c::<u32, N>(1)));
                         let t15 = load::<u32, _, _, N>((k & mt10), (v0 + (v3.cast::<usize>() * c::<usize, N>(4))));
@@ -854,7 +854,7 @@ pub unsafe fn ukl_bitset_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
                 }
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             let t16 = ukl_ctz32((k & mf), v4);
             let t17 = ((v3 << c::<i32, N>(5).cast::<u32>()) + t16);
             v6 = v6.set(mf, t17);
@@ -868,56 +868,56 @@ pub unsafe fn ukl_bitset_next<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
 }
 
 /// `ukl_ld_window` (ukl/bits.h, ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ld_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut mf: C<P2, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
-    let mut v3: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
-    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v3: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
+    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let t1 = v2.eq(c::<u32, N>(8));
-    { let mut mt2: C<J<P0, J<P1, P2>>, N> = (mf & t1).at();
-        if (k & mt2).any() {
+    { let mut mt2: C<P2, N> = (mf & t1).at();
+        if mt2.any() {
             res = res.set(mt2, load::<u64, _, _, N>((k & mt2), (v0 + v1.cast::<usize>())));
             let t3 = mt2;
             mf = (mf & !t3).at();
             mt2 = (mt2 & !t3).at();
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t4 = v2.eq(c::<u32, N>(4));
-        { let mut mt5: C<J<P0, J<P1, P2>>, N> = (mf & t4).at();
-            if (k & mt5).any() {
+        { let mut mt5: C<P2, N> = (mf & t4).at();
+            if mt5.any() {
                 res = res.set(mt5, load::<u32, _, _, N>((k & mt5), (v0 + v1.cast::<usize>())).cast::<u64>());
                 let t6 = mt5;
                 mf = (mf & !t6).at();
                 mt5 = (mt5 & !t6).at();
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             let t7 = v2.eq(c::<u32, N>(2));
-            { let mut mt8: C<J<P0, J<P1, P2>>, N> = (mf & t7).at();
-                if (k & mt8).any() {
+            { let mut mt8: C<P2, N> = (mf & t7).at();
+                if mt8.any() {
                     res = res.set(mt8, load::<u16, _, _, N>((k & mt8), (v0 + v1.cast::<usize>())).cast::<u64>());
                     let t9 = mt8;
                     mf = (mf & !t9).at();
                     mt8 = (mt8 & !t9).at();
                 }
             }
-            if (k & mf).any() {
+            if mf.any() {
                 let t10 = v2.eq(c::<u32, N>(1));
-                { let mut mt11: C<J<P0, J<P1, P2>>, N> = (mf & t10).at();
-                    if (k & mt11).any() {
+                { let mut mt11: C<P2, N> = (mf & t10).at();
+                    if mt11.any() {
                         res = res.set(mt11, load::<u8, _, _, N>((k & mt11), (v0 + v1.cast::<usize>())).cast::<u64>());
                         let t12 = mt11;
                         mf = (mf & !t12).at();
                         mt11 = (mt11 & !t12).at();
                     }
                 }
-                if (k & mf).any() {
+                if mf.any() {
                     let t13 = ((v0 + v1.cast::<usize>()) - ((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>().cast::<usize>());
                     v3 = v3.set(mf, t13);
                     let t14 = (((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>() * c::<u32, N>(8));
@@ -937,7 +937,7 @@ pub unsafe fn ukl_ld_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, c
 }
 
 /// `ukl_ld_u8` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ld_u8<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u8, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u8, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u8, N>(Default::default()));
@@ -952,9 +952,9 @@ pub unsafe fn ukl_ld_u8<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(
 }
 
 /// `ukl_ld_u16` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ld_u16<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u16, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u16, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u16, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -968,9 +968,9 @@ pub unsafe fn ukl_ld_u16<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>
 }
 
 /// `ukl_ld_u32` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ld_u32<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u32, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -984,9 +984,9 @@ pub unsafe fn ukl_ld_u32<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>
 }
 
 /// `ukl_ld_u64` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ld_u64<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u64, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -1000,7 +1000,7 @@ pub unsafe fn ukl_ld_u64<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>
 }
 
 /// `ukl_ld_bits` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ld_bits<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
@@ -1019,56 +1019,56 @@ pub unsafe fn ukl_ld_bits<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, con
 }
 
 /// `ukl_ldc_window` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldc_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut mf: C<P2, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
-    let mut v3: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
-    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v3: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
+    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let t1 = v2.eq(c::<u32, N>(8));
-    { let mut mt2: C<J<P0, J<P1, P2>>, N> = (mf & t1).at();
-        if (k & mt2).any() {
+    { let mut mt2: C<P2, N> = (mf & t1).at();
+        if mt2.any() {
             res = res.set(mt2, load::<u64, _, _, N>((k & mt2), (v0 + v1.cast::<usize>())));
             let t3 = mt2;
             mf = (mf & !t3).at();
             mt2 = (mt2 & !t3).at();
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t4 = v2.eq(c::<u32, N>(4));
-        { let mut mt5: C<J<P0, J<P1, P2>>, N> = (mf & t4).at();
-            if (k & mt5).any() {
+        { let mut mt5: C<P2, N> = (mf & t4).at();
+            if mt5.any() {
                 res = res.set(mt5, load::<u32, _, _, N>((k & mt5), (v0 + v1.cast::<usize>())).cast::<u64>());
                 let t6 = mt5;
                 mf = (mf & !t6).at();
                 mt5 = (mt5 & !t6).at();
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             let t7 = v2.eq(c::<u32, N>(2));
-            { let mut mt8: C<J<P0, J<P1, P2>>, N> = (mf & t7).at();
-                if (k & mt8).any() {
+            { let mut mt8: C<P2, N> = (mf & t7).at();
+                if mt8.any() {
                     res = res.set(mt8, load::<u16, _, _, N>((k & mt8), (v0 + v1.cast::<usize>())).cast::<u64>());
                     let t9 = mt8;
                     mf = (mf & !t9).at();
                     mt8 = (mt8 & !t9).at();
                 }
             }
-            if (k & mf).any() {
+            if mf.any() {
                 let t10 = v2.eq(c::<u32, N>(1));
-                { let mut mt11: C<J<P0, J<P1, P2>>, N> = (mf & t10).at();
-                    if (k & mt11).any() {
+                { let mut mt11: C<P2, N> = (mf & t10).at();
+                    if mt11.any() {
                         res = res.set(mt11, load::<u8, _, _, N>((k & mt11), (v0 + v1.cast::<usize>())).cast::<u64>());
                         let t12 = mt11;
                         mf = (mf & !t12).at();
                         mt11 = (mt11 & !t12).at();
                     }
                 }
-                if (k & mf).any() {
+                if mf.any() {
                     let t13 = ((v0 + v1.cast::<usize>()) - ((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>().cast::<usize>());
                     v3 = v3.set(mf, t13);
                     let t14 = (((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>() * c::<u32, N>(8));
@@ -1088,7 +1088,7 @@ pub unsafe fn ukl_ldc_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, 
 }
 
 /// `ukl_ldc_u8` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldc_u8<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u8, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u8, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u8, N>(Default::default()));
@@ -1103,9 +1103,9 @@ pub unsafe fn ukl_ldc_u8<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>
 }
 
 /// `ukl_ldc_u16` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldc_u16<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u16, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u16, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u16, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -1119,9 +1119,9 @@ pub unsafe fn ukl_ldc_u16<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize
 }
 
 /// `ukl_ldc_u32` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldc_u32<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u32, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -1135,9 +1135,9 @@ pub unsafe fn ukl_ldc_u32<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize
 }
 
 /// `ukl_ldc_u64` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldc_u64<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u64, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -1151,7 +1151,7 @@ pub unsafe fn ukl_ldc_u64<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize
 }
 
 /// `ukl_ldc_bits` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldc_bits<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
@@ -1170,7 +1170,7 @@ pub unsafe fn ukl_ldc_bits<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, co
 }
 
 /// `ukl_ld_packed` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ld_packed<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u64, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
@@ -1185,7 +1185,7 @@ pub unsafe fn ukl_ld_packed<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
 }
 
 /// `ukl_ldc_packed` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldc_packed<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u64, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
@@ -1200,9 +1200,9 @@ pub unsafe fn ukl_ldc_packed<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N:
 }
 
 /// `ukl_stc_window` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stc_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>, a3: V<u32, P3, N>) {
-    let mut mf: C<J<P0, J<P1, P3>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
     let mut v2: V<u64, J<P2, P3>, N> = a2.at();
@@ -1225,7 +1225,7 @@ pub unsafe fn ukl_stc_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, 
     let t7 = v5.ne(c::<u32, N>(0));
     let t8 = (t7 & (v5 + v3).gt(c::<u32, N>(64)));
     { let mut mt9: C<J<P0, J<P1, P3>>, N> = (mf & t8).at();
-        if (k & mt9).any() {
+        if mt9.any() {
             let t10 = (c::<u32, N>(64) - v5);
             v7 = v7.set(mt9, t10);
             let t11 = ((load::<u64, _, _, N>((k & mt9), (v4 + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(8)))) & (!(v6 >> v7.cast::<u64>()))) | (v2 >> v7.cast::<u64>()));
@@ -1235,7 +1235,7 @@ pub unsafe fn ukl_stc_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, 
 }
 
 /// `ukl_stc_u8` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stc_u8<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>) {
     let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
@@ -1243,135 +1243,135 @@ pub unsafe fn ukl_stc_u8<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, cons
     let mut v2: V<u64, P2, N> = a2.at();
     let t1 = c::<i32, N>(1).nz();
     { let mut mt2: C<U, N> = (mf & t1).at();
-        if (k & mt2).any() {
+        if mt2.any() {
             let t3 = v2.cast::<u8>();
             store((k & mt2), (v0 + v1.cast::<usize>()), t3);
         }
     }
     { let mut mt4: C<U, N> = (mf & !t1).at();
-        if (k & mt4).any() {
+        if mt4.any() {
             ukl_stc_window::<T0, _, _, _, _, _, N>((k & mt4), v0, v1, v2, c::<u32, N>(8));
         }
     }
 }
 
 /// `ukl_stc_u16` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stc_u16<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>) {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
     let mut v2: V<u64, P2, N> = a2.at();
     let t1 = c::<i32, N>(1).nz();
     let t2 = (t1 & (((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>() & c::<u32, N>(1)).eq(c::<i32, N>(0).cast::<u32>()));
     { let mut mt3: C<J<P0, P1>, N> = (mf & t2).at();
-        if (k & mt3).any() {
+        if mt3.any() {
             let t4 = v2.cast::<u16>();
             store((k & mt3), (v0 + v1.cast::<usize>()), t4);
         }
     }
     { let mut mt5: C<J<P0, P1>, N> = (mf & !t2).at();
-        if (k & mt5).any() {
+        if mt5.any() {
             ukl_stc_window::<T0, _, _, _, _, _, N>((k & mt5), v0, v1, v2, c::<u32, N>(16));
         }
     }
 }
 
 /// `ukl_stc_u32` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stc_u32<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>) {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
     let mut v2: V<u64, P2, N> = a2.at();
     let t1 = c::<i32, N>(1).nz();
     let t2 = (t1 & (((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>() & c::<u32, N>(3)).eq(c::<i32, N>(0).cast::<u32>()));
     { let mut mt3: C<J<P0, P1>, N> = (mf & t2).at();
-        if (k & mt3).any() {
+        if mt3.any() {
             let t4 = v2.cast::<u32>();
             store((k & mt3), (v0 + v1.cast::<usize>()), t4);
         }
     }
     { let mut mt5: C<J<P0, P1>, N> = (mf & !t2).at();
-        if (k & mt5).any() {
+        if mt5.any() {
             ukl_stc_window::<T0, _, _, _, _, _, N>((k & mt5), v0, v1, v2, c::<u32, N>(32));
         }
     }
 }
 
 /// `ukl_stc_u64` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stc_u64<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>) {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
     let mut v2: V<u64, P2, N> = a2.at();
     let t1 = c::<i32, N>(1).nz();
     let t2 = (t1 & ((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>().eq(c::<u32, N>(0)));
     { let mut mt3: C<J<P0, P1>, N> = (mf & t2).at();
-        if (k & mt3).any() {
+        if mt3.any() {
             let t4 = v2;
             store((k & mt3), (v0 + v1.cast::<usize>()), t4);
         }
     }
     { let mut mt5: C<J<P0, P1>, N> = (mf & !t2).at();
-        if (k & mt5).any() {
+        if mt5.any() {
             ukl_stc_window::<T0, _, _, _, _, _, N>((k & mt5), v0, v1, v2, c::<u32, N>(64));
         }
     }
 }
 
 /// `ukl_ldw_window` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldw_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut mf: C<P2, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
-    let mut v3: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
-    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
+    let mut v3: V<usize, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<usize, N>(Default::default()));
+    let mut v4: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
     let t1 = v2.eq(c::<u32, N>(8));
-    { let mut mt2: C<J<P0, J<P1, P2>>, N> = (mf & t1).at();
-        if (k & mt2).any() {
+    { let mut mt2: C<P2, N> = (mf & t1).at();
+        if mt2.any() {
             res = res.set(mt2, load::<u64, _, _, N>((k & mt2), (v0 + v1.cast::<usize>())));
             let t3 = mt2;
             mf = (mf & !t3).at();
             mt2 = (mt2 & !t3).at();
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t4 = v2.eq(c::<u32, N>(4));
-        { let mut mt5: C<J<P0, J<P1, P2>>, N> = (mf & t4).at();
-            if (k & mt5).any() {
+        { let mut mt5: C<P2, N> = (mf & t4).at();
+            if mt5.any() {
                 res = res.set(mt5, load::<u32, _, _, N>((k & mt5), (v0 + v1.cast::<usize>())).cast::<u64>());
                 let t6 = mt5;
                 mf = (mf & !t6).at();
                 mt5 = (mt5 & !t6).at();
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             let t7 = v2.eq(c::<u32, N>(2));
-            { let mut mt8: C<J<P0, J<P1, P2>>, N> = (mf & t7).at();
-                if (k & mt8).any() {
+            { let mut mt8: C<P2, N> = (mf & t7).at();
+                if mt8.any() {
                     res = res.set(mt8, load::<u16, _, _, N>((k & mt8), (v0 + v1.cast::<usize>())).cast::<u64>());
                     let t9 = mt8;
                     mf = (mf & !t9).at();
                     mt8 = (mt8 & !t9).at();
                 }
             }
-            if (k & mf).any() {
+            if mf.any() {
                 let t10 = v2.eq(c::<u32, N>(1));
-                { let mut mt11: C<J<P0, J<P1, P2>>, N> = (mf & t10).at();
-                    if (k & mt11).any() {
+                { let mut mt11: C<P2, N> = (mf & t10).at();
+                    if mt11.any() {
                         res = res.set(mt11, load::<u8, _, _, N>((k & mt11), (v0 + v1.cast::<usize>())).cast::<u64>());
                         let t12 = mt11;
                         mf = (mf & !t12).at();
                         mt11 = (mt11 & !t12).at();
                     }
                 }
-                if (k & mf).any() {
+                if mf.any() {
                     let t13 = ((v0 + v1.cast::<usize>()) - ((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>().cast::<usize>());
                     v3 = v3.set(mf, t13);
                     let t14 = (((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>() * c::<u32, N>(8));
@@ -1391,7 +1391,7 @@ pub unsafe fn ukl_ldw_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, 
 }
 
 /// `ukl_ldw_u8` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldw_u8<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u8, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u8, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u8, N>(Default::default()));
@@ -1406,9 +1406,9 @@ pub unsafe fn ukl_ldw_u8<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>
 }
 
 /// `ukl_ldw_u16` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldw_u16<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u16, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u16, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u16, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -1422,9 +1422,9 @@ pub unsafe fn ukl_ldw_u16<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize
 }
 
 /// `ukl_ldw_u32` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldw_u32<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u32, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -1438,9 +1438,9 @@ pub unsafe fn ukl_ldw_u32<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize
 }
 
 /// `ukl_ldw_u64` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldw_u64<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u64, J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
@@ -1454,7 +1454,7 @@ pub unsafe fn ukl_ldw_u64<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize
 }
 
 /// `ukl_ldw_bits` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ldw_bits<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
@@ -1473,9 +1473,9 @@ pub unsafe fn ukl_ldw_bits<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, co
 }
 
 /// `ukl_stw_window` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stw_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>, a3: V<u32, P3, N>) {
-    let mut mf: C<J<P0, J<P1, P3>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
     let mut v2: V<u64, J<P2, P3>, N> = a2.at();
@@ -1498,7 +1498,7 @@ pub unsafe fn ukl_stw_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, 
     let t7 = v5.ne(c::<u32, N>(0));
     let t8 = (t7 & (v5 + v3).gt(c::<u32, N>(64)));
     { let mut mt9: C<J<P0, J<P1, P3>>, N> = (mf & t8).at();
-        if (k & mt9).any() {
+        if mt9.any() {
             let t10 = (c::<u32, N>(64) - v5);
             v7 = v7.set(mt9, t10);
             let t11 = ((load::<u64, _, _, N>((k & mt9), (v4 + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(8)))) & (!(v6 >> v7.cast::<u64>()))) | (v2 >> v7.cast::<u64>()));
@@ -1508,7 +1508,7 @@ pub unsafe fn ukl_stw_window<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, 
 }
 
 /// `ukl_stw_u8` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stw_u8<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>) {
     let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
@@ -1519,7 +1519,7 @@ pub unsafe fn ukl_stw_u8<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, cons
 }
 
 /// `ukl_stw_u16` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stw_u16<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>) {
     let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
@@ -1529,7 +1529,7 @@ pub unsafe fn ukl_stw_u16<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, con
 }
 
 /// `ukl_stw_u32` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stw_u32<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>) {
     let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
@@ -1539,28 +1539,28 @@ pub unsafe fn ukl_stw_u32<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, con
 }
 
 /// `ukl_stw_u64` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_stw_u64<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u64, P2, N>) {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<T0, P1, N> = a1.at();
     let mut v2: V<u64, P2, N> = a2.at();
     let t1 = ((v0.cast::<u64>() + v1.cast::<u64>()) & c::<u32, N>(7).cast::<u64>()).cast::<u32>().eq(c::<u32, N>(0));
     { let mut mt2: C<J<P0, P1>, N> = (mf & t1).at();
-        if (k & mt2).any() {
+        if mt2.any() {
             let t3 = v2;
             store((k & mt2), (v0 + v1.cast::<usize>()), t3);
         }
     }
     { let mut mt4: C<J<P0, P1>, N> = (mf & !t1).at();
-        if (k & mt4).any() {
+        if mt4.any() {
             ukl_stw_window::<T0, _, _, _, _, _, N>((k & mt4), v0, v1, v2, c::<u32, N>(64));
         }
     }
 }
 
 /// `ukl_word_at` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_word_at<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<usize, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
@@ -1573,7 +1573,7 @@ pub unsafe fn ukl_word_at<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize
 }
 
 /// `ukl_atomic_load_at` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_load_at<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -1588,7 +1588,7 @@ pub unsafe fn ukl_atomic_load_at<T0: El, K: Shape, P0: Shape, P1: Shape, const N
 }
 
 /// `ukl_atomic_poll_at` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_poll_at<T0: El, K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -1603,7 +1603,7 @@ pub unsafe fn ukl_atomic_poll_at<T0: El, K: Shape, P0: Shape, P1: Shape, const N
 }
 
 /// `ukl_atomic_store_at` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_store_at<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>) {
     let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
@@ -1614,7 +1614,7 @@ pub unsafe fn ukl_atomic_store_at<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Sh
 }
 
 /// `ukl_atomic_add_at` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_add_at<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -1630,7 +1630,7 @@ pub unsafe fn ukl_atomic_add_at<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shap
 }
 
 /// `ukl_atomic_or_at` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_or_at<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -1646,7 +1646,7 @@ pub unsafe fn ukl_atomic_or_at<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape
 }
 
 /// `ukl_atomic_cas_at` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_atomic_cas_at<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<T0, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -1663,9 +1663,9 @@ pub unsafe fn ukl_atomic_cas_at<T0: El, K: Shape, P0: Shape, P1: Shape, P2: Shap
 }
 
 /// `clif_t_ld` (ukl/memory.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn clif_t_ld<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> V<u64, J<P0, J<P1, J<P2, P3>>>, N> {
-    let mut mf: C<P3, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -1684,7 +1684,7 @@ pub unsafe fn clif_t_ld<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, co
 }
 
 /// `ukl_sg_sum` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_sum<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -1697,7 +1697,7 @@ pub unsafe fn ukl_sg_sum<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<
 }
 
 /// `ukl_sg_min` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_min<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -1710,7 +1710,7 @@ pub unsafe fn ukl_sg_min<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<
 }
 
 /// `ukl_sg_max` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_max<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -1723,7 +1723,7 @@ pub unsafe fn ukl_sg_max<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<
 }
 
 /// `ukl_sg_count` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_count<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: C<P0, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -1737,7 +1737,7 @@ pub unsafe fn ukl_sg_count<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: 
 }
 
 /// `ukl_sg_count_below` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_count_below<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: C<P0, N>, a1: V<u32, P1, N>) -> V<u32, P1, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P1, N> = V(<P1 as Shape>::one::<u32, N>(Default::default()));
@@ -1752,7 +1752,7 @@ pub unsafe fn ukl_sg_count_below<K: Shape, P0: Shape, P1: Shape, const N: usize>
 }
 
 /// `ukl_sg_first` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_first<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: C<P0, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -1770,26 +1770,26 @@ pub unsafe fn ukl_sg_first<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: 
 }
 
 /// `ukl_sg_match_ref` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_match_ref<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, L, N> {
-    let mut mf: C<L, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
-    let mut v2: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
+    let mut v2: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<u32, N>(0);
     v1 = v1.set(mf, t1);
     let t2 = c::<u32, N>(0);
     v2 = v2.set(mf, t2);
-    { let mut mt3: C<L, N> = mf.at();
+    { let mut mt3: C<U, N> = mf.at();
         loop {
             mt3 = (mt3 & v2.lt(c::<u32, N>(32))).at();
             if !(k & mt3).any() { break; }
-            { let mut mt5: C<L, N> = mt3;
+            { let mut mt5: C<U, N> = mt3.at();
                 let t6 = ukl_sg_shuffle((k & mt5), v0, v2);
                 let t7 = t6.eq(v0);
                 { let mut mt8: C<L, N> = (mt5 & t7).at();
-                    if (k & mt8).any() {
+                    if mt8.any() {
                         let t9 = ukl_mask_lane((k & mt8), v2);
                         let t10 = v1;
                         v1 = v1.set(mt8, (v1 | t9));
@@ -1807,7 +1807,7 @@ pub unsafe fn ukl_sg_match_ref<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, 
 }
 
 /// `ukl_sg_match` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_match<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -1820,7 +1820,7 @@ pub unsafe fn ukl_sg_match<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: 
 }
 
 /// `ukl_sg_broadcast` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_broadcast<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -1834,7 +1834,7 @@ pub unsafe fn ukl_sg_broadcast<K: Shape, P0: Shape, P1: Shape, const N: usize>(k
 }
 
 /// `ukl_sg_fill` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<usize, P3, N>) -> C<L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
@@ -1842,7 +1842,7 @@ pub unsafe fn ukl_sg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
     let mut v1: V<u32, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
     let mut v3: V<usize, P3, N> = a3.at();
-    let mut v4: V<u32, P1, N> = V(<P1 as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v5: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v6: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v7: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -1853,7 +1853,7 @@ pub unsafe fn ukl_sg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
         loop {
             mt2 = (mt2 & C::<U, N>(true)).at();
             if !(k & mt2).any() { break; }
-            { let mut mt4: C<L, N> = mt2;
+            { let mut mt4: C<L, N> = mt2.at();
                 let t5 = ukl_atomic_load((k & mt4), (v3 + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4))));
                 let t6 = t5.lt(v4);
                 let t7 = ukl_atomic_add(((k & mt4) & t6), (v3 + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4))), c::<u32, N>(1));
@@ -1861,14 +1861,14 @@ pub unsafe fn ukl_sg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
                 v5 = v5.set(mt4, t8);
                 let t9 = v5.ge(v4);
                 { let mut mt10: C<L, N> = (mt4 & t9).at();
-                    if (k & mt10).any() {
+                    if mt10.any() {
                         let t11 = mt10;
                         mt2 = (mt2 & !t11).at();
                         mt4 = (mt4 & !t11).at();
                         mt10 = (mt10 & !t11).at();
                     }
                 }
-                if (k & mt4).any() {
+                if mt4.any() {
                     let t12 = ((v5 * c::<u32, N>(4096)) + c::<u32, N>(4096)).lt(v1);
                     let t13 = select(t12, ((v5 * c::<u32, N>(4096)) + c::<u32, N>(4096)), v1);
                     v6 = v6.set(mt4, t13);
@@ -1878,7 +1878,7 @@ pub unsafe fn ukl_sg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
                         loop {
                             mt15 = (mt15 & v7.lt(v6)).at();
                             if !(k & mt15).any() { break; }
-                            { let mut mt17: C<L, N> = mt15;
+                            { let mut mt17: C<L, N> = mt15.at();
                                 let t18 = v2;
                                 store((k & mt17), (v0 + (v7.cast::<usize>() * c::<usize, N>(4))), t18);
                             }
@@ -1892,18 +1892,18 @@ pub unsafe fn ukl_sg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
             }
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t21 = c::<u32, N>(0);
         v8 = v8.set(mf, t21);
         { let mut mt22: C<L, N> = mf.at();
             loop {
                 mt22 = (mt22 & v8.lt(c::<u32, N>(65536))).at();
                 if !(k & mt22).any() { break; }
-                { let mut mt24: C<L, N> = mt22;
+                { let mut mt24: C<L, N> = mt22.at();
                     let t25 = ukl_atomic_load((k & mt24), (v3 + (c::<u32, N>(32).cast::<usize>() * c::<usize, N>(4))));
                     let t26 = t25.ge(v4);
                     { let mut mt27: C<L, N> = (mt24 & t26).at();
-                        if (k & mt27).any() {
+                        if mt27.any() {
                             res = res.set(mt27, c::<i32, N>(1).nz());
                             let t28 = mt27;
                             mf = (mf & !t28).at();
@@ -1917,7 +1917,7 @@ pub unsafe fn ukl_sg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
                 v8 = v8.set(mt22, (v8 + c::<u32, N>(1)));
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             res = res.set(mf, c::<i32, N>(0).nz());
             let t30 = mf;
             mf = (mf & !t30).at();
@@ -1927,24 +1927,24 @@ pub unsafe fn ukl_sg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
 }
 
 /// `ukl_sg_publish` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_publish<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) {
-    let mut mf: C<P2, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
     let t1 = v2.eq((c::<u32, N>(32) - c::<u32, N>(1)));
     { let mut mt2: C<P2, N> = (mf & t1).at();
-        if (k & mt2).any() {
+        if mt2.any() {
             let t3 = ukl_atomic_or((k & mt2), (v0 + ((v1 >> c::<i32, N>(10).cast::<u32>()).cast::<usize>() * c::<usize, N>(4))), (c::<u32, N>(1) << ((v1 >> c::<i32, N>(5).cast::<u32>()) & c::<u32, N>(31))));
         }
     }
 }
 
 /// `ukl_sg_published` (ukl/simd.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_published<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> C<L, N> {
-    let mut mf: C<J<P1, P2>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -1961,47 +1961,47 @@ pub unsafe fn ukl_sg_published<K: Shape, P0: Shape, P1: Shape, P2: Shape, const 
 }
 
 /// `ukl_block_in` (ukl/blocks.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<usize, J<P0, P1>, N> {
     let mut mf: C<J<P0, P1>, N> = every::<N>().at();
     let mut res: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
-    let mut v2: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v3: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v4: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v8: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v9: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v10: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v11: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v12: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v13: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v14: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v15: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v16: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v17: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v18: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v19: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v20: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v21: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
+    let mut v2: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v3: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v10: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v12: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v13: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v14: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v15: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v16: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v17: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v18: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v19: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v20: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v21: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let t1 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(0)).cast::<usize>() * c::<usize, N>(4))));
     v2 = v2.set(mf, t1);
     let t2 = v2.eq(v1);
     { let mut mt3: C<J<P0, P1>, N> = (mf & t2).at();
-        if (k & mt3).any() {
+        if mt3.any() {
             res = res.set(mt3, (load::<usize, _, _, N>((k & mt3), v0) - load::<u32, _, _, N>((k & mt3), (load::<usize, _, _, N>((k & mt3), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(0)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
             let t4 = mt3;
             mf = (mf & !t4).at();
             mt3 = (mt3 & !t4).at();
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t5 = v2.eq(c::<u32, N>(0));
         { let mut mt6: C<J<P0, P1>, N> = (mf & t5).at();
-            if (k & mt6).any() {
+            if mt6.any() {
                 res = res.set(mt6, c::<i32, N>(0).cast::<usize>());
                 let t7 = mt6;
                 mf = (mf & !t7).at();
@@ -2009,22 +2009,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
             }
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t8 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4))));
         v3 = v3.set(mf, t8);
         let t9 = v3.eq(v1);
         { let mut mt10: C<J<P0, P1>, N> = (mf & t9).at();
-            if (k & mt10).any() {
+            if mt10.any() {
                 res = res.set(mt10, (load::<usize, _, _, N>((k & mt10), (v0 + c::<usize, N>(8))) - load::<u32, _, _, N>((k & mt10), (load::<usize, _, _, N>((k & mt10), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(1)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                 let t11 = mt10;
                 mf = (mf & !t11).at();
                 mt10 = (mt10 & !t11).at();
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             let t12 = v3.eq(c::<u32, N>(0));
             { let mut mt13: C<J<P0, P1>, N> = (mf & t12).at();
-                if (k & mt13).any() {
+                if mt13.any() {
                     res = res.set(mt13, c::<i32, N>(0).cast::<usize>());
                     let t14 = mt13;
                     mf = (mf & !t14).at();
@@ -2032,22 +2032,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                 }
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             let t15 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(2)).cast::<usize>() * c::<usize, N>(4))));
             v4 = v4.set(mf, t15);
             let t16 = v4.eq(v1);
             { let mut mt17: C<J<P0, P1>, N> = (mf & t16).at();
-                if (k & mt17).any() {
+                if mt17.any() {
                     res = res.set(mt17, (load::<usize, _, _, N>((k & mt17), (v0 + c::<usize, N>(16))) - load::<u32, _, _, N>((k & mt17), (load::<usize, _, _, N>((k & mt17), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(2)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                     let t18 = mt17;
                     mf = (mf & !t18).at();
                     mt17 = (mt17 & !t18).at();
                 }
             }
-            if (k & mf).any() {
+            if mf.any() {
                 let t19 = v4.eq(c::<u32, N>(0));
                 { let mut mt20: C<J<P0, P1>, N> = (mf & t19).at();
-                    if (k & mt20).any() {
+                    if mt20.any() {
                         res = res.set(mt20, c::<i32, N>(0).cast::<usize>());
                         let t21 = mt20;
                         mf = (mf & !t21).at();
@@ -2055,22 +2055,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                     }
                 }
             }
-            if (k & mf).any() {
+            if mf.any() {
                 let t22 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(3)).cast::<usize>() * c::<usize, N>(4))));
                 v5 = v5.set(mf, t22);
                 let t23 = v5.eq(v1);
                 { let mut mt24: C<J<P0, P1>, N> = (mf & t23).at();
-                    if (k & mt24).any() {
+                    if mt24.any() {
                         res = res.set(mt24, (load::<usize, _, _, N>((k & mt24), (v0 + c::<usize, N>(24))) - load::<u32, _, _, N>((k & mt24), (load::<usize, _, _, N>((k & mt24), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(3)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                         let t25 = mt24;
                         mf = (mf & !t25).at();
                         mt24 = (mt24 & !t25).at();
                     }
                 }
-                if (k & mf).any() {
+                if mf.any() {
                     let t26 = v5.eq(c::<u32, N>(0));
                     { let mut mt27: C<J<P0, P1>, N> = (mf & t26).at();
-                        if (k & mt27).any() {
+                        if mt27.any() {
                             res = res.set(mt27, c::<i32, N>(0).cast::<usize>());
                             let t28 = mt27;
                             mf = (mf & !t28).at();
@@ -2078,22 +2078,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                         }
                     }
                 }
-                if (k & mf).any() {
+                if mf.any() {
                     let t29 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))));
                     v6 = v6.set(mf, t29);
                     let t30 = v6.eq(v1);
                     { let mut mt31: C<J<P0, P1>, N> = (mf & t30).at();
-                        if (k & mt31).any() {
+                        if mt31.any() {
                             res = res.set(mt31, (load::<usize, _, _, N>((k & mt31), (v0 + c::<usize, N>(32))) - load::<u32, _, _, N>((k & mt31), (load::<usize, _, _, N>((k & mt31), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(4)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                             let t32 = mt31;
                             mf = (mf & !t32).at();
                             mt31 = (mt31 & !t32).at();
                         }
                     }
-                    if (k & mf).any() {
+                    if mf.any() {
                         let t33 = v6.eq(c::<u32, N>(0));
                         { let mut mt34: C<J<P0, P1>, N> = (mf & t33).at();
-                            if (k & mt34).any() {
+                            if mt34.any() {
                                 res = res.set(mt34, c::<i32, N>(0).cast::<usize>());
                                 let t35 = mt34;
                                 mf = (mf & !t35).at();
@@ -2101,22 +2101,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                             }
                         }
                     }
-                    if (k & mf).any() {
+                    if mf.any() {
                         let t36 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(5)).cast::<usize>() * c::<usize, N>(4))));
                         v7 = v7.set(mf, t36);
                         let t37 = v7.eq(v1);
                         { let mut mt38: C<J<P0, P1>, N> = (mf & t37).at();
-                            if (k & mt38).any() {
+                            if mt38.any() {
                                 res = res.set(mt38, (load::<usize, _, _, N>((k & mt38), (v0 + c::<usize, N>(40))) - load::<u32, _, _, N>((k & mt38), (load::<usize, _, _, N>((k & mt38), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(5)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                 let t39 = mt38;
                                 mf = (mf & !t39).at();
                                 mt38 = (mt38 & !t39).at();
                             }
                         }
-                        if (k & mf).any() {
+                        if mf.any() {
                             let t40 = v7.eq(c::<u32, N>(0));
                             { let mut mt41: C<J<P0, P1>, N> = (mf & t40).at();
-                                if (k & mt41).any() {
+                                if mt41.any() {
                                     res = res.set(mt41, c::<i32, N>(0).cast::<usize>());
                                     let t42 = mt41;
                                     mf = (mf & !t42).at();
@@ -2124,22 +2124,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                 }
                             }
                         }
-                        if (k & mf).any() {
+                        if mf.any() {
                             let t43 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(6)).cast::<usize>() * c::<usize, N>(4))));
                             v8 = v8.set(mf, t43);
                             let t44 = v8.eq(v1);
                             { let mut mt45: C<J<P0, P1>, N> = (mf & t44).at();
-                                if (k & mt45).any() {
+                                if mt45.any() {
                                     res = res.set(mt45, (load::<usize, _, _, N>((k & mt45), (v0 + c::<usize, N>(48))) - load::<u32, _, _, N>((k & mt45), (load::<usize, _, _, N>((k & mt45), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(6)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                     let t46 = mt45;
                                     mf = (mf & !t46).at();
                                     mt45 = (mt45 & !t46).at();
                                 }
                             }
-                            if (k & mf).any() {
+                            if mf.any() {
                                 let t47 = v8.eq(c::<u32, N>(0));
                                 { let mut mt48: C<J<P0, P1>, N> = (mf & t47).at();
-                                    if (k & mt48).any() {
+                                    if mt48.any() {
                                         res = res.set(mt48, c::<i32, N>(0).cast::<usize>());
                                         let t49 = mt48;
                                         mf = (mf & !t49).at();
@@ -2147,22 +2147,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                     }
                                 }
                             }
-                            if (k & mf).any() {
+                            if mf.any() {
                                 let t50 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(7)).cast::<usize>() * c::<usize, N>(4))));
                                 v9 = v9.set(mf, t50);
                                 let t51 = v9.eq(v1);
                                 { let mut mt52: C<J<P0, P1>, N> = (mf & t51).at();
-                                    if (k & mt52).any() {
+                                    if mt52.any() {
                                         res = res.set(mt52, (load::<usize, _, _, N>((k & mt52), (v0 + c::<usize, N>(56))) - load::<u32, _, _, N>((k & mt52), (load::<usize, _, _, N>((k & mt52), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(7)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                         let t53 = mt52;
                                         mf = (mf & !t53).at();
                                         mt52 = (mt52 & !t53).at();
                                     }
                                 }
-                                if (k & mf).any() {
+                                if mf.any() {
                                     let t54 = v9.eq(c::<u32, N>(0));
                                     { let mut mt55: C<J<P0, P1>, N> = (mf & t54).at();
-                                        if (k & mt55).any() {
+                                        if mt55.any() {
                                             res = res.set(mt55, c::<i32, N>(0).cast::<usize>());
                                             let t56 = mt55;
                                             mf = (mf & !t56).at();
@@ -2170,22 +2170,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                         }
                                     }
                                 }
-                                if (k & mf).any() {
+                                if mf.any() {
                                     let t57 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(8)).cast::<usize>() * c::<usize, N>(4))));
                                     v10 = v10.set(mf, t57);
                                     let t58 = v10.eq(v1);
                                     { let mut mt59: C<J<P0, P1>, N> = (mf & t58).at();
-                                        if (k & mt59).any() {
+                                        if mt59.any() {
                                             res = res.set(mt59, (load::<usize, _, _, N>((k & mt59), (v0 + c::<usize, N>(64))) - load::<u32, _, _, N>((k & mt59), (load::<usize, _, _, N>((k & mt59), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(8)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                             let t60 = mt59;
                                             mf = (mf & !t60).at();
                                             mt59 = (mt59 & !t60).at();
                                         }
                                     }
-                                    if (k & mf).any() {
+                                    if mf.any() {
                                         let t61 = v10.eq(c::<u32, N>(0));
                                         { let mut mt62: C<J<P0, P1>, N> = (mf & t61).at();
-                                            if (k & mt62).any() {
+                                            if mt62.any() {
                                                 res = res.set(mt62, c::<i32, N>(0).cast::<usize>());
                                                 let t63 = mt62;
                                                 mf = (mf & !t63).at();
@@ -2193,22 +2193,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                             }
                                         }
                                     }
-                                    if (k & mf).any() {
+                                    if mf.any() {
                                         let t64 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(9)).cast::<usize>() * c::<usize, N>(4))));
                                         v11 = v11.set(mf, t64);
                                         let t65 = v11.eq(v1);
                                         { let mut mt66: C<J<P0, P1>, N> = (mf & t65).at();
-                                            if (k & mt66).any() {
+                                            if mt66.any() {
                                                 res = res.set(mt66, (load::<usize, _, _, N>((k & mt66), (v0 + c::<usize, N>(72))) - load::<u32, _, _, N>((k & mt66), (load::<usize, _, _, N>((k & mt66), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(9)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                 let t67 = mt66;
                                                 mf = (mf & !t67).at();
                                                 mt66 = (mt66 & !t67).at();
                                             }
                                         }
-                                        if (k & mf).any() {
+                                        if mf.any() {
                                             let t68 = v11.eq(c::<u32, N>(0));
                                             { let mut mt69: C<J<P0, P1>, N> = (mf & t68).at();
-                                                if (k & mt69).any() {
+                                                if mt69.any() {
                                                     res = res.set(mt69, c::<i32, N>(0).cast::<usize>());
                                                     let t70 = mt69;
                                                     mf = (mf & !t70).at();
@@ -2216,22 +2216,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                 }
                                             }
                                         }
-                                        if (k & mf).any() {
+                                        if mf.any() {
                                             let t71 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(10)).cast::<usize>() * c::<usize, N>(4))));
                                             v12 = v12.set(mf, t71);
                                             let t72 = v12.eq(v1);
                                             { let mut mt73: C<J<P0, P1>, N> = (mf & t72).at();
-                                                if (k & mt73).any() {
+                                                if mt73.any() {
                                                     res = res.set(mt73, (load::<usize, _, _, N>((k & mt73), (v0 + c::<usize, N>(80))) - load::<u32, _, _, N>((k & mt73), (load::<usize, _, _, N>((k & mt73), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(10)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                     let t74 = mt73;
                                                     mf = (mf & !t74).at();
                                                     mt73 = (mt73 & !t74).at();
                                                 }
                                             }
-                                            if (k & mf).any() {
+                                            if mf.any() {
                                                 let t75 = v12.eq(c::<u32, N>(0));
                                                 { let mut mt76: C<J<P0, P1>, N> = (mf & t75).at();
-                                                    if (k & mt76).any() {
+                                                    if mt76.any() {
                                                         res = res.set(mt76, c::<i32, N>(0).cast::<usize>());
                                                         let t77 = mt76;
                                                         mf = (mf & !t77).at();
@@ -2239,22 +2239,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                     }
                                                 }
                                             }
-                                            if (k & mf).any() {
+                                            if mf.any() {
                                                 let t78 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(11)).cast::<usize>() * c::<usize, N>(4))));
                                                 v13 = v13.set(mf, t78);
                                                 let t79 = v13.eq(v1);
                                                 { let mut mt80: C<J<P0, P1>, N> = (mf & t79).at();
-                                                    if (k & mt80).any() {
+                                                    if mt80.any() {
                                                         res = res.set(mt80, (load::<usize, _, _, N>((k & mt80), (v0 + c::<usize, N>(88))) - load::<u32, _, _, N>((k & mt80), (load::<usize, _, _, N>((k & mt80), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(11)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                         let t81 = mt80;
                                                         mf = (mf & !t81).at();
                                                         mt80 = (mt80 & !t81).at();
                                                     }
                                                 }
-                                                if (k & mf).any() {
+                                                if mf.any() {
                                                     let t82 = v13.eq(c::<u32, N>(0));
                                                     { let mut mt83: C<J<P0, P1>, N> = (mf & t82).at();
-                                                        if (k & mt83).any() {
+                                                        if mt83.any() {
                                                             res = res.set(mt83, c::<i32, N>(0).cast::<usize>());
                                                             let t84 = mt83;
                                                             mf = (mf & !t84).at();
@@ -2262,22 +2262,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                         }
                                                     }
                                                 }
-                                                if (k & mf).any() {
+                                                if mf.any() {
                                                     let t85 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(12)).cast::<usize>() * c::<usize, N>(4))));
                                                     v14 = v14.set(mf, t85);
                                                     let t86 = v14.eq(v1);
                                                     { let mut mt87: C<J<P0, P1>, N> = (mf & t86).at();
-                                                        if (k & mt87).any() {
+                                                        if mt87.any() {
                                                             res = res.set(mt87, (load::<usize, _, _, N>((k & mt87), (v0 + c::<usize, N>(96))) - load::<u32, _, _, N>((k & mt87), (load::<usize, _, _, N>((k & mt87), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(12)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                             let t88 = mt87;
                                                             mf = (mf & !t88).at();
                                                             mt87 = (mt87 & !t88).at();
                                                         }
                                                     }
-                                                    if (k & mf).any() {
+                                                    if mf.any() {
                                                         let t89 = v14.eq(c::<u32, N>(0));
                                                         { let mut mt90: C<J<P0, P1>, N> = (mf & t89).at();
-                                                            if (k & mt90).any() {
+                                                            if mt90.any() {
                                                                 res = res.set(mt90, c::<i32, N>(0).cast::<usize>());
                                                                 let t91 = mt90;
                                                                 mf = (mf & !t91).at();
@@ -2285,22 +2285,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                             }
                                                         }
                                                     }
-                                                    if (k & mf).any() {
+                                                    if mf.any() {
                                                         let t92 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(13)).cast::<usize>() * c::<usize, N>(4))));
                                                         v15 = v15.set(mf, t92);
                                                         let t93 = v15.eq(v1);
                                                         { let mut mt94: C<J<P0, P1>, N> = (mf & t93).at();
-                                                            if (k & mt94).any() {
+                                                            if mt94.any() {
                                                                 res = res.set(mt94, (load::<usize, _, _, N>((k & mt94), (v0 + c::<usize, N>(104))) - load::<u32, _, _, N>((k & mt94), (load::<usize, _, _, N>((k & mt94), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(13)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                                 let t95 = mt94;
                                                                 mf = (mf & !t95).at();
                                                                 mt94 = (mt94 & !t95).at();
                                                             }
                                                         }
-                                                        if (k & mf).any() {
+                                                        if mf.any() {
                                                             let t96 = v15.eq(c::<u32, N>(0));
                                                             { let mut mt97: C<J<P0, P1>, N> = (mf & t96).at();
-                                                                if (k & mt97).any() {
+                                                                if mt97.any() {
                                                                     res = res.set(mt97, c::<i32, N>(0).cast::<usize>());
                                                                     let t98 = mt97;
                                                                     mf = (mf & !t98).at();
@@ -2308,22 +2308,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                                 }
                                                             }
                                                         }
-                                                        if (k & mf).any() {
+                                                        if mf.any() {
                                                             let t99 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(14)).cast::<usize>() * c::<usize, N>(4))));
                                                             v16 = v16.set(mf, t99);
                                                             let t100 = v16.eq(v1);
                                                             { let mut mt101: C<J<P0, P1>, N> = (mf & t100).at();
-                                                                if (k & mt101).any() {
+                                                                if mt101.any() {
                                                                     res = res.set(mt101, (load::<usize, _, _, N>((k & mt101), (v0 + c::<usize, N>(112))) - load::<u32, _, _, N>((k & mt101), (load::<usize, _, _, N>((k & mt101), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(14)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                                     let t102 = mt101;
                                                                     mf = (mf & !t102).at();
                                                                     mt101 = (mt101 & !t102).at();
                                                                 }
                                                             }
-                                                            if (k & mf).any() {
+                                                            if mf.any() {
                                                                 let t103 = v16.eq(c::<u32, N>(0));
                                                                 { let mut mt104: C<J<P0, P1>, N> = (mf & t103).at();
-                                                                    if (k & mt104).any() {
+                                                                    if mt104.any() {
                                                                         res = res.set(mt104, c::<i32, N>(0).cast::<usize>());
                                                                         let t105 = mt104;
                                                                         mf = (mf & !t105).at();
@@ -2331,22 +2331,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                                     }
                                                                 }
                                                             }
-                                                            if (k & mf).any() {
+                                                            if mf.any() {
                                                                 let t106 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(15)).cast::<usize>() * c::<usize, N>(4))));
                                                                 v17 = v17.set(mf, t106);
                                                                 let t107 = v17.eq(v1);
                                                                 { let mut mt108: C<J<P0, P1>, N> = (mf & t107).at();
-                                                                    if (k & mt108).any() {
+                                                                    if mt108.any() {
                                                                         res = res.set(mt108, (load::<usize, _, _, N>((k & mt108), (v0 + c::<usize, N>(120))) - load::<u32, _, _, N>((k & mt108), (load::<usize, _, _, N>((k & mt108), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(15)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                                         let t109 = mt108;
                                                                         mf = (mf & !t109).at();
                                                                         mt108 = (mt108 & !t109).at();
                                                                     }
                                                                 }
-                                                                if (k & mf).any() {
+                                                                if mf.any() {
                                                                     let t110 = v17.eq(c::<u32, N>(0));
                                                                     { let mut mt111: C<J<P0, P1>, N> = (mf & t110).at();
-                                                                        if (k & mt111).any() {
+                                                                        if mt111.any() {
                                                                             res = res.set(mt111, c::<i32, N>(0).cast::<usize>());
                                                                             let t112 = mt111;
                                                                             mf = (mf & !t112).at();
@@ -2354,22 +2354,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                                         }
                                                                     }
                                                                 }
-                                                                if (k & mf).any() {
+                                                                if mf.any() {
                                                                     let t113 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(16)).cast::<usize>() * c::<usize, N>(4))));
                                                                     v18 = v18.set(mf, t113);
                                                                     let t114 = v18.eq(v1);
                                                                     { let mut mt115: C<J<P0, P1>, N> = (mf & t114).at();
-                                                                        if (k & mt115).any() {
+                                                                        if mt115.any() {
                                                                             res = res.set(mt115, (load::<usize, _, _, N>((k & mt115), (v0 + c::<usize, N>(128))) - load::<u32, _, _, N>((k & mt115), (load::<usize, _, _, N>((k & mt115), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(16)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                                             let t116 = mt115;
                                                                             mf = (mf & !t116).at();
                                                                             mt115 = (mt115 & !t116).at();
                                                                         }
                                                                     }
-                                                                    if (k & mf).any() {
+                                                                    if mf.any() {
                                                                         let t117 = v18.eq(c::<u32, N>(0));
                                                                         { let mut mt118: C<J<P0, P1>, N> = (mf & t117).at();
-                                                                            if (k & mt118).any() {
+                                                                            if mt118.any() {
                                                                                 res = res.set(mt118, c::<i32, N>(0).cast::<usize>());
                                                                                 let t119 = mt118;
                                                                                 mf = (mf & !t119).at();
@@ -2377,22 +2377,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                                             }
                                                                         }
                                                                     }
-                                                                    if (k & mf).any() {
+                                                                    if mf.any() {
                                                                         let t120 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(17)).cast::<usize>() * c::<usize, N>(4))));
                                                                         v19 = v19.set(mf, t120);
                                                                         let t121 = v19.eq(v1);
                                                                         { let mut mt122: C<J<P0, P1>, N> = (mf & t121).at();
-                                                                            if (k & mt122).any() {
+                                                                            if mt122.any() {
                                                                                 res = res.set(mt122, (load::<usize, _, _, N>((k & mt122), (v0 + c::<usize, N>(136))) - load::<u32, _, _, N>((k & mt122), (load::<usize, _, _, N>((k & mt122), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(17)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                                                 let t123 = mt122;
                                                                                 mf = (mf & !t123).at();
                                                                                 mt122 = (mt122 & !t123).at();
                                                                             }
                                                                         }
-                                                                        if (k & mf).any() {
+                                                                        if mf.any() {
                                                                             let t124 = v19.eq(c::<u32, N>(0));
                                                                             { let mut mt125: C<J<P0, P1>, N> = (mf & t124).at();
-                                                                                if (k & mt125).any() {
+                                                                                if mt125.any() {
                                                                                     res = res.set(mt125, c::<i32, N>(0).cast::<usize>());
                                                                                     let t126 = mt125;
                                                                                     mf = (mf & !t126).at();
@@ -2400,22 +2400,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                                                 }
                                                                             }
                                                                         }
-                                                                        if (k & mf).any() {
+                                                                        if mf.any() {
                                                                             let t127 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(18)).cast::<usize>() * c::<usize, N>(4))));
                                                                             v20 = v20.set(mf, t127);
                                                                             let t128 = v20.eq(v1);
                                                                             { let mut mt129: C<J<P0, P1>, N> = (mf & t128).at();
-                                                                                if (k & mt129).any() {
+                                                                                if mt129.any() {
                                                                                     res = res.set(mt129, (load::<usize, _, _, N>((k & mt129), (v0 + c::<usize, N>(144))) - load::<u32, _, _, N>((k & mt129), (load::<usize, _, _, N>((k & mt129), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(18)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                                                     let t130 = mt129;
                                                                                     mf = (mf & !t130).at();
                                                                                     mt129 = (mt129 & !t130).at();
                                                                                 }
                                                                             }
-                                                                            if (k & mf).any() {
+                                                                            if mf.any() {
                                                                                 let t131 = v20.eq(c::<u32, N>(0));
                                                                                 { let mut mt132: C<J<P0, P1>, N> = (mf & t131).at();
-                                                                                    if (k & mt132).any() {
+                                                                                    if mt132.any() {
                                                                                         res = res.set(mt132, c::<i32, N>(0).cast::<usize>());
                                                                                         let t133 = mt132;
                                                                                         mf = (mf & !t133).at();
@@ -2423,22 +2423,22 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                                                     }
                                                                                 }
                                                                             }
-                                                                            if (k & mf).any() {
+                                                                            if mf.any() {
                                                                                 let t134 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(160))) + ((c::<u32, N>(2) * c::<u32, N>(19)).cast::<usize>() * c::<usize, N>(4))));
                                                                                 v21 = v21.set(mf, t134);
                                                                                 let t135 = v21.eq(v1);
                                                                                 { let mut mt136: C<J<P0, P1>, N> = (mf & t135).at();
-                                                                                    if (k & mt136).any() {
+                                                                                    if mt136.any() {
                                                                                         res = res.set(mt136, (load::<usize, _, _, N>((k & mt136), (v0 + c::<usize, N>(152))) - load::<u32, _, _, N>((k & mt136), (load::<usize, _, _, N>((k & mt136), (v0 + c::<usize, N>(160))) + (((c::<u32, N>(2) * c::<u32, N>(19)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                                                                         let t137 = mt136;
                                                                                         mf = (mf & !t137).at();
                                                                                         mt136 = (mt136 & !t137).at();
                                                                                     }
                                                                                 }
-                                                                                if (k & mf).any() {
+                                                                                if mf.any() {
                                                                                     let t138 = v21.eq(c::<u32, N>(0));
                                                                                     { let mut mt139: C<J<P0, P1>, N> = (mf & t138).at();
-                                                                                        if (k & mt139).any() {
+                                                                                        if mt139.any() {
                                                                                             res = res.set(mt139, c::<i32, N>(0).cast::<usize>());
                                                                                             let t140 = mt139;
                                                                                             mf = (mf & !t140).at();
@@ -2446,7 +2446,7 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
                                                                                         }
                                                                                     }
                                                                                 }
-                                                                                if (k & mf).any() {
+                                                                                if mf.any() {
                                                                                     res = res.set(mf, c::<i32, N>(0).cast::<usize>());
                                                                                     let t141 = mf;
                                                                                     mf = (mf & !t141).at();
@@ -2474,35 +2474,35 @@ pub unsafe fn ukl_block_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<
 }
 
 /// `ukl_block8_in` (ukl/blocks.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<usize, J<P0, P1>, N> {
     let mut mf: C<J<P0, P1>, N> = every::<N>().at();
     let mut res: V<usize, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<usize, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
-    let mut v2: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v3: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v4: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v5: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v6: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v7: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v8: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
-    let mut v9: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
+    let mut v2: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v3: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v5: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v6: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v7: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v8: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
     let t1 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(64))) + ((c::<u32, N>(2) * c::<u32, N>(0)).cast::<usize>() * c::<usize, N>(4))));
     v2 = v2.set(mf, t1);
     let t2 = v2.eq(v1);
     { let mut mt3: C<J<P0, P1>, N> = (mf & t2).at();
-        if (k & mt3).any() {
+        if mt3.any() {
             res = res.set(mt3, (load::<usize, _, _, N>((k & mt3), v0) - load::<u32, _, _, N>((k & mt3), (load::<usize, _, _, N>((k & mt3), (v0 + c::<usize, N>(64))) + (((c::<u32, N>(2) * c::<u32, N>(0)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
             let t4 = mt3;
             mf = (mf & !t4).at();
             mt3 = (mt3 & !t4).at();
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t5 = v2.eq(c::<u32, N>(0));
         { let mut mt6: C<J<P0, P1>, N> = (mf & t5).at();
-            if (k & mt6).any() {
+            if mt6.any() {
                 res = res.set(mt6, c::<i32, N>(0).cast::<usize>());
                 let t7 = mt6;
                 mf = (mf & !t7).at();
@@ -2510,22 +2510,22 @@ pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
             }
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t8 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(64))) + ((c::<u32, N>(2) * c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4))));
         v3 = v3.set(mf, t8);
         let t9 = v3.eq(v1);
         { let mut mt10: C<J<P0, P1>, N> = (mf & t9).at();
-            if (k & mt10).any() {
+            if mt10.any() {
                 res = res.set(mt10, (load::<usize, _, _, N>((k & mt10), (v0 + c::<usize, N>(8))) - load::<u32, _, _, N>((k & mt10), (load::<usize, _, _, N>((k & mt10), (v0 + c::<usize, N>(64))) + (((c::<u32, N>(2) * c::<u32, N>(1)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                 let t11 = mt10;
                 mf = (mf & !t11).at();
                 mt10 = (mt10 & !t11).at();
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             let t12 = v3.eq(c::<u32, N>(0));
             { let mut mt13: C<J<P0, P1>, N> = (mf & t12).at();
-                if (k & mt13).any() {
+                if mt13.any() {
                     res = res.set(mt13, c::<i32, N>(0).cast::<usize>());
                     let t14 = mt13;
                     mf = (mf & !t14).at();
@@ -2533,22 +2533,22 @@ pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
                 }
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             let t15 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(64))) + ((c::<u32, N>(2) * c::<u32, N>(2)).cast::<usize>() * c::<usize, N>(4))));
             v4 = v4.set(mf, t15);
             let t16 = v4.eq(v1);
             { let mut mt17: C<J<P0, P1>, N> = (mf & t16).at();
-                if (k & mt17).any() {
+                if mt17.any() {
                     res = res.set(mt17, (load::<usize, _, _, N>((k & mt17), (v0 + c::<usize, N>(16))) - load::<u32, _, _, N>((k & mt17), (load::<usize, _, _, N>((k & mt17), (v0 + c::<usize, N>(64))) + (((c::<u32, N>(2) * c::<u32, N>(2)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                     let t18 = mt17;
                     mf = (mf & !t18).at();
                     mt17 = (mt17 & !t18).at();
                 }
             }
-            if (k & mf).any() {
+            if mf.any() {
                 let t19 = v4.eq(c::<u32, N>(0));
                 { let mut mt20: C<J<P0, P1>, N> = (mf & t19).at();
-                    if (k & mt20).any() {
+                    if mt20.any() {
                         res = res.set(mt20, c::<i32, N>(0).cast::<usize>());
                         let t21 = mt20;
                         mf = (mf & !t21).at();
@@ -2556,22 +2556,22 @@ pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
                     }
                 }
             }
-            if (k & mf).any() {
+            if mf.any() {
                 let t22 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(64))) + ((c::<u32, N>(2) * c::<u32, N>(3)).cast::<usize>() * c::<usize, N>(4))));
                 v5 = v5.set(mf, t22);
                 let t23 = v5.eq(v1);
                 { let mut mt24: C<J<P0, P1>, N> = (mf & t23).at();
-                    if (k & mt24).any() {
+                    if mt24.any() {
                         res = res.set(mt24, (load::<usize, _, _, N>((k & mt24), (v0 + c::<usize, N>(24))) - load::<u32, _, _, N>((k & mt24), (load::<usize, _, _, N>((k & mt24), (v0 + c::<usize, N>(64))) + (((c::<u32, N>(2) * c::<u32, N>(3)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                         let t25 = mt24;
                         mf = (mf & !t25).at();
                         mt24 = (mt24 & !t25).at();
                     }
                 }
-                if (k & mf).any() {
+                if mf.any() {
                     let t26 = v5.eq(c::<u32, N>(0));
                     { let mut mt27: C<J<P0, P1>, N> = (mf & t26).at();
-                        if (k & mt27).any() {
+                        if mt27.any() {
                             res = res.set(mt27, c::<i32, N>(0).cast::<usize>());
                             let t28 = mt27;
                             mf = (mf & !t28).at();
@@ -2579,22 +2579,22 @@ pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
                         }
                     }
                 }
-                if (k & mf).any() {
+                if mf.any() {
                     let t29 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(64))) + ((c::<u32, N>(2) * c::<u32, N>(4)).cast::<usize>() * c::<usize, N>(4))));
                     v6 = v6.set(mf, t29);
                     let t30 = v6.eq(v1);
                     { let mut mt31: C<J<P0, P1>, N> = (mf & t30).at();
-                        if (k & mt31).any() {
+                        if mt31.any() {
                             res = res.set(mt31, (load::<usize, _, _, N>((k & mt31), (v0 + c::<usize, N>(32))) - load::<u32, _, _, N>((k & mt31), (load::<usize, _, _, N>((k & mt31), (v0 + c::<usize, N>(64))) + (((c::<u32, N>(2) * c::<u32, N>(4)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                             let t32 = mt31;
                             mf = (mf & !t32).at();
                             mt31 = (mt31 & !t32).at();
                         }
                     }
-                    if (k & mf).any() {
+                    if mf.any() {
                         let t33 = v6.eq(c::<u32, N>(0));
                         { let mut mt34: C<J<P0, P1>, N> = (mf & t33).at();
-                            if (k & mt34).any() {
+                            if mt34.any() {
                                 res = res.set(mt34, c::<i32, N>(0).cast::<usize>());
                                 let t35 = mt34;
                                 mf = (mf & !t35).at();
@@ -2602,22 +2602,22 @@ pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
                             }
                         }
                     }
-                    if (k & mf).any() {
+                    if mf.any() {
                         let t36 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(64))) + ((c::<u32, N>(2) * c::<u32, N>(5)).cast::<usize>() * c::<usize, N>(4))));
                         v7 = v7.set(mf, t36);
                         let t37 = v7.eq(v1);
                         { let mut mt38: C<J<P0, P1>, N> = (mf & t37).at();
-                            if (k & mt38).any() {
+                            if mt38.any() {
                                 res = res.set(mt38, (load::<usize, _, _, N>((k & mt38), (v0 + c::<usize, N>(40))) - load::<u32, _, _, N>((k & mt38), (load::<usize, _, _, N>((k & mt38), (v0 + c::<usize, N>(64))) + (((c::<u32, N>(2) * c::<u32, N>(5)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                 let t39 = mt38;
                                 mf = (mf & !t39).at();
                                 mt38 = (mt38 & !t39).at();
                             }
                         }
-                        if (k & mf).any() {
+                        if mf.any() {
                             let t40 = v7.eq(c::<u32, N>(0));
                             { let mut mt41: C<J<P0, P1>, N> = (mf & t40).at();
-                                if (k & mt41).any() {
+                                if mt41.any() {
                                     res = res.set(mt41, c::<i32, N>(0).cast::<usize>());
                                     let t42 = mt41;
                                     mf = (mf & !t42).at();
@@ -2625,22 +2625,22 @@ pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
                                 }
                             }
                         }
-                        if (k & mf).any() {
+                        if mf.any() {
                             let t43 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(64))) + ((c::<u32, N>(2) * c::<u32, N>(6)).cast::<usize>() * c::<usize, N>(4))));
                             v8 = v8.set(mf, t43);
                             let t44 = v8.eq(v1);
                             { let mut mt45: C<J<P0, P1>, N> = (mf & t44).at();
-                                if (k & mt45).any() {
+                                if mt45.any() {
                                     res = res.set(mt45, (load::<usize, _, _, N>((k & mt45), (v0 + c::<usize, N>(48))) - load::<u32, _, _, N>((k & mt45), (load::<usize, _, _, N>((k & mt45), (v0 + c::<usize, N>(64))) + (((c::<u32, N>(2) * c::<u32, N>(6)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                     let t46 = mt45;
                                     mf = (mf & !t46).at();
                                     mt45 = (mt45 & !t46).at();
                                 }
                             }
-                            if (k & mf).any() {
+                            if mf.any() {
                                 let t47 = v8.eq(c::<u32, N>(0));
                                 { let mut mt48: C<J<P0, P1>, N> = (mf & t47).at();
-                                    if (k & mt48).any() {
+                                    if mt48.any() {
                                         res = res.set(mt48, c::<i32, N>(0).cast::<usize>());
                                         let t49 = mt48;
                                         mf = (mf & !t49).at();
@@ -2648,22 +2648,22 @@ pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
                                     }
                                 }
                             }
-                            if (k & mf).any() {
+                            if mf.any() {
                                 let t50 = load::<u32, _, _, N>((k & mf), (load::<usize, _, _, N>((k & mf), (v0 + c::<usize, N>(64))) + ((c::<u32, N>(2) * c::<u32, N>(7)).cast::<usize>() * c::<usize, N>(4))));
                                 v9 = v9.set(mf, t50);
                                 let t51 = v9.eq(v1);
                                 { let mut mt52: C<J<P0, P1>, N> = (mf & t51).at();
-                                    if (k & mt52).any() {
+                                    if mt52.any() {
                                         res = res.set(mt52, (load::<usize, _, _, N>((k & mt52), (v0 + c::<usize, N>(56))) - load::<u32, _, _, N>((k & mt52), (load::<usize, _, _, N>((k & mt52), (v0 + c::<usize, N>(64))) + (((c::<u32, N>(2) * c::<u32, N>(7)) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<usize>()));
                                         let t53 = mt52;
                                         mf = (mf & !t53).at();
                                         mt52 = (mt52 & !t53).at();
                                     }
                                 }
-                                if (k & mf).any() {
+                                if mf.any() {
                                     let t54 = v9.eq(c::<u32, N>(0));
                                     { let mut mt55: C<J<P0, P1>, N> = (mf & t54).at();
-                                        if (k & mt55).any() {
+                                        if mt55.any() {
                                             res = res.set(mt55, c::<i32, N>(0).cast::<usize>());
                                             let t56 = mt55;
                                             mf = (mf & !t56).at();
@@ -2671,7 +2671,7 @@ pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
                                         }
                                     }
                                 }
-                                if (k & mf).any() {
+                                if mf.any() {
                                     res = res.set(mf, c::<i32, N>(0).cast::<usize>());
                                     let t57 = mf;
                                     mf = (mf & !t57).at();
@@ -2687,7 +2687,7 @@ pub unsafe fn ukl_block8_in<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
 }
 
 /// `ukl_chain_set` (ukl/chain.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_chain_set<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) {
     let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
@@ -2698,7 +2698,7 @@ pub unsafe fn ukl_chain_set<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C
 }
 
 /// `ukl_scan_first` (ukl/scan.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_scan_first<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u64, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u64, N>(Default::default()));
@@ -2712,9 +2712,9 @@ pub unsafe fn ukl_scan_first<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N:
 }
 
 /// `ukl_compact_one` (ukl/compact.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_compact_one<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>) {
-    let mut mf: C<J<P1, P3>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<usize, P1, N> = a1.at();
     let mut v2: V<usize, P2, N> = a2.at();
@@ -2724,7 +2724,7 @@ pub unsafe fn ukl_compact_one<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
     v4 = v4.set(mf, t1);
     let t2 = load::<u32, _, _, N>((k & mf), (v1 + ((v3 + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).ne(v4);
     { let mut mt3: C<J<P1, P3>, N> = (mf & t2).at();
-        if (k & mt3).any() {
+        if mt3.any() {
             let t4 = load::<u32, _, _, N>((k & mt3), (v0 + (v3.cast::<usize>() * c::<usize, N>(4))));
             store((k & mt3), (v2 + (v4.cast::<usize>() * c::<usize, N>(4))), t4);
         }
@@ -2732,7 +2732,7 @@ pub unsafe fn ukl_compact_one<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
 }
 
 /// `ukl_dot4_i8_ref` (ukl/dot.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_dot4_i8_ref<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<i32, P2, N>) -> V<i32, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<i32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<i32, N>(Default::default()));
@@ -2749,7 +2749,7 @@ pub unsafe fn ukl_dot4_i8_ref<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
         loop {
             mt3 = (mt3 & v4.lt(c::<u32, N>(32))).at();
             if !(k & mt3).any() { break; }
-            { let mut mt5: C<U, N> = mt3;
+            { let mut mt5: C<U, N> = mt3.at();
                 let t6 = v3;
                 v3 = v3.set(mt5, (v3 + ((v0 >> v4).cast::<u8>().cast::<i8>().cast::<i32>() * (v1 >> v4).cast::<u8>().cast::<i8>().cast::<i32>()).cast::<u32>()));
             }
@@ -2764,7 +2764,7 @@ pub unsafe fn ukl_dot4_i8_ref<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
 }
 
 /// `ukl_dot4_u8_ref` (ukl/dot.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_dot4_u8_ref<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
@@ -2778,7 +2778,7 @@ pub unsafe fn ukl_dot4_u8_ref<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
         loop {
             mt2 = (mt2 & v3.lt(c::<u32, N>(32))).at();
             if !(k & mt2).any() { break; }
-            { let mut mt4: C<U, N> = mt2;
+            { let mut mt4: C<U, N> = mt2.at();
                 let t5 = v2;
                 v2 = v2.set(mt4, (v2 + (((v0 >> v3) & c::<u32, N>(255)) * ((v1 >> v3) & c::<u32, N>(255)))));
             }
@@ -2793,7 +2793,7 @@ pub unsafe fn ukl_dot4_u8_ref<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
 }
 
 /// `ukl_dot4_i8` (ukl/dot.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_dot4_i8<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<i32, P2, N>) -> V<i32, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<i32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<i32, N>(Default::default()));
@@ -2808,7 +2808,7 @@ pub unsafe fn ukl_dot4_i8<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: us
 }
 
 /// `ukl_dot4_u8` (ukl/dot.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_dot4_u8<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
@@ -2823,7 +2823,7 @@ pub unsafe fn ukl_dot4_u8<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: us
 }
 
 /// `ukl_hash_u32` (ukl/dot.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_hash_u32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -2845,7 +2845,7 @@ pub unsafe fn ukl_hash_u32<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: 
 }
 
 /// `ukl_hash_insert` (ukl/hash.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_hash_insert<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, L, N> {
     let mut mf: C<L, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
@@ -2864,13 +2864,13 @@ pub unsafe fn ukl_hash_insert<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
         loop {
             mt4 = (mt4 & v4.le(v1)).at();
             if !(k & mt4).any() { break; }
-            { let mut mt6: C<L, N> = mt4;
+            { let mut mt6: C<L, N> = mt4.at();
                 let t7 = ukl_atomic_load((k & mt6), (v0 + (v3.cast::<usize>() * c::<usize, N>(4))));
                 let t8 = t7;
                 v5 = v5.set(mt6, t8);
                 let t9 = v5.eq(c::<u32, N>(4294967295));
                 { let mut mt10: C<L, N> = (mt6 & t9).at();
-                    if (k & mt10).any() {
+                    if mt10.any() {
                         let t11 = ukl_atomic_cas((k & mt10), (v0 + (v3.cast::<usize>() * c::<usize, N>(4))), c::<u32, N>(4294967295), v2);
                         let t12 = t11;
                         v5 = v5.set(mt10, t12);
@@ -2879,7 +2879,7 @@ pub unsafe fn ukl_hash_insert<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
                 let t13 = v5.eq(c::<u32, N>(4294967295));
                 let t14 = (t13 | v5.eq(v2));
                 { let mut mt15: C<L, N> = (mt6 & t14).at();
-                    if (k & mt15).any() {
+                    if mt15.any() {
                         res = res.set(mt15, v3);
                         let t16 = mt15;
                         mf = (mf & !t16).at();
@@ -2888,7 +2888,7 @@ pub unsafe fn ukl_hash_insert<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
                         mt15 = (mt15 & !t16).at();
                     }
                 }
-                if (k & mt6).any() {
+                if mt6.any() {
                     let t17 = ((v3 + c::<u32, N>(1)) & v1);
                     v3 = v3.set(mt6, t17);
                 }
@@ -2897,7 +2897,7 @@ pub unsafe fn ukl_hash_insert<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
             v4 = v4.set(mt4, (v4 + c::<u32, N>(1)));
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         res = res.set(mf, c::<u32, N>(4294967295));
         let t19 = mf;
         mf = (mf & !t19).at();
@@ -2906,7 +2906,7 @@ pub unsafe fn ukl_hash_insert<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N
 }
 
 /// `ukl_hash_find` (ukl/hash.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_hash_find<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
     let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
@@ -2925,12 +2925,12 @@ pub unsafe fn ukl_hash_find<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
         loop {
             mt4 = (mt4 & v4.le(v1)).at();
             if !(k & mt4).any() { break; }
-            { let mut mt6: C<J<P0, J<P1, P2>>, N> = mt4;
+            { let mut mt6: C<J<P0, J<P1, P2>>, N> = mt4.at();
                 let t7 = load::<u32, _, _, N>((k & mt6), (v0 + (v3.cast::<usize>() * c::<usize, N>(4))));
                 v5 = v5.set(mt6, t7);
                 let t8 = v5.eq(v2);
                 { let mut mt9: C<J<P0, J<P1, P2>>, N> = (mt6 & t8).at();
-                    if (k & mt9).any() {
+                    if mt9.any() {
                         res = res.set(mt9, v3);
                         let t10 = mt9;
                         mf = (mf & !t10).at();
@@ -2939,10 +2939,10 @@ pub unsafe fn ukl_hash_find<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
                         mt9 = (mt9 & !t10).at();
                     }
                 }
-                if (k & mt6).any() {
+                if mt6.any() {
                     let t11 = v5.eq(c::<u32, N>(4294967295));
                     { let mut mt12: C<J<P0, J<P1, P2>>, N> = (mt6 & t11).at();
-                        if (k & mt12).any() {
+                        if mt12.any() {
                             res = res.set(mt12, c::<u32, N>(4294967295));
                             let t13 = mt12;
                             mf = (mf & !t13).at();
@@ -2951,7 +2951,7 @@ pub unsafe fn ukl_hash_find<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
                             mt12 = (mt12 & !t13).at();
                         }
                     }
-                    if (k & mt6).any() {
+                    if mt6.any() {
                         let t14 = ((v3 + c::<u32, N>(1)) & v1);
                         v3 = v3.set(mt6, t14);
                     }
@@ -2961,7 +2961,7 @@ pub unsafe fn ukl_hash_find<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
             v4 = v4.set(mt4, (v4 + c::<u32, N>(1)));
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         res = res.set(mf, c::<u32, N>(4294967295));
         let t16 = mf;
         mf = (mf & !t16).at();
@@ -2970,9 +2970,9 @@ pub unsafe fn ukl_hash_find<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
 }
 
 /// `ukl_tg_fill` (ukl/hash.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_tg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>) {
-    let mut mf: C<J<P1, J<P3, P4>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
@@ -2985,7 +2985,7 @@ pub unsafe fn ukl_tg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
         loop {
             mt2 = (mt2 & v5.lt(v1)).at();
             if !(k & mt2).any() { break; }
-            { let mut mt4: C<J<P1, J<P3, P4>>, N> = mt2;
+            { let mut mt4: C<J<P1, J<P3, P4>>, N> = mt2.at();
                 let t5 = v2;
                 store((k & mt4), (v0 + (v5.cast::<usize>() * c::<usize, N>(4))), t5);
             }
@@ -2996,10 +2996,10 @@ pub unsafe fn ukl_tg_fill<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
 }
 
 /// `ukl_tg_count_window_u16` (ukl/histogram.h).
-#[inline(always)]
-pub unsafe fn ukl_tg_count_window_u16<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, P6: Shape, P7: Shape, P8: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>, a6: V<u32, P6, N>, a7: V<u32, P7, N>, a8: V<u32, P8, N>) -> C<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> {
-    let mut mf: C<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> = every::<N>().at();
-    let mut res: C<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> = C(<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>> as Shape>::cone::<N>(false));
+#[inline]
+pub unsafe fn ukl_tg_count_window_u16<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, P6: Shape, P7: Shape, P8: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>, a6: V<u32, P6, N>, a7: V<u32, P7, N>, a8: V<u32, P8, N>) -> C<J<P1, J<P2, J<P3, J<P6, J<P7, P8>>>>>, N> {
+    let mut mf: C<U, N> = every::<N>().at();
+    let mut res: C<J<P1, J<P2, J<P3, J<P6, J<P7, P8>>>>>, N> = C(<J<P1, J<P2, J<P3, J<P6, J<P7, P8>>>>> as Shape>::cone::<N>(false));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<usize, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
@@ -3009,26 +3009,26 @@ pub unsafe fn ukl_tg_count_window_u16<K: Shape, P0: Shape, P1: Shape, P2: Shape,
     let mut v6: V<u32, P6, N> = a6.at();
     let mut v7: V<u32, P7, N> = a7.at();
     let mut v8: V<u32, P8, N> = a8.at();
-    let mut v9: C<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> = C(<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>> as Shape>::cone::<N>(false));
-    let mut v10: V<u32, J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> = V(<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v11: V<u32, J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> = V(<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v12: V<u32, J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> = V(<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v9: C<J<P1, J<P2, J<P3, J<P6, J<P7, P8>>>>>, N> = C(<J<P1, J<P2, J<P3, J<P6, J<P7, P8>>>>> as Shape>::cone::<N>(false));
+    let mut v10: V<u32, J<P2, J<P3, J<P7, P8>>>, N> = V(<J<P2, J<P3, J<P7, P8>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v11: V<u32, J<P1, J<P2, J<P3, J<P7, P8>>>>, N> = V(<J<P1, J<P2, J<P3, J<P7, P8>>>> as Shape>::one::<u32, N>(Default::default()));
+    let mut v12: V<u32, J<P1, J<P2, J<P3, J<P4, J<P7, P8>>>>>, N> = V(<J<P1, J<P2, J<P3, J<P4, J<P7, P8>>>>> as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<i32, N>(0).nz();
     v9 = v9.set(mf, t1);
     let t2 = (v2 + v7);
     v10 = v10.set(mf, t2);
-    { let mut mt3: C<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> = mf.at();
+    { let mut mt3: C<J<P2, J<P3, J<P7, P8>>>, N> = mf.at();
         loop {
             mt3 = (mt3 & v10.lt(v3)).at();
             if !(k & mt3).any() { break; }
-            { let mut mt5: C<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> = mt3;
+            { let mut mt5: C<J<P2, J<P3, J<P7, P8>>>, N> = mt3.at();
                 let t6 = load::<u16, _, _, N>((k & mt5), (v1 + (v10.cast::<usize>() * c::<usize, N>(2)))).cast::<u32>();
                 v11 = v11.set(mt5, t6);
                 let t7 = (v11 - v4);
                 v12 = v12.set(mt5, t7);
                 let t8 = v12.lt(v5);
-                { let mut mt9: C<J<P1, J<P2, J<P3, J<P4, J<P5, J<P6, J<P7, P8>>>>>>>, N> = (mt5 & t8).at();
-                    if (k & mt9).any() {
+                { let mut mt9: C<J<P1, J<P2, J<P3, J<P4, J<P5, J<P7, P8>>>>>>, N> = (mt5 & t8).at();
+                    if mt9.any() {
                         let t10 = ukl_atomic_add_local((k & mt9), (v0 + (v12.cast::<usize>() * c::<usize, N>(4))), c::<u32, N>(1));
                     }
                 }
@@ -3047,9 +3047,9 @@ pub unsafe fn ukl_tg_count_window_u16<K: Shape, P0: Shape, P1: Shape, P2: Shape,
 }
 
 /// `ukl_sg_copy_out` (ukl/lz4.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sg_copy_out<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<usize, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>) {
-    let mut mf: C<J<P3, P4>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
     let mut v2: V<usize, P2, N> = a2.at();
@@ -3062,7 +3062,7 @@ pub unsafe fn ukl_sg_copy_out<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
         loop {
             mt2 = (mt2 & v5.lt(v3)).at();
             if !(k & mt2).any() { break; }
-            { let mut mt4: C<J<P3, P4>, N> = mt2;
+            { let mut mt4: C<J<P3, P4>, N> = mt2.at();
                 let t5 = load::<u8, _, _, N>((k & mt4), (v2 + v5.cast::<usize>()));
                 store((k & mt4), (v0 + (v1 + v5).cast::<usize>()), t5);
             }
@@ -3073,7 +3073,7 @@ pub unsafe fn ukl_sg_copy_out<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
 }
 
 /// `ukl_lz4e_hash` (ukl/lz4_encode.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_lz4e_hash<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -3085,7 +3085,7 @@ pub unsafe fn ukl_lz4e_hash<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
 }
 
 /// `ukl_lz4e_highest` (ukl/lz4_encode.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_lz4e_highest<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -3098,9 +3098,9 @@ pub unsafe fn ukl_lz4e_highest<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, 
 }
 
 /// `ukl_lz4e_length` (ukl/lz4_encode.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_lz4e_length<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: C<P3, N>, a4: V<u32, P4, N>) -> V<u32, J<P1, P2>, N> {
-    let mut mf: C<J<P2, J<P3, P4>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -3112,15 +3112,15 @@ pub unsafe fn ukl_lz4e_length<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
     let t1 = (v2 / c::<u32, N>(255));
     v5 = v5.set(mf, t1);
     let t2 = v3;
-    { let mut mt3: C<J<P2, J<P3, P4>>, N> = (mf & t2).at();
-        if (k & mt3).any() {
+    { let mut mt3: C<P3, N> = (mf & t2).at();
+        if mt3.any() {
             let t4 = v4;
             v6 = v6.set(mt3, t4);
             { let mut mt5: C<J<P2, J<P3, P4>>, N> = mt3.at();
                 loop {
                     mt5 = (mt5 & v6.lt(v5)).at();
                     if !(k & mt5).any() { break; }
-                    { let mut mt7: C<J<P2, J<P3, P4>>, N> = mt5;
+                    { let mut mt7: C<J<P2, J<P3, P4>>, N> = mt5.at();
                         let t8 = c::<u32, N>(255).cast::<u8>();
                         store((k & mt7), (v0 + (v1 + v6).cast::<usize>()), t8);
                     }
@@ -3129,8 +3129,8 @@ pub unsafe fn ukl_lz4e_length<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
                 }
             }
             let t10 = v4.eq(c::<u32, N>(0));
-            { let mut mt11: C<J<P2, J<P3, P4>>, N> = (mt3 & t10).at();
-                if (k & mt11).any() {
+            { let mut mt11: C<J<P3, P4>, N> = (mt3 & t10).at();
+                if mt11.any() {
                     let t12 = (v2 % c::<u32, N>(255)).cast::<u8>();
                     store((k & mt11), (v0 + (v1 + v5).cast::<usize>()), t12);
                 }
@@ -3144,7 +3144,7 @@ pub unsafe fn ukl_lz4e_length<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
 }
 
 /// `ukl_mma_owner` (ukl/matrix.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mma_owner<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -3156,24 +3156,24 @@ pub unsafe fn ukl_mma_owner<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
 }
 
 /// `ukl_mma_word_` (ukl/matrix.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_mma_word_<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<J<P1, P2>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
     let mut v3: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
-    let mut v4: V<u32, J<P1, P2>, N> = V(<J<P1, P2> as Shape>::one::<u32, N>(Default::default()));
+    let mut v4: V<u32, P1, N> = V(<P1 as Shape>::one::<u32, N>(Default::default()));
     let t1 = load::<u32, _, _, N>((k & mf), (v0 + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4))));
     v3 = v3.set(mf, t1);
     let t2 = c::<u32, N>(1);
     v4 = v4.set(mf, t2);
-    { let mut mt3: C<J<P1, P2>, N> = mf.at();
+    { let mut mt3: C<P1, N> = mf.at();
         loop {
             mt3 = (mt3 & v4.lt(v1)).at();
             if !(k & mt3).any() { break; }
-            { let mut mt5: C<J<P1, P2>, N> = mt3;
+            { let mut mt5: C<P1, N> = mt3.at();
                 let t6 = v4.eq(v2);
                 let t7 = select(t6, load::<u32, _, _, N>(((k & mt5) & t6), (v0 + (v4.cast::<usize>() * c::<usize, N>(4)))), v3);
                 v3 = v3.set(mt5, t7);
@@ -3189,7 +3189,7 @@ pub unsafe fn ukl_mma_word_<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
 }
 
 /// `ukl_ph_fail` (ukl/phases_run.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ph_fail<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) {
     let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
@@ -3198,7 +3198,7 @@ pub unsafe fn ukl_ph_fail<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K
 }
 
 /// `ukl_ph_meet` (ukl/phases_run.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ph_meet<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> C<L, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: C<L, N> = C(<L as Shape>::cone::<N>(false));
@@ -3221,9 +3221,9 @@ pub unsafe fn ukl_ph_meet<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: us
 }
 
 /// `ukl_ph_copy` (ukl/phases_run.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ph_copy<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>) {
-    let mut mf: C<P2, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<usize, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
@@ -3234,7 +3234,7 @@ pub unsafe fn ukl_ph_copy<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: us
         loop {
             mt2 = (mt2 & v3.lt(v2)).at();
             if !(k & mt2).any() { break; }
-            { let mut mt4: C<P2, N> = mt2;
+            { let mut mt4: C<P2, N> = mt2.at();
                 let t5 = load::<u32, _, _, N>((k & mt4), (v0 + (v3.cast::<usize>() * c::<usize, N>(4))));
                 store((k & mt4), (v1 + (v3.cast::<usize>() * c::<usize, N>(4))), t5);
             }
@@ -3245,9 +3245,9 @@ pub unsafe fn ukl_ph_copy<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: us
 }
 
 /// `ukl_ph_levels` (ukl/phases_run.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_ph_levels<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u32, P0, N> {
-    let mut mf: C<P0, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u32, P0, N> = V(<P0 as Shape>::one::<u32, N>(Default::default()));
@@ -3261,7 +3261,7 @@ pub unsafe fn ukl_ph_levels<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
             let t5 = v1.lt(c::<u32, N>(40));
             mt3 = (mt3 & (t5 & v2.gt(c::<u32, N>(1)))).at();
             if !(k & mt3).any() { break; }
-            { let mut mt6: C<P0, N> = mt3;
+            { let mut mt6: C<P0, N> = mt3.at();
                 let t7 = ((v2 + c::<u32, N>(1)) >> c::<i32, N>(1).cast::<u32>());
                 v2 = v2.set(mt6, t7);
             }
@@ -3276,7 +3276,7 @@ pub unsafe fn ukl_ph_levels<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
 }
 
 /// `ukl_radix_row` (ukl/radix.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_radix_row<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
@@ -3290,7 +3290,7 @@ pub unsafe fn ukl_radix_row<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
 }
 
 /// `ukl_radix_digit_u32` (ukl/radix.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_radix_digit_u32<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
@@ -3303,9 +3303,9 @@ pub unsafe fn ukl_radix_digit_u32<K: Shape, P0: Shape, P1: Shape, const N: usize
 }
 
 /// `ukl_scan_run` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_scan_run<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<usize, P3, N>, a4: V<usize, P4, N>) {
-    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
     let mut v2: V<u32, P2, N> = a2.at();
@@ -3326,23 +3326,23 @@ pub unsafe fn ukl_scan_run<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
 }
 
 /// `ukl_scans_small` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_scans_small<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> C<J<P0, P1>, N> {
-    let mut mf: C<J<P0, P1>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: C<J<P0, P1>, N> = C(<J<P0, P1> as Shape>::cone::<N>(false));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
     let mut v2: C<J<P0, P1>, N> = C(<J<P0, P1> as Shape>::cone::<N>(false));
-    let mut v3: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
+    let mut v3: V<u32, P1, N> = V(<P1 as Shape>::one::<u32, N>(Default::default()));
     let t1 = c::<i32, N>(1).nz();
     v2 = v2.set(mf, t1);
     let t2 = c::<u32, N>(0);
     v3 = v3.set(mf, t2);
-    { let mut mt3: C<J<P0, P1>, N> = mf.at();
+    { let mut mt3: C<P1, N> = mf.at();
         loop {
             mt3 = (mt3 & v3.lt(v1)).at();
             if !(k & mt3).any() { break; }
-            { let mut mt5: C<J<P0, P1>, N> = mt3;
+            { let mut mt5: C<P1, N> = mt3.at();
                 let t6 = v2;
                 let t7 = (t6 & load::<u32, _, _, N>(((k & mt5) & t6), (v0 + (v3.cast::<usize>() * c::<usize, N>(32)))).le(c::<u32, N>(4096)));
                 v2 = v2.set(mt5, t7);
@@ -3358,9 +3358,9 @@ pub unsafe fn ukl_scans_small<K: Shape, P0: Shape, P1: Shape, const N: usize>(k:
 }
 
 /// `ukl_seg_op` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_seg_op<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -3374,9 +3374,9 @@ pub unsafe fn ukl_seg_op<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usi
 }
 
 /// `ukl_seg_join` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_seg_join<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>) -> V<u32, J<P0, J<P1, J<P2, P3>>>, N> {
-    let mut mf: C<P2, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, J<P2, P3>>>, N> = V(<J<P0, J<P1, J<P2, P3>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -3391,9 +3391,9 @@ pub unsafe fn ukl_seg_join<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape,
 }
 
 /// `ukl_seg_carry` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_seg_carry<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<usize, P2, N>) {
-    let mut mf: C<P1, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
     let mut v2: V<usize, P2, N> = a2.at();
@@ -3412,7 +3412,7 @@ pub unsafe fn ukl_seg_carry<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
         loop {
             mt4 = (mt4 & v5.lt(v1)).at();
             if !(k & mt4).any() { break; }
-            { let mut mt6: C<P1, N> = mt4;
+            { let mut mt6: C<P1, N> = mt4.at();
                 let t7 = load::<u32, _, _, N>((k & mt6), (v2 + ((c::<u32, N>(2) * v5).cast::<usize>() * c::<usize, N>(4))));
                 v6 = v6.set(mt6, t7);
                 let t8 = load::<u32, _, _, N>((k & mt6), (v2 + (((c::<u32, N>(2) * v5) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4))));
@@ -3434,7 +3434,7 @@ pub unsafe fn ukl_seg_carry<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: 
 }
 
 /// `ukl_radix_digit_u64_stage` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_radix_digit_u64_stage<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>, a1: V<u32, P1, N>) -> V<u32, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));
@@ -3447,9 +3447,9 @@ pub unsafe fn ukl_radix_digit_u64_stage<K: Shape, P0: Shape, P1: Shape, const N:
 }
 
 /// `ukl_sort_before` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sort_before<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>) -> C<J<P0, J<P1, J<P2, J<P3, J<P4, P5>>>>>, N> {
-    let mut mf: C<J<P0, J<P1, J<P3, P4>>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: C<J<P0, J<P1, J<P2, J<P3, J<P4, P5>>>>>, N> = C(<J<P0, J<P1, J<P2, J<P3, J<P4, P5>>>>> as Shape>::cone::<N>(false));
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -3468,7 +3468,7 @@ pub unsafe fn ukl_sort_before<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sha
 }
 
 /// `ukl_sort_few` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sort_few<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> C<P0, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: C<P0, N> = C(<P0 as Shape>::cone::<N>(false));
@@ -3480,9 +3480,9 @@ pub unsafe fn ukl_sort_few<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: 
 }
 
 /// `ukl_sort_mask` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sort_mask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>) -> V<u64, P0, N> {
-    let mut mf: C<P0, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, P0, N> = V(<P0 as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let t1 = v0.ge(c::<u32, N>(64));
@@ -3493,9 +3493,9 @@ pub unsafe fn ukl_sort_mask<K: Shape, P0: Shape, const N: usize>(k: C<K, N>, a0:
 }
 
 /// `ukl_sort_varying` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sort_varying<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<usize, P1, N>) -> V<u64, J<P0, P1>, N> {
-    let mut mf: C<P0, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u64, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u64, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<usize, P1, N> = a1.at();
@@ -3512,7 +3512,7 @@ pub unsafe fn ukl_sort_varying<K: Shape, P0: Shape, P1: Shape, const N: usize>(k
         loop {
             mt4 = (mt4 & v4.lt(v0)).at();
             if !(k & mt4).any() { break; }
-            { let mut mt6: C<P0, N> = mt4;
+            { let mut mt6: C<P0, N> = mt4.at();
                 let t7 = v2;
                 v2 = v2.set(mt6, (v2 | ((load::<u32, _, _, N>((k & mt6), (v1 + ((c::<u32, N>(4) * v4).cast::<usize>() * c::<usize, N>(4)))).cast::<u64>() << c::<i32, N>(32).cast::<u64>()) | load::<u32, _, _, N>((k & mt6), (v1 + (((c::<u32, N>(4) * v4) + c::<u32, N>(1)).cast::<usize>() * c::<usize, N>(4)))).cast::<u64>())));
                 let t8 = v3;
@@ -3529,9 +3529,9 @@ pub unsafe fn ukl_sort_varying<K: Shape, P0: Shape, P1: Shape, const N: usize>(k
 }
 
 /// `ukl_sort_next_digit` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_sort_next_digit<K: Shape, P0: Shape, P1: Shape, P2: Shape, const N: usize>(k: C<K, N>, a0: V<u64, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>) -> V<u32, J<P0, J<P1, P2>>, N> {
-    let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, P2>>, N> = V(<J<P0, J<P1, P2>> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u64, P0, N> = a0.at();
     let mut v1: V<u32, J<P0, J<P1, P2>>, N> = a1.at();
@@ -3544,7 +3544,7 @@ pub unsafe fn ukl_sort_next_digit<K: Shape, P0: Shape, P1: Shape, P2: Shape, con
             let t4 = v1.lt(v3);
             mt2 = (mt2 & (t4 & ((v0 >> (c::<u32, N>(8) * v1).cast::<u64>()) & c::<u32, N>(255).cast::<u64>()).eq(c::<u32, N>(0).cast::<u64>()))).at();
             if !(k & mt2).any() { break; }
-            { let mut mt5: C<J<P0, J<P1, P2>>, N> = mt2;
+            { let mut mt5: C<J<P0, J<P1, P2>>, N> = mt2.at();
                 let t6 = v1;
                 v1 = v1.set(mt5, (v1 + c::<u32, N>(1)));
             }
@@ -3557,9 +3557,9 @@ pub unsafe fn ukl_sort_next_digit<K: Shape, P0: Shape, P1: Shape, P2: Shape, con
 }
 
 /// `ukl_w5_byte` (ukl/stages.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_w5_byte<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, P4: Shape, P5: Shape, const N: usize>(k: C<K, N>, a0: V<u32, P0, N>, a1: V<u32, P1, N>, a2: V<u32, P2, N>, a3: V<u32, P3, N>, a4: V<u32, P4, N>, a5: V<u32, P5, N>) -> V<u32, J<P0, J<P1, J<P2, J<P3, J<P4, P5>>>>>, N> {
-    let mut mf: C<P5, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, J<P1, J<P2, J<P3, J<P4, P5>>>>>, N> = V(<J<P0, J<P1, J<P2, J<P3, J<P4, P5>>>>> as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<u32, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -3581,7 +3581,7 @@ pub unsafe fn ukl_w5_byte<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, 
 }
 
 /// `uglycl_kind_item` (ukl/uglycl.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn uglycl_kind_item<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<usize, P1, N>, a2: V<u32, P2, N>, a3: V<usize, P3, N>) -> C<J<P0, J<P1, P2>>, N> {
     let mut mf: C<J<P0, J<P1, P2>>, N> = every::<N>().at();
     let mut res: C<J<P0, J<P1, P2>>, N> = C(<J<P0, J<P1, P2>> as Shape>::cone::<N>(false));
@@ -3591,10 +3591,10 @@ pub unsafe fn uglycl_kind_item<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sh
     let mut v3: V<usize, P3, N> = a3.at();
     let t1 = load::<u32, _, _, N>((k & mf), (v1 + (c::<i32, N>(0).cast::<usize>() * c::<usize, N>(4)))).ne(c::<u32, N>(0));
     { let mut mt2: C<J<P0, J<P1, P2>>, N> = (mf & t1).at();
-        if (k & mt2).any() {
+        if mt2.any() {
             let t3 = v2.ge(load::<u32, _, _, N>((k & mt2), (v1 + (c::<i32, N>(3).cast::<usize>() * c::<usize, N>(4)))));
             { let mut mt4: C<J<P0, J<P1, P2>>, N> = (mt2 & t3).at();
-                if (k & mt4).any() {
+                if mt4.any() {
                     res = res.set(mt4, c::<i32, N>(0).nz());
                     let t5 = mt4;
                     mf = (mf & !t5).at();
@@ -3602,7 +3602,7 @@ pub unsafe fn uglycl_kind_item<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sh
                     mt4 = (mt4 & !t5).at();
                 }
             }
-            if (k & mt2).any() {
+            if mt2.any() {
                 let t6 = load::<u32, _, _, N>((k & mt2), (v0 + ((load::<u32, _, _, N>((k & mt2), (v1 + (c::<i32, N>(2).cast::<usize>() * c::<usize, N>(4)))) + v2).cast::<usize>() * c::<usize, N>(4))));
                 store((k & mt2), v3, t6);
                 res = res.set(mt2, c::<i32, N>(1).nz());
@@ -3612,18 +3612,18 @@ pub unsafe fn uglycl_kind_item<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sh
             }
         }
     }
-    if (k & mf).any() {
+    if mf.any() {
         let t8 = v2.ge(load::<u32, _, _, N>((k & mf), (v1 + (c::<i32, N>(4).cast::<usize>() * c::<usize, N>(4)))));
         let t9 = (t8 | load::<u32, _, _, N>(((k & mf) & !t8), (v0 + (v2.cast::<usize>() * c::<usize, N>(4)))).ne(load::<u32, _, _, N>(((k & mf) & !t8), (v1 + (c::<i32, N>(1).cast::<usize>() * c::<usize, N>(4))))));
         { let mut mt10: C<J<P0, J<P1, P2>>, N> = (mf & t9).at();
-            if (k & mt10).any() {
+            if mt10.any() {
                 res = res.set(mt10, c::<i32, N>(0).nz());
                 let t11 = mt10;
                 mf = (mf & !t11).at();
                 mt10 = (mt10 & !t11).at();
             }
         }
-        if (k & mf).any() {
+        if mf.any() {
             let t12 = v2;
             store((k & mf), v3, t12);
             res = res.set(mf, c::<i32, N>(1).nz());
@@ -3635,9 +3635,9 @@ pub unsafe fn uglycl_kind_item<K: Shape, P0: Shape, P1: Shape, P2: Shape, P3: Sh
 }
 
 /// `uglycl_room_take` (ukl/uglycl.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn uglycl_room_take<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u32, P1, N>) -> V<u32, L, N> {
-    let mut mf: C<L, N> = every::<N>().at();
+    let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, L, N> = V(<L as Shape>::one::<u32, N>(Default::default()));
     let mut v0: V<usize, P0, N> = a0.at();
     let mut v1: V<u32, P1, N> = a1.at();
@@ -3653,7 +3653,7 @@ pub unsafe fn uglycl_room_take<K: Shape, P0: Shape, P1: Shape, const N: usize>(k
 }
 
 /// `ukl_w_width` (ukl/uglycl.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_w_width<K: Shape, const N: usize>(k: C<K, N>) -> V<u32, U, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, U, N> = V(<U as Shape>::one::<u32, N>(Default::default()));
@@ -3664,7 +3664,7 @@ pub unsafe fn ukl_w_width<K: Shape, const N: usize>(k: C<K, N>) -> V<u32, U, N> 
 }
 
 /// `ukl_w_ld8` (ukl/workqueue.h).
-#[inline(always)]
+#[inline]
 pub unsafe fn ukl_w_ld8<K: Shape, P0: Shape, P1: Shape, const N: usize>(k: C<K, N>, a0: V<usize, P0, N>, a1: V<u64, P1, N>) -> V<u32, J<P0, P1>, N> {
     let mut mf: C<U, N> = every::<N>().at();
     let mut res: V<u32, J<P0, P1>, N> = V(<J<P0, P1> as Shape>::one::<u32, N>(Default::default()));

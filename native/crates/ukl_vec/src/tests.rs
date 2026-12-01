@@ -1385,8 +1385,10 @@ fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
             i += 1;
         }
     }
-    // `nearest_jump`'s own, its load of `state[cell]` and its maximum: the gather and the store run in the loop only.
-    assert!(full == 3, "{full} functions of all lanes:\n{rust}");
+    // `nearest_jump`'s own and its load of `state[cell]` (the gather and the store run in the loop only); its maximum,
+    // at one address, is the library's, of all lanes (one atomic of the lanes' largest: `rerail_ukl_lanes::atomic`).
+    assert!(full == 2, "{full} functions of all lanes:\n{rust}");
+    assert!(rust.contains("lib_ukl::ukl_atomic_max(::rerail_ukl_lanes::every::<8>(), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>("), "the maximum not the library's of all lanes at one address:\n{rust}");
     // Its loop's lanes part early, and it says nothing of them: no full rounds, whose test would be a second branch.
     assert!(!rust.contains("// Full rounds"), "full rounds of a loop not said to go on together:\n{rust}");
     // A chunk whose lanes all return runs nothing after.
@@ -1613,8 +1615,9 @@ fn a_lanes_loop_of_few_lanes_ends_as_each_ones_rounds() {
     assert!(!mark.contains("_j: u32 = "), "a loop that stores to memory run a lane at a time:\n{mark}");
 }
 
-/// An atomic add of one value at one address is each running thread's, as in C: one atomic of the value times the
-/// running lanes, and each lane's old value its own (the first plus the value times the running lanes below it).
+/// An atomic add of one value at one address is each running thread's, as in C: the library's `ukl_atomic_add`, at
+/// one address and one value, which is one atomic of the value times the running lanes, each lane's old value its own
+/// (`rerail_ukl_lanes::atomic`, tested there).
 #[test]
 fn a_uniform_atomic_add_is_each_lanes() {
     let text = "#include <ukl/backend.h>\n\
@@ -1625,9 +1628,10 @@ fn a_uniform_atomic_add_is_each_lanes() {
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("take").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}", e.0));
-    assert!(rust.contains(".wrapping_mul(8u32), Relaxed)"), "no add of every lane where all run:\n{rust}");
-    assert!(rust.contains("vmlaq_u32(vdupq_n_u32("), "the lanes' old values are not their own:\n{rust}");
-    assert!(rust.contains("+= ") && rust.contains("& 1; }"), "no count of the running lanes where some run:\n{rust}");
+    let one = "::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>(";
+    assert!(rust.contains(&format!("lib_ukl::ukl_atomic_add(::rerail_ukl_lanes::every::<8>(), {one}")), "no add of every lane at one address where all run:\n{rust}");
+    assert!(rust.contains(&format!("lib_ukl::ukl_atomic_add(::rerail_ukl_lanes::of_mask::<8>(")), "no add of the running lanes where some run:\n{rust}");
+    assert!(rust.contains("::rerail_ukl_lanes::V::<u32, ::rerail_ukl_lanes::U, 8>(3u32)"), "the value not one value:\n{rust}");
 }
 
 /// The label passes' source (`label_passes.uglykl`) as the engine assembles it for a batch of format 16
@@ -1989,44 +1993,14 @@ fn results_through_pointer_parameters_are_rust_of_a_group() {
     }
 }
 
-/// Every library header's functions in one source: the UglyKL library's (`ukl/`) and the engine's reads (`ukl/reads`,
-/// the tape's view, its writers' and lexers' headers), but for the templates a kernel includes with its own defines
-/// (`ukl/body/`, the lexer's runs, the long pass, the preprocessor's), and the 16z reads and the views' reads on them
-/// (a source has one set of tape reads: format 16's here), with the CPU's tape format (16) as the label passes' Rust
-/// has it.
-fn library_source() -> super::Source {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl/lib/ukl");
-    let mut text = format!(
-        "#define UKL_CONSTANT_0 16\n#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n#include <ukl/tape_view.h>\n",
-        std::mem::offset_of!(rerail_clif::view::TapeView, format)
-    );
-    for sub in ["", "reads/"] {
-        let mut hs: Vec<String> = std::fs::read_dir(format!("{dir}/{sub}")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".h")).collect();
-        hs.sort();
-        for h in hs {
-            if !["lex_run.h", "long.h", "pp.h", "tape_z.h", "tape_f16z.h", "view.h"].contains(&h.as_str()) {
-                text += &format!("#include <ukl/{sub}{h}>\n");
-            }
-        }
-    }
-    super::source("/<kernels>/library.uglykl", &text, &[]).unwrap_or_else(|e| panic!("{}", e.0))
-}
-
 /// The libraries' functions as generic Rust, checked in: the UglyKL library's in rerail-ukl-lanes (`lib_ukl`), the
 /// engine's reads in rerail-reads (`lanes`), each written once over its elements, its arguments' shapes and the lanes,
 /// for every kernel's Rust to call.
 #[test]
 fn the_librarys_generic_rust_is_the_checked_in_one() {
-    use super::lib_rs::{Origin, library, origins};
-    let src = library_source();
-    let tape = super::c_tape(&src).unwrap();
-    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
-    let of = origins(&p);
-    let allow = "#![allow(unused_mut, unused_variables, unused_parens, unused_assignments, unsafe_op_in_unsafe_fn, clippy::all)]\n";
-    let generated = |what: &str| format!("// @generated by rerail-ukl-vec (`lib_rs`) from {what}. DO NOT EDIT.\n// UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec the_librarys_generic_rust writes it again.\n{allow}");
-    let ukl = library(&p, |id| of[id as usize] == Origin::Ukl, &format!("{}use crate::*;\n", generated("the UglyKL library's headers")), None);
-    let reads = library(&p, |id| of[id as usize] == Origin::Rerail, &format!("{}use rerail_ukl_lanes::lib_ukl::*;\nuse rerail_ukl_lanes::*;\n", generated("the engine's reads in UglyKL (`ukl/reads`, `ukl/tape_view.h`, ..)")), Some(&ukl));
-    for (lib, at) in [(&ukl, concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_lanes/src/lib_ukl.rs")), (&reads, concat!(env!("CARGO_MANIFEST_DIR"), "/../reads/src/lanes.rs"))] {
+    let libs = super::lib_rs::libraries();
+    let (ukl, reads) = (&libs.ukl, &libs.reads);
+    for (lib, at) in [(ukl, concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_lanes/src/lib_ukl.rs")), (reads, concat!(env!("CARGO_MANIFEST_DIR"), "/../reads/src/lanes.rs"))] {
         if std::env::var_os("UKL_RS_WRITE").is_some() {
             std::fs::write(at, &lib.text).unwrap();
         }

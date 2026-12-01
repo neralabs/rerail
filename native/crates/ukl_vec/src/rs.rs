@@ -411,6 +411,8 @@ type Inst = (u32, Vec<Sh>, bool, Vec<u32>, u32);
 struct Em<'a> {
     /// The program's constant memory (`Program::data`): what a `Global` addresses.
     data: &'a [u8],
+    /// Each source function the libraries' Rust has (`Program::library`): its calls are the library's.
+    lib: Vec<Option<crate::lib_rs::Entry>>,
     /// Each of the program's functions: whether it is declared `noinline` (`UKL_SHARED`, `UKL_LARGE`, `UKL_COLD`:
     /// `lower::Func::called`). An instance of one longer than `CALLED_LINES` is the compiler's to inline or call
     /// (`#[inline]`): inlined everywhere, `join_run`'s `clif_verdict_entry` and the like made its Rust 9.5 MB of
@@ -607,7 +609,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Targ
             bodies.insert(v.w(i, 0), i);
         }
     }
-    let mut e = Em { data: prog.data(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / t.lanes(), t, l: t.lanes(), bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), mem_one: HashSet::new(), state_aliases: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w, sites: prog.sites.clone(), site: None, wide_ops: Default::default(), cold: prog.funcs.iter().map(|f| f.cold).collect(), one_side: false, one_lane: HashSet::new() };
+    let mut e = Em { data: prog.data(), lib: prog.library().to_vec(), called: prog.funcs.iter().map(|f| f.called).collect(), names: prog.funcs.iter().map(|f| f.name.clone()).collect(), v, w, p: w / t.lanes(), t, l: t.lanes(), bodies, lanes: HashMap::new(), iotas: Default::default(), refs: HashMap::new(), structs: HashMap::new(), mems: HashMap::new(), mem_one: HashSet::new(), state_aliases: HashMap::new(), runs: HashMap::new(), lane_conds: Default::default(), shadows: Default::default(), shadow_fail: false, mask_exits: Vec::new(), fn_exits: 0, iota_params: HashMap::new(), wants: HashMap::new(), params: Default::default(), seen: Default::default(), insts: BTreeMap::new(), rets: HashMap::new(), top: 0, hoisted: HashMap::new(), memo: Vec::new(), valid: Vec::new(), writes: Vec::new(), disjoint: Default::default(), written: Some(Default::default()), aliases: Default::default(), arrays: HashMap::new(), risky: false, risky_insts: Default::default(), spec: Vec::new(), spec_fail: false, store_at: None, again: true, out: String::new(), ind: 0, n: 0, vars: BTreeMap::new(), shared: None, sub: None, pending: None, one, unaliased: HashSet::new(), joined: HashMap::new(), cur: None, sharing, wide: HashSet::new(), narrow: HashSet::new(), mw: w, sites: prog.sites.clone(), site: None, wide_ops: Default::default(), cold: prog.funcs.iter().map(|f| f.cold).collect(), one_side: false, one_lane: HashSet::new() };
     // A call at `NARROW` lanes is NEON's two registers of a module of 32 lanes.
     if sharing && w == 32 && t == Target::Neon {
         e.narrow = narrow_calls(prog, &k.tape);
@@ -5154,6 +5156,10 @@ impl Em<'_> {
                 }
                 // A cold path's call, or a cold function's: each lane's call of its scalar version, in turn. A call of
                 // a function written as a call, where lanes may be apart: the scalar version where few lanes run.
+                // A function the libraries have: their function, called (its instance not written here).
+                if let Some(r) = self.library_call(b, &vals, cx)? {
+                    return Ok(r);
+                }
                 let cold = cx.cold || self.cold.get(self.v.w(b, 1) as usize).copied().unwrap_or(false);
                 if (cold || (!cx.full && cx.divergent && self.joins(b))) && self.one_callable(id, &vals) {
                     return self.one_calls(id, vals, cx, (!cold).then_some(Self::FEW));
@@ -5688,6 +5694,88 @@ impl Em<'_> {
     }
 
     /// A call of function `id` with its arguments' values `vals`: the instance of their shapes, its result.
+    /// A call (`b` its callee's body) of a function the libraries' Rust has (`lib_rs`), as the library's function: its
+    /// arguments as their values (`rerail_ukl_lanes::V`): one value's held once, each lane's from its registers; the
+    /// lanes that run it; its result's registers from its lanes, or its one value. None: not the libraries', or an
+    /// argument they do not take (a variable's place, an aggregate), or a function with phases.
+    fn library_call(&mut self, b: usize, vals: &[V], cx: &Cx) -> R<Option<V>> {
+        let Some(e) = self.lib.get(self.v.w(b, 1) as usize).cloned().flatten() else { return Ok(None) };
+        let ret = M(self.v.w(b, 4));
+        if ret.is_agg() || self.phases(self.v.w(b, 0)).is_some() {
+            return Ok(None);
+        }
+        // The library's shapes are one value and a lane each: an argument whose lanes rs knows more of (consecutive
+        // lanes, a stride, the thread's id, an address of each lane's own element, valid in each) is its instance's,
+        // which keeps what it knows (one load of consecutive lanes, a lane that does not run reading its own cell).
+        if vals.iter().any(|a| !matches!(Sh::of(a), Sh::S | Sh::L | Sh::Arg(_) | Sh::In(_))) {
+            return Ok(None);
+        }
+        let (n, p) = (self.w, self.p);
+        let ul = "::rerail_ukl_lanes";
+        let mut args = vec![if cx.full { format!("{ul}::every::<{n}>()") } else { format!("{ul}::of_mask::<{n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({}))", cx.cur) }];
+        let mut lanes: u64 = 0;
+        for (j, a) in vals.iter().enumerate() {
+            let pm = M(self.v.w(b, 8 + 2 * j));
+            if pm.is_agg() || matches!(a, V::Ref(..) | V::Arr(..) | V::None) {
+                return Ok(None);
+            }
+            let t = match pm {
+                M::B => None,
+                M::PTR => Some("usize"),
+                m => Some(scalar(m)?),
+            };
+            args.push(match (a, t) {
+                (V::S(x, am), None) => format!("{ul}::C::<{ul}::U, {n}>({})", truth(x, *am)),
+                (V::S(x, am), Some(t)) if pm == M::PTR => format!("{ul}::V::<{t}, {ul}::U, {n}>(({}) as usize)", conv(x, *am, pm)),
+                (V::S(x, am), Some(t)) => format!("{ul}::V::<{t}, {ul}::U, {n}>({})", conv(x, *am, pm)),
+                (a, None) => {
+                    lanes |= 1 << j;
+                    let k = self.mask(a)?;
+                    format!("{ul}::of_mask::<{n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({k}))")
+                }
+                (a, Some(t)) => {
+                    lanes |= 1 << j;
+                    let l = self.lanes(a, pm)?;
+                    if wide(pm) {
+                        format!("{ul}::of64::<{t}, {n}>(core::mem::transmute::<[uint32x4_t; {}], [[u32; {n}]; 2]>({l}))", 2 * p)
+                    } else {
+                        format!("{ul}::of32::<{t}, {n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({l}))")
+                    }
+                }
+            });
+        }
+        let call = format!("{}::{}", e.module, e.callee.call(&args, &n.to_string()));
+        // Its result each lane's where the library's is of a parameter given each lane's (or of the lanes).
+        let each = e.ret & crate::lib_rs::LANES != 0 || e.ret & lanes != 0;
+        let t = self.tmp();
+        Ok(Some(match ret {
+            M::VOID => {
+                self.line(format!("{call};"));
+                V::None
+            }
+            M::B if each => {
+                self.line(format!("let {t} = core::mem::transmute::<[u32; {n}], [uint32x4_t; {p}]>({ul}::mask_words({call}));"));
+                V::K(t)
+            }
+            m if each && wide(m) => {
+                self.line(format!("let {t} = core::mem::transmute::<[[u32; {n}]; 2], [uint32x4_t; {}]>({ul}::words64({call}));", 2 * p));
+                V::L(t, m)
+            }
+            m if each => {
+                self.line(format!("let {t} = core::mem::transmute::<[u32; {n}], [uint32x4_t; {p}]>({ul}::words32({call}));"));
+                V::L(t, m)
+            }
+            M::PTR => {
+                self.line(format!("let {t} = {call}.0 as *const u8;"));
+                V::S(t, M::PTR)
+            }
+            m => {
+                self.line(format!("let {t} = {call}.0;"));
+                V::S(t, m)
+            }
+        }))
+    }
+
     fn call(&mut self, id: u32, vals: Vec<V>, cx: &Cx) -> R<V> {
         let Some(&b) = self.bodies.get(&id) else { return err(format!("a call of function {id}, which has no body")) };
         let vals = vals.into_iter().map(|v| self.named_arg(v)).collect::<R<Vec<V>>>()?;

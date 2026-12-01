@@ -86,6 +86,18 @@ fn memory_is_read_and_written_by_the_running_lanes_alone() {
         let old = atomic(every::<4>(), Rmw::Add, u::<usize, 4>(base), u(5u32), u(0u32)).lanes();
         assert_eq!(old, [1, 6, 11, 16]);
         assert_eq!(w[0], 21);
+        // One value at one address, some lanes running: as if each ran in turn, the others' old values unread.
+        let old = atomic(k, Rmw::Sub, u::<usize, 4>(base), u(2u32), u(0u32)).lanes();
+        assert_eq!((old[0], old[2], old[3], w[0]), (21, 19, 17, 15));
+        let old = atomic(k, Rmw::Max, u::<usize, 4>(base), u(18u32), u(0u32)).lanes();
+        assert_eq!((old[0], old[2], old[3], w[0]), (15, 18, 18, 18));
+        let old = atomic(C::<L, 4>([false; 4]), Rmw::Add, u::<usize, 4>(base), u(9u32), u(0u32)).lanes();
+        assert_eq!((old, w[0]), ([0; 4], 18));
+        // Each lane's value at one address: their sum or largest, once.
+        let old = atomic(k, Rmw::Add, u::<usize, 4>(base), V::<u32, L, 4>([1, 100, 2, 3]), u(0u32)).lanes();
+        assert_eq!((old[0], old[2], old[3], w[0]), (18, 19, 21, 24));
+        let old = atomic(k, Rmw::Max, u::<usize, 4>(base), V::<u32, L, 4>([30, 100, 20, 40]), u(0u32)).lanes();
+        assert_eq!((old[0], old[2], old[3], w[0]), (24, 30, 30, 40));
     }
     let b = ballot(every::<4>(), V::<u32, L, 4>([0, 1, 0, 2]).nz()).0;
     assert_eq!(b, 0b1010);

@@ -17,6 +17,8 @@ rerail-simd = { path = "../simd" }
 # tape's reads where it lies. The relations'
 # reads are `lanes`' (rerail-blocks and rerail-clif are above this crate: the device crate that runs it is below them).
 rerail-reads = { path = "../reads" }
+# The UglyKL library's Rust and its values, which the kernels' Rust calls (`rerail_ukl_lanes::lib_ukl`).
+rerail-ukl-lanes = { path = "../ukl_lanes" }
 
 [dev-dependencies]
 # Its own tests with its test hooks (one build for them and the crates above).

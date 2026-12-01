@@ -10031,8 +10031,10 @@ dependencies = [
  "rerail-clif",
  "rerail-gpu",
  "rerail-json-aot",
+ "rerail-reads",
  "rerail-tape-format",
  "rerail-ukl-aot",
+ "rerail-ukl-lanes",
  "rerail-ukl-rust",
 ]
 
@@ -10056,6 +10058,7 @@ dependencies = [
  "rerail-clif",
  "rerail-reads",
  "rerail-simd",
+ "rerail-ukl-lanes",
  "rerail-ukl-rust",
 ]
 
@@ -10070,6 +10073,7 @@ dependencies = [
  "cranelift-native",
  "rerail-c-lean",
  "rerail-clif",
+ "rerail-reads",
  "rerail-tape-format",
  "rerail-ukl",
  "rerail-ukl-rust",

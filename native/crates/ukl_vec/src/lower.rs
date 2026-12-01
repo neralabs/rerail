@@ -49,9 +49,16 @@ pub struct Program {
     pub globals: HashMap<String, (Ty, u32)>,
     /// Where `data`'s bytes are in the tape's words, and how many: found once, not at each launch.
     data_at: (usize, usize),
+    /// Each function the libraries have, the same body (`library`): found once, on first asking.
+    library: std::sync::OnceLock<Vec<Option<crate::lib_rs::Entry>>>,
 }
 
 impl Program {
+    /// Each function the libraries' Rust has, the same body (`lib_rs::matches`): what a kernel's Rust calls.
+    pub fn library(&self) -> &[Option<crate::lib_rs::Entry>] {
+        self.library.get_or_init(|| crate::lib_rs::matches(self))
+    }
+
     /// The program's constant memory (its `Data` node's bytes), read in place.
     pub fn data(&self) -> &[u8] {
         let (at, n) = self.data_at;
@@ -167,7 +174,7 @@ pub fn lower(source: &crate::Source, tape: &rerail_c_lean::Tape) -> R<Program> {
         let at = v.ws(d, 1, 0).as_ptr() as usize - tape.words.as_ptr() as usize;
         (at / 4, n)
     };
-    Ok(Program { tape, funcs: l.funcs, structs: l.structs, stacks, sites: l.sites, typedefs: l.typedefs, tags: l.tags, globals, data_at })
+    Ok(Program { tape, funcs: l.funcs, structs: l.structs, stacks, sites: l.sites, typedefs: l.typedefs, tags: l.tags, globals, data_at, library: std::sync::OnceLock::new() })
 }
 
 /// Each function's stack, its frame and its deepest callee's: no kernel recurses (a kernel's vector tape inlines
