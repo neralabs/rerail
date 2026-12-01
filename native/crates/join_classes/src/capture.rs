@@ -24,8 +24,9 @@ use rerail_blocks::block::Block;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-// Its format: 3 since an emit's record holds its head's dedup (`ClassPart::dedup`, decision 0747).
-const MAGIC: &[u8; 8] = b"RRCLS\0\0\x03";
+// Its format: 3 since an emit's record holds its head's dedup (`ClassPart::dedup`, decision 0747); 4 since it holds
+// its head's codec and packed key too (`ClassPart::keyed`).
+const MAGIC: &[u8; 8] = b"RRCLS\0\0\x04";
 const NONE: u32 = u32::MAX;
 
 /// A head column: a slot's value, or a constant.

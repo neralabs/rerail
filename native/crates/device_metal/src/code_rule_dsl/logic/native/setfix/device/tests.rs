@@ -364,6 +364,73 @@ use rerail_blocks::vector::Vector;
         }
     }
 
+    /// The fixes' 0747 on the classes: a head's dedup by its key's bitmap (a key of 24 bits at most), by its key packed
+    /// in a word (31 at most), or by its rows' places (wider), with and without rows it holds, its rows the CPU's, its
+    /// codec and its statistics the report's.
+    #[test]
+    fn a_stratums_dedup_by_bitmap_packed_key_or_places_gives_the_cpus_rows() {
+        if !crate::code_rule_dsl::transducer::packed::metal_join::available() {
+            return;
+        }
+        let store = crate::code_rule_dsl::fixtures::temp();
+        drop(crate::content_store::ContentStore::open(&store).unwrap());
+        let db = Connection::open(&store).unwrap();
+        crate::code_rule_dsl::logic::native::register(&db).unwrap();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let mut x = 0x0747_u64;
+        let mut next = |m: i64| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 33) as i64).rem_euclid(m)
+        };
+        // Each case: its head's columns' spans (a key of 20, 28 and 60 bits) and its codec (`DedupStats::codec`: 3 a
+        // bitmap, 1 a packed word, 0 places).
+        for (name, wide, codec) in [("bitmap", [1 << 11, 1 << 9], 3u32), ("packed", [1 << 14, 1 << 14], 1), ("places", [1 << 30, 1 << 30], 0)] {
+            db.execute_batch("DROP TABLE IF EXISTS temp.a; DROP TABLE IF EXISTS temp.b; CREATE TEMP TABLE a (c0, c1); CREATE TEMP TABLE b (c0, c1);").unwrap();
+            for _ in 0..4000 {
+                db.execute("INSERT INTO a VALUES (?1, ?2)", [next(wide[0]) - wide[0] / 2, next(300)]).unwrap();
+            }
+            for _ in 0..4000 {
+                db.execute("INSERT INTO b VALUES (?1, ?2)", [next(300), next(wide[1])]).unwrap();
+            }
+            let src = |t: &str| format!("t:x:{}:{}:ii", hex(&format!("temp.{t}")), hex("c0, c1"));
+            let (a, b) = (src("a"), src("b"));
+            // Two rules into one head: rows of both, many the same.
+            let stratum = [format!("pos {a} v0 v1\npos {b} v1 v2\nhead v0 v2"), format!("pos {a} v0 v1\npos {b} v1 v2\nlt v1 i:150\nhead v0 v2")];
+            for held in [false, true] {
+                let mut got = Vec::new();
+                for device in [false, true] {
+                    db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
+                    if held {
+                        db.execute_batch("INSERT INTO temp.h0 SELECT a.c0, b.c1 FROM temp.a a JOIN temp.b b ON a.c1 = b.c0 LIMIT 4000;").unwrap();
+                    }
+                    let mut spec = vec!["name dedup_test".to_owned()];
+                    if device {
+                        spec.push("device".into());
+                    }
+                    spec.push(if held { "rel h0 ii".into() } else { "rel h0 ii empty".into() });
+                    spec.extend(stratum.iter().map(|rule| format!("seed 0 {}", hex(rule))));
+                    super::super::open(&db, &spec.join("\n")).unwrap();
+                    super::super::run(&db, "dedup_test", 0).unwrap();
+                    if device {
+                        let rep = super::take_report().expect("a device report");
+                        assert!(rep.refused.is_none() && rep.classes as usize == stratum.len(), "{name} (held: {held}) run as its classes: {rep:?}");
+                        let st = rep.dedups.first().unwrap_or_else(|| panic!("{name} (held: {held}): its head's dedup statistics: {rep:?}"));
+                        assert_eq!(st.codec, codec, "{name} (held: {held}): its head's codec: {st:?}");
+                        assert!(st.firsts >= st.kept && st.rows_in > st.firsts, "{name} (held: {held}): its rows in, firsts and kept: {st:?}");
+                        assert_eq!(st.held > 0, held, "{name} (held: {held}): rows it held found: {st:?}");
+                        assert_eq!(st.firsts, st.kept + st.held, "{name} (held: {held}): each first kept or held: {st:?}");
+                    }
+                    super::super::close(&db, "dedup_test").unwrap();
+                    let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                    rows.sort_unstable();
+                    got.push(rows);
+                }
+                assert!(got[0].len() > 5000, "{name} (held: {held}): {} rows", got[0].len());
+                assert_eq!(got[1], got[0], "{name} (held: {held}): the classes' rows are the CPU's");
+            }
+        }
+    }
+
     /// The join lab's catalogue (`shape_of`, `shapes.yaml`): two joins of the same steps over relations of other names
     /// are one shape, a join with a negation after them another, and each shape's rows per stage are the program's.
     #[test]

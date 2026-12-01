@@ -6226,8 +6226,8 @@ impl SortKey {
     }
 }
 
-/// The largest held bitmap's index bits (`HeldBits`): 2^24 rows, 2 MB.
-pub(in crate::code_rule_dsl) const HELD_BITS_MAX: u32 = 24;
+/// The largest held bitmap's index bits (`HeldBits`): 2^24 rows, 2 MB (`dedup::BITMAP_BITS_MAX`, the classes' too).
+pub(in crate::code_rule_dsl) const HELD_BITS_MAX: u32 = rerail_join_classes::dedup::BITMAP_BITS_MAX;
 
 /// A recursive set head's rows as a bitmap of every row its key's bounds allow (t58 increment A), in its relation's
 /// block: a row's bit at its key's index bits (`SortKey::index_bits`, its parts less their least, end to end). Made

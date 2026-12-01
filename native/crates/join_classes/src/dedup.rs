@@ -102,6 +102,10 @@ impl DedupChoice {
     }
 }
 
+/// The largest bitmap a head's dedup keeps (`BitmapSort`; the join program's held bitmap, the classes' bitmap of
+/// claims and held rows): a key of 2^24 values, 2 MB a bitmap.
+pub const BITMAP_BITS_MAX: u32 = 24;
+
 /// The held map past which a set head's dedup reads its held filter first (`Filtered`): far past a core's cache, where
 /// a probe of a row it does not hold misses it. A test thread's `set_filter_map_bytes` its own.
 pub const FILTER_MAP_BYTES: usize = 4 << 20;

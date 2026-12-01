@@ -2168,6 +2168,30 @@ fn dedup_stats(h: usize, codec: u32, st: &mj::Words) -> crate::code_rule_dsl::lo
     }
 }
 
+/// Each head's dedup statistics from its classes' distinct phases (decision 0747, `StratumRan::dedup`,
+/// `RoundsRan::dedup`): rule `i`'s head `heads[of[i]]`, its emit `emits[i]` (its codec: a bitmap's `3`); their rows in,
+/// firsts, held and kept summed over the head's rules, over `rounds` rounds. No estimate: the classes keep no sample's
+/// registers or filter.
+fn class_dedup_stats(heads: &[usize], of: &[usize], emits: &[&rerail_join_classes::device::ClassPart], counts: &[[u32; 4]], rounds: u32) -> Vec<crate::code_rule_dsl::logic::profile::DedupStats> {
+    let mut out: Vec<crate::code_rule_dsl::logic::profile::DedupStats> = Vec::new();
+    for ((&at, e), c) in of.iter().zip(emits).zip(counts) {
+        let h = heads[at];
+        let codec = if e.dedup == DedupMethod::BitmapSort.code() { 3 } else { e.dcodec };
+        let s = match out.iter_mut().find(|s| s.head == h) {
+            Some(s) => s,
+            None => {
+                out.push(crate::code_rule_dsl::logic::profile::DedupStats { head: h, rows_in: 0, firsts: 0, held: 0, kept: 0, may_held: 0, rounds, codec, distinct: None, held_keys: None, overlap: None });
+                out.last_mut().expect("pushed")
+            }
+        };
+        s.rows_in += c[0];
+        s.firsts += c[1];
+        s.held += c[2];
+        s.kept += c[3];
+    }
+    out
+}
+
 /// Notes that the device refused the stratum being opened or run: it runs on the CPU, and the profile names why.
 pub(in crate::code_rule_dsl) fn refuse(why: String) {
     LAST.with_borrow_mut(|l| *l = Some(Report { refused: Some(why), ..Report::default() }));
@@ -3357,18 +3381,31 @@ impl ClassStratum {
         }
         // Each head's dedup chosen from its class rules' facts (decision 0747, `rerail_join_classes::dedup`): the rules
         // of a head share its distinct table, so the facts are theirs.
+        // Its key (`HeadKey`, decision 0747 step 3): every column of its first order, packed under its bounds (its
+        // rules' and the rows it holds, `head_bounds`), of no made text (an arena's value, no bounds).
+        let bounds = head_bounds(rules, store);
+        let key_of = |h: usize| {
+            let rel = &store.rels[h];
+            let order = rel.first_order();
+            let whole = order.len() == rel.k && (0..rel.k).all(|c| order.contains(&c));
+            let made = cs.iter().any(|(k, c, _)| rules[*k].2 == h && !c.made.is_empty());
+            (whole && !made && !rel.folds()).then(|| bounds.get(&h).and_then(|b| HeadKey::of(order, b))).flatten()
+        };
         let dedup_of = |h: usize| {
             let into: Vec<&JoinRule> = cs.iter().filter(|(k, ..)| rules[*k].2 == h).map(|(k, ..)| rules[*k].1).collect();
+            let key = key_of(h);
             let facts = DedupFacts {
                 at_most_one: super::one_row_of_constants(into.iter().copied()),
                 proven: into.len() == 1 && super::makes_distinct_rows(into[0], store),
+                bitmap: key.as_ref().is_some_and(|k| k.bits <= rerail_join_classes::dedup::BITMAP_BITS_MAX),
+                key_bits: key.as_ref().map(|k| k.bits),
                 ..DedupFacts::default()
             };
             let chosen = choose(&facts);
             crate::code_rule_dsl::logic::profile::decision("class set dedup", || format!("{}: {facts:?}", chosen.name()));
-            chosen.method
+            (chosen, key)
         };
-        let dedups: Vec<DedupMethod> = heads.iter().map(|(h, ..)| dedup_of(*h)).collect();
+        let dedups: Vec<(rerail_join_classes::dedup::DedupChoice, Option<HeadKey>)> = heads.iter().map(|(h, ..)| dedup_of(*h)).collect();
         let mut cs = cs;
         // The indexes its probes read that are not built, and the held rows' every-column index (as the join program
         // indexes them): found, or built in the launch before its rules.
@@ -3380,8 +3417,23 @@ impl ClassStratum {
             let (_, _, hb, held) = &mut heads[at];
             let emit = c.parts.last_mut().expect("an emit's record");
             emit.rel = hb.at as u64;
-            *emit = emit.deduped(dedups[at]);
+            let (chosen, key) = &dedups[at];
+            // Its key packed as its codec says (a bitmap's its bits); one its codec cannot hold (64 bits: no word's
+            // compare and swap claims it) keeps places, a bitmap's that cannot a table.
+            *emit = emit.deduped(chosen.method);
+            let bits = chosen.method == DedupMethod::BitmapSort;
+            match key.as_ref().and_then(|key| emit.keyed(chosen.codec, &key.parts)) {
+                Some(keyed) => *emit = keyed,
+                None if bits => *emit = emit.deduped(DedupMethod::Whole),
+                None => {}
+            }
+            let bits = emit.dedup == DedupMethod::BitmapSort.code();
             if let Some((b, index)) = held {
+                if bits {
+                    // Its held rows as bits (`class_bits`): no index of them read.
+                    *emit = emit.holding_bits(b.at as u64).killed(b.dead as u64);
+                    continue;
+                }
                 let all: Vec<u16> = (0..k as u16).collect();
                 *index = indexes.index(b, &all, slot, &mut builds[i])?;
                 // The rows it holds, their dead ones marked by their kills' bits (`InRel::in_block`).
@@ -3419,13 +3471,16 @@ impl ClassStratum {
         if ran.over {
             return Err("a sum past 64 bits in a join class".into());
         }
-        let ClassStratum { cs, heads, store_atoms, sorts, .. } = self;
+        let ClassStratum { cs, heads, store_atoms, sorts, of: self_of, .. } = self;
         #[cfg(feature = "test-hooks")]
         let sorts_of: HashMap<usize, Vec<u32>> = heads.iter().zip(&sorts).filter_map(|((h, ..), s)| Some((*h, s.clone()?))).collect();
         #[cfg(not(feature = "test-hooks"))]
         drop(sorts);
         let mut out = rerail_blocks::vector![0; rules.len()];
         rep.classes = cs.len() as u32;
+        let hs: Vec<usize> = heads.iter().map(|x| x.0).collect();
+        let emits: Vec<&rerail_join_classes::device::ClassPart> = cs.iter().map(|(_, c, _)| c.parts.last().expect("an emit")).collect();
+        rep.dedups.extend(class_dedup_stats(&hs, &self_of, &emits, &ran.dedup, 1));
         // Each rule's counts per step, as its class's on the CPU (`DeviceClass::step_counts`).
         for ((k, c, _), (counts, passed)) in cs.iter().zip(ran.counts.iter().zip(&ran.passed)) {
             class_counted(rules[*k].1, c, counts, passed);
@@ -5440,6 +5495,34 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
             }
         }
     }
+    // Each head's dedup chosen from its rules' facts (decision 0747, `rerail_join_classes::dedup`), its key packed where
+    // its codec holds it: no bitmap (its bits would outlive a round a launch stops, `run_rounds`).
+    let all: Vec<(&Plan, &JoinRule, usize)> = seeds.iter().chain(deltas).copied().collect();
+    let bounds = head_bounds(&all, store);
+    let chosen: Vec<(DedupChoice, Option<HeadKey>)> = heads.iter().map(|&h| {
+        let rel = &store.rels[h];
+        let order = rel.first_order();
+        let whole = order.len() == rel.k && (0..rel.k).all(|c| order.contains(&c));
+        let key = (whole && !rel.folds()).then(|| bounds.get(&h).and_then(|b| HeadKey::of(order, b))).flatten();
+        let into: Vec<&JoinRule> = all.iter().filter(|r| r.2 == h).map(|r| r.1).collect();
+        let facts = DedupFacts {
+            at_most_one: super::one_row_of_constants(into.iter().copied()),
+            proven: into.len() == 1 && super::makes_distinct_rows(into[0], store),
+            key_bits: key.as_ref().map(|k| k.bits),
+            ..DedupFacts::default()
+        };
+        let chosen = choose(&facts);
+        crate::code_rule_dsl::logic::profile::decision("class set dedup", || format!("{}: {facts:?}", chosen.name()));
+        (chosen, key)
+    }).collect();
+    for (_, _, c, i) in &mut cs {
+        let emit = c.parts.last_mut().expect("an emit's record");
+        let (choice, key) = &chosen[*i];
+        *emit = emit.deduped(choice.method);
+        if let Some(keyed) = key.as_ref().and_then(|key| emit.keyed(choice.codec, &key.parts)) {
+            *emit = keyed;
+        }
+    }
     // The indexes its probes of inputs read that are not built: built in its first launch, before its rules.
     let mut indexes = ClassIndexes::default();
     let builds = indexes.of_classes(cs.iter_mut().map(|(_, _, c, _)| c))?;
@@ -5478,6 +5561,13 @@ fn fixpoint_classes(seeds: &[(&Plan, &JoinRule, usize)], deltas: &[(&Plan, &Join
         class_counted(j, c, counts, passed);
     }
     let mut rep = Report { rules: (seeds.len() + deltas.len()) as u32, class_indexes, ..Report::default() };
+    {
+        // Its heads' dedup statistics, its rules in the rounds' order (seeds, then deltas).
+        let ordered: Vec<&(usize, bool, super::DeviceClass, usize)> = cs.iter().filter(|c| c.1).chain(cs.iter().filter(|c| !c.1)).collect();
+        let of: Vec<usize> = ordered.iter().map(|c| c.3).collect();
+        let emits: Vec<&rerail_join_classes::device::ClassPart> = ordered.iter().map(|c| c.2.parts.last().expect("an emit")).collect();
+        rep.dedups.extend(class_dedup_stats(heads, &of, &emits, &ran.dedup, ran.rounds));
+    }
     rep.programs += ran.launches;
     rep.gpu_seconds += ran.seconds;
     rep.rounds = ran.rounds;

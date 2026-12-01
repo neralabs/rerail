@@ -105,9 +105,19 @@ pub struct ClassPart {
     /// every row claims (0), none (`Proven`: each row made once, probed against the held rows alone), or the first
     /// row alone (`One`).
     pub dedup: u32,
-    pad: u32,
+    /// An emit's: how its head's distinct table keeps a row (decision 0747 step 3, `dedup::SET_*`): its place in the
+    /// queues (`SET_IDFP`, read again to compare), or its packed key (`SET_P32`: one word, no row read). A bitmap's
+    /// (`dedup` 3) key is packed too.
+    pub dcodec: u32,
+    /// Its head's packed key (`HeadKey`): its columns, most significant first (`dknk` of them), each one's shift and
+    /// least value; and the bitmap's words (a bitmap's dedup: its held rows' bits, then its claimed rows').
+    pub dknk: u32,
+    pub dkwords: u32,
+    pub dkcol: [u32; 8],
+    pub dkshift: [u32; 8],
+    pub dklo: [i64; 8],
 }
-const _: () = assert!(std::mem::size_of::<ClassPart>() == 2392);
+const _: () = assert!(std::mem::size_of::<ClassPart>() == 2528);
 
 /// A capture group's scratch a SIMD group has, in words (`parts.uglykl`'s `CP_RX_WORDS`): a program needing more is
 /// not the device's.
@@ -164,11 +174,23 @@ pub(crate) const CPO_MADE: u32 = 3;
 pub(crate) const CPO_NONE: u32 = 4;
 
 pub(crate) const NONE: u32 = u32::MAX;
+
+/// A bitmap dedup's key bits at most (`ClassPart::keyed`).
+const BITMAP_BITS: u32 = crate::dedup::BITMAP_BITS_MAX;
 pub(crate) const COL: u32 = 0;
 pub(crate) const SLOT: u32 = 1;
 pub(crate) const CONST: u32 = 2;
 pub(crate) const ARITH: u32 = 3;
 pub(crate) const DOC: u32 = 1 << 29;
+
+/// A run's distinct phase's statistics from its control words `w` (its last phase of `phases` the distinct one): its
+/// rows in (its queue's), its key's firsts, those the head held, and its rows kept (its distinct phase's count, past
+/// its chain's `parts` and its emit's rows out).
+#[cfg(feature = "device")]
+fn dedup_of(w: &[u32], phases: usize, parts: usize) -> [u32; 4] {
+    use ctl::*;
+    [w[CTL_QLEN + phases - 1], w[CTL_DFIRST], w[CTL_DHELD], w[CTL_COUNT + parts + 1]]
+}
 
 /// The control words (`parts.uglykl`'s `CTL_*`).
 #[cfg(feature = "device")]
@@ -178,6 +200,8 @@ mod ctl {
     pub const CTL_TMASK: usize = 51;
     pub const CTL_OVER: usize = 52;
     pub const CTL_QBASE: usize = 53;
+    pub const CTL_DFIRST: usize = 56;
+    pub const CTL_DHELD: usize = 57;
     pub const CTL_COUNT: usize = 18;
     pub const CTL_GRID: usize = 64;
     pub const CTL_PASSED: usize = 96;
@@ -513,15 +537,38 @@ impl ClassPart {
         self
     }
 
-    /// An emit's head's dedup as chosen from its facts (`dedup::choose`): a head held as bits is the program's (its
-    /// held bitmap), here one table (`Whole`).
-    pub fn deduped(mut self, method: crate::dedup::DedupMethod) -> ClassPart {
-        use crate::dedup::DedupMethod;
-        self.dedup = match method {
-            DedupMethod::BitmapSort => DedupMethod::Whole,
-            m => m,
-        }.code();
+    /// The rows its head holds read as bits (`CPD_BITMAP`): relation `rel` of the held block, no index of it read, its
+    /// rows' bits set before the rules (`class_bits`).
+    pub fn holding_bits(mut self, rel: u64) -> ClassPart {
+        self.held = rel;
         self
+    }
+
+    /// An emit's head's dedup as chosen from its facts (`dedup::choose`): `BitmapSort` a bitmap of its key's values
+    /// (`keyed`), claimed by an atomic or.
+    pub fn deduped(mut self, method: crate::dedup::DedupMethod) -> ClassPart {
+        self.dedup = method.code();
+        self
+    }
+
+    /// An emit's head key (`dcodec`, `dknk`, `dkcol`, `dkshift`, `dklo`): `parts` (column, least, bits), most
+    /// significant first, packed as `codec` says (`dedup::SET_*`); a bitmap's (`BitmapSort`) of `bits` bits (its words
+    /// two halves of `2^bits` bits each). `None` past 8 columns, or a packed key past its codec's bits.
+    pub fn keyed(mut self, codec: u32, parts: &[(usize, i64, u32)]) -> Option<ClassPart> {
+        let bits: u32 = parts.iter().map(|p| p.2).sum();
+        let bitmap = self.dedup == crate::dedup::DedupMethod::BitmapSort.code();
+        if parts.len() > 8 || (codec == crate::dedup::SET_P32 && bits > 31) || (bitmap && bits > BITMAP_BITS) || (codec == crate::dedup::SET_P64) {
+            return None;
+        }
+        self.dcodec = if bitmap { crate::dedup::SET_IDFP } else { codec };
+        self.dknk = parts.len() as u32;
+        let mut shift = bits;
+        for (i, &(c, lo, w)) in parts.iter().enumerate() {
+            shift -= w;
+            (self.dkcol[i], self.dkshift[i], self.dklo[i]) = (c as u32, shift, lo);
+        }
+        self.dkwords = if bitmap { (1u32 << bits).div_ceil(32) } else { 0 };
+        Some(self)
     }
 
     /// `Pass`'s: nothing.
@@ -971,6 +1018,9 @@ pub struct StratumRan {
     /// Each rule's parts' passed counts (`RowProg::filter`'s: a scan's, a probe's or a filter's matches, then each
     /// passed bit's rows; none for another part's).
     pub passed: Vec<Vec<Vec<u32>>>,
+    /// Each rule's distinct phase's statistics (decision 0747, `dedup_of`): its rows in, its key's firsts, those the
+    /// head held already, and its rows kept.
+    pub dedup: Vec<[u32; 4]>,
     pub launches: u32,
     pub seconds: f64,
     /// Each head's rows sorted into its first order by the launch (`HeadRun::sort`): false where it has none or their
@@ -1009,8 +1059,11 @@ pub struct Launch {
     /// Its heads' sorts (`HeadRun::sort`): the kernel, and each sorted head's buffers of the launch encoded last.
     sort: Option<std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>>,
     sorts: Vec<Option<HeadSort>>,
-    /// Its index builds' words and buffers (`encode_indexes`), of the launch encoded last: no host reads them.
+    /// Its index builds' words and buffers (`encode_indexes`), and its bitmaps' held bits' words (`class_bits`), of
+    /// the launch encoded last: no host reads them.
     built: Vec<rerail_accel_gpu::gpu::join::Held>,
+    /// The kernel that sets a bitmap's head's held rows' bits (`class_bits`), made once a launch needs it.
+    bits: Option<Result<std::sync::Arc<rerail_accel_gpu::gpu::join::Pipe>, String>>,
     ran: StratumRan,
 }
 
@@ -1111,7 +1164,9 @@ impl Launch {
                 return Err(format!("{} blocks for {reads} parts that read one", blocks.len()));
             }
             let head = heads.get(r.head).ok_or("a rule of no head")?;
-            if (parts[chain.len()].hindex == NONE) != head.held.is_none() {
+            let emit = &parts[chain.len()];
+            let holds = emit.hindex != NONE || (emit.dedup == crate::dedup::DedupMethod::BitmapSort.code() && emit.held != 0);
+            if holds == head.held.is_none() {
                 return Err("an emit's rows held and the block they are in, given together or not at all".into());
             }
             let first = chain.iter().position(|n| reads_block(n)).filter(|&j| chain[j] == "Scan").ok_or("a chain whose first part is no scan")?;
@@ -1130,7 +1185,7 @@ impl Launch {
         // record holds.
         let sorting = heads.iter().zip(&bases).any(|(h, &b)| h.sort.is_some_and(|o| o.len() <= sw::COLS) && b == 0);
         let sort = if sorting { Some(pipeline("class_sort", "class_sort", || round_source("CLASS_SORT"))?) } else { None };
-        Ok(Launch { preps, caps, bases, arena, held: None, sort, sorts: Vec::new(), built: Vec::new(), ran: StratumRan::default() })
+        Ok(Launch { preps, caps, bases, arena, held: None, sort, sorts: Vec::new(), built: Vec::new(), bits: None, ran: StratumRan::default() })
     }
 
     /// Its launches to its rows, each in a pass of its own.
@@ -1176,9 +1231,14 @@ impl Launch {
         let mut tbase = Vec::with_capacity(heads.len());
         let mut tslots = Vec::with_capacity(heads.len());
         let mut words = 0usize;
+        // A bitmap's head (`CPD_BITMAP`): its table the bitmap's two halves, its held rows' bits and its claims'.
+        let bitmap = |h: usize| preps.iter().zip(rules).find(|(p, r)| r.head == h && p.parts.last().is_some_and(|e| e.dedup == crate::dedup::DedupMethod::BitmapSort.code())).map(|(p, _)| p.parts.last().expect("an emit").dkwords as usize);
         for h in 0..heads.len() {
             let n: usize = rules.iter().zip(caps).filter(|(r, _)| r.head == h).map(|(_, &c)| c).sum();
-            let slots = (2 * n.max(1)).next_power_of_two();
+            let slots = match bitmap(h) {
+                Some(words) => (2 * words).next_power_of_two(),
+                None => (2 * n.max(1)).next_power_of_two(),
+            };
             tbase.push(words);
             tslots.push(slots);
             words += slots;
@@ -1215,7 +1275,25 @@ impl Launch {
                 started = true;
             }
         };
-        let built = encode_indexes(&rules.iter().collect::<Vec<_>>(), &bufs, &mut go)?;
+        let mut built = encode_indexes(&rules.iter().collect::<Vec<_>>(), &bufs, &mut go)?;
+        // A bitmap's head's held rows' bits, set before its rules read them (`class_bits`): from its first rule's emit.
+        for h in 0..heads.len() {
+            let Some(k) = rules.iter().position(|r| r.head == h) else { continue };
+            let (Some(_), Some(hb)) = (bitmap(h), heads[h].held) else { continue };
+            let emit = preps[k].parts.last().expect("an emit");
+            if emit.hindex == NONE && emit.held == 0 {
+                continue;
+            }
+            let rows = rel_at(hb, emit.held).len_all();
+            let bits = self.bits.get_or_insert_with(|| rerail_accel_gpu::gpu::join::pipeline("class_bits", "class_bits", || round_source("CLASS_BITS")));
+            let bits = bits.as_ref().map_err(Clone::clone)?;
+            let words = Held::of([rows.div_ceil(TG as u32), 1, 1, rows].iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>().iter().copied())?;
+            let size = std::mem::size_of::<ClassPart>() as u64;
+            let held = &bufs[k][rules[k].blocks.len() + 1];
+            let bound = [(held, 0), (&preps[k].records.buffer, size * (preps[k].parts.len() as u64 - 1)), (&table.buffer, (tbase[h] * 4) as u64), (&words.buffer, 0)];
+            go(bits, &bound, &words.buffer, &[0]);
+            built.push(words);
+        }
         for (k, r) in rules.iter().enumerate() {
             let at = (k * CTL_WORDS * 4) as u64;
             let mut bound: Vec<(&rerail_device::device::Buffer, u64)> = bufs[k].iter().map(|b| (b, 0)).collect();
@@ -1292,6 +1370,7 @@ impl Launch {
             ran.over = (0..rules.len()).any(|k| w[k * CTL_WORDS + CTL_OVER] != 0);
             ran.counts = rules.iter().enumerate().map(|(k, r)| w[k * CTL_WORDS + CTL_COUNT..k * CTL_WORDS + CTL_COUNT + r.chain.len() + 2].to_vec()).collect();
             ran.passed = self.preps.iter().enumerate().map(|(k, p)| passed_of(&p.parts, &w[k * CTL_WORDS..(k + 1) * CTL_WORDS])).collect();
+            ran.dedup = self.preps.iter().enumerate().map(|(k, p)| dedup_of(&w[k * CTL_WORDS..(k + 1) * CTL_WORDS], p.phases, rules[k].chain.len())).collect();
             // Each head its sort left in its first order (its words, the launch done).
             ran.sorted = self.sorts.iter().map(|s| s.as_ref().is_some_and(|s| {
                 // SAFETY: the launch is done; the buffer holds the sort's `sw::WORDS` words.
@@ -1343,6 +1422,8 @@ pub struct RoundsRan {
     pub counts: Vec<Vec<u32>>,
     /// Each rule's parts' passed counts over its rounds (as `StratumRan::passed`).
     pub passed: Vec<Vec<Vec<u32>>>,
+    /// Each rule's distinct phase's statistics over its rounds (as `StratumRan::dedup`).
+    pub dedup: Vec<[u32; 4]>,
     pub over: bool,
     /// Whether at the fixpoint (else handed back where `go_on` said so).
     pub done: bool,
@@ -1398,6 +1479,10 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     use rerail_accel_gpu::gpu::join::{Held, Pass, pipeline};
     use std::sync::atomic::Ordering::{Acquire, Release};
     let all: Vec<&RuleRun<'_>> = seeds.iter().chain(deltas).collect();
+    // A bitmap's bits outlive a round a launch stops (its rows dropped, their bits set): a recursive head keeps a table.
+    if all.iter().any(|r| r.parts.last().is_some_and(|e| e.dedup == crate::dedup::DedupMethod::BitmapSort.code())) {
+        return Err("a recursive head's dedup by a bitmap".into());
+    }
     struct Prep {
         phases: usize,
         /// Its first scan: its rows where an input's, else its head and whether its delta.
@@ -1478,6 +1563,7 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
     // Each rule's parts as recorded (`number_passed`'s), and its passed counts summed over the rounds.
     let mut numbered: Vec<Vec<ClassPart>> = Vec::with_capacity(all.len());
     ran.passed = all.iter().map(|r| number_passed(r.chain, r.parts).map(|p| passed_of(&p, &[0; CTL_WORDS]))).collect::<Result<_, _>>()?;
+    ran.dedup = vec![[0; 4]; all.len()];
     // Each head's rows before the round under way (`n`) and before the round before (`lo`): its delta `lo..n`.
     let mut n = vec![0u32; heads.len()];
     let mut lo = vec![0u32; heads.len()];
@@ -1754,6 +1840,9 @@ pub fn run_rounds(seeds: &[RuleRun<'_>], deltas: &[RuleRun<'_>], heads: &[HeadRu
                     for (x, y) in a.iter_mut().zip(b) {
                         *x += y;
                     }
+                }
+                for (a, b) in ran.dedup[k].iter_mut().zip(dedup_of(&w[reg * CTL_WORDS..(reg + 1) * CTL_WORDS], preps[k].phases, all[k].chain.len())) {
+                    *a += b;
                 }
                 ran.over |= w[reg * CTL_WORDS + CTL_OVER] != 0;
             }

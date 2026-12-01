@@ -42,6 +42,10 @@
 // The run's first item in the stratum's queues (its rules' runs one after another in one buffer): the distinct
 // phase's table holds items by their place there, so a later rule of the same head finds an earlier one's rows.
 #define CTL_QBASE 53u
+// The distinct phase's statistics (decision 0747): its rows that were their key's first in the table (claimed it), and
+// those the head held already. Its rows in are its queue's, its rows kept its count's.
+#define CTL_DFIRST 56u
+#define CTL_DHELD 57u
 #define CTL_GRID 64u
 // Each fused part's passed counts (`RowProg::filter`'s: its matches, then each fused step's rows), from the part's
 // first (`ClassPart::pbase`).
@@ -119,10 +123,14 @@ typedef struct ClassPart {
     // past its matches', and each one's bit (`CP_NONE`: every row whose arithmetic is made).
     uint32_t pbase, npassed;
     uint32_t passed[14];
-    // An emit's: its head's dedup (decision 0747, `dedup::DedupMethod::code`): `CPD_*`.
-    uint32_t dedup, dpad;
+    // An emit's: its head's dedup (decision 0747, `dedup::DedupMethod::code`): `CPD_*`; how its distinct table keeps a
+    // row (`CPC_*`); its head's packed key (`ClassPart::keyed`: its columns, each one's shift and least) and a bitmap's
+    // words (a half's: its held rows' bits, then its claims').
+    uint32_t dedup, dcodec, dknk, dkwords;
+    uint32_t dkcol[8], dkshift[8];
+    int64_t dklo[8];
 } ClassPart;
-UKL_STATIC_ASSERT(sizeof(ClassPart) == 2392, "ClassPart: size");
+UKL_STATIC_ASSERT(sizeof(ClassPart) == 2528, "ClassPart: size");
 
 // A head's dedup (`ClassPart::dedup`, decision 0747): one table every row claims; none, each row made once (one rule,
 // `makes_distinct_rows`) and probed against the held rows alone; the first row alone (every rule the same row of
@@ -130,6 +138,14 @@ UKL_STATIC_ASSERT(sizeof(ClassPart) == 2392, "ClassPart: size");
 #define CPD_WHOLE 0u
 #define CPD_PROVEN 1u
 #define CPD_ONE 2u
+// A bitmap of the head's key's values (`BitmapSort`, `dedup::BITMAP_BITS_MAX` bits at most): its own bit claimed by an
+// atomic or, then its held rows' bits (set before the rules, `class_bits`) read. No table, no row read.
+#define CPD_BITMAP 3u
+// A distinct table's slot (`ClassPart::dcodec`, `dedup::SET_*`): an item's place in the queues plus one, its row read
+// to compare; or its packed key with its top bit set (`SET_P32`: 31 bits at most), compared as a word.
+#define CPC_PLACES 0u
+#define CPC_P32 1u
+#define CPC_HIGH 0x80000000u
 
 // A lane's match as its program saw it (`cp_kept`), for its passed counts (`cp_passed`): whether it was a match (its
 // tests passed), whether its arithmetic was made, and its operations' bits.
@@ -497,32 +513,59 @@ UKL_INLINE uint64_t cp_row_hash(CPP p, UKL_PRIVATE const int64_t* v) {
     return h;
 }
 
+// A row's packed key (`ClassPart::keyed`): each column less its least, at its shift.
+UKL_INLINE uint64_t cp_dkey(CPP p, UKL_PRIVATE const int64_t* v) {
+    uint64_t k = 0ul;
+    for (uint32_t i = 0u; i < p->dknk && i < 8u; i++) k |= (uint64_t)(v[p->dkcol[i]] - p->dklo[i]) << p->dkshift[i];
+    return k;
+}
+
+// `cp_distinct`'s outcome: no item; kept (a new row); its key's first that the head held already; not its key's first.
+#define CPW_NONE 0u
+#define CPW_KEPT 1u
+#define CPW_HELD 2u
+#define CPW_SAME 3u
+
 // The distinct phase's first part: item `t` of queue `k` (a head row, into `v`) is a row out where it is the first
-// of the rows equal to it (as its head's dedup knows them, `CPD_*`) to take a slot of the table `tab` (each slot an item's place in the stratum's queues plus
-// one, taken by a compare and swap from 0: no lock, no wait; the head's table, so an earlier rule's rows count) and the relation the head holds already has none equal to it (its index of
-// every column probed where it lies).
-UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v CPX_PARAMS) {
+// of the rows equal to it (as its head's dedup knows them, `CPD_*`) to take a slot of the table `tab` (each slot an
+// item's place in the stratum's queues plus one, or its packed key, `CPC_*`, taken by a compare and swap from 0: no
+// lock, no wait; the head's table, so an earlier rule's rows count) and the relation the head holds already has none
+// equal to it (its index of every column probed where it lies, each row's mark read before the row: decision 0671's
+// tags are its filter). A bitmap's head claims its key's bit, its held rows' bits read first.
+UKL_INLINE uint32_t cp_distinct_why(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v CPX_PARAMS) {
     uint32_t cap = ctl[CTL_QCAP];
     uint32_t n = ukl_atomic_poll(&ctl[CTL_QLEN + k]);
-    if (t >= n || t >= cap) return false;
+    if (t >= n || t >= cap) return CPW_NONE;
     // Its place in the stratum's queues: the table's slots hold places there, a rule's of the same head before it too.
     uint64_t at_q = cp_qat(ctl, k) + t;
     uint32_t w = p->nslots < CP_SLOTS ? p->nslots : CP_SLOTS;
     for (uint32_t c = 0u; c < w; c++) v[c] = q[at_q * CP_ITEM + c];
+    if (p->dedup == CPD_BITMAP) {
+        uint64_t key = cp_dkey(p, v);
+        uint32_t word = (uint32_t)(key >> 5), bit = 1u << (uint32_t)(key & 31ul);
+        // Its key's bit claimed first (its first alone counts), then the held rows' bit read (set before the rules).
+        if ((ukl_atomic_or(&tab[p->dkwords + word], bit) & bit) != 0u) return CPW_SAME;
+        return (ukl_atomic_poll(&tab[word]) & bit) != 0u ? CPW_HELD : CPW_KEPT;
+    }
     uint64_t h = cp_row_hash(p, v);
     uint32_t mask = ctl[CTL_TMASK];
     if (p->dedup == CPD_ONE) {
         // Every row the head's rules make is the same row: the first to claim the table's first slot is it.
-        if (ukl_atomic_cas(&tab[0], 0u, (uint32_t)at_q + 1u) != 0u) return false;
+        if (ukl_atomic_cas(&tab[0], 0u, (uint32_t)at_q + 1u) != 0u) return CPW_SAME;
     } else if (p->dedup != CPD_PROVEN) {
         uint32_t slot = (uint32_t)h & mask;
+        uint32_t mine = p->dcodec == CPC_P32 ? (uint32_t)cp_dkey(p, v) | CPC_HIGH : (uint32_t)at_q + 1u;
         for (uint32_t tries = 0u; tries <= mask; tries++) {
-            uint32_t got = ukl_atomic_cas(&tab[slot], 0u, (uint32_t)at_q + 1u);
+            uint32_t got = ukl_atomic_cas(&tab[slot], 0u, mine);
             if (got == 0u) break;
-            UKL_GLOBAL const int64_t* o = q + (uint64_t)(got - 1u) * CP_ITEM;
-            bool same = true;
-            for (uint32_t c = 0u; c < w; c++) same = same && o[c] == v[c];
-            if (same) return false;
+            if (p->dcodec == CPC_P32) {
+                if (got == mine) return CPW_SAME;
+            } else {
+                UKL_GLOBAL const int64_t* o = q + (uint64_t)(got - 1u) * CP_ITEM;
+                bool same = true;
+                for (uint32_t c = 0u; c < w; c++) same = same && o[c] == v[c];
+                if (same) return CPW_SAME;
+            }
             slot = (slot + 1u) & mask;
         }
     }
@@ -537,21 +580,33 @@ UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GL
             if (row >= n) continue;
             bool same = true;
             for (uint32_t c = 0u; c < w; c++) same = same && (int64_t)clif_rel_get(held, p->held, row, c, p->held) == v[c];
-            if (same) return false;
+            if (same) return CPW_HELD;
         }
-        return true;
+        return CPW_KEPT;
     }
-    if (p->hindex == CP_NONE) return true;
+    if (p->hindex == CP_NONE) return CPW_KEPT;
     uint64_t g = clif_rel_group(held, p->held, p->hindex, h);
     uint32_t at = (uint32_t)(g >> 32), m = (uint32_t)g;
+    // Its key's tag (`mark_tag`): a row of another tag is not read.
+    uint32_t tag = (uint32_t)(h >> 32) & ~1u;
     for (uint32_t j = 0u; j < m; j++) {
+        if ((clif_rel_group_mark(held, p->held, p->hindex, at + j) & ~1u) != tag) continue;
         uint32_t row = clif_rel_group_row(held, p->held, p->hindex, at + j);
         if (cp_dead(p, held, p->held, row)) continue;
         bool same = true;
         for (uint32_t c = 0u; c < w; c++) same = same && (int64_t)clif_rel_get(held, p->held, row, c, p->held) == v[c];
-        if (same) return false;
+        if (same) return CPW_HELD;
     }
-    return true;
+    return CPW_KEPT;
+}
+
+// `cp_distinct_why`, its statistics counted (`CTL_DFIRST`, `CTL_DHELD`): whether the row is kept. Every thread of
+// the group calls it.
+UKL_INLINE bool cp_distinct(CPP p, CPB held, UKL_GLOBAL const int64_t* q, UKL_GLOBAL uint32_t* ctl, uint32_t k, uint32_t t, UKL_GLOBAL uint32_t* tab, UKL_PRIVATE int64_t* v, uint32_t lane CPX_PARAMS __UKL_PARAMS) {
+    uint32_t why = cp_distinct_why(p, held, q, ctl, k, t, tab, v CPX_ARGS);
+    cp_count(ctl, CTL_DFIRST - CTL_COUNT, why == CPW_KEPT || why == CPW_HELD, lane __UKL_ARGS);
+    cp_count(ctl, CTL_DHELD - CTL_COUNT, why == CPW_HELD, lane __UKL_ARGS);
+    return why == CPW_KEPT;
 }
 
 // Row `row` of a head (its columns `v`) put into each map its emit's record names (`ins`): its place by its columns'
@@ -696,6 +751,28 @@ UKL_DEFINE_KERNEL(classes, class_maps,
     int64_t v[CP_SLOTS];
     for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) v[c] = (int64_t)clif_rel_get((CPB)h, p->rel, t, c, p->rel);
     cp_insert(p, t, v, maps, rnd, true);
+}
+#endif
+
+#ifdef CLASS_BITS
+// A bitmap's head's held rows (`CPD_BITMAP`), their bits set before the rules (`device::Launch::encode`): each live row
+// the head holds (its emit's `held`, dead ones by their kills' bits) its packed key's bit in the bitmap's first half.
+// One dispatch, a thread a row; its words its grid, then the rows.
+UKL_DEFINE_KERNEL(classes, class_bits,
+               ROBUFFER, uint8_t,   held,  "[the block of the rows the head holds]",
+               ROBUFFER, ClassPart, emit,  "[1]",
+               RWBUFFER, uint32_t,  tab,   "[the head's bitmap, both halves]",
+               ROBUFFER, uint32_t,  bw,    "[4]",
+               TGID0,    uint32_t,  g,     ,
+               LID0,     uint32_t,  l,     )
+{
+    uint32_t r = g * JOIN_TG + l;
+    CPP p = emit;
+    if (r >= bw[3] || cp_dead(p, (CPB)held, p->held, r)) return;
+    int64_t v[CP_SLOTS];
+    for (uint32_t c = 0u; c < p->nslots && c < CP_SLOTS; c++) v[c] = (int64_t)clif_rel_get((CPB)held, p->held, r, c, p->held);
+    uint64_t key = cp_dkey(p, v);
+    ukl_atomic_or(&tab[(uint32_t)(key >> 5)], 1u << (uint32_t)(key & 31ul));
 }
 #endif
 
