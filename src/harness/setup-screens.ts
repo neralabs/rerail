@@ -603,8 +603,8 @@ function packTable(packs: readonly RecommendedPack[], style: Style): string[] {
 
 /**
  * The packs "Yes" would add that Rerail has not reviewed, a third party's or one installed from a folder or tarball:
- * they run in Log until a person approves them, and then their steer text reaches the coding agent, so the person sees
- * that before saying yes.
+ * their rules run as they are set, so their steer text reaches the coding agent, and the person sees that before saying
+ * yes.
  */
 function unreviewedLines(packs: readonly RecommendedPack[], style: Style): string[] {
   return packs.flatMap(pack => {
@@ -612,7 +612,7 @@ function unreviewedLines(packs: readonly RecommendedPack[], style: Style): strin
       : pack.thirdParty !== undefined ? `is by ${clean(pack.thirdParty)}, not Rerail`
       : undefined;
     if (what === undefined) return [];
-    return [`  ${style.yellow("△")} ${clean(pack.packageName)} ${what}. Rerail has not reviewed it: its rules run in Log until you approve them (rerail rules approve ${clean(pack.packageName)}), then their steer text reaches the coding agent.`];
+    return [`  ${style.yellow("△")} ${clean(pack.packageName)} ${what}. Rerail has not reviewed it: its rules run as they are set, and their steer text reaches the coding agent.`];
   });
 }
 

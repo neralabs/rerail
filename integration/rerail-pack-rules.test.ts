@@ -1,7 +1,7 @@
 /**
  * Rules written in `.rerail` fire in a Claude Code session and in `rerail scan`: the built hook replays a session's
  * events against a daemon of this build in this file's own Rerail home, as `claude-hook-rules.test.ts` does. The
- * repository runs the fixture pack `rr-sample` from this checkout, approved, with `rr-sample-print-call` set to Log and
+ * repository runs the fixture pack `rr-sample` from this checkout, with `rr-sample-print-call` set to Log and
  * `rr-sample-assert` turned off in `app/off/`, beside the complexity pack as it ships. A small JavaScript package runs
  * the node pack, and a small Django application the Django pack, as they ship.
  *
@@ -305,15 +305,8 @@ beforeAll(async () => {
   await repository(djangoRepo, { "shop/__init__.py": "", "shop/models.py": MODELS, "shop/views.py": SHOP_VIEWS });
   await repository(webRepo, { "package.json": WEB_PACKAGE, "src/math.js": WEB_MATH });
   await rerail(["packs", "add", fixturesPath("packs", "rr-sample")]);
-  await rerail(["rules", "approve", "@neralabs/rerail-pack-rr-sample"]);
-  const packs: [string, string][] = [
-    ["complexity", join(PACKAGE_ROOT, "packs", "complexity")],
-    ["node", join(PACKAGE_ROOT, "packs", "node")],
-    ["django", await djangoPack(join(root, "django-pack"))],
-  ];
-  for (const [pack, folder] of packs) {
+  for (const folder of [join(PACKAGE_ROOT, "packs", "complexity"), join(PACKAGE_ROOT, "packs", "node"), await djangoPack(join(root, "django-pack"))]) {
     await rerail(["packs", "add", folder]);
-    await rerail(["rules", "approve", `@neralabs/rerail-pack-${pack}`]);
   }
   const repositoryKey = setUpTestRepository(repo, { packs: ["rr-sample", "complexity"] });
   setUpTestRepository(djangoRepo, { packs: ["django"] });
