@@ -964,14 +964,14 @@ enum Out {
 
 impl Sink for Heads<'_> {
     fn take<const S: usize>(&self, _slots: &[usize], c: &Chunk<S>) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
         let st = &mut *self.st.borrow_mut();
-        for &r in &at[..n] {
+        // Its live rows read off its mask (`each_live`): a chunk's places listed into an array made zeroed, 2 KB a
+        // chunk, cost more than the few rows annotation_reachable's chunks hold.
+        c.each_live(|r| {
             if st.error.is_some() {
                 return;
             }
-            let r = r as usize & (CHUNK - 1);
+            let r = r & (CHUNK - 1);
             st.row.clear();
             for t in &st.terms {
                 st.row.push(match *t {
@@ -990,10 +990,10 @@ impl Sink for Heads<'_> {
                     st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
                     return;
                 }
-                continue;
+                return;
             }
             st.emit();
-        }
+        });
     }
 }
 
@@ -2200,28 +2200,40 @@ struct First<'a, 'l> {
     ends: Vec<Val>,
     only: Option<&'l Rows0>,
     kv: RefCell<Vec<i64>>,
+    /// The binding's candidates' spans, kept: a class run a binding at a time (`Drive::Each`, annotation_reachable's
+    /// every call) made them, its key and its ids each a new allocation a binding.
+    spans: RefCell<Vec<(u16, u32, u32)>>,
 }
 
 impl First<'_, '_> {
-    fn ids(&self, ys: &[usize], vals: &[i64]) -> Vec<u32> {
+    /// The binding's rows into `ids` (cleared first: the scan's ids of the binding before, their room kept).
+    fn ids_into(&self, ys: &[usize], vals: &[i64], ids: &mut Vec<u32>) {
+        ids.clear();
         let v = |x: Val| match x {
             Val::Const(c) => c,
             Val::Slot(s) => vals[ys.iter().position(|&y| y == s).expect("a first step's key preset or a binding's")],
         };
-        let key: Vec<i64> = self.key.iter().map(|&k| v(k)).collect();
+        let nk = self.key.len();
+        let mut key = [0i64; MAX_KEY];
+        for (k, &x) in key.iter_mut().zip(&self.key) {
+            *k = v(x);
+        }
+        let key = &key[..nk];
         let kv = &mut *self.kv.borrow_mut();
-        kv.resize((key.len() + self.ends.len()) * CHUNK, 0);
+        kv.resize((nk + self.ends.len()) * CHUNK, 0);
         for (q, x) in key.iter().copied().chain(self.ends.iter().map(|&e| v(e))).enumerate() {
             kv[q * CHUNK] = x;
         }
-        let mut spans = Vec::new();
+        let spans = &mut *self.spans.borrow_mut();
+        spans.clear();
         if !self.probed.empty() {
-            self.probed.spans(key.len(), kv, 1, &mut spans);
+            self.probed.spans(nk, kv, 1, spans);
         }
-        spans.iter().flat_map(|&(_, a, b)| a..b)
-            .filter(|&id| key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
-            .filter(|&id| self.only.is_none_or(|o| o.has(id)))
-            .collect()
+        ids.extend(
+            spans.iter().flat_map(|&(_, a, b)| a..b)
+                .filter(|&id| key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
+                .filter(|&id| self.only.is_none_or(|o| o.has(id))),
+        );
     }
 }
 
@@ -2627,7 +2639,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             } else {
                 // Its rows found for each binding (`First::ids`).
                 let key = keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect();
-                first = Some(First { probed: ordered(j, store, src, &kcols, kcols.clone(), range), key, ends, only, kv: RefCell::new(Vec::new()) });
+                first = Some(First { probed: ordered(j, store, src, &kcols, kcols.clone(), range), key, ends, only, kv: RefCell::new(Vec::new()), spans: RefCell::default() });
                 None
             };
             // Screened as the walk's first step is (decision 0488, `Screening::select`): only the rows whose key the
@@ -2757,7 +2769,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Part::Scan(scan) => {
                     scan.rel.bind.copy_from_slice(&vals);
                     if let Some(f) = &first {
-                        scan.rel.ids = Some(f.ids(ys, &vals));
+                        let mut ids = scan.rel.ids.take().unwrap_or_default();
+                        f.ids_into(ys, &vals, &mut ids);
+                        scan.rel.ids = Some(ids);
                     } else if let Some(f) = &ranged_first {
                         scan.rel.ids = Some(f.ids(ys, &vals));
                     }
