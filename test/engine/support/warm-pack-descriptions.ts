@@ -20,6 +20,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describeRerailPolicies } from "../../../src/engine/rr/rr-runner.js";
+import { inRunFolder } from "../../support/temporary/run-folder.js";
 
 /** The shipped packs' folder. */
 const PACKS = fileURLToPath(new URL("../../../packs/", import.meta.url));
@@ -35,6 +36,9 @@ function packRuleFiles(): string[][] {
 }
 
 export default async function warmPackDescriptions(): Promise<void> {
+  // Only into a run's folder, which the run removes: a run whose folder was refused keeps the temp folder it had, and
+  // its tests read the packs cold, as runs did before.
+  if (!inRunFolder()) return;
   // One pack a call, as the catalog reads them: each within the describe's own deadline.
   for (const files of packRuleFiles()) await describeRerailPolicies(files);
 }
