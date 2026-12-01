@@ -390,6 +390,10 @@ UKL_INLINE void ukl_wmid_place(UKL_W_T, uint64_t s, UKL_GLOBAL const uint32_t* k
         ukl_w_set_len(t, s, CLIF_W_PART_SIDES, (uint64_t)kept[UKL_WMID_K_UNITS] * CLIF_W_SIDE_UNIT);
     if (k >= kept[UKL_WMID_K_COUNT] || k >= kept[UKL_WMID_K_ROOM])
         return;
+    // The size phase laid out no areas: the scratch ran past its room (a run again, larger), or the sides' part did
+    // (the state failed). A block's area is then not this run's.
+    if (kept[UKL_WMID_K_COUNT] > kept[UKL_WMID_K_ROOM] || ukl_w_get32(t, s, CLIF_W_AT_BAD) != 0u)
+        return;
     UKL_GLOBAL const uint32_t* e = kept + ukl_wmid_pool(kept) + (uint64_t)k * UKL_WMID_K_ENTRY;
     uint32_t i = e[0], q = e[1], b = i / CLIF_W_Z, j = i % CLIF_W_Z;
     // Past the side lists: another list's entry kept in the pool (Part 2b's rare tokens), not a side entry.

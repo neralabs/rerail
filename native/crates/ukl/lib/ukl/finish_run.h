@@ -443,6 +443,12 @@ UKL_ONCE void ukl_fin_f1(UKL_PRIVATE UklPh* r, uint32_t b)
             return;
         }
     }
+    // A state Part 2c failed (its scratch or its sides past their room) laid out no block's side area: every block
+    // stops, not the last alone (on CUDA a block's unset area is a read out of bounds).
+    if (ukl_w_get32(t, 0u, CLIF_W_AT_BAD) != 0u) {
+        ukl_fin_fail(r, 6u);
+        return;
+    }
     ukl_fin_fin(r, b);
 }
 

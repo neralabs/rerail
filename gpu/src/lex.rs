@@ -167,6 +167,8 @@ impl Lexer {
                 .unwrap();
         };
         match phase {
+            // The old rows, a lane a run, to measure against until they are removed (decision 0726, Part 2b v2's step 6).
+            0 if std::env::var_os("RERAIL_P2_OLD_ROWS").is_some() => launch(q, "p2", lex.rchunks, 0),
             0 => {
                 launch(q, "p2s", lex.rchunks, 0);
                 q.barrier();
