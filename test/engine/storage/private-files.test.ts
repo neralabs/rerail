@@ -189,12 +189,14 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
     expect(await modesIn(shared)).toEqual([0o755, 0o700, 0o600, 0o600]);
   });
 
-  it("is a folder --database names that a writer's open makes", async () => {
-    const made = join(await temporaryDirectory(), "volume", "team");
+  it("is every folder a writer's open makes for a path --database names, the missing folders above it included", async () => {
+    const root = await temporaryDirectory();
+    const made = [join(root, "mnt"), join(root, "mnt", "volume"), join(root, "mnt", "volume", "team")];
 
-    openRerailDatabase(join(made, "rerail.sqlite")).$client.close();
+    openRerailDatabase(join(made[2]!, "rerail.sqlite")).$client.close();
 
-    expect(await mode(made)).toBe(0o700);
+    // Only the database's folder is set 0700 again after mkdir: the folders above it keep the mode mkdir gave them.
+    expect(await Promise.all(made.map(mode))).toEqual([0o700, 0o700, 0o700]);
   });
 
   it("keeps the locks a connection in this process holds while it tightens that database", async () => {

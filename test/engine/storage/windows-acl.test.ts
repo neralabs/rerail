@@ -254,13 +254,14 @@ describe("an owner-only ACL on Windows", () => {
     expect(acl.restricted).toHaveLength(1);
   });
 
-  it("goes on a folder --database names that a command's database open makes, and on none it finds", async () => {
+  it("goes on a folder --database names that a command's database open makes, not on the missing folders it makes above it, and on none it finds", async () => {
     const found = await temporaryRoot();
-    const made = join(found, "team");
+    const made = join(found, "mnt", "volume", "team");
     const acl = recordingAcl();
     const machine = { acl, platform: "win32" as const, profile: ELSEWHERE };
     openRerailDatabase(join(made, "rerail.sqlite"), { machine }).$client.close();
     openRerailDatabase(join(found, "rerail.sqlite"), { machine }).$client.close();
+    // `mnt` and `volume` inherit the access list of the folder they are made in; the one `icacls` run sets the database's folder's.
     expect(acl.restricted).toEqual([[made, true]]);
   });
 
