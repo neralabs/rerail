@@ -2035,16 +2035,22 @@ impl Tape16Z {
     /// Format 17's block `b` rebuilt into `dst` at `o` (`reads::f17::block`): its slots, gaps, lengths and checkpoints
     /// as format 16's.
     fn rebuild(&self, b: usize, dst: &mut [u8], o: &crate::reads::f17::Out) -> Result<(), String> {
-        let mut scratch: [Vec<u8>; 3] = Default::default();
-        let mut pieces: [&[u8]; 3] = [&[]; 3];
-        let [s1, s2, s3] = &mut scratch;
-        for (q, sc) in [(1, s1), (2, s2), (3, s3)] {
-            pieces[q - 1] = self.piece_bytes(PIECES * b + q, sc)?;
+        thread_local! {
+            // copy: not block data: an LZ4 piece's bytes while its block is rebuilt from them, a thread's, kept so a
+            // miss makes none (AD-001).
+            static SCRATCH: std::cell::RefCell<[Vec<u8>; 3]> = Default::default();
         }
-        let p = &self.p;
-        let vw = [p.vw[1], p.vw[2], p.vw[3]];
-        crate::reads::f17::block(pieces[0], pieces[1], pieces[2], (b * Z) as u32, p.rows(b) as u32, p.n as u32, p.widths, p.cw, vw, dst, o)
-            .ok_or_else(|| format!("format 17's block {b} does not decode to a block"))
+        SCRATCH.with_borrow_mut(|scratch| {
+            let mut pieces: [&[u8]; 3] = [&[]; 3];
+            let [s1, s2, s3] = scratch;
+            for (q, sc) in [(1, s1), (2, s2), (3, s3)] {
+                pieces[q - 1] = self.piece_bytes(PIECES * b + q, sc)?;
+            }
+            let p = &self.p;
+            let vw = [p.vw[1], p.vw[2], p.vw[3]];
+            crate::reads::f17::block(pieces[0], pieces[1], pieces[2], (b * Z) as u32, p.rows(b) as u32, p.n as u32, p.widths, p.cw, vw, dst, o)
+                .ok_or_else(|| format!("format 17's block {b} does not decode to a block"))
+        })
     }
 
     /// Piece `j`'s kind and its stored bytes.
@@ -2293,6 +2299,15 @@ impl ZCache {
         let mut holder = self.holder.lock().expect("a cache's holder");
         self.at.store(std::ptr::null_mut(), std::sync::atomic::Ordering::Release);
         drop(holder.take());
+    }
+
+    /// Every entry dropped, in place (a lab's or a test's cold start: the bytes kept, so no read after has them made).
+    /// No read of it runs while it is emptied.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn empty(&self) {
+        let at = self.at();
+        // SAFETY: the cache's own `spec.bytes()` bytes; no read runs now (the caller's).
+        self.spec.init(unsafe { std::slice::from_raw_parts_mut(at, self.spec.bytes()) }).expect("a cache's words of its size");
     }
 
     /// Whether it has its bytes now.

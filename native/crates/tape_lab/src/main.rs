@@ -66,6 +66,9 @@ fn over(files: &[File], format: &str, accessor: &access::Accessor) -> (u64, u64,
                 let cache = cache_for(&t);
                 let r = t.reader(lang, Some(&cache)).unwrap();
                 let ctx = Ctx::new(&r, t.aux_bytes().expect("an index"), &home[t.lines_at()..], &file.src);
+                if cold() {
+                    cache.empty();
+                }
                 let t0 = Instant::now();
                 let out = (accessor.r16z)(&ctx);
                 add(out, t0.elapsed());
@@ -106,7 +109,7 @@ fn over_view(files: &[File], format: &str, accessor: &access::ViewAccessor) -> (
                 let c = VCtx { t: rerail_reads::view_reads::Tape::new(tb, &v, cache.at()), n, random: &random };
                 // Each block decoded before the clock starts, as the tape's own reads' are (`Ctx::new` reads every
                 // node): a row is reads of decoded blocks; `block_decode` is the decode.
-                for b in (0..n).step_by(f16::Z) {
+                for b in (0..n).step_by(f16::Z).filter(|_| !cold()) {
                     std::hint::black_box(c.t.number(b));
                 }
                 let t0 = Instant::now();
@@ -128,6 +131,14 @@ fn over_view(files: &[File], format: &str, accessor: &access::ViewAccessor) -> (
     (sum, units, took)
 }
 
+/// `TAPE_LAB_COLD=1`: each timed pass starts from an empty cache, so it decodes each block it reads at least once
+/// (again after an eviction, where `RERAIL_ZCACHE_MB` makes the cache smaller than the file), as a join over a fresh
+/// batch does: its rows are the formats' cost against format 16's with the decodes in. Else every block is decoded
+/// before the clock starts, and a row is reads alone.
+fn cold() -> bool {
+    std::env::var_os("TAPE_LAB_COLD").is_some_and(|v| v == "1")
+}
+
 /// The batch cache a 16z or 17 tape is read through: room for all its blocks, or for `TAPE_LAB_CACHE_BLOCKS` (a batch
 /// whose blocks outnumber its cache: reads miss and decode).
 fn cache_for(t: &Tape16Z) -> ZCache {
@@ -142,19 +153,27 @@ fn decode_row(files: &[File]) {
     let mut row = Vec::new();
     // `TAPE_LAB_DECODE=FORMAT:N`: that format's decodes N times over (a profile's run), no row.
     if let Some((f, times)) = std::env::var("TAPE_LAB_DECODE").ok().and_then(|v| v.split_once(':').map(|(f, n)| (f.to_owned(), n.parse::<usize>().unwrap()))) {
-        for _ in 0..times {
-            for file in files {
-                let Some((_, home)) = file.homes.iter().find(|h| h.0 == f) else { continue };
-                let lang = f16::lang(home[f16::head::LANGUAGE]).expect("a language's table");
-                let t = Tape16Z::from_bytes(rerail_tape_format::Vector::from(&home[..])).unwrap();
-                let cache = ZCache::of(std::iter::once(&t));
-                let r = t.reader(lang, Some(&cache)).unwrap();
-                use rerail_tape_format::tape::Tape;
+        // Each file's cache made once and emptied in place before each round (its pages already touched): the
+        // decodes alone timed.
+        let (mut took, mut blocks) = (Duration::ZERO, 0u64);
+        for file in files {
+            let Some((_, home)) = file.homes.iter().find(|h| h.0 == f) else { continue };
+            let lang = f16::lang(home[f16::head::LANGUAGE]).expect("a language's table");
+            let t = Tape16Z::from_bytes(rerail_tape_format::Vector::from(&home[..])).unwrap();
+            let cache = ZCache::of(std::iter::once(&t));
+            let r = t.reader(lang, Some(&cache)).unwrap();
+            use rerail_tape_format::tape::Tape;
+            for _ in 0..times {
+                cache.empty();
+                let t0 = Instant::now();
                 for b in 0..t.block_count() {
                     std::hint::black_box(r.code_and_end(b * f16::Z));
                 }
+                took += t0.elapsed();
+                blocks += t.block_count() as u64;
             }
         }
+        println!("decode {f}: {:.0} ns a block ({blocks} decodes)", took.as_nanos() as f64 / blocks.max(1) as f64);
         return;
     }
     for format in FORMATS {

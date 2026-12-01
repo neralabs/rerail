@@ -661,8 +661,8 @@ pub mod f16z {
 pub mod f17 {
     use crate::view::{F16_BLOCK as SUB_BLOCK, F16_K as K, F16Z_BLOCK as BLOCK};
 
-    /// No start: a frame the block did not open.
-    const NO_START: u64 = u64::MAX;
+    /// No row: a frame the block did not open.
+    const NO_ROW: u32 = u32::MAX;
 
     /// Where a block's arrays go in `dst`: each array's (slots, gaps, lengths) column, its side part's start and
     /// length (the tape's part starts state them), and the checkpoints.
@@ -682,13 +682,13 @@ pub mod f17 {
     }
 
     /// The values of a piece of `count` cells into `out` (`count` long): the bytes widened where none escapes.
-    fn cells_into(b: &[u8], out: &mut [u64]) -> Option<usize> {
+    fn cells_into(b: &[u8], out: &mut [u32]) -> Option<usize> {
         let count = out.len();
         let fixed = b.get(..count)?;
-        let escapes = fixed.iter().filter(|&&x| x == 255).count();
+        let escapes = fixed.iter().map(|&x| usize::from(x == 255)).sum::<usize>();
         if escapes == 0 {
             for (o, &x) in out.iter_mut().zip(fixed) {
-                *o = u64::from(x);
+                *o = u32::from(x);
             }
         } else {
             let (mut c, _) = Cells::of(b, count)?;
@@ -708,15 +708,15 @@ pub mod f17 {
             Some((Cells { fixed, side, at: 0, k: 0 }, &b[count + 4 * escapes..]))
         }
         #[inline(always)]
-        fn next(&mut self) -> Option<u64> {
+        fn next(&mut self) -> Option<u32> {
             let x = *self.fixed.get(self.k)?;
             self.k += 1;
             if x < 255 {
-                return Some(u64::from(x));
+                return Some(u32::from(x));
             }
             let v = u32::from_le_bytes(self.side.get(self.at..self.at + 4)?.try_into().ok()?);
             self.at += 4;
-            Some(u64::from(v))
+            Some(v)
         }
     }
 
@@ -748,90 +748,151 @@ pub mod f17 {
         if nb == 0 || nb > BLOCK as usize {
             return None;
         }
+        const B: usize = BLOCK as usize;
         // The shape and the lead gaps widened, the shape's frame record after its cells.
-        let mut closes = [0u64; BLOCK as usize];
-        let mut leads = [0u64; BLOCK as usize];
+        let mut closes = [0u32; B];
+        let mut leads = [0u32; B];
         let frame = shape.get(cells_into(shape, &mut closes[..nb])?..)?;
         cells_into(lead, &mut leads[..nb])?;
-        // The lengths' count: one a closing node, and one more a node it closes.
-        let m: u64 = closes[..nb].iter().sum();
-        let (mut lens_c, _) = Cells::of(lens, usize::try_from(m).ok()?)?;
+        // `q[x]`: the lengths before node `x`'s (one a closing node, and one more a node it closes).
+        let mut q = [0u32; B + 1];
+        for x in 0..nb {
+            q[x + 1] = q[x].wrapping_add(closes[x]);
+        }
+        let m = q[nb] as usize;
+        // The lengths' running sums: `sums[i]` the first `i` lengths' (wrapping, as the ends they make).
+        // Two past the last: the matching loop reads a group's next sums whether or not it has them.
+        let mut small = [0u32; 2 * B + 3];
+        let mut big = Vec::new();
+        let sums: &mut [u32] = if m < 2 * B {
+            &mut small[..m + 3]
+        } else {
+            big.resize(m + 3, 0);
+            &mut big
+        };
+        {
+            let (mut c, _) = Cells::of(lens, m)?;
+            for i in 0..m {
+                sums[i + 1] = sums[i].wrapping_add(c.next()?);
+            }
+        }
         let mut at = 0;
-        let gap0 = varint(frame, &mut at)?;
-        let mut bd = varint(frame, &mut at)?;
+        let gap0 = u32::try_from(varint(frame, &mut at)?).ok()?;
+        let bd = u32::try_from(varint(frame, &mut at)?).ok()?;
+        // The starts, a running sum: a node starts at the boundary before it plus its lead gap; the boundary after a
+        // node is its start where it opens, else its start plus its lengths' sum (its own and the tails it closes),
+        // which is 0 for a node that opens: `start[x + 1] = start[x] + group(x) + lead[x + 1]`.
+        // One past the block: the row the matching loop writes what it does not keep to.
+        let mut starts = [0u32; B + 1];
+        let mut run = bd;
+        for x in 0..nb {
+            run = run.wrapping_add(leads[x]);
+            starts[x] = run;
+            run = run.wrapping_add(sums[q[x + 1] as usize].wrapping_sub(sums[q[x] as usize]));
+        }
+        // Its checkpoints: every `K`-th node's start.
+        for x in (0..nb).step_by(K as usize) {
+            let at = o.ckpt + x / K as usize * cw;
+            dst.get_mut(at..at + cw)?.copy_from_slice(&u64::from(starts[x]).to_le_bytes()[..cw]);
+        }
+        // The frames: each node's opens matched to its close, a stack (the one serial walk). A frame: its node, its
+        // children so far, its last child, its row where the block opened it. The top frame is held apart (`top`,
+        // registers), the ones under it in `under[..depth]`. A walk with no branch on a node's shape, its frames by
+        // depth in memory, took 11.6 us a block on an M3 against this one's 6.5 (C): its stores and loads chain.
         let entries = varint(frame, &mut at)? as usize;
-        // Frames: (node, children so far, last child, its start where the block opened it).
-        let mut stack: Vec<(u32, u32, u32, u64)> = Vec::with_capacity(entries + 64);
+        let mut small = [[0u32; 4]; B + 64];
+        let mut big = Vec::new();
+        let under: &mut [[u32; 4]] = if entries + nb < B + 64 {
+            &mut small
+        } else {
+            big.resize(entries + nb + 1, [0u32; 4]);
+            &mut big
+        };
+        let mut depth = 0usize;
+        let mut top = [0u32, 0, 0, NO_ROW];
+        let mut has = false;
         for _ in 0..entries {
             let back = varint(frame, &mut at)? as u32;
             let idx = u32::from(*frame.get(at)?);
             at += 1;
             let last = varint(frame, &mut at)? as u32;
-            stack.push((s.checked_sub(back)?, idx, s.wrapping_sub(last), NO_START));
+            if has {
+                *under.get_mut(depth)? = top;
+                depth += 1;
+            }
+            top = [s.checked_sub(back)?, idx, s.wrapping_sub(last), NO_ROW];
+            has = true;
         }
-        let mut slots = [0u64; BLOCK as usize];
-        let mut starts = [0u64; BLOCK as usize];
-        let mut lengths = [0u64; BLOCK as usize];
+        let mut slots = [0u32; B];
+        let mut lengths = [0u32; B];
         for x in 0..nb {
             let k = s + x as u32;
-            if let Some(f) = stack.last_mut() {
-                f.1 = f.1.wrapping_add(1);
-                f.2 = k;
+            if has {
+                top[1] = top[1].wrapping_add(1);
+                top[2] = k;
             }
-            let start = bd.wrapping_add(leads[x]);
-            starts[x] = start;
             let c = closes[x];
             if c == 0 {
-                stack.push((k, 0, 0, start));
-                bd = start;
+                if has {
+                    *under.get_mut(depth)? = top;
+                    depth += 1;
+                }
+                top = [k, 0, 0, x as u32];
+                has = true;
                 continue;
             }
-            let mut end = start.wrapping_add(lens_c.next()?);
-            lengths[x] = end.wrapping_sub(start);
-            for _ in 1..c {
-                let (j, _, _, st) = stack.pop()?;
-                end = end.wrapping_add(lens_c.next()?);
-                if st != NO_START {
-                    let y = (j - s) as usize;
-                    slots[y] = u64::from(k + 1 - j) << 1;
-                    lengths[y] = end.wrapping_sub(st);
+            let (base, st) = (q[x] as usize, starts[x]);
+            let group = sums.get(base..base + c as usize + 1)?;
+            lengths[x] = group[1].wrapping_sub(group[0]);
+            for &end in &group[2..] {
+                if !has {
+                    return None;
+                }
+                let y = top[3];
+                if y != NO_ROW {
+                    let y = y as usize & (B - 1);
+                    slots[y] = (k + 1 - top[0]) << 1;
+                    // Its end: this node's start and the lengths through its tail.
+                    lengths[y] = st.wrapping_add(end.wrapping_sub(group[0])).wrapping_sub(starts[y]);
+                }
+                if depth == 0 {
+                    has = false;
+                } else {
+                    depth -= 1;
+                    top = under[depth];
                 }
             }
-            bd = end;
             slots[x] = if k + 1 >= n {
                 1
+            } else if !has {
+                return None;
+            } else if top[1] % K == 0 {
+                (k + 1 - top[0]) << 2 | 3
             } else {
-                let &(p, idx, last, _) = stack.last()?;
-                if idx % K == 0 { u64::from(k + 1 - p) << 2 | 3 } else { u64::from(k + 1 - last) << 2 | 1 }
+                (k + 1 - top[2]) << 2 | 1
             };
         }
         // The nodes the block opened and left open: their size and length from the frame record, in the order they
         // opened.
         let exits = varint(frame, &mut at)? as usize;
         let mut left = 0;
-        for f in &stack {
-            if f.3 == NO_START {
+        for f in under[..depth].iter().chain(has.then_some(&top)) {
+            if f[3] == NO_ROW {
                 continue;
             }
             left += 1;
             if left > exits {
                 return None;
             }
-            let y = (f.0 - s) as usize;
-            slots[y] = varint(frame, &mut at)? << 1;
-            lengths[y] = varint(frame, &mut at)?;
+            let y = f[3] as usize;
+            slots[y] = u32::try_from(varint(frame, &mut at)? << 1).ok()?;
+            lengths[y] = u32::try_from(varint(frame, &mut at)?).ok()?;
         }
         if left != exits {
             return None;
         }
-        // Its checkpoints: every `K`-th node's start.
-        for x in (0..nb).step_by(K as usize) {
-            let at = o.ckpt + x / K as usize * cw;
-            dst.get_mut(at..at + cw)?.copy_from_slice(&starts[x].to_le_bytes()[..cw]);
-        }
         // Each array's cells, then its side part (`part_into`'s layout: the entries' running counts by sub-block, their
-        // rows' low bytes, their values).
-        // The gaps in place of the starts (the checkpoints were taken from them).
+        // rows' low bytes, their values). The gaps in place of the starts (the checkpoints were taken from them).
         for x in (1..nb).rev() {
             starts[x] = starts[x].wrapping_sub(starts[x - 1]);
         }
@@ -844,7 +905,7 @@ pub mod f17 {
 
     /// Array `a`'s `nb` values (`value`) as format 16's cells of `w` bytes at its column, then its side part.
     #[inline(always)]
-    fn emit(dst: &mut [u8], o: &Out, a: usize, w: usize, vw: usize, values: &[u64]) -> Option<()> {
+    fn emit(dst: &mut [u8], o: &Out, a: usize, w: usize, vw: usize, values: &[u32]) -> Option<()> {
         let nb = values.len();
         let esc = mask(w);
         let col = dst.get_mut(o.column[a]..o.column[a] + nb * w)?;
@@ -877,6 +938,7 @@ pub mod f17 {
         }
         let (mut low, mut val) = (2 * nsub, 2 * nsub + total);
         for (x, &v) in values.iter().enumerate() {
+            let v = u64::from(v);
             if v >= esc {
                 side[low] = (x % SUB_BLOCK as usize) as u8;
                 low += 1;
@@ -889,13 +951,17 @@ pub mod f17 {
 
     /// The cells of `W` bytes, each value or (at `esc` or past it) `esc`, the escapes counted by sub-block.
     #[inline(always)]
-    fn cells_out<const W: usize>(col: &mut [u8], esc: u64, values: &[u64], counts: &mut [u16; BLOCK as usize / SUB_BLOCK as usize]) {
+    fn cells_out<const W: usize>(col: &mut [u8], esc: u64, values: &[u32], counts: &mut [u16; BLOCK as usize / SUB_BLOCK as usize]) {
+        // In u32 lanes: a cell of 4 bytes escapes at all ones, one of more never does (a value is a u32).
+        let (esc, never) = (esc.min(u64::from(u32::MAX)) as u32, W > 4);
         // A sub-block at a time, its escapes counted apart: a loop with no store but the cells'.
         for ((cs, vs), count) in col.chunks_mut(W * SUB_BLOCK as usize).zip(values.chunks(SUB_BLOCK as usize)).zip(counts.iter_mut()) {
             let mut n = 0u16;
             for (c, &v) in cs.chunks_exact_mut(W).zip(vs) {
-                n += u16::from(v >= esc);
-                c.copy_from_slice(&v.min(esc).to_le_bytes()[..W]);
+                let escaped = !never && v >= esc;
+                n += u16::from(escaped);
+                let cell = if never { v } else { v.min(esc) };
+                c.copy_from_slice(&u64::from(cell).to_le_bytes()[..W]);
             }
             *count = n;
         }
