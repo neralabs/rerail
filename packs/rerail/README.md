@@ -57,7 +57,7 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Native engine | `rerail-origin-ranges` | Ranges mapped by `host_range`/`host_span` instead of `Origin` | Log |
 | Native engine | `rerail-store-reads-in-documents` | Content-store source or tape reads outside `workspace/documents.rs` | Log |
 | Native engine | `rerail-walk-limits-native` | A Rust repository walk's skipped folders or limits restated | Log |
-| Native engine | `rerail-no-address-as-integer` | A pointer or device address turned into an integer, or a hand-written `unsafe impl Pod` (decision 0749) | Log |
+| Native engine | `rerail-no-address-as-integer` | A pointer or device address turned into an integer, arithmetic on a device address, or a hand-written `unsafe impl Pod` (decision 0749) | Log |
 | Native engine | `rerail-no-address-in-kernels` | A pointer in a record a kernel reads from memory, or a kernel cast between a pointer and an integer (decision 0749) | Log |
 
 ## Rule details

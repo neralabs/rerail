@@ -220,6 +220,13 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
      twice. Not done: decodes per 16z node read. No read counts the nodes it reads; `zcache.misses` against
      `zcache.blocks` (the batch's 16z blocks) gives decodes per block. Test:
      `the_hosts_and_the_jits_lookups_count_alike`.
+   - Done: step 5. `rerail-no-address-as-integer` revision 2, clause `device-address-arithmetic`: a sum or
+     difference with a buffer's device address in one expression (`device_address()? + at`, `.wrapping_sub(..)`
+     of one). Its cases hold the removed `side` write, caught. It sees one expression: an address bound by a `let`
+     and subtracted later passes. It matches two sites left: the views directory's device address
+     (`device_chunk.rs`, `dir_on_device`) and the join capture's (`join_capture.rs`).
+   - Found on the way: an index over a view (`queue_index`) named its directory but did not bind its homes, so on
+     the CPU device the join program's Rust read through a null codes table (step 3'b; 50589ebfd8).
 3. The join program: `Job` and its records of `SlabRef`s; the kernels bind slots and resolve at a job's start; size
    scripts, sort and scan descriptors by slot and offset; `Rebase`/`readdress` removed.
 4. The atoms directory, the `has` sets, the fused joins' job table.

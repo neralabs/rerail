@@ -1,7 +1,7 @@
 {
   "format": "rerail.policy/v1",
   "id": "rerail-no-address-as-integer",
-  "revision": 1,
+  "revision": 2,
   "mode": "log",
   "description": "No pointer or device address is ever stored in a block or a buffer (decision 0749, 0260 §1, 0266 §3): a reference is an offset in its own block (Ptr, Span) or another block's descriptor and an offset (`Ref`, `descriptor::refer`, decision 0740). A pointer or an address turned into an integer is how one gets stored, and a hand-written `unsafe impl Pod` is how a record holding one gets into a buffer, so the engine's code makes neither: a type is Pod only through `pod_struct!` or `structure!`, which check every field.",
   "scope": {
@@ -131,6 +131,67 @@
         "code": "DEVICE_ADDRESS_TAKEN",
         "anchor": "witness.span",
         "message": "Don't read a buffer's raw device address: no address is ever stored in device memory (decision 0749). Bind the block the kernel reads as one of its block slots (<ukl/blocks.h>) and refer to it with a reference (descriptor and offset); `Buffer::device_address` gives a buffer's identity, never a number."
+      }
+    },
+    {
+      "id": "device-address-arithmetic",
+      "forbid": {
+        "ast": {
+          "language": "rust",
+          "rule": {
+            "any": [
+              {
+                "all": [
+                  {
+                    "kind": "binary_expression"
+                  },
+                  {
+                    "has": {
+                      "field": "operator",
+                      "regex": "^[-+]$"
+                    }
+                  },
+                  {
+                    "has": {
+                      "stopBy": "end",
+                      "kind": "field_identifier",
+                      "regex": "^device_address$"
+                    }
+                  }
+                ]
+              },
+              {
+                "all": [
+                  {
+                    "kind": "call_expression"
+                  },
+                  {
+                    "has": {
+                      "field": "function",
+                      "kind": "field_expression",
+                      "has": {
+                        "field": "field",
+                        "regex": "^(?:(?:wrapping|checked|saturating|overflowing)_(?:add|sub)|abs_diff)$"
+                      }
+                    }
+                  },
+                  {
+                    "has": {
+                      "stopBy": "end",
+                      "kind": "field_identifier",
+                      "regex": "^device_address$"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "violation": {
+        "code": "DEVICE_ADDRESS_ARITHMETIC",
+        "anchor": "witness.span",
+        "message": "Don't do arithmetic on a buffer's device address: a sum or difference of addresses is an address, and written into a view, a kernel's arguments or a buffer it is an address in device memory (decision 0749; a 16z view held the cache's device address less its tape's, `side[0..2]`, which outlived the batch whose cache it named). `Buffer::device_address` gives a buffer's identity, to compare, never a number to compute with. Bind the block and refer to data in it by an offset in it, or by its descriptor and an offset (`descriptor::refer`)."
       }
     },
     {
