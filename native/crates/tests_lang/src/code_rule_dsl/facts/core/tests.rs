@@ -229,3 +229,68 @@ fn a_stored_tape_holds_the_presence_its_writer_made() {
         assert!(lacking, "{at}: a kind of the document the last block lacks");
     }
 }
+
+/// AD-001's inventory: what a product tape's home holds past format 16's tape (its presence, its auxiliary index by
+/// section), over the files under `RERAIL_HOME_PY` (Python) and `RERAIL_HOME_JSON` (JSON), each part's bytes and its
+/// bytes under zstd 3. Run by name, `--ignored`.
+#[test]
+#[ignore]
+fn a_homes_parts_measured() {
+    use crate::code_rule_dsl::facts::core::build_cached_with_tape;
+    use rerail_tape_format::aux_index::{ENTRY, HEADER};
+    let names = ["", "LEAVES", "NAMES", "VOCAB", "SIBLINGS", "COUNTS", "RARE", "NAMED", "COMMENTS"];
+    for (lang, var, ext) in [("python", "RERAIL_HOME_PY", "py"), ("json", "RERAIL_HOME_JSON", "json")] {
+        let Some(dir) = std::env::var_os(var) else { continue };
+        let (mut files, mut dirs) = (Vec::new(), vec![std::path::PathBuf::from(&dir)]);
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) {
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|e| e == ext) {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        let store_dir = tempfile::tempdir().unwrap();
+        let cache = crate::content_store::ContentStore::open(&store_dir.path().join("p.sqlite")).unwrap();
+        let (mut nodes, mut tape, mut presence, mut aux, mut count) = (0usize, [0usize; 2], [0usize; 2], [0usize; 2], 0);
+        let mut sections = [[0usize; 2]; 9];
+        let z = |b: &[u8]| if b.is_empty() { 0 } else { zstd::bulk::compress(b, 3).unwrap().len() };
+        for f in &files {
+            let src = std::fs::read_to_string(f).unwrap();
+            let file = Text(lang.into(), Arc::new(src.into()));
+            let Ok((_, _, Some(doc))) = build_cached_with_tape(&file, &cache, None, true) else { continue };
+            count += 1;
+            nodes += doc.transducer_len();
+            let home = doc.image.stored_extent();
+            let p = rerail_tape_format::f16::placement(home).unwrap();
+            let a = doc.image.aux_bytes().unwrap_or(&[]);
+            let aux_at = home.len() - a.len();
+            tape[0] += p.end;
+            tape[1] += z(&home[..p.end]);
+            presence[0] += aux_at - p.end;
+            presence[1] += z(&home[p.end..aux_at]);
+            aux[0] += a.len();
+            aux[1] += z(a);
+            if a.len() >= HEADER {
+                let n = u16::from_le_bytes([a[6], a[7]]) as usize;
+                for e in 0..n {
+                    let d = HEADER + ENTRY * e;
+                    let kind = u16::from_le_bytes([a[d], a[d + 1]]) as usize;
+                    let off = u32::from_le_bytes(a[d + 8..d + 12].try_into().unwrap()) as usize;
+                    let len = u32::from_le_bytes(a[d + 12..d + 16].try_into().unwrap()) as usize;
+                    if kind < 9 {
+                        sections[kind][0] += len;
+                        sections[kind][1] += z(&a[off..off + len]);
+                    }
+                }
+            }
+        }
+        eprintln!("== {lang}: {count} files, {nodes} nodes; bytes (zstd 3)");
+        eprintln!("format 16's tape {} ({}); presence {} ({}); auxiliary index {} ({})", tape[0], tape[1], presence[0], presence[1], aux[0], aux[1]);
+        for k in 1..9 {
+            eprintln!("  {}: {} ({})", names[k], sections[k][0], sections[k][1]);
+        }
+    }
+}

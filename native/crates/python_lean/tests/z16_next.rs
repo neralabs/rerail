@@ -651,6 +651,10 @@ struct Sums {
     text_dict_files: usize,
     // Format 16 as it is, with the text beside it: raw, LZ4 HC, LZ4 HC with a dictionary over the text's pieces.
     f16_text: [usize; 3],
+    // The home past the tape: its presence and its auxiliary index; and the tape's own regions.
+    presence: usize,
+    aux: usize,
+    regions: [usize; 6],
     // Format 17 with text, HC, by the text's chunking: no dictionary, the fixed dictionary; chunks; the largest chunk.
     chunked: [[usize; 2]; 6],
     chunks: [usize; 6],
@@ -678,6 +682,18 @@ fn measure(name: &str, src: &[u8], t: &[u8], lang: &f16::Lang, s: &mut Sums, ver
     s.source += src.len();
     s.source_zstd += zstd::bulk::compress(src, 3).unwrap().len();
     s.tape += t.len();
+    if p.presence != 0 {
+        s.presence += if p.aux == 0 { t.len() } else { p.aux } - p.presence;
+    }
+    if p.aux != 0 {
+        s.aux += t.len() - p.aux;
+    }
+    // Format 16's regions: header, blocks (codes, slots, gaps, lengths, checkpoints), side lists, newline index.
+    s.regions[0] += p.blocks;
+    s.regions[1] += p.side[0] - p.blocks;
+    s.regions[2] += p.lines - p.side[0];
+    s.regions[3] += p.end - p.lines;
+    s.regions[4] += t.len().saturating_sub(p.end);
 
     // Today's 16z.
     let blocks = n.div_ceil(Z);
@@ -1045,6 +1061,10 @@ fn report(what: &str, s: &Sums) {
     eprintln!(
         "format 17 with text, HC, by the text's chunks (no dictionary / the fixed dictionary, chunks, largest): {}",
         CHUNKINGS.iter().enumerate().map(|(c, (n, _))| format!("{n}: {} / {} ({} / {}), {} chunks, {} B", s.chunked[c][0], s.chunked[c][1], pct(s.chunked[c][0], s.text_total[1]), pct(s.chunked[c][1], s.text_total[1]), s.chunks[c], s.chunk_max[c])).collect::<Vec<_>>().join("; ")
+    );
+    eprintln!(
+        "format 16's tape: header {} B, blocks {} B, side lists {} B, newline index {} B; past it in the home {} B (presence {} B, auxiliary index {} B)",
+        s.regions[0], s.regions[1], s.regions[2], s.regions[3], s.regions[4], s.presence, s.aux
     );
     eprintln!(
         "format 16 with text: raw {} B ({} on format 16 + source); text LZ4 HC {} B ({}); text LZ4 HC with a dictionary {} B ({})",
