@@ -625,6 +625,12 @@ enum Form<'a> {
     /// `nkeys` values, none before the first probe), and a probe of the same key reads them again: the walk's memo
     /// (`LastProbe::memo`). A probe by a constant kind looked the view up for each of `reference_def`'s 480 rows.
     Source(&'a View, &'a [usize], usize, RefCell<(Vector<u32>, Option<[i64; MAX_KEY]>)>, Grows<'a>),
+    /// A lookup that binds, of a view never grown an index (`never_grows`: an axis, a source made on lookup): each key's
+    /// rows read as its source finds them, every column with them (`View::find_read`, the walk's read of the probe,
+    /// `cands::candidates`' `Probed::Read`), into the probe's batch (`Data::Batch`), each key checked against the values
+    /// read; a key the row before asked reads its span again. `Source`'s listed its ids and read each value through the
+    /// source again: `rf_in`'s `rr_near_child_fdef` by `(n, f)`, 0.47 s against the walk's 0.14.
+    Read { v: &'a View, cols: &'a [usize], lead: usize, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, spare: RefCell<Option<std::sync::Arc<Vec<(u32, [i64; super::READ])>>>>, rows: Rc<RefCell<Vec<i64>>> },
     /// A membership test of a view (a semi or anti probe that reads no column and tests nothing else): the source's
     /// own test of the key (`View::tests_keys`), else its matches by the lead compared, as the walk's
     /// (`cands::candidates`, `keys_tested`). A key held has one candidate, its answer (`Probed::exact`). Listing a
@@ -725,6 +731,7 @@ impl Ordered<'_> {
             Form::Keyed(..) => "keyed column",
             Form::Group(..) => "group (block hashed index)",
             Form::Source(..) => "source (a call a key)",
+            Form::Read { .. } => "read (a key's rows as found)",
             Form::Tested(..) => "tested (a view's test)",
             Form::ByValue(..) => "by value",
             Form::Ranged(..) => "ranged",
@@ -1007,6 +1014,54 @@ impl Ordered<'_> {
                         *last = Some(key);
                     }
                     self.push_ids(j as u16, buf, spans);
+                }
+            }
+            Form::Read { v, cols, lead, cursor, spare, rows } => {
+                let w = v.cols.len();
+                let need = (1u64 << w) - 1;
+                let mut rows = rows.borrow_mut();
+                rows.clear();
+                let (mut cursor, mut spare) = (cursor.borrow_mut(), spare.borrow_mut());
+                let mut key = [0i64; MAX_KEY];
+                let mut prev: Option<([i64; MAX_KEY], u32, u32)> = None;
+                for j in 0..n {
+                    for (q, k) in key[..nkeys].iter_mut().enumerate() {
+                        *k = kv[q * CHUNK + j];
+                    }
+                    if let Some((k, at, to)) = prev
+                        && k[..nkeys] == key[..nkeys]
+                    {
+                        if to > at {
+                            spans.push((j as u16, at, to));
+                        }
+                        continue;
+                    }
+                    let keys = &key[..nkeys];
+                    let at = (rows.len() / w) as u32;
+                    match v.find_read(cols, keys, *lead, need, &mut cursor, &mut spare) {
+                        Some(found) => {
+                            for (_, vals) in found.rows() {
+                                if cols.iter().zip(keys).all(|(&c, &x)| vals[c] == x) {
+                                    rows.extend_from_slice(&vals[..w]);
+                                }
+                            }
+                            if let super::Found::Many(list) = found {
+                                *spare = Some(list);
+                            }
+                        }
+                        // No read as found (the source's): its rows listed, each one's values read.
+                        None => v.each_keyed(cols, keys, *lead, &mut |r| {
+                            let val = |c: usize| v.src.value(r as usize, v.cols[c]);
+                            if cols.iter().zip(keys).all(|(&c, &x)| val(c) == x) {
+                                rows.extend((0..w).map(val));
+                            }
+                        }),
+                    }
+                    let to = (rows.len() / w) as u32;
+                    if to > at {
+                        spans.push((j as u16, at, to));
+                    }
+                    prev = Some((key, at, to));
                 }
             }
             Form::Tested(v, cols, lead, cursor, grows) => {
@@ -2512,6 +2567,8 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 // A composite key's test (every key exact, nothing read): the source's own (`cands::candidates`'s).
                 _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
+                // A lookup that binds, of a view never grown an index: its rows read as found, a batch (`Form::Read`).
+                _ if batch && !test && read_as_found(v, &ix.cols, ix) => Form::Read { v, cols: &ix.cols, lead: ix.lead, cursor: RefCell::default(), spare: RefCell::default(), rows: Rc::new(RefCell::new(Vec::new())) },
                 _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
             }
         }
@@ -2561,7 +2618,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
     });
     // A node read that binds reads its batch's rows (`Form::Own`'s `rows`), not the view's.
     let data = match &form {
-        Form::Own { v, rows: Some(rows), .. } => Data::Batch(rows.clone(), v.cols.len()),
+        Form::Own { v, rows: Some(rows), .. } | Form::Read { v, rows, .. } => Data::Batch(rows.clone(), v.cols.len()),
         _ => data,
     };
     Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
@@ -2599,6 +2656,19 @@ fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize, binds: bool) -> Opt
         Rc::new(RefCell::new(Vec::new()))
     });
     Some(Form::Own { v, cols, lead, own, col, reads, checks, cursor: RefCell::default(), out: RefCell::default(), rows })
+}
+
+/// Whether a lookup of view `v` by `cols` (its index `ix`'s) reads each key's rows as its source finds them
+/// (`Form::Read`): a view no index is grown of (`Grows::block`'s `never`: a source made on lookup, one whose scan
+/// reads more than its rows, a key on its own ids), whose columns a read holds, of a probe `View::find_read` takes.
+fn read_as_found(v: &View, cols: &[usize], ix: &Csr) -> bool {
+    let never = v.src.made_on_lookup() || v.src.scan_cost() > 1.0 || ix.cols.iter().any(|&c| super::reads_own(v, c));
+    let doc_kept = v.src.doc_column().is_some_and(|dc| cols.iter().any(|&k| v.cols[k] == dc)) && cols.iter().any(|&k| v.src.kept_to_doc(v.cols[k]));
+    never
+        && v.cols.len() <= super::READ
+        && !(v.ids.is_some() && v.eqs().is_empty())
+        && (v.eqs().is_empty() || (cols.len() == 1 && v.eqs().len() <= 2))
+        && !doc_kept
 }
 
 /// Whether the probe's keys are the index's columns, in its order: a key's values read as the index's columns.

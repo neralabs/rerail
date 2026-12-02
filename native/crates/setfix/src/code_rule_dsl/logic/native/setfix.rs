@@ -12177,6 +12177,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     };
     if let Some(plan) = plan.filter(|_| screen_fits) {
         if mode == class_site::Mode::On {
+            if crate::code_rule_dsl::prof::on() {
+                crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: by head: class @ {}", store.rels.get(head).map_or("-", |r| r.table.as_str())), 1);
+            }
             let drive = match each {
                 Some((ys, next)) => class_site::Drive::Each(ys, next),
                 None => class_site::Drive::Once,
@@ -12221,6 +12224,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // Profiled, on or checked: why a shape walks, and the steps of one with no class.
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: by head: walk @ {}: {why}", store.rels.get(head).map_or("-", |r| r.table.as_str())), 1);
             // Its steps, with the tail (`tail`: from where the body binds no slot the head reads) marked `|`.
             let tail = tail(j);
             let steps: Vec<String> = j.steps.iter().enumerate().map(|(i, s)| if i == tail { format!("| {}", shape_token(s)) } else { shape_token(s) }).collect();
