@@ -530,13 +530,24 @@ impl RowsIn for PutRows<'_> {
             PutRows::Picked(rows) => rows.read(c, at, out),
         }
     }
+    /// A relation's rows decoded once a column (`read`: a range of its sealed chunks decoded a pass, or by id), where
+    /// each of the packer's passes read a value through its column's reader (`IntCol::get_coded`) again. A
+    /// continuation's are read down its chain, row by row, where they lie.
     fn decodes_whole(&self) -> bool {
-        matches!(self, PutRows::Picked(rows) if rows.decodes_whole())
+        match self {
+            PutRows::Rel { rel, .. } => !rel.continues(),
+            PutRows::Picked(rows) => rows.decodes_whole(),
+        }
     }
     fn columns_into(&self, out: &mut [i64]) {
         match self {
             PutRows::Picked(rows) => rows.columns_into(out),
-            PutRows::Rel { .. } => unreachable!("a relation's rows are read where they lie"),
+            PutRows::Rel { .. } => {
+                let n = self.n();
+                for c in 0..self.arity() {
+                    self.read(c, rerail_blocks::packed::At::From(0), &mut out[c * n..(c + 1) * n]);
+                }
+            }
         }
     }
 }

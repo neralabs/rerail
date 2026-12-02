@@ -344,12 +344,29 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
     use rerail_delta_core::flat::encode::{Pieces, Serial};
     const FORMS: [Form; 6] = [Form::Whole, Form::Hi, Form::Lo, Form::RelWhole, Form::RelHi, Form::RelLo];
     let rel = may_rel != Rel::Never && c > 0;
-    let nf = if rel { 6 } else { 3 };
     let x = Part { src, order, n, c, form: Form::Whole };
     if n == 0 {
         let pick = if par { choose(&x) } else { crate::col::choose_serial(&x) };
         return ColPlan { split: 0, rel: false, parts: Parts::one((x, pick)), max: None };
     }
+    // The column's range first, a chunk at a time (a min and max the compiler vectorizes): one under `2^ID_SPLIT`
+    // is kept whole (below), so only the whole form's statistics are gathered, not the split and relative forms'
+    // too, each a value's push.
+    let whole_only = {
+        let (mut lo, mut hi, mut buf, mut i) = (i64::MAX, i64::MIN, [0i64; crate::col::CHUNK], 0);
+        while i < n {
+            let k = (n - i).min(crate::col::CHUNK);
+            src.read_in(c, order, i, &mut buf[..k]);
+            for &v in &buf[..k] {
+                (lo, hi) = (lo.min(v), hi.max(v));
+            }
+            i += k;
+        }
+        n < 2 || (hi as i128 - lo as i128) < 1 << ID_SPLIT
+    };
+    let nf = if whole_only { 1 } else if rel { 6 } else { 3 };
+    // Column 0 read beside it only where a relative form's statistics are gathered.
+    let rel_read = rel && !whole_only;
     let b = Part { src, order, n, c: 0, form: Form::Whole };
     let read = |i: usize| (x.at(i), if rel { b.at(i) } else { 0 });
     let ((x0, b0), (x1, b1)) = (read(0), read(n - 1));
@@ -371,14 +388,20 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         while i < r.end {
             let k = (r.end - i).min(crate::col::CHUNK);
             src.read_in(c, order, i, &mut xs[..k]);
-            if rel {
+            if rel_read {
                 src.read_in(0, order, i, &mut bs[..k]);
             }
-            for (j, (&x, &b)) in xs[..k].iter().zip(&bs[..k]).enumerate() {
-                for (s, &f) in st.iter_mut().zip(&FORMS[..nf]) {
-                    s.push(i + j, form_of(f, x, b));
+            if nf == 1 {
+                for (j, &x) in xs[..k].iter().enumerate() {
+                    st[0].push(i + j, x);
                 }
-                wraps |= rel && x.checked_sub(b).is_none();
+            } else {
+                for (j, (&x, &b)) in xs[..k].iter().zip(&bs[..k]).enumerate() {
+                    for (s, &f) in st.iter_mut().zip(&FORMS[..nf]) {
+                        s.push(i + j, form_of(f, x, b));
+                    }
+                    wraps |= rel_read && x.checked_sub(b).is_none();
+                }
             }
             i += k;
         }
