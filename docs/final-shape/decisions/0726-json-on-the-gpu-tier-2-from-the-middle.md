@@ -1721,6 +1721,38 @@ At the GB10's 165 GB/s the 2,538 MB take 15.4 ms; at the M5 Max's 450, 5.6 ms. P
 - **The cells' 1,181 MB are 537 MB of `start` and `len`** (4 bytes a token each), 296 MB of the tape and 251 MB of
   records.
 
+### 47. The spike's inputs against the pipeline's (2026-12-02)
+
+**What the pipeline gives Part 2b for a record** (`<ukl/part1.h>`, `<ukl/part2_walk.h>`, `<ukl/token.h>`; tier 1's
+masks' shape, `UKL_T1_SHAPE` 2):
+- **its start:** a bit of its lane block's 16-bit records' mask;
+- **its first byte:** the source's, which tells an open from a close (`UKL_B_BRACKET`);
+- **its token:** the token pass's word, its end past its start in bits 16 to 31 (a long token's in the long tokens'
+  area).
+
+No list holds a record's start or length. The spike's `delta`, `start` and `len` are 4 bytes a token each: 805 MB at
+64M tokens, read by the bitsets (`delta`) and the cells (`start`, `len`).
+
+**The spike's stream against the file Part 2b is timed on** (`json_tier1_pathological`, ordinary, 200 MB; on the
+M5 Max):
+
+| | the spike | the ordinary file |
+|---|---|---|
+| tokens or records | 67,108,877 | 56,627,065 |
+| nodes | 59,257,346 | 56,328,124 |
+| side entries | 4,986,423 | 266,911 |
+| bytes its starts span | about 1 GB (a gap of 1 to 4 bytes, 300 one in 64; a leaf 1 to 12 bytes, 400 one in 64) | 209.7 MB |
+
+The same run's GPU ms on the M5 Max: tier 1 and the token pass 3.26 at once; B 1.95 and 0.30; Part 1 8.97 and 0.60;
+Part 2b 17.17; Part 2c 0.09 and 0.05.
+
+**What this shows.**
+- **The structural form's inputs in the spike are 805 MB that no list in the pipeline holds.** In the pipeline its
+  starts would be bits of tier 1's masks, its lengths the token words' fields.
+- **Its escapes are 19 times the file's.** The cells' side entries (§43, §45) cost in proportion.
+- **§39 to §46 compare the structural form with Part 2b alone.** Part 1 and B run before Part 2b, and their figures
+  are not in those comparisons.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
