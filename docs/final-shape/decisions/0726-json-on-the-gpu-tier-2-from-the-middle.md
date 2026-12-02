@@ -1161,6 +1161,48 @@ an instruction (11 waiting on loads, 8 on instruction fetch); the most waited-on
 memory (14% of samples: the top frame at each node, the node at each close) and each record's place entry, token word
 and mask words (16%).
 
+### 35. Part 2b's instructions by part, on CUDA and Metal; the walk's own writer and records (2026-12-01)
+
+Nsight Compute on the V100, Part 2b's walk (`t2_p2w`) at 5 MB (1.35 M records), at f946cace96:
+
+| | ordinary | short strings |
+|---|---|---|
+| thread instructions a record | about 570 | about 490 |
+| threads active a warp instruction (of 32) | 14.5 | 27.9 |
+| registers, stack a thread | 122, 2,592 B | 122, 2,592 B |
+| occupancy; cycles with no warp ready | 25%; 85% | 25%; 82% |
+| DRAM busy | 23% | 31% |
+| instructions: the writer, Part 1's cursor, the walk, the frames at a run's start | 49, 16, 23, 5% | 29, 24, 25, 9% |
+
+The stack is the walk's frames, `UKL_P2_FRAMES` (5 words × 129). On Metal (the M5 Max), Instruments' GPU counters
+can't be recorded from the command line ("Selected counter profile is not supported on target device", on the M3 Max
+too); a Metal System Trace with each launch in an encoder of its own (`RERAIL_METAL_ENCODER_EACH`, measuring only)
+gives each kernel's GPU time and the shader compiler's spills: Part 2b's walk spills 2,624 bytes (the same frames),
+Part 2a 1,904, tier 1's carry 1,904. The write image of §34 costs on Apple's GPUs: the M3 Max at 200 MB, the walk
+without it 22.2 / 11.4 ms (ordinary / short strings), with it 26.5 / 18.0.
+
+Tried, no gain (GB10, 200 MB, alternated): the frames held to 16 or 129 (14.2, 14.4 ms against 14.2: the stack falls to
+1,584 bytes and the time does not move; at 8, the 3% of runs deeper walked apart cost 2 ms more); the step tables in
+global memory rather than `__constant__` (14.5 against 14.4); registers capped at 80 and 64 (23.0, 30.0 against 16.3;
+at 96 a CUDA illegal memory access); a lane's side entries held four at a time and placed by one atomic (20.4 against
+11.6: the held entries' arrays, indexed by their count, took the writer out of registers).
+
+Two cuts kept. The walk writes through a writer of its own (`UklP2W`): the general writer's cells in its layout, 32-bit
+values, rows by node number into the image, the innermost frame in registers (the frames below it read and written at
+an open or a close). Its records come from an iterator of its own (`UklP2Cur`): a lane block's records' mask in a
+register, a bit cleared a record, the block's token mask and first token's rank read once where it has records.
+
+Part 2b, ms, 200 MB, GB10 (one session each, alternated with the commit before):
+
+| | ordinary | short strings |
+|---|---|---|
+| f946cace96 | 14.4 | 8.74 |
+| the walk's writer | 13.4 | 8.54 |
+| the walk's records | 11.6 | 8.30 |
+
+Also tried after them, no gain: the record before a run's first found below its bit in its block, its token from that
+block's (11.65 / 8.27 against 11.60 / 8.30). With the two cuts Part 2b's walk takes 104 registers (122 before).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
