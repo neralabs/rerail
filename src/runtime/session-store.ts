@@ -161,20 +161,28 @@ export interface SessionDeclines {
 }
 
 /**
+ * Each rule a stored receipt (the outer `events` row) names, as `rule.value`, where `RULE_NAMED` holds: the strings of
+ * its `ruleIds` list. `json_each` over the field's path reads a `ruleIds` that is no list as items with no index, which
+ * name no rule, where over the field's value it would raise on one that is a string. `valid` is `readPastDamage`'s
+ * test: a receipt whose text is no JSON names none.
+ */
+const receiptRules = (valid: SQL) => sql`json_each(CASE WHEN ${valid} THEN ${events.payloadJson} ELSE '{}' END, '$.ruleIds') rule`;
+const RULE_NAMED = sql`typeof(rule.key) = 'integer' AND rule.type = 'text'`;
+
+/**
  * When a steer of the rule of the `steer_feedback` row aliased `note` last reached the coding agent of the note's
  * session at or before the note: the latest receipt (`steering-delivered`) there that names the rule, as `rerail
  * feedback` reads receipts to find the note's session. A hook records its receipt once its answer is written, before
  * the agent reads it, save one a daemon kept on disk and ended before recording (`keptReceipts`): the next daemon's
  * start records it, at that start's time, so a note written in between is bounded by the receipt before it. Null when
- * no receipt names the rule, as an older Rerail's receipts named none. A receipt whose text is no JSON names no rule,
- * nor does an item of a `ruleIds` that is no list, which `json_each` gives no index.
+ * no receipt names the rule, as an older Rerail's receipts named none. It reads the rules a receipt names through
+ * `receiptRules`, each receipt's text tested by `json_valid`: a read inside another query has no second read to fall
+ * back on (`readPastDamage`).
  */
 const LAST_STEER_SENT = sql`(
-  SELECT max(receipt.observed_at) FROM ${events} receipt,
-    json_each(CASE WHEN json_valid(receipt.payload_json) THEN receipt.payload_json ELSE '{}' END, '$.ruleIds') named
-  WHERE receipt.session_id = note.session_id AND receipt.kind = 'steering-delivered'
-    AND receipt.observed_at <= note.recorded_at
-    AND typeof(named.key) = 'integer' AND named.type = 'text' AND named.value = note.rule_id)`;
+  SELECT max(${events.observedAt}) FROM ${events}, ${receiptRules(sql`json_valid(${events.payloadJson})`)}
+  WHERE ${events.sessionId} = note.session_id AND ${events.kind} = 'steering-delivered'
+    AND ${events.observedAt} <= note.recorded_at AND ${RULE_NAMED} AND rule.value = note.rule_id)`;
 
 /**
  * The audit whose steer the `steer_feedback` row aliased `note` declined. A note keeps no audit, so the session's
@@ -245,15 +253,6 @@ const loggedKeys = (since: number, scope: string | readonly string[] | undefined
       AND max(coalesce(${ruleViolationRollup.lastSteeredAt} >= ${since}, 0)) = 0
   )`;
 };
-
-/**
- * Each rule a stored receipt (the outer `events` row) names, as `rule.value`, where `RULE_NAMED` holds: the strings of
- * its `ruleIds` list. `json_each` over the field's path reads a `ruleIds` that is no list as items with no index, which
- * name no rule, where over the field's value it would raise on one that is a string. `valid` is `readPastDamage`'s
- * test: a receipt whose text is no JSON names none.
- */
-const receiptRules = (valid: SQL) => sql`json_each(CASE WHEN ${valid} THEN ${events.payloadJson} ELSE '{}' END, '$.ruleIds') rule`;
-const RULE_NAMED = sql`typeof(rule.key) = 'integer' AND rule.type = 'text'`;
 
 /**
  * Each audit and rule (`auditId`, `ruleId`) whose steer reached the coding agent, by the `steering-delivered` rows
