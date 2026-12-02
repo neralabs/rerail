@@ -79,7 +79,7 @@ pub struct Input<'a> {
     /// kind, then each later kind's own bit.
     pub extra_bits: Vec<(u8, String)>,
     /// Each row's soft keywords (`Lowering::soft`).
-    pub soft: &'a [(String, Vec<Vec<u8>>)],
+    pub soft: &'a [(String, Vec<(Vec<u8>, Option<String>)>)],
     /// The lexer's statements: the regions tier 2 reads in parts (`bitlex_lex_rust::readers`).
     pub lexer: &'a [Stmt],
     /// Each token row's own record kind, where its start gives it (`bitlex_lex_rust::Input`).
@@ -373,11 +373,13 @@ impl<'a> G<'a> {
         self.x.words.iter().position(|w| w.as_slice() == text.as_bytes()).map(|i| (i + 1) as u8)
     }
 
-    /// A keyword's kind of one word (`keywords number { "true" -> true }`): that word, a rule's test of the kind.
+    /// A keyword's kind of one word (`keywords number { "true" -> true }`, a soft one's too): that word, a rule's test
+    /// of the kind.
     fn keyword_word(&self, kind: &str) -> Option<u8> {
-        let mut words = self.x.keywords.iter().flat_map(|r| r.1.iter()).filter(|(_, k)| k.as_deref() == Some(kind));
+        let mut words = self.x.keywords.iter().flat_map(|r| r.1.iter()).chain(self.x.soft.iter().flat_map(|r| r.1.iter())).filter(|(_, k)| k.as_deref() == Some(kind));
         let (w, _) = words.next()?;
-        if words.next().is_some() {
+        // One word, though more rows than one may have it (a soft word in two rows).
+        if words.any(|(v, _)| v != w) {
             return None;
         }
         self.word_of(&String::from_utf8_lossy(w))
@@ -1759,7 +1761,7 @@ impl<'a> G<'a> {
         let (mut words, mut other) = (Vec::new(), None);
         for a in alts {
             match a {
-                Gram::Lit(t) if (self.x.kind)(t).is_some() => words.push((self.word_of(t)?, t.clone())),
+                Gram::Lit(_) | Gram::Sym(_) if self.word_leaf(a).is_some() => words.push(self.word_leaf(a)?),
                 Gram::As(x, k) if other.is_none() && matches!(self.token_of(k), Some((Test::Kind(_), _))) => {
                     let Some((Test::Kind(k), _)) = self.token_of(k) else { return None };
                     other = Some((k, x.clone()));
@@ -1776,7 +1778,7 @@ impl<'a> G<'a> {
         let ws: Vec<(u8, String)> = gs
             .iter()
             .map(|g| match g {
-                Gram::Lit(t) if (self.x.kind)(t).is_some() => Some((self.word_of(t)?, t.clone())),
+                Gram::Lit(_) | Gram::Sym(_) if self.word_leaf(g).is_some() => self.word_leaf(g),
                 Gram::As(x, l) if x != ::bitlex::syntax::IMPLIED && matches!(**l, Gram::Lit(_)) => match &**l {
                     Gram::Lit(t) => Some((self.word_of(t)?, x.clone())),
                     _ => None,
@@ -1785,6 +1787,16 @@ impl<'a> G<'a> {
             })
             .collect::<Option<_>>()?;
         (ws.len() > 1).then_some(ws)
+    }
+
+    /// A word that is a leaf of its own kind: a literal word (`'data'`), or a keyword named by its alias
+    /// (`annotation_keyword`, its word `annotation`). Its word and its leaf's kind.
+    fn word_leaf(&self, g: &Gram) -> Option<(u8, String)> {
+        match g {
+            Gram::Lit(t) if (self.x.kind)(t).is_some() => Some((self.word_of(t)?, t.clone())),
+            Gram::Sym(n) if self.mark_of(n).is_none() && !self.rules.contains_key(n.as_str()) && (self.x.kind)(n).is_some() => Some((self.keyword_word(n)?, n.clone())),
+            _ => None,
+        }
     }
 
     /// A token element: its test and its leaf's kind.
@@ -3256,7 +3268,7 @@ impl<'a> G<'a> {
         let words: HashSet<String> = open.iter().filter_map(|n| guards.get(n).cloned().flatten()).flatten().collect();
         let kinds_of = |w: &str| -> Vec<u8> {
             self.x.tokens.iter().filter(|(_, name)| {
-                let mut ws = self.x.keywords.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter().map(|(t, _)| t)).chain(self.x.soft.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter()));
+                let mut ws = self.x.keywords.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter().map(|(t, _)| t)).chain(self.x.soft.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter().map(|(t, _)| t)));
                 ws.any(|t| self.word_of(&String::from_utf8_lossy(t)).is_some_and(|id| format!("w::{}", self.word_const(id)) == w))
             }).map(|(b, _)| *b).collect()
         };
@@ -4444,7 +4456,7 @@ impl<'a> G<'a> {
         let mut arms = String::new();
         for (b, name) in self.x.tokens {
             let mut words: Vec<&Vec<u8>> = self.x.keywords.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter().map(|(w, _)| w)).collect();
-            words.extend(self.x.soft.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter()));
+            words.extend(self.x.soft.iter().filter(|r| r.0 == *name).flat_map(|r| r.1.iter().map(|(w, _)| w)));
             let mut ws: Vec<String> = words.iter().filter_map(|w| self.word_of(&String::from_utf8_lossy(w))).map(|id| format!("w::{}", self.word_const(id))).collect();
             if !ws.is_empty() {
                 ws.sort_by_key(|w| w.rsplit('_').next().and_then(|d| d.parse::<u32>().ok()).unwrap_or(0));
@@ -4463,7 +4475,7 @@ impl<'a> G<'a> {
     /// The words a token of kind `k` can be (`w::…`): its keywords rows' words, soft ones too.
     fn kind_words(&self, k: &str) -> Vec<String> {
         let hard = self.x.keywords.iter().filter(|r| r.0 == k).flat_map(|r| r.1.iter().map(|(w, _)| w));
-        let soft = self.x.soft.iter().filter(|r| r.0 == k).flat_map(|r| r.1.iter());
+        let soft = self.x.soft.iter().filter(|r| r.0 == k).flat_map(|r| r.1.iter().map(|(w, _)| w));
         hard.chain(soft).filter_map(|w| self.word_of(&String::from_utf8_lossy(w))).map(|w| format!("w::{}", self.word_const(w))).collect()
     }
 

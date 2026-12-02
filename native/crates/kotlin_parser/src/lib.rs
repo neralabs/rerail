@@ -98,10 +98,17 @@ pub fn compiled() -> Result<&'static Compiled, &'static str> {
 /// tape, as `rerail_rr_parser`'s.
 const OWN_IDS: u16 = 0x4000;
 
+/// The grammar's keywords named apart from a node of their name (`"annotation" -> annotation_keyword`, a soft one),
+/// each the lean parser's anonymous kind of that name: a kind found by its name alone is the node's (named first).
+const KEYWORD_KINDS: &[(&str, &str)] = &[("annotation_keyword", "annotation")];
+
 /// A kind's id: the lean parser's, named first, then anonymous (`bitlex_masks::Symbols`).
 fn lean_kind(name: &str) -> Option<u16> {
     if name == "ERROR" {
         return Some(u16::MAX);
+    }
+    if let Some(&(_, kind)) = KEYWORD_KINDS.iter().find(|k| k.0 == name) {
+        return lean::KINDS.iter().position(|&(n, m)| n == kind && !m).map(|i| i as u16);
     }
     let at = |named: bool| lean::KINDS.iter().position(|&(n, m)| n == name && m == named);
     at(true).or_else(|| at(false)).map(|i| i as u16)
