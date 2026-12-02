@@ -2536,6 +2536,10 @@ impl Source for Relation {
     fn value(&self, row: usize, column: usize) -> i64 {
         self.cells().get(row as u32, column)
     }
+    /// Its cells read a column chunk at a time (`Rows::for_rows_in`), the cells found once.
+    fn for_rows_in(&self, range: Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        self.cells().for_rows_in(range, columns, each)
+    }
 }
 
 /// S's `query/plan/relation.rs` as copied (0689eb25); merged into this module (decision 0008).

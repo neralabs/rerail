@@ -3255,14 +3255,53 @@ impl Rows {
         self.segs.iter().map(|(_, p)| p).chain(self.tail.iter().filter(|t| t.len() > 0))
     }
 
-    /// Rows `lo..hi`, part by part in id order: each part, the rows of it (its own row numbers `from..to`), and the
-    /// id of row `from`. A sequential reader finds each part once, not each row's (rows gathered from many relations,
-    /// `append_part`, lie in many parts).
     /// Column `c`'s values at ids `lo..lo + out.len()`, each part's run read as a range of it (`Part::read_range`).
     pub fn read_range(&self, c: usize, lo: u32, out: &mut [i64]) {
         self.each_run(lo, lo + out.len() as u32, |p, i, j, id| p.read_range(c, i, &mut out[(id - lo) as usize..(id - lo + j - i) as usize]));
     }
 
+    /// Rows `range`'s values of `columns`, row after row, until `each` returns false (`Source::for_rows_in`), read a
+    /// column chunk at a time where they lie (`read_range`: each part found once a run), not a value a call.
+    pub fn for_rows_in(&self, range: core::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        const K: usize = 256;
+        const W: usize = 16;
+        if columns.len() > W {
+            let mut row = vec![0i64; columns.len()];
+            for r in range {
+                for (v, &c) in row.iter_mut().zip(columns) {
+                    *v = self.get(r as u32, c);
+                }
+                if !each(r, &row) {
+                    return;
+                }
+            }
+            return;
+        }
+        let w = columns.len();
+        // A chunk of each column read (`w` of them, not `W`: the buffer is written before it is read).
+        let (mut buf, mut row) = (std::vec![0i64; w * K.min(range.len())], [0i64; W]);
+        let k_max = K.min(range.len());
+        let mut r = range.start;
+        while r < range.end {
+            let k = (range.end - r).min(K);
+            for (b, &c) in buf.chunks_mut(k_max).zip(columns) {
+                self.read_range(c, r as u32, &mut b[..k]);
+            }
+            for i in 0..k {
+                for (v, b) in row[..w].iter_mut().zip(buf.chunks(k_max)) {
+                    *v = b[i];
+                }
+                if !each(r + i, &row[..w]) {
+                    return;
+                }
+            }
+            r += k;
+        }
+    }
+
+    /// Rows `lo..hi`, part by part in id order: each part, the rows of it (its own row numbers `from..to`), and the
+    /// id of row `from`. A sequential reader finds each part once, not each row's (rows gathered from many relations,
+    /// `append_part`, lie in many parts).
     pub fn each_run(&self, lo: u32, hi: u32, mut f: impl FnMut(&Part, u32, u32, u32)) {
         let mut id = lo;
         while id < hi {
@@ -3761,6 +3800,38 @@ mod tests {
             let mut got = [0i64; 10];
             rows.gather(c, &ids, &mut got);
             assert_eq!(got.to_vec(), ids.iter().map(|&id| rows.get(id, c)).collect::<Vec<_>>(), "column {c}, gathered");
+        }
+    }
+
+    /// Rows read a chunk of columns at a time across their parts (`for_rows_in`) are the rows `get` reads, in
+    /// order, ranges crossing parts and chunks, stopped where `each` says, and wider rows than its chunk holds.
+    #[test]
+    fn rows_read_in_chunks_are_the_rows_got() {
+        for k in [3usize, 18] {
+            let kept = Rows::frozen(k, (0..(600 * k) as i64).collect(), 600);
+            let (mut rows, mut n) = (kept, 600);
+            for e in 0..5 {
+                let mut s = rows.shared(n);
+                s.extend_from_slice(&(0..(100 * k) as i64).map(|v| 10_000 * (e + 1) + v).collect::<Vec<_>>());
+                n += 100;
+                rows = s.freeze(n);
+            }
+            let cols: Vec<usize> = (0..k).rev().step_by(2).collect();
+            for range in [0..n, 0..0, 5..6, 250..900, 599..601, 1000..n] {
+                let mut got = Vec::new();
+                rows.for_rows_in(range.clone(), &cols, &mut |r, row| {
+                    got.push((r, row.to_vec()));
+                    true
+                });
+                let want: Vec<_> = range.clone().map(|r| (r, cols.iter().map(|&c| rows.get(r as u32, c)).collect::<Vec<_>>())).collect();
+                assert_eq!(got, want, "width {k}, rows {range:?}");
+            }
+            let mut seen = 0;
+            rows.for_rows_in(0..n, &cols, &mut |_, _| {
+                seen += 1;
+                seen < 300
+            });
+            assert_eq!(seen, 300, "width {k}: stopped where told");
         }
     }
 

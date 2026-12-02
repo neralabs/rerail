@@ -8543,29 +8543,10 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
     /// mapped; else a row at a time, as `value` reads. A row read a value at a time paid the row's place and the
     /// column's reader again each value (the kept writer's decode of a file's input, `RowsIn::columns_into`).
     fn for_rows_in(&self, range: std::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
-        const K: usize = 256;
-        const W: usize = 16;
         match &self.0.view {
             _ if self.2.is_some() => {}
-            None if columns.len() <= W => {
-                let w = columns.len();
-                let (mut buf, mut row) = ([[0i64; K]; W], [0i64; W]);
-                let mut r = range.start;
-                while r < range.end {
-                    let k = (range.end - r).min(K);
-                    for (b, &c) in buf.iter_mut().zip(columns) {
-                        self.0.rows.read_range(c, r as u32, &mut b[..k]);
-                    }
-                    for i in 0..k {
-                        for (v, b) in row[..w].iter_mut().zip(&buf) {
-                            *v = b[i];
-                        }
-                        if !each(r + i, &row[..w]) {
-                            return;
-                        }
-                    }
-                    r += k;
-                }
+            None => {
+                self.0.rows.for_rows_in(range, columns, each);
                 return;
             }
             Some(v) if v.ids().is_none() => {
