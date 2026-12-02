@@ -173,7 +173,11 @@ pub fn index_into(out: &mut crate::Vector<u8>, source: &[u8], terminators: Termi
 #[inline]
 fn end_bits(source: &[u8], at: usize, terminators: Terminators) -> u64 {
     use rerail_simd::prelude::*;
-    let chunk = u8x64::load_or_default(&source[at..]);
+    // A whole word one load; only the source's last, short, a byte at a time.
+    let chunk = match source.get(at..at + 64) {
+        Some(word) => u8x64::from_slice(word),
+        None => u8x64::load_or_default(&source[at..]),
+    };
     let of = |b: u8| chunk.simd_eq(u8x64::splat(b)).to_bitmask();
     let nl = of(b'\n');
     let mut ends = nl;
