@@ -262,3 +262,33 @@ fn an_answers_rows_are_recorded_in_the_order_its_answerer_gave_them() {
     // The second run's rows new to it all follow the first's in order: the two land as one range.
     assert_eq!(runs, vec![(0, n)], "one range: {runs:?}");
 }
+
+/// A walk's head rows arrive in the order its plan derives (`arrives::of_join`) from the order its scan's rows lie in,
+/// and the walk checks each row it makes against it (debug builds, `OrderCheck`): rows read in order on `[0, 1]` and
+/// turned (`head v1 v0`) come in order on the head's `[1, 0]`. A probe after the scan, its bindings put in order by
+/// its key a batch at a time (the keyed batch, E5), makes rows in order on the key, then the scan's order.
+#[test]
+fn a_walks_rows_arrive_in_the_order_its_plan_derives() {
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, of_join};
+    with_join_classes(false, || {
+        let db = connection();
+        let n = 3000usize;
+        let flat: Vector<i64> = (0..n as i64).flat_map(|i| [i / 17, i % 17]).collect();
+        adopt(&db, "derive_in", InRel::from_flat_in_order(flat, n, b"ii".to_vec(), &[0, 1]));
+        let edges: Vector<i64> = (0..17i64).flat_map(|b| [b, b * 3 % 5, b, b + 100]).collect();
+        adopt(&db, "derive_edge", InRel::from_flat(edges, 34, b"ii".to_vec()));
+        let probed = format!("pos r:{} v0 v1\npos r:{} v1 v2\nhead v1 v0 v2", hex("derive_in"), hex("derive_edge"));
+        let spec = super::spec::JoinSpec::parse(&probed).unwrap();
+        let scan = |at: usize, _: &super::spec::Source, _: &[usize]| (at == 0).then(|| Arrives::on(&[0, 1]));
+        assert_eq!(of_join(&spec, &[], None, &mut scan.clone(), &mut |_| None).cols, vec![1, 0], "the scan's order, turned");
+        assert_eq!(of_join(&spec, &[], None, &mut scan.clone(), &mut |at| (at == 1).then_some(1)).cols, vec![0, 1], "batched by v1: on it, then the scan's");
+        for (name, types, body, rows) in [("derive_turned", "ii", format!("pos r:{} v0 v1\nhead v1 v0", hex("derive_in")), n), ("derive_probed", "iii", probed, 2 * n)] {
+            let before = ORDER_CHECKED.load(std::sync::atomic::Ordering::Relaxed);
+            open(&db, &format!("name {name}\nrel {name} {types} empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
+            run(&db, name, 0).unwrap();
+            let checked = ORDER_CHECKED.load(std::sync::atomic::Ordering::Relaxed) - before;
+            assert!(checked >= rows as u64, "{name}: {checked} of its {rows} rows checked in its plan's order");
+            close(&db, name).unwrap();
+        }
+    });
+}
