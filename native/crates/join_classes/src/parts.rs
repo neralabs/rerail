@@ -1341,6 +1341,9 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
     pub bind: bool,
     pub slot: usize,
     pub over: core::cell::Cell<bool>,
+    /// A bounded least or most's bound (decision 0511): its value, and whether strictly; a most folds the values
+    /// below it, a least those above. A probe's range may narrow its matches to it; each is tested here all the same.
+    pub bound: Option<(Val, bool)>,
 }
 
 impl<const S: usize, D: Site> Step<S> for Agg<D> {
@@ -1360,7 +1363,27 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
         let mut q = 0;
         for &r in &at[..n] {
             let (mut cnt, mut sum, mut mn, mut mx, mut any, mut over) = (0i64, 0i64, 0i64, 0i64, false, false);
+            let limit = s.bound.map(|(v, strict)| {
+                let v = match v {
+                    Val::Slot(k) => c.cols[k][r as usize],
+                    Val::Const(x) => x,
+                };
+                (v, strict, s.kind == 3)
+            });
             while q < pairs.len() && pairs[q].0 == r {
+                if let (Some((l, strict, most)), Some(col)) = (limit, s.col) {
+                    let x = p.at(pairs[q].1, col);
+                    let inside = match (most, strict) {
+                        (true, true) => x < l,
+                        (true, false) => x <= l,
+                        (false, true) => x > l,
+                        (false, false) => x >= l,
+                    };
+                    if !inside {
+                        q += 1;
+                        continue;
+                    }
+                }
                 cnt += 1;
                 if let Some(col) = s.col {
                     let x = p.at(pairs[q].1, col);

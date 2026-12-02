@@ -6790,80 +6790,13 @@ impl View {
         read
     }
     fn find_read(&self, cols: &[usize], key: &[i64], lead: usize, need: u64, cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor, spare: &mut Option<Arc<Vec<(u32, [i64; READ])>>>) -> Option<Found> {
-        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        // A version's or a pick's rows (`ids` with no constants) are refused; a view chosen by constants has its
-        // constants' rows as its ids (`filtered`), which the checks below find as `find` does, in the source's rows.
-        if (self.ids.is_some() && self.eqs.is_empty()) || self.cols.len() > READ {
-            return None;
-        }
-        // A view chosen by constants (`field(p, #f, c)`): probed by one column, each match's constant columns read
-        // with its others and checked here, and one constant given to the source (`ProbeCursor::also`), which may
-        // keep its matches to it (a field's children under that field alone): no row list of the matches, each row
-        // then found again by number (`find`), and no list of the constants' rows made first.
-        if !self.eqs.is_empty() && (cols.len() > 1 || self.eqs.len() > 2) {
-            return None;
-        }
-        // `find_keyed`'s probe of several columns goes first where the source keeps it to them.
-        if cols.len() > 1 {
-            let src: Vec<usize> = cols.iter().map(|&k| self.cols[k]).collect();
-            if let Some(rows) = self.src.lookup_columns(&src, key) {
-                let all: &[usize] = &self.cols;
-                let mut got = vec![0i64; all.len()];
-                let mut found: Vec<(u32, [i64; READ])> = rows
-                    .into_iter()
-                    .map(|row| {
-                        self.src.row_at(row, all, &mut got);
-                        let mut vals = [0i64; READ];
-                        for c in 0..all.len() {
-                            if need >> c & 1 != 0 {
-                                vals[c] = got[c];
-                            }
-                        }
-                        (row as u32, vals)
-                    })
-                    .collect();
-                return Some(match found.len() {
-                    0 => Found::None,
-                    1 => Found::One(found.pop().expect("one row")),
-                    _ => Found::Many(Arc::new(found)),
-                });
-            }
-        }
-        // `find_keyed`'s document-kept lookup goes first where it applies.
-        if let Some(dc) = self.src.doc_column()
-            && cols.iter().any(|&k| self.cols[k] == dc)
-            && cols.iter().any(|&k| self.src.kept_to_doc(self.cols[k]))
-        {
-            return None;
-        }
-        let (mut src, mut at, mut m) = ([0usize; READ + 2], [0usize; READ], 0);
-        for c in 0..self.cols.len() {
-            if need >> c & 1 != 0 {
-                src[m] = self.cols[c];
-                at[m] = c;
-                m += 1;
-            }
-        }
-        let (mut eq, k) = ([0i64; 2], self.eqs.len());
-        for (j, &(c, v)) in self.eqs.iter().enumerate() {
-            src[m + j] = c;
-            eq[j] = v;
-        }
         // The step's list of the probe before, when nothing else holds it now; else a new one, on a second match.
         let mut list = spare.take().filter(|l| Arc::strong_count(l) == 1);
         let (mut first, mut n) = (None, 0usize);
-        cursor.also = self.eqs.first().copied();
-        let read = self.src.lookup_read_at(self.cols[cols[lead]], key[lead], &src[..m + k], cursor, &mut |row, got| {
-            if got[m..m + k] != eq[..k] {
-                return;
-            }
-            let mut vals = [0i64; READ];
-            for j in 0..m {
-                vals[at[j]] = got[j];
-            }
+        let read = self.read_found(cols, key, lead, need, cursor, &mut |row, vals| {
             n += 1;
             if n == 1 {
-                first = Some((row as u32, vals));
+                first = Some((row, *vals));
                 return;
             }
             let rows = Arc::get_mut(list.get_or_insert_with(|| Arc::new(Vec::new()))).expect("the step's own list");
@@ -6871,9 +6804,8 @@ impl View {
                 rows.clear();
                 rows.extend(first);
             }
-            rows.push((row as u32, vals));
+            rows.push((row, *vals));
         });
-        cursor.also = None;
         if !read {
             *spare = list;
             return None;
@@ -6889,6 +6821,75 @@ impl View {
             }
             _ => Found::Many(list.expect("a list of several matches")),
         })
+    }
+    /// `find_read`'s matches, each given to `each` with its values of view columns `need` as the source finds it, no
+    /// list of them (a class's read into its own rows); `false` where the source has no such read (before any match).
+    pub(super) fn read_found(&self, cols: &[usize], key: &[i64], lead: usize, need: u64, cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor, each: &mut dyn FnMut(u32, &[i64; READ])) -> bool {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        // A version's or a pick's rows (`ids` with no constants) are refused; a view chosen by constants has its
+        // constants' rows as its ids (`filtered`), which the checks below find as `find` does, in the source's rows.
+        if (self.ids.is_some() && self.eqs.is_empty()) || self.cols.len() > READ {
+            return false;
+        }
+        // A view chosen by constants (`field(p, #f, c)`): probed by one column, each match's constant columns read
+        // with its others and checked here, and one constant given to the source (`ProbeCursor::also`), which may
+        // keep its matches to it (a field's children under that field alone): no row list of the matches, each row
+        // then found again by number (`find`), and no list of the constants' rows made first.
+        if !self.eqs.is_empty() && (cols.len() > 1 || self.eqs.len() > 2) {
+            return false;
+        }
+        // `find_keyed`'s probe of several columns goes first where the source keeps it to them.
+        if cols.len() > 1 {
+            let src: Vec<usize> = cols.iter().map(|&k| self.cols[k]).collect();
+            if let Some(rows) = self.src.lookup_columns(&src, key) {
+                let all: &[usize] = &self.cols;
+                let mut got = vec![0i64; all.len()];
+                for row in rows {
+                    self.src.row_at(row, all, &mut got);
+                    let mut vals = [0i64; READ];
+                    for c in 0..all.len() {
+                        if need >> c & 1 != 0 {
+                            vals[c] = got[c];
+                        }
+                    }
+                    each(row as u32, &vals);
+                }
+                return true;
+            }
+        }
+        // `find_keyed`'s document-kept lookup goes first where it applies.
+        if let Some(dc) = self.src.doc_column()
+            && cols.iter().any(|&k| self.cols[k] == dc)
+            && cols.iter().any(|&k| self.src.kept_to_doc(self.cols[k]))
+        {
+            return false;
+        }
+        let (mut src, mut at, mut m) = ([0usize; READ + 2], [0usize; READ], 0);
+        for c in 0..self.cols.len() {
+            if need >> c & 1 != 0 {
+                src[m] = self.cols[c];
+                at[m] = c;
+                m += 1;
+            }
+        }
+        let (mut eq, k) = ([0i64; 2], self.eqs.len());
+        for (j, &(c, v)) in self.eqs.iter().enumerate() {
+            src[m + j] = c;
+            eq[j] = v;
+        }
+        cursor.also = self.eqs.first().copied();
+        let read = self.src.lookup_read_at(self.cols[cols[lead]], key[lead], &src[..m + k], cursor, &mut |row, got| {
+            if got[m..m + k] != eq[..k] {
+                return;
+            }
+            let mut vals = [0i64; READ];
+            for j in 0..m {
+                vals[at[j]] = got[j];
+            }
+            each(row as u32, &vals);
+        });
+        cursor.also = None;
+        read
     }
     fn find(&self, c: usize, v: i64) -> Vector<u32> {
         let mut out = Vector::new();
@@ -10608,11 +10609,18 @@ impl JoinRule {
                 Step::Atom { src: Src::In(rel, ix), .. } | Step::Scalar { src: Src::In(rel, ix), .. } | Step::StrJoin { src: Src::In(rel, ix), .. } => {
                     // A ranged probe is an atom's (`ranges`).
                     let atom = matches!(st, Step::Atom { .. });
+                    // A bounded least or most (decision 0511): its key's rows in the order of its value, which a
+                    // class narrows to the bound (`class_site`'s aggregate).
+                    let extreme = match st {
+                        Step::Scalar { bound: Some(_), col: Some(c), kind: ScalarKind::Min | ScalarKind::Max, keys, .. } if !keys.is_empty() => Some(*c),
+                        _ => None,
+                    };
                     let (rel, ix) = self.src_in(rel, ix);
                     let ix = rel.index(&ix.cols);
                     // A ranged probe reads the order on its key then the range's column, as `join_rule` gives it.
-                    Some(Edit::Index(i, match r.as_ref() {
-                        Some(r) if atom && (ix.ordered.is_some() || ix.cols.is_empty()) && ix.then.is_none() => rel.index_then(&ix.cols, r.col),
+                    Some(Edit::Index(i, match (r.as_ref(), extreme) {
+                        (_, Some(c)) if ix.ordered.is_some() && ix.then.is_none() => rel.index_then(&ix.cols, c),
+                        (Some(r), _) if atom && (ix.ordered.is_some() || ix.cols.is_empty()) && ix.then.is_none() => rel.index_then(&ix.cols, r.col),
                         _ => ix,
                     }))
                 }

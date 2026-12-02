@@ -691,7 +691,7 @@ enum Form<'a> {
     /// `cands::candidates`' `Probed::Read`), into the probe's batch (`Data::Batch`), each key checked against the values
     /// read; a key the row before asked reads its span again. `Source`'s listed its ids and read each value through the
     /// source again: `rf_in`'s `rr_near_child_fdef` by `(n, f)`, 0.47 s against the walk's 0.14.
-    Read { v: &'a View, cols: &'a [usize], lead: usize, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, spare: RefCell<Option<std::sync::Arc<Vec<(u32, [i64; super::READ])>>>>, rows: Rc<RefCell<Vec<i64>>> },
+    Read { v: &'a View, cols: &'a [usize], lead: usize, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, rows: Rc<RefCell<Vec<i64>>> },
     /// A membership test of a view (a semi or anti probe that reads no column and tests nothing else): the source's
     /// own test of the key (`View::tests_keys`), else its matches by the lead compared, as the walk's
     /// (`cands::candidates`, `keys_tested`). A key held has one candidate, its answer (`Probed::exact`). Listing a
@@ -1088,12 +1088,12 @@ impl Ordered<'_> {
                     self.push_ids(j as u16, buf, spans);
                 }
             }
-            Form::Read { v, cols, lead, cursor, spare, rows } => {
+            Form::Read { v, cols, lead, cursor, rows } => {
                 let w = v.cols.len();
                 let need = (1u64 << w) - 1;
                 let mut rows = rows.borrow_mut();
                 rows.clear();
-                let (mut cursor, mut spare) = (cursor.borrow_mut(), spare.borrow_mut());
+                let mut cursor = cursor.borrow_mut();
                 let mut key = [0i64; MAX_KEY];
                 let mut prev: Option<([i64; MAX_KEY], u32, u32)> = None;
                 for j in 0..n {
@@ -1110,19 +1110,17 @@ impl Ordered<'_> {
                     }
                     let keys = &key[..nkeys];
                     let at = (rows.len() / w) as u32;
-                    match v.find_read(cols, keys, *lead, need, &mut cursor, &mut spare) {
-                        Some(found) => {
-                            for (_, vals) in found.rows() {
-                                if cols.iter().zip(keys).all(|(&c, &x)| vals[c] == x) {
-                                    rows.extend_from_slice(&vals[..w]);
-                                }
-                            }
-                            if let super::Found::Many(list) = found {
-                                *spare = Some(list);
-                            }
+                    // Each match's values straight into the rows, as the source finds them (the walk's stream, no
+                    // list of them first: `within`'s 1.1 M matches were listed, then copied).
+                    let read = v.read_found(cols, keys, *lead, need, &mut cursor, &mut |_, vals| {
+                        if cols.iter().zip(keys).all(|(&c, &x)| vals[c] == x) {
+                            rows.extend_from_slice(&vals[..w]);
                         }
+                    });
+                    match read {
+                        true => {}
                         // No read as found (the source's): its rows listed, each one's values read.
-                        None => v.each_keyed(cols, keys, *lead, &mut |r| {
+                        false => v.each_keyed(cols, keys, *lead, &mut |r| {
                             let val = |c: usize| v.src.value(r as usize, v.cols[c]);
                             if cols.iter().zip(keys).all(|(&c, &x)| val(c) == x) {
                                 rows.extend((0..w).map(val));
@@ -2328,7 +2326,8 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
     // A fused program's fit to a record, its reads aside.
     let fits = |f: &rowcode::Fused, filter: bool| record_prog(f, &mut |x| Col::Col(x), &mut |_| Ok(Col::Const(0)), filter, &mut RowProg::default());
     Ok(match step {
-            Step::Scalar { src, keys, col, kind, out, bind, bound: None, .. } if i > 0 => {
+            // A bounded one (decision 0511) a least or a most: its bound tested in its fold (`AggSetup::bound`).
+            Step::Scalar { src, keys, col, kind, out, bind, bound: limit, .. } if i > 0 && (limit.is_none() || matches!(kind, ScalarKind::Min | ScalarKind::Max)) => {
                 // A sum may pass 64 bits (the walk's pending sum), and a least or most joined back at its extreme
                 // reads its rows there (`back_at_extreme`): both walk.
                 if !matches!(kind, ScalarKind::Count | ScalarKind::Min | ScalarKind::Max) || (*kind != ScalarKind::Count && col.is_none()) {
@@ -2701,7 +2700,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
                 // A lookup that binds, of a view never grown an index: its rows read as found, a batch (`Form::Read`).
-                _ if batch && !test && read_as_found(v, &ix.cols, ix) => Form::Read { v, cols: &ix.cols, lead: ix.lead, cursor: RefCell::default(), spare: RefCell::default(), rows: Rc::new(RefCell::new(Vec::new())) },
+                _ if batch && !test && read_as_found(v, &ix.cols, ix) => Form::Read { v, cols: &ix.cols, lead: ix.lead, cursor: RefCell::default(), rows: Rc::new(RefCell::new(Vec::new())) },
                 _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
             }
         }
@@ -3364,23 +3363,33 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 continue;
             }
             Kind::Agg => {
-                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, .. } = step else { unreachable!("an aggregate's part") };
+                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, bound: limit, .. } = step else { unreachable!("an aggregate's part") };
                 // Its probe's columns: its keys', its tests', then the value's.
                 let (mut cols, prog) = prog_of(keys, &[], tests);
+                let vcol = col;
                 let col = col.map(|c| cols.iter().position(|&x| x == c).unwrap_or_else(|| {
                     cols.push(c);
                     cols.len() - 1
                 }));
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), q)).collect();
-                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, None), kv, prog);
+                // A bounded least or most: its key's rows narrowed to the bound where its order holds the value after
+                // the key (`indexed`'s), as an atom's range; the walk's fold read every row of the key and tested each
+                // (`rf_fn_seen_at`'s most below a read, 885,392 folds at 821 ns).
+                let range = limit.zip(vcol).map(|((_, strict), c)| {
+                    let end = Some((0, !strict));
+                    Range { col: c, lo: if kind == ScalarKind::Min { end } else { None }, hi: if kind == ScalarKind::Max { end } else { None }, doc: false }
+                });
+                let ends: Vec<Val> = limit.iter().map(|&(k, _)| val(k)).collect();
+                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, range), kv, prog).bounded(ends);
+                let bound = limit.map(|(k, strict)| (val(k), strict));
                 let kind = match kind {
                     ScalarKind::Count => 0,
                     ScalarKind::Min => 2,
                     ScalarKind::Max => 3,
                     _ => unreachable!("a planned aggregate's fold (`chain`)"),
                 };
-                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default() }));
+                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), bound }));
                 continue;
             }
             Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi | Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti => {}
@@ -4462,7 +4471,10 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 part
             }
             Kind::Agg => {
-                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, .. } = step else { return Err("an aggregate's part of no aggregate") };
+                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, ref bound, .. } = step else { return Err("an aggregate's part of no aggregate") };
+                if bound.is_some() {
+                    return Err("a bounded least or most (its bound the CPU's fold's)");
+                }
                 // Its probe's columns: its keys', its tests', then the value's (the CPU's `AggSetup`'s).
                 let (mut cols, prog) = prog_of(keys, &[], tests);
                 let col = col.map(|c| cols.iter().position(|&x| x == c).unwrap_or_else(|| {
