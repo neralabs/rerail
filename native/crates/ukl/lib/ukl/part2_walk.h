@@ -71,14 +71,34 @@ UKL_INLINE uint32_t ukl_p2_shape(UKL_PRIVATE const UklP2Rec* r)
 UKL_INLINE uint32_t ukl_p2_op(UKL_PRIVATE const UklP2Step* t, uint32_t k) { return (t->word >> (16u + 4u * k)) & 15u; }
 UKL_INLINE uint32_t ukl_p2_arg(UKL_PRIVATE const UklP2Step* t, uint32_t k) { return ((k < 2u ? t->a0 : t->a1) >> (16u * (k & 1u))) & 0xffffu; }
 
-// The token pass's answer at token place `k` (`ukl_p1_token_at`'s) for the record starting at `pos`: 1 a token (its
+// A record read ahead (`ukl_p2_fetch`): its entry (place and classes), its start, its token's word (`UKL_TOKEN_NONE`:
+// none). The next record's start is found from the cursor's masks alone (a record's mask has no bit inside a token:
+// the token's end only told the seek where to start), so the next record's loads go out before this one's ops.
+typedef struct UklP2Next {
+    uint32_t ent, pos, w;
+} UklP2Next;
+UKL_INLINE UklP2Next ukl_p2_fetch(UKL_PRIVATE UklP1Recs* recs, UKL_GLOBAL const uint16_t* pb, UKL_GLOBAL const uint32_t* tokens, uint32_t count, uint32_t i)
+{
+    UklP2Next x;
+    x.w = UKL_TOKEN_NONE;
+    if (i >= count) {
+        x.ent = pb[ukl_p1_place_at(count - 1u) + 1u];
+        x.pos = recs->b->n;
+        return x;
+    }
+    x.ent = pb[ukl_p1_place_at(i)];
+    x.pos = UklP1Recs_get(recs, i);
+    uint32_t k = ukl_p1_token_at(recs, x.pos);
+    if (k != UKL_P1_NONE)
+        x.w = tokens[k];
+    return x;
+}
+
+// The token pass's answer in its word `w` for the record starting at `pos`: 1 a token (its
 // kind, with 128 where it is a leaf in its delimiters alone; its nodes, last node's start, end), else 0.
-UKL_INLINE uint32_t ukl_p2_token(UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t k, uint32_t pos, UKL_PRIVATE uint32_t* kind,
+UKL_INLINE uint32_t ukl_p2_token(UKL_GLOBAL const uint32_t* tokens, uint32_t room, uint32_t w, uint32_t pos, UKL_PRIVATE uint32_t* kind,
                                   UKL_PRIVATE uint32_t* nodes, UKL_PRIVATE uint32_t* last, UKL_PRIVATE uint32_t* end)
 {
-    if (k == UKL_P1_NONE)
-        return 0u;
-    uint32_t w = tokens[k];
     uint32_t tag = w & 15u;
     if (tag == UKL_TOKEN_NONE || tag == UKL_TOKEN_REFUSED)
         return 0u;
@@ -194,23 +214,25 @@ UKL_INLINE uint32_t ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uin
     UKL_GLOBAL const uint16_t* pb = (UKL_GLOBAL const uint16_t*)ukl_p1_rec_places(b);
     // The file's last run walks on past its last record: the file's end closes what is open.
     uint32_t until = stop == count ? count + 1u : stop;
+    UklP2Next nx = ukl_p2_fetch(&recs, pb, tokens, count, a);
     for (uint32_t i = a; i < until; i++) {
         bool at_end = i == count;
-        uint32_t ent = pb[at_end ? ukl_p1_place_at(count - 1u) + 1u : ukl_p1_place_at(i)], p = ent & 255u;
+        UklP2Next cu = nx;
+        // The next record's loads before this one's ops.
+        if (i + 1u < until)
+            nx = ukl_p2_fetch(&recs, pb, tokens, count, i + 1u);
+        uint32_t ent = cu.ent, p = ent & 255u;
         if (p >= UKL_P1_PLACES)
             break;
         UklP2Rec r;
         r.te = r.tl = r.kt = 0u;
+        r.pos = cu.pos;
         if (at_end) {
-            r.pos = b->n;
             r.x = UKL_P2_X_END | p;
         } else {
-            r.pos = UklP1Recs_get(&recs, i);
             uint32_t kind = 0u, tn = 0u;
-            if (ukl_p2_token(tokens, room, ukl_p1_token_at(&recs, r.pos), r.pos, &kind, &tn, &r.tl, &r.te) == 1u) {
+            if (ukl_p2_token(tokens, room, cu.w, r.pos, &kind, &tn, &r.tl, &r.te) == 1u)
                 r.kt = kind | (tn << 8);
-                recs.skip = r.te;
-            }
             // Its step's entry: its place and the byte classes Part 2a stored.
             r.x = p * UKL_P1_CLASSES * UKL_P1_CLASSES + (ent >> 8);
         }
