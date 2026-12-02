@@ -335,8 +335,10 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
             wh = view == NONE ? CH_WHERE_TRACE : view;
             neg = 1u;
         } else {
-            // A cross-file chain's step that binds nothing but has a `_` joins: each of its rows a derivation.
-            bool each = binds || (wild && !single && !recheck);
+            // A cross-file chain's step that binds nothing but has a `_` joins: each of its rows a derivation. A step
+            // that reads its rule's own head (a recursive relation, 0364) joins too, bound or not: the row it reads gives
+            // the derivation's level, which a test of existence would not keep.
+            bool each = binds || (wild && !single && !recheck) || (!single && rel == head);
             op = (source || (each && first)) ? CH_OP_SOURCE : each ? CH_OP_JOIN : CH_OP_SEMI;
             wh = view == NONE ? CH_WHERE_TRACE : view;
         }
@@ -486,6 +488,7 @@ DELTA_ONE(chains_names)
     U32(ch, CH_COLD_AT) = 0u;
     U32(ch, CH_TERMS_AT) = 0u;
     U32(ch, CH_RECHECKS_AT) = 0u;
+    U32(ch, CH_ROUNDS_AT) = 0u;
 }
 
 // `count`: a lane a rule. Its chains' words, its chains, its steps and its trace steps, and why it is refused.
@@ -637,6 +640,9 @@ UKL_INLINE uint32_t ch_list_of(CBlk ch, uint32_t o) {
     return U32(ch, o + 16u) == NONE ? 1u : 2u;
 }
 
+// Whether the chain at byte `o` (a term) is a round chain: its source, its first step, reads its head's relation.
+UKL_INLINE bool ch_round_chain(CBlk ch, uint32_t o) { return U32(ch, o + 4u * CH_CHAIN_WORDS + 4u) == U32(ch, o + 8u); }
+
 // A pattern's place in the table: its two words mixed (the twin's `pattern_hash`).
 UKL_INLINE uint32_t ch_pattern_hash(uint32_t rel, uint32_t am) {
     uint32_t h = rel * 0x9E3779B1u ^ am * 0x85EBCA77u;
@@ -659,7 +665,8 @@ UKL_INLINE bool ch_pattern_insert(Blk ch, uint32_t ptable, uint32_t pcap, uint32
 // `finish`: one item. Each rule not refused: its chains' trace steps' patterns (those that bind a column), each once;
 // each chain's head's K-form relation (its port in the single-file wave), the widest frame; the chains listed, four
 // lists back to back in the single-file list's room (single-file, cold, terms, recheck), each counted first; the
-// refused rules counted, the first by module and rule named; a refusal raised when any is.
+// refused rules counted, the first by module and rule named; a refusal raised when any is. The round chains (terms
+// whose source is their head's own relation) are the terms' first, their count CH_ROUNDS_AT.
 DELTA_ONE(chains_finish)
 {
     DELTA_ITEM(one);
@@ -669,7 +676,7 @@ DELTA_ONE(chains_finish)
     uint32_t slist = U32(ch, CH_SLIST_AT), refused = 0u, patterns = 0u, fwhy = 0u, frule = 0u, widest = 0u, unported = 0u;
     int32_t fm = 0;
     // Each list's count, then its place and the chains it holds so far (no private array: four words each).
-    uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u;
+    uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u, rounds = 0u;
     // Each cross-file rule that projects a body variable away, marked in its item (its steps' word, `scan`'s).
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u);
@@ -690,13 +697,15 @@ DELTA_ONE(chains_finish)
         if (U32(ch, at + 12u) != 0u) continue;
         bool counted = ch_counted(ch, rules, dir, i);
         for (uint32_t x = 0u; x < n; x++) {
-            uint32_t l = ch_list_of(ch, U32(ch, dir + 4u * (chain + x)));
+            uint32_t o = U32(ch, dir + 4u * (chain + x)), l = ch_list_of(ch, o);
             if (counted && l == 3u) continue;
             if (l == 0u) n0++; else if (l == 1u) n1++; else if (l == 2u) n2++; else n3++;
+            if (l == 2u && ch_round_chain(ch, o)) rounds++;
         }
     }
     uint32_t p0 = slist, p1 = p0 + 4u * n0, p2 = p1 + 4u * n1, p3 = p2 + 4u * n2;
-    uint32_t f0 = 0u, f1 = 0u, f2 = 0u, f3 = 0u;
+    // The terms past the round chains: from `rounds` on.
+    uint32_t f0 = 0u, f1 = 0u, f2 = rounds, f3 = 0u, fr = 0u;
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u), why = U32(ch, at + 12u);
         if (why != 0u) {
@@ -720,6 +729,7 @@ DELTA_ONE(chains_finish)
             if (U32(ch, o + 28u) > widest) widest = U32(ch, o + 28u);
             if (l == 0u) U32(ch, p0 + 4u * f0++) = chain + x;
             else if (l == 1u) U32(ch, p1 + 4u * f1++) = chain + x;
+            else if (l == 2u && ch_round_chain(ch, o)) U32(ch, p2 + 4u * fr++) = chain + x;
             else if (l == 2u) U32(ch, p2 + 4u * f2++) = chain + x;
             else U32(ch, p3 + 4u * f3++) = chain + x;
             for (uint32_t q = 0u; q < steps; q++) {
@@ -743,6 +753,7 @@ DELTA_ONE(chains_finish)
     U32(ch, CH_RECHECKS_AT) = n3;
     U32(ch, CH_RLIST_AT) = p3;
     U32(ch, CH_UNPORTED_AT) = unported;
+    U32(ch, CH_ROUNDS_AT) = rounds;
     if (fwhy != 0u) {
         U32(ch, CH_WHY_AT) = fwhy;
         I32(ch, CH_MODULE_AT) = fm;

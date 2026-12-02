@@ -60,11 +60,14 @@ crate::params! {
 }
 
 /// `seed`'s modes: the single-file chains over the documents; the cross-file wave's cold chains, its terms, or its
-/// recheck chains over the candidates.
+/// recheck chains over the candidates (0328's, every candidate's outside a recursive component); or a round's check
+/// of its component's candidates (Δfix's removal: those of the level decided, capped below it; then the rows gone for
+/// now, uncapped). `gate` takes `MODE_LEVEL` for its round's start and `MODE_TERMS` for its terms' start.
 pub const MODE_SINGLE: u32 = 0;
 pub const MODE_COLD: u32 = 1;
 pub const MODE_TERMS: u32 = 2;
 pub const MODE_RECHECK: u32 = 3;
+pub const MODE_LEVEL: u32 = 4;
 
 /// A frame's words: its tuples, its stride (u32s a tuple), then its tuples.
 pub const FR_N_AT: usize = BODY_AT;
@@ -157,9 +160,10 @@ pub fn shape_at(rels: &[u8], out: usize) -> usize {
     word::<u32>(rels, RL_SHAPES_AT) as usize + SHAPE_BYTES * out
 }
 
-/// The candidates (0328): their count, why the wave refused (0: it did not), then an entry each, `CD_WORDS` words:
-/// its relation's entry, its row id in that relation's before state, whether a recheck derived it, and its place in
-/// its relation's runs (`retract`'s).
+/// The candidates (0328): their count, why the wave refused (0: it did not), then an entry each, `CD_WORDS` words
+/// (`CW_*`): its relation's entry, its row id in that relation's before state, whether a recheck derived it (for a
+/// component's, the highest `LEVEL_TOP − level` its derivations gave), its place in its relation's runs (`retract`'s),
+/// and for a recursive component's (Δfix's removal), its level in the before state and its state (`CS_*`).
 pub const CD_N_AT: usize = BODY_AT;
 pub const CD_WHY_AT: usize = BODY_AT + 4;
 /// The run's work (P1's counters, `contract::Work`), three u64s in the candidates' header: the rows its steps read
@@ -177,11 +181,35 @@ pub const CD_WRITTEN_AT: usize = BODY_AT + 24;
 pub const CD_ROUND_AT: usize = BODY_AT + 32;
 pub const CD_DONE_AT: usize = BODY_AT + 36;
 pub const CD_MAPCAP_AT: usize = BODY_AT + 40;
+/// Δfix's phase (`PH_*`), the level its removal decides (`L`), and the lowest pending level as the gate's reduction
+/// finds it (`LEVEL_TOP − level`, the highest; 0: none pending).
+pub const CD_PHASE_AT: usize = BODY_AT + 44;
+pub const CD_LEVEL_AT: usize = BODY_AT + 48;
+pub const CD_LOWEST_AT: usize = BODY_AT + 52;
+/// Δfix's phases (0364): adds (a cold run's from its first round, a delta's once its removal is over); removal, a
+/// level a round, lowest first (a delta's first); and the adds' first round, which levels the rows gone for now again
+/// and reads the inputs' rows added.
+pub const PH_ADDS: u32 = 0;
+pub const PH_REMOVE: u32 = 1;
+pub const PH_READD: u32 = 2;
 pub const CD_FIX_AT: usize = BODY_AT + 64;
 pub const FIX_DONE: u32 = 1;
 pub const FIX_STOP: u32 = 2;
 pub const CD_AT: usize = BODY_AT + 128;
-pub const CD_WORDS: usize = 4;
+pub const CD_WORDS: usize = 8;
+pub const CW_REL: usize = 0;
+pub const CW_ROW: usize = 1;
+pub const CW_DERIVED: usize = 2;
+pub const CW_PLACE: usize = 3;
+pub const CW_LEVEL: usize = 4;
+pub const CW_STATE: usize = 5;
+/// A candidate's state: not a recursive component's (0328's recheck decides it); a component's, pending its level's
+/// round; kept (a derivation from below); gone for now (its −1 written); levelled again (its +1 written).
+pub const CS_NONE: u32 = 0;
+pub const CS_PENDING: u32 = 1;
+pub const CS_KEPT: u32 = 2;
+pub const CS_GONE: u32 = 3;
+pub const CS_READDED: u32 = 4;
 
 pub const fn cands_bytes(n: usize) -> usize {
     CD_AT + 4 * CD_WORDS * n
@@ -194,15 +222,13 @@ pub const WHY_NEG_TERM: u32 = 2;
 pub const WHY_COUNT_BELOW: u32 = 3;
 pub const WHY_COUNTS_GROUP: u32 = 4;
 pub const WHY_FIX_TWICE: u32 = 5;
-pub const WHY_FIX_GONE: u32 = 6;
-pub const WHY: [&str; 7] = [
+pub const WHY: [&str; 6] = [
     "",
     "a cross-file head whose relation the run binds no output",
     "a term whose source is a negation",
     "a counted row whose derivations went below none",
     "a counted head whose counts the run binds in another group of outputs",
     "a recursive rule that reads its component past its source (the rounds' in-run indexes, R10)",
-    "a recursive component's row gone (Δfix's removal by levels, R9)",
 ];
 
 /// The output relations a `head` or `retract` launch writes: a runs slot each.
@@ -214,6 +240,8 @@ pub const S_DOCS: usize = 1;
 pub const S_OUT: usize = 2;
 pub const S_CANDS: usize = 3;
 pub const S_ENDS: usize = 4;
+/// The round's candidates to check (`gate`'s pick list), which a check's seed reads.
+pub const S_PICK: usize = 5;
 /// The slots of a frame operator (the language's table: the device's tape reads).
 pub const F_CHAIN: usize = 0;
 pub const F_IN: usize = 1;
@@ -227,6 +255,8 @@ pub const F_ENDS: usize = 7;
 /// The runs of the recursive component's group of outputs (the launch's `group`), from `F_RUNS`: a round's rows read
 /// where they lie (each of none's when the run has no component).
 pub const F_RUNS: usize = 8;
+/// The component's map (`H_MAP`'s): which of its kept rows are present, a round's own reads' test.
+pub const F_MAP: usize = F_RUNS + OUTS;
 /// The slots of `head`: the output relations' runs from `H_RUNS` (the single-file wave's: `kform::RELATIONS`' order).
 pub const H_CHAIN: usize = 0;
 pub const H_IN: usize = 1;
@@ -242,10 +272,16 @@ pub const H_MAP: usize = H_CANDS + 1;
 pub const G_RELS: usize = 0;
 pub const G_CANDS: usize = 1;
 pub const G_RUNS: usize = 2;
+/// The pick list: the round's candidates to check (`pick`'s), their count then their places among the candidates.
+pub const G_PICK: usize = G_RUNS + OUTS;
+pub const PK_N_AT: usize = BODY_AT;
+pub const PK_AT: usize = BODY_AT + 64;
 /// The slots of `retract`.
 pub const R_RELS: usize = 0;
 pub const R_CANDS: usize = 1;
 pub const R_RUNS: usize = 2;
+/// The component's map, which a round's settled candidates set (`MODE_LEVEL`).
+pub const R_MAP: usize = R_RUNS + OUTS;
 
 /// The kernels, by the operator code their tags carry: `semi` owns `not` too, `source` the given step, `head` the
 /// check.
@@ -452,28 +488,67 @@ pub struct Env<'c> {
 }
 
 /// A run's rounds, as a launch reads them (the candidates' words, `CD_ROUND_AT`): the round under way (0: a run of no
-/// rounds), the component's group, each of its outputs' round source (`LO..N` of its runs) and its runs.
+/// rounds), its phase and the level its removal decides, the component's group, each of its outputs' round source
+/// (`LO..N` of its runs) and its runs; the candidates and the component's map (which kept rows are present); and the
+/// pass the launch runs (its seed's mode).
 #[derive(Clone, Copy)]
 pub struct Fix<'c> {
     pub round: u32,
+    pub phase: u32,
+    pub level: u32,
     pub group: u32,
     pub range: [(u32, u32); OUTS],
     pub runs: [&'c [u8]; OUTS],
+    pub cands: &'c [u8],
+    pub map: &'c [u8],
+    pub pass: u32,
 }
 
 impl<'c> Fix<'c> {
     /// No rounds: a single-file wave's, a retraction's.
-    pub const NONE: Fix<'static> = Fix { round: 0, group: 0, range: [(0, 0); OUTS], runs: [&[]; OUTS] };
+    pub const NONE: Fix<'static> = Fix { round: 0, phase: PH_ADDS, level: 0, group: 0, range: [(0, 0); OUTS], runs: [&[]; OUTS], cands: &[], map: &[], pass: 0 };
 
-    /// The rounds' words in `cands`, the group's runs `runs`.
-    pub fn of(cands: &[u8], group: u32, runs: [&'c [u8]; OUTS]) -> Fix<'c> {
+    /// The rounds' words in `cands`, the group's runs `runs`, the component's map `map`, for a pass of mode `pass`.
+    pub fn of(cands: &'c [u8], group: u32, runs: [&'c [u8]; OUTS], map: &'c [u8], pass: u32) -> Fix<'c> {
+        Fix { cands, map, pass, ..Fix::bare(cands, group, runs) }
+    }
+
+    /// The rounds' words alone, for a launch that writes the candidates (its map unread).
+    pub fn bare(cands: &[u8], group: u32, runs: [&'c [u8]; OUTS]) -> Fix<'c> {
         let range = core::array::from_fn(|k| (word::<u32>(cands, CD_FIX_AT + 8 * k), word::<u32>(cands, CD_FIX_AT + 8 * k + 4)));
-        Fix { round: word::<u32>(cands, CD_ROUND_AT), group, range, runs }
+        let w = |at: usize| word::<u32>(cands, at);
+        Fix { round: w(CD_ROUND_AT), phase: w(CD_PHASE_AT), level: w(CD_LEVEL_AT), group, range, runs, cands: &[], map: &[], pass: MODE_TERMS }
     }
 
     /// Output `k`'s runs, when begun (a block no head has written yet holds nothing).
     pub fn runs(&self, k: usize) -> Option<Runs<'c>> {
         Runs::of(self.runs[k])
+    }
+
+    /// Whether the pass reads the inputs' changes: a run's first (and every pass of a run of no rounds), and the adds'
+    /// first round's (`PH_READD`). Any other round reads its component's change alone.
+    pub fn inputs(&self) -> bool {
+        self.round <= 1 || self.phase == PH_READD
+    }
+
+    /// Whether a tuple of sign `sign` from an input's change runs in this pass, in a chain whose head is the
+    /// component's set head (`own`) or another's. A component's set head takes the rows gone in the first round
+    /// (its removal's candidates) and the rows added in the adds' first: a row added while the removal is under way
+    /// would hide a row gone for now that it derives. Any other head takes both in the first round.
+    pub fn wants(&self, sign: i32, own: bool) -> bool {
+        match (self.round, own) {
+            (0, _) => true,
+            (1, false) => true,
+            (1, true) if self.phase == PH_REMOVE => sign < 0,
+            (1, true) => true,
+            (_, true) => self.phase == PH_READD && sign > 0,
+            (_, false) => false,
+        }
+    }
+
+    /// Whether the pass is a removal round's check: its component's reads capped below the level it decides.
+    pub fn capped(&self) -> bool {
+        self.pass == MODE_LEVEL && self.phase == PH_REMOVE
     }
 }
 
@@ -489,15 +564,39 @@ impl<'c> Env<'c> {
         (out != NONE32 && out / OUTS as u32 == self.fix.group).then_some(out as usize % OUTS)
     }
 
+    /// Entry `e`'s output in the component's group when a run of rounds reads its kept rows only where present (a
+    /// levelled output's).
+    fn rounds_own(&self, e: usize) -> Option<u32> {
+        self.own(e).map(|k| k as u32).filter(|&k| self.fix.round != 0 && levelled(self.rels, self.fix.group * OUTS as u32 + k))
+    }
+
+    /// Whether row `id` of the component's relation `e` (its output `k`), in its kept state `s`, is present: no round
+    /// wrote its key (a row gone for now, or levelled again, which a round's source reads), and in a removal round's
+    /// check, its level is below the level decided (0364's cap).
+    fn present(&self, e: usize, k: u32, s: &View<'_>, id: RowId) -> bool {
+        let arity = rel(self.rels, e, RL_ARITY) as usize - 1;
+        if self.fix.capped() && Read::get(s, id, ColumnIndex::new(arity as u16)) >= i64::from(self.fix.level) {
+            return false;
+        }
+        let mut key = [0i64; ch::MAX_ARITY];
+        for (c, v) in key.iter_mut().enumerate().take(arity) {
+            *v = self.cell(e, s, id, c);
+        }
+        match map_slot(self, k, &key[..arity]) {
+            Ok((_, x)) => x & MAP_CAND != 0,
+            Err(_) => true,
+        }
+    }
+
     /// Entry `e`'s head on `side` (a change's: its after state for a row added, `sign` > 0, its before state for one
-    /// gone). A component's relation is read at its kept state, its rows this run wrote only as a round's source.
-    /// After the first round every other relation is at its after state, its change read: a round's terms are those
-    /// over the component's change alone.
+    /// gone). A component's relation is read at its kept state (the rows of it present, `present`), its rows this run
+    /// wrote only as a round's source. In a pass that reads no input's change every other relation is at its after
+    /// state: a round's terms are those over the component's change alone.
     fn head(&self, e: usize, side: u32, sign: i32) -> u32 {
         if rel(self.rels, e, RL_OUT) != NONE32 {
             return rel(self.rels, e, RL_BEFORE);
         }
-        if self.fix.round >= 2 {
+        if !self.fix.inputs() {
             return rel(self.rels, e, RL_AFTER);
         }
         match side {
@@ -694,12 +793,13 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
             }
             return;
         }
-        if env.fix.round >= 2 {
+        if !env.fix.inputs() {
             return;
         }
     }
     if side != ch::SIDE_CHANGE {
         let Some(s) = env.state(e, env.head(e, side, t[T_SIGN] as i32)) else { return };
+        let own = env.rounds_own(e);
         // The kept rows: the after state's, live in the before state too.
         let before = if side == ch::SIDE_KEPT { Some(env.state(e, rel(env.rels, e, RL_BEFORE))) } else { None };
         let kept = |id: RowId| match &before {
@@ -708,7 +808,7 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
             Some(Some(b)) => id < Read::end(b) && Read::live(b, id),
         };
         for id in Read::matching(&s, &pc[..n], &pv[..n]) {
-            if kept(id) && fits(&s, id) && !f(id.get(), 1) {
+            if kept(id) && fits(&s, id) && own.is_none_or(|k| env.present(e, k, &s, id)) && !f(id.get(), 1) {
                 return;
             }
         }
@@ -900,8 +1000,9 @@ fn add_work(cands: &mut [u8], at: usize, n: u64) {
 
 // ---- seed ---------------------------------------------------------------------------------------------------------
 
-/// The tuples a seed of mode `mode` writes: none for a round past the rounds' end.
-fn seed_n(chb: &[u8], docs: &[u8], cands: &[u8], mode: u32) -> usize {
+/// The tuples a seed of mode `mode` writes: none for a round past the rounds' end; a check's, its pick list's
+/// candidates' (none in the adds).
+fn seed_n(chb: &[u8], docs: &[u8], cands: &[u8], pick: &[u8], mode: u32) -> usize {
     let w = |at: usize| word::<u32>(chb, at) as usize;
     if mode != MODE_RECHECK && word::<u32>(cands, CD_ROUND_AT) != 0 && word::<u32>(cands, CD_DONE_AT) != 0 {
         return 0;
@@ -909,19 +1010,30 @@ fn seed_n(chb: &[u8], docs: &[u8], cands: &[u8], mode: u32) -> usize {
     match mode {
         MODE_SINGLE => w(ch::CH_SINGLE_AT) * docs_len(docs),
         MODE_COLD => w(ch::CH_COLD_AT),
-        MODE_TERMS => w(ch::CH_TERMS_AT),
+        // A round past the first that reads no input's change: its round chains alone (the terms' first).
+        MODE_TERMS if word::<u32>(cands, CD_ROUND_AT) >= 2 && word::<u32>(cands, CD_PHASE_AT) != PH_READD => w(ch::CH_ROUNDS_AT),
+        // The first round's terms: the round chains' source (the run's rows) is still empty, so past them.
+        MODE_TERMS => w(ch::CH_TERMS_AT) - terms_from(chb, cands),
+        MODE_LEVEL if word::<u32>(cands, CD_PHASE_AT) == PH_ADDS => 0,
+        // A run of rounds checks its pick list's candidates; a run of none, 0328's every candidate.
+        _ if word::<u32>(cands, CD_ROUND_AT) != 0 => w(ch::CH_RECHECKS_AT) * word::<u32>(pick, PK_N_AT) as usize,
         _ => w(ch::CH_RECHECKS_AT) * cands_len(cands),
     }
 }
 
+/// The first of the terms a terms seed reads: past the round chains in a run of rounds' first round, else the first.
+fn terms_from(chb: &[u8], cands: &[u8]) -> usize {
+    if word::<u32>(cands, CD_ROUND_AT) == 1 { word::<u32>(chb, ch::CH_ROUNDS_AT) as usize } else { 0 }
+}
+
 fn seed_items(c: &Ctx<'_, '_, '_>) -> u32 {
-    seed_n(c.read(S_CHAIN), c.read(S_DOCS), c.read(S_CANDS), wave_p(c).mode) as u32
+    seed_n(c.read(S_CHAIN), c.read(S_DOCS), c.read(S_CANDS), c.read(S_PICK), wave_p(c).mode) as u32
 }
 
 /// `open`: one item. The run's first seed (its `open` param) empties the candidates, starts the run's work and its
 /// rounds (the first under way when the run has a recursive component: its `group` param is then 1 past the
-/// component's group; 0 when it has none). Frame 0's header (its tuples, by its mode, and its stride), the frame grown
-/// to them; the ends frame emptied.
+/// component's group; 0 when it has none), a delta's in its removal and a cold run's in its adds. Frame 0's header
+/// (its tuples, by its mode, and its stride), the frame grown to them; the ends frame emptied.
 fn seed_open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let w = wave_p(c);
     if w.open != 0 {
@@ -935,6 +1047,9 @@ fn seed_open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         set_word::<u32>(cands, CD_ROUND_AT, u32::from(w.group != 0));
         set_word::<u32>(cands, CD_DONE_AT, 0);
         set_word::<u32>(cands, CD_MAPCAP_AT, 0);
+        set_word::<u32>(cands, CD_PHASE_AT, if w.mode == MODE_COLD { PH_ADDS } else { PH_REMOVE });
+        set_word::<u32>(cands, CD_LEVEL_AT, 0);
+        set_word::<u32>(cands, CD_LOWEST_AT, 0);
         for k in 0..2 * OUTS {
             set_word::<u32>(cands, CD_FIX_AT + 4 * k, 0);
         }
@@ -955,7 +1070,7 @@ fn seed_open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
 /// recheck chain), its candidate's row id its column 0.
 fn seed(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let mode = wave_p(c).mode;
-    let ([chb, cands], [out]) = c.views([S_CHAIN, S_CANDS], [S_OUT]);
+    let ([chb, cands, pick], [out]) = c.views([S_CHAIN, S_CANDS, S_PICK], [S_OUT]);
     let stride = frame_stride(out);
     let list = |at: usize, i: usize| word::<u32>(chb, word::<u32>(chb, at + 4) as usize + 4 * i);
     for i in tile.items() {
@@ -965,11 +1080,12 @@ fn seed(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 (list(ch::CH_SINGLE_AT, i % single), (i / single) as u32, 0)
             }
             MODE_COLD => (list(ch::CH_COLD_AT, i), 0, 0),
-            MODE_TERMS => (list(ch::CH_TERMS_AT, i), 0, 0),
+            MODE_TERMS => (list(ch::CH_TERMS_AT, terms_from(chb, cands) + i), 0, 0),
             _ => {
                 let r = word::<u32>(chb, ch::CH_RECHECKS_AT) as usize;
-                let k = i / r;
-                (list(ch::CH_RECHECKS_AT, i % r), k as u32, cand(cands, k, 1))
+                // A run of rounds' candidate from its pick list; a run of none's, every candidate.
+                let k = if word::<u32>(cands, CD_ROUND_AT) != 0 { word::<u32>(pick, PK_AT + 4 * (i / r)) as usize } else { i / r };
+                (list(ch::CH_RECHECKS_AT, i % r), k as u32, cand(cands, k, CW_ROW))
             }
         };
         let at = FR_TUPLES_AT + 4 * stride * i;
@@ -1060,7 +1176,7 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: 
             // The candidate's row, when this recheck chain's head is its relation and the row fits its constants.
             let k = t[T_DOC] as usize;
             let Some(e) = rel_find(env.rels, st.rel) else { return };
-            if cand(cands, k, 0) as usize != e {
+            if cand(cands, k, CW_REL) as usize != e || !checked_here(&env.fix, cands, k) {
                 return;
             }
             let s = env.state(e, rel(env.rels, e, RL_BEFORE)).expect("a candidate's state");
@@ -1080,8 +1196,14 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: 
             // A negation's change (D3): a key whose match went is +1 ("none after" minus "none before"), one whose
             // match came −1.
             let neg = st.neg();
+            // An input's change: its tuples in the pass their sign and their chain's head take (`Fix::wants`).
+            let input = st.side() == ch::SIDE_CHANGE && rel_find(env.rels, st.rel).is_some_and(|e| env.own(e).is_none());
+            let own = input && own_set_chain(env, t[T_CHAIN]);
             each_xmatch(env, t, st, &mut |id, sign| {
                 if neg && !flips(env, st, id, sign) {
+                    return true;
+                }
+                if input && !env.fix.wants(if neg { -sign } else { sign }, own) {
                     return true;
                 }
                 if st.adds != NONE32 {
@@ -1112,26 +1234,44 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: 
 
 /// `count`: a lane a tuple of the frame: the tuple's outputs under kernel `k`, its tag.
 /// A frame operator's reads: the chain block, the docs, the relations, the candidates, then the group's runs.
-const FRAME_READS: [usize; 4 + OUTS] = [F_CHAIN, F_DOCS, F_RELS, F_CANDS, F_RUNS, F_RUNS + 1, F_RUNS + 2, F_RUNS + 3, F_RUNS + 4, F_RUNS + 5, F_RUNS + 6, F_RUNS + 7];
+const FRAME_READS: [usize; 5 + OUTS] = [F_CHAIN, F_DOCS, F_RELS, F_CANDS, F_RUNS, F_RUNS + 1, F_RUNS + 2, F_RUNS + 3, F_RUNS + 4, F_RUNS + 5, F_RUNS + 6, F_RUNS + 7, F_MAP];
 const _: () = assert!(OUTS == 8, "FRAME_READS lists a runs slot for each output of a group");
 
-/// Whether step `st` reads the run's own relation (a recursive component's) past its source, which a round cannot:
-/// its rows this run wrote are read only as a round's source (refused, `WHY_FIX_TWICE`).
-fn reads_own_past_source(env: &Env<'_>, st: &Step) -> bool {
-    env.fix.round >= 2 && st.side() != ch::SIDE_CHANGE && rel_find(env.rels, st.rel).is_some_and(|e| env.own(e).is_some())
+/// Whether step `st` of chain `x` reads the run's own relation (a recursive component's) past its source, which a
+/// round cannot: its rows this run wrote are read only as a round's source (refused, `WHY_FIX_TWICE`). A pass that
+/// reads no input's change runs a term only from its component's change; a check reads the kept rows present.
+fn reads_own_past_source(env: &Env<'_>, x: u32, st: &Step) -> bool {
+    !env.fix.inputs() && wave_of(env.chb, x) == ch::WAVE_CROSS && st.side() != ch::SIDE_CHANGE && rel_find(env.rels, st.rel).is_some_and(|e| env.own(e).is_some())
+}
+
+/// Whether chain `x` ends at the component's set head (a levelled output of its group, not counted).
+fn own_set_chain(env: &Env<'_>, x: u32) -> bool {
+    let Some(st) = step_of(env.chb, x, u32::MAX).filter(|st| st.op == ch::OP_HEAD && !counted(st)) else { return false };
+    rel_find(env.rels, st.rel).and_then(|e| env.own(e)).is_some_and(|k| levelled(env.rels, env.fix.group * OUTS as u32 + k as u32))
+}
+
+/// Whether candidate `k` is the pass's to check: 0328's recheck takes those outside a recursive component; a removal
+/// round's check those pending at the level it decides; the adds' first round's those gone for now.
+fn checked_here(fix: &Fix<'_>, cands: &[u8], k: usize) -> bool {
+    let state = cand(cands, k, CW_STATE);
+    match fix.pass {
+        MODE_LEVEL if fix.phase == PH_REMOVE => state == CS_PENDING && cand(cands, k, CW_LEVEL) == fix.level,
+        MODE_LEVEL => state == CS_GONE,
+        _ => state == CS_NONE,
+    }
 }
 
 fn op_count<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let p = w.p;
     let table = c.table;
-    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7], [fin]) = c.views(FRAME_READS, [F_IN]);
-    let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7]));
+    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map], [fin]) = c.views(FRAME_READS, [F_IN]);
+    let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode));
     let mut why = 0;
     for i in tile.items() {
         let t = tuple(fin, i);
         let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K && K != K_HEAD && of_stratum(chb, rels, t[T_CHAIN])) else { continue };
-        if wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE && !is_end(&st) && st.op != ch::OP_FILTER && reads_own_past_source(&env, &st) {
+        if wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE && !is_end(&st) && st.op != ch::OP_FILTER && reads_own_past_source(&env, t[T_CHAIN], &st) {
             why = WHY_FIX_TWICE;
             set_tuple_word(fin, i, T_TAG, K << TAG_SHIFT);
             continue;
@@ -1205,10 +1345,10 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let p = w.p;
     let table = c.table;
-    let mut reads = [F_IN; 5 + OUTS];
-    reads[..4 + OUTS].copy_from_slice(&FRAME_READS);
-    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, fin], [out, endf]) = c.views(reads, [F_OUT, F_ENDS]);
-    let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7]));
+    let mut reads = [F_IN; 6 + OUTS];
+    reads[..5 + OUTS].copy_from_slice(&FRAME_READS);
+    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, fin], [out, endf]) = c.views(reads, [F_OUT, F_ENDS]);
+    let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode));
     let stride = frame_stride(out);
     for i in tile.items() {
         let t = tuple(fin, i);
@@ -1216,7 +1356,7 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             continue;
         }
         // A refused tuple (`count`'s, WHY_FIX_TWICE) has no outputs.
-        if step_of(chb, t[T_CHAIN], p).is_some_and(|st| wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE && !is_end(&st) && st.op != ch::OP_FILTER && reads_own_past_source(&env, &st)) {
+        if step_of(chb, t[T_CHAIN], p).is_some_and(|st| wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE && !is_end(&st) && st.op != ch::OP_FILTER && reads_own_past_source(&env, t[T_CHAIN], &st)) {
             continue;
         }
         let dest: &mut [u8] = if ends_here(chb, fin, i, p) { &mut *endf } else { &mut *out };
@@ -1296,22 +1436,17 @@ pub fn end_of(chb: &[u8], rels: &[u8], t: &[u32], p: u32, group: u32) -> Option<
     Some(End::Head { st, out: out % OUTS as u32, e, counts })
 }
 
-/// The reads of a `head` launch: the group's runs (a round's source rows, read where they lie) among them.
-fn head_env<'c>(chb: &'c [u8], table: &'c Table<'c>, docs: &'c [u8], rels: &'c [u8], cands: &[u8], group: u32, runs: [&'c [u8]; OUTS]) -> Env<'c> {
-    Env::new(chb, table, docs, rels, Fix::of(cands, group, runs))
-}
-
-/// A head launch's reads, by slot: the chain block, the docs, the relations, the candidates, the group's runs.
-const HEAD_READS: [usize; 4 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7];
+/// A head launch's reads, by slot: the chain block, the docs, the relations, the candidates, the group's runs (a
+/// round's source rows, read where they lie) and the component's map.
+const HEAD_READS: [usize; 5 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_MAP];
 
 /// The `head` launch's Env from its reads (`HEAD_READS` first).
 fn henv<'c>(table: &'c Table<'c>, r: &[&'c [u8]], group: u32) -> Env<'c> {
-    head_env(r[0], table, r[1], r[2], r[3], group, core::array::from_fn(|k| r[4 + k]))
+    Env::new(r[0], table, r[1], r[2], Fix::of(r[3], group, core::array::from_fn(|k| r[4 + k]), r[4 + OUTS], MODE_TERMS))
 }
 
-/// `HEAD_READS`, then the map; then the ends frame and the set.
-const HEAD_READS_MAP: [usize; 5 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_MAP];
-const HEAD_READS_ENDS: [usize; 6 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_IN, H_SET];
+/// `HEAD_READS`, then the ends frame and the set.
+const HEAD_READS_ENDS: [usize; 7 + OUTS] = [H_CHAIN, H_DOCS, H_RELS, H_CANDS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7, H_MAP, H_IN, H_SET];
 
 /// Whether output `out` (of every group's) is a recursive relation's: its shape keeps a level column (0364).
 pub fn levelled(rels: &[u8], out: u32) -> bool {
@@ -1325,7 +1460,8 @@ pub fn level_of(env: &Env<'_>, t: &[u32]) -> i64 {
     let mut p = 0;
     while let Some(st) = step_of(env.chb, t[T_CHAIN], p).filter(|st| !is_end(st)) {
         p += 1;
-        if st.adds == NONE32 || st.view() != ch::WHERE_TRACE {
+        // A check's given row is the candidate's own, not a row its derivation reads.
+        if st.adds == NONE32 || st.view() != ch::WHERE_TRACE || st.op == ch::OP_GIVEN {
             continue;
         }
         let Some(e) = rel_find(env.rels, st.rel).filter(|&e| rel(env.rels, e, RL_OUT) != NONE32 && levelled(env.rels, rel(env.rels, e, RL_OUT))) else { continue };
@@ -1345,31 +1481,53 @@ pub fn level_of(env: &Env<'_>, t: &[u32]) -> i64 {
     level + 1
 }
 
-/// The component's map (`H_MAP`): `CD_MAPCAP_AT` entries from `MAP_AT`, each a row a round wrote: its output in the
-/// group four bits up top, its place in that output's runs plus one below (0: empty), found by its key's hash.
+/// The component's map (`H_MAP`): `CD_MAPCAP_AT` entries from `MAP_AT`, each a key the run knows, found by its hash:
+/// its output in the group three bits from `MAP_SHIFT`, and below them a row a round wrote (its place in that output's
+/// runs plus one: added, gone for now, or levelled again, its latest) or, with `MAP_CAND`, a kept row a candidate (its
+/// place in the candidates plus one). 0: empty.
 pub const MAP_AT: usize = BODY_AT;
 pub const MAP_SHIFT: u32 = 28;
+pub const MAP_CAND: u32 = 1 << 31;
+pub const MAP_PLACE: u32 = (1 << MAP_SHIFT) - 1;
 
-/// The map's entry holding output `k`'s row of key `key` (its columns less the level), if any.
-pub fn map_find(fix: &Fix<'_>, map: &[u8], cap: u32, k: u32, key: &[i64]) -> Option<u32> {
+/// The map's slot and entry holding output `k`'s key `key` (a row's columns less its level): `Err` the first empty
+/// slot from its hash (`None`: the map is not sized).
+pub fn map_slot(env: &Env<'_>, k: u32, key: &[i64]) -> Result<(usize, u32), Option<usize>> {
+    let cap = if env.fix.cands.is_empty() { 0 } else { word::<u32>(env.fix.cands, CD_MAPCAP_AT) as usize };
     if cap == 0 {
-        return None;
+        return Err(None);
     }
-    let mask = cap as usize - 1;
-    let mut h = row_hash(k, key) as usize & mask;
+    let mut h = row_hash(k, key) as usize & (cap - 1);
     loop {
-        let x = word::<u32>(map, MAP_AT + 4 * h);
+        let x = word::<u32>(env.fix.map, MAP_AT + 4 * h);
         if x == 0 {
-            return None;
+            return Err(Some(h));
         }
-        if x >> MAP_SHIFT == k {
-            let r = fix.runs(k as usize).expect("a row the map holds, written");
-            let place = (x & ((1 << MAP_SHIFT) - 1)) - 1;
-            if key.iter().enumerate().all(|(c, &v)| r.get(place as usize, c) == v) {
-                return Some(place);
-            }
+        if x >> MAP_SHIFT & 7 == k && map_holds(env, k, x, key) {
+            return Ok((h, x));
         }
-        h = (h + 1) & mask;
+        h = (h + 1) & (cap - 1);
+    }
+}
+
+/// Whether entry `x` of output `k` holds key `key`: its row's columns, in the runs or the candidate's kept row.
+fn map_holds(env: &Env<'_>, k: u32, x: u32, key: &[i64]) -> bool {
+    let place = (x & MAP_PLACE) as usize - 1;
+    if x & MAP_CAND != 0 {
+        let e = cand(env.fix.cands, place, CW_REL) as usize;
+        let s = env.state(e, rel(env.rels, e, RL_BEFORE)).expect("a candidate's kept state");
+        let id = RowId::new(cand(env.fix.cands, place, CW_ROW));
+        return key.iter().enumerate().all(|(c, &v)| env.cell(e, &s, id, c) == v);
+    }
+    let r = env.fix.runs(k as usize).expect("a row the map holds, written");
+    key.iter().enumerate().all(|(c, &v)| r.get(place, c) == v)
+}
+
+/// The slot of the map that output `k`'s key `key` takes: the one holding it, or its first empty one.
+fn map_place(env: &Env<'_>, k: u32, key: &[i64]) -> usize {
+    match map_slot(env, k, key) {
+        Ok((h, _)) => h,
+        Err(h) => h.expect("a run of rounds' map, sized"),
     }
 }
 
@@ -1385,29 +1543,34 @@ fn row_of(env: &Env<'_>, t: &[u32], st: &Step) -> Row {
 }
 
 /// `count`: a lane a tuple: one that ends its chain at a head of the group a candidate (any other untagged); a recheck's
-/// end marks its candidate derived. A cross-file head of no output bound, or a counted one of no counts bound in its group, is
-/// refused.
+/// end marks its candidate derived, with the highest `LEVEL_TOP − level` of its derivations (a recursive row's level
+/// when it is levelled again, 0364). A cross-file head of no output bound, or a counted one of no counts bound in its
+/// group, is refused.
 fn head_count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
+    let table = c.table;
     let mut why = 0;
-    {
-        let ([chb, rels], [fin, cands]) = c.views([H_CHAIN, H_RELS], [H_IN, H_CANDS]);
-        let rounds = word::<u32>(cands, CD_ROUND_AT) != 0;
-        for i in tile.items() {
+    for i in tile.items() {
+        let check = {
+            let (r, [fin]) = c.views(HEAD_READS, [H_IN]);
+            let env = henv(table, &r, w.group);
             let t = tuple(fin, i);
             // Every tuple's tag its own: a head of the group's a candidate, any other none (another group's launch
             // may have tagged it).
-            let mut g = 0;
-            match end_of(chb, rels, &t, w.p, w.group) {
-                // A recursive relation's row gone, in a run of rounds: the removal by levels (R9), not yet built.
-                Some(End::Head { out, .. }) if rounds && (t[T_SIGN] as i32) < 0 && levelled(rels, w.group * OUTS as u32 + out) => why = WHY_FIX_GONE,
+            let (mut g, mut check) = (0, None);
+            match end_of(r[0], r[2], &t, w.p, w.group) {
                 Some(End::Head { .. }) => g = K_HEAD << TAG_SHIFT | 1,
-                Some(End::Check) => set_cand(cands, t[T_DOC] as usize, 2, 1),
+                Some(End::Check) => check = Some((t[T_DOC] as usize, LEVEL_TOP - level_of(&env, &t) as u32)),
                 Some(End::Unbound) => why = WHY_HEAD_UNBOUND,
                 Some(End::Misbound) => why = WHY_COUNTS_GROUP,
                 None => {}
             }
             set_tuple_word(fin, i, T_TAG, g);
+            check
+        };
+        if let Some((k, d)) = check {
+            let ([], [cands]) = c.views([], [H_CANDS]);
+            set_cand(cands, k, CW_DERIVED, cand(cands, k, CW_DERIVED).max(d));
         }
     }
     if why != 0 {
@@ -1484,9 +1647,9 @@ fn find(env: &Env<'_>, rels: &[u8], fin: &[u8], set: &[u8], port: u32, row: &[i6
 fn head_claim(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let table = c.table;
-    let (r, [fin, set]) = c.views(HEAD_READS_MAP, [H_IN, H_SET]);
+    let (r, [fin, set]) = c.views(HEAD_READS, [H_IN, H_SET]);
     let env = henv(table, &r, w.group);
-    let (rels, map, mapcap) = (r[2], r[12], word::<u32>(r[3], CD_MAPCAP_AT));
+    let rels = r[2];
     let mask = word::<u32>(set, SET_CAP_AT) as usize - 1;
     for i in tile.items() {
         if tag(fin, i) >> TAG_SHIFT != K_HEAD {
@@ -1513,16 +1676,29 @@ fn head_claim(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             set_word::<u32>(set, at, word::<u32>(set, at).wrapping_add(k.sign as u32));
             claimed
         } else {
-            // A component's row is written once in the run: not when an earlier round wrote it (the map).
             let out = k.port & !(1 << 31);
-            let own = levelled(rels, w.group * OUTS as u32 + out);
-            if own {
+            let levels = levelled(rels, w.group * OUTS as u32 + out);
+            if levels {
                 let at = slot_at(h, SET_LEVEL);
                 let l = LEVEL_TOP - level_of(&env, &tuple(fin, i)) as u32;
                 set_word::<u32>(set, at, word::<u32>(set, at).max(l));
             }
-            let earlier = own && map_find(&env.fix, map, mapcap, out, row).is_some();
-            claimed && !earlier && k.e.is_none_or(|e| held_before(&env, e, row).is_some() == (k.sign < 0))
+            let held = || k.e.is_some_and(|e| held_before(&env, e, row).is_some());
+            if levels && env.fix.round != 0 {
+                // A component's key once in the run (0364, Δfix): a row lost is a candidate when kept and its key not
+                // yet known; a row derived is written when not kept, or when gone for now and not levelled again (its
+                // entry the row gone).
+                let entry = map_slot(&env, out, row).ok().map(|(_, x)| x);
+                claimed
+                    && match (k.sign < 0, entry) {
+                        (true, None) => held(),
+                        (true, Some(_)) => false,
+                        (false, None) => !held(),
+                        (false, Some(x)) => x & MAP_CAND == 0 && env.fix.runs(out as usize).expect("a row the map holds").diff((x & MAP_PLACE) as usize - 1) < 0,
+                    }
+            } else {
+                claimed && k.e.is_none_or(|_| held() == (k.sign < 0))
+            }
         };
         if !writes {
             set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | UNPLACED);
@@ -1616,7 +1792,7 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     {
         let (r, []) = c.views(HEAD_READS_ENDS, []);
         let env = henv(table, &r, w.group);
-        let (chb, rels, fin, set) = (r[0], r[2], r[12], r[13]);
+        let (chb, rels, fin, set) = (r[0], r[2], r[13], r[14]);
         for i in 0..frame_len(fin) {
             match writer(chb, rels, fin, i) {
                 Some((_, true)) => lost += 1,
@@ -1637,12 +1813,18 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     // The component's map, sized once in the run (its first round's head): twice the rows its outputs' runs hold, so
     // it is never full (a run past its room runs again, at a room grown). Reached before any place is claimed: a scan
     // that returns for room has claimed none.
+    // Its keys: the rows the runs can hold, and the kept rows (each at most a candidate).
     let sized = {
         let (cands, rels) = (c.read(H_CANDS), c.read(H_RELS));
         let own = |k: usize| levelled(rels, w.group * OUTS as u32 + k as u32);
         (word::<u32>(cands, CD_ROUND_AT) != 0 && word::<u32>(cands, CD_MAPCAP_AT) == 0 && (0..OUTS).any(own)).then(|| {
             let rows: usize = (0..OUTS).filter(|&k| own(k)).filter_map(|k| Runs::of(c.read(H_RUNS + k)).map(|r| r.head.cap as usize)).sum();
-            (2 * rows).max(16).next_power_of_two()
+            let kept: usize = (0..rels_len(rels))
+                .filter(|&e| rel(rels, e, RL_OUT) != NONE32 && rel(rels, e, RL_OUT) / OUTS as u32 == w.group && own(rel(rels, e, RL_OUT) as usize % OUTS))
+                .filter(|&e| rel(rels, e, RL_BEFORE) != NONE32)
+                .map(|e| View::chain(table, Some(rel(rels, e, RL_BEFORE)), rel(rels, e, RL_ARITY) as usize).map_or(0, |v| Read::end(&v).get() as usize))
+                .sum();
+            (2 * (rows + kept)).max(16).next_power_of_two()
         })
     };
     if let Some(cap) = sized {
@@ -1668,7 +1850,7 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     }
     let ([chb, docs, rels, r0, r1, r2, r3, r4, r5, r6, r7], [fin, cands, set]) =
         c.views([H_CHAIN, H_DOCS, H_RELS, H_RUNS, H_RUNS + 1, H_RUNS + 2, H_RUNS + 3, H_RUNS + 4, H_RUNS + 5, H_RUNS + 6, H_RUNS + 7], [H_IN, H_CANDS, H_SET]);
-    let env = head_env(chb, table, docs, rels, cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7]);
+    let env = Env::new(chb, table, docs, rels, Fix::bare(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7]));
     let mut written = 0u64;
     for i in 0..frame_len(fin) {
         if let Some((Key { counts: Some((_, cout)), .. }, h, c0, c1)) = counted_claim(&env, rels, fin, set, i, w.p, w.group)
@@ -1704,18 +1886,21 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     add_work(cands, CD_WRITTEN_AT, written);
 }
 
+/// A set row lost: its relation's entry, its row in the before state, and its kept level (a component's; else 0).
+type Lost = (usize, RowId, u32);
+
 /// `write`: a lane a tuple of the head. A set row derived: at its place in its output's runs, its tuple's sign the
-/// diff; a set row lost: a candidate, its relation's entry and its row in the before state. A counted row's claimant:
-/// its row +1 when its count leaves 0 and −1 when it reaches 0, and in its counts' runs its count before −1 and its
-/// count after +1 (each where it is above 0).
+/// diff; a set row lost: a candidate, its relation's entry and its row in the before state (a recursive component's
+/// pending, with its kept level, and in the map). A counted row's claimant: its row +1 when its count leaves 0 and −1
+/// when it reaches 0, and in its counts' runs its count before −1 and its count after +1 (each where it is above 0).
 fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let table = c.table;
     for i in tile.items() {
-        let (out, mut row, mut arity, place, sign, cand_row, counted, own) = {
+        let (out, mut row, mut arity, place, sign, cand_row, counted, own, slot) = {
             let (r, []) = c.views(HEAD_READS_ENDS, []);
             let env = henv(table, &r, w.group);
-            let (chb, rels, fin, set) = (r[0], r[2], r[12], r[13]);
+            let (chb, rels, fin, set) = (r[0], r[2], r[13], r[14]);
             let t = tuple(fin, i);
             if t[T_TAG] >> TAG_SHIFT != K_HEAD {
                 continue;
@@ -1734,7 +1919,7 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 i64::from(LEVEL_TOP - word::<u32>(set, slot_at(h, SET_LEVEL)))
             });
             let own = level.is_some() && env.fix.round != 0;
-            let (out, row, arity, place, sign, cand_row, counted) = if counts.is_some() {
+            let (out, row, arity, place, sign, cand_row, counted): (u32, Row, usize, u32, i32, Option<Lost>, _) = if counts.is_some() {
                 let Some((k, h, c0, c1)) = counted_claim(&env, rels, fin, set, i, w.p, w.group) else { continue };
                 let cplace = word::<u32>(set, slot_at(h, SET_CPLACE));
                 (out, k.row, k.arity, place, if c0 == 0 { 1 } else { -1 }, None, Some((k.counts.expect("counted").1, cplace, c0, c1)))
@@ -1746,11 +1931,21 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
                 let sign = t[T_SIGN] as i32;
                 let cand_row = (sign < 0).then(|| {
                     let e = e.expect("a lost row's relation");
-                    (e, held_before(&env, e, &row[..st.arity]).expect("a lost row the before state holds"))
+                    let id = held_before(&env, e, &row[..st.arity]).expect("a lost row the before state holds");
+                    // A component's candidate: its kept level.
+                    let lv = if own {
+                        let s = env.state(e, rel(rels, e, RL_BEFORE)).expect("a kept row's state");
+                        Read::get(&s, id, ColumnIndex::new(rel(rels, e, RL_ARITY) as u16 - 1)) as u32
+                    } else {
+                        0
+                    };
+                    (e, id, lv)
                 });
                 (out, row, st.arity, place, sign, cand_row, None)
             };
-            (out, row, arity, place, sign, cand_row, counted, (own, level))
+            // A component's key: the map's slot it takes.
+            let slot = (own && counted.is_none()).then(|| map_place(&env, out, &row[..arity]));
+            (out, row, arity, place, sign, cand_row, counted, (own, level), slot)
         };
         // The key's columns, then the level: what the runs hold (`arity` the key's, `row[..arity + 1]` written).
         let key = arity;
@@ -1779,33 +1974,32 @@ fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             continue;
         }
         match cand_row {
-            Some((e, id)) => {
+            Some((e, id, lv)) => {
                 let ([], [cands]) = c.views([], [H_CANDS]);
-                for (w, v) in [e as u32, id.get(), 0, UNPLACED].into_iter().enumerate() {
+                let state = if own.0 { CS_PENDING } else { CS_NONE };
+                for (w, v) in [e as u32, id.get(), 0, UNPLACED, lv, state, 0, 0].into_iter().enumerate() {
                     set_cand(cands, place as usize, w, v);
+                }
+                if let Some(h) = slot {
+                    map_set(c, H_MAP, h, MAP_CAND | out << MAP_SHIFT | (place + 1));
                 }
             }
             None => {
                 let ([], [runs]) = c.views([], [H_RUNS + out as usize]);
                 runs_set_in(runs, place, &row[..arity], sign);
-                if own.0 {
-                    map_put(c, out, place, &row[..key]);
+                if let Some(h) = slot {
+                    map_set(c, H_MAP, h, out << MAP_SHIFT | (place + 1));
                 }
             }
         }
     }
 }
 
-/// Output `k`'s row of key `key`, written at `place` of its runs, into the component's map: the first empty entry from
-/// its key's hash (the device's by compare-and-swap; a key is written once in the run, `claim`'s).
-fn map_put(c: &mut Ctx<'_, '_, '_>, k: u32, place: u32, key: &[i64]) {
-    let cap = word::<u32>(c.read(H_CANDS), CD_MAPCAP_AT) as usize;
-    let ([], [map]) = c.views([], [H_MAP]);
-    let mut h = row_hash(k, key) as usize & (cap - 1);
-    while word::<u32>(map, MAP_AT + 4 * h) != 0 {
-        h = (h + 1) & (cap - 1);
-    }
-    set_word::<u32>(map, MAP_AT + 4 * h, k << MAP_SHIFT | (place + 1));
+/// The component's map (slot `map` of the launch) at slot `h`: entry `x`, a key's first or its latest (the device's
+/// by compare-and-swap on an empty slot, a store on its own; a key is written once a launch, `claim`'s).
+fn map_set(c: &mut Ctx<'_, '_, '_>, map: usize, h: usize, x: u32) {
+    let ([], [map]) = c.views([], [map]);
+    set_word::<u32>(map, MAP_AT + 4 * h, x);
 }
 
 pub const HEAD_PHASES: &[TwinPhase] = &[
@@ -1823,21 +2017,57 @@ fn retract_items(c: &Ctx<'_, '_, '_>) -> u32 {
     cands_len(c.read(R_CANDS)) as u32
 }
 
-/// Candidate `k`'s output in group `group`, when no recheck derived it.
-fn retracted(rels: &[u8], cands: &[u8], k: usize, group: u32) -> Option<u32> {
-    let out = rel(rels, cand(cands, k, 0) as usize, RL_OUT);
-    (cand(cands, k, 2) == 0 && out / OUTS as u32 == group).then_some(out % OUTS as u32)
+/// A candidate's states while a round settles it (`retract`'s `MODE_LEVEL`): its −1 placed (gone for now once
+/// written), its +1 placed (levelled again once written).
+pub const CS_GOING: u32 = 5;
+pub const CS_COMING: u32 = 6;
+
+/// Candidate `k`'s output in group `group` and its row's diff, when the pass settles it: 0328's (`MODE_RECHECK`), one
+/// outside a recursive component no recheck derived (−1); a round's (`MODE_LEVEL`), one `scan` set going (−1) or coming
+/// (+1).
+fn settled(rels: &[u8], cands: &[u8], k: usize, group: u32, mode: u32) -> Option<(u32, i32)> {
+    let out = rel(rels, cand(cands, k, CW_REL) as usize, RL_OUT);
+    if out / OUTS as u32 != group {
+        return None;
+    }
+    let state = cand(cands, k, CW_STATE);
+    let diff = match mode {
+        MODE_LEVEL if state == CS_GOING => -1,
+        MODE_LEVEL if state == CS_COMING => 1,
+        MODE_RECHECK if state == CS_NONE && cand(cands, k, CW_DERIVED) == 0 => -1,
+        _ => return None,
+    };
+    Some((out % OUTS as u32, diff))
 }
 
-/// `scan`: one item. Each output's candidates no recheck derived, their places claimed in its runs at once; the rows
+/// `scan`: one item. A round's (`MODE_LEVEL`) decisions first: in the removal, each candidate pending at the level
+/// decided is kept when a check derived it, else going; in the adds' first round, each gone for now that a check
+/// derived is coming. Then each output's candidates settled, their places claimed in its runs at once; the rows
 /// placed are the run's work.
 fn retract_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
-    let g = wave_p(c).group;
+    let w = wave_p(c);
+    let (g, mode) = (w.group, w.mode);
+    if mode == MODE_LEVEL {
+        let ([], [cands]) = c.views([], [R_CANDS]);
+        let (phase, level) = (word::<u32>(cands, CD_PHASE_AT), word::<u32>(cands, CD_LEVEL_AT));
+        if word::<u32>(cands, CD_ROUND_AT) == 0 || word::<u32>(cands, CD_DONE_AT) != 0 {
+            return;
+        }
+        for k in 0..cands_len(cands) {
+            let (state, derived) = (cand(cands, k, CW_STATE), cand(cands, k, CW_DERIVED) != 0);
+            let next = match phase {
+                PH_REMOVE if state == CS_PENDING && cand(cands, k, CW_LEVEL) == level => if derived { CS_KEPT } else { CS_GOING },
+                PH_READD if state == CS_GONE && derived => CS_COMING,
+                _ => state,
+            };
+            set_cand(cands, k, CW_STATE, next);
+        }
+    }
     let mut n = [0u32; OUTS];
     {
         let (rels, cands) = (c.read(R_RELS), c.read(R_CANDS));
         for k in 0..cands_len(cands) {
-            if let Some(out) = retracted(rels, cands, k, g) {
+            if let Some((out, _)) = settled(rels, cands, k, g, mode) {
                 n[out as usize] += 1;
             }
         }
@@ -1852,9 +2082,9 @@ fn retract_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let ([rels], [cands]) = c.views([R_RELS], [R_CANDS]);
     let mut written = 0u64;
     for k in 0..cands_len(cands) {
-        if let Some(out) = retracted(rels, cands, k, g) {
+        if let Some((out, _)) = settled(rels, cands, k, g, mode) {
             let b = &mut base[out as usize];
-            set_cand(cands, k, 3, *b);
+            set_cand(cands, k, CW_PLACE, *b);
             if *b != UNPLACED {
                 *b += 1;
                 written += 1;
@@ -1864,30 +2094,47 @@ fn retract_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     add_work(cands, CD_WRITTEN_AT, written);
 }
 
-/// `write`: a lane a candidate no recheck derived: its row, read in its relation's before state, −1 at its place.
+/// `retract`'s reads: the relations, the candidates, the group's runs and the component's map.
+const RETRACT_READS: [usize; 3 + OUTS] = [R_RELS, R_CANDS, R_RUNS, R_RUNS + 1, R_RUNS + 2, R_RUNS + 3, R_RUNS + 4, R_RUNS + 5, R_RUNS + 6, R_RUNS + 7, R_MAP];
+
+/// `write`: a lane a candidate settled: its row, read in its relation's before state, −1 at its place (with its kept
+/// level, a component's); or a component's row levelled again, +1 at its place at the level its check gave. A round's
+/// row is its key's latest in the map, and its candidate gone for now or levelled again.
 fn retract_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
-    let g = wave_p(c).group;
+    let w = wave_p(c);
+    let (g, mode) = (w.group, w.mode);
     let table = c.table;
     for k in tile.items() {
-        let (out, row, arity, place) = {
-            let (rels, cands) = (c.read(R_RELS), c.read(R_CANDS));
-            let Some(out) = retracted(rels, cands, k, g) else { continue };
-            let place = cand(cands, k, 3);
+        let (out, row, arity, place, diff, slot) = {
+            let (r, []) = c.views(RETRACT_READS, []);
+            let (rels, cands) = (r[0], r[1]);
+            let Some((out, diff)) = settled(rels, cands, k, g, mode) else { continue };
+            let place = cand(cands, k, CW_PLACE);
             if place == UNPLACED {
                 continue;
             }
-            let e = cand(cands, k, 0) as usize;
-            let env = Env::new(&[], table, &[], rels, Fix::NONE);
+            let e = cand(cands, k, CW_REL) as usize;
+            let env = Env::new(&[], table, &[], rels, Fix::of(cands, g, core::array::from_fn(|q| r[2 + q]), r[2 + OUTS], mode));
             let s = env.state(e, rel(rels, e, RL_BEFORE)).expect("a candidate's state");
             let arity = rel(rels, e, RL_ARITY) as usize;
-            let mut row = [0i64; ch::MAX_ARITY];
+            let mut row = [0i64; ch::MAX_ARITY + 1];
             for (col, x) in row.iter_mut().enumerate().take(arity) {
-                *x = Read::get(&s, RowId::new(cand(cands, k, 1)), ColumnIndex::new(col as u16));
+                *x = Read::get(&s, RowId::new(cand(cands, k, CW_ROW)), ColumnIndex::new(col as u16));
             }
-            (out, row, arity, place)
+            // A row levelled again: its key at the level its check's derivations gave.
+            if diff > 0 {
+                row[arity - 1] = i64::from(LEVEL_TOP - cand(cands, k, CW_DERIVED));
+            }
+            let slot = (mode == MODE_LEVEL).then(|| map_place(&env, out, &row[..arity - 1]));
+            (out, row, arity, place, diff, slot)
         };
         let ([], [runs]) = c.views([], [R_RUNS + out as usize]);
-        runs_set_in(runs, place, &row[..arity], -1);
+        runs_set_in(runs, place, &row[..arity], diff);
+        if let Some(h) = slot {
+            map_set(c, R_MAP, h, out << MAP_SHIFT | (place + 1));
+            let ([], [cands]) = c.views([], [R_CANDS]);
+            set_cand(cands, k, CW_STATE, if diff < 0 { CS_GONE } else { CS_READDED });
+        }
     }
 }
 
@@ -1898,13 +2145,49 @@ pub const RETRACT_PHASES: &[TwinPhase] = &[
 
 // ---- gate ----------------------------------------------------------------------------------------------------------
 
-/// `gate`: one item, a round's finisher (Δfix's adds; the *Δfix by Levels* page's revision 3, adapted from the
-/// siblings' `class_gate`). Once the rounds are over it does nothing. A refusal ends them; so does a runs block past
-/// its room (`FIX_STOP`: the step runs again at a room grown). Else each recursive output of the group moves on: the
-/// next round's source is the rows this round wrote (`LO` its rows before, `N` its rows now), and a round that wrote
-/// none is the fixpoint (`FIX_DONE`). Every operation of the next round reads these words: none is a host param.
+/// The candidates `gate`'s reduction reads: a round's start in its removal (`MODE_LEVEL`), while its rounds are on.
+fn gate_items(c: &Ctx<'_, '_, '_>) -> u32 {
+    let cands = c.read(G_CANDS);
+    let on = word::<u32>(cands, CD_ROUND_AT) != 0 && word::<u32>(cands, CD_DONE_AT) == 0 && word::<u32>(cands, CD_PHASE_AT) == PH_REMOVE;
+    if wave_p(c).mode == MODE_LEVEL && on { cands_len(cands) as u32 } else { 0 }
+}
+
+/// `lowest`: a lane a candidate. A component's candidate pending: its level into the lowest pending (`CD_LOWEST_AT`,
+/// the highest `LEVEL_TOP − level`; the device's by atomic max).
+fn gate_lowest(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let ([], [cands]) = c.views([], [G_CANDS]);
+    for k in tile.items() {
+        if cand(cands, k, CW_STATE) == CS_PENDING {
+            let l = LEVEL_TOP - cand(cands, k, CW_LEVEL);
+            set_word::<u32>(cands, CD_LOWEST_AT, word::<u32>(cands, CD_LOWEST_AT).max(l));
+        }
+    }
+}
+
+/// `gate`: one item, Δfix's finisher (the *Δfix by Levels* page's revision 3, adapted from the siblings'
+/// `class_gate`). Once the rounds are over it does nothing; a refusal ends them. A round's start (`MODE_LEVEL`): a runs
+/// block past its room stops them (`FIX_STOP`: the step runs again at a room grown); in the removal the round decides
+/// the lowest level pending (0364), or, with none pending, the adds begin, their first round levelling the rows gone for
+/// now again; in the adds (and after their first round), a round whose terms wrote nothing is the fixpoint
+/// (`FIX_DONE`). Its terms' start
+/// (`MODE_TERMS`): each recursive output's source moves on to the rows written since the last (`LO` its rows then, `N`
+/// its rows now). Every operation of the round reads these words: none is a host param.
 fn gate(c: &mut Ctx<'_, '_, '_>, _: Tile) {
-    let g = wave_p(c).group;
+    let w = wave_p(c);
+    let g = w.group;
+    // A check's start (a round's, or 0328's recheck's in a run of rounds): its pick list emptied, its room the
+    // candidates' (reached first, so a gate run again for room moves no word twice). 0328's moves no word.
+    if w.mode == MODE_LEVEL || w.mode == MODE_RECHECK {
+        let n = cands_len(c.read(G_CANDS));
+        if !c.reach(G_PICK, PK_AT + 4 * n) {
+            return;
+        }
+        let ([], [pick]) = c.views([], [G_PICK]);
+        set_word::<u32>(pick, PK_N_AT, 0);
+        if w.mode == MODE_RECHECK {
+            return;
+        }
+    }
     let ([rels, r0, r1, r2, r3, r4, r5, r6, r7], [cands]) =
         c.views([G_RELS, G_RUNS, G_RUNS + 1, G_RUNS + 2, G_RUNS + 3, G_RUNS + 4, G_RUNS + 5, G_RUNS + 6, G_RUNS + 7], [G_CANDS]);
     if word::<u32>(cands, CD_ROUND_AT) == 0 || word::<u32>(cands, CD_DONE_AT) != 0 {
@@ -1924,15 +2207,70 @@ fn gate(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let was = word::<u32>(cands, at + 4);
         stop |= needed > 0;
         more |= n > was;
-        set_word::<u32>(cands, at, was);
-        set_word::<u32>(cands, at + 4, n);
+        if w.mode == MODE_TERMS {
+            set_word::<u32>(cands, at, was);
+            set_word::<u32>(cands, at + 4, n);
+        }
     }
-    set_word::<u32>(cands, CD_ROUND_AT, word::<u32>(cands, CD_ROUND_AT) + 1);
+    if w.mode == MODE_TERMS {
+        return;
+    }
     if stop {
         set_word::<u32>(cands, CD_DONE_AT, FIX_STOP);
-    } else if !more {
-        set_word::<u32>(cands, CD_DONE_AT, FIX_DONE);
+        return;
+    }
+    match word::<u32>(cands, CD_PHASE_AT) {
+        PH_REMOVE => {
+            let lowest = word::<u32>(cands, CD_LOWEST_AT);
+            set_word::<u32>(cands, CD_LOWEST_AT, 0);
+            if lowest != 0 {
+                set_word::<u32>(cands, CD_LEVEL_AT, LEVEL_TOP - lowest);
+            } else {
+                set_word::<u32>(cands, CD_PHASE_AT, PH_READD);
+            }
+        }
+        _ => {
+            set_word::<u32>(cands, CD_PHASE_AT, PH_ADDS);
+            if !more {
+                set_word::<u32>(cands, CD_DONE_AT, FIX_DONE);
+                return;
+            }
+        }
+    }
+    set_word::<u32>(cands, CD_ROUND_AT, word::<u32>(cands, CD_ROUND_AT) + 1);
+}
+
+/// The candidates `pick` reads: a round's start, in its removal or the adds' first round, while its rounds are on; or
+/// 0328's recheck's start in a run of rounds.
+fn pick_items(c: &Ctx<'_, '_, '_>) -> u32 {
+    let cands = c.read(G_CANDS);
+    let on = word::<u32>(cands, CD_ROUND_AT) != 0 && word::<u32>(cands, CD_DONE_AT) == 0;
+    let picks = match wave_p(c).mode {
+        MODE_LEVEL => word::<u32>(cands, CD_PHASE_AT) != PH_ADDS,
+        MODE_RECHECK => true,
+        _ => false,
+    };
+    if on && picks { cands_len(cands) as u32 } else { 0 }
+}
+
+/// `pick`: a lane a candidate. One the check takes (`checked_here`'s: 0328's outside a recursive component; pending
+/// at the level decided; gone for now in the adds' first round) into the pick list (the device's by an atomic count),
+/// which the check seeds from.
+fn gate_pick(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let mode = wave_p(c).mode;
+    let ([cands], [pick]) = c.views([G_CANDS], [G_PICK]);
+    let fix = Fix { phase: word::<u32>(cands, CD_PHASE_AT), level: word::<u32>(cands, CD_LEVEL_AT), pass: mode, ..Fix::NONE };
+    for k in tile.items() {
+        if checked_here(&fix, cands, k) {
+            let n = word::<u32>(pick, PK_N_AT);
+            set_word::<u32>(pick, PK_AT + 4 * n as usize, k as u32);
+            set_word::<u32>(pick, PK_N_AT, n + 1);
+        }
     }
 }
 
-pub const GATE_PHASES: &[TwinPhase] = &[TwinPhase { name: "gate", items: |_| 1, run: gate, again: None }];
+pub const GATE_PHASES: &[TwinPhase] = &[
+    TwinPhase { name: "lowest", items: gate_items, run: gate_lowest, again: None },
+    TwinPhase { name: "gate", items: |_| 1, run: gate, again: None },
+    TwinPhase { name: "pick", items: pick_items, run: gate_pick, again: None },
+];

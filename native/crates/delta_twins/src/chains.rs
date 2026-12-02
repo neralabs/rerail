@@ -124,6 +124,9 @@ pub const CH_TERMS_AT: usize = BODY_AT + 200;
 pub const CH_TLIST_AT: usize = BODY_AT + 204;
 pub const CH_RECHECKS_AT: usize = BODY_AT + 208;
 pub const CH_RLIST_AT: usize = BODY_AT + 212;
+/// The round chains (the *Δfix by Levels* page's §4): the terms whose source is their head's own relation, first in the
+/// terms' list, their count here. A round past the first that reads no input's change runs these alone.
+pub const CH_ROUNDS_AT: usize = BODY_AT + 216;
 /// The language's kinds and fields (`tape::KIND_NAMES`', `FIELD_NAMES`': code 0 named by none), and their symbols'
 /// place.
 pub const KINDS: usize = rerail_rr_syntax::tape::KIND_NAMES.len();
@@ -604,8 +607,10 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
             }
         } else {
             // A cross-file chain's step that binds nothing but has a `_` joins: each of its rows is a derivation of its
-            // own, so a counted head's count is its rows' tuples. A recheck asks only whether one exists.
-            let each = binds || (wild && !single && !recheck);
+            // own, so a counted head's count is its rows' tuples. A recheck asks only whether one exists. A step that
+            // reads its rule's own head (a recursive relation, 0364) joins too, bound or not: the row it reads gives the
+            // derivation's level, which a test of existence would not keep.
+            let each = binds || (wild && !single && !recheck) || (!single && rel == head);
             let op = if source || (each && first) {
                 OP_SOURCE
             } else if each {
@@ -743,7 +748,7 @@ fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     for (k, n) in rerail_rr_syntax::tape::KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).enumerate() {
         set_word::<u32>(ch, CH_LSYMS_AT + 4 * k, find(n));
     }
-    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT] {
+    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT, CH_ROUNDS_AT] {
         set_word::<u32>(ch, at, 0);
     }
 }
@@ -895,16 +900,19 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 set_word::<u32>(ch, at + 8, word::<u32>(ch, at + 8) | ITEM_RECURSIVE);
             }
         }
-        // Each list's room, back to back in the single-file list's: its chains counted first.
-        let mut counts = [0u32; 4];
+        // Each list's room, back to back in the single-file list's: its chains counted first; the round chains among
+        // the terms, first in their list.
+        let (mut counts, mut rounds) = ([0u32; 4], 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
             if why == 0 {
                 let counted = counted(ch, rules, dir, i);
                 for x in 0..n as usize {
-                    let l = list_of(ch, word::<u32>(ch, dir + 4 * (chain + x)) as usize);
+                    let o = word::<u32>(ch, dir + 4 * (chain + x)) as usize;
+                    let l = list_of(ch, o);
                     counts[l] += u32::from(!(counted && l == 3));
+                    rounds += u32::from(l == 2 && round_chain(ch, o));
                 }
             }
         }
@@ -912,7 +920,9 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         for l in 1..4 {
             places[l] = places[l - 1] + 4 * counts[l - 1] as usize;
         }
+        // The terms past the round chains: from `rounds` on.
         let mut filled = [0u32; 4];
+        let mut filled_rounds = 0u32;
         let (mut refused, mut patterns, mut first): (u32, u32, Option<(i32, u32, u32)>) = (0, 0, None);
         let (mut widest, mut unported) = (0u32, 0u32);
         for i in 0..rules {
@@ -939,8 +949,14 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 // A single-file chain's head is its port; a cross-file one's is the relation the run binds it to.
                 unported += u32::from(port == NONE32 && l == 0);
                 widest = widest.max(word::<u32>(ch, o + 28));
-                set_word::<u32>(ch, places[l] + 4 * filled[l] as usize, (chain + x) as u32);
-                filled[l] += 1;
+                if l == 2 && round_chain(ch, o) {
+                    set_word::<u32>(ch, places[l] + 4 * filled_rounds as usize, (chain + x) as u32);
+                    filled_rounds += 1;
+                } else {
+                    let at = if l == 2 { rounds + filled[l] } else { filled[l] };
+                    set_word::<u32>(ch, places[l] + 4 * at as usize, (chain + x) as u32);
+                    filled[l] += 1;
+                }
                 let steps = word::<u32>(ch, o + 24) as usize;
                 let mut s = o + 4 * CHAIN_WORDS;
                 for _ in 0..steps {
@@ -964,6 +980,7 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             set_word::<u32>(ch, list_at, places[l] as u32);
         }
         set_word::<u32>(ch, CH_UNPORTED_AT, unported);
+        set_word::<u32>(ch, CH_ROUNDS_AT, rounds);
         if let Some((m, r, why)) = first {
             set_word::<u32>(ch, CH_WHY_AT, why);
             set_word::<i32>(ch, CH_MODULE_AT, m);
@@ -1070,6 +1087,11 @@ fn recursive(ch: &mut [u8], rules: usize, dir: usize, i: usize) -> bool {
         set_word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8, flag(ch, j) & !ITEM_MARK);
     }
     rec
+}
+
+/// Whether the chain at byte `o` (a term) is a round chain: its source, its first step, reads its head's relation.
+fn round_chain(ch: &[u8], o: usize) -> bool {
+    word::<u32>(ch, o + 4 * CHAIN_WORDS + 4) == word::<u32>(ch, o + 8)
 }
 
 /// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.

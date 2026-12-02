@@ -164,9 +164,9 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
     Ok((works[0].clone(), compared))
 }
 
-/// P1's measure of each edit of `chain`: |δin| + |δout| + |touched|, by the oracle. Touched: the input rows of every
-/// derivation that reads a row the edit changed, or that is a derivation in one of the two states only (a negation's
-/// flip).
+/// P1's measure of each edit of `chain`: |δin| + |δout| + |touched|, by the oracle. Touched: the rows every derivation
+/// reads (of any relation: a recursive one's own rows too) that reads a row the edit changed, or that is a derivation
+/// in one of the two states only (a negation's flip, a removal's).
 pub fn measures(prog: &Program, chain: &Chain) -> Result<Vec<u64>, String> {
     let states = states(chain);
     let dbs: Vec<super::spec::Db> = states
@@ -177,14 +177,13 @@ pub fn measures(prog: &Program, chain: &Chain) -> Result<Vec<u64>, String> {
         })
         .collect::<Result<_, _>>()?;
     let derivs = |db: &super::spec::Db| -> BTreeSet<super::spec::Derivation> { prog.rules.iter().flat_map(|r| super::spec::derivations(r, db).into_iter().map(|(h, reads)| (std::iter::once(h.len() as i64).chain(h).collect(), reads))).collect() };
-    let inputs: BTreeSet<&str> = INPUTS.iter().map(|i| i.0).collect();
     let mut out = Vec::new();
     for (k, step) in chain.iter().enumerate() {
         let edited: BTreeSet<(String, Vec<i64>)> = step.iter().enumerate().flat_map(|(p, rows)| rows.iter().map(move |(r, _)| (INPUTS[p].0.to_string(), r.clone()))).collect();
         let (before, after) = (derivs(&dbs[k]), derivs(&dbs[k + 1]));
         let mut touched: BTreeSet<&(String, Vec<i64>)> = BTreeSet::new();
         for d in before.symmetric_difference(&after).chain(before.iter().chain(&after).filter(|d| d.1.iter().any(|x| edited.contains(x)))) {
-            touched.extend(d.1.iter().filter(|x| inputs.contains(x.0.as_str())));
+            touched.extend(d.1.iter());
         }
         let empty = BTreeSet::new();
         let d_out: usize = OUTPUTS.iter().map(|&(n, _)| dbs[k].get(n).unwrap_or(&empty).symmetric_difference(dbs[k + 1].get(n).unwrap_or(&empty)).count()).sum();
@@ -209,9 +208,16 @@ pub fn k_of(prog: &Program, chain: &Chain, works: &[StepWork]) -> Result<f64, St
 pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Result<(bool, f64, usize), String> {
     let mut rng = Rng::new(seed ^ (u64::from(rung) << 32));
     let f = super::draw::Features::of(rung);
-    let prog = super::draw::program(&mut rng, f);
+    // A program with recursion (R8 on) is drawn keyed one time in ten: every other seed draws until one is, so C8
+    // compares one case in eight at least.
+    let prog = loop {
+        let p = super::draw::program(&mut rng, f);
+        if !f.recursion || seed % 2 == 1 || p.keyed() {
+            break p;
+        }
+    };
     let steps = 4 + rng.below(4);
-    // A recursion without negation is drawn edits that only add (R8: Δfix's adds; its removal is R9's).
+    // R8's recursion (no negation) is drawn edits that only add (Δfix's adds); from R9, edits that remove too.
     let draw = if f.recursion && !f.neg { super::draw::adding } else { super::draw::chain };
     let (chain, kinds) = draw(&mut rng, steps);
     let (edits, _) = draw(&mut rng, 5);
@@ -362,7 +368,9 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
     let summed: Vec<StepWork> = works[0].iter().map(|w| w.iter().fold((0, 0, 0, 0), |a, s| (a.0 + s.0.rows_read, a.1 + s.0.probes, a.2 + s.0.rows_written, a.3 + s.1))).collect();
     let k = if prog.keyed() { k_of(prog, &runs[0], &summed).map_err(|e| broken("oracle", e))? } else { 0.0 };
     if k > K_PER_ATOM * prog.atoms() as f64 {
-        return Err(broken("C8", format!("k {k:.2} past {K_PER_ATOM} for each of the program's {} atoms", prog.atoms())));
+        let m = measures(prog, &runs[0]).map_err(|e| broken("oracle", e))?;
+        let each: Vec<String> = summed.iter().zip(&m).enumerate().skip(1).map(|(i, (w, m))| format!("edit {i}: {:?} over {m}", (w.0, w.1, w.2))).collect();
+        return Err(broken("C8", format!("k {k:.2} past {K_PER_ATOM} for each of the program's {} atoms; (rows read, probes, rows written): {}", prog.atoms(), each.join("; "))));
     }
     Ok((compared, k))
 }
@@ -384,10 +392,8 @@ pub const R6_PROGRAM: &str = "q(x, y) :- e(x, y).\nr(x, x) :- q(x, x).\ns(x, x, 
 pub fn program_case(bench: &mut Bench, atoms: Atoms, text: &str, seed: u64) -> Result<(), String> {
     let prog = super::spec::parse(text)?;
     let mut rng = Rng::new(seed);
-    // A recursion's edits only add (R8: Δfix's adds).
-    let draw = if has_recursion(&prog) { super::draw::adding } else { super::draw::chain };
-    let (chain, kinds) = draw(&mut rng, 8);
-    let (edits, _) = draw(&mut rng, 5);
+    let (chain, kinds) = super::draw::chain(&mut rng, 8);
+    let (edits, _) = super::draw::chain(&mut rng, 5);
     let fail = |b: Broken| format!("seed {seed}: {} broken: {}\nprogram:\n{prog}kinds: {kinds:?}\nchain: {chain:?}", b.id, b.what);
     let compared = if super::spec::reads_heads(&prog) {
         strata_laws(bench, atoms, &prog, &chain, &edits).map_err(fail)?.0

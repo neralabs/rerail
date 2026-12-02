@@ -48,10 +48,16 @@ static HEAD_PHASES: [Phase; 6] = [
     ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[Bound::Capacity(Over::Grow)]),
     ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[]),
 ];
-/// `retract`: `scan` (one item: each output's candidates no recheck derived, placed in its runs), `write`.
+/// `retract`: `scan` (one item: a round's decisions; each output's candidates settled, placed in its runs), `write`.
 static RETRACT_PHASES: [Phase; 2] = [ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[]), ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[])];
-/// `gate`: one item, a round's finisher (Δfix's adds): the component's words moved on, the rounds ended.
-static GATE_PHASES: [Phase; 1] = [ph("gate", Found::Fixed, Across::Ordered, Output::InPlace, &[])];
+/// `gate`: `lowest` (a lane a candidate: the lowest pending level, by an atomic max), then one item, Δfix's finisher
+/// (the component's words moved on, the rounds ended; the pick list grown to the candidates), then `pick` (a lane a
+/// candidate: the round's into the list, by an atomic count).
+static GATE_PHASES: [Phase; 3] = [
+    ph("lowest", Found::Indirect, Across::Combine, Output::InPlace, &[]),
+    ph("gate", Found::Fixed, Across::Ordered, Output::InPlace, &[Bound::Capacity(Over::Grow)]),
+    ph("pick", Found::Indirect, Across::Combine, Output::InPlace, &[]),
+];
 
 const ALONG: Independence = Independence::Along("tuples: a tuple's outputs are its own");
 
@@ -78,11 +84,11 @@ fn frame_rows(bytes: &[u8], tags: bool, sorted: bool) -> Vec<Vec<i64>> {
 }
 
 /// A candidates block's header: its count and refusal, the run's work so far, and its rounds' words (the round, their
-/// end, the map's entries, each output's source).
+/// end, the map's entries, Δfix's phase, the level it decides and the lowest pending, each output's source).
 fn cands_head(bytes: &[u8]) -> Vec<i64> {
     let [read, probes, written] = twin::work_of(bytes);
     let mut h = vec![twin::cands_len(bytes) as i64, i64::from(word::<u32>(bytes, twin::CD_WHY_AT)), read as i64, probes as i64, written as i64];
-    h.extend([twin::CD_ROUND_AT, twin::CD_DONE_AT, twin::CD_MAPCAP_AT].map(|at| i64::from(word::<u32>(bytes, at))));
+    h.extend([twin::CD_ROUND_AT, twin::CD_DONE_AT, twin::CD_MAPCAP_AT, twin::CD_PHASE_AT, twin::CD_LEVEL_AT, twin::CD_LOWEST_AT].map(|at| i64::from(word::<u32>(bytes, at))));
     h.extend((0..2 * OUTS).map(|k| i64::from(word::<u32>(bytes, twin::CD_FIX_AT + 4 * k))));
     h
 }
@@ -90,7 +96,8 @@ fn cands_head(bytes: &[u8]) -> Vec<i64> {
 /// A candidates block's facts: its header, then its entries as a set (`places`: with their places).
 fn cands_rows(bytes: &[u8], places: bool) -> Vec<Vec<i64>> {
     let n = twin::cands_len(bytes);
-    let mut rows: Vec<Vec<i64>> = (0..n).map(|k| (0..if places { twin::CD_WORDS } else { 3 }).map(|w| i64::from(twin::cand(bytes, k, w))).collect()).collect();
+    let words: &[usize] = if places { &[0, 1, 2, 3, 4, 5, 6, 7] } else { &[twin::CW_REL, twin::CW_ROW, twin::CW_DERIVED, twin::CW_LEVEL, twin::CW_STATE] };
+    let mut rows: Vec<Vec<i64>> = (0..n).map(|k| words.iter().map(|&w| i64::from(twin::cand(bytes, k, w))).collect()).collect();
     rows.sort();
     let mut out = vec![cands_head(bytes)];
     out.extend(rows);
@@ -135,15 +142,22 @@ pub fn head_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) ->
     }
 }
 
-/// `gate`'s: the candidates' header (the rounds' words).
-pub fn gate_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
-    vec![cands_head(bytes)]
+/// `gate`'s: the candidates' header (the rounds' words), and the pick list as a set (its order the device's race).
+pub fn gate_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
+    if slot != twin::G_PICK {
+        return vec![cands_head(bytes)];
+    }
+    let n = word::<u32>(bytes, twin::PK_N_AT) as usize;
+    let mut picks: Vec<i64> = (0..n).map(|k| i64::from(word::<u32>(bytes, twin::PK_AT + 4 * k))).collect();
+    picks.sort_unstable();
+    vec![vec![n as i64], picks]
 }
 
 /// `retract`'s: the candidates with their places, and each output's pairs as a set.
 pub fn retract_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         twin::R_CANDS => cands_rows(bytes, true),
+        twin::R_MAP => Vec::new(),
         _ => runs_rows(bytes),
     }
 }
@@ -200,6 +214,7 @@ pub struct Blocks {
     pub cands: BlockId,
     pub runs: Vec<BlockId>,
     pub map: BlockId,
+    pub pick: BlockId,
 }
 
 impl Blocks {
@@ -230,12 +245,12 @@ fn positions(on: &Blocks, longest: u32, mode: u32, pass: Pass, fix: Option<u32>,
         Pass::First(g) => (true, g.map_or(0, |g| g + 1)),
         Pass::Later => (false, 0),
     };
-    l.push(Launch { sig: &SEED, slots: vec![on.chains, on.docs, on.frames[0], on.cands, on.ends], params: params_of(0, open, mode, group) });
+    l.push(Launch { sig: &SEED, slots: vec![on.chains, on.docs, on.frames[0], on.cands, on.ends, on.pick], params: params_of(0, open, mode, group) });
     let (mut fin, mut fout) = (on.frames[0], on.frames[1]);
     let g = fix.unwrap_or(0);
     let frame = |sig, fin, fout, p, open| Launch {
         sig,
-        slots: [on.chains, fin, on.docs, on.lang, fout, on.rels, on.cands, on.ends].into_iter().chain(on.group(g as usize)).collect(),
+        slots: [on.chains, fin, on.docs, on.lang, fout, on.rels, on.cands, on.ends].into_iter().chain(on.group(g as usize)).chain([on.map]).collect(),
         params: params_of(p, open, mode, g),
     };
     for p in 0..longest {
@@ -252,10 +267,18 @@ fn positions(on: &Blocks, longest: u32, mode: u32, pass: Pass, fix: Option<u32>,
     }
 }
 
-/// A round's finisher over the component's group `g` (`gate`).
-fn gate(on: &Blocks, g: u32, l: &mut Vec<Launch>) {
-    let slots = [on.rels, on.cands].into_iter().chain(on.group(g as usize)).collect();
-    l.push(Launch { sig: &GATE, slots, params: params_of(0, false, 0, g) });
+/// Δfix's finisher over the component's group `g` (`gate`): a round's start (`MODE_LEVEL`), or its terms'
+/// (`MODE_TERMS`).
+fn gate(on: &Blocks, g: u32, mode: u32, l: &mut Vec<Launch>) {
+    let slots = [on.rels, on.cands].into_iter().chain(on.group(g as usize)).chain([on.pick]).collect();
+    l.push(Launch { sig: &GATE, slots, params: params_of(0, false, mode, g) });
+}
+
+/// `retract` over output group `g`: 0328's candidates no recheck derived (`MODE_RECHECK`), or a round's settled
+/// (`MODE_LEVEL`).
+fn retract(on: &Blocks, g: u32, mode: u32, l: &mut Vec<Launch>) {
+    let slots = [on.rels, on.cands].into_iter().chain(on.group(g as usize)).chain([on.map]).collect();
+    l.push(Launch { sig: &RETRACT, slots, params: params_of(0, false, mode, g) });
 }
 
 /// The single-file wave's launches, in order, for a program whose longest chain has `longest` steps.
@@ -265,15 +288,15 @@ pub fn launches(on: &Blocks, longest: u32) -> Vec<Launch> {
     l
 }
 
-/// The rounds a batch queues (Δfix's adds, the *Δfix by Levels* page's revision 3: the siblings' 32 rounds a launch):
-/// the host reads one word after each batch, only to queue the next.
+/// The rounds a batch queues (Δfix, the *Δfix by Levels* page's revision 3: the siblings' 32 rounds a launch): the host
+/// reads one word after each batch, only to queue the next.
 pub const ROUNDS: u32 = 32;
 /// The batches a run may take: its rounds past them are refused.
 pub const BATCHES: u32 = 64;
 
 /// The cross-file wave's launches: a cold run's (its cold chains), or a delta's (its terms, then its candidates'
 /// recheck chains, and `retract` once a group of outputs). With a recursive component (`fix`, its group) they are its
-/// first round, then its gate and the rest of the batch's rounds (each its terms over the round's rows, and its gate).
+/// first pass, then a batch of rounds.
 pub fn cross_launches(on: &Blocks, longest: u32, cold: bool, fix: Option<u32>) -> Vec<Launch> {
     let mut l = Vec::new();
     positions(on, longest, if cold { twin::MODE_COLD } else { twin::MODE_TERMS }, Pass::First(fix), fix, &mut l);
@@ -281,18 +304,23 @@ pub fn cross_launches(on: &Blocks, longest: u32, cold: bool, fix: Option<u32>) -
         rechecks(on, longest, fix, &mut l);
     }
     if let Some(g) = fix {
-        gate(on, g, &mut l);
-        for _ in 1..ROUNDS {
+        for _ in 0..ROUNDS {
             round(on, longest, g, &mut l);
         }
     }
     l
 }
 
-/// One round past the first: its terms (each over the component's rows the last round wrote), and its gate.
+/// One round past the first pass (0364's removal by levels, then the adds): its start (`gate`: the level it decides,
+/// the phase); its check (the candidates of that level, or the rows gone for now) and their settling (`retract`); its
+/// terms' start (`gate`: the source, the rows written since the last); and its terms (each over the component's rows
+/// the round's source holds: a removal's rows gone, whose readers are its next candidates; the adds' rows).
 fn round(on: &Blocks, longest: u32, g: u32, l: &mut Vec<Launch>) {
+    gate(on, g, twin::MODE_LEVEL, l);
+    positions(on, longest, twin::MODE_LEVEL, Pass::Later, Some(g), l);
+    retract(on, g, twin::MODE_LEVEL, l);
+    gate(on, g, twin::MODE_TERMS, l);
     positions(on, longest, twin::MODE_TERMS, Pass::Later, Some(g), l);
-    gate(on, g, l);
 }
 
 /// A batch of rounds more (the last batch ended with rounds still to run).
@@ -307,10 +335,13 @@ pub fn more_rounds(on: &Blocks, longest: u32, g: u32) -> Vec<Launch> {
 /// A delta's candidates' recheck chains, and `retract` once a group of outputs: after its first round's terms, which
 /// make its candidates.
 fn rechecks(on: &Blocks, longest: u32, fix: Option<u32>, l: &mut Vec<Launch>) {
+    // A run of rounds picks the candidates outside its component first: its own wait for their level's round.
+    if let Some(g) = fix {
+        gate(on, g, twin::MODE_RECHECK, l);
+    }
     positions(on, longest, twin::MODE_RECHECK, Pass::Later, fix, l);
     for g in 0..on.groups() {
-        let slots = [on.rels, on.cands].into_iter().chain(on.group(g)).collect();
-        l.push(Launch { sig: &RETRACT, slots, params: params_of(0, false, twin::MODE_RECHECK, g as u32) });
+        retract(on, g as u32, twin::MODE_RECHECK, l);
     }
 }
 
@@ -322,6 +353,7 @@ pub struct Scratch {
     pub set: BlockId,
     pub cands: BlockId,
     pub map: BlockId,
+    pub pick: BlockId,
 }
 
 impl Scratch {
@@ -330,11 +362,12 @@ impl Scratch {
         let set = dir.make_capped(kind::CONTROL, twin::SET_TABLE_AT - BODY_AT + (16 << 10), 0, SET_RESERVE);
         let cands = dir.make_capped(kind::CONTROL, twin::CD_AT - BODY_AT + (16 << 10), 0, CANDS_RESERVE);
         let map = dir.make_capped(kind::CONTROL, 64, 0, SET_RESERVE);
-        Self { frames: [a, b], ends, set, cands, map }
+        let pick = dir.make_capped(kind::CONTROL, twin::PK_AT - BODY_AT + 64, 0, CANDS_RESERVE);
+        Self { frames: [a, b], ends, set, cands, map, pick }
     }
 
     fn release(self, dir: &mut Directory) {
-        for b in self.frames.into_iter().chain([self.ends, self.set, self.cands, self.map]) {
+        for b in self.frames.into_iter().chain([self.ends, self.set, self.cands, self.map, self.pick]) {
             dir.release(b);
         }
     }
@@ -408,7 +441,7 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
     let shapes: Vec<ShapeW> = (0..RELATIONS.len()).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
     let rels = rels_block(dir, &[], &shapes, None)?;
     let s = Scratch::new(dir);
-    let on = Blocks { chains: chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels, cands: s.cands, runs: runs.to_vec(), map: s.map };
+    let on = Blocks { chains: chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels, cands: s.cands, runs: runs.to_vec(), map: s.map, pick: s.pick };
     let ran = launches(&on, chains.answer.longest).into_iter().try_for_each(|l| ops.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE));
     s.release(dir);
     dir.release(rels);
@@ -429,7 +462,7 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     // Each group's outputs: the run's, then a facts block of none's for the slots past them.
     let groups = shapes.len().div_ceil(OUTS).max(1);
     let spare: Vec<BlockId> = (runs.len()..OUTS * groups).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let on = Blocks { chains: chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels: rels_id, cands, runs: runs.iter().copied().chain(spare.iter().copied()).collect(), map: s.map };
+    let on = Blocks { chains: chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels: rels_id, cands, runs: runs.iter().copied().chain(spare.iter().copied()).collect(), map: s.map, pick: s.pick };
     let longest = chains.answer.longest;
     let queue = |dir: &mut Directory, l: Vec<Launch>| l.into_iter().try_for_each(|l| ops.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE));
     // The candidates' header, the host's one read after a batch of launches: their count and refusal, the run's work,

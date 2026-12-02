@@ -317,3 +317,69 @@ fn r8_refusals_are_named() {
 fn r8_grid() {
     grid(8, 16);
 }
+
+/// A chain over `e` alone: each step's rows, each with its diff (+1 added, −1 gone).
+fn e_edits(steps: &[Vec<(i64, i64, i32)>]) -> crate::contract::Chain {
+    steps.iter().map(|rows| {
+        let mut step = vec![Vec::new(); super::INPUTS.len()];
+        step[0] = rows.iter().map(|&(a, b, d)| (vec![a, b], d)).collect();
+        step
+    }).collect()
+}
+
+/// `chain` run as strata against the oracle at every state, C13 among the checks.
+fn run_closure(chain: &crate::contract::Chain) {
+    let prog = parse(CLOSURE).unwrap();
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R9: the ring (0364's reason for levels). 0 → 1, and 1 → … → 6 → 1. Removing e(0, 1) takes every q(0, _): each
+/// has a derivation only through the ring, from rows of its own level or above. A recheck alone would keep all six.
+#[test]
+fn r9_the_ring() {
+    let ring: Vec<(i64, i64, i32)> = std::iter::once((0, 1, 1)).chain((1..6).map(|i| (i, i + 1, 1))).chain([(6, 1, 1)]).collect();
+    run_closure(&e_edits(&[ring, vec![(0, 1, -1)], vec![(0, 1, 1)]]));
+}
+
+/// R9: a deep cut. A 20-edge path, its middle edge removed (every row across the cut goes, a level a round), then
+/// added back (each comes back, levelled again).
+#[test]
+fn r9_a_deep_cut_and_its_undo() {
+    let path: Vec<(i64, i64, i32)> = (0..20).map(|i| (i, i + 1, 1)).collect();
+    run_closure(&e_edits(&[path, vec![(10, 11, -1)], vec![(10, 11, 1)]]));
+}
+
+/// R9: a diamond. 0 → 1 → 3 and 0 → 2 → 3, then 3 → 4 → 5. One path's cut leaves the other's rows (q(0, 3) is
+/// derived again from below); the second cut takes q(0, 3) and what it reached.
+#[test]
+fn r9_a_diamond() {
+    let diamond = vec![(0, 1, 1), (0, 2, 1), (1, 3, 1), (2, 3, 1), (3, 4, 1), (4, 5, 1)];
+    run_closure(&e_edits(&[diamond, vec![(1, 3, -1)], vec![(2, 3, -1)], vec![(1, 3, 1), (2, 3, 1)]]));
+}
+
+/// R9: a removal and an add in one step: a node's way in moves (its rows gone for now come back at their new levels).
+#[test]
+fn r9_a_way_in_moves() {
+    let path: Vec<(i64, i64, i32)> = (0..8).map(|i| (i, i + 1, 1)).chain([(20, 21, 1)]).collect();
+    run_closure(&e_edits(&[path, vec![(3, 4, -1), (21, 4, 1)], vec![(0, 20, 1)]]));
+}
+
+/// R9: the closure over random chains that add and remove, every checker.
+#[test]
+fn r9_a_closure_keeps_every_invariant() {
+    for seed in 0..4 {
+        let prog = parse(CLOSURE).unwrap();
+        let mut rng = Rng::new(seed);
+        let (chain, kinds) = super::draw::chain(&mut rng, 8);
+        let (edits, _) = super::draw::chain(&mut rng, 5);
+        let (mut bench, atoms) = bench();
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+    }
+}
+
+/// R9's grid: a linear recursion, with negation over the strata below, its edits adding and removing.
+#[test]
+fn r9_grid() {
+    grid(9, 16);
+}

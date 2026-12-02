@@ -211,19 +211,25 @@ impl Program {
     /// is its source atom's change, positive or negated, then the other positive atoms in body order): each next one
     /// has a constant or a variable bound before it. A program that is not reads some atom whole (a cross product, or
     /// every derivation a negation's flip changes), so what an edit touches grows with that relation, and C8 compares
-    /// work over a doubled state only where it is keyed.
+    /// work over a doubled state only where it is keyed. A recursive head's rules are walked from the head too (its
+    /// candidates' rechecks: the head given, then the positive atoms in body order). And a head with a constant that a
+    /// body reads is a value the doubled state's copy shares (each copy's rows reach the other's by it), so its program
+    /// is not keyed.
     pub fn keyed(&self) -> bool {
         let vars = |a: &[Term]| a.iter().filter_map(|t| if let Term::Var(v) = t { Some(v.clone()) } else { None }).collect::<Vec<_>>();
+        let read: BTreeSet<&str> = self.rules.iter().flat_map(|r| r.body.iter()).filter_map(|l| if let Lit::Atom { rel, .. } = l { Some(rel.as_str()) } else { None }).collect();
         self.rules.iter().all(|r| {
             let atoms: Vec<(&Vec<Term>, bool)> = r.body.iter().filter_map(|l| if let Lit::Atom { args, neg, .. } = l { Some((args, *neg)) } else { None }).collect();
-            (0..atoms.len()).all(|seed| {
-                let mut bound: BTreeSet<String> = vars(atoms[seed].0).into_iter().collect();
-                atoms.iter().enumerate().filter(|&(i, (_, neg))| i != seed && !neg).all(|(_, (args, _))| {
+            let walk = |seed: Option<usize>| {
+                let mut bound: BTreeSet<String> = vars(seed.map_or(&r.args, |s| atoms[s].0)).into_iter().collect();
+                atoms.iter().enumerate().filter(|&(i, (_, neg))| Some(i) != seed && !neg).all(|(_, (args, _))| {
                     let key = args.iter().any(|t| matches!(t, Term::Num(_)) || matches!(t, Term::Var(v) if bound.contains(v)));
                     bound.extend(vars(args));
                     key
                 })
-            })
+            };
+            let shared = read.contains(r.head.as_str()) && r.args.iter().any(|t| matches!(t, Term::Num(_)));
+            !shared && (0..atoms.len()).all(|s| walk(Some(s))) && (!self.recursive(&r.head) || walk(None))
         })
     }
 
