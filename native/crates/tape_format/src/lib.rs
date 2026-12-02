@@ -458,7 +458,12 @@ struct Free {
     writers: Vec<f16::Writer>,
     columns: Vec<Columns>,
     numbers: Option<ThreadNumbers>,
+    /// A `Passing`'s window, sizes, ends and open nodes, their room kept for the thread's next document.
+    passing: Option<PassingColumns>,
 }
+
+/// `Passing`'s `window`, `sizes`, `ends` and `open`.
+type PassingColumns = (Vector<u32>, Vector<u32>, Vector<u32>, Vector<Passed>);
 
 /// A writer's window's columns (`Writer`'s `size`, `tail`, `starts` and `keys`).
 type Columns = (Vector<u8>, Vector<u8>, Vector<u32>, Vector<u32>);
@@ -615,7 +620,14 @@ struct Passing {
 impl Drop for Passing {
     fn drop(&mut self) {
         let numbers = std::mem::replace(&mut self.numbers, ThreadNumbers { table: Vec::new(), asked: Vec::new() });
-        let _ = FREE.try_with(|f| f.borrow_mut().numbers = Some(numbers));
+        let (mut window, mut sizes, mut ends, mut open) =
+            (std::mem::take(&mut self.window), std::mem::take(&mut self.sizes), std::mem::take(&mut self.ends), std::mem::take(&mut self.open));
+        (window.clear(), sizes.clear(), ends.clear(), open.clear());
+        let _ = FREE.try_with(|f| {
+            let mut f = f.borrow_mut();
+            f.numbers = Some(numbers);
+            f.passing = Some((window, sizes, ends, open));
+        });
         let mut w = std::mem::replace(&mut self.w, f16::Writer::empty());
         match self.writers.take() {
             Some(writers) => writers.give(w),
@@ -859,7 +871,9 @@ impl<L: Layout> Writer<L> {
             w.out_in(room.clone());
         }
         w.begin_with(&doc, |out| newlines::index_into(out, src, t.terminators));
-        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers: ThreadNumbers::taken(), window: Vector::new(), sizes: Vector::new(), ends: Vector::new(), open: Vector::new(), bad: None, lost: Default::default(), writers: t.writers }));
+        // The thread's last document's window columns, their room kept (`Free`).
+        let (window, sizes, ends, open) = FREE.try_with(|f| f.borrow_mut().passing.take()).ok().flatten().unwrap_or_default();
+        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers: ThreadNumbers::taken(), window, sizes, ends, open, bad: None, lost: Default::default(), writers: t.writers }));
         self
     }
 
@@ -901,7 +915,11 @@ impl<L: Layout> Writer<L> {
             // The window's numbers, gathered from the thread's table of them (`ThreadNumbers`).
             let (from, a, b) = (self.passed, self.cell(self.passed), self.cell(to));
             let Passing { numbers, window, number, key_of, .. } = &mut *s;
-            window.resize(b - a, 0);
+            // Room for the window's numbers, not zeros: `of` writes each.
+            window.clear();
+            window.reserve(b - a);
+            // SAFETY: room for `b - a`; `of` writes every one before any is read, and a `u32` is any bits.
+            unsafe { window.set_len(b - a) };
             numbers.of(&self.keys[a..b], window, |key| number(key_of(key)));
             // Format 17's window given at once, where no node is omitted and every key is numbered.
             let whole17 = s.w.is_17() && self.omit.is_empty() && !any_lacks(&s.window) && !NODE_AT_A_TIME.with(std::cell::Cell::get);
