@@ -844,7 +844,9 @@ impl Stats {
         // SAFETY: the first `len` were written just above.
         let o: &[i32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i32>(), len) };
         (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
-        self.runs += usize::from(self.prev != Some(xs[0])) + o.windows(2).map(|w| usize::from(w[0] != w[1])).sum::<usize>();
+        // Counted in 32-bit lanes (a `usize` sum widened every lane: 0.17 ns a value against 0.06, m3).
+        let changes = o[1..].iter().zip(o).map(|(a, b)| u32::from(a != b)).sum::<u32>();
+        self.runs += usize::from(self.prev != Some(xs[0])) + changes as usize;
         self.prev = xs.last().copied();
         let mut at = 0;
         while at < len {
@@ -856,15 +858,20 @@ impl Stats {
             }
             at += k;
         }
-        // The line at position `i + j` less its value at `i` (`t`), stepped by the slope; each residual less the
-        // chunk's least value and the line at `i`.
+        // The line at position `i + j` less its value at `i`, `((s0 + j * slope) >> 16) - (s0 >> 16)`, in 32-bit
+        // lanes: with `s0 = q * 2^16 + r` and `slope = sh * 2^16 + sl` (`r`, `sl` under 2^16) it is
+        // `j * sh + ((r + j * sl) >> 16)` exactly, `r + j * sl` under 2^24 and `j * sh` within the line's span across
+        // the chunk (under 2^30, checked above). Each residual less the chunk's least value and the line at `i`
+        // (0.13 ns a value against 0.20 stepping a 64-bit line, m3).
         let (s0, slope) = (start as i64, self.slope);
         let base = s0 >> 16;
-        let (mut rl, mut rh, mut acc) = (i32::MAX, i32::MIN, s0);
-        for &x in o.iter() {
-            let e = x - ((acc >> 16) - base) as i32;
+        let (sh, sl, r) = ((slope >> 16) as i32, (slope & 0xffff) as i32, (s0 & 0xffff) as i32);
+        let (mut rl, mut rh) = (i32::MAX, i32::MIN);
+        for (j, &x) in o.iter().enumerate() {
+            let j = j as i32;
+            // A chunk of one value reads no step (`sh` may not fit 32 bits there).
+            let e = x - (j.wrapping_mul(sh) + ((r + j * sl) >> 16));
             (rl, rh) = (rl.min(e), rh.max(e));
-            acc += slope;
         }
         let off = lo as i128 - (self.first as i128 + base as i128);
         (self.rlo, self.rhi) = (self.rlo.min(i128::from(rl) + off), self.rhi.max(i128::from(rh) + off));

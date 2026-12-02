@@ -1,7 +1,8 @@
 //! A lab of the kept writer's puts (`KeptW::put_rows`), beside the product: the shapes a cold run writes (idc_db28n on
 //! all): many puts of a few rows, a file's input (1,500 rows of three columns, two of them node ids, kept as given),
 //! and a derived relation of 600,000 rows of two columns (sorted on column 0 or not). Each shape's ns a row and a put
-//! by part of the put (`Put::ticks`). Run on demand: `relax test rerail-blocks --lib -- --ignored kept_lab`.
+//! by part of the put (`Put::ticks`); and a run's own kept puts again (`kept_lab_replay`, `KEPT_REPLAY`: a store's
+//! kept files). Run on demand: `relax test rerail-blocks --lib -- --ignored kept_lab`.
 
 use crate::kept::{FactKey, KeptW, Meta};
 use crate::packed::{At, Order, RowsIn, ticks};
@@ -212,16 +213,21 @@ fn kept_lab_sort() {
     }
 }
 
-/// `Stats::push_chunk` alone over a column a chunk at a time: ascending with runs, and random under 2^20.
+/// `Stats::push_chunk` alone over a column a chunk at a time: ascending with runs, random under 2^20, node ids, and
+/// hashes.
 #[test]
 #[ignore]
 fn kept_lab_stats() {
     use rerail_delta_core::flat::encode::Stats;
     let n: usize = std::env::var("KEPT_LAB_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1_500_000);
     let mut z = 0x5151_7777u64;
-    let cols: [(&str, Vec<i64>); 2] = [
+    let cols: [(&str, Vec<i64>); 4] = [
         ("ascending", (0..n).map(|i| (i / 3) as i64 + 5_000_000).collect()),
         ("random", (0..n).map(|_| (xorshift(&mut z) % (1 << 20)) as i64).collect()),
+        // Node ids of documents of 1,500 nodes: a document in the high 32 bits (past the narrow path's 2^30).
+        ("node ids", (0..n).map(|i| (((i / 1500) as i64 + 1) << 32) | (3 * (i % 1500)) as i64).collect()),
+        // Values over 63 bits (frame_image#i's second column: hashes): past the 64-bit residuals' 2^61 bound.
+        ("hashes", (0..n).map(|_| (xorshift(&mut z) >> 1) as i64).collect()),
     ];
     let ns = 1e9 / rate();
     for (name, xs) in &cols {
@@ -313,6 +319,119 @@ fn kept_lab_small() {
         let per = |x: u64| x as f64 / puts.len() as f64;
         eprintln!("kept_lab_small: a put: prepare {:.0} instructions {:.0} cycles, place {:.0} instructions {:.0} cycles", per(prep[0]), per(prep[1]), per(place[0]), per(place[1]));
     }
+}
+
+/// A run's kept puts again, on their real columns: every newest entry of each kept file under `KEPT_REPLAY` (a run's
+/// store's `images.facts`, copied aside), read out into columns (untimed), and put again by `put_cols` in the order
+/// its rows record (none: as given; one column: `Set`; more: `Rows`). The rows come in order and distinct, so the
+/// put's sort is skipped; its planning and placing are the run's. ns a row by part, the relations planned longest,
+/// and the puts by size.
+#[test]
+#[ignore]
+fn kept_lab_replay() {
+    use crate::kept::{KeptChain, KeptFacts, Newest};
+    let Ok(root) = std::env::var("KEPT_REPLAY") else { return };
+    let mut files = Vec::new();
+    for space in std::fs::read_dir(&root).unwrap().flatten() {
+        for f in std::fs::read_dir(space.path()).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let Some(tag) = name.strip_suffix(".blk").and_then(|n| n.rsplit('-').next()).and_then(|t| u64::from_str_radix(t, 16).ok()) else { continue };
+            if let Ok(k) = KeptFacts::open(&f.path(), tag) {
+                files.push(k);
+            }
+        }
+    }
+    // Each entry's columns (column-major), rows, arity, order and relation.
+    let mut puts: Vec<(Vec<i64>, usize, usize, Order, String)> = Vec::new();
+    for k in &files {
+        let one = [KeptFacts::over(k.block(), k.tag()).unwrap()];
+        for (key, newest) in (KeptChain { files: &one }).newest() {
+            let Newest::Kept(kept) = newest else { continue };
+            let (n, a) = (kept.rows.len(), kept.rows.arity as usize);
+            let mut raw = vec![0i64; n * a];
+            let mut i = 0;
+            kept.each_row(|r| {
+                for (c, &v) in r.iter().enumerate() {
+                    raw[c * n + i] = v;
+                }
+                i += 1;
+            });
+            let order = match kept.rows.nokey {
+                0 => Order::AsGiven,
+                1 => Order::Set,
+                _ => Order::Rows,
+            };
+            puts.push((raw, n, a, order, key.rel.to_owned()));
+        }
+    }
+    let rows: usize = puts.iter().map(|p| p.1).sum();
+    let bytes: usize = puts.iter().map(|p| p.0.len() * 8).sum();
+    let dir = std::env::temp_dir().join(format!("rerail-kept-replay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::mapped::make_folder(&dir).unwrap();
+    let mut w = KeptW::create(&dir.join("k.blk"), 1, 2 * bytes + (256 << 20)).unwrap();
+    let ident = [7u8; 32];
+    let ns = 1e9 / rate();
+    let mut parts = [0u64; 5];
+    let mut by_rel: std::collections::BTreeMap<String, (usize, usize, [u64; 5])> = Default::default();
+    let mut by_size = [(0usize, 0usize, 0u64); 6];
+    // `KEPT_REPLAY_PUTS=n`: the puts made n times over (a sampler's run), each time into a new file; the last timed.
+    for _ in 1..std::env::var("KEPT_REPLAY_PUTS").ok().and_then(|r| r.parse().ok()).unwrap_or(1usize) {
+        let mut again = KeptW::create(&dir.join("again.blk"), 2, 2 * bytes + (256 << 20)).unwrap();
+        for (k, (raw, n, a, order, _)) in puts.iter().enumerate() {
+            let types = vec![b'i'; *a];
+            let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
+            again.put_cols(meta, raw, *n, *a, None, *order).unwrap();
+        }
+    }
+    let (t0, c0) = (ticks(), thread_counts());
+    for (k, (raw, n, a, order, rel)) in puts.iter().enumerate() {
+        let types = vec![b'i'; *a];
+        let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
+        let put = w.put_cols(meta, raw, *n, *a, None, *order).unwrap();
+        let e = by_rel.entry(rel.clone()).or_default();
+        (e.0, e.1) = (e.0 + 1, e.1 + n);
+        for (j, t) in put.ticks.iter().enumerate() {
+            parts[j] += t;
+            e.2[j] += t;
+        }
+        let b = [16, 256, 4096, 65536, 1 << 20].iter().position(|&m| *n < m).unwrap_or(5);
+        by_size[b] = (by_size[b].0 + 1, by_size[b].1 + n, by_size[b].2 + put.ticks.iter().sum::<u64>());
+    }
+    let (whole, c1) = (ticks() - t0, thread_counts());
+    let per = |t: u64, r: usize| t as f64 * ns / r.max(1) as f64;
+    eprintln!(
+        "kept_lab_replay: {} files, {} puts, {rows} rows | ns a row: range {:.2} distinct {:.2} plan {:.2} place {:.2} whole {:.2} | {:.1} instructions {:.1} cycles a row",
+        files.len(), puts.len(), per(parts[1], rows), per(parts[2], rows), per(parts[3], rows), per(parts[4], rows), per(whole, rows),
+        (c1[0] - c0[0]) as f64 / rows as f64, (c1[1] - c0[1]) as f64 / rows as f64
+    );
+    for (name, (p, r, t)) in ["<16", "16-255", "256-4K", "4K-64K", "64K-1M", ">=1M"].iter().zip(by_size) {
+        eprintln!("  puts of {name:>7} rows: {p:>6} puts {r:>9} rows {:>7.1} ns a row", per(t, r));
+    }
+    let mut rels: Vec<_> = by_rel.into_iter().collect();
+    rels.sort_by_key(|(_, (_, _, t))| std::cmp::Reverse(t[3] + t[4]));
+    for (rel, (p, r, t)) in rels.iter().take(20) {
+        eprintln!("  {:>9} rows {p:>5} puts  plan {:>5.1} place {:>5.1} ns a row  {:>6.1} ms  {rel}", r, per(t[3], *r), per(t[4], *r), (t[3] + t[4]) as f64 * ns / 1e6);
+    }
+    // The top relations' biggest put's columns: each one's encoding, its bits and bytes, and its values' range.
+    for (rel, _) in rels.iter().take(8) {
+        let Some((raw, n, a, order, _)) = puts.iter().filter(|p| &p.4 == rel).max_by_key(|p| p.1) else { continue };
+        let spec = crate::relation::Spec { widths: vec![8; *a], sort: (*a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
+        let stats = crate::scratch::with(|s| {
+            let p = crate::packed::prepare(s, raw, *n, *a, &spec, None, *order, false);
+            let block = crate::alloc::host(crate::block::kind::KEPT, p.bytes() + (1 << 20));
+            p.place_in(&block).1
+        });
+        let cols: Vec<String> = stats.cols.iter().enumerate().map(|(c, (tag, bits, b))| {
+            let col = &raw[c * n..(c + 1) * n];
+            let (lo, hi) = col.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+            let span = 64 - ((hi as i128 - lo as i128) as u64).leading_zeros();
+            format!("{tag}/{bits}b {:.2}B span {span}b", *b as f64 / *n as f64)
+        }).collect();
+        eprintln!("  {rel}: {n} rows: {}", cols.join(", "));
+    }
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// This thread's instructions and cycles so far (zeros off macOS).
