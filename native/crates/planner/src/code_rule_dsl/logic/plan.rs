@@ -11188,6 +11188,11 @@ impl<'a, 'v> Walker<'a, 'v> {
             // atom closing a cycle): a check passing few rows is measured on enough of them. The sample is thinned
             // back to `width` before the next expansion.
             let expands = !a.neg() && !free.is_empty();
+            // Decision 0236 on a check: a binding passed on whether the sample drew its match. `e(n, j)`'s bucket held
+            // 3 to 5 rows, and drawn 2 of them, the triangle's walk passed 0.67 of its work. A check whose key binds
+            // every column matches at most one row (a relation is a set): its sample's estimate of its matches is its
+            // chance to pass, and the binding is carried at that weight.
+            let weighed = !a.neg() && free.is_empty() && kcols.len() == args.len();
             let reservoir = if expands {
                 // Decision 0247: thinned by the next step's size. At most `16 * width` by weight first, then `width`
                 // by weight times each binding's candidates here (`probe_size`): a uniform thinning of equal weights
@@ -11208,7 +11213,18 @@ impl<'a, 'v> Walker<'a, 'v> {
                     _ => false,
                 });
                 if checked { 16 * width } else { width }
-            } else { width };
+            } else if !free.is_empty() {
+                // A negation over a variable the walk does not bind (a function's value, `fq = @dot(m, n)` before
+                // `!declared_fq(fq)`): no key to read it by, drawn as before (read whole, `reexport`'s 2,048 probes
+                // read 163 M rows).
+                width
+            } else if weighed {
+                width
+            } else {
+                // A negation, or a check with a column its key leaves to any value (`_`), reads all its candidates:
+                // it passes a binding on whether one matches, which a sample of them cannot estimate without bias.
+                usize::MAX
+            };
             // Decision 0247: the matches carried on, each with the share it stands for: its binding's, times the
             // probe's estimate over the rows it read (a probe reads at most `reservoir` of its candidates). They
             // are thinned by priority sampling (`priority`). A uniform draw over the rows read gave a function of
@@ -11241,6 +11257,8 @@ impl<'a, 'v> Walker<'a, 'v> {
                 if expands {
                     let w = if read > 0 { wb * est / read as f64 } else { 0.0 };
                     next.extend(mine.into_iter().map(|e| (w, e)));
+                } else if weighed {
+                    if est > 0.0 { next.push((wb * est, bind.clone())); }
                 } else if a.neg() != found {
                     next.push((*wb, bind.clone()));
                 }

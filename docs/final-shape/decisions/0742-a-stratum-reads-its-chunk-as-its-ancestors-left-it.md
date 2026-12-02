@@ -194,3 +194,11 @@ Also: `filed` `a_snapshot_with_layers_files_them_in_order_over_it`, and `tests_l
   `a_sketch_placed_by_a_statistics_hash_removes_by_it` asserts its counters by the statistic's hash.
 - `logic_core`: `counters_of_different_hashes_are_never_multiplied`. With `RERAIL_CHUNK_SEEN=off`, six rungs fail, as they
 should.
+
+## Amendment (2026-12-02): a binding drawn through the probed column is priced at its fan-out
+
+§1's blend takes the binding's repeats at their mean (`dup`). Where a binding column is the probed column itself (a
+self-join on it, `r(f, a), r(f, b)`), the binding repeats each value exactly as often as the column holds it, and
+the fan-out (sq / rows) is exact: on 0209's skewed key the blend priced the second atom at 169 rows a binding, the
+fan-out 225. Such a probe is priced at its fan-out (`search.rs`). Test:
+`plan::joins::tests::heavy_values_price_a_skewed_three_way_self_join_by_its_third_moment`, red since §1.

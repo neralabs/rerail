@@ -4720,6 +4720,12 @@ impl Model {
                     // `class_id($mid, $c)` by the 750 protocols of `structural_protocol($c)`, one row each, was priced
                     // at 24 classes a protocol by the common classes' rows, for 2.6.
                     let own = t.col(c, b, i, self);
+                    // Drawn through this very column (a self-join on it), the binding repeats each value as often as
+                    // the column holds it: the fanout is exact, not a blend by the mean repeat (`r(f, a), r(f, b)`
+                    // priced at 169 rows a binding by the blend, 225 by its sq / rows).
+                    if by_cols.iter().any(|&(dr, dc)| dr == rel && dc == c) {
+                        return own.fan;
+                    }
                     if own.ndv.is_some() {
                         let dup = by_cols
                             .iter()

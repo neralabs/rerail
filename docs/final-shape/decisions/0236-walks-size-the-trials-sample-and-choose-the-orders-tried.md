@@ -110,3 +110,18 @@ Decision 0243 (2026-11-15) moves the wider search to the background, walking its
 - **The orders walked out are not tried, so the planner's correction (`put_tried`) learns nothing of them.** Their
   walked work is logged only.
 - **Comparisons and assignments are taken at 1** (0232).
+
+## Amendment (2026-12-02): a check's sample
+
+A check (an atom whose variables are all bound, or a negation) passed a binding on whether its sample drew a match.
+Once an index's bucket held other keys besides the probe's, a check bound on every column had 3 to 5 candidates;
+drawn 2 of them, the triangle's walk measured 0.67 of its work (`an_orders_work_by_a_walk_is_its_run_through_a_triangle`).
+Now:
+
+- **A positive check bound on every column** matches at most one row. It is drawn at its limit as before, and its
+  estimate of its matches is its chance to pass: the binding goes on at that weight.
+- **A negation, or a check with a column left to any value (`_`),** reads all its candidates: a yes or no is not
+  estimated from a sample without bias, and its key's columns bound make its candidates one bucket.
+- **A negation over a variable the walk does not bind** (a function's value: `fq = @dot(m, n)` before
+  `!declared_fq(fq)`) has no key to read by, and is drawn at its limit as before. Read whole, `reexport`'s 2,048
+  probes read 163 M rows on the data layer's idc_tree_new, 19 G instructions.
