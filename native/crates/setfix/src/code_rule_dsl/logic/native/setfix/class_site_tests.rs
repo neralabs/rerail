@@ -488,3 +488,51 @@ fn a_first_scan_by_a_constant_cut_under_a_budget_reads_the_rows_left() {
     assert_eq!(made(class_site::Mode::On), want, "by class");
     assert_eq!(made(class_site::Mode::Check), want, "checked");
 }
+
+/// A rule whose witness past its tail probes a relation of its own recursion (`c0`, its rows so far): the dead-code
+/// program's `flow0(m)`, past `decl_class` binding the head, `dead_traits` binding `$pn` then `flow_dispatch(c, pn)`.
+/// The class's witness reads it as any probe (`witness_reader`); such a rule walked, 316 ms of the run, where the
+/// order a directive forced ran by class. It runs by class, its rows the walk's, checked.
+#[test]
+fn a_witness_probing_its_recursions_relation_runs_by_class() {
+    let edge = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+    let dc = format!("t:b:{}:{}:ii", hex("dc"), hex("c0, c1"));
+    let dt = format!("t:b:{}:{}:ii", hex("dt"), hex("c0, c1"));
+    let spec = [
+        "name wr".to_owned(),
+        "rel fd ii".to_owned(),
+        "rel out i".to_owned(),
+        format!("join 0 {} {}", usize::MAX, hex(&format!("pos {edge} v0 v1\nhead v0 v1"))),
+        format!("join 0 0 {}", hex(&format!("pos d0 v0 v1\npos {edge} v1 v2\nhead v0 v2"))),
+        // out(m) :- fd(n, c) new, dc(n, m), dt(m, p), fd(c, p).
+        format!("join 1 0 {}", hex(&format!("pos d0 v0 v1\npos {dc} v0 v2\npos {dt} v2 v3\npos c0 v1 v3\nhead v2"))),
+    ]
+    .join("\n");
+    let made = |mode: class_site::Mode| class_site::with_mode(mode, || {
+        let db = connection();
+        // A chain of 20 steps; each node n's m is n + 100, whose p are n + 3 (reached from n's successors while n + 3
+        // is on the chain) and n + 50 (never).
+        let edges: Vec<String> = (0..20).map(|i| format!("({i}, {})", i + 1)).collect();
+        let dcs: Vec<String> = (0..20).map(|n| format!("({n}, {})", n + 100)).collect();
+        let dts: Vec<String> = (0..20).flat_map(|n| [format!("({}, {})", n + 100, n + 3), format!("({}, {})", n + 100, n + 50)]).collect();
+        db.execute_batch(&format!(
+            "CREATE TABLE fd(c0, c1); CREATE TABLE out(c0); CREATE TABLE edge(c0, c1); CREATE TABLE dc(c0, c1); CREATE TABLE dt(c0, c1); INSERT INTO edge VALUES {}; INSERT INTO dc VALUES {}; INSERT INTO dt VALUES {};",
+            edges.join(", "),
+            dcs.join(", "),
+            dts.join(", ")
+        ))
+        .unwrap();
+        open(&db, &spec).unwrap();
+        run(&db, "wr", 0).unwrap();
+        let classes: Vec<u64> = class_runs(&db, "wr").unwrap().iter().copied().collect();
+        close(&db, "wr").unwrap();
+        let got: Vec<i64> = db.prepare("SELECT c0 FROM out ORDER BY 1").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        (got, classes)
+    });
+    let want: Vec<i64> = (0..=17).map(|n| n + 100).collect();
+    assert_eq!(made(class_site::Mode::Off).0, want, "walked");
+    let (by_class, classes) = made(class_site::Mode::On);
+    assert_eq!(by_class, want, "by class");
+    assert!(classes.get(2).is_some_and(|&n| n > 0), "the rule run by its class: {classes:?}");
+    assert_eq!(made(class_site::Mode::Check).0, want, "checked");
+}

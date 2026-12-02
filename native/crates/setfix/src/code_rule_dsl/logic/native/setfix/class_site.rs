@@ -938,7 +938,7 @@ enum Kind {
     ViewSemi,
     ViewAnti,
     /// The rest of the steps past the tail as one witness per binding (`device::witness_stage`, decision 0277): an
-    /// atom over an input that binds, then its probes (`witness_at`).
+    /// atom over an input that binds, then its probes, of inputs or the component's relations (`witness_at`).
     Witness,
     /// A text a row makes (a cat, `str_concat`, a text function: `TextPart::Made`), as the device's `ROWTEXT` stage.
     MadeText,
@@ -1292,9 +1292,13 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
 
 /// Whether `j`'s steps from `i` are one witness as the device stages them (`device::witness_stage`, decision 0277),
 /// `bound` the slots bound before `i`: past the tail (`tail`), an atom over an input that binds slots, then at most
-/// `WITNESS_PROBES` atoms (or negated atoms) over inputs, keyed by slots bound before `i`, constants or the first
-/// atom's columns; none with a fused program, each within a stage's keys and tests, each read where the device reads
-/// it (`device_readable`).
+/// `WITNESS_PROBES` atoms (or negated atoms), keyed by slots bound before `i`, constants or the first atom's columns;
+/// none with a fused program, each within a stage's keys and tests, an input read where the device reads it
+/// (`device_readable`). A probe may read a relation of the component (a delta, or its rows so far): the class reads it
+/// as any probe does (`witness_reader`'s `ordered`), and the device's class has no witness part. The dead-code
+/// program's `flow0(m)` past its tail binds `$pn` by `dead_traits`, then tests `flow_dispatch`, a relation of its own
+/// recursion: walked, 316 ms of the run, where the order a directive forced ran by class (decision 0137's
+/// `.shape decl_class bound m`).
 fn witness_at(j: &JoinRule, i: usize, bound: &[usize]) -> bool {
     if i < tail(j) {
         return false;
@@ -1308,11 +1312,14 @@ fn witness_at(j: &JoinRule, i: usize, bound: &[usize]) -> bool {
         return false;
     }
     rest.iter().enumerate().all(|(m, st)| {
-        let Step::Atom { src: Src::In(r, rx), keys: bk, tests: bt, .. } = st else { return false };
+        let Step::Atom { src: ps, keys: bk, tests: bt, .. } = st else { return false };
         j.device_fused_at(i + 1 + m).is_none()
             && bk.len() <= super::STAGE_KEYS
             && bt.len() <= super::STAGE_TESTS
-            && super::device_readable(j.src_in(r, rx).0, bk.len()).is_ok()
+            && match ps {
+                Src::In(r, rx) => super::device_readable(j.src_in(r, rx).0, bk.len()).is_ok(),
+                Src::Delta(_) | Src::Full(_) | Src::FullMulti(..) => true,
+            }
             && bk.iter().all(|&(_, k)| match k {
                 Key::Slot(x) => bound.contains(&x) || binds.iter().any(|&(_, b)| b == x),
                 Key::Const(_) => true,
