@@ -174,8 +174,10 @@ const deliveredAudit = (ruleId: SQL) => sql`(
   ORDER BY audit.finished_at DESC, steered.rowid DESC LIMIT 1)`;
 
 /**
- * Each rule a stored receipt (the outer `events` row) names, as `rule.value`: the strings of its `ruleIds` list, as
- * `steersByRule` reads them. `valid` is `readPastDamage`'s test: a receipt whose text is no JSON names none.
+ * Each rule a stored receipt (the outer `events` row) names, as `rule.value`, where `RULE_NAMED` holds: the strings of
+ * its `ruleIds` list. `json_each` over the field's path reads a `ruleIds` that is no list as items with no index, which
+ * name no rule, where over the field's value it would raise on one that is a string. `valid` is `readPastDamage`'s
+ * test: a receipt whose text is no JSON names none.
  */
 const receiptRules = (valid: SQL) => sql`json_each(CASE WHEN ${valid} THEN ${events.payloadJson} ELSE '{}' END, '$.ruleIds') rule`;
 const RULE_NAMED = sql`typeof(rule.key) = 'integer' AND rule.type = 'text'`;
@@ -1318,12 +1320,10 @@ export class SqliteSessionReader {
       gte(events.observedAt, since),
       scope === undefined ? undefined : sql`${events.sessionId} IN (${sessionsOfRepository(scope)})`,
     );
-    // `json_each` over the field's path reads a `ruleIds` that is no list as items with no index, which name no rule,
-    // where over the field's value it would raise on one that is a string.
     const rows = readPastDamage({ database, log: this.#log }, receipts, valid => database.all<{ ruleId: string; deliveries: number }>(sql`
       SELECT rule.value AS ruleId, count(DISTINCT ${events.sequence}) AS deliveries
-      FROM ${events}, json_each(CASE WHEN ${valid} THEN ${events.payloadJson} ELSE '{}' END, '$.ruleIds') rule
-      WHERE ${receipts} AND typeof(rule.key) = 'integer' AND rule.type = 'text'
+      FROM ${events}, ${receiptRules(valid)}
+      WHERE ${receipts} AND ${RULE_NAMED}
       GROUP BY rule.value
     `));
     return new Map(rows.map(row => [row.ruleId, row.deliveries]));

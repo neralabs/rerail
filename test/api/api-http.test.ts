@@ -230,6 +230,10 @@ describe("Rerail API over HTTP", () => {
     const counts = (sessionId: string) => sessions.find(row => row.sessionId === sessionId);
     expect(counts("session-ended")).toMatchObject({ steeredViolations: 1, deliveredViolations: 0 });
     expect(counts("session-told")).toMatchObject({ steeredViolations: 3, deliveredViolations: 1 });
+    // A later audit in Log mode records the delivered violation: it counts as Log only, so no longer as delivered.
+    seedAudit({ sessionId: "session-told", at: 1_700, finishedAt: 1_800, violations: [at("kept")], mode: "log" });
+    expect((await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0")).rules[flagged.ruleId])
+      .toMatchObject({ distinctViolations: 3, loggedViolations: 1, deliveredViolations: 0 });
   });
 
   it("lists a rule taken out of the rules it reports while it has violations in range, marked removed", async () => {
