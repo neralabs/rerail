@@ -772,10 +772,12 @@ enum Form<'a> {
 /// The chunks out of an order a membership test merges before it takes the hash (`Merged`).
 const MERGE_BREAKS: u32 = 4;
 
-/// Whether a membership test merges its keys with an order before it builds a sorted hash (`Merged`;
-/// `RERAIL_MERGE_TESTS=off`: the hash at the first test, a measurement aid).
+/// Whether a membership test merges its keys with an order before it builds a sorted hash (`Merged`), under
+/// `RERAIL_MERGE_TESTS=on`, a measurement aid. Off by default: placed by its hashes' top bits (8088b940f0), the hash
+/// costs less than the merge and the order it reads, which the sorted settle's rows (0750) rarely come in: dead code's
+/// six public strata 10.4 G against 11.6, its run 416–419 G against 421–425.
 fn merge_tests_on() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_MERGE_TESTS").map_or(true, |v| v != "off"))
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_MERGE_TESTS").is_ok_and(|v| v == "on"))
 }
 
 /// A membership test's sorted hash (`Form::Hashed`), made at its first use, and the input's order on the key's columns
