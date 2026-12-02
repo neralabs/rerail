@@ -19,8 +19,9 @@ name: Release journeys
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
 # journey on Windows x64 too. Only when every lane passed does `record` upload the set as the artifact
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
-# moved during the run. `summary` writes the run summary: failures only, the passed count, the known bugs found fixed,
-# and the agent journeys that passed on their retry.
+# moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
+# passed count, the known bugs found fixed and those still open, the agent journeys that passed on their retry, and the
+# packs the set left out.
 #
 # No job runs in the `release` environment, so the run starts without an approval. The agent lanes get only the
 # provider variables CI's provider-smoke and real-sessions jobs use, and only on the step that runs the journeys. They
@@ -466,9 +467,19 @@ jobs:
           pattern: journeys-results-*
           path: ${{ runner.temp }}/results
 
+      # The packs the set left out, and why; absent when the plan job failed, and the summary is written without them.
+      - name: Download the candidate set
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: journeys-candidate-set
+          path: ${{ runner.temp }}/set
+
       - name: Write the run summary
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          set=()
+          if [ -f "$RUNNER_TEMP/set/candidate-set.json" ]; then set=(--set "$RUNNER_TEMP/set/candidate-set.json"); fi
           node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
-            --lanes scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows --run-url "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+            --lanes scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows "${set[@]}" --run-url "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"

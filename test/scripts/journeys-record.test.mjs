@@ -306,6 +306,83 @@ describe("journeys-record summary", () => {
   });
 });
 
+describe("journeys-record summary of a journey whose set-up failed", () => {
+  // vitest 5.1's JSON report and default output (coloured, as on GitHub's runners) for two files: a describe whose
+  // beforeAll threw, beside one that passed a known bug's check, and a file-level beforeAll that threw. The report marks
+  // each test of a failed set-up skipped and its file failed; only the file-level hook's error is in the report.
+  const REPORT = {
+    numTotalTests: 4, numPassedTests: 1, numFailedTests: 0, numPendingTests: 3, numTodoTests: 0, success: false,
+    testResults: [
+      {
+        assertionResults: [
+          { ancestorTitles: ["fresh install"], fullName: "fresh install checks one thing", status: "skipped", title: "checks one thing", failureMessages: [], meta: {} },
+          { ancestorTitles: ["fresh install"], fullName: "fresh install checks another", status: "skipped", title: "checks another", failureMessages: [], meta: {} },
+          { ancestorTitles: ["shell writes"], fullName: "shell writes known bug #1325: cursor: a shell write in another worktree is no session's", status: "passed", title: "known bug #1325: cursor: a shell write in another worktree is no session's", duration: 0.8, failureMessages: [], meta: {} },
+        ],
+        status: "failed",
+        message: "",
+        name: "/home/runner/work/rerail/rerail/journeys/flows/fresh-install.journey.ts",
+      },
+      {
+        assertionResults: [{ ancestorTitles: [], fullName: "one", status: "skipped", title: "one", failureMessages: [], meta: {} }],
+        status: "failed",
+        message: "set-up at the top failed",
+        name: "/home/runner/work/rerail/rerail/journeys/flows/day-two.journey.ts",
+      },
+    ],
+  };
+  const LOG = [
+    " \u001b[46m RUN \u001b[49m \u001b[36mv5.1.0 \u001b[39m\u001b[90m/home/runner/work/rerail/rerail\u001b[39m",
+    "",
+    "\u001b[31m⎯⎯⎯⎯⎯⎯ Failed Suites 2 ⎯⎯⎯⎯⎯⎯⎯\u001b[39m",
+    "",
+    "\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m journeys/flows/fresh-install.journey.ts\u001b[2m > \u001b[22mfresh install",
+    "\u001b[31m\u001b[1mError\u001b[22m: rerail version printed \"\" (exit 1), not \"rerail 0.2.2\"\u001b[39m",
+    "\u001b[36m \u001b[2m❯\u001b[22m journeys/flows/fresh-install.journey.ts:\u001b[2m4:11\u001b[22m\u001b[39m",
+    "",
+    "\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m journeys/flows/day-two.journey.ts\u001b[2m [ journeys/flows/day-two.journey.ts ]\u001b[22m",
+    "\u001b[31m\u001b[1mError\u001b[22m: set-up at the top failed\u001b[39m",
+  ].join("\n");
+
+  function results(report, log = LOG) {
+    const folder = mkdtempSync(join(scratch, "results-"));
+    mkdirSync(join(folder, "journeys-results-scripted-linux"), { recursive: true });
+    writeFileSync(join(folder, "journeys-results-scripted-linux", "results.json"), JSON.stringify(report));
+    writeFileSync(join(folder, "journeys-results-scripted-linux", "journeys.log"), log);
+    return folder;
+  }
+
+  it("counts each failed set-up as a failure, with its error from the report or the log", async () => {
+    const { code, output } = await run(["summary", "--results", results(REPORT), "--lanes", "scripted-linux"]);
+    assert.equal(code, 0, output);
+    assert.match(output, /\*\*1 passed\*\*, 2 failed\./u);
+    assert.match(output, /\| scripted-linux \| `journeys\/flows\/fresh-install\.journey\.ts` \| set-up failed \(beforeAll\) in fresh install, so its tests did not run \| Error: rerail version printed "" \(exit 1\), not "rerail 0\.2\.2" \|/u);
+    assert.match(output, /\| scripted-linux \| `journeys\/flows\/day-two\.journey\.ts` \| set-up failed \(beforeAll\), so its tests did not run \| set-up at the top failed \|/u);
+  });
+
+  it("still counts a failed set-up whose error is in no log, saying where to look", async () => {
+    const { output } = await run(["summary", "--results", results(REPORT, ""), "--lanes", "scripted-linux"]);
+    assert.match(output, /2 failed/u);
+    assert.match(output, /fresh-install\.journey\.ts` \| set-up failed \(beforeAll\), so its tests did not run \| the error is in the job's log \|/u);
+  });
+
+  it("names a lane whose vitest failed with no failed test or set-up, and one where no journey ran", async () => {
+    const unhandled = { numPassedTests: 2, numFailedTests: 0, success: false, testResults: [{ name: "/r/journeys/flows/a.journey.ts", status: "passed", message: "", assertionResults: [{ title: "a", fullName: "a", status: "passed", failureMessages: [] }] }] };
+    assert.match((await run(["summary", "--results", results(unhandled, ""), "--lanes", "scripted-linux"])).output, /scripted-linux \| \| \| vitest failed outside any test \(an unhandled error\); see the job's log/u);
+    const skipped = { numPassedTests: 0, numFailedTests: 0, numPendingTests: 3, success: true, testResults: [] };
+    assert.match((await run(["summary", "--results", results(skipped, ""), "--lanes", "scripted-linux"])).output, /1 failed[\s\S]*no journey ran: every one was skipped/u);
+  });
+
+  it("lists the known bugs whose checks found them still there, once each, and the packs the set left out", async () => {
+    const report = { ...REPORT, testResults: [...REPORT.testResults, { name: "/r/journeys/flows/upgrade.journey.ts", status: "passed", message: "", assertionResults: [{ title: "known bug, not filed yet: the update installs every engine", fullName: "upgrade known bug, not filed yet: the update installs every engine", status: "passed", failureMessages: [] }] }] };
+    const set = join(mkdtempSync(join(scratch, "set-")), "candidate-set.json");
+    writeFileSync(set, JSON.stringify({ core: "0.2.3", packs: {}, leftOut: { "@neralabs/rerail-pack-prisma": "0.1.0 needs @neralabs/rerail >=0.2.3-0, which leaves out 0.2.2", "@neralabs/rerail-pack-fastapi": NOT_ON_NPM } }));
+    const { output } = await run(["summary", "--results", results(report), "--lanes", "scripted-linux", "--set", set]);
+    assert.match(output, /### Known bugs still open\n\n- known: #1325 cursor: a shell write in another worktree is no session's \(scripted-linux\)\n- known: not filed yet, the update installs every engine \(scripted-linux\)/u);
+    assert.match(output, /### Packs left out of the candidate set, so not tested\n\n- @neralabs\/rerail-pack-fastapi: not on npm yet\n- @neralabs\/rerail-pack-prisma: 0\.1\.0 needs/u);
+  });
+});
+
 describe("journeys-record summary when a report is broken", () => {
   it("never fails, naming the lane whose report it could not read", async () => {
     const results = mkdtempSync(join(scratch, "results-"));
