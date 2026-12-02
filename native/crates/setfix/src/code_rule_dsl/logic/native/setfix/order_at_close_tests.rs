@@ -390,3 +390,23 @@ fn a_led_runs_ties_alone_are_put_in_order() {
         assert_eq!(known, m, "{name}: the order recorded over every row");
     }) }
 }
+
+/// A native result (a Rust form's rows, `retain_flat`, `retain_cells`, `retain`) is sorted whole and its repeats
+/// dropped as it is held: its order is recorded over every row, and it is held by its name (AD-014). Before, it was
+/// recorded in none, and each reader's plan took its rows as in no order.
+#[test]
+fn a_native_results_rows_are_recorded_in_the_order_they_are_sorted_in() {
+    let db = connection();
+    let flat: Vec<i64> = (0..500i64).rev().flat_map(|i| [i % 7, i, i % 7]).collect();
+    super::retain_flat(&db, "native_flat", &flat, b"iii".to_vec()).unwrap();
+    let cells: Vector<i64> = (0..500i64).rev().flat_map(|i| [i % 5, i]).collect();
+    super::retain_cells(&db, "native_cells", cells, b"ii".to_vec()).unwrap();
+    for (name, k) in [("native_flat", 3usize), ("native_cells", 2)] {
+        let rel = held(&db, name).expect("the result");
+        let m = rel.len() as u32;
+        let cols: Vec<usize> = (0..k).collect();
+        let known: u32 = rel.sorted.within(&cols, 0, m).iter().map(|(a, b)| b - a).sum();
+        assert_eq!((m, known), (500, 500), "{name}: its rows, each once, recorded in order");
+        assert_eq!(rel.table_name(), Some(name), "{name}: held by its name");
+    }
+}

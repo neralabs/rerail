@@ -7684,6 +7684,7 @@ pub fn hold_as(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
 /// rows an earlier snapshot left, which the profile does not count as this run's (the component's close does).
 pub fn hold_maintained(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
     crate::code_rule_dsl::logic::run::shape::held(table);
+    let _ = rel.name.set(table.to_owned());
     let conn = conn.db();
     forgotten_on_close();
     on(conn).derived.lock().insert(table.to_owned(), rel);
@@ -7731,15 +7732,28 @@ pub fn retain_cells(conn: impl Scoped, table: &str, mut cells: Vector<i64>, type
     if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     let n = sort_cells(cells.as_mut_slice(), k);
     cells.truncate(n * k);
-    let mut rel = InRel::of_cells(cells, n, types);
-    Arc::get_mut(&mut rel).unwrap().stored = 0;
-    forgotten_on_close();
-    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    holds_sorted(conn, table, InRel::of_cells(cells, n, types));
     Ok(())
 }
 
 /// Sorts `cells`' rows of `k` cells and moves each row once to the front: the rows kept.
+/// A native result `rel` of `table`, its rows sorted whole and distinct (`sort_cells`, `retain`, `retain_flat`),
+/// held under its name with that order recorded: its readers read it in place, not sorting it again (AD-014).
+fn holds_sorted(conn: impl Scoped, table: &str, mut rel: Arc<InRel>) {
+    let n = rel.len();
+    runs::note_ordered(n as u64);
+    let r = Arc::get_mut(&mut rel).expect("a new relation");
+    r.stored = 0;
+    if n > 0 {
+        let cols: Vector<usize> = (0..r.k).collect();
+        r.sorted.note(&r.rows, r.k, &cols, 0, n as u32);
+    }
+    let _ = rel.name.set(table.to_owned());
+    forgotten_on_close();
+    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    on(conn.db()).derived.lock().insert(table.to_owned(), rel);
+}
+
 fn sort_cells(cells: &mut [i64], k: usize) -> usize {
     fn sorted<const K: usize>(cells: &mut [i64]) -> usize {
         let (rows, _) = cells.as_chunks_mut::<K>();
@@ -7777,11 +7791,7 @@ pub fn retain(conn: impl Scoped, table: &str, mut rows: Vec<Vector<i64>>, types:
     if rows.iter().any(|r| r.len() != types.len()) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     rows.sort_unstable();
     rows.dedup();
-    let mut rel = InRel::flat(&rows, types);
-    Arc::get_mut(&mut rel).unwrap().stored = 0;
-    forgotten_on_close();
-    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    holds_sorted(conn, table, InRel::flat(&rows, types));
     Ok(())
 }
 
@@ -7799,10 +7809,7 @@ pub fn retain_flat(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<u8>)
     order.dedup_by(|a, b| row(*a) == row(*b));
     let n = order.len();
     let rows: Vector<i64> = order.iter().flat_map(|&i| row(i).iter().copied()).collect();
-    let rel = InRel::from_flat(rows, n, types);
-    forgotten_on_close();
-    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    holds_sorted(conn, table, InRel::from_flat(rows, n, types));
     Ok(())
 }
 
@@ -8130,8 +8137,11 @@ impl InRel {
         let home = rel.rows.home();
         // Each row's level, written once in its rows' block (decision 0478 R5).
         rel.level = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), level);
-        if lex && n > 0 {
-            rel.sorted = runs::Sorted::whole(n as u32, &(0..k).collect::<Vec<_>>());
+        // Its rows lie in its sort key's order (`Packed::okey`), as its view's source says (`KeptSource::order`): the
+        // whole row's where the key is every column in turn, else its leading columns'.
+        if !key.is_empty() && n > 0 {
+            let on: Vec<usize> = if lex { (0..k).collect() } else { key.iter().map(|&c| c as usize).collect() };
+            rel.sorted = runs::Sorted::whole(n as u32, &on);
         }
         if ordered && n > 0 {
             rel.chains = vec![Index::of_lex(&rel.rows, k, n as u32)];
@@ -12605,7 +12615,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 };
                 why_unplanned(why);
                 if crate::code_rule_dsl::prof::on() {
-                    let name = match rows { Rows::In(r) => r.name.get().map_or("?".to_string(), |n| n.to_string()), Rows::Comp(r) => r.table.to_string(), Rows::Source(_) => "?".into() };
+                    let name = match rows { Rows::In(r) => r.name.get().map_or_else(|| format!("? :: {}", spec_line(j, store)), |n| n.to_string()), Rows::Comp(r) => r.table.to_string(), Rows::Source(_) => "?".into() };
                     crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: {why}: {what} {name}"), (hi - lo) as usize);
                 }
                 return None;
