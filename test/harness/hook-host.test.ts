@@ -121,6 +121,37 @@ async function heldEngine(root: string): Promise<HeldEngine> {
   };
 }
 
+/** Words no other place in a case writes, which open a held steer's text, where a parser's message quotes them. */
+const HELD_MARK = ["Qm7Lx2Vb9", "Rk4Tz8Wp3Hs"].join("");
+
+/** A held-steers file left by a hand edit, a write the system lost the end of, a crash after its rename, or a writer of another shape. */
+const damagedHeld: Array<{ damage: string; why: string; damaged: (text: string) => string }> = [
+  { damage: "a hand edit", why: "is no JSON", damaged: text => text.replace(`"content":"`, `"content":#`) },
+  { damage: "a write cut short", why: "is no JSON", damaged: text => text.slice(0, text.indexOf(HELD_MARK) + 6) },
+  { damage: "no bytes", why: "is no JSON", damaged: () => "" },
+  { damage: "an object", why: "is not the list Rerail writes there", damaged: () => JSON.stringify({ steers: 1 }) },
+];
+
+/** Holds a steer at `path` as Rerail writes it, then leaves the file as `damaged` makes it. */
+async function damageHeld(path: string, damaged: (text: string) => string): Promise<void> {
+  await persistPending(path, [delivery(`${HELD_MARK} is the build tag; log through the project logger.`)]);
+  await writeFile(path, damaged(await readFile(path, "utf8")));
+}
+
+/** The reason the hook failure log gives for the held-steers file at `path`, which `why` does not parse. */
+const droppedReason = (path: string, why: string): string =>
+  `${path}, where Rerail holds steers for the coding agent's next turn, ${why}: the steers it held are dropped`;
+
+/** The host, event and reason of each line of this test's hook failure log whose reason names `path`. */
+async function failuresNaming(path: string): Promise<Array<{ host: string; event: string; reason: string }>> {
+  const log = join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE);
+  const lines = existsSync(log) ? (await readFile(log, "utf8")).split("\n").filter(line => line !== "") : [];
+  return lines
+    .map(line => JSON.parse(line) as { host: string; event: string; reason: string })
+    .filter(failure => failure.reason.includes(path))
+    .map(({ host, event, reason }) => ({ host, event, reason }));
+}
+
 function receiptCount(root: string): number {
   return sessionDatabaseQuery<{ total: number }>(root, "SELECT COUNT(*) AS total FROM events WHERE kind = 'steering-delivered'")[0]!.total;
 }
@@ -308,6 +339,39 @@ describe("hook host durable state", () => {
     expect(JSON.parse(await readFile(path, "utf8"))).toEqual([delivery("first"), delivery("second")]);
     expect(await takePending(path)).toEqual([delivery("first"), delivery("second")]);
     expect(await readPending(path)).toEqual([]);
+  });
+
+  it.each(damagedHeld)("goes on past held steers left as $damage: holds the hook's own there and names the file once, never its text", async ({ why, damaged }) => {
+    const root = await temporaryDirectory();
+    const path = pendingPath(root, "claude-code", "session-1");
+    await damageHeld(path, damaged);
+    expect(await routeDeliveries(path, "UserPromptSubmit", [delivery("found at the prompt")], { PreToolUse: true })).toEqual([]);
+    expect(await readPending(path)).toEqual([delivery("found at the prompt")]);
+    expect(await routeDeliveries(path, "PreToolUse", [delivery("found at the call")], { PreToolUse: true }))
+      .toEqual([delivery("found at the prompt"), delivery("found at the call")]);
+    expect(existsSync(path)).toBe(false);
+    expect(await failuresNaming(path)).toEqual([{ host: "claude-code", event: "UserPromptSubmit", reason: droppedReason(path, why) }]);
+    expect(await readFile(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE), "utf8")).not.toContain(HELD_MARK.slice(0, 6));
+  });
+
+  it("holds a Stop's steers in place of held steers that do not parse, naming the file for that Stop", async () => {
+    const root = await temporaryDirectory();
+    const path = pendingPath(root, "codex", "session-1");
+    await damageHeld(path, damagedHeld[0]!.damaged);
+    await holdStopSteers(path, [delivery("found at the turn's end")]);
+    expect(await readPending(path)).toEqual([{ ...delivery("found at the turn's end"), late: true }]);
+    expect(await failuresNaming(path)).toEqual([{ host: "codex", event: "Stop", reason: droppedReason(path, "is no JSON") }]);
+  });
+
+  it.each(hookCases)("answers a $host hook past held steers that do not parse with its own answer, naming the file once", async ({ host, run, input }) => {
+    const root = await temporaryDirectory();
+    const options = hookOptions(root);
+    const path = pendingPath(options.storageRoot!, host, "session-1");
+    await damageHeld(path, damagedHeld[0]!.damaged);
+    const note = sessionStartNote(undefined, host, "session-1", { setUp: true, ruleCount: null });
+    const event = String(input(root).hook_event_name);
+    expect(await run(input(root), options)).toEqual(host === "cursor" ? { additional_context: note } : { hookSpecificOutput: { hookEventName: event, additionalContext: note } });
+    expect(await failuresNaming(path)).toEqual([{ host, event, reason: droppedReason(path, "is no JSON") }]);
   });
 
   it("keeps only steer entries from a pending file", async () => {

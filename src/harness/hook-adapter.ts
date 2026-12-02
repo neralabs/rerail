@@ -17,6 +17,7 @@ import { makeLedgerFolder, readLedgerFile, writeLedgerFile } from "../engine/sto
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { launcherRecordedNode } from "./launcher-node.js";
 import { exitWhenParentGone, type ParentWatch } from "./parent-watch.js";
+import { recordHookFailure } from "./hook-failures.js";
 
 export type HookInput = Record<string, unknown>;
 export type HookOutput = Record<string, unknown>;
@@ -81,6 +82,11 @@ export function pendingPath(storageRoot: string, host: HookHost, sessionId: stri
   return sessionFile(storageRoot, host, "pending", sessionId, "json");
 }
 
+/** The host a held-steers file's folder names (`<host>-pending`, `pendingPath`); undefined in any other folder. */
+function pendingHost(pendingFile: string): string | undefined {
+  return /^(.+)-pending$/.exec(basename(dirname(pendingFile)))?.[1];
+}
+
 function errno(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
@@ -104,13 +110,19 @@ function isHeldDeliveryShape(value: unknown): value is HeldDeliveryShape {
 
 /**
  * The steers held at `path`; a symlink on the way to it under `.rerail` is refused (`readLedgerFile`). A steer held
- * at `Stop` is `late`; the 0.1.2 hook marked one `shown`, which a session updated mid-turn still holds.
+ * at `Stop` is `late`; the 0.1.2 hook marked one `shown`, which a session updated mid-turn still holds. A file that
+ * does not parse, or holds no list, as a hand edit or a system crash right after its write can leave it, holds no
+ * steer the hook can trust: it reads as holding none, so the hook goes on, and is named for the hook `event`
+ * (`recordHeldSteersDropped`). Every caller writes or removes the file next, so no later hook meets it.
  */
-export async function readPending(path: string): Promise<HeldDelivery[]> {
+export async function readPending(path: string, event = "unknown"): Promise<HeldDelivery[]> {
   const text = await readLedgerFile(path, dirname(path));
   if (text === undefined) return [];
-  const parsed = JSON.parse(text) as unknown;
-  if (!Array.isArray(parsed)) throw new Error("Pending delivery state must be an array");
+  const parsed = heldList(text);
+  if (typeof parsed === "string") {
+    recordHeldSteersDropped(path, parsed, event);
+    return [];
+  }
   return parsed
     .filter(isHeldDeliveryShape)
     .map(({ late, shown, conflict, ...delivery }) => ({
@@ -121,6 +133,27 @@ export async function readPending(path: string): Promise<HeldDelivery[]> {
       ...(isConflictNotice(conflict) ? { conflict } : {}),
       ...(late === true || shown === true ? { late: true as const } : {}),
     }));
+}
+
+/** The list a held-steers file's `text` holds, or why it holds none, in fixed words. */
+function heldList(text: string): unknown[] | string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return "is no JSON";
+  }
+  return Array.isArray(parsed) ? parsed : "is not the list Rerail writes there";
+}
+
+/**
+ * Names the held-steers file at `path` whose text holds no list (`why`) in the hook failure log, which `rerail status`
+ * prints, for the hook `event`, by its path and fixed words, never its text: the parser's message quotes the characters
+ * around the damage, a steer's text among them. Nothing else holds those steers, so they are dropped.
+ */
+function recordHeldSteersDropped(path: string, why: string, event: string): void {
+  const reason = `${path}, where Rerail holds steers for the coding agent's next turn, ${why}: the steers it held are dropped`;
+  recordHookFailure({ host: pendingHost(path) ?? "unknown", event, reason });
 }
 
 /**
@@ -135,9 +168,10 @@ function pendingForDisk(deliveries: readonly HeldDelivery[]): HeldDelivery[] {
   });
 }
 
-export async function persistPending(path: string, deliveries: readonly HeldDelivery[]): Promise<void> {
+/** Adds `deliveries` to the steers held at `path`; `event` is the hook's, which `readPending` names. */
+export async function persistPending(path: string, deliveries: readonly HeldDelivery[], event = "unknown"): Promise<void> {
   if (deliveries.length === 0) return;
-  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk([...(await readPending(path)), ...deliveries])));
+  await writeLedgerFile(path, dirname(path), JSON.stringify(pendingForDisk([...(await readPending(path, event)), ...deliveries])));
 }
 
 export async function takePending(path: string): Promise<HeldDelivery[]> {
@@ -183,7 +217,7 @@ export async function routeDeliveries(
   deliveries: readonly AdapterDelivery[],
   contextEvents: EventTable,
 ): Promise<HeldDelivery[]> {
-  const pendingSteers = [...await readPending(path), ...deliveries.filter(delivery => steers(delivery.requested))];
+  const pendingSteers = [...await readPending(path, hook), ...deliveries.filter(delivery => steers(delivery.requested))];
   const carried = contextEvents[hook] === true;
   await replacePending(path, carried ? [] : pendingSteers);
   return carried ? pendingSteers : [];
@@ -202,7 +236,7 @@ export type SteerLines = (deliveries: readonly AdapterDelivery[]) => { systemMes
  * block reaches the agent.
  */
 export async function holdStopSteers(path: string, deliveries: readonly AdapterDelivery[]): Promise<void> {
-  await persistPending(path, deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const })));
+  await persistPending(path, deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const })), "Stop");
 }
 
 /**
@@ -417,8 +451,7 @@ export async function withSessionLock<T>(
  * so rewriting the file races no hook of that session.
  */
 export async function withPendingFileLock<T>(pendingFile: string, operation: () => Promise<T>): Promise<T> {
-  const folder = basename(dirname(pendingFile));
-  const host = /^(.+)-pending$/.exec(folder)?.[1];
+  const host = pendingHost(pendingFile);
   const digest = /^([0-9a-f]{64})\.json$/.exec(basename(pendingFile))?.[1];
   if (host === undefined || digest === undefined) throw new Error(`Not a pending steer file: ${pendingFile}`);
   return withLockFile(join(dirname(dirname(pendingFile)), `${host}-locks`, `${digest}.lock`), digest, operation, {
