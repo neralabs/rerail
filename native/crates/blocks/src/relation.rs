@@ -1329,7 +1329,7 @@ pub(crate) fn distinct_sorted(scratch: &crate::scratch::Scratch, val: impl Fn(us
                 *k = (val(c, i as usize) as i128 - lo as i128) as u64;
             }
             let (tk, ti) = (scratch.take::<u64>(m), scratch.take::<u32>(m));
-            crate::sort::radix_pairs(keys, ids, bits, tk, ti);
+            crate::sort::radix_pairs(keys, ids, bits, tk, ti, true);
         }
     }
     let cap = (2 * m).next_power_of_two().max(2);

@@ -196,7 +196,7 @@ fn kept_lab_sort() {
             let (mut keys, mut ids): (Vec<u64>, Vec<u32>) = (src.clone(), (0..n as u32).collect());
             let (mut tk, mut ti) = (vec![0u64; n], vec![0u32; n]);
             let (c0, t0) = (proc_counts(), ticks());
-            crate::sort::radix_pairs(&mut keys, &mut ids, 18, &mut tk, &mut ti);
+            crate::sort::radix_pairs(&mut keys, &mut ids, 18, &mut tk, &mut ti, true);
             let (c1, t1) = (proc_counts(), ticks());
             assert!(keys.windows(2).all(|w| w[0] <= w[1]), "sorted");
             let mut out = vec![0i64; n];
@@ -300,7 +300,7 @@ fn kept_lab_small() {
                 let c = s.take::<i64>(2 * n);
                 c.copy_from_slice(raw);
                 let a = thread_counts();
-                let p = prepare(s, c, n, 2, &spec, None, Order::Set);
+                let p = prepare(s, c, n, 2, &spec, None, Order::Set, false);
                 let b = thread_counts();
                 let _ = p.place_in(&block);
                 let d = thread_counts();

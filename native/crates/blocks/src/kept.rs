@@ -646,7 +646,7 @@ impl KeptW {
     pub fn put_cols(&mut self, meta: Meta, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
         let spec = crate::relation::Spec { widths: vec![8; a], sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         crate::scratch::with(|s| {
-            let prepared = crate::packed::prepare(s, cols, n, a, &spec, levels, given);
+            let prepared = crate::packed::prepare(s, cols, n, a, &spec, levels, given, false);
             self.put(meta, &prepared)
         })
     }
@@ -665,9 +665,9 @@ impl KeptW {
                 Some(cols) => {
                     rows.columns_into(cols);
                     let decode = crate::packed::ticks() - t0;
-                    (crate::packed::prepare(s, cols, n, a, &spec, levels, given), decode)
+                    (crate::packed::prepare(s, cols, n, a, &spec, levels, given, false), decode)
                 }
-                None => (crate::packed::prepare_rows(s, rows, &spec, levels, given), 0),
+                None => (crate::packed::prepare_rows(s, rows, &spec, levels, given, false), 0),
             };
             let mut put = self.put(meta, &prepared)?;
             put.ticks[0] = decode;
@@ -841,6 +841,30 @@ mod tests {
 
     const A: [u8; 32] = [1; 32];
     const B: [u8; 32] = [2; 32];
+
+    /// A kept put is written off the run's path, so all its work is on its own thread: a put of many rows out of
+    /// order (sorted, encodings chosen, placed: each past the packer's parallel sizes) hands no job to the pool.
+    #[test]
+    fn a_big_put_runs_on_its_own_thread() {
+        let d = dir("own-thread");
+        let n: i64 = 600_000;
+        let data: Vec<(i64, i64)> = (0..n).map(|i| ((i * 7919) % 600_011, (i * 31) % 70_001)).collect();
+        let mut w = KeptW::create(&d.join("c1.blk"), 12, 256 << 20).unwrap();
+        let account = std::sync::Arc::new(rerail_context::account::Account::default());
+        let p = {
+            let _open = rerail_context::account::open(account.clone());
+            put(&mut w, meta(FactKey { rel: "calls", ident: &A, part: 0 }, 7), &data, None)
+        };
+        assert!(!p.in_order && p.rows == n as usize);
+        assert_eq!(account.jobs(), [0, 0], "no share of the put on another thread");
+        w.finish(Flush::Synced).unwrap();
+        let files = [KeptFacts::open(&d.join("c1.blk"), 12).unwrap()];
+        let chain = KeptChain { files: &files };
+        let got = chain.get(&FactKey { rel: "calls", ident: &A, part: 0 }).unwrap();
+        let mut want: Vec<Vec<i64>> = data.iter().map(|r| vec![r.0, r.1]).collect();
+        want.sort();
+        assert_eq!(rows_of(&got), want);
+    }
 
     /// A kept relation reads from a mapping of its file, its columns lying in that mapping: its rows in canonical
     /// order, its levels following them, what a run checks.

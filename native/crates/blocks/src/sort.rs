@@ -21,8 +21,9 @@ const PIECE: usize = 1 << 16;
 const BUCKET: usize = 1 << 15;
 
 /// Sorts `keys`, with `ids` moved alongside, by their low `bits` bits, stably. `tk` and `ti` are room for as many
-/// keys and ids.
-pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &mut [u32]) {
+/// keys and ids. `par`: many keys split over the host's cores (`split_par`); else every pass on this thread (a kept
+/// put's, off the run's path: the split took about 3x the cycles for 1.3-1.6x the wall).
+pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &mut [u32], par: bool) {
     let n = keys.len();
     assert!(ids.len() == n && tk.len() >= n && ti.len() >= n);
     // Many keys (the parallel split's) in ascending runs (a descent at most every `RUN` keys) and of few values
@@ -36,7 +37,7 @@ pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64],
             return count_pairs(keys, ids, bits, ti);
         }
     }
-    if n >= PAR_MIN && bits > DIGIT {
+    if par && n >= PAR_MIN && bits > DIGIT {
         return split_par(keys, ids, bits, &mut tk[..n], &mut ti[..n]);
     }
     let passes = bits.div_ceil(DIGIT) as usize;
@@ -215,7 +216,7 @@ fn split_par(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &
     }
     rerail_context::on_cores(|| {
         parts.into_par_iter().for_each(|(home_k, home_i, sk, si)| {
-            radix_pairs(sk, si, low, home_k, home_i);
+            radix_pairs(sk, si, low, home_k, home_i, false);
             home_k.copy_from_slice(sk); // copy: not block data (the sort's own room, its run moved back home)
             home_i.copy_from_slice(si);
         })
@@ -253,7 +254,7 @@ mod tests {
             let mut want: Vec<(u64, u32)> = keys.iter().copied().zip(ids.iter().copied()).collect();
             want.sort_by_key(|p| p.0);
             let (mut tk, mut ti) = (vec![0; n], vec![0; n]);
-            radix_pairs(&mut keys, &mut ids, 18, &mut tk, &mut ti);
+            radix_pairs(&mut keys, &mut ids, 18, &mut tk, &mut ti, true);
             let got: Vec<(u64, u32)> = keys.into_iter().zip(ids).collect();
             assert!(got == want, "keys {how}");
         }
@@ -279,7 +280,7 @@ mod tests {
             let mut want: Vec<(u64, u32)> = keys.iter().copied().zip(ids.iter().copied()).collect();
             want.sort_by_key(|p| p.0);
             let (mut tk, mut ti) = (vec![0; keys.len()], vec![0; keys.len()]);
-            radix_pairs(&mut keys, &mut ids, bits, &mut tk, &mut ti);
+            radix_pairs(&mut keys, &mut ids, bits, &mut tk, &mut ti, true);
             let got: Vec<(u64, u32)> = keys.into_iter().zip(ids).collect();
             assert_eq!(got, want, "{bits} bits, {n} keys");
         }
@@ -302,7 +303,7 @@ mod tests {
         let mut want: Vec<(u64, u32)> = keys.iter().copied().zip(ids.iter().copied()).collect();
         want.sort_by_key(|p| p.0);
         let (mut tk, mut ti) = (vec![0; n], vec![0; n]);
-        radix_pairs(&mut keys, &mut ids, 40, &mut tk, &mut ti);
+        radix_pairs(&mut keys, &mut ids, 40, &mut tk, &mut ti, true);
         assert_eq!(keys.into_iter().zip(ids).collect::<Vec<_>>(), want);
     }
 }
