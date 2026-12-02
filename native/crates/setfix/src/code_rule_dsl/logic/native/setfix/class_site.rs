@@ -2012,6 +2012,13 @@ fn probed_by(j: &JoinRule, src: &Src, keys: &[(usize, Key)]) -> Result<(), &'sta
             if rel.view.is_some() && rel.ndead > 0 {
                 return Err("a view with dead rows");
             }
+            // A whole view made on lookup that no read has made yet: the walk looks its keys up, making those rows
+            // alone; the class reads its block (`source`, `device_placed`), whose whole read makes every row first (a
+            // text test's every string, a batch's whole solve), several times the rule's own work.
+            let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+            if !keys.is_empty() && super::made_whole_by(rel, &kcols) {
+                return Err("a probe of a view made on lookup, its rows not made");
+            }
             if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
                 return Err("an input's probe by another index");
             }

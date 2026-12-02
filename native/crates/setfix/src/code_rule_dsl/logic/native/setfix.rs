@@ -10691,6 +10691,15 @@ pub fn device_walked(rel: &InRel, cols: &[usize]) -> bool {
     rel.ndead == 0 && matches!(cols.iter().map(|&c| owner_col(rel, c)).collect::<Vec<_>>()[..], [0] | [1] | [0, 1] | [1, 0])
 }
 
+/// Whether reading `rel` in place for a stage keyed by `cols` would make rows no read has made: a whole view whose
+/// source is made on lookup (`Source::made_on_lookup`) and not made yet (`in_block` answers none), which
+/// `device_placed` makes whole (`in_block_whole`). A walked axis is read off the tape (`device_read`), making nothing.
+pub fn made_whole_by(rel: &InRel, cols: &[usize]) -> bool {
+    let Some(view) = rel.view.as_ref() else { return false };
+    let axis = device_walked(rel, cols) && view.src.has_walk().is_some();
+    !axis && view.whole() && rel.ndead == 0 && view.src.made_on_lookup() && view.src.in_block().is_none()
+}
+
 /// Where the device reads `rel` for a stage keyed by its columns `cols`, one that checks keys (`keyed`: a join, a
 /// semi- or anti-join, an aggregate's or a witness's) or not, of at most `max_keys` keys.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
