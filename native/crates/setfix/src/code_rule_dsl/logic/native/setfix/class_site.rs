@@ -2886,7 +2886,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     ScalarKind::Max => 3,
                     _ => unreachable!("a planned aggregate's fold (`chain`)"),
                 };
-                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default() }));
+                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), folds: Default::default() }));
                 continue;
             }
             Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi | Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti => {}
