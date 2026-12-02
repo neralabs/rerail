@@ -163,6 +163,8 @@ la_flush_wrapper(f) :- la_fact(f, _, _, q, x),
     (la_set("SCHEMA_RECONCILIATION_ALLOWED_FLUSH_WRAPPERS", q) ; la_set("SCHEMA_RECONCILIATION_ALLOWED_FLUSH_WRAPPER_NAMES", x)).
 // Schema-fact absence: `…snapshot… = set()` / frozenset(); `return LazyResult.of(False)` in a fact-check
 // function; `_record_table_exists_result(t, False)`.
+la_ask_en(g) :- la_stmt(_, _, s), asgstmt(a, s), assign_target(a, t), kind(t, "identifier"), text(t, x),
+    (contains("snapshot", x) ; contains("existing", x)), assign_value(a, v), kind(v, "call"), field(v, "function", g).
 la_item(f, "absent", s) :- la_stmt(f, _, s), asgstmt(a, s), assign_target(a, t), kind(t, "identifier"), text(t, x),
     (contains("snapshot", x) ; contains("existing", x)), assign_value(a, v), kind(v, "call"), field(v, "function", g),
     la_ename(g, nm), (nm = "set" ; nm = "frozenset"), la_argc(v, 0), count : { la_kw(v, _, _) } = 0,
@@ -183,6 +185,7 @@ la_item(f, "lr_of", s) :- la_stmt(f, _, s), la_returns(s, v), la_of_call(v).
 .decl la_returns(s: node, v: node)
 la_returns(s, v) :- kind(s, "return_statement"), child(s, v0, _), !kind(v0, "comment"), unparen(v0, v).
 .decl la_of_call(v: node)
+la_ask_en(o) :- la_recv(_, o, "of").
 la_of_call(v) :- la_recv(v, o, "of"), la_ename(o, s), suffix("LazyResult", s).
 // @pure_lazy state mutation: an assignment to `self.…` / `cls.…` (attribute or subscript, inside tuple targets
 // too), or a mutating method (append, update, …) on such a value. A side-queue field is one by itself.
