@@ -1485,7 +1485,7 @@ enum Kind {
     Map,
     /// A step that does nothing (`Unused`): every row passed on, as the device's.
     Pass,
-    /// An aggregate (`Scalar`: a count, a least or a most) of each binding's matches, bound or tested.
+    /// An aggregate (`Scalar`: a count, a sum, a least or a most) of each binding's matches, bound or tested.
     Agg,
     /// An atom over a view the device reads in place (`setfix::device_read`), or a first one keyed by constants alone
     /// (`class::first_by_consts`): the device's view parts, read by setfix's probe (`Viewed`).
@@ -1541,6 +1541,8 @@ impl Kind {
 /// (an atom past its tail that binds), takes every row too: its head's rows the same, those past the first a binding
 /// made again and dropped by the head's dedup (`kinds`).
 pub(super) struct Plan {
+    /// Whether a part folds a sum (`sums`).
+    sum: bool,
     cut: Option<Vec<Kind>>,
     all: Option<Vec<Kind>>,
     /// The forms of a walk from a level's pairs (`level::Paired`): the pairs a scan in place of the first two steps.
@@ -1707,7 +1709,8 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
         return Err("no class of its parts built");
     }
     let first_consts = matches!(&steps[0], Step::Atom { keys, .. } if keys.iter().all(|&(_, k)| matches!(k, Key::Const(_))));
-    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, cat_head, anti, first_consts })
+    let sum = steps.iter().any(|s| matches!(s, Step::Scalar { kind: ScalarKind::Sum, .. }));
+    Ok(Plan { sum, cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, cat_head, anti, first_consts })
 }
 
 /// A rule's chain of parts (`chain`): each part's kind (every step's, `kinds`; an offering walk's, `cut`), the slots
@@ -2310,10 +2313,11 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                 (Kind::Bindings, f.steps, Some(f))
             }
             Step::Scalar { src, keys, col, kind, out, bind, bound: limit, .. } if i > 0 => {
-                // A sum may pass 64 bits (the walk's pending sum), and a least or most joined back at its extreme
-                // reads its rows there (`back_at_extreme`): both walk.
-                if !matches!(kind, ScalarKind::Count | ScalarKind::Min | ScalarKind::Max) || (*kind != ScalarKind::Count && col.is_none()) {
-                    return Err("an aggregate other than a count, a least or a most");
+                // A sum past 64 bits is the walk's (its pending sum: the class leaves its run to the walk,
+                // `Plan::sums`); a least or most joined back at its extreme reads its rows there
+                // (`back_at_extreme`): it walks.
+                if !matches!(kind, ScalarKind::Count | ScalarKind::Sum | ScalarKind::Min | ScalarKind::Max) || (*kind != ScalarKind::Count && col.is_none()) {
+                    return Err("an aggregate other than a count, a sum, a least or a most");
                 }
                 // A bounded one (decision 0511) is a least or a most, folded on its bound's side (`AggSetup::bound`).
                 if limit.is_some() && !matches!(kind, ScalarKind::Min | ScalarKind::Max) {
@@ -2484,6 +2488,11 @@ impl Plan {
         let named: Vec<String> = all.iter().zip(&self.steps).map(|(k, &(i, n))| format!("{}@{i}+{n}", k.name())).collect();
         format!("{}; cut {}", named.join(","), self.cut.as_deref().map_or("none".to_owned(), |c| c.iter().map(|k| k.name()).collect::<Vec<_>>().join(",")))
     }
+    /// Whether a part folds a sum: a sum past 64 bits is the walk's (its pending sum), so the class runs offering,
+    /// not from a level's pairs, and leaves its run to the walk where one passes them (`run`'s `None`).
+    pub(super) fn sums(&self) -> bool {
+        self.sum
+    }
     /// Its parts for a walk that collects (`collect`) or offers: one that offers with no cut takes every row (a
     /// joined head, made of every row's slots, aside).
     fn kinds(&self, collect: bool) -> Option<&[Kind]> {
@@ -2582,10 +2591,11 @@ pub(super) enum Drive<'d> {
 
 /// Whether the class of `plan` runs where the walk would: its form for the walk's (a collecting walk's or not),
 /// from a level's pairs (`paired`) or not, run once with no budget (`once`) or not. A view's scan first takes its rows
-/// whole: it runs once (no binding's slots, no chunk a budget cuts at).
+/// whole: it runs once (no binding's slots, no chunk a budget cuts at). A class with a sum runs offering, not from
+/// a level's pairs (`Plan::sums`): where a sum passes 64 bits the walk runs after it, over the same rows.
 pub(super) fn fits(plan: &Plan, collect: bool, paired: bool, once: bool) -> bool {
     let kinds = if paired { plan.paired_kinds(collect) } else { plan.kinds(collect) };
-    kinds.is_some_and(|k| once || k[0] != Kind::ViewScan || plan.first_consts)
+    kinds.is_some_and(|k| once || k[0] != Kind::ViewScan || plan.first_consts) && (!plan.sum || (!collect && !paired))
 }
 
 /// The rows source `src` reads, a delta's or all, with their dead rows. A view's rows are counted (its end) only where
@@ -2829,11 +2839,15 @@ pub(super) struct Made {
     pub spent: Option<Spent>,
     /// Candidates it passed over as repeats (`Ordered::repeat`): its bindings past them fewer than the walk's.
     pub repeats: u64,
+    /// Whether a sum passed 64 bits (`AggSetup::over`): its binding's rows not made, the walk's to make.
+    pub over: bool,
 }
 
 /// The rule's class run over the walk's arguments, as the walk runs (`run_join_in_each_unframed`): its head rows
 /// offered (or collected), the join's counts added as the walk's are, and its rows made (`n`) or the walk's error.
-pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: Option<&mut Limited>, drive: Drive<'_>) -> Result<u64> {
+/// `None` where a sum passed 64 bits (`Plan::sums`): the walk is to run after it, under the same budget (what the
+/// class spent not handed back).
+pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: Option<&mut Limited>, drive: Drive<'_>) -> Result<Option<u64>> {
     let (j, collecting) = (a.j, a.collect.is_some());
     let made = run_into(plan, a, collecting, false, limit, drive)?;
     j.class_runs.add(1);
@@ -2842,10 +2856,13 @@ pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: 
         c[0].add(m[0]);
         c[1].add(m[1]);
     }
+    if made.over {
+        return Ok(None);
+    }
     if let (Some(l), Some(spent)) = (limited, made.spent) {
         l.spent = Some(spent);
     }
-    Ok(made.n)
+    Ok(Some(made.n))
 }
 
 /// The rule's class run aside (the check's), in the form of a walk that collects (`collecting`) or not: its rows
@@ -3335,6 +3352,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, None), kv, prog);
                 let kind = match kind {
                     ScalarKind::Count => 0,
+                    ScalarKind::Sum => 1,
                     ScalarKind::Min => 2,
                     ScalarKind::Max => 3,
                     _ => unreachable!("a planned aggregate's fold (`chain`)"),
@@ -3745,7 +3763,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0 }),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())) }),
     }
 }
 
