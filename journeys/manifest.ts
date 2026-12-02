@@ -229,6 +229,23 @@ export const JOURNEYS: JourneyDeclaration[] = [
     },
   },
   {
+    id: "api-routes",
+    file: "flows/api-routes.journey.ts",
+    tier: "scripted",
+    covers: {
+      routes: [
+        "GET /api/presentation", "GET /api/presentation-preferences", "PUT /api/presentation-preferences", "DELETE /api/presentation-preferences",
+        "GET /api/coding-agents", "GET /api/sessions/{sessionId}/events", "GET /api/sessions/{sessionId}/work-links", "PUT /api/sessions/{sessionId}/work-links",
+        "GET /api/sessions/{sessionId}/audit-settings", "PATCH /api/sessions/{sessionId}/audit-settings", "GET /api/rerail-rules",
+        "GET /api/library-rules/{id}", "PUT /api/library-rules/{id}", "DELETE /api/library-rules/{id}", "POST /api/repository/aliases",
+        "PUT /api/repository/follow-gitignore", "POST /api/repository/start", "POST /api/repository/stop", "POST /api/repository/reset",
+        "GET /api/rule-packs/published",
+      ],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
     id: "agent-skills",
     file: "agent/skills.journey.ts",
     tier: "agent",

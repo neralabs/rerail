@@ -52,6 +52,9 @@ export interface DaemonClient {
   get<T>(path: string, query?: Record<string, string>): Promise<T>;
   post<T>(path: string, body: unknown): Promise<T>;
   put<T>(path: string, body: unknown): Promise<T>;
+  delete<T>(path: string, query?: Record<string, string>): Promise<T>;
+  /** Any request, answered whatever its status: for a journey that asserts a refusal (`404 rule-not-found`). */
+  request(method: string, path: string, options?: { query?: Record<string, string>; body?: unknown }): Promise<{ status: number; body: unknown }>;
 }
 
 /** `path` with `query` on the daemon `state` records, which must serve http: one over https pins its own certificate. */
@@ -64,21 +67,29 @@ function requestUrl(state: DaemonFile, path: string, query: Record<string, strin
 
 /** Requests to the sandbox's daemon as a person makes them; a status other than 2xx throws with the daemon's answer. */
 export function daemonClient(sandbox: Pick<Sandbox, "rerailHome">): DaemonClient {
-  const send = async <T>(method: string, path: string, query: Record<string, string>, body?: unknown): Promise<T> => {
+  const answer = async (method: string, path: string, query: Record<string, string>, body?: unknown): Promise<{ status: number; ok: boolean; url: URL; text: string }> => {
     const state = readDaemonFile(sandbox);
     const url = requestUrl(state, path, query);
     const access: Record<string, string> = state.accessToken === undefined ? {} : { [ACCESS_HEADER]: state.accessToken };
     const response = await fetch(url, body === undefined
       ? { method, headers: access }
       : { method, headers: { ...access, "content-type": "application/json" }, body: JSON.stringify(body) });
-    const text = await response.text();
-    if (!response.ok) throw new Error(`${method} ${url.pathname}${url.search} answered ${response.status}: ${text}`);
+    return { status: response.status, ok: response.ok, url, text: await response.text() };
+  };
+  const send = async <T>(method: string, path: string, query: Record<string, string>, body?: unknown): Promise<T> => {
+    const { ok, status, url, text } = await answer(method, path, query, body);
+    if (!ok) throw new Error(`${method} ${url.pathname}${url.search} answered ${status}: ${text}`);
     return JSON.parse(text) as T;
   };
   return {
     get: (path, query = {}) => send("GET", path, query),
     post: (path, body) => send("POST", path, {}, body),
     put: (path, body) => send("PUT", path, {}, body),
+    delete: (path, query = {}) => send("DELETE", path, query),
+    request: async (method, path, options = {}) => {
+      const { status, text } = await answer(method, path, options.query ?? {}, options.body);
+      return { status, body: text === "" ? undefined : (JSON.parse(text) as unknown) };
+    },
   };
 }
 
