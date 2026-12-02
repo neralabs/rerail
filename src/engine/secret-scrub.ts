@@ -344,54 +344,71 @@ function scrubbedString(key: unknown, text: string): string {
 function changes(value: unknown, key: unknown, depth: number, seen: Set<object>): boolean {
   if (typeof value === "string") return scrubbedString(key, value) !== value;
   if (value === null || typeof value !== "object" || seen.has(value)) return false;
+  return structureChanges(value, depth, seen);
+}
+
+/**
+ * Whether scrubbing changes anything in `value` when it is a structure {@link children} walks, a key included, as
+ * {@link scrubbedStructure} scrubs one; false for any other object.
+ */
+function structureChanges(value: object, depth: number, seen: Set<object>): boolean {
   const entries = children(value);
   if (entries === undefined) return false;
   if (depth >= MAX_DEPTH) return true;
   seen.add(value);
-  return entries.some(([childKey, item]) => changes(item, childKey, depth + 1, seen));
+  return entries.some(([childKey, item]) => changes(childKey, undefined, depth + 1, seen) || changes(item, childKey, depth + 1, seen));
+}
+
+/** A structure {@link scrubbedStructure} fills: an array, a map, a set or an object. */
+type Structure = unknown[] | Map<unknown, unknown> | Set<unknown> | Record<string, unknown>;
+
+/** An empty structure of `value`'s kind; an object takes `value`'s prototype. */
+function emptyLike(value: object): Structure {
+  if (Array.isArray(value)) return [];
+  if (value instanceof Map) return new Map<unknown, unknown>();
+  if (value instanceof Set) return new Set<unknown>();
+  return Object.create(Object.getPrototypeOf(value) as object | null) as Record<string, unknown>;
+}
+
+/** Puts `item` in `structure` as {@link children} gave it: last in an array or a set, under `key` in a map or an object. */
+function put(structure: Structure, key: unknown, item: unknown): void {
+  if (Array.isArray(structure)) structure.push(item);
+  else if (structure instanceof Map) structure.set(key, item);
+  else if (structure instanceof Set) structure.add(item);
+  // Defined, not assigned: an own `__proto__` key (as `JSON.parse` makes one) stays a key, never a prototype.
+  else Object.defineProperty(structure, key as string, { value: item, enumerable: true, writable: true, configurable: true });
 }
 
 /** A scrubbed copy of `value`; `copies` maps each structure copied to its copy, so a cycle or a shared one stays so. */
 function scrubbedCopy(value: unknown, key: unknown, depth: number, copies: Map<object, unknown>): unknown {
   if (typeof value === "string") return scrubbedString(key, value);
   if (value === null || typeof value !== "object") return value;
-  if (copies.has(value)) return copies.get(value);
-  const entries = children(value);
-  if (entries === undefined) return value;
-  if (depth >= MAX_DEPTH) return `${MARKER}too-deep]`;
-  const copy = (item: unknown, childKey: unknown): unknown => scrubbedCopy(item, childKey, depth + 1, copies);
-  if (Array.isArray(value)) {
-    const array: unknown[] = [];
-    copies.set(value, array);
-    for (const [index, item] of entries) array.push(copy(item, index));
-    return array;
-  }
-  if (value instanceof Map) {
-    const map = new Map<unknown, unknown>();
-    copies.set(value, map);
-    for (const [mapKey, item] of entries) map.set(mapKey, copy(item, mapKey));
-    return map;
-  }
-  if (value instanceof Set) {
-    const set = new Set<unknown>();
-    copies.set(value, set);
-    for (const [, item] of entries) set.add(copy(item, undefined));
-    return set;
-  }
-  const object = Object.create(Object.getPrototypeOf(value) as object | null) as Record<string, unknown>;
-  copies.set(value, object);
-  // Defined, not assigned: an own `__proto__` key (as `JSON.parse` makes one) stays a key, never a prototype.
-  for (const [objectKey, item] of entries) {
-    Object.defineProperty(object, objectKey as string, { value: copy(item, objectKey), enumerable: true, writable: true, configurable: true });
-  }
-  return object;
+  return copies.has(value) ? copies.get(value) : scrubbedStructure(value, depth, copies);
 }
 
 /**
- * `value` with every string in it scrubbed ({@link scrubSecrets}), through arrays, plain objects, maps and sets; a
- * string under a secret-like key is judged as the keyed rule judges an assignment (`{ "apiKey": "..." }`). Returns
- * `value` itself when nothing changes, else a copy that keeps its cycles and shared parts; other objects (dates,
- * buffers, class instances) are kept as they are. A structure nested deeper than {@link MAX_DEPTH} is replaced.
+ * A scrubbed copy of `value` when it is a structure {@link children} walks, else `value` itself. Each key is scrubbed as
+ * a string held under no key is, since an object's or a map's key may hold a secret too (`{ "<token>": "read" }`); the
+ * item under it is judged under the key as it was. Two keys that scrub to the same text keep the later one's item.
+ */
+function scrubbedStructure(value: object, depth: number, copies: Map<object, unknown>): unknown {
+  const entries = children(value);
+  if (entries === undefined) return value;
+  if (depth >= MAX_DEPTH) return `${MARKER}too-deep]`;
+  const structure = emptyLike(value);
+  copies.set(value, structure);
+  for (const [key, item] of entries) {
+    put(structure, scrubbedCopy(key, undefined, depth + 1, copies), scrubbedCopy(item, key, depth + 1, copies));
+  }
+  return structure;
+}
+
+/**
+ * `value` with every string in it scrubbed ({@link scrubSecrets}), through arrays, plain objects, maps and sets, their
+ * keys included; a string under a secret-like key is judged as the keyed rule judges an assignment
+ * (`{ "apiKey": "..." }`). Returns `value` itself when nothing changes, else a copy that keeps its cycles and shared
+ * parts; other objects (dates, buffers, class instances) are kept as they are. A structure nested deeper than
+ * {@link MAX_DEPTH} is replaced.
  */
 export function scrubValue<T>(value: T): T {
   return changes(value, undefined, 0, new Set()) ? scrubbedCopy(value, undefined, 0, new Map()) as T : value;
