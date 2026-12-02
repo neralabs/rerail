@@ -64,7 +64,14 @@ describe("violationCounts", () => {
 
   it("counts as steered only the violations a steer reached the agent for", () => {
     expect(violationCounts(row({ violationCount: 3, steeredViolations: 3, deliveredViolations: 1 }))).toEqual({ logged: 3, steered: 1, declined: 0 });
-    expect(violationCounts(row({ violationCount: 3, steeredViolations: 3, deliveredViolations: 0, declinedViolations: 1 }))).toEqual({ logged: 3, steered: 0, declined: 0 });
+  });
+
+  it("counts a declined violation as steered and declined, as its card reads, whether or not its steer was delivered", () => {
+    // Delivered none, declined one: the row keeps it, and the Declined filter lists the session.
+    expect(violationCounts(row({ violationCount: 3, steeredViolations: 3, deliveredViolations: 0, declinedViolations: 1 }))).toEqual({ logged: 3, steered: 1, declined: 1 });
+    // One delivered and one declined, apart, then the same one.
+    expect(violationCounts(row({ violationCount: 2, steeredViolations: 2, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 0 }))).toEqual({ logged: 2, steered: 2, declined: 1 });
+    expect(violationCounts(row({ violationCount: 2, steeredViolations: 2, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 1 }))).toEqual({ logged: 2, steered: 1, declined: 1 });
   });
 
   it("never reports more steered than logged, or more declined than steered", () => {

@@ -40,9 +40,12 @@ describe("History by rule's counts", () => {
   it("counts as steered only the violations a steer reached the agent for, and the rest on Steer as not sent", () => {
     expect(violationOutcomes({ distinctViolations: 3, loggedViolations: 0, deliveredViolations: 1 }))
       .toEqual({ all: 3, logged: 0, steered: 1, unsent: 2, declined: 0 });
-    // A declined steer reached the agent: it counts as declined, and leaves the delivered count.
-    expect(violationOutcomes({ distinctViolations: 4, loggedViolations: 1, declinedViolations: 1, declinedLoggedViolations: 0, deliveredViolations: 2 }))
+    // A declined violation the daemon also counts delivered counts as declined, and leaves the delivered count.
+    expect(violationOutcomes({ distinctViolations: 4, loggedViolations: 1, declinedViolations: 1, declinedLoggedViolations: 0, deliveredViolations: 2, declinedDeliveredViolations: 1 }))
       .toEqual({ all: 4, logged: 1, steered: 1, unsent: 1, declined: 1 });
+    // A1's steer reached the agent; the note sits on A2, whose steer did not: nothing comes off A1's delivered count.
+    expect(violationOutcomes({ distinctViolations: 2, loggedViolations: 0, declinedViolations: 1, declinedLoggedViolations: 0, deliveredViolations: 1, declinedDeliveredViolations: 0 }))
+      .toEqual({ all: 2, logged: 0, steered: 1, unsent: 0, declined: 1 });
     // A declined one also logged was never in the delivered count, so nothing comes off it.
     expect(violationOutcomes({ distinctViolations: 3, loggedViolations: 1, declinedViolations: 1, declinedLoggedViolations: 1, deliveredViolations: 2 }))
       .toEqual({ all: 3, logged: 0, steered: 2, unsent: 0, declined: 1 });
