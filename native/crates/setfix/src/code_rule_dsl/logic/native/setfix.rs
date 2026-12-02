@@ -2063,8 +2063,14 @@ impl Rel {
     /// The rows pushed since the last wave as runs of no wave's delta (a relation frozen, `InRel::moved`), then at
     /// most `FROZEN_RUNS` runs an order: its probes cannot merge them later.
     fn index_rest(&mut self) {
-        // Frozen: no probe binds it later to build it then (`want`).
-        self.build_first();
+        // Frozen: a first order no probe bound (`defer_first`) is dropped, not built: a reader that probes its columns
+        // builds its own order then (`Csr::runs`), and a kept relation's next version its dedup order (`based`). Built
+        // here, every relation's close sorted an order most never read: the data layer's `idc_tree_new`, the closes
+        // 8.6 G of instructions before the deferral (b45f114508), 12.2 G after.
+        if self.idx.first().is_some_and(|o| o.deferred) {
+            self.idx.remove(0);
+            self.serves.remove(0);
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         for ix in &mut self.idx {
             ix.settle(&self.data, k, u32::MAX);
@@ -15147,6 +15153,42 @@ pub mod fresh_tests {
     /// A wave's rows come in an order of their own (here on column 2, not the first order's column 0), with repeats
     /// and rows the relation holds: they are kept as they came, the repeats and the held ones dropped, the order they
     /// lie in recorded (column 2), and the relation holds what the sorted settle gives, its orders answering alike.
+    /// A relation frozen with its first order unbuilt (no probe bound it, `Rel::defer_first`) keeps no order: the
+    /// close sorts none (`index_rest`). A reader's probe of its columns then builds its own order and finds each
+    /// key's rows; a probe of every column finds the one row.
+    #[test]
+    fn a_first_order_no_probe_bound_is_not_built_at_the_close() {
+        let row = |i: i64| [i % 13, (i * 7) % 29, i];
+        let mut rel = Rel::new("t", b"iii");
+        let mut f = Fresh::default();
+        for i in 0..500 {
+            f.offer(&row(i), &rel);
+        }
+        assert!(rel.push_fresh(f, false));
+        rel.set_delta(0, rel.n);
+        let mut f = Fresh::default();
+        for i in 300..800 {
+            f.offer(&row(i), &rel);
+        }
+        assert!(rel.push_fresh(f, false));
+        rel.set_delta(500, rel.n);
+        assert!(rel.idx[0].deferred, "no probe bound the first order");
+        let frozen = InRel::moved(rel);
+        assert!(frozen.chains.is_empty(), "no order built at the close: {:?}", frozen.chains.iter().map(|o| o.cols.clone()).collect::<Vec<_>>());
+        assert_eq!(frozen.len(), 800);
+        for key in 0..13i64 {
+            let mut got = 0;
+            frozen.probe_each(&[0], &[key], &mut |v| { assert_eq!(v(0), key); got += 1 });
+            assert_eq!(got, (0..800).filter(|i| i % 13 == key).count(), "key {key}'s rows");
+        }
+        for i in (0..800).step_by(37) {
+            let r = row(i);
+            let mut got = 0;
+            frozen.probe_each(&[0, 1, 2], &r, &mut |v| { assert_eq!([v(0), v(1), v(2)], r); got += 1 });
+            assert_eq!(got, 1, "row {i} by every column");
+        }
+    }
+
     #[test]
     fn a_waves_rows_are_kept_in_the_order_they_came() {
         let row = |i: i64| [(i * 37) % 101, i % 7, i / 5];
