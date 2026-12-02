@@ -1075,10 +1075,54 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
             v_rules_of(rel).iter().all(|r| {
                 let mut class: Vec<Vec<_>> = Vec::new();
                 let mut alone = 0usize;
-                for a in r.reads().filter(|a| !a.neg()) {
+                use crate::code_rule_dsl::logic::program_image::Lit;
+                let lits: Vec<_> = r.body().collect();
+                // The variables a literal names (an atom's, an aggregate's atom's and its result, a comparison's sides).
+                let vars_of = |l: &Lit<'_>| -> Vec<_> {
+                    match *l {
+                        Lit::Atom(a) => a.args().filter_map(|t| t.var()).collect(),
+                        Lit::Agg { atom, .. } => atom.args().filter_map(|t| t.var()).collect(),
+                        Lit::Cmp { l, r, .. } => [l, r].into_iter().filter_map(|t| t.var()).collect(),
+                        _ => Vec::new(),
+                    }
+                };
+                for (i, lit) in lits.iter().enumerate() {
+                    let view = lit.view();
+                    let (a, agg) = match view {
+                        Lit::Atom(a) if !a.neg() => (a, false),
+                        Lit::Agg { atom, .. } => (atom, true),
+                        _ => continue,
+                    };
                     let name = v.rel_name(a.rel());
                     let terms: Vec<_> = a.args().collect();
                     let args: Vec<_> = terms.iter().map(|t| t.var()).collect();
+                    // An aggregate ranges over its relation's rows, not one row: it reads one document only where each
+                    // column placing them (a derived relation's placing columns, a base one's document column, a node)
+                    // is a variable the rest of the rule binds. Its own variable there (`join … : { cpl_runtime_last(src,
+                    // x, s) }`) or `_` (`count : { la_hit(c, _, _, _, _) }`) reads every document's rows, and the rule is
+                    // cross-file as written. Taken for one document, the stage dropped `cpl_runtime_hash`'s `cross_file`
+                    // and hashed each file's share of the runtime's definitions apart. A relation keyed by its path alone
+                    // (`count : { bcgp_member(p, l), … }`, `p` the rule's) places nothing here: the reads below tie it.
+                    if agg {
+                        let outside: Vec<_> = r.head().args().filter_map(|t| t.var()).chain(lits.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, l)| vars_of(&l.view()))).collect();
+                        // One grouped by nothing the rule binds (`p = join q by x sep "|" : { cpl_runtime_last(src, x, s),
+                        // … }`, lowered to a helper of strings, no place among its columns) is the whole relation's: every
+                        // document's rows, the rule's one value of the run. Run per document, the hash named no document
+                        // its rows could be filed under, and its stage kept no file's entry (`Locate`'s blocked). A group
+                        // the rule binds (`pc_first`'s `min j : { pc_base(m, cq, j, …), … }`, by its module) is not.
+                        if !args.iter().flatten().any(|x| outside.contains(x)) {
+                            return false;
+                        }
+                        let nodes = v.columns_of(name).into_iter().flatten().enumerate().filter(|(_, (_, t))| t == "node").map(|(c, _)| c);
+                        let at: BTreeSet<usize> = if derived(name) {
+                            staging.split.placing(name).iter().copied().chain(nodes).collect()
+                        } else {
+                            crate::code_rule_dsl::logic::front::document_column(name).into_iter().chain(nodes).collect()
+                        };
+                        if at.iter().any(|&c| !args.get(c).copied().flatten().is_some_and(|x| outside.contains(&x))) {
+                            return false;
+                        }
+                    }
                     let mut placed: Vec<_> = if derived(name) {
                         let at = staging.split.placing(name);
                         if at.is_empty() && name.starts_with(ANY) {
@@ -1111,11 +1155,17 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                 class.len() + alone <= 1
             })
         };
+        let mut dropped: Vec<String> = Vec::new();
         let words: Vec<(String, String)> = v.qualifier_map().map_err(Error::Plan)?.into_iter()
             .filter(|(rel, _)| below.contains(rel) || !derived(rel))
             .flat_map(|(rel, ws)| ws.into_iter().map(move |w| (rel.clone(), w)))
-            .filter(|(rel, w)| !(w == crate::code_rule_dsl::typing::file_local::CROSS_FILE && staging.staged.contains(rel) && one_document(rel)))
+            .filter(|(rel, w)| {
+                let drop = w == crate::code_rule_dsl::typing::file_local::CROSS_FILE && staging.staged.contains(rel) && one_document(rel);
+                if drop { dropped.push(rel.clone()); }
+                !drop
+            })
             .collect();
+        crate::code_rule_dsl::logic::profile::decision("`cross_file staged` run per document (one document a rule)", || format!("{name}: {}", dropped.join(", ")));
         b.fields().set_qualifiers(&words);
         b.fields().retain_outputs(|_| false);
         for e in &exports {
@@ -1491,32 +1541,28 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         .filter(|r| reads_matcher(r) || outputs.contains(**r) || read_outside.contains(**r))
         .map(|r| (*r).to_owned())
         .collect();
-    // The columns of each the program reads, which the stage's preparation keeps though no rule of the stage reads them
-    // (`preparation::simplify::STAGE_KEEPS`): the stage's rows are then the program's, whose run takes them. Only where
-    // the stage would drop one: a relation it reads whole, or whose columns it reads, is as before. Before, the stage
-    // narrowed `import_alias` to the columns its own rules read, the program read one more, and its run refused the
-    // stage's rows, so it would derive them again (decision 0734). An output is read whole.
-    // The columns each relation is read at (not `_`), over the program's rules once: asked per shared relation, every
-    // rule was scanned for each.
-    let mut read_cols: HashMap<&str, BTreeSet<usize>> = HashMap::new();
-    for q in left.rules() {
-        for a in q.reads() {
-            let at = read_cols.entry(left.rel_name(a.rel())).or_default();
-            at.extend(a.args().enumerate().filter(|(_, t)| !matches!(t, crate::code_rule_dsl::logic::program_image::TermRef::Wild)).map(|(c, _)| c));
-        }
-    }
+    crate::code_rule_dsl::logic::profile::decision("stage sharing (decision 0734)", || {
+        let apart: Vec<&str> = both.iter().copied().filter(|r| !shared.contains(*r)).collect();
+        format!("{name}: {} shared ({}); {} derived by both, not shared ({})", shared.len(), shared.iter().map(String::as_str).collect::<Vec<_>>().join(", "), apart.len(), apart.join(", "))
+    });
+    // The columns of each relation the stage holds for the program that the program's preparation keeps, which the
+    // stage's keeps too though no rule of the stage reads them (`preparation::simplify::STAGE_KEEPS`): the stage's rows
+    // then hold the program's, and its run takes its columns of them (decision 0734). Read as that preparation reads
+    // them (`simplify::rules_read`): whole where an aggregate other than an existence count reads the relation
+    // (CONN300's count of `csa_owner`, whose class column every reader writes `_`), else the columns its atoms name. An
+    // output is read whole. Before, the stage narrowed `import_alias` to the columns its own rules read, the program
+    // read one more, and its run refused the stage's rows, so it would derive them again.
+    let read = crate::code_rule_dsl::logic::plan::corpus::preparation::simplify::rules_read(&left);
     let keeps: Vec<String> = shared
         .iter()
         .filter_map(|r| {
             let cols = left.columns_of(r)?;
-            let read: BTreeSet<&str> = if outputs.contains(r.as_str()) {
-                cols.iter().map(|(c, _)| c.as_str()).collect()
-            } else {
-                read_cols.get(r.as_str()).into_iter().flatten()
-                    .filter_map(|&c| cols.get(c).map(|(n, _)| n.as_str()))
-                    .collect()
-            };
-            (!read.is_empty()).then(|| format!("{r} {}", read.into_iter().collect::<Vec<_>>().join(" ")))
+            match read.get(r.as_str()) {
+                _ if outputs.contains(r.as_str()) => Some(r.clone()),
+                Some(None) => Some(r.clone()),
+                Some(Some(at)) if !at.is_empty() => Some(format!("{r} {}", at.iter().filter_map(|&c| cols.get(c).map(|(n, _)| n.as_str())).collect::<Vec<_>>().join(" "))),
+                _ => None,
+            }
         })
         .collect();
     let stage = match stage {

@@ -390,6 +390,9 @@ fn price_all(
     // relations it reads are priced.
     let mut own_price: BTreeMap<(usize, Option<usize>), Option<f64>> = BTreeMap::new();
     let mut out = BTreeMap::new();
+    // The columns' bounds (`rr_below_…` qualifiers), read once for every relation priced: each read parses every
+    // qualifier's text.
+    let below = inline::below(&read.base.v);
     for (rel, ks) in read.ids_of {
         let rel = *rel;
         if !need.contains(rel) || reasons.contains_key(rel) || ks.len() > K || f.qualified(rel, "inline") || f.qualified(rel, "no_inline") {
@@ -414,7 +417,7 @@ fn price_all(
         let mut inl: Vec<(f64, Option<f64>)> = Vec::new();
         let mut priced = true;
         // Every reader's copies, an overlay of the program's version made for the pricing alone.
-        let Ok((cv, made)) = inline::copies(&read.base.v, &reads.iter().map(|&(ri, i)| (read.base.id(ri), i)).collect::<Vec<_>>(), &defs) else {
+        let Ok((cv, made)) = inline::copies(&read.base.v, &reads.iter().map(|&(ri, i)| (read.base.id(ri), i)).collect::<Vec<_>>(), &defs, &below) else {
             out.insert(rel.to_owned(), Priced::Unplanned);
             continue;
         };

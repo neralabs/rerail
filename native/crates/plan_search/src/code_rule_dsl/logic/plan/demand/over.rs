@@ -270,24 +270,32 @@ pub fn candidates<'v>(f: &Fields<'v>, p: &'v Placed, model: &super::super::Model
     // for 932 rows). Both sizes are the scan's, a derived atom bounded by its relation's own size (`Sizes`); a
     // relation of a row per node, or one either size is unknown for, is demanded as before.
     let mut sizes = Sizes { f, model, by_rel: &by_rel, memo: BTreeMap::new(), visiting: BTreeSet::new() };
+    // Each candidate's atom reads (rule, literal), in the rules' order: one walk of the program, not one a candidate.
+    let mut atom_reads: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
+    for (k, r) in rules.iter().enumerate() {
+        for i in 0..r.lits.len() {
+            if let Lit::Atom(a) = r.lits[i].view() {
+                let rel = r.rel(a);
+                if candidates.contains(rel) {
+                    atom_reads.entry(rel).or_default().push((k, i));
+                }
+            }
+        }
+    }
     candidates.retain(|rel| {
         if f.qualified(rel, "magic") || by_rel.get(rel).is_some_and(|rs| rs.iter().all(|r| per_node(r))) {
             return true;
         }
         let Some(own) = sizes.rows(rel) else { return true };
         let mut asked = 0.0;
-        for r in &rules {
-            for i in 0..r.lits.len() {
-                let Lit::Atom(a) = r.lits[i].view() else { continue };
-                if r.rel(a) != *rel {
-                    continue;
-                }
-                let Some(key) = a.args().next().and_then(|t| t.var()) else { return true };
-                let got = var_rows(f, model, r, Some(i), Some(&mut sizes)).get(&key).copied();
-                match got.as_ref() {
-                    Some(n) => asked += n,
-                    None => return true
-                }
+        for &(k, i) in atom_reads.get(rel).map_or(&[][..], Vec::as_slice) {
+            let r = &rules[k];
+            let Lit::Atom(a) = r.lits[i].view() else { continue };
+            let Some(key) = a.args().next().and_then(|t| t.var()) else { return true };
+            let got = var_rows(f, model, r, Some(i), Some(&mut sizes)).get(&key).copied();
+            match got.as_ref() {
+                Some(n) => asked += n,
+                None => return true
             }
         }
         // Demanded, each of its rules joins the keys asked first: its work is at least those keys a rule, against at
