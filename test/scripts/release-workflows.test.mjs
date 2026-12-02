@@ -333,6 +333,9 @@ describe("journeys.yml", () => {
     const { summary } = jobs;
     expect(summary.needs).toEqual(["plan", ...lanes]);
     expect(summary.if).toBe("always()");
+    // Its own install or download failing must not fail the run, whose success a pass needs; record needs none of it.
+    expect(summary["continue-on-error"]).toBe(true);
+    expect(jobs.record.needs).not.toContain("summary");
     expect(summary.steps.at(-1).run).toContain("--lanes scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows");
   });
 

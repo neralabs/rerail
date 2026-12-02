@@ -439,6 +439,8 @@ jobs:
     name: Run summary
     needs: [plan, scripted, agent, agent-windows]
     if: always()
+    # Its install and download steps can fail too; record needs nothing of it, and no failure here may fail the run.
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

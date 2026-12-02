@@ -6,7 +6,7 @@
 // released (its `<name>@<version>` tag exists) and is not `latest` yet, less any held. With an id, that pack alone, at
 // the version given or else its package.json one; naming an older version holds the pack there. Writes `promote` (a
 // JSON list for packs-promote.mjs) and `journeys` (whether the release journeys must pass first: unless every promotion
-// puts a pack back below its `latest`) to $GITHUB_OUTPUT and a table to $GITHUB_STEP_SUMMARY when they are set, so the run
+// puts a pack back at or below its `latest`) to $GITHUB_OUTPUT and a table to $GITHUB_STEP_SUMMARY when they are set, so the run
 // shows what the promote job will move before anyone approves it. Whether the core on `latest` loads each pack, and
 // whether a newer version reached `latest` meanwhile, the promote job checks once approved (promotePacks).
 //

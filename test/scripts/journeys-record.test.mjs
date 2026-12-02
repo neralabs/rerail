@@ -180,6 +180,7 @@ describe("journeys-record check", () => {
     ["a run on a branch that starts like a release tag", { run: { head_branch: "v0.2.3/fix" } }, /a run on v0\.2\.3\/fix, not main or a release tag/u],
     ["a run on a branch named as a release tag, at another commit", { run: { head_branch: "v0.2.3", head_sha: "fed999" } }, /a run on v0\.2\.3, which is not a release tag at the run's commit/u],
     ["a run on another branch", { run: { head_branch: "someone/branch" } }, /a run on someone\/branch/u],
+    ["a run on a release tag that no longer exists, naming no commit", { run: { head_branch: "v0.2.4", head_sha: undefined } }, /a run on v0\.2\.4, which is not a release tag at the run's commit/u],
     ["a run that failed", { run: { conclusion: "failure" } }, /a run that did not succeed \(failure\)/u],
     ["another run still in progress", { run: { status: "waiting", conclusion: null } }, /a run that did not succeed \(waiting\)/u],
   ]) {

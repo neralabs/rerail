@@ -27,7 +27,7 @@ name: Release packs
 # (`held`), and naming the pack alone, at its package.json version, promotes it again and releases the hold.
 # The promote-plan job lists them in the run summary, and the release journeys (journeys.yml) run on the candidate set
 # with core's `next`, before the promote job. That job needs the `release` environment's approval and the journeys'
-# pass on the set npm then holds, which must hold the versions it moves (a put-back below `latest` needs neither). It
+# pass on the set npm then holds, which must hold the versions it moves (a put-back at or below `latest` needs neither). It
 # moves them all, moves each one's `next` up to it unless `next` is at a newer version, and then fails if a promoted
 # pack's `latest` is not the version or its `next` is older (docs/pack-format.md, "Release"). Once approved,
 # the promote job refuses a pack whose `latest` is already newer or whose core range leaves out the core on `latest`,
@@ -510,7 +510,7 @@ jobs:
   # The release journeys (journeys.yml) on the candidate set as it stands: core's `next` and each published pack at its
   # `next`, installed from npm. The promote job needs their pass on the set npm holds once it is approved
   # (docs/release.md, "Before promoting"). It runs outside the `release` environment, so it starts without an approval.
-  # A put-back (every pack in the plan held at a version older than its `latest`: the plan's `journeys` output is false)
+  # A put-back (every pack in the plan held at or below its `latest`: the plan's `journeys` output is false)
   # runs none. Any other value, an empty one included, runs them.
   journeys:
     name: Release journeys
@@ -525,7 +525,7 @@ jobs:
 
   # Once approved, it first refuses unless the journeys recorded a pass on the candidate set npm holds now, and that set
   # holds each version it moves (scripts/release/candidates/journeys-record.mjs check): this run's journeys job, or a
-  # later run of journeys.yml on the same set. A put-back below `latest` needs none.
+  # later run of journeys.yml on the same set. A put-back at or below `latest` needs none.
   promote:
     name: Promote to latest
     needs: [promote-plan, journeys]

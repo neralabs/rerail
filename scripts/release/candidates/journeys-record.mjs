@@ -148,7 +148,9 @@ async function refRefusal(run, io) {
   if (!RECORDING_REF.test(run.head_branch ?? "")) return refusal;
   if ((await taggedCommit("main", io)) !== undefined) return "a run on main while a tag named main exists, so its ref cannot be told from the branch";
   if (run.head_branch === "main") return undefined;
-  return (await taggedCommit(run.head_branch, io)) === run.head_sha ? undefined : `a run on ${run.head_branch}, which is not a release tag at the run's commit`;
+  const commit = await taggedCommit(run.head_branch, io);
+  // A missing tag must never match a run that names no commit.
+  return commit !== undefined && commit === run.head_sha ? undefined : `a run on ${run.head_branch}, which is not a release tag at the run's commit`;
 }
 
 /** The events of the runs that record a pass: release.yml's and release-packs.yml's, and journeys.yml run by hand. */
