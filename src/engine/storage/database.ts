@@ -292,15 +292,23 @@ export function openRerailDatabase(path: string, options: OpenRerailDatabaseOpti
   try {
     openChecked(path, false, migrations, supported).$client.close();
   } catch (error) {
-    if (!cannotWrite(error)) throw error;
-    throw new Error(
-      `${path} needs ${upgrade} before it can be read, and this process cannot write it: `
-        + `${error instanceof Error ? error.message : String(error)}. Run a rerail command as the file's owner, `
-        + "or make it writable for this user.",
-      { cause: error },
-    );
+    refuseReader(path, upgrade, error);
   }
   return openChecked(path, true, migrations, supported);
+}
+
+/**
+ * Throws for a reader's open whose writable open, run first to give the file `upgrade`, failed with `error`: that error,
+ * or, when this process cannot write the file, one that says so and what to do.
+ */
+function refuseReader(path: string, upgrade: string, error: unknown): never {
+  if (!cannotWrite(error)) throw error;
+  throw new Error(
+    `${path} needs ${upgrade} before it can be read, and this process cannot write it: `
+      + `${error instanceof Error ? error.message : String(error)}. Run a rerail command as the file's owner, `
+      + "or make it writable for this user.",
+    { cause: error },
+  );
 }
 
 /**
