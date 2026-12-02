@@ -579,6 +579,8 @@ impl RelRows for Scanned<'_> {
 pub(super) struct Ordered<'a> {
     data: Data<'a>,
     k: usize,
+    /// How many of `cols` are its keys.
+    nkeys: usize,
     /// The relation's columns the probe reads (its keys', then its binds' and tests').
     cols: Vec<usize>,
     form: Form<'a>,
@@ -887,7 +889,14 @@ impl Probed for Ordered<'_> {
     }
     #[inline(always)]
     fn exact(&self) -> bool {
-        matches!(self.form, Form::Tested(..) | Form::Hashed(..) | Form::Holds(..) | Form::Own { .. })
+        // A sorted order whose leading columns are every key, with no rows past it (`pending`), and a value-keyed
+        // index, find the key's rows alone: no candidate compared again (`rf_site`'s 530,039 `kind` rows each read back
+        // and compared, 74 ms of the class's 196 where the walk's whole join took 144).
+        match &self.form {
+            Form::Tested(..) | Form::Hashed(..) | Form::Holds(..) | Form::Own { .. } | Form::ByValue(..) => true,
+            Form::Runs { perm, pending: None, .. } => perm.len() == self.nkeys,
+            _ => false,
+        }
     }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         if self.repeat.is_empty() {
@@ -2757,7 +2766,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Own { v, rows: Some(rows), .. } | Form::Read { v, rows, .. } => Data::Batch(rows.clone(), v.cols.len()),
         _ => data,
     };
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
+    Ordered { data, k, nkeys: kcols.len(), cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
 }
 
 /// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
@@ -2944,9 +2953,10 @@ impl First<'_, '_> {
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("class: a first step's candidates ({})", self.probed.form_name()), spans.iter().map(|&(_, a, b)| (b - a) as usize).sum());
         }
+        let exact = self.probed.exact();
         ids.extend(
             spans.iter().flat_map(|&(_, a, b)| a..b)
-                .filter(|&id| key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
+                .filter(|&id| exact || key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
                 .filter(|&id| self.only.is_none_or(|o| o.has(id))),
         );
     }
@@ -2986,13 +2996,14 @@ impl First<'_, '_> {
                 self.probed.spans(nk, kv, m, spans);
             }
             taken.fill(0);
+            let exact = self.probed.exact();
             for &(jj, a, b) in spans.iter() {
                 let jj = jj as usize;
                 for id in a..b {
                     if tests && taken[jj / 64] >> (jj % 64) & 1 != 0 {
                         break;
                     }
-                    if (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + jj]) && self.only.is_none_or(|o| o.has(id)) {
+                    if (exact || (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + jj])) && self.only.is_none_or(|o| o.has(id)) {
                         ids.push(id);
                         of.push((b0 + jj) as u32);
                         taken[jj / 64] |= 1 << (jj % 64);
