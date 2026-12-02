@@ -1031,15 +1031,22 @@ fn alloc(device: &CudaDevice, bytes: u64, coherent: bool) -> CudaBuffer {
     let Block { host, dev } = reused.unwrap_or_else(|| {
         // The host's pages where the device reads them through its page tables (decision 0580): a pinned block's
         // atomics and fences take a slow path there. `RERAIL_CUDA_PINNED` keeps pinned blocks, a measurement aid.
-        if device.pageable && std::env::var_os("RERAIL_CUDA_PINNED").is_none() {
+        // `RERAIL_CUDA_MANAGED` gives managed blocks there instead, and `RERAIL_CUDA_HUGE` asks the host's huge pages
+        // for its pages (`MADV_HUGEPAGE`): measurement aids (decision 0726 §44).
+        if device.pageable && std::env::var_os("RERAIL_CUDA_PINNED").is_none() && std::env::var_os("RERAIL_CUDA_MANAGED").is_none() {
             let host = crate::os::map_zeroed(class as usize).expect("the host's pages for a CUDA block");
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("RERAIL_CUDA_HUGE").is_some() {
+                // SAFETY: the whole of the mapping just made.
+                unsafe { libc::madvise(host.cast(), class as usize, libc::MADV_HUGEPAGE) };
+            }
             return Block { host, dev: host as DevPtr };
         }
         let a = device.current();
         // Managed memory on a discrete card (`CudaDevice::managed`): the driver moves its pages into the card's
         // memory where kernels touch them, and back where the host does, against the pinned memory's every access
         // over the bus (a V100's token pass 972 ms pinned, 1.43 ms managed).
-        if device.managed {
+        if device.managed || (device.pageable && std::env::var_os("RERAIL_CUDA_MANAGED").is_some()) {
             let f: unsafe extern "C" fn(*mut DevPtr, usize, u32) -> CUresult = unsafe { std::mem::transmute(a.cu_mem_alloc_managed) };
             let mut dev = 0;
             // CU_MEM_ATTACH_GLOBAL: any stream reads it.

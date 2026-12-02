@@ -351,6 +351,11 @@ fn tree_by_a_sort_on_level() {
         crate::device::backend(),
         shared.device.name(),
     );
+    // Each other part left out (`TreeArgs::flags`, §44), after the check: a part left out leaves its bytes as they were.
+    for f in [2u32, 4, 8, 16, 32, 3, 63] {
+        let t = time(&mut q, &|q| cells_with(p, q, &b, &s, f));
+        println!("CELLS without {f:2}: {t:.2}");
+    }
 }
 
 const HW: &str = include_str!("hw_tests.uglykl");

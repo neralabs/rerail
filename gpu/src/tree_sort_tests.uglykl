@@ -13,7 +13,9 @@
 typedef struct TreeArgs {
     uint32_t n;
     uint32_t tiles;
-    // 1: the cells without their escapes' entries (a measurement of the atomics' cost, §43).
+    // The cells with a part left out, each a measurement of its cost (§43, §44): 1 the escapes' entries; 2 their
+    // values kept in the thread; 4 the walk back to the node before; 8 an open's close's start; 16 the records; 32 the
+    // nodes of far tokens.
     uint32_t flags;
 } TreeArgs;
 UKL_REFLECT_STRUCT(TreeArgs, n, tiles, flags)
@@ -316,9 +318,9 @@ typedef struct T3Esc {
 } T3Esc;
 
 // Node `n`'s value `v` in array `a` (a constant at each call): a byte, or the escape and (in `x`) its entry.
-UKL_INLINE void t3_put(UKL_GLOBAL uint8_t* tape, UKL_PRIVATE T3Esc* x, uint32_t n, uint32_t a, uint64_t v)
+UKL_INLINE void t3_put(UKL_GLOBAL uint8_t* tape, UKL_PRIVATE T3Esc* x, uint32_t n, uint32_t a, uint64_t v, uint32_t f)
 {
-    if (v >= T3_ESC) {
+    if (v >= T3_ESC && (f & 2u) == 0u) {
         x->n[x->count] = n;
         x->q[x->count] = a + 1u;
         x->v[x->count] = v;
@@ -354,8 +356,12 @@ DEFINE_KERNEL2(tree, t3_cells,
         uint32_t r = srank[w] + ukl_popcount32(sb & below), o = orank[w] + ukl_popcount32(ob & below);
         uint32_t n = i - (r - o);
         // The parent, the place among its children, the last sibling where the token before closes it, an open's close.
-        uint32_t p = T3_NONE, idx = 0u, last = T3_NONE, end = 0u;
-        if (open) {
+        uint32_t p = T3_NONE, idx = 0u, last = T3_NONE, end = 0u, f = args.flags;
+        if ((f & 16u) != 0u) {
+            p = i - 1u;
+            idx = i % 11u;
+            end = i + 1u;
+        } else if (open) {
             p = rec[T3_RW * r];
             idx = rec[T3_RW * r + 2u];
             end = rec[T3_RW * r + 1u];
@@ -376,31 +382,31 @@ DEFINE_KERNEL2(tree, t3_cells,
         // The node before describes this one unless it is the parent: a leaf sibling's row, or the last node of the
         // sibling the token before closes.
         if (n > 0u && i - 1u != p) {
-            uint32_t ln = last != T3_NONE ? t3_node(obits, sbits, orank, srank, last) : n - 1u;
-            uint32_t pn = t3_node(obits, sbits, orank, srank, p);
+            uint32_t ln = last != T3_NONE && (f & 32u) == 0u ? t3_node(obits, sbits, orank, srank, last) : n - 1u;
+            uint32_t pn = (f & 32u) == 0u ? t3_node(obits, sbits, orank, srank, p) : n - 2u;
             uint64_t v = idx % T3_K == 0u ? (uint64_t)(n - pn) << 2 | 3u : (uint64_t)(n - ln) << 2 | 1u;
-            t3_put(tape, &x, n - 1u, 0u, v);
+            t3_put(tape, &x, n - 1u, 0u, v, f);
         }
         uint32_t b = n / T3_Z, j = n % T3_Z;
         UKL_GLOBAL uint8_t* room = tape + (uint64_t)b * T3_ROOM;
         room[j] = (uint8_t)(open ? 1u : 2u);
         // The node before's start: past the closes before it.
         uint32_t pt = n > 0u ? i - 1u : 0u;
-        while (n > 0u && t3_is_close(obits, sbits, pt))
+        while (n > 0u && (f & 4u) == 0u && t3_is_close(obits, sbits, pt))
             pt--;
-        t3_put(tape, &x, n, 1u, n == 0u ? 0u : start[i] - start[pt]);
+        t3_put(tape, &x, n, 1u, n == 0u ? 0u : start[i] - start[pt], f);
         if (j % T3_K == 0u) {
             UKL_GLOBAL uint32_t* ck = (UKL_GLOBAL uint32_t*)(room + 4u * T3_Z + 8u * (j / T3_K));
             ck[0] = start[i];
             ck[1] = 0u;
         }
         if (open) {
-            t3_put(tape, &x, n, 2u, start[end] + 1u - start[i]);
-            uint32_t size = t3_node(obits, sbits, orank, srank, end) - n;
+            t3_put(tape, &x, n, 2u, ((f & 8u) != 0u ? start[i] + 7u : start[end]) + 1u - start[i], f);
+            uint32_t size = (f & 32u) != 0u ? 3u : t3_node(obits, sbits, orank, srank, end) - n;
             if (size > 1u)
-                t3_put(tape, &x, n, 0u, (uint64_t)size << 1);
+                t3_put(tape, &x, n, 0u, (uint64_t)size << 1, f);
         } else {
-            t3_put(tape, &x, n, 2u, len[i]);
+            t3_put(tape, &x, n, 2u, len[i], f);
         }
     }
     // The escapes' entries, an atomic add each, as Part 2b's (`ukl_wmid_entry_at`). One add a SIMD group, by its

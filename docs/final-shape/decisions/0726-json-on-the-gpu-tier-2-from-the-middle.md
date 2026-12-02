@@ -1599,6 +1599,66 @@ tokens have 4,986,423 side entries. Device ms, the median of 9, two runs each:
 The entries, their atomics and their stores, are 1.0 ms of the GB10's 23 (12% of the cells) and 0.3 ms of the M5's 9.2
 (9%).
 
+### 44. Where the structural form's cells spend their time (2026-12-02)
+
+**Node numbers through the records, measured slower.** In this version:
+- each rank's compacted row carried its token's node (from the ranks `t3_compact` has at hand);
+- the sorted rows carried their rank;
+- the scan's mark carried a parent's rank;
+- each open's thread wrote its own record and its close's, in nodes;
+- `t3_cells` then turned no far token into its node (`t3_node`).
+
+The cells were checked equal, and the version was slower:
+
+| | compaction and rows | the scan and records | the cells | all at once |
+|---|---|---|---|---|
+| GB10, as §43 | 2.41 to 2.42 | 6.29 to 6.30 | 8.80 to 9.18 | 22.6 to 23.0 |
+| GB10, nodes | 3.71 to 3.76 | 7.49 to 7.50 | 8.84 to 9.33 | 25.8 to 26.1 |
+| M5 Max, as §43 | 0.89 to 0.91 | 3.11 to 3.21 | 3.42 to 3.43 | 9.20 to 9.29 |
+| M5 Max, nodes (load 35 to 61) | 1.17 to 1.23 | 3.63 to 3.64 | 3.31 to 3.89 | 9.67 to 10.75 |
+
+The far tokens' nodes are lookups in the bitsets and their ranks: 8 MB each at 64M tokens.
+
+**Each part of the cells left out** (`TreeArgs::flags`; the timings after the check). Device ms, the median of 9:
+
+| left out | GB10 (two runs) | M5 Max (load 68) |
+|---|---|---|
+| nothing | 8.80 to 9.18 | 3.52 |
+| the escapes' entries (1) | 7.85 to 8.10 | 3.21 |
+| the escapes' values kept in the thread (2) | 7.59 to 8.12 | 3.14 |
+| the walk back to the node before (4) | 8.46 to 9.03 | 3.28 |
+| an open's close's start (8) | 7.97 to 8.61 | 3.46 |
+| the records (16), and with them the links | 6.34 to 6.61 | 2.50 |
+| the far tokens' nodes (32) | 8.16 to 8.80 | 3.39 |
+| all of these (63) | 6.23 to 6.54 | 2.51 |
+
+With every part out, 71% (M5 Max) and 72% (GB10) of the cells' time remains. What remains is the stream:
+- `start` and `len` read, 4 bytes a token each;
+- the bitsets, ranks, `sidx` and records;
+- the tape's 4 bytes a node and its checkpoints written.
+
+That is about 1.2 GB at 64M tokens: about 190 GB/s on the GB10 and 480 GB/s on the M5 Max.
+
+**The GB10's memory kinds** (`hardware_patterns`, two rounds each; `RERAIL_CUDA_HUGE` asks `MADV_HUGEPAGE` for the
+host's pages, with transparent huge pages at `madvise` and 4 KB pages; `RERAIL_CUDA_MANAGED` gives
+`cuMemAllocManaged` blocks):
+
+| | copy, 256 MB each way | gather a random word, 64M |
+|---|---|---|
+| the host's pages (0580) | 3.25 to 3.27 ms (164 to 165 GB/s) | 28.1 to 28.2 |
+| huge pages asked | 3.19 to 3.24 (165 to 168) | 28.1 to 28.2 |
+| managed | 3.21 to 3.22 (167) | 28.1 to 28.3 |
+
+The random 16-byte scatter took 3.35 s and 3.44 s in two of the six runs (once with huge pages asked, once without),
+and 15.0 to 15.6 ms in the others: §41's slow scatter, reproduced.
+
+**What the measurements show.**
+- **The cells' parts that are not streaming are a quarter of their time on both devices.** Of these, the records and
+  links are the largest; the far tokens' nodes are about 0.5 ms on the GB10 and 0.1 ms on the M5 Max.
+- **The GB10's GPU streams about 165 GB/s whatever its memory's kind.** That is a third of the M5 Max's copy rate.
+  The structural form, which streams, is 2.4 times slower there than on the M5 Max.
+- **Part 2b, bound by its instructions and local memory (§42), takes about the same time on both** (17.5 and 17.0 ms).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
