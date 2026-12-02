@@ -580,7 +580,9 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
     // Each frontier row's id in the walking relation, while its rows are written there by one walk (the order carried
     // from them, `note_from`); a scratch climb's are not.
     let mut ids: Vec<u32> = Vec::new();
-    let carry = !cl.inner && cl.keyed.len() == 1;
+    // Several walks' rows are merged into their read rows' order (each walk's rows of a read row ascending).
+    let carry = !cl.inner;
+    prof::count("closure", match (cl.inner, cl.keyed.len()) { (true, _) => "keyed walks climbed in scratch", (false, 1) => "keyed walks carrying their order", _ => "keyed walks of several walks, merged" }, 1);
     let tracked = !cl.inner;
     {
         let rel = &store.rels[wi];
@@ -606,8 +608,9 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
     });
     let (mut rows, mut depths) = (0usize, 0usize);
     let mut made: Vector<i64> = Vector::new();
-    // Each made row's frontier row.
+    // Each made row's frontier row, and where each walk's rows start.
     let mut made_from: Vec<u32> = Vec::new();
+    let mut walk_at: Vec<u32> = Vec::new();
     let all: Vector<usize> = (0..k).collect();
     // Each shared test's answer for each row of the depth: 0 not asked yet, 1 holds, 2 does not.
     let mut answers: Vec<Vector<u8>> = (0..cl.tests.len()).map(|_| Vector::new()).collect();
@@ -737,7 +740,9 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
             }
         }
         drop(ends_h);
+        walk_at.clear();
         for kp in &cl.keyed {
+            walk_at.push(made_from.len() as u32);
             let alive = passing(&kp.need, &mut answers, store, syms)?;
             let mut i = 0;
             run_join_each_row(&kp.rest, store, syms, &kp.slots, &mut |out: &mut Vector<i64>, vals: &mut [i64]| {
@@ -770,24 +775,35 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
                 }
             }
         } else {
-            let rel = &mut store.rels[wi];
-            let lo = rel.n as u32;
-            let mut from: Vec<u32> = Vec::new();
-            let mut next: Vec<u32> = Vec::new();
-            for (row, &f) in made.chunks(k).zip(&made_from) {
-                if rel.push(row) {
-                    frontier.extend_from_slice(row);
-                    rows += 1;
-                    if carry {
-                        from.push(ids[f as usize]);
-                    }
-                    next.push(rel.n as u32 - 1);
+            if carry && walk_at.len() > 1 {
+                // The walks' rows merged on their frontier row, then the walked column: each read row's rows
+                // together, ascending where each walk's were (`push_in_order` notes what holds).
+                walk_at.push(made_from.len() as u32);
+                let lists: Vec<Vec<u32>> = walk_at.windows(2).map(|w| (w[0]..w[1]).collect()).collect();
+                let col = cl.col;
+                let order = merge_lists(lists, |x, y| (made_from[x as usize], made[x as usize * k + col]) > (made_from[y as usize], made[y as usize * k + col]));
+                let mut m: Vector<i64> = Vector::with_capacity(made.len());
+                for &i in &order {
+                    m.extend_from_slice(&made[i as usize * k..(i as usize + 1) * k]);
                 }
+                made_from = order.iter().map(|&i| made_from[i as usize]).collect();
+                made = m;
             }
-            if carry {
-                note_from(rel, lo, &from, cl.col);
-            }
-            ids = next;
+            let rel = &mut store.rels[wi];
+            let mut next: Vec<u32> = Vec::new();
+            // Each made row's read row by its id: the read rows' order carried (`push_in_order`), with one walk.
+            let src: Vec<u32> = if carry { made_from.iter().map(|&f| ids[f as usize]).collect() } else { vec![0; made_from.len()] };
+            let ranges = match (carry, src.first(), src.last()) {
+                (true, Some(&a), Some(&b)) => rel.sorted.ranges(a, b + 1),
+                _ => Vec::new(),
+            };
+            rows += push_in_order(rel, &made, k, &src, &ranges, cl.col, &mut |row, _| {
+                frontier.extend_from_slice(row);
+                next.push(0);
+            });
+            let n = rel.n as u32;
+            let m = next.len() as u32;
+            ids = (n - m..n).collect();
         }
     }
     if let Some((_, all)) = &scratch {
@@ -1015,7 +1031,8 @@ pub(super) fn finish(cl: &Closure, p: Prepared, outs: Vec<Output>, store: &mut S
     let mut into = Vector::new();
     // Each row pushed once (the relation's push is its set check): no buffer of fresh rows to hash first.
     let mut rows = 0;
-    // Each made row's seed: the seeds' order carried to them (`note_from`).
+    // The rows made, each with its seed, pushed in the seeds' order (`push_in_order`).
+    let mut made: Vector<i64> = Vector::new();
     let mut from: Vec<u32> = Vec::new();
     for id in 0..seeds {
         if rel.dead(id as u32) {
@@ -1026,16 +1043,129 @@ pub(super) fn finish(cl: &Closure, p: Prepared, outs: Vec<Output>, store: &mut S
         reach(*p.index.get(&row[cl.col]).expect("a seed's node"), &mut into);
         for &z in &into {
             row[cl.col] = p.nodes[z as usize];
-            if rel.push(&row) {
-                rows += 1;
-                from.push(id as u32);
-            }
+            made.extend_from_slice(&row);
+            from.push(id as u32);
         }
     }
-    note_from(rel, seeds as u32, &from, cl.col);
+    let ranges = rel.sorted.ranges(0, seeds as u32);
+    let k = rel.k;
+    rows += push_in_order(rel, &made, k, &from, &ranges, cl.col, &mut |_, _| {});
     prof::count("closure", "rows made", rows as u64);
     let how: Vec<&str> = [(dense, "bit rows"), (chain, "chains"), (host, "host walks past the limits")].iter().filter(|w| w.0).map(|w| w.1).collect();
     Some(Ran { nodes: n, rows, how: if how.is_empty() { "chains".into() } else { how.join(" and ") } })
+}
+
+/// Pushes rows a walk made into `rel` in the order of the rows it read (AD-006): `made` holds `k` values a row, row
+/// `i` made from read row `src[i]` (ascending; each read row's rows together) with the walking column `col` made
+/// anew. The read rows lie in `ranges` (`Sorted::ranges`), range `(a, b, c)` in order on `c`. A read row's rows that
+/// ascend on `col` lie in order on `c` (the rest of `c` is the read row's); the runs of a group of read rows equal on
+/// `c`'s columns before `col` are merged on `c`, so the range's rows lie in order on `c`, the read rows' own order,
+/// noted as they land. Nothing is sorted: a group whose read row's rows do not ascend is pushed as made and noted on
+/// `c`'s columns before `col`. `landed` is told each row pushed and its read row. The rows pushed.
+fn push_in_order(rel: &mut super::Rel, made: &[i64], k: usize, src: &[u32], ranges: &[(u32, u32, Vec<usize>)], col: usize, landed: &mut dyn FnMut(&[i64], u32)) -> usize {
+    debug_assert!(src.windows(2).all(|w| w[0] <= w[1]), "{}: made rows' read rows out of order", rel.table);
+    let row = |i: usize| &made[i * k..(i + 1) * k];
+    let mut pushed = 0;
+    let mut push = |rel: &mut super::Rel, i: usize, pushed: &mut usize| {
+        if rel.push(row(i)) {
+            *pushed += 1;
+            landed(row(i), src[i]);
+        }
+    };
+    let n = src.len();
+    let mut at = 0;
+    for (a, b, c) in ranges {
+        let (i0, i1) = (src.partition_point(|x| x < a), src.partition_point(|x| x < b));
+        for i in at..i0.max(at) {
+            push(rel, i, &mut pushed);
+        }
+        at = at.max(i1);
+        if i0 >= i1 {
+            continue;
+        }
+        let pos = c.iter().position(|&x| x == col).unwrap_or(c.len());
+        let prefix = &c[..pos];
+        let cols: Vector<usize> = c.iter().copied().collect();
+        let pcols: Vector<usize> = prefix.iter().copied().collect();
+        let same_prefix = |x: usize, y: usize| prefix.iter().all(|&p| made[x * k + p] == made[y * k + p]);
+        // The read rows' runs, `[start, end)` each, and whether each ascends on `col`.
+        let mut segs: Vec<(usize, usize, bool)> = Vec::new();
+        let mut i = i0;
+        while i < i1 {
+            let mut j = i + 1;
+            let mut up = true;
+            while j < i1 && src[j] == src[i] {
+                up &= made[(j - 1) * k + col] <= made[j * k + col];
+                j += 1;
+            }
+            segs.push((i, j, up));
+            i = j;
+        }
+        let mut g = 0;
+        while g < segs.len() {
+            let mut h = g + 1;
+            while h < segs.len() && same_prefix(segs[g].0, segs[h].0) {
+                h += 1;
+            }
+            let lo = rel.n as u32;
+            let all_up = segs[g..h].iter().all(|s| s.2);
+            if all_up && h - g > 1 {
+                for i in merge_runs(made, k, &cols, &segs[g..h]) {
+                    push(rel, i as usize, &mut pushed);
+                }
+            } else {
+                for s in &segs[g..h] {
+                    for i in s.0..s.1 {
+                        push(rel, i, &mut pushed);
+                    }
+                }
+            }
+            let hi = rel.n as u32;
+            prof::count("closure", if all_up { "rows pushed in their read rows' order" } else { "rows pushed by a read row's rows not ascending" }, u64::from(hi - lo));
+            let noted = if all_up { &cols } else { &pcols };
+            if !noted.is_empty() && lo < hi {
+                rel.sorted.note(&rel.data, rel.k, noted, lo, hi);
+            }
+            g = h;
+        }
+    }
+    let before = rel.n;
+    for i in at..n {
+        push(rel, i, &mut pushed);
+    }
+    prof::count("closure", "rows pushed from read rows in no recorded order", (rel.n - before) as u64);
+    pushed
+}
+
+/// Runs `segs` of `made`'s rows (each in order on `cols`) merged on `cols`, pairwise, as row numbers: a merge of
+/// runs, no sort.
+fn merge_runs(made: &[i64], k: usize, cols: &[usize], segs: &[(usize, usize, bool)]) -> Vec<u32> {
+    let gt = |x: u32, y: u32| super::runs::cmp_with(cols, |c| made[x as usize * k + c], |c| made[y as usize * k + c]).is_gt();
+    merge_lists(segs.iter().map(|s| (s.0 as u32..s.1 as u32).collect()).collect(), gt)
+}
+
+/// Lists of row numbers, each in order by `gt` (`gt(x, y)`: `x` after `y`), merged pairwise; ties keep the earlier
+/// list's first.
+fn merge_lists(mut lists: Vec<Vec<u32>>, gt: impl Fn(u32, u32) -> bool) -> Vec<u32> {
+    let less = gt;
+    while lists.len() > 1 {
+        let mut next = Vec::with_capacity(lists.len().div_ceil(2));
+        let mut it = lists.into_iter();
+        while let Some(x) = it.next() {
+            let Some(y) = it.next() else { next.push(x); break };
+            let mut out = Vec::with_capacity(x.len() + y.len());
+            let (mut p, mut q) = (0, 0);
+            while p < x.len() && q < y.len() {
+                // Ties keep `x` first: the earlier read row's.
+                if less(x[p], y[q]) { out.push(y[q]); q += 1 } else { out.push(x[p]); p += 1 }
+            }
+            out.extend_from_slice(&x[p..]);
+            out.extend_from_slice(&y[q..]);
+            next.push(out);
+        }
+        lists = next;
+    }
+    lists.pop().unwrap_or_default()
 }
 
 /// Notes the order of rows `lo..lo + from.len()` a closure made, row `lo + i` from row `from[i]` (ascending) with its

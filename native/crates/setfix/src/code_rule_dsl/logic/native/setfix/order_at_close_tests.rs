@@ -108,15 +108,20 @@ fn a_reader_probing_the_columns_a_relation_lies_in_builds_nothing() {
     }
 }
 
-/// AD-005: a closure writes its rows in its seeds' order, each seed's rows together, and notes that order as
-/// it writes them: on the seeds' columns before the walking column (`arrives::carried_but`). `r(a, c) :- s(a, c)`,
-/// `r(a, c) :- r(a, b), e(b, c)`: the seeds lie in order on `(a, c)`, the walk makes `c` anew, so every row it makes
-/// is recorded in order on `a`, with none sorted or scanned to find it.
+/// AD-005, AD-006: a closure writes its rows in its seeds' order and notes it as it writes them. `r(a, c) :- s(a, c)`,
+/// `r(a, c) :- r(a, b), e(b, c)`: the seeds lie in order on `(a, c)`, the walk makes `c` anew. Run by reach (bit rows
+/// and chains), a seed's rows come in its reach's order, which is no order of `c`'s values: every row is recorded in
+/// order on `a`, with none sorted or scanned to find it (a reader of `(a, c)` reads `a`'s rows and tests `c`). Run as
+/// a keyed walk, they lie in `(a, c)` (`a_closures_readers_rows_are_recorded_in_the_walks_order_as_written`).
 #[test]
 fn a_closures_rows_are_recorded_in_their_seeds_order_as_written() {
     let db = connection();
     let seeds: Vec<String> = (0..400).map(|i| format!("({}, {})", (i * 7919) % 97, i % 40)).collect();
-    let edges: Vec<String> = (0..60).map(|i| format!("({i}, {})", (i * 13 + 1) % 60)).collect();
+    // The edges given in their order, as a derived relation's lie (its first order).
+    let mut edges: Vec<(i64, i64)> = (0..60i64).flat_map(|i| [(i, (i * 13 + 1) % 60), (i, (i * 7 + 3) % 60)]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let edges: Vec<String> = edges.iter().map(|(a, b)| format!("({a}, {b})")).collect();
     db.execute_batch(&format!("CREATE TABLE s(c0, c1); INSERT INTO s VALUES {};\nCREATE TABLE e(c0, c1); INSERT INTO e VALUES {};", seeds.join(", "), edges.join(", "))).unwrap();
     let src = |t: &str| format!("t:b:{}:{}:ii", hex(t), hex("c0, c1"));
     let seed = format!("pos {} v0 v1\nhead v0 v1", src("s"));
@@ -138,14 +143,18 @@ fn a_closures_rows_are_recorded_in_their_seeds_order_as_written() {
     assert_eq!(known, n, "{form:?}: every row recorded in order on `a` ({known} of {n})");
 }
 
-/// AD-005: a keyed closure's reader (the climb's ends, decision 0561) writes its head's rows in the walk rows'
-/// order, and notes it through its head's columns: `h(b, a) :- r(a, b)` over a walk in order on `a` is recorded in
-/// order on its column 1 over every row.
+/// AD-005, AD-006: a keyed closure's reader (the climb's ends, decision 0561) writes its head's rows in the walk rows'
+/// order, and notes it through its head's columns: `h(b, a) :- r(a, b)` over a walk whose depths each lie in order on
+/// `(a, b)` is recorded in order on its columns 1 and 0 over every row.
 #[test]
 fn a_closures_readers_rows_are_recorded_in_the_walks_order_as_written() {
     let db = connection();
     let seeds: Vec<String> = (0..400).map(|i| format!("({}, {})", (i * 7919) % 97, i % 40)).collect();
-    let edges: Vec<String> = (0..60).map(|i| format!("({i}, {})", (i * 13 + 1) % 60)).collect();
+    // The edges given in their order, as a derived relation's lie (its first order).
+    let mut edges: Vec<(i64, i64)> = (0..60i64).flat_map(|i| [(i, (i * 13 + 1) % 60), (i, (i * 7 + 3) % 60)]).collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let edges: Vec<String> = edges.iter().map(|(a, b)| format!("({a}, {b})")).collect();
     db.execute_batch(&format!("CREATE TABLE s(c0, c1); INSERT INTO s VALUES {};\nCREATE TABLE e(c0, c1); INSERT INTO e VALUES {};", seeds.join(", "), edges.join(", "))).unwrap();
     let src = |t: &str| format!("t:b:{}:{}:ii", hex(t), hex("c0, c1"));
     let seed = format!("pos {} v0 v1\nhead v0 v1", src("s"));
@@ -161,8 +170,12 @@ fn a_closures_readers_rows_are_recorded_in_the_walks_order_as_written() {
     let (walk, h) = (&store.rels[0], &store.rels[1]);
     assert_eq!(h.n, walk.n, "a head row for each walk row");
     let n = h.n as u32;
-    let known: u32 = h.sorted.within(&[1], 0, n).iter().map(|(a, b)| b - a).sum();
-    assert_eq!(known, n, "every reader row recorded in order on `a`, its column 1 ({known} of {n})");
+    let known: u32 = h.sorted.within(&[1, 0], 0, n).iter().map(|(a, b)| b - a).sum();
+    assert_eq!(known, n, "every reader row recorded in the walk's order `(a, c)`, its columns 1 and 0 ({known} of {n})");
+    // The walk's depths each one run in its seeds' order.
+    let w = walk.n as u32;
+    let known: u32 = walk.sorted.within(&[0, 1], 0, w).iter().map(|(a, b)| b - a).sum();
+    assert_eq!(known, w, "every walk row recorded in order on `(a, c)` ({known} of {w})");
 }
 
 /// AD-005: a gate passes its source's rows to its `done` relation in their order, and notes it: the source's
@@ -185,4 +198,32 @@ fn a_gates_rows_are_recorded_in_their_sources_order_as_passed() {
     assert_eq!(src.sorted.within(&[0, 1], 0, ns).iter().map(|(a, b)| b - a).sum::<u32>(), ns, "the source lies in its first order");
     let known: u32 = done.sorted.within(&[0, 1], 0, n).iter().map(|(a, b)| b - a).sum();
     assert_eq!(known, n, "every gate row recorded in the source's order ({known} of {n})");
+}
+
+/// AD-006: a keyed closure of two walks (`r(a, c) :- r(a, b), e(b, c)` and `r(a, c) :- r(a, b), f(b, c)`) writes each
+/// depth's rows in the read rows' order: the walks' rows merged on their read row, then the walked column, so every
+/// row lies, and is recorded, in the seeds' order `(a, c)`.
+#[test]
+fn a_closure_of_two_walks_writes_its_rows_in_the_read_rows_order() {
+    let db = connection();
+    let seeds: Vec<String> = (0..400).map(|i| format!("({}, {})", (i * 7919) % 97, i % 40)).collect();
+    let sorted = |f: &dyn Fn(i64) -> i64| { let mut e: Vec<(i64, i64)> = (0..60i64).map(|i| (i, f(i))).collect(); e.sort_unstable(); e.iter().map(|(a, b)| format!("({a}, {b})")).collect::<Vec<_>>().join(", ") };
+    db.execute_batch(&format!("CREATE TABLE s(c0, c1); INSERT INTO s VALUES {};\nCREATE TABLE e(c0, c1); INSERT INTO e VALUES {};\nCREATE TABLE f(c0, c1); INSERT INTO f VALUES {};", seeds.join(", "), sorted(&|i| (i * 13 + 1) % 60), sorted(&|i| (i * 7 + 3) % 60))).unwrap();
+    let src = |t: &str| format!("t:b:{}:{}:ii", hex(t), hex("c0, c1"));
+    let seed = format!("pos {} v0 v1\nhead v0 v1", src("s"));
+    let walk_e = format!("pos d0 v0 v1\npos {} v1 v2\nhead v0 v2", src("e"));
+    let walk_f = format!("pos d0 v0 v1\npos {} v1 v2\nhead v0 v2", src("f"));
+    let reader = "pos d0 v0 v1\nhead v1 v0";
+    open(&db, &format!("name clw\nrel clw ii empty\nrel clw_h ii empty\nnowrite\nseed 0 {}\njoin 0 0 {}\njoin 0 0 {}\njoin 1 0 {}", hex(&seed), hex(&walk_e), hex(&walk_f), hex(reader))).unwrap();
+    let form = component(&db, "clw").unwrap().lock().unwrap().form.as_ref().map(|f| f.name().to_string());
+    assert_eq!(form.as_deref(), Some("keyed walk"), "the component runs as its keyed closure");
+    assert_eq!(run(&db, "clw", 0).unwrap().split_whitespace().last(), Some("1"));
+    let comp = component(&db, "clw").unwrap();
+    let comp = comp.lock().unwrap();
+    let store = comp.store.read().unwrap();
+    let walk = &store.rels[0];
+    let w = walk.n as u32;
+    assert!(w > 400, "the walks made rows past their seeds: {w}");
+    let known: u32 = walk.sorted.within(&[0, 1], 0, w).iter().map(|(a, b)| b - a).sum();
+    assert_eq!(known, w, "every walk row recorded in order on `(a, c)` ({known} of {w})");
 }
