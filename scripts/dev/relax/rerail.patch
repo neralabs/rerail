@@ -121,6 +121,44 @@ index 80e4299b..97f2e9b4 100644
 +    assert!(ours_bytes("sha512h q0, q1, v2.4s").is_err(), "the arrangement is 2d");
 +    assert!(ours_bytes("sha512su0 v0.2d, v1.4s").is_err());
 +}
+diff --git a/libs/relax/backend/src/passes.rs b/libs/relax/backend/src/passes.rs
+index 4bb7d6f1..24e81251 100644
+--- a/libs/relax/backend/src/passes.rs
++++ b/libs/relax/backend/src/passes.rs
+@@ -737,7 +737,11 @@ pub fn trace_opt(f: &Func, tag: &str) {
+ 
+ /// Lane-op peepholes for intrinsic chains: redundant mask expansion, widening,
+ /// and vectors round-tripped through scalar registers.
+-pub fn vx_peep(f: &mut Func, ndef: &[u32]) {
++/// `ndef` counts the definitions in the blocks `reach` marks, and the single definitions this
++/// reads are taken from those blocks only: an unreachable block (an arm if-conversion left behind)
++/// may still define a vreg whose one counted definition is elsewhere (`Sel(m, c, -1, 0)` live, the
++/// dead arm's `Iconst(m, 0)`), and its constant is no fact of the vreg.
++pub fn vx_peep(f: &mut Func, ndef: &[u32], reach: &[bool]) {
+     let nv = f.vregs.len();
+     let masks = vector_byte_masks(f);
+     let mut zero = vec![false; nv];
+@@ -748,7 +752,10 @@ pub fn vx_peep(f: &mut Func, ndef: &[u32]) {
+     let mut ik: Vec<Option<i64>> = vec![None; nv];
+     // single-def bit patterns of a single-def f32 (`x.to_bits()`, zero-extended): the float
+     let mut f32_bits: Vec<Option<VReg>> = vec![None; nv];
+-    for b in &f.blocks {
++    for (bi, b) in f.blocks.iter().enumerate() {
++        if !reach[bi] {
++            continue;
++        }
+         for i in &b.insts {
+             match *i {
+                 Inst::Conv(Conv::FToBits(false), d, x) if ndef[d.0 as usize] == 1 && ndef[x.0 as usize] == 1 => f32_bits[d.0 as usize] = Some(x),
+@@ -1197,7 +1204,7 @@ pub fn simplify(options: &relax_session::Options, f: &mut Func, ro: Option<RoRea
+             }
+         }
+         if has_vx {
+-            vx_peep(f, &ndef);
++            vx_peep(f, &ndef, &reach);
+         }
+         let single = |v: VReg, ndef: &Vec<u32>| ndef[v.0 as usize] == 1;
+         // known constants and copy aliases of single-def vregs
 diff --git a/libs/relax/backend/src/rir.rs b/libs/relax/backend/src/rir.rs
 index 56b5417a..1a3b2cef 100644
 --- a/libs/relax/backend/src/rir.rs
@@ -141,6 +179,58 @@ index 56b5417a..1a3b2cef 100644
      fn addr(&self, kind: usize, id: u32) -> u64 {
          let (seg, ix) = Self::locate(id);
          self.bases[kind][seg].load(std::sync::atomic::Ordering::Acquire) + ix as u64 * self.stride[kind]
+diff --git a/libs/relax/backend/tests/vx_peep_unreachable_defs.rs b/libs/relax/backend/tests/vx_peep_unreachable_defs.rs
+new file mode 100644
+index 00000000..86bc3488
+--- /dev/null
++++ b/libs/relax/backend/tests/vx_peep_unreachable_defs.rs
+@@ -0,0 +1,46 @@
++//! The vector peepholes (`vx_peep`) know a vreg's constant only from a definition the definition
++//! counts saw: simplify counts the reachable blocks' definitions, so an unreachable block's
++//! `Iconst` of a vreg is no constant of it. If-conversion leaves an arm behind, unreachable, that
++//! still defines the select's vreg (`if c { u32::MAX } else { 0 }`): the splat of the select was
++//! folded to the dead arm's constant, `VConst 0`, and rerail's generated sort compared no columns.
++use relax_backend::passes;
++use relax_backend::rir::*;
++
++#[test]
++fn a_splat_of_a_select_is_not_the_constant_a_dead_block_assigns() {
++    let mut f = Func::new("vx_peep_unreachable_defs".into(), 0);
++    let (src, dst) = (f.vreg(Cls::I), f.vreg(Cls::I));
++    f.params = vec![src, dst];
++    let b0 = f.block();
++    let dead = f.block();
++    let (a, b, c, ones, zero, m) = (f.vreg(Cls::I), f.vreg(Cls::I), f.vreg(Cls::I), f.vreg(Cls::I), f.vreg(Cls::I), f.vreg(Cls::I));
++    let v = f.vreg(Cls::V128);
++    let live = vec![
++        Inst::Load(Mem::Int(4, false), a, src, 0),
++        Inst::Load(Mem::Int(4, false), b, src, 4),
++        Inst::ICmp(Cond::Lt, false, c, a, b),
++        Inst::Iconst(ones, 4294967295),
++        Inst::Iconst(zero, 0),
++        Inst::Sel(m, c, ones, zero),
++        Inst::VX(VX::Splat(VW::S), v, m, m),
++        Inst::VStore(dst, 0, v),
++    ];
++    f.blocks[b0 as usize].pos = vec![0; live.len()];
++    f.blocks[b0 as usize].insts = live;
++    f.blocks[b0 as usize].term = Term::Ret(vec![]);
++    // the arm an earlier if-conversion left: no predecessor, still a definition of m
++    f.blocks[dead as usize].insts = vec![Inst::Iconst(m, 0)];
++    f.blocks[dead as usize].pos = vec![0];
++    f.blocks[dead as usize].term = Term::Ret(vec![]);
++    passes::simplify(&relax_session::Options::default(), &mut f, None, true, true);
++    let stored = f.blocks[b0 as usize].insts.iter().find_map(|i| match *i {
++        Inst::VStore(_, _, x) => Some(x),
++        _ => None,
++    });
++    let stored = stored.expect("the store stays");
++    for i in &f.blocks[b0 as usize].insts {
++        if let Inst::VConst(d, k) = *i {
++            assert!(d != stored, "the stored vector became the constant {k:#x}: a dead block's definition was taken for the select's");
++        }
++    }
++}
 diff --git a/libs/relax/base/src/cfg.rs b/libs/relax/base/src/cfg.rs
 index 695fd45e..a07f3ade 100644
 --- a/libs/relax/base/src/cfg.rs

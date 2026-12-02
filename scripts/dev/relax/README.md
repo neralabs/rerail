@@ -396,6 +396,23 @@ the run; each switch between worktrees whose inputs differ reruns those scripts 
 
 Test: `a_script_run_stands_only_while_this_checkouts_inputs_read_the_same` (native.rs).
 
+### 25. The vector peepholes take no constant from an unreachable block
+
+On 2026-12-02 the CPU device's `order` kernel (the generated Rust in `rerail_ukl_rust::delta`)
+returned its ids in id order under Relax, and sorted under cargo. `by_cols` starts its column loop
+with `splat(if x3 < a0 { u32::MAX } else { 0 })`. The optimizer folded that splat to `VConst 0`, so
+the loop compared no columns and every comparison fell to the id tie-break.
+
+If-conversion turns the `if` into a `Sel` and leaves the two arms behind as unreachable blocks,
+and those blocks still assign the select's vreg (`Iconst m, -1`, `Iconst m, 0`). `simplify` counts
+definitions over reachable blocks only, so `m` had one. `vx_peep` collected its single-definition
+constants from every block and took the dead arm's 0 for `m`. It now reads reachable blocks only,
+as the counts do. The fold is in the main optimizing tier, so turning off the O3 tier did not
+reliably hide it: a run passed only while the kernel still ran baseline code.
+
+Test: `a_splat_of_a_select_is_not_the_constant_a_dead_block_assigns`
+(backend/tests/vx_peep_unreachable_defs.rs).
+
 ## Sharing between worktrees
 
 Relax keys a run's stores by the workspace's absolute paths. Under `RELAX_SHARE=rerail` every
