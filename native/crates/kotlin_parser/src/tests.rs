@@ -1862,7 +1862,11 @@ fn corpus() {
         }
         // The parser as Rust: the lean parser's tape, or refused.
         match aot_text(&text) {
-            Ok(t) if t == want => aot.0 += 1,
+            Ok(t) if t == want && aot_bytes_are_the_lean(&text) => aot.0 += 1,
+            Ok(t) if t == want => {
+                aot.2 += 1;
+                eprintln!("the parser as Rust's tape's bytes differ, its text the same: {}", p.display());
+            }
             Ok(t) => {
                 aot.2 += 1;
                 // Where: the first line that differs, with the lines before it.
