@@ -131,6 +131,9 @@ pub(super) struct Reader {
     /// Its head's terms, as columns of the row or constants, when its rest is all row tests: then nothing is run for
     /// it, and a row that passes them is its row.
     direct: Option<Vec<Result<usize, i64>>>,
+    /// Each head column's walk-row column, where the head takes it as it is (`None`: made by its rest, or a
+    /// constant): the walk rows' order carried to its rows (`note_mapped`).
+    from: Vec<Option<usize>>,
 }
 
 /// One recursive probe of a keyed closure: its rest as a join to the new value `z`, run with every column's slot
@@ -410,7 +413,8 @@ pub(super) fn recognize(c: &Component) -> Option<Closure> {
             }).collect::<Option<Vec<_>>>()).flatten();
             // A head the row's columns do not make keeps its rest (its tests too): it is run.
             let (left, need) = if left.is_empty() && direct.is_none() { (decoded(j, rest), Vec::new()) } else { (left, need) };
-            Reader { head, rest: rest_join_to(left, j.out.to_vec(), j.nslots, &slots, &cells), slots, need, direct }
+            let from = j.out.iter().map(|t| match *t { Term::Slot(x) => slots.iter().position(|&y| y == x), _ => None }).collect();
+            Reader { head, rest: rest_join_to(left, j.out.to_vec(), j.nslots, &slots, &cells), slots, need, direct, from }
         })
         .collect();
     let all: Vec<usize> = (0..k).collect();
@@ -573,11 +577,17 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
     }
     let k = store.rels[wi].k;
     let mut frontier: Vector<i64> = Vector::new();
+    // Each frontier row's id in the walking relation, while its rows are written there by one walk (the order carried
+    // from them, `note_from`); a scratch climb's are not.
+    let mut ids: Vec<u32> = Vec::new();
+    let carry = !cl.inner && cl.keyed.len() == 1;
+    let tracked = !cl.inner;
     {
         let rel = &store.rels[wi];
         for id in 0..rel.n {
             if !rel.dead(id as u32) {
                 frontier.extend_from_slice(&rel.row(id));
+                ids.push(id as u32);
             }
         }
     }
@@ -596,10 +606,14 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
     });
     let (mut rows, mut depths) = (0usize, 0usize);
     let mut made: Vector<i64> = Vector::new();
+    // Each made row's frontier row.
+    let mut made_from: Vec<u32> = Vec::new();
     let all: Vector<usize> = (0..k).collect();
     // Each shared test's answer for each row of the depth: 0 not asked yet, 1 holds, 2 does not.
     let mut answers: Vec<Vector<u8>> = (0..cl.tests.len()).map(|_| Vector::new()).collect();
     let mut ends: Vector<i64> = Vector::new();
+    // Each end's frontier row.
+    let mut ends_from: Vec<u32> = Vec::new();
     // A test asked as the index's probe alone (the spike, decision 0561); `RERAIL_DIRECT_TESTS=off` asks it as a join.
     let direct = std::env::var("RERAIL_DIRECT_TESTS").map_or(true, |v| v != "off");
     let asked: Vec<std::cell::RefCell<super::cands::Asked>> = cl.tests.iter().map(|_| Default::default()).collect();
@@ -609,6 +623,7 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
     while !frontier.is_empty() {
         depths += 1;
         made.clear();
+        made_from.clear();
         let n = frontier.len() / k;
         for a in &mut answers {
             a.clear();
@@ -672,19 +687,24 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
             let alive = passing(&rd.need, &mut answers, store, syms)?;
             drop(tests_h);
             ends.clear();
+            ends_from.clear();
+            let hk = store.rels[rd.head].k;
             match &rd.direct {
                 Some(terms) => {
                     for &i in alive.iter() {
                         let row = &frontier[i as usize * k..(i as usize + 1) * k];
                         ends.extend(terms.iter().map(|t| match *t { Ok(c) => row[c], Err(v) => v }));
+                        ends_from.push(i);
                     }
                 }
                 None => {
                     let mut i = 0;
                     let got = &mut ends;
+                    let got_from = &mut ends_from;
                     run_join_each_row(&rd.rest, store, syms, &rd.slots, &mut |out: &mut Vector<i64>, vals: &mut [i64]| {
                         if i > 0 {
                             got.extend_from_slice(out);
+                            got_from.extend(std::iter::repeat_n(alive[i - 1], out.len() / hk.max(1)));
                         }
                         if i == alive.len() {
                             return false;
@@ -698,10 +718,22 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
                 }
             }
             let _push_h = prof::host("closure", "keyed: the readers' rows pushed");
-            let rel = &mut store.rels[rd.head];
-            let hk = rel.k;
-            for row in ends.chunks(hk) {
-                rows += rel.push(row) as usize;
+            let lo = store.rels[rd.head].n as u32;
+            let mut from: Vec<u32> = Vec::new();
+            {
+                let rel = &mut store.rels[rd.head];
+                for (row, &f) in ends.chunks(hk.max(1)).zip(&ends_from) {
+                    if rel.push(row) {
+                        rows += 1;
+                        if tracked {
+                            from.push(ids[f as usize]);
+                        }
+                    }
+                }
+            }
+            if tracked && rd.head != wi && let (Some(&a), Some(&b)) = (from.first(), from.last()) {
+                let ranges = store.rels[wi].sorted.ranges(a, b + 1);
+                note_mapped(&mut store.rels[rd.head], &ranges, lo, &from, |c| rd.from.iter().position(|&x| x == Some(c)));
             }
         }
         drop(ends_h);
@@ -716,6 +748,7 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
                         let at = made.len();
                         made.extend_from_slice(row);
                         made[at + cl.col] = z;
+                        made_from.push(r as u32);
                     }
                 }
                 if i == alive.len() {
@@ -738,12 +771,23 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
             }
         } else {
             let rel = &mut store.rels[wi];
-            for row in made.chunks(k) {
+            let lo = rel.n as u32;
+            let mut from: Vec<u32> = Vec::new();
+            let mut next: Vec<u32> = Vec::new();
+            for (row, &f) in made.chunks(k).zip(&made_from) {
                 if rel.push(row) {
                     frontier.extend_from_slice(row);
                     rows += 1;
+                    if carry {
+                        from.push(ids[f as usize]);
+                    }
+                    next.push(rel.n as u32 - 1);
                 }
             }
+            if carry {
+                note_from(rel, lo, &from, cl.col);
+            }
+            ids = next;
         }
     }
     if let Some((_, all)) = &scratch {
@@ -971,6 +1015,8 @@ pub(super) fn finish(cl: &Closure, p: Prepared, outs: Vec<Output>, store: &mut S
     let mut into = Vector::new();
     // Each row pushed once (the relation's push is its set check): no buffer of fresh rows to hash first.
     let mut rows = 0;
+    // Each made row's seed: the seeds' order carried to them (`note_from`).
+    let mut from: Vec<u32> = Vec::new();
     for id in 0..seeds {
         if rel.dead(id as u32) {
             continue;
@@ -980,12 +1026,41 @@ pub(super) fn finish(cl: &Closure, p: Prepared, outs: Vec<Output>, store: &mut S
         reach(*p.index.get(&row[cl.col]).expect("a seed's node"), &mut into);
         for &z in &into {
             row[cl.col] = p.nodes[z as usize];
-            rows += rel.push(&row) as usize;
+            if rel.push(&row) {
+                rows += 1;
+                from.push(id as u32);
+            }
         }
     }
+    note_from(rel, seeds as u32, &from, cl.col);
     prof::count("closure", "rows made", rows as u64);
     let how: Vec<&str> = [(dense, "bit rows"), (chain, "chains"), (host, "host walks past the limits")].iter().filter(|w| w.0).map(|w| w.1).collect();
     Some(Ran { nodes: n, rows, how: if how.is_empty() { "chains".into() } else { how.join(" and ") } })
+}
+
+/// Notes the order of rows `lo..lo + from.len()` a closure made, row `lo + i` from row `from[i]` (ascending) with its
+/// walking column `col` made anew (AD-005): a run of read rows in order on `c` makes rows in order on `c`'s
+/// columns before `col` (`arrives::carried_but`), the rows from one read row lying together. Nothing is sorted or
+/// scanned to find it; debug builds check each run noted (`Sorted::note`).
+fn note_from(rel: &mut super::Rel, lo: u32, from: &[u32], col: usize) {
+    let (Some(&first), Some(&last)) = (from.first(), from.last()) else { return };
+    let ranges = rel.sorted.ranges(first, last + 1);
+    note_mapped(rel, &ranges, lo, from, |c| (c != col).then_some(c));
+}
+
+/// Notes the order of rows `lo..lo + from.len()` of `rel`, row `lo + i` made from read row `from[i]` (ascending), the
+/// read rows lying in `ranges` (`Sorted::ranges`), read column `c` becoming `rel`'s column `to(c)`
+/// (`arrives::carried`). The rows from one read row lie together, so each range of read rows makes a range of rows.
+pub(super) fn note_mapped(rel: &mut super::Rel, ranges: &[(u32, u32, Vec<usize>)], lo: u32, from: &[u32], to: impl Fn(usize) -> Option<usize>) {
+    debug_assert!(from.windows(2).all(|w| w[0] <= w[1]), "{}: made rows' sources out of order", rel.table);
+    for (a, b, c) in ranges {
+        let cols = crate::code_rule_dsl::logic::plan::arrives::carried(c, &to);
+        let (i, j) = (from.partition_point(|x| x < a), from.partition_point(|x| x < b));
+        if !cols.is_empty() && i < j {
+            let cols: Vector<usize> = cols.into_iter().collect();
+            rel.sorted.note(&rel.data, rel.k, &cols, lo + i as u32, lo + j as u32);
+        }
+    }
 }
 
 /// The closure's rows with their levels: from each seed row, a search along `adj` gives each node its distance, and a
@@ -1025,6 +1100,7 @@ fn by_distance(cl: &Closure, rel: &mut super::Rel, index: &BlockHash<i64, u32>, 
     // The rows made, `k` values each, a set over them (`RowSet`), and each one's least level.
     let mut made: Vector<i64> = Vector::new();
     let mut levels: Vector<u32> = Vector::new();
+    let mut seed_of: Vec<u32> = Vec::new();
     let mut set = super::keys::RowSet::default();
     let mut row: Vector<i64> = rerail_blocks::vector![0i64; k];
     for id in 0..seeds {
@@ -1052,17 +1128,22 @@ fn by_distance(cl: &Closure, rel: &mut super::Rel, index: &BlockHash<i64, u32>, 
                     // copy: derived: a head row the closure makes, written once into its relation.
                     made.extend_from_slice(&row);
                     levels.push(level);
+                    seed_of.push(id as u32);
                     set.insert(&made, k, (levels.len() - 1) as u32);
                 }
             }
         }
     }
     let mut rows = 0;
+    let lo = rel.n as u32;
+    let mut from: Vec<u32> = Vec::new();
     for (i, level) in levels.iter().enumerate() {
         if rel.push(&made[i * k..(i + 1) * k]) {
             *rel.level.last_mut().expect("a level pushed") = *level;
             rows += 1;
+            from.push(seed_of[i]);
         }
     }
+    note_from(rel, lo, &from, cl.col);
     Ran { nodes: nodes.len(), rows, how: "levels by distance".into() }
 }
