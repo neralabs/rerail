@@ -178,21 +178,32 @@ fn kept_lab() {
 fn kept_lab_sort() {
     let n: usize = std::env::var("KEPT_LAB_N").ok().and_then(|v| v.parse().ok()).unwrap_or(600_000);
     let mut z = 0x5151_7777u64;
-    let src: Vec<u64> = (0..n).map(|_| xorshift(&mut z) % 200_000).collect();
+    // Random keys under 2^18, and nearly sorted ones (ascending runs of about 40, as idc_db28n's kept sorts' keys lie).
+    let random: Vec<u64> = (0..n).map(|_| xorshift(&mut z) % 200_000).collect();
+    let mut near: Vec<u64> = Vec::with_capacity(n);
+    while near.len() < n {
+        let (start, len) = (xorshift(&mut z) % 200_000, 1 + xorshift(&mut z) % 80);
+        near.extend((0..len).map(|j| (start + j * 2).min(262_143)).take(n - near.len()));
+    }
     let other: Vec<i64> = (0..n).map(|i| ((i as u64 * 2_654_435_761) % 1_000_000) as i64).collect();
-    let ns = 1e9 / rate();
-    for _ in 0..3 {
-        let (mut keys, mut ids): (Vec<u64>, Vec<u32>) = (src.clone(), (0..n as u32).collect());
-        let (mut tk, mut ti) = (vec![0u64; n], vec![0u32; n]);
-        let t0 = ticks();
-        crate::sort::radix_pairs(&mut keys, &mut ids, 18, &mut tk, &mut ti);
-        let t1 = ticks();
-        let mut out = vec![0i64; n];
-        for (o, &id) in out.iter_mut().zip(&ids) {
-            *o = other[id as usize];
+    for (shape, src) in [("random", &random), ("near", &near)] {
+        for _ in 0..3 {
+            let (mut keys, mut ids): (Vec<u64>, Vec<u32>) = (src.clone(), (0..n as u32).collect());
+            let (mut tk, mut ti) = (vec![0u64; n], vec![0u32; n]);
+            let (c0, t0) = (proc_counts(), ticks());
+            crate::sort::radix_pairs(&mut keys, &mut ids, 18, &mut tk, &mut ti);
+            let (c1, t1) = (proc_counts(), ticks());
+            assert!(keys.windows(2).all(|w| w[0] <= w[1]), "sorted");
+            let mut out = vec![0i64; n];
+            for (o, &id) in out.iter_mut().zip(&ids) {
+                *o = other[id as usize];
+            }
+            let c2 = proc_counts();
+            let per = |a: [u64; 2], b: [u64; 2]| ((b[0] - a[0]) as f64 / n as f64, (b[1] - a[1]) as f64 / n as f64);
+            let ((rc, ri), (gc, gi)) = (per(c0, c1), per(c1, c2));
+            let rns = (t1 - t0) as f64 * 1e9 / rate() / n as f64;
+            eprintln!("kept_lab_sort {shape}: radix {rns:.2} ns a key, {rc:.1} cycles {ri:.1} instructions a key, gather {gc:.1} cycles {gi:.1} instructions a value ({})", out[n / 2]);
         }
-        let t2 = ticks();
-        eprintln!("kept_lab_sort: radix {:.1} ns a key, gather {:.1} ns a value ({})", (t1 - t0) as f64 * ns / n as f64, (t2 - t1) as f64 * ns / n as f64, out[n / 2]);
     }
 }
 

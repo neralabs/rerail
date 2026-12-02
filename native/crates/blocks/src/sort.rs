@@ -49,21 +49,25 @@ pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64],
         }
         return;
     }
-    // Every pass's counts in one read of the keys (on the stack: 48 KB at most), only the passes' own set.
-    let mut all = [const { core::mem::MaybeUninit::<[u32; BUCKETS]>::uninit() }; 64usize.div_ceil(DIGIT as usize)];
-    for c in &mut all[..passes] {
-        c.write([0u32; BUCKETS]);
-    }
-    // SAFETY: the first `passes` arrays were written just now.
-    let counts = unsafe { &mut *(core::ptr::from_mut(&mut all[..passes]) as *mut [[u32; BUCKETS]]) };
+    // The passes' bits shared evenly (18 bits: two passes of 9, not 11 and 7): as many passes, but a pass scatters
+    // its keys and ids to as few buckets as they allow, each bucket's next line kept in cache.
+    let digit = bits.div_ceil(passes as u32);
+    let buckets = 1usize << digit;
+    // Every pass's counts in one read of the keys (on the stack: 48 KB at most), pass `p`'s at `[p * buckets..]`,
+    // only the passes' own set.
+    let mut all = [const { core::mem::MaybeUninit::<u32>::uninit() }; BUCKETS * 64usize.div_ceil(DIGIT as usize)];
+    let used = &mut all[..passes * buckets];
+    used.fill(core::mem::MaybeUninit::new(0));
+    // SAFETY: every count of `used` was set just now.
+    let counts = unsafe { &mut *(core::ptr::from_mut(used) as *mut [u32]) };
     for &k in keys.iter() {
-        for (p, c) in counts.iter_mut().enumerate() {
-            c[((k >> (p as u32 * DIGIT)) as usize) & (BUCKETS - 1)] += 1;
+        for p in 0..passes {
+            counts[p * buckets + (((k >> (p as u32 * digit)) as usize) & (buckets - 1))] += 1;
         }
     }
     let (mut sk, mut si, mut dk, mut di) = (&mut keys[..], &mut ids[..], &mut tk[..n], &mut ti[..n]);
     let mut swapped = false;
-    for (p, c) in counts.iter_mut().enumerate() {
+    for (p, c) in counts.chunks_exact_mut(buckets).enumerate() {
         // A pass whose digit is the same for every key moves nothing.
         if c.iter().any(|&x| x as usize == n) {
             continue;
@@ -74,9 +78,9 @@ pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64],
             *x = at;
             at += here;
         }
-        let shift = p as u32 * DIGIT;
+        let shift = p as u32 * digit;
         for (&k, &id) in sk.iter().zip(si.iter()) {
-            let b = ((k >> shift) as usize) & (BUCKETS - 1);
+            let b = ((k >> shift) as usize) & (buckets - 1);
             let to = c[b] as usize;
             c[b] += 1;
             dk[to] = k;
@@ -186,7 +190,9 @@ mod tests {
                     x ^= x << 13;
                     x ^= x >> 7;
                     x ^= x << 17;
-                    x & mask & !0xF | (x & 3)
+                    // Many repeats (the low bits few), the key within its `bits` (the sort's: "by their low
+                    // `bits` bits").
+                    (x & mask & !0xF | (x & 3)) & mask
                 })
                 .collect();
             let mut ids: Vec<u32> = (0..keys.len() as u32).collect();
