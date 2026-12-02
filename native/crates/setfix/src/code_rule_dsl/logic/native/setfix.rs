@@ -6771,44 +6771,13 @@ impl View {
             let i = cols.iter().position(|&k| self.src.kept_to_doc(self.cols[k]))?;
             Some((j, i))
         });
-        let columns = kept.is_none() && cols.len() >= 2 && self.eqs.is_empty() && self.src.looks_up_columns();
-        let batched = !columns && {
-            // (document or 0, looked-up value, key): sorted, so a document's and a value's keys lie together.
-            scratch.clear();
-            let by = kept.map_or(lead, |(_, i)| i);
-            scratch.extend((0..n).map(|d| (kept.map_or(0, |(j, _)| kv[j * CHUNK + d]), kv[by * CHUNK + d], d as u16)));
-            scratch.sort_unstable();
-            let col = self.cols[cols[by]];
-            let (mut values, mut starts): (Vec<i64>, Vec<u32>) = (Vec::new(), Vec::new());
-            let mut at = 0;
-            let mut ok = true;
-            while ok && at < scratch.len() {
-                let doc = scratch[at].0;
-                let end = at + scratch[at..].partition_point(|x| x.0 == doc);
-                let group = &scratch[at..end];
-                values.clear();
-                starts.clear();
-                for (t, x) in group.iter().enumerate() {
-                    if values.last() != Some(&x.1) {
-                        values.push(x.1);
-                        starts.push(t as u32);
-                    }
-                }
-                starts.push(group.len() as u32);
-                let mut give = |i: usize, r: usize| {
-                    for x in &group[starts[i] as usize..starts[i + 1] as usize] {
-                        out.push((x.2, r as u32));
-                    }
-                };
-                ok = match kept {
-                    Some(_) => self.src.lookup_in_each(col, &values, doc, &mut give),
-                    None if !self.eqs.is_empty() => self.src.lookup_eq_each(col, &values, &self.eqs, &mut give),
-                    None => self.src.lookup_each_of(col, &values, &mut give),
-                };
-                at = end;
-            }
-            ok
-        };
+        let columns = cols.len() >= 2 && self.eqs.is_empty() && self.src.looks_up_columns();
+        // A batch the source refuses (a layered relation with values admitted has no document-kept or filtered
+        // lookup) is `each_one`'s: the lead column's lookup, its filters checked on the rows, still a batch.
+        let batched = (!columns || kept.is_some()) && (self.batch_of(cols, kv, n, lead, kept, false, out, scratch) || {
+            out.truncate(base);
+            (kept.is_some() || !self.eqs.is_empty()) && !columns && self.batch_of(cols, kv, n, lead, None, true, out, scratch)
+        });
         if !batched {
             // Each distinct key as `each_keyed` looks it up, its rows given to every key equal to it.
             out.truncate(base);
@@ -6838,6 +6807,56 @@ impl View {
         }
         // Key by key, each key's rows in the source's order.
         out[base..].sort_by_key(|x| x.0);
+        true
+    }
+    /// `keyed_batch`'s batch: the keys sorted by (document, looked-up value), each document's distinct values looked
+    /// up in one call of the source: kept to the document (`kept`), filtered by the source (`eqs`), or by the lead
+    /// column alone, the filters checked on each row (`plain`, `each_one`'s fallback). False where the source refuses.
+    #[allow(clippy::too_many_arguments)]
+    fn batch_of(&self, cols: &[usize], kv: &[i64], n: usize, lead: usize, kept: Option<(usize, usize)>, plain: bool, out: &mut Vec<(u16, u32)>, scratch: &mut Vec<(i64, i64, u16)>) -> bool {
+        const CHUNK: usize = rerail_join_classes::chunk::CHUNK;
+        // (document or 0, looked-up value, key): sorted, so a document's and a value's keys lie together.
+        scratch.clear();
+        let by = kept.map_or(lead, |(_, i)| i);
+        scratch.extend((0..n).map(|d| (kept.map_or(0, |(j, _)| kv[j * CHUNK + d]), kv[by * CHUNK + d], d as u16)));
+        scratch.sort_unstable();
+        let col = self.cols[cols[by]];
+        let (mut values, mut starts): (Vec<i64>, Vec<u32>) = (Vec::new(), Vec::new());
+        let eqs = &self.eqs;
+        let mut at = 0;
+        while at < scratch.len() {
+            let doc = scratch[at].0;
+            let end = at + scratch[at..].partition_point(|x| x.0 == doc);
+            let group = &scratch[at..end];
+            values.clear();
+            starts.clear();
+            for (t, x) in group.iter().enumerate() {
+                if values.last() != Some(&x.1) {
+                    values.push(x.1);
+                    starts.push(t as u32);
+                }
+            }
+            starts.push(group.len() as u32);
+            let mut give = |i: usize, r: usize| {
+                for x in &group[starts[i] as usize..starts[i + 1] as usize] {
+                    out.push((x.2, r as u32));
+                }
+            };
+            let ok = match kept {
+                Some(_) => self.src.lookup_in_each(col, &values, doc, &mut give),
+                None if !eqs.is_empty() && !plain => self.src.lookup_eq_each(col, &values, eqs, &mut give),
+                None if !eqs.is_empty() => self.src.lookup_each_of(col, &values, &mut |i, r| {
+                    if eqs.iter().all(|&(c, v)| self.src.value(r, c) == v) {
+                        give(i, r)
+                    }
+                }),
+                None => self.src.lookup_each_of(col, &values, &mut give),
+            };
+            if !ok {
+                return false;
+            }
+            at = end;
+        }
         true
     }
     /// The rows of a probe binding several key columns, where the source keeps it to the rows they name together

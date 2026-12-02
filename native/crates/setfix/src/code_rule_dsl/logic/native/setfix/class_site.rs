@@ -1086,6 +1086,29 @@ impl Ordered<'_> {
                 let read = v.src.read_own_batch(*col, &nodes[..n], reads, &mut out, &mut found[..n], &mut cursor.borrow_mut());
                 debug_assert!(read, "a node read's source reads batches (checked when it was chosen)");
                 super::kinds::count_for_tests(n);
+                // The keys the read left to a probe (`found` 2: a part's row, an axis not solved for the batch), looked
+                // up together (`View::keyed_batch`: each key's rows as `each_keyed` gives them), not a probe a key.
+                let (looked, sorted) = &mut *self.batch.borrow_mut();
+                looked.clear();
+                let far = found[..n].iter().filter(|&&f| f == 2).count();
+                if far > 0 {
+                    let mut fkv = vec![0i64; nkeys * CHUNK];
+                    for (i, j) in (0..n).filter(|&j| found[j] == 2).enumerate() {
+                        for q in 0..nkeys {
+                            fkv[q * CHUNK + i] = kv[q * CHUNK + j];
+                        }
+                    }
+                    v.keyed_batch(cols, &fkv, far, *lead, looked, sorted);
+                }
+                // The next far key's place, and its first row in `looked`.
+                let (mut fi, mut fp) = (0u16, 0usize);
+                let mut far_rows = |each: &mut dyn FnMut(u32)| {
+                    while fp < looked.len() && looked[fp].0 == fi {
+                        each(looked[fp].1);
+                        fp += 1;
+                    }
+                    fi += 1;
+                };
                 let mut key = [0i64; MAX_KEY];
                 if let Some(rows) = rows {
                     // A read that binds: each holding row's view columns into the batch, its place there.
@@ -1118,7 +1141,7 @@ impl Ordered<'_> {
                                 }
                                 let key = &key[..nkeys];
                                 let at = (rows.len() / w) as u32;
-                                v.each_keyed(cols, key, *lead, &mut |r| {
+                                far_rows(&mut |r| {
                                     let val = |c: usize| v.src.value(r as usize, v.cols[c]);
                                     if cols.iter().zip(key).all(|(&c, &x)| val(c) == x) {
                                         rows.extend((0..w).map(val));
@@ -1143,7 +1166,7 @@ impl Ordered<'_> {
                             }
                             let key = &key[..nkeys];
                             let mut hit = false;
-                            v.each_keyed(cols, key, *lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &x)| self.data.get(r, c) == x));
+                            far_rows(&mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &x)| self.data.get(r, c) == x));
                             hit
                         }
                     };
