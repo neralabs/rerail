@@ -9,7 +9,9 @@
 //! run's record's.
 //!
 //! Within a chunk, each stratum reads and writes records of its own (decision 0742 §2): the chunk's as it began, with
-//! the writes of the strata it reads from, filed in their order (`Snapshot::with`), and its own.
+//! the writes of the strata it reads from, filed in their order (`Snapshot::with`), and its own. A reader is handed
+//! these as layers, in their order (`read`): composed into one record for each stratum, the run's record as filed was
+//! copied once per stratum and per layer over it (6.1 s of the 50-file data layer's 64 s of threads).
 
 use std::any::{Any, TypeId};
 use std::sync::Arc;
@@ -19,7 +21,8 @@ pub trait Filed: Clone + Default + Send + Sync + 'static {
     fn absorb(&mut self, later: &Self);
 }
 
-type Records = rustc_hash::FxHashMap<TypeId, Arc<dyn Record>>;
+/// Each record as a snapshot reads it: its layers, in their order (the run's as filed, then each later layer's writes).
+type Records = rustc_hash::FxHashMap<TypeId, Vec<Arc<dyn Record>>>;
 
 /// The run's records as filed (a run's own value, `local`): written in place; a chunk's begin reads a copy.
 #[derive(Default)]
@@ -58,21 +61,19 @@ impl<T: Filed> Record for T {
 pub struct Snapshot(Arc<Records>);
 
 pub fn snapshot() -> Snapshot {
-    Snapshot(Arc::new(crate::local::<Run>().0.lock().iter().map(|(k, r)| (*k, Arc::from(r.boxed()))).collect()))
+    Snapshot(Arc::new(crate::local::<Run>().0.lock().iter().map(|(k, r)| (*k, vec![Arc::from(r.boxed())])).collect()))
 }
 
 impl Snapshot {
     /// These records with `layers`' writes filed over them, in order (decision 0742 §2: a stratum's, from its
-    /// chunk's as it began and the writes of the strata it reads from). The records no layer wrote are shared.
+    /// chunk's as it began and the writes of the strata it reads from): each layer's writes a layer of its own, over
+    /// the records shared. With none written, the snapshot itself, shared.
     pub fn with(&self, layers: &[&ChunkFiled]) -> Snapshot {
         let mut records: Option<Records> = None;
         for layer in layers {
             let own = layer.own.lock();
             for (k, o) in own.iter() {
-                let records = records.get_or_insert_with(|| Records::clone(&self.0));
-                let mut r = records.get(k).map_or_else(|| o.empty(), |r| r.boxed());
-                r.absorb_record(&**o);
-                records.insert(*k, Arc::from(r));
+                records.get_or_insert_with(|| Records::clone(&self.0)).entry(*k).or_default().push(Arc::from(o.boxed()));
             }
         }
         records.map_or_else(|| self.clone(), |r| Snapshot(Arc::new(r)))
@@ -118,19 +119,24 @@ pub fn bind(chunk: &Arc<ChunkFiled>) -> crate::Bound {
     crate::bind(InChunk(Some(Arc::clone(chunk))))
 }
 
-/// `f` of record `T` as this thread reads it: the run's as filed (in a chunk, as when it began), and the chunk's own
-/// writes (`None` outside a chunk, or where it wrote none). `f` reads no other record (it runs under the record's lock).
-pub fn read<T: Filed, R>(f: impl FnOnce(Option<&T>, Option<&T>) -> R) -> R {
+/// `f` of record `T` as this thread reads it, as layers in their order: the run's as filed (in a chunk, as when it
+/// began; in a stratum, with the writes of the strata it reads from, each a layer), then the chunk's own writes. A
+/// record no layer holds is none. `f` reads no other record (it runs under the record's lock).
+pub fn read<T: Filed, R>(f: impl FnOnce(&[&T]) -> R) -> R {
+    fn of<T: Filed>(r: &dyn Record) -> &T {
+        r.as_any().downcast_ref::<T>().expect("a record's type is its key")
+    }
     crate::with_bound(|c: &InChunk| match &c.0 {
         Some(c) => {
-            let base = c.at.0.get(&TypeId::of::<T>()).and_then(|t| t.as_any().downcast_ref::<T>());
             let own = c.own.lock();
-            f(base, own.get(&TypeId::of::<T>()).and_then(|o| o.as_any().downcast_ref::<T>()))
+            let layers: Vec<&T> = c.at.0.get(&TypeId::of::<T>()).into_iter().flatten().map(|r| of::<T>(&**r)).chain(own.get(&TypeId::of::<T>()).map(|o| of::<T>(&**o))).collect();
+            f(&layers)
         }
         None => {
             let run = crate::local::<Run>();
             let run = run.0.lock();
-            f(run.get(&TypeId::of::<T>()).and_then(|t| t.as_any().downcast_ref::<T>()), None)
+            let layers: Vec<&T> = run.get(&TypeId::of::<T>()).map(|r| of::<T>(&**r)).into_iter().collect();
+            f(&layers)
         }
     })
 }
@@ -161,7 +167,7 @@ mod tests {
     }
 
     fn read_seen() -> Vec<u32> {
-        read(|base: Option<&Seen>, own: Option<&Seen>| base.into_iter().chain(own).flat_map(|s| s.0.iter().copied()).collect())
+        read(|layers: &[&Seen]| layers.iter().flat_map(|s| s.0.iter().copied()).collect())
     }
 
     /// Decision 0742 §2: a stratum's records are its chunk's as it began with the writes of the strata it reads from

@@ -87,7 +87,7 @@ impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Broken {
 /// Notes `rel`'s fact `fact` broken; whether it is the first of `rel` this chunk reads (or the run, outside one).
 pub fn note_broken(rel: &str, fact: String) -> bool {
     use rerail_prof::code_rule_dsl::logic::profile::filed;
-    if filed::read(|base: Option<&Broken>, own: Option<&Broken>| base.is_some_and(|b| b.0.contains_key(rel)) || own.is_some_and(|o| o.0.contains_key(rel))) {
+    if filed::read(|layers: &[&Broken]| layers.iter().any(|b| b.0.contains_key(rel))) {
         return false;
     }
     filed::write(|b: &mut Broken| {
@@ -101,16 +101,15 @@ pub fn note_broken(rel: &str, fact: String) -> bool {
 
 /// The relations whose facts the rows broke, as this chunk reads them (or the run, outside one).
 pub fn broken_relations() -> BTreeSet<String> {
-    rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Broken>, own: Option<&Broken>| {
-        base.into_iter().chain(own).flat_map(|b| b.0.keys().cloned()).collect()
-    })
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|layers: &[&Broken]| layers.iter().flat_map(|b| b.0.keys().cloned()).collect())
 }
 
 /// Each broken relation and its fact, as `broken_relations` reads them.
 pub fn broken_facts() -> BTreeMap<String, String> {
-    rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Broken>, own: Option<&Broken>| {
-        let mut m = base.map(|b| b.0.clone()).unwrap_or_default();
-        for (r, f) in own.into_iter().flat_map(|o| o.0.iter()) {
+    // A relation's first fact stays: the earliest layer's.
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|layers: &[&Broken]| {
+        let mut m = BTreeMap::new();
+        for (r, f) in layers.iter().flat_map(|b| b.0.iter()) {
             m.entry(r.clone()).or_insert_with(|| f.clone());
         }
         m

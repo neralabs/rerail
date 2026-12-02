@@ -11660,7 +11660,7 @@ mod ordered_tests {
                 self.0.extend(&later.0);
             }
         }
-        let read = || filed::read(|base: Option<&Probed>, own: Option<&Probed>| base.into_iter().chain(own).flat_map(|p| p.0.clone()).collect::<Vec<u32>>());
+        let read = || filed::read(|layers: &[&Probed]| layers.iter().flat_map(|p| p.0.clone()).collect::<Vec<u32>>());
         let _run = rerail_prof::code_rule_dsl::logic::profile::test_run();
         let _plans = KeepPlans::start();
         let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
