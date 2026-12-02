@@ -2973,7 +2973,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     scan.rel.bind.copy_from_slice(&vals);
                     // A view's rows read before are the last binding's (`Scanned::read`, by place): this binding's
                     // ids (`First::ids`) or window are others.
-                    scan.rel.read.get_mut().1.clear();
+                    // No place read (`u32::MAX`): its buffer kept, set over by the next read.
+                    scan.rel.read.get_mut().0 = u32::MAX;
                     if let Some(f) = &first {
                         // A probe's rows: a view's source's (`Ordered` reads them as they are); a test's first
                         // row alone.
