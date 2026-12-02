@@ -644,7 +644,8 @@ impl KeptW {
     /// `Column`, sorted on column 0 only, so a probe of it is a range (`Packed::leads`); `Rows`, sorted on every
     /// column, the first `MAX_KEY` recorded; or as given.
     pub fn put_cols(&mut self, meta: Meta, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
-        let spec = crate::relation::Spec { widths: vec![8; a], sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
+        // Packing reads no widths (`packed::prepare` takes the arity): nothing allocated a put.
+        let spec = crate::relation::Spec { widths: Vec::new(), sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         crate::scratch::with(|s| {
             let prepared = crate::packed::prepare(s, cols, n, a, &spec, levels, given, false);
             self.put(meta, &prepared)
@@ -655,7 +656,8 @@ impl KeptW {
     /// columns first.
     pub fn put_rows(&mut self, meta: Meta, rows: &dyn crate::packed::RowsIn, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
         let a = rows.arity();
-        let spec = crate::relation::Spec { widths: vec![8; a], sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
+        // Packing reads no widths (`packed::prepare` takes the arity): nothing allocated a put.
+        let spec = crate::relation::Spec { widths: Vec::new(), sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         let n = rows.n();
         crate::scratch::with(|s| {
             // A source that decodes a row whole (`RowsIn::decodes_whole`) decoded once, into the scratch.

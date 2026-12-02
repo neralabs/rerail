@@ -656,7 +656,8 @@ fn place_at(block: &Block, plan: &Plan, okey: &[u16]) -> *mut Packed {
     let cp: *mut PCol = block.alloc_t(plan.arity);
     let ip: *mut PIndex = block.alloc_t(plan.indexes.len().max(1));
     let n = plan.n;
-    let mut jobs: Vec<Job> = Vec::new();
+    let parts = plan.choices.iter().map(|c| c.parts.len()).sum::<usize>() + 3 * plan.indexes.len() + usize::from(plan.levels.is_some());
+    let mut jobs: Vec<Job> = Vec::with_capacity(parts);
     unsafe {
         (*p).arity = plan.arity as u32;
         (*p).n = n as u32;
@@ -787,58 +788,64 @@ pub fn ticks() -> u64 {
 }
 
 /// Whether `src`'s `n` rows are strictly increasing in `key`'s order: in canonical order, distinct.
-/// A chunk of each key column is read at a time (`Src::read`), the row before a chunk kept from the last.
-fn in_canonical_order(src: Src<'_>, n: usize, key: &[usize]) -> bool {
+/// A chunk of each key column is read at a time (`Src::read`) into the scratch, the row before a chunk kept from the
+/// last.
+fn in_canonical_order(s: &Scratch, src: Src<'_>, n: usize, key: &[usize]) -> bool {
     use crate::col::CHUNK;
-    let w = key.len();
-    let mut cols = vec![0i64; w * CHUNK];
-    let mut before: Option<Vec<i64>> = None;
+    let (w, ch) = (key.len(), n.min(CHUNK));
+    let cols: &mut [i64] = s.take(w * ch + w);
+    let (cols, before) = cols.split_at_mut(w * ch);
     let mut i = 0;
     while i < n {
         let k = (n - i).min(CHUNK);
         for (j, &c) in key.iter().enumerate() {
-            src.read(c, At::From(i), &mut cols[j * CHUNK..j * CHUNK + k]);
+            src.read(c, At::From(i), &mut cols[j * ch..j * ch + k]);
         }
-        let got = &cols;
+        let got = &*cols;
         for r in 0..k {
-            let row = |r: usize| (0..w).map(move |j| got[j * CHUNK + r]);
-            let ord = match (r, &before) {
-                (0, None) => None,
-                (0, Some(b)) => Some(b.iter().copied().cmp(row(0))),
+            let row = |r: usize| (0..w).map(move |j| got[j * ch + r]);
+            let ord = match (r, i) {
+                (0, 0) => None,
+                (0, _) => Some(before.iter().copied().cmp(row(0))),
                 _ => Some(row(r - 1).cmp(row(r))),
             };
             if ord.is_some_and(|o| o != std::cmp::Ordering::Less) {
                 return false;
             }
         }
-        before = Some((0..w).map(|j| cols[j * CHUNK + k - 1]).collect());
+        for (j, b) in before.iter_mut().enumerate() {
+            *b = cols[j * ch + k - 1];
+        }
         i += k;
     }
     true
 }
 
 /// For each of the rows `ids` names, in order, whether it equals the one before it in `key`'s columns: a chunk of
-/// each key column read at a time.
-fn repeats(src: Src<'_>, ids: &[u32], key: &[usize]) -> Vec<bool> {
+/// each key column read at a time, into the scratch.
+fn repeats(s: &Scratch, src: Src<'_>, ids: &[u32], key: &[usize]) -> Vec<bool> {
     use crate::col::CHUNK;
     let (n, w) = (ids.len(), key.len());
+    let ch = n.min(CHUNK);
     let mut out = vec![false; n];
-    let mut cols = vec![0i64; w * CHUNK];
-    let mut before: Option<Vec<i64>> = None;
+    let cols: &mut [i64] = s.take(w * ch + w);
+    let (cols, before) = cols.split_at_mut(w * ch);
     let mut i = 0;
     while i < n {
         let k = (n - i).min(CHUNK);
         for (j, &c) in key.iter().enumerate() {
-            src.read(c, At::Rows(&ids[i..i + k]), &mut cols[j * CHUNK..j * CHUNK + k]);
+            src.read(c, At::Rows(&ids[i..i + k]), &mut cols[j * ch..j * ch + k]);
         }
         for r in 0..k {
-            out[i + r] = match (r, &before) {
-                (0, None) => false,
-                (0, Some(b)) => (0..w).all(|j| b[j] == cols[j * CHUNK]),
-                _ => (0..w).all(|j| cols[j * CHUNK + r] == cols[j * CHUNK + r - 1]),
+            out[i + r] = match (r, i) {
+                (0, 0) => false,
+                (0, _) => (0..w).all(|j| before[j] == cols[j * ch]),
+                _ => (0..w).all(|j| cols[j * ch + r] == cols[j * ch + r - 1]),
             };
         }
-        before = Some((0..w).map(|j| cols[j * CHUNK + k - 1]).collect());
+        for (j, b) in before.iter_mut().enumerate() {
+            *b = cols[j * ch + k - 1];
+        }
         i += k;
     }
     out
@@ -913,7 +920,7 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
     let t0 = ticks();
     let key = canonical(spec, a);
     let as_given = given == Order::AsGiven;
-    let in_order = as_given || in_canonical_order(src, n, &key);
+    let in_order = as_given || in_canonical_order(s, src, n, &key);
     let mut t1 = ticks();
     let (order_ids, lv, m): (Option<&'s [u32]>, Option<&'s [i64]>, usize) = if in_order {
         let lv = levels.map(|l| {
@@ -936,7 +943,7 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
         // do not name rows.
         let same_rows = match keys {
             Some(_) => None,
-            None => Some(repeats(src, ids, &key)),
+            None => Some(repeats(s, src, ids, &key)),
         };
         let order: &mut [u32] = s.take(n);
         let mut m = 0;
