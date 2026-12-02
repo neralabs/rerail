@@ -13660,10 +13660,18 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         }
         // The first two steps' pairs from a level's batch: each left row binds the first atom's slots (its rows
         // passed its tests already), each right row is checked as the walk checks it and binds the second's.
+        //
+        // Counted as the walk of the same rows counts them (decision 0742 §3 item 9): every left row out of the
+        // first step and into the second, whether a pair holds it or not. Counted by the rows pairs held, a seed's
+        // line did less work when the level's batch had sent it than when it walked; whether the batch had is the
+        // threads' timing (its inputs held rows when its level was planned), and the line's work, its fanouts and
+        // its chunk's critical path differed from run to run. No cut ends a level's pairs early (`limit` is none).
         (None, Some(p), Some(Step::Atom { src: Src::In(r0, _), binds: b0, .. }), Some(Step::Atom { src: Src::In(r1, _), keys: k1, binds: b1, tests: t1, .. })) => {
             let (rows0, rows1) = (Rows::In(j.bound(r0)), Rows::In(j.bound(r1)));
-            let bump = |cx: &Ctx<'_, '_>, i: usize, o: usize| { let c = &cx.counts[i][o]; c.set(c.get() + 1); };
-            bump(&cx, 0, 0);
+            let add = |cx: &Ctx<'_, '_>, i: usize, o: usize, n: u64| { let c = &cx.counts[i][o]; c.set(c.get() + n); };
+            add(&cx, 0, 0, 1);
+            add(&cx, 0, 1, p.lids.len() as u64);
+            add(&cx, 1, 0, p.lids.len() as u64);
             let mut last = u32::MAX;
             for (li, rid) in p.pairs.iter() {
                 // At a cut the pairs after it are left: `at0` stays at the row it stopped at.
@@ -13675,8 +13683,6 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     for &(c, s) in b0 { slots[s] = row.at(c); }
                     cx.at0 = id0;
                     cx.seen0 = true;
-                    bump(&cx, 0, 1);
-                    bump(&cx, 1, 0);
                 }
                 if rows1.dead(rid) { continue; }
                 let row = rows1.row(rid);

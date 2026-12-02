@@ -92,10 +92,17 @@ differed widely. Each cause below let a chunk read something whose value depende
    52 raised was a race; where it did not, the line was flagged again after its re-plan, a write filed in one run
    and not the other. It reads the chunk's memo, as `next_due` beside it does.
 
-Still open, both rare: a line's `share` of its chunk's critical path is the critical path's by the strata's measured
-times, so in one of three runs a chunk filed its lines' shares about 3% apart (`critical` the same); and in one of
-six pairs of runs one or two chunks planned a different order for one rule (another rule each time), with every
-chunk's memo writes before them the same.
+9. **A seed run from its level's pairs counts its steps as its walk does.** A level's seed joins are sent as one
+   batch (decision 0100 §5) where their inputs held rows as the level was planned, which is the threads' timing; a
+   seed the batch sent runs from its pairs, and one it did not walks under its line's budget. The pairs' run counted
+   its first step's rows out as the lead rows a pair held, the walk every lead row that passed the atom:
+   `reach_edges_rr_dk`'s seed over `module_names_rr_dk` did 2,067 rows of work in one run and 6,777 in the next, the
+   same rows made. That moved its chunk's critical path (every line's `share`), its fanouts, and in some runs a
+   later chunk's order. The pairs' run, the walk's and the class's at its site (`class_site::pairs_scan`), counts
+   every lead row the batch took (`lids`) out of the first step and into the second.
+
+With `RERAIL_JOINS=off` (no memo, no flags, no exploration) two runs were the same before item 9, to the
+instruction (520.6 G, three runs): what differed was the feedback's reading of the work the lines counted.
 
 ## Measured
 
@@ -134,6 +141,7 @@ stratum, still differed in 26 of 47 chunks run one at a time (§3 found their so
 | Merged with the hub (`0939e1e82d`), before item 7 | 65 of 65; memo writes 3 of 65 (hub alone: 64) | 47 of 47 |
 | Item 7 | 3–6 of 65 (one rule, the same order); memo writes 3–5 of 65 | 2 of 47 (the same rule) |
 | Items 3 (seeds ahead) and 8 | 0 of 65 in 5 of 6 pairs (2 in the other); memo writes the same, or one chunk's shares | 0 of 47 in 2 pairs; the same |
+| Item 9 | 0 of 65 in 6 runs (every pair with run 1, and 2 with 3); memo writes the same | 0 of 47; the same |
 
 The W head without the comparison's prints, the rows' hash the same in all six runs:
 
@@ -147,7 +155,8 @@ Not profiled. Merged with the hub (item 7 in), M1 Max at load 22–30, back to b
 default against the hub's 513 / 515 G, 504 G one chunk at a time against 496 G. Not profiled. The rows are the hub's
 in each mode, the same run to run, but differ between the two modes (65,431 findings against 65,937), as they do on
 the hub alone. With items 3 and 8 as they are now, same host, load 6–15: 525 / 526 G default, 515 / 517 G one chunk at a
-time (about 2% over 504 G there); not profiled.
+time (about 2% over 504 G there); not profiled. With item 9, load 3–5: 527 / 527 G default, 514 / 514 G one chunk at
+a time; not profiled.
 
 ## Tests
 
@@ -170,6 +179,8 @@ Also: `filed` `a_snapshot_with_layers_files_them_in_order_over_it`, and `tests_l
   layouts) and `a_relations_symbol_columns_are_its_own_layouts_never_its_names`.
 - `planner` `ordered_tests`: `a_lines_flag_is_read_as_its_chunk_began_never_as_the_run_filed_beside_it` (fails
   with the run's memo read).
+- `setfix` `index_order_tests`: `a_seed_from_its_levels_pairs_counts_its_steps_as_its_walk_does`, walked and by
+  class (fails in each with that path's old count).
 - `setfix` `verdict_tests`: `a_name_constant_is_keyed_by_its_texts_hash_not_its_id`; `blocks`
   `a_sketch_placed_by_a_statistics_hash_removes_by_it` asserts its counters by the statistic's hash.
 - `logic_core`: `counters_of_different_hashes_are_never_multiplied`. With `RERAIL_CHUNK_SEEN=off`, six rungs fail, as they
