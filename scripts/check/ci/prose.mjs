@@ -4,11 +4,8 @@
 // an input of the engine and the translation suite: ci.yml's rust and translations filters). Prose changes no code: it
 // is read as text, checks out as the same LF bytes on every platform (.gitattributes), and check-windows-paths.mjs (the
 // lint job) keeps its file names valid on Windows. So it changes nothing a Windows run tests that a Linux run does not,
-// and nothing a pack is validated or packed from. Two jobs read it:
-//   - ci.yml's select-tests (test-selection.mjs) gives a prose-only change no Windows shard; the Linux unit job still
-//     runs every test the selection finds reading it;
-//   - release-packs.yml runs no pack dry run on a prose-only pull request; its Changesets job still checks the
-//     changesets, and the dry run reads none.
+// and nothing a pack is validated or packed from. ci.yml's select-tests (test-selection.mjs) reads it: a prose-only
+// change gets no Windows shard, and the Linux unit job still runs every test the selection finds reading it.
 // Markdown elsewhere is not prose here: the packs', skills', hooks' and plugins' ship in packages, and the fixtures'
 // and conformance's are test inputs, some pinned byte for byte (.gitattributes). An empty list is not prose-only: a
 // listing that came back empty runs everything.
