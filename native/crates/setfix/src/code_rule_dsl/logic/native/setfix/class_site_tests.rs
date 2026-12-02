@@ -482,8 +482,8 @@ fn a_bounded_least_or_most_runs_by_its_class_and_gives_the_walks_rows() {
     }
 }
 
-/// A chain of parts the generator built no class of (`Scan, Anti, Anti, Anti`, one of the 236 the shipped rules' run
-/// asked for) runs by a class wired as it runs (`class::run_any`), not walked: the walk's rows. Before, every such
+/// A chain of parts the generator built no class of (`Scan, Anti, Anti, Anti, Anti`; three antis, one of the 236 the
+/// shipped rules' run asked for, is generated since e04543241f's classes of idc_tree_new's chains) runs by a class wired as it runs (`class::run_any`), not walked: the walk's rows. Before, every such
 /// rule walked ("no class of its parts built", 13 s of the run's 40 s of joins).
 #[test]
 fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
@@ -491,15 +491,17 @@ fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
     let b: Vec<String> = (0..2_000i64).filter(|i| i % 3 == 0).map(|i| format!("({i})")).collect();
     let c: Vec<String> = (0..500i64).filter(|i| i % 5 == 0).map(|i| format!("({i})")).collect();
     let e: Vec<String> = (0..2_000i64).filter(|i| i % 7 == 0).map(|i| format!("({i})")).collect();
+    let f: Vec<String> = (0..2_000i64).filter(|i| i % 11 == 0).map(|i| format!("({i})")).collect();
     let run_as = |m: class_site::Mode| {
         class_site::with_mode(m, || {
             let db = connection();
             db.execute_batch(&format!(
-                "CREATE TABLE pairs(c0, c1); INSERT INTO pairs VALUES {}; CREATE TABLE b(c0); INSERT INTO b VALUES {}; CREATE TABLE c(c0); INSERT INTO c VALUES {}; CREATE TABLE e(c0); INSERT INTO e VALUES {}; CREATE TABLE out(c0, c1);",
+                "CREATE TABLE pairs(c0, c1); INSERT INTO pairs VALUES {}; CREATE TABLE b(c0); INSERT INTO b VALUES {}; CREATE TABLE c(c0); INSERT INTO c VALUES {}; CREATE TABLE e(c0); INSERT INTO e VALUES {}; CREATE TABLE f(c0); INSERT INTO f VALUES {}; CREATE TABLE out(c0, c1);",
                 pairs.join(", "),
                 b.join(", "),
                 c.join(", "),
-                e.join(", ")
+                e.join(", "),
+                f.join(", ")
             ))
             .unwrap();
             let t = |n: &str| format!("t:b:{}:{}:i", hex(n), hex("c0"));
@@ -507,7 +509,7 @@ fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
                 "name anti3".to_owned(),
                 format!("rel pairs ii from {}", hex("SELECT c0, c1 FROM pairs")),
                 "rel out ii".to_owned(),
-                format!("join 1 0 {}", hex(&format!("pos d0 v0 v1\nneg {} v0\nneg {} v1\nneg {} v0\nhead v0 v1", t("b"), t("c"), t("e")))),
+                format!("join 1 0 {}", hex(&format!("pos d0 v0 v1\nneg {} v0\nneg {} v1\nneg {} v0\nneg {} v0\nhead v0 v1", t("b"), t("c"), t("e"), t("f")))),
             ]
             .join("\n");
             open(&db, &spec).unwrap();
@@ -521,9 +523,9 @@ fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
     };
     let (walked, _) = run_as(class_site::Mode::Off);
     let (by_class, classes) = run_as(class_site::Mode::On);
-    let want = (0..2_000i64).filter(|i| i % 3 != 0 && i % 7 != 0 && ((i * 37) % 500) % 5 != 0).count();
-    assert_eq!(walked.len(), want, "each pair none of b, c, e holds");
+    let want = (0..2_000i64).filter(|i| i % 3 != 0 && i % 7 != 0 && i % 11 != 0 && ((i * 37) % 500) % 5 != 0).count();
+    assert_eq!(walked.len(), want, "each pair none of b, c, e, f holds");
     assert_eq!(by_class, walked, "the class's rows are the walk's");
     assert!(classes > 0, "the rule ran by its class");
-    assert!(!rerail_join_classes::class::generated(&["Scan", "Anti", "Anti", "Anti"]), "a chain the generator built no class of");
+    assert!(!rerail_join_classes::class::generated(&["Scan", "Anti", "Anti", "Anti", "Anti"]), "a chain the generator built no class of");
 }
