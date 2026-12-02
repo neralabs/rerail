@@ -709,7 +709,7 @@ Each session has its own serialized lane, and native tool-call IDs pair edits wi
 
 OMP captures pre-edit source in its awaited `tool_call` hook and submits post-edit source from `tool_result` for background evaluation. Its asynchronous `tool_execution_start` and `tool_execution_end` notifications aren't execution barriers and aren't used.
 
-Cursor Read and Write hook phases may share a native tool-call ID but keep distinct normalized event identities. If the CLI omits prompt and response hooks, Rerail reads the host's JSONL transcript incrementally with a durable byte cursor; native prompt hooks win when present. A whole line that is no JSON, or no transcript record, is passed over and named by its number in the hook failure log (`rerail status`), never by its text; a last line with no newline yet is read once Cursor ends it. Transcript tool-use records never become invented tool events.
+Cursor Read and Write hook phases may share a native tool-call ID but keep distinct normalized event identities. If the CLI omits prompt and response hooks, Rerail reads the host's JSONL transcript incrementally with a durable byte cursor; native prompt hooks win when present. A whole line that is no JSON, or no transcript record, is passed over and named by its number (its byte offset when the transcript cannot be read again) in the hook failure log (`rerail status`), never by its text, and the end of its turn is checked with no reply unless a reply follows it; a last line with no newline yet is read once Cursor ends it. Transcript tool-use records never become invented tool events.
 
 </details>
 

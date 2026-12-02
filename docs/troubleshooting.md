@@ -665,9 +665,10 @@ too), `… and the event could not be left for it` with the error that kept it o
 `the Rerail daemon (pid …) refused the access capability in daemon.json` (`daemon.json` was edited or written by
 another daemon; run `rerail daemon stop`, then `rerail daemon start`) or a payload field the coding agent sent in a
 shape Rerail did not expect. Where Rerail reads a Cursor session's prompts and replies from Cursor's transcript, the
-reason can be `line N of the Cursor transcript <path> is no JSON` (or `is not a transcript record`): that line was
-damaged, so the prompt or reply it held was not checked, and Rerail recorded the lines after it as usual. The
-failures are kept in `hook-failures.jsonl` in the Rerail home; past 256 KB one hook
+reason can be `line N of the Cursor transcript <path> is no JSON` (or `is not a transcript record`; `the line at byte N`
+when the transcript was gone before Rerail counted its lines): that line was damaged, so the prompt or reply it held
+was not checked, the end of its turn is checked with no reply unless a reply follows that line, and Rerail recorded
+the lines after it as usual. The failures are kept in `hook-failures.jsonl` in the Rerail home; past 256 KB one hook
 moves it to `hook-failures.jsonl.1`, replacing the one there, and the line counts both. While it cannot be moved, as
 when another program holds `hook-failures.jsonl.1`, it stops taking failures at 1 MB. Update Rerail with
 `rerail update`; if the line stays, report it with `rerail support-bundle`.
