@@ -6,9 +6,11 @@
  * the node pack, and a small Django application the Django pack, as they ship.
  *
  * A `.rerail` rule is checked at the edit (decision 0727): the checkout's engine session made its first run of the
- * rules as they opened, and its run after the edit reads again only what the edit changed, so the hook's answer to the
- * edit carries the steer: for a one-file rule, for rules that read other files, and for a finding the edit caused in a
- * file it did not write. The Django pack's checks take longer than a hook waits, so its steers may come a step later.
+ * rules as they opened, and its run after the edit reads again only what the edit changed, so the edit's turn carries
+ * the steer: for a one-file rule, for rules that read other files, and for a finding the edit caused in a file it did
+ * not write. The hook's answer to the edit carries it when the check ends within the second that answer waits for it;
+ * a check that runs longer, as on a loaded machine, steers in a later answer, at the latest the turn's Stop, which waits
+ * for the turn's checks. The Django pack's checks take longer than a hook waits, so its steers may come a step later.
  * Each check is an audit of its own. Where the session is lost, the edits wait for a run over the whole checkout, as
  * before.
  */
@@ -188,11 +190,15 @@ async function rerailAuditOf(path: string, rule = "rr-sample-assert", sessionId?
   return found!;
 }
 
-/** `answer` steered on `rule`, naming `file`, with no error. */
-function expectSteered(answer: HookAnswer, rule: string, file: string): void {
-  expect(answer.stderr).toBe("");
-  expect(contextOf(answer)).toContain(`[${rule}]`);
-  expect(contextOf(answer)).toContain(file);
+/**
+ * One of `answers`, an edit's answer and the later answers of its turn up to the Stop's, steered on `rule`, naming
+ * `file`, and each hook answered without an error. An edit's result waits at most a second for its check, and while a
+ * check runs past that the results behind it answer at once, so a slow check's steer rides a later answer. The Stop
+ * waits for every check of the turn (within `HOOK_TURN_END_WAIT_MS`), so its answer is the last a steer needs.
+ */
+function expectSteeredByStop(answers: readonly HookAnswer[], rule: string, file: string): void {
+  for (const answer of answers) expect(answer.stderr).toBe("");
+  expect(answers.map(contextOf).filter(context => context.includes(`[${rule}]`)).join("\n")).toContain(file);
 }
 
 /**
@@ -328,42 +334,46 @@ afterAll(async () => {
 }, 60_000);
 
 describe("rules written in .rerail, against a daemon of this build", () => {
-  it("steers each edit at its own answer on a one-file rule, a rule that reads another file and a finding the edit caused in another file, records a Log rule's finding without steering it, and keeps each span", async () => {
+  it("steers each edit by its turn's end on a one-file rule, a rule that reads another file and a finding the edit caused in another file, records a Log rule's finding without steering it, and keeps each span", async () => {
     const session = new Session("rr-rules-session");
     await session.start();
     await session.awaitCodeRules();
     await awaitRerailWarm(session, "app/probe.py", "x = 1\n", "rr-sample-assert");
     const views = await session.write("app/views.py", VIEWS);
-    expectSteered(views, "rr-sample-assert", "views.py");
     // `old_total`'s decorator is in `app/legacy.py`.
     const report = await session.write("app/report.py", REPORT);
-    expectSteered(report, "rr-sample-deprecated-call", "report.py");
     const main = await session.write("app/main.py", MAIN);
     expect(main.stderr).toBe("");
     expect(contextOf(main)).not.toContain("[rr-sample-print-call]");
     // Marking `new_total` deprecated breaks the rule in `app/summary.py`, which the edit did not write.
-    expectSteered(await session.write("app/legacy.py", LEGACY_NEXT), "rr-sample-deprecated-call", "summary.py");
-    expectSteered(await session.write("app/slow.py", TOO_COMPLEX), COMPLEXITY_RULE, "slow.py");
+    const legacy = await session.write("app/legacy.py", LEGACY_NEXT);
+    const slow = await session.write("app/slow.py", TOO_COMPLEX);
+    // Each edit's steer is read in its own answer and the turn's later ones, up to the Stop's (`expectSteeredByStop`).
+    const answers = [views, report, main, legacy, slow, await session.endTurn()];
+    expectSteeredByStop(answers, "rr-sample-assert", "views.py");
+    expectSteeredByStop(answers.slice(1), "rr-sample-deprecated-call", "report.py");
+    expectSteeredByStop(answers.slice(3), "rr-sample-deprecated-call", "summary.py");
+    expectSteeredByStop(answers.slice(4), COMPLEXITY_RULE, "slow.py");
     const found = async (path: string) => (await rerailAuditOf(path)).violations.map(({ ruleId, path: at, mode, span }) => ({ ruleId, path: at, mode, line: span?.startLine }));
     expect(await found("app/views.py")).toEqual([{ ruleId: "rr-sample-assert", path: "app/views.py", mode: "steer", line: 1 }]);
     expect(await found("app/report.py")).toEqual([{ ruleId: "rr-sample-deprecated-call", path: "app/report.py", mode: "steer", line: 4 }]);
     expect(await found("app/main.py")).toEqual([{ ruleId: "rr-sample-print-call", path: "app/main.py", mode: "log", line: 0 }]);
     expect(await found("app/legacy.py")).toEqual([{ ruleId: "rr-sample-deprecated-call", path: "app/summary.py", mode: "steer", line: 4 }]);
     expect((await rerailAuditOf("app/views.py")).status).toBe("completed");
-    // The person's line names each rule by the title its pack.json gives it.
-    const lines = [views, report].map(answer => answer.output.systemMessage ?? "").join("\n");
+    // The person's line names each rule by the title its pack.json gives it, in the answer its steer rode.
+    const lines = answers.map(answer => answer.output.systemMessage ?? "").join("\n");
     expect(lines).toContain("No assert statements");
     expect(lines).toContain("No calls to deprecated functions");
   }, 240_000);
 
-  it("steers a shipped rule that resolves an import against the checkout's other files at the edit's own answer", async () => {
+  it("steers a shipped rule that resolves an import against the checkout's other files by the edit's turn's end", async () => {
     const session = new Session("rr-node-session", webRepo, join("src", "math.js"));
     await session.start();
     await session.awaitCodeRules();
     await awaitRerailWarm(session, "src/probe.js", "export const x = 1;\n", IMPORT_RULE);
     // `src/math.js` is a file of the checkout, `src/sum.js` none.
     expect(contextOf(await session.write("src/main.js", WEB_MAIN))).not.toContain(`[${IMPORT_RULE}]`);
-    expectSteered(await session.write("src/app.js", WEB_APP), IMPORT_RULE, "app.js");
+    expectSteeredByStop([await session.write("src/app.js", WEB_APP), await session.endTurn()], IMPORT_RULE, "app.js");
   }, 240_000);
 
   it("does not report a rule turned off where the file was written", async () => {
