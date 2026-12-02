@@ -7,7 +7,8 @@
 //   files
 //     react_doc(d)            document d's JSX is React's, or of no known library (the JSON's file.jsxRuntime gate)
 //     pragma(d, p)            the name React is read under in d: "React", or the first `@jsx X.y` comment's X
-//     compiled(d)             d's package uses the React Compiler, which memoizes components itself
+//     compiled(d)             d's nearest package.json depends on the React Compiler (which functions it compiles:
+//                             tsx/react-compiler's rc_compiled)
 //   JSX
 //     jsx_open(e, o)          o holds element e's name and props: the open tag, or e itself when self-closing
 //     react_open(e, o)        the same, in a react_doc file: where the React ports look
@@ -102,11 +103,13 @@ dep_package("solid-js", "other"). dep_package("@builder.io/qwik", "other"). dep_
 dep_package("mithril", "other").
 dep_package("babel-plugin-react-compiler", "compiler"). dep_package("react-compiler-runtime", "compiler").
 
-// compiled(d): d's package.json lists babel-plugin-react-compiler or react-compiler-runtime among any kind of
-// dependency, so the React Compiler memoizes d's components and hooks, and a rule asking for useMemo or useCallback
-// asks for code the project leaves out. The dependency stands in for the compiler being on: it does not see
-// `compilationMode: "annotation"` (only components marked "use memo" are compiled) or a component marked
-// "use no memo". eslint-plugin-react does not look for the compiler (divergences.json).
+// compiled(d): d's nearest package.json lists babel-plugin-react-compiler or react-compiler-runtime among any kind of
+// dependency, so the React Compiler memoizes the components and hooks it compiles in d (rc_compiled,
+// tsx/react-compiler: not classes, createReactClass specs, or unnamed functions outside memo/forwardRef), and a rule
+// asking for useMemo or useCallback there asks for code the project leaves out. The dependency stands in for the
+// compiler being on: it does not see `compilationMode: "annotation"` (only components marked "use memo" are
+// compiled), a component marked "use no memo", or a compiler declared only in an ancestor package.json (a monorepo's
+// root). eslint-plugin-react does not look for the compiler (divergences.json).
 .decl compiled(d: number)
 compiled(d) :- doc(d, p, _), package_for(p, dir), deps_on(dir, "compiler").
 
