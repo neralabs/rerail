@@ -1906,17 +1906,20 @@ describe("the engine service's idle close", () => {
     await service.ingest({ kind: "session-start", eventId: "o:start", session: { host: "claude-code", sessionId: "o", cwd: checkout } }, configuration);
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const unread = () => stderr.mock.calls.map(([text]) => String(text)).filter(text => text.startsWith("rerail daemon: could not read the scan settings for "));
+    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings");
     const later = new Database(otherDatabase);
     const floor = Number(later.pragma("user_version", { simple: true }));
     try {
       later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
-      await vi.waitFor(() => expect(refused.mock.calls.length + unread().length).toBeGreaterThan(0), { timeout: 10_000 });
+      // Each tick reads the session again after its read failed: the first failed read wrote the line, four more could not.
+      await vi.waitFor(() => expect(reads.mock.results.filter(({ type }) => type === "throw").length).toBeGreaterThanOrEqual(5), { timeout: 10_000 });
       expect({ refused: refused.mock.calls, unread: unread() }).toEqual({ refused: [], unread: [expect.stringContaining("no such column")] });
     } finally {
       // Put back, so the service's close ends the session over that file as it ends any other.
       later.exec(`ALTER TABLE audit_settings RENAME COLUMN settings_json_next TO settings_json; PRAGMA user_version = ${floor};`);
       later.close();
       stderr.mockRestore();
+      reads.mockRestore();
     }
   });
 

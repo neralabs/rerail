@@ -1524,6 +1524,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * written to the daemon's log once (`#controlsUnread`): a cause that stands writes one line, not four a second.
    */
   readonly #controlErrors = new Set<string>();
+  /**
+   * The causes in `#controlErrors` a failed read of the database's change counter wrote, which its next good read
+   * clears: at a version that has not moved that tick reads no session, and a cause left standing would hide a later
+   * failure of its class and code.
+   */
+  readonly #versionErrors = new Set<string>();
   /** The folder this runtime's sessions work in, which the control timer's lines in the daemon's log name. */
   readonly #workspaceRoot: string;
   /** Set as `dispose` begins: the sessions it closes start no control timer again. */
@@ -1647,14 +1653,16 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     try {
       version = this.#controls.dataVersion();
     } catch (error) {
-      this.#controlsUnread(error);
+      const cause = this.#controlsUnread(error);
+      if (cause !== undefined) this.#versionErrors.add(cause);
       return;
     }
+    this.#controlsReadAgain(this.#versionErrors);
     const reads = new Set<boolean | undefined>();
     for (const [sessionId, state] of this.#sessions) {
       if (state.controlsVersion !== version) reads.add(this.#readControls(sessionId, state, version));
     }
-    // A tick that read no session leaves the causes standing: the session whose read failed may have closed since.
+    // A tick that read no session leaves a session read's causes standing: the session whose read failed may have closed since.
     if (reads.has(true) && !reads.has(false)) this.#controlsReadAgain();
   }
 
@@ -1684,16 +1692,17 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /**
    * Writes why the control timer could not read to the daemon's log, once for each cause until a tick reads again;
    * a database this build can no longer open goes to `onDatabaseRefused` instead (`#refusedDatabase`). Only a new cause
-   * reads the file's version for that: one that stands costs no such read at each tick.
+   * reads the file's version for that: one that stands costs no such read at each tick. Returns the cause it wrote.
    */
-  #controlsUnread(error: unknown): void {
+  #controlsUnread(error: unknown): string | undefined {
     const cause = controlErrorCause(error);
-    if (this.#controlErrors.has(cause) || this.#refusedDatabase()) return;
+    if (this.#controlErrors.has(cause) || this.#refusedDatabase()) return undefined;
     this.#controlErrors.add(cause);
     const message = error instanceof Error ? error.message : String(error);
     // On one line: a validation error's message spans several.
     process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message.replace(/\s*\n\s*/gu, " ")}. `
       + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n");
+    return cause;
   }
 
   /**
@@ -1721,11 +1730,16 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     process.stderr.write(`rerail daemon: could not apply the scan settings for ${this.#workspaceRoot}: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
   }
 
-  /** Says once in the daemon's log that the control timer reads again, after a tick that read a session and met no error. */
-  #controlsReadAgain(): void {
-    if (this.#controlErrors.size === 0) return;
-    this.#controlErrors.clear();
-    process.stderr.write(`rerail daemon: the scan settings for ${this.#workspaceRoot} are read again.\n`);
+  /**
+   * Clears `causes`: every cause after a tick that read a session and met no error, or those of the change counter once
+   * it reads again (`#versionErrors`). Then says once in the daemon's log that the control timer reads again, when no
+   * cause stands: a session whose read failed may still fail.
+   */
+  #controlsReadAgain(causes: Set<string> = this.#controlErrors): void {
+    if (causes.size === 0) return;
+    for (const cause of causes) this.#controlErrors.delete(cause);
+    causes.clear();
+    if (this.#controlErrors.size === 0) process.stderr.write(`rerail daemon: the scan settings for ${this.#workspaceRoot} are read again.\n`);
   }
 
   /** Stopped repositories record and steer nothing, even in sessions that attached before the stop. */

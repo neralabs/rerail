@@ -14,7 +14,7 @@ import { DeliveryWait } from "../../src/daemon/delivery-wait.js";
 import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
 import { NativeSessionClient } from "../../src/harness/index.js";
 import { RerailRuntime, SqliteSessionReader } from "../../src/runtime/index.js";
-import { CodeRuleBridge, RepositoryWorktreeWalks, SqliteAuditStore } from "../../src/engine/index.js";
+import { CodeRuleBridge, RepositoryWorktreeWalks, SqliteAuditControlStore, SqliteAuditStore } from "../../src/engine/index.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
@@ -581,14 +581,17 @@ describe("NativeSessionServer request boundary", () => {
     await opened.handle({ ...session, operation: "await-code-rules" });
     const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const unread = () => said.mock.calls.map(([line]) => String(line)).filter(line => line.startsWith("rerail daemon: could not read the scan settings for "));
+    const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings");
     const later = new Database(otherDatabase);
     try {
       later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next; PRAGMA user_version = 1000;");
-      await vi.waitFor(() => expect(refused.mock.calls.length + unread().length).toBeGreaterThan(0), { timeout: 15_000 });
+      // Each tick reads the session again after its read failed: the first failed read wrote the line, four more could not.
+      await vi.waitFor(() => expect(reads.mock.results.filter(({ type }) => type === "throw").length).toBeGreaterThanOrEqual(5), { timeout: 15_000 });
       expect({ refused: refused.mock.calls, unread: unread() }).toEqual({ refused: [], unread: [expect.stringContaining("no such column")] });
       await expect(opened.close()).resolves.toBeUndefined();
     } finally {
       said.mockRestore();
+      reads.mockRestore();
       later.close();
     }
   }, 30_000);

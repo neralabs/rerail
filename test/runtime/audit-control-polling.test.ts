@@ -502,19 +502,26 @@ describe("The control timer when a read throws", () => {
     }
   });
 
-  it("goes on when the database's change counter cannot be read, and writes it to the daemon's log once", async () => {
+  // The first tick reads the session at version 1, so the tick after the counter reads again, at that version, reads none.
+  it("goes on when the database's change counter cannot be read, writes it to the daemon's log once, and again after the counter read again at a version that had not moved", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { runtime, root } = await idleRuntime(["a"]);
+    let unreadable = false;
     const versions = vi.spyOn(SqliteAuditControlStore.prototype, "dataVersion").mockImplementation(() => {
-      throw new Database.SqliteError("disk I/O error", "SQLITE_IOERR");
+      if (unreadable) throw new Database.SqliteError("disk I/O error", "SQLITE_IOERR");
+      return 1;
     });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
-      vi.advanceTimersByTime(4 * 250);
-      expect(versions).toHaveBeenCalledTimes(4);
-      versions.mockRestore();
       vi.advanceTimersByTime(250);
-      expect(controlLines(stderr)).toEqual([unreadLine(root, "disk I/O error"), readAgainLine(root)]);
+      unreadable = true;
+      vi.advanceTimersByTime(4 * 250);
+      expect(versions).toHaveBeenCalledTimes(5);
+      unreadable = false;
+      vi.advanceTimersByTime(250);
+      unreadable = true;
+      vi.advanceTimersByTime(250);
+      expect(controlLines(stderr)).toEqual([unreadLine(root, "disk I/O error"), readAgainLine(root), unreadLine(root, "disk I/O error")]);
     } finally {
       await runtime.dispose();
       vi.useRealTimers();
@@ -558,7 +565,7 @@ describe("The control timer when a read throws", () => {
     await runtime.ingest({ kind: "session-start", eventId: "start-read", session: { host: "claude-code", sessionId: "read", cwd: folder } });
     await runtime.codeRulesOpened("read");
     let version = 1;
-    vi.spyOn(SqliteAuditControlStore.prototype, "dataVersion").mockImplementation(() => version);
+    const versions = vi.spyOn(SqliteAuditControlStore.prototype, "dataVersion").mockImplementation(() => version);
     const read = SqliteAuditControlStore.prototype.getWorkspaceSettings;
     const reads = vi.spyOn(SqliteAuditControlStore.prototype, "getWorkspaceSettings").mockImplementation(function (this: SqliteAuditControlStore, cwd, repositoryId) {
       if (cwd === root) throw new Error("the settings could not be read");
@@ -571,9 +578,15 @@ describe("The control timer when a read throws", () => {
       await runtime.ingest({ kind: "session-end", eventId: "end-unread", sessionId: "unread", session: { host: "claude-code", sessionId: "unread", cwd: root } });
       vi.advanceTimersByTime(4 * 250);
       expect(controlLines(stderr)).toEqual([unreadLine(root, "the settings could not be read")]);
+      // The change counter fails at one tick and reads again at the next: that clears its own cause, not the session's.
+      versions.mockImplementationOnce(() => {
+        throw new Database.SqliteError("disk I/O error", "SQLITE_IOERR");
+      });
+      vi.advanceTimersByTime(2 * 250);
+      expect(controlLines(stderr)).toEqual([unreadLine(root, "the settings could not be read"), unreadLine(root, "disk I/O error")]);
       version = 2;
       vi.advanceTimersByTime(250);
-      expect(controlLines(stderr)).toEqual([unreadLine(root, "the settings could not be read"), readAgainLine(root)]);
+      expect(controlLines(stderr)).toEqual([unreadLine(root, "the settings could not be read"), unreadLine(root, "disk I/O error"), readAgainLine(root)]);
     } finally {
       await runtime.dispose();
       vi.useRealTimers();
