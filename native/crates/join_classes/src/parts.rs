@@ -1129,7 +1129,10 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     #[inline(never)]
     fn exists(&self, c: &mut Chunk<S>, no: bool) {
         let mut found = [0u64; WORDS];
-        if self.prog.tests.is_empty() {
+        // A program that filters (`RowProg::filters`: a probe's fused filters, its part made a semi-join past the
+        // tail) is run on each match, as a join's matches are kept: a match exists where one passes it.
+        let filters = self.prog.filters();
+        if self.prog.tests.is_empty() && !filters {
             let mut places = self.places.borrow_mut();
             let Places { at, of, .. } = &mut **places;
             let mut kv = self.kv.borrow_mut();
@@ -1162,9 +1165,21 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             let mut pairs = self.pairs.borrow_mut();
             pairs.clear();
             self.find(c, false, &mut pairs);
-            self.kept(c, &mut pairs, true);
-            for &(r, _) in pairs.iter() {
-                found[(r as usize / 64) & (WORDS - 1)] |= 1u64 << (r % 64);
+            if filters {
+                // As the walk's fused probe counts them: every match its program ran on (`passed[0]`, the walk's batch
+                // of a binding's candidates), the rows with one it kept the part's rows out.
+                let mut scratch = vec![0u64; 1 + self.prog.passed.len()];
+                let n = pairs.len() as u64;
+                kept(&self.prog, c, &mut pairs, &self.probed, false, &mut scratch);
+                for &(r, _) in pairs.iter() {
+                    found[(r as usize / 64) & (WORDS - 1)] |= 1u64 << (r % 64);
+                }
+                self.passed.borrow_mut()[0] += n;
+            } else {
+                self.kept(c, &mut pairs, true);
+                for &(r, _) in pairs.iter() {
+                    found[(r as usize / 64) & (WORDS - 1)] |= 1u64 << (r % 64);
+                }
             }
         }
         for (l, f) in c.live.iter_mut().zip(found) {

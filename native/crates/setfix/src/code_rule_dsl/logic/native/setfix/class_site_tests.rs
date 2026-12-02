@@ -17,7 +17,7 @@ fn setup(db: &Connection) {
     let nodes: Vec<String> = (0..400).filter(|i| i % 3 != 0).map(|i| format!("({i})")).collect();
     let blocked: Vec<String> = (0..400).filter(|i| i % 11 == 0).map(|i| format!("({i})")).collect();
     db.execute_batch(&format!(
-        "CREATE TABLE path(c0, c1); CREATE TABLE reach(c0); CREATE TABLE two(c0, c1); CREATE TABLE kept(c0, c1); CREATE TABLE range(c0, c1); CREATE TABLE open(c0, c1); CREATE TABLE mapped(c0, c1); CREATE TABLE cnt(c0, c1); CREATE TABLE mx(c0, c1); CREATE TABLE sm(c0, c1); CREATE TABLE back(c0, c1);\nCREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE node(c0); INSERT INTO node VALUES {};\nCREATE TABLE blocked(c0); INSERT INTO blocked VALUES {};",
+        "CREATE TABLE path(c0, c1); CREATE TABLE reach(c0); CREATE TABLE two(c0, c1); CREATE TABLE kept(c0, c1); CREATE TABLE range(c0, c1); CREATE TABLE open(c0, c1); CREATE TABLE mapped(c0, c1); CREATE TABLE cnt(c0, c1); CREATE TABLE mx(c0, c1); CREATE TABLE sm(c0, c1); CREATE TABLE back(c0, c1); CREATE TABLE wit(c0, c1);\nCREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE node(c0); INSERT INTO node VALUES {};\nCREATE TABLE blocked(c0); INSERT INTO blocked VALUES {};",
         edges.join(", "),
         nodes.join(", "),
         blocked.join(", ")
@@ -45,6 +45,7 @@ fn spec() -> String {
         "rel mx ii".to_owned(),
         "rel sm ii".to_owned(),
         "rel back ii".to_owned(),
+        "rel wit ii".to_owned(),
         // Scan, Probe: the closure's step.
         format!("join 0 0 {}", j(format!("pos d0 v0 v1\npos {edge} v1 v2\nhead v0 v2"))),
         // Scan, Semi, Anti: a reach to a node not blocked.
@@ -65,6 +66,9 @@ fn spec() -> String {
         format!("join 9 0 {}", j(format!("pos d0 v0 v1\nsum {edge} v1 _ 1 v2\nhead v0 v2"))),
         // Scan, Semi of every column of the component's `reach` (its first order unbuilt): the set answers it.
         format!("join 10 0 {}", j("pos d0 v0 v1\npos c1 v1\nhead v0 v1".to_owned())),
+        // Scan, Semi: past the tail (the head reads no slot `edge` binds) a step on whose comparison reads what it
+        // binds, fused into it: a semi-join whose match passes the comparison (`RowProg::filters`).
+        format!("join 11 0 {}", j(format!("pos d0 v0 v1\npos {edge} v1 v2\nlt v2 v0\nhead v0 v1"))),
     ]
     .join("\n")
 }
@@ -86,7 +90,7 @@ fn ran_in(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64,
     setup(&db);
     open(&db, &spec()).unwrap();
     if let Some(b) = budget {
-        set_budgets(&db, "cls", &(0..11).map(|p| (p, Some(b))).collect::<Vec<_>>()).unwrap();
+        set_budgets(&db, "cls", &(0..12).map(|p| (p, Some(b))).collect::<Vec<_>>()).unwrap();
         // To the fixpoint (`1`): a cut (`5`) goes on from its rows left.
         let mut cuts = 0;
         loop {
@@ -105,7 +109,7 @@ fn ran_in(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64,
     let counts = step_counts(&db, "cls").unwrap();
     let classes: Vec<u64> = class_runs(&db, "cls").unwrap().iter().copied().collect();
     close(&db, "cls").unwrap();
-    let rows: Vec<Vec<(i64, i64)>> = ["path", "reach", "two", "kept", "range", "open", "mapped", "cnt", "mx", "sm", "back"]
+    let rows: Vec<Vec<(i64, i64)>> = ["path", "reach", "two", "kept", "range", "open", "mapped", "cnt", "mx", "sm", "back", "wit"]
         .iter()
         .map(|t| {
             let cols = if *t == "reach" { "c0, 0" } else { "c0, c1" };
@@ -124,6 +128,7 @@ fn ran_in(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64,
         "SELECT DISTINCT p.c0, (SELECT count(*) FROM edge a WHERE a.c0 = p.c1) FROM p0 p ORDER BY 1, 2",
         "SELECT DISTINCT p.c1, (SELECT max(a.c1) FROM edge a WHERE a.c0 = p.c1) FROM p0 p WHERE EXISTS (SELECT 1 FROM edge a WHERE a.c0 = p.c1) ORDER BY 1, 2",
         "SELECT DISTINCT p.c0, (SELECT coalesce(sum(a.c1), 0) FROM edge a WHERE a.c0 = p.c1) FROM p0 p ORDER BY 1, 2",
+        "SELECT DISTINCT p.c0, p.c1 FROM p0 p WHERE EXISTS (SELECT 1 FROM edge a WHERE a.c0 = p.c1 AND a.c1 < p.c0) ORDER BY 1, 2",
     ];
     for (i, sql) in want.iter().enumerate() {
         // `path`'s start rows (its `from`) are not written back: its rows as the rules read them.
@@ -150,7 +155,8 @@ fn a_rules_class_makes_the_walks_rows_and_counts() {
     assert_eq!(checked.0, walked.0);
 }
 
-/// Every rule's chain is one a class is built of: each runs by its class, none walked; but the sum (rule 9), which
+/// Every rule's chain is one a class is built of: each runs by its class, none walked (rule 10 a semi-join past the
+/// tail, its comparison fused); but the sum (rule 9), which
 /// the walk makes (`part_at`: a sum may pass 64 bits, the walk's pending sum), its rows still held to the SQL's.
 #[test]
 fn each_rule_of_the_component_has_a_class() {
@@ -159,7 +165,7 @@ fn each_rule_of_the_component_has_a_class() {
     // Rule 10's semi of every column of `reach` asked the set (`class_site::Form::Whole`): with no order to search,
     // it had read every row of `reach` a key.
     assert!(take_probed_whole() > 0, "the class's probe of every column asked the set");
-    assert_eq!(classes.len(), 11, "a probe per rule");
+    assert_eq!(classes.len(), 12, "a probe per rule");
     assert!(classes[..9].iter().chain(&classes[10..]).all(|&n| n > 0), "every rule but the sum run by its class: {classes:?}");
 }
 

@@ -116,6 +116,13 @@ impl RowProg {
         self.binds.iter().any(|b| matches!(b.0, Bind::Arith(_)))
     }
 
+    /// Whether it keeps fewer matches than its tests do (`filter`): an operation's last bit, or arithmetic that may
+    /// make no value. A semi-join's match must pass it too (`ProbeSetup::exists`: a probe past the tail, its filters
+    /// fused, made a semi-join).
+    pub fn filters(&self) -> bool {
+        self.last.is_some() || self.has_arith()
+    }
+
     #[inline(always)]
     fn read<R: Rows>(&self, r: &R, x: Read, j: usize) -> i64 {
         let v = match x.src {
