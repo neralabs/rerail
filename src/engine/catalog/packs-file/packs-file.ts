@@ -4,7 +4,7 @@
  * package name at one exact version; a pack kept in the repository by its folder, relative to the repository's root.
  * Either may name the folders it judges (`folders`); without them it judges the whole repository. Either may set
  * option values for its rules (`config`, resolved by `pack-config.ts`). Reading the file only says which packs, where
- * and with which options: fetching them and approving their content are the caller's and the approval policy's.
+ * and with which options: fetching them is the caller's.
  */
 import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
@@ -256,8 +256,7 @@ export interface DeclaredPackDirectory {
 /**
  * The catalog of the declared packs in `directories`, read and checked as installed packs are (`readRuleCatalog`). A
  * repository pack counts as installed from a folder, whatever its `package.json` names, so it never passes as
- * Rerail's own and runs in Log until a person approves its content. A pack that fails a check is in `skipped`, with
- * its folder as `path`.
+ * Rerail's own. A pack that fails a check is in `skipped`, with its folder as `path`.
  */
 export function declaredPackCatalog(directories: readonly DeclaredPackDirectory[], options: { coreVersion?: string; compile?: boolean } = {}): RuleCatalog {
   const localSources = new Map<string, RulePackLocalSource>(directories.flatMap(({ pack, directory, checkoutPath }) =>

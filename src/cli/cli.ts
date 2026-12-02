@@ -22,7 +22,7 @@ import {
 } from "./activation-cli.js";
 import { CustomerActivationManager, CustomerProfileStore } from "../activation/customer-profile.js";
 import {
-  checkoutRuleCounts, idRefusedStatus, readOnlyStartState, stopRerail, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
+  idRefusedStatus, onRuleCount, readOnlyStartState, stopRerail, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
 } from "../runtime/repository-start.js";
 import { repositoryFolderName, repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
@@ -83,7 +83,6 @@ import { RemoteOutbox } from "../runtime/remote-outbox.js";
 import { runRuleDraftCommand } from "./rule-draft.js";
 import { runRuleEvidenceCommand } from "./rule-evidence.js";
 import { ENGINE_USAGE, runEngineCommand } from "./engine-cli.js";
-import { runRuleApproveCommand } from "./rule-approval-cli.js";
 import { runShowMeCommand } from "./show-me.js";
 import { endOnceWritten, runMergeAssistCommand } from "./merge-assist-cli.js";
 import { runSupportBundleCommand } from "./support-bundle.js";
@@ -231,12 +230,11 @@ function usage(): string {
     "  rerail packs recommend [--repo <dir>]",
     "  rerail packs calibrate [--repo <dir>] [--dry-run] [--json]",
     "  rerail rules export [--output <rules.json>]",
-    "  rerail rules import <rules.json> [--approve]",
+    "  rerail rules import <rules.json>",
     "  rerail rules show <rule id> [--repo <dir>]",
     "  rerail rules test <draft.json | rule.json | rule.rerail> [--repo <dir>] [--json]",
     "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
     "  rerail rules evidence [--repo <dir>] [--days <n>] [--limit <n>] [--json]",
-    "  rerail rules approve [<rule id | pack> …] [--repo <dir>]",
     "  rerail show-me [--cleanup] [--repo <dir>] [--json]",
     "  rerail feedback <rule-id> <reason>",
     "  rerail feedback list [--rule <rule-id>]",
@@ -653,12 +651,11 @@ async function runUpdateCommand(
 }
 
 /**
- * Rules on in `workspace`'s checkout, and how many of them run in Log waiting for a person's approval, from its
- * repository's configuration, for `/rerail` where the coding agent cannot name its session. A status read: it never
+ * Rules on in `workspace`'s checkout, from its repository's configuration, for `/rerail` where the coding agent cannot name its session. A status read: it never
  * writes, and where the configuration cannot be read (busy, or the checkout not recorded) the summary drops the count
  * lines rather than failing.
  */
-function repositoryRuleCounts(workspace: string): { on: number; awaitingApproval: number } | null {
+function repositoryRuleCount(workspace: string): number | null {
   const databasePath = defaultRerailDatabasePath();
   if (!existsSync(databasePath)) return null;
   let database;
@@ -666,7 +663,7 @@ function repositoryRuleCounts(workspace: string): { on: number; awaitingApproval
     database = openRerailDatabase(databasePath, { readonly: true });
     const checkout = lookupCheckout(database, workspace);
     if (checkout === undefined) return null;
-    return checkoutRuleCounts(database, checkout);
+    return onRuleCount(database, checkout);
   } catch (error) {
     process.stderr.write(`rerail: could not count this repo's rules: ${error instanceof Error ? error.message : String(error)}\n`);
     return null;
@@ -690,9 +687,8 @@ function sessionTarget(args: readonly string[]): { host: RerailHost; sessionId: 
 }
 
 /** The rule counts `/rerail` shows where the coding agent cannot name its session, in a started checkout; else none. */
-function summaryCounts({ presentation, repositoryState }: RerailSummaryRead, cwd: string): Pick<RerailSummaryInput, "ruleCount" | "awaitingApproval"> {
-  const counts = presentation === null && repositoryState === "started" ? repositoryRuleCounts(cwd) : null;
-  return { ruleCount: counts?.on ?? null, awaitingApproval: counts?.awaitingApproval ?? null };
+function summaryCounts({ presentation, repositoryState }: RerailSummaryRead, cwd: string): Pick<RerailSummaryInput, "ruleCount"> {
+  return { ruleCount: presentation === null && repositoryState === "started" ? repositoryRuleCount(cwd) : null };
 }
 
 /**
@@ -1027,7 +1023,6 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   const [subcommand] = args;
   if (subcommand === "show" || subcommand === "test" || subcommand === "add") return await runRuleDraftCommand(subcommand, args.slice(1), usage);
   if (subcommand === "evidence") return await runRuleEvidenceCommand(args.slice(1), usage);
-  if (subcommand === "approve") return runRuleApproveCommand(args.slice(1), usage);
   return runRulesCommand(args, usage);
 }
 

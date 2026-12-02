@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
-/** The rule ci-vm.sh plants and approves, its message, and the file the test's prompts make break it. */
+/** The rule ci-vm.sh plants, its message, and the file the test's prompts make break it. */
 const RULE = "cloud-ci-marker";
 const RULE_MESSAGE = "No CLOUD_CI_MARKER in TypeScript.";
 const EDITED = "cloud-ci/greet.ts";
