@@ -229,6 +229,16 @@ pub const STATE: &[(&str, &str, Class, &str)] = &[
     ("crates/store/src/content_store/connection.rs", "THREAD_CONNECTIONS", Thread, "this thread's SQLite connections and their waits"),
     ("crates/store/src/content_store/connection.rs", "WAIT_SPENT", Thread, "this thread's SQLite connections and their waits"),
     ("crates/store/src/content_store/connection.rs", "WRITTEN_SPACES", Thread, "this thread's open write transaction's kept spaces"),
+    ("crates/setfix/src/code_rule_dsl/logic/native/setfix.rs", "SEEN_TABLES", Thread, "this thread's tables of a wave's rows seen, given back zeroed: storage the next wave on this thread reuses"),
+    ("crates/setfix/src/code_rule_dsl/logic/native/setfix/class_site.rs", "VIEW_BUFS", Thread, "this thread's scans' view buffers given back (`Scanned`'s drop): storage the next scan reuses, written before it is read"),
+    ("crates/join_classes/src/chunk.rs", "POOL", Thread, "this thread's chunks given back: storage the next chunk on this thread reuses"),
+    ("crates/join_classes/src/parts.rs", "PROBE_ROWS", Thread, "this thread's probe places (`ProbeRows`), zeroed once: storage each probe on this thread reuses"),
+    ("crates/adapters/src/code_rule_dsl/calls/names.rs", "CACHE", Thread, "this thread's names answered without their shard's lock, each held while cached: the same answer on any thread"),
+    ("crates/setfix/src/code_rule_dsl/logic/native/setfix.rs", "TEST_FIRST_ORDER", Thread, "a test's switch on its own thread (`set_first_order_built`): tests in one process do not set it for each other"),
+    ("crates/setfix/src/code_rule_dsl/logic/native/setfix/class_site.rs", "REFUSED_AT", Call, "the step `chain` last refused at, set and taken within one `refused_at` call"),
+    ("crates/setfix/src/code_rule_dsl/logic/native/setfix/class_site.rs", "REPEATED", Thread, "a checked class run's repeats on this thread (a class runs on one): a measuring aid"),
+    ("crates/setfix/src/code_rule_dsl/logic/native/setfix/runs.rs", "ORDERED_HERE", Thread, "the rows this thread put in an order (`ordered_here`): a measuring aid"),
+    ("crates/setfix/src/code_rule_dsl/logic/native/setfix/walked.rs", "OVER", Thread, "a test's dump directory over `RERAIL_CLASS_DUMP`'s, on its own thread"),
 ];
 
 /// How many thread-locals are run context not carried yet ([`NotYet`]): lowered as each is carried, never raised.

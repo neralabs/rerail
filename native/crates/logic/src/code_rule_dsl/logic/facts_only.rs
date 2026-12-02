@@ -228,6 +228,15 @@ const STATE: &[(&str, &str)] = &[
     // A test process's own tape cache path (`corpus::test_tape_cache`): where the store is, not a result kept.
     ("code_rule_dsl/logic/plan/corpus/base.rs", "PATH"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "LAST"),
+    // A thread's tables of a wave's rows seen and its scans' view buffers, given back for the next to reuse: storage,
+    // not a result kept.
+    ("code_rule_dsl/logic/native/setfix.rs", "SEEN_TABLES"),
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "VIEW_BUFS"),
+    // The walked joins' dump (`RERAIL_CLASS_DUMP`, the join lab's input): its directory and its open files, a
+    // measuring aid's output, not a result kept.
+    ("code_rule_dsl/logic/native/setfix/walked.rs", "DIR"),
+    ("code_rule_dsl/logic/native/setfix/walked.rs", "FILES"),
+    ("code_rule_dsl/logic/native/setfix/walked.rs", "OVER"),
     // core.rerail's declarations (decision 0161), read once from the engine's own library text: not a result kept.
     ("code_rule_dsl/logic/rr/lower/core.rs", "DECLS"),
     // core.rerail's declarations' column types (`place_type::core_decls`), read once from the library text: not a result kept.

@@ -4738,7 +4738,13 @@ impl Model {
                     // rows over its distinct values says nothing of a skew: 100 values of one row and one of 300 were
                     // priced at 169 a binding for 225).
                     let own = t.col(c, b, i, self);
-                    if own.ndv.is_some() && !by_cols.iter().any(|&(dr, dc)| dr == rel && dc == c) {
+                    // Drawn through this very column (a self-join on it), the binding repeats each value as often as
+                    // the column holds it: the fanout is exact, not a blend by the mean repeat (`r(f, a), r(f, b)`
+                    // priced at 169 rows a binding by the blend, 225 by its sq / rows).
+                    if by_cols.iter().any(|&(dr, dc)| dr == rel && dc == c) {
+                        return own.fan;
+                    }
+                    if own.ndv.is_some() {
                         let dup = by_cols
                             .iter()
                             .filter_map(|&(dr, dc)| {
