@@ -14,11 +14,11 @@ export const OUTCOME_CHIPS = [["all", "All"], ["logged", "Log only"], ["steered"
 /**
  * Rule `id`'s distinct violations in the range by outcome (`violationOutcomes`; "logged" is Log only). Zeros for a
  * rule the range has no activity for, or one not measured.
- * @returns {{ all: number, logged: number, steered: number, declined: number }}
+ * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
 export function outcomesOf(id) {
   const a = data.activity[id];
-  return a === undefined || a.measured === false ? { all: 0, logged: 0, steered: 0, declined: 0 } : violationOutcomes(a);
+  return a === undefined || a.measured === false ? { all: 0, logged: 0, steered: 0, unsent: 0, declined: 0 } : violationOutcomes(a);
 }
 
 /** Rule `id`'s distinct violations in the range that `outcome` counts (`outcomesOf`); every one for "all". */

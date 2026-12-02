@@ -2,8 +2,8 @@
  * History by rule (`#history`; `#activity` before v8): the rules with violations in the range, most first, and the
  * chosen rule's violations, newest first by day, a page at a time. `?rule=<id>` (a rule's "See all", a steer link)
  * chooses the rule; without one the top rule shows. Every violation is logged, and each counts in one outcome: Log only
- * (recorded on Log, the coding agent not told), Steered (sent to the agent), or Declined (a steer the agent declined with
- * `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`, the Violations steered tile opens
+ * (recorded on Log, the coding agent not told), Steered (a steer of it reached the agent), Not sent (on Steer, and no
+ * steer of it reached the agent), or Declined (a steer the agent declined with `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`, the Violations steered tile opens
  * Steered) rank the list by one outcome's count; each row shows its outcome, and a declined one the agent's reasons.
  * Violations no agent claimed (unattributed) are in no outcome: the summary shows how many beside the rule's figures,
  * a link to those alone (`?attribution=unattributed`), and their rows read No session · unattributed. A tie's row
@@ -12,7 +12,7 @@
 import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
 import { fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel } from "../format.js";
 import { data, ui, ALL_TIME, rangeLabel, allFires, activityAllOf } from "../state.js";
-import { MODE_LABEL, ruleMode, messageText } from "../derive.js";
+import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.js";
 import { loadMoreFindings, refreshNow } from "../poll.js";
 import { invalidate, loadMore } from "../shell.js";
 import { rangeControl, syncRange } from "../render/range.js";
@@ -163,13 +163,17 @@ function createViolation(item) {
 const ROW_OUTCOME = {
   logged: ["Log only", "Logged. Its rule was on Log, so the coding agent wasn’t told."],
   steered: ["Steered", "Logged and sent to the coding agent."],
+  unsent: ["Not sent", "Logged on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check found it, with no session and no agent to tell."],
   declined: ["Declined", "Sent to the coding agent, which didn’t follow it and recorded why with rerail feedback."],
   unattributed: ["Unattributed", "Logged. No agent claimed this change, so no one was told, and it isn’t in the rule’s figures."],
 };
 
-/** Unattributed (no agent claimed its change), Log only, Declined (a note answered its steer), else Steered. */
+/**
+ * Unattributed (no agent claimed its change), Log only, Declined (a note answered its steer, so it reached the agent),
+ * else Steered or Not sent (`violationOutcome`).
+ */
 const rowOutcome = x => (x.attribution === "unattributed" ? "unattributed"
-  : x.logged ? "logged" : (x.declinedReasons?.length ?? 0) > 0 ? "declined" : "steered");
+  : !x.logged && (x.declinedReasons?.length ?? 0) > 0 ? "declined" : violationOutcome(x));
 
 /** The row's outcome (its dot and label, and a declined row's tint), and under a declined one the agent's reasons. */
 function updateOutcome(node, x) {
@@ -236,7 +240,7 @@ function renderNothing(nothing, id) {
   if (earlier > 0) setText(body, `${fmt(earlier)} ${plural(earlier, "violation")} before that, last logged ${whenLabel(activityAllOf(id).lastSeenAt)}.`);
 }
 
-/** "12 violations this week · 3 log only · 7 steered · 2 declined · 4 sessions": each violation in one outcome, zeros left out. */
+/** "12 violations this week · 3 log only · 6 steered · 1 not sent · 2 declined · 4 sessions": each violation in one outcome, zeros left out. */
 function renderSummary(line, id) {
   const label = rangeLabel(), counts = outcomesOf(id);
   const activity = data.activity[id];
@@ -244,7 +248,8 @@ function renderSummary(line, id) {
   const part = (n, text, cls = "span") => (n > 0 ? h(cls, null, `${fmt(n)} ${text}`) : null);
   setContent(line.firstChild, JSON.stringify([counts, label, sessions]), () => [
     h("span", null, h("b", null, fmt(counts.all)), ` ${plural(counts.all, "violation")} ${label}`),
-    part(counts.logged, "log only"), part(counts.steered, "steered"), part(counts.declined, "declined", "span.dc"),
+    part(counts.logged, "log only"), part(counts.steered, "steered"), part(counts.unsent ?? 0, "not sent"),
+    part(counts.declined, "declined", "span.dc"),
     part(sessions, plural(sessions, "session")),
   ]);
   renderUnattributed(line.lastChild, unattributedOf(id));
@@ -289,9 +294,9 @@ const EMPTY_TEXT = {
 
 /** Each chip's outcome as the lead names its violations, and what its empty list says (title, then why). */
 const OUTCOME_TEXT = {
-  logged: ["log-only", label => [`Nothing log only ${label}.`, `Every violation ${label} was sent to the coding agent.`]],
+  logged: ["log-only", label => [`Nothing log only ${label}.`, `No violation ${label} was recorded on Log.`]],
   steered: ["steered", label => [`Nothing steered ${label}.`,
-    `Every violation ${label} was log only, or a steer the coding agent declined.`]],
+    `Every violation ${label} was log only, not sent, or a steer the coding agent declined.`]],
   declined: ["declined", label => [`Nothing declined ${label}.`,
     `The coding agent recorded no declined steer with rerail feedback ${label}. It can decline one without recording why.`]],
 };

@@ -31,6 +31,16 @@ describe("Violations steered tile", () => {
     expect(tally).toEqual({ steered: 2, total: 7 });
   });
 
+  it("counts the steers that reached the agent, less only the declined ones among them", () => {
+    // a: 1 delivered, and a declined one whose steer was not delivered; b: 2 delivered, 1 of them declined.
+    const tally = steeredTally({
+      a: { ...activity(2, 0), declinedViolations: 1, deliveredViolations: 1, declinedDeliveredViolations: 0 },
+      b: { ...activity(3, 0), declinedViolations: 1, deliveredViolations: 2, declinedDeliveredViolations: 1 },
+    });
+
+    expect(tally).toEqual({ steered: 2, total: 5 });
+  });
+
   it("leaves unmeasured rules out and reads zero for an empty range", () => {
     expect(steeredTally({ convo: activity(2, 0, 0, false) })).toEqual({ steered: 0, total: 0 });
     expect(steeredTally({})).toEqual({ steered: 0, total: 0 });

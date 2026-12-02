@@ -65,8 +65,8 @@ describe("History's rule list", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")], ["b", storedRule("b", "Beta")], ["c", storedRule("c", "Gamma")]]);
     data.activity = { a: fired(6, { loggedViolations: 1, declinedViolations: 2 }), b: fired(3, { declinedViolations: 3 }), c: fired(2) };
 
-    expect(outcomesOf("a")).toEqual({ all: 6, logged: 1, steered: 3, declined: 2 });
-    expect(outcomesOf("b")).toEqual({ all: 3, logged: 0, steered: 0, declined: 3 });
+    expect(outcomesOf("a")).toEqual({ all: 6, logged: 1, steered: 3, unsent: 0, declined: 2 });
+    expect(outcomesOf("b")).toEqual({ all: 3, logged: 0, steered: 0, unsent: 0, declined: 3 });
     expect(rankedRules("declined").map(r => [r.id, r.count])).toEqual([["b", 3], ["a", 2]]);
     expect(rankedRules("steered").map(r => [r.id, r.count])).toEqual([["a", 3], ["c", 2]]);
     // Whatever the chip, each row says how many of the rule's violations were declined.
@@ -76,15 +76,15 @@ describe("History's rule list", () => {
   it("decides each violation once: Declined, else Log only (logged and steered by no audit), else Steered", () => {
     data.activity = { a: fired(5, { loggedViolations: 2, declinedViolations: 2 }), old: { ...fired(2), declinedViolations: undefined } };
 
-    expect(outcomesOf("a")).toEqual({ all: 5, logged: 2, steered: 1, declined: 2 });
-    expect(outcomesOf("old")).toEqual({ all: 2, logged: 0, steered: 2, declined: 0 });
-    expect(outcomesOf("missing")).toEqual({ all: 0, logged: 0, steered: 0, declined: 0 });
+    expect(outcomesOf("a")).toEqual({ all: 5, logged: 2, steered: 1, unsent: 0, declined: 2 });
+    expect(outcomesOf("old")).toEqual({ all: 2, logged: 0, steered: 2, unsent: 0, declined: 0 });
+    expect(outcomesOf("missing")).toEqual({ all: 0, logged: 0, steered: 0, unsent: 0, declined: 0 });
   });
 
   it("never counts more outcomes than violations, Declined first, from an answer whose figures overlap", () => {
     data.activity = { a: fired(3, { loggedViolations: 3, declinedViolations: 2, declinedLoggedViolations: 1 }) };
 
-    expect(outcomesOf("a")).toEqual({ all: 3, logged: 1, steered: 0, declined: 2 });
+    expect(outcomesOf("a")).toEqual({ all: 3, logged: 1, steered: 0, unsent: 0, declined: 2 });
   });
 });
 
@@ -98,7 +98,7 @@ describe("unattributed violations in History", () => {
       off: fired(0, { measured: false, unattributedViolations: 5 }),
     };
 
-    expect(outcomesOf("a")).toEqual({ all: 2, logged: 0, steered: 2, declined: 0 });
+    expect(outcomesOf("a")).toEqual({ all: 2, logged: 0, steered: 2, unsent: 0, declined: 0 });
     expect(unattributedOf("a")).toBe(4);
     expect(unattributedOf("off")).toBe(0);
     // A rule whose only violations in range are unattributed lists under All, after those with counted ones.
