@@ -286,6 +286,7 @@ export function openRerailDatabase(path: string, options: OpenRerailDatabaseOpti
     if (upgrade !== undefined) database.$client.close();
   }
   if (upgrade === undefined) return database;
+  makeDatabaseFolder(dirname(path), options.machine);
   try {
     openChecked(path, false, migrations, supported).$client.close();
   } catch (error) {

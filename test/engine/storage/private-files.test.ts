@@ -7,6 +7,7 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { makeLedgerFolder } from "../../../src/engine/storage/ledger-paths.js";
+import { RERAIL_MIGRATIONS, type Migration } from "../../../src/engine/storage/migrations.js";
 import { keepFilesPrivate, keepFolderPrivate, makeRerailHome, openToOthers } from "../../../src/engine/storage/private-files.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -197,6 +198,19 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
 
     // Only the database's folder is set 0700 again after mkdir: the folders above it keep the mode mkdir gave them.
     expect(await Promise.all(made.map(mode))).toEqual([0o700, 0o700, 0o700]);
+  });
+
+  it("is a Rerail home made 0755 when a reader's open runs a pending schema step first, as every writer's open keeps it", async () => {
+    const home = join(await temporaryDirectory(), "home");
+    vi.stubEnv("RERAIL_HOME", home);
+    const path = join(home, "rerail.sqlite");
+    openRerailDatabase(path).$client.close();
+    await chmod(home, 0o755);
+    const pending: Migration = { id: "a-step-that-keeps-the-floor", up: () => undefined };
+
+    openRerailDatabase(path, { readonly: true, migrations: [...RERAIL_MIGRATIONS, pending] }).$client.close();
+
+    expect(await mode(home)).toBe(0o700);
   });
 
   it("keeps the locks a connection in this process holds while it tightens that database", async () => {
