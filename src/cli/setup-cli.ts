@@ -316,7 +316,8 @@ function sessionLedger(checkout: string): string | undefined {
 /**
  * What `--delete-data` deletes for good where the uninstall would back up, decided before anything goes so `--dry-run`
  * says the same as the real run: the session ledgers of every checkout the database records, the Rerail home's
- * databases, the coding agents' recovery records in `~/.rerail` when the home is elsewhere, every `~/.rerail-clean-*`
+ * databases, the coding agents' recovery records in `~/.rerail` when the home is elsewhere (unless that is another
+ * Rerail home), every `~/.rerail-clean-*`
  * backup, and the content store `RERAIL_CONTENT_STORE_PATH` names. The machine-wide cache folder goes with the
  * installation (`removeInstallation`), unless another daemon holds it. It runs after the coding agents are
  * disconnected, which reads the recovery records.
@@ -329,20 +330,38 @@ function planDataDeletion(home: string, machine: DaemonMachine | undefined): Dat
     path: join(home, name),
     what: name.startsWith("harness.") ? RECOVERY_RECORDS : "rules and every repository's history",
   }));
-  const remove = [...ledgers.remove, ...store.remove, ...backups, ...databases, ...sharedRecoveryRecords(home)];
-  return { remove, notes: [...ledgers.notes, ...store.notes] };
+  const records = sharedRecoveryRecords(home);
+  const remove = [...ledgers.remove, ...store.remove, ...backups, ...databases, ...records.remove];
+  return { remove, notes: [...ledgers.notes, ...store.notes, ...records.notes] };
 }
+
+/** The recovery records' own files: the database, its WAL, shared memory and journal. */
+const RECOVERY_RECORDS_FILE = /^harness\.sqlite(?:-wal|-shm|-journal)?$/u;
 
 /**
  * The coding agents' recovery records in `~/.rerail` (`claudeStatusDatabasePath`) when the Rerail home is elsewhere:
  * set-up keeps them there whatever the home, so set-up with another home still finds them. Only their files go, and
- * `~/.rerail` once they were all it held: it may be another Rerail home. A `~/.rerail` that is a link is not followed.
+ * `~/.rerail` once they were all it held. A `~/.rerail` that is another Rerail home (it holds `rerail.sqlite` or
+ * `current`) keeps them, since its own uninstall reads them, and a `~/.rerail` that is a link is not followed.
  */
-function sharedRecoveryRecords(home: string): DataDeletion["remove"] {
+function sharedRecoveryRecords(home: string): DataDeletion {
   const folder = dirname(claudeStatusDatabasePath(codingAgentHome()));
-  if (folder === resolve(home) || !isRealDirectory(folder)) return [];
-  return readdirSync(folder).filter(name => name.startsWith(CLAUDE_STATUS_DATABASE_FILE)).sort()
-    .map(name => ({ path: join(folder, name), what: RECOVERY_RECORDS, emptiedFolder: true as const }));
+  if (!isRealDirectory(folder) || sameFolder(folder, home)) return { remove: [], notes: [] };
+  const files = readdirSync(folder).filter(name => RECOVERY_RECORDS_FILE.test(name)).sort().map(name => join(folder, name));
+  if (files.length === 0) return { remove: [], notes: [] };
+  if (pathExists(join(folder, RERAIL_DATABASE_FILE)) || pathExists(join(folder, CURRENT_LINK))) {
+    return { remove: [], notes: [`Kept ${join(folder, CLAUDE_STATUS_DATABASE_FILE)} (${RECOVERY_RECORDS}): ${folder} is another Rerail home, whose uninstall reads them.`] };
+  }
+  return { remove: files.map(path => ({ path, what: RECOVERY_RECORDS, emptiedFolder: true as const })), notes: [] };
+}
+
+/** Whether `a` and `b` are one folder, whatever links or letter case lead to them. */
+function sameFolder(a: string, b: string): boolean {
+  try {
+    return realpathSync.native(a) === realpathSync.native(b);
+  } catch {
+    return resolve(a) === resolve(b);
+  }
 }
 
 /** What `--delete-data` deletes, each with what it is, and what it found but leaves, each said as a sentence. */
