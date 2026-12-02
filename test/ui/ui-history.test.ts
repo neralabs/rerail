@@ -64,8 +64,8 @@ describe("History's rule list", () => {
     data.rules = new Map([["a", storedRule("a", "Alpha")], ["b", storedRule("b", "Beta")], ["c", storedRule("c", "Gamma")]]);
     data.activity = { a: fired(6, { loggedViolations: 1, declinedViolations: 2 }), b: fired(3, { declinedViolations: 3 }), c: fired(2) };
 
-    expect(outcomesOf("a")).toEqual({ all: 6, logged: 1, steered: 3, declined: 2 });
-    expect(outcomesOf("b")).toEqual({ all: 3, logged: 0, steered: 0, declined: 3 });
+    expect(outcomesOf("a")).toEqual({ all: 6, logged: 1, steered: 3, unsent: 0, declined: 2 });
+    expect(outcomesOf("b")).toEqual({ all: 3, logged: 0, steered: 0, unsent: 0, declined: 3 });
     expect(rankedRules("declined").map(r => [r.id, r.count])).toEqual([["b", 3], ["a", 2]]);
     expect(rankedRules("steered").map(r => [r.id, r.count])).toEqual([["a", 3], ["c", 2]]);
     // Whatever the chip, each row says how many of the rule's violations were declined.
@@ -75,9 +75,9 @@ describe("History's rule list", () => {
   it("counts a declined violation another audit recorded on Log as declined, never also as Log only", () => {
     data.activity = { a: fired(4, { loggedViolations: 3, declinedViolations: 2, declinedLoggedViolations: 1 }), old: { ...fired(2), declinedViolations: undefined } };
 
-    expect(outcomesOf("a")).toEqual({ all: 4, logged: 2, steered: 0, declined: 2 });
-    expect(outcomesOf("old")).toEqual({ all: 2, logged: 0, steered: 2, declined: 0 });
-    expect(outcomesOf("missing")).toEqual({ all: 0, logged: 0, steered: 0, declined: 0 });
+    expect(outcomesOf("a")).toEqual({ all: 4, logged: 2, steered: 0, unsent: 0, declined: 2 });
+    expect(outcomesOf("old")).toEqual({ all: 2, logged: 0, steered: 2, unsent: 0, declined: 0 });
+    expect(outcomesOf("missing")).toEqual({ all: 0, logged: 0, steered: 0, unsent: 0, declined: 0 });
   });
 });
 
