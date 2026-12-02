@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/candidate-registry.js";
 import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
+import { launcherArgs, requireProviderVariables, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
 import { changedFiles, fileHashes } from "./support/file-hashes.js";
@@ -783,5 +784,105 @@ describe("the dashboard's access link", () => {
 
   it("is the bare address for a daemon that records no token", () => {
     expect(accessLink({ url: "http://127.0.0.1:20000/" })).toBe("http://127.0.0.1:20000/");
+  });
+});
+
+describe("an agent journey's attempts", () => {
+  it("answers the first attempt that passes, and runs no other", async () => {
+    const attempts: number[] = [];
+    await expect(withRetry(2, async (attempt) => {
+      attempts.push(attempt);
+      return "passed";
+    })).resolves.toBe("passed");
+    expect(attempts).toEqual([1]);
+  });
+
+  it("runs a second attempt after a failed first, and answers it", async () => {
+    const attempts: number[] = [];
+    const answer = await withRetry(2, async (attempt) => {
+      attempts.push(attempt);
+      if (attempt === 1) throw new Error("the model stalled");
+      return attempt;
+    });
+    expect(answer).toBe(2);
+    expect(attempts).toEqual([1, 2]);
+  });
+
+  it("fails with the last attempt's error once every attempt failed, and runs no more", async () => {
+    const attempts: number[] = [];
+    await expect(withRetry(2, async (attempt) => {
+      attempts.push(attempt);
+      throw new Error(`attempt ${attempt} failed`);
+    })).rejects.toThrow("attempt 2 failed");
+    expect(attempts).toEqual([1, 2]);
+  });
+
+  it("refuses a count of attempts below one", async () => {
+    await expect(withRetry(0, async () => "never")).rejects.toThrow(/at least one attempt/u);
+  });
+});
+
+describe("a Claude Code transcript", () => {
+  const line = (value: unknown): string => JSON.stringify(value);
+  const transcript = [
+    line({ type: "system", subtype: "init", session_id: "s" }),
+    line({ type: "assistant", message: { content: [{ type: "text", text: "I will run it." }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "rerail state" } }] } }),
+    line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "started\n" }] } }),
+    "not JSON: a line the CLI printed",
+    line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Read", input: { file_path: "src/index.ts" } }, { type: "tool_use", id: "t3", name: "Bash", input: { command: "git status" } }] } }),
+    line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: "export const answer = 42;" }, { type: "text", text: "\n" }] }] } }),
+    line({ type: "result", subtype: "success", session_id: "s" }),
+  ].join("\n");
+
+  it("lists every tool call in order, with its input and the output its result carried", () => {
+    expect(transcriptCalls(transcript)).toEqual([
+      { id: "t1", name: "Bash", input: { command: "rerail state" }, output: "started\n" },
+      { id: "t2", name: "Read", input: { file_path: "src/index.ts" }, output: "export const answer = 42;\n" },
+      { id: "t3", name: "Bash", input: { command: "git status" }, output: undefined },
+    ]);
+  });
+
+  it("finds the launcher's arguments in a shell command, quoted or not, and none in a command that runs no launcher", () => {
+    expect(launcherArgs("'/usr/bin/node' '/home/me/.rerail/current/dist/cli/cli.js' stop claude-code abc")).toEqual(["stop", "claude-code", "abc"]);
+    expect(launcherArgs("~/.rerail/bin/rerail rules show local:x")).toEqual(["rules", "show", "local:x"]);
+    expect(launcherArgs("git status --porcelain")).toBeUndefined();
+    expect(launcherArgs("npx --yes @neralabs/rerail@0.2.2 setup --relay")).toBeUndefined();
+  });
+
+  it("has no tool call when the model made none", () => {
+    expect(transcriptCalls(line({ type: "result", subtype: "success" }))).toEqual([]);
+  });
+});
+
+describe("an agent's provider settings", () => {
+  it("leaves out every provider, coding-agent login and configuration variable, and keeps the rest", () => {
+    const kept = withoutProviderSettings({
+      PATH: "/bin",
+      HOME: "/sandbox/home",
+      ANTHROPIC_API_KEY: "a",
+      CLAUDE_CODE_OAUTH_TOKEN: "b",
+      CLAUDE_CONFIG_DIR: "/real/.claude",
+      OPENAI_API_KEY: "c",
+      AZURE_OPENAI_API_KEY: "d",
+      CURSOR_API_KEY: "e",
+      CODEX_HOME: "/real/.codex",
+      PI_CODING_AGENT_DIR: "/real/.pi",
+    });
+    expect(kept).toEqual({ PATH: "/bin", HOME: "/sandbox/home" });
+  });
+
+  it("names every variable a run needs that is not set, and passes when all are", () => {
+    const saved = { ...process.env };
+    try {
+      process.env.RERAIL_TEST_PROVIDER_A = "set";
+      delete process.env.RERAIL_TEST_PROVIDER_B;
+      delete process.env.RERAIL_TEST_PROVIDER_C;
+      expect(() => requireProviderVariables(["RERAIL_TEST_PROVIDER_A", "RERAIL_TEST_PROVIDER_B", "RERAIL_TEST_PROVIDER_C"])).toThrow(/RERAIL_TEST_PROVIDER_B, RERAIL_TEST_PROVIDER_C/u);
+      process.env.RERAIL_TEST_PROVIDER_B = "set";
+      process.env.RERAIL_TEST_PROVIDER_C = "set";
+      expect(() => requireProviderVariables(["RERAIL_TEST_PROVIDER_A", "RERAIL_TEST_PROVIDER_B", "RERAIL_TEST_PROVIDER_C"])).not.toThrow();
+    } finally {
+      process.env = saved;
+    }
   });
 });

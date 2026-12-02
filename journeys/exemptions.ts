@@ -10,9 +10,6 @@ export const EXEMPT: { [K in keyof Covers]-?: Record<string, string> } = {
   skills: {},
   slashCommands: {},
   routes: {},
-  hosts: {
-    omp: "real OMP and Pi sessions run in CI's real-sessions job",
-    pi: "real OMP and Pi sessions run in CI's real-sessions job",
-  },
+  hosts: {},
   situations: {},
 };

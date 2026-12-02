@@ -228,4 +228,28 @@ export const JOURNEYS: JourneyDeclaration[] = [
       situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:old-violations", "sessions:one", "install:fresh", "network:online"],
     },
   },
+  {
+    id: "agent-skills",
+    file: "agent/skills.journey.ts",
+    tier: "agent",
+    covers: {
+      commands: ["setup", "status", "version", "state", "stop", "start", "session", "manage", "show-me", "update", "install"],
+      skills: ["install", "rerail-create", "rerail-bug-report"],
+      slashCommands: ["rerail", "rerail-manage", "rerail-create", "rerail-stop", "rerail-start", "rerail-update", "rerail-uninstall", "rerail-help", "rerail-show-me", "rerail-bug-report"],
+      routes: ["GET /api/repositories", "GET /api/repository", "GET /api/repository/rules", "GET /api/library-rules", "GET /api/rule-packs", "GET /api/violations"],
+      hosts: ["claude-code"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
+  {
+    id: "real-agents",
+    file: "agent/real-agents.journey.ts",
+    tier: "agent",
+    covers: {
+      commands: ["setup", "rules test", "rules add"],
+      routes: ["GET /api/violations"],
+      hosts: ["claude-code", "codex", "cursor", "omp", "pi"],
+      situations: ["where:main-checkout", "write:claude-code:edit-tool", "write:codex:shell", "write:cursor:edit-tool", "write:omp:edit-tool", "write:pi:edit-tool", "before:clean", "sessions:one", "install:fresh", "network:online"],
+    },
+  },
 ];

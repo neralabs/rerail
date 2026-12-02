@@ -6,19 +6,19 @@
  * prints a link that answers 200; show-me steers, records the steer and cleans up after itself; help and the bare
  * command list every command with the host's sigil; update checks for an update.
  */
-import { spawnSync } from "node:child_process";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditSettled } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { installedInvocations } from "../support/command-files.js";
-import { accessLink, daemonClient, readDaemonFile } from "../support/daemon-client.js";
+import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { slashCommands } from "../support/inventories.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, type Host, type ScriptedSession } from "../support/scripted-agent.js";
+import { expectDashboardLinkAnswers, expectDemoSteeredOnce, expectDryRunRemovedNothing, expectListsEveryCommand, expectUpdateChecked, gitPorcelain, rerailState, type Sigil } from "../support/state-checks.js";
 
-const HOSTS: Array<{ host: Host; sigil: "/" | "$" }> = [
+const HOSTS: Array<{ host: Host; sigil: Sigil }> = [
   { host: "claude-code", sigil: "/" },
   { host: "cursor", sigil: "/" },
   { host: "codex", sigil: "$" },
@@ -50,8 +50,6 @@ describe.each(HOSTS)("slash commands in $host", ({ host, sigil }) => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     return result;
   };
-  const state = async (): Promise<string> => ok(await installed().rerail(["state"])).stdout.trim();
-  const porcelain = (): string => spawnSync("git", ["status", "--porcelain"], { cwd: installed().repo, encoding: "utf8" }).stdout;
 
   beforeAll(async () => {
     // Failed until set-up finishes: a set-up that throws, or that the hook's timeout cuts short, keeps the sandbox.
@@ -83,26 +81,18 @@ describe.each(HOSTS)("slash commands in $host", ({ host, sigil }) => {
 
   for (const name of ["rerail", "rerail-help"] as const) {
     it(`${sigil}${name} prints every command with the host's sigil`, async () => {
-      const { stdout } = ok(await run(name, ["session"]));
-      for (const other of slashCommands().filter((each) => each !== "rerail")) expect(stdout, other).toContain(`${sigil}${other}`);
-      expect(stdout).toContain("rerail status");
+      expectListsEveryCommand(ok(await run(name, ["session"])).stdout, sigil);
     });
   }
 
   it(`${sigil}rerail-manage prints a dashboard link that answers 200`, async () => {
-    const { stdout } = ok(await run("rerail-manage", ["manage"]));
-    const link = /https?:\/\/\S+/u.exec(stdout)?.[0];
-    expect(link, stdout).toBeDefined();
-    const response = await fetch(accessLink(readDaemonFile(installed()), link!));
-    expect(response.status).toBe(200);
+    await expectDashboardLinkAnswers(installed(), ok(await run("rerail-manage", ["manage"])).stdout);
   });
 
   it(`${sigil}rerail-show-me steers, records the steer, and cleans up`, async () => {
-    const before = porcelain();
+    const before = gitPorcelain(installed());
     const demo = JSON.parse(ok(await run("rerail-show-me", ["show-me", "--json"])).stdout) as { ruleId: string; path: string; violating: string; fixed: string };
     const api = daemonClient(installed());
-    const found = async (): Promise<Array<{ ruleId: string; logged: boolean }>> =>
-      (await api.get<{ violations: Array<{ ruleId: string; logged: boolean }> }>("/api/violations", { sessionId, since: "0", limit: "200" })).violations;
     try {
       const broken = await session!.write(demo.path, demo.violating);
       await auditSettled(api, sessionId);
@@ -110,22 +100,20 @@ describe.each(HOSTS)("slash commands in $host", ({ host, sigil }) => {
       await auditSettled(api, sessionId);
       // The steer comes in the edit's turn, or the next when the audit outlasts the hook's wait.
       expect(broken.steered || fixed.steered, `a steer came back:\n${broken.output}\n${fixed.output}`).toBe(true);
-      expect((await found()).filter((violation) => violation.ruleId === demo.ruleId && !violation.logged), "the session's own steered violation of the demo rule").toHaveLength(1);
+      await expectDemoSteeredOnce(installed(), sessionId, demo.ruleId);
     } finally {
       ok(await run("rerail-show-me", ["show-me", "--cleanup"]));
     }
-    expect(porcelain(), "git status after the clean-up").toBe(before);
+    expect(gitPorcelain(installed()), "git status after the clean-up").toBe(before);
   });
 
   it(`${sigil}rerail-update checks for an update`, async () => {
     expect(forms("rerail-update")).toContainEqual(["update"]);
-    expect(ok(await installed().rerail(["update", "check"], { actor: { agent: host, sessionId } })).stdout).toMatch(/^Update available: /mu);
+    expectUpdateChecked(ok(await installed().rerail(["update", "check"], { actor: { agent: host, sessionId } })).stdout);
   });
 
   it(`${sigil}rerail-uninstall starts with a dry run that removes nothing`, async () => {
-    const { stdout } = ok(await run("rerail-uninstall", ["install", "--remove", "--dry-run"]));
-    expect(stdout).toContain("(dry run)");
-    expect(await state()).toBe("started");
+    await expectDryRunRemovedNothing(installed(), ok(await run("rerail-uninstall", ["install", "--remove", "--dry-run"])).stdout);
   });
 
   it(`${sigil}rerail-create reads the repository's evidence`, async () => {
@@ -139,8 +127,8 @@ describe.each(HOSTS)("slash commands in $host", ({ host, sigil }) => {
   // Stop before start: the rest of the file's cases need Rerail on.
   it(`${sigil}rerail-stop stops Rerail in the checkout, and ${sigil}rerail-start starts it again`, async () => {
     ok(await run("rerail-stop", ["stop"]));
-    expect(await state()).toBe("stopped");
+    expect(await rerailState(installed())).toBe("stopped");
     ok(await run("rerail-start", ["start"]));
-    expect(await state()).toBe("started");
+    expect(await rerailState(installed())).toBe("started");
   });
 });

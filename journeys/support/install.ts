@@ -15,7 +15,7 @@ import type { Sandbox } from "./sandbox.js";
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /** A person accepting the defaults: allow sessions, scan this repository, start with the packs it suggests. */
-const SETUP_ANSWERS: Record<string, string> = { sessions: "allow", "read-repo": "yes", "confirm-packs": "start" };
+export const SETUP_ANSWERS: Record<string, string> = { sessions: "allow", "read-repo": "yes", "confirm-packs": "start" };
 
 /** Set-up asks three questions; more steps than this means it is asking something a person was never asked. */
 const MOST_SETUP_STEPS = 6;
