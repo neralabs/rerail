@@ -2166,13 +2166,15 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, count: bool) -> 
 /// a component relation's best order and the rows no order holds (`Rel::probe_at`); an input's order or chain
 /// (`Csr::runs`), keyed column, or block index (`Csr::get`).
 fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>) -> Ordered<'a> {
-    ordered_as(j, store, src, kcols, cols, range, false)
+    ordered_as(j, store, src, kcols, cols, range, false, true)
 }
 
 /// `ordered`, of a probe that only tests its keys where `test` (a semi or anti reading no column, testing nothing
-/// else): a view's membership test (`Form::Tested`) where the walk's probe takes it.
+/// else): a view's membership test (`Form::Tested`) where the walk's probe takes it. A node read that binds reads its
+/// rows into a batch of its own (`Form::Own`'s `rows`) only where `batch`: its places then the batch's, which a reader
+/// of the probe's places as the view's rows (`First`) cannot take.
 #[allow(clippy::too_many_arguments)]
-fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool) -> Ordered<'a> {
+fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool, batch: bool) -> Ordered<'a> {
     // Its end where it is read whole (no key): a keyed form reads the rows its keys find.
     let (data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src, kcols.is_empty());
     let some_dead = dead.any();
@@ -2194,7 +2196,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) && let Some(f) = own_form(v, &ix.cols, ix.lead, false) => f,
                 // A lookup that binds, keyed on the source's own ids: the walk's node read a chunk at once (decision 0706
                 // E1, `kinds::OwnRead`), its rows the batch's (`Data::Batch`).
-                _ if !test && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) && let Some(f) = own_form(v, &ix.cols, ix.lead, true) => f,
+                _ if batch && !test && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) && let Some(f) = own_form(v, &ix.cols, ix.lead, true) => f,
                 // A composite key's test (every key exact, nothing read): the source's own (`cands::candidates`'s).
                 _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
@@ -2797,7 +2799,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 // Its rows found for each binding (`First::ids`).
                 first_tests = binds.is_empty();
                 let key = keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect();
-                first = Some(First { probed: ordered(j, store, src, &kcols, kcols.clone(), range), key, ends, only, kv: RefCell::new(Vec::new()) });
+                // Its probe's places are the view's source rows, the scan reads them (`ids_source`): no batch's.
+                first = Some(First { probed: ordered_as(j, store, src, &kcols, kcols.clone(), range, false, false), key, ends, only, kv: RefCell::new(Vec::new()) });
                 None
             };
             // A binding's slots, bound by the scan from its values (`BIND + k`).
@@ -2821,7 +2824,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
         let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(anti_key(&plan.anti, k)), i)).collect();
         let test = matches!(kind, Kind::Semi | Kind::Anti) && prog.tests.is_empty() && prog.binds.is_empty() && cols.len() == kcols.len() && range.is_none();
-        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test), kv, prog).bounded(ends);
+        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test, true), kv, prog).bounded(ends);
         // A match carries the slots bound before its step: its steps' before it, and a binding's.
         let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect();
         parts.push(match kind {
