@@ -360,10 +360,35 @@ describe("journeys-record summary of a journey whose set-up failed", () => {
     assert.match(output, /\| scripted-linux \| `journeys\/flows\/day-two\.journey\.ts` \| set-up failed \(beforeAll\), so its tests did not run \| set-up at the top failed \|/u);
   });
 
+  it("counts a failed teardown after passing tests as a failure, saying its tests ran", async () => {
+    // vitest 5.1 for a describe whose afterAll threw (a sandbox whose port block was still held): its tests passed, the
+    // file failed with no message, and the error is only in the log.
+    const teardown = {
+      numPassedTests: 2, numFailedTests: 0, success: false,
+      testResults: [{
+        assertionResults: [
+          { ancestorTitles: ["a journey whose teardown fails"], fullName: "a journey whose teardown fails checks one thing", status: "passed", title: "checks one thing", failureMessages: [], meta: {} },
+          { ancestorTitles: ["a journey whose teardown fails"], fullName: "a journey whose teardown fails checks another", status: "passed", title: "checks another", failureMessages: [], meta: {} },
+        ],
+        status: "failed",
+        message: "",
+        name: "/home/runner/work/rerail/rerail/journeys/flows/uninstall.journey.ts",
+      }],
+    };
+    const log = [
+      "\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m journeys/flows/uninstall.journey.ts\u001b[2m > \u001b[22ma journey whose teardown fails",
+      "\u001b[31m\u001b[1mError\u001b[22m: the sandbox's port block is still in use: port 20000 (pid 123)\u001b[39m",
+    ].join("\n");
+    const { output } = await run(["summary", "--results", results(teardown, log), "--jobs", "scripted-linux"]);
+    assert.match(output, /\*\*2 passed\*\*, 1 failed\./u);
+    assert.match(output, /uninstall\.journey\.ts` \| teardown failed \(afterAll\) in a journey whose teardown fails, after its tests passed \| Error: the sandbox's port block is still in use/u);
+  });
+
   it("still counts a failed set-up whose error is in no log, saying where to look", async () => {
     const { output } = await run(["summary", "--results", results(REPORT, ""), "--jobs", "scripted-linux"]);
     assert.match(output, /2 failed/u);
-    assert.match(output, /fresh-install\.journey\.ts` \| set-up failed \(beforeAll\), so its tests did not run \| the error is in the job's log \|/u);
+    // With no suite named, the file's skipped tests beside a passed one leave which hook it was open.
+    assert.match(output, /fresh-install\.journey\.ts` \| a set-up or teardown hook failed, so some of its tests did not run \| the error is in the job's log \|/u);
   });
 
   it("names a job whose vitest failed with no failed test or set-up, and one where no journey ran", async () => {

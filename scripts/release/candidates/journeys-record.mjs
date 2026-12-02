@@ -21,7 +21,8 @@
 //   summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>]
 //     The run summary, in Markdown: the failures of each job (one folder `journeys-results-<job>` holding vitest's
 //     JSON report `results.json` and the run's log `journeys.log`), among them a journey whose set-up (`beforeAll`)
-//     failed, which vitest reports as skipped tests in a failed file; a job that wrote no report; each known bug whose
+//     failed, which vitest reports as skipped tests in a failed file, or whose teardown (`afterAll`) failed after its
+//     tests passed; a job that wrote no report; each known bug whose
 //     check found it fixed ("fixed: switch on"); each known bug still open, as its check found it; each agent journey
 //     that passed only on its retry (from the `Agent journey retried` annotations in the log); the packs the set left
 //     out, and why; and the passed count. Passing tests are not listed. It never fails: a report it cannot read is
@@ -310,9 +311,10 @@ function journeyPath(path) {
 
 /**
  * The tests of vitest's JSON report (file, title, full name, status and first failure message), and its files that
- * failed with no failed test: a file that did not load, or one whose set-up (`beforeAll`) threw, after which vitest
- * reports each of its tests skipped. Its `message` holds the error only for a load failure or a file-level hook; for a
- * `describe`'s `beforeAll` it is empty, and the error is only in the run's log.
+ * failed with no failed test: a file that did not load; one whose set-up (`beforeAll`) threw, after which vitest
+ * reports each of its tests skipped; or one whose teardown (`afterAll`) threw after its tests passed. Its `message`
+ * holds the error only for a load failure or a file-level hook; for a `describe`'s hook it is empty, and the error is
+ * only in the run's log.
  */
 function readReport(report) {
   const tests = [];
@@ -321,7 +323,10 @@ function readReport(report) {
     const path = journeyPath(file.name);
     const results = file.assertionResults ?? [];
     for (const result of results) tests.push({ file: path, title: result.title ?? "", name: result.fullName ?? result.title, status: result.status, failure: result.failureMessages?.[0] ?? "" });
-    if (file.status === "failed" && !results.some((result) => result.status === "failed")) setUpFailed.push({ file: path, loaded: results.length > 0, message: file.message ?? "" });
+    if (file.status === "failed" && !results.some((result) => result.status === "failed")) {
+      const suites = results.map((result) => ({ suite: (result.ancestorTitles ?? []).join(" > "), ran: result.status === "passed" }));
+      setUpFailed.push({ file: path, loaded: results.length > 0, tests: suites, message: file.message ?? "" });
+    }
   }
   return { tests, setUpFailed, success: report.success !== false, ran: (report.numPassedTests ?? 0) + (report.numFailedTests ?? 0) };
 }
@@ -382,10 +387,16 @@ function addSetUpFailure(part, job, failed, suites) {
   }
 }
 
-/** What failed in a file with no failed test: its load, or a suite's set-up. */
+/** What failed in a file with no failed test: its load, a suite's set-up, or a suite's teardown. */
 function setUpWhat(failed, suite) {
   if (!failed.loaded) return "the file did not load";
-  return suite === "" ? "set-up failed (beforeAll), so its tests did not run" : `set-up failed (beforeAll) in ${suite}, so its tests did not run`;
+  const where = suite === "" ? "" : ` in ${suite}`;
+  // The suite's own tests (every test, when the log names no suite): skipped after a failed set-up, run before a failed
+  // teardown. Some of each, with no suite to tell them apart, is a hook of one or the other.
+  const own = failed.tests.filter((test) => suite === "" || test.suite === suite || test.suite.startsWith(`${suite} > `));
+  if (own.every((test) => !test.ran)) return `set-up failed (beforeAll)${where}, so its tests did not run`;
+  if (own.every((test) => test.ran)) return `teardown failed (afterAll)${where}, after its tests passed`;
+  return `a set-up or teardown hook failed${where}, so some of its tests did not run`;
 }
 
 /**
