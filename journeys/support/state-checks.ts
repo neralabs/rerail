@@ -13,7 +13,6 @@ import { expect } from "vitest";
 import type { CandidateSet } from "./candidate-set.js";
 import { accessLink, daemonClient, readDaemonFile } from "./daemon-client.js";
 import { openDashboard } from "./dashboard.js";
-import { slashCommands } from "./inventories.js";
 import type { Sandbox } from "./sandbox.js";
 
 /** The npm scope and prefix of every rule pack. */
@@ -197,9 +196,9 @@ export function gitPorcelain(sandbox: Sandbox): string {
   return spawnSync("git", ["status", "--porcelain"], { cwd: sandbox.repo, encoding: "utf8" }).stdout;
 }
 
-/** `/rerail` and `/rerail-help` print every other command with the host's sigil, and `rerail status`. */
-export function expectListsEveryCommand(printed: string, sigil: Sigil): void {
-  for (const other of slashCommands().filter((each) => each !== "rerail")) expect(printed, other).toContain(`${sigil}${other}`);
+/** `/rerail` and `/rerail-help` print every other command of `names` (the candidate's) with the host's sigil, and `rerail status`. */
+export function expectListsEveryCommand(printed: string, sigil: Sigil, names: readonly string[]): void {
+  for (const other of names.filter((each) => each !== "rerail")) expect(printed, other).toContain(`${sigil}${other}`);
   expect(printed).toContain("rerail status");
 }
 

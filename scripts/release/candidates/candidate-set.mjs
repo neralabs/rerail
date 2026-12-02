@@ -71,13 +71,21 @@ async function fetchCommit(root, commit, git) {
   }
 }
 
-/** Main's head commit as `origin` has it now, fetched into the repository's objects when they lack it. */
-async function mainHead(root, git) {
-  const head = /^([0-9a-f]{40,64})\s+refs\/heads\/main$/mu.exec(await git(root, ["ls-remote", "origin", "refs/heads/main"]))?.[1];
-  if (head === undefined) throw new Error("git ls-remote origin refs/heads/main named no commit: the candidate set's packs are read from origin's main");
-  const present = await git(root, ["cat-file", "-e", `${head}^{commit}`]).then(() => true, () => false);
-  if (!present) await fetchCommit(root, head, git);
-  return head;
+/**
+ * The commit `ref` (`refs/heads/main`, `refs/tags/v0.2.1`) names on `origin` now, fetched into the repository's objects
+ * when they lack it; a tag is followed to its commit.
+ * @param {string} root the repository root
+ * @param {string} ref a full ref name
+ * @param {(cwd: string, args: string[]) => Promise<string>} [git]
+ * @returns {Promise<string>} the commit's id
+ */
+export async function remoteCommit(root, ref, git = runGit) {
+  const listed = new Map((await git(root, ["ls-remote", "origin", ref])).split("\n").map((line) => line.split("\t")).filter((parts) => parts.length === 2).map(([sha, name]) => [name.trim(), sha.trim()]));
+  const named = listed.get(`${ref}^{}`) ?? listed.get(ref);
+  if (named === undefined || !/^[0-9a-f]{40,64}$/u.test(named)) throw new Error(`git ls-remote origin ${ref} named no commit`);
+  const present = await git(root, ["cat-file", "-e", named]).then(() => true, () => false);
+  if (!present) await fetchCommit(root, named, git);
+  return (await git(root, ["rev-parse", `${named}^{commit}`])).trim();
 }
 
 /** The manifest of the pack in `folder` at `commit`, or undefined when the folder holds none (it is not a pack). */
@@ -100,7 +108,7 @@ async function manifestAt(root, git, commit, folder) {
  * @returns {Promise<string[]>} package names, sorted
  */
 export async function mainPackNames(root = ROOT, git = runGit) {
-  const head = await mainHead(root, git);
+  const head = await remoteCommit(root, "refs/heads/main", git);
   const names = [];
   for (const folder of (await git(root, ["ls-tree", "-d", "--name-only", head, "packs/"])).split("\n").filter((line) => line !== "")) {
     const manifest = await manifestAt(root, git, head, folder);

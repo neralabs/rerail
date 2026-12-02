@@ -132,7 +132,7 @@ describe("main's list of published packs", () => {
       switch (args[0]) {
         case "ls-remote": return `${HEAD}\trefs/heads/main\n`;
         case "cat-file": if (present) return ""; throw new Error("fatal: Not a valid object name");
-        case "rev-parse": return shallow ? "true\n" : "false\n";
+        case "rev-parse": return args[1] === "--is-shallow-repository" ? (shallow ? "true\n" : "false\n") : `${HEAD}\n`;
         case "fetch": return "";
         case "ls-tree": return Object.keys(folders).map((id) => `packs/${id}\n`).join("");
         case "show": {

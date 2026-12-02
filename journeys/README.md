@@ -34,6 +34,11 @@ release losing it):
 2. In the journey, `if (predatesRelease(candidate.core, FIRST_CORE_<FEATURE>)) context.skip("<why>")`. A prerelease of
    that release counts as the release.
 
+The generated journeys need no gate: the command and slash-command journeys, and the agent tier's A4, check what the
+candidate itself ships (its own `rerail help`, the command files its set-up registered). An item `main` has and the
+candidate lacks is skipped as "not in <version>", unless today's `latest` had it, which fails as a regression
+(`support/inventories.ts`, which reads `latest`'s source at its release tag).
+
 ## A check of a bug still open
 
 `knownBug(<issue>, "<what>", async (bug) => …)` (`support/known-bugs.ts`) checks what the product documents for a bug

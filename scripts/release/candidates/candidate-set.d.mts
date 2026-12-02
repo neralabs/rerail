@@ -23,6 +23,7 @@ export interface CandidateSet {
 }
 
 export function publishedPackNames(root?: string): string[];
+export function remoteCommit(root: string, ref: string, git?: (cwd: string, args: string[]) => Promise<string>): Promise<string>;
 export function mainPackNames(root?: string, git?: (cwd: string, args: string[]) => Promise<string>): Promise<string[]>;
 export function npmErrorCode(stdout: unknown): string | undefined;
 export function createNpmView(exec: (file: string, args: string[], options: object) => Promise<{ stdout: string }>): NpmView;

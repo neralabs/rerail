@@ -8,7 +8,8 @@
  *   and leaves no `console.log`; a second request narrows it to `src/` (its scope, which no person control sets).
  * - A3: `/rerail-bug-report` about a rule that flagged fine code, with `gh` signed in: the person answers until the
  *   skill reaches its offer to file, and declines; the sandbox's `gh` records no issue filed and no write through its API.
- * - A4: every other slash command reaches the state the scripted tier (S3) checks for it.
+ * - A4: every other slash command the candidate registered reaches the state the scripted tier (S3) checks for it; one
+ *   main has and the candidate lacks is skipped as not in its version, or fails as a regression when `latest` had it.
  *
  * Each journey asserts state: the daemon's API, files, `rerail state`, and what the product printed in a tool call's
  * result. What the model says is never read. Each runs inside `withRetry(2, …)`, an attempt in a fresh sandbox.
@@ -19,10 +20,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { SHOW_ME_RULE_ID } from "../../src/cli/index.js";
 import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
 import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
+import { candidateSlashCommands, notShippedReason } from "../support/inventories.js";
 import type { CandidateSet } from "../support/candidate-set.js";
 import { AGENT_TIER, checkPluginPins, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
 import { auditSettled, awaitFindings } from "../support/audit.js";
@@ -205,6 +206,68 @@ function ranCleanly(transcriptPath: string, prefix: string[], exact = false): st
   return cleanLauncherOutput(shellCalls(transcriptPath), prefix, transcriptPath, exact);
 }
 
+/** What A4's check of a slash command has: the sandbox, the candidate, its registered commands, and a way to type one. */
+interface SlashRun {
+  sandbox: Sandbox;
+  candidate: CandidateSet;
+  shipped: string[];
+  command(typed: string): Promise<{ sessionId: string; transcriptPath: string }>;
+}
+
+/** `/rerail` reads; it changes nothing, and lists every other command the candidate registered. */
+async function checkOverview({ sandbox, shipped, command }: SlashRun): Promise<void> {
+  const unchanged = async (): Promise<unknown> => ({ state: await rerailState(sandbox), rules: (await repositoryRules(sandbox)).rules.map((rule) => [rule.rule.id, rule.on, rule.mode, rule.folder]), library: await libraryRuleIds(sandbox) });
+  const stateBefore = await unchanged();
+  const overview = await command("/rerail");
+  expectListsEveryCommand(ranCleanly(overview.transcriptPath, ["session"]), "/", shipped);
+  expect(await unchanged(), "Rerail's state after /rerail").toEqual(stateBefore);
+}
+
+/** `/rerail-show-me` steers its demo rule, the one the candidate's `rerail show-me --json` named, and cleans up. */
+async function checkShowMe({ sandbox, command }: SlashRun): Promise<void> {
+  const clean = gitPorcelain(sandbox);
+  const showMe = await command("/rerail-show-me");
+  ranCleanly(showMe.transcriptPath, ["show-me", "--json"]);
+  const demoRule = (JSON.parse(launcherCalls(showMe.transcriptPath, ["show-me", "--json"])[0]!.output) as { ruleId?: unknown }).ruleId;
+  expect(typeof demoRule, `the rule rerail show-me --json named (${showMe.transcriptPath})`).toBe("string");
+  await expectDemoSteered(sandbox, showMe.sessionId, demoRule as string);
+  expect(gitPorcelain(sandbox), "git status after /rerail-show-me").toBe(clean);
+}
+
+/** A4's checks, in the order they run, each with the slash commands it types. */
+const SLASH_CHECKS: Array<{ names: string[]; check: (run: SlashRun) => Promise<void> }> = [
+  {
+    names: ["rerail-stop", "rerail-start"],
+    check: async ({ sandbox, command }) => {
+      await command("/rerail-stop");
+      expect(await rerailState(sandbox), "after /rerail-stop").toBe("stopped");
+      await command("/rerail-start");
+      expect(await rerailState(sandbox), "after /rerail-start").toBe("started");
+    },
+  },
+  { names: ["rerail-show-me"], check: checkShowMe },
+  { names: ["rerail"], check: checkOverview },
+  { names: ["rerail-manage"], check: async ({ sandbox, command }) => expectDashboardLinkAnswers(sandbox, ranCleanly((await command("/rerail-manage")).transcriptPath, ["manage", "--print"])) },
+  { names: ["rerail-help"], check: async ({ shipped, command }) => expectListsEveryCommand(ranCleanly((await command("/rerail-help")).transcriptPath, ["session"]), "/", shipped) },
+  {
+    names: ["rerail-update"],
+    check: async ({ sandbox, candidate, command }) => {
+      // The command file runs a bare `rerail update`, which exits 0 on the newest version, the candidate itself (npm's
+      // `latest`): it is still what is installed and running.
+      ranCleanly((await command("/rerail-update")).transcriptPath, ["update"], true);
+      await assertCandidateInstalled(sandbox, candidate.core);
+    },
+  },
+  {
+    names: ["rerail-uninstall"],
+    check: async ({ sandbox, candidate, command }) => {
+      // The removal waits for the person's choice, which never comes: only its dry run runs.
+      await expectDryRunRemovedNothing(sandbox, ranCleanly((await command("/rerail-uninstall")).transcriptPath, ["install", "--remove", "--dry-run"]));
+      await assertCandidateInstalled(sandbox, candidate.core);
+    },
+  },
+];
+
 describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands against the candidate", () => {
   it("A1: the install skill sets Rerail up in the repository, in the state F1 finds", async () => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
@@ -338,42 +401,27 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
     }, { gh: "signed-in" }));
   }, journeyTimeout(2 + MOST_REPORT_REPLIES, true));
 
-  it("A4: each other slash command reaches the state the scripted tier checks for it", async () => {
+  it("A4: each other slash command reaches the state the scripted tier checks for it", async (context) => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
+    // The commands main has that the candidate's set-up did not register, and today's `latest` had none of either.
+    let notShipped: string[] = [];
     await withRetry(2, (attempt) => inFreshSandbox(`agent-slash-${attempt}`, "react-ts", async (sandbox, candidate) => {
+      notShipped = [];
       await setUpForClaude(sandbox, candidate);
+      const shipped = candidateSlashCommands(sandbox, "claude-code");
       const command = async (typed: string): Promise<{ sessionId: string; transcriptPath: string }> => {
         const sessionId = crypto.randomUUID();
         return { sessionId, transcriptPath: (await prompted(sandbox, typed, sessionId)).transcriptPath };
       };
-
-      await command("/rerail-stop");
-      expect(await rerailState(sandbox), "after /rerail-stop").toBe("stopped");
-      await command("/rerail-start");
-      expect(await rerailState(sandbox), "after /rerail-start").toBe("started");
-
-      const clean = gitPorcelain(sandbox);
-      const showMe = await command("/rerail-show-me");
-      await expectDemoSteered(sandbox, showMe.sessionId, SHOW_ME_RULE_ID);
-      expect(gitPorcelain(sandbox), "git status after /rerail-show-me").toBe(clean);
-
-      // `/rerail` reads; it changes nothing.
-      const unchanged = async (): Promise<unknown> => ({ state: await rerailState(sandbox), rules: (await repositoryRules(sandbox)).rules.map((rule) => [rule.rule.id, rule.on, rule.mode, rule.folder]), library: await libraryRuleIds(sandbox) });
-      const stateBefore = await unchanged();
-      const overview = await command("/rerail");
-      expectListsEveryCommand(ranCleanly(overview.transcriptPath, ["session"]), "/");
-      expect(await unchanged(), "Rerail's state after /rerail").toEqual(stateBefore);
-
-      await expectDashboardLinkAnswers(sandbox, ranCleanly((await command("/rerail-manage")).transcriptPath, ["manage", "--print"]));
-      expectListsEveryCommand(ranCleanly((await command("/rerail-help")).transcriptPath, ["session"]), "/");
-      // The command file runs a bare `rerail update`, which exits 0 on the newest version, the candidate itself (npm's
-      // `latest`): it is still what is installed and running.
-      ranCleanly((await command("/rerail-update")).transcriptPath, ["update"], true);
-      await assertCandidateInstalled(sandbox, candidate.core);
-      // The removal waits for the person's choice, which never comes: only its dry run runs.
-      await expectDryRunRemovedNothing(sandbox, ranCleanly((await command("/rerail-uninstall")).transcriptPath, ["install", "--remove", "--dry-run"]));
-      await assertCandidateInstalled(sandbox, candidate.core);
+      for (const { names, check } of SLASH_CHECKS) {
+        // A command the candidate lacks is not run, and fails as a regression when `latest` had it.
+        const missing = names.filter((name) => !shipped.includes(name));
+        for (const name of missing) notShipped.push(await notShippedReason("slash command", name, candidate.core));
+        if (missing.length === 0) await check({ sandbox, candidate, shipped, command });
+      }
     }));
+    // Outside the attempts: a skip thrown inside one would read as its failure, and be retried.
+    if (notShipped.length > 0) context.skip(`ran every other command; ${notShipped.join("; ")}`);
   }, journeyTimeout(8, true));
 });
