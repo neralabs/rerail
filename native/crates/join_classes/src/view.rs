@@ -556,40 +556,41 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
         let np = 1 + s.probes.len();
         let mut found = [0u64; WORDS];
         let mut counts = vec![0u64; nd * np];
+        let nk = s.keys.len();
         for d in 0..nd {
+            s.lookups[0].add(1, 0, 0);
             let mut kv = [0i64; 8];
-            for (q, x) in kv[..s.keys.len()].iter_mut().enumerate() {
+            for (q, x) in kv[..nk].iter_mut().enumerate() {
                 *x = kvs[q * CHUNK + d];
             }
-            let tally = &mut counts[d * np..(d + 1) * np];
-            let mut any = false;
-            // SAFETY: the readers' relations are live (`new`); `row` is one the first atom's gave.
-            unsafe {
-                s.lookups[0].add(1, 0, 0);
-                s.lookups[0].key(&kv[..s.keys.len()]);
-                s.main.each(&kv, |row| {
-                    tally[0] += 1;
-                    s.lookups[0].found.set(s.lookups[0].found.get() + 1);
-                    let all = s.probes.iter().zip(tally[1..].iter_mut()).zip(&s.lookups[1..]).all(|(((p, keys, anti), t), l)| {
-                        let mut pk = [0i64; 8];
-                        for (x, k) in pk.iter_mut().zip(keys) {
-                            *x = match *k {
-                                WKey::Slot(q) => slot(d, q),
-                                WKey::Col(col) => s.main.get(row, col),
-                                WKey::Const(v) => v,
-                            };
-                        }
-                        l.key(&pk[..keys.len()]);
-                        let held = p.exists(&pk) != *anti;
-                        l.add(1, 0, u64::from(held));
-                        *t += u64::from(held);
-                        held
-                    });
-                    any |= all;
-                    !all
+            s.lookups[0].key(&kv[..nk]);
+        }
+        // The first atom's rows of every distinct key in one call (a reader that probes a chunk at once reads them in
+        // one probe), each tried until one's every probe holds.
+        // SAFETY: the readers' relations are live (`new`); `row` is one the first atom's gave.
+        unsafe {
+            s.main.each_keys(&kvs, nk, nd, |d, row| {
+                let tally = &mut counts[d * np..(d + 1) * np];
+                tally[0] += 1;
+                s.lookups[0].found.set(s.lookups[0].found.get() + 1);
+                let all = s.probes.iter().zip(tally[1..].iter_mut()).zip(&s.lookups[1..]).all(|(((p, keys, anti), t), l)| {
+                    let mut pk = [0i64; 8];
+                    for (x, k) in pk.iter_mut().zip(keys) {
+                        *x = match *k {
+                            WKey::Slot(q) => slot(d, q),
+                            WKey::Col(col) => s.main.get(row, col),
+                            WKey::Const(v) => v,
+                        };
+                    }
+                    l.key(&pk[..keys.len()]);
+                    let held = p.exists(&pk) != *anti;
+                    l.add(1, 0, u64::from(held));
+                    *t += u64::from(held);
+                    held
                 });
-            }
-            found[d / 64] |= u64::from(any) << (d % 64);
+                found[d / 64] |= u64::from(all) << (d % 64);
+                !all
+            });
         }
         let mut passed = s.passed.borrow_mut();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
@@ -602,5 +603,89 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
             }
         }
         next(c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+
+    /// A reader of rows `(key, col 0)` held by key, counting its calls: `each` a key, `each_keys` a chunk.
+    struct Held {
+        rows: Vec<(i64, i64)>,
+        each: Cell<u64>,
+        chunks: Cell<u64>,
+        tried: Cell<u64>,
+    }
+
+    impl ViewRead for &Held {
+        unsafe fn each(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+            self.each.set(self.each.get() + 1);
+            for (r, &(k, _)) in self.rows.iter().enumerate() {
+                if k == kv[0] && !f(r as u32) {
+                    return;
+                }
+            }
+        }
+        unsafe fn scan(&self, _: &[i64; 8], _: impl FnMut(u32) -> bool) {
+            unreachable!("a witness scans none")
+        }
+        unsafe fn get(&self, r: u32, _: u32) -> i64 {
+            self.rows[r as usize].1
+        }
+        unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
+            self.rows.iter().any(|&(k, _)| k == kv[0])
+        }
+        unsafe fn each_keys(&self, kvs: &[i64], _: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
+            self.chunks.set(self.chunks.get() + 1);
+            for d in 0..nd {
+                for (r, &(k, _)) in self.rows.iter().enumerate() {
+                    if k == kvs[d] {
+                        self.tried.set(self.tried.get() + 1);
+                        if !f(d, r as u32) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    struct Test;
+    impl Site for Test {
+        type Rows<'a> = &'a rerail_blocks::relation::Relation;
+        type Probed<'a> = crate::parts::InPlace<'a>;
+        type Sink<'a> = crate::parts::Out;
+        type View<'a> = &'a Held;
+    }
+
+    /// A witness (`r(d) :- k(d), m(d, n), !x(n)`) reads its first atom's rows of a chunk's distinct keys in one
+    /// call (`each_keys`, setfix's one probe a chunk), not a call a key, and stops at each key's first witness: the
+    /// walk's rows and counts. Read a key at a time, `rf_local_rr_dk`'s 69 k lookups cost 1.3 s against the walk's
+    /// 0.24 s, which asks its lookups a chunk at a time.
+    #[test]
+    fn a_witness_reads_its_first_atoms_rows_a_chunk_at_once_and_stops_at_each_keys_first_witness() {
+        // Key d has nodes 10d .. 10d + d % 5; x holds the nodes ending 0 or 1, so key d has a witness when d % 5 >= 3.
+        let m = Held { rows: (0..100i64).flat_map(|d| (0..d % 5).map(move |i| (d, 10 * d + i))).collect(), each: Cell::new(0), chunks: Cell::new(0), tried: Cell::new(0) };
+        let x = Held { rows: (0..1_000i64).filter(|n| n % 10 < 2).map(|n| (n, n)).collect(), each: Cell::new(0), chunks: Cell::new(0), tried: Cell::new(0) };
+        let s: WitnessSetup<'_, Test> = WitnessSetup::over(&m, vec![Val::Slot(0)], vec![(&x, vec![WKey::Col(0)], true)]);
+        // 300 rows: each key three times (rows that share a key share its answer).
+        let mut c = Chunk::<1>::boxed();
+        c.set_all_live(300);
+        for r in 0..300 {
+            c.cols[0][r] = (r % 100) as i64;
+        }
+        let mut kept = vec![];
+        Witness::<Test>::run(&s, &mut c, &mut |c: &mut Chunk<1>| {
+            kept = (0..c.n).filter(|&r| c.is_live(r)).map(|r| c.cols[0][r]).collect();
+        });
+        let want: Vec<i64> = (0..300).map(|r| r % 100).filter(|d| d % 5 >= 3).collect();
+        assert_eq!(kept, want, "each key with a node x does not hold");
+        assert_eq!((m.chunks.get(), m.each.get()), (1, 0), "the first atom read once for the chunk, never a key at a time");
+        // Key d % 5 == 3 tries nodes 0, 1, 2 (its witness the third); == 4 tries the same three and stops; others all.
+        let tried: u64 = (0..100i64).map(|d| match d % 5 { 3 | 4 => 3, k => k as u64 }).sum();
+        assert_eq!(m.tried.get(), tried, "each key's rows end at its first witness");
+        assert_eq!(s.passed.borrow()[0], 3 * tried, "the matches tried, counted for each row as the walk counts them");
     }
 }

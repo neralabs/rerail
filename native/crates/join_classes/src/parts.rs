@@ -1817,7 +1817,7 @@ mod tests {
         let n = 1_000;
         let a = rel(&block, n);
         // A page of 100 cells a document, as a chunk's cells number them.
-        let docs = Docs(Some(std::sync::Arc::new(|v: i64| v / 100)));
+        let docs = Some(Docs(std::sync::Arc::new(|v: i64| v / 100)));
         let doc_of = |k| Read { src: Src::Slot(k), doc: true };
         let out = Out::new(2, 16);
         let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
