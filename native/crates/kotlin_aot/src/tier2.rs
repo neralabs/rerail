@@ -1035,8 +1035,9 @@ impl<'a, L: Layout> P<'a, L> {
             self.src.len() as u32
         };
         let end = self.src.len() as u32;
-        self.w.plain_set_start(0, first);
-        self.w.plain_close(0, end);
+        // The writer's own calls, not the plain ones (`plain_writer` leaves these): the root is passed on at a commit.
+        Writer::set_start(&mut self.w, 0, first);
+        Writer::close(&mut self.w, 0, end);
         Ok(())
     }
 

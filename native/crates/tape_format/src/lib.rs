@@ -1450,24 +1450,24 @@ impl<L: Layout> Writer<L> {
         self.insert_node(at, key | (k & mask), start);
     }
 
-    /// Whether the tape holds no chain and has passed no node on: a parse that opens no chain and commits only at its
-    /// finish (tier 2's), whose calls are then the `plain_` ones.
+    /// Whether the tape holds no chain: a parse that opens none (tier 2's), whose calls are then the `plain_` ones, each
+    /// of a node past its last commit (in the window: `cell` checks it).
     fn plain(&self) -> bool {
-        self.chain_at == usize::MAX && self.chains.is_empty() && self.base == 0
+        self.chain_at == usize::MAX && self.chains.is_empty()
     }
 
-    /// `key`, on a tape with no chain held and no node passed on (`plain`): neither checked.
+    /// `key`, on a tape with no chain held, of a node not passed on (`plain`): neither checked.
     #[inline(always)]
     pub fn plain_key(&self, node: usize) -> u32 {
         debug_assert!(self.plain());
-        self.keys[node]
+        self.keys[self.cell(node)]
     }
 
     /// `start`, on a plain tape.
     #[inline(always)]
     pub fn plain_start(&self, node: usize) -> u32 {
         debug_assert!(self.plain());
-        self.starts[node]
+        self.starts[self.cell(node)]
     }
 
     /// `set_key`, on a plain tape.
@@ -1475,14 +1475,16 @@ impl<L: Layout> Writer<L> {
     pub fn plain_set_key(&mut self, node: usize, key: u32) {
         debug_assert!(self.plain());
         self.uncode_from(node);
-        self.keys[node] = key;
+        let c = self.cell(node);
+        self.keys[c] = key;
     }
 
     /// `set_start`, on a plain tape.
     #[inline(always)]
     pub fn plain_set_start(&mut self, node: usize, start: u32) {
         debug_assert!(self.plain() && self.is_open(node));
-        self.starts[node] = start;
+        let c = self.cell(node);
+        self.starts[c] = start;
     }
 
     /// `close`, on a plain tape.

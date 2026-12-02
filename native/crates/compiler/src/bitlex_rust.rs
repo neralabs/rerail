@@ -2076,17 +2076,23 @@ impl<'a> G<'a> {
         }
     }
 
+    /// The nodes a statement loop's commit waits for: the lean `.rerail` parser's (`BATCH`), measured there as the
+    /// fastest of a statement, 256, 1,024, 4,096 and a whole document.
+    const COMMIT_BATCH: usize = 1024;
+
     /// The root `name`'s statement loop (decision 0650), as the lean parser's: a mark before each statement (`call`);
     /// one that fails is cut back to it (`cut`, then `recover`) and made one
-    /// ERROR leaf. Then the root's close.
+    /// ERROR leaf. The statements' nodes, final, are committed once the window holds `COMMIT_BATCH` of them past the
+    /// last commit (the lean parser's `BATCH`), and the rest by the finish. Then the root's close.
     fn statement_loop(&self, name: &str, call: &str, cut: &str) -> Result<String, String> {
         let (whole, padded) = match self.rules[name] {
             Stmt::Node { whole, padded, .. } => (*whole, *padded),
             _ => return Err(format!("recover {name}: no node")),
         };
         Ok(format!(
-            "        self.open_root({});\n        while self.i < self.n {{\n            let save = self.mark();\n            if {call}.is_err() {{\n{cut}                self.recover(save)?;\n            }}\n        }}\n        self.close_root({whole}, {padded})\n",
-            self.kind_const(name)?
+            "        self.open_root({});\n        let mut committed = self.w.len();\n        while self.i < self.n {{\n            let save = self.mark();\n            if {call}.is_err() {{\n{cut}                self.recover(save)?;\n            }}\n            // The statements' nodes are final: passed on a batch at a time, a run long enough for its passes.\n            if self.w.len() - committed >= {COMMIT_BATCH} {{\n                self.w.commit();\n                committed = self.w.len();\n            }}\n        }}\n        self.close_root({whole}, {padded})\n",
+            self.kind_const(name)?,
+            COMMIT_BATCH = Self::COMMIT_BATCH
         ))
     }
 
@@ -5046,9 +5052,10 @@ fn no_dead_methods(code: &str) -> String {
     }
 }
 
-/// `code` with its writer's calls the plain ones (`Writer::plain_key` and the rest): tier 2 opens no chain and commits
-/// nothing before its finish, so no call need check for a chain held or a node passed on (the writer asserts both in
-/// a test build).
+/// `code` with its writer's calls the plain ones (`Writer::plain_key` and the rest): tier 2 opens no chain, and each
+/// call is of a node after its last commit (it commits between statements), so no call need check for a chain held or
+/// a node passed on (the writer asserts both in a test build). The root's close, of a node passed on, calls the
+/// writer's own (`Writer::close`).
 fn plain_writer(code: &str) -> String {
     [
         ("self.w.key(", "self.w.plain_key("),
@@ -5848,8 +5855,9 @@ impl<'a, L: Layout> P<'a, L> {
             self.src.len() as u32
         };
         let end = self.src.len() as u32;
-        self.w.set_start(0, first);
-        self.w.close(0, end);
+        // The writer's own calls, not the plain ones (`plain_writer` leaves these): the root is passed on at a commit.
+        Writer::set_start(&mut self.w, 0, first);
+        Writer::close(&mut self.w, 0, end);
         Ok(())
     }
 
