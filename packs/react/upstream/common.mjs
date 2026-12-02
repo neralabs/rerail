@@ -98,7 +98,9 @@ export const UPSTREAM = {
 /**
  * Ours: cases Rerail wrote for the plugins to score beside the upstream tests, per tool. Each is a file of another JSX
  * library (named by a pragma, an `h` import or a manifest depending on Vue), which the plugins, enabled on every file,
- * still report and the React ports skip (`divergences.json`), or a React file whose JSX goes through Emotion (its
+ * still report and the React ports skip (`divergences.json`), a file in a package that uses the React Compiler (its
+ * manifest depends on babel-plugin-react-compiler), which eslint-plugin-react reports and the ports that ask for
+ * manual memoization skip (`divergences.json`), or a React file whose JSX goes through Emotion (its
  * `@jsxImportSource` pragma, or an `@jsx jsx` pragma in a package depending on react), which the plugins and the React
  * ports both report. `errors` is the case's own rule's finding count, checked as a test's is; a case with a `manifest`
  * is written as `<name>/<filename>` beside that `package.json`, and the two are one analysis unit.
@@ -119,6 +121,15 @@ export const AUTHORED = {
       name: "jsx-import-source-emotion",
       extension: "jsx",
       code: "/** @jsxImportSource @emotion/react */\nexport const rows = items => items.map(i => <div>{i}</div>);\n",
+      errors: 1,
+    },
+    {
+      rule: "react/jsx-no-constructed-context-values",
+      directory: "jsx-no-constructed-context-values",
+      name: "react-compiler-package",
+      filename: "src/theme.tsx",
+      manifest: { name: "compiler-app", private: true, dependencies: { react: "19.2.0" }, devDependencies: { "babel-plugin-react-compiler": "1.0.0" } },
+      code: "import { createContext, useState, type ReactNode } from 'react';\n\nconst ThemeContext = createContext(null);\n\nexport function ThemeProvider({ children }: { children: ReactNode }) {\n  const [dark, setDark] = useState(false);\n  return <ThemeContext.Provider value={{ dark, setDark }}>{children}</ThemeContext.Provider>;\n}\n",
       errors: 1,
     },
   ],
@@ -300,12 +311,21 @@ export async function finishFixtures(require, tool, directory, cases, tools) {
   return { kept: [...kept, ...renamed], recorded, report };
 }
 
+/** `manifest` (an AUTHORED case's package.json) lists a React Compiler package among any kind of dependency. */
+function usesReactCompiler(manifest) {
+  const lists = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].map(list => manifest?.[list] ?? {});
+  return lists.some(list => "babel-plugin-react-compiler" in list || "react-compiler-runtime" in list);
+}
+
 /** UPSTREAM.md beside the generator: the fixtures Rerail wrote, which are Rerail's, not the plugin's. */
 function writeAuthoredRecord(tool, directory, kept) {
   const rows = kept.filter(entry => entry.kind === "authored").flatMap(entry => [entry.unit].flat().map(path => `| \`upstream/${tool}/fixtures/${path}\` | written by Rerail |`));
+  const compilerClause = AUTHORED[tool].some(entry => usesReactCompiler(entry.manifest))
+    ? " a file in a package that uses the React Compiler, which the plugin reports and a React port asking for manual memoization skips (`divergences.json`),"
+    : "";
   const text = `# ${UPSTREAM[tool].title}: cases Rerail wrote
 
-The fixtures listed below were written by Rerail for the pinned plugin to score, beside the cases extracted from the plugin's own tests (\`licenses/${UPSTREAM[tool].project}/UPSTREAM.md\`). Each is a file of another JSX library, which the plugin, enabled on every file, reports and the React ports skip (\`divergences.json\`), or a React file whose JSX goes through Emotion, which the plugin and the React ports both report. \`../common.mjs\` holds them (\`AUTHORED\`) and records the plugin's findings on them in \`fixtures.expected.json\`. They are Rerail's (Apache-2.0, the pack's licence), so nothing goes under \`licenses/\`. Paths are relative to the pack directory.
+The fixtures listed below were written by Rerail for the pinned plugin to score, beside the cases extracted from the plugin's own tests (\`licenses/${UPSTREAM[tool].project}/UPSTREAM.md\`). Each is a file of another JSX library, which the plugin, enabled on every file, reports and the React ports skip (\`divergences.json\`),${compilerClause} or a React file whose JSX goes through Emotion, which the plugin and the React ports both report. \`../common.mjs\` holds them (\`AUTHORED\`) and records the plugin's findings on them in \`fixtures.expected.json\`. They are Rerail's (Apache-2.0, the pack's licence), so nothing goes under \`licenses/\`. Paths are relative to the pack directory.
 
 | File | Origin |
 |---|---|

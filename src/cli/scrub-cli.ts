@@ -303,12 +303,17 @@ function scrubTextColumn(database: RerailDatabase, [table, key, column]: readonl
  * and pages, audit error text, work-link URLs, and the reasons of `rerail feedback` notes. Then `eraseFreedPages` on
  * the same connection rewrites the file, so the replaced text cannot be read back from free pages or the WAL; its
  * failure is reported, not thrown, since the rows are done.
+ *
+ * An event's text is selected as text (`CAST(... AS TEXT)`), as `scrubTextColumn` reads one, and its `node:v8` copy as
+ * a BLOB: SQLite keeps a type with each value, and one changed byte in a damaged file or an SQL edit stores a text as a
+ * BLOB of the same bytes, or a BLOB as a text, which better-sqlite3 gives as a `Buffer`, or a string, that the reader
+ * cannot take. The sequence is read as stored, so each write finds its row.
  */
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
   const events = rewriteRows<EventRow>(database, {
     columns: ["events", "sequence", "payload_json", "payload_v8"],
-    select: "SELECT sequence, payload_json AS payloadJson, payload_v8 AS payloadV8 FROM events "
+    select: "SELECT sequence, CAST(payload_json AS TEXT) AS payloadJson, CAST(payload_v8 AS BLOB) AS payloadV8 FROM events "
       + "WHERE sequence > coalesce(?, -1) ORDER BY sequence LIMIT ?",
     update: "UPDATE events SET payload_json = ?, payload_v8 = ? WHERE sequence = ?",
     start: [null],
@@ -702,16 +707,21 @@ async function sessionFolders(sessions: string, sessionIds: readonly string[], r
 /**
  * Scrubs the session ledgers (`<checkout>/.rerail/sessions/<session>/events.jsonl`, `rewriteAppendedFile`) and held
  * steers (`scrubPending`) of every checkout the database records. A checkout, `.rerail`, `sessions` or session folder
- * that is a link, or not a folder, is skipped, never followed; so is a ledger that is a link.
+ * that is a link, or not a folder, is skipped, never followed; so is a ledger that is a link. A checkout whose files
+ * fail to be read (a folder the system fails to list) is named in `report` as left, and the next checkout is still read.
  */
 async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFilesReport> {
   const report: SessionFilesReport = { lines: 0, files: 0, pendingFiles: 0, checkouts: 0, skipped: [], unlisted: [] };
   for (const checkout of recorded.checkouts) {
-    const sessions = recordsFolder(checkout);
-    if (sessions === undefined) continue;
-    report.checkouts += 1;
-    for (const folder of await sessionFolders(sessions, recorded.sessionIds, report)) await scrubLedger(join(folder, "events.jsonl"), report);
-    await scrubPending(sessions, recorded.sessionIds, report);
+    try {
+      const sessions = recordsFolder(checkout);
+      if (sessions === undefined) continue;
+      report.checkouts += 1;
+      for (const folder of await sessionFolders(sessions, recorded.sessionIds, report)) await scrubLedger(join(folder, "events.jsonl"), report);
+      await scrubPending(sessions, recorded.sessionIds, report);
+    } catch (error) {
+      report.skipped.push(`the session files of ${checkout} (${message(error)})`);
+    }
   }
   return report;
 }
@@ -865,9 +875,11 @@ function scrubRecordingDatabase(path: string): { complete: boolean; recorded: Re
     return { complete: true, recorded };
   }
   const complete = scrubDatabaseFile(path, () => openRerailDatabase(path), db => {
+    // As text, as `scrubDatabase` reads a value it hands to a string function: a path or id stored as a BLOB comes back
+    // as its text.
     recorded = {
-      checkouts: db.$client.prepare("SELECT checkout_path FROM checkouts ORDER BY checkout_path").pluck().all() as string[],
-      sessionIds: db.$client.prepare("SELECT session_id FROM sessions ORDER BY session_id").pluck().all() as string[],
+      checkouts: db.$client.prepare("SELECT CAST(checkout_path AS TEXT) FROM checkouts ORDER BY checkout_path").pluck().all() as string[],
+      sessionIds: db.$client.prepare("SELECT CAST(session_id AS TEXT) FROM sessions ORDER BY session_id").pluck().all() as string[],
     };
   });
   return { complete, recorded };

@@ -1,10 +1,5 @@
 # Headless scan
 
-> [!WARNING]
-> In [internal testing](internal-testing.md): in the code but not ready for public use, and may change or go without
-> notice. Experimental: `rerail scan` without `--session` refuses unless `RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1` (or
-> `RERAIL_EXPERIMENTAL=1`) is set for it.
-
 `rerail scan` without `--session` scans a checkout in its own process, so it runs in CI. It runs every rule in Log and
 reports every finding as logged, whatever the rule is set to: the scan triggered the check, not a coding agent's tool
 call, so nothing it finds is a steer.
@@ -156,8 +151,6 @@ A CI runner starts with an empty Rerail home. Judge the change with **the base b
 the rules of the change under review. With `.rerail/packs.json`, scan the change:
 
 ```sh
-# rerail scan without --session refuses unless this is set (internal testing).
-export RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1
 # Scan the change with the packs and rules the base branch lists.
 rerail scan --repo ./head --scope git-diff --base origin/main --rules-ref origin/main --json > rerail-scan.json
 ```
@@ -165,8 +158,6 @@ rerail scan --repo ./head --scope git-diff --base origin/main --rules-ref origin
 Without the file, install packs first and name each with `--pack`:
 
 ```sh
-# rerail scan without --session refuses unless this is set (internal testing).
-export RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1
 # Rerail's own packs from npm.
 rerail packs add typescript complexity
 # A pack kept in the repository: install it from the base branch's checkout.

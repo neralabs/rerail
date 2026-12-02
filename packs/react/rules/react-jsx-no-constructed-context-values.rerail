@@ -1,4 +1,4 @@
-.policy "react-jsx-no-constructed-context-values" revision 2
+.policy "react-jsx-no-constructed-context-values" revision 3
 .description "Memoize the value passed to a React context provider; an object, array or function created during render gives every consumer a new value and rerenders it."
 .language typescript
 .mode steer
@@ -11,8 +11,13 @@
 //   const v = { user }; return <Ctx.Provider value={v}>      reported at the object, on v's line
 // A provider is any <X.Provider>, or a <X> whose X is declared `= createContext(…)` or React.createContext(…),
 // destructured too: `const [P, useP] = createContext(…)`.
+// Not inside a function the React Compiler compiles (rc_compiled, tsx/react-compiler) in a package that uses it
+// (compiled, tsx/react): the compiler memoizes the value there. It skips classes, createReactClass specs and unnamed
+// functions outside memo/forwardRef, so a provider in one of those is still reported.
 #include "tsx/react-class.rerail"
 //   parent_component(n, c)   n is inside component c: a class, a spec, or a function component
+#include "tsx/react-compiler.rerail"
+//   rc_compiled(f)           f is a component or hook the compiler compiles
 
 .violation context_value(at: node)
     code "react/jsx-no-constructed-context-values"
@@ -20,7 +25,11 @@
     suppress eslint "react/jsx-no-constructed-context-values"
     suppress oxlint "jsx-no-constructed-context-values"
 context_value(at) :- jsx_prop(o, "value", a), provider(o), child(a, j, 1), kind(j, "jsx_expression"), child(j, e, 0),
-    deparen(e, v), constructed(o, v, at), parent_component(o, _), docof(o, d), react_doc(d).
+    deparen(e, v), constructed(o, v, at), parent_component(o, _), docof(o, d), react_doc(d), !memoized(o, d).
+
+// memoized(o, d): o sits in a function the React Compiler compiles, in file d of a package that uses it.
+.decl memoized(o: node, d: number)
+memoized(o, d) :- docof(o, d), compiled(d), rc_compiled(f), within(o, f).
 
 .decl provider(o: node)
 provider(o) :- jsx_open(_, o), field(o, "name", n), kind(n, "member_expression"), field(n, "property", p),
@@ -68,3 +77,61 @@ value_of(o, w) :- value_of(o, v), (child(v, e, _) ; kind(v, "identifier"), text(
 .decl own_decl(o: node, x: symbol, s: node)  // x is declared (var, let, const, function) in o's innermost scope
 own_decl(o, x, s) :- value_of(o, v), kind(v, "identifier"), text(v, x), ref_site(v, s), decl_site(sc, x, s, f, _),
     (f = "var" ; f = "let" ; f = "function"), nearest(o, h, escope_node), (sc = h ; field(h, "body", sc)).
+
+// A package that uses the React Compiler (it depends on babel-plugin-react-compiler or react-compiler-runtime, in any
+// kind of dependency) has the context values of the functions the compiler compiles memoized: those are not reported
+// (memoized). A class component, and a HOC's returned arrow, are not compiled, so their providers still are, beside a
+// compiled one in the same file. The same provider in a package with React and no compiler is reported.
+.test a_package_with_the_react_compiler_is_not_reported exactly
+    .fixture "compiled/package.json" ```
+        { "name": "compiled", "private": true, "dependencies": { "react": "^19.0.0" },
+          "devDependencies": { "babel-plugin-react-compiler": "^1.0.0" } }
+        ```
+    .fixture "compiled/src/theme.tsx" ```
+        import { createContext, useState } from "react";
+        const ThemeContext = createContext(null);
+        export function ThemeProvider({ children }: { children: React.ReactNode }) {
+          const [dark, setDark] = useState(false);
+          return <ThemeContext.Provider value={{ dark, setDark }}>{children}</ThemeContext.Provider>;
+        }
+        ```
+    .fixture "compiled/src/root.tsx" ```
+        import { Component, createContext, useState, type ComponentType } from "react";
+        const Ctx = createContext(null);
+        export function Compiled({ children }: { children: React.ReactNode }) {
+          const [user] = useState(null);
+          return <Ctx.Provider value={{ user }}>{children}</Ctx.Provider>;
+        }
+        export class Root extends Component<{ children: React.ReactNode }, { user: string }> {
+          render() { return <Ctx.Provider value={{ user: this.state.user }}>{this.props.children}</Ctx.Provider>; }
+        }
+        export function withUser(Inner: ComponentType) {
+          return (props: object) => <Ctx.Provider value={{ user: "x" }}><Inner {...props} /></Ctx.Provider>;
+        }
+        ```
+    .fixture "runtime/package.json" ```
+        { "name": "runtime", "private": true, "dependencies": { "react": "^18.3.0", "react-compiler-runtime": "^1.0.0" } }
+        ```
+    .fixture "runtime/src/theme.tsx" ```
+        import { createContext, useState } from "react";
+        const ThemeContext = createContext(null);
+        export function ThemeProvider({ children }: { children: React.ReactNode }) {
+          const [dark, setDark] = useState(false);
+          return <ThemeContext.Provider value={{ dark, setDark }}>{children}</ThemeContext.Provider>;
+        }
+        ```
+    .fixture "plain/package.json" ```
+        { "name": "plain", "private": true, "dependencies": { "react": "^19.0.0" } }
+        ```
+    .fixture "plain/src/theme.tsx" ```
+        import { createContext, useState } from "react";
+        const ThemeContext = createContext(null);
+        export function ThemeProvider({ children }: { children: React.ReactNode }) {
+          const [dark, setDark] = useState(false);
+          return <ThemeContext.Provider value={{ dark, setDark }}>{children}</ThemeContext.Provider>;
+        }
+        ```
+    .expect "react/jsx-no-constructed-context-values" at "compiled/src/root.tsx":8:42
+    .expect "react/jsx-no-constructed-context-values" at "compiled/src/root.tsx":11:50
+    .expect "react/jsx-no-constructed-context-values" at "plain/src/theme.tsx":5:40
+.end

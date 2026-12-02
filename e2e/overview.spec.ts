@@ -54,7 +54,9 @@ test.describe("mature", () => {
     await expect(page).toHaveURL(/#sessions\?filter=violations$/u);
     await expect(content(page).locator('.sess aside .chip[aria-pressed="true"]')).toHaveText("With violations");
     await page.goto(await rerail.dashboard("mature"));
-    // Two rules created by you: Rules on opens them, the first rule source in the sidebar.
+    // Two rules created by you: Rules on opens them, the first rule source in the sidebar. The tile links to the
+    // catalog until the rules are read, so wait for its link before following it.
+    await expect(content(page).locator('[data-tile="on"]')).toHaveAttribute("data-i", "created");
     await content(page).locator('[data-tile="on"]').click();
     await expect(page).toHaveURL(/#created$/u);
 

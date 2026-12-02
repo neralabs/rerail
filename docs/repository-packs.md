@@ -1,8 +1,9 @@
 # Rule packs declared in the repository
 
-Status: the design the Rerail owners settled in review. In internal testing, `rerail scan` reads the file as described
-here (`src/engine/catalog/packs-file/`, `src/cli/scan-packs.ts`), `config` included; sessions do not read it yet (a
-later change, below).
+Status: the design the Rerail owners settled in review. The headless `rerail scan` reads the file
+as described here (`src/engine/catalog/packs-file/`, `src/cli/scan-packs.ts`), `config` included. Sessions
+run the packs it keeps in the repository (`checkout-packs.ts`), and set-up offers the whole configuration ([Set-up](#set-up-and-a-repositorys-own-configuration));
+the rest of the session design below is a later change.
 
 ## Problem
 
@@ -36,9 +37,15 @@ the packs.
   (`complexity` is `@neralabs/rerail-pack-complexity`) or any pack's package name. `version` is one exact version
   (`0.1.8`, `1.0.0-next.2`): no range, no dist-tag, since either resolves to different content as new versions
   publish.
-- **`path`**: a pack kept in the repository, a folder holding `pack.json` (and optionally `package.json`), relative to
-  the repository's root. It must stay inside the repository; a path with `..`, an absolute path or a symbolic link on
-  the way is refused.
+- **`path`**: a pack kept in the repository: any folder in it, relative to the repository's root, such as a nested
+  `.rerail` (`platform-clients-react/.rerail`). A folder holding `pack.json` (and optionally `package.json`) is the pack
+  that file says. A folder without `pack.json` is its rule documents (`.json` and `.rerail`, as in `.rerail/rules/`): those
+  in its `rules/`, or, without one, those directly in it, leaving out its own `packs.json`, `package.json` and `.rerail`,
+  which are never rules. They run as one pack whose id is made from the path: lowercase,
+  each run of other characters than letters and digits a dash (`platform-clients-react/.rerail` is
+  `platform-clients-react-rerail`), with `pack-` before one that would start with a digit. It must stay inside the
+  repository; a path with `..`, an absolute path or a symbolic link on the way, or among what the pack is read from, is
+  refused.
 - **`folders`** (optional, on either kind): the folders the pack judges, each relative to the repository's root, as
   set-up's folder attachments are (the TypeScript pack on `web` only). Each follows the rules of `path`: inside the
   repository, no `..`, no absolute path, no symbolic link on the way, and a folder of the scanned tree. Left out, the
@@ -50,6 +57,11 @@ the packs.
   the whole repository would ([rule scoping](rule-scoping.md)); a rule that does not declare it is unchanged. Left out,
   every rule runs at its options' defaults. Its pack's README names the options a pack's rules declare.
 - **No file**: nothing changes. A scan and a session choose packs as they do today (below).
+
+**Only the top level's file counts.** The repository's configuration is its top level's `.rerail`: `.rerail/rules/` and
+`.rerail/packs.json`. A `.rerail` further down the tree is read only when that file lists it as a `path`, and then only
+as a pack: its own `packs.json`, if it has one, is never read. A folder of rules the file lists judges the whole
+repository unless its entry gives `folders`, as any pack does (`{ "path": "web/.rerail", "folders": ["web"] }`).
 
 The file is refused, with the reason, when it is not JSON, has a key it does not define, names a pack twice, gives a
 published pack no exact version, lists a folder that is empty, repeated, outside the repository or not a folder, or
@@ -110,9 +122,10 @@ machine, and a pack linked there from a folder can be edited in place. Nothing e
 session's packs are untouched.
 
 **A listed pack that does not run fails the scan.** A pack npm cannot give (no such version, no read access, registry
-unreachable), a `path` that is not a pack, a listed folder that is not a folder of the scanned tree, or a pack the
+unreachable), a `path` that holds neither a pack nor a rule document, a listed folder that is not a folder of the scanned tree, or a pack the
 catalog leaves out (its core range, a clash, a rule that does not compile) is an error naming the pack and why, exit
-`1`, never a scan that passes with its rules missing. That is how `--pack` treats a pack that is not installed today.
+`1`, never a scan that passes with its rules missing. For a folder of rules without `pack.json`, that includes a
+folder that holds no rule document, and any one of its documents that does not load: the message names the document. That is how `--pack` treats a pack that is not installed today.
 So is a `config` its rules do not declare or allow: the scan never runs a rule at other options than the file says.
 
 **`--pack` replaces the file's packs.** `rerail scan --pack x` where the file exists runs only the `--pack` packs, each
@@ -143,7 +156,8 @@ A session in a started, set-up checkout whose tree has `.rerail/packs.json` runs
   (`declaredPackRuleConfigs`, `src/engine/catalog/packs-file/pack-config.ts`), so a session and a scan of one commit
   run every rule at the same options.
 - **`path` packs** are read from the checkout's working tree, as `.rerail/rules/` is, and seen at the next event after
-  an edit.
+  an edit. Each is attached at its `folders`, or the whole repository, without an attachment row (done:
+  `listedPackCatalog`). A `path` pack's `config` is not applied in a session yet.
 - **Published packs** come from a store of exact versions in the Rerail home (`$RERAIL_HOME/pack-versions/`, one
   folder per package and version), so two repositories that list different versions of one pack each run theirs.
 - **Who fetches them** (settled in review). The daemon fetches a listed version of Rerail's own packs
@@ -164,10 +178,30 @@ Every pack the file lists runs as it is set, as an installed pack does: Rerail's
 pack alike.
 
 - A `path` pack counts as installed from a folder whatever its `package.json` says, `@neralabs/*` and a missing
-  `package.json` included, and never passes as Rerail's.
+  `package.json` included, and never passes as Rerail's. A folder of rules without `pack.json` is one pack, by its id
+  (`platform-clients-react-rerail`).
 - The file and every `path` pack are files in the repository. A pull request that changes them shows the change in its
   diff, and code review is the check on what they run. With `--rules-ref`, a change cannot choose the packs that judge
   it ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)).
+
+## Set-up and a repository's own configuration
+
+When set-up reaches a repository whose top level has a `.rerail` configuration (a rule document in `.rerail/rules/`,
+or a `.rerail/packs.json`), it says what that configuration holds and asks, before it asks to
+scan the repository:
+
+- **Yes, use this configuration** (`--answer use-config`): Rerail starts with that configuration and only it. The
+  published packs the file lists are installed at their exact versions and added at their `folders`, with the option
+  values their `config` sets as the repository's settings; the packs it keeps in the repository and `.rerail/rules/`
+  run without being added. Set-up suggests no other pack and reads neither the code nor the lint config. A pack npm
+  cannot give, or a version older than the one installed (set-up never downgrades a pack every repository uses), changes
+  nothing: the question again, with why.
+- **Scan instead to suggest packs** (`--answer scan`): set-up goes on as in a repository without one, asking before it
+  reads the repository.
+
+A file that cannot be read, or a listed folder that is not there, is named, and only scanning is offered. A `.rerail`
+further down the tree is not offered on its own: list it in the top level's file. Set-up runs at the repository's top
+level; a nested folder is not a repository of its own.
 
 ## What it changes for existing installations
 
@@ -183,7 +217,7 @@ one, so that a repository's tuning reaches every machine as its packs do.
 
 ## The change
 
-Behind `RERAIL_EXPERIMENTAL_HEADLESS_SCAN`, the switch `rerail scan` already needs.
+On for everyone: the headless `rerail scan`, sessions and set-up read the file without a variable.
 
 1. This note.
 2. `rerail scan` reads the file as above, `folders` included, with tests: two fresh Rerail homes scanning the same
@@ -207,3 +241,11 @@ Settled in review of the first draft:
 - A scan with the file ignores the home's rule settings; moving rule settings into `.rerail` is the next step.
 - The file keeps the `schema: "rerail.packs/1"` shape already in use.
 - A pack's options are set on its entry (`config`), in `rerail.packs/1`.
+
+Settled for nested `.rerail` folders:
+
+- A folder holding rule documents and no `pack.json` is a `path` pack, with an id made from its path.
+- Set-up uses the top level's `.rerail` configuration, and only it, when the person says so; it asks before it offers
+  to scan.
+- A nested `.rerail` is ignored unless the top level's `packs.json` lists it, and paths in that file are relative to
+  the top level. A session started in a nested folder still takes its rules from the top level's configuration.
