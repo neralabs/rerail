@@ -572,15 +572,15 @@ fn the_width_is_the_one_whose_registers_hold_the_values_live() {
     assert!(at8 >= 40, "the 20 values at width 8: {at8} vector registers");
     let ats = |ps: &[super::pressure::FuncPressure]| ps.iter().map(|f| (f.lanes, f.scalar, f.other, f.at[0], f.at[2], f.at[5])).collect::<Vec<_>>();
     assert!(w_few >= 8, "a kernel of few values runs wide: {w_few} ({:?})", ats(&few));
-    // The widths their launches are fastest at (`width_times`, and the split-float product's measurement): the 20
-    // accumulators at 4 lanes, where they fit the registers; the split-float product at 32.
+    // The widths their launches are fastest at (`width_times`, the profiling build, on the M3, 2026-12-02): the 20
+    // accumulators at 4 lanes, where they fit the registers (238, 317, 302 and 282 us a launch at 4, 8, 16 and 32);
+    // the split-float product at 32 (33.0, 18.6, 13.3 and 9.9 us).
     assert_eq!(w_many, 4, "one of many values runs at 4 lanes ({:?})", ats(&many));
     let (p3, k3) = split_floats();
     let split = super::pressure::of(&ssa_of(&p3, &k3));
     let w_split = super::pressure::width(&split, files);
     let costs: Vec<(u32, f64)> = super::pressure::WIDTHS.iter().enumerate().map(|(k, &w)| (w, super::pressure::lane_cost(&split, k, files))).collect();
-    // Measured (`width_times`, the profiling build, 2026-12-01, at a load of 6 to 21): 12.2, 8.0, 6.9 and 6.7 us a
-    // launch at 4, 8, 16 and 32 lanes. Its two fastest widths are 3% apart, and the model's costs of them 2%: either.
+    // Measured: 32 lanes 26% faster than 16 (above); the model's costs of them close (`pressure::WEIGHTS`): either.
     assert!(matches!(w_split, 16 | 32), "the split-float product runs at 16 or 32 lanes: a lane's cost at each width {costs:?} ({:?})", ats(&split));
     // Both run as the interpreter does at the width chosen.
     for (p, k) in [(&p, &k), (&p2, &k2)] {
@@ -623,12 +623,15 @@ fn width_times() {
                 })
                 .fold(f64::MAX, f64::min);
             eprintln!("BENCH w{w}: {best:.1} us a launch (chosen w{chosen})");
+            eprintln!("PARTS {} {w} {best:.3} {}", if b == &body { "many" } else { "few" }, super::pressure::parts_json(&ps, w, super::pressure::Files::host()));
+
         }
     }
     // The split-float product (`split_floats`): one group of 32 by 32, its inputs' bytes zero.
     let (p, k) = split_floats();
     let ssa = ssa_of(&p, &k);
-    let chosen = super::pressure::width(&super::pressure::of(&ssa), super::pressure::Files::host());
+    let ps = super::pressure::of(&ssa);
+    let chosen = super::pressure::width(&ps, super::pressure::Files::host());
     let (asg, aex, amt) = (vec![0u32; 32], vec![0u8; 1024], vec![0u8; 3072]);
     let (mut csg, mut cex, mut cmt) = (vec![0u32; 32], vec![0u8; 1024], vec![0u8; 3072]);
     let ptr = |p: *const u8| super::run::Arg::Bytes((p as u64).to_le_bytes().to_vec());
@@ -652,6 +655,7 @@ fn width_times() {
             })
             .fold(f64::MAX, f64::min);
         eprintln!("BENCH split-float w{w}: {best:.1} us a launch (chosen w{chosen})");
+        eprintln!("PARTS split {w} {best:.3} {}", super::pressure::parts_json(&ps, w, super::pressure::Files::host()));
     }
 }
 

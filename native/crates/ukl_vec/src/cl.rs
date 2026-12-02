@@ -134,12 +134,21 @@ enum Rp {
     K(Vec<Value>),
 }
 
-fn isa() -> R<cranelift_codegen::isa::OwnedTargetIsa> {
+/// The target, its vector constants made again in each loop that uses them where `remat` (`pressure::
+/// loops_short_of_vectors`), else hoisted out of loops into registers.
+fn isa(remat: bool) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
     use cranelift_codegen::settings::Configurable;
     let mut flags = cranelift_codegen::settings::builder();
     // The verifier in a debug build: a value read where it is not made (a region's, `Cg::split`) fails the compile.
     let verify = if cfg!(debug_assertions) { "true" } else { "false" };
-    for (k, v) in [("opt_level", "speed"), ("enable_verifier", verify), ("enable_multi_ret_implicit_sret", "true"), ("enable_probestack", "false")] {
+    let remat = if remat { "true" } else { "false" };
+    for (k, v) in [
+        ("opt_level", "speed"),
+        ("enable_verifier", verify),
+        ("enable_multi_ret_implicit_sret", "true"),
+        ("enable_probestack", "false"),
+        ("remat_vector_constants", remat),
+    ] {
         flags.set(k, v).map_err(|e| Error(format!("the compiler's flags: {e}")))?;
     }
     cranelift_native::builder()
@@ -248,12 +257,13 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
         return Err(Error(format!("{name}: {} has a cross-lane operation: the kernel runs at 32 lanes, not {w}", f.name)));
     }
     let waits = ssa.funcs.iter().any(|f| f.insts.iter().any(|i| matches!(i.op, O::Bar | O::Yield)));
-    let mut module = module()?;
+    let wk = crate::pressure::WIDTHS.iter().position(|&x| x == w).expect("a width");
+    let ps = crate::pressure::of(ssa);
+    let mut module = module(crate::pressure::loops_short_of_vectors(&ps, wk, crate::pressure::Files::host()))?;
     let cc = module.isa().default_call_conv();
     // Each function's convention: the platform's (its callers save what they keep), or one that keeps its callers'
     // registers (it saves what it writes), whichever saves fewer (`pressure::keeps_callers`).
-    let wk = crate::pressure::WIDTHS.iter().position(|&x| x == w).expect("a width");
-    let keeps = crate::pressure::keeps_callers(&crate::pressure::of(ssa), wk);
+    let keeps = crate::pressure::keeps_callers(&ps, wk);
     let sigs: Vec<Signature> = ssa
         .funcs
         .iter()
@@ -359,7 +369,7 @@ pub fn host() -> String {
             h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
     }
-    match isa() {
+    match isa(false) {
         Ok(isa) => format!("{} {} {h:016x}", isa.triple(), isa.isa_flags().iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
         Err(e) => e.0,
     }
@@ -430,7 +440,8 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
     if n == 0 {
         return None;
     }
-    let mut module = module().ok()?;
+    // Machine code: the flag of its compile is past.
+    let mut module = module(false).ok()?;
     let sig = Signature::new(module.isa().default_call_conv());
     let ids: Vec<FuncId> = (0..n).map(|k| module.declare_function(&format!("f{k}"), Linkage::Local, &sig).ok()).collect::<Option<_>>()?;
     for &id in &ids {
@@ -465,8 +476,8 @@ pub fn load(bytes: &[u8]) -> Option<Compiled> {
 /// provider's, `mmap`s) put them anywhere, and a call out of reach went elsewhere.
 const ARENA: usize = 64 << 20;
 
-fn module() -> R<cranelift_jit::JITModule> {
-    let mut b = cranelift_jit::JITBuilder::with_isa(isa()?, cranelift_module::default_libcall_names());
+fn module(remat: bool) -> R<cranelift_jit::JITModule> {
+    let mut b = cranelift_jit::JITBuilder::with_isa(isa(remat)?, cranelift_module::default_libcall_names());
     let arena = cranelift_jit::ArenaMemoryProvider::new_with_size(ARENA).map_err(|e| Error(format!("the compiled code's arena: {e}")))?;
     b.memory_provider(Box::new(arena));
     Ok(cranelift_jit::JITModule::new(b))

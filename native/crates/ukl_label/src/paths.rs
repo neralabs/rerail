@@ -139,6 +139,7 @@ fn the_label_parents_on_each_cpu_path() {
                 })
                 .fold(f64::MAX, f64::min);
             row.push_str(&format!(" | JIT w{w}{} {} ({:.1} ns a node)", if *w == chosen { "*" } else { "" }, per(c), t * 1e9 / n));
+            eprintln!("PARTS label_{kind} {w} {:.3} {}", t * 1e9 / n, rerail_ukl_vec::pressure::parts_json(&ps, *w, files));
         }
         eprintln!("{row}");
     }

@@ -256,6 +256,15 @@ impl<'a, 'b, 'c> generated_code::Context for IsleContext<'a, 'b, 'c> {
     }
 
     fn remat(&mut self, value: Value) -> Value {
+        // A vector constant only where the `remat_vector_constants` flag asks (rerail's patch): where its loops'
+        // vectors fit the registers, kept in one is cheaper than made again each time round.
+        let vconst = matches!(
+            self.ctx.func.dfg.value_def(value).inst().map(|i| self.ctx.func.dfg.insts[i].opcode()),
+            Some(crate::ir::Opcode::Vconst)
+        );
+        if vconst && !self.ctx.flags.remat_vector_constants() {
+            return value;
+        }
         trace!("remat: {}", value);
         self.ctx.remat_values.insert(value);
         self.ctx.stats.remat += 1;

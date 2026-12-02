@@ -19,6 +19,17 @@ pub(crate) fn define() -> SettingGroup {
     );
 
     settings.add_bool(
+        "remat_vector_constants",
+        "Make vector constants again in each block where they are used, loops too (rerail's patch).",
+        r#"
+            Held across a loop, a vector constant takes a register, and where the loop's values exceed the
+            registers it is spilled and loaded each time round; made again it frees the register, for an
+            instruction each time round. The compiler's caller knows the loops' register pressure and sets it.
+        "#,
+        false,
+    );
+
+    settings.add_bool(
         "regalloc_verbose_logs",
         "Enable verbose debug logs for regalloc2.",
         r#"
