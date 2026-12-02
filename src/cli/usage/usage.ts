@@ -53,6 +53,8 @@ export function usage(): string {
     "  rerail feedback list [--rule <rule-id>]",
     "  rerail support-bundle [--session <id>] [--repo <dir>] [--output <file>] [--json]",
     "  rerail settings --session <id> [--scope repository|touched-files|ai-output] [--mode log|steer] [--json]",
+    "  rerail provenance claim [--session <id>] [--agent <id>] [--until <epoch-ms>] <path>...",
+    "  rerail provenance dispatch --session <id> [--by <session-id>] [--by-agent <id>]",
     "  rerail update",
     "  rerail update check [--channel <tag>]",
     "  rerail update status",

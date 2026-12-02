@@ -2208,7 +2208,7 @@ mod tests {
         o.watch(std::slice::from_ref(&root));
         o.digest(&file).unwrap();
         o.digest(&other).unwrap();
-        assert_eq!(o.roots.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), [root.clone()], "the outer root took the inner one in");
+        assert_eq!(o.roots.iter().map(|r| r.path.clone()).collect::<Vec<_>>(), std::slice::from_ref(&root), "the outer root took the inner one in");
         o.flush();
         o.written();
         drop(o);

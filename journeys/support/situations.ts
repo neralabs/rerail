@@ -8,7 +8,7 @@
  *   `linked-worktree`, a worktree nested in it (`.claude/worktrees/<name>`, where Claude Code puts its own);
  *   `other-worktree`, a worktree of the repository outside the checkout.
  * - `write:<host>:<kind>`: how a coding agent writes a file: its edit tool, or a command in its shell. Each coding
- *   agent's own kind (the one its hooks see, `observedFileWrite`), and both for Claude Code and Cursor.
+ *   agent's own kind (the one its hooks see on every version, `observedWriteKind`), and both for Claude Code and Cursor.
  * - `write:git-command`: a Git command the session runs rewrites files (checkout, stash pop, rebase, worktree add).
  * - `before:<state>`: the repository before the session: `new`, no source files yet; `clean`, source files that break
  *   no rule; `old-violations`, committed files that already break a rule the session runs.
@@ -23,13 +23,18 @@ import { dirname, join } from "node:path";
 import { ADAPTER_CAPABILITIES } from "../../src/engine/index.js";
 import type { Sandbox } from "./sandbox.js";
 
+/** The write kind a coding agent's hooks see on every version: its edit tool, or its shell when only later versions' hooks see its edit tool (Codex's `apply_patch`, `editsHooked: "detect"`). */
+export function observedWriteKind(profile: { provenance: { editsHooked: "always" | "detect" } }): "edit-tool" | "shell" {
+  return profile.provenance.editsHooked === "always" ? "edit-tool" : "shell";
+}
+
 /** The coding agents a person can write a file with either way, by their edit tool or in their shell. */
 const BOTH_WRITE_KINDS = ["claude-code", "cursor"] as const;
 
 /** Every situation key, each once. */
 export function situations(): string[] {
   const writes = [
-    ...Object.entries(ADAPTER_CAPABILITIES).map(([host, profile]) => `write:${host}:${profile.observedFileWrite}`),
+    ...Object.entries(ADAPTER_CAPABILITIES).map(([host, profile]) => `write:${host}:${observedWriteKind(profile)}`),
     ...BOTH_WRITE_KINDS.flatMap((host) => [`write:${host}:edit-tool`, `write:${host}:shell`]),
     "write:git-command",
   ];

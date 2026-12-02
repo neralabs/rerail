@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ADAPTER_CAPABILITIES } from "../src/engine/index.js";
 import { JOURNEYS } from "./manifest.js";
-import { situations } from "./support/situations.js";
+import { observedWriteKind, situations } from "./support/situations.js";
 
 describe("the situations a session can be in", () => {
   it("names where the session writes, what it writes with, and what came before", () => {
@@ -16,7 +16,7 @@ describe("the situations a session can be in", () => {
   });
 
   it("names how each coding agent with an adapter writes a file so that its hooks see it", () => {
-    for (const [host, profile] of Object.entries(ADAPTER_CAPABILITIES)) expect(situations()).toContain(`write:${host}:${profile.observedFileWrite}`);
+    for (const [host, profile] of Object.entries(ADAPTER_CAPABILITIES)) expect(situations()).toContain(`write:${host}:${observedWriteKind(profile)}`);
   });
 
   it("lists each key once", () => {
