@@ -1811,7 +1811,7 @@ enum Kind {
     ViewSemi,
     ViewAnti,
     /// The rest of the steps past the tail as one witness per binding (`device::witness_stage`, decision 0277): an
-    /// atom over an input that binds, then its probes (`witness_at`).
+    /// atom over an input that binds, then its probes, of inputs or the component's relations (`witness_at`).
     Witness,
     /// A text a row makes (a cat, `str_concat`, a text function: `TextPart::Made`), as the device's `ROWTEXT` stage.
     MadeText,
@@ -2071,6 +2071,13 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     if steps.is_empty() || j.nslots > SLOTS || steps.len() + 1 > STEPS_MOST {
         return Err("its size");
     }
+    // A class reads a node's document as its value's top half (`rowprog::Read::doc`, `Range::ends`). Where the chunk's
+    // nodes are cells (`JoinRule::cells`), a based cell's document is the cells' (`JoinRule::document`): the top half
+    // is 0 for every one, so a same-document test held every pair (the data layer's rules over 50 files). Such a rule
+    // that reads a document is walked.
+    if j.cells.is_some() && (steps.iter().any(|s| matches!(s, Step::Doc { .. } | Step::DocOf { .. })) || j.ranges.iter().flatten().any(|r| r.doc)) {
+        return Err("a document of the chunk's node cells");
+    }
     let cut = tail(j);
     let (mut kinds, mut before, mut spans, mut fuseds, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut bound: Vec<usize> = Vec::new();
@@ -2150,7 +2157,12 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let mut made_head: Vec<usize> = ts.made.iter().copied().filter(|&x| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x))).collect();
     made_head.extend(cat_head.iter().map(|&(_, s)| s));
     let c = if let Some((p, w)) = witness {
-        // Its part's slots bound before it, its first step (the rest its probes), no program.
+        // Its part's slots bound before it, its first step (the rest its probes), no program. A part between the
+        // tail and it that makes more than a row a binding (an atom that binds) makes the same head row again for
+        // each: the walk's one witness starts at the tail. Such a class has no cut (`cut` none), as below: offering, it
+        // runs its whole chain, and the head's dedup drops the rows made again (`Plan::kinds`). The data layer's
+        // `demand_p50_rr_h_cover`, a probe of `p50_reset` past its tail, made 1,810 rows for the walk's 844.
+        let more = spans[..p].iter().zip(&kinds[..p]).any(|(&(i, _), k)| i >= cut && matches!(k, Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin));
         let cut = [&kinds[..p], &[Kind::Witness][..]].concat();
         if !whole {
             before.truncate(p + 1);
@@ -2161,7 +2173,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             fuseds.push(None);
             texts.push(None);
         }
-        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
+        Chain { kinds: whole.then_some(kinds), cut: (!more).then_some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
     } else {
         // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
         // anti-join, an aggregate, a lookup), so the walk's first row made ends nothing they would make; a last step there that
@@ -2190,10 +2202,14 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
 
 /// Whether `j`'s steps from `i` are one witness as the device stages them (`device::witness_stage`, decision 0277),
 /// `bound` the slots bound before `i`: past the tail (`tail`), an atom over an input that binds slots, then at most
-/// `WITNESS_PROBES` atoms (or negated atoms) over inputs, keyed by slots bound before `i`, constants or the first
-/// atom's columns; none with a fused program, each within a stage's keys and tests, each read where the device reads
-/// it (`device_readable`). `cut`: the rule's tail (`tail`), asked once by the chain, not a step (its head's slots
-/// listed again each time: a third of the chain's cost, made for each rule run).
+/// `WITNESS_PROBES` atoms (or negated atoms), keyed by slots bound before `i`, constants or the first atom's columns;
+/// none with a fused program, each within a stage's keys and tests, an input read where the device reads it
+/// (`device_readable`). A probe may read a relation of the component (a delta, or its rows so far): the class reads it
+/// as any probe does (`witness_reader`'s `ordered`), and the device's class has no witness part. The dead-code
+/// program's `flow0(m)` past its tail binds `$pn` by `dead_traits`, then tests `flow_dispatch`, a relation of its own
+/// recursion: walked, 316 ms of the run, where the order a directive forced ran by class (decision 0137's
+/// `.shape decl_class bound m`). `cut`: the rule's tail (`tail`), asked once by the chain, not a step (its head's
+/// slots listed again each time: a third of the chain's cost, made for each rule run).
 fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
     if i < cut {
         return false;
@@ -2207,11 +2223,14 @@ fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
         return false;
     }
     rest.iter().enumerate().all(|(m, st)| {
-        let Step::Atom { src: Src::In(r, rx), keys: bk, tests: bt, .. } = st else { return false };
+        let Step::Atom { src: ps, keys: bk, tests: bt, .. } = st else { return false };
         j.device_fused_at(i + 1 + m).is_none()
             && bk.len() <= super::STAGE_KEYS
             && bt.len() <= super::STAGE_TESTS
-            && super::device_readable(j.src_in(r, rx).0, bk.len(), false).is_ok()
+            && match ps {
+                Src::In(r, rx) => super::device_readable(j.src_in(r, rx).0, bk.len(), false).is_ok(),
+                Src::Delta(_) | Src::Full(_) | Src::FullMulti(..) => true,
+            }
             && bk.iter().all(|&(_, k)| match k {
                 Key::Slot(x) => bound.contains(&x) || binds.iter().any(|&(_, b)| b == x),
                 Key::Const(_) => true,
@@ -4676,7 +4695,8 @@ impl Check {
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
-        assert!(repeats || class.n == n, "a class made other rows than the walk ({shape}): {} against {n}\ncounts {:?} against {counts:?}\n{}", class.n, class.counts, super::rule_detail(j));
+        // An uncut class makes a binding's head row again for each row past the tail: at least the walk's.
+        assert!(repeats || if uncut.is_some() { class.n >= n } else { class.n == n }, "a class made other rows than the walk ({shape}): {} against {n}\ncounts {:?} against {counts:?}\n{}", class.n, class.counts, super::rule_detail(j));
         let rows = class.aside.as_deref().unwrap_or(&[]);
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
