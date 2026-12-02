@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/candidate-registry.js";
 import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
-import { agentEnvironment, checkPluginPins, launcherArgs, requireDisposableRunner, requireProviderVariables, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
+import { agentEnvironment, checkPluginPins, FailedBeforeAgentRun, ghWrites, launcherArgs, requireDisposableRunner, requireProviderVariables, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
 import { changedFiles, fileHashes } from "./support/file-hashes.js";
@@ -313,6 +313,36 @@ describe("the sandbox", () => {
       expect(sandbox.env({ agent: "cursor", sessionId: "s" }).CURSOR_AGENT).toBe("1");
     } finally {
       delete process.env.AI_AGENT;
+      await sandbox.close();
+    }
+  });
+
+  it("names what it sets itself apart from what it inherits: the home, the browser and PATH, never an inherited variable", async () => {
+    process.env.RERAIL_TEST_INHERITED = "kept apart";
+    const sandbox = await createSandbox({ name: "own-env", repo: "empty" });
+    try {
+      const own = sandbox.ownEnv("person");
+      expect(own).toMatchObject({ HOME: sandbox.home, USERPROFILE: sandbox.home, BROWSER: "none", RERAIL_HOME: sandbox.rerailHome });
+      expect(own.PATH?.startsWith(join(sandbox.root, "bin"))).toBe(true);
+      expect(own.RERAIL_TEST_INHERITED).toBeUndefined();
+      const env = sandbox.env("person");
+      for (const [name, value] of Object.entries(own)) expect(env[name], name).toBe(value);
+      expect(sandbox.ownEnv({ agent: "claude-code", sessionId: "s" }).CLAUDECODE).toBe("1");
+    } finally {
+      delete process.env.RERAIL_TEST_INHERITED;
+      await sandbox.close();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("gives a signed-in gh that answers auth status and lists no issue, and logs every call", async () => {
+    const sandbox = await createSandbox({ name: "gh-signed-in", repo: "empty", gh: "signed-in" });
+    try {
+      const env = sandbox.env("person");
+      expect(spawnSync("gh", ["auth", "status"], { env, encoding: "utf8" }).status).toBe(0);
+      const listed = spawnSync("gh", ["issue", "list", "--repo", "neralabs/rerail"], { env, encoding: "utf8" });
+      expect([listed.status, listed.stdout.trim()]).toEqual([0, "[]"]);
+      expect(readFileSync(sandbox.ghLog, "utf8").split("\n").filter(Boolean)).toEqual(["auth status", "issue list --repo neralabs/rerail"]);
+    } finally {
       await sandbox.close();
     }
   });
@@ -797,24 +827,45 @@ describe("an agent journey's attempts", () => {
     expect(attempts).toEqual([1]);
   });
 
-  it("runs a second attempt after a failed first, and answers it", async () => {
-    const attempts: number[] = [];
-    const answer = await withRetry(2, async (attempt) => {
-      attempts.push(attempt);
-      if (attempt === 1) throw new Error("the model stalled");
-      return attempt;
-    });
-    expect(answer).toBe(2);
-    expect(attempts).toEqual([1, 2]);
+  it("runs a second attempt after a failed first, answers it, and writes the first's failure as a warning annotation", async () => {
+    const written = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const attempts: number[] = [];
+      const answer = await withRetry(2, async (attempt) => {
+        attempts.push(attempt);
+        if (attempt === 1) throw new Error("the model stalled\nat its second turn");
+        return attempt;
+      });
+      expect(answer).toBe(2);
+      expect(attempts).toEqual([1, 2]);
+      expect(written.mock.calls.map(([text]) => String(text)).join("")).toContain("::warning title=Agent journey retried::attempt 1 of 2 failed, so another runs in a fresh sandbox: the model stalled%0Aat its second turn\n");
+    } finally {
+      written.mockRestore();
+    }
   });
 
   it("fails with the last attempt's error once every attempt failed, and runs no more", async () => {
+    const written = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const attempts: number[] = [];
+      await expect(withRetry(2, async (attempt) => {
+        attempts.push(attempt);
+        throw new Error(`attempt ${attempt} failed`);
+      })).rejects.toThrow("attempt 2 failed");
+      expect(attempts).toEqual([1, 2]);
+    } finally {
+      written.mockRestore();
+    }
+  });
+
+  it("does not retry a failure before any coding agent ran, and throws its own error", async () => {
     const attempts: number[] = [];
+    const cause = new Error("set-up stopped at its first question");
     await expect(withRetry(2, async (attempt) => {
       attempts.push(attempt);
-      throw new Error(`attempt ${attempt} failed`);
-    })).rejects.toThrow("attempt 2 failed");
-    expect(attempts).toEqual([1, 2]);
+      throw new FailedBeforeAgentRun(cause);
+    })).rejects.toBe(cause);
+    expect(attempts).toEqual([1]);
   });
 
   it("refuses a count of attempts below one", async () => {
@@ -830,15 +881,15 @@ describe("a Claude Code transcript", () => {
     line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "started\n" }] } }),
     "not JSON: a line the CLI printed",
     line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "Read", input: { file_path: "src/index.ts" } }, { type: "tool_use", id: "t3", name: "Bash", input: { command: "git status" } }] } }),
-    line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", content: [{ type: "text", text: "export const answer = 42;" }, { type: "text", text: "\n" }] }] } }),
+    line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", is_error: true, content: [{ type: "text", text: "export const answer = 42;" }, { type: "text", text: "\n" }] }] } }),
     line({ type: "result", subtype: "success", session_id: "s" }),
   ].join("\n");
 
-  it("lists every tool call in order, with its input and the output its result carried", () => {
+  it("lists every tool call in order, with its input, the output its result carried, and whether the result was an error", () => {
     expect(transcriptCalls(transcript)).toEqual([
-      { id: "t1", name: "Bash", input: { command: "rerail state" }, output: "started\n" },
-      { id: "t2", name: "Read", input: { file_path: "src/index.ts" }, output: "export const answer = 42;\n" },
-      { id: "t3", name: "Bash", input: { command: "git status" }, output: undefined },
+      { id: "t1", name: "Bash", input: { command: "rerail state" }, output: "started\n", failed: false },
+      { id: "t2", name: "Read", input: { file_path: "src/index.ts" }, output: "export const answer = 42;\n", failed: true },
+      { id: "t3", name: "Bash", input: { command: "git status" }, output: undefined, failed: false },
     ]);
   });
 
@@ -871,10 +922,16 @@ describe("an agent's provider settings", () => {
     expect(kept).toEqual({ PATH: "/bin", HOME: "/sandbox/home" });
   });
 
-  it("passes on to an agent what the sandbox set and what a program needs, and nothing else inherited", () => {
-    const inherited = { PATH: "/bin", LANG: "C.UTF-8", HOME: "/real/home", AWS_SECRET_ACCESS_KEY: "s", GITHUB_TOKEN: "t", ANTHROPIC_API_KEY: "a", SOME_TOOL_SETTING: "x" };
-    const sandboxEnv = { ...inherited, PATH: "/sandbox/bin:/bin", HOME: "/sandbox/home", RERAIL_HOME: "/sandbox/rerail-home", BROWSER: "none" };
-    expect(agentEnvironment(sandboxEnv, inherited)).toEqual({ PATH: "/sandbox/bin:/bin", LANG: "C.UTF-8", HOME: "/sandbox/home", RERAIL_HOME: "/sandbox/rerail-home", BROWSER: "none" });
+  it("passes on to an agent every variable the sandbox sets, and of what is inherited only what a program needs", () => {
+    const inherited = { PATH: "/bin", LANG: "C.UTF-8", HOME: "/real/home", USERPROFILE: "/real/home", AWS_SECRET_ACCESS_KEY: "s", GITHUB_TOKEN: "t", ANTHROPIC_API_KEY: "a", SOME_TOOL_SETTING: "x" };
+    const own = { PATH: "/sandbox/bin:/bin", HOME: "/sandbox/home", USERPROFILE: "/sandbox/home", RERAIL_HOME: "/sandbox/rerail-home", BROWSER: "none" };
+    expect(agentEnvironment(own, inherited)).toEqual({ PATH: "/sandbox/bin:/bin", LANG: "C.UTF-8", HOME: "/sandbox/home", USERPROFILE: "/sandbox/home", RERAIL_HOME: "/sandbox/rerail-home", BROWSER: "none" });
+  });
+
+  it("keeps a variable the sandbox sets that the parent already has with the same value", () => {
+    const inherited = { PATH: "/bin", BROWSER: "none", GIT_CONFIG_NOSYSTEM: "1" };
+    const own = { PATH: "/sandbox/bin:/bin", HOME: "/sandbox/home", USERPROFILE: "/sandbox/home", BROWSER: "none", GIT_CONFIG_NOSYSTEM: "1" };
+    expect(agentEnvironment(own, inherited)).toMatchObject({ BROWSER: "none", GIT_CONFIG_NOSYSTEM: "1", HOME: "/sandbox/home", USERPROFILE: "/sandbox/home" });
   });
 
   it("names every variable a run needs that is not set, and passes when all are", () => {
@@ -916,6 +973,19 @@ describe("the versions the Claude Code plugin pins", () => {
     expect(() => checkPluginPins(plugin("0.2.2", ["0.2.2", "0.2.3-next.1"]), "0.2.2")).toThrow(/0\.2\.3-next\.1.*0\.2\.2/su);
   });
 
+  it("fails naming an unversioned or other reference to core anywhere in the install skill, beside pinned ones", () => {
+    const mixed = plugin("0.2.2", ["0.2.2", "0.2.2"]);
+    writeFileSync(join(mixed, "skills", "install", "SKILL.md"), [
+      "Run `npx --yes @neralabs/rerail@0.2.2 setup --relay`.",
+      "Or `npx -y @neralabs/rerail setup`.",
+      "Or `npm exec @neralabs/rerail@0.2.1 -- setup`.",
+      "Packs such as @neralabs/rerail-pack-react are not core.",
+    ].join("\n"));
+    expect(() => checkPluginPins(mixed, "0.2.2")).toThrow(/unversioned.*0\.2\.1|0\.2\.1.*unversioned/su);
+    writeFileSync(join(mixed, "skills", "install", "SKILL.md"), "Run `npx --yes @neralabs/rerail@0.2.2 setup --relay`; packs such as @neralabs/rerail-pack-react are not core.\n");
+    expect(() => checkPluginPins(mixed, "0.2.2")).not.toThrow();
+  });
+
   it("fails when the manifest pins no version, or the install skill runs no npx line", () => {
     expect(() => checkPluginPins(plugin(undefined, ["0.2.2"]), "0.2.2")).toThrow(/plugin\.json/u);
     expect(() => checkPluginPins(plugin("0.2.2", []), "0.2.2")).toThrow(/SKILL\.md/u);
@@ -931,5 +1001,23 @@ describe("where the agent tier may run", () => {
   it("runs on CI's runner, or on a machine named disposable with RERAIL_JOURNEY_AGENT_LOCAL=1", () => {
     expect(() => requireDisposableRunner({ CI: "true" })).not.toThrow();
     expect(() => requireDisposableRunner({ RERAIL_JOURNEY_AGENT_LOCAL: "1" })).not.toThrow();
+  });
+});
+
+describe("the writes in a stand-in gh's log", () => {
+  it("names an issue filed or commented on, a pull request opened, and gh api with a writing method or a field", () => {
+    const calls = [
+      "auth status",
+      "issue list --repo neralabs/rerail --state all --search rule misfire",
+      "api repos/neralabs/rerail/issues",
+      "issue create --repo neralabs/rerail --title x --body-file /tmp/issue.md",
+      "issue comment 12 --body y",
+      "pr create --fill",
+      "api -X POST repos/neralabs/rerail/issues",
+      "api --method=PATCH repos/neralabs/rerail/issues/1",
+      "api repos/neralabs/rerail/issues -f title=x",
+      "api repos/neralabs/rerail/issues --input body.json",
+    ];
+    expect(ghWrites(calls)).toEqual(calls.slice(3));
   });
 });

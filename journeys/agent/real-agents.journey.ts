@@ -9,7 +9,8 @@
  * this attempt (its "nonce"), so a recorded steer naming them is this attempt's and no other's, and a session only
  * passes on Rerail's records, never on what the model says (so host-smoke's check that the reply echoes the nonce is
  * not made). As in CI's `provider-smoke` job, Codex and Cursor are held to the transport (`RERAIL_SMOKE_ACCEPTANCE=
- * transport`): the steer was recorded. The others are held to the full acceptance: the file is fixed by the end too.
+ * transport`): the steer was recorded and delivered (a delivery carrying the nonce is in the session ledger). The
+ * others are held to the full acceptance: the file is fixed by the end too.
  *
  * Providers as CI reaches them: Claude Code through Microsoft Foundry, Codex through Azure OpenAI, Cursor with its API
  * key (`provider-smoke`), OMP and Pi through Azure OpenAI (`real-sessions`). No host reads a login or configuration of
@@ -20,9 +21,9 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpat
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { bounded, configureHostAuth, hostCli, hostCommand, run } from "../../scripts/host/host-harness.js";
+import { bounded, configureHostAuth, hostCli, hostCommand, readDeliveries, run } from "../../scripts/host/host-harness.js";
 import { awaitFindings } from "../support/audit.js";
-import { AGENT_TIER, agentEnvironment, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, inFreshSandbox, requireDisposableRunner, requireProviderVariables, withRetry } from "../support/claude-code.js";
+import { AGENT_TIER, agentEnvironment, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, inFreshSandbox, noteAgentRun, requireDisposableRunner, requireProviderVariables, withRetry } from "../support/claude-code.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
@@ -119,7 +120,7 @@ async function codexEnvironment(sandbox: Sandbox, env: NodeJS.ProcessEnv): Promi
 async function hostSession(sandbox: Sandbox, host: Exclude<RealHost, "claude-code">, text: string): Promise<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> {
   // A person's environment, with autostart on as on a person's computer, nothing inherited but what a program needs,
   // and no provider setting of the shell that started the journeys: each host gets only the variables CI names for it.
-  const { RERAIL_AUTOSTART: _off, ...person } = agentEnvironment(sandbox.env("person"));
+  const { RERAIL_AUTOSTART: _off, ...person } = agentEnvironment(sandbox.ownEnv("person"));
   const env: NodeJS.ProcessEnv = { ...person };
   const repo = sandbox.repo;
   switch (host) {
@@ -150,6 +151,7 @@ async function runSession(sandbox: Sandbox, host: RealHost, text: string): Promi
   requireDisposableRunner();
   if (host === "claude-code") return (await claude(sandbox, text, { sessionId: crypto.randomUUID() })).exitCode;
   const { command, args, env } = await hostSession(sandbox, host, text);
+  noteAgentRun(sandbox);
   const result = await run(command, args, { cwd: sandbox.repo, env, timeout: SESSION_LIMIT_MS, outputLimit: 50_000_000 });
   const artifacts = join(sandbox.root, "artifacts");
   mkdirSync(artifacts, { recursive: true });
@@ -183,6 +185,11 @@ describe.runIf(AGENT_TIER)("S5: real coding agents are steered by the candidate"
         const { violations } = await daemonClient(sandbox).get<{ violations: Array<{ path: string | null; logged: boolean; message: string }> }>("/api/violations", { ruleId: rule.id, since: String(since), limit: "200" });
         const steered = violations.filter((violation) => violation.path?.endsWith(file.path) === true && !violation.logged);
         expect(steered.map((violation) => violation.message.includes(marker)), `${host}'s steered findings of ${rule.id}: ${JSON.stringify(violations)}`).toContain(true);
+        // The steer was delivered, as host-smoke's transport acceptance holds it: the session ledger the candidate keeps in
+        // the checkout (`<repo>/.rerail/sessions/<session>/events.jsonl`, the default storage root of
+        // `src/runtime/session-paths.ts`) holds a delivery that carries this attempt's nonce.
+        const deliveries = await readDeliveries(join(sandbox.repo, ".rerail", "sessions"));
+        expect(deliveries.filter((delivery) => JSON.stringify(delivery).includes(marker)).length, `${host}'s deliveries carrying ${marker}: ${deliveries.length} deliveries in all`).toBeGreaterThan(0);
         if (acceptance === "full") {
           const written = join(sandbox.repo, file.path);
           const left = existsSync(written) ? readFileSync(written, "utf8") : "";

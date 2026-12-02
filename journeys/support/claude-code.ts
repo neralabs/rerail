@@ -56,14 +56,14 @@ const AGENT_INHERITS = new Set([
 ]);
 
 /**
- * The environment an agent runs in, from the sandbox's `env` (the person's, or an agent's): each variable the sandbox
- * set (its home, Rerail's settings, npm's and Git's configuration, the fake `gh`), and of what the shell that started the
- * journeys passed on, only {@link AGENT_INHERITS}; never a provider setting. The provider variables a host needs are
+ * The environment an agent runs in: every variable the sandbox sets (`Sandbox.ownEnv`: its home, Rerail's settings,
+ * npm's, Git's and `gh`'s configuration, the browser, `PATH`), whatever its value; and of what the shell that started
+ * the journeys passes on, only {@link AGENT_INHERITS}. Never a provider setting: the provider variables a host needs are
  * added to it by name.
  */
-export function agentEnvironment(env: NodeJS.ProcessEnv, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const setBySandbox = (name: string, value: string | undefined): boolean => inherited[name] !== value;
-  return withoutProviderSettings(Object.fromEntries(Object.entries(env).filter(([name, value]) => AGENT_INHERITS.has(name) || setBySandbox(name, value))));
+export function agentEnvironment(own: NodeJS.ProcessEnv, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const passedOn = Object.fromEntries(Object.entries(inherited).filter(([name]) => AGENT_INHERITS.has(name)));
+  return withoutProviderSettings({ ...passedOn, ...own });
 }
 
 /**
@@ -85,63 +85,119 @@ export function requireProviderVariables(names: readonly string[]): void {
   }
 }
 
-/** The versions of Rerail the Claude Code plugin at `pluginDir` pins: its manifest's, and each its install skill's npx lines name. */
-export function pluginPins(pluginDir: string): { manifest: string | undefined; skill: string[] } {
-  const manifestPath = join(pluginDir, ".claude-plugin", "plugin.json");
-  const manifest = existsSync(manifestPath) ? (JSON.parse(readFileSync(manifestPath, "utf8")) as { version?: unknown }).version : undefined;
-  const skillPath = join(pluginDir, "skills", "install", "SKILL.md");
-  const skill = existsSync(skillPath) ? [...readFileSync(skillPath, "utf8").matchAll(/npx (?:--yes )?@neralabs\/rerail@(\S+?)`? setup\b/gu)].map((match) => match[1]!) : [];
-  return { manifest: typeof manifest === "string" ? manifest : undefined, skill };
+/** Every reference to core in `text`, `@neralabs/rerail` with the version it names (none for an unversioned one); a pack's name is not one. */
+function coreReferences(text: string): Array<string | undefined> {
+  return [...text.matchAll(/@neralabs\/rerail(?![\w-])(?:@([\w.+-]+))?/gu)].map((match) => match[1]);
 }
 
 /**
- * Throws, naming both versions, unless the Claude Code plugin at `pluginDir` pins `version` everywhere: its manifest
- * (`.claude-plugin/plugin.json`) and every npx line of its install skill (`skills/install/SKILL.md`), which must name one.
+ * The versions of Rerail the Claude Code plugin at `pluginDir` pins: its manifest's `version`, and each reference to
+ * `@neralabs/rerail` in its manifest and its install skill, with the version it names (`undefined` for an unversioned
+ * one).
+ */
+export function pluginPins(pluginDir: string): { manifest: string | undefined; references: Array<string | undefined> } {
+  const manifestPath = join(pluginDir, ".claude-plugin", "plugin.json");
+  const manifestText = existsSync(manifestPath) ? readFileSync(manifestPath, "utf8") : "{}";
+  const manifest = (JSON.parse(manifestText) as { version?: unknown }).version;
+  const skillPath = join(pluginDir, "skills", "install", "SKILL.md");
+  const skill = existsSync(skillPath) ? readFileSync(skillPath, "utf8") : "";
+  return { manifest: typeof manifest === "string" ? manifest : undefined, references: [...coreReferences(manifestText), ...coreReferences(skill)] };
+}
+
+/**
+ * Throws, naming both versions, unless the Claude Code plugin at `pluginDir` pins `version` everywhere: its manifest's
+ * `version` (`.claude-plugin/plugin.json`), and every `@neralabs/rerail` its manifest and its install skill
+ * (`skills/install/SKILL.md`) name, which must be `@<version>`: an unversioned one fails. The skill must name one.
  */
 export function checkPluginPins(pluginDir: string, version: string): void {
-  const { manifest, skill } = pluginPins(pluginDir);
+  const { manifest, references } = pluginPins(pluginDir);
   if (manifest === undefined) throw new Error(`${join(pluginDir, ".claude-plugin", "plugin.json")} pins no version; the candidate is ${version}`);
-  if (skill.length === 0) throw new Error(`${join(pluginDir, "skills", "install", "SKILL.md")} runs no npx line of @neralabs/rerail; the candidate is ${version}`);
-  const other = [manifest, ...skill].filter((pinned) => pinned !== version);
-  if (other.length > 0) throw new Error(`the Claude Code plugin pins ${[...new Set(other)].join(", ")} (plugin.json ${manifest}, install skill ${skill.join(", ")}), not the candidate's ${version}`);
+  if (references.length === 0) throw new Error(`${join(pluginDir, "skills", "install", "SKILL.md")} names no @neralabs/rerail; the candidate is ${version}`);
+  const named = references.map((reference) => reference ?? "no version (unversioned @neralabs/rerail)");
+  const other = [manifest, ...named].filter((pinned) => pinned !== version);
+  if (other.length > 0) throw new Error(`the Claude Code plugin pins ${[...new Set(other)].join(", ")} (plugin.json ${manifest}; @neralabs/rerail references ${named.join(", ")}), not the candidate's ${version}`);
+}
+
+/**
+ * A failure before an attempt's first agent run: set-up, the person's own steps, a precondition. No model has acted
+ * yet, so it is the candidate's or the journey's, never a model's, and another attempt would only hide it.
+ */
+export class FailedBeforeAgentRun extends Error {
+  constructor(cause: unknown) {
+    super(`before any coding agent ran: ${messageOf(cause)}`, { cause });
+    this.name = "FailedBeforeAgentRun";
+  }
+}
+
+/** `text` as one line of a GitHub Actions workflow command (`%`, CR and LF escaped). */
+function annotation(text: string): string {
+  return text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
 }
 
 /**
  * Runs `run` once per attempt, up to `attempts`, and answers the first attempt that passes. A real model fails a
  * journey now and then for reasons of its own (a stalled stream, a turn spent elsewhere), so an agent journey gets one
- * more attempt, in a fresh sandbox; a second failure is the candidate's. Each failure but the last is printed; the
- * last is thrown.
+ * more attempt, in a fresh sandbox; a second failure is the candidate's. A {@link FailedBeforeAgentRun} is not retried:
+ * its own error is thrown at once. Each failure that is retried is written as a `::warning::` annotation, so a journey
+ * that passed only on another attempt shows in the run; the last failure is thrown.
  */
 export async function withRetry<T>(attempts: number, run: (attempt: number) => Promise<T>): Promise<T> {
   if (!Number.isSafeInteger(attempts) || attempts < 1) throw new Error(`withRetry needs at least one attempt, not ${attempts}`);
-  for (let attempt = 1; attempt < attempts; attempt++) {
-    try {
-      return await run(attempt);
-    } catch (error) {
-      console.warn(`attempt ${attempt} of ${attempts} failed, so another runs in a fresh sandbox: ${messageOf(error)}`);
-    }
+  for (let attempt = 1; ; attempt++) {
+    const outcome = await settled(() => run(attempt));
+    if ("value" in outcome) return outcome.value;
+    retryOrThrow(outcome.error, attempt, attempts);
   }
-  return await run(attempts);
+}
+
+/** What `run` answered, or what it threw. */
+async function settled<T>(run: () => Promise<T>): Promise<{ value: T } | { error: unknown }> {
+  try {
+    return { value: await run() };
+  } catch (error) {
+    return { error };
+  }
+}
+
+/** Throws `error` when attempt `attempt` of `attempts` may not be retried; otherwise annotates the retry. */
+function retryOrThrow(error: unknown, attempt: number, attempts: number): void {
+  if (error instanceof FailedBeforeAgentRun) throw error.cause;
+  if (attempt >= attempts) throw error;
+  process.stdout.write(`\n::warning title=Agent journey retried::${annotation(`attempt ${attempt} of ${attempts} failed, so another runs in a fresh sandbox: ${messageOf(error)}`)}\n`);
 }
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The sandboxes a coding agent has run in, so an attempt that fails before its first agent run is told apart. */
+const agentRanIn = new WeakSet<Sandbox>();
+
+/** Records that a coding agent runs in `sandbox` now: a failure from here on may be the model's, and is retried. */
+export function noteAgentRun(sandbox: Sandbox): void {
+  agentRanIn.add(sandbox);
+}
+
 /**
- * One attempt of an agent journey: a fresh sandbox (a `repo` repository) whose registry's `latest` is the candidate set,
- * as npm will be the day after promotion. A failed attempt keeps its sandbox and says where; the daemon is stopped
- * either way, wherever it listens. A failed attempt's error is the one thrown, even when its sandbox then fails to close.
+ * One attempt of an agent journey: a fresh sandbox (a `repo` repository, with a `gh` as `options.gh` says) whose
+ * registry's `latest` is the candidate set, as npm will be the day after promotion. A failed attempt keeps its sandbox,
+ * says where, and writes its error to `<root>/artifacts/attempt-failure.txt`; one that failed before any agent ran in
+ * it throws a {@link FailedBeforeAgentRun}. The daemon is stopped either way, wherever it listens. A failed attempt's
+ * error is the one thrown, even when its sandbox then fails to close.
  */
-export async function inFreshSandbox<T>(name: string, repo: RepositoryKind, body: (sandbox: Sandbox, candidate: CandidateSet) => Promise<T>): Promise<T> {
+export async function inFreshSandbox<T>(name: string, repo: RepositoryKind, body: (sandbox: Sandbox, candidate: CandidateSet) => Promise<T>, options: { gh?: "signed-out" | "signed-in" } = {}): Promise<T> {
   const candidate = await journeyCandidate();
-  const sandbox = await createSandbox({ name, repo });
+  const sandbox = await createSandbox({ name, repo, ...options });
   sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
   let failed = true;
   try {
     const answer = await body(sandbox, candidate);
     failed = false;
     return answer;
+  } catch (error) {
+    mkdirSync(join(sandbox.root, "artifacts"), { recursive: true });
+    writeFileSync(join(sandbox.root, "artifacts", "attempt-failure.txt"), error instanceof Error ? `${error.stack ?? error.message}\n` : `${String(error)}\n`);
+    throw agentRanIn.has(sandbox) ? error : new FailedBeforeAgentRun(error);
   } finally {
     await sandbox.rerail(["daemon", "stop"]).catch(() => undefined);
     if (failed) console.error(`${name} failed; its sandbox is kept at ${sandbox.root}`);
@@ -159,6 +215,8 @@ export interface TranscriptCall {
   name: string;
   input: Record<string, unknown>;
   output: string | undefined;
+  /** Whether its result was an error (`is_error`): a shell command that exited non-zero, a tool that refused. */
+  failed: boolean;
 }
 
 interface ContentBlock {
@@ -168,6 +226,7 @@ interface ContentBlock {
   input?: Record<string, unknown>;
   tool_use_id?: string;
   content?: string | Array<{ type?: string; text?: string }>;
+  is_error?: boolean;
 }
 
 /** The content blocks of one stream-json line's message; none for a line that is not an assistant or user message. */
@@ -190,10 +249,13 @@ function resultText(content: ContentBlock["content"]): string {
 /** Every tool call in a Claude Code stream-json transcript, in order, with the text of its result. */
 export function transcriptCalls(transcript: string): TranscriptCall[] {
   const blocks = transcript.split("\n").flatMap(contentBlocks);
-  const outputs = new Map(blocks.filter((block) => block.type === "tool_result" && typeof block.tool_use_id === "string").map((block) => [block.tool_use_id!, resultText(block.content)]));
+  const results = new Map(blocks.filter((block) => block.type === "tool_result" && typeof block.tool_use_id === "string").map((block) => [block.tool_use_id!, block]));
   return blocks
     .filter((block) => block.type === "tool_use" && typeof block.id === "string" && typeof block.name === "string")
-    .map((block) => ({ id: block.id!, name: block.name!, input: block.input ?? {}, output: outputs.get(block.id!) }));
+    .map((block) => {
+      const result = results.get(block.id!);
+      return { id: block.id!, name: block.name!, input: block.input ?? {}, output: result === undefined ? undefined : resultText(result.content), failed: result?.is_error === true };
+    });
 }
 
 /** The tool calls of the transcript kept at `transcriptPath`. */
@@ -201,9 +263,9 @@ export function readTranscriptCalls(transcriptPath: string): TranscriptCall[] {
   return transcriptCalls(readFileSync(transcriptPath, "utf8"));
 }
 
-/** The shell commands a transcript's Bash calls ran, with what each printed. */
-export function shellCalls(transcriptPath: string): Array<{ command: string; output: string }> {
-  return readTranscriptCalls(transcriptPath).flatMap((call) => (call.name === "Bash" && typeof call.input.command === "string" ? [{ command: call.input.command, output: call.output ?? "" }] : []));
+/** The shell commands a transcript's Bash calls ran, with what each printed and whether it failed. */
+export function shellCalls(transcriptPath: string): Array<{ command: string; output: string; failed: boolean }> {
+  return readTranscriptCalls(transcriptPath).flatMap((call) => (call.name === "Bash" && typeof call.input.command === "string" ? [{ command: call.input.command, output: call.output ?? "", failed: call.failed }] : []));
 }
 
 /** The words of a shell command line: a quoted run is one word, without its quotes. */
@@ -221,12 +283,30 @@ export function launcherArgs(command: string): string[] | undefined {
   return launcher === -1 ? undefined : words.slice(launcher + 1);
 }
 
-/** What each of a transcript's shell calls printed that ran the launcher with arguments starting `prefix`, in order. */
-export function launcherOutputs(transcriptPath: string, prefix: readonly string[]): string[] {
-  return shellCalls(transcriptPath).flatMap(({ command, output }) => {
+/**
+ * A transcript's shell calls that ran the launcher with arguments starting `prefix`, in order: the arguments, what each
+ * printed, and whether it failed.
+ */
+export function launcherCalls(transcriptPath: string, prefix: readonly string[]): Array<{ args: string[]; output: string; failed: boolean }> {
+  return shellCalls(transcriptPath).flatMap(({ command, output, failed }) => {
     const args = launcherArgs(command);
-    return args !== undefined && prefix.every((word, index) => args[index] === word) ? [output] : [];
+    return args !== undefined && prefix.every((word, index) => args[index] === word) ? [{ args, output, failed }] : [];
   });
+}
+
+/**
+ * The calls of a stand-in `gh`'s log (`Sandbox.ghLog`: each call's arguments, one line a call) that write to GitHub: an
+ * issue filed, commented on or edited, a pull request opened, or `gh api` with a writing method (`-X POST`, `PATCH`,
+ * `PUT`, `DELETE`) or a field (`-f`, `-F`, `--field`, `--raw-field`, `--input`), which makes it a POST.
+ */
+export function ghWrites(calls: readonly string[]): string[] {
+  const writingApi = /(?:^|\s)(?:-X|--method)(?:\s+|=)?(?:POST|PATCH|PUT|DELETE)\b|(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:\s|=|$)/iu;
+  return calls.filter((call) => /^(?:issue (?:create|comment|edit)|pr create)\b/u.test(call.trim()) || (/^api\b/u.test(call.trim()) && writingApi.test(call)));
+}
+
+/** The calls the sandbox's stand-in `gh` recorded, one line a call; none when it was never run. */
+export function ghCalls(sandbox: Pick<Sandbox, "ghLog">): string[] {
+  return existsSync(sandbox.ghLog) ? readFileSync(sandbox.ghLog, "utf8").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) : [];
 }
 
 /**
@@ -237,12 +317,15 @@ export function launcherOutputs(transcriptPath: string, prefix: readonly string[
  * the candidate's set-up registered its hooks and commands.
  */
 async function claudeEnvironment(sandbox: Sandbox): Promise<NodeJS.ProcessEnv> {
-  const { RERAIL_AUTOSTART: _off, ...person } = agentEnvironment(sandbox.env("person"));
+  const { RERAIL_AUTOSTART: _off, ...person } = agentEnvironment(sandbox.ownEnv("person"));
   const env: NodeJS.ProcessEnv = { ...person };
   const providerFolder = join(sandbox.root, "claude-provider");
   mkdirSync(join(providerFolder, "tmp"), { recursive: true });
   await configureHostAuth("claude-code", providerFolder, "", env, CLAUDE_RUN_LIMIT_MS);
   delete env.CLAUDE_CONFIG_DIR;
+  // provider-smoke turns Claude Code's own retries off for its one write an attempt; an attempt here makes many runs,
+  // each of many requests, and a passing 429 or 529 is Claude Code's to retry, not the journey's to fail on.
+  delete env.CLAUDE_CODE_MAX_RETRIES;
   // A shell call may take as long as the run: set-up's npx download takes minutes, past the Bash tool's 2-minute default.
   env.BASH_DEFAULT_TIMEOUT_MS = String(CLAUDE_RUN_LIMIT_MS);
   env.BASH_MAX_TIMEOUT_MS = String(CLAUDE_RUN_LIMIT_MS);
@@ -280,6 +363,7 @@ export async function claude(sandbox: Sandbox, prompt: string, options: { sessio
     ...(earlier === 0 ? ["--session-id", sessionId] : ["--resume", sessionId]),
     ...(options.pluginDir === undefined ? [] : ["--plugin-dir", options.pluginDir]),
   ];
+  noteAgentRun(sandbox);
   const started = Date.now();
   const result = await run(hostCli("claude-code"), args, { cwd: sandbox.repo, env: await claudeEnvironment(sandbox), timeout: CLAUDE_RUN_LIMIT_MS, outputLimit: TRANSCRIPT_LIMIT });
   const durationMs = Date.now() - started;

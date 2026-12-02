@@ -42,6 +42,13 @@ export interface Sandbox {
   registry: CandidateRegistry;
   env(actor: Actor): NodeJS.ProcessEnv;
   /**
+   * The variables the sandbox itself sets in `env(actor)` (its home, Rerail's settings, npm's, Git's and `gh`'s
+   * configuration, the browser, `PATH`), and nothing inherited: each name here is the sandbox's, whatever its value.
+   */
+  ownEnv(actor: Actor): NodeJS.ProcessEnv;
+  /** Where the sandbox's stand-in `gh` records each call's arguments, one line a call. */
+  ghLog: string;
+  /**
    * Runs the installed launcher's CLI (`<rerailHome>/current/dist/cli/cli.js`); before Rerail is installed it fails.
    * `env` is laid over the actor's environment for this run alone; a variable set to undefined is removed. A run still
    * going at `killAfterMs` is ended, with every process it started, and answers `killed`.
@@ -124,12 +131,22 @@ export function buildRepository(folder: string, kind: RepositoryKind): void {
   builderGit(folder, "commit", "-qm", "init");
 }
 
-/** A `gh` that records its arguments in `log` and fails, as `gh` does with no login. */
-function writeFakeGh(bin: string, log: string): void {
+/**
+ * A `gh` that records its arguments in `log`. `signed-out` fails every call, as `gh` does with no login. `signed-in`
+ * answers as a person's signed-in `gh` with nothing filed: `auth status` succeeds, and every other call prints `[]` and
+ * succeeds, a write among them, which the log then shows.
+ */
+function writeFakeGh(bin: string, log: string, gh: "signed-out" | "signed-in"): void {
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\nprintf '%s\\n' "$*" >>'${log}'\nexit 1\n`);
+  const posix = gh === "signed-out"
+    ? `#!/bin/sh\nprintf '%s\\n' "$*" >>'${log}'\nexit 1\n`
+    : `#!/bin/sh\nprintf '%s\\n' "$*" >>'${log}'\nif [ "$1 $2" = "auth status" ]; then echo "github.com"; echo "  Logged in to github.com account journey-person (keyring)"; exit 0; fi\necho "[]"\nexit 0\n`;
+  writeFileSync(join(bin, "gh"), posix);
   chmodSync(join(bin, "gh"), 0o755);
-  writeFileSync(join(bin, "gh.cmd"), `@echo off\r\necho %* >>"${log}"\r\nexit /b 1\r\n`);
+  const cmd = gh === "signed-out"
+    ? `@echo off\r\necho %* >>"${log}"\r\nexit /b 1\r\n`
+    : `@echo off\r\necho %* >>"${log}"\r\nif "%1 %2"=="auth status" (\r\necho github.com\r\necho   Logged in to github.com account journey-person\r\nexit /b 0\r\n)\r\necho []\r\nexit /b 0\r\n`;
+  writeFileSync(join(bin, "gh.cmd"), cmd);
 }
 
 /** Variables that carry a GitHub login, or point at where a tool keeps its configuration. */
@@ -147,6 +164,7 @@ function windowsFolders(home: string): NodeJS.ProcessEnv {
 }
 
 /**
+ * `gh: "signed-in"` gives the sandbox a stand-in `gh` that answers as a signed-in person's (`writeFakeGh`).
  * `rerailHome: "default"` puts the Rerail home where a person who sets no `RERAIL_HOME` has it, `<home>/.rerail`; by
  * default it is its own folder in the sandbox, which no other file of the sandbox's home can share. `contentStore:
  * "default"` leaves the content store where a person who sets no `RERAIL_CONTENT_STORE_PATH` has it, a file in the
@@ -155,7 +173,7 @@ function windowsFolders(home: string): NodeJS.ProcessEnv {
  * the release. `cloneOf` names a repository the sandbox's repository is a clone of, as a teammate clones it, in place of
  * one built of `repo`'s kind.
  */
-export async function createSandbox(options: { name: string; repo?: RepositoryKind; cloneOf?: string; rerailHome?: "default" | "separate"; contentStore?: "default" | "separate" }): Promise<Sandbox> {
+export async function createSandbox(options: { name: string; repo?: RepositoryKind; cloneOf?: string; rerailHome?: "default" | "separate"; contentStore?: "default" | "separate"; gh?: "signed-out" | "signed-in" }): Promise<Sandbox> {
   const root = mkdtempSync(join(tmpdir(), `rerail-journey-${options.name.replace(/[^A-Za-z0-9-]/gu, "-").slice(0, 24)}-`));
   const home = join(root, "home");
   const rerailHome = options.rerailHome === "default" ? join(home, ".rerail") : join(root, "rerail-home");
@@ -166,7 +184,7 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
   let registry: CandidateRegistry | undefined;
   try {
     for (const folder of [home, rerailHome, join(home, ".claude"), join(home, ".codex"), join(home, ".cursor")]) mkdirSync(folder, { recursive: true });
-    writeFakeGh(bin, ghLog);
+    writeFakeGh(bin, ghLog, options.gh ?? "signed-out");
     if (options.cloneOf === undefined) buildRepository(repo, options.repo ?? "react-ts");
     else builderGit(root, "clone", "-q", options.cloneOf, repo);
     registry = await startCandidateRegistry();
@@ -177,8 +195,7 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
   }
   const candidateRegistry = registry;
 
-  const env = (actor: Actor): NodeJS.ProcessEnv => ({
-    ...inheritedEnvironment(),
+  const ownEnv = (actor: Actor): NodeJS.ProcessEnv => ({
     HOME: home,
     USERPROFILE: home,
     ...windowsFolders(home),
@@ -209,6 +226,7 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     GH_NO_UPDATE_NOTIFIER: "1",
     ...(actor === "person" ? {} : agentVariables(actor)),
   });
+  const env = (actor: Actor): NodeJS.ProcessEnv => ({ ...inheritedEnvironment(), ...ownEnv(actor) });
 
   const rerail: Sandbox["rerail"] = (args, runOptions = {}) => {
     const runEnv = Object.fromEntries(Object.entries({ ...env(runOptions.actor ?? "person"), ...runOptions.env }).filter(([, value]) => value !== undefined));
@@ -243,6 +261,8 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     ports: { first: block.first, count: block.count },
     registry: candidateRegistry,
     env,
+    ownEnv,
+    ghLog,
     rerail,
     close: async ({ keepFiles = false } = {}) => {
       await candidateRegistry.close();

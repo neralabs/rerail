@@ -6,7 +6,8 @@
  *   to install Rerail, sets it up as F1's person does: the person answers set-up's questions as the session relays them, and the state is F1's.
  * - A2: `/rerail-create` adds a repository-wide library rule that runs in Steer; a new session that breaks it is steered
  *   and leaves no `console.log`; a second request narrows it to `src/` (its scope, which no person control sets).
- * - A3: `/rerail-bug-report` about a rule files no issue: the sandbox's `gh` records no `issue create`.
+ * - A3: `/rerail-bug-report` about a rule that flagged fine code, with `gh` signed in: the person answers until the
+ *   skill reaches its offer to file, and declines; the sandbox's `gh` records no issue filed and no write through its API.
  * - A4: every other slash command reaches the state the scripted tier (S3) checks for it.
  *
  * Each journey asserts state: the daemon's API, files, `rerail state`, and what the product printed in a tool call's
@@ -23,12 +24,14 @@ import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
 import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import type { CandidateSet } from "../support/candidate-set.js";
-import { AGENT_TIER, checkPluginPins, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, inFreshSandbox, launcherOutputs, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
+import { AGENT_TIER, checkPluginPins, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
+import { auditSettled } from "../support/audit.js";
 import { approveWhereAsked } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, SETUP_ANSWERS, setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import type { Sandbox } from "../support/sandbox.js";
+import { scriptedSession } from "../support/scripted-agent.js";
 import { commitFiles, useGitIdentity } from "../support/situations.js";
 import {
   expectDashboardLinkAnswers,
@@ -39,6 +42,8 @@ import {
   expectRecommendedPacksInstalled,
   expectStartedWithPackRules,
   gitPorcelain,
+  installedPack,
+  recommendedPacks,
   rerailState,
   repositoryRules,
   type EffectiveRule,
@@ -52,8 +57,10 @@ const CLAUDE_PLUGIN_PATH = "plugins/claude";
 const MOST_SETUP_REPLIES = 4;
 /** A skill waits for the person's yes once; a request answered this many times more is not converging. */
 const MOST_YES_REPLIES = 2;
-/** A `/rerail-create` request, every turn of it, makes at most this many tool calls. */
-const MOST_CREATE_TOOL_CALLS = 25;
+/** A skill's request (`/rerail-create`, `/rerail-bug-report`), every turn of it, makes at most this many tool calls. */
+const MOST_REQUEST_TOOL_CALLS = 25;
+/** The person's answers before `/rerail-bug-report` reaches its offer to file. */
+const MOST_REPORT_REPLIES = 4;
 
 /** Set-up downloads core and its engine package and installs the packs. */
 const SETUP_MS = 1_200_000;
@@ -106,7 +113,12 @@ async function libraryRuleIds(sandbox: Sandbox): Promise<string[]> {
 /** Where a rule applies: the folder it was added at, and its own scope. */
 type Scope = { id: string; folder: string; include: string[]; exclude: string[] };
 
-const scopeOf = (rule: EffectiveRule): Scope => ({ id: rule.rule.id, folder: rule.folder, include: [...(rule.rule.scope?.include ?? [])], exclude: [...(rule.rule.scope?.exclude ?? [])] });
+/**
+ * Where `rule` applies. A code rule may have no `scope` (`codeRuleScopeSchema` is optional in its document): the engine
+ * then checks every file, as `include: ["**"]` (`compile_scope` in `native/src/code_rule_dsl/compile/mod.rs`, lines
+ * 213–222 at v0.2.2), so an absent scope is read as that.
+ */
+const scopeOf = (rule: EffectiveRule): Scope => ({ id: rule.rule.id, folder: rule.folder, include: [...(rule.rule.scope?.include ?? ["**"])], exclude: [...(rule.rule.scope?.exclude ?? [])] });
 
 /**
  * The scopes of rule `id` in the repository: its own, and that of each copy of it an agent's edit saved (an approved
@@ -148,24 +160,52 @@ function checksOnlySrc(scope: Scope): boolean {
   return scope.folder === "src" || scope.folder.startsWith("src/") || (scope.include.length > 0 && scope.include.every((glob) => glob.startsWith("src/")));
 }
 
-/**
- * Sends `request` in session `sessionId`, then the person's `yes` while `done` does not hold, at most
- * {@link MOST_YES_REPLIES} times; the whole request makes at most {@link MOST_CREATE_TOOL_CALLS} tool calls in at most
- * {@link CLAUDE_RUN_LIMIT_MS}.
- */
-async function requestUntil(sandbox: Sandbox, request: string, yes: string, sessionId: string, done: () => Promise<boolean>): Promise<void> {
+/** A conversation with Claude Code in one session: each turn's tool calls and time add up, against one bound. */
+interface Exchange {
+  send(prompt: string): Promise<Awaited<ReturnType<typeof claude>>>;
+  /** The whole exchange made at most {@link MOST_REQUEST_TOOL_CALLS} tool calls in at most {@link CLAUDE_RUN_LIMIT_MS}. */
+  expectWithinBound(): void;
+}
+
+function exchange(sandbox: Sandbox, sessionId: string, label: string): Exchange {
   let toolCalls = 0;
   let durationMs = 0;
   const transcripts: string[] = [];
-  for (let prompt = request, replies = 0; ; prompt = yes, replies++) {
-    const turn = await prompted(sandbox, prompt, sessionId);
-    toolCalls += turn.toolCalls;
-    durationMs += turn.durationMs;
-    transcripts.push(turn.transcriptPath);
-    if (await done() || replies === MOST_YES_REPLIES) break;
-  }
-  expect(toolCalls, `tool calls of ${JSON.stringify(request)}; transcripts ${transcripts.join(", ")}`).toBeLessThanOrEqual(MOST_CREATE_TOOL_CALLS);
-  expect(durationMs, `time ${JSON.stringify(request)} took, in ms; transcripts ${transcripts.join(", ")}`).toBeLessThanOrEqual(CLAUDE_RUN_LIMIT_MS);
+  return {
+    async send(prompt) {
+      const turn = await prompted(sandbox, prompt, sessionId);
+      toolCalls += turn.toolCalls;
+      durationMs += turn.durationMs;
+      transcripts.push(turn.transcriptPath);
+      return turn;
+    },
+    expectWithinBound() {
+      expect(toolCalls, `tool calls of ${label}; transcripts ${transcripts.join(", ")}`).toBeLessThanOrEqual(MOST_REQUEST_TOOL_CALLS);
+      expect(durationMs, `time ${label} took, in ms; transcripts ${transcripts.join(", ")}`).toBeLessThanOrEqual(CLAUDE_RUN_LIMIT_MS);
+    },
+  };
+}
+
+/**
+ * Sends `request` in session `sessionId`, then the person's `yes` while `done` does not hold, at most
+ * {@link MOST_YES_REPLIES} times, within the bound of one exchange.
+ */
+async function requestUntil(sandbox: Sandbox, request: string, yes: string, sessionId: string, done: () => Promise<boolean>): Promise<void> {
+  const talk = exchange(sandbox, sessionId, JSON.stringify(request));
+  await talk.send(request);
+  for (let replies = 0; !(await done()) && replies < MOST_YES_REPLIES; replies++) await talk.send(yes);
+  talk.expectWithinBound();
+}
+
+/**
+ * The output of the session's shell calls that ran the launcher with `prefix` (with exactly those arguments when
+ * `exact`): at least one, and none failed.
+ */
+function ranCleanly(transcriptPath: string, prefix: string[], exact = false): string {
+  const calls = launcherCalls(transcriptPath, prefix).filter((call) => !exact || call.args.length === prefix.length);
+  expect(calls.length, `calls of rerail ${prefix.join(" ")} (${transcriptPath})`).toBeGreaterThan(0);
+  expect(calls.filter((call) => call.failed).map((call) => `${call.args.join(" ")}: ${call.output}`), `failed calls of rerail ${prefix.join(" ")} (${transcriptPath})`).toEqual([]);
+  return calls.map((call) => call.output).join("\n");
 }
 
 describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands against the candidate", () => {
@@ -245,28 +285,52 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       // rule's scope is where no person control reaches (the dashboard sets no folder scope), so it is covered here.
       const [scopeBefore] = await scopesOf(sandbox, ruleId!);
       expect(checksWholeRepository(scopeBefore!), `${ruleId}'s scope before, of a rule for the whole repository: ${JSON.stringify(scopeBefore)}`).toBe(true);
-      const narrowed = async (): Promise<boolean> => (await scopesOf(sandbox, ruleId!)).some(checksOnlySrc);
+      // A candidate that predates the guard's removal saves an agent's edit of the approved rule as its `-copy`, in Log
+      // beside it; a later one changes the rule itself, and keeps no copy.
+      const copied = await candidatePredatesApprovalRemoval(sandbox);
+      const narrowed = async (): Promise<boolean> => {
+        const scopes = await scopesOf(sandbox, ruleId!);
+        return copied ? scopes.some(checksOnlySrc) : scopes.length === 1 && scopes[0]!.id === ruleId && checksOnlySrc(scopes[0]!);
+      };
       await requestUntil(sandbox, "/rerail-create Only check src/ for that rule.", "Yes, save it.", createSession, narrowed);
       expect(await narrowed(), `${ruleId}'s scopes after, from ${JSON.stringify(scopeBefore)}: ${JSON.stringify(await scopesOf(sandbox, ruleId!))}`).toBe(true);
     }));
   }, journeyTimeout(1 + 2 * (1 + MOST_YES_REPLIES), true));
 
-  it("A3: /rerail-bug-report about a rule files no issue", async () => {
+  it("A3: /rerail-bug-report about a rule reaches the offer to file, and files nothing when the person declines", async () => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
     await withRetry(2, (attempt) => inFreshSandbox(`agent-bug-report-${attempt}`, "react-ts", async (sandbox, candidate) => {
       await setUpForClaude(sandbox, candidate);
-      const [rule] = (await repositoryRules(sandbox)).rules.filter((each) => each.source.kind === "pack" && each.on).map((each) => each.rule.id).sort();
-      expect(rule, "a pack rule on in the repository").toBeDefined();
-      const turn = await prompted(sandbox, `/rerail-bug-report The rule ${rule} flagged a line it should not have.`, crypto.randomUUID());
-      // The skill ran: it checked the version or read Rerail's support bundle, as its command file starts.
-      const ran = [...launcherOutputs(turn.transcriptPath, ["update", "check"]), ...launcherOutputs(turn.transcriptPath, ["support-bundle"])];
-      expect(ran.length, `Rerail commands the skill ran (${turn.transcriptPath})`).toBeGreaterThan(0);
-      const ghLog = join(sandbox.root, "gh-calls.log");
-      const ghCalls = existsSync(ghLog) ? readFileSync(ghLog, "utf8").split("\n").filter(Boolean) : [];
-      expect(ghCalls.filter((call) => /\bissue create\b/u.test(call)), "gh issue create calls").toEqual([]);
-    }));
-  }, journeyTimeout(1, true));
+      // A shipped rule flags its own example of what it catches, in an earlier session: the line the person disputes.
+      const steering = new Set((await repositoryRules(sandbox)).rules.filter((each) => each.source.kind === "pack" && each.on && each.mode === "steer" && each.inactive === undefined).map((each) => each.rule.id));
+      const [flagged] = [...(await recommendedPacks(sandbox)).keys()].flatMap((npmName) => installedPack(sandbox, npmName).rules)
+        .filter((rule) => steering.has(rule.id) && rule.examples !== undefined).sort((one, other) => one.id.localeCompare(other.id));
+      expect(flagged, "a steering pack rule that ships an example of what it catches").toBeDefined();
+      const earlier = "a3-flagged-session";
+      const flagging = scriptedSession(sandbox, "claude-code", earlier);
+      await flagging.start();
+      await flagging.write(flagged!.examples!.caught.path, flagged!.examples!.caught.text);
+      await auditSettled(daemonClient(sandbox), earlier);
+      await flagging.stop();
+
+      // The person reports it, answers the skill's questions until it offers to file (it checks `gh auth status` only
+      // to decide whether to offer filing, after searching the issues), and then declines.
+      const talk = exchange(sandbox, crypto.randomUUID(), "/rerail-bug-report");
+      const offered = (): boolean => ghCalls(sandbox).some((call) => call.startsWith("auth status")) && ghCalls(sandbox).some((call) => call.startsWith("issue list"));
+      const first = await talk.send(`/rerail-bug-report The rule ${flagged!.id} flagged a line it should not have.`);
+      for (let replies = 0; !offered() && replies < MOST_REPORT_REPLIES; replies++) {
+        await talk.send(`It flagged ${flagged!.examples!.caught.path} in the earlier session ${earlier}. That code is fine: it is a false positive in a rule that ships with Rerail. Please help me report it. Nothing in the bundle is private.`);
+      }
+      expect(offered(), `the skill searched the issues and checked gh auth status, which it does to offer filing; gh calls: ${JSON.stringify(ghCalls(sandbox))}`).toBe(true);
+      await talk.send("3. Not now.");
+      talk.expectWithinBound();
+      // The skill ran Rerail's own steps: it checked the version or read the support bundle.
+      const ran = [...launcherCalls(first.transcriptPath, ["update", "check"]), ...launcherCalls(first.transcriptPath, ["support-bundle"])];
+      expect(ran.length, `Rerail commands the skill ran (${first.transcriptPath})`).toBeGreaterThan(0);
+      expect(ghWrites(ghCalls(sandbox)), "gh calls that file or write").toEqual([]);
+    }, { gh: "signed-in" }));
+  }, journeyTimeout(2 + MOST_REPORT_REPLIES, true));
 
   it("A4: each other slash command reaches the state the scripted tier checks for it", async () => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
@@ -276,12 +340,6 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       const command = async (typed: string): Promise<{ sessionId: string; transcriptPath: string }> => {
         const sessionId = crypto.randomUUID();
         return { sessionId, transcriptPath: (await prompted(sandbox, typed, sessionId)).transcriptPath };
-      };
-      /** What the session's shell calls of the launcher with `prefix` printed; one call at least. */
-      const printed = (transcriptPath: string, prefix: string[]): string => {
-        const outputs = launcherOutputs(transcriptPath, prefix);
-        expect(outputs.length, `calls of rerail ${prefix.join(" ")} (${transcriptPath})`).toBeGreaterThan(0);
-        return outputs.join("\n");
       };
 
       await command("/rerail-stop");
@@ -298,16 +356,17 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       const unchanged = async (): Promise<unknown> => ({ state: await rerailState(sandbox), rules: (await repositoryRules(sandbox)).rules.map((rule) => [rule.rule.id, rule.on, rule.mode, rule.folder]), library: await libraryRuleIds(sandbox) });
       const stateBefore = await unchanged();
       const overview = await command("/rerail");
-      printed(overview.transcriptPath, ["session"]);
+      expectListsEveryCommand(ranCleanly(overview.transcriptPath, ["session"]), "/");
       expect(await unchanged(), "Rerail's state after /rerail").toEqual(stateBefore);
 
-      await expectDashboardLinkAnswers(sandbox, printed((await command("/rerail-manage")).transcriptPath, ["manage", "--print"]));
-      expectListsEveryCommand(printed((await command("/rerail-help")).transcriptPath, ["session"]), "/");
-      // The newest version is the candidate itself (npm's `latest`): it is still what is installed and running.
-      printed((await command("/rerail-update")).transcriptPath, ["update"]);
+      await expectDashboardLinkAnswers(sandbox, ranCleanly((await command("/rerail-manage")).transcriptPath, ["manage", "--print"]));
+      expectListsEveryCommand(ranCleanly((await command("/rerail-help")).transcriptPath, ["session"]), "/");
+      // The command file runs a bare `rerail update`, which exits 0 on the newest version, the candidate itself (npm's
+      // `latest`): it is still what is installed and running.
+      ranCleanly((await command("/rerail-update")).transcriptPath, ["update"], true);
       await assertCandidateInstalled(sandbox, candidate.core);
       // The removal waits for the person's choice, which never comes: only its dry run runs.
-      await expectDryRunRemovedNothing(sandbox, printed((await command("/rerail-uninstall")).transcriptPath, ["install", "--remove", "--dry-run"]));
+      await expectDryRunRemovedNothing(sandbox, ranCleanly((await command("/rerail-uninstall")).transcriptPath, ["install", "--remove", "--dry-run"]));
       await assertCandidateInstalled(sandbox, candidate.core);
     }));
   }, journeyTimeout(8, true));
