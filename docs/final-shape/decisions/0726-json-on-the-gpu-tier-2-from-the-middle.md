@@ -1201,7 +1201,11 @@ Part 2b, ms, 200 MB, GB10 (one session each, alternated with the commit before):
 | the walk's records | 11.6 | 8.30 |
 
 Also tried after them, no gain: the record before a run's first found below its bit in its block, its token from that
-block's (11.65 / 8.27 against 11.60 / 8.30). With the two cuts Part 2b's walk takes 104 registers (122 before).
+block's (11.65 / 8.27 against 11.60 / 8.30); the records read two ahead, not one (11.88 / 8.25). With the two cuts,
+on the V100 at 5 MB: ordinary 1.16 to 0.66 ms, about 480 thread instructions a record (570 before); short strings 0.435
+to 0.351 ms, about 405 (490); 106 registers (122). What short strings' warps wait on most now: each record's place entry
+(12% of samples), a side entry's atomic and the room behind it (11%), a block's token masks (7%), the masks of the empty
+blocks inside a token (6%).
 
 ## Tests
 
