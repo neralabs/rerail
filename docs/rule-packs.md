@@ -233,7 +233,7 @@ It must be named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>` (`<id>` from 
 
 A checkout can carry its own rules in `<checkout>/.rerail/rules/`, with no pack, install or attachment.
 
-Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads the folder as pack `worktree`, for that checkout only. Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
+Each `.json` rule document or `.rerail` rule directly in that folder is one rule. Rerail reads the folder as pack `worktree`, for that checkout only. Only the top level's `.rerail/rules/` is read this way: a `.rerail` further down, such as `web/.rerail`, runs only when the top level's `.rerail/packs.json` lists it, as a pack named for its path ([rule packs declared in the repository](repository-packs.md#the-file)). Each rule runs as it is set. A `.rerail` rule is read by the engine as a pack's is, in one short-lived process when a file in the folder or a file a rule includes changes, and is left out, with why, where the engine refuses it or it does what a pack's `.rerail` rule cannot do yet ([pack format](pack-format.md#rules-written-in-rerail)).
 
 <details>
 <summary>What it reads, settings, edits and file checks</summary>
@@ -268,11 +268,11 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 
 ## Packs a repository lists
 
-In [internal testing](internal-testing.md): a repository can list the packs it runs in `.rerail/packs.json`, by
+A repository can list the packs it runs in `.rerail/packs.json`, by
 published pack and exact version or by a folder in the repository, each for the whole repository or only the
-`folders` it names, so every machine scanning a commit runs the same rules. Today only the headless `rerail scan`
-reads it ([headless scan](headless-scan.md#packs-the-repository-lists));
-a session still runs the packs its machine attaches ([design](repository-packs.md)).
+`folders` it names, so every machine scanning a commit runs the same rules. The headless `rerail scan` reads it
+([headless scan](headless-scan.md#packs-the-repository-lists)); sessions run the folders of rules it lists, and set-up
+offers it ([design](repository-packs.md)).
 
 ## Where a pack's rules live
 

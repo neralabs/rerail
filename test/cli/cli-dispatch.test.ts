@@ -8,7 +8,7 @@ import { experimentOffMessage, PACKAGE_ROOT, type ExperimentalFeature } from "..
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
-withExperiments("HEADLESS_SCAN", "REMOTE_SINK", "EVENT_STREAM");
+withExperiments("REMOTE_SINK", "EVENT_STREAM");
 
 const REMOTE_USAGE = "Usage: rerail remote add <url> [--name <name>] [--label <machine label>] (--token-stdin | --token-file <file>) [--no-content] | list | remove <name|url> | status | push | exclude [--repo <dir>] | include [--repo <dir>]";
 const SESSION_USAGE = "Usage: rerail session [<host> [<session-id>]] [--open]; inside Codex, rerail session uses CODEX_THREAD_ID";
@@ -54,7 +54,6 @@ describe("rerail's command dispatch", () => {
   };
 
   it.each([
-    [["scan"], "HEADLESS_SCAN"],
     [["remote", "add", "https://remote.example"], "REMOTE_SINK"],
     [["remote", "push"], "REMOTE_SINK"],
     [["events"], "EVENT_STREAM"],

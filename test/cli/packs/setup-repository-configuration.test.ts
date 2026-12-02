@@ -1,0 +1,154 @@
+/** Set-up in a repository that keeps its own Rerail configuration in `.rerail`. */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// The pack matcher's scan, passed through and watched: using the repository's configuration reads no code.
+const readsRepository = vi.hoisted(() => vi.fn<(root: string) => void>());
+vi.mock("../../../src/engine/catalog/rule-pack-matcher.js", async (importOriginal) => {
+  const actual = await importOriginal<{ scanRepository: (root: string) => unknown }>();
+  return { ...actual, scanRepository: (root: string) => (readsRepository(root), actual.scanRepository(root)) };
+});
+import { openRerailDatabase, ruleAttachments } from "../../../src/engine/index.js";
+import { runSetup, runSetupStep } from "../../../src/cli/repository-setup.js";
+import { setupStepSchema } from "../../../src/harness/index.js";
+import { workspaceStartState } from "../../../src/runtime/index.js";
+import { fakeSetupEnvironment } from "../../support/fake-setup-environment.js";
+import { removeInstalledPacks } from "../../support/installed-packs.js";
+import { agentIo, fixture, removeFixtures, request, SETUP_TIMEOUT_MS, terminalIo, TYPESCRIPT, type Fixture } from "../../support/repository-setup.js";
+
+afterEach(async () => {
+  readsRepository.mockClear();
+  removeInstalledPacks();
+  vi.unstubAllEnvs();
+  await removeFixtures();
+});
+
+/** A rule that flags `code` in TypeScript files. */
+const needle = (id: string, code: string): unknown => ({
+  format: "rerail.policy/v1", id, revision: 1, mode: "steer", description: `Keep ${code} out.`,
+  scope: { include: ["**/*.ts"], exclude: [] },
+  clauses: [{ id: "needle", violation: { code, anchor: "witness.span", message: `No ${code}` }, forbid: { regex: { pattern: code, source: "file.content" } } }],
+});
+
+function writeRule(directory: string, id: string, code: string): void {
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, `${id}.json`), JSON.stringify(needle(id, code)));
+}
+
+function writePacksFile(root: string, text: unknown): void {
+  mkdirSync(join(root, ".rerail"), { recursive: true });
+  writeFileSync(join(root, ".rerail", "packs.json"), typeof text === "string" ? text : JSON.stringify({ schema: "rerail.packs/1", packs: text }));
+}
+
+/** Where each pack is attached in the repository: `<pack>@<folder>`. */
+function attachments(setup: Fixture): string[] {
+  const database = openRerailDatabase(setup.databasePath, { readonly: true });
+  try {
+    return database.select().from(ruleAttachments).all().map(row => `${row.sourceId}@${row.folder}`).sort();
+  } finally {
+    database.$client.close();
+  }
+}
+
+const TS_VERSION = TYPESCRIPT[0]!.version;
+
+describe("set-up where the repository keeps its own Rerail configuration in .rerail", { timeout: SETUP_TIMEOUT_MS }, () => {
+  it("offers the repository's own rules before it asks to scan, and starts with them alone, reading no code", async () => {
+    const setup = await fixture();
+    writeRule(join(setup.repo, ".rerail", "rules"), "own-rule", "OWN");
+    const environment = fakeSetupEnvironment();
+
+    const asked = agentIo();
+    expect((await runSetup(asked, request(setup, environment))).status).toBe("waiting");
+    expect(asked.text()).toContain("acme-api has its own Rerail configuration. Use it?");
+    expect(asked.text()).toMatch(/^ {4}\.rerail\/rules {2}1 rule of the repo’s own$/mu);
+    expect(asked.text()).toContain("--answer use-config");
+    expect(asked.text()).toContain("--answer scan");
+    expect(asked.text()).not.toContain("Find rule packs for");
+
+    await runSetup(agentIo(), request(setup, environment, { answer: "use-config", repo: setup.repo }));
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    expect(attachments(setup)).toEqual([]);
+    expect(readsRepository).not.toHaveBeenCalled();
+  });
+
+  it("asks it in rerail setup --json as a step OMP and Pi parse, with each answer's arguments", async () => {
+    const setup = await fixture();
+    writeRule(join(setup.repo, ".rerail", "rules"), "own-rule", "OWN");
+    const step = setupStepSchema.parse(JSON.parse(JSON.stringify(await runSetupStep(request(setup, fakeSetupEnvironment())))));
+    expect(step.step).toBe("repo-config");
+    expect(step.question?.id).toBe("repo-config");
+    expect(step.question?.options.map(option => option.answer)).toEqual(["use-config", "scan"]);
+  });
+
+  it("asks it again, with the error, for an answer's coding agents it does not know, and connects none", async () => {
+    const setup = await fixture();
+    writeRule(join(setup.repo, ".rerail", "rules"), "own-rule", "OWN");
+    const environment = fakeSetupEnvironment();
+    const asked = agentIo();
+    expect(await runSetup(asked, request(setup, environment, { answer: "use-config", repo: setup.repo, agentsError: "Unknown coding agent: nope." })))
+      .toEqual({ status: "waiting" });
+    expect(asked.text()).toContain("Unknown coding agent: nope.");
+    expect(asked.text()).toContain("acme-api has its own Rerail configuration. Use it?");
+    expect(environment.connections).toEqual([]);
+    expect(workspaceStartState(setup.repo, setup.databasePath)).not.toBe("started");
+  });
+
+  it("goes on to ask before scanning when the person chooses to scan instead", async () => {
+    const setup = await fixture();
+    writeRule(join(setup.repo, ".rerail", "rules"), "own-rule", "OWN");
+    const terminal = terminalIo(["2"]);
+    await runSetup(terminal, request(setup, fakeSetupEnvironment()));
+    expect(terminal.text()).toContain("acme-api has its own Rerail configuration. Use it?");
+    expect(terminal.text()).toContain("Find rule packs for acme-api?");
+    expect(readsRepository).not.toHaveBeenCalled();
+
+    const answered = agentIo();
+    await runSetup(answered, request(setup, fakeSetupEnvironment(), { answer: "scan", repo: setup.repo }));
+    expect(answered.text()).toContain("Find rule packs for acme-api?");
+    expect(answered.text()).not.toContain("has its own Rerail configuration");
+  });
+
+  it("is not asked in a repository without .rerail, nor for a .rerail further down that no top-level file lists", async () => {
+    const setup = await fixture();
+    writeRule(join(setup.repo, "web", ".rerail", "rules"), "nested-rule", "NESTED");
+    const asked = agentIo();
+    await runSetup(asked, request(setup, fakeSetupEnvironment()));
+    expect(asked.text()).not.toContain("has its own Rerail configuration");
+    expect(asked.text()).toContain("Find rule packs for acme-api?");
+  });
+
+  it("lists the packs .rerail/packs.json names, installs the published ones at their versions and folders, and suggests no others", async () => {
+    const setup = await fixture();
+    mkdirSync(join(setup.repo, "src"));
+    writeRule(join(setup.repo, "design", ".rerail", "rules"), "design-rule", "DESIGN");
+    writePacksFile(setup.repo, [{ id: "typescript", version: TS_VERSION, folders: ["src"] }, { path: "design/.rerail", folders: ["design"] }]);
+    const environment = fakeSetupEnvironment();
+
+    const asked = agentIo();
+    await runSetup(asked, request(setup, environment));
+    expect(asked.text()).toContain(`typescript@${TS_VERSION}  from npm · in src`);
+    expect(asked.text()).toContain("design/.rerail    pack design-rerail · 1 rule · in design");
+
+    const started = agentIo();
+    await runSetup(started, request(setup, environment, { answer: "use-config", repo: setup.repo }));
+    expect(workspaceStartState(setup.repo, setup.databasePath)).toBe("started");
+    // TypeScript and the folder pack: the summary counts the pack that runs without an attachment row.
+    expect(started.text()).toContain("Rerail is on in acme-api · 2 rule packs");
+    // The folder pack runs from the checkout without a row (`checkout-packs.ts`); the published one is added where listed.
+    expect(attachments(setup)).toEqual(["typescript@src"]);
+    expect(readsRepository).not.toHaveBeenCalled();
+  });
+
+  it("offers only to scan, saying why, when .rerail/packs.json cannot be read", async () => {
+    const setup = await fixture();
+    writePacksFile(setup.repo, "{ \"schema\": ");
+    const asked = agentIo();
+    await runSetup(asked, request(setup, fakeSetupEnvironment()));
+    expect(asked.text()).toContain("It can’t be used as it is:");
+    expect(asked.text()).toContain(".rerail/packs.json is not valid JSON");
+    expect(asked.text()).not.toContain("--answer use-config");
+    expect(asked.text()).toContain("--answer scan");
+  });
+});

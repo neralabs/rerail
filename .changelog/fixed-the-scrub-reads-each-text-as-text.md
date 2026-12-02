@@ -1,0 +1,1 @@
+`rerail scrub` no longer stops when a damaged file or an SQL edit stores a checkout's path or an event's text as binary data, or an event's binary copy as text: it reads each as its column's type. A checkout whose session files cannot be read is named as left, and the rest runs.
