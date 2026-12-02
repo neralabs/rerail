@@ -393,6 +393,112 @@ describe("rerail install --root", () => {
     expect(text).not.toContain("delete it if you will not install Rerail again");
   });
 
+  it("deletes the coding agents' recovery records in ~/.rerail with --delete-data when the Rerail home is elsewhere, then ~/.rerail", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const shared = join(hostConfigHome, ".rerail");
+    const records = join(shared, CLAUDE_STATUS_DATABASE_FILE);
+    // Set-up keeps them in `~/.rerail` whatever the Rerail home, so set-up with another home still finds them.
+    expect(existsSync(records)).toBe(true);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+    expect(output.mock.calls.join("")).toContain(`Would delete ${records} (the coding agents' recovery records).`);
+    expect(existsSync(records)).toBe(true);
+    output.mockClear();
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(output.mock.calls.join("")).toContain(`Deleted ${records} (the coding agents' recovery records).`);
+    expect(existsSync(shared)).toBe(false);
+    expect(existsSync(context.home)).toBe(false);
+  });
+
+  it("keeps another Rerail home's recovery records in ~/.rerail with --delete-data, and says so", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    // `~/.rerail` is another Rerail home: its own uninstall reads the records, and its history is not this one's.
+    const shared = join(hostConfigHome, ".rerail");
+    const records = join(shared, CLAUDE_STATUS_DATABASE_FILE);
+    await writeFile(join(shared, RERAIL_DATABASE_FILE), "another home's history");
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    const kept = `Kept ${records} (the coding agents' recovery records): ${shared} is another Rerail home, whose uninstall reads them.`;
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+    expect(output.mock.calls.join("")).toContain(kept);
+    output.mockClear();
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(output.mock.calls.join("")).toContain(kept);
+    expect((await readdir(shared)).sort()).toEqual([CLAUDE_STATUS_DATABASE_FILE, RERAIL_DATABASE_FILE]);
+    expect(await readFile(join(shared, RERAIL_DATABASE_FILE), "utf8")).toBe("another home's history");
+  });
+
+  it("deletes only the recovery records' own files in ~/.rerail with --delete-data when the Rerail home is elsewhere", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const shared = join(hostConfigHome, ".rerail");
+    await writeFile(join(shared, `${CLAUDE_STATUS_DATABASE_FILE}.bak`), "the person's copy");
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(await readdir(shared)).toEqual([`${CLAUDE_STATUS_DATABASE_FILE}.bak`]);
+  });
+
+  it.skipIf(process.platform === "win32")("names the recovery records once with --delete-data when RERAIL_HOME is a link to ~/.rerail", async () => {
+    const { hostConfigHome, packageRoot } = await fixture();
+    const shared = join(hostConfigHome, ".rerail");
+    await mkdir(shared);
+    const home = join(dirname(hostConfigHome), "home-link");
+    await symlink(shared, home);
+    const context: SetupContext = { home, packageRoot, updater: new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0" }) };
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+
+    // Each file once, by the home's own path: none again by the path the link leads to.
+    const planned = output.mock.calls.join("");
+    expect(planned.split(`Would delete ${join(home, CLAUDE_STATUS_DATABASE_FILE)} `)).toHaveLength(2);
+    expect(planned).not.toContain(`Would delete ${join(shared, CLAUDE_STATUS_DATABASE_FILE)}`);
+  });
+
+  it.skipIf(process.platform === "win32")("follows no ~/.rerail link with --delete-data when the Rerail home is elsewhere", async () => {
+    const { context, hostConfigHome, packageRoot } = await fixture();
+    const target = join(dirname(hostConfigHome), "linked-rerail");
+    await mkdir(target);
+    await symlink(target, join(hostConfigHome, ".rerail"));
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    expect(existsSync(join(target, CLAUDE_STATUS_DATABASE_FILE))).toBe(true);
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(await readlink(join(hostConfigHome, ".rerail"))).toBe(target);
+    expect(existsSync(join(target, CLAUDE_STATUS_DATABASE_FILE))).toBe(true);
+  });
+
+  it("names the recovery records once with --delete-data when the Rerail home is ~/.rerail", async () => {
+    const { hostConfigHome, packageRoot } = await fixture();
+    const home = join(hostConfigHome, ".rerail");
+    const context: SetupContext = { home, packageRoot, updater: new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0" }) };
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const records = join(home, CLAUDE_STATUS_DATABASE_FILE);
+    expect(existsSync(records)).toBe(true);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
+    expect(output.mock.calls.join("").split(`Would delete ${records} `)).toHaveLength(2);
+    output.mockClear();
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data"], context)).toBe(0);
+
+    expect(output.mock.calls.join("").split(`Deleted ${records} `)).toHaveLength(2);
+    expect(existsSync(home)).toBe(false);
+  });
+
   it("deletes the pack verdicts a catalog read keeps and the remote sink's files with --delete-data, then the home", async () => {
     const { context, packageRoot } = await fixture();
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
