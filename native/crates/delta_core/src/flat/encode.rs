@@ -239,6 +239,20 @@ fn pack_group<const B: usize>(out: &mut [u64; B], rs: &[u64; 64]) {
     *out = w;
 }
 
+/// `pack_group` at a width known only when run: 64 values (each under `2^w`) into `out`'s `w` words.
+fn pack_group_at(w: u32, out: &mut [u64], rs: &[u64; 64]) {
+    macro_rules! widths {
+        ($($b:literal)*) => {
+            match w {
+                $($b => pack_group::<$b>((&mut out[..$b]).try_into().expect("a group's words"), rs),)*
+                _ => unreachable!("{w} bits"),
+            }
+        };
+    }
+    widths!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32
+            33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64);
+}
+
 /// 64 values of `B` bits make `B` whole words, so a group of 64 is packed whole (`pack_group`, its shifts and word
 /// boundaries constants); the tail goes value by value.
 #[inline(never)]
@@ -685,8 +699,14 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
                 let k0 = r.start >> GROUP_LOG;
                 let (mut mins, mut ents) = (BitW::new(s, k0 * c.bits as usize, c.bits), BitW::new(s, entries + k0 * c.rbits as usize, c.rbits));
                 let mut at = from;
-                // Each group's values read once (`Vals::read`), its range and residuals from them.
+                // Each group's values read once (`Vals::read`), its range and residuals from them. A whole group's
+                // residuals are packed as two of `pack_group`'s 64 (its words built in registers) and stored: its
+                // bits are `GROUP * w`, whole words, and a piece starts on a word (its groups before are whole), so
+                // every whole group starts on one and its words are its own. The last, short group's go a value at
+                // a time. The buffers are the piece's, each group writing what it reads.
                 let mut buf = [0i64; GROUP];
+                let mut rs = [[0u64; 64]; 2];
+                let mut words = [0u64; 2 * 64];
                 for g in groups_of(r) {
                     let xs = &mut buf[..g.len()];
                     v.read(g.start, xs);
@@ -696,7 +716,19 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
                         mins.push(gmin.wrapping_sub(c.base) as u64);
                     }
                     ents.push((at as u64) << WIDTH_BITS | w as u64);
-                    if w > 0 {
+                    if w > 0 && xs.len() == GROUP {
+                        for (o, &x) in rs.as_flattened_mut().iter_mut().zip(xs.iter()) {
+                            *o = x.wrapping_sub(gmin) as u64;
+                        }
+                        let k = w as usize;
+                        let (lo, hi) = words[..2 * k].split_at_mut(k);
+                        pack_group_at(w, lo, &rs[0]);
+                        pack_group_at(w, hi, &rs[1]);
+                        assert!(at.is_multiple_of(64), "a whole group starts on a word");
+                        for (o, &x) in d[at / 64..at / 64 + 2 * k].iter().zip(&words[..2 * k]) {
+                            o.store(x, Relaxed);
+                        }
+                    } else if w > 0 {
                         let mut out = BitW::new(d, at, w);
                         for &x in xs.iter() {
                             out.push(x.wrapping_sub(gmin) as u64);
