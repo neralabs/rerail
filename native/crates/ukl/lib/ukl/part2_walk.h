@@ -166,6 +166,145 @@ UKL_INLINE uint32_t ukl_p2_first_node(UKL_PRIVATE const UklB* b, uint32_t j)
     return (ukl_p1_runs(b) + UKL_P1_RUNW * j)[5];
 }
 
+// The walk's writer (decision 0726 §35): the general writer's cells (`<ukl/writer_mid.h>`'s `UklWMid`), in the
+// layout it writes, for a lane writing its run into its group's image. Its rows are its nodes' numbers, from the image's
+// first `i0`: no block held, no room read. A row outside the image is stored where it lies (`ukl_p2w_far`, rare). Its
+// values are 32 bits (a file's bytes and nodes are). Its innermost frame is in registers (`tp`, `tk`, `tl`, `ts`: node,
+// children so far, last child, start), those below it in `f` (`UKL_WMID_FRAME` words each), read and written at an
+// open or a close alone. Each cell through the general writer was 280 of a record's 570 instructions on ordinary JSON
+// (the V100's counts): a 64-bit escape test, the image's bounds, a direct store and a far one, the frame from memory.
+typedef struct UklP2W {
+    UKL_GLOBAL const uint8_t* t;
+    uint64_t rooms, table;
+    UKL_GLOBAL uint32_t* kept;
+    UKL_LOCAL uint8_t* img;
+    uint32_t i0, n, prev, cut, per, cw;
+    UKL_PRIVATE uint32_t* f;
+    uint32_t open_len, tp, tk, tl, ts;
+} UklP2W;
+
+// Row `i`'s cell of column `r` (0 the code, 1 slots, 2 gaps, 3 lengths, 4 its checkpoint), `w` bytes of `v`: where it
+// lies, in its block's room.
+UKL_RARE void ukl_p2w_far(UKL_GLOBAL const uint8_t* t, uint64_t rooms, uint64_t table, uint32_t i, uint32_t r, uint32_t w, uint64_t v)
+{
+    uint32_t b = i / CLIF_W_Z, j = i % CLIF_W_Z;
+    uint64_t room = rooms + ukl_w_ld32(t, table + (uint64_t)b * CLIF_W_TABLE);
+    uint64_t a = r == 0u ? room + j : r == 4u ? room + UKL_WMID_AT(4u) + (uint64_t)(j / CLIF_W_K) * w : room + UKL_WMID_AT(r) + (uint64_t)j * w;
+    UKL_GLOBAL uint8_t* o = (UKL_GLOBAL uint8_t*)t;
+    for (uint32_t k = 0u; k < w; k++)
+        o[a + k] = (uint8_t)(v >> (8u * k));
+}
+
+// Row `i`'s value `v` in array `a` (a constant at each call): past its width, a side entry and the escape.
+UKL_INLINE void ukl_p2w_put(UKL_PRIVATE UklP2W* d, uint32_t a, uint32_t i, uint32_t v)
+{
+    uint32_t w = UKL_WMID_WA(a), esc = w >= 4u ? 0xffffffffu : (1u << (8u * w)) - 1u;
+    if (w <= 4u && v >= esc) {
+        ukl_wmid_entry_at(d->kept, i / CLIF_W_Z, a + 1u, i % CLIF_W_Z, v);
+        v = esc;
+    }
+    uint32_t x = i - d->i0;
+    if (x < UKL_P2_IMG_ROWS) {
+        ukl_wmid_img_put(d->img, UKL_WMID_IMG_COL(a, UKL_P2_IMG_ROWS) + x * w, w, v);
+        return;
+    }
+    ukl_p2w_far(d->t, d->rooms, d->table, i, a + 1u, w, v);
+}
+
+// Node `i`'s row: its code `number`, its gap, its checkpoint, its link from the node before it among its parent's
+// children (`ukl_wmid_node`'s).
+UKL_INLINE void ukl_p2w_node(UKL_PRIVATE UklP2W* d, uint32_t number, uint32_t start, bool push)
+{
+    uint32_t i = d->n;
+    if (d->open_len != 0u) {
+        uint32_t p = d->tp, idx = d->tk, last = d->tl;
+        d->tk = idx + 1u;
+        d->tl = i;
+        if (i - 1u != p)
+            ukl_p2w_put(d, 0u, i - 1u, idx % CLIF_W_K == 0u ? ((i - p) << 2) | 3u : ((i - last) << 2) | 1u);
+    }
+    uint32_t c = number;
+    if (number >= d->cut) {
+        uint32_t past = number - d->cut;
+        c = d->cut + past / d->per;
+        ukl_wmid_entry_at(d->kept, i / CLIF_W_Z, 0u, i % CLIF_W_Z, past % d->per);
+    }
+    uint32_t x = i - d->i0;
+    if (x < UKL_P2_IMG_ROWS)
+        d->img[x] = (uint8_t)c;
+    else
+        ukl_p2w_far(d->t, d->rooms, d->table, i, 0u, 1u, c);
+    ukl_p2w_put(d, 1u, i, i == 0u ? 0u : start - d->prev);
+    if (i % CLIF_W_K == 0u) {
+        if (x < UKL_P2_IMG_ROWS)
+            ukl_wmid_img_put(d->img, UKL_WMID_IMG_CK(UKL_P2_IMG_ROWS) + 8u * (i / CLIF_W_K - d->i0 / CLIF_W_K), d->cw, start);
+        else
+            ukl_p2w_far(d->t, d->rooms, d->table, i, 4u, d->cw, start);
+    }
+    d->prev = start;
+    d->n = i + 1u;
+    if (push) {
+        if (d->open_len != 0u) {
+            UKL_PRIVATE uint32_t* g = d->f + (d->open_len - 1u) * UKL_WMID_FRAME;
+            g[0] = d->tp;
+            g[1] = d->tk;
+            g[2] = d->tl;
+            g[3] = d->ts;
+        }
+        d->tp = i;
+        d->tk = 0u;
+        d->tl = CLIF_W_NONE;
+        d->ts = start;
+        d->open_len += 1u;
+    }
+}
+UKL_INLINE void ukl_p2w_open(UKL_PRIVATE UklP2W* d, uint32_t number, uint32_t start) { ukl_p2w_node(d, number, start, true); }
+UKL_INLINE void ukl_p2w_leaf(UKL_PRIVATE UklP2W* d, uint32_t number, uint32_t start, uint32_t end)
+{
+    uint32_t i = d->n;
+    ukl_p2w_node(d, number, start, false);
+    ukl_p2w_put(d, 2u, i, end - start);
+}
+// A node of one leaf child, both at once (`UklWMid_leaf_in`).
+UKL_INLINE void ukl_p2w_leaf_in(UKL_PRIVATE UklP2W* d, uint32_t number, uint32_t child, uint32_t start, uint32_t cs, uint32_t ce, uint32_t end)
+{
+    uint32_t i = d->n;
+    ukl_p2w_node(d, number, start, false);
+    ukl_p2w_put(d, 2u, i, end - start);
+    ukl_p2w_put(d, 0u, i, 2u << 1);
+    uint32_t ci = i + 1u, x = ci - d->i0;
+    if (x < UKL_P2_IMG_ROWS)
+        d->img[x] = (uint8_t)child;
+    else
+        ukl_p2w_far(d->t, d->rooms, d->table, ci, 0u, 1u, child);
+    ukl_p2w_put(d, 1u, ci, cs - start);
+    if (ci % CLIF_W_K == 0u) {
+        if (x < UKL_P2_IMG_ROWS)
+            ukl_wmid_img_put(d->img, UKL_WMID_IMG_CK(UKL_P2_IMG_ROWS) + 8u * (ci / CLIF_W_K - d->i0 / CLIF_W_K), d->cw, cs);
+        else
+            ukl_p2w_far(d->t, d->rooms, d->table, ci, 4u, d->cw, cs);
+    }
+    ukl_p2w_put(d, 2u, ci, ce - cs);
+    d->prev = cs;
+    d->n = ci + 1u;
+}
+// The innermost open node closed at `end` (`UklWMid_close`): its length, an inner node's size.
+UKL_INLINE void ukl_p2w_close(UKL_PRIVATE UklP2W* d, uint32_t end)
+{
+    uint32_t i = d->tp, size = d->n - i;
+    ukl_p2w_put(d, 2u, i, end - d->ts);
+    if (size > 1u)
+        ukl_p2w_put(d, 0u, i, size << 1);
+    d->open_len -= 1u;
+    if (d->open_len != 0u) {
+        UKL_PRIVATE const uint32_t* g = d->f + (d->open_len - 1u) * UKL_WMID_FRAME;
+        d->tp = g[0];
+        d->tk = g[1];
+        d->tl = g[2];
+        d->ts = g[3];
+    }
+}
+
 // Run `j`'s cells into the writer at `t` (its state at byte 0), its side entries and rare tokens kept in `kept`; its
 // rows from `i0` in the group's image `img`. The node past its last.
 UKL_INLINE uint32_t ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept,
@@ -207,10 +346,29 @@ UKL_INLINE uint32_t ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uin
                 e = te;
         }
     }
-    UklWMid w = ukl_wmid_resume(t, 0u, n, prev, f, nf, kept);
+    UklP2W w;
+    w.t = t;
+    w.rooms = ukl_w_rooms(t, 0u);
+    w.table = ukl_w_part(t, 0u, CLIF_W_PART_TABLE);
+    w.cut = ukl_w_get32(t, 0u, CLIF_W_AT_CUT);
+    w.per = ukl_w_get32(t, 0u, CLIF_W_AT_PER);
+    w.cw = ukl_w_get32(t, 0u, CLIF_W_AT_CW);
+    w.kept = kept;
     w.img = img;
     w.i0 = i0;
-    w.cap = UKL_P2_IMG_ROWS;
+    w.n = n;
+    w.prev = prev;
+    w.f = f;
+    w.open_len = nf;
+    w.tp = w.tk = w.ts = 0u;
+    w.tl = CLIF_W_NONE;
+    if (nf != 0u) {
+        UKL_PRIVATE const uint32_t* g = f + (nf - 1u) * UKL_WMID_FRAME;
+        w.tp = g[0];
+        w.tk = g[1];
+        w.tl = g[2];
+        w.ts = g[3];
+    }
     UKL_GLOBAL const uint16_t* pb = (UKL_GLOBAL const uint16_t*)ukl_p1_rec_places(b);
     // The file's last run walks on past its last record: the file's end closes what is open.
     uint32_t until = stop == count ? count + 1u : stop;
@@ -245,29 +403,28 @@ UKL_INLINE uint32_t ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uin
             uint32_t arg = ukl_p2_arg(&s, o);
             if (op == UKL_P1_T_OP_CLOSE) {
                 uint32_t end = arg == UKL_P2_END_E ? ein : arg == UKL_P2_END_TOKEN ? r.te : arg == UKL_P2_END_RECORD ? r.pos + 1u : b->n;
-                UklWMid_close(&w, end);
+                ukl_p2w_close(&w, end);
                 continue;
             }
             uint32_t st = op == UKL_P1_T_OP_CHILD_PREV ? bp : r.pos, code = ukl_p2_code(&s, op, arg);
             if (op == UKL_P1_T_OP_OPEN) {
-                UklWMid_open(&w, code, st);
+                ukl_p2w_open(&w, code, st);
             } else if (op != UKL_P1_T_OP_TOKEN) {
-                UklWMid_leaf(&w, code, st, r.pos + 1u);
+                ukl_p2w_leaf(&w, code, st, r.pos + 1u);
             } else {
                 uint32_t sh = ukl_p2_shape(&r);
                 if (sh == 1u) {
-                    UklWMid_leaf(&w, code, st, r.te);
+                    ukl_p2w_leaf(&w, code, st, r.te);
                 } else if (sh == 2u) {
-                    UklWMid_leaf_in(&w, code, UKL_P2_CHILD, st, st + 1u, r.te - 1u, r.te);
+                    ukl_p2w_leaf_in(&w, code, UKL_P2_CHILD, st, st + 1u, r.te - 1u, r.te);
                 } else {
                     // The rare list: its record, number, node, parent, rank, last sibling and the start before it; the
                     // writer past its nodes, as if it wrote them (the rare walk writes them and the link before them).
                     uint32_t xi = w.n, pp = UKL_P1_NONE, rank = 0u, last = UKL_P1_NONE;
-                    UKL_WMID_F uint32_t* top = w.f + (w.open_len - 1u) * UKL_WMID_FRAME;
                     if (w.open_len != 0u) {
-                        pp = top[0];
-                        rank = top[1];
-                        last = top[2] == CLIF_W_NONE ? UKL_P1_NONE : top[2];
+                        pp = w.tp;
+                        rank = w.tk;
+                        last = w.tl == CLIF_W_NONE ? UKL_P1_NONE : w.tl;
                     }
                     uint32_t kk = ukl_atomic_add(kept + UKL_WMID_K_COUNT, 2u);
                     if (kk + 1u < kept[UKL_WMID_K_ROOM]) {
@@ -279,16 +436,14 @@ UKL_INLINE uint32_t ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uin
                         en[4] = rank;
                         en[5] = UKL_P2_RARE2;
                         en[6] = last;
-                        en[7] = xi == 0u ? st : (uint32_t)w.prev_start;
+                        en[7] = xi == 0u ? st : w.prev;
                     }
                     if (w.open_len != 0u) {
-                        top[1] = rank + 1u;
-                        top[2] = xi;
+                        w.tk = rank + 1u;
+                        w.tl = xi;
                     }
                     w.n = xi + s.tn;
-                    w.prev_start = r.tl;
-                    if (w.n % CLIF_W_Z != 0u && w.n / CLIF_W_Z != w.hb)
-                        ukl_wmid_hold(&w, w.n / CLIF_W_Z);
+                    w.prev = r.tl;
                 }
             }
         }
