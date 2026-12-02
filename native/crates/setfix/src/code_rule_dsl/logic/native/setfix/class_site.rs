@@ -3013,7 +3013,7 @@ impl Check {
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
-        assert_eq!(class.n, n, "a class made other rows than the walk ({shape})");
+        assert_eq!(class.n, n, "a class made other rows than the walk ({shape}):\n{}", super::rule_detail(j));
         let rows = class.aside.as_deref().unwrap_or(&[]);
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
