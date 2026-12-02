@@ -37,6 +37,10 @@ pub fn run_over(
     demand: &mut dyn FnMut(&[Document]) -> StoreResult<Option<PackedDemand>>,
 ) -> StoreResult<Outcome> {
     declare(&**lease, program,false)?;
+    // No rows set aside by a run that stopped before its last chunk (`set_aside`).
+    for rel in program.node_columns.keys() {
+        lease.execute(&format!("DROP TABLE IF EXISTS {}", aside(rel)), [])?;
+    }
     // A program that reads a `py.*` family reads it as a fact of its own (decision 0029).
     if program.steps.iter().any(|step| step.reads.iter().any(|read| crate::code_rule_dsl::facts::vtab::syntax::is_family(read))) {
         inputs.extend(crate::code_rule_dsl::facts::families::derived_inputs(graph, scope, &documents)?);
@@ -71,6 +75,8 @@ pub fn run_over(
                     position.execute(rusqlite::params![at as i64, d.key])?;
                 }
             }
+            // The chunk's cells (decision 0724 §9), which its rows' nodes leave it located by.
+            let cells = relations.iter().find_map(|(_, source)| source.cells());
             for (name, source) in relations {
                 lease.bind(name, source).map_err(sql)?;
             }
@@ -81,10 +87,57 @@ pub fn run_over(
             outcome.waves += crate::code_rule_dsl::demand::driver::with_batch(crate::code_rule_dsl::demand::vtab::registry_of(lease.attached.as_deref())?, demand(&docs)?, status, |token| {
                 waves(&**lease, program, token, limits.max_waves, docs.is_empty())
             })?;
+            if let Some(cells) = cells.filter(|_| !program.node_columns.is_empty()) {
+                set_aside(&**lease, program, cells.as_ref())?;
+            }
         }
         Ok(())
     })?;
+    put_back(&**lease, program)?;
     record(lease, graph, program, scope, inputs, outcome)
+}
+
+/// The table a relation's located rows are set aside in until the run's last chunk is over (`set_aside`).
+fn aside(rel: &str) -> String {
+    format!("temp.wave_located_{rel}")
+}
+
+/// `program`'s rows of the chunk just run, their node columns (`Program::node_columns`) located (decision 0724 §6),
+/// set aside until the last chunk is over (`put_back`): the chunk's cells are its batch's, and the next chunk's batch
+/// numbers its own from the same base. The program is file-local, so a chunk reads none of another's rows, and every
+/// row a relation holds at a chunk's end is that chunk's (a located node of a document keyed 0 is no larger than a
+/// cell, so no value tells them apart).
+fn set_aside(lease: &rusqlite::Connection, program: &Program, cells: &dyn crate::code_rule_dsl::facts::vtab::Cells) -> StoreResult<()> {
+    for (rel, columns) in &program.node_columns {
+        let Some(&(_, arity)) = program.relations.iter().find(|(r, _)| r == rel) else { continue };
+        let all = (0..arity).map(|c| format!("c{c}")).collect::<Vec<_>>().join(", ");
+        let aside = aside(rel);
+        lease.execute(&format!("CREATE TEMP TABLE IF NOT EXISTS {}({all}, PRIMARY KEY ({all})) WITHOUT ROWID", aside.trim_start_matches("temp.")), [])?;
+        let rows: Vec<Vec<i64>> = lease
+            .prepare(&format!("SELECT {all} FROM temp.{rel}"))?
+            .query_map([], |r| (0..arity).map(|c| r.get(c)).collect())?
+            .collect::<rusqlite::Result<_>>()?;
+        lease.execute(&format!("DELETE FROM temp.{rel}"), [])?;
+        let mut insert = lease.prepare(&format!("INSERT OR IGNORE INTO {aside} VALUES ({})", vec!["?"; arity].join(", ")))?;
+        for mut row in rows {
+            for &c in columns {
+                row[c] = cells.located(row[c]);
+            }
+            insert.execute(rusqlite::params_from_iter(row))?;
+        }
+    }
+    Ok(())
+}
+
+/// The rows `set_aside` set aside, back in their relations once the last chunk is over.
+fn put_back(lease: &rusqlite::Connection, program: &Program) -> StoreResult<()> {
+    for rel in program.node_columns.keys().filter(|rel| program.relations.iter().any(|(r, _)| r == *rel)) {
+        let aside = aside(rel);
+        lease.execute(&format!("CREATE TEMP TABLE IF NOT EXISTS {} AS SELECT * FROM temp.{rel} WHERE 0", aside.trim_start_matches("temp.")), [])?;
+        lease.execute(&format!("INSERT OR IGNORE INTO temp.{rel} SELECT * FROM {aside}"), [])?;
+        lease.execute(&format!("DROP TABLE {aside}"), [])?;
+    }
+    Ok(())
 }
 
 /// Runs `program`, whose steps read only tables already on `lease` (no documents' sources, no

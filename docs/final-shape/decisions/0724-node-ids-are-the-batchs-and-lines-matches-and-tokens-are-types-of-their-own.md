@@ -199,3 +199,8 @@ same form. Which columns hold cells comes from the batch:
 - The executor's own routed locations.
 
 A batch bound whole (`bind_stored`) keeps its cells and reads them in place: one batch's cells never collide.
+
+A wave program's file-local chunks (`waves::schedule::batches::run_over`) are batches of their own too, so their
+relations' rows leave each chunk located. The program names its relations' node columns (`Program::node_columns`). A
+chunk reads none of another's rows, so its rows are located and set aside at its end, and they come back after the
+last chunk. A located node of a document keyed 0 is no larger than a cell, so no value could tell them apart.
