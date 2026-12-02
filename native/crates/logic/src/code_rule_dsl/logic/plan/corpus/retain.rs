@@ -3693,23 +3693,19 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
     fn columns_into(&self, out: &mut [i64]) {
         let (n, cols): (usize, Vec<usize>) = (self.n(), (0..self.width).collect());
         assert_eq!(out.len(), n * self.width, "a value a row and column");
-        let id = |j: usize| self.ids.get(self.lo + j as u32, 0) as usize;
+        // The ids read once, a range of their column (`Part::read_range`), not each twice by `get`.
+        let mut idv = vec![0i64; n];
+        self.ids.read_range(0, self.lo, &mut idv);
+        let id = |j: usize| idv[j] as usize;
         let mut j = 0;
         while j < n {
             let (first, mut e) = (id(j), j + 1);
             while e < n && id(e) == first + (e - j) {
                 e += 1;
             }
-            let mut seen = 0;
-            self.source.for_rows_in(first..first + (e - j), &cols, &mut |r, row| {
-                let at = j + (r - first);
-                for (c, &v) in row.iter().enumerate() {
-                    out[c * n + at] = v;
-                }
-                seen += 1;
-                true
-            });
-            assert_eq!(seen, e - j, "each row of the run read");
+            // The run's rows into their columns (`Source::columns_in`: where they lie, a column a range, for a
+            // source of rows; a walk of its rows for a view).
+            self.source.columns_in(first..first + (e - j), &cols, out, n, j);
             j = e;
         }
     }

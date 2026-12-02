@@ -8566,6 +8566,13 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
             }
         }
     }
+    /// Its own rows (no view, nothing held): each column's range read where it lies; else `for_rows_in`'s rows.
+    fn columns_in(&self, range: std::ops::Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        if self.2.is_none() && self.0.view.is_none() {
+            return crate::code_rule_dsl::facts::vtab::columns_by_ranges(&self.0.rows, range, columns, out, stride, at);
+        }
+        crate::code_rule_dsl::facts::vtab::columns_by_rows(self, range, columns, out, stride, at)
+    }
     fn value_counts(&self, wanted: &[(usize, i64)]) -> Option<Vector<i64>> {
         // The held index counts dead rows too: with dead rows, the live ones are counted here.
         if self.2.is_none() && let Some(src) = self.0.held_source() { return src.value_counts(wanted); }

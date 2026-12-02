@@ -3825,6 +3825,14 @@ mod tests {
                 });
                 let want: Vec<_> = range.clone().map(|r| (r, cols.iter().map(|&c| rows.get(r as u32, c)).collect::<Vec<_>>())).collect();
                 assert_eq!(got, want, "width {k}, rows {range:?}");
+                // The same rows laid out as columns (`Source::columns_in` of rows), past a gap of 3 at a stride.
+                let (len, stride) = (range.len(), range.len() + 5);
+                let mut out = vec![-1i64; cols.len() * stride];
+                crate::code_rule_dsl::facts::vtab::columns_by_ranges(&rows, range.clone(), &cols, &mut out, stride, 3);
+                for j in 0..cols.len() {
+                    let col: Vec<i64> = want.iter().map(|(_, row)| row[j]).collect();
+                    assert_eq!(out[j * stride + 3..j * stride + 3 + len], col[..], "width {k}, rows {range:?}, column {j}");
+                }
             }
             let mut seen = 0;
             rows.for_rows_in(0..n, &cols, &mut |_, _| {

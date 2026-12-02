@@ -324,3 +324,52 @@ fn a_chunk_pushed_is_its_values_pushed() {
         }
     }
 }
+
+/// `Dec::fill` reads a range as `get` reads each value, for every encoding (each a range a pass: a group's or
+/// the line's terms once, the residuals unpacked), ranges starting and ending inside groups.
+#[test]
+fn a_range_filled_is_its_values_got() {
+    use super::encode::{choose, write, Serial};
+    use crate::col::{Dec, Fields};
+    let n = 5_000usize;
+    let mut z = 0x2545_f491_4f6c_dd1du64;
+    let mut next = || {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        z
+    };
+    let cases: Vec<Vec<i64>> = std::vec![
+        (0..n).map(|i| (i as i64) * 37 + (next() % 5) as i64 + (1 << 40)).collect(),
+        (0..n).map(|i| ((i / 128) as i64) * 1_000_000 + (next() % (1 << (i / 128 % 9))) as i64).collect(),
+        (0..n).map(|_| [7i64 << 50, -3, 99_999_999, 42][(next() % 4) as usize]).collect(),
+        (0..n).map(|i| (i / 40) as i64).collect(),
+        (0..n).map(|_| (next() % 1_000_000) as i64 - 500_000).collect(),
+        (0..n).map(|i| -(i as i64) * 1_000_003 + (next() % 3) as i64).collect(),
+        std::vec![5i64; n],
+    ];
+    let mut tags = std::collections::BTreeSet::new();
+    for (k, xs) in cases.iter().enumerate() {
+        let mut dict: Vec<i64> = xs.clone();
+        dict.sort_unstable();
+        dict.dedup();
+        let d = dict.len();
+        let c = choose(&xs[..], usize::MAX, &Serial, Some(&mut |limit: usize| (d <= limit).then_some(d)));
+        let dict = if c.tag == crate::col::DICT { dict } else { Vec::new() };
+        let (mut data, mut runs) = (std::vec![0u64; c.data_words], std::vec![0u64; c.runs_words]);
+        write(&c, &xs[..], &mut data, &mut runs, &dict, &Serial);
+        tags.insert(c.tag);
+        let f = Fields { tag: c.tag, bits: c.bits, rbits: c.rbits, n: c.n, nruns: c.nruns as usize, base: c.base, slope: c.slope, rmin: c.rmin };
+        let dec = Dec::of(f, &data, &runs);
+        for (lo, len) in [(0, n), (5, 300), (127, 2), (1000, 1), (n - 77, 77), (130, 1000)] {
+            let mut out = std::vec![0i64; len];
+            dec.fill(lo, &mut out);
+            let got: Vec<i64> = (lo..lo + len).map(|i| dec.get(i)).collect();
+            assert_eq!(out, got, "case {k}, tag {}, {lo}..+{len}", c.tag);
+            assert_eq!(out[..], xs[lo..lo + len], "case {k}, tag {}, {lo}..+{len}", c.tag);
+        }
+    }
+    for t in [crate::col::PACK, crate::col::RUNS, crate::col::LINE, crate::col::GROUPS, crate::col::DICT, crate::col::CONST] {
+        assert!(tags.contains(&t), "tag {t} among {tags:?}");
+    }
+}

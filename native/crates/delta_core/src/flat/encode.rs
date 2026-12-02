@@ -206,9 +206,6 @@ pub fn pack_piece<V: Vals + ?Sized>(out: &mut [u64], v: &V, r: Range<usize>, lin
             33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64);
 }
 
-/// 64 values of `B` bits make `B` whole words, so a group of 64 is packed by a loop whose shifts and word
-/// boundaries are constants once unrolled; the tail goes value by value.
-#[inline(never)]
 /// 64 values of `B` bits (each under `2^B`) packed into the `B` words they fill: each value's place a constant
 /// (`put_at`, one a value, unrolled), its words built in registers and stored once. Written as a loop, the
 /// places were reckoned a value at a time (some 19 instructions a value where this takes 3).
@@ -231,6 +228,9 @@ fn pack_group<const B: usize>(out: &mut [u64; B], rs: &[u64; 64]) {
     *out = w;
 }
 
+/// 64 values of `B` bits make `B` whole words, so a group of 64 is packed whole (`pack_group`, its shifts and word
+/// boundaries constants); the tail goes value by value.
+#[inline(never)]
 fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], v: &V, r: Range<usize>, line: Line) {
     let from = r.start;
     // The line at position `i`, `i * slope / 2^16`, in 64 bits where the last position's fits there (each before
