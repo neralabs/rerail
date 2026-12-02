@@ -4757,7 +4757,7 @@ struct SetHead {
 
 /// A key map where it lies, for the device to bind.
 fn map_at(m: &super::keys::KeyMap) -> mj::LatMap<'_> {
-    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None }
+    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), bytes: 4 * m.words().len(), grows: None }
 }
 
 /// A held bitmap where it lies, for the device to bind.
@@ -5665,10 +5665,10 @@ fn room_growth(h: usize, l: &LiveHead, new: impl Fn() -> u32 + 'static) -> mj::R
                     // SAFETY: the tail's growth (`lat_hclear_one`) writes every slot before any read.
                     let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&total.home()), places * super::keys::SLOT) };
                     let m = super::keys::KeyMap::of(words, *had);
-                    let at = m.words().offset() as u64;
+                    let (at, addr) = (m.words().offset() as u64, m.words().as_ptr() as usize);
                     map.set((at, places));
                     grown.borrow_mut().push(m);
-                    maps.push(mj::MapGrown { key: h, at, places, old_at, old_places });
+                    maps.push(mj::MapGrown { key: h, at, places, old_at, old_places, addr });
                 }
             }
         }
@@ -5721,13 +5721,13 @@ fn map_growth(h: usize, l: &LiveHead, g: &LatGrowing, had: usize, new: impl Fn()
         // SAFETY: the tail's growth (`lat_hclear_one`) writes every slot before any read.
         let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&total.home()), places * super::keys::SLOT) };
         let m = super::keys::KeyMap::of(words, had);
-        let at = m.words().offset() as u64;
+        let (at, addr) = (m.words().offset() as u64, m.words().as_ptr() as usize);
         now.set((at, places));
         grown.borrow_mut().push(m);
         cap.set(places / 2);
         // Its block, wrapped again where the map grew it past its wrap (`Kit::grow_rooms`); no rows of it reserved.
         let rels = vec![(total.facts().clone(), total.rel_at() as u64, 0)];
-        Ok(Some(mj::Grown { cap: places / 2, rels, maps: vec![mj::MapGrown { key: h, at, places, old_at, old_places }] }))
+        Ok(Some(mj::Grown { cap: places / 2, rels, maps: vec![mj::MapGrown { key: h, at, places, old_at, old_places, addr }] }))
     })
 }
 

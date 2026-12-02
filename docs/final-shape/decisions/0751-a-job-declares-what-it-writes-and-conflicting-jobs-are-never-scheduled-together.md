@@ -1,6 +1,7 @@
 # 0751: A job declares what it writes, and conflicting jobs are never scheduled together
 
-Status: being built (2026-12-02). Steps 1 and 2 built; step 3 in part (an index's room). Decided by the user
+Status: being built (2026-12-02). Steps 1 to 3 built; step 4 in part (a CPU access gated on the device's use);
+step 5 in part (the host's changes to a relation's descriptor admitted through the gate). Decided by the user
 (2026-12-02), on the V100's OpenCL failures: "the engine is supposed to handle this by identifying hazards and not
 scheduling invalid simultaneous write jobs on the same block of memory ... design the solution which needs to be
 fundamental in the scheduling of jobs", then "go ahead" on the design page ("Hazards in Job Scheduling"). Follows
@@ -32,18 +33,22 @@ What was built detected conflicts and did not schedule around them:
    and OpenCL, CUDA's pinned pages on a discrete card): the exact bytes. A device keeping its own copy (OpenCL's
    images): what it writes back, which is the declared write ranges and nothing else of a block
    (`ledger::written`, `Watch::written`). Each byte goes by the innermost live ledger holding it: a block's, the
-   chunks the work declared it writes (`writes_chunk`), or the block whole where declared so (`writes_all`); a
-   lease's own bytes (a pooled lease's, which its holder's work alone writes), all of them; memory no ledger holds,
-   all of it. A block a kernel binds read-write (`Fence::writes`) is held, not written back. Host and device may
-   both update one word atomically only where the memory is coherent; on a copy an atomic is a write.
+   block whole where declared so (`writes_all`), else the chunks the work declared it writes (`writes_chunk`,
+   `writes_range`), else the block whole where a kernel binds it read-write (`Fence::writes`,
+   `region::bind_address`): a job's footprint is what it binds, narrowed by what it declares. A lease's own bytes
+   (a pooled lease's, which its holder's work alone writes), all of them; memory no ledger holds, all of it. Host
+   and device may both update one word atomically only where the memory is coherent; on a copy an atomic is a write.
 3. **Admission against the block's live footprints.** A job whose footprint conflicts with a live one (overlapping
    ranges: a write with anything; atomics with atomics only where coherent) is gated on that job's fence, not run
    beside it and not failed. The board's `Gated` gains memory as a cause beside items. Host changes to a shared
    block done at once today (`try_reserve_index`, `Rows::reserve`) move into the prepare of the job that needs them
    (0723), and are admitted with it.
-4. **The checks become proofs.** 0491's and 0487's checks stay. In test builds a job's actual accesses are checked
-   against its footprint: the CPU's through its handles, the device's through the launch capture (`join_capture`).
-   Q265's descriptor check stays as the end-to-end witness.
+4. **The checks become proofs.** 0491's and 0487's checks stay. A job's actual accesses are checked against its
+   footprint: the CPU's through its handles; the device's where the footprint is what reaches memory, a device
+   keeping its own copy: `RERAIL_OPENCL_CHECK_WRITES=1` keeps the host's bytes as a submission starts and ends,
+   writes its image back whole, and reports each byte the device changed outside what the work declared, and each
+   byte the host changed meanwhile that the work writes, with the block, its kind and the chunk holding it. Q265's
+   descriptor check stays as the end-to-end witness.
 
 ## Steps
 
@@ -51,10 +56,32 @@ What was built detected conflicts and did not schedule around them:
 |---|---|---|
 | 1 | A use names its fence; what a fence writes of a range (`ledger::written`); `writes` (a bind's hold) apart from `writes_all` | built |
 | 2 | OpenCL's images written back by range (`Watch::written`, `sync` by offset and length) | built |
-| 3 | The join program's footprint: its writes in blocks declared on each submission it launches in; the capture checks writes against it | in part: an index's room (`Program::writes`) |
-| 4 | Admission on the board and stream: jobs gated by memory | |
-| 5 | Host changes to shared blocks in prepares; `InFlight`'s wait and the lock conventions gone where the table covers them | |
+| 3 | The join program's footprint: its writes in blocks declared on each submission it launches in; the device's writes checked against it | built |
+| 4 | Admission on the board and stream: jobs gated by memory | in part: a CPU access gated on a conflicting GPU use (`Ledger::cpu_locked`) |
+| 5 | Host changes to shared blocks in prepares; `InFlight`'s wait and the lock conventions gone where the table covers them | in part: `Rows::reserve`'s and `try_reserve_index`'s words admitted through the gate |
 | 6 | Every backend | |
+
+## The join program's footprint (step 3)
+
+A program's jobs name what they write in blocks as they are encoded (`Program::writes`, by address), and each launch
+declares it on its submission's fence (`Fence::writes_range`): an index's room (its buckets, its rows and marks);
+each relation a copy or a fold writes rows of, its rows' chunks and its counts (`len`, `needed`) read at each launch,
+so rows its gates reserved further between launches are declared at the next; a relation's length a round's end
+sets; a key map's slots and a bitmap's words a dedup or a fold writes; the store's kept cache. Between launches
+(`Kit::grow_rooms`) a key map grown and a live index's rows moved are declared from the next launch on
+(`MapGrown::addr`). The slabs the parse passes write, and every other kernel's read-write bind, are footprints by
+their binds (§2).
+
+## Admission at the ledger (steps 4 and 5, in part)
+
+A CPU access the ledger checks (R4: a guarded region's reads and writes, `Ledger::cpu_read`, `cpu_write`) that
+conflicts with a GPU use queued on its bytes waits until the use's fence completes (`Ledger::cpu_locked`, signalled
+as a use ends), counted (`ledger::gated`). It fails only where the wait could never end: a use of a fence its own
+thread made and has not committed (`Fence::thread`). The host's changes to a relation's descriptor declare their
+words there: a column's chunk entries, `nchunks` and `reserved` (`Rows::try_reserve_keeping`), an index's directory
+entry and `nindex`, and a dead index's room taken again (`try_reserve_index_cap`). None of them is a word the
+device's work writes (§3's table: rows, counts, rooms), so they are admitted beside it, now by the gate and not by
+"the relation's lock, or no kernel is running".
 
 ## Measured
 
@@ -64,3 +91,11 @@ undeclared lost the program's control words (a pooled lease in a scratch block, 
 and then a block bound read-write was written back whole (`Region::pin`'s `writes`, now a hold). The join program's,
 the ledger's and the regions' tests (46; 49 on Metal) pass on the GB10's CUDA and OpenCL, the CPU device and the
 M3's Metal. The V100 not run: its guest's cloud sign-in had expired.
+
+After step 3 (2026-12-02): the join program's and the device strata's tests (102) pass on the GB10's OpenCL with its
+images kept, before 9 failing (a fixpoint's rows, its levels, a set head's grown map lost at the write-back); the
+check (§4) reports no byte written undeclared across them (72 tests; one, `text_functions_on_the_device_are_the_cpus`,
+past its launch budget under the check's copies of whole blocks). The same 102 pass on the GB10's CUDA and OpenCL
+and the CPU device; on the M3's Metal 105 of 106 with the ledger's gate. The one,
+`a_launch_captured_names_its_shapes_and_regions`, fails on the M3 at this decision's start too, and passes on another
+Mac with it: the capture takes a record's word for an address in one of its regions (`unbound_in items counts`).

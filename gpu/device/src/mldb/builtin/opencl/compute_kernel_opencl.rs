@@ -1764,7 +1764,61 @@ impl ClComputeQueue {
                 })
                 .collect();
             ops.push_front(Op::Run(Box::new(move |c| c.sync(&first, CL_MAP_WRITE_INVALIDATE_REGION))));
-            ops.push_back(Op::Run(Box::new(move |c| c.sync(&back, CL_MAP_READ))));
+            if std::env::var_os("RERAIL_OPENCL_CHECK_WRITES").is_some() {
+                // The proof of the footprint (decision 0751 §4): the host's bytes kept as the work starts and as it
+                // ends, the image written back whole, and each byte the device changed outside what the work declared
+                // it writes reported, with the memory holding it; and each byte the host changed meanwhile that the
+                // work declared it writes (a conflict admission lets through).
+                let whole: Vec<(usize, usize, usize)> = touched.iter().map(|&(m, n, _)| (m, 0, n)).collect();
+                let held: Vec<(usize, usize, usize)> = touched.clone();
+                let snap = |held: &[(usize, usize, usize)]| -> Vec<Vec<u8>> {
+                    // copy: a diagnostic's snapshot of the host's bytes, compared once and dropped.
+                    held.iter().map(|&(_, n, at)| if at == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec() }).collect()
+                };
+                let started: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+                let (s2, h2) = (started.clone(), held.clone());
+                // After the host's pages went into the image (`first`, pushed to the front above), before any kernel.
+                let first_op = ops.pop_front().expect("the first sync");
+                ops.push_front(Op::Run(Box::new(move |_| {
+                    *s2.lock().unwrap() = snap(&h2);
+                    Ok(())
+                })));
+                ops.push_front(first_op);
+                ops.push_back(Op::Run(Box::new(move |c| {
+                    let ended = snap(&held);
+                    c.sync(&whole, CL_MAP_READ)?;
+                    let started = started.lock().unwrap();
+                    for (k, &(m, n, at)) in held.iter().enumerate() {
+                        if at == 0 {
+                            continue;
+                        }
+                        let (s, h) = (&started[k], &ended[k]);
+                        let now = unsafe { std::slice::from_raw_parts(at as *const u8, n) };
+                        let declared = |i: usize| back.iter().any(|&(bm, o, l)| bm == m && o <= i && i < o + l);
+                        let mut report = |what: &str, bad: &dyn Fn(usize) -> bool| {
+                            let mut i = 0;
+                            while i < n {
+                                if bad(i) {
+                                    let start = i;
+                                    while i < n && bad(i) {
+                                        i += 1;
+                                    }
+                                    let place = watch.as_ref().map_or(String::new(), |w| w.describe(at + start));
+                                    let below = back.iter().filter(|b| b.0 == m && b.1 <= start).max_by_key(|b| b.1).map(|b| (b.1, b.2));
+                                    let above = back.iter().filter(|b| b.0 == m && b.1 > start).min_by_key(|b| b.1).map(|b| (b.1, b.2));
+                                    eprintln!("RERAIL_OPENCL_CHECK_WRITES: {what}: {} bytes: {place}; addr {:#x}; buffer +{start}; declared below {below:?}, above {above:?}", i - start, at + start);
+                                }
+                                i += 1;
+                            }
+                        };
+                        report("the device wrote undeclared", &|i| now[i] != s[i] && !declared(i));
+                        report("the host wrote what the work writes", &|i| h[i] != s[i] && declared(i));
+                    }
+                    Ok(())
+                })));
+            } else {
+                ops.push_back(Op::Run(Box::new(move |c| c.sync(&back, CL_MAP_READ))));
+            }
         }
         self.root.0.lock().unwrap().backlog.push_back(Pending { ops, kernels: Vec::new(), error: None, done: done.clone() });
         self.root.drive();

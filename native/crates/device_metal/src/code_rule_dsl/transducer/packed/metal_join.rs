@@ -1081,13 +1081,15 @@ impl DevAtoms {
 /// functions' texts): its block's device buffer and the cache's offset in it.
 pub(in crate::code_rule_dsl) struct DevKept {
     cache: (Buffer, u64),
+    /// Its block's bytes (address, length): what its jobs write (decision 0751).
+    block: (usize, usize),
 }
 
 impl DevKept {
     /// `kept` (a store's atoms' `Kept`) for the device.
     pub(in crate::code_rule_dsl) fn new(kept: &crate::content_store::atoms::Kept) -> Result<DevKept, Error> {
         let device = rerail_accel_gpu::gpu::join::device().map_err(|_| Error::BackendCapacity)?;
-        Ok(DevKept { cache: (kept.block().device_buffer(device).map_err(|_| Error::BackendCapacity)?, kept.at() as u64) })
+        Ok(DevKept { cache: (kept.block().device_buffer(device).map_err(|_| Error::BackendCapacity)?, kept.at() as u64), block: (kept.block().base_ptr() as usize, kept.block().reserved()) })
     }
 }
 
@@ -2267,8 +2269,22 @@ impl Batch {
     /// Notes that its kernels write `rel` (`what`): its rows' `needed` now, checked when the batch is done.
     fn writes(&mut self, rel: &DevRel, what: &'static str) {
         let Some(home) = &rel.home else { return };
+        // Its rows' chunks and its claims' counts: what its writers write in its block, read at each launch, as its
+        // rooms are mapped further between them (decision 0751).
+        self.program.rel_writes.push(std::ptr::from_ref(rel.relation()) as usize);
         let needed = rel.relation().rows.needed.load(std::sync::atomic::Ordering::Relaxed);
         self.written.push(Written { home: home.clone(), _holds: rel.holder(), at: rel.at, rows: rel.rows, needed, what });
+    }
+
+    /// A key map's slots its jobs write (decision 0751).
+    fn writes_map(&mut self, map: &LatMap<'_>) {
+        self.program.writes.push((map.home.block.base_ptr() as usize + map.at, map.bytes));
+    }
+
+    /// A bitmap's words its jobs write (decision 0751).
+    fn writes_bits(&mut self, bits: &HeldBits<'_>) {
+        let words = ((1usize << bits.bits) / 32).max(1);
+        self.program.writes.push((bits.home.block.base_ptr() as usize + bits.at, 4 * words));
     }
 
     /// The relations its kernels wrote whose rows counted one they could not write (decision 0463): each named.
@@ -2917,8 +2933,9 @@ impl Batch {
         // Its room's bytes, written by its build: its buckets' offsets (and the last one's word), then its rows and
         // their marks (decision 0751).
         if let Some(home) = &rel.home {
-            self.program.writes.push((home.clone(), room.offs, 4 * (room.mask as usize + 2)));
-            self.program.writes.push((home.clone(), room.rows, 8 * m));
+            let base = home.block.base_ptr() as usize;
+            self.program.writes.push((base + room.offs, 4 * (room.mask as usize + 2)));
+            self.program.writes.push((base + room.rows, 8 * m));
         }
         assert!(cols.len() <= 8, "an index of {} columns", cols.len());
         let mut ix = IxParams { n: m as u32, ncols: cols.len() as u32 | if rel.live { IX_LIVE } else { 0 }, at: rel.at, mask: room.mask, cols: [0; 8], dir: 0, kind: 0, from: rel.from, pad: 0 };
@@ -3217,6 +3234,8 @@ impl Batch {
         job.desc.s = job.reach(&work.buffer, 0, true)?;
         job.desc.d = atoms.reach(&mut job)?;
         job.desc.vc = job.reach(&cache.cache.0, cache.cache.1, true)?;
+        // The store's kept cache: its block, all of it, written by the host too (decision 0751).
+        self.program.writes.push(cache.block);
         job.desc.r = job.reach(&rbuf, 0, false)?;
         job.desc.f = job.reach(&fbuf, 0, false)?;
         // Its arena's canonical table, where its texts are kept one value a content (decision 0661): P[6] says so.
@@ -3283,6 +3302,9 @@ impl Batch {
                 for (w, v) in [(26, r.at), (28, r.rows_at()), (30, map.at as u64)] {
                     (d[w], d[w + 1]) = (v as u32, (v >> 32) as u32);
                 }
+                if map.grows.is_none() {
+                    self.writes_map(&map);
+                }
                 Some((r, bound(map.home)?))
             }
             None => None,
@@ -3302,6 +3324,7 @@ impl Batch {
                 assert!(k.index_bits() == hb.bits && hb.bits <= HELD_BITS_MAX);
                 (d[23], d[24]) = (1, hb.bits);
                 (d[30], d[31]) = (hb.at as u32, (hb.at as u64 >> 32) as u32);
+                self.writes_bits(&hb);
                 Some(bound(hb.home)?)
             }
             None => None,
@@ -3587,6 +3610,7 @@ impl Batch {
             // Its items as its map's places at most; its masks the host's (none grows until it writes them).
             let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: 0, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: u32::MAX,
                                 counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: map.at as u64 };
+            self.writes_map(&map);
             let hb = bound(map.home)?;
             let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
             job.desc.s = job.reach(&r.buffer.buffer, 0, false)?;
@@ -3645,6 +3669,14 @@ impl Batch {
         let mut refs = vec![0];
         let (mut reads, mut writes) = (Vec::new(), vec![ra]);
         let word = |job: &mut Job, at: &At<'_>, write: bool| at.reach(job, write);
+        // A relation's length it sets: a word of the relation's block its job writes (decision 0751).
+        for op in ops {
+            if let RoundOp::Add(At::Len(r), _) | RoundOp::Set(At::Len(r), _) = op {
+                if r.home.is_some() {
+                    self.program.writes.push((std::ptr::from_ref(&r.relation().rows.len) as usize, 4));
+                }
+            }
+        }
         for op in ops {
             let (to, from, code, n) = match op {
                 RoundOp::Add(to, from) => (word(&mut job, to, true)?, word(&mut job, from, false)?, 0u32, 1usize),
@@ -3704,6 +3736,7 @@ impl Batch {
         assert!(map.places.is_power_of_two() && 2 * n <= map.places && r.cols <= 8);
         let p = LatParams { top: 0, n: n as u32, had: 0, nkeys: r.cols as u32, code: 4, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: 0 };
+        self.writes_map(&map);
         let hb = bound(map.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
         job.desc.s = job.reach(&r.buffer.buffer, 0, false)?;
@@ -3727,6 +3760,7 @@ impl Batch {
         assert!(map.places.is_power_of_two() && r.cols <= 8);
         let p = LatParams { top: 0, n: u32::MAX, had: 0, nkeys: r.cols as u32, code: 7, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at: 4 * count.0 as u64 };
+        self.writes_map(&map);
         let hb = bound(map.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
         // Its relation as `append_live` writes it (its block's wrap), so it runs after that copy.
@@ -3753,6 +3787,7 @@ impl Batch {
         assert!(key.index_bits() == bits.bits && bits.bits <= HELD_BITS_MAX && r.cols <= 8 && key.parts.iter().all(|p| (p.0 as usize) < r.cols));
         let p = LatParams { top: 0, n: n as u32, had: 0, nkeys: r.cols as u32, code: 6, after: NONE, pmask: 0, hmask: (words - 1) as u32, level: 0, omask: 0,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: bits.at as u64, h0_at: 0 };
+        self.writes_bits(&bits);
         let hb = bound(bits.home)?;
         let mut job = Job::new(JobKind::Lattice, 0, Stage::default());
         job.desc.s = job.reach(&r.buffer.buffer, 0, false)?;
@@ -3775,6 +3810,7 @@ impl Batch {
         let (omask, h0_at) = old.map_or((0, 0), |o| ((o.places - 1) as u32, o.at as u64));
         let p = LatParams { top: 0, n: 0, had: 0, nkeys: nkeys as u32, code: 0, after: NONE, pmask: 0, hmask: (map.places - 1) as u32, level: 0, omask,
                             counted: 0, r_at: r.at, r_rows_at: r.rows_at(), h_at: map.at as u64, h0_at };
+        self.writes_map(&map);
         let hb = bound(map.home)?;
         let ob = match old {
             Some(o) => bound(o.home)?,
@@ -4463,7 +4499,7 @@ impl Batch {
                 held.uses_address(b.contents() as usize);
             }
         }
-        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, rooms: std::mem::take(&mut prog.rooms), maps_grown: false, writes: std::mem::take(&mut prog.writes),
+        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, rooms: std::mem::take(&mut prog.rooms), maps_grown: false, writes: std::mem::take(&mut prog.writes), rel_writes: std::mem::take(&mut prog.rel_writes),
                         text: self.arena.as_ref().map(|a| a.buffer()), table: self.arena.as_ref().and_then(|a| a.canon_buffer()),
                         end, labels: std::mem::take(&mut prog.labels) };
         // What its jobs reach, held while the program lives (`Ran::holds`).
@@ -4601,8 +4637,16 @@ impl Batch {
         let pass = self.open()?;
         // What its jobs write in blocks others write too: what a device keeping its own copy writes back (decision
         // 0751).
-        for (home, at, n) in &kit.writes {
-            pass.fence().writes_chunk(&home.block, *at, *n);
+        for &(at, n) in &kit.writes {
+            pass.fence().writes_range(at, n);
+        }
+        for &r in &kit.rel_writes {
+            // SAFETY: a relation's descriptor its batch holds (`Batch::written`) until its work is done.
+            let rows = unsafe { &(*(r as *const rerail_blocks::relation::Relation)).rows };
+            rows.spans(0, u64::from(rows.reserved.load(std::sync::atomic::Ordering::Acquire)), |p, n| pass.fence().writes_range(p as usize, n));
+            for w in [&rows.len, &rows.needed] {
+                pass.fence().writes_range(std::ptr::from_ref(w) as usize, 4);
+            }
         }
         // What its jobs reach by address, and its own buffers: resident for the launch.
         let mut seen = std::collections::HashSet::new();
@@ -5353,8 +5397,10 @@ struct Kit {
     rooms: Rooms,
     /// Whether the last growth grew a lattice head's map (`grow_rooms`): its release goes through the tail.
     maps_grown: bool,
-    /// What its jobs write in blocks others write too (`Program::writes`): declared on each submission it launches in.
-    writes: Vec<(std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>, usize, usize)>,
+    /// What its jobs write in blocks others write too (`Program::writes`, `rel_writes`): declared on each submission it
+    /// launches in.
+    writes: Vec<(usize, usize)>,
+    rel_writes: Vec<usize>,
     /// The buffers its levels made resident in the open submission when it was launched (`Pass::resident`).
     resident: Vec<(Buffer, Reach)>,
     /// The phases its walk takes (`ProgP::end`): those before its tail (`Batch::lattice_tail`).
@@ -5381,6 +5427,8 @@ pub(in crate::code_rule_dsl) struct MapGrown {
     pub(in crate::code_rule_dsl) places: usize,
     pub(in crate::code_rule_dsl) old_at: u64,
     pub(in crate::code_rule_dsl) old_places: usize,
+    /// The new map's host address: what its folds and dedups write (decision 0751).
+    pub(in crate::code_rule_dsl) addr: usize,
 }
 
 /// A gate's room's growth (`Batch::gate_rooms`), between its program's launches, once a round's rows passed it: its
@@ -5498,6 +5546,8 @@ impl Kit {
             // SAFETY: its parameters' first word (`IxParams::n`), within the buffer; no work of the program runs.
             unsafe { ix.params.contents().cast::<u8>().add(ix.at as usize).cast::<u32>().write_unaligned(rows) };
             ix.rows.set(rows);
+            // Its rows where they now lie: what the program's index builds write from its next launch (decision 0751).
+            self.writes.push((ix.home.block.base_ptr() as usize + new, rerail_blocks::relation::index_rows_bytes(rows as usize)));
             moved.push((ix.home.clone(), old, new));
         }
         // Each block grown wrapped again where it outgrew its wrap: what the program reaches of it re-pointed.
@@ -5538,6 +5588,10 @@ impl Kit {
         for (old, at, new) in remapped {
             self.rebind_at(at, &new, |b| same(b, &old))?;
         }
+        // Each map grown, where it lies: what its folds and dedups write from the next launch (decision 0751).
+        for m in &maps {
+            self.writes.push((m.addr, 4 * crate::code_rule_dsl::logic::native::setfix::keys::SLOT * m.places));
+        }
         self.maps_grown = !maps.is_empty();
         if self.maps_grown {
             let tail = self.rooms.tail.as_ref().expect("a program whose maps grow has a tail");
@@ -5546,7 +5600,7 @@ impl Kit {
             // first growth's old: the maps between them hold none until this tail runs).
             for (key, params, at) in &tail.grows {
                 let first = maps.iter().filter(|m| m.key == *key).min_by_key(|m| m.old_places).map(|m| (m.old_at, m.old_places));
-                let g = maps.iter().filter(|m| m.key == *key).max_by_key(|m| m.places).map(|m| MapGrown { key: m.key, at: m.at, places: m.places, old_at: first.expect("its first growth").0, old_places: first.expect("its first growth").1 });
+                let g = maps.iter().filter(|m| m.key == *key).max_by_key(|m| m.places).map(|m| MapGrown { key: m.key, at: m.at, places: m.places, addr: m.addr, old_at: first.expect("its first growth").0, old_places: first.expect("its first growth").1 });
                 // SAFETY: the growth's `LatParams`, within its parameters buffer; no work of the program runs.
                 unsafe {
                     let b = params.contents().cast::<u8>().add(*at as usize);
@@ -5828,10 +5882,14 @@ struct Program {
     rooms: Rooms,
     /// Its runs, where its batch captures (`Batch::label`).
     labels: Vec<super::join_capture::Label>,
-    /// What its jobs write in blocks others write too (an index's room in its relation's block), each its block and
-    /// its bytes (offset, length): declared on each submission it launches in (`Fence::writes_chunk`), so a device
-    /// keeping its own copy writes back those and nothing else of the block (decision 0751).
-    writes: Vec<(std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>, usize, usize)>,
+    /// What its jobs write in blocks others write too (an index's room, a relation's rows and their counts, a key
+    /// map's slots, a bitmap's words, the store's kept cache), each its bytes (address, length): declared on each
+    /// submission it launches in (`Fence::writes_range`), so a device keeping its own copy writes back those and
+    /// nothing else of a block (decision 0751). The blocks are held by its binds.
+    writes: Vec<(usize, usize)>,
+    /// The relations its jobs write rows of (`Batch::writes`), by their descriptors' addresses: their rows' chunks and
+    /// counts declared at each launch (`Kit::declare`). Each held by the batch's `written`.
+    rel_writes: Vec<usize>,
 }
 
 impl Program {
@@ -7523,6 +7581,8 @@ pub(in crate::code_rule_dsl) struct LatMap<'a> {
     pub(in crate::code_rule_dsl) home: &'a std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>,
     pub(in crate::code_rule_dsl) at: usize,
     pub(in crate::code_rule_dsl) places: usize,
+    /// Its slots' bytes, from `at`.
+    pub(in crate::code_rule_dsl) bytes: usize,
     /// The head whose map this is, where it grows as its program's rounds reach it (`Grown::maps`): a fold of it is
     /// re-pointed at its map grown.
     pub(in crate::code_rule_dsl) grows: Option<usize>,
@@ -7588,6 +7648,7 @@ impl Batch {
         // Its rows are written by the fold, through the writer (decision 0463): checked when the batch is done.
         self.writes(r, "a lattice's held rows");
         // The map's block as it is now (reaching its slots), kept until the work completes.
+        self.writes_map(&map);
         let hb = bound(map.home)?;
         // Its rows written in place, bounded by their chunks (decision 0463): checked when the work completes.
         self.writes(r, "a lattice's held rows");

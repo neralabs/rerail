@@ -509,6 +509,10 @@ pub trait Watch: Send + Sync {
         let _ = (lo, hi);
         None
     }
+    /// What memory holds the address `addr`: a report's words (`RERAIL_OPENCL_CHECK_WRITES`).
+    fn describe(&self, addr: usize) -> String {
+        format!("{addr:#x}")
+    }
 }
 
 /// Launches, copies and fills, in order, each buffer they reach seen by the queue's watch (`ComputeQueue::watched`).

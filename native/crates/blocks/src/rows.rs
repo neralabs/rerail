@@ -419,7 +419,8 @@ impl Rows {
         unsafe { (*std::ptr::from_ref(d).cast_mut()).runs = words };
     }
 
-    /// Makes chunks until `n` rows fit. The caller holds the relation's lock, or no kernel is running.
+    /// Makes chunks until `n` rows fit. The caller holds the relation's lock (another host thread's change); the words
+    /// it changes are admitted against the device's work queued on them (decision 0751 §3).
     pub fn reserve(&self, block: &Block, n: u64) {
         assert!(self.try_reserve(block, n), "block full: rows to {n} past {} of {}", block.used(), block.reserved());
     }
@@ -464,9 +465,12 @@ impl Rows {
                 if c < 8 {
                     taken[c] = off;
                 }
+                block.ledger().cpu_write(block.offset_of(&d.chunk[k]), 8);
                 d.chunk[k].store(block.ptr::<u8>(off) as isize as i64 - d as *const ColDir as isize as i64, Relaxed);
             }
             nchunks += 1;
+            block.ledger().cpu_write(block.offset_of(&self.nchunks), 4);
+            block.ledger().cpu_write(block.offset_of(&self.reserved), 4);
             self.nchunks.store(nchunks, Relaxed);
             self.reserved.store(capacity(nchunks, self.min_log).min(u32::MAX as u64) as u32, Release);
         }
