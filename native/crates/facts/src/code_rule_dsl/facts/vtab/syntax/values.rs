@@ -987,6 +987,16 @@ impl Layered {
     /// An axis's rows on the device (a base made on lookup): the device's solve of the batch and of its values', off
     /// their tapes, in one relation, made again when values are admitted after it. Its rows are more than the source
     /// numbers (a value's are made on lookup, `MADE_AT`): a reader that binds it reads every pair.
+    /// `solved_in_block`'s solve where it is made for the values admitted so far, nothing made (`Source::in_block`,
+    /// as `Within::in_block` answers its batch's solve only once made).
+    fn solved_made(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        let parts = self.values.parts.load();
+        let p = parts.get(self.name.as_str())?;
+        let solved = self.values.solved.lock();
+        let (n, made) = solved.get(self.name.as_str())?;
+        (*n == p.list.len()).then(|| made.as_ref().map(|w| w.in_block(w.len()))).flatten()
+    }
+
     fn solved_in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         let base = self.base.as_any()?.downcast_ref::<super::within::Within>()?;
         let parts = self.values.parts.load();
@@ -1668,8 +1678,10 @@ impl Source for Layered {
         if !self.has_parts() {
             return self.base.in_block();
         }
+        // A made layering's solve where it is made: asking makes none (a class's plan asks of every view it reads,
+        // `setfix::made_whole_by`; the solve is `in_block_whole`'s to make).
         if self.made.is_some() {
-            return self.solved_in_block();
+            return self.solved_made();
         }
         self.values.whole(&self.name).filter(|w| w.len() == self.len()).and_then(|w| w.in_block())
     }
@@ -1722,6 +1734,9 @@ impl Source for Layered {
     fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         if !self.has_parts() {
             return self.base.in_block_whole();
+        }
+        if self.made.is_some() {
+            return self.solved_in_block();
         }
         self.in_block()
     }
