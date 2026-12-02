@@ -170,6 +170,30 @@ interface Session {
   env?: NodeJS.ProcessEnv;
 }
 
+/**
+ * Every answer each session's hooks gave (`sessionHook`), in order. A PreToolUse's answer reaches the agent as a
+ * PostToolUse's does, so a later edit's PreToolUse may carry an earlier edit's steer.
+ */
+const sessionAnswers = new WeakMap<Session, HookAnswer[]>();
+
+/** One hook event of `session`, in its folder and with its environment unless `extra` gives another; its answer, kept. */
+async function sessionHook(session: Session, input: Record<string, unknown>, extra = session.env): Promise<HookAnswer> {
+  const answer = await hook(input, session.projectDir, extra);
+  const answers = sessionAnswers.get(session) ?? [];
+  answers.push(answer);
+  sessionAnswers.set(session, answers);
+  return answer;
+}
+
+/** `session`'s answers from `first` to `stop`, its turn's Stop's, both kept: all that reached the agent between. */
+function answersFrom(session: Session, first: HookAnswer, stop: HookAnswer): HookAnswer[] {
+  const answers = sessionAnswers.get(session) ?? [];
+  const [from, to] = [answers.indexOf(first), answers.indexOf(stop)];
+  expect(from).toBeGreaterThanOrEqual(0);
+  expect(to).toBeGreaterThanOrEqual(from);
+  return answers.slice(from, to + 1);
+}
+
 /** A Write of `file` with a function that breaks the rule: PreToolUse, the write, PostToolUse; the PostToolUse answer. */
 async function writeTooComplex(session: Session, file: string, agent?: string): Promise<HookAnswer> {
   const name = basename(file, ".py");
@@ -177,50 +201,52 @@ async function writeTooComplex(session: Session, file: string, agent?: string): 
   const subagent = agent === undefined ? {} : { agent_id: agent, agent_type: "general-purpose" };
   const tool = { tool_name: "Write", tool_use_id: `toolu_${name}`, tool_input: { file_path: file, content }, ...subagent };
   const common = { session_id: session.id, cwd: session.projectDir, ...tool };
-  const pre = await hook({ ...common, hook_event_name: "PreToolUse" }, session.projectDir, session.env);
+  const pre = await sessionHook(session, { ...common, hook_event_name: "PreToolUse" });
   expect(pre.stderr).toBe("");
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, content);
-  return await hook({ ...common, hook_event_name: "PostToolUse", tool_response: { type: "create", filePath: file, content } }, session.projectDir, session.env);
+  return await sessionHook(session, { ...common, hook_event_name: "PostToolUse", tool_response: { type: "create", filePath: file, content } });
 }
 
-async function startSession(session: Session): Promise<void> {
+/** Starts `session` and waits for its code rules to open; the SessionStart answer, the first the session keeps. */
+async function startSession(session: Session): Promise<HookAnswer> {
   const common = { session_id: session.id, cwd: session.projectDir };
-  const start = await hook({ ...common, hook_event_name: "SessionStart", source: "startup" }, session.projectDir, session.env);
+  const start = await sessionHook(session, { ...common, hook_event_name: "SessionStart", source: "startup" });
   // The session-start note counts the rules on: the session's rules are available.
   expect(contextOf(start)).toMatch(/Rerail is on in this repo: \d+ rules? (?:is|are) on\./u);
-  await hook({ ...common, hook_event_name: "UserPromptSubmit", prompt_id: "prompt-1", prompt: "Add the classifiers." }, session.projectDir, session.env);
+  await sessionHook(session, { ...common, hook_event_name: "UserPromptSubmit", prompt_id: "prompt-1", prompt: "Add the classifiers." });
   // A session's first start answers its tool calls without code rules while they open (the first index of the
   // checkout, its rules compiled), and the first pass after checks what was edited meanwhile; only an edit made once
   // they run is steered at its own result. So each session waits for them, through Read calls that edit nothing, sent
   // to the daemon itself so a slow engine in front of it does not hold the wait.
   await awaitCodeRulesOpenThrough(session.id, async probe => {
     const read = { ...common, tool_name: "Read", tool_use_id: `toolu_open_probe_${probe}`, tool_input: { file_path: join(session.projectDir, "pyproject.toml") } };
-    await hook({ ...read, hook_event_name: "PreToolUse" }, session.projectDir);
-    await hook({ ...read, hook_event_name: "PostToolUse", tool_response: { type: "text" } }, session.projectDir);
+    await sessionHook(session, { ...read, hook_event_name: "PreToolUse" }, {});
+    await sessionHook(session, { ...read, hook_event_name: "PostToolUse", tool_response: { type: "text" } }, {});
   });
+  return start;
 }
 
 /** The end of the turn of prompt `promptId`: `Stop`'s answer. */
 async function endTurn(session: Session, promptId = "prompt-1"): Promise<HookAnswer> {
   const common = { session_id: session.id, cwd: session.projectDir };
-  return await hook({ ...common, hook_event_name: "Stop", prompt_id: promptId, last_assistant_message: "Done." }, session.projectDir, session.env);
+  return await sessionHook(session, { ...common, hook_event_name: "Stop", prompt_id: promptId, last_assistant_message: "Done." });
 }
 
 /** The next prompt of `session`, as Claude Code sends it before the agent's next turn. */
 async function nextPrompt(session: Session, promptId: string): Promise<void> {
-  await hook({ session_id: session.id, cwd: session.projectDir, hook_event_name: "UserPromptSubmit", prompt_id: promptId, prompt: "Go on." }, session.projectDir);
+  await sessionHook(session, { session_id: session.id, cwd: session.projectDir, hook_event_name: "UserPromptSubmit", prompt_id: promptId, prompt: "Go on." }, {});
 }
 
 /** A Bash command of the session: PreToolUse, what it does (`run`), PostToolUse; both hooks' answers. */
 async function runCommand(session: Session, toolUseId: string, run: () => Promise<void>): Promise<readonly HookAnswer[]> {
   const tool = { tool_name: "Bash", tool_use_id: toolUseId, tool_input: { command: "python3 scripts/generate.py" } };
   const common = { session_id: session.id, cwd: session.projectDir, ...tool };
-  const pre = await hook({ ...common, hook_event_name: "PreToolUse" }, session.projectDir, session.env);
+  const pre = await sessionHook(session, { ...common, hook_event_name: "PreToolUse" });
   expect(pre.stderr).toBe("");
   await run();
   const tool_response = { stdout: "", stderr: "", interrupted: false, isImage: false };
-  return [pre, await hook({ ...common, hook_event_name: "PostToolUse", tool_response }, session.projectDir, session.env)];
+  return [pre, await sessionHook(session, { ...common, hook_event_name: "PostToolUse", tool_response })];
 }
 
 /**
@@ -304,13 +330,15 @@ function expectSteeredInOne(answers: readonly HookAnswer[], file: string): void 
 }
 
 /**
- * Each file's steer reached the coding agent at its edit's answer or a later one, up to the Stop's: `answers` holds the
- * edits' answers in the order of `files`, then the Stop's. An edit's result waits at most a second for its check, and
- * while a check runs past that the results behind it answer at once, so a slow check's steer rides a later answer. The
- * Stop waits for every check of the turn (within `HOOK_TURN_END_WAIT_MS`), so its answer is the last a steer needs.
+ * Each file's steer reached the coding agent at its edit's answer or a later answer of `session`, up to the Stop's:
+ * `answers` holds the edits' answers in the order of `files`, then the Stop's. An edit's result waits at most a second
+ * for its check, and while a check runs past that the results behind it answer at once, so a slow check's steer rides a
+ * later answer, a later edit's PreToolUse among them. The Stop waits for every check of the turn (within
+ * `HOOK_TURN_END_WAIT_MS`), so its answer is the last a steer needs.
  */
-function expectSteeredByStop(answers: readonly HookAnswer[], files: readonly string[]): void {
-  files.forEach((file, index) => expectSteeredInOne(answers.slice(index), file));
+function expectSteeredByStop(session: Session, answers: readonly HookAnswer[], files: readonly string[]): void {
+  const stop = answers[answers.length - 1]!;
+  files.forEach((file, index) => expectSteeredInOne(answersFrom(session, answers[index]!, stop), file));
 }
 
 /** No steer of the rule reached the coding agent in `answers`, and each hook answered without an error. */
@@ -388,7 +416,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const files = [join(repo, "src", "app", "main_edit.py"), join(repo, "src", "app", "subagent_edit.py"), join(worktree, "src", "app", "worktree_edit.py")];
     await startSession(session);
     const edits = [await writeTooComplex(session, files[0]!), await writeTooComplex(session, files[1]!, "agent-1"), await writeTooComplex(session, files[2]!)];
-    expectSteeredByStop([...edits, await endTurn(session)], files);
+    expectSteeredByStop(session, [...edits, await endTurn(session)], files);
     await expectRulesFired(session, files);
   }, 120_000);
 
@@ -418,7 +446,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const files = [join(projectDir, "src", "app", "vscode_edit.py"), join(projectDir, "src", "app", "vscode_subagent_edit.py")];
     await startSession(session);
     const edits = [await writeTooComplex(session, files[0]!), await writeTooComplex(session, files[1]!, "agent-1")];
-    expectSteeredByStop([...edits, await endTurn(session)], files);
+    expectSteeredByStop(session, [...edits, await endTurn(session)], files);
     await expectRulesFired(session, files);
   }, 120_000);
 
@@ -426,11 +454,11 @@ describe("the Claude Code hook against a daemon of this build", () => {
     // Eight subagents' hooks, each event held 4 s: hooks that waited on each other's whole round trip passed 30 s.
     const session: Session = { id: "parallel-subagents-session", projectDir: repo, env: { RERAIL_ENGINE_SOCKET: slowEnginePath } };
     const files = Array.from({ length: 8 }, (_, agent) => join(repo, "src", "app", `parallel_edit_${agent}.py`));
-    await startSession(session);
-    const edits = await Promise.all(files.map((file, agent) => writeTooComplex(session, file, `agent-${agent}`)));
-    // The eight results reach the daemon in any order, so each file's steer may ride any of their answers or the Stop's,
-    // the last a steer needs (`expectSteeredByStop`).
-    const answers = [...edits, await endTurn(session)];
+    const start = await startSession(session);
+    await Promise.all(files.map((file, agent) => writeTooComplex(session, file, `agent-${agent}`)));
+    // The eight edits reach the daemon in any order, so each file's steer may ride any answer of the session, another
+    // edit's PreToolUse among them, up to the Stop's, the last a steer needs (`expectSteeredByStop`).
+    const answers = answersFrom(session, start, await endTurn(session));
     for (const file of files) expectSteeredInOne(answers, file);
     await expectRulesFired(session, files);
   }, 180_000);
@@ -535,7 +563,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
       const session: Session = { id: "replaced-by-none-session", projectDir: app };
       await startSession(session);
       const before = join(app, "src", "a", "before_replace.py");
-      expectSteeredByStop([await writeTooComplex(session, before), await endTurn(session)], [before]);
+      expectSteeredByStop(session, [await writeTooComplex(session, before), await endTurn(session)], [before]);
 
       await replace();
       await nextPrompt(session, "prompt-2");
@@ -551,7 +579,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
       await replace();
       await nextPrompt(session, "prompt-2");
       const after = join(app, "src", "b", "after_replace.py");
-      expectSteeredByStop([await writeTooComplex(session, after), await endTurn(session, "prompt-2")], [after]);
+      expectSteeredByStop(session, [await writeTooComplex(session, after), await endTurn(session, "prompt-2")], [after]);
     }, 120_000);
   });
 
@@ -559,7 +587,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const session: Session = { id: "daemon-restart-session", projectDir: repo };
     const files = [join(repo, "src", "app", "before_restart.py"), join(repo, "src", "app", "after_restart.py")];
     await startSession(session);
-    expectSteeredByStop([await writeTooComplex(session, files[0]!), await endTurn(session)], [files[0]!]);
+    expectSteeredByStop(session, [await writeTooComplex(session, files[0]!), await endTurn(session)], [files[0]!]);
     await nextPrompt(session, "prompt-2");
     await stopDaemon();
     await startDaemon();
@@ -569,7 +597,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const pending = await codeRulesPending(session);
     const after = await writeTooComplex(session, files[1]!, "agent-1");
     expect(await codeRulesPending(session)).toBe(pending);
-    expectSteeredByStop([after, await endTurn(session, "prompt-2")], [files[1]!]);
+    expectSteeredByStop(session, [after, await endTurn(session, "prompt-2")], [files[1]!]);
     await expectRulesFired(session, files);
   }, 120_000);
 });
