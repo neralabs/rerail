@@ -1,0 +1,1 @@
+Set-up offers a repository's own Rerail configuration in `.rerail` before it asks to scan. Using it starts Rerail with the repository's own rules and the packs `.rerail/packs.json` lists, the published ones installed at their versions, and suggests no others; or scan to suggest packs as before.
