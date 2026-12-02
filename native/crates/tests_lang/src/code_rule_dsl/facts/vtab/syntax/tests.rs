@@ -611,6 +611,36 @@ fn a_layered_sources_chunk_reads_with_values_admitted_are_its_one_rows() {
     assert!(tried >= 3, "layered sources read a chunk at once: {tried}");
 }
 
+/// A layered axis with values admitted (a base made on lookup) answers its solve over the batch and the values'
+/// batches (`in_block_made`) only where a whole read made it: asked first, it makes none (the CPU's classes asked it of
+/// every view they read, a chunk at a time, and solved `within` over every value's batch: 1.7 s on `all`, never read);
+/// made by a whole read (`in_block`), the same block is answered.
+#[test]
+fn a_layered_axis_answers_its_solve_only_where_a_read_made_it() {
+    use crate::code_rule_dsl::facts::nearest::Binding;
+    let store = ContentStore::open(&temp("layered-made")).unwrap();
+    let tests = Arc::new(crate::code_rule_dsl::logic::strings::Vocabulary::default());
+    let projection = Projection::core();
+    let file = |k: u32| document(k, &format!("m{k}.py"), "python", &format!("class C{k}:\n    def f(self, x):\n        return [y for y in x if y]\n"));
+    let (sources, mut grower) = Grower::start(&store, vec![file(20), file(23)], &[], &Matchers::default(), &tests, Binding::Cpu, &projection, &HashMap::new()).unwrap();
+    let values = Arc::new(super::values::Values::default());
+    values.add(&[5], &[], grower.admit(&store, vec![file(5)], &[], &tests, Binding::Cpu, &projection).unwrap());
+    let mut made = 0;
+    for (name, s) in &sources {
+        if !s.made_on_lookup() {
+            continue;
+        }
+        let layered = super::values::Layered::new(name, Arc::clone(s), Arc::clone(&values));
+        assert!(layered.in_block_made().is_none(), "{name}: asked first, no solve");
+        assert!(layered.in_block_made().is_none(), "{name}: asking made none");
+        let Some(whole) = layered.in_block() else { continue };
+        let answered = layered.in_block_made().unwrap_or_else(|| panic!("{name}: the solve a whole read made"));
+        assert_eq!((answered.rows, answered.at), (whole.rows, whole.at), "{name}: the block the whole read made");
+        made += 1;
+    }
+    assert!(made >= 1, "a layered axis solved by a whole read: {made}");
+}
+
 /// The statistics of a relation held as a view of `node` (decision 0329) are its rows' counts, made without reading
 /// them: per column, the distinct values, the squares of their counts and each value's count, as counting every row
 /// gives (`n`, the key: each value once, no counts).
