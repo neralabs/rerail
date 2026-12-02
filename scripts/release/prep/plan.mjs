@@ -170,8 +170,8 @@ const KEEPING = ["reproduce", "incremental", "entries", "full"];
  * The plan's `entries-behind` output: on a run of `kind` that keeps an edit set, with an entries-checked marker
  * `checked` that still counts (null: none, `carriedEntriesMark`), the number of relevant pull requests merged since it,
  * which `count()` reads; else empty, counting nothing. A full pass or an entries run counts too: one that left an entry
- * not checked carries the marker. The push step shows the count as it comes. A count that fails is empty, after
- * `warn(message)`: the push step then names none, and a failed read never stops the run.
+ * not checked carries the marker. The status comment shows the count as it comes (state.mjs, behindShown). A count that
+ * fails is empty, after `warn(message)`: the comment then names none, and a failed read never stops the run.
  */
 export function entriesBehind({ kind, checked, count, warn }) {
   if (checked === null || !KEEPING.includes(kind)) return "";

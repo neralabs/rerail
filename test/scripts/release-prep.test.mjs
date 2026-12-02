@@ -1,7 +1,7 @@
 // scripts/release/prep/rules.mjs: the rules the release-prep run decides by (docs/release.md, "Release pull
 // request"): which commits on the Release pull request are the Release and agent commits, the status comment's
 // markers, the merged pull requests a run checks, the kind of run, and the paths and package.json keys the agent may
-// edit. scripts/release/prep/plan.mjs and push.mjs: the decisions the plan and push steps make.
+// edit. scripts/release/prep/plan.mjs and export.mjs (state.mjs): the decisions the plan and export steps make.
 // scripts/release/prep/edits.mjs: the edit set that reproduces the agent's commit on a rebuilt Release pull request.
 // scripts/release/prep/apply.mjs: the release-prep skill's applier of one subagent's edit set, whole or not at all.
 
@@ -19,7 +19,6 @@ import { editablePath, readTaskFile, releasePrepTask } from "../../scripts/relea
 import { SHIPPED_FROM_NOT_SHIPPED } from "../../scripts/release/core-paths.mjs";
 import { entriesBehind, linkOnTheWay, localSince, npmViewResult, planRun, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
 import { prsComplete } from "../../scripts/release/prep/export.mjs";
-import { agentInputs, agentRun, askedPasses, carriedLines, changedEntries, checkDueReason, plannedPullRefusal, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushStable, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
@@ -47,7 +46,6 @@ import {
   withDigest,
   withEntriesMark,
   withPullMark,
-  withPushLinesMark,
   withStableMark,
   withWatermark,
 } from "../../scripts/release/prep/rules.mjs";
@@ -55,7 +53,6 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 /** The push step's first line when no run has checked every entry since the stable release. */
 const NO_ENTRY_CHECK = "- No run has checked every entry since the stable release; run `gh workflow run release-prep.yml -f entries=true` before merging.";
-const pushSource = () => readFileSync(join(here, "../../scripts/release/prep/push.mjs"), "utf8");
 
 /** Release prep's task file, .github/release-prep.md, as Reviewer's task workflow reads it. */
 const TASK = releasePrepTask();
@@ -181,52 +178,49 @@ describe("releaseCommits", () => {
   // One line of `git log --format=COMMITS_FORMAT`: the committer is the author unless named.
   const line = (sha, parents, author, subject, committer = author) => `${sha}\t${parents}\t${author}\t${committer}\t${subject}`;
   const release = line(r, m, RELEASE_BOT, "Release");
-  const agent = line(h, r, RELEASE_BOT, agentCommitSubject(m));
+  const agent = line(h, r, PREP_BOT, agentCommitSubject(m));
+  /** The commits `log` reads as, the Release commit neralabs-ci's bot's and the prep commit Reviewer's. */
+  const read = (log) => releaseCommits(log, RELEASE_BOT, PREP_BOT);
 
   it("reads a bare Release commit as the head and the Release commit, its parent the watermark", () => {
-    expect(releaseCommits(`${release}\n${line(m, x, "someone", "A fix (#1)")}\n`, RELEASE_BOT)).toEqual({ kind: "release", head: r, release: r, watermark: m });
+    expect(read(`${release}\n${line(m, x, "someone", "A fix (#1)")}\n`)).toEqual({ kind: "release", head: r, release: r, watermark: m });
   });
 
   it("reads the agent's commit on top of the Release commit", () => {
-    expect(releaseCommits(`${agent}\n${release}`, RELEASE_BOT)).toEqual({ kind: "release", head: h, release: r, watermark: m });
+    expect(read(`${agent}\n${release}`)).toEqual({ kind: "release", head: h, release: r, watermark: m });
   });
 
   it("is foreign with anyone else's commit on top", () => {
-    expect(releaseCommits(`${line(h, r, "someone", "Fix the lead")}\n${release}`, RELEASE_BOT)).toEqual({ kind: "foreign", head: h });
-    expect(releaseCommits(`${line(h, r, "someone", agentCommitSubject(m))}\n${release}`, RELEASE_BOT).kind).toBe("foreign");
+    expect(read(`${line(h, r, "someone", "Fix the lead")}\n${release}`)).toEqual({ kind: "foreign", head: h });
+    expect(read(`${line(h, r, "someone", agentCommitSubject(m))}\n${release}`).kind).toBe("foreign");
   });
 
   it("is foreign when the bot's commits are not exactly the Release commit and the agent's commit on it", () => {
-    const foreign = (log) => releaseCommits(log, RELEASE_BOT).kind;
-    expect(foreign(`${line(h, r, RELEASE_BOT, "Release prep through 333")}\n${release}`)).toBe("foreign");
+    const foreign = (log) => read(log).kind;
+    expect(foreign(`${line(h, r, PREP_BOT, "Release prep through 333")}\n${release}`)).toBe("foreign");
     expect(foreign(`${agent}\n${line(r, m, RELEASE_BOT, "Release v2")}`)).toBe("foreign");
     expect(foreign(`${agent}\n${line(r, m, "someone", "Release")}`)).toBe("foreign");
     expect(foreign(line(r, `${m} ${x}`, RELEASE_BOT, "Release"))).toBe("foreign");
-    expect(foreign(`${line(h, `${r} ${x}`, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).toBe("foreign");
-    expect(foreign(`${line(h, x, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).toBe("foreign");
+    expect(foreign(`${line(h, `${r} ${x}`, PREP_BOT, agentCommitSubject(m))}\n${release}`)).toBe("foreign");
+    expect(foreign(`${line(h, x, PREP_BOT, agentCommitSubject(m))}\n${release}`)).toBe("foreign");
     expect(foreign(`${agent}\n${line(r, m, RELEASE_BOT, agentCommitSubject(m))}`)).toBe("foreign");
   });
 
-  it("reads the prep commit by Reviewer's bot on a Release commit by neralabs-ci's", () => {
-    const prep = line(h, r, PREP_BOT, agentCommitSubject(m));
-    expect(releaseCommits(`${prep}\n${release}`, RELEASE_BOT, PREP_BOT)).toEqual({ kind: "release", head: h, release: r, watermark: m });
-  });
-
   it("is foreign when the prep commit is not Reviewer's bot's, or the Release commit is", () => {
-    expect(releaseCommits(`${agent}\n${release}`, RELEASE_BOT, PREP_BOT)).toEqual({ kind: "foreign", head: h });
-    expect(releaseCommits(`${line(h, r, PREP_BOT, agentCommitSubject(m), RELEASE_BOT)}\n${release}`, RELEASE_BOT, PREP_BOT).kind).toBe("foreign");
-    expect(releaseCommits(line(r, m, PREP_BOT, "Release"), RELEASE_BOT, PREP_BOT).kind).toBe("foreign");
-    expect(releaseCommits(`${line(h, r, PREP_BOT, agentCommitSubject(m))}\n${line(r, m, PREP_BOT, "Release")}`, RELEASE_BOT, PREP_BOT).kind).toBe("foreign");
+    expect(read(`${line(h, r, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).toEqual({ kind: "foreign", head: h });
+    expect(read(`${line(h, r, PREP_BOT, agentCommitSubject(m), RELEASE_BOT)}\n${release}`).kind).toBe("foreign");
+    expect(read(line(r, m, PREP_BOT, "Release")).kind).toBe("foreign");
+    expect(read(`${line(h, r, PREP_BOT, agentCommitSubject(m))}\n${line(r, m, PREP_BOT, "Release")}`).kind).toBe("foreign");
   });
 
   it("keeps a subject with a tab in it whole", () => {
-    expect(releaseCommits(line(r, m, RELEASE_BOT, "Release\textra"), RELEASE_BOT).kind).toBe("foreign");
+    expect(read(line(r, m, RELEASE_BOT, "Release\textra")).kind).toBe("foreign");
   });
 
   it("is foreign when someone else committed a commit the bot wrote: an amended agent's or Release commit", () => {
-    expect(releaseCommits(`${line(h, r, RELEASE_BOT, agentCommitSubject(m), "someone")}\n${release}`, RELEASE_BOT)).toEqual({ kind: "foreign", head: h });
-    expect(releaseCommits(`${agent}\n${line(r, m, RELEASE_BOT, "Release", "someone")}`, RELEASE_BOT).kind).toBe("foreign");
-    expect(releaseCommits(line(r, m, RELEASE_BOT, "Release", "someone"), RELEASE_BOT).kind).toBe("foreign");
+    expect(read(`${line(h, r, PREP_BOT, agentCommitSubject(m), "someone")}\n${release}`)).toEqual({ kind: "foreign", head: h });
+    expect(read(`${agent}\n${line(r, m, RELEASE_BOT, "Release", "someone")}`).kind).toBe("foreign");
+    expect(read(line(r, m, RELEASE_BOT, "Release", "someone")).kind).toBe("foreign");
   });
 
   it("reads the format every caller logs with: hash, parents, author, committer and subject", () => {
@@ -245,11 +239,16 @@ describe("guardRefusal", () => {
   // One line of `git log --format=COMMITS_FORMAT`: the committer is the author unless named.
   const line = (sha, parents, author, subject, committer = author) => `${sha}\t${parents}\t${author}\t${committer}\t${subject}`;
   const release = line(r, m, RELEASE_BOT, "Release");
-  const agent = line(h, r, RELEASE_BOT, agentCommitSubject(m));
+  const agent = line(h, r, PREP_BOT, agentCommitSubject(m));
   const ADVICE = "Run the release-prep workflow (`gh workflow run release-prep.yml`), or wait for it after the rebuild.";
 
-  it("accepts the bot's release-prep commit on top of the bot's Release commit", () => {
+  it("accepts Reviewer's bot's release-prep commit on top of neralabs-ci's bot's Release commit", () => {
     expect(guardRefusal(`${agent}\n${release}\n`)).toBeNull();
+  });
+
+  it("refuses a release-prep commit by neralabs-ci's bot, which no longer writes one, and a Release commit by Reviewer's", () => {
+    expect(guardRefusal(`${line(h, r, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).toContain(`by ${RELEASE_BOT}.`);
+    expect(guardRefusal(`${agent}\n${line(r, m, PREP_BOT, "Release")}`)).not.toBeNull();
   });
 
   it("refuses a bare Release commit, naming it and the workflow to run", () => {
@@ -270,15 +269,15 @@ describe("guardRefusal", () => {
   });
 
   it("refuses the bot's release-prep commit that someone else amended, naming who committed it", () => {
-    const reason = guardRefusal(`${line(h, r, RELEASE_BOT, agentCommitSubject(m), "someone")}\n${release}`);
-    expect(reason).toContain(`by ${RELEASE_BOT}, committed by someone.`);
+    const reason = guardRefusal(`${line(h, r, PREP_BOT, agentCommitSubject(m), "someone")}\n${release}`);
+    expect(reason).toContain(`by ${PREP_BOT}, committed by someone.`);
     expect(guardRefusal(`${agent}\n${line(r, m, RELEASE_BOT, "Release", "someone")}`)).not.toBeNull();
   });
 
   it("refuses the bot's release-prep commit whose parent is not the bot's Release commit", () => {
     expect(guardRefusal(`${agent}\n${line(r, m, "someone", "Release")}`)).not.toBeNull();
     expect(guardRefusal(`${agent}\n${line(r, m, RELEASE_BOT, "Something else")}`)).not.toBeNull();
-    expect(guardRefusal(`${line(h, x, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).not.toBeNull();
+    expect(guardRefusal(`${line(h, x, PREP_BOT, agentCommitSubject(m))}\n${release}`)).not.toBeNull();
   });
 
   it("decides the same through a real depth-3 clone, as CI's step fetches it", () => {
@@ -290,12 +289,12 @@ describe("guardRefusal", () => {
       for (const subject of ["one", "two"]) git(source, "someone", "commit", "-q", "--allow-empty", "-m", subject);
       git(source, RELEASE_BOT, "commit", "-q", "--allow-empty", "-m", "Release");
       const bare = git(source, "x", "rev-parse", "HEAD");
-      git(source, RELEASE_BOT, "commit", "-q", "--allow-empty", "-m", agentCommitSubject("a".repeat(40)));
+      git(source, PREP_BOT, "commit", "-q", "--allow-empty", "-m", agentCommitSubject("a".repeat(40)));
       const prepped = git(source, "x", "rev-parse", "HEAD");
       // Amended by a person: the bot stays the author, the person is the committer.
       git(source, "someone", "commit", "-q", "--amend", "--allow-empty", "--no-edit");
       const amended = git(source, "x", "rev-parse", "HEAD");
-      expect(git(source, "x", "log", "-1", "--format=%an %cn", amended)).toBe(`${RELEASE_BOT} someone`);
+      expect(git(source, "x", "log", "-1", "--format=%an %cn", amended)).toBe(`${PREP_BOT} someone`);
       const cli = join(here, "../../scripts/release/prep/guard.mjs");
       const verdict = (sha) => {
         const clone = join(dir, `clone-${sha.slice(0, 6)}`);
@@ -870,370 +869,6 @@ describe("editSetRefusals", () => {
   });
 });
 
-describe("withModeRefusals", () => {
-  const edits = [{ path: "docs/a.md", old: "one", new: "two" }, { lead: "L" }, { path: "docs/x.md", delete: true }];
-  const result = { files: new Map([["docs/a.md", "two"], ["CHANGELOG.md", "c"], ["docs/x.md", null]]), applied: edits, stale: [], refused: new Map() };
-  const entry = (path, oldMode, newMode) => ({ path, oldMode, newMode });
-
-  it("drops every edit to a path that was or is not a regular file", () => {
-    const after = withModeRefusals(result, [entry("docs/a.md", "100755", "100644"), entry("CHANGELOG.md", "100644", "100644"), entry("docs/x.md", "120000", "000000")]);
-    expect([...after.files.keys()]).toEqual(["CHANGELOG.md"]);
-    expect(after.applied).toEqual([{ lead: "L" }]);
-    expect(after.refused.get("docs/a.md")).toBe("`docs/a.md` had mode 100755: release prep edits only regular files (100644)");
-    expect(after.refused.get("docs/x.md")).toBe("`docs/x.md` had mode 120000: release prep edits only regular files (100644)");
-  });
-
-  it("keeps a regular file added, changed or deleted", () => {
-    const after = withModeRefusals(result, [entry("docs/a.md", "100644", "100644"), entry("CHANGELOG.md", "000000", "100644"), entry("docs/x.md", "100644", "000000")]);
-    expect([after.files.size, after.applied, after.refused.size]).toEqual([3, edits, 0]);
-  });
-
-  it("refuses a new mode other than a regular file's", () => {
-    expect(withModeRefusals(result, [entry("docs/a.md", "000000", "120000")]).refused.get("docs/a.md")).toBe("`docs/a.md` has mode 120000: release prep edits only regular files (100644)");
-  });
-});
-
-describe("changedEntries", () => {
-  it("reads each path with its old and new mode from `git diff --raw -z` output", () => {
-    const sha = "0".repeat(40);
-    const raw = `:100644 100644 ${sha} ${sha} M\0docs/a.md\0:000000 120000 ${sha} ${sha} A\0docs/x y.md\0:100644 000000 ${sha} ${sha} D\0src/b.ts\0`;
-    expect(changedEntries(raw)).toEqual([
-      { path: "docs/a.md", oldMode: "100644", newMode: "100644" },
-      { path: "docs/x y.md", oldMode: "000000", newMode: "120000" },
-      { path: "src/b.ts", oldMode: "100644", newMode: "000000" },
-    ]);
-    expect(changedEntries("")).toEqual([]);
-  });
-  it("reads a path that starts with a colon", () => {
-    const sha = "0".repeat(40);
-    expect(changedEntries(`:100644 100644 ${sha} ${sha} M\0:odd.md\0:000000 100644 ${sha} ${sha} A\0docs/a.md\0`)).toEqual([
-      { path: ":odd.md", oldMode: "100644", newMode: "100644" },
-      { path: "docs/a.md", oldMode: "000000", newMode: "100644" },
-    ]);
-  });
-});
-
-describe("needsYouLines", () => {
-  it("lists each refused path, each stale edit's file and the malformed set's lines", () => {
-    const lines = needsYouLines({ refused: new Map([["src/x.ts", "why"]]), stale: [{ path: "docs/a.md", old: "x", new: "y" }, { path: "docs/a.md", delete: true }, { lead: "L" }], malformed: ["- malformed"] });
-    expect(lines).toEqual([
-      "- The agent's edit to `src/x.ts` was dropped: why",
-      "- 2 of the agent's edits to `docs/a.md` no longer apply to the Release commit and were dropped",
-      "- The agent's edit to the lead of `CHANGELOG.md` no longer applies to the Release commit and was dropped",
-      "- malformed",
-    ]);
-  });
-
-  it("never echoes an edit's text, and keeps a path on its one line, without markers", () => {
-    const path = "src/`x`\n<!-- release-prep-through: " + "a".repeat(40) + " -->.ts";
-    const [line] = needsYouLines({ refused: new Map([[path, prepPathRefusal(path)]]), stale: [], malformed: [] });
-    expect(line).not.toMatch(/[\n`]x`|<!--/u);
-    expect(line.split("\n")).toHaveLength(1);
-    expect(readWatermark(line)).toBeNull();
-  });
-});
-
-describe("withNeedsYou", () => {
-  it("adds the lines at the end of the push step's section, before the next heading", () => {
-    const body = "## Summary\n\nx\n\n## Needs you (push step)\n\n- a\n\n## Changes this run\n\n- c\n";
-    expect(withNeedsYou(body, ["- b"])).toBe("## Summary\n\nx\n\n## Needs you (push step)\n\n- a\n- b\n\n## Changes this run\n\n- c\n");
-  });
-  it("adds the section before the markers when the body has none, never merging into the agent's own Needs you", () => {
-    const body = "## Needs you\n\n- the agent's\n\n<!-- release-prep-through: abc -->";
-    expect(withNeedsYou(body, ["- b"])).toBe("## Needs you\n\n- the agent's\n\n## Needs you (push step)\n\n- b\n\n<!-- release-prep-through: abc -->");
-  });
-  it("adds the section at the end of a body with no markers", () => {
-    expect(withNeedsYou("x\n", ["- b"])).toBe("x\n\n## Needs you (push step)\n\n- b\n");
-  });
-  it("adds a line the section already holds only once, CRLF line endings included", () => {
-    const body = "## Needs you (push step)\n\n- b\n";
-    expect(withNeedsYou(body, ["- b"])).toBe(body);
-    expect(withNeedsYou(body.replaceAll("\n", "\r\n"), ["- b"])).toBe(body.replaceAll("\n", "\r\n"));
-    expect(withNeedsYou("x", [])).toBe("x");
-  });
-});
-
-describe("statusBody", () => {
-  const [watermark, stable, digest] = ["a".repeat(40), "0.2.1", "d".repeat(64)];
-  const body = (status, lines = []) => statusBody({ status, lines, watermark, stable, digest });
-  const dropped = "- The agent's edit to `src/b.ts` was dropped: why";
-  /** The push step's own section of `text`: from its heading to the markers. */
-  const pushSection = (text) => text.slice(text.lastIndexOf("\n## Needs you (push step)\n"), text.indexOf("\n<!-- release-prep-"));
-
-  it("opens with the hand-edit note, then the agent's status, the push step's own Needs you section and the markers", () => {
-    const text = body("## Checklist\n\n- [x] lead\n", [dropped]);
-    expect(text.startsWith(`${HAND_EDIT_NOTE}\n\n## Checklist\n\n- [x] lead\n\n## Needs you (push step)\n\n${NO_ENTRY_CHECK}\n${dropped}\n\n<!-- release-prep-through`)).toBe(true);
-    expect([readWatermark(text), readStableMark(text), readDigest(text)]).toEqual([watermark, stable, digest]);
-    expect(readPushLines(text)).toEqual([dropped]);
-  });
-
-  it("writes the entries line alone in the push step's section, no entries-checked marker and no lines marker, with no lines and no check", () => {
-    const text = body("status");
-    expect(text).toBe(`${HAND_EDIT_NOTE}\n\nstatus\n\n## Needs you (push step)\n\n${NO_ENTRY_CHECK}\n\n<!-- release-prep-through: ${watermark} -->\n\n<!-- release-prep-stable: ${stable} -->\n\n<!-- release-prep-digest: ${digest} -->`);
-    expect([readPushLines(text), readEntriesMark(text)]).toEqual([[], null]);
-  });
-
-  it("opens the push step's section with the entries line, writes the entries-checked marker, and never keeps the line for the next run", () => {
-    const checked = "c".repeat(40);
-    const text = statusBody({ status: "x", lines: [dropped], notes: ["- a note"], watermark, stable, digest, checked, behind: 3 });
-    expect(pushSection(text)).toBe(`\n## Needs you (push step)\n\n${entriesLine({ checked, watermark, behind: 3 })}\n${dropped}\n- a note\n`);
-    expect([readEntriesMark(text), readWatermark(text), readPushLines(text)]).toEqual([checked, watermark, [dropped]]);
-    const current = statusBody({ status: "x", lines: [], watermark, stable, digest, checked: watermark, behind: 0 });
-    expect(pushSection(current)).toBe("\n## Needs you (push step)\n\n- Every entry was checked through this commit.\n");
-  });
-
-  it("never says checked through this commit, nor names a count, when the watermark it records is not the Release commit's parent now", () => {
-    const text = statusBody({ status: "x", lines: [], watermark, stable, digest, checked: watermark, behind: 0, entriesAt: null });
-    expect(pushSection(text)).toBe(`\n## Needs you (push step)\n\n- Every entry was last checked through aaaaaaaaaa; run \`gh workflow run release-prep.yml -f entries=true\` before merging.\n`);
-    expect(readEntriesMark(text)).toBe(watermark);
-    const counted = statusBody({ status: "x", lines: [], watermark, stable, digest, checked: "c".repeat(40), behind: 2, entriesAt: null });
-    expect(counted).not.toContain("(2 pull requests");
-  });
-
-  it("names no count unless one is given", () => {
-    expect(statusBody({ status: "x", lines: [], watermark, stable, digest, checked: "c".repeat(40) })).toContain("- Every entry was last checked through cccccccccc; run");
-  });
-
-  it("holds one entries line however many runs carry the same edit set", () => {
-    const checked = "c".repeat(40);
-    let comment = statusBody({ status: "s", lines: [dropped], watermark, stable, digest, checked, behind: 1 });
-    for (let run = 0; run < 3; run += 1) comment = statusBody({ status: "s", lines: carriedLines({ lines: [], previous: comment, digest }), watermark, stable, digest, checked, behind: 2 });
-    expect(comment.match(/Every entry was/gu)).toHaveLength(1);
-    expect(comment).toContain("(2 pull requests merged since");
-    expect(readPushLines(comment)).toEqual([dropped]);
-  });
-
-  it("writes the push step's section after the agent's, even when the agent wrote one with the same line", () => {
-    const text = body(`## Needs you\n\n${dropped}\n\n## Needs you (push step)\n\n${dropped}\n`, [dropped]);
-    expect(text.match(/^## Needs you \(push step\)$/gmu)).toHaveLength(1);
-    expect(pushSection(text)).toBe(`\n## Needs you (push step)\n\n${NO_ENTRY_CHECK}\n${dropped}\n`);
-  });
-
-  it("shows a pre-seeded line hidden in <details>, and an unclosed <details>, as text that hides nothing", () => {
-    for (const status of [`<details>\n<summary>ok</summary>\n\n${dropped}\n</details>`, "<details>\n<summary>more</summary>\n\nstuff"]) {
-      const text = body(status, [dropped]);
-      expect(text).not.toMatch(/<(?!!-- release-prep-)/u);
-      expect(text).toContain("&lt;details>");
-      expect(pushSection(text)).toBe(`\n## Needs you (push step)\n\n${NO_ENTRY_CHECK}\n${dropped}\n`);
-    }
-  });
-
-  it("never mentions anyone from the agent's status", () => {
-    expect(body("thanks @someone and @neralabs/team")).not.toMatch(/@[A-Za-z0-9]/u);
-  });
-
-  it("says the hand-edit note once when the agent's status repeats it", () => {
-    expect(body(`${HAND_EDIT_NOTE}\n\nstatus`).split(HAND_EDIT_NOTE)).toHaveLength(2);
-  });
-
-  it("drops control characters other than tab, carriage return and newline", () => {
-    expect(body("a\u0000b\u0007c\td\r\ne\u001bf\u009bg")).toContain("abc\td\r\nefg\n\n## Needs you (push step)");
-  });
-
-  it("never takes a marker from the agent's status, and an HTML comment it leaves open hides nothing", () => {
-    const forged = `<!-- release-prep-through: ${"b".repeat(40)} -->\n<!-- release-prep-digest: ${"e".repeat(64)} -->\n<!-- release-prep-needs-you: WyJ4Il0 -->\n<!--`;
-    const text = body(forged, ["- line"]);
-    expect([readWatermark(text), readDigest(text), readPushLines(text)]).toEqual([watermark, digest, ["- line"]]);
-    expect(text.match(/<!--/gu)).toHaveLength(4);
-    expect(text).toContain("\n- line\n");
-  });
-
-  it("closes a code block the agent's status leaves open", () => {
-    expect(body("```\ncode\n", ["- line"]).match(/^```/gmu)).toHaveLength(2);
-  });
-
-  it("cuts a status longer than the limit and says so in its section, without keeping that line for the next run", () => {
-    const text = body(`## Summary\n\n${"word ".repeat(20).concat("\n").repeat(1000)}`, [dropped]);
-    expect(text.length).toBeLessThanOrEqual(60_000);
-    expect(text).toContain(`${dropped}\n- The status the agent wrote was longer than 60000 characters, so it was cut\n`);
-    expect(readPushLines(text)).toEqual([dropped]);
-  });
-
-  it("shows notes after the lines without keeping them for the next run", () => {
-    const text = statusBody({ status: "x", lines: [dropped], notes: ["- a note"], watermark, stable, digest });
-    expect(pushSection(text)).toBe(`\n## Needs you (push step)\n\n${NO_ENTRY_CHECK}\n${dropped}\n- a note\n`);
-    expect(readPushLines(text)).toEqual([dropped]);
-    expect(readPushLines(statusBody({ status: "x", lines: [], notes: ["- a note"], watermark, stable, digest }))).toEqual([]);
-  });
-
-  it("lists Needs you lines within a share of the limit, counting the rest", () => {
-    const lines = Array.from({ length: 1000 }, (_, index) => `- The agent's edit to \`src/${index}.ts\` was dropped: ${"r".repeat(100)}`);
-    const text = body("x", lines);
-    expect(text.length).toBeLessThanOrEqual(60_000);
-    expect(text).toMatch(/- \d+ more lines like these were left out\n/u);
-  });
-});
-
-describe("carriedLines", () => {
-  const [watermark, stable, digest] = ["a".repeat(40), "0.2.1", "d".repeat(64)];
-  const refused = "- The agent's edit to `src/x.ts` was dropped: why";
-  const previous = statusBody({ status: "status", lines: [refused], watermark, stable, digest });
-
-  it("carries the last push's lines forward while it pushes the same edit set, through a reproduce run", () => {
-    const carried = carriedLines({ lines: [], previous, digest });
-    expect(carried).toEqual([refused]);
-    const next = statusBody({ status: "reproduced", lines: carried, watermark: "b".repeat(40), stable, digest });
-    expect(next).toContain(`## Needs you (push step)\n\n${NO_ENTRY_CHECK}\n${refused}\n`);
-    expect(carriedLines({ lines: [refused, "- new"], previous: next, digest })).toEqual([refused, "- new"]);
-  });
-
-  it("keeps a carried line the same run after run, a mention in it included", () => {
-    const line = "- The agent's edit to `package.json` was dropped: not JSON: \"@x <y\"";
-    let comment = statusBody({ status: "s", lines: [line], watermark, stable, digest });
-    const first = readPushLines(comment);
-    for (let run = 0; run < 3; run += 1) comment = statusBody({ status: "s", lines: carriedLines({ lines: [line], previous: comment, digest }), watermark, stable, digest });
-    expect(readPushLines(comment)).toEqual(first);
-  });
-
-  it("drops them when the edit set changed, or with no status comment", () => {
-    expect(carriedLines({ lines: ["- new"], previous, digest: "e".repeat(64) })).toEqual(["- new"]);
-    expect(carriedLines({ lines: ["- new"], previous: null, digest })).toEqual(["- new"]);
-  });
-
-  it("reads a lines marker that is not a JSON array of strings as none, and makes what it reads inert", () => {
-    const marked = (value) => withPushLinesMark(previous, Buffer.from(value).toString("base64url"));
-    expect(carriedLines({ lines: [], previous: marked("{"), digest })).toEqual([]);
-    expect(carriedLines({ lines: [], previous: marked('{"a":1}'), digest })).toEqual([]);
-    expect(carriedLines({ lines: [], previous: marked('["- a\\n<!-- x @y", 3]'), digest })).toEqual(["- a &lt;!-- x @​y"]);
-  });
-});
-
-describe("foreignBody", () => {
-  const line = "- A commit by someone else is on top of the Release commit, so release prep pushed nothing; it runs again at the next rebuild";
-  const open = statusBody({ status: "## Checklist\n\n- [x] lead\n\n## Needs you (push step)\n\n- forged", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
-
-  it("adds the line to the push step's section of the open status comment, its markers as they were", () => {
-    const text = foreignBody(open, null);
-    expect(text).toContain(`\n\n## Needs you (push step)\n\n${NO_ENTRY_CHECK}\n${line}\n\n<!-- release-prep-through`);
-    expect([readWatermark(text), readStableMark(text), readDigest(text)]).toEqual(["a".repeat(40), "0.2.1", "d".repeat(64)]);
-    expect(foreignBody(text, null)).toBe(text);
-  });
-
-  it("carries the last merged Release pull request's markers into a new status comment", () => {
-    const merged = statusBody({ status: "old", lines: ["- old line"], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
-    const text = foreignBody(null, `old status\n\n${merged}`);
-    expect(text).toBe(`${HAND_EDIT_NOTE}\n\n## Needs you (push step)\n\n${line}\n\n<!-- release-prep-through: ${"a".repeat(40)} -->\n\n<!-- release-prep-stable: 0.2.1 -->\n\n<!-- release-prep-digest: ${"d".repeat(64)} -->`);
-    expect(foreignBody(null, null)).toBe(`${HAND_EDIT_NOTE}\n\n## Needs you (push step)\n\n${line}`);
-  });
-
-  it("names no count, and never says checked through this commit, in the open comment's entries line: the head moved since that line", () => {
-    const checked = "c".repeat(40);
-    const current = statusBody({ status: "old", lines: ["- kept"], watermark: checked, stable: "0.2.1", digest: "d".repeat(64), checked, behind: 0 });
-    for (const body of [foreignBody(current, null), needsFullBody(current, null)]) {
-      expect(body).not.toContain("Every entry was checked through this commit.");
-      expect(body).toContain(`## Needs you (push step)\n\n- Every entry was last checked through cccccccccc; run \`gh workflow run release-prep.yml -f entries=true\` before merging.\n- kept\n`);
-      expect([readEntriesMark(body), readWatermark(body), readPushLines(body)]).toEqual([checked, checked, ["- kept"]]);
-    }
-    const behind = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64), checked, behind: 4 });
-    expect(foreignBody(behind, null)).not.toContain("(4 pull requests");
-    const unmarked = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
-    expect(foreignBody(unmarked, null).match(/No run has checked every entry/gu)).toHaveLength(1);
-  });
-
-  it("carries, into a new comment, the number of the Release pull request the carried markers' edit set was made for, never the open one's", () => {
-    const merged = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64), pull: 1099 });
-    const unmarked = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
-    expect(readPullMark(foreignBody(null, merged, 1180))).toBe(1099);
-    expect(readPullMark(foreignBody(null, unmarked, 1099))).toBe(1099);
-    expect(readPullMark(needsFullBody(null, unmarked, 1099))).toBe(1099);
-    expect(readPullMark(foreignBody(null, null, 1099))).toBeNull();
-    // The open comment's markers stay as they were.
-    expect(readPullMark(foreignBody(unmarked, merged, 1099))).toBeNull();
-    expect(readPullMark(needsFullBody(merged, null, 1180))).toBe(1099);
-  });
-
-  it("carries the entries-checked marker as it was, into the open comment or a new one", () => {
-    const checked = "c".repeat(40);
-    const marked = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64), checked, behind: 0 });
-    expect(readEntriesMark(foreignBody(marked, null))).toBe(checked);
-    expect(readEntriesMark(foreignBody(null, marked))).toBe(checked);
-    expect(readEntriesMark(needsFullBody(null, marked))).toBe(checked);
-  });
-});
-
-describe("a run whose branch moved under it", () => {
-  const [h, r, m, n] = ["1", "2", "3", "6"].map((digit) => digit.repeat(40));
-  const status = "## Checklist\n\n- [x] lead\n";
-  const edits = [{ path: "docs/a.md", old: "two", new: "2" }, { lead: "L" }];
-  const moved = "- The branch moved during this run, so these edits are not on it yet; the next run puts them back.";
-  const older = statusBody({ status: "old", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
-  const body = (stored, previous = older) => keptRunBody({ stored, status, lines: [], previous, watermark: m, stable: "0.2.1", moved: true });
-  // The Release commit the push step reads now: its files, and the mode of each entry (a link, an executable, a
-  // directory); `typeAt` reads a link and an executable as blobs, as git does.
-  const pkg = JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"] });
-  const files = { "CHANGELOG.md": "# Changelog\n\n## 0.2.3 (2026-12-01)\n\n- An entry.\n", "docs/a.md": "one\ntwo\n", "docs/link.md": "../src/cli.ts", "docs/run.md": "x\n", "packs/p/package.json": pkg };
-  const modes = { "CHANGELOG.md": "100644", "docs/a.md": "100644", "docs/link.md": "120000", "docs/run.md": "100755", "packs/p/package.json": "100644", docs: "040000", packs: "040000", "packs/p": "040000" };
-  const tree = { read: reader(files), typeAt: (path) => (modes[path] === undefined ? null : modes[path] === "040000" ? "tree" : "blob"), modeAt: (path) => modes[path] ?? null };
-  const keep = (set) => movedEditSet({ text: JSON.stringify(set), ...tree });
-
-  it("keeps the agent's edit set as it came, a stale edit included, since a stale edit is no refusal", () => {
-    const stale = { path: "docs/a.md", old: "gone", new: "x" };
-    expect(keep([...edits, stale])).toEqual({ edits: [...edits, stale], lines: [] });
-  });
-
-  it("drops every edit the Release commit read now refuses as a push would, saying which, and keeps the rest in order", () => {
-    const refused = [
-      { path: "src/a.ts", old: "x", new: "y" },
-      { path: "docs/link.md", old: "../src", new: "../docs" },
-      { path: "docs/link.md", delete: true },
-      { path: "docs/run.md", old: "x", new: "y" },
-      { path: "docs/a.md/b.md", create: "x" },
-      { path: "packs/p/package.json", old: '"version":"1.0.0"', new: '"version":"2.0.0"' },
-    ];
-    const { edits: kept, lines } = keep([edits[0], ...refused, edits[1]]);
-    expect(kept).toEqual(edits);
-    expect(lines).toHaveLength(5);
-    for (const path of ["src/a.ts", "docs/link.md", "docs/run.md", "docs/a.md/b.md", "packs/p/package.json"]) expect(lines.some((line) => line.includes(`\`${path}\``))).toBe(true);
-    expect(lines.find((line) => line.includes("docs/link.md"))).toMatch(/mode 120000/u);
-    expect(lines.find((line) => line.includes("docs/run.md"))).toMatch(/mode 100755/u);
-  });
-
-  it("drops both paths when the set writes one as a file and another under it, as a push would", () => {
-    const both = [{ path: "docs/c.md", create: "c\n" }, { path: "docs/c.md/d.md", create: "d\n" }];
-    const { edits: kept, lines } = keep([edits[0], ...both, edits[1]]);
-    expect(kept).toEqual(edits);
-    expect(lines).toEqual([
-      "- The agent's edit to `docs/c.md` was dropped: `docs/c.md` is written as a file while the edit set also writes `docs/c.md/d.md` under it",
-      "- The agent's edit to `docs/c.md/d.md` was dropped: `docs/c.md/d.md` is under `docs/c.md`, which the edit set also writes as a file",
-    ]);
-  });
-
-  it("keeps a package.json change within its keywords and repository, and keeps none of a malformed set", () => {
-    const keywords = { path: "packs/p/package.json", old: '"keywords":["a"]', new: '"keywords":["a","b"]' };
-    expect(keep([keywords]).edits).toEqual([keywords]);
-    expect(keep([...edits, { path: "docs/b.md", old: "x" }])).toBeNull();
-    expect(movedEditSet({ text: "{", ...tree })).toBeNull();
-  });
-
-  it("advances the markers to the set it kept and the watermark it checked, and says the edits are not on the branch yet", () => {
-    const text = body(edits);
-    expect([readWatermark(text), readStableMark(text), readDigest(text)]).toEqual([m, "0.2.1", runDigest({ edits, status })]);
-    expect(text).toContain(`## Needs you (push step)\n\n${NO_ENTRY_CHECK}\n${moved}\n`);
-    // The note holds for this run only: the next run does not carry it.
-    expect(readPushLines(text)).toEqual([]);
-  });
-
-  it("is what the next run starts from: its plan reads the kept set by the digest and checks only what merged after", () => {
-    const text = body(edits);
-    const previous = previousRun({ edits: JSON.stringify(edits), status, digest: readDigest(text) });
-    expect(previous).toEqual({ edits, status });
-    const merged = [{ number: 1300, sha: n, title: "Docs", head: "ggiangi/c", files: ["docs/c.md"] }];
-    const next = { commits: { kind: "release", head: h, release: r, watermark: n }, since: readWatermark(text), lastStable: readStableMark(text), stable: "0.2.1", full: false, previous: previous.edits, previousDigest: readDigest(text), stale: [] };
-    expect(planRun({ ...next, merged })).toMatchObject({ kind: "incremental", since: m, prs: [1300] });
-    expect(planRun({ ...next, merged: [] })).toMatchObject({ kind: "reproduce", since: m });
-  });
-
-  it("says nothing of a moved branch when the run pushed, and carries the lines the last push kept", () => {
-    const refused = "- The agent's edit to `src/x.ts` was dropped: why";
-    const digest = runDigest({ edits, status });
-    const last = statusBody({ status, lines: [refused], watermark: m, stable: "0.2.1", digest });
-    const text = keptRunBody({ stored: edits, status, lines: [], previous: last, watermark: m, stable: "0.2.1", moved: false });
-    expect(text).not.toContain(moved);
-    expect(readPushLines(text)).toEqual([refused]);
-    expect(body(edits, last)).toContain(`${refused}\n${moved}\n`);
-  });
-});
-
 describe("a run that did not check every pull request", () => {
   const [h, r, m, n] = ["1", "2", "3", "6"].map((digit) => digit.repeat(40));
   const edits = [{ path: "docs/a.md", old: "two", new: "2" }];
@@ -1566,98 +1201,6 @@ describe("linkOnTheWay", () => {
   });
 });
 
-describe("pushStable", () => {
-  it("takes the stable version the agent job's plan read, when it is a version", () => {
-    const npm = () => {
-      throw new Error("npm");
-    };
-    expect(pushStable("0.2.1", npm)).toBe("0.2.1");
-    expect(pushStable("0.3.0-rc.1", npm)).toBe("0.3.0-rc.1");
-    for (const bad of ["", "0.2", "0.2.1 -->", "v0.2.1", "0.2.1-rc 1"]) expect(() => pushStable(bad, npm)).toThrow(/RELEASE_PREP_AGENT_STABLE/u);
-  });
-  it("reads npm only in a local run that sets none", () => expect(pushStable(undefined, () => "0.2.1")).toBe("0.2.1"));
-});
-
-describe("agentInputs", () => {
-  const names = ["RELEASE_PREP_AGENT_PULL", "RELEASE_PREP_AGENT_HEAD", "RELEASE_PREP_AGENT_STABLE", "RELEASE_PREP_AGENT_KIND", "RELEASE_PREP_AGENT_REASON", "RELEASE_PREP_AGENT_WATERMARK", "RELEASE_PREP_AGENT_ENTRIES_BEHIND", "RELEASE_PREP_AGENT_ENTRIES_COMPLETE", "RELEASE_PREP_AGENT_PRS_COMPLETE"];
-  const all = Object.fromEntries(names.map((name) => [name, ""]));
-
-  it("requires every one of the agent job's plan outputs on GitHub Actions", () => {
-    for (const name of names) {
-      const { [name]: _, ...rest } = all;
-      expect(() => agentInputs({ GITHUB_ACTIONS: "true", ...rest })).toThrow(new RegExp(name, "u"));
-    }
-    expect(agentInputs({ GITHUB_ACTIONS: "true", ...all })).toEqual({ pull: "", head: "", stable: "", kind: "", reason: "", watermark: "", entriesBehind: "", entriesComplete: "", prsComplete: "" });
-  });
-  it("leaves them unset in a local run", () => expect(agentInputs({})).toEqual({ pull: undefined, head: undefined, stable: undefined, kind: undefined, reason: undefined, watermark: undefined, entriesBehind: undefined, entriesComplete: undefined, prsComplete: undefined }));
-  it("takes the number of the Release pull request the plan ran on, or empty when it found none, and refuses any other", () => {
-    for (const pull of ["", "1099", "7"]) expect(agentInputs({ RELEASE_PREP_AGENT_PULL: pull }).pull).toBe(pull);
-    for (const pull of ["0", "01", "-1", "#1099", "1099 ", "1099\n::error::x", "1".repeat(10)]) expect(() => agentInputs({ RELEASE_PREP_AGENT_PULL: pull })).toThrow(/RELEASE_PREP_AGENT_PULL/u);
-  });
-  it("takes a count of pull requests behind that is a non-negative integer or empty, and refuses any other", () => {
-    for (const count of ["", "0", "7", "120"]) expect(agentInputs({ RELEASE_PREP_AGENT_ENTRIES_BEHIND: count }).entriesBehind).toBe(count);
-    for (const count of ["-1", "01", "1.5", "x", " 3", "3\n::error::x", "1".repeat(8)]) expect(() => agentInputs({ RELEASE_PREP_AGENT_ENTRIES_BEHIND: count })).toThrow(/RELEASE_PREP_AGENT_ENTRIES_BEHIND/u);
-  });
-  it("refuses a head that is not a full sha or empty, before a notice names it", () => {
-    expect(agentInputs({ RELEASE_PREP_AGENT_HEAD: "a".repeat(40) }).head).toBe("a".repeat(40));
-    for (const head of ["main", "a".repeat(39), `${"a".repeat(40)}\n::error::x`, "A".repeat(40)]) expect(() => agentInputs({ RELEASE_PREP_AGENT_HEAD: head })).toThrow(/RELEASE_PREP_AGENT_HEAD/u);
-  });
-});
-
-describe("agentRun", () => {
-  const checked = (kind, reason = "", asked = { full: kind === "full", entries: kind === "entries" }, entriesComplete = undefined) => agentRun({ kind, reason, entriesComplete }, asked);
-
-  it("takes each kind of run on a Release commit, the reason only for a full pass due", () => {
-    for (const kind of ["reproduce", "incremental", "full", "entries"]) expect(checked(kind)).toEqual({ kind, reason: "" });
-    expect(checked("needs-full", "no-previous")).toEqual({ kind: "needs-full", reason: "no-previous" });
-    expect(checked("needs-full", "no-watermark")).toEqual({ kind: "needs-full", reason: "no-watermark" });
-  });
-
-  it("refuses a kind that is not one of a run on a Release commit", () => {
-    for (const kind of ["foreign", "skip", "", "Full", "full ", "deferred"]) expect(() => checked(kind)).toThrow(/RELEASE_PREP_AGENT_KIND/u);
-  });
-
-  it("refuses a reason other than no-previous or no-watermark for a full pass due, and any reason on a run that pushes", () => {
-    for (const reason of ["", "stable-moved", "no-previous ", "no-watermark\n::error::x"]) expect(() => checked("needs-full", reason)).toThrow(/RELEASE_PREP_AGENT_REASON/u);
-    for (const reason of ["no-previous", "no-watermark"]) expect(() => checked("incremental", reason)).toThrow(/RELEASE_PREP_AGENT_REASON/u);
-  });
-
-  it("on a full pass or an entries run, requires the export step to say whether every entry was checked, when it says anything", () => {
-    for (const kind of ["full", "entries"]) {
-      for (const entriesComplete of ["true", "false", undefined]) expect(checked(kind, "", undefined, entriesComplete)).toEqual({ kind, reason: "" });
-      for (const entriesComplete of ["", "yes", "True"]) expect(() => checked(kind, "", undefined, entriesComplete)).toThrow(/RELEASE_PREP_AGENT_ENTRIES_COMPLETE/u);
-    }
-    for (const entriesComplete of ["", "false"]) expect(checked("incremental", "", undefined, entriesComplete)).toEqual({ kind: "incremental", reason: "" });
-    expect(() => checked("incremental", "", undefined, "maybe")).toThrow(/RELEASE_PREP_AGENT_ENTRIES_COMPLETE/u);
-  });
-
-  it("on a model run, requires the export step to say whether every pull request was checked; on any other, that it says nothing", () => {
-    const run = (kind, prsComplete, reason = "") => agentRun({ kind, reason, prsComplete }, { full: kind === "full", entries: kind === "entries" });
-    for (const kind of ["incremental", "entries", "full"]) {
-      for (const prsComplete of ["true", "false", undefined]) expect(run(kind, prsComplete)).toEqual({ kind, reason: "" });
-      for (const prsComplete of ["", "yes", "True", "false\n::error::x"]) expect(() => run(kind, prsComplete)).toThrow(/RELEASE_PREP_AGENT_PRS_COMPLETE/u);
-    }
-    expect(run("reproduce", "")).toEqual({ kind: "reproduce", reason: "" });
-    expect(run("needs-full", "", "no-previous")).toEqual({ kind: "needs-full", reason: "no-previous" });
-    for (const prsComplete of ["true", "false"]) {
-      expect(() => run("reproduce", prsComplete)).toThrow(/RELEASE_PREP_AGENT_PRS_COMPLETE/u);
-      expect(() => run("needs-full", prsComplete, "no-previous")).toThrow(/RELEASE_PREP_AGENT_PRS_COMPLETE/u);
-    }
-  });
-
-  it("pushes as a model run does in a local run that sets no kind", () => {
-    expect(agentRun({ kind: undefined, reason: undefined }, { full: false, entries: false })).toEqual({ kind: undefined, reason: "" });
-  });
-
-  it("refuses a run that checks every entry unless the dispatch asked for it: its kind would advance the entries-checked marker", () => {
-    const none = { full: false, entries: false };
-    for (const kind of ["full", "entries"]) expect(() => checked(kind, "", none)).toThrow(/RELEASE_PREP_AGENT_KIND/u);
-    expect(() => checked("entries", "", { full: true, entries: true })).toThrow(/RELEASE_PREP_AGENT_KIND/u);
-    expect(checked("full", "", { full: true, entries: true })).toEqual({ kind: "full", reason: "" });
-    for (const kind of ["reproduce", "incremental"]) expect(checked(kind, "", { full: false, entries: true })).toEqual({ kind, reason: "" });
-  });
-});
-
 describe("recordedWatermark", () => {
   const [previous, watermark, off] = ["a", "b", "c"].map((digit) => digit.repeat(40));
   // `previous` is on the way to `watermark`; `off` is on no one's way.
@@ -1680,107 +1223,6 @@ describe("recordedWatermark", () => {
   });
 });
 
-describe("askedPasses", () => {
-  it("reads the dispatch's full and entries inputs, only true counting", () => {
-    expect(askedPasses({ RELEASE_PREP_FULL: "true", RELEASE_PREP_ENTRIES: "false" })).toEqual({ full: true, entries: false });
-    expect(askedPasses({ RELEASE_PREP_FULL: "", RELEASE_PREP_ENTRIES: "true" })).toEqual({ full: false, entries: true });
-    expect(askedPasses({})).toEqual({ full: false, entries: false });
-  });
-  it("requires both on GitHub Actions, where a rebuild sets them empty", () => {
-    expect(() => askedPasses({ GITHUB_ACTIONS: "true", RELEASE_PREP_FULL: "" })).toThrow(/RELEASE_PREP_ENTRIES/u);
-    expect(() => askedPasses({ GITHUB_ACTIONS: "true", RELEASE_PREP_ENTRIES: "" })).toThrow(/RELEASE_PREP_FULL/u);
-    expect(askedPasses({ GITHUB_ACTIONS: "true", RELEASE_PREP_FULL: "", RELEASE_PREP_ENTRIES: "" })).toEqual({ full: false, entries: false });
-  });
-});
-
-describe("sameWatermark", () => {
-  const m = "3".repeat(40);
-  it("takes the watermark the push step read, or none in a local run", () => {
-    expect(() => sameWatermark(m, m)).not.toThrow();
-    expect(() => sameWatermark(undefined, m)).not.toThrow();
-  });
-  it("refuses any other", () => {
-    for (const watermark of ["", "5".repeat(40), m.slice(0, 10)]) expect(() => sameWatermark(watermark, m)).toThrow(/RELEASE_PREP_AGENT_WATERMARK/u);
-  });
-});
-
-describe("keptWatermark", () => {
-  // History on main: p (previous marker) -> a (the agent's) -> c (the Release commit's parent now); o is off it.
-  const [p, a, c, o] = ["1", "2", "3", "4"].map((digit) => digit.repeat(40));
-  const order = [p, a, c];
-  /** Whether `x` is `y` or before it on main; it is only ever asked about full shas. */
-  const isAncestor = (x, y) => {
-    for (const sha of [x, y]) if (!/^[0-9a-f]{40}$/u.test(sha)) throw new Error(`asked about ${sha}`);
-    return order.includes(x) && order.includes(y) && order.indexOf(x) <= order.indexOf(y);
-  };
-  const kept = (watermark, previous = p, current = c) => keptWatermark({ watermark, current, previous, isAncestor });
-
-  it("records the agent's watermark when it is on the way to the Release commit's parent and not behind the recorded one", () => {
-    expect(kept(a)).toEqual({ watermark: a });
-    expect(kept(c)).toEqual({ watermark: c });
-    expect(kept(p)).toEqual({ watermark: p });
-    expect(kept(a, null)).toEqual({ watermark: a });
-  });
-
-  it("records the recorded watermark, at or behind the agent's, when the agent's is past the Release commit's parent", () => {
-    expect(kept(c, p, a)).toEqual({ watermark: p });
-    expect(kept(c, a, a)).toEqual({ watermark: a });
-  });
-
-  it("keeps nothing when the agent's watermark is behind the recorded one: an old run's set would be recorded as checked through a later commit", () => {
-    expect(kept(p, a)).toEqual({ none: expect.stringMatching(/behind the one the status comment records/u) });
-    expect(kept(a, c)).toEqual({ none: expect.stringMatching(/behind the one the status comment records/u) });
-  });
-
-  it("keeps nothing when the agent's watermark is off main or not a full sha, or past the Release commit's parent with none recorded", () => {
-    expect(kept(o)).toEqual({ none: expect.stringMatching(/not on the way/u) });
-    for (const watermark of ["", "main", a.slice(0, 10), `--output=${a}`, "A".repeat(40), undefined]) expect(kept(watermark)).toEqual({ none: expect.stringMatching(/not a commit/u) });
-    expect(kept(o, null)).toEqual({ none: expect.stringMatching(/not on the way/u) });
-    expect(kept(c, null, a)).toEqual({ none: expect.stringMatching(/past the Release commit's parent and none is recorded/u) });
-  });
-});
-
-describe("needsFullBody", () => {
-  const due = "- A full pass is due (no stored edit set matches this comment), so release prep pushed nothing. Run `gh workflow run release-prep.yml -f full=true`.";
-  const noWatermark = "- A full pass is due (this comment records no commit on `main` the last run checked through that is on the way to this Release commit), so release prep pushed nothing. Run `gh workflow run release-prep.yml -f full=true`.";
-
-  it("says why the full pass is due as the plan step found it: no stored edit set, or no usable watermark", () => {
-    expect(needsFullBody(null, null, null, "no-previous")).toBe(`${HAND_EDIT_NOTE}\n\n## Needs you (push step)\n\n${due}`);
-    expect(needsFullBody(null, null, null, "no-watermark")).toBe(`${HAND_EDIT_NOTE}\n\n## Needs you (push step)\n\n${noWatermark}`);
-  });
-  const marked = statusBody({ status: "## Checklist\n\n- [x] lead\n", lines: [], watermark: "a".repeat(40), stable: "0.2.1", digest: "d".repeat(64) });
-
-  it("adds why and the command to the push step's section of the open status comment, its markers as they were", () => {
-    const text = needsFullBody(marked, null);
-    expect(text).toContain(`\n\n## Needs you (push step)\n\n${NO_ENTRY_CHECK}\n${due}\n\n<!-- release-prep-through`);
-    expect([readWatermark(text), readStableMark(text), readDigest(text)]).toEqual(["a".repeat(40), "0.2.1", "d".repeat(64)]);
-    expect(needsFullBody(text, null)).toBe(text);
-  });
-
-  it("with none open, writes a new one with the last merged Release pull request's markers, or none, that the next run finds and edits", () => {
-    expect(readWatermark(needsFullBody(null, marked))).toBe("a".repeat(40));
-    const text = needsFullBody(null, null);
-    expect(text).toBe(`${HAND_EDIT_NOTE}\n\n## Needs you (push step)\n\n${due}`);
-    expect(statusComment([{ id: 7, author: RELEASE_BOT, body: text, createdAt: "2026-12-01T00:00:00Z" }], RELEASE_BOT)?.id).toBe(7);
-    expect(needsFullBody(text, null)).toBe(text);
-  });
-});
-
-describe("checkDueReason", () => {
-  const [since, watermark, off] = ["1", "2", "3"].map((digit) => digit.repeat(40));
-  const isAncestor = (x, y) => x === y || (x === since && y === watermark);
-  const check = (reason, recorded) => checkDueReason(reason, { since: recorded, watermark, isAncestor });
-
-  it("takes no-watermark only when the status comment the push step reads records no watermark on the way to the Release commit's parent", () => {
-    for (const recorded of [null, off]) expect(() => check("no-watermark", recorded)).not.toThrow();
-    expect(() => check("no-watermark", since)).toThrow(/RELEASE_PREP_AGENT_REASON/u);
-  });
-
-  it("takes no-previous whatever the watermark: the push step reads no stored edit set to check it against", () => {
-    for (const recorded of [null, off, since]) expect(() => check("no-previous", recorded)).not.toThrow();
-  });
-});
-
 describe("across a merge of the Release pull request", () => {
   // Release pull request A (#1099) merged with its agent's edits; B (#1180) opened after, its Release commit built on
   // the main that holds them. The newest kept edit set is A's last, whose digest A's status comment names.
@@ -1789,16 +1231,15 @@ describe("across a merge of the Release pull request", () => {
   const agentA = "# Changelog\n\n## 0.2.3 (2026-12-01)\n\nLead for 0.2.3.\n\n### Added\n\n- alpha\n- gamma added by agent\n- beta\n\n## 0.2.2 (2026-11-25)\n\nOld.\n\n- x\n";
   const [doc, docA] = ["# Doc\n\nIntro.\n\nSection one.\n", "# Doc\n\nIntro.\n\nNew paragraph the agent added.\n\nSection one.\n"];
   const editsA = deriveEdits(reader({ "CHANGELOG.md": releaseA, "docs/a.md": doc }), reader({ "CHANGELOG.md": agentA, "docs/a.md": docA }), ["CHANGELOG.md", "docs/a.md"]);
-  const statusA = "## Checklist status\n\n- A's\n";
+  const statusA = statusText("## Checklist status\n\n- A's\n");
   const checked = "c".repeat(40);
-  const commentA = keptRunBody({ stored: editsA, status: statusA, lines: [], previous: null, watermark: wA, stable: "0.2.1", moved: false, checked, pull: 1099 });
+  /** The status comment Reviewer's push job writes: the header, the text, the state as markers (none for ""), then the digest. */
+  const reviewerComment = (text, state, digest = null) =>
+    [STATUS_HEADER, text, ...Object.entries(state).filter(([, value]) => value !== "").map(([name, value]) => `<!-- release-prep-${name}: ${value} -->`), ...(digest === null ? [] : [`<!-- release-prep-digest: ${digest} -->`])].join("\n");
+  const stateA = { through: wA, stable: "0.2.1", "entries-checked": checked, pr: "1099" };
+  const commentA = reviewerComment(statusA, stateA, runDigest({ edits: editsA, status: statusA }));
   const treeB = { "CHANGELOG.md": agentA.replace("## 0.2.3", "## 0.2.4 (2026-12-05)\n\n### Fixed\n\n- delta\n\n## 0.2.3"), "docs/a.md": docA };
   const startB = (body, bodyPull) => runStart({ body, bodyPull, openPull: 1180, edits: JSON.stringify(editsA), status: statusA, full: false });
-
-  it("records the Release pull request each kept set was made for, a moved run's included", () => {
-    expect(readPullMark(commentA)).toBe(1099);
-    expect(readPullMark(keptRunBody({ stored: [], status: statusA, lines: [], previous: null, watermark: wA, stable: "0.2.1", moved: true, pull: 1180 }))).toBe(1180);
-  });
 
   it("starts B's first run from an empty edit set, so A's edits already on main are not made again, keeping the watermark, the stable mark and the entries check", () => {
     expect(startB(commentA, 1099)).toEqual({ previous: [], status: null, fresh: true });
@@ -1812,170 +1253,21 @@ describe("across a merge of the Release pull request", () => {
   });
 
   it("keeps that fresh start through a foreign or needs-full run on B, whose new comment carries A's markers under A's number", () => {
-    const legacyA = keptRunBody({ stored: editsA, status: statusA, lines: [], previous: null, watermark: wA, stable: "0.2.1", moved: false });
-    for (const body of [foreignBody(null, commentA, 1099), needsFullBody(null, commentA, 1099), foreignBody(null, legacyA, 1099)]) {
-      expect([readPullMark(body), readDigest(body), readWatermark(body)]).toEqual([1099, readDigest(commentA), wA]);
-      expect(startB(body, 1180)).toEqual({ previous: [], status: null, fresh: true });
+    const legacyA = withStableMark(withWatermark(`${STATUS_HEADER}\n${statusA}`, wA), "0.2.1");
+    for (const [kind, reason, body] of [["foreign", "", commentA], ["needs-full", "no-previous", commentA], ["foreign", "", legacyA]]) {
+      const { run, note, state } = taskPlan({ kind, reason, previousBody: body, bodyPull: 1099 });
+      expect([run, state.pr, state.through]).toEqual(["none", "1099", wA]);
+      // B has no comment of its own yet, so Reviewer's new one holds no digest.
+      expect(startB(reviewerComment(note, state), 1180)).toEqual({ previous: [], status: null, fresh: true });
     }
   });
 
   it("starts B's later runs from B's own kept set", () => {
     const editsB = [{ lead: "0.2.4 fixes delta.", was: "" }];
-    const statusB = "## Checklist status\n\n- B's\n";
-    const commentB = keptRunBody({ stored: editsB, status: statusB, lines: [], previous: foreignBody(null, commentA, 1099), watermark: wB, stable: "0.2.1", moved: false, pull: 1180 });
+    const statusB = statusText("## Checklist status\n\n- B's\n");
+    const commentB = reviewerComment(statusB, { through: wB, stable: "0.2.1", "entries-checked": "", pr: "1180" }, runDigest({ edits: editsB, status: statusB }));
     expect(runStart({ body: commentB, bodyPull: 1180, openPull: 1180, edits: JSON.stringify(editsB), status: statusB, full: false })).toEqual({ previous: editsB, status: statusB, fresh: false });
     expect(applyEdits(reader(treeB), editsB).files.get("CHANGELOG.md")).toContain("## 0.2.4 (2026-12-05)\n\n0.2.4 fixes delta.\n\n### Fixed");
-  });
-});
-
-describe("unchangedPush", () => {
-  const [head, release] = ["a".repeat(40), "b".repeat(40)];
-  const same = { head, release, headTree: "t", headSubject: "Release prep through 0123456789", tree: "t", subject: "Release prep through 0123456789" };
-  it("is true when the head is already the agent's commit this run would write", () => expect(unchangedPush(same)).toBe(true));
-  it("is false on a bare Release commit, another tree or another subject", () => {
-    expect(unchangedPush({ ...same, head: release })).toBe(false);
-    expect(unchangedPush({ ...same, tree: "u" })).toBe(false);
-    expect(unchangedPush({ ...same, subject: "Release prep through 9876543210" })).toBe(false);
-  });
-});
-
-describe("push", () => {
-  it("pushes only the Release branch, with a lease on the head it read", () => {
-    expect(PUSH_REFSPEC).toBe("HEAD:refs/heads/changeset-release/main");
-    expect(leaseFlag("a".repeat(40))).toBe(`--force-with-lease=changeset-release/main:${"a".repeat(40)}`);
-    expect(() => leaseFlag("")).toThrow(/head/u);
-    expect(() => leaseFlag("main")).toThrow(/head/u);
-  });
-
-  it("never force-pushes without a lease on an explicit head, nor with a + refspec", () => {
-    const source = pushSource();
-    expect(source.match(/--force[^\s"'`]*/gu)).toEqual(["--force-with-lease=${RELEASE_BRANCH}:${head}"]);
-    expect(source).not.toMatch(/\+HEAD|\+refs\//u);
-  });
-
-  it("never commits or pushes on a run whose head moved: it only keeps the edit set and writes the comment", () => {
-    const source = pushSource();
-    const moved = source.slice(source.indexOf("function movedKeep("), source.indexOf("function main("));
-    expect(moved).toContain("keepRun(");
-    expect(moved).not.toMatch(/\b(?:push|commit|pushEditSet|pushUnlessUnchanged|stagedEdits)\(/u);
-  });
-
-  it("after a failed lease, keeps the set against the head the remote that refused the push names, never GitHub's record", () => {
-    const source = pushSource();
-    const pushed = source.slice(source.indexOf("function pushEditSet("), source.indexOf("function leaseFailedRun("));
-    expect(pushed).toContain("if (!pushUnlessUnchanged(commits, subject)) return false;");
-    const failed = source.slice(source.indexOf("function leaseFailedRun("), source.indexOf("function foreignRun("));
-    expect(failed).toContain("movedHeadAfterLease(remoteHeadLine(), commits.head)");
-    expect(failed).not.toContain("openReleasePull(");
-  });
-
-  it("fetches main from the remote, with hardened git, before it reads a moved head's commits, which may be built on a newer main than the checkout", () => {
-    const source = pushSource();
-    const moved = source.slice(source.indexOf("function movedKeep("), source.indexOf("function movedRun("));
-    expect(moved.indexOf("fetchMain();")).toBeGreaterThan(-1);
-    expect(moved.indexOf("fetchMain();")).toBeLessThan(moved.indexOf("headCommits("));
-    const fetch = source.slice(source.indexOf("function fetchMain("), source.indexOf("function remoteHeadLine("));
-    expect(fetch).toContain('gitExec(["fetch", "--quiet", "--no-tags", remote(), "refs/heads/main:refs/remotes/origin/main"]);');
-    // Its error leaves out the remote, which may be a URL with the token in it.
-    expect(fetch).toContain("throw new Error(`git fetch of main failed with exit code ${error.status}`);");
-  });
-
-  it("has the plan step judge a comment's edit set by the pull request the comment sits on and the open one, in that order", () => {
-    const plan = readFileSync(join(here, "../../scripts/release/prep/plan.mjs"), "utf8");
-    expect(plan).toContain("const { markers, markersPull } = statusComments(gh, pull);");
-    expect(plan).toContain("runStart({ body: markers?.body ?? null, bodyPull: markersPull, openPull: pull.number,");
-    const pulls = readFileSync(join(here, "../../scripts/release/prep/release-pull.mjs"), "utf8");
-    expect(pulls).toContain("if (open !== null) return { open, markers: open, markersPull: pull.number };");
-    expect(pulls).toContain("return { open: null, markers, markersPull: markers === null ? null : merged.number };");
-  });
-
-  it("keeps nothing and writes no comment, on the moved path and the head path alike, when the plan ran on another Release pull request", () => {
-    const source = pushSource();
-    const main = source.slice(source.indexOf("function main("), source.indexOf("function headRun("));
-    expect(main).toContain("const refusal = plannedPullRefusal(agent.pull, pull.number);");
-    expect(main).toContain("if (refusal !== null) return notice(refusal);");
-    expect(main.indexOf("if (refusal !== null) return notice(refusal);")).toBeLessThan(main.indexOf("statusComments("));
-    expect(main.indexOf("if (refusal !== null) return notice(refusal);")).toBeLessThan(main.indexOf("movedRun("));
-  });
-
-  it("marks every status comment it writes with the Release pull request its set was made for: the open one's on a kept set, the carried one's on an unpushed one", () => {
-    const source = pushSource();
-    expect(source).toContain("keptRunBody({ ...comment, stored, previous: comments.open?.body ?? null, pull: pull.number })");
-    expect(source).toContain("foreignBody(comments.open?.body ?? null, comments.markers?.body ?? null, comments.markersPull)");
-    expect(source).toContain("needsFullBody(comments.open?.body ?? null, comments.markers?.body ?? null, comments.markersPull, reason)");
-    expect(source.match(/keptRunBody\(/gu)).toHaveLength(2);
-  });
-
-  it("reads the entries-checked marker from the comment the run reads its markers from, a merged Release pull request's included", () => {
-    const source = pushSource();
-    const check = source.slice(source.indexOf("function entriesCheck("), source.indexOf("function keepRun("));
-    expect(check).toContain("previous: comments.markers?.body ?? null");
-  });
-
-  it("never counts the pull requests behind itself: it shows the plan step's count, so no read can stop a push", () => {
-    const source = pushSource();
-    expect(source).not.toContain("mergedSince");
-    expect(source).not.toMatch(/"pr", "view"/u);
-  });
-
-  it("runs every git command with hooks and the file-system monitor off", () => {
-    const source = pushSource();
-    expect(source.match(/execFileSync\("git"/gu)).toEqual(['execFileSync("git"']);
-    expect(source).toContain('execFileSync("git", [...GIT_HARDENING, ...args]');
-    expect(source).toContain('const GIT_HARDENING = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];');
-  });
-});
-
-describe("plannedPullRefusal", () => {
-  it("refuses a run whose plan ran on another Release pull request than the open one: its edits never reached that one and do not apply to this one", () => {
-    // probe3: the run planned on #1099, which merged during the agent job; #1180 is open now.
-    expect(plannedPullRefusal("1099", 1180)).toBe("release prep: this run planned on #1099, which has since merged or closed, so its edits do not apply to #1180; nothing was pushed or kept, and #1180's own run checks it");
-    expect(plannedPullRefusal("", 1180)).toBe("release prep: this run planned on no Release pull request, so its edits do not apply to #1180; nothing was pushed or kept, and #1180's own run checks it");
-  });
-
-  it("goes on when the plan ran on the open Release pull request, a moved head included, or in a local run that names none", () => {
-    expect(plannedPullRefusal("1180", 1180)).toBeNull();
-    expect(plannedPullRefusal(undefined, 1180)).toBeNull();
-  });
-});
-
-describe("movedHeadAfterLease", () => {
-  const [leased, moved] = ["a".repeat(40), "b".repeat(40)];
-  const line = (sha) => `${sha}\trefs/heads/changeset-release/main\n`;
-  it("is the head the remote names when it is another full sha than the leased one", () => {
-    expect(movedHeadAfterLease(line(moved), leased)).toBe(moved);
-    expect(movedHeadAfterLease(`${"c".repeat(40)}\trefs/heads/other\n${line(moved)}`, leased)).toBe(moved);
-  });
-  it("is none with no evidence of a move: the leased head, no branch, or no full sha", () => {
-    expect(movedHeadAfterLease(line(leased), leased)).toBeNull();
-    expect(movedHeadAfterLease("", leased)).toBeNull();
-    expect(movedHeadAfterLease(`${"c".repeat(40)}\trefs/heads/changeset-release/main-x\n`, leased)).toBeNull();
-    for (const sha of ["main", "b".repeat(39), "B".repeat(40), `--upload-pack=${moved}`]) expect(movedHeadAfterLease(line(sha), leased)).toBeNull();
-  });
-});
-
-describe("movedSinceAgent", () => {
-  const [head, other] = ["a".repeat(40), "b".repeat(40)];
-  it("is stale when the head the push step reads is not the one the agent job's plan read", () => {
-    expect(movedSinceAgent(other, head)).toBe(true);
-    expect(movedSinceAgent("", head)).toBe(true);
-  });
-  it("goes on when the heads are the same, or in a local run that sets no agent head", () => {
-    expect(movedSinceAgent(head, head)).toBe(false);
-    expect(movedSinceAgent(undefined, head)).toBe(false);
-  });
-});
-
-describe("leaseRejected", () => {
-  it("is true when the branch moved on the remote since the push step read it", () => {
-    expect(leaseRejected(" ! [rejected]        HEAD -> changeset-release/main (stale info)\nerror: failed to push")).toBe(true);
-    expect(leaseRejected(" ! [rejected]        HEAD -> changeset-release/main (fetch first)")).toBe(true);
-    expect(leaseRejected(" ! [rejected]        HEAD -> changeset-release/main (non-fast-forward)")).toBe(true);
-    expect(leaseRejected(" ! [remote rejected] HEAD -> changeset-release/main (cannot lock ref 'refs/heads/changeset-release/main': is at 1 but expected 2)")).toBe(true);
-  });
-  it("is false when the remote refused the push for another reason", () => {
-    expect(leaseRejected(" ! [remote rejected] HEAD -> changeset-release/main (protected branch hook declined)")).toBe(false);
-    expect(leaseRejected("fatal: could not read from remote repository")).toBe(false);
   });
 });
 

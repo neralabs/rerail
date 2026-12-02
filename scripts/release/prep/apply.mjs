@@ -74,7 +74,7 @@ export function applySet({ text, read, typeAt, task = releasePrepTask() }) {
 
 /**
  * The first of `paths` (resolved) outside the run's folder `out`, or undefined; with no `out`, none is. Resolved as
- * POSIX paths, as the tool guard judges the same arguments: apply.mjs runs on the Linux runner.
+ * POSIX paths, as Reviewer's task guard judges the same arguments: apply.mjs runs on the Linux runner.
  */
 export const outsideRunFolder = (paths, out) => (out === undefined || out === "" ? undefined : paths.find((path) => !within(posix.resolve(path), posix.resolve(out))));
 

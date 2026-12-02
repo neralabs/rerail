@@ -1,7 +1,7 @@
 // The rules the release-prep run decides by (docs/release.md, "Release pull request"): which commits on the Release
-// pull request are the Release commit and the agent's commit, the markers in the status comment the app's bot keeps on
-// it, the merged pull requests a run checks, what kind of run it is, and the paths and package.json keys the agent may
-// edit, as the task file (.github/release-prep.md, task-file.mjs) gives them. Pure: the plan step and the applier
+// pull request are the Release commit and the agent's commit, the markers in the status comment Reviewer's bot keeps
+// on it, the merged pull requests a run checks, what kind of run it is, and the paths and package.json keys the agent
+// may edit, as the task file (.github/release-prep.md, task-file.mjs) gives them. Pure: the plan step and the applier
 // decide with them before acting; Reviewer's push job applies the same task file again.
 import { shipsWithCore } from "../core-paths.mjs";
 import { applyEdits, editPath } from "./edits.mjs";
@@ -22,7 +22,7 @@ export const PREP_BOT = "neralabs-reviewer[bot]";
 /** The status comment's first line as Reviewer's task workflow writes it: the task file's `comment.marker` as a header. */
 export const STATUS_HEADER = "<!-- release-prep -->";
 
-/** The status comment's first line (docs/release.md, "Release pull request"). */
+/** The first line of a run's status text (status.md, state.mjs statusText), right under the comment's header (docs/release.md, "Release pull request"). */
 export const HAND_EDIT_NOTE = "Edits made by hand on this pull request are replaced at the next rebuild; make lasting changes through a pull request to `main`.";
 
 /** The subject of the Release commit release-pr.yml writes. */
@@ -95,13 +95,6 @@ export const readPullMark = (body) => {
 /** `body` with its pull request marker set to `number`. */
 export const withPullMark = (body, number) => PULL.write(body, String(number));
 
-const PUSH_LINES = marker("needs-you", "[A-Za-z0-9_-]+");
-
-/** The push step's "Needs you" lines the status comment keeps, as written (base64url JSON, push.mjs reads it), or null with none. */
-export const readPushLinesMark = PUSH_LINES.read;
-/** `body` with its push-lines marker set to `encoded`. */
-export const withPushLinesMark = PUSH_LINES.write;
-
 /**
  * Whether `body` is a status comment's: its first line is the header Reviewer's task workflow writes, it holds a
  * watermark marker, or it opens with the hand-edit note (a run that pushed nothing, with no markers to carry).
@@ -132,8 +125,9 @@ export function commitLine(line) {
 }
 
 /**
- * Whether `commit` is `bot`'s own, written and committed: release-pr.yml and the push step both commit as the bot. A
- * bot commit someone amended keeps the bot as its author but not as its committer, so it is someone else's.
+ * Whether `commit` is `bot`'s own, written and committed: release-pr.yml commits as neralabs-ci's bot, and Reviewer's
+ * push job as its own. A bot commit someone amended keeps the bot as its author but not as its committer, so it is
+ * someone else's.
  */
 const byBot = (commit, bot) => commit.author === bot && commit.committer === bot;
 
@@ -154,12 +148,12 @@ function releaseOf(head, parent, releaseBot, prepBot) {
 /**
  * Which commits the Release pull request's head is, from `git log --first-parent -2 --format=COMMITS_FORMAT <head>`:
  * `{ kind: "release", head, release, watermark }` when the head is `releaseBot`'s Release commit, or `prepBot`'s agent
- * commit right on top of it (then `release` is the head's parent), each written and committed by its bot (`prepBot`
- * is `releaseBot` unless named: the merge guard reads one bot until it moves to Reviewer's); the watermark is the
+ * commit right on top of it (then `release` is the head's parent), each written and committed by its bot; the
+ * watermark is the
  * Release commit's parent, main's tip when release-pr.yml rebuilt the branch. Anything else on top, a person's commit
  * or a bot commit a person amended included, is `{ kind: "foreign", head }`.
  */
-export function releaseCommits(log, releaseBot, prepBot = releaseBot) {
+export function releaseCommits(log, releaseBot, prepBot) {
   const [head, parent] = log.split("\n").filter((line) => line !== "").map(commitLine);
   if (head === undefined) throw new Error("the Release pull request's head is not in git log's output");
   const release = releaseOf(head, parent, releaseBot, prepBot);

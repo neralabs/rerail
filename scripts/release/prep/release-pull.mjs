@@ -1,10 +1,10 @@
-// The Release pull request as the plan and push steps of a release-prep run read it (docs/release.md, "Release pull
+// The Release pull request as the plan step of a release-prep run reads it (docs/release.md, "Release pull
 // request"): the open one on this repository's Release branch, the commits on its head, the status comment Reviewer's
-// bot keeps on it, and the stable core version. Each function takes the step's own runners, so the push step reads
-// with its hardened git: `git(args)` returns trimmed output, `gitOk(args)` whether git exits 0, `gh(args)` parsed JSON.
+// bot keeps on it, and the stable core version. Each function takes the step's own runners: `git(args)` returns
+// trimmed output, `gitOk(args)` whether git exits 0, `gh(args)` parsed JSON.
 import { COMMITS_FORMAT, mergedPullRequests, PREP_BOT, RELEASE_BOT, RELEASE_BRANCH, releaseCommits, statusComment } from "./rules.mjs";
 
-/* v8 ignore start: reads GitHub, npm and git, exercised by running plan.mjs and push.mjs against a throwaway repository. */
+/* v8 ignore start: reads GitHub, npm and git, exercised by running plan.mjs against a throwaway repository. */
 /** The first of `pulls` from this repository's own branch, or null: a fork's pull request is never the Release one. */
 const ownPull = (pulls) => pulls.find((pull) => !pull.isCrossRepository) ?? null;
 

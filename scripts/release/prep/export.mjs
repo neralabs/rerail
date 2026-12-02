@@ -134,7 +134,7 @@ export function holdsList(baseline, entries) {
  * for each check, item `entry <n>: <check>`; and no entry batch's file, the orchestrator's `-not-checked` included,
  * fails to read or holds a finding that an entry was not reached or not checked. With `total` 0 the plan step listed no
  * entry, so there is none to check: it holds when the list is empty too and no entry batch's file is unsettled. The
- * push step advances the entries-checked marker only when it holds, so anything less carries it.
+ * run advances the entries-checked marker only when it holds (runResult), so anything less carries it.
  */
 export function entriesComplete({ total, entries, baseline, findings }) {
   const numbers = Array.from({ length: total }, (_, index) => index + 1);
@@ -186,7 +186,7 @@ export function overlapBullets(text) {
  * (overlapBullets); and no PR batch's file, the orchestrator's `-not-checked` included, fails to read or holds a
  * finding that a pull request was not reached or something was not checked. With no pull request to check it holds,
  * whatever PR batch file the folder holds.
- * The push step records the run's watermark only when it holds, so a pull request left unchecked is checked again.
+ * The run records its watermark only when it holds (runResult), so a pull request left unchecked is checked again.
  */
 export function prsComplete({ prs, overlaps, findings }) {
   // Nothing to check is nothing left unchecked: a first full pass, with no watermark to keep, is never cut short.

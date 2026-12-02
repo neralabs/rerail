@@ -1,10 +1,11 @@
 // The Release pull request's merge guard (docs/release.md, "Release pull request"): CI's `lint` job runs this on the
-// pull request's head, so the required check `CI result` fails until the release-prep agent's commit sits on top of
-// the bot's Release commit, each written and committed by the bot. A person's commit, a bot commit a person amended, a
-// bare Release commit and a rebuilt branch all fail it alike.
+// pull request's head, so the required check `CI result` fails until release prep's commit, which Reviewer's task
+// workflow writes as neralabs-reviewer's bot, sits on top of the Release commit neralabs-ci's bot writes, each written
+// and committed by its bot. A person's commit, a bot commit a person amended, a bare Release commit and a rebuilt
+// branch all fail it alike.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { commitLine, COMMITS_FORMAT, RELEASE_BOT, releaseCommits } from "./rules.mjs";
+import { commitLine, COMMITS_FORMAT, PREP_BOT, RELEASE_BOT, releaseCommits } from "./rules.mjs";
 
 const NEXT_STEP = "Run the release-prep workflow (`gh workflow run release-prep.yml`), or wait for it after the rebuild.";
 
@@ -19,11 +20,11 @@ function describeHead(log) {
 
 /**
  * Why the Release pull request may not merge yet, from `git log -2 --format=COMMITS_FORMAT <head>`, or null when its
- * head is the bot's `Release prep through <sha>` commit directly on top of the bot's `Release` commit, both written and
- * committed by the bot.
+ * head is Reviewer's bot's `Release prep through <sha>` commit directly on top of neralabs-ci's bot's `Release` commit,
+ * each written and committed by its bot.
  */
 export function guardRefusal(log) {
-  const commits = releaseCommits(log, RELEASE_BOT);
+  const commits = releaseCommits(log, RELEASE_BOT, PREP_BOT);
   if (commits.kind === "release" && commits.head !== commits.release) return null;
   return `The Release pull request has no release-prep commit on top; its head is ${describeHead(log)}. ${NEXT_STEP}`;
 }

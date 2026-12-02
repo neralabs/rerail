@@ -2,7 +2,7 @@
 // step precomputes for it, the notes check it runs on its edits, the path rule apply.mjs keeps, and the guard every
 // tool call of the session passes first.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,7 +18,6 @@ import { readChangelogEntries, releaseChangelog } from "../../scripts/release/co
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
 import { changesetNotes, readChangesets } from "../../scripts/release/packs.mjs";
 import { copiesRefusals, LEAD_WORDS, leadWords, notesCheck, notesRefusals, publishedChanged } from "../../scripts/release/prep/notes-check.mjs";
-import { toolRefusal, within } from "../../scripts/release/prep/tool-guard.mjs";
 
 const LOG = ["@aaaaaaaaaa\tAdd a flag (#12)", "src/cli/a.ts", "docs/a.md", "", "@bbbbbbbbbb\tRelease (#11)", "package.json", "", "@cccccccccc\tTidy the tests (#10)", "test/a.test.ts", "", "@dddddddddd\tBump pack data", "packs/php/x.json", ""].join("\n");
 
@@ -413,139 +412,6 @@ describe("notesCheck", () => {
     expect(notesCheck({ diff: "", changelog: lead, changed: [], context7 })).toMatchObject({ ok: true, refusals: [] });
     expect(notesCheck({ diff: "", changelog: lead, changed: ["context7.json"], context7: null }).refusals).toEqual(["context7.json: is not a JSON object"]);
     expect(notesCheck({ diff: "", changelog: lead, changed: ["context7.json"], context7: JSON.stringify({ description: "Rerail checks code.", rules: ["Fine."] }) })).toMatchObject({ ok: true });
-  });
-});
-
-describe("toolRefusal", () => {
-  const roots = { workspace: "/w/repo", out: "/t/out", stable: "/t/stable", trusted: "/t/trusted" };
-  const refusal = (tool, input) => toolRefusal({ tool, input, roots, real: (path) => path });
-  const bash = (command) => refusal("Bash", { command });
-  const sha = "a".repeat(40);
-
-  it("lets through exactly the three scripts, from the trusted copy, with plain arguments", () => {
-    expect(bash("node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/pr-12.json /t/out/undo/pr-12.json")).toBeNull();
-    expect(bash("node /t/trusted/scripts/release/prep/apply.mjs /t/out/undo/pr-12.json")).toBeNull();
-    expect(bash(`node /t/trusted/scripts/release/prep/notes-check.mjs ${sha} /t/out`)).toBeNull();
-    expect(bash(`node /t/trusted/scripts/release/core-changelog-check.mjs ${sha} /w/repo`)).toBeNull();
-  });
-
-  it("refuses every other command, a script from the work tree, and arguments that leave the run's folder or carry shell syntax", () => {
-    for (const command of [
-      "echo $AWS_BEARER_TOKEN_BEDROCK",
-      "cat /proc/self/environ",
-      "git log -1",
-      "node -e 1",
-      "node scripts/release/prep/apply.mjs /t/out/edits/a.json",
-      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/../etc/a.json",
-      "node /t/trusted/scripts/release/prep/apply.mjs /w/repo/a.json",
-      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/a.txt",
-      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/a.json /t/out/b.json /t/out/c.json",
-      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/context/a.json",
-      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/a.json /t/out/plan.json",
-      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/a.json /t/out/edits/b.json",
-      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/a.json; echo x",
-      "node /t/trusted/scripts/release/prep/apply.mjs /t/out/a.json > /t/out/b.json",
-      "node /t/trusted/scripts/release/prep/apply.mjs  /t/out/a.json",
-      `node /t/trusted/scripts/release/prep/notes-check.mjs --output=/x`,
-      `node /t/trusted/scripts/release/core-changelog-check.mjs ${sha} /t/stable`,
-      `node /t/trusted/scripts/release/core-changelog-check.mjs ${sha}`,
-      `node /t/trusted/scripts/release/prep/notes-check.mjs ${sha} /t/out\nid`,
-      `node /t/trusted/scripts/release/prep/notes-check.mjs ${sha}`,
-      `node /t/trusted/scripts/release/prep/notes-check.mjs ${sha} /w/repo`,
-    ]) {
-      expect(bash(command), command).not.toBeNull();
-    }
-  });
-
-  it("lets the file tools read the work tree, the run's folder and the stable tree, and nothing else", () => {
-    expect(refusal("Read", { file_path: "/w/repo/README.md" })).toBeNull();
-    expect(refusal("Read", { file_path: "/t/out/plan.json" })).toBeNull();
-    expect(refusal("Read", { file_path: "/t/stable/docs/a.md" })).toBeNull();
-    expect(refusal("Read", { file_path: "/proc/self/environ" })).not.toBeNull();
-    expect(refusal("Read", { file_path: "/w/repo/../other/x" })).not.toBeNull();
-    expect(refusal("Read", { file_path: "/t/trusted/scripts/x.mjs" })).not.toBeNull();
-    expect(refusal("Grep", { pattern: "x" })).toBeNull();
-    expect(refusal("Grep", { pattern: "x", path: "/t/out/context" })).toBeNull();
-    expect(refusal("Grep", { pattern: "x", path: "/home/runner" })).not.toBeNull();
-    expect(refusal("Grep", { pattern: "x", glob: "/proc/**" })).not.toBeNull();
-    expect(refusal("Glob", { pattern: "docs/**/*.md" })).toBeNull();
-    expect(refusal("Glob", { pattern: "/proc/*/environ" })).not.toBeNull();
-    expect(refusal("Glob", { pattern: "../../**" })).not.toBeNull();
-  });
-
-  it("lets the file tools write only the model's own files in the run's folder: the tree is changed only through apply.mjs", () => {
-    for (const path of ["edits/pr-12.json", "findings/pr-12.json", "undo/pr-12.json", "stale/1.json", "status.md", "baseline.md"]) {
-      expect(refusal("Write", { file_path: `/t/out/${path}` }), path).toBeNull();
-    }
-    expect(refusal("Edit", { file_path: "/t/out/status.md" })).toBeNull();
-    // What the plan step wrote, which the steps after the model read, stays as it wrote it.
-    for (const path of ["plan.json", "context/x", "context/prs/12.json", "previous-status.md", "edits", "findingsx/a.json"]) {
-      expect(refusal("Write", { file_path: `/t/out/${path}` }), path).not.toBeNull();
-    }
-    expect(refusal("Write", { file_path: "/w/repo/CHANGELOG.md" })).not.toBeNull();
-    // context/entries.md is the list the export step checks the baseline against: nothing the model runs writes it.
-    for (const tool of ["Write", "Edit", "MultiEdit"]) expect(refusal(tool, { file_path: "/t/out/context/entries.md" }), tool).not.toBeNull();
-    for (const target of ["/t/out/context/entries.md", "/t/out/context/entries.json"]) expect(bash(`node /t/trusted/scripts/release/prep/apply.mjs /t/out/edits/a.json ${target}`), target).not.toBeNull();
-    // The trusted copy is a working directory of the session, so the guard is what keeps it as it was checked out.
-    for (const path of ["/t/trusted/scripts/release/prep/apply.mjs", "/t/trusted/scripts/release/prep/tool-guard-hook.mjs", "/t/trusted/node_modules/semver/index.js", "/t/trusted/new.mjs"]) {
-      expect(refusal("Edit", { file_path: path }), path).not.toBeNull();
-      expect(refusal("Write", { file_path: path }), path).not.toBeNull();
-      expect(refusal("Read", { file_path: path }), path).not.toBeNull();
-    }
-    expect(refusal("NotebookEdit", { notebook_path: "/w/repo/a.ipynb" })).not.toBeNull();
-  });
-
-  it("lets a subagent's call write only its findings and edits files, and the orchestrator's its own files as before", () => {
-    const subagent = (tool, path) => toolRefusal({ tool, input: { file_path: path }, roots, real: (p) => p, subagent: true });
-    for (const path of ["findings/entry-1-6.json", "edits/entry-1-6.json"]) {
-      expect(subagent("Write", `/t/out/${path}`), path).toBeNull();
-      expect(subagent("Edit", `/t/out/${path}`), path).toBeNull();
-    }
-    for (const path of ["status.md", "baseline.md", "undo/pr-12-12.json", "stale/1.json", "plan.json", "findings", "edits"]) {
-      expect(subagent("Write", `/t/out/${path}`), path).not.toBeNull();
-      expect(subagent("Edit", `/t/out/${path}`), path).not.toBeNull();
-    }
-    expect(subagent("Write", "/w/repo/CHANGELOG.md")).not.toBeNull();
-    for (const path of ["status.md", "baseline.md", "undo/pr-12-12.json", "stale/1.json"]) expect(refusal("Write", { file_path: `/t/out/${path}` }), path).toBeNull();
-  });
-
-  it("refuses a path the tool would read differently than the guard: home-relative, with a variable, or relative", () => {
-    for (const path of ["~/x", "~root/x", "$HOME/x", "/w/repo/$HOME", "x", "./docs/a.md", "docs/a.md"]) {
-      for (const [tool, input] of [["Read", { file_path: path }], ["Write", { file_path: path }], ["Edit", { file_path: path }], ["Grep", { pattern: "x", path }], ["Glob", { pattern: "*.md", path }]]) {
-        expect(refusal(tool, input), `${tool} ${path}`).not.toBeNull();
-      }
-    }
-    for (const pattern of ["~/x/*", "~root/*", "$HOME/*", "docs/$X/*"]) {
-      expect(refusal("Glob", { pattern }), pattern).not.toBeNull();
-      expect(refusal("Grep", { pattern: "x", glob: pattern }), pattern).not.toBeNull();
-    }
-  });
-
-  it("lets an absolute path inside each allowed root through", () => {
-    for (const path of ["/w/repo/docs/a.md", "/t/out/context/commits.md", "/t/stable/README.md"]) {
-      expect(refusal("Read", { file_path: path }), path).toBeNull();
-      expect(refusal("Grep", { pattern: "x", path }), path).toBeNull();
-      expect(refusal("Glob", { pattern: "*.md", path }), path).toBeNull();
-    }
-    expect(refusal("Write", { file_path: "/t/out/findings/a.json" })).toBeNull();
-  });
-
-  it("refuses the network tools and every tool it does not know, and lets the ones that run nothing through", () => {
-    for (const tool of ["WebFetch", "WebSearch", "BashOutput", "Monitor", "mcp__x__y", "PowerShell"]) expect(refusal(tool, {}), tool).not.toBeNull();
-    for (const tool of ["Agent", "Task", "SendMessage", "ToolSearch", "TodoWrite", "Skill"]) expect(refusal(tool, { prompt: "x" }), tool).toBeNull();
-  });
-
-  it("refuses everything when a root is unset, so a guard started without its environment fails closed", () => {
-    expect(toolRefusal({ tool: "Read", input: { file_path: "/w/repo/a" }, roots: { ...roots, out: "" }, real: (path) => path })).not.toBeNull();
-  });
-});
-
-describe("within", () => {
-  it("is true for the root and paths under it, never for a sibling that shares its prefix", () => {
-    expect(within("/t/out", "/t/out")).toBe(true);
-    expect(within("/t/out/a", "/t/out")).toBe(true);
-    expect(within("/t/outside", "/t/out")).toBe(false);
-    expect(within("/t/out/a", "")).toBe(false);
   });
 });
 
@@ -1002,34 +868,6 @@ describe("release-prep subagents", () => {
   it("lets each subagent write its own findings and edits files, and nothing that runs a command or reaches the network", () => {
     for (const name of ["release-prep-lead", "release-prep-docs", "release-prep-entry", "release-prep-pr", "release-prep-checklist"]) {
       expect(frontmatter(name).tools.split(", "), name).toEqual(["Read", "Grep", "Glob", "Write"]);
-    }
-  });
-});
-
-describe("tool-guard-hook.mjs", () => {
-  const prep = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "release", "prep");
-  /** Runs the hook from `script` on the hook input `input`, with the roots in a scratch folder; returns its exit code. */
-  function hook(script, input, folder) {
-    const env = { ...process.env, RELEASE_PREP_WORKSPACE: join(folder, "ws"), RELEASE_PREP_OUT: join(folder, "out"), RELEASE_PREP_TRUSTED: join(folder, "trusted") };
-    return spawnSync(process.execPath, [script], { input: JSON.stringify(input), env, encoding: "utf8" }).status;
-  }
-
-  // The hook resolves POSIX paths, as on the Linux runner it runs on; Windows also needs privileges for a symbolic link.
-  it.skipIf(process.platform === "win32")("decides when it is started through a symbolic link: a refused call exits 2, an allowed one 0", () => {
-    const folder = mkdtempSync(join(tmpdir(), "release-prep-guard-"));
-    try {
-      for (const name of ["ws", "out", "trusted"]) mkdirSync(join(folder, name));
-      symlinkSync(prep, join(folder, "linked"));
-      const script = join(folder, "linked", "tool-guard-hook.mjs");
-      expect(hook(script, { tool_name: "Bash", tool_input: { command: "echo $AWS_BEARER_TOKEN_BEDROCK" } }, folder)).toBe(2);
-      expect(hook(script, { tool_name: "Read", tool_input: { file_path: "/proc/self/environ" } }, folder)).toBe(2);
-      expect(hook(script, { tool_name: "Write", tool_input: { file_path: join(folder, "out", "status.md") } }, folder)).toBe(0);
-      // A subagent's call, which names its agent, writes only findings/ and edits/.
-      expect(hook(script, { agent_id: "a1", tool_name: "Write", tool_input: { file_path: join(folder, "out", "status.md") } }, folder)).toBe(2);
-      expect(hook(script, { agent_id: "a1", tool_name: "Write", tool_input: { file_path: join(folder, "out", "findings", "pr-1-1.json") } }, folder)).toBe(0);
-      expect(hook(script, "not the hook's input", folder)).toBe(2);
-    } finally {
-      removeFolderSync(folder);
     }
   });
 });
