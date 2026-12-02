@@ -63,6 +63,16 @@ impl Run {
             .clone()
     }
 
+    /// A document's entry for an estimate, read before any statement: a frame that does not decode is left for the
+    /// statement that reads it (`entry`) to record and fail, so that one bad frame fails only the statements that need it.
+    fn estimate_entry(&self, doc: usize) -> Option<Arc<memo::Entry>> {
+        if let Some(entry) = self.entries[doc].get() {
+            return entry.clone();
+        }
+        let entry = Arc::new(memo::decode_frame(&self.frames[doc]).ok()?);
+        self.entries[doc].get_or_init(|| Some(entry)).clone()
+    }
+
     pub fn failure(&self) -> Option<String> {
         self.failed.get().cloned()
     }
@@ -101,7 +111,7 @@ impl Corpus {
         let locations = types.iter().enumerate().filter(|(_, t)| matches!(t.as_str(), "node" | "place")).map(|(i, _)| i).collect();
         let docs = (0..run.len()).map(|_| OnceLock::new()).collect();
         let mut source = Self { run, name: name.to_owned(), columns, types, form, nullary, atoms, locations, docs, all: OnceLock::new(), per_doc: 1 };
-        if source.run.len() > 0 {
+        if source.run.len() > 0 && source.run.estimate_entry(0).is_some() {
             source.per_doc = (source.rows_of(0).len() / source.width()).max(1);
         }
         source
