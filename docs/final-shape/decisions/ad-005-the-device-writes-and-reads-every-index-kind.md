@@ -1,6 +1,6 @@
 # AD-005: the device writes and reads every index kind a layer holds
 
-Status: building (2026-12-01).
+Status: built (2026-12-01): every step, each checked against the twin on Metal and the CPU device.
 
 ## Why
 
