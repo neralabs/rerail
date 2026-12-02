@@ -1303,6 +1303,45 @@ WALK + SUM + Part 2b against 32a867520a (§36), ms, alternated, 3 rounds:
 
 No change outside the spread on either.
 
+### 38. The deferred records a column a word; the fix-up's own store (2026-12-02)
+
+What the fix-up's time is, on the GB10 at 200 MB, ms, warm, each launch alone (ordinary, then short strings):
+
+| the fix-up | ordinary | short strings |
+|---|---|---|
+| as §37 | 3.39 | 3.62 |
+| its stores inlined, its block's room kept from the last (`ukl_p2fx_put`) | 3.33 to 3.49 | 3.00 |
+| that, no cell written | 2.61 to 2.64 | 2.00 to 2.13 |
+| that, cells written but no side entry kept | 4.13 to 4.19 | 2.43 to 2.46 |
+
+A needing lane has 3.9 children and 1.69 closes in ordinary JSON, 16 children and none in short strings. Its SIMD
+group's lanes are busy 63% and 100% of its events' turns: their spread is not what costs. Every fix-up store went
+through `ukl_p2w_far`, the walk's rare path, a call: the fix-up's own store (`ukl_p2fx_put`) saves 0.6 ms on short
+strings and nothing on ordinary JSON. Without any store it still takes 2.6 and 2.0 ms. Most of its time is reading.
+
+Each run's deferred record was its own 31 words (124 bytes), so a SIMD group's lanes reading or writing one word of
+theirs touched 32 lines: the walk writing the records, the fix-up and the re-walk reading them. They are now a column
+a word within each SIMD group's words (`ukl_p2_deferred`, `UKL_P2D`): run `j`'s word `k` at `k` times the group's
+width past its lane's, one line for the group's lanes. Warm, alone: the walk 15.65 to 14.26 to 14.78 (ordinary) and
+9.82 to 8.56 to 9.28 (short strings), the fix-up 3.33 to 2.98 and 3.00 to 2.69.
+
+Both tests pass on CUDA (GB10, memcheck 0 errors) and Metal (M5), by default and with runs forced over.
+
+WALK + SUM + Part 2b against 5625b154a4 (§37), ms, alternated, 3 rounds:
+
+| | | Part 2b | sum |
+|---|---|---|---|
+| GB10 (load 1.6), ordinary | before | 19.16 to 19.33 | 31.62 to 32.50 |
+| | a column a word | 17.54 to 17.90 | 30.00 to 30.46 |
+| short strings | before | 13.84 to 14.19 | 24.21 to 25.12 |
+| | a column a word | 12.32 to 12.59 | 22.58 to 23.62 |
+| M3 Max (load 2 to 20), ordinary | before | 31.90 to 35.49 | 46.98 to 50.59 |
+| | a column a word | 32.38 to 35.27 | 47.51 to 50.37 |
+| short strings | before | 19.84 to 22.32 | 29.27 to 31.75 |
+| | a column a word | 19.15 to 20.67 | 28.59 to 30.13 |
+
+1.5 ms off Part 2b on the GB10 in both cases; no change outside the spread on the M3 Max.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

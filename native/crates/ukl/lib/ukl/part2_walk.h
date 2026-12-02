@@ -276,10 +276,13 @@ UKL_INLINE UKL_GLOBAL uint32_t* ukl_p2_kept(UKL_GLOBAL uint32_t* aux, UKL_GLOBAL
 #if UKL_P1_SRW < 1u + UKL_P2D_KW + 2u || UKL_P2D_ROOM > UKL_P2D_W || UKL_P2D_ROOM < UKL_P2D_EV + 1u
 #error "Part 2b's deferred cells are kept in SUM's slots' rows' words"
 #endif
+// Interleaved by SIMD group (a column a word): run `j`'s word `k` (`UKL_P2D`) at `k` times the group's width past its
+// lane's, so that a group's lanes reading or writing one word touch one line, not one each.
 UKL_INLINE UklBWords ukl_p2_deferred(UKL_PRIVATE const UklB* b, uint32_t j)
 {
-    return ukl_p1_slot_rows(b) + UKL_P2D_W * j;
+    return ukl_p1_slot_rows(b) + UKL_P2D_W * (j - j % UKL_SIMD_WIDTH) + j % UKL_SIMD_WIDTH;
 }
+#define UKL_P2D(dw, k) ((dw)[(uint32_t)(k) * UKL_SIMD_WIDTH])
 
 // Run `j`'s first node, or `UKL_P1_NONE` where it writes nothing (past the file's end, or refused).
 UKL_INLINE uint32_t ukl_p2_first_node(UKL_PRIVATE const UklB* b, uint32_t j)
@@ -358,7 +361,7 @@ UKL_INLINE void ukl_p2w_defer_kid(UKL_PRIVATE UklP2W* d, uint32_t i)
     d->any = 1u;
     if (x < UKL_P2D_KIDS) {
         for (; d->kw < x >> 5; d->kw++) {
-            d->dw[1u + d->kw] = d->kbits;
+            UKL_P2D(d->dw, 1u + d->kw) = d->kbits;
             d->kbits = 0u;
         }
         d->kbits |= 1u << (x & 31u);
@@ -377,8 +380,8 @@ UKL_INLINE void ukl_p2w_defer_close(UKL_PRIVATE UklP2W* d, uint32_t end)
 {
     d->any = 1u;
     if (d->over == 0u && d->ds + 2u <= UKL_P2D_EVW) {
-        d->dw[UKL_P2D_EV + d->ds] = UKL_P2D_CLOSE | (d->n - d->n0);
-        d->dw[UKL_P2D_EV + d->ds + 1u] = end;
+        UKL_P2D(d->dw, UKL_P2D_EV + d->ds) = UKL_P2D_CLOSE | (d->n - d->n0);
+        UKL_P2D(d->dw, UKL_P2D_EV + d->ds + 1u) = end;
         d->ds += 2u;
     } else {
         d->over = 1u;
@@ -396,16 +399,16 @@ UKL_INLINE bool ukl_p2w_rare_room(UKL_PRIVATE UklP2W* d, uint32_t xi)
 }
 UKL_INLINE void ukl_p2w_defer_rare(UKL_PRIVATE UklP2W* d, uint32_t kk)
 {
-    d->dw[UKL_P2D_EV + d->ds] = kk;
+    UKL_P2D(d->dw, UKL_P2D_EV + d->ds) = kk;
     d->ds += 1u;
 }
 // The fix-up's walk's next rare token on a frame open at the run's start that the walk kept: its entry's place
 // (`UKL_P1_NONE`: none, the walk's room ran out before it).
 UKL_INLINE uint32_t ukl_p2w_kept_rare(UKL_PRIVATE UklP2W* d)
 {
-    uint32_t n = d->dw[0] & 255u;
+    uint32_t n = UKL_P2D(d->dw, 0) & 255u;
     while (d->ds < n) {
-        uint32_t v = d->dw[UKL_P2D_EV + d->ds];
+        uint32_t v = UKL_P2D(d->dw, UKL_P2D_EV + d->ds);
         d->ds += (v & UKL_P2D_CLOSE) != 0u ? 2u : 1u;
         if ((v & UKL_P2D_CLOSE) == 0u)
             return v;
@@ -791,10 +794,10 @@ UKL_INLINE uint32_t ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uin
         // The rest of its children's words, and its first word.
         if (w.any != 0u && w.over == 0u)
             for (; w.kw < UKL_P2D_KW; w.kw++) {
-                w.dw[1u + w.kw] = w.kbits;
+                UKL_P2D(w.dw, 1u + w.kw) = w.kbits;
                 w.kbits = 0u;
             }
-        w.dw[0] = (w.over != 0u ? UKL_P2D_OVER : 0u) | (w.any != 0u ? UKL_P2D_ANY : 0u) | w.ds;
+        UKL_P2D(w.dw, 0) = (w.over != 0u ? UKL_P2D_OVER : 0u) | (w.any != 0u ? UKL_P2D_ANY : 0u) | w.ds;
     }
     return w.n;
 }
@@ -809,7 +812,27 @@ typedef struct UklP2Fx {
     uint32_t n0, kw, bits, p, k, last, ts;
     int32_t q;
     bool first;
+    // The block its last cell was in, and its room.
+    uint32_t hb;
+    uint64_t room;
 } UklP2Fx;
+// Row `i`'s value `v` in array `a`, the fix-up's: past its width a side entry and the escape (`ukl_p2w_put`'s), stored
+// where the row lies (every row it writes is outside an image), the block's room kept from the last cell's.
+UKL_INLINE void ukl_p2fx_put(UKL_PRIVATE UklP2Fx* x, uint32_t a, uint32_t i, uint32_t v)
+{
+    uint32_t w = UKL_WMID_WA(a), esc = w >= 4u ? 0xffffffffu : (1u << (8u * w)) - 1u;
+    if (w <= 4u && v >= esc) {
+        ukl_wmid_entry_at(x->w.kept, i / CLIF_W_Z, a + 1u, i % CLIF_W_Z, v);
+        v = esc;
+    }
+    uint32_t bk = i / CLIF_W_Z, j = i % CLIF_W_Z, r = a + 1u;
+    if (bk != x->hb) {
+        x->hb = bk;
+        x->room = x->w.rooms + ukl_w_ld32(x->w.t, x->w.table + (uint64_t)bk * CLIF_W_TABLE);
+    }
+    uint64_t at = r == 4u ? x->room + UKL_WMID_AT(4u) + (uint64_t)(j / CLIF_W_K) * w : x->room + UKL_WMID_AT(r) + (uint64_t)j * w;
+    ukl_wmid_store((UKL_GLOBAL uint8_t*)x->w.t, at, w, v);
+}
 UKL_INLINE void ukl_p2fx_frame(UKL_PRIVATE UklP2Fx* x)
 {
     if (x->q < 0)
@@ -829,7 +852,7 @@ UKL_INLINE void ukl_p2fx_kids(UKL_PRIVATE UklP2Fx* x, uint32_t lim, uint32_t rar
     for (;;) {
         while (x->bits == 0u && x->kw + 1u < UKL_P2D_KW) {
             x->kw++;
-            x->bits = x->dw[1u + x->kw];
+            x->bits = UKL_P2D(x->dw, 1u + x->kw);
         }
         uint32_t o = 32u * x->kw + ukl_ctz32(x->bits);
         if (x->bits == 0u || o >= lim || x->q < 0)
@@ -842,7 +865,7 @@ UKL_INLINE void ukl_p2fx_kids(UKL_PRIVATE UklP2Fx* x, uint32_t lim, uint32_t rar
             en[4] = x->k;
             en[6] = x->last == CLIF_W_NONE ? UKL_P1_NONE : x->last;
         } else if (i - 1u != x->p && (x->first || cp || ukl_p2w_escapes(plain))) {
-            ukl_p2w_put(&x->w, 0u, i - 1u, cp ? ((i - x->p) << 2) | 3u : plain);
+            ukl_p2fx_put(x, 0u, i - 1u, cp ? ((i - x->p) << 2) | 3u : plain);
         }
         x->k++;
         x->last = i;
@@ -861,26 +884,28 @@ UKL_INLINE void ukl_p2_fix(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL con
     x.w.table = ukl_w_part(t, 0u, CLIF_W_PART_TABLE);
     x.w.kept = kept;
     x.w.i0 = 0u - (UKL_P2_IMG_ROWS + 1u);
+    x.hb = UKL_P1_NONE;
+    x.room = 0u;
     x.dw = dw;
     x.f = f;
     x.n0 = rw[5];
     x.kw = 0u;
-    x.bits = dw[1];
+    x.bits = UKL_P2D(dw, 1);
     x.q = nf - 1;
     ukl_p2fx_frame(&x);
-    uint32_t n = dw[0] & 255u;
+    uint32_t n = UKL_P2D(dw, 0) & 255u;
     for (uint32_t e = 0u; e < n && x.q >= 0;) {
-        uint32_t v = dw[UKL_P2D_EV + e];
+        uint32_t v = UKL_P2D(dw, UKL_P2D_EV + e);
         if ((v & UKL_P2D_CLOSE) != 0u) {
-            uint32_t made = v & ~UKL_P2D_CLOSE, end = dw[UKL_P2D_EV + e + 1u];
+            uint32_t made = v & ~UKL_P2D_CLOSE, end = UKL_P2D(dw, UKL_P2D_EV + e + 1u);
             e += 2u;
             ukl_p2fx_kids(&x, made, UKL_P1_NONE, (UKL_GLOBAL uint32_t*)dw);
             if (x.q < 0)
                 break;
             uint32_t size = x.n0 + made - x.p;
-            ukl_p2w_put(&x.w, 2u, x.p, end - x.ts);
+            ukl_p2fx_put(&x, 2u, x.p, end - x.ts);
             if (size > 1u)
-                ukl_p2w_put(&x.w, 0u, x.p, size << 1);
+                ukl_p2fx_put(&x, 0u, x.p, size << 1);
             x.q--;
             ukl_p2fx_frame(&x);
         } else {
@@ -903,7 +928,7 @@ UKL_INLINE void ukl_p2_fixup(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL c
                              uint32_t lane __UKL_PARAMS)
 {
     bool on = j < b->chunks * UKL_SIMD_WIDTH && ukl_p2_first_node(b, j) != UKL_P1_NONE;
-    uint32_t h = on ? ukl_p2_deferred(b, j)[0] : 0u;
+    uint32_t h = on ? UKL_P2D(ukl_p2_deferred(b, j), 0) : 0u;
     ukl_mask_t over = ukl_sg_ballot((h & UKL_P2D_OVER) != 0u __UKL_ARGS);
     if (over != 0u && lane == ukl_mask_lowest(over))
         redo[UKL_P2_REDO_LIST + ukl_atomic_add(redo + UKL_P2_REDO, 1u)] = j / UKL_SIMD_WIDTH;
@@ -946,7 +971,7 @@ UKL_INLINE void ukl_p2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t
     if (i0 == UKL_P1_NONE)
         return;
     // The re-walk: the runs marked over alone.
-    bool walk = first != UKL_P1_NONE && (!fix || (ukl_p2_deferred(&b, j)[0] & UKL_P2D_OVER) != 0u);
+    bool walk = first != UKL_P1_NONE && (!fix || (UKL_P2D(ukl_p2_deferred(&b, j), 0) & UKL_P2D_OVER) != 0u);
     if (!fix) {
         for (uint32_t k = lane; k < UKL_P2_IMG_WORDS; k += UKL_SIMD_WIDTH)
             sh[k] = 0u;
