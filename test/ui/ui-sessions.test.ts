@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { coverageGaps, placesHeading } from "../../ui/render/timeline.js";
+import { violationOutcome } from "../../ui/derive.js";
+import { coverageGaps, outcomeBadge, placesHeading } from "../../ui/render/timeline.js";
 import { discoveryGapPlaces, lastEventAt, openState, sessionCorrections, sessionDeclinedTotal, STALE_MIN, violationCounts, type SessionRow } from "../../ui/sessions-model.js";
 import { data, pagedList } from "../../ui/state.js";
 
@@ -103,6 +104,21 @@ describe("declined steers", () => {
     expect(sessionDeclinedTotal(row({ violationCount: 4, steeredViolations: 3, declinedViolations: 1 }))).toBe(1);
     loadSession([note("complexity", "a1", "reason")], 2);
     expect(sessionDeclinedTotal(row({ violationCount: 4, steeredViolations: 3, declinedViolations: 1 }))).toBe(2);
+  });
+});
+
+describe("a timeline card's outcome badge", () => {
+  const badgeOf = (finding: { logged: boolean; delivered?: boolean }) => outcomeBadge(violationOutcome(finding));
+
+  it("reads Steered, Rerail told the coding agent, only for a steer that reached it", () => {
+    expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Rerail told the coding agent."]);
+    expect(badgeOf({ logged: true, delivered: false })).toEqual(["Logged", "Rerail recorded it; the coding agent wasn’t told."]);
+  });
+
+  it("reads Not sent, never Steered, for a Steer-mode finding whose steer Rerail dropped or has yet to send", () => {
+    const [text, tip] = badgeOf({ logged: false, delivered: false });
+    expect(text).toBe("Not sent");
+    expect(tip).toBe("No steer of it reached the coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it.");
   });
 });
 

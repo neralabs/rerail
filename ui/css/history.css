@@ -138,8 +138,8 @@ body[data-panel="open"] .hist > aside{display:none}
 .hist .ev .loc.muted{font-family:inherit;font-style:italic;color:var(--muted-foreground)}
 .hist .ev .diff{display:block;margin-top:2px;font-size:12px;color:var(--muted-foreground);overflow-wrap:anywhere}
 .hist .ev .diff[hidden]{display:none}
-/* Its outcome beside where it is: a dot in History by session's rail colours (grey Log only, amber Steered, red
- * Declined) and a plain label. Only a declined row, the one to act on, is tinted, with the agent's reasons in it. */
+/* Its outcome beside where it is: a dot in History by session's rail colours (grey Log only or Not sent, amber Steered,
+ * red Declined) and a plain label. Only a declined row, the one to act on, is tinted, with the agent's reasons in it. */
 .hist .ev .hoc{display:inline-flex;align-items:center;gap:6px;flex:none;font-size:12px;color:var(--muted-foreground);white-space:nowrap}
 .hist .ev .hoc::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--log-fg);opacity:.7}
 .hist .ev[data-outcome="steered"] .hoc::before{background:var(--steer-fg);opacity:1}

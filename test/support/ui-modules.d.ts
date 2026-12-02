@@ -129,7 +129,9 @@ declare module "*/ui/poll.js" {
 }
 
 declare module "*/ui/derive.js" {
-  export function violationOutcome(finding: { mode?: string; logged: boolean }): "logged" | "steered";
+  export function violationOutcome(finding: { mode?: string; logged: boolean; delivered?: boolean }): "logged" | "steered" | "unsent";
+  /** A rule's distinct violations in a range, each in one outcome (`rules_activity` counts). */
+  export function violationOutcomes(a: { distinctViolations: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
   export function isRunning(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): boolean;
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
@@ -153,6 +155,8 @@ declare module "*/ui/render/timeline.js" {
   export function coverageGaps(s: { sessionId: string }): string;
   /** The heading over the `shown` places a session's shell-write check could not check, from the session's count and whether it met more. */
   export function placesHeading(s: { sessionId: string }, shown: number): string;
+  /** A card's outcome badge: its text, and what it means on hover. */
+  export function outcomeBadge(result: "logged" | "steered" | "unsent"): readonly [string, string];
 }
 
 declare module "*/ui/state.js" {

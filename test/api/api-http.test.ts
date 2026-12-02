@@ -91,7 +91,7 @@ describe("Rerail API over HTTP", () => {
   });
 
   /** A completed run with an explicit start time, which is what every range query is bounded by. */
-  function seedAudit(audit: { sessionId?: string; at: number; violations?: CodeRuleViolation[]; audited?: string[]; mode?: "steer" | "log" }): string {
+  function seedAudit(audit: { sessionId?: string; at: number; finishedAt?: number; violations?: CodeRuleViolation[]; audited?: string[]; mode?: "steer" | "log" }): string {
     const auditId = auditStore.start({
       sessionId: audit.sessionId ?? SESSION.sessionId,
       workspaceRoot: root,
@@ -104,7 +104,8 @@ describe("Rerail API over HTTP", () => {
       ruleProvenance: [],
     });
     auditStore.finish(auditId, { status: "completed", violations: audit.violations ?? [], failures: [] });
-    database.update(audits).set({ startedAt: audit.at }).where(eq(audits.auditId, auditId)).run();
+    database.update(audits).set({ startedAt: audit.at, ...(audit.finishedAt === undefined ? {} : { finishedAt: audit.finishedAt }) })
+      .where(eq(audits.auditId, auditId)).run();
     return auditId;
   }
 
@@ -152,11 +153,11 @@ describe("Rerail API over HTTP", () => {
 
     expect(body.since).toBe(1000);
     // Evaluated by the two runs in range; the run at 500 is before the range and counts for nothing.
-    expect(body.rules[codeRule.id]).toEqual({ measured: true, distinctViolations: 1, sessions: 1, lastSeenAt: 3_000, audits: 2, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, rerails: 0 });
+    expect(body.rules[codeRule.id]).toEqual({ measured: true, distinctViolations: 1, sessions: 1, lastSeenAt: 3_000, audits: 2, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, deliveredViolations: 0, rerails: 0 });
     // Compiled into a run but never flagged: a zero backed by evidence rather than by silence.
     expect(body.rules[otherCodeRule.id]).toMatchObject({ measured: true, distinctViolations: 0, audits: 1, lastSeenAt: null });
     // Conversation rules never write an audit, so there is nothing to report either way.
-    expect(body.rules[conversationRule.id]).toEqual({ measured: false, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, rerails: 0 });
+    expect(body.rules[conversationRule.id]).toEqual({ measured: false, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, deliveredViolations: 0, rerails: 0 });
   });
 
   it("counts logged-only violations by the mode recorded with each, not the rule's mode now", async () => {
@@ -199,6 +200,32 @@ describe("Rerail API over HTTP", () => {
     expect(body.rules[codeRule.id]!.rerails).toBe(1);
     expect((await getJson<{ rules: Record<string, { rerails: number }> }>("/api/rules/activity?since=0"))
       .rules[codeRule.id]!.rerails).toBe(2);
+  });
+
+  it("marks a violation delivered only when a receipt of its session names its rule after its audit finished, and counts the rule's delivered ones", async () => {
+    addLibraryRules();
+    sessionStore.openSession({ ...SESSION, sessionId: "session-ended" }, 1_000);
+    sessionStore.openSession({ ...SESSION, sessionId: "session-told" }, 1_000);
+    const at = (path: string) => ({ ...flagged, id: path, path: `web/src/${path}.ts`, mode: "steer" as const });
+    // The session ended before this audit's steer went out: its ledger holds no receipt.
+    const ended = seedAudit({ sessionId: "session-ended", at: 1_100, finishedAt: 1_200, violations: [at("ended")] });
+    // A newer edit kept the violation and overtook the first steer; the second audit's steer reached the agent while
+    // the session's next check ran, which started before that receipt and finished after it.
+    const overtaken = seedAudit({ sessionId: "session-told", at: 1_100, finishedAt: 1_200, violations: [at("kept")] });
+    const told = seedAudit({ sessionId: "session-told", at: 1_300, finishedAt: 1_400, violations: [at("kept")] });
+    const next = seedAudit({ sessionId: "session-told", at: 1_420, finishedAt: 1_600, violations: [at("next")] });
+    sessionStore.append({ sessionId: "session-told", kind: "steering-delivered", observedAt: 1_450, payload: { ruleIds: [flagged.ruleId] } });
+    // A receipt for another rule delivers none of these.
+    sessionStore.append({ sessionId: "session-ended", kind: "steering-delivered", observedAt: 1_700, payload: { ruleIds: ["other-rule"] } });
+
+    const delivered = async (sessionId: string) => (await getJson<{ violations: Array<{ auditId: string; delivered: boolean }> }>(
+      `/api/violations?since=0&sessionId=${sessionId}`)).violations.map(({ auditId, delivered }) => ({ auditId, delivered }));
+    expect(await delivered("session-ended")).toEqual([{ auditId: ended, delivered: false }]);
+    expect(await delivered("session-told")).toEqual([
+      { auditId: next, delivered: false }, { auditId: told, delivered: true }, { auditId: overtaken, delivered: false },
+    ]);
+    const { rules } = await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0");
+    expect(rules[flagged.ruleId]).toMatchObject({ distinctViolations: 3, loggedViolations: 0, deliveredViolations: 1, rerails: 1 });
   });
 
   it("lists a rule taken out of the rules it reports while it has violations in range, marked removed", async () => {

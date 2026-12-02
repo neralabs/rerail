@@ -16,7 +16,7 @@ import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWrite
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
-import { auditViolations, checkouts, events, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
+import { audits, auditViolations, checkouts, events, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
@@ -159,6 +159,26 @@ const declinedViolationCount = (session: SQL) => sql`(
   SELECT count(*) FROM ${auditViolations} declined
   WHERE declined.logged = 0 AND (declined.audit_id, declined.rule_id) IN (
     SELECT ${DECLINED_AUDIT}, note.rule_id FROM ${steerFeedback} note WHERE note.session_id = ${session}))`;
+
+/**
+ * The audit whose steer on rule `ruleId` the `steering-delivered` row being read (the outer `events` row) delivered. A
+ * receipt keeps no audit, so time places it: the latest audit of the receipt's session to report the rule's violations
+ * steered (`logged = 0`) and finish at or before the receipt. By finish, not start: a steer goes out once its audit
+ * has finished, and the session's next check has often started by then. Null when no audit had.
+ */
+const deliveredAudit = (ruleId: SQL) => sql`(
+  SELECT steered.audit_id FROM ${auditViolations} steered
+  JOIN ${audits} audit ON audit.audit_id = steered.audit_id
+  WHERE steered.session_id = ${events.sessionId} AND steered.rule_id = ${ruleId} AND steered.logged = 0
+    AND audit.finished_at <= ${events.observedAt}
+  ORDER BY audit.finished_at DESC, steered.rowid DESC LIMIT 1)`;
+
+/**
+ * Each rule a stored receipt (the outer `events` row) names, as `rule.value`: the strings of its `ruleIds` list, as
+ * `steersByRule` reads them. `valid` is `readPastDamage`'s test: a receipt whose text is no JSON names none.
+ */
+const receiptRules = (valid: SQL) => sql`json_each(CASE WHEN ${valid} THEN ${events.payloadJson} ELSE '{}' END, '$.ruleIds') rule`;
+const RULE_NAMED = sql`typeof(rule.key) = 'integer' AND rule.type = 'text'`;
 
 export interface SessionPageQuery {
   /** Only sessions started at or after this instant. */
@@ -1110,6 +1130,63 @@ export class SqliteSessionReader {
       ) WHERE auditId IS NOT NULL
       ORDER BY recordedAt, seq
     `);
+  }
+
+  /**
+   * The steers of the sessions `sessionIds` that reached the coding agent, each as the audit and rule it spoke for
+   * (`deliveredAudit`): `violations_list` marks each violation of such an audit and rule delivered. A receipt placed on
+   * no audit is left out, as is one whose text is no JSON, which is named once (`readPastDamage`).
+   */
+  deliveredSteers(sessionIds: readonly string[]): Array<{ auditId: string; ruleId: string }> {
+    const database = this.#database.open();
+    if (database === undefined || sessionIds.length === 0) return [];
+    const receipts = and(inArray(events.sessionId, [...sessionIds]), eq(events.kind, "steering-delivered"));
+    return readPastDamage({ database, log: this.#log }, receipts, valid => database.all<{ auditId: string; ruleId: string }>(sql`
+      SELECT DISTINCT auditId, ruleId FROM (
+        SELECT rule.value AS ruleId, ${deliveredAudit(sql`rule.value`)} AS auditId
+        FROM ${events}, ${receiptRules(valid)}
+        WHERE ${receipts} AND ${RULE_NAMED}
+      ) WHERE auditId IS NOT NULL
+    `));
+  }
+
+  /**
+   * Per rule, its violations in range that a steer reached the coding agent for and that no audit in range recorded in
+   * Log mode, counted as `rules_activity` counts the rule's violations: each distinct violation key once. Receipts drive
+   * the read, as notes drive `declinedByRule`: each receipt in range placed on its audit (`deliveredAudit`), then that
+   * audit's violations of the rule. A declined violation is among them when its steer reached the agent.
+   */
+  deliveredByRule(since: number, repositoryIds: readonly string[] | undefined = undefined): Map<string, number> {
+    const database = this.#database.open();
+    if (database === undefined) return new Map();
+    const scope = repositoryIds ?? this.#repositoryIds;
+    const scoped = (column: SQL) => (scope === undefined ? sql`1 = 1` : sql`${column} IN (${sessionsOfRepository(scope)})`);
+    const receipts = and(eq(events.kind, "steering-delivered"), gte(events.observedAt, since), scoped(sql`${events.sessionId}`));
+    const rows = readPastDamage({ database, log: this.#log }, receipts, valid => database.all<{ ruleId: string; delivered: number }>(sql`
+      WITH delivered_steers AS (
+        SELECT rule.value AS ruleId, ${deliveredAudit(sql`rule.value`)} AS auditId
+        FROM ${events}, ${receiptRules(valid)}
+        WHERE ${receipts} AND ${RULE_NAMED}
+      ),
+      delivered_keys AS (
+        SELECT DISTINCT sighting.rule_id AS ruleId, sighting.violation_key AS violationKey
+        FROM delivered_steers steer
+        CROSS JOIN ${auditViolations} sighting ON sighting.audit_id = steer.auditId AND sighting.rule_id = steer.ruleId
+        WHERE sighting.logged = 0 AND +sighting.started_at >= ${since}
+      ),
+      logged_keys AS (
+        SELECT DISTINCT ${ruleViolationRollup.ruleId} AS ruleId, ${ruleViolationRollup.violationKey} AS violationKey
+        FROM ${ruleViolationRollup}
+        WHERE ${ruleViolationRollup.lastSeenAt} >= ${since} AND ${ruleViolationRollup.lastLoggedAt} >= ${since}
+          AND ${ruleViolationRollup.ruleId} IN (SELECT ruleId FROM delivered_keys) AND ${scoped(sql`${ruleViolationRollup.sessionId}`)}
+      )
+      SELECT delivered.ruleId AS ruleId, count(*) AS delivered
+      FROM delivered_keys delivered
+      LEFT JOIN logged_keys logged ON logged.ruleId = delivered.ruleId AND logged.violationKey = delivered.violationKey
+      WHERE logged.ruleId IS NULL
+      GROUP BY delivered.ruleId
+    `));
+    return new Map(rows.map(({ ruleId, delivered }) => [ruleId, delivered]));
   }
 
   /**

@@ -117,10 +117,12 @@ export const modeLabel = stored => MODE_LABEL[ruleMode(stored)] ?? ruleMode(stor
 export const isLog = stored => ruleMode(stored) === "log";
 /**
  * How Rerail handled one past violation, as recorded then (the rule may have changed mode since): logged when the
- * audit ran in Log mode or the rule was in Log mode, the same `logged` the session row's steered count reads. Block
- * shows as Steered (not in this version).
+ * audit ran in Log mode or the rule was in Log mode; steered when a steer of it reached the coding agent (`delivered`,
+ * read from the ledger's receipts, as the session's own Steered count is); unsent when it was on Steer and no steer of
+ * it has reached the agent: Rerail dropped it (a newer edit of its file, or the session's end) or has yet to send it.
+ * An answer without `delivered` (an older daemon's) reads steered. Block shows as Steered (not in this version).
  */
-export const violationOutcome = finding => (finding.logged ? "logged" : "steered");
+export const violationOutcome = finding => (finding.logged ? "logged" : finding.delivered === false ? "unsent" : "steered");
 
 /** One sentence per mode, as the rule panel explains it. */
 export const MODE_PLAIN = {
@@ -253,14 +255,26 @@ const folderState = entry => ({
 /**
  * A rule's distinct violations in a range (one `rules_activity` entry), each in exactly one outcome: Log only (recorded
  * on Log, so the coding agent was not told), Declined (a steer the agent declined with `rerail feedback`, even when
- * another audit recorded it on Log), or Steered (sent to the agent, and not declined). History by rule's chips and
- * Overview's Violations steered both read it. An answer without the declined counts reads none declined.
- * @param {{ distinctViolations: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number }} a
- * @returns {{ all: number, logged: number, steered: number, declined: number }}
+ * another audit recorded it on Log), Steered (a steer of it reached the agent, and not declined), or Not sent (on Steer,
+ * and no steer of it reached the agent). History by rule's chips and Overview's Violations steered both read it. An
+ * answer without the declined counts reads none declined; one without `deliveredViolations` reads none not sent.
+ * @param {{ distinctViolations: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number, deliveredViolations?: number }} a
+ * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
 export function violationOutcomes(a) {
   const all = a.distinctViolations;
   const declined = Math.min(a.declinedViolations ?? 0, all);
   const logged = Math.max(0, Math.min((a.loggedViolations ?? 0) - (a.declinedLoggedViolations ?? 0), all - declined));
-  return { all, logged, steered: all - logged - declined, declined };
+  const onSteer = all - logged - declined;
+  const steered = Math.min(deliveredNotDeclined(a, declined) ?? onSteer, onSteer);
+  return { all, logged, steered, unsent: onSteer - steered, declined };
+}
+
+/**
+ * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, no audit in range logged it), those
+ * not declined: a declined one not also logged was delivered too, so it leaves the count. Undefined without the count.
+ */
+function deliveredNotDeclined(a, declined) {
+  if (a.deliveredViolations === undefined) return undefined;
+  return Math.max(0, a.deliveredViolations - (declined - (a.declinedLoggedViolations ?? 0)));
 }

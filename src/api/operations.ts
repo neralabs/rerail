@@ -339,6 +339,7 @@ const ruleActivitySchema = z.object({
   loggedViolations: z.number().int().nonnegative().describe("Of distinctViolations, those recorded in Log mode at the time, whatever the rule's mode is now."),
   declinedViolations: z.number().int().nonnegative().describe("Of distinctViolations, those of a steer the coding agent declined with `rerail feedback`. A steer with no note is not known to be followed: an agent can decline without recording why."),
   declinedLoggedViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in loggedViolations (recorded in Log mode by another audit in range). Counting each violation once, as Log only, steered or declined, a declined one is declined: Log only is loggedViolations less these, steered the rest."),
+  deliveredViolations: z.number().int().nonnegative().describe("Of distinctViolations, those a steer reached the coding agent for (a receipt in its session's ledger, placed on the latest audit that steered the rule and finished before it) and no audit in range recorded in Log mode. A declined one is among them when its steer reached the agent. Steered is these less the declined; the rest of those not in loggedViolations were not sent."),
   rerails: z.number().int().nonnegative(),
   ...inactiveField,
   removed: z.literal(true).optional().describe("Set on a rule no longer among the rules reported (taken out of the repository, or no longer installed or in the library) that has violations in range: listed for its history, with nothing to turn off."),
@@ -350,6 +351,7 @@ type RuleActivity = z.infer<typeof ruleActivitySchema>;
 interface RuleActivityCounts {
   activity: ReturnType<RerailApiStores["audits"]["ruleActivity"]>;
   rerails: ReadonlyMap<string, number>;
+  delivered: ReadonlyMap<string, number>;
   declined: ReadonlyMap<string, DeclinedViolations>;
 }
 
@@ -372,6 +374,7 @@ function catalogRuleActivity(
     audits: totals?.audits ?? 0,
     loggedViolations: totals?.loggedViolations ?? 0,
     ...declinedOf(counts.declined, id),
+    deliveredViolations: kind === "conversation" ? 0 : counts.delivered.get(id) ?? 0,
     rerails: kind === "conversation" ? 0 : counts.rerails.get(id) ?? 0,
     ...(inactive === undefined ? {} : { inactive }),
   };
@@ -381,7 +384,7 @@ function catalogRuleActivity(
 function addRemovedRuleActivity(rules: Record<string, RuleActivity>, counts: RuleActivityCounts): void {
   for (const [id, totals] of counts.activity) {
     if (rules[id] !== undefined || totals.distinctViolations === 0) continue;
-    rules[id] = { measured: true, ...totals, ...declinedOf(counts.declined, id), rerails: counts.rerails.get(id) ?? 0, removed: true };
+    rules[id] = { measured: true, ...totals, ...declinedOf(counts.declined, id), deliveredViolations: counts.delivered.get(id) ?? 0, rerails: counts.rerails.get(id) ?? 0, removed: true };
   }
 }
 
@@ -400,6 +403,7 @@ const violationRecordSchema = z.object({
   at: z.number().int().describe("Start time of the audit that reported the violation."),
   host: z.string().nullable().describe("The coding agent of the violation's session; null when the session is not recorded, or there is none."),
   logged: z.boolean().describe("Rerail recorded the violation without telling the coding agent: the audit ran in Log mode, or the rule was in Log mode then. `mode` is the rule's mode alone."),
+  delivered: z.boolean().describe("A steer of this violation's audit and rule reached the coding agent: the session's ledger holds a receipt naming the rule, and this audit is the latest to have steered the rule and finished before it. False for a logged violation, and for one whose steer Rerail dropped (a newer edit of its file, or the session's end) or has yet to send."),
   declinedReasons: z.array(z.string()).describe("The reasons the coding agent recorded with `rerail feedback` for declining the steer of this violation's audit and rule, oldest first; empty when no note declined it, and always for a logged violation."),
 }).strict();
 
@@ -517,6 +521,7 @@ export const operations: readonly Operation[] = [
       const counts: RuleActivityCounts = {
         activity: stores.audits.ruleActivity(input.since, ids),
         rerails: stores.reader.steersByRule(input.since, ids),
+        delivered: stores.reader.deliveredByRule(input.since, ids),
         declined: stores.reader.declinedByRule(input.since, ids),
       };
       const rules: Record<string, RuleActivity> = {};
@@ -715,13 +720,16 @@ export const operations: readonly Operation[] = [
       }, historyScope(stores, caller, input.repository));
       const view = violationView(caller);
       const roots = stores.audits.workspaceRoots([...new Set(page.violations.map(v => v.auditId))]);
-      const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes([...new Set(page.violations.flatMap(v => v.sessionId ?? []))]));
+      const sessionIds = [...new Set(page.violations.flatMap(v => v.sessionId ?? []))];
+      const reasons = declineReasonsBySteer(stores.reader.placedDeclineNotes(sessionIds));
+      const delivered = new Set(stores.reader.deliveredSteers(sessionIds).map(steer => steerKey(steer.auditId, steer.ruleId)));
       return {
         total: page.total,
         violations: page.violations.map(({ violation: found, sessionId, auditId, at, host, logged }) => {
           const { id, ruleId, clauseId, code, mode, message, path, span, fix } = view(found, roots.get(auditId));
           const declinedReasons = logged ? [] : reasons.get(steerKey(auditId, ruleId)) ?? [];
-          return { id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId, at, host, logged, declinedReasons };
+          const sent = !logged && delivered.has(steerKey(auditId, ruleId));
+          return { id, ruleId, clauseId, code, mode, message, path: path ?? null, span: span ?? null, fix: fix ?? null, sessionId, auditId, at, host, logged, delivered: sent, declinedReasons };
         }),
         nextCursor: page.nextCursor,
       };

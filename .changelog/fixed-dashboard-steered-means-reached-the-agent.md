@@ -1,0 +1,1 @@
+The dashboard says Steered only for a violation whose steer reached the coding agent. A steer Rerail dropped, because a newer edit of the file came first or the session ended, or one it has yet to send now reads Not sent on the session timeline and in History, and History by rule counts it apart.
