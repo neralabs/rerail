@@ -9611,12 +9611,18 @@ impl InRel {
         charge(Unit::IndexEntry, n as u64);
         let v = self.view.as_ref().expect("a view");
         let i = if v.whole() {
-            // Every row of the source, its keys' hashes read in row order (`Source::for_rows`: a view of the tape walks
-            // each document once), as the index's build takes them.
+            // Every row of the source, its keys' hashes each at its row's number (`Source::for_rows`: a view of the
+            // tape walks each document once, its rows in its items' order, which is not the rows' where they are
+            // ranked: `child`'s by parent), as the index's build takes them.
             let src_cols: Vec<usize> = cols.iter().map(|&c| v.column(c)).collect();
             let mut hashes: Vector<u64> = Vector::with_capacity(n);
-            v.src.for_rows(&src_cols, &mut |_, vals| hashes.push(vals.iter().fold(rerail_blocks::SEED, |h, &x| rerail_blocks::mix(h, x))));
-            debug_assert_eq!(hashes.len(), n);
+            hashes.resize(n, 0);
+            let mut given = 0usize;
+            v.src.for_rows(&src_cols, &mut |r, vals| {
+                hashes[r] = vals.iter().fold(rerail_blocks::SEED, |h, &x| rerail_blocks::mix(h, x));
+                given += 1;
+            });
+            debug_assert_eq!(given, n);
             ib.own_index_hashed(&key, &|i: u32| hashes[i as usize])
         } else {
             let hash = |i: u32| {

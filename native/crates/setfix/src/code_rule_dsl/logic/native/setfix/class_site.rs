@@ -295,6 +295,13 @@ struct PairRows<'a> {
 }
 
 impl Scanned<'_> {
+    /// A binding's rows (`First`, `RangedFirst`), a view's source's where `source`: read afresh, the last binding's
+    /// chunk not kept (`read` is keyed by its first place, and each binding's rows start at place 0).
+    fn bind_rows(&mut self, ids: Vec<u32>, source: bool) {
+        self.ids = Some(ids);
+        self.ids_source = source;
+        self.read.get_mut().1.clear();
+    }
     /// Its rows to read.
     fn total(&self) -> u32 {
         if let Some(p) = &self.pairs {
@@ -3087,12 +3094,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         if first_tests {
                             ids.truncate(1);
                         }
-                        scan.rel.ids = Some(ids);
-                        scan.rel.ids_source = true;
+                        scan.rel.bind_rows(ids, true);
                     } else if let Some(f) = &ranged_first {
                         let (ids, source) = f.ids(ys, &vals);
-                        scan.rel.ids = Some(ids);
-                        scan.rel.ids_source = source;
+                        scan.rel.bind_rows(ids, source);
                     }
                     total = scan.rel.total();
                 }
