@@ -704,8 +704,8 @@ history. Secrets in unknown formats can still be stored, and nothing is encrypte
 
 **Redaction before disk** (`src/engine/secret-scrub.ts`). The scrubber covers these disk writes: stored events (prompts,
 replies, tool inputs and outputs, errors), ledger entries except the text of a conversation rule added to the session,
-held steers (`<host>-pending/*.json`), stored findings and audit errors, work-link URLs, and Rerail's `daemon.log`
-lines. Rule matching and steers use the original text in memory. It redacts:
+held steers (`<host>-pending/*.json`), stored findings and audit errors, work-link URLs, the reasons `rerail feedback`
+keeps, and Rerail's `daemon.log` lines. Rule matching and steers use the original text in memory. It redacts:
 
 - **Known formats**, as `[redacted:<kind>:<6 hex of sha256>]`: cloud, Git host, chat, payment and AI provider keys
   and tokens, private keys, JWTs, URL passwords, `Authorization` credentials. Patterns start at a token boundary and

@@ -1,1 +1,0 @@
-The daemon now checks a connection that has carried nothing for 30 seconds and ends it when the other end has gone without closing it, as a computer that lost its network or went to sleep does, so an OMP or Pi session waiting on that connection is let go.
