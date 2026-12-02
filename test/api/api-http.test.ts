@@ -209,11 +209,14 @@ describe("Rerail API over HTTP", () => {
     const at = (path: string) => ({ ...flagged, id: path, path: `web/src/${path}.ts`, mode: "steer" as const });
     // The session ended before this audit's steer went out: its ledger holds no receipt.
     const ended = seedAudit({ sessionId: "session-ended", at: 1_100, finishedAt: 1_200, violations: [at("ended")] });
-    // A newer edit kept the violation and overtook the first steer; the second audit's steer reached the agent while
-    // the session's next check ran, which started before that receipt and finished after it.
-    const overtaken = seedAudit({ sessionId: "session-told", at: 1_100, finishedAt: 1_200, violations: [at("kept")] });
+    // Two checks of the rule, of two files, finished before one answer carried both steers, while the session's next
+    // check ran: it started before that receipt and finished after it. An earlier steer's receipt came before any of
+    // them finished. A receipt cannot tell two files from one file edited twice, whose older steer a newer edit
+    // dropped: that one reads delivered too, as the mode alone read it.
+    const first = seedAudit({ sessionId: "session-told", at: 1_100, finishedAt: 1_200, violations: [at("first")] });
     const told = seedAudit({ sessionId: "session-told", at: 1_300, finishedAt: 1_400, violations: [at("kept")] });
     const next = seedAudit({ sessionId: "session-told", at: 1_420, finishedAt: 1_600, violations: [at("next")] });
+    sessionStore.append({ sessionId: "session-told", kind: "steering-delivered", observedAt: 1_150, payload: { ruleIds: [flagged.ruleId] } });
     sessionStore.append({ sessionId: "session-told", kind: "steering-delivered", observedAt: 1_450, payload: { ruleIds: [flagged.ruleId] } });
     // A receipt for another rule delivers none of these.
     sessionStore.append({ sessionId: "session-ended", kind: "steering-delivered", observedAt: 1_700, payload: { ruleIds: ["other-rule"] } });
@@ -222,18 +225,18 @@ describe("Rerail API over HTTP", () => {
       `/api/violations?since=0&sessionId=${sessionId}`)).violations.map(({ auditId, delivered }) => ({ auditId, delivered }));
     expect(await delivered("session-ended")).toEqual([{ auditId: ended, delivered: false }]);
     expect(await delivered("session-told")).toEqual([
-      { auditId: next, delivered: false }, { auditId: told, delivered: true }, { auditId: overtaken, delivered: false },
+      { auditId: next, delivered: false }, { auditId: told, delivered: true }, { auditId: first, delivered: true },
     ]);
     const { rules } = await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0");
-    expect(rules[flagged.ruleId]).toMatchObject({ distinctViolations: 3, loggedViolations: 0, deliveredViolations: 1, rerails: 1 });
+    expect(rules[flagged.ruleId]).toMatchObject({ distinctViolations: 4, loggedViolations: 0, deliveredViolations: 2, rerails: 2 });
     const { sessions } = await getJson<{ sessions: Array<{ sessionId: string; steeredViolations: number; deliveredViolations: number }> }>("/api/sessions");
     const counts = (sessionId: string) => sessions.find(row => row.sessionId === sessionId);
     expect(counts("session-ended")).toMatchObject({ steeredViolations: 1, deliveredViolations: 0 });
-    expect(counts("session-told")).toMatchObject({ steeredViolations: 3, deliveredViolations: 1 });
+    expect(counts("session-told")).toMatchObject({ steeredViolations: 3, deliveredViolations: 2 });
     // A later audit in Log mode records the delivered violation: it counts as Log only, so no longer as delivered.
     seedAudit({ sessionId: "session-told", at: 1_700, finishedAt: 1_800, violations: [at("kept")], mode: "log" });
     expect((await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0")).rules[flagged.ruleId])
-      .toMatchObject({ distinctViolations: 3, loggedViolations: 1, deliveredViolations: 0 });
+      .toMatchObject({ distinctViolations: 4, loggedViolations: 1, deliveredViolations: 1 });
   });
 
   it("lists a rule taken out of the rules it reports while it has violations in range, marked removed", async () => {

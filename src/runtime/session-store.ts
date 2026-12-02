@@ -161,19 +161,6 @@ const declinedViolationCount = (session: SQL) => sql`(
     SELECT ${DECLINED_AUDIT}, note.rule_id FROM ${steerFeedback} note WHERE note.session_id = ${session}))`;
 
 /**
- * The audit whose steer on rule `ruleId` the `steering-delivered` row being read (the outer `events` row) delivered. A
- * receipt keeps no audit, so time places it: the latest audit of the receipt's session to report the rule's violations
- * steered (`logged = 0`) and finish at or before the receipt. By finish, not start: a steer goes out once its audit
- * has finished, and the session's next check has often started by then. Null when no audit had.
- */
-const deliveredAudit = (ruleId: SQL) => sql`(
-  SELECT steered.audit_id FROM ${auditViolations} steered
-  JOIN ${audits} audit ON audit.audit_id = steered.audit_id
-  WHERE steered.session_id = ${events.sessionId} AND steered.rule_id = ${ruleId} AND steered.logged = 0
-    AND audit.finished_at <= ${events.observedAt}
-  ORDER BY audit.finished_at DESC, steered.rowid DESC LIMIT 1)`;
-
-/**
  * Each rule a stored receipt (the outer `events` row) names, as `rule.value`, where `RULE_NAMED` holds: the strings of
  * its `ruleIds` list. `json_each` over the field's path reads a `ruleIds` that is no list as items with no index, which
  * name no rule, where over the field's value it would raise on one that is a string. `valid` is `readPastDamage`'s
@@ -183,15 +170,34 @@ const receiptRules = (valid: SQL) => sql`json_each(CASE WHEN ${valid} THEN ${eve
 const RULE_NAMED = sql`typeof(rule.key) = 'integer' AND rule.type = 'text'`;
 
 /**
- * How many steered violations of `session` a steer reached the coding agent for: those of each audit and rule a receipt
- * of the session was placed on (`deliveredAudit`). An audit belongs to one session, so `(audit_id, rule_id)` alone finds
+ * Each audit and rule (`auditId`, `ruleId`) whose steer reached the coding agent, by the `steering-delivered` rows
+ * `receipts` selects: an audit of a receipt's session that reported the rule's violations steered (`logged = 0`) and
+ * finished at or before a receipt naming the rule, so at or before the session's latest such receipt. A receipt keeps
+ * no audit, and one answer can carry the steers of several checks of a rule (two files edited before it), so it counts
+ * for every audit that had finished; an older steer a newer edit of its file dropped counts too, as the mode alone
+ * counted it. By finish, not start: a steer goes out once its audit has finished, and the session's next check has
+ * often started by then. `valid` is `readPastDamage`'s test.
+ */
+const deliveredAudits = (receipts: SQL | undefined, valid: SQL) => sql`
+  SELECT DISTINCT steered.audit_id AS auditId, steered.rule_id AS ruleId
+  FROM (
+    SELECT ${events.sessionId} AS sessionId, rule.value AS ruleId, max(${events.observedAt}) AS lastAt
+    FROM ${events}, ${receiptRules(valid)}
+    WHERE ${receipts} AND ${RULE_NAMED}
+    GROUP BY ${events.sessionId}, rule.value
+  ) receipt
+  JOIN ${auditViolations} steered ON steered.session_id = receipt.sessionId AND steered.rule_id = receipt.ruleId AND steered.logged = 0
+  JOIN ${audits} audit ON audit.audit_id = steered.audit_id AND audit.finished_at <= receipt.lastAt`;
+
+/**
+ * How many steered violations of `session` a steer reached the coding agent for: those of each audit and rule the
+ * session's receipts delivered (`deliveredAudits`). An audit belongs to one session, so `(audit_id, rule_id)` alone finds
  * them, as `declinedViolationCount` finds a note's. A receipt whose text is no JSON names no rule here.
  */
 const deliveredViolationCount = (session: SQL) => sql`(
   SELECT count(*) FROM ${auditViolations} delivered
-  WHERE delivered.logged = 0 AND (delivered.audit_id, delivered.rule_id) IN (
-    SELECT ${deliveredAudit(sql`rule.value`)}, rule.value FROM ${events}, ${receiptRules(sql`json_valid(${events.payloadJson})`)}
-    WHERE ${events.sessionId} = ${session} AND ${events.kind} = 'steering-delivered' AND ${RULE_NAMED}))`;
+  WHERE delivered.logged = 0 AND (delivered.audit_id, delivered.rule_id) IN (${deliveredAudits(
+    sql`${events.sessionId} = ${session} AND ${events.kind} = 'steering-delivered'`, sql`json_valid(${events.payloadJson})`)}))`;
 
 export interface SessionPageQuery {
   /** Only sessions started at or after this instant. */
@@ -1150,27 +1156,22 @@ export class SqliteSessionReader {
 
   /**
    * The steers of the sessions `sessionIds` that reached the coding agent, each as the audit and rule it spoke for
-   * (`deliveredAudit`): `violations_list` marks each violation of such an audit and rule delivered. A receipt placed on
-   * no audit is left out, as is one whose text is no JSON, which is named once (`readPastDamage`).
+   * (`deliveredAudits`): `violations_list` marks each violation of such an audit and rule delivered. A receipt whose
+   * text is no JSON delivers none, and is named once (`readPastDamage`).
    */
   deliveredSteers(sessionIds: readonly string[]): Array<{ auditId: string; ruleId: string }> {
     const database = this.#database.open();
     if (database === undefined || sessionIds.length === 0) return [];
     const receipts = and(inArray(events.sessionId, [...sessionIds]), eq(events.kind, "steering-delivered"));
-    return readPastDamage({ database, log: this.#log }, receipts, valid => database.all<{ auditId: string; ruleId: string }>(sql`
-      SELECT DISTINCT auditId, ruleId FROM (
-        SELECT rule.value AS ruleId, ${deliveredAudit(sql`rule.value`)} AS auditId
-        FROM ${events}, ${receiptRules(valid)}
-        WHERE ${receipts} AND ${RULE_NAMED}
-      ) WHERE auditId IS NOT NULL
-    `));
+    return readPastDamage({ database, log: this.#log }, receipts, valid => database.all<{ auditId: string; ruleId: string }>(
+      deliveredAudits(receipts, valid)));
   }
 
   /**
    * Per rule, its violations in range that a steer reached the coding agent for and that no audit in range recorded in
    * Log mode, counted as `rules_activity` counts the rule's violations: each distinct violation key once. Receipts drive
-   * the read, as notes drive `declinedByRule`: each receipt in range placed on its audit (`deliveredAudit`), then that
-   * audit's violations of the rule. A declined violation is among them when its steer reached the agent.
+   * the read, as notes drive `declinedByRule`: the audits the receipts in range delivered (`deliveredAudits`), then each
+   * one's violations of the rule. A declined violation is among them when its steer reached the agent.
    */
   deliveredByRule(since: number, repositoryIds: readonly string[] | undefined = undefined): Map<string, number> {
     const database = this.#database.open();
@@ -1179,11 +1180,7 @@ export class SqliteSessionReader {
     const scoped = (column: SQL) => (scope === undefined ? sql`1 = 1` : sql`${column} IN (${sessionsOfRepository(scope)})`);
     const receipts = and(eq(events.kind, "steering-delivered"), gte(events.observedAt, since), scoped(sql`${events.sessionId}`));
     const rows = readPastDamage({ database, log: this.#log }, receipts, valid => database.all<{ ruleId: string; delivered: number }>(sql`
-      WITH delivered_steers AS (
-        SELECT rule.value AS ruleId, ${deliveredAudit(sql`rule.value`)} AS auditId
-        FROM ${events}, ${receiptRules(valid)}
-        WHERE ${receipts} AND ${RULE_NAMED}
-      ),
+      WITH delivered_steers AS (${deliveredAudits(receipts, valid)}),
       delivered_keys AS (
         SELECT DISTINCT sighting.rule_id AS ruleId, sighting.violation_key AS violationKey
         FROM delivered_steers steer

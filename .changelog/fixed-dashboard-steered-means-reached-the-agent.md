@@ -1,1 +1,1 @@
-The dashboard says Steered only for a violation whose steer reached the coding agent. A steer Rerail dropped, because a newer edit of the file came first or the session ended, or one it has yet to send now reads Not sent on the session timeline and in History, and no steered count counts it.
+The dashboard says Steered for a violation on Steer only when a steer of its rule reached the coding agent after its check finished. Otherwise, as for a steer dropped when the session ended, it reads Not sent on the session timeline and in History, and no steered count counts it.
