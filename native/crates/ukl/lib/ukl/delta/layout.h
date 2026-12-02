@@ -122,6 +122,9 @@
 #define IX_ORDER 1u
 #define IX_FENCES 2u
 #define IX_PRINTS 4u
+#define IX_BLOOM 16u
+#define LAYER_BLOOMS_AT 400u
+#define BLOOM_DESC_BYTES 64u
 #define RUNS_SHAPE_AT 344u
 #define TRACE_CONTROL_BYTES 56u
 #define TRACE_PAIRS_AT 368u

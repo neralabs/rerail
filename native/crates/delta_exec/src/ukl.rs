@@ -483,18 +483,19 @@ fn semi_change_case(dir: &mut Directory) -> Case {
 }
 
 /// `A ⋉ B` where `B`'s probe column is served by an order alone (AD-005): `B` partitioned by its first column, an
-/// `Order` on its second (its runs crossing fences), probed by `A`'s first; each over three layers.
+/// `Order` on its second (its runs crossing fences) and a Bloom filter on it, probed by `A`'s first, some of `A`'s keys
+/// in no layer of `B` (each filter rules them out); each over three layers.
 fn semi_change_orders_case(dir: &mut Directory) -> Case {
     use rerail_blocks::layer::IndexSpec;
     let cpu = Runner::new().expect("the CPU's runner");
     let mut a = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64], vec![0, 1], Some(0))).expect("a trace").with_roll_up(RollUp::Never);
     let mut bs = Shape::run(vec![ColType::I32, ColType::I32], vec![0, 1], Some(0));
-    bs.indexes = vec![IndexSpec::Order { key: vec![1], fences: true, prints: true }];
+    bs.indexes = vec![IndexSpec::Order { key: vec![1], fences: true, prints: true }, IndexSpec::Bloom(vec![1])];
     let mut b = Trace::new(&bs).expect("a trace").with_roll_up(RollUp::Never);
     let al: [Vec<(Vec<i64>, i32)>; 3] = [
         (0..120).map(|d| (vec![d, d * 10], 1)).collect(),
         (0..20).map(|d| (vec![d * 5, d * 50], -1)).chain((120..150).map(|d| (vec![d, d * 10], 1))).collect(),
-        (121..126).map(|d| (vec![d, d * 10], -1)).chain((31..35).map(|d| (vec![d, d * 10 + 1], 1))).collect(),
+        (121..126).map(|d| (vec![d, d * 10], -1)).chain((31..35).map(|d| (vec![d, d * 10 + 1], 1))).chain((300..330).map(|d| (vec![d, d], 1))).collect(),
     ];
     // B's keys: each of 0..150 held by three partitions (450 rows, a key's three ids next to each other in the order),
     // then some taken from one partition and others added.
@@ -803,12 +804,13 @@ fn consolidate_wide_case(dir: &mut Directory) -> Case {
     consolidate_launch(dir, &t, &pairs)
 }
 
-/// A shape of two orders beside a hashed index (AD-005): one by its second column with fences and prints (its keys'
-/// rows crossing fences), one by its third and second with prints alone; its rows (`order_row`) over two layers.
+/// A shape of two orders beside a hashed index and a Bloom filter (AD-005): one order by its second column with fences
+/// and prints (its keys' rows crossing fences), one by its third and second with prints alone; the filter on its
+/// second and third (a key's digest); its rows (`order_row`) over two layers.
 fn orders_shape() -> Shape {
     use rerail_blocks::layer::IndexSpec;
     let mut s = Shape::run(vec![ColType::I32, ColType::I64, ColType::I32], vec![0, 1, 2], Some(0));
-    s.indexes = vec![IndexSpec::Order { key: vec![1], fences: true, prints: true }, IndexSpec::Order { key: vec![2, 1], fences: false, prints: true }, IndexSpec::Hash(vec![2])];
+    s.indexes = vec![IndexSpec::Order { key: vec![1], fences: true, prints: true }, IndexSpec::Order { key: vec![2, 1], fences: false, prints: true }, IndexSpec::Hash(vec![2]), IndexSpec::Bloom(vec![1, 2])];
     s
 }
 
@@ -1129,6 +1131,10 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("IX_ORDER", rerail_blocks::layer::IX_ORDER as usize),
         ("IX_FENCES", rerail_blocks::layer::IX_FENCES as usize),
         ("IX_PRINTS", rerail_blocks::layer::IX_PRINTS as usize),
+        ("IX_BLOOM", rerail_blocks::layer::IX_BLOOM as usize),
+        // A layer's Bloom filters (`LayerHead::blooms`, `blocks::bloom`): each one's descriptor's offset.
+        ("LAYER_BLOOMS_AT", BODY_AT + offset_of!(LayerHead, blooms)),
+        ("BLOOM_DESC_BYTES", rerail_blocks::bloom::DESC_BYTES),
         ("RUNS_SHAPE_AT", BODY_AT + offset_of!(RunsHead, shape)),
         // `rerail_delta_twins::trace`'s control, and a column's sketch (`rerail_delta_core::sketch`'s kept form).
         ("TRACE_CONTROL_BYTES", rerail_delta_twins::trace::CONTROL_BYTES),

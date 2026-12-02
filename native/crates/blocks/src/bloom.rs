@@ -21,7 +21,8 @@ use crate::block::Block;
 pub use rerail_delta_core::bloom::{Bloom, hash, key, mask, place};
 
 /// The descriptor's chunk: the smallest class.
-const DESC_BYTES: usize = 64;
+/// A filter's descriptor's bytes: a chunk of its own (the device's writer claims the same).
+pub const DESC_BYTES: usize = 64;
 
 /// A filter's writes that take room from its block: blocks' own, over the floor's `Bloom`.
 pub trait BloomW {

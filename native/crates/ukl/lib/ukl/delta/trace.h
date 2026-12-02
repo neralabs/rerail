@@ -240,7 +240,8 @@ UKL_INLINE uint32_t entry_col(CBlk ix, uint32_t t) { return *(CLIF_BLOCK_SPACE c
 // serves the key: the canonical order when the key is its first columns (a range by binary search); an `Order` whose
 // key begins with the key's columns (`order::find`: its fences, then its prints; `Layer::order_range`); a hashed index
 // on exactly the key's columns (its bucket); the canonical order's range on the key's columns it begins with; else
-// its rows. Every candidate is checked against the whole key. `probe_next` gives each match once, NONE past the last.
+// its rows; none of a layer whose Bloom filter on the key's columns rules the key out. Every candidate is checked
+// against the whole key. `probe_next` gives each match once, NONE past the last.
 #define PROBE_RANGE 0u
 #define PROBE_BUCKET 1u
 #define PROBE_ROWS 2u
@@ -369,6 +370,27 @@ UKL_INLINE void probe_order(UKL_PRIVATE Probe* p, CBlk ix) {
     p->end = e;
 }
 
+// Whether layer `k`'s rows may hold the probe's key (`Layer::may_hold`): false only when a Bloom index on exactly the
+// key's columns rules it out (`blocks::bloom`: the key's value, or its digest for several, hashed).
+UKL_INLINE bool probe_may(UKL_PRIVATE const Probe* p, uint32_t k) {
+    CBlk b = blk(p->t, k), sh = b + LAYER_SHAPE_AT;
+    for (uint32_t x = 0u, nx = U32(sh, SHAPE_NIDX_AT); x < nx; x++) {
+        uint32_t at = SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES, nk = U32(sh, at + 4u);
+        uint64_t desc = U64(b, LAYER_BLOOMS_AT + 8u * x);
+        bool same = (U32(sh, at) & IX_BLOOM) != 0u && nk == p->n && desc != 0u;
+        for (uint32_t t = 0u; t < nk && same; t++) same = sh[at + 8u + t] == probe_col(p, t);
+        if (!same) continue;
+        int64_t key = probe_val(p, 0u);
+        if (p->n > 1u) {
+            uint64_t h = KEY_SEED;
+            for (uint32_t t = 0u; t < p->n; t++) h = clif_rel_key_mix((CBlk)0, 0u, h, (uint64_t)probe_val(p, t));
+            key = (int64_t)clif_rel_key_mix((CBlk)0, 0u, h, 0x5eedu);
+        }
+        if (clif_bloom_may(b, (uint32_t)desc, clif_bloom_hash((CBlk)0, 0u, (uint64_t)key)) == 0u) return false;
+    }
+    return true;
+}
+
 // The probe's layer `k` opened: its candidates.
 UKL_INLINE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
     Layer l = layer_of(p->t, k);
@@ -388,6 +410,10 @@ UKL_INLINE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
         p->kn = delta_key_next_at(kix, mask);
         p->i = U32(l.rows, kix + 4u * delta_key_slot(probe_val(p, 0u), mask));
         p->end = 0u;
+        return;
+    }
+    if (!probe_may(p, k)) {
+        p->end = p->i;
         return;
     }
     // The key's columns the canonical order begins with.

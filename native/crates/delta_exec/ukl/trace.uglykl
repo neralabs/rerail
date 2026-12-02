@@ -9,9 +9,10 @@
 // kill searched for in the state below; the partitions started, numbered and their digests summed by scans, the kills
 // sorted by partition; each column's range reduced by chunk; each hashed index's rows hashed, sorted by bucket and
 // placed, their buckets found and their marks set; then the freeze, each column's sketch, the header last. They write
-// the Open encoding of a trace of no levels whose declared indexes are `Hash` and `Order` ones (AD-005: an order's
-// elements join the hashed indexes' sort, ranked by their key's values, and are placed as its ids, fences and
-// prints); a launch of another shape is refused (`FAULT`).
+// the Open encoding of a trace of no levels whose declared indexes are `Hash`, `Order` and `Bloom` ones (AD-005: an
+// order's elements join the hashed indexes' sort, ranked by their key's values, and are placed as its ids, fences
+// and prints; a Bloom filter's words are cleared, then each row's bits set); a launch of another shape is refused
+// (`FAULT`).
 #include <ukl/delta/trace.h>
 #include <ukl/delta/runs.h>
 #include <ukl/delta/relw.h>
@@ -123,7 +124,7 @@ UKL_INLINE bool src_written(Src s) {
     bool known = true;
     for (uint32_t x = 0u; x < U32(s.shape, SHAPE_NIDX_AT); x++) {
         uint32_t kind = shape_ix_kind(s.shape, x);
-        known = known && (kind == IX_HASH || (kind & ~(IX_FENCES | IX_PRINTS)) == IX_ORDER);
+        known = known && (kind == IX_HASH || kind == IX_BLOOM || (kind & ~(IX_FENCES | IX_PRINTS)) == IX_ORDER);
     }
     return known && U32(s.shape, SHAPE_ENCODING_AT) == ENC_OPEN && U32(s.shape, SHAPE_LEVELS_AT) == 0u && src_arity(s) <= MAX_COLS;
 }
@@ -682,6 +683,67 @@ UKL_INLINE void phase_ixopen(Blk out, Ix r, UKL_GLOBAL uint32_t* meter) {
     }
 }
 
+// ---- the Bloom filters (`blocks::bloom`, the twin's `orders`): each one's words for the layer's rows, cleared, then
+// each row's key's bits set ------------------------------------------------------------------------------------------
+
+// The shape's Bloom indexes: how many, the `j`th's index, and index `x`'s key's columns (read where the shape lies).
+UKL_INLINE uint32_t shape_ix_n(CBlk shape, uint32_t x) { return U32(shape, SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES + 4u); }
+UKL_INLINE uint32_t shape_ix_col(CBlk shape, uint32_t x, uint32_t t) { return shape[SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES + 8u + t]; }
+UKL_INLINE uint32_t blooms_n(CBlk shape) {
+    uint32_t n = 0u;
+    for (uint32_t x = 0u; x < U32(shape, SHAPE_NIDX_AT); x++) n += shape_ix_kind(shape, x) == IX_BLOOM ? 1u : 0u;
+    return n;
+}
+UKL_INLINE uint32_t bloom_x(CBlk shape, uint32_t j) {
+    for (uint32_t x = 0u; x < U32(shape, SHAPE_NIDX_AT); x++)
+        if (shape_ix_kind(shape, x) == IX_BLOOM && j-- == 0u) return x;
+    return NONE;
+}
+// A filter's words for `n` keys (`layer::bloom_words`): about ten bits a key, a power of two.
+UKL_INLINE uint32_t bloom_words(uint32_t n) {
+    uint32_t w = (n * 10u + 63u) / 64u, p = 1u;
+    while (p < w) p *= 2u;
+    return p;
+}
+// Own row `i`'s key on index `x` as a filter places it (`bloom::hash` of `layer::bloom_key`: one column's value, else
+// the key's digest, `hash::row_digest`).
+UKL_INLINE uint64_t own_bloom_hash(CBlk out, uint32_t rows, CBlk shape, uint32_t x, uint32_t i) {
+    uint32_t nk = shape_ix_n(shape, x);
+    int64_t key = rel_own(out, rows, i, shape_ix_col(shape, x, 0u));
+    if (nk > 1u) {
+        uint64_t h = KEY_SEED;
+        for (uint32_t t = 0u; t < nk; t++) h = clif_rel_key_mix((CBlk)0, 0u, h, (uint64_t)rel_own(out, rows, i, shape_ix_col(shape, x, t)));
+        key = (int64_t)clif_rel_key_mix((CBlk)0, 0u, h, 0x5eedu);
+    }
+    return clif_bloom_hash((CBlk)0, 0u, (uint64_t)key);
+}
+
+// `bloom_open` (one thread, after `ixopen`): each filter's descriptor and words claimed (`BloomW::try_create`), its
+// offset in the layer's header (`LayerHead::blooms`).
+UKL_INLINE void phase_bloom_open(Src s, Blk out, Ix r, UKL_GLOBAL uint32_t* meter) {
+    for (uint32_t j = 0u, nb = blooms_n(s.shape); j < nb; j++) {
+        uint32_t w = bloom_words(r.live), desc = claim(meter, T_OUT, BLOOM_DESC_BYTES, 64u), words = claim(meter, T_OUT, 8u * w, 64u);
+        if (desc == NONE || words == NONE) return;
+        span_set(out, desc, words, w, 8u);
+        U64(out, LAYER_BLOOMS_AT + 8u * bloom_x(s.shape, j)) = desc;
+    }
+}
+// The filters' words, `nb` filters of `w` each: word `k`'s place.
+UKL_INLINE uint32_t bloom_word_at(CBlk out, CBlk shape, uint32_t w, uint32_t k) {
+    uint32_t desc = (uint32_t)U64(out, LAYER_BLOOMS_AT + 8u * bloom_x(shape, k / w));
+    return span_at(out, desc, 8u) + 8u * (k % w);
+}
+// `bloom_clear`, a filter's word an item.
+UKL_INLINE void phase_bloom_clear(Src s, Blk out, Ix r, uint32_t k) { U64(out, bloom_word_at(out, s.shape, bloom_words(r.live), k)) = 0u; }
+// `bloom_set`, a filter's row an item (`k`: filter `k / live`, row `k % live`): its key's bits, an atomic or a half.
+UKL_INLINE void phase_bloom_set(Src s, Blk out, Ix r, uint32_t k) {
+    uint32_t j = k / r.live, x = bloom_x(s.shape, j), w = bloom_words(r.live);
+    uint64_t h = own_bloom_hash(out, r.rows, s.shape, x, k % r.live), m = clif_bloom_mask((CBlk)0, 0u, h);
+    uint32_t at = bloom_word_at(out, s.shape, w, j * w + ((uint32_t)(h >> 32) & (w - 1u)));
+    if ((uint32_t)m != 0u) ukl_atomic_or((UKL_GLOBAL uint32_t*)(out + at), (uint32_t)m);
+    if ((uint32_t)(m >> 32) != 0u) ukl_atomic_or((UKL_GLOBAL uint32_t*)(out + at + 4u), (uint32_t)(m >> 32));
+}
+
 // `ixhash`, an element an item: its row's hash on its index's key.
 UKL_INLINE void phase_ixhash(Blk out, Sw x, Ix r, uint32_t e) {
     uint32_t k = e / r.live;
@@ -857,6 +919,9 @@ UKL_INLINE void phase_seal(Src s, Work w, Blk out, Blk ctl) {
 // A fused phase's parts, each over its own items (the phase over the most of them).
 UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
 #define NX (keys_of(s).n * n_add(w))
+// The filters' words, and their rows (a filter's row an item).
+#define NBW (blooms_n(s.shape) * bloom_words(n_add(w)))
+#define NBR (blooms_n(s.shape) * n_add(w))
 
 #define TRACE_KERNELS(op)                                                                                           \
     ITEMS(op##_sort) TR; return sort_items(s, w, meter); }                                                          \
@@ -890,16 +955,18 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
         Sw x = sw_of(SLOT(SCRATCH), s.n, NX);                                                                       \
         phase_open(s, w, out, x, SCRATCH, meter);                                                                   \
         if (!DELTA_STOPPED) phase_ixopen(out, ix_of(s, out), meter);                                                \
+        if (!DELTA_STOPPED) phase_bloom_open(s, out, ix_of(s, out), meter);                                         \
     }                                                                                                               \
     ITEMS(op##_place) TR; return GATE(w.ch); }                                                                      \
     DELTA_GROUPS(op##_place) { DELTA_GROUP_ITEM(k); TR; phase_place(s, w, out, k, lid, lsz, scratch __UKL_ARGS); }  \
-    /* each row out's kill and partition start; each index element's hash */                                        \
-    ITEMS(op##_rowsout) TR; return GATE(umax(n_out(w), NX)); }                                                      \
+    /* each row out's kill and partition start; each index element's hash; each filter's word cleared */             \
+    ITEMS(op##_rowsout) TR; return GATE(umax(umax(n_out(w), NX), NBW)); }                                           \
     DELTA_LANES(op##_rowsout) {                                                                                     \
         DELTA_ITEM(k);                                                                                              \
         TRX;                                                                                                        \
         if (k < n_out(w)) { phase_kill(s, w, k); phase_pstarts(s, w, k); }                                          \
         if (k < NX) phase_ixhash(out, x, ix_of(s, out), k);                                                         \
+        if (k < NBW) phase_bloom_clear(s, out, ix_of(s, out), k);                                                   \
     }                                                                                                               \
     ITEMS(op##_digests) TR; return GATE((n_out(w) + DELTA_CHUNK - 1u) / DELTA_CHUNK); }                             \
     DELTA_GROUPS(op##_digests) { DELTA_GROUP_ITEM(k); TRX; phase_digests(s, w, x, k, lid, lsz, sh __UKL_ARGS); }    \
@@ -935,12 +1002,13 @@ UKL_INLINE uint32_t umax(uint32_t a, uint32_t b) { return a > b ? a : b; }
         bool kills = delta_sort_again(w.b, W_KSORT, n_out(w)), ixs = delta_sort_again(w.b, W_XSORT, NX);            \
         return kills || ixs;                                                                                        \
     }                                                                                                               \
-    /* the kills placed; each index's rows and marks placed, its buckets' starts */                                  \
-    ITEMS(op##_places) TR; return GATE(umax(umax(n_out(w), NX), keys_of(s).n * (ix_of(s, out).cap + 1u))); }       \
+    /* the kills placed; each index's rows and marks placed, its buckets' starts; each filter's rows' bits set */    \
+    ITEMS(op##_places) TR; return GATE(umax(umax(umax(n_out(w), NX), keys_of(s).n * (ix_of(s, out).cap + 1u)), NBR)); } \
     DELTA_LANES(op##_places) {                                                                                      \
         DELTA_ITEM(k);                                                                                              \
         TRX;                                                                                                        \
         uint32_t sorted = delta_sort_from(w.b, W_XSORT, x.xa, x.xb);                                                \
+        if (k < NBR) phase_bloom_set(s, out, ix_of(s, out), k);                                                     \
         if (k < n_out(w)) phase_gone(s, w, out, k);                                                                 \
         if (k < NX) phase_ixplace(out, x, ix_of(s, out), sorted, k);                                                \
         if (k < keys_of(s).n * (ix_of(s, out).cap + 1u)) phase_ixoffs(out, x, ix_of(s, out), sorted, k);            \

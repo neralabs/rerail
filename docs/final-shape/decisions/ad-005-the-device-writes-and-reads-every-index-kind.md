@@ -49,7 +49,7 @@ miscompiled private arrays the same way.
   (`nh`), then each order's; an order's elements join the index sort, ranked by its entry's key columns' values, then
   id (`ix_less`); `ixopen` claims its ids, fences and prints and writes its entry (`INDEX_ORDER`), `ixplace` writes
   each id, its print (`own_print`, `order::PRINT_SEED`, `PRINT_MUL`) and every `ORDER_FENCE`th lead. `src_written`
-  takes `Hash` and `Order` indexes; Bloom, levels and the encodings stay refused (steps 2 to 4).
+  takes `Hash` and `Order` indexes; Bloom, levels and the encodings stay refused (steps 2 to 4; step 2 took Bloom).
 - The device's probe (`<ukl/delta/trace.h>`) takes a key of up to `MAX_COLS` columns and reads, as `ProbeIter`: a
   delta's key index, the canonical order's whole-key prefix, an `Order` (`probe_order`: `order::find`'s fences, prints
   and bisection), a `Hash` on exactly the key's columns (its hash over every value), the canonical order's partial
@@ -58,12 +58,25 @@ miscompiled private arrays the same way.
 - `ukl-metal TARGET FILE` (rerail-ukl): a UKL text's Metal source, to compile one kernel's pipeline alone
   (`tmp/metal-pipes.swift`, kept out of the tree, makes each kernel's pipeline and times it).
 
+## Step 2: built, 2026-12-01
+
+- The device's `consolidate` and `merge` write `Bloom` filters as the twin's `orders` does: `bloom_open` (one thread,
+  after `ixopen`) claims each filter's descriptor (`BLOOM_DESC_BYTES`) and `layer::bloom_words` of the own rows' words,
+  its offset in `LayerHead::blooms` (`LAYER_BLOOMS_AT`); `rowsout` clears the words (a word an item); `places` sets a
+  row's bits (`bloom::hash` of `layer::bloom_key`: the one value, else `hash::row_digest`) by two 32-bit atomic ors, a
+  filter's row an item. An or is commutative, so the words are the twin's whatever the order.
+- The device's probe skips a layer whose filter on exactly the key's columns rules the key out (`probe_may`, as
+  `Layer::may_hold`), before its indexes; a delta's key index is read without it, as the twin's.
+
 ## Tests
 
 - `delta_device::tests::every_ukl_version_checks_against_its_twin`, on the M5's Metal and the CPU device (cargo):
   `consolidate_orders_case` and `merge_orders_case` (`orders_shape`: an order by column 1 with fences and prints, one
   by columns 2 and 1 with prints alone, a hash on column 2; 400 to 700 rows, a key's rows crossing fences) write the
   twin's facts; `semi_change_orders_case` probes `B` by a column only an `Order` serves.
+- Step 2, the same check: `orders_shape` holds a Bloom filter on columns 1 and 2 (a key's digest), so the consolidate
+  and merge cases compare its words; the semi case's `B` holds one on its probe column, and 30 of `A`'s keys are in no
+  layer of `B` (each filter rules them out; a filter that ruled out a key it holds would lose `A`'s matches).
 - `order::tests::an_orders_search_finds_a_scans_span`: with no fences, by fences alone, and printed.
 - `trace::tests::every_index_kind_answers_its_probes` and `ukl::tests::the_layout_header_is_the_twins` (Relax).
 
