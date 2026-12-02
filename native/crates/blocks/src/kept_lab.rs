@@ -321,18 +321,13 @@ fn kept_lab_small() {
     }
 }
 
-/// A run's kept puts again, on their real columns: every newest entry of each kept file under `KEPT_REPLAY` (a run's
-/// store's `images.facts`, copied aside), read out into columns (untimed), and put again by `put_cols` in the order
-/// its rows record (none: as given; one column: `Set`; more: `Rows`). The rows come in order and distinct, so the
-/// put's sort is skipped; its planning and placing are the run's. ns a row by part, the relations planned longest,
-/// and the puts by size.
-#[test]
-#[ignore]
-fn kept_lab_replay() {
+/// The kept files under `root` (a store's spaces, each a folder of `.blk` files) and each entry's rows read out
+/// (column-major; canonical order, distinct), in the order they record (none: as given; one column: `Set`; more:
+/// `Rows`); entries past `max_rows` rows left out.
+fn kept_file_puts(root: &str, max_rows: usize) -> (Vec<crate::kept::KeptFacts>, Vec<Replayed>) {
     use crate::kept::{KeptChain, KeptFacts, Newest};
-    let Ok(root) = std::env::var("KEPT_REPLAY") else { return };
     let mut files = Vec::new();
-    for space in std::fs::read_dir(&root).unwrap().flatten() {
+    for space in std::fs::read_dir(root).unwrap().flatten() {
         for f in std::fs::read_dir(space.path()).into_iter().flatten().flatten() {
             let name = f.file_name().to_string_lossy().into_owned();
             let Some(tag) = name.strip_suffix(".blk").and_then(|n| n.rsplit('-').next()).and_then(|t| u64::from_str_radix(t, 16).ok()) else { continue };
@@ -341,17 +336,15 @@ fn kept_lab_replay() {
             }
         }
     }
-    // Each entry's columns (column-major), rows, arity, order and relation; `KEPT_REPLAY_MAX_ROWS`: the puts of at
-    // most that many rows alone.
-    let max_rows: usize = std::env::var("KEPT_REPLAY_MAX_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
-    // Columns, rows, arity, order, relation and levels.
-    type Replayed = (Vec<i64>, usize, usize, Order, String, Option<Vec<u32>>);
     let mut puts: Vec<Replayed> = Vec::new();
     for k in &files {
         let one = [KeptFacts::over(k.block(), k.tag()).unwrap()];
         for (key, newest) in (KeptChain { files: &one }).newest() {
             let Newest::Kept(kept) = newest else { continue };
             let (n, a) = (kept.rows.len(), kept.rows.arity as usize);
+            if n > max_rows {
+                continue;
+            }
             let mut raw = vec![0i64; n * a];
             let mut i = 0;
             kept.each_row(|r| {
@@ -360,9 +353,6 @@ fn kept_lab_replay() {
                 }
                 i += 1;
             });
-            if n > max_rows {
-                continue;
-            }
             let order = match kept.rows.nokey {
                 0 => Order::AsGiven,
                 1 => Order::Set,
@@ -371,28 +361,54 @@ fn kept_lab_replay() {
             puts.push((raw, n, a, order, key.rel.to_owned(), None));
         }
     }
+    (files, puts)
+}
+
+/// A put to replay: its columns (column-major), rows, arity, order, relation and levels.
+type Replayed = (Vec<i64>, usize, usize, Order, String, Option<Vec<u32>>);
+
+/// The run's puts as given (`RERAIL_KEPT_CAPTURE`'s files in `dir`, `kept::capture`), in the order put: those of at
+/// most `max_rows` rows, of the relations `only` names (comma-separated) where given.
+fn captured(dir: &str, max_rows: usize, only: Option<&str>) -> Vec<Replayed> {
+    let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "kc")).collect();
+    names.sort();
+    let mut puts = Vec::new();
+    for path in names {
+        let b = std::fs::read(&path).unwrap();
+        let word = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()) as usize;
+        let (n, a, order, has_levels, len) = (word(0), word(1), word(2), word(3) != 0, word(4));
+        let rel = String::from_utf8_lossy(&b[40..40 + len]).into_owned();
+        if n > max_rows || only.is_some_and(|o| !o.split(',').any(|r| r == rel)) {
+            continue;
+        }
+        let at = 40 + len;
+        let raw: Vec<i64> = b[at..at + n * a * 8].as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c)).collect();
+        let levels = has_levels.then(|| b[at + n * a * 8..at + n * a * 8 + n * 4].as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
+        let order = [Order::Column, Order::Set, Order::Declared, Order::Rows, Order::AsGiven][order];
+        puts.push((raw, n, a, order, rel, levels));
+    }
+    puts
+}
+
+
+/// A run's kept puts again, on their real columns: every newest entry of each kept file under `KEPT_REPLAY` (a run's
+/// store's `images.facts`, copied aside), read out into columns (untimed), and put again by `put_cols` in the order
+/// its rows record (none: as given; one column: `Set`; more: `Rows`). The rows come in order and distinct, so the
+/// put's sort is skipped; its planning and placing are the run's. ns a row by part, the relations planned longest,
+/// and the puts by size.
+#[test]
+#[ignore]
+fn kept_lab_replay() {
+    let Ok(root) = std::env::var("KEPT_REPLAY") else { return };
+    // `KEPT_REPLAY_MAX_ROWS`: the puts of at most that many rows alone.
+    let max_rows: usize = std::env::var("KEPT_REPLAY_MAX_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+    let (files, mut puts) = kept_file_puts(&root, max_rows);
     // `KEPT_REPLAY_CAPTURED=dir`: the run's puts as given instead (`RERAIL_KEPT_CAPTURE`'s files, `kept::capture`),
     // in their own orders, so the sort and the dropping of duplicates are the run's too.
     // `KEPT_REPLAY_REL=a,b`: those relations' puts alone.
     let only = std::env::var("KEPT_REPLAY_REL").ok().filter(|r| !r.is_empty());
     if let Some(cap) = std::env::var("KEPT_REPLAY_CAPTURED").ok().filter(|c| !c.is_empty()) {
-        puts.clear();
-        let mut names: Vec<_> = std::fs::read_dir(&cap).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "kc")).collect();
-        names.sort();
-        for path in names {
-            let b = std::fs::read(&path).unwrap();
-            let word = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()) as usize;
-            let (n, a, order, has_levels, len) = (word(0), word(1), word(2), word(3) != 0, word(4));
-            let rel = String::from_utf8_lossy(&b[40..40 + len]).into_owned();
-            if n > max_rows || only.as_ref().is_some_and(|o| !o.split(',').any(|r| r == rel)) {
-                continue;
-            }
-            let at = 40 + len;
-            let raw: Vec<i64> = b[at..at + n * a * 8].as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c)).collect();
-            let levels = has_levels.then(|| b[at + n * a * 8..at + n * a * 8 + n * 4].as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
-            let order = [Order::Column, Order::Set, Order::Declared, Order::Rows, Order::AsGiven][order];
-            puts.push((raw, n, a, order, rel, levels));
-        }
+        puts = captured(&cap, max_rows, only.as_deref());
     }
     let rows: usize = puts.iter().map(|p| p.1).sum();
     let bytes: usize = puts.iter().map(|p| p.0.len() * 8).sum();
@@ -491,5 +507,230 @@ fn thread_counts() -> [u64; 2] {
     #[cfg(not(target_os = "macos"))]
     {
         [0, 0]
+    }
+}
+
+/// Spike: a put's rows sorted as one word each. Where a Set or Column put's columns fit 64 bits together (each less
+/// its least, column 0 lowest), the words are sorted on column 0's bits alone (stably: a counting pass where its
+/// values are dense, else radix digits), keys only, and the columns unpacked from them in order: no ids, no gather.
+/// Against the put's own range and distinct ticks (`put_cols`), on the captured puts (`KEPT_REPLAY_CAPTURED`) of at
+/// least 4,096 rows; each result checked against a stable sort on column 0.
+#[test]
+#[ignore]
+fn kept_lab_spike_word_sort() {
+    let Some(cap) = std::env::var("KEPT_REPLAY_CAPTURED").ok().filter(|c| !c.is_empty()) else { return };
+    let puts = captured(&cap, usize::MAX, std::env::var("KEPT_REPLAY_REL").ok().as_deref().filter(|r| !r.is_empty()));
+    let ns = 1e9 / rate();
+    let dir = std::env::temp_dir().join(format!("rerail-kept-spike-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::mapped::make_folder(&dir).unwrap();
+    let mut w = KeptW::create(&dir.join("k.blk"), 1, 1 << 30).unwrap();
+    let ident = [7u8; 32];
+    let (mut tot_rows, mut tot_old, mut tot_new, mut skipped) = (0usize, 0u64, 0u64, 0usize);
+    crate::scratch::holding(|| {
+        for (k, (raw, n, a, order, rel, _)) in puts.iter().enumerate() {
+            let (n, a) = (*n, *a);
+            if n < 4096 || !matches!(order, Order::Set | Order::Column) {
+                continue;
+            }
+            let span = |c: usize| {
+                let (lo, hi) = raw[c * n..(c + 1) * n].iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+                (lo, 64 - ((hi as i128 - lo as i128) as u64).leading_zeros())
+            };
+            let total: u32 = (0..a).map(|c| span(c).1).sum();
+            if total > 64 {
+                skipped += 1;
+                continue;
+            }
+            // The put as it is: range and distinct, the least of three.
+            let types = vec![b'i'; a];
+            let old = (0..3)
+                .map(|r| {
+                    let meta = Meta { key: FactKey { rel: "spike", ident: &ident, part: (k * 3 + r) as i64 }, digest: 0, reads: &[], types: &types };
+                    let p = w.put_cols(meta, raw, n, a, None, *order).unwrap();
+                    p.ticks[1] + p.ticks[2]
+                })
+                .min()
+                .unwrap();
+            // The words: buffers made before, as the scratch's held pages are.
+            let mut keys = vec![0u64; n];
+            let mut tk = vec![0u64; n];
+            let mut out = vec![0i64; n * a];
+            let mut count = vec![0u32; 1 << 20];
+            let mut best = u64::MAX;
+            for _ in 0..3 {
+                let t0 = ticks();
+                let spans: Vec<(i64, u32)> = (0..a).map(span).collect();
+                let mut sh = 0;
+                let mut shifts = Vec::with_capacity(a);
+                for (c, &(lo, b)) in spans.iter().enumerate() {
+                    let col = &raw[c * n..(c + 1) * n];
+                    if c == 0 {
+                        for (k, &x) in keys.iter_mut().zip(col) {
+                            *k = (x as i128 - lo as i128) as u64;
+                        }
+                    } else if b > 0 {
+                        for (k, &x) in keys.iter_mut().zip(col) {
+                            *k |= ((x as i128 - lo as i128) as u64) << sh;
+                        }
+                    }
+                    shifts.push(sh);
+                    sh += b;
+                }
+                let b0 = spans[0].1;
+                let m0 = if b0 >= 64 { u64::MAX } else { (1u64 << b0) - 1 };
+                // Sorted on column 0's bits only: already in order, or a counting pass, or radix digits.
+                let sorted = keys.windows(2).all(|p| p[0] & m0 <= p[1] & m0);
+                if !sorted && b0 <= 20 && (1usize << b0) <= 2 * n {
+                    let c = &mut count[..1 << b0];
+                    c.fill(0);
+                    for &k in &keys {
+                        c[(k & m0) as usize] += 1;
+                    }
+                    let mut s = 0;
+                    for x in c.iter_mut() {
+                        (*x, s) = (s, s + *x);
+                    }
+                    for &k in &keys {
+                        let to = &mut c[(k & m0) as usize];
+                        tk[*to as usize] = k;
+                        *to += 1;
+                    }
+                    std::mem::swap(&mut keys, &mut tk);
+                } else if !sorted {
+                    let passes = b0.div_ceil(11);
+                    let digit = b0.div_ceil(passes);
+                    let nb = 1usize << digit;
+                    for p in 0..passes {
+                        let c = &mut count[..nb];
+                        c.fill(0);
+                        let sh = p * digit;
+                        for &k in &keys {
+                            c[(((k & m0) >> sh) as usize) & (nb - 1)] += 1;
+                        }
+                        let mut s = 0;
+                        for x in c.iter_mut() {
+                            (*x, s) = (s, s + *x);
+                        }
+                        for &k in &keys {
+                            let to = &mut c[(((k & m0) >> sh) as usize) & (nb - 1)];
+                            tk[*to as usize] = k;
+                            *to += 1;
+                        }
+                        std::mem::swap(&mut keys, &mut tk);
+                    }
+                }
+                for (c, (&(lo, b), &sh)) in spans.iter().zip(&shifts).enumerate() {
+                    let m = if b >= 64 { u64::MAX } else { (1u64 << b) - 1 };
+                    for (o, &k) in out[c * n..(c + 1) * n].iter_mut().zip(&keys) {
+                        *o = ((k >> sh) & m) as i64 + lo;
+                    }
+                }
+                best = best.min(ticks() - t0);
+            }
+            // Checked: a stable sort on column 0.
+            let mut ids: Vec<usize> = (0..n).collect();
+            ids.sort_by_key(|&i| raw[i]);
+            for c in 0..a {
+                assert!(ids.iter().enumerate().all(|(r, &i)| out[c * n + r] == raw[c * n + i]), "{rel}: column {c} as a stable sort orders it");
+            }
+            eprintln!("  {rel:28} {n:>8} rows a={a} {total:>2} bits: range+distinct {:>5.2} ns a row, words {:>5.2}", old as f64 * ns / n as f64, best as f64 * ns / n as f64);
+            (tot_rows, tot_old, tot_new) = (tot_rows + n, tot_old + old, tot_new + best);
+        }
+    });
+    eprintln!("kept_lab_spike_word_sort: {tot_rows} rows: range+distinct {:.2} ns a row, words {:.2}; {skipped} puts past 64 bits", tot_old as f64 * ns / tot_rows.max(1) as f64, tot_new as f64 * ns / tot_rows.max(1) as f64);
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Spike: each column's form chosen on the plan's sample alone. Over every kept entry's columns of more than 16 rows
+/// as they are placed (the kept files' rows, `KEPT_REPLAY`): the exact whole-form statistics (every value pushed)
+/// against the sample's (`plan_col`'s: 256 values each `stride`) and a range fold, which any encoder needs; the bytes
+/// of the exact choice against those of the sample's form sized exactly (or `PACK`, from the range, where smaller).
+#[test]
+#[ignore]
+fn kept_lab_spike_sample_choice() {
+    use rerail_delta_core::col::{CONST, GROUP, GROUPS, LINE, PACK, RUNS, TAG_NAMES, WIDTH_BITS, bits_for, words};
+    use rerail_delta_core::flat::encode::{Scan, Stats};
+    let Ok(root) = std::env::var("KEPT_REPLAY") else { return };
+    let (_, puts) = kept_file_puts(&root, usize::MAX);
+    let ns = 1e9 / rate();
+    let words_of = |tag: u32, s: &Scan| -> usize {
+        let n = s.n;
+        let bits = bits_for((s.hi as i128 - s.lo as i128) as u64);
+        let pack = words(n, bits);
+        let w = match tag {
+            CONST if s.lo == s.hi => 0,
+            RUNS => words(s.nruns, bits) + words(s.nruns, bits_for(n as u64)),
+            LINE => s.line.0,
+            GROUPS => {
+                let ng = n.div_ceil(GROUP);
+                s.gbits / 64 + 2 + words(ng, bits_for((s.ghi as i128 - s.lo as i128) as u64)) + words(ng, WIDTH_BITS + bits_for(s.gbits as u64))
+            }
+            _ => pack,
+        };
+        w.min(pack)
+    };
+    let (mut values, mut cols, mut differ, mut line_cols) = (0usize, 0usize, 0usize, 0usize);
+    let (mut t_full, mut t_samp, mut t_range) = (0u64, 0u64, 0u64);
+    let (mut b_exact, mut b_samp) = (0usize, 0usize);
+    let mut by_tag = [[0usize; 6]; 6];
+    let mut worst: Vec<(f64, usize, String, &str, &str)> = Vec::new();
+    for (raw, n, a, _, rel, _) in &puts {
+        let n = *n;
+        if n <= 16 {
+            continue;
+        }
+        for c in 0..*a {
+            let col = &raw[c * n..(c + 1) * n];
+            let t0 = ticks();
+            let mut st = Stats::piece(col[0], col[n - 1], n, None);
+            for (k, ch) in col.chunks(256).enumerate() {
+                st.push_chunk(k * 256, ch);
+            }
+            let scan = st.scan(n);
+            let t1 = ticks();
+            let stride = (n / 4).clamp(2048, 8192) & !(GROUP - 1);
+            let (samp, m) = (0..n)
+                .step_by(stride)
+                .map(|s| {
+                    let e = (s + 256).min(n);
+                    let mut p = Stats::piece(col[0], col[n - 1], n, (s > 0).then(|| col[s - 1]));
+                    p.push_chunk(s, &col[s..e]);
+                    (p, e - s)
+                })
+                .reduce(|(x, a), (y, b)| (x.join(y), a + b))
+                .unwrap();
+            let tag = samp.choice(m).tag;
+            let t2 = ticks();
+            let range = std::hint::black_box(col.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x))));
+            let t3 = ticks();
+            let _ = range;
+            let exact = scan.sizes(usize::MAX).pick();
+            let (be, bs) = (exact.bytes(), if tag == CONST && scan.lo != scan.hi { words_of(PACK, &scan) * 8 } else { words_of(tag, &scan) * 8 });
+            (values, cols) = (values + n, cols + 1);
+            (t_full, t_samp, t_range) = (t_full + (t1 - t0), t_samp + (t2 - t1), t_range + (t3 - t2));
+            (b_exact, b_samp) = (b_exact + be, b_samp + bs);
+            differ += usize::from(tag != exact.tag);
+            line_cols += usize::from(tag == LINE);
+            by_tag[exact.tag as usize][tag as usize] += 1;
+            if bs > be {
+                worst.push(((bs - be) as f64, n, rel.clone(), TAG_NAMES[exact.tag as usize], TAG_NAMES[tag as usize]));
+            }
+        }
+    }
+    eprintln!(
+        "kept_lab_spike_sample_choice: {cols} columns, {values} values | exact statistics {:.3} ns a value; sample {:.3} + range {:.3} = {:.3} | bytes exact {b_exact}, sample's form {b_samp} ({:+.2}%) | {differ} columns' forms differ, {line_cols} sample-chosen LINE (a residual pass more)",
+        t_full as f64 * ns / values as f64, t_samp as f64 * ns / values as f64, t_range as f64 * ns / values as f64, (t_samp + t_range) as f64 * ns / values as f64,
+        (b_samp as f64 / b_exact as f64 - 1.0) * 100.0
+    );
+    for (e, row) in by_tag.iter().enumerate() {
+        if row.iter().any(|&x| x > 0) {
+            eprintln!("  exact {:>6}: sample chose {:?}", TAG_NAMES[e], row.iter().enumerate().filter(|(_, x)| **x > 0).map(|(t, x)| format!("{} {x}", TAG_NAMES[t])).collect::<Vec<_>>());
+        }
+    }
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (d, n, rel, e, s) in worst.iter().take(12) {
+        eprintln!("  +{d:>9} bytes  {n:>8} rows  {e} -> {s}  {rel}");
     }
 }

@@ -705,12 +705,19 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     let span = account.clone().map(rerail_prof::kept_writes::open);
     let k0 = if recorded { rerail_prof::kept_writes::ticks() } else { 0 };
     let (rows, levels) = rows_of(&p.what);
+    let spike = reuse_spike(&rows, map.is_some());
     let mapped = map.map(|m| Mapped::of(&rows, &p.types, m)).transpose()?;
     let rows: &dyn RowsIn = match &mapped { Some(m) => m, None => &rows };
     // `RERAIL_KEPT_PUT_TRACE`: each put's relation, its values and the time its rows took to pack and write.
     let traced = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEPT_PUT_TRACE").is_some()).then(std::time::Instant::now);
     let (rows_in, arity) = (rows.n() as u64, rows.arity() as u32);
     let put = w.put_rows(meta, rows, levels.as_deref(), given).map_err(StoreError::Io)?;
+    if let Some((path, kind, sealed, sealed_bytes, chunks)) = spike {
+        use std::io::Write;
+        let [dec, r, d, pl, place] = put.ticks;
+        let line = format!("{}\t{kind}\t{}\t{}\t{:?}\t{}\t{}\t{sealed}\t{chunks}\t{sealed_bytes}\t{}\t{dec}\t{r}\t{d}\t{pl}\t{place}\n", p.rel, put.rows, rows_in, given, u8::from(put.in_order), arity, put.bytes);
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+    }
     if recorded {
         let whole = rerail_prof::kept_writes::ticks() - k0;
         drop(span);
@@ -732,6 +739,33 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
         eprintln!("RERAIL_KEPT_PUT {} values {} arity {} us {}", p.rel, expected_bytes(&p.what) / 3, p.types.len(), t0.elapsed().as_micros());
     }
     Ok(())
+}
+
+/// SPIKE (`RERAIL_KEPT_REUSE_SPIKE=file`, read once): a put's source as chunk re-use would see it: its kind (a
+/// relation's rows whole, by live ids, down a chain, mapped, or picked), and for a relation's own rows its columns'
+/// chunks sealed of all, and the sealed chunks' bytes (`rows::sealed_bytes`). A line a put, appended to the file.
+fn reuse_spike(rows: &PutRows<'_>, mapped: bool) -> Option<(&'static std::path::Path, &'static str, usize, usize, usize)> {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let path = FILE.get_or_init(|| std::env::var_os("RERAIL_KEPT_REUSE_SPIKE").map(std::path::PathBuf::from)).as_deref()?;
+    let (kind, sealed, bytes, chunks) = match rows {
+        PutRows::Picked(_) => ("picked", 0, 0, 0),
+        PutRows::Rel { rel, .. } if rel.continues() => ("chain", 0, 0, 0),
+        PutRows::Rel { rel, ids, .. } => {
+            let r = &rel.rows;
+            let nchunks = r.nchunks.load(std::sync::atomic::Ordering::Relaxed) as usize;
+            let (mut sealed, mut bytes) = (0, 0);
+            for c in 0..r.ncols as usize {
+                for k in 0..nchunks {
+                    if let Some(s) = r.col(c).sealed(k) {
+                        sealed += 1;
+                        bytes += std::mem::size_of_val(s) + s.bytes();
+                    }
+                }
+            }
+            (if ids.is_some() { "rel_ids" } else { "rel_whole" }, sealed, bytes, nchunks * r.ncols as usize)
+        }
+    };
+    Some((path, if mapped { "mapped" } else { kind }, sealed, bytes, chunks))
 }
 
 /// The most bytes a put's packed rows take (8 a value, the sort's duplicates included), and their descriptors.
