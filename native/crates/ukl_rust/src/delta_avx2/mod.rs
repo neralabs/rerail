@@ -35,6 +35,7 @@ mod shared_26;
 mod shared_27;
 mod shared_28;
 mod shared_29;
+mod shared_30;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;
@@ -210,6 +211,18 @@ mod house_house_probe_items;
 mod house_house_probe;
 mod house_house_header_items;
 mod house_house_header;
+mod chains_delta_batch_in;
+mod chains_delta_batch_out;
+mod chains_chains_names_items;
+mod chains_chains_names;
+mod chains_chains_count_items;
+mod chains_chains_count;
+mod chains_chains_scan_items;
+mod chains_chains_scan;
+mod chains_chains_place_items;
+mod chains_chains_place;
+mod chains_chains_finish_items;
+mod chains_chains_finish;
 mod refs_delta_batch_in;
 mod refs_delta_batch_out;
 mod refs_refs_header_items;
@@ -224,7 +237,7 @@ mod cube_square_map_items;
 mod cube_square_map;
 
 /// Each program's digest (`crate::digest` of its text, no defines).
-pub const PROGRAMS: [u64; 10] = [
+pub const PROGRAMS: [u64; 11] = [
     0xfd7b4ee0c5c92965, // cache
     0x23b30c4f37444d8f, // drop
     0x5ec9cd313c6a8a09, // semi
@@ -232,6 +245,7 @@ pub const PROGRAMS: [u64; 10] = [
     0x43fdd466a435c4f2, // intern
     0xc4233a8fffeeafb6, // trace
     0xc7d470abdfea35fe, // house
+    0x7fec1e554857a5b2, // chains
     0x0fd1d44a628acdbb, // refs
     0xc1d3a5ddb3c41265, // square
     0xfb64aac457033fa9, // cube
@@ -428,6 +442,20 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_probe", house_house_probe::house_probe_w8 as Kernel),
             ("house_header_items", house_house_header_items::house_header_items_w8 as Kernel),
             ("house_header", house_house_header::house_header_w8 as Kernel),
+        ],
+        0x7fec1e554857a5b2 => vec![
+            ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w8 as Kernel),
+            ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w8 as Kernel),
+            ("chains_names_items", chains_chains_names_items::chains_names_items_w8 as Kernel),
+            ("chains_names", chains_chains_names::chains_names_w8 as Kernel),
+            ("chains_count_items", chains_chains_count_items::chains_count_items_w8 as Kernel),
+            ("chains_count", chains_chains_count::chains_count_w8 as Kernel),
+            ("chains_scan_items", chains_chains_scan_items::chains_scan_items_w8 as Kernel),
+            ("chains_scan", chains_chains_scan::chains_scan_w8 as Kernel),
+            ("chains_place_items", chains_chains_place_items::chains_place_items_w8 as Kernel),
+            ("chains_place", chains_chains_place::chains_place_w8 as Kernel),
+            ("chains_finish_items", chains_chains_finish_items::chains_finish_items_w8 as Kernel),
+            ("chains_finish", chains_chains_finish::chains_finish_w8 as Kernel),
         ],
         0x0fd1d44a628acdbb => vec![
             ("delta_batch_in", refs_delta_batch_in::delta_batch_in_w8 as Kernel),

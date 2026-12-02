@@ -38,6 +38,7 @@ use rerail_blocks::block::Block;
 use rerail_blocks::region::BlockPin;
 
 pub mod cache;
+pub mod chains;
 pub mod house;
 pub mod drop;
 pub mod intern;

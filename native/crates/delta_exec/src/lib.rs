@@ -36,6 +36,7 @@
 pub mod answer;
 pub mod boot;
 pub mod cache;
+pub mod chains;
 pub mod contract;
 pub mod dir;
 pub mod drop;

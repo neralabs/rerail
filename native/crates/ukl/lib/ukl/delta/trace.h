@@ -269,13 +269,14 @@ UKL_INLINE uint32_t entry_col(CBlk ix, uint32_t t) { return *(CLIF_BLOCK_SPACE c
 #define PROBE_LISTED 4u
 #define PROBE_PERM 5u
 // The key lies where it was given, in no private array: its columns 4 bits each in one word, its values in the row
-// they were taken from (row `gk` of runs `g`, its column `from`'s field), or one value (`v`). With the key as private
-// arrays of `MAX_COLS` (16) entries, indexed by its loops, the M5's Metal back end died compiling `replace_rows` and
-// `anti_rows` (XPC_ERROR_CONNECTION_INTERRUPTED), as the M3's miscompiles private arrays (decision 0540).
+// they were taken from (row `gk` of runs `g`, its column `from`'s field), or one value or two (`v`, `v1`). With the
+// key as private arrays of `MAX_COLS` (16) entries, indexed by its loops, the M5's Metal back end died compiling
+// `replace_rows` and `anti_rows` (XPC_ERROR_CONNECTION_INTERRUPTED), as the M3's miscompiles private arrays (decision
+// 0540).
 typedef struct Probe {
     CBlk t, g;
     Layer l;
-    int64_t v;
+    int64_t v, v1;
     uint64_t cols, from;
     uint32_t gk;
     // `ranged`: the key's columns a `PROBE_RANGE` lies in (past them, the range ends); `ids`: a `PROBE_LISTED`'s
@@ -303,6 +304,7 @@ UKL_INLINE Probe probe_none(CBlk t, uint32_t head) {
     p.g = (CBlk)0;
     p.gk = 0u;
     p.v = 0;
+    p.v1 = 0;
     p.cols = 0u;
     p.from = 0u;
     return p;
@@ -311,7 +313,7 @@ UKL_INLINE Probe probe_none(CBlk t, uint32_t head) {
 // The probe's key's column `j`, and its value.
 UKL_INLINE uint32_t probe_col(UKL_PRIVATE const Probe* p, uint32_t j) { return (uint32_t)(p->cols >> (4u * j)) & (MAX_COLS - 1u); }
 UKL_INLINE int64_t probe_val(UKL_PRIVATE const Probe* p, uint32_t j) {
-    return p->g == (CBlk)0 ? p->v : runs_get(p->g, p->gk, (uint32_t)(p->from >> (4u * j)) & (MAX_COLS - 1u));
+    return p->g == (CBlk)0 ? (j == 0u ? p->v : p->v1) : runs_get(p->g, p->gk, (uint32_t)(p->from >> (4u * j)) & (MAX_COLS - 1u));
 }
 
 // A probe of column `c` for `v`.
@@ -320,6 +322,17 @@ UKL_INLINE Probe probe_of(CBlk t, uint32_t head, uint32_t c, int64_t v) {
     p.n = 1u;
     p.cols = (uint64_t)c;
     p.v = v;
+    return p;
+}
+
+// A probe of columns `c0` and `c1` for `v0` and `v1` (`chains`' rows of a rule, of a term: a range of the canonical
+// order when they are its first columns).
+UKL_INLINE Probe probe_of2(CBlk t, uint32_t head, uint32_t c0, int64_t v0, uint32_t c1, int64_t v1) {
+    Probe p = probe_none(t, head);
+    p.n = 2u;
+    p.cols = (uint64_t)c0 | (uint64_t)c1 << 4u;
+    p.v = v0;
+    p.v1 = v1;
     return p;
 }
 

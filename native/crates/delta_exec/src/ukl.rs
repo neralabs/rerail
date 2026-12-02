@@ -32,6 +32,7 @@ use rerail_delta_twins::drop::{self as drop_twin, DropP};
 use rerail_delta_twins::k0::{self as k0_twin, DocsOfP, NamedP};
 use rerail_delta_twins::semi::{ReplaceP, SemiP};
 use rerail_delta_twins::intern as intern_twin;
+use rerail_delta_twins::chains as ch_twin;
 use rerail_blocks::atoms::AtomsRoot;
 use rerail_rr_syntax::tape::Kind;
 
@@ -59,6 +60,7 @@ const MODULES: &[(&str, &str)] = &[
     ("intern", include_str!("../ukl/intern.uglykl")),
     ("trace", include_str!("../ukl/trace.uglykl")),
     ("house", include_str!("../ukl/house.uglykl")),
+    ("chains", include_str!("../ukl/chains.uglykl")),
     // `refs`: no kernel but its header phase, generated (`header_kernels`) over `<ukl/delta/op.h>`.
     ("refs", "#include <ukl/delta/op.h>\n"),
 ];
@@ -82,6 +84,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
+    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case], shape: None },
 ];
 
 /// Module `module`'s source (`text`, its kernels): its operations' params' declarations, then its kernels.
@@ -777,6 +780,64 @@ fn k0_refused_large_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", &a, "m(c) :- c = count : { e(_, _) }.\n"])
 }
 
+/// `chains`' launch over the K-form of the documents `docs` (each `(path, source)` a module, numbered from 1): each
+/// interned into one atoms block and read by L1, its rows pushed as the eight relations' traces.
+fn chains_launch(dir: &mut Directory, docs: &[(&str, &str)]) -> Case {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let mut blobs = crate::files::BlobRows::new();
+    let atoms = crate::sym::Atoms::new(dir);
+    let mut rows: [Vec<Vec<i64>>; 8] = Default::default();
+    for (k, &(path, src)) in docs.iter().enumerate() {
+        let ids = crate::files::doc_of(&cpu, dir, &mut blobs, src).expect("a document");
+        let (s, t) = (blobs.place_now(dir, &ids.source).unwrap().expect("housed"), blobs.place_now(dir, &ids.tape).unwrap().expect("housed"));
+        let module = path.strip_suffix(".rerail").unwrap_or(path);
+        let syms = crate::intern::intern(&cpu, dir, &mut blobs, atoms, s, t, path, module).expect("interned");
+        blobs.commit(&cpu, dir).expect("the symbols' blob committed");
+        let d = k as i64 + 1;
+        let mut tape = Trace::new(&crate::l1::tape_shape()).expect("the tape's trace").with_roll_up(RollUp::Never);
+        let head = push_layer(&cpu, dir, &mut tape, &[(crate::l1::tape_row(d, d, 0, &ids, &syms), 1)]).expect("the tape's row");
+        let g = crate::contract::Global { block: atoms.0, count: u64::from(atoms.count(dir)) };
+        let mut cx = crate::contract::Cx { ops: &cpu, dir, blobs: &blobs };
+        for (r, got) in crate::contract::apply(&crate::l1::L1, &mut cx, &[(&tape, Some(head))], &[g]).expect("L1's K-form").into_iter().enumerate() {
+            rows[r].extend(got);
+        }
+    }
+    let mut heads = [None; 8];
+    for (k, rs) in rows.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
+        let mut t = Trace::new(&crate::kform::shape(k)).expect("a K-form trace");
+        let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
+        heads[k] = Some(push_layer(&cpu, dir, &mut t, &pairs).expect("a K-form layer"));
+    }
+    let lang = crate::intern::language(&cpu, dir).expect("the language's table");
+    let ch = dir.make_capped(kind::CONTROL, crate::chains::first_room(), 0, crate::chains::CHAINS_RESERVE);
+    let (slots, p, _) = crate::chains::launch_of(dir, &heads, atoms.0, lang, ch);
+    Case { slots, params: p.to_vec() }
+}
+
+/// l0: every rule single-file, one chain each.
+fn chains_l0_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[("bootstrap-l0.rerail", crate::L0)])
+}
+
+/// Rules refused for each reason a walk finds, between rules that lower, single-file and across files.
+fn chains_refused_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[
+        ("a.rerail", "p(d, x) :- kind(d, x, \"atom\"), field(d, x, \"head\", h).\nr(x) :- q(x), !s(x, y).\nt(x) :- q(x), x < y.\n"),
+        ("b.rerail", "u(x, y) :- q(x).\nv(n) :- doc(d, _, _), kind(d, n, \"clause\"), q(n).\nw(x) :- q(x), s(x, y), x != y, !t(y).\n"),
+    ])
+}
+
+/// Two of the data layer's lint programs (more rules than a group of lanes): most of their rules refused for stepping
+/// on node views across files, the rest lowered into chains of terms.
+fn chains_real_case(dir: &mut Directory) -> Case {
+    let datalog = |src: &'static str| src.lines().filter(|l| !l.trim_start().starts_with(['.', '#'])).map(|l| format!("{l}\n")).collect::<String>();
+    let (a, b) = (
+        datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-classvar-check.rerail")),
+        datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-forwardref.rerail")),
+    );
+    chains_launch(dir, &[("data-layer-classvar-check.rerail", &a), ("data-layer-forwardref.rerail", &b)])
+}
+
 /// `consolidate`'s launch over the run of `pairs` on `t`, as `Trace::commit` makes it: the runs, the new layer's block
 /// over the head, control, and the scratch slot.
 fn consolidate_launch(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)]) -> Case {
@@ -1468,6 +1529,62 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("K0_ENDS_AT", k0_twin::ENDS),
         ("K0_PLACES_AT", k0_twin::PLACES),
         ("K0_UNCLAIMED", k0_twin::UNCLAIMED as usize),
+        // `rerail_delta_twins::chains`' chain block: its header, its items, a chain's words, its codes and slots.
+        ("CH_NAMES_AT", ch_twin::CH_NAMES_AT),
+        ("CH_RULES_AT", ch_twin::CH_RULES_AT),
+        ("CH_CHAINS_AT", ch_twin::CH_CHAINS_AT),
+        ("CH_LONGEST_AT", ch_twin::CH_LONGEST_AT),
+        ("CH_REFUSED_AT", ch_twin::CH_REFUSED_AT),
+        ("CH_WHY_AT", ch_twin::CH_WHY_AT),
+        ("CH_MODULE_AT", ch_twin::CH_MODULE_AT),
+        ("CH_RULE_AT", ch_twin::CH_RULE_AT),
+        ("CH_PATTERNS_AT", ch_twin::CH_PATTERNS_AT),
+        ("CH_PCAP_AT", ch_twin::CH_PCAP_AT),
+        ("CH_PTABLE_AT", ch_twin::CH_PTABLE_AT),
+        ("CH_DIR_AT", ch_twin::CH_DIR_AT),
+        ("CH_END_AT", ch_twin::CH_END_AT),
+        ("CH_ITEMS_AT", ch_twin::CH_ITEMS_AT),
+        ("CH_ITEM_BYTES", ch_twin::ITEM_BYTES),
+        ("CH_CHAIN_WORDS", ch_twin::CHAIN_WORDS),
+        ("CH_STEP_WORDS", ch_twin::STEP_WORDS),
+        ("CH_COL_WORDS", ch_twin::COL_WORDS),
+        ("CH_MAX_STEPS", ch_twin::MAX_STEPS),
+        ("CH_MAX_ARITY", ch_twin::MAX_ARITY),
+        ("CH_NAMES", ch_twin::NAMES),
+        ("CH_N_NOT", ch_twin::N_NOT),
+        ("CH_N_CMP", ch_twin::N_CMP),
+        ("CH_VIEWS", ch_twin::VIEWS),
+        ("CH_VIEW_DOC", ch_twin::VIEW_DOC as usize),
+        ("CH_OP_SOURCE", ch_twin::OP_SOURCE as usize),
+        ("CH_OP_JOIN", ch_twin::OP_JOIN as usize),
+        ("CH_OP_SEMI", ch_twin::OP_SEMI as usize),
+        ("CH_OP_ANTI", ch_twin::OP_ANTI as usize),
+        ("CH_OP_FILTER", ch_twin::OP_FILTER as usize),
+        ("CH_OP_HEAD", ch_twin::OP_HEAD as usize),
+        ("CH_TAG_BIND", ch_twin::TAG_BIND as usize),
+        ("CH_TAG_READ", ch_twin::TAG_READ as usize),
+        ("CH_TAG_SAME", ch_twin::TAG_SAME as usize),
+        ("CH_TAG_SYM", ch_twin::TAG_SYM as usize),
+        ("CH_TAG_NUM", ch_twin::TAG_NUM as usize),
+        ("CH_TAG_WILD", ch_twin::TAG_WILD as usize),
+        ("CH_SRC_TRACE", ch_twin::SRC_TRACE as usize),
+        ("CH_SRC_DOC", ch_twin::SRC_DOC as usize),
+        ("CH_FCOL_NONE", ch_twin::FCOL_NONE as usize),
+        ("CH_WHERE_TRACE", ch_twin::WHERE_TRACE as usize),
+        ("CH_SIDE_AFTER", ch_twin::SIDE_AFTER as usize),
+        ("CH_SIDE_BEFORE", ch_twin::SIDE_BEFORE as usize),
+        ("CH_SIDE_CHANGE", ch_twin::SIDE_CHANGE as usize),
+        ("CH_WHY_TOO_LONG", ch_twin::WHY_TOO_LONG as usize),
+        ("CH_WHY_TOO_WIDE", ch_twin::WHY_TOO_WIDE as usize),
+        ("CH_WHY_CROSS_VIEW", ch_twin::WHY_CROSS_VIEW as usize),
+        ("CH_WHY_NOT_UNBOUND", ch_twin::WHY_NOT_UNBOUND as usize),
+        ("CH_WHY_CMP_UNBOUND", ch_twin::WHY_CMP_UNBOUND as usize),
+        ("CH_WHY_HEAD_UNBOUND", ch_twin::WHY_HEAD_UNBOUND as usize),
+        ("CH_WHY_BAD_OP", ch_twin::WHY_BAD_OP as usize),
+        ("CH_WHY_BAD_TERM", ch_twin::WHY_BAD_TERM as usize),
+        ("CH_SLOT_ATOMS", ch_twin::ATOMS),
+        ("CH_SLOT_LANG", ch_twin::LANG),
+        ("CH_SLOT_BLOCK", ch_twin::CHAIN_BLOCK),
         ("CACHE_DEAD", cache_twin::DEAD as usize),
     ]
 }
