@@ -2852,7 +2852,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Part::ViewScan(_) => view_rows[at as usize..].to_vec(),
             _ => unreachable!("a class's first part under a budget is its scan or a view's"),
         };
-        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids)));
+        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids, None)));
         Spent { work: work(&counts, &parts, runs), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
     let out = step_outs(&parts, &kinds, &spans, &counts, steps, runs, shift, lefts);

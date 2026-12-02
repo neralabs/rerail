@@ -3772,12 +3772,13 @@ fn restricted(j: &JoinRule, of: RowsOf, named: Option<usize>) -> Option<usize> {
 /// An atom's rows still to read: a bitset over `lo..`.
 #[derive(Clone)]
 /// `order`: the rows in the order a cut walk was to read them (`Rows0::left`), which a walk going on from the cut
-/// reads them in where its scan's key orders them so (`scan_order`).
-struct Rows0 { of: RowsOf, lo: u32, bits: Vector<u64>, n: u64, order: Option<Vector<u32>> }
+/// reads them in where its scan's key orders them so (`scan_order`). `by`: the columns that order is on, where the cut
+/// walk put its scan in its next probe's key order (`scan_by`).
+struct Rows0 { of: RowsOf, lo: u32, bits: Vector<u64>, n: u64, order: Option<Vector<u32>>, by: Option<Vector<usize>> }
 impl Rows0 {
-    /// A cut walk's rows left, in the order it was to read them.
-    fn left(of: RowsOf, ids: &[u32]) -> Rows0 {
-        Rows0 { order: Some(ids.iter().copied().collect::<rerail_blocks::vector::Vector<_>>()), ..Rows0::of(of, ids) }
+    /// A cut walk's rows left, in the order it was to read them, that order on `by` where known.
+    fn left(of: RowsOf, ids: &[u32], by: Option<Vector<usize>>) -> Rows0 {
+        Rows0 { order: Some(ids.iter().copied().collect::<rerail_blocks::vector::Vector<_>>()), by, ..Rows0::of(of, ids) }
     }
     #[inline]
     fn has(&self, id: u32) -> bool {
@@ -3794,7 +3795,7 @@ impl Rows0 {
             if bits[at / 64] >> (at % 64) & 1 == 0 { n += 1; }
             bits[at / 64] |= 1 << (at % 64);
         }
-        Rows0 { of, lo, bits, n, order: None }
+        Rows0 { of, lo, bits, n, order: None, by: None }
     }
 }
 
@@ -12933,6 +12934,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                      /// The step whose rows are restricted, the rows it may still read (others are passed over), and
                      /// the first step's candidates in the order read, under a budget.
                      only_step: usize, only: Option<Rows0>, list0: Option<(RowsOf, Vector<u32>)>,
+                     /// The columns `list0` is in order on, where the first step put its scan in its next probe's key
+                     /// order (`scan_by`).
+                     list0_by: Option<Vector<usize>>,
                      /// The first step from which the body binds nothing the head reads (`tail`), or `usize::MAX` for
                      /// a walk that collects: from it on, a row made ends its step's loop (one witness is enough).
                      cut_from: usize,
@@ -13878,7 +13882,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 }
                 if keys.is_empty() && !handed && !as_lies {
                     let left = only.as_ref().and_then(|o| o.order.as_deref()).zip(match cands { Cands::Range(lo, hi) => Some((lo, hi)), _ => None });
-                    if let Some((ids, (lo, hi))) = left {
+                    let left_by = only.as_ref().and_then(|o| o.by.clone());
+                    if let Some((ids, (lo, hi))) = left && left_by.is_some() {
+                        // In the order the cut walk put them in (`Rows0::by`): read so, planned by it.
+                        cands = Cands::Owned(ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect());
+                        reordered = left_by;
+                        scan_why = "walk: a cut's rows in its order";
+                    } else if let Some((ids, (lo, hi))) = left {
                         let ids: Vector<u32> = ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect();
                         scan_why = "walk: a cut's rows in its order";
                         cands = Cands::Owned(match scan_order(j, store, i, rows, &cands, binds, Some(&ids), None) {
@@ -13973,6 +13983,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     cands.any(|id| { if only.as_ref().is_none_or(|o| o.has(id)) { list.push(id) } false });
                     if cx.clock.is_some() && let Some(s) = j.shapes.get(i) { s[3 + SITE_LIST0].add(list.len() as u64); }
                     cx.list0 = Some((RowsOf::of(j, src), list.clone()));
+                    cx.list0_by.clone_from(&reordered);
                     cands = Cands::Owned(list);
                 }
                 // A fused test is asked of its input whole: not one whose rows are restricted (a delta's, `only`), and
@@ -14552,6 +14563,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             let _s = crate::code_rule_dsl::logic::profile::span(|| "the morsels' scan order (scan_order)".into());
             scan_order(j, store, 0, rows, &Cands::Range(lo, hi), binds, left.as_deref(), None)
         };
+        // The columns the list is in order on, where it was put in the probe's key order, or the cut's were.
+        let list_by = if order.is_some() { scan_by(j, store, 0, binds) } else if left.is_some() { only.as_ref().and_then(|o| o.by.clone()) } else { None };
         let list: Option<Vector<u32>> = match (order, &only, left) {
             (o, _, Some(left)) => Some(o.unwrap_or(left)),
             (o, Some(only), None) => Some(o.map_or_else(|| (lo..hi).filter(|&id| only.has(id)).collect(), |o| o.into_iter().filter(|&id| only.has(id)).collect())),
@@ -14606,7 +14619,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                       factor, screen, batch: kinds::batches(j, share == u64::MAX || !collecting, screen.map(|f| f.step), None), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0, work: 0, budget: share, stop: false,
                                       only_step: usize::MAX, only: None, list0: None, cut_from,
                                       counts: j.counts.iter().map(|_| Default::default()).collect(), first: Some((rows_of_first(j, src, store), first)),
-                                      left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| &*r.table)), extreme: extremes(j), check: None, order_check: None, order_entered: false, first_atom: first_atom(j) };
+                                      list0_by: None, left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| &*r.table)), extreme: extremes(j), check: None, order_check: None, order_entered: false, first_atom: first_atom(j) };
                     let mut slots = slots.to_vec();
                     go(&mut w, 0, &mut slots);
                     flush_batches(&mut w);
@@ -14631,6 +14644,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         });
         if limited {
             cx.list0 = Some((RowsOf::of(j, src), list.unwrap_or_default()));
+            cx.list0_by = list_by;
         }
         if outs.iter().flatten().any(|o| !o.texts.is_empty()) {
             settle_deferred(cx, &mut outs.iter_mut().flatten().map(|o| (&mut o.texts, &mut o.fresh, &mut o.rows)).collect::<Vec<_>>());
@@ -14814,7 +14828,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                        factor, screen: screen.as_ref(), batch: kinds::batches(j, limit.is_none() || no_collect, screen.as_ref().map(|f| f.step), limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| o.0)), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0,
                        work: 0, budget: limit.as_ref().map_or(u64::MAX, |l| l.budget), stop: false,
                        only_step: limit.as_ref().and_then(|l| l.only.as_ref()).map_or(usize::MAX, |o| o.0), only: limit.and_then(|l| l.only).map(|o| o.1), list0: None,
-                       cut_from: usize::MAX, counts: j.counts.iter().map(|_| Default::default()).collect(), first: None, left0: None,
+                       cut_from: usize::MAX, counts: j.counts.iter().map(|_| Default::default()).collect(), first: None, list0_by: None, left0: None,
                        clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| &*r.table)), extreme: extremes(j), check, order_check: None, order_entered: false, first_atom: first_atom(j) };
     if cx.collect.is_none() { cx.cut_from = tail(j); }
     let t_setup = t_call.map(|t| t.elapsed());
@@ -14917,9 +14931,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let total = cx.list0.as_ref().map_or(0, |l| l.1.len() as u64);
         // Cut: the first step's rows from the one it stopped at; with no rows known, all (`None`).
         let left = cx.stop.then(|| cx.list0.as_ref().map(|(of, list)| {
-            if let Some(l) = &cx.left0 { return Rows0::left(*of, l); }
+            if let Some(l) = &cx.left0 { return Rows0::left(*of, l, cx.list0_by.clone()); }
             let at = if cx.seen0 { list.iter().rposition(|&x| x == cx.at0).unwrap_or(0) } else { 0 };
-            Rows0::left(*of, &list[at..])
+            Rows0::left(*of, &list[at..], cx.list0_by.clone())
         }));
         let done = match &left { Some(Some(l)) => total - l.n.min(total), Some(None) => 0, None => total };
         if let Some(l) = limited {

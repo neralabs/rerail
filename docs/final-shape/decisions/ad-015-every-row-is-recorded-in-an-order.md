@@ -98,6 +98,10 @@ unplanned path, `Arrives::none`, and `members`.
   order from their recorded runs, the right rows for one left row in no order known (`planned_arrives`'s `unknown`).
   Measured: rf_fn_seen_rr_dk's 274,363 rows sorted in no planned run gone; all 545,817; findings identical, no row
   out of its plan's order.
+- **A cut records the order of the rows it leaves** (`Rows0::by`: the columns the cut walk put its scan in order on,
+  `scan_by`), and the walk going on from it reads them so and plans its head's runs by that order, where it sorted
+  them again into its probe's key order, or kept them in the cut's order unplanned. Measured: rows sorted in no
+  planned run 274,464 (545,817); findings identical, no row out of its plan's order.
 
 ## Tests
 
