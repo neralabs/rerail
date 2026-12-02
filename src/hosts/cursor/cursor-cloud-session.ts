@@ -88,7 +88,7 @@ export async function cloudSessionStart(hook: string, descriptor: AdapterSession
   const prompted = hook === "beforeSubmitPrompt" ? [] : (await heldSteers(eventLoop, notCapturedPrompt(descriptor))).held;
   if (eventLoop.untaken === true) return true;
   await persistPending(pending, [...started.held, ...prompted]);
-  await recordSendsOwnText(storageRoot, descriptor.sessionId);
+  await recordSendsOwnText(storageRoot, descriptor.sessionId, hook);
   await writeCloudStart(pending, { owedNote: await presentedSessionStartNote(descriptor, started.answered) });
   return false;
 }
@@ -105,13 +105,13 @@ async function heldSteers(eventLoop: RerailEventLoop, event: AdapterEvent): Prom
 
 /**
  * Records a start `cloudSessionStart` left for a daemon that was not reading, owing a note its answer never gave, unless
- * another hook of the session recorded one meanwhile, and that the session sends its own text. The caller holds the
- * session's lock.
+ * another hook of the session recorded one meanwhile, and that the session sends its own text (`recordSendsOwnText`,
+ * for `hook`). The caller holds the session's lock.
  */
-export async function recordLeftCloudStart(storageRoot: string, sessionId: string): Promise<void> {
+export async function recordLeftCloudStart(storageRoot: string, sessionId: string, hook: string): Promise<void> {
   const pending = pendingPath(storageRoot, "cursor", sessionId);
   if (await readCloudStart(pending) !== undefined) return;
-  await recordSendsOwnText(storageRoot, sessionId);
+  await recordSendsOwnText(storageRoot, sessionId, hook);
   await writeCloudStart(pending, { owedNote: null });
 }
 
