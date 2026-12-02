@@ -77,6 +77,17 @@ unplanned path, `Arrives::none`, and `members`.
   in the order they lie, a subset of the range's recorded runs); each run starts at its first row's place among them.
   Measured: rows sorted in no planned run 1,606,223 (2,586,103), the writers' planned sorts 12,222,884, every site
   41,218,560; findings identical, no row out of its plan's order.
+- **A walk going on from a cut reads the rows it left in place as the range is planned**: where the cut walk read
+  its range as it lay, the rows it left lie in the range's recorded runs, and the range's plan holds for them (its
+  runs start by row id).
+- **A planned run stays known whatever else its wave holds**: a run in the whole first order is recorded as led by
+  every column (`led`, `usize::MAX`), as a led run is; rows outside planned runs that come out of order throughout
+  mark those rows alone as in no order (`scrambled`), where they marked the whole wave (`lost`) and the planned runs
+  in it were sorted again; a morsel's settled rows are a run known in the first order (`absorb`), not a break among
+  many; a walk's made texts' atoms put in place (`map_rows`) keep each planned run led by the first order's columns
+  before the first made one. Measured: rows sorted in no planned run 928,057 (2,401,778 with the cut's rows planned
+  alone, 1,606,223 before them), every site 39,993,520 (41,218,560); findings identical, no row out of its plan's
+  order.
 
 ## Tests
 

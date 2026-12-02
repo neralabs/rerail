@@ -2321,9 +2321,16 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    planning: bool, unplanned: bool,
                    /// Profiled: the rows written in no planned run, by why their writer wrote none (`why_unplanned`).
                    unplanned_by: Vec<(&'static str, u64)>,
-                   /// The planned runs in order on the first order's leading columns alone (`plan_run_led`): each its
-                   /// start (a break) and how many columns lead. The settle puts each one's ties on them in order.
+                   /// The planned runs (`plan_run_led`): each its start (a break) and how many of the first order's
+                   /// columns lead its order (`usize::MAX`: all of them). Each is known in order whatever else its wave
+                   /// holds; the settle puts the ties of one led by fewer in order.
                    led: Vec<(u32, usize)>,
+                   /// Profiled: why its rows were last taken as in no order (`lost`, `scrambled`).
+                   lost_why: &'static str,
+                   /// Its rows outside its planned runs are in no order known (out of order throughout, or their values
+                   /// changed in place): the settle sorts each such stretch, whatever its length, and takes each
+                   /// planned run (`led`) as known.
+                   scrambled: bool,
                    /// Its writer's plan writes its rows sorted (`JoinRule::write_sorted`): where a planned run of its
                    /// own ends, its rows after are a run it sorts, not rows in no planned run.
                    sorting: bool }
@@ -2736,6 +2743,7 @@ impl Fresh {
         self.write(row, rel);
         self.seen.stale = true;
         self.lost = true;
+        self.lost_why = "a row added in no order";
         self.unchecked = true;
         self.untagged = true;
     }
@@ -2805,13 +2813,11 @@ impl Fresh {
         if self.breaks.last() != Some(&(self.end as u32)) {
             self.breaks.push(self.end as u32);
         }
-        if let Some(m) = m {
-            match self.led.last_mut() {
-                Some(l) if l.0 == self.end as u32 => l.1 = m,
-                _ => self.led.push((self.end as u32, m)),
-            }
-        } else if self.led.last().is_some_and(|l| l.0 == self.end as u32) {
-            self.led.pop();
+        // In the whole first order: led by every column (`usize::MAX`), no tie to put in order.
+        let m = m.unwrap_or(usize::MAX);
+        match self.led.last_mut() {
+            Some(l) if l.0 == self.end as u32 => l.1 = m,
+            _ => self.led.push((self.end as u32, m)),
         }
         self.planning = true;
     }
@@ -2886,17 +2892,18 @@ impl Fresh {
             },
             None => self.unchecked = true,
         }
-        if !self.planning && !self.lost && self.n > self.settled && runs::known_beyond_runs() {
+        if !self.planning && !self.lost && !self.scrambled && self.n > self.settled && runs::known_beyond_runs() {
             #[cfg(any(test, feature = "test-hooks"))]
             ROWS_COMPARED.with(|c| c.set(c.get() + 1));
             let cols = &rel.idx[0].cols;
             let last = self.slots().expect("its rows").row(self.end as u32 - 1, k);
             if runs::cmp_vals(cols, &last, row).is_gt() {
                 self.breaks.push(self.end as u32);
-                // Out of order throughout: sorted whole, the breaks no longer kept.
+                // Out of order throughout: its rows outside planned runs are in no order known, and no more breaks
+                // between them are kept; its planned runs stay known.
                 if self.breaks.len() * IN_ORDER > self.n - self.settled + IN_ORDER * IN_ORDER {
-                    self.lost = true;
-                    self.breaks = rerail_blocks::vector::Vector::new();
+                    self.scrambled = true;
+                    self.lost_why = "out of order throughout";
                 }
             }
         }
@@ -2920,9 +2927,10 @@ impl Fresh {
             self.settle(rel);
         }
     }
-    /// Each row's values changed in place by `f` (a deferred text made its atom); then in no order known, or, its
-    /// writer's plan writing its rows sorted (`plan_sorted`), one run it sorts.
-    fn map_rows(&mut self, k: usize, mut f: impl FnMut(&mut [i64])) {
+    /// Each row's values changed in place by `f` (a deferred text made its atom, in the head's columns `made`): its
+    /// writer's plan writing its rows sorted (`plan_sorted`), one run it sorts; else each planned run in order on the
+    /// first order's (`cols`) columns before the first made one, its rows outside planned runs in no order known.
+    fn map_rows(&mut self, k: usize, made: &[bool], cols: &[usize], mut f: impl FnMut(&mut [i64])) {
         let Some(slots) = self.slots() else { return };
         let mut row = vec![0i64; k];
         for q in self.live_from(0) {
@@ -2931,14 +2939,29 @@ impl Fresh {
             // SAFETY: the slot is this writer's, and it alone writes them now.
             unsafe { slots.put(q, &row) };
         }
-        self.settled = 0;
-        self.breaks.clear();
-        self.led.clear();
         if self.sorting {
+            self.settled = 0;
+            self.breaks.clear();
+            self.led.clear();
             self.led.push((0, 0));
             self.planning = true;
+        } else if self.settled == 0 && !self.lost {
+            // The first order's columns before its first made one still lead each planned run.
+            let lead = cols.iter().take_while(|&&c| !made.get(c).copied().unwrap_or(false)).count();
+            if lead < cols.len() {
+                for l in &mut self.led {
+                    l.1 = l.1.min(lead);
+                }
+                self.led.retain(|l| l.1 > 0);
+            }
+            self.scrambled = true;
+            self.lost_why = "made texts' atoms in place";
         } else {
+            self.settled = 0;
+            self.breaks.clear();
+            self.led.clear();
             self.lost = true;
+            self.lost_why = "made texts' atoms in place";
         }
         self.seen.stale = true;
         self.unchecked = true;
@@ -2961,6 +2984,7 @@ impl Fresh {
             if self.n > 0 {
                 self.settled = 0;
                 self.lost = true;
+                self.lost_why = "the relation's first order changed";
                 self.breaks.clear();
             }
             self.order.clone_from(&rel.idx[0].cols);
@@ -2986,8 +3010,11 @@ impl Fresh {
             runs::sort_keyed(v, cols.len(), |q, i| data.value(q, k, cols[i]), cmp);
         };
         // Every row since the last settle came in a planned run: each run is known in order, however short.
-        let planned = !self.unplanned;
+        let planned = !self.unplanned && !self.scrambled;
         if self.lost || !runs::known_beyond_runs() {
+            if crate::code_rule_dsl::prof::on() {
+                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: rows in no order, {}: {}", self.lost_why, rel.table), order.len());
+            }
             sort(&mut order);
         } else {
             // The stretches between breaks, as derived, are in order: the long ones merged, not sorted again.
@@ -2996,7 +3023,7 @@ impl Fresh {
             // The run each piece starts: led by some columns alone (`led`), its ties on them put in order here.
             let (mut from, mut tied, mut whole) = (settled as u32, 0usize, 0usize);
             let mut ties = |v: &mut [u32], from: u32| {
-                let Some(&(_, m)) = self.led.iter().find(|l| l.0 == from) else { return };
+                let Some(&(_, m)) = self.led.iter().find(|l| l.0 == from).filter(|l| l.1 < cols.len()) else { return };
                 let mut i = 0;
                 while i < v.len() {
                     let mut j = i + 1;
@@ -3020,7 +3047,7 @@ impl Fresh {
                 if is_led && bi > start {
                     ties(&mut order[start..bi], from);
                 }
-                if bi - start >= IN_ORDER || ((planned || is_led) && bi > start) {
+                if (bi - start >= IN_ORDER && !self.scrambled) || ((planned || is_led) && bi > start) {
                     known.push((start, bi));
                 }
                 start = bi;
@@ -3031,7 +3058,7 @@ impl Fresh {
                 let n = order.len();
                 ties(&mut order[start..n], from);
             }
-            if order.len() - start >= IN_ORDER || ((planned || is_led) && order.len() > start) {
+            if (order.len() - start >= IN_ORDER && !self.scrambled) || ((planned || is_led) && order.len() > start) {
                 known.push((start, order.len()));
             }
             if whole > 0 {
@@ -3052,6 +3079,7 @@ impl Fresh {
         self.breaks.clear();
         self.led.clear();
         self.lost = false;
+        self.scrambled = false;
         self.unplanned = false;
         let rows_in = order.len();
         // Each found not held as it was offered (`Rel::holds`), the relation as it stands: none tested again; and,
@@ -3237,15 +3265,16 @@ impl Fresh {
             // Settled in another order than these: none of them is in a known order.
             self.settled = 0;
             self.lost = true;
+            self.lost_why = "a morsel settled in another order";
             self.breaks.clear();
         }
         let base = self.spans.len() * rows::WAVE_SPAN as usize;
-        if !self.lost && self.n > self.settled {
-            self.breaks.push(base as u32);
-            if self.breaks.len() * IN_ORDER > self.n - self.settled + o.n + IN_ORDER * IN_ORDER {
-                self.lost = true;
-                self.breaks = rerail_blocks::vector::Vector::new();
+        // Its rows settled are in the first order (`settle`): a run known in it, merged with the others.
+        if !self.lost && !(self.n == 0 && base == 0) {
+            if self.breaks.last() != Some(&(base as u32)) {
+                self.breaks.push(base as u32);
             }
+            self.led.push((base as u32, usize::MAX));
         }
         match (&self.room, &o.room) {
             (Some(a), Some(b)) => assert!(Arc::ptr_eq(a, b), "a morsel's rows in another wave's room"),
@@ -13795,8 +13824,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 // runs still.
                 // A morsel's range (`morsels`) is the scan's rows as they lie too: its head rows a planned run each.
                 let handed_range = handed && matches!(cands, Cands::Range(..));
+                // A cut's rows left in the order they lie (`Rows0::left`, read as they lie) are in the range's
+                // recorded runs: the range's plan holds for them (its runs start by row id, `order_crosses`).
                 if keys.is_empty() && (!handed || handed_range) && !cx.order_entered && cx.collect.is_none()
-                    && only.as_ref().is_none_or(|o| o.order.is_none())
+                    && only.as_ref().is_none_or(|o| o.order.as_ref().is_none_or(|v| v.is_sorted()))
                     && let Cands::Range(lo, hi) = cands
                 {
                     early = Some(order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols));
@@ -13806,6 +13837,16 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 // from as they lie, if one did.
                 let mut reordered: Option<Vector<usize>> = None;
                 let mut screened: Option<(u32, u32)> = None;
+                // Why the scan is read in no order its plan derives, where it is not (the profile's).
+                let mut scan_why = "walk: its scan reordered or screened";
+                // A cut's rows left in place, read as they lie: the range they lie in, planned as it is.
+                let mut left_in_place: Option<(u32, u32)> = None;
+                if as_lies && keys.is_empty() && !handed
+                    && let Some((ids, (lo, hi))) = only.as_ref().and_then(|o| o.order.as_deref()).zip(match cands { Cands::Range(lo, hi) => Some((lo, hi)), _ => None })
+                {
+                    cands = Cands::Owned(ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect());
+                    left_in_place = Some((lo, hi));
+                }
                 if as_lies && crate::code_rule_dsl::prof::on() && let Cands::Range(lo, hi) = cands {
                     crate::code_rule_dsl::prof::count("walk: a scan read as it lies for its plan's order (AD-015)", (hi - lo) as usize);
                 }
@@ -13813,12 +13854,21 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     let left = only.as_ref().and_then(|o| o.order.as_deref()).zip(match cands { Cands::Range(lo, hi) => Some((lo, hi)), _ => None });
                     if let Some((ids, (lo, hi))) = left {
                         let ids: Vector<u32> = ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect();
-                        cands = Cands::Owned(scan_order(j, store, i, rows, &cands, binds, Some(&ids), None).unwrap_or(ids));
+                        scan_why = "walk: a cut's rows in its order";
+                        cands = Cands::Owned(match scan_order(j, store, i, rows, &cands, binds, Some(&ids), None) {
+                            Some(order) => {
+                                reordered = scan_by(j, store, i, binds);
+                                order
+                            }
+                            None => ids,
+                        });
                     } else if let Some(read) = walked_in_order(j, store, i, rows, &cands, binds, need, &mut reordered) {
+                        scan_why = if reordered.is_some() { "walk: its scan read in its probe's order" } else { "walk: its scan read as it lies, no order derived" };
                         cands = read;
                     } else if let Some(order) = scan_order(j, store, i, rows, &cands, binds, None, None) {
                         cands = Cands::Owned(order);
                         reordered = scan_by(j, store, i, binds);
+                        scan_why = if reordered.is_some() { "walk: its scan put in its probe's order" } else { "walk: its scan put in an order not known" };
                     }
                 }
                 // A screened scan (decision 0488): its candidates selected by the screen a block of keys at a time
@@ -13845,8 +13895,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 }
                 if (!handed || handed_range) && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
                     cx.order_entered = true;
-                    if !matches!(cands, Cands::Range(..)) && screened.is_none() { why_unplanned("walk: its scan reordered or screened"); }
-                    if let Some((lo, hi)) = screened {
+                    if !matches!(cands, Cands::Range(..)) && screened.is_none() && left_in_place.is_none() { why_unplanned(scan_why); }
+                    if let Some((lo, hi)) = screened.or(left_in_place) {
                         cx.order_check = match early.take() {
                             Some(c) => c,
                             None => order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols),
@@ -14657,7 +14707,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     } else {
                         assert_eq!(store.rels[head].k, width, "a head row is its terms");
                         // In place, where the rows lie; then sorted whole: the atoms' order is not the deferred values'.
-                        fresh.map_rows(width, swap_row);
+                        fresh.map_rows(width, made, &store.rels[head].idx[0].cols, swap_row);
                         fresh.settle(&store.rels[head]);
                     }
                     texts.clear();
