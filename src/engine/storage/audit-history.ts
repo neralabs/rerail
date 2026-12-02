@@ -19,6 +19,9 @@
  * Each derived row carries its audit's owner: `session_id`, or with none the repository `repository_id` names
  * (`schema.ts`). A row of one kind is matched by its own key with `=`, in a statement of its own (`ownerKeys`), so each
  * lookup takes its index: an `IS` or an `OR` over both kinds would read the whole table.
+ *
+ * Each derived violation carries its audit's `attribution` too. An unattributed audit's violations are listed, but stay
+ * out of the rollup and its rule set out of `audit_rule_set_uses` (`COUNTED`): a rule's figures never count them.
  */
 
 /**
@@ -61,18 +64,24 @@ export function violationCopiesSql(audit: string, from: string, where: string): 
 const ONGOING = (audit: string): string => `${audit}.origin = 'ongoing'`;
 
 /**
+ * Whether `row` (an audit or a derived violation) counts in a rule's figures: any attribution but `unattributed`, null
+ * included. An audit's attribution never changes after its insert.
+ */
+const COUNTED = (row: string): string => `${row}.attribution IS NOT 'unattributed'`;
+
+/**
  * The `audit_violations` rows of the audit a trigger holds as `NEW`, from its entries at ordinal `from` on: repeats
  * of a (rule, key) among them collapse onto the first copy (`violationCopiesSql`). None for a scan (`ONGOING`).
  */
 const violationRows = (from: string): string => `SELECT NEW.audit_id, entry.ordinal, NEW.session_id, NEW.started_at, entry.rule_id, entry.violation_key, entry.logged,
-    NEW.repository_id
+    NEW.repository_id, NEW.attribution
     FROM (
       ${violationCopiesSql("NEW", "json_each(NEW.violations_json) violation", `violation.key >= ${from} AND ${ONGOING("NEW")}`)}
     ) entry
     WHERE entry.copy = 1`;
 
-const VIOLATION_COLUMNS = "(audit_id, ordinal, session_id, started_at, rule_id, violation_key, logged, repository_id)";
-const STAGED_COLUMNS = "staged.audit_id, staged.ordinal, staged.session_id, staged.started_at, staged.rule_id, staged.violation_key, staged.logged, staged.repository_id";
+const VIOLATION_COLUMNS = "(audit_id, ordinal, session_id, started_at, rule_id, violation_key, logged, repository_id, attribution)";
+const STAGED_COLUMNS = "staged.audit_id, staged.ordinal, staged.session_id, staged.started_at, staged.rule_id, staged.violation_key, staged.logged, staged.repository_id, staged.attribution";
 
 const INSERT_VIOLATIONS = `INSERT INTO audit_violations ${VIOLATION_COLUMNS} ${violationRows("0")}`;
 
@@ -97,7 +106,7 @@ const OLD_LENGTH = "(SELECT json_array_length(OLD.violations_json))";
 const APPEND_VIOLATIONS = `
   INSERT INTO audit_violations_staging ${VIOLATION_COLUMNS} ${violationRows(OLD_LENGTH)};
   INSERT INTO audit_violations_staging ${VIOLATION_COLUMNS}
-    SELECT kept.audit_id, kept.ordinal, kept.session_id, kept.started_at, kept.rule_id, kept.violation_key, 1, kept.repository_id
+    SELECT kept.audit_id, kept.ordinal, kept.session_id, kept.started_at, kept.rule_id, kept.violation_key, 1, kept.repository_id, kept.attribution
     FROM audit_violations_staging staged
     JOIN audit_violations kept INDEXED BY audit_violations_audit_key
       ON kept.audit_id = staged.audit_id AND kept.rule_id IS staged.rule_id AND kept.violation_key = staged.violation_key
@@ -124,6 +133,7 @@ const REPLACE_VIOLATIONS = `
     SELECT 1 FROM audit_violations_staging staged
     WHERE staged.audit_id = NEW.audit_id AND staged.audit_id = audit_violations.audit_id AND staged.ordinal = audit_violations.ordinal
       AND staged.session_id IS audit_violations.session_id AND staged.repository_id IS audit_violations.repository_id
+      AND staged.attribution IS audit_violations.attribution
       AND staged.started_at = audit_violations.started_at
       AND staged.rule_id IS audit_violations.rule_id AND staged.violation_key = audit_violations.violation_key
       AND staged.logged = audit_violations.logged);
@@ -135,7 +145,7 @@ const REPLACE_VIOLATIONS = `
 
 /**
  * Creates the rule set of `audit`'s `rule_revisions_json` and its members unless it exists, then records the audit's
- * use of it; nothing for a scan (`ONGOING`).
+ * use of it; nothing for a scan (`ONGOING`), and no use for an unattributed audit (`COUNTED`).
  */
 const USE_RULE_SET = (audit: string): string => `
   INSERT INTO audit_rule_sets (rule_revisions_json)
@@ -149,7 +159,7 @@ const USE_RULE_SET = (audit: string): string => `
       AND NOT EXISTS (SELECT 1 FROM audit_rule_set_rules member WHERE member.rule_set_id = rule_set.rule_set_id);
   INSERT INTO audit_rule_set_uses (audit_id, session_id, started_at, rule_set_id, repository_id)
     SELECT ${audit}.audit_id, ${audit}.session_id, ${audit}.started_at, rule_set_id, ${audit}.repository_id
-    FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json AND ${ONGOING(audit)};`;
+    FROM audit_rule_sets WHERE rule_revisions_json = ${audit}.rule_revisions_json AND ${ONGOING(audit)} AND ${COUNTED(audit)};`;
 
 /**
  * The rows with `row`'s owner, rule and violation key, as two conditions: a session's rows, and the repository's (no
@@ -167,22 +177,27 @@ const ownerKeys = (row: string): readonly [string, string] => {
 const RAISE_ROLLUP = `${ownerKeys("NEW").map(key => `
   UPDATE rule_violation_rollup SET
     last_seen_at = max(last_seen_at, NEW.started_at),
-    last_logged_at = CASE WHEN NEW.logged = 1 THEN max(coalesce(last_logged_at, NEW.started_at), NEW.started_at) ELSE last_logged_at END
+    last_logged_at = CASE WHEN NEW.logged = 1 THEN max(coalesce(last_logged_at, NEW.started_at), NEW.started_at) ELSE last_logged_at END,
+    last_steered_at = CASE WHEN NEW.logged = 0 THEN max(coalesce(last_steered_at, NEW.started_at), NEW.started_at) ELSE last_steered_at END
   WHERE ${key};`).join("")}
-  INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id)
-    SELECT NEW.session_id, NEW.rule_id, NEW.violation_key, NEW.started_at, CASE WHEN NEW.logged = 1 THEN NEW.started_at END, NEW.repository_id
+  INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id, last_steered_at)
+    SELECT NEW.session_id, NEW.rule_id, NEW.violation_key, NEW.started_at, CASE WHEN NEW.logged = 1 THEN NEW.started_at END, NEW.repository_id,
+      CASE WHEN NEW.logged = 0 THEN NEW.started_at END
     WHERE ${ownerKeys("NEW").map(key => `NOT EXISTS (SELECT 1 FROM rule_violation_rollup WHERE ${key})`).join(" AND ")};`;
 
-/** The latest start of `OLD`'s owner, rule and key in `audit_violations` where `extra` holds (index-only); null for none. */
+/**
+ * The latest start of `OLD`'s owner, rule and key in `audit_violations` among the sightings that count (`COUNTED`) where
+ * `extra` holds; null for none. Each walks its key's index back from the latest and stops at the first that holds.
+ */
 const latestSighting = (extra: string): string =>
-  `coalesce(${ownerKeys("OLD").map(key => `(SELECT max(started_at) FROM audit_violations WHERE ${key}${extra})`).join(", ")})`;
+  `coalesce(${ownerKeys("OLD").map(key => `(SELECT max(started_at) FROM audit_violations WHERE ${key} AND ${COUNTED("audit_violations")}${extra})`).join(", ")})`;
 
-/** A removed sighting may have held a maximum: recompute the row from what is left (index-only), or drop it. */
+/** A removed sighting may have held a maximum: recompute the row from what is left, or drop it. */
 const RECOMPUTE_ROLLUP = `${ownerKeys("OLD").map(key => `
   DELETE FROM rule_violation_rollup WHERE ${key};`).join("")}
-  INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id)
-    SELECT OLD.session_id, OLD.rule_id, OLD.violation_key, latest.seen, latest.logged, OLD.repository_id FROM (
-      SELECT ${latestSighting("")} AS seen, ${latestSighting(" AND logged = 1")} AS logged
+  INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id, last_steered_at)
+    SELECT OLD.session_id, OLD.rule_id, OLD.violation_key, latest.seen, latest.logged, OLD.repository_id, latest.steered FROM (
+      SELECT ${latestSighting("")} AS seen, ${latestSighting(" AND logged = 1")} AS logged, ${latestSighting(" AND logged = 0")} AS steered
     ) latest
     WHERE latest.seen IS NOT NULL;`;
 
@@ -193,11 +208,11 @@ const changed = (column: string): string => ["audit_id", "session_id", "started_
 /** Applied, in order, after the tables on every open; see the module comment before changing one. */
 export const AUDIT_HISTORY_TRIGGER_STATEMENTS: readonly string[] = [
   `CREATE TRIGGER IF NOT EXISTS \`audit_violations_rollup_insert\` AFTER INSERT ON \`audit_violations\`
-  WHEN NEW.rule_id IS NOT NULL
+  WHEN NEW.rule_id IS NOT NULL AND ${COUNTED("NEW")}
   BEGIN${RAISE_ROLLUP}
   END`,
   `CREATE TRIGGER IF NOT EXISTS \`audit_violations_rollup_delete\` AFTER DELETE ON \`audit_violations\`
-  WHEN OLD.rule_id IS NOT NULL
+  WHEN OLD.rule_id IS NOT NULL AND ${COUNTED("OLD")}
   BEGIN${RECOMPUTE_ROLLUP}
   END`,
   `CREATE TRIGGER IF NOT EXISTS \`audits_history_insert\` AFTER INSERT ON \`audits\`

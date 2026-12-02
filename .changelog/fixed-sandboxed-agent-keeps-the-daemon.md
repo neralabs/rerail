@@ -1,0 +1,1 @@
+An agent running inside a macOS sandbox that denies signals no longer takes the running Rerail daemon for another user's process and deletes its `daemon.json`: Rerail asks the daemon's engine to prove it holds the daemon's capability, and keeps a daemon that does.

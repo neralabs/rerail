@@ -299,10 +299,10 @@ impl GpuBackend {
             let t = std::time::Instant::now();
             let mut outs = Vec::with_capacity(jobs.len());
             for (i, j) in jobs.into_iter().enumerate() {
-                if let Some(bad) = &j.bad {
-                    if read::<u32>(bad, 1)[0] != 0 {
-                        return Err(format!("launch {i} ({}): a code is not below the width", ks[i].form().name()));
-                    }
+                if let Some(bad) = &j.bad
+                    && read::<u32>(bad, 1)[0] != 0
+                {
+                    return Err(format!("launch {i} ({}): a code is not below the width", ks[i].form().name()));
                 }
                 outs.push(match j.read {
                     Read::Ready(o) => o,

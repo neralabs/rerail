@@ -20,10 +20,18 @@ code-rule steer strategies on real coding agents. Nothing here ships, and nothin
   does; `--script` times another build, such as a release's.
 - `steer-strategy.ts` (`just rerail-steer-strategy`) runs a real harness on one task per host × strategy × trial and
   compares the code-rule steer strategies (`message`, `rewind`, `subagent`). See [Steer strategies](#steer-strategies).
+- `attribution-ab/run.ts` feeds the same Claude Code hook payloads to two builds (an old commit and this checkout) and
+  compares who is steered for a change and what the store records, per docs/attribution-registry.md. See its
+  [README](attribution-ab/README.md); its `RESULTS.md` is a committed result, as the evidence for that design.
+- `attribution-live/live-claude.ts` runs real Claude Code sessions against this checkout's hooks, every hook payload
+  recorded: a main agent's write, two subagents' (one isolated in a worktree), a background command's, and a child
+  `claude -p` started after a `cd`. It shows who is steered for each and what the store records. See its
+  [README](attribution-live/README.md); its [RESULTS.md](attribution-live/RESULTS.md) is the other committed result.
 
-The workloads are host test data under `fixtures/host/benchmark/<kind>/`. Benchmark results are never committed. Keep
-them out of the repository, and put headline numbers in prose (with corpus commits and tool versions) where a change
-needs them. For the engine's own micro-benchmark, see `npm run bench:code-rule-dsl` (`scripts/dsl/`).
+The workloads are host test data under `fixtures/host/benchmark/<kind>/`. Benchmark results are never committed but
+for the two attribution runs above. Keep them out of the repository, and put headline numbers in prose (with corpus
+commits and tool versions) where a change needs them. For the engine's own micro-benchmark, see
+`npm run bench:code-rule-dsl` (`scripts/dsl/`).
 
 ## SQL execution
 

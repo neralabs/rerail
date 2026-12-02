@@ -43,7 +43,10 @@ describe("/rerail-show-me in a running session", () => {
     let step = 0;
     const write = async (content: string): Promise<AdapterDelivery[]> => {
       const toolCallId = `write-${++step}`;
-      await ingestEngineEvent(engine, { kind: "call", eventId: `call:${toolCallId}`, toolCallId, sessionId, toolName: "write", input: { path: SHOW_ME_FILE } });
+      await ingestEngineEvent(engine, {
+        kind: "call", eventId: `call:${toolCallId}`, toolCallId, sessionId, toolName: "write", input: { path: SHOW_ME_FILE },
+        effect: { kind: "edit", files: [SHOW_ME_FILE] },
+      });
       await writeFile(file, content);
       return [...await ingestEngineEvent(engine, { kind: "result", eventId: `result:${toolCallId}`, toolCallId, sessionId, toolName: "write", output: { ok: true } })];
     };

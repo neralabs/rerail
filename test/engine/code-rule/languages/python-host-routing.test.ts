@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CodeRuleBridge, generatedEditPaths } from "../../../../src/engine/code-rule/code-rule-bridge.js";
+import { CodeRuleBridge } from "../../../../src/engine/code-rule/code-rule-bridge.js";
+import { writtenFiles } from "../../../../src/engine/adapter-contract.js";
 import type { CodeRuleEditBatch, CodeRuleAuditor } from "../../../../src/engine/code-rule/code-rule.js";
 import { languageFor, NativeCodeRuleEnforcer } from "../../../../src/engine/code-rule/code-rule-enforcer.js";
 import type { AuditRecorder, AuditInput, AuditResult } from "../../../../src/engine/audit/audit.js";
@@ -12,6 +13,7 @@ import { codeRuleDialectForPath } from "../../../../src/engine/code-rule/code-ru
 import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
 import { testCodeRuleCatalog } from "../../../support/repository-rules.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => removeFolder(root))); });
@@ -112,7 +114,7 @@ describe("Python host routing", () => {
   it.each(ROUTES)("routes %s to %s through every host table", (path, dialect) => {
     expect(languageFor(path)).toBe(dialect);
     expect(codeRuleDialectForPath(path)).toBe(dialect);
-    expect(generatedEditPaths("write", { path })).toEqual([path]);
+    expect(writtenFiles(effectOf("write", { path }))).toEqual([path]);
   });
 
   it.each([
@@ -135,7 +137,7 @@ describe("Python host routing", () => {
     const bridge = new CodeRuleBridge(root, auditor);
     try {
       await bridge.openWorkspace("session-1");
-      await bridge.begin("shell-1", "shell", { command: "python -m pip install -e ." });
+      await bridge.begin("shell-1", effectOf("shell", { command: "python -m pip install -e ." }), { command: "python -m pip install -e ." });
       for (const path of [...ROUTES.map(([path]) => path), ...IGNORED_FILES]) {
         await mkdir(dirname(join(root, path)), { recursive: true });
         await writeFile(join(root, path), SOURCE);
