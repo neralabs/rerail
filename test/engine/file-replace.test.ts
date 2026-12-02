@@ -205,7 +205,11 @@ function heldRemoval(failures: number, code = "EBUSY", held = join("versions", "
   return { tries, rm };
 }
 
-/** A wait that returns at once, recording how long it was asked to wait. */
+/**
+ * A wait that returns at once, recording how long it was asked to wait. Only for a removal that a successful try ends:
+ * it has no bound, so a removal refused at every try that never gave up would ask it for waits without end
+ * ({@link promisedWaits} bounds them).
+ */
 function recordedWaits(): { waits: number[]; sleep: (ms: number) => Promise<void> } {
   const waits: number[] = [];
   return { waits, sleep: async (ms) => {
@@ -217,14 +221,17 @@ function recordedWaits(): { waits: number[]; sleep: (ms: number) => Promise<void
 const PROMISED_WAITS = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1_000];
 
 /**
- * A wait that returns at once, recording how long it was asked to wait, and refuses a wait past
- * {@link PROMISED_WAITS}: a removal that never gave up would fail the case there rather than try until its timeout.
+ * A wait that returns at once, recording each wait it is asked for, and refuses one past {@link PROMISED_WAITS}. A wait
+ * that takes no time leaves only the removal's own count to end a removal refused at every try: one that never gave up
+ * would ask for waits without end, each in a microtask, so no timer of the case, its timeout included, could end it,
+ * and the case would hold its worker rather than fail. The refused wait is recorded too, so a caller that drops the
+ * error (`removeScratch`) still shows it in `waits`.
  */
 function promisedWaits(): { waits: number[]; sleep: (ms: number) => Promise<void> } {
   const waits: number[] = [];
   return { waits, sleep: async (ms) => {
-    if (waits.length === PROMISED_WAITS.length) throw new Error(`asked for a wait of ${ms} ms after the ${waits.length} a removal makes`);
     waits.push(ms);
+    if (waits.length > PROMISED_WAITS.length) throw new Error(`asked for a wait of ${ms} ms after the ${PROMISED_WAITS.length} a removal makes`);
   } };
 }
 
@@ -243,7 +250,7 @@ describe("removeWithRetry", () => {
   it("gives up after its 10 retries and 5.5 s of waits, naming the file another program held open", async () => {
     const held = join("versions", "0.2.0", "nested", "held.sqlite");
     const removal = heldRemoval(Infinity, "EBUSY", held);
-    const { waits, sleep } = recordedWaits();
+    const { waits, sleep } = promisedWaits();
     await expect(removeWithRetry("versions", { platform: "win32", rm: removal.rm, sleep })).rejects.toMatchObject({
       code: "EBUSY",
       message: `EBUSY: Windows refused for 5.5 s to remove versions, as another program held ${held} open`,
@@ -254,17 +261,17 @@ describe("removeWithRetry", () => {
     const unnamed = async (): Promise<void> => {
       throw Object.assign(new Error("EPERM: operation not permitted, rmdir"), { code: "EPERM" });
     };
-    await expect(removeWithRetry("versions", { platform: "win32", rm: unnamed, sleep }))
+    await expect(removeWithRetry("versions", { platform: "win32", rm: unnamed, sleep: promisedWaits().sleep }))
       .rejects.toThrow("EPERM: Windows refused for 5.5 s to remove versions, as another program held it, or a file in it, open");
   });
 
   it("retries elsewhere as rm did, the last refusal standing, and fails at once on an error no wait clears", async () => {
     const posix = heldRemoval(Infinity, "ENOTEMPTY");
-    await expect(removeWithRetry("versions", { platform: "linux", rm: posix.rm, sleep: recordedWaits().sleep }))
+    await expect(removeWithRetry("versions", { platform: "linux", rm: posix.rm, sleep: promisedWaits().sleep }))
       .rejects.toMatchObject({ code: "ENOTEMPTY", message: expect.stringContaining("resource busy or locked") });
     expect(posix.tries).toHaveLength(FOLDER_REMOVAL_RETRIES.maxRetries + 1);
     const denied = heldRemoval(Infinity, "EACCES");
-    await expect(removeWithRetry("versions", { platform: "win32", rm: denied.rm, sleep: recordedWaits().sleep }))
+    await expect(removeWithRetry("versions", { platform: "win32", rm: denied.rm, sleep: promisedWaits().sleep }))
       .rejects.toMatchObject({ code: "EACCES", message: expect.stringContaining("resource busy or locked") });
     expect(denied.tries).toHaveLength(1);
   });
@@ -310,8 +317,10 @@ describe("removeWithRetry", () => {
 describe("removeScratch", () => {
   it("never fails the work that used the folder", async () => {
     const removal = heldRemoval(Infinity);
-    await expect(removeScratch(join(tmpdir(), "rerail-missing"), { rm: removal.rm, sleep: recordedWaits().sleep })).resolves.toBeUndefined();
+    const { waits, sleep } = promisedWaits();
+    await expect(removeScratch(join(tmpdir(), "rerail-missing"), { rm: removal.rm, sleep })).resolves.toBeUndefined();
     expect(removal.tries).toHaveLength(FOLDER_REMOVAL_RETRIES.maxRetries + 1);
+    expect(waits).toEqual(PROMISED_WAITS);
   });
 });
 
