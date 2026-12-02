@@ -121,6 +121,7 @@ mod forms;
 pub use forms::executor_names;
 mod cands;
 mod class_site;
+mod walked;
 /// The relational lab's write-back over the run's setting (`set_write_back`): 0 the run's, 1 on, 2 off.
 #[cfg(any(test, feature = "test-hooks"))]
 static TEST_WRITE_BACK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -4309,6 +4310,43 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     Ok((name, comp))
 }
 
+/// `RERAIL_CLASS_DUMP`'s records of component `name`'s joins that walked with classes on (`walked`): of probe `only`'s
+/// plans, as a replan replaces them, else of all its joins, as its close drops them (its probes, wholes, drivers and
+/// form's).
+fn dump_walked(comp: &Component, name: &str, only: Option<usize>) {
+    let store = comp.store.read().unwrap();
+    let table = |h: usize| store.rels.get(h).map_or_else(|| format!("r{h}"), |r| r.table.to_string());
+    let mut records = Vec::new();
+    for (_, p) in comp.probes.iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i)) {
+        if let Body::Join(j) = &p.body {
+            records.extend(walked::record(j, name, &table(p.head), &if p.delta == usize::MAX { "seed".to_owned() } else { format!("delta at {}", p.delta) }));
+        }
+        if let Some(j) = &p.whole {
+            records.extend(walked::record(j, name, &table(p.head), "whole"));
+        }
+    }
+    if only.is_none() {
+        for (head, _, j, _, _) in &comp.maint.drivers {
+            records.extend(walked::record(j, name, &table(*head), "driver"));
+        }
+        let forms = comp.form.iter().chain(comp.waiting.iter().map(|(f, _)| f));
+        for f in forms {
+            for (j, head, what) in f.joins() {
+                records.extend(walked::record(j, name, &table(head), what));
+            }
+        }
+    }
+    drop(store);
+    walked::write(records);
+}
+
+/// `RERAIL_CLASS_DUMP`'s record of a trial's join `j` of component `name` (`trial_over`'s, `trial_own`'s): dropped
+/// when the trial ends, its walks with it. `head`: the relation it makes, where known.
+fn dump_trial(comp: &Component, name: &str, j: &JoinRule, head: Option<usize>) {
+    let table = head.and_then(|h| comp.store.read().unwrap().rels.get(h).map(|r| r.table.to_string())).unwrap_or_else(|| "-".to_owned());
+    walked::write(walked::record(j, name, &table, "trial").into_iter().collect());
+}
+
 /// At the fixpoint the component's relations move to `DERIVED`, the input of later strata (`r:` sources), with the
 /// hash indexes the waves kept (`InRel::chains`): nothing is copied or indexed again.
 pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
@@ -4319,6 +4357,9 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
     let Some(comp) = reg.remove(name) else { return Ok(()) };
     drop(reg);
     let comp = comp.lock().unwrap();
+    if walked::on() {
+        dump_walked(&comp, name, None);
+    }
     if comp.done {
         let rels = std::mem::take(&mut comp.store.write().unwrap().rels);
         forgotten_on_close();
@@ -6136,7 +6177,9 @@ pub fn trial_over(conn: impl Scoped, name: &str, probe: usize, spec: Option<&Arc
     // O169: the first trial to finish over the rows a cut left keeps its rows, to be the wave's (`keep_trial_rows`).
     if from_cut && run.as_ref().is_some_and(|r| !r.cut) && comp.trial_rows.as_ref().is_none_or(|t| t.0 != probe) {
         comp.trial_rows = Some((probe, kept, out));
-        let _ = head;
+    }
+    if walked::on() && let Some(m) = &made {
+        dump_trial(&comp, name, m, Some(head));
     }
     Ok(run)
 }
@@ -6182,6 +6225,10 @@ pub fn trial_own(conn: impl Scoped, name: &str, spec: &ArchivedJoinSpec, size: &
     let made = got?;
     syms.check()?;
     run_counts().cuts[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    drop(store);
+    if walked::on() {
+        dump_trial(&comp, name, &j, None);
+    }
     Ok(spent.map(|s| (TrialRun { work: s.work, rows: n, done: if s.left.is_some() { s.done.min(n) } else { n }, made, cut: s.left.is_some(), steps }, all, picked)))
 }
 
@@ -6346,13 +6393,17 @@ pub fn reprobe_spec(conn: impl Scoped, name: &str, i: usize, new: &Reprobe) -> R
     let conn = conn.db();
     let comp = component(conn, name)?;
     let mut comp = comp.lock().unwrap();
-    reprobe_into(conn, &mut comp, i, new)
+    reprobe_into(conn, &mut comp, i, new, name)
 }
 
 /// `reprobe_spec` of one instance.
-fn reprobe_into(conn: impl Scoped, comp: &mut Component, i: usize, new: &Reprobe) -> Result<()> {
+fn reprobe_into(conn: impl Scoped, comp: &mut Component, i: usize, new: &Reprobe, name: &str) -> Result<()> {
     let conn = conn.db();
     let n = comp.probes.len();
+    // The plans it replaces, dumped first: a replan drops them, and their walks with them (`walked`).
+    if walked::on() {
+        dump_walked(comp, name, Some(i));
+    }
     let joined = |comp: &Component, spec: &ArchivedJoinSpec| -> Result<JoinRule> {
         let symbols = Arc::clone(&comp.store.read().unwrap().syms);
         let mut syms = Interner::for_loading(&symbols);
@@ -10605,6 +10656,8 @@ pub struct JoinRule {
     pub class_parts: std::sync::Mutex<Vec<(&'static str, usize, usize)>>,
     /// Profiled, classes on: why its last run walked, where it did (`step_profile`).
     pub walk_why: std::sync::Mutex<Option<&'static str>>,
+    /// `RERAIL_CLASS_DUMP`: what its walks with classes on came to, written at its component's close (`walked`).
+    walked: std::sync::Mutex<Option<walked::Walked>>,
     /// Profiled: its id in the CPU sampler's words (`rerail_prof::work::join`), its steps named as `shape_key` names
     /// them; made at its first profiled walk.
     pub work_id: OnceLock<u16>,
@@ -10658,6 +10711,7 @@ impl JoinRule {
             step_lookups: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             class_parts: Default::default(),
             walk_why: Default::default(),
+            walked: Default::default(),
             work_id: OnceLock::new(),
             est: Vector::new(),
             on_device: Count::default(),
@@ -11357,6 +11411,7 @@ impl StepClock {
         if own_span == 0 || own_cpu <= 0.0 { return; }
         let ns = own_cpu * 1e9 / own_span as f64;
         for (k, c) in j.step_ns.iter().enumerate().take(self.ticks.len()) { c.add((self.own(k) * ns) as u64); }
+        if by == "walk" && walked::on() { walked::cpu(j, (0..self.ticks.len()).map(|k| (self.own(k) * ns) as u64)); }
         // Each place's time as a stage of the run (`rerail_prof::stages`), by who ran the join (`by`: the walk or
         // its class) and the step: a test's and a profile's measure of where a join's time goes.
         let steps = j.steps.len();
@@ -12404,7 +12459,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             let t1 = thread_cpu();
             check = Some(Box::new(class_site::Check { class: Some(class), walked: Vec::new(), each: None, class_ns: ((t1 - t0) * 1e9) as u64, walk_t0: t1 }));
         }
-    } else if mode != class_site::Mode::Off && (crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on()) {
+    } else if mode != class_site::Mode::Off && (crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on() || walked::on()) {
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
             Ok(_) if !screen_fits => "a screen asked a binding at a time",
@@ -12417,6 +12472,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         };
         if crate::code_rule_dsl::logic::profile::on() {
             *j.walk_why.lock().unwrap() = Some(why);
+        }
+        if walked::on() {
+            walked::why(j, why);
         }
         // A run whose shape's chain has no class built, by the chain's parts: what `join-lab gen-classes --unfit`
         // builds the classes of (`class::UNFIT`, `class::UNBUILT`).
@@ -14306,6 +14364,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     }
     // The walk's counts, into the join's, and its CPU by step.
     for (c, l) in j.counts.iter().zip(&cx.counts) { c[0].add(l[0].get()); c[1].add(l[1].get()); }
+    if walked::on() { walked::rows(j, cx.counts.iter().map(|l| [l[0].get(), l[1].get()])); }
     if cx.clock.is_some() {
         for (l, x) in cx.last.iter_mut().zip(j.step_lookups.iter()) {
             if let Some(l) = l { x[5].add(std::mem::take(&mut l.hits)); }

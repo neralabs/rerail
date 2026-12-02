@@ -527,3 +527,42 @@ fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
     assert!(classes > 0, "the rule ran by its class");
     assert!(!rerail_join_classes::class::generated(&["Scan", "Anti", "Anti", "Anti"]), "a chain the generator built no class of");
 }
+
+/// `RERAIL_CLASS_DUMP` (`walked`): a join that walks with classes on is written at its component's close, with what
+/// the join lab needs to give it a class (`join-lab walked`): the rule as the step profile names it, why it walked
+/// and how often, the step its chain refused at, and per step the planner's estimate, the rows in and out, the CPU
+/// and lookups. `r(y) :- 3 = x, edge(x, y)`: its first step is not an atom.
+#[test]
+fn a_join_that_walks_with_classes_on_is_dumped_with_its_reason_and_feedback() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("dump");
+    let _ = std::fs::remove_dir_all(&dir);
+    class_site::with_mode(class_site::Mode::On, || {
+        super::walked::with_dump(&dir, || {
+            let db = connection();
+            let edges: Vec<String> = (0..300).map(|i| format!("({}, {i})", i % 10)).collect();
+            db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {}; CREATE TABLE r(c0);", edges.join(", "))).unwrap();
+            let edge = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+            let join = format!("eq v0 i:3\npos {edge} v0 v1\nhead v1");
+            open(&db, &format!("name dumped\nrel r i empty\nseed 0 {}", hex(&join))).unwrap();
+            run(&db, "dumped", 0).unwrap();
+            close(&db, "dumped").unwrap();
+            let n: i64 = db.query_row("SELECT COUNT(*) FROM r", [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 30, "each edge from 3");
+        })
+    });
+    let lines: Vec<serde_json::Value> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flat_map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<_>>())
+        .collect();
+    let rec = lines.iter().find(|r| r["component"] == "dumped").unwrap_or_else(|| panic!("the walked join's record: {lines:?}"));
+    assert_eq!(rec["head"], "r");
+    assert_eq!(rec["why"][0]["reason"], "a first step not an atom", "{rec}");
+    assert!(rec["why"][0]["runs"].as_u64().unwrap() >= 1 && rec["runs"].as_u64().unwrap() >= 1, "{rec}");
+    assert_eq!(rec["refused_step"], 0, "its chain refused at its first step: {rec}");
+    assert_eq!(rec["rule"].as_str().unwrap().split(" , ").count(), 2, "the rule as the step profile names it, a step each: {rec}");
+    assert_eq!(rec["probe"], "seed", "{rec}");
+    let steps = rec["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2, "{rec}");
+    assert_eq!(steps[1]["rows_out"], 30, "the atom's rows out: {rec}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

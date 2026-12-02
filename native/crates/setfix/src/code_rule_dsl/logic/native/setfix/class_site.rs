@@ -1680,7 +1680,7 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     // cells' (`rowcode::Program::program`, `Cells::document`); a class reads a document as a located id's high word
     // (`rowprog::read`), which of a cell is 0: hiding's bound `@doc(x) < key` passed a parsed string's nodes to every
     // rule (`parsed_strings_are_reached_through_parsed`). Such a rule walks.
-    if j.cells.is_some() && fused.iter().flatten().any(|f| f.columns.iter().any(|w| matches!(w, rowcode::Word::Doc(_))) || f.params.iter().any(|p| p.doc)) {
+    if j.cells.is_some() && fused.iter().flatten().any(reads_doc) {
         return Err("a document read of a node cell");
     }
     let steps = &j.steps;
@@ -1726,6 +1726,28 @@ struct Chain {
     anti: Vec<(usize, usize)>,
 }
 
+/// Whether a part's fused program reads a document (`rowcode::Word::Doc`, or a document parameter).
+fn reads_doc(f: &rowcode::Fused) -> bool {
+    f.columns.iter().any(|w| matches!(w, rowcode::Word::Doc(_))) || f.params.iter().any(|p| p.doc)
+}
+
+std::thread_local! {
+    /// The step `chain` last refused at, where a step's part refused (`refused_at`).
+    static REFUSED_AT: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+/// The step at which `j`'s chain of parts refuses (`chain`'s, or `plan`'s at a document read of a node cell): `None`
+/// where its chain is made and reads no node cell's document, or a refusal is of the whole (its size) or of its head,
+/// not of a step (`walked`'s dump).
+pub(super) fn refused_at(j: &JoinRule) -> Option<usize> {
+    REFUSED_AT.set(None);
+    match chain(j) {
+        // `plan`'s refusal of a document read of a node cell: the first step of the first part that reads one.
+        Ok(c) if j.cells.is_some() => c.fused.iter().position(|f| f.as_ref().is_some_and(reads_doc)).map(|k| c.steps[k].0),
+        _ => REFUSED_AT.take(),
+    }
+}
+
 /// The parts of `j`'s steps, built or not, as the device's plan of them stages them (the shape's one form): an atom
 /// with the filters after it fused (`JoinRule::device_fused_at`), a run of filters one, a run of slots set one. Every
 /// step's (`kinds`; none where a step past a witness has no part), and an offering walk's past its tail (`cut`: one
@@ -1761,7 +1783,10 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
                 whole = false;
                 break;
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                REFUSED_AT.set(Some(i));
+                return Err(e);
+            }
         };
         if made.iter().all(|p| p.3.is_none()) {
             ts.last = None;

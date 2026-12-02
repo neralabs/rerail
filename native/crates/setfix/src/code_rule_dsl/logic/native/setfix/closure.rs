@@ -121,6 +121,18 @@ fn take_tests(j: &JoinRule, rest: &[Step], slots: &[usize], tests: &mut Vec<Made
     (left, need)
 }
 
+impl Closure {
+    /// Its joins, each with the relation it makes and what it is: the rest (of relation 0), each keyed probe's, each
+    /// reader's and each shared row test.
+    pub(super) fn joins(&self) -> Vec<(&JoinRule, usize, &'static str)> {
+        let mut out = vec![(&self.rest, 0, "closure rest")];
+        out.extend(self.keyed.iter().map(|k| (&k.rest, 0, "keyed probe")));
+        out.extend(self.readers.iter().map(|r| (&r.rest, r.head, "reader")));
+        out.extend(self.tests.iter().map(|t| (t, 0, "row test")));
+        out
+    }
+}
+
 /// A reader of the walk's rows (decision 0561): its rest as a join to its head's terms, run with every column's slot
 /// (`slots`, by column) bound to a walk row's values, its rows into relation `head`.
 pub(super) struct Reader {
