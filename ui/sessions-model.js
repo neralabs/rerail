@@ -309,12 +309,13 @@ export function lastEventAt(s) {
 }
 
 /**
- * A list row's violations: logged in the session, of those the ones steered (recorded by an audit in Steer mode while
- * their rule was on Steer or Block), and of those the ones whose steer the coding agent declined (`rerail feedback`).
+ * A list row's violations: logged in the session, of those the ones steered (a steer of them reached the coding agent,
+ * `deliveredViolations`; an older daemon's row gives only those recorded in Steer mode), and of those the ones whose
+ * steer the coding agent declined (`rerail feedback`).
  */
 export function violationCounts(s) {
   const logged = s.violationCount ?? 0;
-  const steered = Math.min(logged, s.steeredViolations ?? 0);
+  const steered = Math.min(logged, s.deliveredViolations ?? s.steeredViolations ?? 0);
   return { logged, steered, declined: Math.min(steered, s.declinedViolations ?? 0) };
 }
 

@@ -750,6 +750,7 @@ export const operations: readonly Operation[] = [
       sessions: z.array(sessionSummarySchema.extend({
         violationCount: z.number().int().nonnegative().describe("Violations in the session's history, as `violations_list` with its `sessionId` counts them."),
         steeredViolations: z.number().int().nonnegative().describe("Of violationCount, those no audit recorded in Log mode (steered, or blocked)."),
+        deliveredViolations: z.number().int().nonnegative().describe("Of steeredViolations, those a steer reached the coding agent for, as `violations_list` marks them `delivered`: the rest were dropped or are yet to be sent."),
         declinedViolations: z.number().int().nonnegative().describe("Of steeredViolations, those of a steer the coding agent declined, as `sessions_get` counts them in `declined`."),
         lastEventAt: z.number().int().nullable().describe("Epoch milliseconds the session's newest event was observed; null when it has none."),
       })),

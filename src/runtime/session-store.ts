@@ -180,6 +180,17 @@ const deliveredAudit = (ruleId: SQL) => sql`(
 const receiptRules = (valid: SQL) => sql`json_each(CASE WHEN ${valid} THEN ${events.payloadJson} ELSE '{}' END, '$.ruleIds') rule`;
 const RULE_NAMED = sql`typeof(rule.key) = 'integer' AND rule.type = 'text'`;
 
+/**
+ * How many steered violations of `session` a steer reached the coding agent for: those of each audit and rule a receipt
+ * of the session was placed on (`deliveredAudit`). An audit belongs to one session, so `(audit_id, rule_id)` alone finds
+ * them, as `declinedViolationCount` finds a note's. A receipt whose text is no JSON names no rule here.
+ */
+const deliveredViolationCount = (session: SQL) => sql`(
+  SELECT count(*) FROM ${auditViolations} delivered
+  WHERE delivered.logged = 0 AND (delivered.audit_id, delivered.rule_id) IN (
+    SELECT ${deliveredAudit(sql`rule.value`)}, rule.value FROM ${events}, ${receiptRules(sql`json_valid(${events.payloadJson})`)}
+    WHERE ${events.sessionId} = ${session} AND ${events.kind} = 'steering-delivered' AND ${RULE_NAMED}))`;
+
 export interface SessionPageQuery {
   /** Only sessions started at or after this instant. */
   since?: number;
@@ -194,6 +205,8 @@ export interface SessionPageRow extends StoredSessionSummary {
   violationCount: number;
   /** Of those, the ones no audit recorded in Log mode: steered (or blocked). */
   steeredViolations: number;
+  /** Of the steered, the ones a steer reached the coding agent for (`deliveredViolationCount`). */
+  deliveredViolations: number;
   /** Of the steered, those of a steer the coding agent declined (`SessionDeclines.violations`). */
   declinedViolations: number;
   /** `observed_at` of the session's newest event; null when it has none. */
@@ -304,6 +317,7 @@ function sessionPageRows(database: RerailDatabase, where: SQL | undefined, limit
           (SELECT count(*) FROM ${auditViolations} WHERE ${auditViolations.sessionId} = page.session_id)
             - (SELECT count(*) FROM ${auditViolations}
               WHERE ${auditViolations.sessionId} = page.session_id AND ${auditViolations.logged} = 1) AS steeredViolations,
+          ${deliveredViolationCount(sql`page.session_id`)} AS deliveredViolations,
           ${declinedViolationCount(sql`page.session_id`)} AS declinedViolations
         FROM (
           SELECT * FROM ${sessions}

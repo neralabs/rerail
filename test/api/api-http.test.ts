@@ -226,6 +226,10 @@ describe("Rerail API over HTTP", () => {
     ]);
     const { rules } = await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0");
     expect(rules[flagged.ruleId]).toMatchObject({ distinctViolations: 3, loggedViolations: 0, deliveredViolations: 1, rerails: 1 });
+    const { sessions } = await getJson<{ sessions: Array<{ sessionId: string; steeredViolations: number; deliveredViolations: number }> }>("/api/sessions");
+    const counts = (sessionId: string) => sessions.find(row => row.sessionId === sessionId);
+    expect(counts("session-ended")).toMatchObject({ steeredViolations: 1, deliveredViolations: 0 });
+    expect(counts("session-told")).toMatchObject({ steeredViolations: 3, deliveredViolations: 1 });
   });
 
   it("lists a rule taken out of the rules it reports while it has violations in range, marked removed", async () => {
