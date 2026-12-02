@@ -344,3 +344,45 @@ export const ruleFindingsTotal = id => (data.ruleFindings.owner === id ? data.ru
 
 /** The rule a panel shows, when the panel shows one. */
 export const panelRuleId = () => (ui.panel?.kind === "rule" ? ui.panel.id : null);
+
+/* ---------- rules Undo put back ---------- */
+
+/**
+ * Rules created by you that the rule sheet deleted and its toast's Undo put back (`rule-remove.js`). Undo adds the
+ * rule's attachments again, and the daemon dates them as new, so the rule would read as just added: Overview would
+ * say it was added, its details would give the Undo as when it was added and drop Last edited, and Newest first would
+ * put it at the top. Undo keeps, per repository in this browser's storage, when it put the rule back and when the rule
+ * was first added; the page dates the rule as first added for as long as its date is no later than the Undo's.
+ */
+const restoresKey = repositoryKey => `rerail-rule-restores:${repositoryKey}`;
+/** What Undo put back in this visit, by repository, which holds when storage is blocked. */
+const restoresHere = new Map();
+
+/** Rule id → `{ at, addedAt }`: when Undo put it back in repository `repositoryKey`, and when it was first added. */
+function restoresIn(repositoryKey) {
+  const key = restoresKey(repositoryKey);
+  if (restoresHere.has(key)) return restoresHere.get(key);
+  try { return new Map(Object.entries(JSON.parse(localStorage.getItem(key) ?? "{}"))); } catch { return new Map(); /* storage blocked, or not a record */ }
+}
+
+/**
+ * Undo put rule `ruleId` back in repository `repositoryKey`, which need not be the one shown now; `addedAt` is when
+ * it was first added there, as the page knew it before the delete.
+ */
+export function noteRestored(repositoryKey, ruleId, addedAt) {
+  const key = restoresKey(repositoryKey), next = new Map(restoresIn(repositoryKey)).set(ruleId, { at: Date.now(), addedAt });
+  restoresHere.set(key, next);
+  try { localStorage.setItem(key, JSON.stringify(Object.fromEntries(next))); } catch { /* private mode: kept for this visit */ }
+}
+
+/**
+ * `rules` (as `toStoredRules` maps them) with each rule Undo put back in repository `repositoryKey` dated as when it
+ * was first added. A rule dated after its Undo was added again since, from outside the dashboard, and keeps that date.
+ */
+export function keepRestoredDates(rules, repositoryKey) {
+  for (const [id, { at, addedAt }] of restoresIn(repositoryKey)) {
+    const stored = rules.get(id);
+    if (stored !== undefined && stored.addedAt !== null && stored.addedAt <= at) stored.addedAt = addedAt;
+  }
+  return rules;
+}

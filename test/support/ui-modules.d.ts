@@ -213,6 +213,10 @@ declare module "*/ui/state.js" {
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
+  /** Undo put rule `ruleId` back in repository `repositoryKey`; `addedAt` is when it was first added there. */
+  export function noteRestored(repositoryKey: string, ruleId: string, addedAt: number): void;
+  /** `rules` with each rule Undo put back in `repositoryKey` dated as when it was first added. */
+  export function keepRestoredDates<T extends { addedAt: number | null }>(rules: Map<string, T>, repositoryKey: string): Map<string, T>;
   export function isAudited(id: string): boolean;
   export function runningCount(): number;
   export function matches(stored: object): boolean;
@@ -460,11 +464,8 @@ declare module "*/ui/merge-model.js" {
 declare module "*/ui/render/rule-changes.js" {
   type Changed = { origin: string; enabled: boolean; rule: { id: string; mode: string; title?: string; description?: string | null; scope?: object; clauses?: readonly object[] };
     addedAt: number | null; updatedAt: number | null; copiedFromRuleId: string | null };
-  /**
-   * The rules created by you that were added or edited after `since`; a rule both added and edited counts as added.
-   * `restored`: rule id → when the dashboard's Undo put it back, which is not counted as added.
-   */
-  export function changedSince<T extends Changed>(rules: readonly T[], since: number, restored?: ReadonlyMap<string, number>): { added: T[]; edited: T[] };
+  /** The rules created by you that were added or edited after `since`; a rule both added and edited counts as added. */
+  export function changedSince<T extends Changed>(rules: readonly T[], since: number): { added: T[]; edited: T[] };
   /** "2 added and 1 edited". */
   export function changeCounts(changes: { added: readonly object[]; edited: readonly object[] }): string;
   /** "set to Steer", "set to Log only", or the counts of each. */

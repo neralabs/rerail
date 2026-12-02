@@ -50,15 +50,13 @@ export function lastEditedAt(stored) {
 
 /**
  * The rules created by you that were added or edited after `since`. Edited: an edited copy of another
- * rule, or a rule of yours edited in place. A rule both added and edited since then counts as added. `restored` maps
- * a rule id to when the dashboard's Undo put it back: that adds it again, with a new `addedAt`, and is no change to
- * announce, so a rule added no later than that is not counted as added.
+ * rule, or a rule of yours edited in place. A rule both added and edited since then counts as added. A rule the
+ * dashboard's Undo put back is dated as first added (`keepRestoredDates` in `state.js`), so the Undo is not counted.
  */
-export function changedSince(rules, since, restored = new Map()) {
+export function changedSince(rules, since) {
   const yours = rules.filter(isYours).sort(byTitle);
-  const putBack = stored => (stored.addedAt ?? 0) <= (restored.get(stored.rule.id) ?? -Infinity);
-  const fresh = yours.filter(stored => (stored.addedAt ?? 0) > since && !putBack(stored));
-  const editedInPlace = yours.filter(stored => !fresh.includes(stored) && (lastEditedAt(stored) ?? 0) > since);
+  const fresh = yours.filter(stored => (stored.addedAt ?? 0) > since);
+  const editedInPlace = yours.filter(stored => (stored.addedAt ?? 0) <= since && (lastEditedAt(stored) ?? 0) > since);
   return {
     added: fresh.filter(stored => !isEditedCopy(stored)),
     edited: [...fresh.filter(isEditedCopy), ...editedInPlace].sort(byTitle),
@@ -87,29 +85,8 @@ export function dismissRuleChanges() {
   try { localStorage.setItem(key, String(now)); } catch { /* private mode: dismissed for this visit */ }
 }
 
-const restoredKey = repositoryKey => `rerail-rule-changes-restored:${repositoryKey}`;
-/** The rules Undo put back in this visit, by repository, which holds when storage is blocked. */
-const restoredHere = new Map();
-
-/** Rule id → when this browser's Undo last put it back in repository `repositoryKey`. */
-function restoredIn(repositoryKey) {
-  const key = restoredKey(repositoryKey);
-  if (restoredHere.has(key)) return restoredHere.get(key);
-  try { return new Map(Object.entries(JSON.parse(localStorage.getItem(key) ?? "{}"))); } catch { return new Map(); /* storage blocked, or not a record */ }
-}
-
-/**
- * Undo of a Delete put rule `ruleId` back in repository `repositoryKey`, which need not be the one shown now. The
- * daemon adds it again with a new `addedAt`; this is the person's own action, so Overview does not count it as added.
- */
-export function noteRestored(repositoryKey, ruleId) {
-  const key = restoredKey(repositoryKey), next = new Map(restoredIn(repositoryKey)).set(ruleId, Date.now());
-  restoredHere.set(key, next);
-  try { localStorage.setItem(key, JSON.stringify(Object.fromEntries(next))); } catch { /* private mode: kept for this visit */ }
-}
-
 /** The rules created by you that were added or edited since the notice was last dismissed. */
-export const ruleChanges = () => (data.loaded ? changedSince(rulesArray(), seenAt(), restoredIn(data.repository?.repositoryKey ?? "")) : { added: [], edited: [] });
+export const ruleChanges = () => (data.loaded ? changedSince(rulesArray(), seenAt()) : { added: [], edited: [] });
 
 /** "2 added and 1 edited". */
 export const changeCounts = ({ added, edited }) => [added.length && `${fmt(added.length)} added`, edited.length && `${fmt(edited.length)} edited`]
