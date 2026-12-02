@@ -2956,6 +2956,9 @@ pub(super) struct Made {
     pub repeats: u64,
     /// Whether a sum passed 64 bits (`AggSetup::over`): its binding's rows not made, the walk's to make.
     pub over: bool,
+    /// Where an offering run had no cut (`Plan::kinds`: its whole chain), the rule's tail (`tail`): the walk's steps
+    /// from it end at the first head row a binding makes, the class's take every row, so their counts there differ.
+    pub uncut: Option<usize>,
 }
 
 /// The rule's class run over the walk's arguments, as the walk runs (`run_join_in_each_unframed`): its head rows
@@ -3240,6 +3243,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // From a level's pairs, the class's source stands for the first two steps.
     let shift = usize::from(paired.is_some());
     let kinds = if paired.is_some() { plan.paired_kinds(collecting) } else { plan.kinds(collecting) }.expect("a class of the walk's form");
+    let uncut = (!collecting && if paired.is_some() { plan.pcut.is_none() } else { plan.cut.is_none() }).then(|| super::tail(j));
     let ys: &[usize] = match &drive {
         Drive::Once => &[],
         Drive::Each(ys, _) | Drive::Bindings(ys, _, _) | Drive::Batch(ys, _, _) => ys,
@@ -3912,7 +3916,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())) }),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())), uncut }),
     }
 }
 
@@ -4251,10 +4255,13 @@ impl Check {
         // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times: its distinct rows the
         // walk's, its counts past them fewer.
         let repeats = class.repeats > 0;
+        // An offering class with no cut made a binding's rows past the tail again (the head's dedup drops them):
+        // its distinct rows the walk's, its counts the walk's before the tail.
+        let uncut = class.uncut;
         let sorted = |v: &[i64]| {
             let mut rows: Vec<&[i64]> = v.chunks(w).collect();
             rows.sort_unstable();
-            if repeats {
+            if repeats || uncut.is_some() {
                 rows.dedup();
             }
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
@@ -4273,7 +4280,8 @@ impl Check {
             assert!(c == wk, "a class's rows differ from the walk's ({shape}): {} against {} values", c.len(), wk.len());
             (c0, w0) = (c1, w1);
         }
-        assert!(repeats || class.counts.as_slice() == counts, "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}\n{}\nparts: {}\ncells: {}", class.counts, super::rule_detail(j), j.class.get().and_then(|p| p.as_ref().ok()).map_or(String::new(), |p| p.parts().to_string()), j.cells.is_some());
+        let upto = uncut.map_or(counts.len(), |t| t.min(counts.len()));
+        assert!(repeats || class.counts.get(..upto) == counts.get(..upto), "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}\n{}\nparts: {}\ncells: {}", class.counts, super::rule_detail(j), j.class.get().and_then(|p| p.as_ref().ok()).map_or(String::new(), |p| p.parts().to_string()), j.cells.is_some());
 
         j.class_runs.add(1);
         if crate::code_rule_dsl::prof::on() {

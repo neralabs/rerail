@@ -13464,9 +13464,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 if cfg!(debug_assertions) && !handed && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
                     cx.order_entered = true;
                     if let Cands::Range(lo, hi) = cands {
-                        // The steps whose keyed batch puts the bindings in order by a slot (those up to the tail).
+                        // The steps whose keyed batch puts the bindings in order by a slot (those up to the tail). Not a
+                        // step a fused step before it covers: the fused step's rows go on past it (`i + 1 + f.steps`),
+                        // never through its batch, as a keyed batch's spanning form hands its rows past its own.
+                        let keyed = |k: usize| matches!(cx.batch.get(k), Some(Some((kinds::Batched::Keyed(_), _))));
+                        let fused = |k: usize| j.fused_at(k).filter(|f| f.tests.is_empty() || (k < cx.cut_from && !f.tests.iter().any(|t| k + 1 + t.at == cx.only_step)))
+                            .or_else(|| j.span_at(k).filter(|_| keyed(k) && k < cx.cut_from));
+                        let covered = |s: usize| (0..s).any(|k| fused(k).is_some_and(|f| s <= k + f.steps));
                         let regroups: Vec<Option<usize>> = (0..j.steps.len()).map(|s| match cx.batch.get(s) {
-                            Some(Some((kinds::Batched::Keyed(t), _))) if s <= cx.cut_from => Some(t.slot()),
+                            Some(Some((kinds::Batched::Keyed(t), _))) if s <= cx.cut_from && !covered(s) => Some(t.slot()),
                             _ => None,
                         }).collect();
                         cx.order_check = order_check(j, i, rows, lo, hi, &regroups);
