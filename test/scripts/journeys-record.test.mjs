@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { candidateSetHash } from "../../scripts/release/candidates/candidate-set.mjs";
+import { candidateSetHash, NOT_ON_NPM, publishedPackNames } from "../../scripts/release/candidates/candidate-set.mjs";
 import { main } from "../../scripts/release/candidates/journeys-record.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "journeys-record-"));
@@ -113,9 +113,11 @@ function github(artifacts, { status = 200, tags = { "v0.2.3": "abc123", "v0.2.3-
 const ENV = { GITHUB_REPOSITORY: "neralabs/rerail", GH_TOKEN: "token-for-tests", GITHUB_API_URL: "https://api.github.test", GITHUB_SERVER_URL: "https://github.test" };
 
 /** Runs the script's entry point with npm, GitHub, the environment and output stubbed: its exit code and what it printed. */
-async function run(argv, { fetch = github([]).fetch, env = ENV } = {}) {
+async function run(argv, { fetch = github([]).fetch, env = ENV, npm = view } = {}) {
   const lines = [];
-  const code = await main(argv, { view, fetch, env, root: repository(), cwd: mkdtempSync(join(scratch, "cwd-")), print: (line) => lines.push(line) });
+  const root = repository();
+  const packNames = async () => publishedPackNames(root);
+  const code = await main(argv, { view: npm, packNames, fetch, env, root, cwd: mkdtempSync(join(scratch, "cwd-")), print: (line) => lines.push(line) });
   return { code, output: lines.join("\n") };
 }
 
@@ -231,6 +233,16 @@ describe("journeys-record resolve", () => {
     assert.equal(output.trim(), HASH);
     assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), { ...SET, leftOut: {}, hash: HASH });
     assert.equal(readFileSync(outputs, "utf8"), `hash=${HASH}\ncore=0.2.3\n`);
+  });
+
+  it("leaves out a pack that merged before npm has it, saying so, instead of failing", async () => {
+    const out = join(mkdtempSync(join(scratch, "set-")), "candidate-set.json");
+    const unpublished = async (name) => (name === "@neralabs/rerail-pack-python" ? undefined : view(name));
+    const { code, output } = await run(["resolve", "--core", "next", "--out", out], { npm: unpublished });
+    assert.equal(code, 0, output);
+    const set = JSON.parse(readFileSync(out, "utf8"));
+    assert.deepEqual(set.packs, { "@neralabs/rerail-pack-react": "0.1.13" });
+    assert.deepEqual(set.leftOut, { "@neralabs/rerail-pack-python": NOT_ON_NPM });
   });
 });
 

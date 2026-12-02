@@ -2,7 +2,8 @@
 // pack at its newest `next` that fits that core), and the set a user has today (everything at `latest`). The release
 // journeys (journeys/) test one such set and record it; the release workflows read it to know what a pass names.
 // Plain ESM with JSDoc types so a workflow calls it without tsx; journeys/support/candidate-set.ts types it for the
-// journeys. It needs the repository's packages for semver, and the network only through the default `NpmView`.
+// journeys. It needs the repository's packages for semver, and the network only through the default `NpmView` and the
+// default pack list, which reads main from the remote `origin`.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -19,13 +20,17 @@ export const CORE_PACKAGE = "@neralabs/rerail";
 
 /**
  * @typedef {{ "dist-tags": Record<string, string>, versions: Record<string, { peerDependencies?: Record<string, string> }> }} Packument
- * @typedef {(name: string) => Promise<Packument>} NpmView
+ * @typedef {(name: string) => Promise<Packument | undefined>} NpmView what npm has of a package, undefined when it has none
+ * @typedef {() => Promise<string[]>} PackNames the npm names of the published packs, sorted
  * @typedef {{ core: string, packs: Record<string, string>, leftOut: Record<string, string> }} CandidateSet
  */
 
+/** Why a pack is left out of the set when npm has never published it: it merged to main before its first release. */
+export const NOT_ON_NPM = "not on npm yet";
+
 /**
- * The npm packages of the packs the repository publishes: every `packs/<id>/package.json` that is not private
- * (`data-layer` and `rerail` are, and no registry takes them).
+ * The npm packages of the packs a checkout publishes: every `packs/<id>/package.json` in `root` that is not private
+ * (`data-layer` and `rerail` are, and no registry takes them). The candidate set reads main's instead (`mainPackNames`).
  * @param {string} [root] the repository root
  * @returns {string[]} package names, sorted
  */
@@ -45,24 +50,116 @@ export function publishedPackNames(root = ROOT) {
   return names.sort();
 }
 
+/** Runs `git <args>` in `cwd` and answers its standard output; a failure rejects with git's message. */
+const runGit = async (cwd, args) => (await run("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout;
+
+/** How many times a fetch is tried: another process fetching into the same repository can hold its shallow file's lock. */
+const FETCH_ATTEMPTS = 3;
+
+/** Fetches `commit` from `origin` into the object store alone: no ref and no FETCH_HEAD written, so runs side by side do not contend. */
+async function fetchCommit(root, commit, git) {
+  // A shallow checkout (CI's) stays shallow; a full one is never made shallow.
+  const depth = (await git(root, ["rev-parse", "--is-shallow-repository"])).trim() === "true" ? ["--depth=1"] : [];
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", ...depth, "origin", commit]);
+      return;
+    } catch (error) {
+      if (attempt === FETCH_ATTEMPTS) throw new Error(`git fetch origin ${commit} failed ${FETCH_ATTEMPTS} times: ${error instanceof Error ? error.message : String(error)}`);
+      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
+    }
+  }
+}
+
+/** Main's head commit as `origin` has it now, fetched into the repository's objects when they lack it. */
+async function mainHead(root, git) {
+  const head = /^([0-9a-f]{40,64})\s+refs\/heads\/main$/mu.exec(await git(root, ["ls-remote", "origin", "refs/heads/main"]))?.[1];
+  if (head === undefined) throw new Error("git ls-remote origin refs/heads/main named no commit: the candidate set's packs are read from origin's main");
+  const present = await git(root, ["cat-file", "-e", `${head}^{commit}`]).then(() => true, () => false);
+  if (!present) await fetchCommit(root, head, git);
+  return head;
+}
+
+/** The manifest of the pack in `folder` at `commit`, or undefined when the folder holds none (it is not a pack). */
+async function manifestAt(root, git, commit, folder) {
+  try {
+    return JSON.parse(await git(root, ["show", `${commit}:${folder}/package.json`]));
+  } catch (error) {
+    // git show names the missing path.
+    if (/does not exist|exists on disk, but not in/u.test(error instanceof Error ? error.message : String(error))) return undefined;
+    throw error;
+  }
+}
+
+/**
+ * The npm packages of the packs main publishes, as the remote `origin` holds main now: every `packs/<id>/package.json`
+ * at main's head that is not private. Read from main, never the checkout that resolves the set, so a release tag's run,
+ * a run on main and a promotion on main name the same set for the same npm, and a pass recorded on main counts for each.
+ * @param {string} [root] the repository root: any checkout of the repository, with `origin` its GitHub remote
+ * @param {(cwd: string, args: string[]) => Promise<string>} [git] runs git and answers its standard output
+ * @returns {Promise<string[]>} package names, sorted
+ */
+export async function mainPackNames(root = ROOT, git = runGit) {
+  const head = await mainHead(root, git);
+  const names = [];
+  for (const folder of (await git(root, ["ls-tree", "-d", "--name-only", head, "packs/"])).split("\n").filter((line) => line !== "")) {
+    const manifest = await manifestAt(root, git, head, folder);
+    if (manifest !== undefined && manifest.private !== true) names.push(manifest.name);
+  }
+  return names.sort();
+}
+
+/** The pack list of main, read once per process: every set a process resolves names the same packs. */
+let mainPacks;
+const memoizedMainPackNames = () => (mainPacks ??= mainPackNames());
+
+/** The `code` of the error `npm view --json` prints on its standard output when it fails (`E404` for no such package). */
+export function npmErrorCode(stdout) {
+  try {
+    return JSON.parse(String(stdout ?? "")).error?.code;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * What `npm view <name>` says, narrowed to what a candidate set needs: the dist-tags, and the peer dependencies of the
- * version each tag names. (`npm view <name> --json` lists versions as bare strings, with no manifests.)
- * @type {NpmView}
+ * version each tag names. (`npm view <name> --json` lists versions as bare strings, with no manifests.) Undefined when
+ * npm has no such package (E404); any other failure throws.
+ * @param {(file: string, args: string[], options: object) => Promise<{ stdout: string }>} exec execFile, promisified
+ * @returns {NpmView}
  */
-export async function npmView(name) {
+export function createNpmView(exec) {
   const view = async (...fields) => {
-    const { stdout } = await run("npm", ["view", ...fields, "--json"], { shell: process.platform === "win32", maxBuffer: 64 * 1024 * 1024 });
+    const { stdout } = await exec("npm", ["view", ...fields, "--json"], { shell: process.platform === "win32", maxBuffer: 64 * 1024 * 1024 });
     return stdout.trim() === "" ? undefined : JSON.parse(stdout);
   };
-  const tags = await view(name, "dist-tags");
-  if (tags === undefined) throw new Error(`npm view ${name} printed no dist-tags`);
-  const versions = {};
-  for (const version of new Set(Object.values(tags))) {
-    const peerDependencies = await view(`${name}@${version}`, "peerDependencies");
-    versions[version] = peerDependencies === undefined ? {} : { peerDependencies };
-  }
-  return { "dist-tags": tags, versions };
+  return async (name) => {
+    let tags;
+    try {
+      tags = await view(name, "dist-tags");
+    } catch (error) {
+      if (npmErrorCode(error?.stdout) === "E404") return undefined;
+      throw error;
+    }
+    if (tags === undefined) throw new Error(`npm view ${name} printed no dist-tags`);
+    const versions = {};
+    for (const version of new Set(Object.values(tags))) {
+      const peerDependencies = await view(`${name}@${version}`, "peerDependencies");
+      versions[version] = peerDependencies === undefined ? {} : { peerDependencies };
+    }
+    return { "dist-tags": tags, versions };
+  };
+}
+
+/** @type {NpmView} */
+export const npmView = createNpmView(run);
+
+/** Core's packument; core is never left out, so npm not having it fails the resolution. */
+async function corePackument(view) {
+  const packument = await view(CORE_PACKAGE);
+  if (packument === undefined) throw new Error(`npm has no ${CORE_PACKAGE}`);
+  return packument;
 }
 
 /**
@@ -79,14 +176,18 @@ function rangeProblem(packument, version, core) {
  * @param {string} core
  * @param {(packument: Packument) => string | undefined} pick the version of a pack to take, or undefined for none
  * @param {NpmView} view
- * @param {string} root
+ * @param {PackNames} packNames
  * @returns {Promise<CandidateSet>}
  */
-async function resolvePacks(core, pick, view, root) {
+async function resolvePacks(core, pick, view, packNames) {
   /** @type {CandidateSet} */
   const set = { core, packs: {}, leftOut: {} };
-  for (const name of publishedPackNames(root)) {
+  for (const name of await packNames()) {
     const packument = await view(name);
+    if (packument === undefined) {
+      set.leftOut[name] = NOT_ON_NPM;
+      continue;
+    }
     const version = pick(packument);
     if (version === undefined) {
       set.leftOut[name] = "it has no published version to take";
@@ -102,14 +203,14 @@ async function resolvePacks(core, pick, view, root) {
 /**
  * The candidate set: `input.core` (a version, or "next" for core's `next`) and each published pack at its `next` when
  * that is newer than its `latest`, else at its `latest`. A pack whose peer range on core excludes `input.core` is left
- * out, with the reason in `leftOut`.
+ * out, with the reason in `leftOut`, as is one npm has not published yet. The packs are main's (`mainPackNames`).
  * @param {{ core: string }} input
  * @param {NpmView} [view]
- * @param {string} [root]
+ * @param {PackNames} [packNames]
  * @returns {Promise<CandidateSet>}
  */
-export async function resolveCandidateSet(input, view = npmView, root = ROOT) {
-  const core = input.core === "next" ? (await view(CORE_PACKAGE))["dist-tags"].next : input.core;
+export async function resolveCandidateSet(input, view = npmView, packNames = memoizedMainPackNames) {
+  const core = input.core === "next" ? (await corePackument(view))["dist-tags"].next : input.core;
   if (core === undefined) throw new Error(`${CORE_PACKAGE} has no next dist-tag`);
   return resolvePacks(
     core,
@@ -118,7 +219,7 @@ export async function resolveCandidateSet(input, view = npmView, root = ROOT) {
       return next !== undefined && (latest === undefined || semver.gt(next, latest)) ? next : latest;
     },
     view,
-    root,
+    packNames,
   );
 }
 
@@ -126,13 +227,13 @@ export async function resolveCandidateSet(input, view = npmView, root = ROOT) {
  * The set a user has today: core's `latest` and each published pack's `latest`, with a pack whose peer range excludes
  * that core left out, as in `resolveCandidateSet`.
  * @param {NpmView} [view]
- * @param {string} [root]
+ * @param {PackNames} [packNames]
  * @returns {Promise<CandidateSet>}
  */
-export async function resolveLatestSet(view = npmView, root = ROOT) {
-  const core = (await view(CORE_PACKAGE))["dist-tags"].latest;
+export async function resolveLatestSet(view = npmView, packNames = memoizedMainPackNames) {
+  const core = (await corePackument(view))["dist-tags"].latest;
   if (core === undefined) throw new Error(`${CORE_PACKAGE} has no latest dist-tag`);
-  return resolvePacks(core, (packument) => packument["dist-tags"].latest, view, root);
+  return resolvePacks(core, (packument) => packument["dist-tags"].latest, view, packNames);
 }
 
 /** The set's identity: sha256 (hex) of its core version and packs, keys sorted, so key order and `leftOut` do not change it. */

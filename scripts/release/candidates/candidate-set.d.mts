@@ -7,7 +7,13 @@ export interface Packument {
   versions: Record<string, { peerDependencies?: Record<string, string> }>;
 }
 
-export type NpmView = (name: string) => Promise<Packument>;
+/** What npm has of a package; undefined when npm has no such package (it was never published). */
+export type NpmView = (name: string) => Promise<Packument | undefined>;
+/** The npm names of the published packs, sorted. */
+export type PackNames = () => Promise<string[]>;
+
+/** Why a pack npm has never published is left out of a set. */
+export const NOT_ON_NPM: "not on npm yet";
 
 /** Core's version, each pack's npm package name with its version, and the packs left out with the reason. */
 export interface CandidateSet {
@@ -17,7 +23,10 @@ export interface CandidateSet {
 }
 
 export function publishedPackNames(root?: string): string[];
+export function mainPackNames(root?: string, git?: (cwd: string, args: string[]) => Promise<string>): Promise<string[]>;
+export function npmErrorCode(stdout: unknown): string | undefined;
+export function createNpmView(exec: (file: string, args: string[], options: object) => Promise<{ stdout: string }>): NpmView;
 export const npmView: NpmView;
-export function resolveCandidateSet(input: { core: string }, view?: NpmView, root?: string): Promise<CandidateSet>;
-export function resolveLatestSet(view?: NpmView, root?: string): Promise<CandidateSet>;
+export function resolveCandidateSet(input: { core: string }, view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
+export function resolveLatestSet(view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
 export function candidateSetHash(set: Pick<CandidateSet, "core" | "packs">): string;

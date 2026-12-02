@@ -5,7 +5,9 @@
 //
 //   resolve --core <version|next> [--out <file>]
 //     Resolves the candidate set now, writes it with its hash to <file> (candidate-set.json), prints the hash, and,
-//     in a workflow, sets the step outputs `hash` and `core` (core's version, `next` resolved).
+//     in a workflow, sets the step outputs `hash` and `core` (core's version, `next` resolved). The packs are those
+//     main publishes as origin holds it then, whichever checkout runs this, so every job and every rerun on main names
+//     the same set for the same npm; a pack not on npm yet is left out, with that reason.
 //   check --core <version|next>
 //     Resolves the set now and looks up `journeys-pass-<hash>` (GET /repos/{owner}/{repo}/actions/artifacts), then
 //     each record's run (GET .../actions/runs/{id}). Exits 0 when a record has not expired and its run is a push or
@@ -86,7 +88,7 @@ function describeSet(set) {
 
 async function resolveCommand(argv, io) {
   const found = options(argv, ["core", "out"]);
-  const set = await resolveCandidateSet({ core: required(found, "core") }, io.view, io.root);
+  const set = await resolveCandidateSet({ core: required(found, "core") }, io.view, io.packNames);
   const hash = candidateSetHash(set);
   writeFileSync(resolvePath(io.cwd, found.out ?? "candidate-set.json"), `${JSON.stringify({ ...set, hash }, null, 2)}\n`);
   if (io.env.GITHUB_OUTPUT) appendFileSync(io.env.GITHUB_OUTPUT, `hash=${hash}\ncore=${set.core}\n`);
@@ -236,7 +238,7 @@ async function checkCommand(argv, io) {
   const found = options(argv, ["core", "promote"]);
   const core = required(found, "core");
   const promotions = promotionsOption(found.promote);
-  const set = await resolveCandidateSet({ core }, io.view, io.root);
+  const set = await resolveCandidateSet({ core }, io.view, io.packNames);
   const hash = candidateSetHash(set);
   const untested = untestedPromotions(promotions, set, io.root ?? REPOSITORY_ROOT);
   if (untested.length > 0) {
@@ -446,13 +448,14 @@ function redactCommand(argv, io) {
 const COMMANDS = { resolve: resolveCommand, check: checkCommand, summary: summaryCommand, redact: redactCommand, ran: ranCommand };
 
 /**
- * Runs `argv` (the command and its options) and answers the exit code. `io` stands in for npm (`view`), the GitHub API
- * (`fetch`), the environment, the repository root whose packs/ lists the published packs, the working folder and the
- * output, so the tests reach no network.
+ * Runs `argv` (the command and its options) and answers the exit code. `io` stands in for npm (`view`), main's list of
+ * published packs (`packNames`), the GitHub API (`fetch`), the environment, the repository root whose packs/ names a
+ * promotion's pack ids, the working folder and the output, so the tests reach no network.
  */
 export async function main(argv, io = {}) {
   const resolved = {
     view: io.view ?? npmView,
+    packNames: io.packNames,
     fetch: io.fetch ?? globalThis.fetch,
     env: io.env ?? process.env,
     root: io.root,

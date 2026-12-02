@@ -2,8 +2,9 @@ name: Release journeys
 
 # The release journeys (journeys/README.md): what a person and a coding agent do with Rerail, run on a candidate set
 # installed from npm, never on the checkout's build. A candidate set is core at the version `core` names (a published
-# version, or `next`) and each published pack at the version `rerail update --channel next` installs with it
-# (scripts/release/candidates/candidate-set.mjs). The checkout at `ref` (the caller's commit when empty) supplies only
+# version, or `next`) and each pack main publishes at the version `rerail update --channel next` installs with it
+# (scripts/release/candidates/candidate-set.mjs, which reads main's packs/ from origin, whatever the checkout, and leaves
+# out a pack not on npm yet). The checkout at `ref` (the caller's commit when empty) supplies only
 # the journeys and their expectations; a run given a `ref` other than its own commit tests those journeys but records no
 # pass, since a pass vouches for the journeys of the workflow's own ref (main, or a release tag).
 #

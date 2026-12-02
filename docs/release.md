@@ -116,7 +116,9 @@ promotion is refused unless the release journeys passed on what it would promote
   (`.github/workflows/journeys.yml`, [journeys/README.md](../journeys/README.md)), and the **Release packs** promotion
   run starts them before its promote job. They test a candidate set: core at the released version (or at `next`, for
   the packs) and each published pack at the version `rerail update --channel next` installs with it, all installed from
-  npm, never built from the checkout. They cover:
+  npm, never built from the checkout. The packs are those `main` publishes when the set is resolved, read from GitHub
+  whichever commit resolves it, so a release tag's run, a run on `main` and the promotion name the same set; a pack that
+  merged before its first publish is left out as "not on npm yet". They cover:
   - install, and upgrade from today's `latest`, for core and the packs;
   - every CLI command's happy path, and every rule of every published pack loading and running, with the rules that
     ship examples caught and passed through a real session and shown on the dashboard;

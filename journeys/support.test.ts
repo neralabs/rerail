@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/candidate-registry.js";
-import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
+import { candidateSetHash, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
 import { agentEnvironment, checkPluginPins, FailedBeforeAgentRun, ghWrites, launcherArgs, requireDisposableRunner, requireProviderVariables, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
@@ -20,47 +20,45 @@ import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand } from "./sup
 
 const CORE = "@neralabs/rerail";
 
-/** A stub `npm view` over fixed packuments; a package it does not know fails, as a missing one does. */
+/** A stub `npm view` over fixed packuments; a package it does not know is one npm has never published. */
 function stubView(packuments: Record<string, { tags: Record<string, string>; peers?: Record<string, string> }>): NpmView {
   return async (name) => {
     const entry = packuments[name];
-    if (entry === undefined) throw new Error(`no such package ${name}`);
+    if (entry === undefined) return undefined;
     const versions: Packument["versions"] = {};
     for (const version of Object.values(entry.tags)) versions[version] = entry.peers === undefined ? {} : { peerDependencies: { [CORE]: entry.peers[version] ?? "*" } };
     return { "dist-tags": entry.tags, versions };
   };
 }
 
-/** A repository root with these packs: a name, and whether it is private. */
-function packsRoot(packs: Array<{ id: string; private?: boolean }>): string {
-  const root = mkdtempSync(join(tmpdir(), "rerail-candidate-set-test-"));
-  for (const pack of packs) {
-    mkdirSync(join(root, "packs", pack.id), { recursive: true });
-    writeFileSync(join(root, "packs", pack.id, "package.json"), JSON.stringify({ name: `@neralabs/rerail-pack-${pack.id}`, version: "1.0.0", ...(pack.private === true ? { private: true } : {}) }));
+/** Main's list of published packs: these pack ids' npm names. */
+const packs = (...ids: string[]) => async (): Promise<string[]> => ids.map((id) => `@neralabs/rerail-pack-${id}`).sort();
+
+/** What `npm view <missing> dist-tags --json` printed on its standard output (npm 11), before exiting 1. */
+const NPM_E404_STDOUT = `{
+  "error": {
+    "code": "E404",
+    "summary": "Not Found - GET https://registry.npmjs.org/@neralabs%2frerail-pack-fastapi - Not found",
+    "detail": "The requested resource '@neralabs/rerail-pack-fastapi@*' could not be found or you do not have permission to access it."
   }
-  return root;
 }
+`;
+
+/** execFile, rejecting as it does for a command that exits 1 with `stdout` printed. */
+const failedExec = (stdout: string) => async (): Promise<{ stdout: string }> => {
+  throw Object.assign(new Error("Command failed: npm view"), { code: 1, stdout, stderr: "npm error code E404\n" });
+};
 
 describe("resolving the candidate set", () => {
-  const roots: string[] = [];
-  const root = (packs: Array<{ id: string; private?: boolean }>): string => {
-    const made = packsRoot(packs);
-    roots.push(made);
-    return made;
-  };
-  afterAll(() => {
-    for (const made of roots) rmSync(made, { recursive: true, force: true });
-  });
-
   it("takes a pack's next when it is newer than its latest", async () => {
     const view = stubView({ [CORE]: { tags: { latest: "0.2.0", next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0", next: "1.1.0-next.2" } } });
-    const set = await resolveCandidateSet({ core: "next" }, view, root([{ id: "react" }]));
+    const set = await resolveCandidateSet({ core: "next" }, view, packs("react"));
     expect(set).toEqual({ core: "0.3.0-next.1", packs: { "@neralabs/rerail-pack-react": "1.1.0-next.2" }, leftOut: {} });
   });
 
   it("keeps a pack's latest when its next is older", async () => {
     const view = stubView({ [CORE]: { tags: { latest: "0.2.0", next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.2.0", next: "1.1.0-next.2" } } });
-    const set = await resolveCandidateSet({ core: "0.2.0" }, view, root([{ id: "react" }]));
+    const set = await resolveCandidateSet({ core: "0.2.0" }, view, packs("react"));
     expect(set.core).toBe("0.2.0");
     expect(set.packs).toEqual({ "@neralabs/rerail-pack-react": "1.2.0" });
   });
@@ -71,26 +69,96 @@ describe("resolving the candidate set", () => {
       "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0" }, peers: { "1.0.0": ">=9.0.0" } },
       "@neralabs/rerail-pack-django": { tags: { latest: "1.0.0" }, peers: { "1.0.0": ">=0.1.0-0" } },
     });
-    const set = await resolveCandidateSet({ core: "0.2.0" }, view, root([{ id: "react" }, { id: "django" }]));
+    const set = await resolveCandidateSet({ core: "0.2.0" }, view, packs("react", "django"));
     expect(set.packs).toEqual({ "@neralabs/rerail-pack-django": "1.0.0" });
     expect(set.leftOut["@neralabs/rerail-pack-react"]).toContain(">=9.0.0");
   });
 
   it("accepts a prerelease core that a pack's range names", async () => {
     const view = stubView({ [CORE]: { tags: { next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0" }, peers: { "1.0.0": ">=0.1.0-0" } } });
-    expect((await resolveCandidateSet({ core: "next" }, view, root([{ id: "react" }]))).packs).toEqual({ "@neralabs/rerail-pack-react": "1.0.0" });
+    expect((await resolveCandidateSet({ core: "next" }, view, packs("react"))).packs).toEqual({ "@neralabs/rerail-pack-react": "1.0.0" });
   });
 
-  it("skips private packs and does not ask npm about them", async () => {
-    const view = stubView({ [CORE]: { tags: { latest: "0.2.0" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0" } } });
-    const set = await resolveCandidateSet({ core: "0.2.0" }, view, root([{ id: "react" }, { id: "rerail", private: true }]));
-    expect(Object.keys(set.packs)).toEqual(["@neralabs/rerail-pack-react"]);
-    expect(set.leftOut).toEqual({});
+  it("leaves out a pack that merged to main before npm has it, as not on npm yet", async () => {
+    const view = stubView({ [CORE]: { tags: { latest: "0.2.2", next: "0.2.3" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0" } } });
+    const set = await resolveCandidateSet({ core: "next" }, view, packs("react", "fastapi"));
+    expect(set).toEqual({ core: "0.2.3", packs: { "@neralabs/rerail-pack-react": "1.0.0" }, leftOut: { "@neralabs/rerail-pack-fastapi": NOT_ON_NPM } });
+  });
+
+  it("fails, never leaves core out, when npm has no core", async () => {
+    await expect(resolveCandidateSet({ core: "next" }, stubView({}), packs())).rejects.toThrow(`npm has no ${CORE}`);
   });
 
   it("resolves today's latest set", async () => {
     const view = stubView({ [CORE]: { tags: { latest: "0.2.0", next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0", next: "1.1.0-next.2" } } });
-    expect(await resolveLatestSet(view, root([{ id: "react" }]))).toEqual({ core: "0.2.0", packs: { "@neralabs/rerail-pack-react": "1.0.0" }, leftOut: {} });
+    expect(await resolveLatestSet(view, packs("react"))).toEqual({ core: "0.2.0", packs: { "@neralabs/rerail-pack-react": "1.0.0" }, leftOut: {} });
+  });
+});
+
+describe("npm view as the candidate set reads it", () => {
+  it("answers no package for npm's E404, from the error JSON npm prints on its standard output", async () => {
+    expect(npmErrorCode(NPM_E404_STDOUT)).toBe("E404");
+    expect(await createNpmView(failedExec(NPM_E404_STDOUT))("@neralabs/rerail-pack-fastapi")).toBeUndefined();
+  });
+
+  it("throws on any other failure, so a registry outage never reads as a pack not published", async () => {
+    const outage = NPM_E404_STDOUT.replace("E404", "ETIMEDOUT");
+    await expect(createNpmView(failedExec(outage))("@neralabs/rerail-pack-react")).rejects.toThrow("Command failed");
+    await expect(createNpmView(failedExec("not json"))("@neralabs/rerail-pack-react")).rejects.toThrow("Command failed");
+  });
+
+  it("reads the dist-tags and the peer range of each version they name", async () => {
+    const calls: string[][] = [];
+    const exec = async (_file: string, args: string[]): Promise<{ stdout: string }> => {
+      calls.push(args);
+      return { stdout: args[2] === "dist-tags" ? '{ "latest": "1.0.0", "next": "1.1.0" }' : `{ "${CORE}": ">=0.2.0" }` };
+    };
+    expect(await createNpmView(exec)("@neralabs/rerail-pack-react")).toEqual({
+      "dist-tags": { latest: "1.0.0", next: "1.1.0" },
+      versions: { "1.0.0": { peerDependencies: { [CORE]: ">=0.2.0" } }, "1.1.0": { peerDependencies: { [CORE]: ">=0.2.0" } } },
+    });
+    expect(calls.map((args) => args[1])).toEqual(["@neralabs/rerail-pack-react", "@neralabs/rerail-pack-react@1.0.0", "@neralabs/rerail-pack-react@1.1.0"]);
+  });
+});
+
+describe("main's list of published packs", () => {
+  const HEAD = "a".repeat(40);
+  /** git, answering as a repository whose main has these pack folders; `present` says whether main's head is fetched already. */
+  function fakeGit(folders: Record<string, { name: string; private?: boolean } | undefined>, { present = true, shallow = false } = {}) {
+    const calls: string[][] = [];
+    const git = async (_cwd: string, args: string[]): Promise<string> => {
+      calls.push(args);
+      switch (args[0]) {
+        case "ls-remote": return `${HEAD}\trefs/heads/main\n`;
+        case "cat-file": if (present) return ""; throw new Error("fatal: Not a valid object name");
+        case "rev-parse": return shallow ? "true\n" : "false\n";
+        case "fetch": return "";
+        case "ls-tree": return Object.keys(folders).map((id) => `packs/${id}\n`).join("");
+        case "show": {
+          const manifest = folders[/^[0-9a-f]+:packs\/([^/]+)\/package\.json$/u.exec(args[1]!)![1]!];
+          if (manifest === undefined) throw new Error(`fatal: path '${args[1]}' does not exist in '${HEAD}'`);
+          return JSON.stringify(manifest);
+        }
+        default: throw new Error(`unexpected git ${args.join(" ")}`);
+      }
+    };
+    return { git, calls };
+  }
+
+  it("lists main's non-private packs from origin's head, not the checkout's packs/", async () => {
+    const { git, calls } = fakeGit({ react: { name: "@neralabs/rerail-pack-react" }, rerail: { name: "@neralabs/rerail-pack-rerail", private: true }, fastapi: { name: "@neralabs/rerail-pack-fastapi" }, notes: undefined });
+    expect(await mainPackNames("/nowhere", git)).toEqual(["@neralabs/rerail-pack-fastapi", "@neralabs/rerail-pack-react"]);
+    expect(calls.filter((args) => args[0] === "show").map((args) => args[1]!.split(":")[0])).toEqual([HEAD, HEAD, HEAD, HEAD]);
+    expect(calls.some((args) => args[0] === "fetch")).toBe(false);
+  });
+
+  it("fetches main's head when it is missing, keeping a shallow checkout shallow and writing no ref", async () => {
+    const shallow = fakeGit({ react: { name: "@neralabs/rerail-pack-react" } }, { present: false, shallow: true });
+    await mainPackNames("/nowhere", shallow.git);
+    expect(shallow.calls.find((args) => args[0] === "fetch")).toEqual(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--depth=1", "origin", HEAD]);
+    const full = fakeGit({ react: { name: "@neralabs/rerail-pack-react" } }, { present: false });
+    await mainPackNames("/nowhere", full.git);
+    expect(full.calls.find((args) => args[0] === "fetch")).toEqual(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", HEAD]);
   });
 });
 
