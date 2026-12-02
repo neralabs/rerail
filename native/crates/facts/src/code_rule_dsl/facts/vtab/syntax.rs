@@ -3242,8 +3242,14 @@ impl Batch {
         }
         let p = &self.docs[i];
         let own = !p.anchored && p.extra.is_some() && p.len() > 0 && p.tape;
-        let whole = if own { None } else { Some(self.docs.whole(i)?) };
+        let whole = if own {
+            None
+        } else {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: a document projected whole".into());
+            Some(self.docs.whole(i)?)
+        };
         let q = whole.as_ref().unwrap_or(p);
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: a document's made".into());
         let made = self.dialects.get(q.tag()).and_then(|d| paths::DocPaths::new(q, d, &self.path_root(i))).map(|paths| Arc::new(NodePaths { paths, whole }));
         self.node_paths.lock().insert(i, made.clone());
         made
@@ -3273,6 +3279,7 @@ impl Batch {
         if todo.len() < 2 {
             return;
         }
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "node paths: a chunk's made ahead".into());
         let atoms = RunAtoms(&*self.atoms);
         let mut done: Vec<(i64, Option<i64>)> = Vec::with_capacity(todo.len());
         // Nodes whose bases have no atom yet: their paths, the base's place in `texts`, and their low bits.

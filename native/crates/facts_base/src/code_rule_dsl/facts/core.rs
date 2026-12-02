@@ -916,16 +916,20 @@ impl<'a> FactsIn<'a> {
     }
     /// named | extra<<1 | missing<<2 | error<<3
     pub fn flags(&self, id: u32) -> u8 {
+        on_tape!(self, |t| self.entry_flags(t.table().entry(t.code(id as usize))))
+    }
+    /// `flags` of a node of tape code `code` (`tape_code`): a node's flags are its code's.
+    pub fn code_flags(&self, code: u32) -> u8 {
+        on_tape!(self, |t| self.entry_flags(t.table().entry(code)))
+    }
+    fn entry_flags(&self, e: rerail_tape_format::tape::EntryRef<'_>) -> u8 {
         use rerail_tape_format::{CODE_ERROR, CODE_EXTRA, CODE_MISSING};
-        on_tape!(self, |t| {
-            let e = t.table().entry(t.code(id as usize));
-            let error = e.flags & CODE_ERROR != 0;
-            let named = match &e.alias {
-                Some(alias) => alias.1,
-                None => self.grammar.as_ref().is_some_and(|g| g.kind_is_named(if error { ERROR_SYMBOL } else { e.kind })),
-            };
-            u8::from(named) | (u8::from(e.flags & CODE_EXTRA != 0) << 1) | (u8::from(e.flags & CODE_MISSING != 0) << 2) | (u8::from(error) << 3)
-        })
+        let error = e.flags & CODE_ERROR != 0;
+        let named = match &e.alias {
+            Some(alias) => alias.1,
+            None => self.grammar.as_ref().is_some_and(|g| g.kind_is_named(if error { ERROR_SYMBOL } else { e.kind })),
+        };
+        u8::from(named) | (u8::from(e.flags & CODE_EXTRA != 0) << 1) | (u8::from(e.flags & CODE_MISSING != 0) << 2) | (u8::from(error) << 3)
     }
     /// The field (grammar field code, 0 = none) under which the node hangs from its parent.
     pub fn field(&self, id: u32) -> u16 {
@@ -989,6 +993,11 @@ impl<'a> FactsIn<'a> {
             let table = t.table();
             rerail_tape_format::tape::children(&t, id as usize).for_each(|c| f(c as u32, table.entry(t.code(c)).field))
         })
+    }
+    /// `id`'s children in order, each handed to `f` with its tape code (`tape_code`): what its kind, field and flags
+    /// are read from (`code_entry`, `code_flags`), once a code where a walk reads many nodes.
+    pub fn each_child_code(&self, id: u32, mut f: impl FnMut(u32, u32)) {
+        on_tape!(self, |t| rerail_tape_format::tape::children(&t, id as usize).for_each(|c| f(c as u32, t.code(c))))
     }
     /// Whether `id` has no children.
     pub fn is_leaf(&self, id: u32) -> bool {
