@@ -2520,6 +2520,7 @@ pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: 
     let made = run_into(plan, a, collecting, false, limit, drive)?;
     j.class_runs.add(1);
     j.class_work.add(made.work);
+    j.class_repeats.add(made.repeats);
     for (c, m) in j.counts.iter().zip(&made.counts) {
         c[0].add(m[0]);
         c[1].add(m[1]);
