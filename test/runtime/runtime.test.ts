@@ -555,6 +555,8 @@ describe("Rerail tool results waiting for their edit's check", () => {
   /** `a.ts`'s finding as a steer renders it, and the digest that lists it at the end of the agent's run. */
   const STEER = renderSteer([finding("a.ts")]);
   const DIGEST = renderSteer([finding("a.ts")], { kind: "late" });
+  /** The steer once the boundary that waited for its edit has answered: the lead the docs give findings that arrive after the agent moved on. */
+  const LATE = STEER.replace(/^.*\n/u, "Rerail finished checking your earlier edits after you moved on:\n");
 
   it("waits for the edit's check, so its steer goes back with the tool result", async () => {
     const { runtime, check, edit } = await hookSession();
@@ -626,7 +628,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
   // A check no boundary waited for that outlasts the stop's wait for it (behind a cold first run, or the Python pack's)
   // must not hold the stop until the hook gives up, which would lose the steers of the checks it did wait for.
   it("answers a hook's stop within its wait for the checks no boundary waited for, with the steers of those it waited for", async () => {
-    const { runtime, check, checking, edit, turnEnd, unwaitedAsked, unwaitedChecks } = await hookSession();
+    const { runtime, check, checking, edit, turnEnd, settles, unwaitedAsked, unwaitedChecks } = await hookSession();
     unwaitedChecks.push(new Promise<void>(() => undefined));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -635,6 +637,9 @@ describe("Rerail tool results waiting for their edit's check", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(await answering).toEqual([]);
       const ending = turnEnd("stop");
+      // The check ends while the stop waits for it, so its steer rides the stop's answer as its edit's own. Ended before
+      // the stop began to wait, it would come after its result had answered, and be led late.
+      await vi.waitFor(() => expect(settles).toContain(undefined), { timeout: 10_000 });
       check.resolve();
       await unwaitedAsked.promise;
       await vi.advanceTimersByTimeAsync(15_000);
@@ -676,8 +681,8 @@ describe("Rerail tool results waiting for their edit's check", () => {
     }
   });
 
-  // Past the wait, the check's steer goes out as before: at the session's next event.
-  it("steers at the next tool call an edit's check no boundary waited for that outlasts the end of an OMP agent's run", async () => {
+  // Past the wait, the check's steer goes out at the session's next event, led as a late steer: the agent has moved on.
+  it("steers at the next tool call, led late, an edit's check no boundary waited for that outlasts the end of an OMP agent's run", async () => {
     const { runtime, root, session, check, steered, edit, unwaitedAsked } = await hookSession("omp", { unwaited: true });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -694,7 +699,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
       const next = await runtime.ingest({
         kind: "call", eventId: "call-t2", sessionId: session.sessionId, session, toolCallId: "t2", toolName: "Read", input: { file_path: join(root, "a.ts") },
       });
-      expect(next.map(delivery => delivery.content)).toEqual([STEER]);
+      expect(next.map(delivery => delivery.content)).toEqual([LATE]);
     } finally {
       vi.useRealTimers();
       check.resolve();
@@ -720,7 +725,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
   });
 
   // The one state where a steer can still come later than on main: the edit's check outlasts the result's one-second
-  // wait while a walk's log edits are checked. What may not get worse: the steer rides the agent's next tool call.
+  // wait while a walk's log edits are checked. What may not get worse: the steer rides the agent's next tool call, led late.
   it("steers an edit whose check outlasts the result's wait at the agent's next tool call, a walk's log edits still being checked", async () => {
     const { runtime, root, session, check, checking, steered, edit, walk, walkQueued } = await hookSession();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -737,7 +742,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
       const next = await runtime.ingest({
         kind: "call", eventId: "call-t2", sessionId: session.sessionId, session, toolCallId: "t2", toolName: "Read", input: { file_path: join(root, "a.ts") },
       });
-      expect(next.map(delivery => delivery.content)).toEqual([STEER]);
+      expect(next.map(delivery => delivery.content)).toEqual([LATE]);
     } finally {
       vi.useRealTimers();
       walk.resolve();
@@ -866,7 +871,8 @@ describe("Rerail tool results waiting for their edit's check", () => {
     }
   });
 
-  it("with the experimental digest off, answers after a second when the check is still running, and delivers its steer at the next event", async () => {
+  // The edit's result answered without the steer, so the agent has moved on: the steer must not say it is about its last edit.
+  it("with the experimental digest off, answers after a second when the check is still running, and delivers its steer at the next event, led late", async () => {
     const { runtime, check, checking, steered, edit } = await hookSession();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -879,13 +885,38 @@ describe("Rerail tool results waiting for their edit's check", () => {
       check.resolve();
       await steered.promise;
       expect((await runtime.ingest({ kind: "user-prompt", eventId: "next", sessionId: "hook-check", text: "next" })).map(delivery => delivery.content))
-        .toEqual([STEER]);
+        .toEqual([LATE]);
     } finally {
       vi.useRealTimers();
       check.resolve();
       await runtime.dispose();
     }
   });
+
+  // A check that outlasts the stop's 15 s reaches the agent in its next turn, maybe after other edits: led late, as a
+  // steer a stop holds is (`holdStopSteers`).
+  it.each(["claude-code", "codex"] as const)("leads late the steer of an edit's check that outlasts a %s stop's wait, at the session's next event", async host => {
+    const { runtime, check, steered, edit, turnEnd, unwaitedAsked } = await hookSession(host, { unwaited: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { answering } = await edit("t1", BAD);
+      expect(await answering).toEqual([]);
+      const ending = turnEnd("stop");
+      await unwaitedAsked.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await ending).toEqual([]);
+      vi.useRealTimers();
+
+      check.resolve();
+      await steered.promise;
+      expect((await runtime.ingest({ kind: "user-prompt", eventId: "next", sessionId: "hook-check", text: "next" })).map(delivery => delivery.content))
+        .toEqual([LATE]);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
 
   // An idle close opens the session again from its ledger, which holds neither a steer still to deliver nor a check
   // still running; the agent may only have gone quiet behind a permission prompt or a long tool.
@@ -906,7 +937,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
       await new Promise(resolve => setImmediate(resolve));
       kept.push(await runtime.closeIdleSession(session.sessionId));
       const next = await runtime.ingest({ kind: "user-prompt", eventId: "next", sessionId: session.sessionId, session, text: "next" });
-      expect(next.map(delivery => delivery.content)).toEqual([STEER]);
+      expect(next.map(delivery => delivery.content)).toEqual([LATE]);
       expect(kept).toEqual([{ kind: "owing" }, { kind: "owing" }]);
       // Delivered: nothing holds the session in memory any more.
       expect(await runtime.closeIdleSession(session.sessionId)).toMatchObject({ kind: "suspended" });

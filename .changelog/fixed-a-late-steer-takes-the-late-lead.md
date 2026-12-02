@@ -1,0 +1,1 @@
+A steer whose check ends after its edit's answer or the turn's end has gone out now reaches your coding agent led `Rerail finished checking your earlier edits after you moved on:`, as the docs say, not `Rerail found 1 problem in your last edit:`, which by then could name another edit or none.

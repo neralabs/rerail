@@ -67,7 +67,7 @@ import type { RrToolCall } from "../engine/rr/rr-runner.js";
 import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-schema.js";
 import { restorableRule, type DroppedEvents, type LostEvent, type RuleMutation } from "./session-state.js";
 import { SessionLanes } from "./session-lanes.js";
-import { rewoundSteer, steerBlock, steerRules, steerShell, subagentSteer, type SteerShell } from "../engine/code-rule/rerail-steer.js";
+import { asLateSteer, rewoundSteer, steerBlock, steerRules, steerShell, subagentSteer, type SteerShell } from "../engine/code-rule/rerail-steer.js";
 import { steerOrigin, steerTitle } from "../engine/code-rule/steer-origin.js";
 import { checkoutPathBoundary } from "../engine/path-boundary.js";
 import { SqliteSessionStore, type RuleCoverage, type SessionAttribution } from "./session-store.js";
@@ -3689,7 +3689,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Where a steer waits: for its rollback, in the pending steers, or with the findings held for the digest. A steer a
-   * newer revision has overtaken is discarded.
+   * newer revision has overtaken is discarded; an edit's steer that comes after its boundary answered is led late.
    */
   async #placeSteer(
     state: RuntimeSessionState, pending: PendingSteer, content: string, metadata: SteerMetadata | undefined, isRetired: () => boolean,
@@ -3704,7 +3704,19 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     if (window !== undefined) pending.delivery = { ...pending.delivery, toolCallId: window.toolCallId };
     if (state.steerStrategy === "rewind" && window !== undefined) return await this.#rewindSteer(state, window, pending, metadata!, isRetired);
     if (this.#holdForDigest(state, pending, metadata)) return "queued";
+    this.#leadLateOncePassed(state, pending, metadata);
     return this.#pendSteer(state, pending, metadata);
+  }
+
+  /**
+   * A generated edit's steer (a re-check's too) that comes once the boundary that waited for its edit has answered,
+   * the steer the experimental digest would hold, reaches the agent at a later step, after the agent moved on, maybe
+   * past other edits or none: it goes out with the late lead, as a steer a turn's end held does (`holdStopSteers`), in
+   * every coding agent, and is kept so while it waits (`asLateSteer`, which changes only an edit's or a re-check's lead).
+   */
+  #leadLateOncePassed(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): void {
+    if (metadata?.generatedEdit === undefined || !this.#boundaryPassed(state)) return;
+    pending.delivery = { ...pending.delivery, content: asLateSteer(pending.delivery.content) };
   }
 
   /**
