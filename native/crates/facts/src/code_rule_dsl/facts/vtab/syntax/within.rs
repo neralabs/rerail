@@ -506,21 +506,37 @@ impl Within {
         if len > 0 {
             keys.put(0, 0, 0);
         }
-        // A document at a time: a node's ancestors are its document's, so both ids are that document's locals, with no
-        // search of the batch's directory a row (`Batch::id`). The ancestor's search missed the memo the node's had
-        // set, a search a row: 7.4 G of instructions a solve on the data layer's `idc_tree_new`.
+        // A document at a time: a node's ancestors are its document's, so both ids are that document's, each node's
+        // read once in order (`Projected::nodes`), with no search of the batch's directory a row (`Batch::id`: the
+        // ancestor's search missed the memo the node's had set, 7.4 G of instructions a solve on the data layer's
+        // `idc_tree_new`) and no rank select a node (`Projected::global`: 171 of the solve's 535 samples there).
         let mut at = 0u32;
+        let mut ids: Vec<i64> = Vec::new();
         for (doc, p) in self.batch.docs.iter().enumerate() {
             let base = self.batch.nodes().at(doc);
             let end = base + p.len() as usize;
+            if !found[base..end].iter().any(|&a| a != file_local::NONE) {
+                continue;
+            }
+            ids.clear();
+            if p.tape {
+                let mut next = 0u32;
+                ids.extend(p.nodes().map(|(local, x)| {
+                    debug_assert_eq!(local, next, "nodes in local order");
+                    next += 1;
+                    p.id_of_position(x)
+                }));
+            } else {
+                ids.extend((0..p.len()).map(|l| p.global(l)));
+            }
             for v in base..end {
                 if found[v] == file_local::NONE {
                     continue;
                 }
-                let id = p.global((v - base) as u32);
+                let id = ids[v - base];
                 chain(v, &mut |a| {
                     let a = a as usize;
-                    let of = if (base..end).contains(&a) { p.global((a - base) as u32) } else { self.batch.id(a, &mut memo) };
+                    let of = if (base..end).contains(&a) { ids[a - base] } else { self.batch.id(a, &mut memo) };
                     // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
                     unsafe {
                         rows.put(at, 0, id);
