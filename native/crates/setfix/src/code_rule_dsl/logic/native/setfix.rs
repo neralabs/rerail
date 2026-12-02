@@ -96,6 +96,8 @@ mod key_tests;
 #[cfg(test)]
 mod index_order_tests;
 #[cfg(test)]
+mod order_at_close_tests;
+#[cfg(test)]
 mod loop_lab_tests;
 // `bounded_tests` reads the language (`rr::parse_version`), and `retain_tests` the planner's retention: `rerail-logic`'s
 // facade of this module mounts them.
@@ -153,15 +155,17 @@ pub fn set_settle_sorted(sorted: Option<bool>) {
     TEST_SETTLE.set(match sorted { None => 0, Some(false) => 1, Some(true) => 2 });
 }
 
-/// Whether a wave's rows are sorted into their relation's first order as they settle (`RERAIL_SETTLE=sorted`), not
-/// kept in the order they came with that order recorded (`Fresh::settle_as_came`).
+/// Whether a wave's rows are sorted into their relation's first order as they settle, in the run that made them (the
+/// classes order and dedup a head's rows: its close and its readers' open order none), not kept in the order they
+/// came with that order recorded (`Fresh::settle_as_came`, `RERAIL_SETTLE=came`, a measurement's other side): kept
+/// so, the first order was built at the relation's close (`index_rest`), 1.75 s of the `all` corpus's 3.5 s of closes.
 fn settle_sorted() -> bool {
     match TEST_SETTLE.get() {
         1 => return false,
         2 => return true,
         _ => {}
     }
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SETTLE").as_deref() == Ok("sorted"))
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SETTLE").as_deref() != Ok("came"))
 }
 
 /// Whether a relation's first order is built when nothing reads it (`RERAIL_FIRST_ORDER=built`), not left unbuilt
@@ -1199,8 +1203,11 @@ impl Rel {
             return false;
         }
         self.ndead += 1;
+        // Its kills since its start ascending (`Since`'s flips), each in its place as it is made: its close orders none.
         if let Some(o) = &mut self.from {
-            o.killed().push(id);
+            let killed = o.killed();
+            let at = killed.partition_point(|&x| x < id);
+            killed.insert(at, id);
         }
         self.uncount_row(id);
         true
@@ -1977,6 +1984,14 @@ impl Rel {
         // Its columns: the sets it serves first (none, or the probe's that builds it), the rest as the rows lie.
         let lying = self.sorted.lying(0, n as u32).unwrap_or_default();
         let cols = chained_as(&self.serves[0], k, &lying);
+        if crate::code_rule_dsl::logic::profile::on() {
+            let known: u64 = self.sorted.within(&cols, 0, n as u32).iter().map(|&(a, b)| u64::from(b - a)).sum();
+            if known < n as u64 {
+                crate::code_rule_dsl::logic::profile::decision("first orders built of rows not made in them (to sort: a class's head should lie in its first order)", || {
+                    format!("{}: {} of {n} rows, order {cols:?}, lying {lying:?}", self.table, n as u64 - known)
+                });
+            }
+        }
         let ix = &mut self.idx[0];
         debug_assert_eq!(ix.runs(), 0, "a deferred order with runs");
         ix.cols = cols;
@@ -2035,12 +2050,23 @@ impl Rel {
     /// The rows pushed since the last wave as runs of no wave's delta (a relation frozen, `InRel::moved`), then at
     /// most `FROZEN_RUNS` runs an order: its probes cannot merge them later.
     fn index_rest(&mut self) {
+        let span = |what: &'static str| crate::code_rule_dsl::logic::profile::span(move || what.into());
         // Frozen: no probe binds it later to build it then (`want`).
-        self.build_first();
+        {
+            let _s = span("close: its first order built (build_first)");
+            self.build_first();
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
         for ix in &mut self.idx {
-            ix.settle(&self.data, k, u32::MAX);
-            ix.add_run_known(&self.data, k, from, n, 0, &self.sorted);
+            {
+                let _s = span("close: an order's runs settled (Index::settle)");
+                ix.settle(&self.data, k, u32::MAX);
+            }
+            {
+                let _s = span("close: an order's run of its rows since (add_run_known)");
+                ix.add_run_known(&self.data, k, from, n, 0, &self.sorted);
+            }
+            let _s = span("close: an order's runs merged (tier)");
             ix.tier(&self.data, k, FROZEN_RUNS);
         }
         self.indexed_to_n();
@@ -8706,18 +8732,22 @@ impl InRel {
         out
     }
     fn moved_rows(mut rel: Rel) -> InRel {
-        rel.index_rest();
+        {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "close: its orders finished (index_rest)".into());
+            rel.index_rest();
+        }
+        // A maintained relation's kills lie ascending as `kill_row` placed them, each once.
         if let Some(o) = &mut rel.from {
-            let killed = o.killed();
-            killed.sort_unstable();
-            killed.dedup();
+            debug_assert!(o.killed().windows(2).all(|w| w[0] < w[1]), "{}: its kills ascending, each once", rel.table);
         }
         // Declared sorted (decision 0456 K7): laid out sorted on column 0, or on the column its rows came in order on,
         // unless its rows are numbered as the kept relation it started from numbers them (its versions are read by
         // id, decision 0364).
         if rel.ordered && rel.from.is_none() && rel.lat.is_none() && rel.k > 0 {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "close: its rows laid out on one column (sorted_on_one)".into());
             return InRel::sorted_on_one(rel);
         }
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "close: its rows frozen, its orders into its block".into());
         let rows = rel.data.freeze(rel.n);
         let chains = in_block_orders(rel.idx, &rows, rel.k, rel.n);
         // Its known-sorted ranges in its block too (decision 0478 step 5c).
@@ -8740,6 +8770,7 @@ impl InRel {
         let sorted = |c: usize| ids.windows(2).all(|w| rel.data.value(w[0], k, c) <= rel.data.value(w[1], k, c));
         let on = (0..k).find(|&c| sorted(c));
         if on.is_none() {
+            runs::note_ordered(ids.len() as u64);
             ids.sort_by_key(|&id| rel.data.value(id, k, 0));
         }
         let on = on.unwrap_or(0);
@@ -9583,6 +9614,22 @@ impl InRel {
             })
             .as_ref()
     }
+    /// The order on `cols`' columns (in the order their rows lie in) that every row is recorded to lie in (`sorted`:
+    /// the ranges its writer noted, a frozen relation's in its block): the order a reader's probe of `cols` reads
+    /// them in place by. `None` where some row is not known so.
+    fn lies_on(&self, cols: &[usize]) -> Option<Vector<usize>> {
+        let n = self.n as u32;
+        if n == 0 || cols.is_empty() {
+            return None;
+        }
+        let lying = self.sorted.lying(0, n)?;
+        let head = lying.get(..cols.len())?;
+        if !cols.iter().all(|c| head.contains(c)) {
+            return None;
+        }
+        let known: u64 = self.sorted.within(head, 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum();
+        (known == u64::from(n)).then(|| head.iter().copied().collect())
+    }
     fn index(&self, cols: &[usize]) -> Arc<Csr> {
         let mask = cols.iter().fold(0u64, |m, &c| m | 1 << c);
         let mut idx = self.idx.lock().unwrap();
@@ -9606,7 +9653,8 @@ impl InRel {
             let _index = crate::code_rule_dsl::logic::profile::span(move || (if base { "open: index of a base input" } else { "open: index of a derived input" }).into());
             let (t0, c0) = (Instant::now(), thread_cpu());
             // No key columns: the step reads every row, not an index.
-            let path = |i: usize| { run_counts().index_paths[i].fetch_add(1, AtomicOrdering::Relaxed); };
+            let took = std::cell::Cell::new(0usize);
+            let path = |i: usize| { took.set(i); run_counts().index_paths[i].fetch_add(1, AtomicOrdering::Relaxed); };
             let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new() };
             let m = if cols.is_empty() {
                 path(0); empty(false, false)
@@ -9648,7 +9696,12 @@ impl InRel {
                 // table of before decision 0112's derived-input order.
                 // 0: prints (the default), 1: `off`, 2: `hash`.
                 let mode = rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_KEY_PRINTS").as_deref() { Ok("off") => 1, Ok("hash") => 2, _ => 0 });
-                if let Some(b) = self.block_index(cols, true).filter(|_| mode == 0) {
+                if let Some(order) = self.view.is_none().then(|| self.lies_on(cols)).flatten() {
+                    // Its rows lie in an order on the key's columns, recorded where they were made (`Sorted`, its
+                    // block's known ranges): that order, its runs the rows in place (`Csr::runs`, `add_run_known`),
+                    // nothing sorted and no index built. The classes ordered them; a reader's open orders none.
+                    path(15); Csr { cols: order, ordered: Some(mode != 1), ..empty(false, false) }
+                } else if let Some(b) = self.block_index(cols, true).filter(|_| mode == 0) {
                     // A derived relation's rows in their block: its index built there, the one the device finds
                     // (decision 0478 step 5), not an order or table of its own.
                     path(10); Csr { block: Some(b), ..empty(false, false) }
@@ -9683,6 +9736,7 @@ impl InRel {
                 eprintln!("O125 index base={} took {:.3} ms rows={} cols={cols:?} chain={} source={} sorted={} lead={} view={} of {:?}", self.base, (thread_cpu() - c0) * 1e3, self.len(), m.chain.is_some(), m.source, m.sorted, m.lead, self.view.is_some(), self.view.as_ref().map(|v| (v.src.columns(), v.cols.clone())));
             }
             loaded(usize::from(!self.base), thread_cpu() - c0, 0);
+            run_counts().index_path_ns[took.get()].fetch_add(((thread_cpu() - c0) * 1e9) as u64, AtomicOrdering::Relaxed);
             if env_set!("RDL_PROFILE") {
                 eprintln!("      index on {cols:?} of {} rows in {:.1} ms", self.len(), t0.elapsed().as_secs_f64() * 1e3);
             }
@@ -10603,14 +10657,17 @@ pub const WITNESS_PROBES: usize = 3;
 
 /// Why the device cannot read `rel` by `keys` keys (`device::readable`): a kind-set axis or containment is made whole
 /// by the batch's solve, and read so (decision 0277); a `has` axis probed by one key is read off the tape (decision
-/// 0353 step 5, `device_read`): nothing is made.
-pub fn device_readable(rel: &InRel, keys: usize) -> Result<(), &'static str> {
+/// 0353 step 5, `device_read`): nothing is made. `choose`: the device reads it so now, and a source made on lookup
+/// chooses its solve for its later lookups too (`complete_rows`). A plan that only weighs where an atom could be read
+/// (a join class's, `class_site::witness_at`) asks without choosing (`can_complete_rows`): asking chose the solve,
+/// and every later lookup of the axis, the walk's too, read it and built its index by the outer node.
+pub fn device_readable(rel: &InRel, keys: usize, choose: bool) -> Result<(), &'static str> {
     match &rel.view {
         // A walked axis (`has`, `inside`, `nearest`, containment) probed by either key or both is read off the tape
         // (decision 0353 step 5, `device_read`): nothing is made. Asked first: `complete_rows` chooses the batch's solve.
         Some(v) if (1..=2).contains(&keys) && rel.ndead == 0 && v.src.has_walk().is_some() => Ok(()),
         // A kind-set axis or containment is made whole by the batch's solve, and read so (decision 0277).
-        Some(v) if keys > 0 && v.src.made_on_lookup() && !v.src.complete_rows() => Err("an atom read by keys over a relation made on lookup"),
+        Some(v) if keys > 0 && v.src.made_on_lookup() && !(if choose { v.src.complete_rows() } else { v.src.can_complete_rows() }) => Err("an atom read by keys over a relation made on lookup"),
         // A source whose scan reads more than the rows it gives (`Source::scan_cost`: a text test before its batch is
         // made whole tests every string, every document made, where a lookup tests the keys alone).
         Some(v) if keys > 0 && v.src.scan_cost() > 1.0 => Err("an atom read by keys over a relation whose scan makes more than its rows"),
@@ -10703,6 +10760,31 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
         _ if n == 0 => DeviceRead::Empty,
         _ => DeviceRead::Unread,
     }
+}
+
+/// `device_read(rel, cols, keyed, max_keys).viewed()`, asked without making a row: a join class's plan names its parts
+/// before any read (`class_site::part_at`), and a source made on lookup answers `device_read`'s placement by its whole
+/// solve (`in_block_whole`: `within`'s axis, 11 s of a run's CPU asked by plans alone). Its placement is asked as
+/// `Source::whole_in_block`, which makes nothing; a filtered view's block (`FilteredBlock`, not viewed) is not asked.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn device_viewed(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) -> bool {
+    if device_walked(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
+        return true;
+    }
+    let placed = match &rel.view {
+        Some(view) if view.whole() && rel.ndead == 0 && view.src.made_on_lookup() => view.src.whole_in_block(),
+        _ => device_placed(rel).is_some(),
+    };
+    if placed {
+        return false;
+    }
+    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= max_keys)
+        && keyed
+    {
+        return view.src.device_view().is_some();
+    }
+    let n = rel.len() - rel.ndead;
+    matches!(&rel.view, Some(view) if view.whole() && rel.ndead == 0 && view.src.device_view().is_some_and(|d| d.rows == n))
 }
 
 /// Whether a scan's walk may run in morsels (`run_join_in_each`'s `morsels`): `RERAIL_MORSELS=off` walks every join
@@ -14939,7 +15021,10 @@ pub struct SetfixCounts {
     /// found, a kept order, a keyed column, a sorted view, a source's own block index, a source's lookup, a composite
     /// source, a selective lead column, a selective chain, a block index built, a lazily sorted order of its own, a
     /// source's block index (filtered view), a view's index in a home of its own (0478 step 5e), an empty view.
-    pub index_paths: [std::sync::atomic::AtomicU64; 15],
+    /// ... and (15) the order its rows are recorded to lie in, read in place (`InRel::lies_on`).
+    pub index_paths: [std::sync::atomic::AtomicU64; 16],
+    /// The thread CPU, in ns, `index_paths`' each path took to answer (its build, where it builds).
+    pub index_path_ns: [std::sync::atomic::AtomicU64; 16],
     /// Frozen relations' dead rows handed to their block relation (`in_block_dead`), and those not (they lay in
     /// another block, or it had some).
     pub dead_kept: [std::sync::atomic::AtomicU64; 2],

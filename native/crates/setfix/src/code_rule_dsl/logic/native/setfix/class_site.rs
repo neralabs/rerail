@@ -1273,7 +1273,7 @@ fn witness_at(j: &JoinRule, i: usize, bound: &[usize]) -> bool {
     if binds.is_empty() || j.device_fused_at(i).is_some() || rest.len() > super::WITNESS_PROBES || keys.len() > super::STAGE_KEYS || tests.len() > super::STAGE_TESTS {
         return false;
     }
-    if super::device_readable(j.src_in(rel, ix).0, keys.len()).is_err() {
+    if super::device_readable(j.src_in(rel, ix).0, keys.len(), false).is_err() {
         return false;
     }
     rest.iter().enumerate().all(|(m, st)| {
@@ -1281,7 +1281,7 @@ fn witness_at(j: &JoinRule, i: usize, bound: &[usize]) -> bool {
         j.device_fused_at(i + 1 + m).is_none()
             && bk.len() <= super::STAGE_KEYS
             && bt.len() <= super::STAGE_TESTS
-            && super::device_readable(j.src_in(r, rx).0, bk.len()).is_ok()
+            && super::device_readable(j.src_in(r, rx).0, bk.len(), false).is_ok()
             && bk.iter().all(|&(_, k)| match k {
                 Key::Slot(x) => bound.contains(&x) || binds.iter().any(|&(_, b)| b == x),
                 Key::Const(_) => true,
@@ -1685,7 +1685,7 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                 // are its view parts' (`DeviceRead::viewed`, `first_by_consts`).
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let viewed = match src {
-                    Src::In(rel, ix) => super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed(),
+                    Src::In(rel, ix) => super::device_viewed(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS),
                     _ => false,
                 };
                 let consts = keys.iter().all(|&(_, k)| matches!(k, Key::Const(_)));
@@ -1936,7 +1936,19 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
 /// else): a view's membership test (`Form::Tested`) where the walk's probe takes it.
 #[allow(clippy::too_many_arguments)]
 fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool) -> Ordered<'a> {
-    let (mut data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src);
+    // A keyed probe of a source made on lookup (an axis: `within`, `nearest`) reads its rows by its lookups, as the
+    // walk's probe does: its block (`in_block`) is the batch's whole solve, which asking for makes.
+    let by_lookup = match src {
+        Src::In(r, _) if !kcols.is_empty() => j.bound(r).view.as_ref().filter(|v| v.src.made_on_lookup()),
+        _ => None,
+    };
+    let (mut data, k, lo, hi, dead, wave, comp) = match by_lookup {
+        Some(v) => {
+            let rel = match src { Src::In(r, _) => j.bound(r), _ => unreachable!("a view's source") };
+            (Data::View(v), rel.k, 0, rel.len() as u32, Dead::None, None, None)
+        }
+        None => rows_of(j, store, src),
+    };
     let some_dead = dead.any();
     let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
     let form = match (src, comp) {
@@ -3118,7 +3130,7 @@ pub struct DeviceClass {
 fn in_place(j: &JoinRule, step: &Step) -> bool {
     let Step::Atom { src: Src::In(rel, ix), keys, .. } = step else { return false };
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-    super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed()
+    super::device_viewed(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS)
 }
 
 /// A probe's part `part` of `src` keyed by its first `nk` columns of `cols` (the relation's own), screened as the

@@ -7173,7 +7173,8 @@ fn run_observed_within(
             });
             crate::code_rule_dsl::logic::profile::decision("probe paths", || {
                 let counts = crate::code_rule_dsl::logic::native::setfix::run_counts();
-                counts.index_paths.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed).to_string()).collect::<Vec<_>>().join(" ")
+                let ms = counts.index_path_ns.iter().map(|x| format!("{:.0}", x.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6)).collect::<Vec<_>>().join(" ");
+                format!("{}; ms: {ms}", counts.index_paths.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed).to_string()).collect::<Vec<_>>().join(" "))
             });
             crate::code_rule_dsl::logic::profile::decision("frozen orders", || {
                 let counts = crate::code_rule_dsl::logic::native::setfix::run_counts();

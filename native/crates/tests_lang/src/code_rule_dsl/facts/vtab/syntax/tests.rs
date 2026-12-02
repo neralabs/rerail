@@ -2640,6 +2640,90 @@ fn a_solved_axis_by_its_outer_node_is_the_scans_rows_of_it() {
     }
 }
 
+/// The join classes plan (and, where its shape fits, run) a rule over a kind-set axis or containment probed by a few
+/// keys without the batch's solve: no planner expected many lookups, so a lookup each is the read, and neither the class's plan (which asks how
+/// the device would read each atom: `device_readable`, `device_viewed`) nor its run makes the solve or chooses it
+/// (`complete_rows`). Its rows are the axis's lookups, by the node, by the outer node, and by both.
+#[test]
+fn a_class_over_an_axis_probed_by_few_keys_makes_no_solve() {
+    use crate::code_rule_dsl::facts::core::kind_atom;
+    use crate::code_rule_dsl::logic::native::setfix;
+    use crate::code_rule_dsl::typing::file_local::Binding;
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let store = ContentStore::open(&temp("axes-class")).unwrap();
+    let docs: Vec<Document> = documents().into_iter().take(4).collect();
+    let (batch, _, _, _) = Batch::build(&store, docs, &Projection::default(), &[], &[], false).unwrap();
+    let nodes = batch.nodes().total();
+    let kind = |r: usize| {
+        let (p, local) = batch.locate(View::Node, r, &mut { crate::code_rule_dsl::facts::vtab::NO_MEMO });
+        let code = crate::code_rule_dsl::facts::core::kind_code(p.f().kind(p.node(local as u32)));
+        i64::from(kind_atom(p.tag(), batch.dialects[p.tag()].canonical.get(usize::from(code)).copied().unwrap_or(code)))
+    };
+    let set: Vec<i64> = [0, nodes / 3, nodes / 2].map(kind).to_vec();
+    let id = |r: usize| batch.id(r, &mut { crate::code_rule_dsl::facts::vtab::NO_MEMO });
+    let db_path = temp("axes-class-db");
+    drop(ContentStore::open(&db_path).unwrap());
+    let db = Connection::open(db_path).unwrap();
+    crate::code_rule_dsl::logic::native::register(&db).unwrap();
+    crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+    let axes: [(&str, fn(&Arc<Batch>, &[i64]) -> within::Within); 3] = [
+        ("containment", |b, _| within::Within::new(Arc::clone(b), within::Mode::Tree)),
+        ("nearest", |b, s| within::Within::axis(Arc::clone(b), within::Axis::Nearest, s, Binding::Cpu)),
+        ("inside", |b, s| within::Within::axis(Arc::clone(b), within::Axis::Inside, s, Binding::Cpu)),
+    ];
+    for (name, make) in axes {
+        let axis = Arc::new(make(&batch, &set));
+        let src: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::clone(&axis) as _;
+        // A few nodes deep in their documents, and the outer nodes their lookups find: a lookup each, not the solve.
+        let ns: Vec<i64> = (1..=6).map(|i| id(nodes * i / 7 + 2)).collect();
+        let pairs = |col: usize, keys: &[i64]| -> Vec<(i64, i64)> {
+            let mut rows: Vec<(i64, i64)> = keys.iter().flat_map(|&k| src.lookup(col, &[k]).unwrap_or_default()).map(|r| (src.value(r, 0), src.value(r, 1))).collect();
+            rows.sort_unstable();
+            rows.dedup();
+            rows
+        };
+        let by_n = pairs(0, &ns);
+        let mut outer: Vec<i64> = by_n.iter().map(|&(_, a)| a).collect();
+        outer.sort_unstable();
+        outer.dedup();
+        outer.truncate(4);
+        let by_a = pairs(1, &outer);
+        assert!(!by_n.is_empty() && !by_a.is_empty(), "{name}: the keys find rows");
+        assert!(!axis.is_solved(), "{name}: the lookups made no solve");
+        setfix::hold_source(&db, "axis_t", Arc::clone(&src), b"ii".to_vec());
+        let h = format!("r:{}", hex("axis_t"));
+        // Each case's keys in a table of its own: setfix holds an external table's rows as it first read them.
+        let cases = [
+            ("n", ns.iter().map(|&n| vec![n]).collect::<Vec<_>>(), "pos {q} v0", by_n.clone()),
+            ("a", outer.iter().map(|&a| vec![a]).collect(), "pos {q} v1", by_a.clone()),
+            ("n, a", by_n.iter().map(|&(n, a)| vec![n, a]).collect(), "pos {q} v0 v1", by_n.clone()),
+        ];
+        for (i, (by, keys, read, want)) in cases.into_iter().enumerate() {
+            let (t, k) = (format!("q_{name}_{i}"), keys[0].len());
+            let cols: Vec<String> = (0..k).map(|c| format!("c{c}")).collect();
+            db.execute_batch(&format!("CREATE TEMP TABLE {t} ({}); DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);", cols.join(", "))).unwrap();
+            for key in &keys {
+                db.execute(&format!("INSERT INTO {t} VALUES ({})", vec!["?"; k].join(", ")), rusqlite::params_from_iter(key)).unwrap();
+            }
+            let q = format!("t:x:{}:{}:{}", hex(&format!("temp.{t}")), hex(&cols.join(", ")), "i".repeat(k));
+            let rule = format!("{}\npos {h} v0 v1\nhead v0 v1", read.replace("{q}", &q));
+            setfix::open(&db, &format!("name axis_class\nrel h0 ii empty\nseed 0 {}", hex(&rule))).unwrap();
+            setfix::run(&db, "axis_class", 0).unwrap();
+            // Its class is planned at its first run whether or not its shape then runs by it (`j.class`).
+            let by_class = setfix::class_runs(&db, "axis_class").unwrap().iter().sum::<u64>();
+            setfix::close(&db, "axis_class").unwrap();
+            let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            rows.sort_unstable();
+            assert_eq!(rows, want, "{name} by {by}: the class's rows are the axis's lookups");
+            assert!(!axis.is_solved(), "{name} by {by}: its class planned (and run: {by_class} runs) on lookups, no solve made");
+        }
+        // Asked whether it could be read whole, it can; asking chooses nothing, and its lookups still make no solve.
+        assert!(src.can_complete_rows(), "{name}: a solvable axis can be read whole");
+        let _ = pairs(0, &ns);
+        assert!(!axis.is_solved(), "{name}: asked, not chosen");
+    }
+}
+
 /// A measurement (the reads, after t50): ns per call of `text`'s probe by node over a chunk's documents, bare (its
 /// batch's relation) and layered with a value admitted (a chunk with a parsed string's parts), against `node`'s.
 #[test]
