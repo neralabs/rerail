@@ -20,7 +20,11 @@ export interface TimedLine {
 /** A watched run: what it printed, each stderr line with when it arrived, and whether the bound ended it. */
 export interface WatchedRun extends ProgramResult {
   stderrLines: TimedLine[];
-  /** Whether the run was still going at `killAfterMs`, so it was ended with its whole process tree. */
+  /**
+   * Whether the run was still going at `killAfterMs`, so it was ended with its whole process tree. A run that had exited
+   * by then, its output held open by a process it started outside its group, is not killed: it settles at the bound
+   * with its exit status, and that process is left alone.
+   */
   killed: boolean;
   elapsedMs: number;
   /** When the run ended (`Date.now()`). */
@@ -51,7 +55,8 @@ function killTree(pid: number): void {
 
 /**
  * Runs `file` and answers when it ends, or when `killAfterMs` passes and it is ended. Off Windows it leads a process group
- * of its own, so the bound ends what it started too (npm, a daemon it spawns and waits on).
+ * of its own, so the bound ends what it started too (npm, a daemon it spawns and waits on); it also means Ctrl-C in the
+ * terminal running the journeys does not reach it.
  */
 export function watchProgram(file: string, args: readonly string[], options: WatchOptions): Promise<WatchedRun> {
   return new Promise((resolve, reject) => {
@@ -62,7 +67,16 @@ export function watchProgram(file: string, args: readonly string[], options: Wat
     const stderrLines: TimedLine[] = [];
     let partial = "";
     let killed = false;
+    /** The run's exit status once it has exited (its output may stay open longer); undefined while it runs. */
+    let exited: { status: number | null } | undefined;
     const timer = options.killAfterMs === undefined ? undefined : setTimeout(() => {
+      if (exited !== undefined) {
+        // The group's leader is gone: signalling the group could reach another process given its id. Stop reading instead.
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(exited.status);
+        return;
+      }
       killed = true;
       if (child.pid !== undefined) killTree(child.pid);
     }, options.killAfterMs);
@@ -90,6 +104,7 @@ export function watchProgram(file: string, args: readonly string[], options: Wat
     // A run ended at its bound answers once it exits: a process it started outside its group (a daemon) may hold its
     // output open for as long as it runs. Any other run answers once its output closes, so nothing it printed is lost.
     child.on("exit", (status) => {
+      exited = { status };
       if (!killed) return;
       child.stdout.destroy();
       child.stderr.destroy();

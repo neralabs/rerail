@@ -758,6 +758,23 @@ describe("a watched program ended at its bound", () => {
   }, 30_000);
 });
 
+describe("a watched program that exits while a process it started keeps its output open", () => {
+  it.skipIf(process.platform === "win32")("settles at its bound, with the exit, and signals nothing", async () => {
+    const child = join(mkdtempSync(join(tmpdir(), "rerail-watched-")), "child.pid");
+    const script = `const { spawn } = require("node:child_process"); const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit", detached: true }); require("node:fs").writeFileSync(${JSON.stringify(child)}, String(c.pid)); process.exit(3);`;
+    try {
+      const run = await watchProgram(process.execPath, ["-e", script], { cwd: tmpdir(), env: process.env, killAfterMs: 1_000 });
+      expect(run).toMatchObject({ status: 3, killed: false });
+      expect(run.elapsedMs).toBeGreaterThanOrEqual(1_000);
+      expect(run.elapsedMs).toBeLessThan(10_000);
+      // The process outside the group was not signalled: it still runs.
+      expect(() => process.kill(Number(readFileSync(child, "utf8")), 0)).not.toThrow();
+    } finally {
+      process.kill(Number(readFileSync(child, "utf8")), "SIGKILL");
+    }
+  }, 30_000);
+});
+
 describe("the dashboard's access link", () => {
   it("carries the daemon's access token in rerail-access, on the origin a browser reaches", () => {
     expect(accessLink({ url: "http://0.0.0.0:4791/", accessToken: "secret" })).toBe("http://127.0.0.1:4791/?rerail-access=secret");

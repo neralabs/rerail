@@ -55,6 +55,8 @@ export const JOURNEYS: JourneyDeclaration[] = [
     file: "flows/registry-faults.journey.ts",
     tier: "scripted",
     covers: {
+      // "update": the slow update to the candidate runs today's latest's updater; the candidate's own runs only its
+      // check of npm, since nothing on npm is newer than it.
       commands: ["setup", "start", "update", "update status"],
       situations: ["install:fresh", "install:upgraded-from-latest", "network:online", "network:offline", "network:registry-error"],
     },

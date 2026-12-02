@@ -5,7 +5,9 @@
  * - Slow: set-up (`npx @neralabs/rerail@<candidate> setup`, whose install the candidate's own code runs) and
  *   `rerail update` (today's `latest` updating to the candidate, the path a person takes to it, so `latest`'s updater
  *   prints its steps) each print a step's line as the step starts, while npm is still waiting on the registry (#556,
- *   fixed in PR #562).
+ *   fixed in PR #562). Nothing on npm is newer than the candidate, so its own updater never reaches a download: once
+ *   current, the candidate's `rerail update` is checked for the one step it runs against npm, its check for a newer
+ *   Rerail. Its download and signature steps are the ones set-up's install runs (`installVersion`), checked above.
  * - Offline (a network that takes packets and never answers): `rerail start` in a repository not set up yet ends
  *   within 60 s, names the registry, and changes nothing. Open bug #633: set-up waits on npm with no bound.
  * - A registry that drops each connection: `rerail update` fails, changes nothing, and its message names the
@@ -182,13 +184,18 @@ describe("set-up when npm is slow, then offline", () => {
     const repo = join(sandbox.root, "repo-offline");
     buildRepository(repo, "react-ts");
     const before = personsFiles(sandbox, repo);
+    const sentBefore = sandbox.registry.requests().length;
     sandbox.registry.fault("offline");
     const offline = await setUpOffline(sandbox, repo);
+    const heldOffline = sandbox.registry.requests().slice(sentBefore);
+    keep(sandbox, "offline-requests.txt", heldOffline.map((request) => `${request.receivedAt} ${request.answeredAt ?? "-"} ${request.method} ${request.path}`).join("\n"));
     sandbox.registry.fault(undefined);
     const changed = changedFiles(before, personsFiles(sandbox, repo));
     keep(sandbox, "offline-changed.txt", changed.join("\n"));
     // Set-up began: it asked its first question, so what follows is set-up meeting the registry.
     expect(offline.asked.length, `set-up's questions before it stopped:\n${offline.output}`).toBeGreaterThan(0);
+    // Set-up went to the registry once it was offline, so a wait that follows is a wait on npm, fixed or not.
+    expect(heldOffline.length, "requests the registry took while offline").toBeGreaterThan(0);
     bug.expectFixed(() => {
       expect(offline.ended, `set-up ended by itself, within ${OFFLINE_CAP_MS / 1000} s`).toBe(true);
       expect(offline.elapsedMs).toBeLessThanOrEqual(OFFLINE_BOUND_MS);
@@ -202,7 +209,7 @@ describe("update when npm is slow, then failing", () => {
   const holder = sandboxHolder("registry faults: update");
   let candidate: CandidateSet;
 
-  it("prints each step of rerail update before npm's answers to it end (#556)", async () => {
+  it("prints each step of rerail update, today's latest's updater, before npm's answers to it end (#556)", async () => {
     candidate = await journeyCandidate();
     const previous = await resolveLatestSet();
     const sandbox = await createSandbox({ name: "faults-update" });
@@ -226,6 +233,19 @@ describe("update when npm is slow, then failing", () => {
     ]));
     const status = await sandbox.rerail(["update", "status"]);
     expect(status.stdout).toContain(`Current: ${candidate.core}`);
+  }, SLOW_UPDATE_TIMEOUT_MS);
+
+  it("prints the candidate's own rerail update's check of npm, while current, before npm answers it (#556)", async () => {
+    const sandbox = holder.get();
+    expect(await candidateCoreVersion(sandbox)).toBe(candidate.core);
+    sandbox.registry.fault("slow", { delayMs: SLOW_DELAY_MS });
+    const checked = await sandbox.rerail(["update"], { env: AUTOSTART_ALLOWED });
+    sandbox.registry.fault(undefined);
+    keep(sandbox, "update-current-slow.txt", `${checked.stdout}\n--- stderr ---\n${checked.stderrLines.map((line) => `${line.at} ${line.text}`).join("\n")}`);
+    keepRequests(sandbox);
+    expect(checked.status, `${checked.stdout}\n${checked.stderr}`).toBe(0);
+    expect(await candidateCoreVersion(sandbox)).toBe(candidate.core);
+    expect(assertNpmStepsPrintedFirst(sandbox, checked.stderrLines, checked.endedAt)).toContain("Checking npm for the newest Rerail on latest…");
   }, SLOW_UPDATE_TIMEOUT_MS);
 
   knownBug(557, "a registry that drops the connection: rerail update names the registry and what to do, and changes nothing", async (bug) => {
