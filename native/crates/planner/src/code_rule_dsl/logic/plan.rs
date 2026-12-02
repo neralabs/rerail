@@ -8271,6 +8271,20 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
         pinned.extend(more);
     }
+    // Decision 0622, amended: the relations sealed at their close, those that stay to the run's end or whose last
+    // reader is at least SEAL_SPAN strata after their own (`setfix::seal_only`). One read by the next few strata alone
+    // is gone soon after: its seal's decoding, paid on every read, bought nothing at the peak.
+    {
+        let span = seal_span();
+        let sealed: HashSet<String> = sccs
+            .iter()
+            .enumerate()
+            .flat_map(|(j, scc)| scc.iter().map(move |r| (j, r)))
+            .filter(|&(j, r)| pinned.contains(r) || last.get(r).is_some_and(|&l| l >= j + span))
+            .map(|(_, r)| r.to_owned())
+            .collect();
+        super::native::setfix::seal_only(sealed);
+    }
     // Kept relations given to the caller (`hand_off`) and dropped once no later stratum reads them.
     let mut handed: BTreeSet<String> = BTreeSet::new();
     let mut unindexed: BTreeSet<String> = BTreeSet::new();
@@ -10308,6 +10322,12 @@ fn release_unread(db: &Connection, run: &mut Run<'_, '_>, gone: Vec<String>, pin
         }
     }
     early.released += done.len();
+}
+
+/// The strata a relation's last reader is past its own for it to be sealed at its close (`setfix::seal_only`):
+/// `RERAIL_SEAL_SPAN`, else 8.
+fn seal_span() -> usize {
+    super::profile::setting(|| std::env::var("RERAIL_SEAL_SPAN").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
 }
 
 /// Per relation, the last stratum (an index into `sccs`) whose rules read it (`first_reads`' reading).

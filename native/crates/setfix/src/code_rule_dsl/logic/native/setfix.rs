@@ -172,6 +172,51 @@ fn settle_sorted() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SETTLE").as_deref() == Ok("sorted"))
 }
 
+/// The relations a run seals at their close (decision 0622, amended 2026-12-01): those its planner keeps to the run's
+/// end or whose last reader is strata later (`seal_only`). `None`: no planner said (a test's run, or SQL's), and every
+/// relation is sealed, as before.
+#[derive(Default)]
+struct SealOnly(std::sync::Mutex<Option<std::sync::Arc<std::collections::HashSet<String>>>>);
+
+/// The relations this run seals at their close (`SealOnly`), the planner's.
+pub fn seal_only(rels: std::collections::HashSet<String>) {
+    *crate::code_rule_dsl::logic::run::local::<SealOnly>().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::new(rels));
+}
+
+/// The least bytes of raw columns a relation is sealed at (`seals_at_close`): below it, its seal's saving is a few
+/// chunks, its reads' decoding the same a row. `RERAIL_SEAL_BYTES` sets it.
+fn seal_bytes() -> usize {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SEAL_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 20))
+}
+
+/// Whether relation `table`, of `bytes` raw, is sealed as it is frozen (decision 0622): where it lives long enough for
+/// the memory to matter, its readers' decoding paid for by it. Sealed at every close, dead code on `all` took 24 G
+/// (5%) more instructions, the peak no lower beyond the runs' spread: most relations were gone soon after their
+/// close. `RERAIL_SEAL=all` seals every one, as before.
+fn seals_at_close(table: &str, bytes: usize) -> bool {
+    if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SEAL").as_deref() == Ok("all")) {
+        return true;
+    }
+    let only = crate::code_rule_dsl::logic::run::local_if_any::<SealOnly>().and_then(|s| s.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+    seals(only.as_deref(), table, bytes, seal_bytes())
+}
+
+/// `seals_at_close`'s rule: every relation where no planner named those to seal, else a named one of at least `floor`
+/// bytes.
+fn seals(only: Option<&std::collections::HashSet<String>>, table: &str, bytes: usize, floor: usize) -> bool {
+    only.is_none_or(|only| bytes >= floor && only.contains(table))
+}
+
+#[cfg(test)]
+#[test]
+fn a_relation_is_sealed_at_close_where_its_planner_keeps_it_and_it_is_large() {
+    let only: std::collections::HashSet<String> = ["kept".to_owned()].into();
+    assert!(seals(None, "any", 0, 1 << 20), "no planner's list: every relation, as before");
+    assert!(seals(Some(&only), "kept", 1 << 20, 1 << 20));
+    assert!(!seals(Some(&only), "kept", (1 << 20) - 1, 1 << 20), "below the floor");
+    assert!(!seals(Some(&only), "gone_soon", 1 << 30, 1 << 20), "not one the planner keeps");
+}
+
 /// Whether a relation's first order is built when nothing reads it (`RERAIL_FIRST_ORDER=built`), not left unbuilt
 /// until a probe binds it (`Rel::defer_first`).
 fn first_order_built() -> bool {
@@ -8755,7 +8800,7 @@ impl InRel {
             return InRel::sorted_on_one(rel);
         }
         let _span = crate::code_rule_dsl::logic::profile::span(|| "close: frozen into its block, its orders with it".into());
-        let rows = rel.data.freeze(rel.n);
+        let rows = if seals_at_close(&rel.table, rel.n * rel.k * 8) { rel.data.freeze(rel.n) } else { rel.data.freeze_raw(rel.n) };
         drop(_span);
         let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its orders into its block".into());
         // Its orders built (a first order left unbuilt is no order: its readers make theirs), each with the sets

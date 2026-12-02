@@ -1,6 +1,6 @@
 # 0622. A relation's sealed chunks take the frozen columns' encodings
 
-Status: steps 1 and 2 built (2026-11-22); step 3 built behind `RERAIL_SEAL_TAILS=on`, off by default; step 4 built (2026-11-23, below). t52 step 5: written before it was built, as t52's plan
+Status: steps 1 and 2 built (2026-11-22), sealing narrowed to the relations a run keeps (2026-12-01, below); step 3 built behind `RERAIL_SEAL_TAILS=on`, off by default; step 4 built (2026-11-23, below). t52 step 5: written before it was built, as t52's plan
 asks. t52 named it 0605; it is numbered past the highest record in any worktree (0621).
 
 ## Intro
@@ -148,6 +148,18 @@ they lie.**
   run, against 586 MB (1,108 MB of raw chunks into 383 MB, against 910 MB into 324 MB): chunks that saved too little
   to seal before now seal as dictionaries. The peak is 2,396 → 2,380 MB, the few tens of MB the census gave, and
   instructions 1,639 → 1,662 G (+1.4%).
+
+- **Sealed only where a relation is kept (2026-12-01, user).** A relation is sealed at its close only where its run's
+  planner keeps it to the run's end (`pinned`: outputs, kept relations, what a view that stays reads) or its last
+  reader is at least `RERAIL_SEAL_SPAN` (8) strata after it, and its raw columns hold at least `RERAIL_SEAL_BYTES` (1
+  MB). The planner names them (`setfix::seal_only`); a run no planner names them for (a test's, SQL's) seals every
+  relation, as before, and `RERAIL_SEAL=all` does too. Why: on dead code on `all` (M5, profiled), sealing every
+  relation cost 28 G of 492 G against sealing none (the seal at close 5.0 G, the joins' reads 9.1 G, orders built over
+  sealed rows 2.5 G, the pool's set formulas 2.3 G), and the peak was within the runs' spread (1,779–1,855 MB sealed,
+  1,846–1,881 MB not): a relation read only by the next strata is gone soon after its close. Now 96 MB of raw chunks
+  are sealed, against 186 MB, and the run takes 475 G (sealing none: 464 G). Spans of 8, 32 and only the pinned seal
+  the same bytes: what remains sealed is what stays to the run's end. The rows are the same. Test:
+  `a_relation_is_sealed_at_close_where_its_planner_keeps_it_and_it_is_large`.
 
 ## Test
 
