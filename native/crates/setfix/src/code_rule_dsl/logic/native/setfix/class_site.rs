@@ -780,8 +780,11 @@ impl Ordered<'_> {
     }
 
     fn found(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        // Profiled: each chunk's probe under its form's name, so a stratum's probe time splits by what it reads.
-        let _form = crate::code_rule_dsl::logic::profile::span(|| format!("class probe: {}", self.form_name()));
+        // `RERAIL_PROFILE_PROBES=1`, profiled: each chunk's probe under its form's name, so a stratum's probe time splits
+        // by what it reads. A measurement aid alone: a span a chunk (7.5 M on `all`, a span's names made, its CPU clock
+        // read twice) put 7.9 s on the classes' profiled strata CPU against the walk's.
+        let by_form = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE_PROBES").is_some_and(|v| v == "1"));
+        let _form = by_form.then(|| crate::code_rule_dsl::logic::profile::span(|| format!("class probe: {}", self.form_name())));
         match &self.form {
             Form::Runs { order, perm, wave, pending } => {
                 // The chunk's keys searched in the order's order: each run searched forward from where the key before
