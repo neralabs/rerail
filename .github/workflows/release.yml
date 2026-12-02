@@ -394,7 +394,7 @@ jobs:
   # Once approved, it first refuses unless the release journeys recorded a pass on the candidate set npm holds now
   # (scripts/release/candidates/journeys-record.mjs check): a release run's own journeys job, or a later run of
   # journeys.yml on the same set. A release run waits for its journeys job to pass; run by hand, `latest` needs that
-  # pass too, unless it puts core back to a version older than `latest`, which passed when it shipped.
+  # pass too, unless it puts core back to a version older than `latest`, or names the version `latest` already is.
   promote:
     name: Point latest at ${{ inputs.latest || needs.metadata.outputs.version }}
     needs: [metadata, publish, journeys]
@@ -438,15 +438,16 @@ jobs:
       - name: Install the release scripts' dependencies
         run: npm ci --ignore-scripts
 
-      # A put-back restores a version that passed when it shipped, and is how a broken `latest` is undone, so it needs
-      # no pass on today's `next`.
-      - id: put-back
-        name: Tell a put-back from a promotion
+      # A put-back to a version older than `latest` is how a broken `latest` is undone, so it needs no pass on today's
+      # `next`; nor does the version `latest` already names, which a promotion that stopped between two packages runs
+      # again to finish.
+      - id: no-pass-needed
+        name: Tell a put-back or a finished promotion from a promotion
         run: |
-          node --input-type=module -e 'import { appendFileSync } from "node:fs"; import { compareVersions, readPublicDistTags } from "./scripts/release/dist-tags.mjs"; const { latest } = await readPublicDistTags("@neralabs/rerail"); const putBack = latest !== undefined && compareVersions(process.env.VERSION, latest) < 0; appendFileSync(process.env.GITHUB_OUTPUT, `put-back=${putBack}\n`); if (putBack) console.log(`Putting core back from ${latest} to ${process.env.VERSION}: no journeys pass is needed.`);'
+          node --input-type=module -e 'import { appendFileSync } from "node:fs"; import { compareVersions, readPublicDistTags } from "./scripts/release/dist-tags.mjs"; const { latest } = await readPublicDistTags("@neralabs/rerail"); const noPassNeeded = latest !== undefined && compareVersions(process.env.VERSION, latest) <= 0; appendFileSync(process.env.GITHUB_OUTPUT, `no-pass-needed=${noPassNeeded}\n`); if (noPassNeeded) console.log(`latest is ${latest}, and this moves it to ${process.env.VERSION}: no journeys pass is needed.`);'
 
       - name: Require the release journeys' pass on the candidate set
-        if: steps.put-back.outputs.put-back != 'true'
+        if: steps.no-pass-needed.outputs.no-pass-needed != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/candidates/journeys-record.mjs check --core "$VERSION"

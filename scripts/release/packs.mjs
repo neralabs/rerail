@@ -353,6 +353,12 @@ export function coreRangeProblem(range, coreLatest) {
 }
 
 /**
+ * Whether a promotion to `version` puts the pack back: a hold at a version older than its `latest`. Only that needs no
+ * release journeys pass (journeys.yml); a hold at a newer version moves `latest` forward like any promotion.
+ */
+const isPutBack = (hold, version, latest) => hold && latest !== null && compareVersions(version, latest) < 0;
+
+/**
  * Which packs a promotion moves to `latest`, given the release tags and `distTagsOf(name)`: the pack's `latest` and
  * `held` dist-tags (absent when npm has none), or null when npm could not be read. A pack is promoted when its
  * version is released (its tag exists) and is not `latest` already; one without its tag is `unreleased`. A sweep
@@ -382,9 +388,19 @@ export function planPromotions(packs, tags, distTagsOf, { named = false } = {}) 
       continue;
     }
     if (latest === pack.version && held === (hold ? pack.version : null)) continue;
-    plan.promote.push({ ...pack, latest, hold, release: !hold && held !== null });
+    plan.promote.push({ ...pack, latest, hold, putBack: isPutBack(hold, pack.version, latest), release: !hold && held !== null });
   }
   return plan;
+}
+
+/**
+ * The promote-plan job's outputs for `promotions` (each `{ id, version, hold, putBack, sweep }`): `promote`, the list
+ * packs-promote.mjs moves, empty for none; and `journeys`, whether the release journeys must run and pass first, which
+ * is so unless every promotion is a put-back to a version older than the pack's `latest`.
+ */
+export function promotionOutputs(promotions) {
+  const journeys = promotions.some((promotion) => promotion.putBack !== true);
+  return `promote=${promotions.length === 0 ? "" : JSON.stringify(promotions)}\njourneys=${journeys}\n`;
 }
 
 /** Whether a sweep's pack is held where someone put it back (its `held` dist-tag is its `latest`), as `distTags` say. */

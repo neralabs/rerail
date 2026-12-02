@@ -172,8 +172,8 @@ jobs:
           set -eo pipefail
           npm run journeys -- --core "$CORE" --exclude 'journeys/agent/**' \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
-          # A run that wrote no report ran nothing, which must not count as a pass.
-          test -s "$RESULTS/results.json" || { echo "::error::The journeys wrote no report"; exit 1; }
+          # A job that ran no journey (no report, or every journey skipped) must not count as passed.
+          node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
 
       - name: Upload the results and the kept sandboxes' artifacts
         if: always()
@@ -265,8 +265,8 @@ jobs:
           fi
           npm run journeys -- --core "$CORE" --agent journeys/agent \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
-          # A run that wrote no report ran nothing, which must not count as a pass.
-          test -s "$RESULTS/results.json" || { echo "::error::The journeys wrote no report"; exit 1; }
+          # A job that ran no journey (no report, or every journey skipped) must not count as passed.
+          node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
 
       # The kept sandboxes' artifacts hold the agents' transcripts, and the repository is public: any provider key a
       # transcript or log printed is blanked before the upload.
@@ -347,8 +347,8 @@ jobs:
           fi
           npm run journeys -- --core "$CORE" --agent journeys/agent/real-agents.journey.ts \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
-          # A run that wrote no report ran nothing, which must not count as a pass.
-          test -s "$RESULTS/results.json" || { echo "::error::The journeys wrote no report"; exit 1; }
+          # A job that ran no journey (no report, or every journey skipped) must not count as passed.
+          node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
 
       - id: redact
         name: Blank the provider keys in the kept artifacts
@@ -433,7 +433,8 @@ jobs:
           retention-days: 90
           overwrite: true
 
-  # Failures only and the passed count, whatever the lanes' outcome (journeys-record.mjs summary).
+  # Failures only and the passed count, whatever the lanes' outcome (journeys-record.mjs summary). The summary never fails:
+  # a run must conclude successfully for its pass to count, so a summary that failed would block the promotion.
   summary:
     name: Run summary
     needs: [plan, scripted, agent, agent-windows]

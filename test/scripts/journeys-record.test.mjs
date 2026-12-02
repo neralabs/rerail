@@ -52,9 +52,13 @@ const SET = { core: "0.2.3", packs: { "@neralabs/rerail-pack-python": "0.3.1", "
 const HASH = candidateSetHash(SET);
 
 const REPOSITORY_ID = 1001;
+const REPOSITORY = "neralabs/rerail";
+/** Commits on main in the stubbed API; `abc123` is every run's by default. */
+const ON_MAIN = new Set(["abc123", "fed999"]);
+
 /**
- * An artifact as the GitHub API lists it, with the workflow run that uploaded it: by default a successful run of
- * journeys.yml on main in this repository. `run` overrides the run's fields.
+ * An artifact as the GitHub API lists it, with the workflow run that uploaded it: by default a successful dispatch run
+ * of journeys.yml on main in this repository, at a commit on main. `run` overrides the run's fields.
  */
 function artifact(name, { expired = false, runId = 77, run = {} } = {}) {
   return {
@@ -65,33 +69,42 @@ function artifact(name, { expired = false, runId = 77, run = {} } = {}) {
     workflow_run: { id: runId, repository_id: REPOSITORY_ID, head_repository_id: REPOSITORY_ID, head_branch: "main", head_sha: "abc123" },
     run: {
       id: runId,
+      event: "workflow_dispatch",
       path: ".github/workflows/journeys.yml",
       head_branch: "main",
       head_sha: "abc123",
       status: "completed",
       conclusion: "success",
-      repository: { id: REPOSITORY_ID },
-      head_repository: { id: REPOSITORY_ID },
+      repository: { id: REPOSITORY_ID, full_name: REPOSITORY },
+      head_repository: { id: REPOSITORY_ID, full_name: REPOSITORY },
       ...run,
     },
   };
 }
 
+/** What the stubbed API answers for `url`, or undefined for a 404. */
+function answer(url, artifacts, { tags, listed }) {
+  const runId = /\/actions\/runs\/(\d+)$/u.exec(url)?.[1];
+  const tag = /\/git\/ref\/tags\/([^/]+)$/u.exec(url)?.[1];
+  const compared = /\/compare\/main\.\.\.([^/]+)$/u.exec(url)?.[1];
+  if (tag !== undefined) return tags[decodeURIComponent(tag)] === undefined ? undefined : { object: { type: "commit", sha: tags[decodeURIComponent(tag)] } };
+  if (runId !== undefined) return artifacts.find((one) => String(one.run.id) === runId)?.run;
+  // compare/main...<sha>: `behind` when main descends from the commit, `ahead` when the commit is on a branch off main.
+  if (compared !== undefined) return { status: ON_MAIN.has(compared) ? "behind" : "ahead" };
+  return { total_count: listed.length, artifacts: listed };
+}
+
 /**
- * A GitHub API whose artifact listing holds `artifacts` (ignoring the name filter, as a test of the script's own), and
- * whose runs are theirs.
+ * A GitHub API whose artifact listing holds `artifacts` (ignoring the name filter, as a test of the script's own), whose
+ * runs are theirs, whose tags are `tags`, and whose main holds ON_MAIN. `status` answers every request that finds
+ * something.
  */
 function github(artifacts, { status = 200, tags = { "v0.2.3": "abc123", "v0.2.3-next.1": "abc123" } } = {}) {
   const requests = [];
   const listed = artifacts.map(({ run: _run, ...rest }) => rest);
   const fetch = async (url, init) => {
     requests.push({ url: String(url), headers: init?.headers ?? {} });
-    const runId = /\/actions\/runs\/(\d+)$/u.exec(String(url))?.[1];
-    const tag = /\/git\/ref\/tags\/([^/]+)$/u.exec(String(url))?.[1];
-    let body;
-    if (tag !== undefined) body = tags[decodeURIComponent(tag)] === undefined ? undefined : { object: { type: "commit", sha: tags[decodeURIComponent(tag)] } };
-    else if (runId !== undefined) body = artifacts.find((one) => String(one.run.id) === runId)?.run;
-    else body = { total_count: listed.length, artifacts: listed };
+    const body = answer(String(url), artifacts, { tags, listed });
     return new Response(JSON.stringify(body ?? {}), { status: body === undefined ? 404 : status, headers: { "content-type": "application/json" } });
   };
   return { fetch, requests };
@@ -112,10 +125,13 @@ describe("journeys-record check", () => {
     const { code, output } = await run(["check", "--core", "0.2.3"], { fetch: api.fetch });
     assert.equal(code, 0, output);
     assert.match(output, /https:\/\/github\.test\/neralabs\/rerail\/actions\/runs\/77/u);
-    // The listing, by the artifact's exact name, then the run that uploaded it, both authenticated.
+    // The listing, by the artifact's exact name; the run that uploaded it; that no tag is named main; that its commit is
+    // on main. All authenticated.
     assert.deepEqual(api.requests.map((request) => request.url), [
       `https://api.github.test/repos/neralabs/rerail/actions/artifacts?name=journeys-pass-${HASH}&per_page=100`,
       "https://api.github.test/repos/neralabs/rerail/actions/runs/77",
+      "https://api.github.test/repos/neralabs/rerail/git/ref/tags/main",
+      "https://api.github.test/repos/neralabs/rerail/compare/main...abc123",
     ]);
     for (const request of api.requests) assert.equal(request.headers.authorization, "Bearer token-for-tests");
   });
@@ -144,32 +160,58 @@ describe("journeys-record check", () => {
   });
 
   it("counts a release run's pass on its tag, and the checking run's own pass while that run still waits for approval", async () => {
-    const tagged = artifact(`journeys-pass-${HASH}`, { run: { path: ".github/workflows/release.yml", head_branch: "v0.2.3" } });
+    const tagged = artifact(`journeys-pass-${HASH}`, { run: { event: "push", path: ".github/workflows/release.yml", head_branch: "v0.2.3" } });
     assert.equal((await run(["check", "--core", "0.2.3"], { fetch: github([tagged]).fetch })).code, 0);
-    const preview = artifact(`journeys-pass-${HASH}`, { run: { path: ".github/workflows/release.yml", head_branch: "v0.2.3-next.1" } });
+    const preview = artifact(`journeys-pass-${HASH}`, { run: { event: "push", path: ".github/workflows/release.yml", head_branch: "v0.2.3-next.1" } });
     assert.equal((await run(["check", "--core", "0.2.3"], { fetch: github([preview]).fetch })).code, 0);
-    const waiting = artifact(`journeys-pass-${HASH}`, { runId: 88, run: { path: ".github/workflows/release.yml", head_branch: "v0.2.3", status: "waiting", conclusion: null } });
+    const waiting = artifact(`journeys-pass-${HASH}`, { runId: 88, run: { event: "push", path: ".github/workflows/release.yml", head_branch: "v0.2.3", status: "waiting", conclusion: null } });
     assert.equal((await run(["check", "--core", "0.2.3"], { fetch: github([waiting]).fetch, env: { ...ENV, GITHUB_RUN_ID: "88" } })).code, 0);
   });
 
-  // Any run of this repository can upload an artifact of any name, and the hash is computable from public npm.
-  for (const [what, record, reason] of [
-    ["a fork's run", { run: { head_repository: { id: 9999 } } }, /a fork's run/u],
+  // Any run can upload an artifact of any name, and the hash is computable from public npm.
+  for (const [what, record, reason, options = {}] of [
+    ["a fork's run", { run: { head_repository: { id: 9999, full_name: "someone/rerail" } } }, /a run of someone\/rerail's code/u],
+    ["a pull_request run whose head is a branch named main", { run: { event: "pull_request", path: ".github/workflows/release-packs.yml" } }, /a pull_request run/u],
     ["a run of a workflow that does not run the journeys", { run: { path: ".github/workflows/ci.yml" } }, /a run of \.github\/workflows\/ci\.yml/u],
-    ["a run on a branch named like a release tag, with no such tag", { run: { head_branch: "v1.2.3-x" } }, /a run on v1\.2\.3-x, not main or a release tag/u],
+    ["a run on main at a commit not on main", { run: { head_sha: "0ff0ff" } }, /a run at 0ff0ff, which is not on main/u],
+    ["a run on a release tag at a commit not on main", { run: { event: "push", head_branch: "v9.9.9-x", head_sha: "0ff0ff" } }, /a run at 0ff0ff, which is not on main/u, { tags: { "v9.9.9-x": "0ff0ff" } }],
+    ["a run on main while a tag named main exists", {}, /a tag named main exists/u, { tags: { main: "abc123" } }],
+    ["a run on a branch named like a release tag, with no such tag", { run: { head_branch: "v1.2.3-x" } }, /a run on v1\.2\.3-x, which is not a release tag at the run's commit/u],
     ["a run on a branch that starts like a release tag", { run: { head_branch: "v0.2.3/fix" } }, /a run on v0\.2\.3\/fix, not main or a release tag/u],
-    ["a run on a branch named as a release tag, at another commit", { run: { head_branch: "v0.2.3", head_sha: "def456" } }, /a run on v0\.2\.3, not main or a release tag/u],
+    ["a run on a branch named as a release tag, at another commit", { run: { head_branch: "v0.2.3", head_sha: "fed999" } }, /a run on v0\.2\.3, which is not a release tag at the run's commit/u],
     ["a run on another branch", { run: { head_branch: "someone/branch" } }, /a run on someone\/branch/u],
     ["a run that failed", { run: { conclusion: "failure" } }, /a run that did not succeed \(failure\)/u],
     ["another run still in progress", { run: { status: "waiting", conclusion: null } }, /a run that did not succeed \(waiting\)/u],
   ]) {
     it(`refuses a pass recorded by ${what}, saying why`, async () => {
-      const { code, output } = await run(["check", "--core", "0.2.3"], { fetch: github([artifact(`journeys-pass-${HASH}`, record)]).fetch });
+      const { code, output } = await run(["check", "--core", "0.2.3"], { fetch: github([artifact(`journeys-pass-${HASH}`, record)], options).fetch });
       assert.equal(code, 1, output);
       assert.match(output, reason);
       assert.ok(output.includes("gh workflow run journeys.yml --ref main -f core=0.2.3"), output);
     });
   }
+
+  it("refuses a pack promotion, other than a put-back, to a version the passing set does not hold", async () => {
+    const pass = github([artifact(`journeys-pass-${HASH}`)]);
+    const promote = (entries) => run(["check", "--core", "next", "--promote", JSON.stringify(entries)], { fetch: pass.fetch });
+    const tested = await promote([{ id: "react", version: "0.1.13", hold: false, putBack: false }]);
+    assert.equal(tested.code, 0, tested.output);
+    // A hold that is not a put-back moves latest forward, so it too must be the version the passing set tested.
+    const untested = await promote([{ id: "react", version: "0.1.12", hold: true, putBack: false }, { id: "python", version: "0.3.1", hold: false, putBack: false }]);
+    assert.equal(untested.code, 1, untested.output);
+    assert.match(untested.output, /@neralabs\/rerail-pack-react 0\.1\.12: the set holds 0\.1\.13/u);
+    assert.doesNotMatch(untested.output, /rerail-pack-python 0\.3\.1:/u);
+    const putBack = await promote([{ id: "react", version: "0.1.10", hold: true, putBack: true }]);
+    assert.equal(putBack.code, 0, putBack.output);
+  });
+
+  it("fails with exit code 2 when a run's provenance cannot be read, rather than count or refuse its pass", async () => {
+    const records = [artifact(`journeys-pass-${HASH}`)];
+    const fetch = async (url, init) => (String(url).includes("/compare/") ? new Response("boom", { status: 502 }) : github(records).fetch(url, init));
+    const { code, output } = await run(["check", "--core", "0.2.3"], { fetch });
+    assert.equal(code, 2, output);
+    assert.match(output, /502/u);
+  });
 
   it("fails with exit code 2, not as a missing pass, when the GitHub API cannot be read", async () => {
     const { code, output } = await run(["check", "--core", "0.2.3"], { fetch: github([], { status: 403 }).fetch });
@@ -248,6 +290,39 @@ describe("journeys-record summary", () => {
     assert.equal(code, 0, output);
     assert.match(output, /\*\*1 passed\*\*, none failed/u);
     assert.doesNotMatch(output, /Failures|fixed: switch on|retry/u);
+  });
+});
+
+describe("journeys-record summary when a report is broken", () => {
+  it("never fails, naming the lane whose report it could not read", async () => {
+    const results = mkdtempSync(join(scratch, "results-"));
+    mkdirSync(join(results, "journeys-results-scripted-linux"), { recursive: true });
+    writeFileSync(join(results, "journeys-results-scripted-linux", "results.json"), '{"numPassedTests": 3, "testResu');
+    const { code, output } = await run(["summary", "--results", results, "--lanes", "scripted-linux"]);
+    assert.equal(code, 0, output);
+    assert.match(output, /scripted-linux \| \| \| its results could not be read: .*JSON/u);
+  });
+});
+
+describe("journeys-record ran", () => {
+  const report = (counts) => {
+    const file = join(mkdtempSync(join(scratch, "report-")), "results.json");
+    writeFileSync(file, JSON.stringify({ numPassedTests: 0, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0, ...counts }));
+    return file;
+  };
+
+  it("passes when at least one journey ran, failed or passed", async () => {
+    assert.equal((await run(["ran", "--report", report({ numPassedTests: 2, numPendingTests: 3 })])).code, 0);
+    assert.equal((await run(["ran", "--report", report({ numFailedTests: 1 })])).code, 0);
+  });
+
+  it("fails a job that ran no journey, every one skipped, or wrote no report", async () => {
+    const skipped = await run(["ran", "--report", report({ numPendingTests: 9 })]);
+    assert.equal(skipped.code, 1);
+    assert.match(skipped.output, /No journey ran \(9 skipped\)/u);
+    const missing = await run(["ran", "--report", join(scratch, "no-such-results.json")]);
+    assert.equal(missing.code, 1);
+    assert.match(missing.output, /wrote no readable report/u);
   });
 });
 

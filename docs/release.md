@@ -177,8 +177,9 @@ tested. Approve core's first, then the packs':
 Each promotion is checked once approved, so a wait of days is safe:
 
 - A promotion the release journeys never passed on the candidate set npm holds then is refused, naming the set and the
-  command that runs the journeys on it ([Before promoting](#before-promoting)). A put-back needs no pass: it restores
-  a version that passed when it shipped.
+  command that runs the journeys on it ([Before promoting](#before-promoting)). So is a pack promotion to a version that
+  set does not hold. A put-back to a version older than `latest` needs no pass, nor does core's promotion run again for
+  the version `latest` already names, to finish one that stopped between two packages.
 
 - A release a newer one has already promoted is refused, so approving an older release's promotion last never moves
   `latest` back. It stays on `next`; reject its approval instead.

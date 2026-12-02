@@ -8,17 +8,23 @@
 //     in a workflow, sets the step outputs `hash` and `core` (core's version, `next` resolved).
 //   check --core <version|next>
 //     Resolves the set now and looks up `journeys-pass-<hash>` (GET /repos/{owner}/{repo}/actions/artifacts), then
-//     each record's run (GET .../actions/runs/{id}). Exits 0 when a record has not expired and its run is this
-//     repository's, of journeys.yml, release.yml or release-packs.yml, on main or a release tag, and succeeded (or is
-//     the run checking, whose promote job starts only once its journeys passed). Any run can upload an artifact of any
-//     name, so no other counts. Exits 1 otherwise, naming the set, its hash, why each record does not count and the
+//     each record's run (GET .../actions/runs/{id}). Exits 0 when a record has not expired and its run is a push or
+//     dispatch run of this repository's code, of journeys.yml, release.yml or release-packs.yml, that succeeded (or is
+//     the run checking, whose promote job starts only once its journeys passed), on main or a release tag still at the
+//     run's commit, with that commit on main and no tag named main. Any run can upload an artifact of any name, so no
+//     other counts. With `--promote` (the packs' promote plan), it first refuses a pack promotion, other than a
+//     put-back, to a version the set does not hold, since no pass covers it. Exits 1 otherwise, naming the set, its hash, why each record does not count and the
 //     command that runs the journeys on it: a pass on another set is stale, since `next` moved after it ran. Exits 2
 //     when the GitHub API cannot be read.
 //   summary --results <folder> --lanes <lane,...> [--run-url <url>]
 //     The run summary, in Markdown: the failures of each lane (one folder `journeys-results-<lane>` holding vitest's
 //     JSON report `results.json` and the run's log `journeys.log`), a lane that wrote no report, each known bug whose
 //     check found it fixed ("fixed: switch on"), each agent journey that passed only on its retry (from the
-//     `Agent journey retried` annotations in the log), and the passed count. Passing tests are not listed.
+//     `Agent journey retried` annotations in the log), and the passed count. Passing tests are not listed. It never
+//     fails: a report it cannot read is named in the summary.
+//   ran --report <results.json>
+//     Fails unless vitest's JSON report exists and says at least one journey ran (passed or failed): a job that ran
+//     nothing, every journey skipped, must not count as passed.
 //   redact --folder <folder> --variables <NAME,...>
 //     Replaces the value of each named environment variable with `***` in every file under <folder>, before the agent
 //     lanes upload their transcripts and logs: the repository is public, and an agent can print a key it was given.
@@ -29,7 +35,7 @@
 //   node scripts/release/candidates/journeys-record.mjs resolve --core next --out candidate-set.json
 //   node scripts/release/candidates/journeys-record.mjs check --core 0.2.3
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve as resolvePath } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CORE_PACKAGE, candidateSetHash, npmView, resolveCandidateSet } from "./candidate-set.mjs";
 
@@ -45,9 +51,10 @@ export function rerunCommand(core) {
 
 const USAGE = [
   "usage: node scripts/release/candidates/journeys-record.mjs resolve --core <version|next> [--out <file>]",
-  "       node scripts/release/candidates/journeys-record.mjs check --core <version|next>",
+  "       node scripts/release/candidates/journeys-record.mjs check --core <version|next> [--promote <plan JSON>]",
   "       node scripts/release/candidates/journeys-record.mjs summary --results <folder> --lanes <lane,...> [--run-url <url>]",
   "       node scripts/release/candidates/journeys-record.mjs redact --folder <folder> --variables <NAME,...>",
+  "       node scripts/release/candidates/journeys-record.mjs ran --report <results.json>",
 ].join("\n");
 
 class UsageError extends Error {}
@@ -102,46 +109,70 @@ function githubApi(env) {
   return { repository, api: env.GITHUB_API_URL || "https://api.github.com", headers };
 }
 
-/** GETs `path` of the repository's API: the JSON, or the error a failed read answered. */
-async function getJson(path, io) {
+/** A read of the GitHub API that failed: `check` cannot tell whether a pass exists, so it fails closed with exit 2. */
+class ApiError extends Error {}
+
+/**
+ * GETs `path` of the repository's API and answers its JSON, or undefined for a 404 when `missingOk` (a tag or a commit
+ * that does not exist). Any other failure throws an ApiError.
+ */
+async function getJson(path, io, { missingOk = false } = {}) {
   const { repository, api, headers } = githubApi(io.env);
   const url = `${api}/repos/${repository}/${path}`;
   const response = await io.fetch(url, { headers });
-  if (!response.ok) return { error: `GET ${url} answered ${response.status} ${await response.text()}` };
-  return { json: await response.json() };
+  if (response.status === 404 && missingOk) return undefined;
+  if (!response.ok) throw new ApiError(`GET ${url} answered ${response.status} ${await response.text()}`);
+  return response.json();
 }
 
-/** The commit the release tag `name` points at, or undefined when there is no such tag (an annotated tag is followed). */
+/** The commit the tag `name` points at, or undefined when there is no such tag (an annotated tag is followed). */
 async function taggedCommit(name, io) {
-  const ref = await getJson(`git/ref/tags/${encodeURIComponent(name)}`, io);
-  if (ref.error !== undefined) return undefined;
-  if (ref.json.object?.type !== "tag") return ref.json.object?.sha;
-  const tag = await getJson(`git/tags/${ref.json.object.sha}`, io);
-  return tag.error === undefined ? tag.json.object?.sha : undefined;
+  const ref = await getJson(`git/ref/tags/${encodeURIComponent(name)}`, io, { missingOk: true });
+  if (ref?.object?.type !== "tag") return ref?.object?.sha;
+  return (await getJson(`git/tags/${ref.object.sha}`, io)).object?.sha;
+}
+
+/** Whether `sha` is on main: main is the commit or descends from it (GET compare/main...{sha}). */
+async function onMain(sha, io) {
+  const comparison = await getJson(`compare/main...${encodeURIComponent(sha)}`, io, { missingOk: true });
+  return comparison?.status === "behind" || comparison?.status === "identical";
 }
 
 /**
  * Why `run`'s ref cannot record a pass, or undefined when it can: main, or a release tag (`v<version>`, an optional
- * prerelease) at the run's commit. A branch can carry a tag's name, and head_branch does not tell them apart.
+ * prerelease) that still points at the run's commit. A branch can carry a tag's name, and a tag can be named `main`;
+ * head_branch tells neither apart, so a tag named `main` refuses every run.
  */
 async function refRefusal(run, io) {
-  if (run.head_branch === "main") return undefined;
   const refusal = `a run on ${run.head_branch}, not main or a release tag`;
   if (!RECORDING_REF.test(run.head_branch ?? "")) return refusal;
-  const commit = await taggedCommit(run.head_branch, io);
-  return commit !== undefined && commit === run.head_sha ? undefined : refusal;
+  if ((await taggedCommit("main", io)) !== undefined) return "a run on main while a tag named main exists, so its ref cannot be told from the branch";
+  if (run.head_branch === "main") return undefined;
+  return (await taggedCommit(run.head_branch, io)) === run.head_sha ? undefined : `a run on ${run.head_branch}, which is not a release tag at the run's commit`;
+}
+
+/** The events of the runs that record a pass: release.yml's and release-packs.yml's, and journeys.yml run by hand. */
+const RECORDING_EVENTS = ["push", "workflow_dispatch"];
+
+/** Why `run` is not a successful run of the journeys' own workflows in this repository, or undefined when it is. */
+function workflowRefusal(run, io) {
+  if (run.head_repository?.full_name !== githubApi(io.env).repository) return `a run of ${run.head_repository?.full_name ?? "another repository"}'s code`;
+  if (!RECORDING_EVENTS.includes(run.event)) return `a ${run.event} run`;
+  if (!RECORDING_WORKFLOWS.includes(run.path)) return `a run of ${run.path}, which does not run the journeys`;
+  if (run.conclusion !== "success" && String(run.id) !== io.env.GITHUB_RUN_ID) return `a run that did not succeed (${run.conclusion ?? run.status})`;
+  return undefined;
 }
 
 /**
- * Why the workflow run `run` cannot have recorded a pass, or undefined when it can: a run of this repository (not a
- * fork's) of one of RECORDING_WORKFLOWS, on main or a release tag, that succeeded. The run checking is the exception: a
- * release run's promote job starts only after its own journeys passed, while the run itself still waits for approval.
+ * Why the workflow run `run` cannot have recorded a pass, or undefined when it can: a push or dispatch run of this
+ * repository's code, of one of RECORDING_WORKFLOWS, that succeeded, on main or a release tag, at a commit on main. The
+ * run checking is the exception to "succeeded": a release run's promote job starts only after its own journeys passed,
+ * while the run itself still waits for approval.
  */
 async function runRefusal(run, io) {
-  if (run.head_repository?.id !== run.repository?.id) return "a fork's run";
-  if (!RECORDING_WORKFLOWS.includes(run.path)) return `a run of ${run.path}, which does not run the journeys`;
-  if (run.conclusion !== "success" && String(run.id) !== io.env.GITHUB_RUN_ID) return `a run that did not succeed (${run.conclusion ?? run.status})`;
-  return refRefusal(run, io);
+  const refusal = workflowRefusal(run, io) ?? (await refRefusal(run, io));
+  if (refusal !== undefined) return refusal;
+  return (await onMain(run.head_sha, io)) ? undefined : `a run at ${run.head_sha}, which is not on main`;
 }
 
 /** The first of `artifacts` a run that may record a pass uploaded, and why each other one does not count. */
@@ -152,9 +183,7 @@ async function findPass(artifacts, io) {
       refusals.push(`run ${artifact.workflow_run?.id}: its record has expired`);
       continue;
     }
-    const run = await getJson(`actions/runs/${artifact.workflow_run?.id}`, io);
-    if (run.error !== undefined) return { error: run.error };
-    const refusal = await runRefusal(run.json, io);
+    const refusal = await runRefusal(await getJson(`actions/runs/${artifact.workflow_run?.id}`, io), io);
     if (refusal === undefined) return { pass: artifact, refusals };
     refusals.push(`run ${artifact.workflow_run?.id}: ${refusal}`);
   }
@@ -173,24 +202,81 @@ function noPassMessage(hash, set, core, refusals) {
   ].join("\n");
 }
 
+const REPOSITORY_ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+
+/**
+ * Each pack promotion in `promotions` (the packs' promote plan: `{ id, version, putBack }`) that moves `latest` to a
+ * version the set does not hold: a pass vouches only for what it tested. A put-back needs no pass.
+ */
+function untestedPromotions(promotions, set, root) {
+  const untested = [];
+  for (const { id, version, putBack } of promotions) {
+    if (putBack === true) continue;
+    const name = JSON.parse(readFileSync(join(root, "packs", id, "package.json"), "utf8")).name;
+    if (set.packs[name] !== version) untested.push(`${name} ${version}: the set holds ${set.packs[name] ?? "no version of it"}`);
+  }
+  return untested;
+}
+
+/** Answers `promote` read as the plan's JSON list, throwing a usage error on anything else. */
+function promotionsOption(promote) {
+  if (promote === undefined) return [];
+  try {
+    const promotions = JSON.parse(promote);
+    if (Array.isArray(promotions)) return promotions;
+  } catch {
+    // Reported below.
+  }
+  throw new UsageError("--promote takes the promote plan's JSON list");
+}
+
 async function checkCommand(argv, io) {
-  const core = required(options(argv, ["core"]), "core");
+  const found = options(argv, ["core", "promote"]);
+  const core = required(found, "core");
+  const promotions = promotionsOption(found.promote);
   const set = await resolveCandidateSet({ core }, io.view, io.root);
   const hash = candidateSetHash(set);
+  const untested = untestedPromotions(promotions, set, io.root ?? REPOSITORY_ROOT);
+  if (untested.length > 0) {
+    io.print([`::error::This promotion moves versions the candidate set npm holds now (${hash}) does not hold, so no journeys pass covers them:`, ...untested.map((line) => `  ${line}`), describeSet(set)].join("\n"));
+    return 1;
+  }
   const name = passArtifactName(hash);
-  const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, io);
-  const found = listed.error === undefined ? await findPass((listed.json.artifacts ?? []).filter((artifact) => artifact.name === name), io) : listed;
-  if (found.error !== undefined) {
-    io.print(`::error::Reading the journeys' pass records failed: ${found.error}`);
+  let pass;
+  try {
+    const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, io);
+    // Only the first 100 records are read; a pass beyond them fails closed, as a missing one.
+    pass = await findPass((listed.artifacts ?? []).filter((artifact) => artifact.name === name), io);
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    io.print(`::error::Reading the journeys' pass records failed: ${error.message}`);
     return 2;
   }
-  if (found.pass === undefined) {
-    io.print(noPassMessage(hash, set, core, found.refusals));
+  if (pass.pass === undefined) {
+    io.print(noPassMessage(hash, set, core, pass.refusals));
     return 1;
   }
   const server = io.env.GITHUB_SERVER_URL || "https://github.com";
-  const { repository } = githubApi(io.env);
-  io.print(`The release journeys passed on this candidate set (${hash}):\n${describeSet(set)}\nRecorded by ${server}/${repository}/actions/runs/${found.pass.workflow_run.id}`);
+  io.print(`The release journeys passed on this candidate set (${hash}):\n${describeSet(set)}\nRecorded by ${server}/${githubApi(io.env).repository}/actions/runs/${pass.pass.workflow_run.id}`);
+  return 0;
+}
+
+/** `ran --report <file>`: fails unless vitest's JSON report exists and says at least one test ran (passed or failed). */
+function ranCommand(argv, io) {
+  const report = resolvePath(io.cwd, required(options(argv, ["report"]), "report"));
+  let counts;
+  try {
+    const json = JSON.parse(readFileSync(report, "utf8"));
+    counts = { passed: json.numPassedTests ?? 0, failed: json.numFailedTests ?? 0, skipped: (json.numPendingTests ?? 0) + (json.numTodoTests ?? 0) };
+  } catch (error) {
+    io.print(`::error::The journeys wrote no readable report at ${report}: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+  if (counts.passed + counts.failed === 0) {
+    io.print(`::error::No journey ran (${counts.skipped} skipped): a job that runs nothing must not count as passed.`);
+    return 1;
+  }
+  io.print(`${counts.passed + counts.failed} journeys ran: ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped.`);
   return 0;
 }
 
@@ -295,11 +381,28 @@ function renderSummary(parts, runUrl) {
   ].join("\n");
 }
 
+/** A lane's part of the summary; a report it cannot read (a truncated file, say) is a row naming why, never a throw. */
+function summarizeLaneSafely(results, lane) {
+  try {
+    return summarizeLane(lane, readLane(results, lane));
+  } catch (error) {
+    const part = summarizeLane(lane, undefined);
+    part.unreported = [`| ${lane} | | | its results could not be read: ${cell(firstLine(error instanceof Error ? error.message : String(error)))} |`];
+    return part;
+  }
+}
+
+// The summary never fails its job: the recording run must conclude successfully for its pass to count, so a summary
+// that threw would block a promotion whose journeys passed. Anything it cannot read is named in the summary instead.
 function summaryCommand(argv, io) {
   const found = options(argv, ["results", "lanes", "run-url"]);
   const results = resolvePath(io.cwd, required(found, "results"));
   const lanes = required(found, "lanes").split(",").map((lane) => lane.trim()).filter((lane) => lane !== "");
-  io.print(renderSummary(lanes.map((lane) => summarizeLane(lane, readLane(results, lane))), found["run-url"]));
+  try {
+    io.print(renderSummary(lanes.map((lane) => summarizeLaneSafely(results, lane)), found["run-url"]));
+  } catch (error) {
+    io.print(`## Release journeys\n\nThe summary could not be written: ${error instanceof Error ? error.message : String(error)}. Each job's log and its \`journeys-results-*\` artifact hold the results.`);
+  }
   return 0;
 }
 
@@ -338,7 +441,7 @@ function redactCommand(argv, io) {
   return 0;
 }
 
-const COMMANDS = { resolve: resolveCommand, check: checkCommand, summary: summaryCommand, redact: redactCommand };
+const COMMANDS = { resolve: resolveCommand, check: checkCommand, summary: summaryCommand, redact: redactCommand, ran: ranCommand };
 
 /**
  * Runs `argv` (the command and its options) and answers the exit code. `io` stands in for npm (`view`), the GitHub API

@@ -152,16 +152,17 @@ describe("release.yml", () => {
     expect(journeys.environment).toBeUndefined();
   });
 
-  it("refuses, once approved and before moving anything, a promotion the journeys never passed on the set npm holds, though a put-back needs no pass", () => {
+  it("refuses, once approved and before moving anything, a promotion the journeys never passed on the set npm holds, though a put-back or a re-run of a finished one needs no pass", () => {
     const { promote } = jobs;
     const steps = promote.steps;
     const install = runs(steps, "npm ci --ignore-scripts");
-    const putBack = steps.findIndex((step) => step.id === "put-back");
+    const putBack = steps.findIndex((step) => step.id === "no-pass-needed");
     const check = runs(steps, "journeys-record.mjs check");
     expect(steps[check].run).toBe('node scripts/release/candidates/journeys-record.mjs check --core "$VERSION"');
-    expect(steps[check].if).toBe("steps.put-back.outputs.put-back != 'true'");
+    expect(steps[check].if).toBe("steps.no-pass-needed.outputs.no-pass-needed != 'true'");
     expect(steps[check].env.GH_TOKEN).toBe("${{ github.token }}");
-    expect(steps[putBack].run).toContain("compareVersions(process.env.VERSION, latest) < 0");
+    // Older than latest is a put-back; equal to it is a promotion that stopped part-way and is run again to finish.
+    expect(steps[putBack].run).toContain("compareVersions(process.env.VERSION, latest) <= 0");
     expect(install).toBeLessThan(putBack);
     expect(putBack).toBeLessThan(check);
     // The first check the job makes, ahead of every other refusal and every move.
@@ -229,7 +230,10 @@ describe("release-packs.yml", () => {
 
   it("runs the release journeys on core's next and the packs' next before a promotion, and on nothing for a put-back", () => {
     const { journeys, promote } = jobs;
-    const promoting = "contains(needs.promote-plan.outputs.promote, '\"hold\":false')";
+    // The plan's `journeys` output (promotionOutputs in packs.mjs) is false only when every promotion is a put-back;
+    // anything else, an empty value included, runs the journeys and the check.
+    const promoting = "needs.promote-plan.outputs.journeys != 'false'";
+    expect(jobs["promote-plan"].outputs.journeys).toBe("${{ steps.plan.outputs.journeys }}");
     expect(journeys.uses).toBe("./.github/workflows/journeys.yml");
     expect(journeys.needs).toBe("promote-plan");
     expect(journeys.if).toContain(promoting);
@@ -238,9 +242,11 @@ describe("release-packs.yml", () => {
     expect(journeys.secrets).toEqual({ AZURE_OPENAI_API_KEY: "${{ secrets.AZURE_OPENAI_API_KEY }}", CURSOR_API_KEY: "${{ secrets.CURSOR_API_KEY }}" });
     expect(journeys.environment).toBeUndefined();
     expect(promote.needs).toEqual(["promote-plan", "journeys"]);
-    expect(promote.if).toContain(`needs.journeys.result == 'success' || !${promoting}`);
+    expect(promote.if).toContain("needs.journeys.result == 'success' || needs.promote-plan.outputs.journeys == 'false'");
     const check = runs(promote.steps, "journeys-record.mjs check");
-    expect(promote.steps[check].run).toBe("node scripts/release/candidates/journeys-record.mjs check --core next");
+    // The plan goes to the check too, which refuses a promotion to a version the passing set does not hold.
+    expect(promote.steps[check].run).toBe('node scripts/release/candidates/journeys-record.mjs check --core next --promote "$PROMOTE"');
+    expect(promote.steps[check].env.PROMOTE).toBe("${{ needs.promote-plan.outputs.promote }}");
     expect(promote.steps[check].if).toBe(promoting);
     expect(check).toBeLessThan(runs(promote.steps, "packs-promote.mjs"));
     expect(promote.permissions.actions).toBe("read");
@@ -290,7 +296,7 @@ describe("journeys.yml", () => {
       expect(jobs[lane].needs).toBe("plan");
       expect(run.env.CORE).toBe("${{ needs.plan.outputs.core }}");
       expect(run.run).toMatch(/set -e(uo|o) pipefail/u);
-      expect(run.run).toContain('test -s "$RESULTS/results.json"');
+      expect(run.run).toContain('node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"');
       expect(steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@")).with.ref).toBe("${{ needs.plan.outputs.commit }}");
     }
   });

@@ -5,7 +5,8 @@
 // `latest` (put back on purpose). Run by hand with no pack id, every published pack whose package.json version is
 // released (its `<name>@<version>` tag exists) and is not `latest` yet, less any held. With an id, that pack alone, at
 // the version given or else its package.json one; naming an older version holds the pack there. Writes `promote` (a
-// JSON list for packs-promote.mjs) to $GITHUB_OUTPUT and a table to $GITHUB_STEP_SUMMARY when they are set, so the run
+// JSON list for packs-promote.mjs) and `journeys` (whether the release journeys must pass first: unless every promotion
+// puts a pack back below its `latest`) to $GITHUB_OUTPUT and a table to $GITHUB_STEP_SUMMARY when they are set, so the run
 // shows what the promote job will move before anyone approves it. Whether the core on `latest` loads each pack, and
 // whether a newer version reached `latest` meanwhile, the promote job checks once approved (promotePacks).
 //
@@ -19,7 +20,7 @@
 //   repository)
 import { appendFileSync } from "node:fs";
 import { readDistTags } from "./dist-tags.mjs";
-import { HOLD_TAG, planPromotions, promotionRequest, publishedPacks, releasedRequest, releaseTag, releaseTags } from "./packs.mjs";
+import { HOLD_TAG, planPromotions, promotionOutputs, promotionRequest, publishedPacks, releasedRequest, releaseTag, releaseTags } from "./packs.mjs";
 
 // The workflow passes every input, empty when not given: read them by position.
 const [id, version] = process.argv.slice(2, 4).map((argument) => (argument === "" ? undefined : argument));
@@ -54,6 +55,6 @@ if (process.env.GITHUB_STEP_SUMMARY !== undefined) {
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join("\n")}\n`);
 }
 // A sweep's pack is checked for a hold again once approved: someone can put it back while the promotion waits.
-const promotions = plan.promote.map(({ id: packId, version: packVersion, hold }) => ({ id: packId, version: packVersion, hold, sweep: !request.named }));
-if (process.env.GITHUB_OUTPUT !== undefined) appendFileSync(process.env.GITHUB_OUTPUT, `promote=${promotions.length === 0 ? "" : JSON.stringify(promotions)}\n`);
+const promotions = plan.promote.map(({ id: packId, version: packVersion, hold, putBack }) => ({ id: packId, version: packVersion, hold, putBack, sweep: !request.named }));
+if (process.env.GITHUB_OUTPUT !== undefined) appendFileSync(process.env.GITHUB_OUTPUT, promotionOutputs(promotions));
 if (plan.unreadable.length > 0 || (request.named && plan.unreleased.length > 0)) process.exitCode = 1;

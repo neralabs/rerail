@@ -1099,8 +1099,9 @@ packing as a dry run.
 The first job lists in the run summary what will move. The release journeys then run on the candidate set: core's
 `next` and each published pack's `next` ([release.md](release.md#before-promoting)). After a reviewer approves the
 `release` environment, the promote job refuses unless the journeys passed on the set npm holds then, points `latest`
-at each version, and the **Promoted GitHub Releases** job makes each one's Release a full release. A put-back runs no
-journeys and needs no pass.
+at each version, and the **Promoted GitHub Releases** job makes each one's Release a full release. The passing set
+must hold each version the job moves. A put-back to a version older than the pack's `latest` runs no journeys and needs
+no pass; a named version newer than `latest` is a promotion, and needs both.
 
 - A release's own promotion (the `released` input, set by its **Start the promotion to latest** job) moves exactly the
   versions that release published, less any held. Its run is in a concurrency group of its own, so waiting for
