@@ -1502,12 +1502,26 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         let apart: Vec<&str> = both.iter().copied().filter(|r| !shared.contains(*r)).collect();
         format!("{name}: {} shared ({}); {} derived by both, not shared ({})", shared.len(), shared.iter().map(String::as_str).collect::<Vec<_>>().join(", "), apart.len(), apart.join(", "))
     });
-    // Each relation the stage holds for the programs after it, read whole by the stage's preparation
-    // (`preparation::simplify::STAGE_KEEPS`): its rows then hold every column a reader's own preparation keeps, and each
-    // reader takes its columns of them (decision 0734). Before, the stage narrowed `import_alias` to the columns its own
-    // rules read, the program read one more, and its run refused the stage's rows; kept to the columns the program's
-    // rules read, `csa_owner`'s class column, which every reader writes `_`, went, while the program's preparation kept it.
-    let keeps: Vec<String> = shared.iter().filter(|r| left.columns_of(r).is_some()).cloned().collect();
+    // The columns of each relation the stage holds for the program that the program's preparation keeps, which the
+    // stage's keeps too though no rule of the stage reads them (`preparation::simplify::STAGE_KEEPS`): the stage's rows
+    // then hold the program's, and its run takes its columns of them (decision 0734). Read as that preparation reads
+    // them (`simplify::rules_read`): whole where an aggregate other than an existence count reads the relation
+    // (CONN300's count of `csa_owner`, whose class column every reader writes `_`), else the columns its atoms name. An
+    // output is read whole. Before, the stage narrowed `import_alias` to the columns its own rules read, the program
+    // read one more, and its run refused the stage's rows, so it would derive them again.
+    let read = crate::code_rule_dsl::logic::plan::corpus::preparation::simplify::rules_read(&left);
+    let keeps: Vec<String> = shared
+        .iter()
+        .filter_map(|r| {
+            let cols = left.columns_of(r)?;
+            match read.get(r.as_str()) {
+                _ if outputs.contains(r.as_str()) => Some(r.clone()),
+                Some(None) => Some(r.clone()),
+                Some(Some(at)) if !at.is_empty() => Some(format!("{r} {}", at.iter().filter_map(|&c| cols.get(c).map(|(n, _)| n.as_str())).collect::<Vec<_>>().join(" "))),
+                _ => None,
+            }
+        })
+        .collect();
     let stage = match stage {
         Some(st) if !keeps.is_empty() => {
             let mut b = Builder::on(&st);

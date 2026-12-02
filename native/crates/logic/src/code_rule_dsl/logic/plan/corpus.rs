@@ -5374,30 +5374,42 @@ fn run_observed_within(
     let guests_unseen = std::sync::atomic::AtomicUsize::new(0);
     let programs_counted = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     let values_admitted = std::sync::atomic::AtomicUsize::new(0);
-    // A stage's held relations a guest's rows reach (`guest_rows`), in an entry the run keeps or a hit's: not held for
-    // the program, at the run's end.
-    let guest_rels: parking_lot::Mutex<BTreeSet<String>> = parking_lot::Mutex::new(BTreeSet::new());
-    // The relations of `e`, document `d`'s entry, a guest's rows reach, noted for the run's end.
-    let note_guests = |e: &memo::Entry, d: i64| -> Vec<String> {
-        let Some(sh) = &stage_shared else { return Vec::new() };
-        let held: Vec<String> = sh.inner.lock().held.keys().cloned().collect();
-        let found: Vec<String> = held
-            .into_iter()
-            .filter(|rel| {
-                let Some(at) = split.locations.get(rel).and_then(|l| l.first().copied()) else { return false };
-                let nodes: Vec<usize> = pf.types(rel).iter().enumerate().filter(|(_, t)| **t == "node").map(|(c, _)| c).collect();
-                guest_rows(e, rel, d, at, &nodes)
-            })
-            .collect();
-        guest_rels.lock().extend(found.iter().cloned());
-        found
+    // A stage's held relations a guest's rows may reach, made once, the held set being fixed before the chunks: each
+    // one with a node column (a guest's rows name its nodes), its location, its node columns, its words in an entry's
+    // note (`memo::GUESTS`), and whether an entry the run keeps or a hit's found its rows reaching a guest. Those found
+    // are not held for the program, at the run's end.
+    struct GuestRel {
+        name: String,
+        at: usize,
+        nodes: Vec<usize>,
+        words: [i64; 2],
+        found: std::sync::atomic::AtomicBool,
+    }
+    let guest_table: Vec<GuestRel> = stage_shared.as_ref().map_or_else(Vec::new, |sh| {
+        sh.inner.lock().held.keys().filter_map(|rel| {
+            let at = split.locations.get(rel).and_then(|l| l.first().copied())?;
+            let nodes: Vec<usize> = pf.types(rel).iter().enumerate().filter(|(_, t)| **t == "node").map(|(c, _)| c).collect();
+            (!nodes.is_empty()).then(|| GuestRel { name: rel.clone(), at, nodes, words: memo::guest_words(rel), found: Default::default() })
+        }).collect()
+    });
+    let guest_by_words: HashMap<[i64; 2], &GuestRel> = guest_table.iter().map(|g| (g.words, g)).collect();
+    // The words of the relations of `e`, document `d`'s entry, a guest's rows reach, each noted for the run's end.
+    let note_guests = |e: &memo::Entry, d: i64| -> Vector<i64> {
+        let mut words = Vector::new();
+        for g in guest_table.iter().filter(|g| guest_rows(e, &g.name, d, g.at, &g.nodes)) {
+            g.found.store(true, std::sync::atomic::Ordering::Relaxed);
+            words.extend(g.words);
+        }
+        words
     };
     // A hit's: those its entry noted when it was made (`memo::GUESTS`), its other rows not decoded here.
     let note_hit_guests = |e: &memo::Entry| {
-        let (Some(sh), Some((_, words))) = (&stage_shared, e.rows.get(memo::GUESTS)) else { return };
-        let words: BTreeSet<[i64; 2]> = words.as_chunks::<2>().0.iter().map(|w| [w[0], w[1]]).collect();
-        let held: Vec<String> = sh.inner.lock().held.keys().cloned().collect();
-        guest_rels.lock().extend(held.into_iter().filter(|rel| words.contains(&memo::guest_words(rel))));
+        let Some((_, words)) = e.rows.get(memo::GUESTS) else { return };
+        for w in words.as_chunks::<2>().0 {
+            if let Some(g) = guest_by_words.get(w) {
+                g.found.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     };
     // The strings asked as tape values, by grammar (decision 0597 rule 8's measure): values made (one per text in a
     // chunk), places added to a value made before in the chunk, and the texts' digests over the run. A text made in
@@ -7574,8 +7586,7 @@ fn run_observed_within(
                 let Some(id) = source_id else { continue };
                 let ids = ids_for(path, &entry);
                 if !guests.is_empty() {
-                    let words: Vector<i64> = guests.iter().flat_map(|r| memo::guest_words(r)).collect();
-                    entry.rows.insert(memo::GUESTS.to_owned(), (2, words));
+                    entry.rows.insert(memo::GUESTS.to_owned(), (2, guests));
                 }
                 memo::cover(&mut entry, ids.values());
                 let stands = standing(d, &entry);
@@ -11370,8 +11381,8 @@ fn run_observed_within(
     // made a guest: every node relation of a stage that did was dropped (150 of the data layer's first stage's 184,
     // which its run computed whole for the program all the same), where `ann_word_at` alone holds a guest's rows.
     if let Some(sh) = &stage_shared {
-        let guests = guest_rels.lock();
-        sh.inner.lock().held.retain(|r, _| !guests.contains(r));
+        let guests: BTreeSet<&str> = guest_table.iter().filter(|g| g.found.load(std::sync::atomic::Ordering::Relaxed)).map(|g| g.name.as_str()).collect();
+        sh.inner.lock().held.retain(|r, _| !guests.contains(r.as_str()));
     }
     let corpus_docs = {
         let (made, documents) = corpus_batch.as_ref().map_or((0, 0), |b| b.documents_made());

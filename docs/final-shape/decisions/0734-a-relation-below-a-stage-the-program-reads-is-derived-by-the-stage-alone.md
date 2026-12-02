@@ -40,13 +40,13 @@ The stage's run holds a listed relation (`calls::SharedInner::held`) where all o
   projection makes, so a relation with such a column is not held.
 
 The program's run takes a held relation that its own split puts per file, with its columns among the stage's:
-each reader takes its own columns of the stage's rows (`corpus::projection_of`). A relation the stage holds for the
-programs after it is read whole by the stage's preparation (`STAGE_KEEPS`), so "columns no reader reads" (0098) drops
-none of its columns there. Kept instead to the columns the program's rules name, the stage dropped `csa_owner`'s class
-column, which every reader writes `_`, while the program's preparation kept it (CONN300 reads the relation inside a
-count, which keeps it whole). The program then refused the stage's rows and derived `p9_csa_owner` again. What another
-program's preparation keeps is not guessed. Every held relation is the reader's to take: the run's assert (below)
-exempts none.
+each reader takes its own columns of the stage's rows (`corpus::projection_of`). The stage's preparation keeps, of a
+relation it holds for the program, the columns the program's preparation keeps (`STAGE_KEEPS`), read from the
+program's rules as "columns no reader reads" (0098) reads them (`simplify::rules_read`): the whole relation where an
+aggregate other than an existence count reads it, else the columns its atoms name. Kept to the columns the program's
+atoms name alone, the stage dropped `csa_owner`'s class column, which every reader writes `_`, while the program's
+preparation kept it (CONN300 reads the relation inside a count). The program then refused the stage's rows and derived
+`p9_csa_owner` again. Every held relation is the reader's to take: the run's assert (below) exempts none.
 
 ### 2. When the program takes them
 
@@ -103,10 +103,14 @@ made. With nothing taken, the program's matchers are left as they were.
     487.56 G and 440.50 G against 485.52 G (−9.3%); the program takes 85 relations from it, against 20 before. That
     commit's message says "three things" and lists four: `cpl_runtime_hash` cross-file again, a later stage reading a
     taken relation by its bound source, the guest rule by rows, and the `p9_csa_owner` exemption (since removed);
-  - the hits' guest notes (50086e3df1): 450.35 G against 452.20 G;
-  - held relations read whole by the stage (825906a823): 443.25 G against 443.52 G. Unlike `BY_NAME` (refused below),
-    this keeps only the columns, not the relation's rules apart. The dead-code program on `all` has not been measured
-    with it.
+  - the hits' guest notes (50086e3df1): 450.35 G against 452.20 G. Each run builds one table of the stage's held
+    relations with a node column (location, node columns, note words) and a map from a note's words to them, not a
+    copy of the held names and their hashes per entry;
+  - held relations read whole by the stage (825906a823): 443.25 G against 443.52 G. It widened 3 relations, 364
+    values of the 5.9 M the stage's entries hold (`rr_h_agg_…`, `type_param_rr_dk`, `pt_rpvar_rr_dk`);
+  - the columns the program's preparation keeps, as above, in place of every column: 441.63 G against 440.45 G, the
+    3 relations back to their width, the entries' 5.9 M values otherwise the same. Peak RSS in three pairs moved by
+    less than the pairs' noise (1720 against 1660 MB, 2054 against 2024, and swapped, 1695 against 1709).
 - `python_names_through_the_phase_are_the_cross_file_rules_answers`: the program's names, the stage's relations
   taken, are the cross-file rules' answers. It caught a narrowed relation taken as the program's, before each reader
   took its own columns (§1).
