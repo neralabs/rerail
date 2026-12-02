@@ -459,6 +459,13 @@ impl State {
     #[inline(always)]
     unsafe fn line_ends17(&mut self, i: u32, end: u32) -> R {
         let ends = self.line_of17(end).wrapping_sub(self.vars().prev_line);
+        // SAFETY: the caller's.
+        unsafe { self.line_ends_at17(i, ends) }
+    }
+
+    /// Node `i`'s lines from its last node's start to its end, `ends`, in its line group (its mark, where escaped).
+    #[inline(always)]
+    unsafe fn line_ends_at17(&mut self, i: u32, ends: u32) -> R {
         let (lg, lk) = self.line_group(i);
         let at = lg + LINE_ENDS + lk / 4;
         let shift = 2 * (lk % 4);
@@ -482,11 +489,287 @@ impl State {
         self.fail(fail::BOUNDS, i0 + j as u32)
     }
 
-    /// A run of nodes given at once (`Run17`, the host's window): each node's bytes `open17`, `end17` and `close17`
-    /// write node by node, with the run's bounds and rooms checked once, each group, line group, mask word and
-    /// presence block it begins made once, and no call a node. A node of a known subtree is closed in the run where its
-    /// subtree ends (its frame holds where, at 8, and its end, at 12); one of size 0 stays open (`close17`).
+    /// What a run of `n` nodes from `i0` needs before its bytes (`run17`'s): every part's room for its nodes' opens and
+    /// closes, the variables made at the first node, and the groups, mask words, line groups and presence blocks it
+    /// begins, each made once.
+    fn begin_run(&mut self, i0: u32, n: u32) -> R {
+        let lines = self.holds_lines();
+        let blocks = self.flags & 1 != 0;
+        let words = 8 * (u64::from(self.kw) + u64::from(self.fw));
+        let last = i0 + n - 1;
+        let gn = self.gn();
+        self.room(part::OPEN, (u64::from(self.open_len) + u64::from(n) + 1) * OPEN)?;
+        self.room(part::OUT, (HEAD + (last / gn + 1) as usize * LINE) as u64)?;
+        self.room(part::CODES17, u64::from(last) + 1)?;
+        if lines {
+            self.room(part::LINES17, u64::from(last / LINE_GROUP + 1) * LINE as u64)?;
+        }
+        self.room(part::MASKS17, u64::from(last / 64 + 1) * MASK_WORDS)?;
+        self.room(part::KEPT17, self.len(part::KEPT17) + u64::from(n) * KEPT_NODE)?;
+        self.room(part::PRESENCE, words * if blocks { u64::from(2 + last / super::Z) } else { 1 })?;
+        self.room(part::ERRORS, self.len(part::ERRORS) + 4 * u64::from(n))?;
+        // SAFETY: each part's room, checked above.
+        unsafe {
+            if i0 == 0 {
+                let next_line = self.next_of(0);
+                *self.vars() = Vars17 { next_line, ..Vars17::default() };
+            }
+            for g in i0.div_ceil(gn)..=last / gn {
+                zero(self.part(part::OUT) + HEAD + g as usize * LINE, LINE as u64);
+            }
+            for w in i0.div_ceil(64)..=last / 64 {
+                zero(self.mask_word(0, 64 * w), MASK_WORDS);
+            }
+            if lines {
+                for g in i0.div_ceil(LINE_GROUP)..=last / LINE_GROUP {
+                    zero(self.part(part::LINES17) + g as usize * LINE, LINE as u64);
+                }
+            }
+            if blocks {
+                for b in i0.div_ceil(super::Z)..=last / super::Z {
+                    zero(self.part(part::PRESENCE) + words as usize * (1 + b as usize), words);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A run of nodes given at once (`Run17`, the host's window), top-down: the bytes `open17`, `end17` and `close17`
+    /// write node by node, from the run's columns. Its subtrees' sizes nest, so no stack of open nodes is kept:
+    ///
+    /// 1. each node's parent and place from the chains of its sizes (a node's children are `p + 1`, then each next one
+    ///    past the last one's subtree), every node reached once, as a child;
+    /// 2. each node's bytes in order: its code, start or gap, step and place (a wide family's, the group's earlier
+    ///    node's), and a closed node's size and length at once, with its line and its presence bits;
+    /// 3. each closed node's end's lines, from its last node's line;
+    /// 4. the run's nodes open after it (size 0, each the next one's ancestor) given frames, for their closes
+    ///    (`close17`), with the named children they have.
+    ///
+    /// Sizes that do not nest (a subtree past its parent's, an open node in a closed one) are written node by node
+    /// (`run17_nodes`), as before.
     pub(super) unsafe fn run17(&mut self, r: &Run17) -> R {
+        let (i0, n) = (self.n, r.n);
+        if n == 0 {
+            return Ok(());
+        }
+        // SAFETY: the caller's: `n` of each.
+        let (numbers, starts, sizes, ends) = unsafe {
+            (
+                std::slice::from_raw_parts(r.numbers, n as usize),
+                std::slice::from_raw_parts(r.starts, n as usize),
+                std::slice::from_raw_parts(r.sizes, n as usize),
+                std::slice::from_raw_parts(r.ends, n as usize),
+            )
+        };
+        if i0.checked_add(n).is_none_or(|m| m >= MAX_NODES17) {
+            return self.fail(fail::BOUNDS, i0);
+        }
+        if !run_in_bounds(starts, sizes, ends, self.prev_start, self.source_len) {
+            return self.run_bounds(starts, sizes, ends, i0);
+        }
+        let open_len = self.open_len;
+        if i0 != 0 && open_len == 0 {
+            return self.fail(fail::OUTSIDE, i0);
+        }
+        let (places, lines) = (self.holds_places(), self.holds_lines());
+        let nn = n as usize;
+        // 1. Parents and places. The outer node: the innermost open before the run (none at the document's first).
+        let mut cols = RUN_COLUMNS.take();
+        cols.clear();
+        cols.reserve(3 * nn);
+        // SAFETY: room for `3n`; pass 1 writes every node's parent and place (each node is its parent's child, or the
+        // outer one's), pass 2 every node's line before they are read; a `u32` is any bits.
+        unsafe { cols.set_len(3 * nn) };
+        let (parent_of, rest) = cols.split_at_mut(nn);
+        let (place_of, line_of) = rest.split_at_mut(nn);
+        let (named_at, named_len) = (self.part(part::NAMED17), self.len(part::NAMED17));
+        // SAFETY: the named codes' words, `named_len` bytes of them.
+        let named = |number: u32| places && 8 * u64::from(number / 64) < named_len && unsafe { ld64(named_at + 8 * (number / 64) as usize) } >> (number % 64) & 1 != 0;
+        let outer = (open_len > 0).then(|| self.part(part::OPEN) + (open_len as usize - 1) * OPEN as usize);
+        // SAFETY: the innermost open frame.
+        let (outer_node, mut outer_count) = outer.map_or((NONE, 0), |t| unsafe { (ld32(t), ld32(t + 4)) });
+        // The nodes open after the run (size 0), outermost first, each with its named children.
+        let mut open_after = OPEN_AFTER.take();
+        open_after.clear();
+        let mut nests = true;
+        {
+            // The run's own top nodes: the outer node's children (or, at the document's first, the roots).
+            let mut c = 0usize;
+            while c < nn {
+                parent_of[c] = outer_node;
+                place_of[c] = if outer.is_some() { outer_count } else { 0 };
+                if outer.is_some() {
+                    outer_count += u32::from(named(numbers[c]));
+                }
+                if sizes[c] == 0 {
+                    break;
+                }
+                c += sizes[c] as usize;
+            }
+            for p in 0..nn {
+                let size = sizes[p] as usize;
+                if size == 1 {
+                    continue;
+                }
+                // A closed node's children end where its subtree does; an open one's at the run's end, or at its open
+                // child (whose subtree the rest is).
+                let limit = if size == 0 { nn } else { p + size };
+                let (mut c, mut count) = (p + 1, 0u32);
+                while c < limit {
+                    parent_of[c] = i0 + p as u32;
+                    place_of[c] = count;
+                    count += u32::from(named(numbers[c]));
+                    if sizes[c] == 0 {
+                        // An open node in a closed one: no nesting.
+                        nests &= size == 0;
+                        c = limit;
+                        break;
+                    }
+                    c += sizes[c] as usize;
+                }
+                nests &= c == limit;
+                if size == 0 {
+                    open_after.push((p as u32, count));
+                }
+            }
+        }
+        if !nests {
+            RUN_COLUMNS.set(cols);
+            OPEN_AFTER.set(open_after);
+            // SAFETY: the caller's.
+            return unsafe { self.run17_nodes(r) };
+        }
+        self.begin_run(i0, n)?;
+        let gn = self.gn();
+        // SAFETY: each part's room, checked (`begin_run`); the frames, the state's.
+        unsafe {
+            let codes = self.part(part::CODES17);
+            let (cut, per) = (self.cut, self.per);
+            let (mut g, mut k) = self.group(i0);
+            let (steps_f, places_f, gaps_f) = (field_at(STEPS, gn), field_at(PLACES, gn), field_at(GAPS, gn));
+            let (sizes_f, lengths_f) = (field_at(SIZES, gn), field_at(LENGTHS, gn));
+            let mut prev = self.prev_start as u32;
+            // 2. Each node's bytes, in order.
+            for j in 0..nn {
+                let i = i0 + j as u32;
+                let (number, start, size) = (numbers[j], starts[j], sizes[j]);
+                if k == 0 {
+                    self.vars().family_direct = 0;
+                }
+                if number < cut {
+                    st8(codes + i as usize, number);
+                } else {
+                    let byte = cut + (number - cut) / per;
+                    if byte > 0xff {
+                        return self.fail(fail::NUMBER, i);
+                    }
+                    self.escape(SIDE_CODES, i, (number - cut) % per)?;
+                    st8(codes + i as usize, byte);
+                }
+                if k == 0 {
+                    st32(g + START, start);
+                } else {
+                    self.put_new(SIDE_GAPS, g + gaps_f + k, i, start.wrapping_sub(prev), ESCAPE)?;
+                }
+                let (parent, place) = (parent_of[j], place_of[j]);
+                let step = if parent == NONE { 0 } else { i - parent };
+                let v = self.vars();
+                let same = if parent != NONE && (step >= u32::from(STEP_SAME) || (places && place >= u32::from(STEP_SAME))) {
+                    use rerail_simd::prelude::*;
+                    let parents = u32x16::from_array(v.family_parent).simd_eq(u32x16::splat(parent)).to_bitmask() as u32;
+                    let m = parents & v.family_direct & ((1u32 << k) - 1);
+                    (m != 0).then(|| m.trailing_zeros() as usize).filter(|&q| place - v.family_place[q] < u32::from(ESCAPE - STEP_SAME))
+                } else {
+                    None
+                };
+                match same {
+                    Some(q) => {
+                        st8(g + steps_f + k, u32::from(STEP_SAME) - 1 + (k - q) as u32);
+                        if places {
+                            st8(g + places_f + k, u32::from(STEP_SAME) + place - v.family_place[q]);
+                        }
+                        v.family_direct &= !(1 << k);
+                    }
+                    None => {
+                        self.put_new(SIDE_STEPS, g + steps_f + k, i, step, STEP_SAME)?;
+                        if places {
+                            self.put_new(SIDE_PLACES, g + places_f + k, i, place, STEP_SAME)?;
+                        }
+                        self.vars().family_direct |= 1 << k;
+                    }
+                }
+                let v = self.vars();
+                v.family_parent[k] = parent;
+                v.family_place[k] = place;
+                if lines {
+                    let line = self.advance17(start);
+                    let (lg, lk) = self.line_group(i);
+                    if lk == 0 {
+                        st32(lg, line);
+                    } else {
+                        let step = line.wrapping_sub(self.vars().prev_line);
+                        self.put_new(SIDE_LINES, lg + LINE_STEPS + lk, i, step, ESCAPE)?;
+                    }
+                    self.vars().prev_line = line;
+                    line_of[j] = line;
+                }
+                self.present17(i, number)?;
+                // A closed node's size and length (`end17`'s), known at its open: its bounds the run's, checked.
+                if size != 0 {
+                    self.put_new(SIDE_SIZES, g + sizes_f + k, i, size, ESCAPE)?;
+                    self.put_new(SIDE_LENGTHS, g + lengths_f + k, i, ends[j] - start, ESCAPE)?;
+                }
+                prev = start;
+                k += 1;
+                if k == gn as usize {
+                    (g, k) = (g + LINE, 0);
+                }
+            }
+            self.prev_start = u64::from(prev);
+            self.n = i0 + n;
+            // 3. Each closed node's end's lines past its last node's start's: from that node's line, forward.
+            if lines {
+                for j in 0..nn {
+                    let size = sizes[j] as usize;
+                    if size == 0 {
+                        continue;
+                    }
+                    let from = line_of[j + size - 1];
+                    let mut l = from;
+                    while ends[j] >= self.next_of(l) {
+                        l += 1;
+                    }
+                    self.line_ends_at17(i0 + j as u32, l - from)?;
+                }
+            }
+            // 4. The run's nodes open after it: their frames, outermost first; the outer node's named children.
+            if let Some(t) = outer {
+                st32(t + 4, outer_count);
+            }
+            let opens = self.part(part::OPEN);
+            let mut len = open_len as usize;
+            for &(p, count) in open_after.iter() {
+                let t = opens + len * OPEN as usize;
+                st32(t, i0 + p);
+                st32(t + 4, count);
+                st32(t + 8, NONE);
+                st64(t + 16, u64::from(starts[p as usize]));
+                len += 1;
+            }
+            self.open_len = len as u32;
+        }
+        RUN_COLUMNS.set(cols);
+        OPEN_AFTER.set(open_after);
+        Ok(())
+    }
+
+    /// A run of nodes given at once (`Run17`), node by node: each node's bytes `open17`, `end17` and `close17` write,
+    /// with the run's bounds and rooms checked once, each group, line group, mask word and presence block it begins
+    /// made once, and no call a node. A node of a known subtree is closed in the run where its subtree ends (its frame
+    /// holds where, at 8, and its end, at 12); one of size 0 stays open (`close17`). `run17`'s where sizes do not nest.
+    #[cold]
+    #[inline(never)]
+    unsafe fn run17_nodes(&mut self, r: &Run17) -> R {
         let (i0, n) = (self.n, r.n);
         if n == 0 {
             return Ok(());
@@ -511,44 +794,10 @@ impl State {
             return self.fail(fail::OUTSIDE, i0);
         }
         let (places, lines) = (self.holds_places(), self.holds_lines());
-        let blocks = self.flags & 1 != 0;
-        let words = 8 * (u64::from(self.kw) + u64::from(self.fw));
-        let last = i0 + n - 1;
+        self.begin_run(i0, n)?;
         let gn = self.gn();
-        // The rooms every node's open, and its close, can need.
-        self.room(part::OPEN, (u64::from(self.open_len) + u64::from(n) + 1) * OPEN)?;
-        self.room(part::OUT, (HEAD + (last / gn + 1) as usize * LINE) as u64)?;
-        self.room(part::CODES17, u64::from(last) + 1)?;
-        if lines {
-            self.room(part::LINES17, u64::from(last / LINE_GROUP + 1) * LINE as u64)?;
-        }
-        self.room(part::MASKS17, u64::from(last / 64 + 1) * MASK_WORDS)?;
-        self.room(part::KEPT17, self.len(part::KEPT17) + u64::from(n) * KEPT_NODE)?;
-        self.room(part::PRESENCE, words * if blocks { u64::from(2 + last / super::Z) } else { 1 })?;
-        self.room(part::ERRORS, self.len(part::ERRORS) + 4 * u64::from(n))?;
-        // SAFETY: each part's room, checked above; the open frames, the state's.
+        // SAFETY: each part's room, checked (`begin_run`); the open frames, the state's.
         unsafe {
-            if i0 == 0 {
-                let next_line = self.next_of(0);
-                *self.vars() = Vars17 { next_line, ..Vars17::default() };
-            }
-            // What the run begins: its groups, mask words, line groups and presence blocks, each made once.
-            for g in i0.div_ceil(gn)..=last / gn {
-                zero(self.part(part::OUT) + HEAD + g as usize * LINE, LINE as u64);
-            }
-            for w in i0.div_ceil(64)..=last / 64 {
-                zero(self.mask_word(0, 64 * w), MASK_WORDS);
-            }
-            if lines {
-                for g in i0.div_ceil(LINE_GROUP)..=last / LINE_GROUP {
-                    zero(self.part(part::LINES17) + g as usize * LINE, LINE as u64);
-                }
-            }
-            if blocks {
-                for b in i0.div_ceil(super::Z)..=last / super::Z {
-                    zero(self.part(part::PRESENCE) + words as usize * (1 + b as usize), words);
-                }
-            }
             let (opens, codes) = (self.part(part::OPEN), self.part(part::CODES17));
             let (cut, per) = (self.cut, self.per);
             let (mut g, mut k) = self.group(i0);
@@ -1010,6 +1259,13 @@ impl State {
             }
         }
     }
+}
+
+thread_local! {
+    /// `State::run17`'s columns of its nodes' parents, places and lines, their room kept from run to run.
+    static RUN_COLUMNS: std::cell::Cell<Vec<u32>> = const { std::cell::Cell::new(Vec::new()) };
+    /// `State::run17`'s nodes open after its run, each with its named children.
+    static OPEN_AFTER: std::cell::Cell<Vec<(u32, u32)>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 /// Whether a run's nodes are in bounds (`State::run17`'s check), eight at once: each start from the last one's on (the
