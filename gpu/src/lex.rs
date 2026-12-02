@@ -90,7 +90,9 @@ impl Options {
     /// `RERAIL_T1_RESIDENT` (the threads resident on a core), `RERAIL_T1_SMEM_SPILL` (CUDA's spills into shared
     /// memory), `RERAIL_T1_UNI` (WRITE_G's uniform words: 0 registers, 1 the group's block, 2 packed across the
     /// lanes), `RERAIL_T1_RC` (those recomputed), `RERAIL_T1_WG_WRITE=0` (its stores off), `RERAIL_T1_BALLOT` (the
-    /// classes a byte a lane, by ballots), `RERAIL_T1_STAGE=0` (its stores each lane's in place).
+    /// classes a byte a lane, by ballots), `RERAIL_T1_STAGE=0` (its stores each lane's in place); and tier 2's
+    /// `RERAIL_P2D_KW` and `RERAIL_P2D_ROOM` (Part 2b's deferred cells' words of children's bits, and words used: fewer
+    /// walks runs again, the tests' way to reach the re-walk).
     pub fn from_env() -> Options {
         let var = |v: &str| std::env::var(v).ok();
         let num = |v: &str| var(v).and_then(|x| x.parse().ok());
@@ -106,7 +108,7 @@ impl Options {
             _ => "write",
         };
         o.by_type = var("RERAIL_T2_BY_TYPE").is_none_or(|v| v != "0");
-        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE"), ("RERAIL_P1_PROBE", "UKL_P1_PROBE")] {
+        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE"), ("RERAIL_P1_PROBE", "UKL_P1_PROBE"), ("RERAIL_P2D_KW", "UKL_P2D_KW"), ("RERAIL_P2D_ROOM", "UKL_P2D_ROOM")] {
             if let Some(v) = var(env) {
                 o.defines.push((define, v));
             }
@@ -133,6 +135,11 @@ pub struct Lexer {
 pub const PART2_PHASES: u32 = 3;
 /// Part 2b's rare tokens' phase (`UKL_P2_PH_RARE`), launched after its rows in phase 0.
 const PART2_RARE: u32 = 3;
+/// Part 2b's fix-up (`UKL_P2_PH_FIX`), a thread a run, after the walk in phase 0.
+const PART2_FIX: u32 = 4;
+/// The re-walk's SIMD groups at most (the groups the fix-up lists, `ukl_p2_groups`): more than a GPU holds of the
+/// walk's kernel at once (the GB10 768: 16 an SM, 48 SMs), so a file with many runs over walks them all at once.
+const REWALK_GROUPS: usize = 4096;
 
 impl Lexer {
     /// Part 2b and 2c (`<ukl/part2_run.h>`) of `lex`, its Part 1 run: its rows written into the writer's region `wt`
@@ -155,9 +162,15 @@ impl Lexer {
         // `lex`'s tier 1 row alone, as a batch of one.
         let file = kept.get("Part 2's file", 24);
         words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
-        // Part 2b a thread a run, a SIMD group's cells gathered and stored together (`<ukl/part2_walk.h>`: Part 2a's walk
-        // again, writing), then its rare tokens a thread
-        // an entry kept (`UKL_P2_PH_RARE`); Part 2c a thread a block, then a thread an entry.
+        // The SIMD groups the fix-up lists to be walked again (`UKL_P2_REDO_LIST`): their count, then each one. The
+        // re-walk a launch of at most `REWALK_GROUPS`, each taking every so many of those listed.
+        let redo = kept.get("Part 2b's groups walked again", 4 * (1 + lex.rchunks));
+        if phase == 0 {
+            words_of(&redo, 1)[0] = 0;
+        }
+        // Part 2b a SIMD group 32 runs, its cells gathered and stored together (`<ukl/part2_walk.h>`), then its fix-up a
+        // thread a run, the runs it lists walked again, its rare tokens a thread an entry kept (`UKL_P2_PH_RARE`); Part
+        // 2c a thread a block, then a thread an entry.
         let launch = |q: &mut crate::device::ComputeQueue, kernel: &str, groups: usize, phase: u32| {
             crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_{kernel}", self.grammar.name)).unwrap())
                 .value("args", &BArgs { n: groups as u32, phase })
@@ -166,15 +179,20 @@ impl Lexer {
                 .buffer("wt", wt)
                 .buffer("aux", aux)
                 .buffer("rows", rows)
+                .buffer("redo", &redo)
                 .run(&[groups as u64, 1], &[sw as u64, 1])
                 .unwrap();
         };
+        let rewalk = lex.rchunks.clamp(1, REWALK_GROUPS);
         match phase {
-            // The walk (each run's cells but those on frames open at its start), the fix-up (those), the rare tokens.
+            // The walk (each run's cells but those on frames open at its start), the fix-up (those), the runs it listed
+            // walked again, the rare tokens.
             0 => {
                 launch(q, "p2w", lex.rchunks, 0);
                 q.barrier();
-                launch(q, "p2w", lex.rchunks, 1);
+                launch(q, "p2", lex.rchunks, PART2_FIX);
+                q.barrier();
+                launch(q, "p2w", rewalk, 1);
                 q.barrier();
                 launch(q, "p2", room.div_ceil(sw).max(1), PART2_RARE);
             }

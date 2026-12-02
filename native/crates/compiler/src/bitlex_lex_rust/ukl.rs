@@ -2702,8 +2702,8 @@ DEFINE_KERNEL2(tier2, {p}p1,
 #define UKL_P2_PRIM_N {arity}u
 #include <ukl/part2_run.h>
 
-// Part 2b: a SIMD group 32 runs, their cells gathered in its write image (`<ukl/part2_walk.h>`); its phase the walk or
-// the fix-up.
+// Part 2b: a SIMD group 32 runs, their cells gathered in its write image (`<ukl/part2_walk.h>`); its phase the walk,
+// or the groups the fix-up listed in `redo` walked again.
 DEFINE_KERNEL2(tier2, {p}p2w,
                ARGS,     {p}BArgs, args,   ,
                RWBUFFER, uint32_t, blk,    "[n]",
@@ -2711,13 +2711,14 @@ DEFINE_KERNEL2(tier2, {p}p2w,
                RWBUFFER, uint8_t,  wt,     "[n]",
                RWBUFFER, uint32_t, aux,    "[n]",
                ROBUFFER, uint32_t, rows,   "[3 * nf]",
+               ROBUFFER, uint32_t, redo,   "[n]",
                SHARED,   uint32_t, sh,     UKL_P2_SHARED,
                TGID0,    uint32_t, c,      ,
                TGID1,    uint32_t, file,   ,
                LANE,     uint16_t, lane,   )
 {{
 #if UKL_T1_SHAPE == 2
-    ukl_p2_group(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, args.phase, c, lane, sh __UKL_ARGS);
+    ukl_p2_groups(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, redo, args.phase, c, args.n, lane, sh __UKL_ARGS);
 #endif
 }}
 
@@ -2728,12 +2729,13 @@ DEFINE_KERNEL2(tier2, {p}p2,
                RWBUFFER, uint8_t,  wt,     "[n]",
                RWBUFFER, uint32_t, aux,    "[n]",
                ROBUFFER, uint32_t, rows,   "[3 * nf]",
+               RWBUFFER, uint32_t, redo,   "[n]",
                TGID0,    uint32_t, c,      ,
                TGID1,    uint32_t, file,   ,
-               LID0,     uint32_t, lid,    )
+               LANE,     uint16_t, lane,   )
 {{
 #if UKL_T1_SHAPE == 2
-    ukl_p2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, args.phase, c * UKL_SIMD_WIDTH + lid);
+    ukl_p2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, redo, args.phase, c * UKL_SIMD_WIDTH + lane, lane __UKL_ARGS);
 #endif
 }}
 

@@ -6,11 +6,13 @@
 // entry, the grid the widest file's by the files; the writer's region (its blocks made: `writer16::State::make_blocks`) and the scratch
 // (`writer16::kept_init`'s) the file's own.
 //
-//   ROWS   Part 2b, its own kernel (`ukl_p2_group`, a SIMD group 32 runs, two launches: `<ukl/part2_walk.h>`): each
-//          run walked once from its place, its first node and the start before it (SUM's), writing every cell but those
-//          on the frames open at its start into its group's write image, stored after, and keeping those as its
-//          deferred cells; then the fix-up writes them from those frames (the frame walk's). Each side entry's row
-//          marked in its list's mask, the entry kept.
+//   ROWS   Part 2b, its own kernel (`ukl_p2_group`, a SIMD group 32 runs: `<ukl/part2_walk.h>`): each run walked
+//          once from its place, its first node and the start before it (SUM's), writing every cell but those on the
+//          frames open at its start into its group's write image, stored after, and keeping those as its deferred
+//          cells. Each side entry's row marked in its list's mask, the entry kept.
+//   FIX    Part 2b's fix-up, a thread a run (`ukl_p2_fixup`): a run's deferred cells written from the frames open at its
+//          start (the frame walk's); the SIMD groups with a run whose cells ran past its words listed, and walked
+//          again by the walk's kernel.
 //   RARE   Part 2b's tokens of more than their node and content, walked by the grammar's primitive.
 //   SIZE   Part 2c: each block's side area made for its lists' rows, its counts set; the blocks Part 1's nodes'.
 //   PLACE  each kept entry at its rank among its list's rows, in its block's area.
@@ -22,6 +24,7 @@
 #define UKL_P2_PH_PLACE 2u
 // Part 2b's rare tokens (`<ukl/part2_walk.h>`), a thread an entry kept, after its rows.
 #define UKL_P2_PH_RARE 3u
+#define UKL_P2_PH_FIX 4u
 // The frames a run reads from before it and opens, at most: its records times the most one step closes and opens, and
 // the one it writes into.
 #define UKL_P2_FRAMES (UKL_B_RUN * (UKL_P1_OPENS_MAX + UKL_P1_CLOSES_MAX) + 1u)
@@ -128,7 +131,7 @@ UKL_INLINE void ukl_p2_frames(UKL_PRIVATE const UklB* b, uint32_t r, int32_t l0,
 // Thread `j` of phase `ph` of the file whose tier 1 row is `at`, its writer's region `wt` and row `row`
 // (`UKL_P2_ROW` words), its scratch in `aux`.
 UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint8_t* wt, UKL_GLOBAL uint32_t* aux,
-                              UKL_GLOBAL const uint32_t* row, uint32_t ph, uint32_t j)
+                              UKL_GLOBAL const uint32_t* row, UKL_GLOBAL uint32_t* redo, uint32_t ph, uint32_t j, uint32_t lane __UKL_PARAMS)
 {
     UklB b;
     ukl_b_file(&b, blk, blk, at);
@@ -136,7 +139,11 @@ UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
     if (m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&b)[0] != UKL_P1_NONE)
         return;
     UKL_GLOBAL const uint8_t* t = wt + row[0];
-    UKL_GLOBAL uint32_t* kept = aux + row[1];
+    UKL_GLOBAL uint32_t* kept = ukl_p2_kept(aux, row);
+    if (ph == UKL_P2_PH_FIX) {
+        ukl_p2_fixup(&b, j, t, kept, redo, lane __UKL_ARGS);
+        return;
+    }
     if (ph == UKL_P2_PH_RARE) {
         ukl_p2_rare(&b, blk + at[4], t, kept, j);
         return;

@@ -233,6 +233,22 @@ UKL_INLINE void ukl_p2_rare(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
 // fix-up (those cells, the frames known).
 #define UKL_P2W_PH_WALK 0u
 #define UKL_P2W_PH_FIX 1u
+// The SIMD groups walked again (`UKL_P2W_PH_FIX`'s), listed by the fix-up (`ukl_p2_fixup`): their count, then each
+// group's number.
+#define UKL_P2_REDO_LIST 1u
+
+// The file's scratch, from its row (`ukl_p2_thread`'s, `ukl_p2_group`'s).
+UKL_INLINE UKL_GLOBAL uint32_t* ukl_p2_kept(UKL_GLOBAL uint32_t* aux, UKL_GLOBAL const uint32_t* row)
+{
+    UKL_GLOBAL uint32_t* kept = aux + row[1];
+#if defined(UKL_CUDA)
+    // CUDA 13.0's back end for the GB10 (sm_121) computed `aux + row[1]` as its low 32 bits alone (a `ULEA`, no
+    // `ULEA.HI.X`: the high half 0), every kept entry's read and atomic then an illegal address (the walk's rare
+    // tokens, the fix-up's). The pointer through an `asm` that takes it in a 64-bit register pair is computed whole.
+    asm("" : "+l"(kept));
+#endif
+    return kept;
+}
 
 // A run's deferred cells (decision 0726 §36): those on frames open at its start, which the walk cannot write (it knows
 // neither their nodes, their children so far, nor their starts): its children's links into them, and their closes.
@@ -250,11 +266,18 @@ UKL_INLINE void ukl_p2_rare(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
 #define UKL_P2D_OVER 0x80000000u
 #define UKL_P2D_ANY 0x40000000u
 #define UKL_P2D_CLOSE 0x80000000u
+// The words of children's bits, and the words used of the run's (`UKL_P2D_W`): fewer where a test sets them, so that
+// runs run past them and are walked again.
+#ifndef UKL_P2D_KW
 #define UKL_P2D_KW 6u
+#endif
+#ifndef UKL_P2D_ROOM
+#define UKL_P2D_ROOM UKL_P2D_W
+#endif
 #define UKL_P2D_KIDS (32u * UKL_P2D_KW)
 #define UKL_P2D_EV (1u + UKL_P2D_KW)
-#define UKL_P2D_EVW (UKL_P2D_W - UKL_P2D_EV)
-#if UKL_P1_SRW < 1u + UKL_P2D_KW + 2u
+#define UKL_P2D_EVW (UKL_P2D_ROOM - UKL_P2D_EV)
+#if UKL_P1_SRW < 1u + UKL_P2D_KW + 2u || UKL_P2D_ROOM > UKL_P2D_W || UKL_P2D_ROOM < UKL_P2D_EV + 1u
 #error "Part 2b's deferred cells are kept in SUM's slots' rows' words"
 #endif
 UKL_INLINE UklBWords ukl_p2_deferred(UKL_PRIVATE const UklB* b, uint32_t j)
@@ -829,17 +852,12 @@ UKL_INLINE void ukl_p2fx_kids(UKL_PRIVATE UklP2Fx* x, uint32_t lim, uint32_t rar
         x->first = false;
     }
 }
-// Run `j`'s deferred cells (`ukl_p2_deferred`) from the frames open at its start (the frame walk's), its events in
-// order: its children's links, its closes' lengths and sizes, its rare tokens' entries' parents.
-UKL_INLINE void ukl_p2_fix(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept)
+// Run `j`'s deferred cells (`ukl_p2_deferred`) from the `nf` frames open at its start in `f` (outermost first), its
+// events in order: its children's links, its closes' lengths and sizes, its rare tokens' entries' parents.
+UKL_INLINE void ukl_p2_fix(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept, UKL_PRIVATE const uint32_t* f,
+                           int32_t nf)
 {
     UklBWords dw = ukl_p2_deferred(b, j), rw = ukl_p1_runs(b) + UKL_P1_RUNW * j;
-    int32_t fd = (int32_t)rw[0], low = fd + (int32_t)rw[1], l0 = low > 0 ? low - 1 : 0;
-    int32_t fe = fd < l0 + (int32_t)UKL_P2_FRAMES ? fd : l0 + (int32_t)UKL_P2_FRAMES;
-    if (fe <= l0)
-        return;
-    uint32_t f[UKL_WMID_FRAME * UKL_P2_FRAMES];
-    ukl_p2_frames(b, j, l0, fe, f);
     UklP2Fx x;
     x.w.t = t;
     x.w.rooms = ukl_w_rooms(t, 0u);
@@ -851,7 +869,7 @@ UKL_INLINE void ukl_p2_fix(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL con
     x.n0 = rw[5];
     x.kw = 0u;
     x.bits = dw[1];
-    x.q = fe - l0 - 1;
+    x.q = nf - 1;
     ukl_p2fx_frame(&x);
     uint32_t n = dw[0] & 255u;
     for (uint32_t e = 0u; e < n && x.q >= 0;) {
@@ -880,10 +898,38 @@ UKL_INLINE void ukl_p2_fix(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL con
     ukl_p2fx_kids(&x, UKL_P1_NONE, UKL_P1_NONE, (UKL_GLOBAL uint32_t*)dw);
 }
 
+// Run `j`'s fix-up, lane `lane` of a SIMD group of runs (`UKL_P2_PH_FIX`, after the walk): its deferred cells written
+// from its words and the frames open at its start (the frame walk's: `ukl_p2_fix`); where they ran past its words, its
+// group listed in `redo` (by its first such run) to be walked again (`UKL_P2W_PH_FIX`). A launch of its own: in the
+// walk's kernel it walked every group again to find the few runs marked over.
+UKL_INLINE void ukl_p2_fixup(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept, UKL_GLOBAL uint32_t* redo,
+                             uint32_t lane __UKL_PARAMS)
+{
+    bool on = j < b->chunks * UKL_SIMD_WIDTH && ukl_p2_first_node(b, j) != UKL_P1_NONE;
+    uint32_t h = on ? ukl_p2_deferred(b, j)[0] : 0u;
+    ukl_mask_t over = ukl_sg_ballot((h & UKL_P2D_OVER) != 0u __UKL_ARGS);
+    if (over != 0u && lane == ukl_mask_lowest(over))
+        redo[UKL_P2_REDO_LIST + ukl_atomic_add(redo, 1u)] = j / UKL_SIMD_WIDTH;
+    // Its frames: from the one below its low point to the one it starts in (`ukl_p2_lane`'s).
+    int32_t l0 = 0, fe = 0;
+    if (on) {
+        UklBWords rw = ukl_p1_runs(b) + UKL_P1_RUNW * j;
+        int32_t fd = (int32_t)rw[0], low = fd + (int32_t)rw[1];
+        l0 = low > 0 ? low - 1 : 0;
+        fe = fd < l0 + (int32_t)UKL_P2_FRAMES ? fd : l0 + (int32_t)UKL_P2_FRAMES;
+    }
+    bool need = (h & (UKL_P2D_OVER | UKL_P2D_ANY)) == UKL_P2D_ANY && fe > l0;
+    if (!need)
+        return;
+    uint32_t f[UKL_WMID_FRAME * UKL_P2_FRAMES];
+    ukl_p2_frames(b, j, l0, fe, f);
+    ukl_p2_fix(b, j, t, kept, f, fe - l0);
+}
+
 // Part 2b's SIMD group `c` in phase `ph` (`UKL_P2W_PH_*`) of the file whose tier 1 row is `at` (as `ukl_p2_thread`):
-// the walk, its runs a lane each into its write image `sh`, which it stores after (`ukl_wmid_img_flush`); the fix-up,
-// the runs it marked walked again for their cells on frames open at their starts, where they lie. The levels below
-// each run's start found first, the group's lanes together (`ukl_p1_levels`).
+// the walk, its runs a lane each into its write image `sh`, which it stores after (`ukl_wmid_img_flush`); or its runs
+// marked over walked again for their cells on frames open at their starts, where they lie. The levels below each run's
+// start found first, the group's lanes together (`ukl_p1_levels`).
 UKL_INLINE void ukl_p2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint8_t* wt, UKL_GLOBAL uint32_t* aux,
                              UKL_GLOBAL const uint32_t* row, uint32_t ph, uint32_t c, uint32_t lane, UKL_LOCAL uint32_t* sh __UKL_PARAMS)
 {
@@ -893,13 +939,8 @@ UKL_INLINE void ukl_p2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t
     if (m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&b)[0] != UKL_P1_NONE)
         return;
     UKL_GLOBAL const uint8_t* t = wt + row[0];
-    UKL_GLOBAL uint32_t* kept = aux + row[1];
-#if defined(UKL_CUDA)
-    // CUDA 13.0's back end for the GB10 (sm_121) computed `aux + row[1]` here as its low 32 bits alone (a `ULEA`, no
-    // `ULEA.HI.X`: the high half 0), every kept entry's read and atomic then an illegal address (the walk's rare
-    // tokens, the fix-up's). The pointer through an `asm` that takes it in a 64-bit register pair is computed whole.
-    asm("" : "+l"(kept));
-#endif
+    UKL_GLOBAL uint32_t* kept = ukl_p2_kept(aux, row);
+    bool fix = ph == UKL_P2W_PH_FIX;
     uint32_t j = c * UKL_SIMD_WIDTH + lane;
     bool on = j < b.chunks * UKL_SIMD_WIDTH;
     uint32_t first = on ? ukl_p2_first_node(&b, j) : UKL_P1_NONE;
@@ -907,18 +948,8 @@ UKL_INLINE void ukl_p2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t
     uint32_t i0 = ukl_sg_min(first __UKL_ARGS);
     if (i0 == UKL_P1_NONE)
         return;
-    // The fix-up: a run with more deferred cells than its words hold walked again, the others' written from them.
-    bool fix = ph == UKL_P2W_PH_FIX, walk = first != UKL_P1_NONE;
-    if (fix) {
-        uint32_t h = walk ? ukl_p2_deferred(&b, j)[0] : 0u;
-        if (ukl_sg_max(h & (UKL_P2D_OVER | UKL_P2D_ANY) __UKL_ARGS) == 0u)
-            return;
-        walk = (h & UKL_P2D_OVER) != 0u;
-        if ((h & (UKL_P2D_OVER | UKL_P2D_ANY)) == UKL_P2D_ANY)
-            ukl_p2_fix(&b, j, t, kept);
-        if (ukl_sg_max(walk ? 1u : 0u __UKL_ARGS) == 0u)
-            return;
-    }
+    // The re-walk: the runs marked over alone.
+    bool walk = first != UKL_P1_NONE && (!fix || (ukl_p2_deferred(&b, j)[0] & UKL_P2D_OVER) != 0u);
     if (!fix) {
         for (uint32_t k = lane; k < UKL_P2_IMG_WORDS; k += UKL_SIMD_WIDTH)
             sh[k] = 0u;
@@ -958,4 +989,20 @@ UKL_INLINE void ukl_p2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t
     w.i0 = i0;
     w.cap = UKL_P2_IMG_ROWS;
     ukl_wmid_img_flush(&w, n1, lane);
+}
+
+// Part 2b's kernel's SIMD group `c` of `n`: in the walk, group `c`; in the re-walk, the groups `redo` lists from its
+// `c`th, every `n`th (a launch as wide as the device holds, not the walk's: no run is over in ordinary text).
+UKL_INLINE void ukl_p2_groups(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint8_t* wt, UKL_GLOBAL uint32_t* aux,
+                              UKL_GLOBAL const uint32_t* row, UKL_GLOBAL const uint32_t* redo, uint32_t ph, uint32_t c, uint32_t n, uint32_t lane,
+                              UKL_LOCAL uint32_t* sh __UKL_PARAMS)
+{
+    if (ph != UKL_P2W_PH_FIX) {
+        ukl_p2_group(blk, at, wt, aux, row, ph, c, lane, sh __UKL_ARGS);
+        return;
+    }
+    for (uint32_t g = c; g < redo[0]; g += n) {
+        ukl_p2_group(blk, at, wt, aux, row, ph, redo[UKL_P2_REDO_LIST + g], lane, sh __UKL_ARGS);
+        ukl_sg_barrier();
+    }
 }
