@@ -859,7 +859,8 @@ own that each checkout keeps while a session works in it.
   4 seconds, so a hook does not wait for it), the edit's answer goes on without it, so a slow check never keeps the
   session's answers from waiting for the JSON checks. The turn's end waits for such a check instead, unless it waits
   behind a cold run: a hook's stop, and the end of an OMP or Pi agent's run, up to 15 seconds for the turn's checks
-  together. A check that ends later steers at the session's next boundary, as a late steer does. Findings of a rule in `log` mode are recorded only.
+  together. A check that ends later steers at the session's next boundary, as a late steer does. Findings of a rule
+  in `log` mode are recorded only.
 - **The first run.** A checkout's rules wait to open for the session's first run, and the check that measures it, for
   at most 5 seconds; on a larger checkout it goes on after they open, and edits made meanwhile are checked once it
   ends, their steers late. After a change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated)

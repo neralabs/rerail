@@ -2047,7 +2047,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     await this.#waitingForEditChecks(state, true, async () => {
       await this.#walksWithin(bridge);
       await this.#settleWhileAnswerWaited(state, bridge, signal);
-    }, false);
+    }, /* ownYield */ false);
   }
 
   /** The bridge's walks (`awaitWalks`), waited for as long as a turn end waits for its walk; past that they carry on. */
