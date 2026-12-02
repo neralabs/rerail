@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 description = "The class lab: captured join-class runs (`join_classes::capture`) run again over their blocks, apart from the engine: the class's CPU against the walk's, its rows against the walk's. Builds with join_classes and blocks alone."
 
+[features]
+# The tests' hooks of the crates it reads with (one feature set a worktree, AGENTS.md).
+test-hooks = ["rerail-join-classes/test-hooks", "rerail-blocks/test-hooks"]
+
 [dependencies]
 rerail-join-classes = { path = "../join_classes" }
 rerail-blocks = { path = "../blocks" }
@@ -14,3 +18,6 @@ libc = "0.2.189"
 [[bin]]
 name = "class-lab"
 path = "src/main.rs"
+
+[dev-dependencies]
+rerail-class-lab = { path = ".", features = ["test-hooks"] }
