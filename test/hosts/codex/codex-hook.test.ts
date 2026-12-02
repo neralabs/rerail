@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { CallEffect } from "../../../src/engine/index.js";
 import { type AdapterDelivery, conflictNote, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
+import { codexCallEffect, codexHookEvents, codexToolName } from "../../../src/hosts/codex/codex-event-adapter.js";
 import { codexHookOutput, handleCodexEvent } from "../../../src/hosts/codex/codex-hook-adapter.js";
 import { runCodexHook } from "../../../src/hosts/codex/codex-hook.js";
-import { bindSteerReceipt, type HookInput, type HookOptions } from "../../../src/harness/index.js";
+import { bindSteerReceipt, hostShell, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
 import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/presentation/index.js";
 import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows } from "../../support/hook-events.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
@@ -260,6 +262,91 @@ describe("Codex one-shot hook", () => {
     )).toEqual({});
     expect(await handleCodexEvent({ ...common, hook_event_name: "Stop", last_assistant_message: "Done." }, scriptedLoop({}), storageRoot)).toEqual({});
   });
+
+  it("finishes a shell patch Codex applied itself, which has no PostToolUse, at the session's next hook, its steer riding that hook", async () => {
+    const root = await temporaryDirectory();
+    const storageRoot = join(root, "sessions");
+    const common = { session_id: "codex-session", cwd: root, turn_id: "t1" };
+    const patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n@@\n-a\n+b\n*** End Patch\nPATCH";
+
+    const patchLoop = scriptedLoop({});
+    expect(await handleCodexEvent(
+      { ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "patch-1", tool_input: { command: patch } },
+      patchLoop,
+      storageRoot,
+    )).toEqual({});
+    expect(patchLoop.events).toMatchObject([{ kind: "call", toolCallId: "patch-1", toolName: "apply_patch", effect: { kind: "edit", files: [join(root, "api", "route.py")] } }]);
+
+    const catLoop = scriptedLoop({ result: [delivery("steer", "Use the transaction helper.")] });
+    expect(await handleCodexEvent(
+      { ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" } },
+      catLoop,
+      storageRoot,
+    )).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "Use the transaction helper." } });
+    expect(catLoop.events).toEqual([
+      { kind: "result", eventId: "codex-session:tool-result:patch-1", toolCallId: "patch-1", sessionId: "codex-session", session: { host: "codex", sessionId: "codex-session", cwd: root }, toolName: "apply_patch", output: null },
+      expect.objectContaining({ kind: "call", toolCallId: "cat-1", toolName: "Bash" }),
+    ]);
+
+    // The patch is finished once: the hooks after it bring only their own events.
+    const later = scriptedLoop({});
+    await handleCodexEvent({ ...common, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" }, tool_response: "b" }, later, storageRoot);
+    await handleCodexEvent({ ...common, hook_event_name: "Stop", last_assistant_message: "Done." }, later, storageRoot);
+    expect(later.events.map(event => event.kind)).toEqual(["result", "assistant-message", "turn-end"]);
+  });
+
+  // A hook whose events cannot go out leaves the patch waiting for the next, and a hook that leaves its events for a
+  // daemon that is not reading takes the session's lock for the patches file, as no lock is held for it.
+  it("keeps a shell patch waiting when its result could not go out, and takes the session's lock for it when events are left", async () => {
+    const root = await temporaryDirectory();
+    const storageRoot = join(root, "sessions");
+    const common = { session_id: "codex-session", cwd: root, turn_id: "t1" };
+    const patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n@@\n-a\n+b\n*** End Patch\nPATCH";
+    const untaken = (): RerailEventLoop & { events: unknown[] } => ({ ...scriptedLoop({}), untaken: true });
+
+    const left = untaken();
+    await handleCodexEvent({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "patch-1", tool_input: { command: patch } }, left, storageRoot);
+    const cat = { ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" } };
+    const failing: RerailEventLoop = { ingest: async () => { throw new Error("the daemon went away"); } };
+    await expect(handleCodexEvent(cat, failing, storageRoot)).rejects.toThrow("the daemon went away");
+
+    const next = untaken();
+    await handleCodexEvent(cat, next, storageRoot);
+    expect(next.events).toEqual([expect.objectContaining({ kind: "result", toolCallId: "patch-1" }), expect.objectContaining({ kind: "call", toolCallId: "cat-1" })]);
+    // Held by another hook of the session, the lock keeps an untaken hook from the patches file, and so from sending
+    // anything, until it is let go of. A real wait: without the lock the hook's whole run takes milliseconds, so after
+    // 300 ms it would have sent its events; with it, it sends none while the lock is held.
+    const [taken, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const holding = withSessionLock(storageRoot, "codex", "codex-session", async () => {
+      taken.resolve();
+      await released.promise;
+    });
+    await taken.promise;
+    const blocked = untaken();
+    const waiting = handleCodexEvent({ ...cat, tool_use_id: "cat-2" }, blocked, storageRoot);
+    await new Promise(done => setTimeout(done, 300));
+    const sentWhileHeld = [...blocked.events];
+    released.resolve();
+    await Promise.all([holding, waiting]);
+    expect({ sentWhileHeld, sent: blocked.events }).toEqual({ sentWhileHeld: [], sent: [expect.objectContaining({ kind: "call", toolCallId: "cat-2" })] });
+  });
+
+  it("leaves a shell patch Codex ran as a command to its own PostToolUse", async () => {
+    const root = await temporaryDirectory();
+    const storageRoot = join(root, "sessions");
+    const common = { session_id: "codex-session", cwd: root, turn_id: "t1" };
+    const tool_input = { command: "bash -lc 'apply_patch <<EOF\n*** Begin Patch\n*** Delete File: a.py\n*** End Patch\nEOF'" };
+
+    await handleCodexEvent({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "patch-1", tool_input }, scriptedLoop({}), storageRoot);
+    const loop = scriptedLoop({});
+    await handleCodexEvent({ ...common, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "patch-1", tool_input, tool_response: "Done!" }, loop, storageRoot);
+    await handleCodexEvent({ ...common, hook_event_name: "Stop", last_assistant_message: "Done." }, loop, storageRoot);
+    expect(loop.events).toEqual([
+      expect.objectContaining({ kind: "result", toolCallId: "patch-1", toolName: "apply_patch", output: "Done!" }),
+      expect.objectContaining({ kind: "assistant-message" }),
+      expect.objectContaining({ kind: "turn-end" }),
+    ]);
+  });
 });
 
 describe("a Codex hook while the daemon is not reading", () => {
@@ -275,5 +362,83 @@ describe("a Codex hook while the daemon is not reading", () => {
     expect(left.events.map(event => event.kind)).toEqual(["user-prompt"]);
     expect(await handleCodexEvent({ ...common, hook_event_name: "UserPromptSubmit", turn_id: "t3", prompt: "later" }, scriptedLoop({}), storageRoot))
       .toEqual({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: "Deferred steer." } });
+  });
+});
+
+describe("Codex's call effects", () => {
+  // A hook's folder is absolute in the platform's form: on Windows it has a drive.
+  const cwd = resolve("/", "repo", "w1");
+  const command = (line: string): CallEffect => ({ kind: "command", command: line, shell: hostShell("codex"), background: false });
+
+  it.each<[string, unknown, CallEffect]>([
+    ["apply_patch", { command: "*** Begin Patch\n*** Update File: src/a.py\n@@\n-x = 0\n+x = 1\n*** Add File: /abs/b.py\n+y\n*** End Patch\n" },
+      { kind: "edit", files: [join(cwd, "src", "a.py"), resolve("/abs/b.py")] }],
+    ["apply_patch", { command: "" }, { kind: "other" }],
+    ["Bash", { command: "make test" }, command("make test")],
+    ["shell", { command: ["bash", "-lc", "make"] }, command("bash -lc make")],
+    ["exec_command", { cmd: "make", workdir: "src" }, command("make")],
+    ["Bash", { description: "no command" }, { kind: "other" }],
+    ["local_shell", { command: "ls" }, command("ls")],
+    ["container.exec", { command: ["ls", "-la"] }, command("ls -la")],
+    ["Read", { file_path: "src/a.py" }, { kind: "read" }],
+    ["mcp__acme__deploy", { path: "src/a.py" }, { kind: "other" }],
+    ["toString", {}, { kind: "other" }],
+  ])("reads %s with %j", (toolName, input, effect) => {
+    expect(codexCallEffect(toolName, input, cwd)).toEqual(effect);
+  });
+
+  // A shell call that is a patch Codex applies itself, as Codex recognises one; any other stays a command.
+  const patch = (headers: string): string => `*** Begin Patch\n${headers}\n*** End Patch`;
+  it.each<[string, unknown, CallEffect]>([
+    ["Bash", { command: `apply_patch <<'PATCH'\n${patch("*** Update File: api/route.py\n@@\n-a\n+b")}\nPATCH` }, { kind: "edit", files: [join(cwd, "api", "route.py")] }],
+    ["exec_command", { cmd: `cd src && applypatch <<EOF\n${patch("*** Add File: b.py\n+y")}\nEOF\n` }, { kind: "edit", files: [join(cwd, "src", "b.py")] }],
+    ["Bash", { command: `bash -lc 'apply_patch <<"EOF"\n${patch("*** Delete File: a.py")}\nEOF'` }, { kind: "edit", files: [join(cwd, "a.py")] }],
+    ["shell", { command: ["/bin/zsh", "-lc", `cd 'my dir' && apply_patch <<'EOF'\n${patch("*** Update File: a.py\n*** Move to: c.py")}\nEOF`] },
+      { kind: "edit", files: [join(cwd, "my dir", "a.py"), join(cwd, "my dir", "c.py")] }],
+    ["local_shell", { command: ["applypatch", patch("*** Update File: /abs/a.py")] }, { kind: "edit", files: [resolve("/abs/a.py")] }],
+    ["container.exec", { command: ["powershell.exe", "-NoProfile", "-Command", `apply_patch <<'EOF'\n${patch("*** Add File: a.py")}\nEOF`] },
+      { kind: "edit", files: [join(cwd, "a.py")] }],
+  ])("reads %s with %j as the patch's edit", (toolName, input, effect) => {
+    expect(codexCallEffect(toolName, input, cwd)).toEqual(effect);
+    expect(codexToolName(toolName, input)).toBe("apply_patch");
+  });
+
+  it.each([
+    `echo hi; apply_patch <<'EOF'\n${patch("*** Add File: a.py")}\nEOF`,
+    `apply_patch <<'EOF'\n${patch("*** Add File: a.py")}\nEOF\necho done`,
+    `cd a && cd b && apply_patch <<'EOF'\n${patch("*** Add File: a.py")}\nEOF`,
+    `cd a || apply_patch <<'EOF'\n${patch("*** Add File: a.py")}\nEOF`,
+    `cat <<'EOF'\n${patch("*** Add File: a.py")}\nEOF`,
+    "apply_patch <<'EOF'\nnot a patch\nEOF",
+    `bash -lc 'apply_patch <<EOF\n${patch("*** Add File: a.py")}\nEOF' extra`,
+    `fish -c 'apply_patch <<EOF\n${patch("*** Add File: a.py")}\nEOF'`,
+  ])("keeps %j a command", line => {
+    expect(codexCallEffect("Bash", { command: line }, cwd)).toEqual(command(line));
+    expect(codexToolName("Bash", { command: line })).toBe("Bash");
+  });
+
+  it("gives a PreToolUse call its effect beside its tool and input", () => {
+    const [event] = codexHookEvents({
+      session_id: "s", cwd, hook_event_name: "PreToolUse", tool_use_id: "t", tool_name: "Bash", tool_input: { command: "make" },
+    });
+    expect(event).toEqual({
+      kind: "call", eventId: "s:tool-call:t", toolCallId: "t", sessionId: "s", session: { host: "codex", sessionId: "s", cwd },
+      toolName: "Bash", input: { command: "make" }, cwd, effect: command("make"),
+    });
+  });
+
+  it("names the session that started this one from the RERAIL_SESSION_ID it inherited, on its start only", () => {
+    const start = (sessionId: string, environment: NodeJS.ProcessEnv) =>
+      codexHookEvents({ session_id: sessionId, cwd, hook_event_name: "SessionStart", source: "startup" }, environment);
+    expect(start("worker", { RERAIL_SESSION_ID: "orchestrator" })).toEqual([{
+      kind: "session-start", eventId: "worker:session-start:startup",
+      session: { host: "codex", sessionId: "worker", cwd, dispatchedBy: { sessionId: "orchestrator" } },
+    }]);
+    for (const environment of [{}, { RERAIL_SESSION_ID: " " }, { RERAIL_SESSION_ID: "worker" }]) {
+      expect(start("worker", environment)).toEqual([{ kind: "session-start", eventId: "worker:session-start:startup", session: { host: "codex", sessionId: "worker", cwd } }]);
+    }
+    const [prompt] = codexHookEvents({ session_id: "worker", cwd, hook_event_name: "UserPromptSubmit", turn_id: "t1", prompt: "Go" }, { RERAIL_SESSION_ID: "orchestrator" });
+    expect(prompt).toMatchObject({ session: { host: "codex", sessionId: "worker", cwd } });
+    expect(prompt).not.toHaveProperty("session.dispatchedBy");
   });
 });

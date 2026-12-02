@@ -836,7 +836,7 @@ const MICRO_POOL: usize = 4096;
 /// A SIMD group's lanes on every Apple GPU: the kernels that spread a group's roots over its lanes are written for it
 /// (`simd_roots`), and every pool and stack count here is a multiple of it.
 const SIMD_WIDTH: usize = 32;
-const _: () = assert!(MICRO_POOL % SIMD_WIDTH == 0 && MICRO_DEEP_POOL % SIMD_WIDTH == 0);
+const _: () = assert!(MICRO_POOL.is_multiple_of(SIMD_WIDTH) && MICRO_DEEP_POOL.is_multiple_of(SIMD_WIDTH));
 const MICRO_STACK_WORDS: usize = 64 * 17;
 /// The pooled stacks' words (`Runner::stacks`), shared by every tier and the root walks: a tier
 /// of `frames` frames of `words` words each runs this many lanes (32,768 of 8 micro frames).
@@ -1395,8 +1395,8 @@ fn encode(
         count("mem.nodes", runner.nodes);
         count("mem.labels", plan.labels);
         count("mem.counts", plan.counts);
-        count("mem.scratch_mb", scratch_rows(plan) * words * 4 >> 20);
-        count("mem.counts_mb", tally_rows(plan) * runner.nodes * 4 >> 20);
+        count("mem.scratch_mb", (scratch_rows(plan) * words * 4) >> 20);
+        count("mem.counts_mb", (tally_rows(plan) * runner.nodes * 4) >> 20);
     }
     crate::code_rule_dsl::prof::time("gpu.size", || runner.size(plan))?;
     crate::code_rule_dsl::prof::release();

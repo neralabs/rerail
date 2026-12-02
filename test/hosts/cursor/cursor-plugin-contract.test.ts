@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import type { CallEffect } from "../../../src/engine/index.js";
 import { sessionStartNote, steerBlock, type AdapterDelivery, type AdapterEvent, type RerailEventLoop } from "../../../src/engine/index.js";
 import { CURSOR_FOLLOWUP_LOOP_LIMIT, cursorHookEvent, cursorHookOutput, handleCursorEvent } from "../../../src/hosts/cursor/cursor-hook.js";
-import { cursorWorkspace } from "../../../src/hosts/cursor/cursor-hook-adapter.js";
+import { cursorCallEffect, cursorWorkspace } from "../../../src/hosts/cursor/cursor-hook-adapter.js";
 import { steeredRules } from "../../support/steers.js";
 import { answering, countingDaemon } from "../../support/hook-events.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
-import { withPendingFileLock } from "../../../src/harness/index.js";
+import { hostShell, withPendingFileLock } from "../../../src/harness/index.js";
 
 /** Tells a case when a hook next asks for its session's lock (`withSessionLock`), before it waits for it. */
 const lockAsks = vi.hoisted(() => {
@@ -95,11 +96,14 @@ describe("Cursor plugin contract", () => {
     }
   });
 
-  // A shell write in another worktree is the session's own only when its call ran there (#535).
+  // A shell write in another worktree is the session's own only when its call ran there (#535); the session stays in its
+  // workspace, so a call in another worktree opens no second runtime for it (#1325).
   it("keeps the folder a tool call ran in where the hook names one, and none where only the workspace root says", () => {
     const call = { conversation_id: "c", generation_id: "g", hook_event_name: "preToolUse", tool_use_id: "t", tool_name: "Shell", tool_input: {} };
-    expect(cursorHookEvent({ ...call, cwd: "/repo/w", workspace_roots: ["/repo"] })).toMatchObject({ kind: "call", cwd: "/repo/w" });
-    expect(cursorHookEvent({ ...call, workspace_roots: ["/repo"] })).not.toHaveProperty("cwd");
+    const root = resolve("/", "repo");
+    const other = resolve("/", "other");
+    expect(cursorHookEvent({ ...call, cwd: other, workspace_roots: [root] })).toMatchObject({ kind: "call", cwd: other, session: { cwd: root } });
+    expect(cursorHookEvent({ ...call, workspace_roots: [root] })).not.toHaveProperty("cwd");
   });
 
   it("normalizes documented Cursor hook payloads and supported delivery outputs", () => {
@@ -176,7 +180,10 @@ describe("Cursor plugin contract", () => {
     for (const form of ["file:///c:/Users/me/repo", "file:///c%3A/Users/me/repo", "/c:/Users/me/repo", "/c/Users/me/repo", "c:\\Users\\me\\repo", "C:/Users/me/repo"]) {
       expect(root(form)).toBe("C:\\Users\\me\\repo");
     }
-    expect(cursorWorkspace({ hook_event_name: "postToolUse", cwd: "/d/work", workspace_roots: ["C:\\repo"] }, "win32")).toBe("D:\\work");
+    // A hook's `cwd` alone names the folder; with workspace roots, the root holding it, or the first where none does.
+    expect(cursorWorkspace({ hook_event_name: "postToolUse", cwd: "/d/work" }, "win32")).toBe("D:\\work");
+    expect(cursorWorkspace({ hook_event_name: "postToolUse", cwd: "/c/Repo/src", workspace_roots: ["C:\\repo"] }, "win32")).toBe("C:\\repo");
+    expect(cursorWorkspace({ hook_event_name: "postToolUse", cwd: "/d/work", workspace_roots: ["C:\\repo"] }, "win32")).toBe("C:\\repo");
     // A workspace at a drive's root keeps the separator: `C:` alone would name the drive's current folder.
     for (const form of ["file:///c:/", "/c:", "/c"]) expect(root(form)).toBe("C:\\");
     expect(root("\\\\server\\share\\repo")).toBe("\\\\server\\share\\repo");
@@ -185,6 +192,48 @@ describe("Cursor plugin contract", () => {
     expect(cursorWorkspace({ workspace_roots: ["/c/repo"] }, "linux")).toBe("/c/repo");
     // A URI that names another host has no path on this machine, so it stays as sent.
     expect(cursorWorkspace({ workspace_roots: ["file://server/share/repo"] }, "linux")).toBe("file://server/share/repo");
+  });
+
+  describe("reads what each tool call does", () => {
+    // A hook's folder is absolute in the platform's form: on Windows it has a drive. Paths resolve in that form too.
+    const folder = resolve("/", "repo", "w1");
+    const edit = (...files: string[]): CallEffect => ({ kind: "edit", files });
+
+    it.each<[string, unknown, CallEffect]>([
+      ["Write", { path: "src/a.ts", contents: "x" }, edit(join(folder, "src", "a.ts"))],
+      ["Edit", { file_path: "/abs/a.ts", old_string: "a", new_string: "b" }, edit(resolve("/abs/a.ts"))],
+      ["MultiEdit", { file_path: "src/a.ts", edits: [] }, edit(join(folder, "src", "a.ts"))],
+      ["StrReplace", { path: "src/a.ts", old_string: "a", new_string: "b" }, edit(join(folder, "src", "a.ts"))],
+      ["Delete", { path: "src/a.ts" }, edit(join(folder, "src", "a.ts"))],
+      ["ApplyPatch", { patch: "*** Begin Patch\n*** Add File: src/b.ts\n+x\n*** End Patch\n" }, edit(join(folder, "src", "b.ts"))],
+      ["Write", { path: "file:///repo/w1/src/my%20file.ts" }, edit(resolve("/repo/w1/src/my file.ts"))],
+      ["Write", {}, { kind: "other" }],
+      ["Shell", { command: "npm test" }, { kind: "command", command: "npm test", shell: hostShell("cursor", "linux"), background: false }],
+      ["Terminal", { command: "ls" }, { kind: "command", command: "ls", shell: hostShell("cursor", "linux"), background: false }],
+      ["Shell", {}, { kind: "other" }],
+      ["Read", { path: "src/a.ts" }, { kind: "read" }],
+      ["Grep", { pattern: "x" }, { kind: "read" }],
+      ["Glob", { glob: "*.ts" }, { kind: "read" }],
+      ["LS", { path: "." }, { kind: "read" }],
+      ["Search", { query: "x" }, { kind: "read" }],
+      ["codebase_search", { query: "x" }, { kind: "read" }],
+      ["Task", { prompt: "Fix it." }, { kind: "other" }],
+      ["MCP:deploy", { path: "src" }, { kind: "other" }],
+      ["constructor", {}, { kind: "other" }],
+    ])("reads %s with %j", (toolName, input, effect) => {
+      expect(cursorCallEffect(toolName, input, folder, "linux")).toEqual(effect);
+    });
+
+    it("reads a Windows call's shell as Cursor's Windows shell", () => {
+      expect(cursorCallEffect("Shell", { command: "dir" }, folder, "win32")).toEqual({ kind: "command", command: "dir", shell: hostShell("cursor", "win32"), background: false });
+    });
+
+    it("resolves a call's relative path from its folder, or without one from the workspace root", () => {
+      const call = { conversation_id: "c", generation_id: "g", hook_event_name: "preToolUse", tool_use_id: "t", tool_name: "Write", tool_input: { path: "a.ts" } };
+      const root = resolve("/", "repo");
+      expect(cursorHookEvent({ ...call, cwd: folder, workspace_roots: [root] })).toMatchObject({ kind: "call", effect: edit(join(folder, "a.ts")) });
+      expect(cursorHookEvent({ ...call, workspace_roots: [root] })).toMatchObject({ kind: "call", effect: edit(join(root, "a.ts")) });
+    });
   });
 
   it("maps Cursor session and assistant lifecycle hooks to the shared session event vocabulary", () => {

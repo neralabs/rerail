@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { coverageGaps, placesHeading } from "../../ui/render/timeline.js";
+import { violationOutcome } from "../../ui/derive.js";
+import { cardOutcome, coverageGaps, outcomeBadge, placesHeading } from "../../ui/render/timeline.js";
 import { discoveryGapPlaces, lastEventAt, openState, sessionCorrections, sessionDeclinedTotal, STALE_MIN, violationCounts, type SessionRow } from "../../ui/sessions-model.js";
 import { data, pagedList } from "../../ui/state.js";
 
@@ -61,6 +62,18 @@ describe("violationCounts", () => {
     expect(violationCounts(row())).toEqual({ logged: 0, steered: 0, declined: 0 });
   });
 
+  it("counts as steered only the violations a steer reached the agent for", () => {
+    expect(violationCounts(row({ violationCount: 3, steeredViolations: 3, deliveredViolations: 1 }))).toEqual({ logged: 3, steered: 1, declined: 0 });
+  });
+
+  it("counts a declined violation as steered and declined, as its card reads, whether or not its steer was delivered", () => {
+    // Delivered none, declined one: the row keeps it, and the Declined filter lists the session.
+    expect(violationCounts(row({ violationCount: 3, steeredViolations: 3, deliveredViolations: 0, declinedViolations: 1 }))).toEqual({ logged: 3, steered: 1, declined: 1 });
+    // One delivered and one declined, apart, then the same one.
+    expect(violationCounts(row({ violationCount: 2, steeredViolations: 2, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 0 }))).toEqual({ logged: 2, steered: 2, declined: 1 });
+    expect(violationCounts(row({ violationCount: 2, steeredViolations: 2, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 1 }))).toEqual({ logged: 2, steered: 1, declined: 1 });
+  });
+
   it("never reports more steered than logged, or more declined than steered", () => {
     expect(violationCounts(row({ violationCount: 2, steeredViolations: 5, declinedViolations: 9 }))).toEqual({ logged: 2, steered: 2, declined: 2 });
   });
@@ -103,6 +116,27 @@ describe("declined steers", () => {
     expect(sessionDeclinedTotal(row({ violationCount: 4, steeredViolations: 3, declinedViolations: 1 }))).toBe(1);
     loadSession([note("complexity", "a1", "reason")], 2);
     expect(sessionDeclinedTotal(row({ violationCount: 4, steeredViolations: 3, declinedViolations: 1 }))).toBe(2);
+  });
+});
+
+describe("a timeline card's outcome badge", () => {
+  const badgeOf = (finding: { logged: boolean; delivered?: boolean }) => outcomeBadge(violationOutcome(finding));
+
+  it("reads Steered, Rerail told the coding agent, only for a steer that reached it", () => {
+    expect(badgeOf({ logged: false, delivered: true })).toEqual(["Steered", "Rerail told the coding agent."]);
+    expect(badgeOf({ logged: true, delivered: false })).toEqual(["Logged", "Rerail recorded it; the coding agent wasn’t told."]);
+  });
+
+  it("reads Not sent, never Steered, for a Steer-mode finding whose steer Rerail dropped or has yet to send", () => {
+    const [text, tip] = badgeOf({ logged: false, delivered: false });
+    expect(text).toBe("Not sent");
+    expect(tip).toBe("No steer of it reached the coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it.");
+  });
+
+  it("reads Steered, beside Declined, for a card a note declined, as History reads its row Declined", () => {
+    const finding = { logged: false, delivered: false };
+    expect(cardOutcome({ finding, declined: ["already at 14 on main"] })).toBe("steered");
+    expect(cardOutcome({ finding, declined: null })).toBe("unsent");
   });
 });
 

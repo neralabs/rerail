@@ -1,0 +1,1 @@
+A coding agent that runs `git stash pop` or `git stash apply` is no longer steered for the lines the stash restores: they were stashed before, not written by the agent. Its next edit of such a file is measured from what the stash left.

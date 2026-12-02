@@ -239,6 +239,47 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
         ON CONFLICT (owner_kind, owner_id, folder, target_kind, target_id) DO UPDATE SET \`on\` = 0, origin = NULL, updated_at = excluded.updated_at`);
     },
   },
+  {
+    // Attribution (docs/attribution-registry.md): an audit's `attribution` and `log_reason`, the derived violations'
+    // copy of the attribution, the rollup's `last_steered_at` (a violation steered anywhere counts as steered, #1031),
+    // and a session's lineage (`dispatched_by_*`). `audit_claimants` and `provenance_claims` are new tables, which the
+    // DDL creates. `audits` is not rebuilt (see `audits-repository-owner`): its columns are added in place. The history
+    // triggers are dropped, and the DDL right after creates them again carrying the attribution and leaving
+    // unattributed violations out of the rollup. The changes the walk of other worktrees found no session made become
+    // `unattributed`, and what was derived from them is repaired (`UNATTRIBUTED_REPAIR`): the ongoing audits no session
+    // owns, and those an older build recorded as a session's own, in Log, in a checkout other than the session's
+    // (`OTHER_WORKTREE_AUDITS`), which move to the repository as this build records an unattributed change (#1034). A
+    // session's Log audit of another writer's change in its own checkout cannot be told apart, and stays null. No floor:
+    // an older build never reads the new columns or tables, its audits take a null attribution, which counts as before,
+    // and it creates a trigger only when the trigger is missing, so it keeps these.
+    id: "audit-attribution",
+    up(database) {
+      for (const trigger of AUDIT_HISTORY_TRIGGERS) database.run(sql.raw(`DROP TRIGGER IF EXISTS \`${trigger}\``));
+      addColumn(database, "audits", "attribution",
+        `text CONSTRAINT "audits_attribution" CHECK("audits"."attribution" IN ('writer', 'tie', 'unattributed'))`);
+      addColumn(database, "audits", "log_reason",
+        `text CONSTRAINT "audits_log_reason" CHECK("audits"."log_reason" IN ('rule', 'approval', 'unattributed', 'rewind'))`);
+      addColumn(database, "audit_violations", "attribution", "text");
+      addColumn(database, "audit_violations_staging", "attribution", "text");
+      addColumn(database, "rule_violation_rollup", "last_steered_at", "integer");
+      addColumn(database, "sessions", "dispatched_by_session_id", "text");
+      addColumn(database, "sessions", "dispatched_by_agent_id", "text");
+      const tables = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master WHERE type = 'table'`).map(row => row.name));
+      if (!tables.has("audits")) return;
+      const history = ["audit_violations", "audit_rule_set_uses", "rule_violation_rollup"].every(table => tables.has(table));
+      if (tables.has("sessions") && tables.has("checkouts")) {
+        database.run(sql.raw(OTHER_WORKTREE_AUDITS));
+        // Only the owner and attribution columns change, to values their CHECKs take: the rows' own CHECKs, which a
+        // damaged row fails, have nothing to say about them.
+        withoutRowChecks(database, () => database.run(sql.raw(MOVE_OTHER_WORKTREE_AUDITS)));
+        if (history) for (const statement of OTHER_WORKTREE_REPAIR) database.run(sql.raw(statement));
+        database.run(sql.raw("DROP TABLE temp.other_worktree_audits"));
+      }
+      // Only the new column changes, and its value meets its CHECK, as above.
+      withoutRowChecks(database, () => database.run(sql.raw(MARK_UNATTRIBUTED_AUDITS)));
+      if (history) for (const statement of UNATTRIBUTED_REPAIR) database.run(sql.raw(statement));
+    },
+  },
 ];
 
 /**
@@ -344,6 +385,101 @@ const SCAN_HISTORY_REPAIR: readonly string[] = [
       ON kept.session_id = scanned.session_id AND kept.rule_id = scanned.rule_id AND kept.violation_key = scanned.violation_key
     GROUP BY kept.session_id, kept.rule_id, kept.violation_key`,
   "DROP TABLE temp.scan_violation_keys",
+];
+
+/** `audit-attribution`: the ongoing audits no session owns are unattributed. */
+const MARK_UNATTRIBUTED_AUDITS = `UPDATE audits SET attribution = 'unattributed'
+    WHERE session_id IS NULL AND origin = 'ongoing' AND attribution IS NULL`;
+
+/**
+ * `audit-attribution`: the ongoing Log audits an older build recorded as a session's own in a checkout other than the
+ * session's, each with its session and the repository that owns it now (the checkout's, else the session's). Each open
+ * session then audited the other worktrees of its repository in Log as its own (#1034). The session's checkout is the
+ * recorded checkout holding its folder, the deepest one; a session whose folder no recorded checkout holds is left
+ * alone. Checkouts are compared, so a worktree nested under the session's folder (`.claude/worktrees/…`) is another
+ * checkout, and one holding the session's folder, which the session works in, is not.
+ */
+const OTHER_WORKTREE_AUDITS = `CREATE TEMP TABLE other_worktree_audits AS
+  -- Once per session: inlined, each audit's row would look its session's checkout up again.
+  WITH homes AS MATERIALIZED (
+    SELECT session.session_id, session.cwd, session.repository_id, (
+      SELECT home.checkout_path FROM checkouts home
+      WHERE session.cwd = home.checkout_path OR substr(session.cwd, 1, length(home.checkout_path) + 1) IN (home.checkout_path || '/', home.checkout_path || '\\')
+      ORDER BY length(home.checkout_path) DESC LIMIT 1
+    ) AS home
+    FROM sessions session
+  )
+  SELECT audit.audit_id, audit.session_id, coalesce(owner.repository_key, homes.repository_id) AS repository_id
+  FROM audits audit
+  JOIN homes ON homes.session_id = audit.session_id AND homes.home IS NOT NULL
+  LEFT JOIN checkouts owner ON owner.checkout_path = audit.workspace_root
+  WHERE audit.origin = 'ongoing' AND audit.mode = 'log' AND audit.attribution IS NULL
+    AND audit.workspace_root <> homes.home AND audit.workspace_root <> homes.cwd
+    AND substr(homes.cwd, 1, length(audit.workspace_root) + 1) NOT IN (audit.workspace_root || '/', audit.workspace_root || '\\')
+    AND coalesce(owner.repository_key, homes.repository_id) IS NOT NULL`;
+
+/** Moves each audit of `other_worktree_audits` to its repository, unattributed, recorded by the session that ran it. */
+const MOVE_OTHER_WORKTREE_AUDITS = `UPDATE audits SET session_id = NULL, repository_id = moved.repository_id, recorded_by = moved.session_id,
+    attribution = 'unattributed', log_reason = 'unattributed'
+  FROM temp.other_worktree_audits moved WHERE audits.audit_id = moved.audit_id`;
+
+/**
+ * The derived violations of the audits `MOVE_OTHER_WORKTREE_AUDITS` moved go with them, and each of their sessions'
+ * rollup rows of those keys is recomputed from the sightings that still count (or dropped). `UNATTRIBUTED_REPAIR`
+ * then drops their rule sets' uses and recomputes the repository's rows.
+ */
+const OTHER_WORKTREE_REPAIR: readonly string[] = [
+  `CREATE TEMP TABLE other_worktree_keys AS
+    SELECT DISTINCT violation.session_id, violation.rule_id, violation.violation_key
+    FROM audit_violations violation JOIN temp.other_worktree_audits moved ON moved.audit_id = violation.audit_id
+    WHERE violation.rule_id IS NOT NULL AND violation.session_id IS NOT NULL`,
+  `UPDATE audit_violations SET session_id = NULL, repository_id = moved.repository_id, attribution = 'unattributed'
+    FROM temp.other_worktree_audits moved WHERE audit_violations.audit_id = moved.audit_id`,
+  `DELETE FROM rule_violation_rollup WHERE session_id IS NOT NULL
+    AND (session_id, rule_id, violation_key) IN (SELECT session_id, rule_id, violation_key FROM temp.other_worktree_keys)`,
+  `INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at)
+    SELECT kept.session_id, kept.rule_id, kept.violation_key, max(kept.started_at), max(CASE WHEN kept.logged = 1 THEN kept.started_at END)
+    FROM temp.other_worktree_keys moved
+    JOIN audit_violations kept
+      ON kept.session_id = moved.session_id AND kept.rule_id = moved.rule_id AND kept.violation_key = moved.violation_key
+        AND kept.attribution IS NOT 'unattributed'
+    GROUP BY kept.session_id, kept.rule_id, kept.violation_key`,
+  "DROP TABLE temp.other_worktree_keys",
+];
+
+/**
+ * `audit-attribution`'s repair: the derived violations of the audits it marked take their attribution, their rule sets'
+ * uses go, and each repository rollup row of their keys is recomputed from the sightings that count (or dropped); then
+ * every rollup row takes its latest steered sighting. It does the rollup's work itself: the triggers are dropped.
+ */
+const UNATTRIBUTED_REPAIR: readonly string[] = [
+  `UPDATE audit_violations SET attribution = 'unattributed'
+    WHERE session_id IS NULL AND audit_id IN (SELECT audit_id FROM audits WHERE attribution = 'unattributed')`,
+  "DELETE FROM audit_rule_set_uses WHERE audit_id IN (SELECT audit_id FROM audits WHERE attribution = 'unattributed')",
+  `CREATE TEMP TABLE unattributed_violation_keys AS
+    SELECT DISTINCT repository_id, rule_id, violation_key FROM audit_violations
+    WHERE attribution = 'unattributed' AND rule_id IS NOT NULL`,
+  `DELETE FROM rule_violation_rollup WHERE session_id IS NULL
+    AND (repository_id, rule_id, violation_key) IN (SELECT repository_id, rule_id, violation_key FROM temp.unattributed_violation_keys)`,
+  `INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at, repository_id)
+    SELECT NULL, kept.rule_id, kept.violation_key, max(kept.started_at), max(CASE WHEN kept.logged = 1 THEN kept.started_at END), kept.repository_id
+    FROM temp.unattributed_violation_keys unattributed
+    JOIN audit_violations kept
+      ON kept.session_id IS NULL AND kept.repository_id = unattributed.repository_id AND kept.rule_id = unattributed.rule_id
+        AND kept.violation_key = unattributed.violation_key AND kept.attribution IS NOT 'unattributed'
+    GROUP BY kept.repository_id, kept.rule_id, kept.violation_key`,
+  "DROP TABLE temp.unattributed_violation_keys",
+  `UPDATE rule_violation_rollup SET last_steered_at = (
+      SELECT max(steered.started_at) FROM audit_violations steered
+      WHERE steered.session_id = rule_violation_rollup.session_id AND steered.rule_id = rule_violation_rollup.rule_id
+        AND steered.violation_key = rule_violation_rollup.violation_key AND steered.logged = 0)
+    WHERE session_id IS NOT NULL`,
+  `UPDATE rule_violation_rollup SET last_steered_at = (
+      SELECT max(steered.started_at) FROM audit_violations steered
+      WHERE steered.session_id IS NULL AND steered.repository_id = rule_violation_rollup.repository_id
+        AND steered.rule_id = rule_violation_rollup.rule_id AND steered.violation_key = rule_violation_rollup.violation_key
+        AND steered.logged = 0 AND steered.attribution IS NOT 'unattributed')
+    WHERE session_id IS NULL`,
 ];
 
 /**

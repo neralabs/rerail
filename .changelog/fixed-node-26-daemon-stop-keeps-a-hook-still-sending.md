@@ -1,0 +1,1 @@
+On Node.js 26, `rerail daemon stop` no longer cuts off a hook that has connected but whose request has not arrived yet: the daemon gives it a second to send it, records its event and answers it before it stops, as on Node.js 24.
