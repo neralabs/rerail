@@ -60,7 +60,8 @@ const write = (context: FeedbackContext, text: string): void => {
 
 /**
  * The one line the agent gave the person, as one line, with nothing a terminal would act on, and scrubbed of secrets
- * (`scrubSecrets`) as every other disk write is: the agent may quote a key it read or a command it was told to keep.
+ * (`scrubSecrets`) as the writes the threat model's T6 lists are: the agent may quote a key it read or a command it was
+ * told to keep.
  */
 function oneLine(words: readonly string[]): string {
   const reason = words.join(" ").replace(/\s+/gu, " ").trim();
