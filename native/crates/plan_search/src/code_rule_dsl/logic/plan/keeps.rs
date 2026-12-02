@@ -1226,9 +1226,17 @@ pub(in crate::code_rule_dsl) fn observed_now(s: &SharedObserved) -> Option<Arc<O
     s.published.load_full()
 }
 
-/// Adds a chunk's observations to the run's, as the main thread files it (Q88: in the chunks' order).
-pub(in crate::code_rule_dsl) fn file_observed(run: &SharedObserved, made: Observed) {
-    run.change(|o| o.add(made));
+/// Adds a chunk's observations to the run's, as the main thread files it (Q88: in the chunks' order): its own, then
+/// its strata's layers in their order (decision 0742 §2), the run's copied once.
+pub(in crate::code_rule_dsl) fn file_observed(run: &SharedObserved, made: Vec<Observed>) {
+    if made.is_empty() {
+        return;
+    }
+    run.change(|o| {
+        for m in made {
+            o.add(m);
+        }
+    });
 }
 
 /// Makes `observed` the run's observations while the guard lives (a chunk's, Q88: `plan::in_view`), for this thread

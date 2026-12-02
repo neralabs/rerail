@@ -1639,30 +1639,30 @@ impl OrderedPlans {
 
     /// Files the next chunk's plans and observations into the run's, in the chunks' order: its own, then its
     /// strata's layers in their order (decision 0742 §2).
-    pub fn file(&mut self, made: ChunkPlans) {
-        let strata = self.file_layer(made);
-        for s in strata {
-            self.file_layer(s);
+    pub fn file(&mut self, mut made: ChunkPlans) {
+        // The layers' plans and observations go into the run's at once, each layer over the one before: filed one at a
+        // time, each copied the run's plans and observations whole (decision 0742 §2's strata, 2.3 s of the 50-file
+        // data layer's main thread).
+        let strata = std::mem::take(&mut made.5);
+        let (mut plans, mut observed) = (Vec::new(), Vec::new());
+        for ChunkPlans(p, o, ops, chosen, filed, _) in std::iter::once(made).chain(strata) {
+            plans.push(p);
+            observed.extend(o);
+            joins::file_ops(ops);
+            choices::file(chosen);
+            if let Some(f) = filed {
+                f.file();
+            }
+        }
+        self.run.publish_layers(plans);
+        if let Some(run) = &self.observed {
+            keeps::file_observed(run, observed);
         }
         self.filed += 1;
         let at = (self.run.kept.load_full(), self.observed.as_ref().and_then(keeps::observed_now), joins::snapshot(), choices::snapshot(), rerail_prof::code_rule_dsl::logic::profile::filed::snapshot());
         self.snapshots.push_back(at);
     }
 
-    /// Files one layer of a chunk's writes: what its strata wrote, apart, handed back.
-    fn file_layer(&mut self, made: ChunkPlans) -> Vec<ChunkPlans> {
-        let ChunkPlans(plans, observed, ops, chosen, filed, strata) = made;
-        self.run.publish(plans);
-        if let (Some(run), Some(o)) = (&self.observed, observed) {
-            keeps::file_observed(run, o);
-        }
-        joins::file_ops(ops);
-        choices::file(chosen);
-        if let Some(f) = filed {
-            f.file();
-        }
-        strata
-    }
 }
 
 /// `f` planning within a chunk's view (Q88): what it plans, learns and observes stays in the view (and the jobs it
@@ -2024,16 +2024,26 @@ impl RunPlans {
 
     /// Publishes `plans`, new keys or new orders (decision 0301): a new map, the old one's entries shared.
     fn publish(&self, plans: Vec<(PlanKey, Kept)>) {
-        if plans.is_empty() {
+        self.publish_layers(vec![plans]);
+    }
+
+    /// Publishes `layers`' plans, each over the ones before it, as their publishing one at a time would, the run's
+    /// copied once.
+    fn publish_layers(&self, layers: Vec<Vec<(PlanKey, Kept)>>) {
+        let layers: Vec<Vec<(PlanKey, Arc<Entry>)>> = layers.into_iter().filter(|p| !p.is_empty()).map(|p| p.into_iter().map(|(k, v)| (k, Entry::of(v))).collect()).collect();
+        if layers.is_empty() {
             return;
         }
-        let entries: Vec<(PlanKey, Arc<Entry>)> = plans.into_iter().map(|(k, v)| (k, Entry::of(v))).collect();
-        run_counts().published[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        run_counts().published[1].fetch_add(entries.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        for entries in &layers {
+            run_counts().published[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            run_counts().published[1].fetch_add(entries.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         self.kept.rcu(|m| {
             let mut m = Plans::clone(m);
-            keep_ran_over(self, &m, &entries);
-            m.extend(entries.iter().map(|(k, e)| (*k, Arc::clone(e))));
+            for entries in &layers {
+                keep_ran_over(self, &m, entries);
+                m.extend(entries.iter().map(|(k, e)| (*k, Arc::clone(e))));
+            }
             m
         });
     }
