@@ -708,7 +708,8 @@ enum Form<'a> {
     /// its place among the probe's keys), their candidates found a word of keys at once (`candidates_word`), each
     /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
     /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
-    Hashed(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize]),
+    /// `.3`: a lookup that binds, each matching row's id its span; else a test, a key's answer.
+    Hashed(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize], bool),
     /// A probe of every column of a component relation whose first order is unbuilt (`defer_first`): the relation's
     /// set (`members`) asked for the key's one row by its hash (`Rel::whole_id`, the walk's `probe_whole`), each
     /// column's value the key's `at[c]`th, its delta's alone where `delta`; and rows the set does not hold yet
@@ -958,7 +959,7 @@ impl Ordered<'_> {
     fn repeating(mut self, cols: Vec<usize>) -> Self {
         // `RERAIL_CLASS_REPEATS=0`: every candidate taken (the skip's A/B).
         let on = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_CLASS_REPEATS").is_none_or(|v| v != "0"));
-        if on && !cols.is_empty() && cols.len() < self.k && cols.len() <= MAX_KEY && !matches!(self.form, Form::Tested(..) | Form::Hashed(..) | Form::None) {
+        if on && !cols.is_empty() && cols.len() < self.k && cols.len() <= MAX_KEY && !matches!(self.form, Form::Tested(..) | Form::Hashed(.., false) | Form::None) {
             self.repeat = cols;
         }
         self
@@ -1282,7 +1283,7 @@ impl Ordered<'_> {
                     self.push_ids(j as u16, &ids, spans);
                 }
             }
-            Form::Hashed(hashed, at, cols) => {
+            &Form::Hashed(hashed, ref at, cols, bind) => {
                 counted(super::CLASS_HASHED);
                 // The chunk's keys asked by their hashes, a word at once (the walk's `cands::ask_derived_chunk`).
                 super::run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1297,6 +1298,14 @@ impl Ordered<'_> {
                     hashed.candidates_word(&hs, live, &mut out);
                     for t in 0..m {
                         let j = w + t;
+                        if bind {
+                            for &id in hashed.ids(out[t]) {
+                                if !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j]) {
+                                    spans.push((j as u16, id, id + 1));
+                                }
+                            }
+                            continue;
+                        }
                         let held = hashed.ids(out[t]).iter().any(|&id| {
                             !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j])
                         });
@@ -2698,9 +2707,13 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         }
         (Src::In(rel, ix), _) => {
             let (rel, ix) = j.src_in(rel, ix);
-            if test && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
+            // A test or a lookup by the whole key: its rows by the input's sorted hash, as the walk's fused ask reads
+            // them (`cands::ask_derived_chunk`). A lookup by sorted runs (`Form::Runs`) searched three columns a key:
+            // `home_rr_dk(0,1,2)` was 71 ms where the walk's whole step took 36. Not a lookup with a range: the runs
+            // narrow a key's rows to it (`p0_cand(f, at, n, r, _), q < r`), the walk's count.
+            if rel.view.is_none() && (test || range.is_none()) && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
-                Form::Hashed(ix.hashed(rel), at, &ix.cols)
+                Form::Hashed(ix.hashed(rel), at, &ix.cols, !test)
             } else if !test && kcols.len() == 1 && ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
                 // A lookup by one column's value: its rows by the value-keyed index, as the walk's probe reads them first
                 // (`cands::candidates`, `cands::ask_chunk`'s lookup).
@@ -2798,6 +2811,11 @@ fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize, binds: bool) -> Opt
 /// reads more than its rows, a key on its own ids), whose columns a read holds, of a probe `View::find_read` takes.
 fn read_as_found(v: &View, cols: &[usize], ix: &Csr) -> bool {
     let never = v.src.made_on_lookup() || v.src.scan_cost() > 1.0 || ix.cols.iter().any(|&c| super::reads_own(v, c));
+    // A view chosen by constants, keyed by one column: the walk's read gives the source a constant (`ProbeCursor::also`)
+    // and reads each match's values with it. By ids (`Form::Source`) each key was a list of the constants' rows and each
+    // value a source call: `field WHERE f = K`'s probes were 0.24 s, 0.15, 0.14 ... where the walk's step took 0.08.
+    let chosen = !v.eqs().is_empty() && cols.len() == 1;
+    let never = never || chosen;
     let doc_kept = v.src.doc_column().is_some_and(|dc| cols.iter().any(|&k| v.cols[k] == dc)) && cols.iter().any(|&k| v.src.kept_to_doc(v.cols[k]));
     never
         && v.cols.len() <= super::READ
