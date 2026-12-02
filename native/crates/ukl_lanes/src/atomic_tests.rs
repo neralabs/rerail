@@ -367,6 +367,8 @@ macro_rules! seen_ops {
 impl El for Seen {
     const BITS: u32 = 32;
     const SIGNED: bool = false;
+    // Its operations are its `u32`'s.
+    type Int = u32;
     seen_ops! { add sub mul div rem shl shr and or xor lmin lmax mul_hi }
     fn neg(self) -> Self {
         Seen(El::neg(self.0))

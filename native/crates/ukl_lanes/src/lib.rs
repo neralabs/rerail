@@ -28,6 +28,9 @@ pub trait El: Copy + Default + PartialEq + PartialOrd + 'static {
     const BITS: u32;
     /// Whether it is a signed integer (its shifts right, comparisons, `min` and widening are a signed integer's).
     const SIGNED: bool;
+    /// The integer of `rerail-simd` whose lanes' operations (`vector`) are this element's, of its size: an integer
+    /// element itself.
+    type Int: rerail_simd::chunks::Chunks + Default;
     fn add(self, o: Self) -> Self;
     fn sub(self, o: Self) -> Self;
     fn mul(self, o: Self) -> Self;
@@ -77,6 +80,7 @@ macro_rules! int {
         impl El for $t {
             const BITS: u32 = <$t>::BITS;
             const SIGNED: bool = <$t>::MIN != 0;
+            type Int = $t;
             #[inline(always)] fn add(self, o: Self) -> Self { self.wrapping_add(o) }
             #[inline(always)] fn sub(self, o: Self) -> Self { self.wrapping_sub(o) }
             #[inline(always)] fn mul(self, o: Self) -> Self { self.wrapping_mul(o) }

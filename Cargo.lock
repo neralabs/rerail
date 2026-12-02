@@ -10034,13 +10034,28 @@ dependencies = [
  "rerail-reads",
  "rerail-tape-format",
  "rerail-ukl-aot",
+ "rerail-ukl-label",
  "rerail-ukl-lanes",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-ukl-label"
+version = "0.1.0"
+dependencies = [
+ "rerail-clif",
+ "rerail-json-aot",
+ "rerail-tape-format",
+ "rerail-ukl-label",
  "rerail-ukl-rust",
 ]
 
 [[package]]
 name = "rerail-ukl-lanes"
 version = "0.1.0"
+dependencies = [
+ "rerail-simd",
+]
 
 [[package]]
 name = "rerail-ukl-rows"

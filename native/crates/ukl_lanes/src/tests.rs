@@ -295,11 +295,13 @@ fn a_row_every_running_lane_shares_is_read_once() {
 }
 
 /// Each operation's vector form ([`vector`]) is its scalar form's at every lane: each element of 32 and 64 bits,
-/// signed and not, at values of every sign, shifts past the element's bits, and wrapping products and sums.
+/// and of 8 and 16, signed and not, at values of every sign, shifts past the element's bits, and wrapping products and sums.
 #[test]
 fn vector_forms_are_the_scalar_ones() {
+    type Ops<T> = [(Op2, fn(T, T) -> T); 10];
+    type Cmps<T> = [(Cmp, fn(&T, &T) -> bool); 6];
     fn check<T: El + core::fmt::Debug>(vals: [T; 8], ws: [T; 8]) {
-        let ops: [(Op2, fn(T, T) -> T); 10] = [
+        let ops: Ops<T> = [
             (Op2::Add, T::add),
             (Op2::Sub, T::sub),
             (Op2::Mul, T::mul),
@@ -317,7 +319,7 @@ fn vector_forms_are_the_scalar_ones() {
                 assert_eq!(got, want, "{op:?} of {}", core::any::type_name::<T>());
             }
         }
-        let cmps: [(Cmp, fn(&T, &T) -> bool); 6] = [(Cmp::Eq, T::eq), (Cmp::Ne, T::ne), (Cmp::Lt, T::lt), (Cmp::Le, T::le), (Cmp::Gt, T::gt), (Cmp::Ge, T::ge)];
+        let cmps: Cmps<T> = [(Cmp::Eq, T::eq), (Cmp::Ne, T::ne), (Cmp::Lt, T::lt), (Cmp::Le, T::le), (Cmp::Gt, T::gt), (Cmp::Ge, T::ge)];
         for (op, f) in cmps {
             let want: [u32; 8] = core::array::from_fn(|i| (f(&vals[i], &ws[i]) as u32).wrapping_neg());
             assert_eq!(vector::cmp(op, vals, ws).unwrap_or(want), want, "{op:?} of {}", core::any::type_name::<T>());
@@ -342,6 +344,10 @@ fn vector_forms_are_the_scalar_ones() {
     check::<u64>(a.map(|x| x as u64), b.map(|x| x as u64));
     check::<i64>(a, b);
     check::<usize>(a.map(|x| x as usize), b.map(|x| x as usize));
+    check::<u8>(a.map(|x| x as u8), b.map(|x| x as u8));
+    check::<i8>(a.map(|x| x as i8), b.map(|x| x as i8));
+    check::<u16>(a.map(|x| x as u16), b.map(|x| x as u16));
+    check::<i16>(a.map(|x| x as i16), b.map(|x| x as i16));
     // Each operation through the shapes, of lanes and one value, as written.
     let x = V::<i32, L, 8>(a.map(|x| x as i32));
     assert_eq!((x >> u(3i32)).lanes(), a.map(|x| (x as i32) >> 3));

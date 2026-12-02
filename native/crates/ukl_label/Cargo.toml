@@ -1,0 +1,25 @@
+[package]
+name = "rerail-ukl-label"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The label passes' kernel Rust (rerail-ukl-rust's `label_parents_w8`, decision 0567) over format 16's documents: their batch, the documents and the host's parent read, the thread's instruction counter, and the gate that keeps the kernel from taking more instructions a node. Apart from rerail-ukl-aot so that checking the gate compiles these and not that crate's kernels."
+
+[features]
+# The test-only items of the crates below, for the tests above them (native/Cargo.toml, `test-hooks`).
+test-hooks = ["rerail-ukl-rust/test-hooks", "rerail-tape-format/test-hooks", "rerail-json-aot/test-hooks", "rerail-clif/test-hooks"]
+
+[dependencies]
+# Format 16's tapes, written by the engine's writer, and the host's reads of them: the documents and their scalar
+# parent read (`reads::f16::parent`).
+rerail-tape-format = { path = "../tape_format" }
+# The view a tape's reads are told where it lies by (`TapeView`, the kernel's `view`), without the reads' IR.
+rerail-clif = { path = "../clif", default-features = false }
+# JSON's parser as Rust, which writes format 16 through the engine's writer: real documents.
+rerail-json-aot = { path = "../json_aot" }
+# The engine's kernels as Rust (`label_parents_w8`), and the launch they take.
+rerail-ukl-rust = { path = "../ukl_rust" }
+
+[dev-dependencies]
+# This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
+rerail-ukl-label = { path = ".", features = ["test-hooks"] }

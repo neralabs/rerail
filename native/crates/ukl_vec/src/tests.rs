@@ -1698,7 +1698,7 @@ fn the_label_parents_kernels_rust_is_the_checked_in_one() {
     let k = super::vector::vectorize(&p, p.kernel("label_parents").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
     assert!(rust.contains("if phase == 4 {") && !rust.contains("Barrier"), "not the kernel's phases:\n{rust}");
-    // What keeps it under the CPU device's c++ (rerail-ukl-aot's `the_label_passes_parents_take_no_more_instructions`):
+    // What keeps it under the CPU device's c++ (rerail-ukl-label's `the_label_passes_parents_take_no_more_instructions`):
     // each round of the pointer jumps (phases 3 to 5, a loop whose `continue`s are some lanes') is rounds of one
     // condition; `up[lane * 32 + b]` is a load and a store of each lane at its step, not a gather of indexes; a
     // view's field at one file for all lanes is one load; and `/ 32` of lanes is a shift.

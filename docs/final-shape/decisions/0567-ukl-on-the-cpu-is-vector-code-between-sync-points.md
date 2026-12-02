@@ -725,7 +725,7 @@ under load. `cpu` is the CPU device's c++ of the same UKL (`RERAIL_GPU=cpu`):
 | Rust, 5 to 7 | 99.7 (21.1) | 119.4 (25.3) | 105.3 (23.3) |
 | c++ (`cpu`) | 111.7 (40.5) | 157.0 (49.9) | 118.7 (58.0) |
 
-The guard: `the_label_passes_parents_take_no_more_instructions` (ukl-aot) counts the test thread's instructions
+The guard: `the_label_passes_parents_take_no_more_instructions` (rerail-ukl-label, apart from ukl-aot's kernels since 2026-12-02) counts the test thread's instructions
 (`thread_selfcounts`) and fails above a tenth over 98.1, 117.3 and 103.3 a node, or at the host's scalar read
 (105.3, 491.9, 132.1). The checked-in test asserts the shapes of 4 to 7.
 
