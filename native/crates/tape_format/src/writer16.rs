@@ -23,7 +23,7 @@ pub const FINAL_AS_WRITTEN: u32 = 4;
 pub const G17: u32 = 8;
 
 mod g17;
-pub use g17::{HOLDS_LINES, HOLDS_PLACES, KEPT, KEPT_CLOSE, KEPT_NODE, Vars17, rooms as rooms17};
+pub use g17::{HOLDS_LINES, HOLDS_PLACES, KEPT, KEPT_CLOSE, KEPT_NODE, Run17, Vars17, rooms as rooms17};
 pub const MAGIC16: u64 = u64::from_le_bytes(*b"TMPTAPB6");
 pub const MAGIC16Z: u64 = u64::from_le_bytes(*b"TMPTAPBZ");
 /// An open node's frame: its node (u32 at 0), its children so far (4), its last child (8), its start (u64 at 16).
@@ -2299,6 +2299,16 @@ pub unsafe fn w_close(desc: *const u8, end: u64) -> u32 {
         let s = state(desc);
         code(if s.flags & G17 != 0 { s.close17(end) } else { s.close(end) })
     }
+}
+
+/// Format 17's run of nodes given at once (`State::run17`).
+///
+/// # Safety
+/// `desc` is a format 17 writer's state; `run`'s columns hold its `n` nodes each.
+#[inline(always)]
+pub unsafe fn w_run17(desc: *const u8, run: &Run17) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { code(state(desc).run17(run)) }
 }
 
 /// A closed node with no children: `open` then `close`, without push, pop or settle.

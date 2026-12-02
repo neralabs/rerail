@@ -57,24 +57,6 @@ impl Jit {
     }
 }
 
-/// A window's op (`Writer::window17`): a node opened (`W_OPEN`), a leaf (`W_LEAF`, closed at `end`), or the
-/// innermost open node closed at `end` (`W_CLOSE`).
-#[derive(Clone, Copy, Debug, Default)]
-#[repr(C)]
-pub struct WOp {
-    pub kind: u32,
-    pub number: u32,
-    pub start: u32,
-    pub end: u32,
-}
-
-// SAFETY: `repr(C)`, four `u32`s.
-rerail_vector::pod_struct!(WOp { kind, number, start, end });
-
-pub const W_OPEN: u32 = 0;
-pub const W_LEAF: u32 = 1;
-pub const W_CLOSE: u32 = 2;
-
 /// The most a block's four side-list parts take, laid (`w_lay`): each a u16 a sub-block, a byte and 8 bytes an
 /// entry, and 8 bytes of room.
 const LAID_MAX: usize = 4 * (2 * (Z / 256) + 9 * Z) + 8;
@@ -833,72 +815,57 @@ impl Writer {
         i
     }
 
-    /// Format 17's window of nodes (AD-011; `crate::Writer::pass`): `ops` in order, `numbers` its nodes' numbers plus
-    /// one and `starts` their starts, in order. Each node written once: the room every part can need for them reserved
-    /// at once, the record of the nodes (`aux_index::Nodes`) its columns' cells laid at once (the numbers' and starts'
-    /// copied eight at a time, the ends' filled), then the state's ops in one loop, a leaf's and a close's end set in
-    /// the record where they are. `false` where the writer is not format 17's (each node given through `open`, `leaf`
-    /// and `close`).
-    pub fn window17(&mut self, ops: &[WOp], numbers: &[u32], starts: &[u32]) -> bool {
-        let Some(h) = self.g17 else { return false };
+    /// Format 17's run of nodes (AD-011; `crate::Writer::pass`), each written once (`writer16::State::run17`): node
+    /// `j` numbered `numbers[j] - 1` (a window's numbers plus one), at `starts[j]`, its subtree `sizes[j]` nodes, all
+    /// in the run, closed at `ends[j]`; open after the run where `sizes[j]` is 0. The room every part can need for them
+    /// reserved at once, and the record of the nodes (`aux_index::Nodes`) laid a column at a time, eight nodes at once:
+    /// each number and start, and where a node's subtree is in the run, its subtree's end and its end (an open node's
+    /// at its `close`).
+    pub fn run17(&mut self, numbers: &[u32], starts: &[u32], sizes: &[u32], ends: &[u32]) {
+        use rerail_simd::prelude::*;
+        let h = self.g17.expect("a format 17 writer");
         let nodes = numbers.len();
-        debug_assert_eq!(nodes, starts.len());
-        let closes = ops.len() - nodes;
+        debug_assert!(starts.len() == nodes && sizes.len() == nodes && ends.len() == nodes);
         let (i, open) = (self.state.n as usize, self.state.open_len as usize);
         self.reserve(part::OPEN, (open + nodes + 1) * OPEN as usize);
         let (kept, errors) = (self.len_of(part::KEPT17), self.len_of(part::ERRORS));
-        self.reserve(part::KEPT17, kept + nodes * ops::KEPT_NODE as usize + closes * ops::KEPT_CLOSE as usize);
+        self.reserve(part::KEPT17, kept + nodes * ops::KEPT_NODE as usize);
         self.reserve(part::ERRORS, errors + 4 * nodes);
         let words = 8 * (self.presence_words.0 + self.presence_words.1);
         for (k, need) in ops::rooms17((i + nodes).next_multiple_of(64) + 64, h.lines, h.places, words, self.keep_blocks) {
             self.reserve(k as u32, need);
         }
-        // The record's cells: numbers and starts copied, ends open (a leaf's and a close's set below).
         let r = &mut self.nodes;
         debug_assert_eq!(r.len(), i, "the record holds every node before");
-        {
-            use rerail_simd::prelude::*;
-            r.code.reserve(nodes);
-            let one = u32x8::splat(1);
-            let mut k = 0;
-            while k + 8 <= nodes {
-                let v = u32x8::from_slice(&numbers[k..k + 8]) - one;
-                r.code.extend_from_slice(v.as_array());
-                k += 8;
-            }
-            r.code.extend(numbers[k..].iter().map(|n| n - 1));
+        r.code.reserve(nodes);
+        r.end.reserve(nodes);
+        r.stop.reserve(nodes);
+        let (one, zero, none) = (u32x8::splat(1), u32x8::splat(0), u32x8::splat(u32::MAX));
+        let mut k = 0;
+        while k + 8 <= nodes {
+            let size = u32x8::from_slice(&sizes[k..k + 8]);
+            let at = u32x8::from_array(std::array::from_fn(|q| (i + k + q) as u32));
+            let open = size.simd_eq(zero);
+            r.code.extend_from_slice((u32x8::from_slice(&numbers[k..k + 8]) - one).as_array());
+            r.end.extend_from_slice(open.select(none, at + size).as_array());
+            r.stop.extend_from_slice(open.select(zero, u32x8::from_slice(&ends[k..k + 8])).as_array());
+            k += 8;
+        }
+        for q in k..nodes {
+            r.code.push(numbers[q] - 1);
+            let open = sizes[q] == 0;
+            r.end.push(if open { u32::MAX } else { (i + q) as u32 + sizes[q] });
+            r.stop.push(if open { 0 } else { ends[q] });
         }
         r.start.extend_from_slice(starts);
-        r.end.resize(i + nodes, u32::MAX);
-        r.stop.resize(i + nodes, 0);
+        // The run's open nodes, closed by `close` after it.
+        self.opened.extend(sizes.iter().enumerate().filter(|&(_, &s)| s == 0).map(|(q, _)| (i + q) as u32));
+        // The ops take each number as it is: the window's less one, the record's column.
+        let run = ops::Run17 { numbers: self.nodes.code[i..].as_ptr(), starts: starts.as_ptr(), sizes: sizes.as_ptr(), ends: ends.as_ptr(), n: nodes as u32 };
         let desc = self.desc();
-        let mut node = i;
-        for op in ops {
-            // SAFETY: the state's parts lie in their buffers, each with the room the window's ops can need, reserved
-            // above.
-            unsafe {
-                match op.kind {
-                    W_OPEN => {
-                        ops::w_open(desc, op.number, u64::from(op.start));
-                        self.opened.push(node as u32);
-                        node += 1;
-                    }
-                    W_LEAF => {
-                        ops::w_leaf(desc, op.number, u64::from(op.start), u64::from(op.end));
-                        (self.nodes.end[node], self.nodes.stop[node]) = (node as u32 + 1, op.end);
-                        node += 1;
-                    }
-                    _ => {
-                        ops::w_close(desc, u64::from(op.end));
-                        if let Some(o) = self.opened.pop() {
-                            (self.nodes.end[o as usize], self.nodes.stop[o as usize]) = (self.state.n, op.end);
-                        }
-                    }
-                }
-            }
-        }
-        debug_assert_eq!(node, i + nodes);
-        true
+        // SAFETY: the state's parts lie in their buffers, each with the room the run's ops can need, reserved above;
+        // the run's columns hold its nodes.
+        unsafe { ops::w_run17(desc, &run) };
     }
 
     /// Format 17's room for the next node's `w_open` (or `w_leaf`): the open nodes' one more, a node's most kept

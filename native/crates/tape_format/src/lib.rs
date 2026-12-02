@@ -465,6 +465,8 @@ const FREE_MAX: usize = 4;
 
 thread_local! {
     static FREE: std::cell::RefCell<Free> = std::cell::RefCell::new(Free::default());
+    /// A test's: format 17's windows given a node at a time (`Writer::pass`), as a run's bytes' reference.
+    static NODE_AT_A_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A node's key named as its grammar names it: what a parser without the grammar (a lean parser's own tests and
@@ -594,8 +596,9 @@ struct Passing {
     /// The thread's numbers of keys (`ThreadNumbers`), the target's table's, and the window's numbers (`pass`).
     numbers: ThreadNumbers,
     window: Vector<u32>,
-    /// Format 17's window's ops (`Writer::pass_window17`), their room kept.
-    ops: Vector<f16::ops::WOp>,
+    /// Format 17's window's sizes and ends (`Writer::pass_window17`), their room kept.
+    sizes: Vector<u32>,
+    ends: Vector<u32>,
     /// The nodes passed on whose close the ops have not had, outermost first: the parse's open ancestors.
     open: Vector<Passed>,
     /// Why the nodes cannot be written in format 16 (a code the table lacks, an edit before the last commit).
@@ -829,7 +832,7 @@ impl<L: Layout> Writer<L> {
             w.out_in(room.clone());
         }
         w.begin_with(&doc, |out| newlines::index_into(out, src, t.terminators));
-        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers: ThreadNumbers::taken(), window: Vector::new(), ops: Vector::new(), open: Vector::new(), bad: None, lost: Default::default(), writers: t.writers }));
+        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers: ThreadNumbers::taken(), window: Vector::new(), sizes: Vector::new(), ends: Vector::new(), open: Vector::new(), bad: None, lost: Default::default(), writers: t.writers }));
         self
     }
 
@@ -874,7 +877,7 @@ impl<L: Layout> Writer<L> {
             window.resize(b - a, 0);
             numbers.of(&self.keys[a..b], window, |key| number(key_of(key)));
             // Format 17's window given at once, where no node is omitted and every key is numbered.
-            let whole17 = s.w.is_17() && self.omit.is_empty() && !any_lacks(&s.window);
+            let whole17 = s.w.is_17() && self.omit.is_empty() && !any_lacks(&s.window) && !NODE_AT_A_TIME.with(std::cell::Cell::get);
             if whole17 {
                 self.pass_window17(&mut s, from, to);
             }
@@ -929,37 +932,44 @@ impl<L: Layout> Writer<L> {
         self.sixteen = Ok(s);
     }
 
-    /// Format 17's window `from..to` given at once (`f16::ops::Writer::window17`): each node's op (and the closes of
-    /// the nodes whose subtrees end before it) in order, with no omitted node and every key numbered.
+    /// Format 17's window `from..to` given at once (`f16::ops::Writer::run17`), with no omitted node and every key
+    /// numbered: each node's subtree's size and end, where it ends in the window (0: open after it), as columns; the
+    /// window given a run at a time between the closes of the nodes open before it whose subtrees end in it.
     fn pass_window17(&self, s: &mut Passing, from: usize, to: usize) {
-        use f16::ops::{W_CLOSE, W_LEAF, W_OPEN, WOp};
-        let mut ops = std::mem::take(&mut s.ops);
-        ops.clear();
-        let closes = |s: &mut Passing, ops: &mut Vector<WOp>, i: usize| {
-            while let Some(&Passed { end_at, end, .. }) = s.open.last()
-                && end_at <= i
-            {
-                ops.push(WOp { kind: W_CLOSE, number: 0, start: 0, end });
-                s.open.pop();
-            }
-        };
+        let a = self.cell(from);
+        let (mut sizes, mut ends) = (std::mem::take(&mut s.sizes), std::mem::take(&mut s.ends));
+        sizes.clear();
+        ends.clear();
         for i in from..to {
-            closes(s, &mut ops, i);
-            let c = self.cell(i);
-            let (key, start, number) = (self.keys[c], self.starts[c], s.window[i - from] - 1);
-            match self.size_here(i) as usize {
-                1 => ops.push(WOp { kind: W_LEAF, number, start, end: self.end_here(i) }),
-                size => {
-                    ops.push(WOp { kind: W_OPEN, number, start, end: 0 });
-                    let (end_at, end) = if size == 0 { (usize::MAX, 0) } else { (i + size, self.end_here(i)) };
-                    s.open.push(Passed { node: i, key, start, end_at, end, pad: 0 });
+            let size = self.size_here(i);
+            sizes.push(size);
+            ends.push(if size == 0 { 0 } else { self.end_here(i) });
+        }
+        let mut at = from;
+        loop {
+            // The next close of a node open before the window: its subtree's end in the window.
+            let stop = match s.open.last() {
+                Some(p) if p.end_at <= to => p.end_at.max(at),
+                _ => to,
+            };
+            let (x, y) = (at - from, stop - from);
+            if y > x {
+                s.w.run17(&s.window[x..y], &self.starts[a + x..a + y], &sizes[x..y], &ends[x..y]);
+                // The run's nodes open after it: the parse may read them while they are (`passed_node`).
+                for (q, &size) in sizes[x..y].iter().enumerate() {
+                    if size == 0 {
+                        let (i, c) = (at + q, a + x + q);
+                        s.open.push(Passed { node: i, key: self.keys[c], start: self.starts[c], end_at: usize::MAX, end: 0, pad: 0 });
+                    }
                 }
             }
+            s.close_to(stop);
+            at = stop;
+            if at == to {
+                break;
+            }
         }
-        closes(s, &mut ops, to);
-        let (a, b) = (self.cell(from), self.cell(to));
-        s.w.window17(&ops, &s.window, &self.starts[a..b]);
-        s.ops = ops;
+        (s.sizes, s.ends) = (sizes, ends);
     }
 
     /// An edit at `at` (an insert, a truncate): one before the nodes passed on means the tape is not format 16's.
@@ -1772,6 +1782,94 @@ mod tests {
 
     /// Each node: its code, its subtree's end, its parent, its start and its end.
     type Row = (u32, usize, Option<usize>, u64, u64);
+
+    /// Format 17's windows given a run at a time (`pass_window17`, `writer16::State::run17`) write the bytes, and the
+    /// record of the nodes, that the node-at-a-time ops write: trees of wide families (steps and places past their
+    /// bytes, named by a node before), deep ones, gaps and lengths past a byte, codes past the cutoff, lines dense
+    /// and sparse, and commits anywhere, so nodes stay open across windows; with places and lines held or not.
+    #[test]
+    fn format17_runs_are_the_node_ops() {
+        static LANG: std::sync::OnceLock<f16::Lang> = std::sync::OnceLock::new();
+        let lang = LANG.get_or_init(|| {
+            let entries = (0..600u16).map(|k| Entry { kind: k % 300, field: k % 7, flags: 0, alias: None, classes: Vec::new() }).collect();
+            f16::Lang::new(CodeTable::new(entries), [1, 1, 1], 1).unwrap()
+        });
+        let named: std::sync::Arc<[u64]> = (0..10).map(|w| if w % 2 == 0 { 0x5555_5555_5555_5555 } else { 0xffff_0000_ffff_0000 }).collect();
+        let mut rng = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |m: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % m.max(1)
+        };
+        type Node = (u32, u32, u32, usize);
+        fn node(next: &mut dyn FnMut(u64) -> u64, out: &mut Vec<Node>, pos: &mut u32, depth: u32) {
+            let at = out.len();
+            *pos += if next(20) == 0 { 256 + next(70_000) as u32 } else { next(6) as u32 };
+            out.push((next(600) as u32, *pos, 0, 0));
+            let kids = if depth > 60 || out.len() > 30_000 {
+                0
+            } else {
+                match next(20) {
+                    0..=9 => 0,
+                    10..=14 => next(4),
+                    15..=17 => 1,
+                    18 => next(40),
+                    _ => 250 + next(500),
+                }
+            };
+            for _ in 0..kids {
+                node(next, out, pos, depth + 1);
+            }
+            *pos += if next(30) == 0 { 300 + next(5000) as u32 } else { next(4) as u32 };
+            out[at].2 = *pos;
+            out[at].3 = out.len() - at;
+        }
+        for round in 0..24 {
+            let mut nodes = Vec::new();
+            let mut pos = 0;
+            node(&mut next, &mut nodes, &mut pos, 0);
+            let len = pos as usize + 1;
+            let every = [1, 3, 40, 1_000][round % 4] as u64;
+            let source: Vec<u8> = (0..len).map(|i| if (i as u64 * 2_654_435_761) % every.max(2) == 0 { b'\n' } else { b'x' }).collect();
+            let commits: Vec<bool> = (0..nodes.len()).map(|_| next(8) == 0).collect();
+            for (places, lines) in [(true, true), (true, false), (false, true), (false, false)] {
+                let write = |node_at_a_time: bool| {
+                    NODE_AT_A_TIME.with(|c| c.set(node_at_a_time));
+                    let target = Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, g17: Some(f16::g17::Holds { places, lines }), named: Some(named.clone()), blocks: true, number: std::sync::Arc::new(|k: u32| (k < 600).then_some(k)), room: None, writers: None, sha256: None, rooms: None };
+                    let mut widths = Widths::guess(len);
+                    let f = loop {
+                        let mut w = Writer::new(widths, nodes.len()).to(Ok(target.clone()), &source);
+                        let mut open: Vec<(usize, usize, u32)> = Vec::new();
+                        for (i, &(key, start, end, size)) in nodes.iter().enumerate() {
+                            while open.last().is_some_and(|o| o.1 <= i) {
+                                let (id, _, end) = open.pop().unwrap();
+                                w.close(id, end);
+                            }
+                            let id = w.push(key, start);
+                            open.push((id, i + size, end));
+                            if commits[i] {
+                                w.commit();
+                            }
+                        }
+                        while let Some((id, _, end)) = open.pop() {
+                            w.close(id, end);
+                        }
+                        match w.finish_16() {
+                            Ok(f) => break f.unwrap(),
+                            Err(Redo(want)) => widths = want,
+                        }
+                    };
+                    NODE_AT_A_TIME.with(|c| c.set(false));
+                    let r = f.nodes.expect("the record of the nodes");
+                    (f.tape.as_bytes().to_vec(), (r.code, r.end, r.start, r.stop))
+                };
+                let (want, got) = (write(true), write(false));
+                assert!(want.0 == got.0, "round {round}, places {places}, lines {lines}: the tapes differ at byte {:?} ({} nodes)", want.0.iter().zip(&got.0).position(|(a, b)| a != b), nodes.len());
+                assert!(want.1 == got.1, "round {round}, places {places}, lines {lines}: the records differ");
+            }
+        }
+    }
 
     /// A language whose table holds kinds 0 to 15 in fields 0 to 7, each numbered its kind and 16 its field.
     fn lang() -> &'static f16::Lang {
