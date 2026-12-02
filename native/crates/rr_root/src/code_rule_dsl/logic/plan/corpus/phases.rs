@@ -142,6 +142,12 @@ enum AheadSlot {
     Taken(bool),
 }
 
+/// `Ahead::apart`'s bindings, dropped in the reverse of their order (a struct's fields drop in theirs).
+pub struct Apart {
+    _slots: crate::code_rule_dsl::logic::profile::Bound,
+    _whole: crate::code_rule_dsl::logic::profile::Bound,
+}
+
 /// Bound in a preparation ahead: its run ends once its program is prepared (`Ahead::prepared`).
 #[derive(Clone, Default)]
 struct PreparingAhead(bool);
@@ -201,6 +207,17 @@ impl Ahead {
             state.slots.lock().insert(name, AheadSlot::Taken(true));
         }
         got
+    }
+
+    /// Binds, until dropped, a run nested in a phase's run or in its preparation ahead that is not the phase's own: the
+    /// constants' run (`constants::derive`). It runs whole, as its rows read no phase's: nested in a preparation ahead,
+    /// it ended once prepared, wrote none, and its fold was kept with no rows (a stage reading `py_names`' exports
+    /// read `lscope` empty, and `scope_up` with it, from then on). And it neither takes the phase's program prepared
+    /// ahead nor puts its own in the phase's slot: under the stage's name, it took the stage's, under another key, and
+    /// the stage's run prepared its program again.
+    pub fn apart() -> Apart {
+        let whole = crate::code_rule_dsl::logic::profile::bind(PreparingAhead(false));
+        Apart { _slots: crate::code_rule_dsl::logic::profile::bind(Ahead(None)), _whole: whole }
     }
 
     /// Whether `name`'s run took its program prepared ahead.
