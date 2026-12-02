@@ -64,7 +64,7 @@ let writerSynchronous: "NORMAL" | "FULL" = "NORMAL";
 /**
  * Makes every commit of every writer this process opens from then on wait for the disk, as {@link commitDurably} makes
  * one: for the `rerail` command, which runs no hook and no daemon, so each write it makes is a change a person asked for
- * (a rule added, turned off or approved, a setting, a repository started or stopped, history reset) and is on the disk
+ * (a rule added or turned off, a setting, a repository started or stopped, history reset) and is on the disk
  * before the command says it is made.
  */
 export function commitEveryWriteDurably(): void {

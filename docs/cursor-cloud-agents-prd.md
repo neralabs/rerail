@@ -293,7 +293,7 @@ node --disable-warning=ExperimentalWarning scripts/dev/cursor-cloud/check-run.mj
 - `session`, `writes` or `turn 2` fail: Rerail's hook dropped or misread events. `hook-failures.jsonl` and `daemon.log`
   are in the artifact; the payload log has what Cursor sent.
 - `git status` fails: set-up or Rerail left a change in the checkout; the evidence names the file.
-- `steer` fails: compare the violations' mode (`log` means the rule was not approved) with CC-8.
+- `steer` fails: compare the violations' mode (`log` means the rule ran in Log) with CC-8.
 
 Runs C–F below and stage 3 are still run by hand.
 

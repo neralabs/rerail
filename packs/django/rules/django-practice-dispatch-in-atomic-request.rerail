@@ -14,26 +14,25 @@
 // Django or DRF view class; not async views (Django refuses ATOMIC_REQUESTS for them) and not views marked
 // non_atomic_requests (a decorator on the def, the class or one of its methods, `non_atomic_requests(...)` in the
 // class's `as_view`, or a urls-level `non_atomic_requests(views.f)`). What counts as a dispatch, and what is left
-// alone, is django-practice-enqueue-on-commit's: `.delay()` on a parameter or local (`client.delay(2.0)`) is not
+// alone, is lib/django's side-effect vocabulary: `.delay()` on a parameter or local (`client.delay(2.0)`) is not
 // known to be a task; a task whose `base=X` class, or the run's `Celery(task_cls=X)` class, sends through on_commit
 // already waits for the commit; a call in an except handler that always re-raises stays (the request rolls back, so
 // on_commit would drop the failure mail); `r = task.apply_async(...)` whose result the function reads afterwards
-// stays. Calls inside an atomic block are enqueue-on-commit's. A top-level `ATOMIC_REQUESTS = True` is not a Django
+// stays. Calls inside an atomic block are left alone. A top-level `ATOMIC_REQUESTS = True` is not a Django
 // setting and turns nothing on.
 //   def place(request): notify.delay(order.pk)                                  reported
 //   def place(request): helpers.notify_later(order)   # which calls .delay()    reported, at the .delay()
 //   def place(request): transaction.on_commit(notify.delay(order.pk))            reported: delay() runs now
 //   def place(request): transaction.on_commit(partial(notify.delay, order.pk))  not reported
 //   def place(request): notify.delay_on_commit(order.pk)                        not reported
-//   def place(request): with transaction.atomic(): notify.delay(1)               not reported: enqueue-on-commit's
+//   def place(request): with transaction.atomic(): notify.delay(1)               not reported: an atomic block
 //   @transaction.non_atomic_requests  def hook(request): notify.delay(1)         not reported
 
 #include "lib/django.rerail"
 
 .violation DispatchInAtomicRequest(at: node, what: symbol) "`{what}` runs inside a request while ATOMIC_REQUESTS wraps every view in a transaction (here or in a view that calls this code): a worker can pick the task up (or the mail goes out) before the request commits, so it may read rows that are not committed yet or act on changes that roll back. Run it after commit: `transaction.on_commit(partial(...))`, or Celery's `.delay_on_commit()`."
-// What a dispatch is, and which ones stay, is lib/django's side-effect vocabulary, shared with
-// django-practice-enqueue-on-commit; a call in a transaction its own function opens (dj_in_transaction) is that
-// rule's.
+// What a dispatch is, and which ones stay, is lib/django's side-effect vocabulary; a call in a transaction its own
+// function opens (dj_in_transaction) is left alone.
 DispatchInAtomicRequest(c, w) :- dar_on(), dj_side_effect(c, w), owner(c, f), pt_tm(f, fq), dar_live(fq), !dar_after_commit(c),
     !dj_task_waits_for_commit(c), !dj_dispatch_in_failing_handler(c), !dj_dispatch_result_used(c),
     !dj_in_transaction(c), docof(c, d), !dj_test_doc(d).
@@ -95,17 +94,17 @@ dar_on_commit(oc) :- kind(oc, "call"), field(oc, "function", f), attr_of(f, _, "
 dar_after_commit(n) :- dar_on_commit(oc), within(l, oc), (kind(l, "lambda") ; kind(l, "function_definition")),
     within(n, l).
 
-// The cases, `cases/django-practice-dispatch-in-atomic-request/`, read as one repository: each line ending in `#
-// caught` is reported, and no other line.
+// The cases, `upstream/django-practice/authored/django-practice-dispatch-in-atomic-request/`, read as one repository:
+// each line ending in `# caught` is reported, and no other line.
 .test cases exactly
-    .fixture "proj/settings.py" from "../cases/django-practice-dispatch-in-atomic-request/proj/settings.py"
-    .fixture "shop/api/viewsets.py" from "../cases/django-practice-dispatch-in-atomic-request/shop/api/viewsets.py"
-    .fixture "shop/middleware.py" from "../cases/django-practice-dispatch-in-atomic-request/shop/middleware.py"
-    .fixture "shop/models.py" from "../cases/django-practice-dispatch-in-atomic-request/shop/models.py"
-    .fixture "shop/tasks.py" from "../cases/django-practice-dispatch-in-atomic-request/shop/tasks.py"
-    .fixture "shop/tests/test_views.py" from "../cases/django-practice-dispatch-in-atomic-request/shop/tests/test_views.py"
-    .fixture "shop/urls.py" from "../cases/django-practice-dispatch-in-atomic-request/shop/urls.py"
-    .fixture "shop/views.py" from "../cases/django-practice-dispatch-in-atomic-request/shop/views.py"
+    .fixture "proj/settings.py" from "../upstream/django-practice/authored/django-practice-dispatch-in-atomic-request/proj/settings.py"
+    .fixture "shop/api/viewsets.py" from "../upstream/django-practice/authored/django-practice-dispatch-in-atomic-request/shop/api/viewsets.py"
+    .fixture "shop/middleware.py" from "../upstream/django-practice/authored/django-practice-dispatch-in-atomic-request/shop/middleware.py"
+    .fixture "shop/models.py" from "../upstream/django-practice/authored/django-practice-dispatch-in-atomic-request/shop/models.py"
+    .fixture "shop/tasks.py" from "../upstream/django-practice/authored/django-practice-dispatch-in-atomic-request/shop/tasks.py"
+    .fixture "shop/tests/test_views.py" from "../upstream/django-practice/authored/django-practice-dispatch-in-atomic-request/shop/tests/test_views.py"
+    .fixture "shop/urls.py" from "../upstream/django-practice/authored/django-practice-dispatch-in-atomic-request/shop/urls.py"
+    .fixture "shop/views.py" from "../upstream/django-practice/authored/django-practice-dispatch-in-atomic-request/shop/views.py"
     .expect _ at "shop/api/viewsets.py":9
     .expect _ at "shop/tasks.py":12
     .expect _ at "shop/views.py":15

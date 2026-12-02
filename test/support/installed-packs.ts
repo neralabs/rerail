@@ -3,7 +3,7 @@
  * local directory into the prefix's `node_modules` and records it in the prefix's `package.json` as `file:<path>`.
  * Core ships no packs, so a test that needs one installs it.
  */
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { defaultRerailHome, installedPacksPrefix, rulePackPackageOf, type ConversationRule } from "../../src/engine/index.js";
 import type { PackStore } from "../../src/setup/index.js";
@@ -17,6 +17,21 @@ function packageNamed(name: string): string {
   return packageName;
 }
 
+/**
+ * Writes `text` to `path` and leaves the file dated after its previous write, as npm leaves the files it writes: an
+ * install takes npm far longer than one tick of the file clock (4 ms on some Linux kernels), while two writes here can
+ * share a tick. An install that keeps every size (1.0.0 to 1.1.0) would then leave the catalog's stamp of the installed
+ * packs, each file's time and size, as it was, and the catalog read before the install would come back.
+ */
+function writeDatedAfter(path: string, text: string): void {
+  const previous = existsSync(path) ? statSync(path).mtimeMs : undefined;
+  writeFileSync(path, text);
+  if (previous === undefined || statSync(path).mtimeMs > previous) return;
+  // A whole second later, so a file system that keeps whole seconds sees it too.
+  const later = new Date(previous + 1000);
+  utimesSync(path, later, later);
+}
+
 /** Sets or, with `spec` undefined, removes `packageName`'s entry in the prefix's `package.json` dependencies. */
 function record(home: string, packageName: string, spec: string | undefined): void {
   const path = join(installedPacksPrefix(home), "package.json");
@@ -24,7 +39,7 @@ function record(home: string, packageName: string, spec: string | undefined): vo
   const dependencies = { ...manifest.dependencies };
   if (spec === undefined) delete dependencies[packageName];
   else dependencies[packageName] = spec;
-  writeFileSync(path, JSON.stringify({ ...manifest, dependencies }, null, 2));
+  writeDatedAfter(path, JSON.stringify({ ...manifest, dependencies }, null, 2));
 }
 
 /**

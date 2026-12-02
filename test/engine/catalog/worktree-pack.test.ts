@@ -8,8 +8,6 @@ import { recordCheckout } from "../../../src/engine/catalog/repository-registry.
 import { loadCheckoutRuleSet, setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
 import { WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesStamp } from "../../../src/engine/catalog/worktree-pack.js";
 import type { RrDescription } from "../../../src/engine/rr/rr-runner.js";
-import { approve, currentSubject } from "../../../src/engine/catalog/rule-approval.js";
-import { runRuleApproveCommand } from "../../../src/cli/index.js";
 import type { AuditInput, AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
 import { CheckoutCodeRuleRouter } from "../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CheckoutCatalogs, startingCheckout } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -151,7 +149,7 @@ describe("a worktree's own rules", () => {
     expect(await worktreeRulesStamp(root)).not.toBe(stamped);
   });
 
-  it("leave out a rule written in .rerail that includes a file outside its folder and core's library, which approval would not show", async () => {
+  it("leave out a rule written in .rerail that includes a file outside its folder and core's library", async () => {
     const root = await realpath(await temporaryDirectory());
     const directory = writeRules(root, { "local.rerail": printRule("worktree-no-print") });
     // The engine refuses such an include already; this reading stands in for one it let through.
@@ -234,14 +232,12 @@ describe("a worktree's own rules", () => {
     const installed: RuleCatalog = testBundle();
 
     const rulesIn = (root: string, path: string) => loadCheckoutRuleSet(db, worktreeRuleCatalog(installed, root), checkout(root), RUNNING, [])
-      .rulesFor(path).map(rule => ({ id: rule.document.rule.id, on: rule.on, mode: rule.mode, source: rule.source, approved: rule.approval?.approved }));
+      .rulesFor(path).map(rule => ({ id: rule.document.rule.id, on: rule.on, mode: rule.mode, source: rule.source }));
     const source = { kind: "pack", id: WORKTREE_PACK_ID, packId: WORKTREE_PACK_ID };
 
-    // Its content waits for a person's approval, and runs in Log until then.
-    expect(rulesIn(own, "deep/x.py")).toEqual([{ id: "worktree-needle", on: true, mode: "log", source, approved: false }]);
+    // It runs as it is set, at once.
+    expect(rulesIn(own, "deep/x.py")).toEqual([{ id: "worktree-needle", on: true, mode: "steer", source }]);
     expect(rulesIn(other, "deep/x.py")).toEqual([]);
-    approve(db, currentSubject(db, worktreeRuleCatalog(installed, own), "worktree-needle")!);
-    expect(rulesIn(own, "deep/x.py")).toEqual([{ id: "worktree-needle", on: true, mode: "steer", source, approved: true }]);
 
     setRuleSetting(db, { owner: { kind: "checkout", checkoutPath: own }, folder: "", targetKind: "pack", targetId: WORKTREE_PACK_ID, on: false, mode: null });
     expect(rulesIn(own, "deep/x.py")).toMatchObject([{ id: "worktree-needle", on: false }]);
@@ -267,7 +263,7 @@ describe("a worktree's own rules", () => {
     cleanups.push(() => catalogs.close());
 
     const placed = (checkoutRoot: string) => catalogs.catalog(checkoutRoot).snapshot().rerailRules.map(({ id, documents, placement }) => ({ id, path: documents[0]!.path, placement }));
-    expect(placed(feature)).toEqual([{ id: "worktree-no-print", path: join(feature, ".rerail", "rules", "no-print.rerail"), placement: [{ folder: "", mode: "log" }] }]);
+    expect(placed(feature)).toEqual([{ id: "worktree-no-print", path: join(feature, ".rerail", "rules", "no-print.rerail"), placement: [{ folder: "", mode: "steer" }] }]);
     expect(placed(await realpath(main))).toEqual([]);
 
     setRuleSetting(database, { owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: "worktree-no-print", on: null, mode: null, config: { ceiling: 3 } });
@@ -321,32 +317,18 @@ describe("a worktree's own rules", () => {
     };
     const found = () => audits.flatMap(audit => (audit.result?.violations ?? []).map(violation => ({ checkout: audit.workspaceRoot, code: violation.code, mode: violation.mode })));
 
-    const approveRule = (): string => {
-      let output = "";
-      runRuleApproveCommand(["worktree-needle", "--repo", feature], () => "usage", { stdout: { write: text => (output += text) } }, databasePath);
-      return output;
-    };
-
     const inFeature = routerAt(feature);
     await inFeature.openWorkspace("feature");
-    // Until a person approves the file's content it is recorded, and steers no one.
     await edit(inFeature, "feature", 1);
-    expect(found()).toEqual([{ checkout: feature, code: "NEEDLE", mode: "log" }]);
-    // It prints the content it approves, then approves it.
-    expect(approveRule()).toMatch(
-      /^● worktree-needle \(code rule\) has this content:\n\{\n[\s\S]*"id": "worktree-needle"[\s\S]*\n\}\n● Approved rule worktree-needle: it runs in the mode it is set to from the next edit\.\n$/u,
-    );
-    audits.length = 0;
-    await edit(inFeature, "feature", 2);
     const inMain = routerAt(await realpath(main));
     await inMain.openWorkspace("main");
     await edit(inMain, "main", 1);
     expect(found()).toEqual([{ checkout: feature, code: "NEEDLE", mode: "steer" }]);
 
-    // An edit to the rule applies at the next edit, with nothing else touched; it is new content, and waits again.
-    writeRules(feature, { "needle.json": needle("worktree-needle", "NEEDLE", "steer", "Remove NEEDLE; it is deprecated") });
+    // An edit to the rule applies at the next edit, with nothing else touched.
+    writeRules(feature, { "needle.json": needle("worktree-needle", "NEEDLE", "log", "Remove NEEDLE; it is deprecated") });
     audits.length = 0;
-    await edit(inFeature, "feature", 3);
+    await edit(inFeature, "feature", 2);
     expect(found()).toEqual([{ checkout: feature, code: "NEEDLE", mode: "log" }]);
   });
 });

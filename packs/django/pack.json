@@ -137,74 +137,6 @@
       }
     },
     {
-      "id": "django-practice-bulk-write-skips-hooks",
-      "document": "rules/django-practice-bulk-write-skips-hooks.rerail",
-      "title": "Django practice: a queryset bulk write on a model whose save()/delete() override or pre/post_save receiver it skips",
-      "group": "Django practice",
-      "dimensions": {
-        "risk": "data-safety",
-        "layer": "data-access",
-        "severity": "high",
-        "hazard": "orm.bulk-write-skips-hooks"
-      },
-      "on": true,
-      "examples": {
-        "caught": {
-          "path": "shop/models.py",
-          "text": "from django.db import models\nfrom django.utils.text import slugify\n\n\nclass Book(models.Model):\n    title = models.CharField(max_length=80)\n    slug = models.SlugField()\n\n    def save(self, *args, **kwargs):\n        self.slug = slugify(self.title)\n        super().save(*args, **kwargs)\n\n\ndef rename(old, new):\n    Book.objects.filter(title=old).update(title=new)\n"
-        },
-        "passes": {
-          "path": "shop/models.py",
-          "text": "from django.db import models\n\n\nclass Note(models.Model):\n    title = models.CharField(max_length=80)\n\n\ndef rename(old, new):\n    Note.objects.filter(title=old).update(title=new)\n"
-        }
-      }
-    },
-    {
-      "id": "django-practice-read-modify-write",
-      "document": "rules/django-practice-read-modify-write.rerail",
-      "title": "Django practice: a numeric field read into Python, changed and saved back instead of updated with `F()`",
-      "group": "Django practice",
-      "dimensions": {
-        "risk": "data-safety",
-        "layer": "data-access",
-        "severity": "high",
-        "hazard": "tx.read-modify-write"
-      },
-      "on": true,
-      "examples": {
-        "caught": {
-          "path": "shop/views.py",
-          "text": "from django.db import models\n\n\nclass Article(models.Model):\n    hits = models.IntegerField(default=0)\n\n\ndef read(pk):\n    a = Article.objects.get(pk=pk)\n    a.hits += 1\n    a.save()\n"
-        },
-        "passes": {
-          "path": "shop/views.py",
-          "text": "from django.db import models\nfrom django.db.models import F\n\n\nclass Article(models.Model):\n    hits = models.IntegerField(default=0)\n\n\ndef read(pk):\n    Article.objects.filter(pk=pk).update(hits=F(\"hits\") + 1)\n"
-        }
-      }
-    },
-    {
-      "id": "django-practice-get-or-create-needs-unique",
-      "document": "rules/django-practice-get-or-create-needs-unique.rerail",
-      "title": "Django practice: `get_or_create()`/`update_or_create()` whose lookup no unique field or constraint covers",
-      "group": "Django practice",
-      "dimensions": {
-        "risk": "data-safety",
-        "layer": "data-access",
-        "severity": "high"
-      },
-      "on": true,
-      "examples": {
-        "caught": {
-          "path": "shop/models.py",
-          "text": "from django.db import models\n\n\nclass Author(models.Model):\n    name = models.CharField(max_length=80)\n\n\ndef author_named(name):\n    return Author.objects.get_or_create(name=name)\n"
-        },
-        "passes": {
-          "path": "shop/models.py",
-          "text": "from django.db import models\n\n\nclass Author(models.Model):\n    email = models.EmailField(unique=True)\n\n\ndef author_with(email):\n    return Author.objects.get_or_create(email=email)\n"
-        }
-      }
-    },
-    {
       "id": "django-practice-atomic-around-caught-db-error",
       "document": "rules/django-practice-atomic-around-caught-db-error.rerail",
       "title": "Django practice: a database error caught inside atomic, around queries with no savepoint of their own",
@@ -246,29 +178,6 @@
         "passes": {
           "path": "shop/tasks.py",
           "text": "from celery import shared_task\nfrom django.db import transaction\n\nfrom shop.models import Hold\n\n\n@shared_task\ndef expire(pk):\n    with transaction.atomic():\n        hold = Hold.objects.select_for_update().get(pk=pk)\n        hold.delete()\n"
-        }
-      }
-    },
-    {
-      "id": "django-practice-enqueue-on-commit",
-      "document": "rules/django-practice-enqueue-on-commit.rerail",
-      "title": "Django practice: a task enqueued or a mail sent inside `transaction.atomic`",
-      "group": "Django practice",
-      "dimensions": {
-        "risk": "data-safety",
-        "layer": "jobs",
-        "severity": "critical",
-        "hazard": "tx.side-effect-before-commit"
-      },
-      "on": true,
-      "examples": {
-        "caught": {
-          "path": "shop/orders.py",
-          "text": "from celery import shared_task\nfrom django.db import transaction\n\n\n@shared_task\ndef notify_order(pk):\n    pass\n\n\ndef place(order):\n    with transaction.atomic():\n        order.save()\n        notify_order.delay(order.pk)\n"
-        },
-        "passes": {
-          "path": "shop/orders.py",
-          "text": "from functools import partial\n\nfrom celery import shared_task\nfrom django.db import transaction\n\n\n@shared_task\ndef notify_order(pk):\n    pass\n\n\ndef place(order):\n    with transaction.atomic():\n        order.save()\n        transaction.on_commit(partial(notify_order.delay, order.pk))\n"
         }
       }
     },
@@ -472,50 +381,6 @@
       }
     },
     {
-      "id": "django-practice-get-handler-writes",
-      "document": "rules/django-practice-get-handler-writes.rerail",
-      "title": "Django practice: a GET/HEAD handler that writes rows, itself or through what it calls",
-      "group": "Django practice",
-      "dimensions": {
-        "risk": "security",
-        "layer": "server",
-        "severity": "medium"
-      },
-      "on": false,
-      "examples": {
-        "caught": {
-          "path": "blog/views.py",
-          "text": "from django.db import models\nfrom django.http import HttpResponse\nfrom django.views.decorators.http import require_GET\n\n\nclass Visit(models.Model):\n    path = models.CharField(max_length=200)\n\n\n@require_GET\ndef detail(request):\n    Visit.objects.create(path=request.path)\n    return HttpResponse(\"ok\")\n"
-        },
-        "passes": {
-          "path": "blog/views.py",
-          "text": "from django.db import models\nfrom django.http import HttpResponse\nfrom django.views.decorators.http import require_POST\n\n\nclass Visit(models.Model):\n    path = models.CharField(max_length=200)\n\n\n@require_POST\ndef record(request):\n    Visit.objects.create(path=request.path)\n    return HttpResponse(\"ok\")\n"
-        }
-      }
-    },
-    {
-      "id": "django-practice-host-header-without-get-host",
-      "document": "rules/django-practice-host-header-without-get-host.rerail",
-      "title": "Django practice: the Host or X-Forwarded-Host header read directly instead of `request.get_host()`",
-      "group": "Django practice",
-      "dimensions": {
-        "risk": "security",
-        "layer": "server",
-        "severity": "high"
-      },
-      "on": false,
-      "examples": {
-        "caught": {
-          "path": "shop/views.py",
-          "text": "from django.http import HttpResponse\n\n\ndef reset_link(request):\n    host = request.META[\"HTTP_HOST\"]\n    return HttpResponse(f\"https://{host}/reset\")\n"
-        },
-        "passes": {
-          "path": "shop/views.py",
-          "text": "from django.http import HttpResponse\n\n\ndef reset_link(request):\n    host = request.get_host()\n    return HttpResponse(f\"https://{host}/reset\")\n"
-        }
-      }
-    },
-    {
       "id": "django-practice-middleware-ignores-streaming",
       "document": "rules/django-practice-middleware-ignores-streaming.rerail",
       "title": "Django practice: middleware reading `response.content` without handling streaming responses",
@@ -594,29 +459,6 @@
       }
     },
     {
-      "id": "django-practice-async-request-user",
-      "document": "rules/django-practice-async-request-user.rerail",
-      "title": "Django practice: `request.user` read inside `async def` instead of `await request.auser()`",
-      "group": "Django practice",
-      "dimensions": {
-        "risk": "availability",
-        "layer": "server",
-        "severity": "high",
-        "hazard": "async.blocking-call-in-async"
-      },
-      "on": true,
-      "examples": {
-        "caught": {
-          "path": "shop/views.py",
-          "text": "from django.http import JsonResponse\n\n\nasync def profile(request):\n    if request.user.is_authenticated:\n        return JsonResponse({\"ok\": True})\n    return JsonResponse({\"ok\": False})\n"
-        },
-        "passes": {
-          "path": "shop/views.py",
-          "text": "from django.http import JsonResponse\n\n\nasync def profile(request):\n    user = await request.auser()\n    return JsonResponse({\"ok\": user.is_authenticated})\n"
-        }
-      }
-    },
-    {
       "id": "django-practice-sync-orm-reached-from-async",
       "document": "rules/django-practice-sync-orm-reached-from-async.rerail",
       "title": "Django practice: a blocking ORM query in an `async def`, written there or reached through the sync functions it calls",
@@ -636,6 +478,88 @@
         "passes": {
           "path": "shop/views.py",
           "text": "from asgiref.sync import sync_to_async\nfrom django.db import models\nfrom django.http import JsonResponse\n\n\nclass Book(models.Model):\n    title = models.CharField(max_length=80)\n\n\ndef total():\n    return Book.objects.count()\n\n\nasync def stats(request):\n    return JsonResponse({\"books\": await sync_to_async(total)()})\n"
+        }
+      }
+    },
+    {
+      "id": "django-practice-bulk-ignore-conflicts-used",
+      "document": "rules/django-practice-bulk-ignore-conflicts-used.rerail",
+      "title": "Django practice: objects from bulk_create(ignore_conflicts=True) used as the inserted rows",
+      "group": "Django practice",
+      "dimensions": {
+        "risk": "data-safety",
+        "layer": "data-access",
+        "severity": "high",
+        "hazard": "orm.ignored-conflict-rows-used"
+      },
+      "mode": "steer",
+      "examples": {
+        "caught": {
+          "path": "shop/views.py",
+          "text": "from django.db import models\n\n\nclass Label(models.Model):\n    name = models.CharField(max_length=64, unique=True)\n\n\ndef label_ids(names):\n    labels = [Label(name=n) for n in names]\n    Label.objects.bulk_create(labels, ignore_conflicts=True)\n    return [label.pk for label in labels]\n"
+        },
+        "passes": {
+          "path": "shop/views.py",
+          "text": "from django.db import models\n\n\nclass Label(models.Model):\n    name = models.CharField(max_length=64, unique=True)\n\n\ndef label_ids(names):\n    labels = [Label(name=n) for n in names]\n    Label.objects.bulk_create(labels, ignore_conflicts=True)\n    labels = Label.objects.filter(name__in=[label.name for label in labels])\n    return [label.pk for label in labels]\n"
+        }
+      }
+    },
+    {
+      "id": "django-practice-runpython-live-model",
+      "document": "rules/django-practice-runpython-live-model.rerail",
+      "title": "Django practice: RunPython code that reaches live model classes through a helper in another module",
+      "group": "Django practice",
+      "dimensions": {
+        "risk": "availability",
+        "layer": "migrations",
+        "severity": "high",
+        "hazard": "migration.live-model-in-data-migration"
+      },
+      "mode": "steer",
+      "examples": {
+        "caught": {
+          "path": "shop/migrations/0002_recount.py",
+          "text": "from django.db import migrations\n\nfrom shop.helpers import recount_books\n\n\ndef forwards(apps, schema_editor):\n    recount_books()\n\n\nclass Migration(migrations.Migration):\n    dependencies = [(\"shop\", \"0001_initial\")]\n\n    operations = [migrations.RunPython(forwards, migrations.RunPython.noop)]\n",
+          "with": [
+            {
+              "path": "shop/__init__.py",
+              "text": "# empty module\n"
+            },
+            {
+              "path": "shop/models.py",
+              "text": "from django.db import models\n\n\nclass Author(models.Model):\n    name = models.CharField(max_length=100)\n    book_count = models.IntegerField(default=0)\n\n\nclass Book(models.Model):\n    STATUS_DONE = \"done\"\n\n    title = models.CharField(max_length=200)\n    slug = models.SlugField(blank=True)\n    status = models.CharField(max_length=10, default=\"\")\n    author = models.ForeignKey(Author, on_delete=models.CASCADE)\n\n\nclass Shelf(models.Model):\n    name = models.CharField(max_length=50)\n"
+            },
+            {
+              "path": "shop/helpers.py",
+              "text": "from shop.models import Author, Book\n\n\ndef recount_books():\n    for author in Author.objects.all():\n        author.book_count = Book.objects.filter(author=author).count()\n        author.save()\n\n\ndef recount_with(author_model, book_model):\n    for author in author_model.objects.all():\n        author.book_count = book_model.objects.filter(author=author).count()\n        author.save()\n"
+            },
+            {
+              "path": "shop/migrations/__init__.py",
+              "text": "# empty module\n"
+            }
+          ]
+        },
+        "passes": {
+          "path": "shop/migrations/0002_recount.py",
+          "text": "from django.db import migrations\n\nfrom shop.helpers import recount_with\n\n\ndef forwards(apps, schema_editor):\n    recount_with(apps.get_model(\"shop\", \"Author\"), apps.get_model(\"shop\", \"Book\"))\n\n\nclass Migration(migrations.Migration):\n    dependencies = [(\"shop\", \"0001_initial\")]\n\n    operations = [migrations.RunPython(forwards, migrations.RunPython.noop)]\n",
+          "with": [
+            {
+              "path": "shop/__init__.py",
+              "text": "# empty module\n"
+            },
+            {
+              "path": "shop/models.py",
+              "text": "from django.db import models\n\n\nclass Author(models.Model):\n    name = models.CharField(max_length=100)\n    book_count = models.IntegerField(default=0)\n\n\nclass Book(models.Model):\n    STATUS_DONE = \"done\"\n\n    title = models.CharField(max_length=200)\n    slug = models.SlugField(blank=True)\n    status = models.CharField(max_length=10, default=\"\")\n    author = models.ForeignKey(Author, on_delete=models.CASCADE)\n\n\nclass Shelf(models.Model):\n    name = models.CharField(max_length=50)\n"
+            },
+            {
+              "path": "shop/helpers.py",
+              "text": "from shop.models import Author, Book\n\n\ndef recount_books():\n    for author in Author.objects.all():\n        author.book_count = Book.objects.filter(author=author).count()\n        author.save()\n\n\ndef recount_with(author_model, book_model):\n    for author in author_model.objects.all():\n        author.book_count = book_model.objects.filter(author=author).count()\n        author.save()\n"
+            },
+            {
+              "path": "shop/migrations/__init__.py",
+              "text": "# empty module\n"
+            }
+          ]
         }
       }
     }

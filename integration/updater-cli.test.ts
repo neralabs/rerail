@@ -362,11 +362,11 @@ describe("Rerail managed launcher", () => {
       "Installing @acme/rerail-pack-sql@0.9.0…",
       "Installing @neralabs/rerail-pack-typescript@0.9.0…",
     ]);
-    // A third party's pack goes by its package name, and its new version waits for approval again. Typescript's 1.0.0
+    // A third party's pack goes by its package name, and says Rerail has not reviewed it. Typescript's 1.0.0
     // is for a later core, so it moves to 0.9.0.
     expect(current.stdout.endsWith([
       "Updated 2 rule packs; every repository that adds one runs its new rules:",
-      "  @acme/rerail-pack-sql 0.2.0 → 0.9.0 (Rerail has not reviewed it: its rules run in Log until you approve this version, rerail rules approve @acme/rerail-pack-sql)",
+      "  @acme/rerail-pack-sql 0.2.0 → 0.9.0 (Rerail has not reviewed it)",
       "  typescript 0.1.0 → 0.9.0",
       "",
     ].join("\n"))).toBe(true);
