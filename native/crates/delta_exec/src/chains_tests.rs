@@ -81,12 +81,12 @@ fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
             break;
         }
         if p == w[6] as usize {
-            out += &format!(" -> {}({})", name(rel), cols.join(", "));
+            out += &format!(" -> {}({}){}", name(rel), cols.join(", "), if wh & COUNTED != 0 { " counted" } else { "" });
             break;
         }
         out += &format!("{} {} {}({})", if p == 0 { "" } else { ";" }, opn[op as usize], name(rel), cols.join(", "));
         if cross && op != OP_FILTER {
-            out += [" after", " before", " change", " signed"][(wh >> 8 & 0xFF) as usize];
+            out += [" after", " before", " change", " signed", " kept"][(wh >> 8 & 0xFF) as usize];
         }
         if adds != NONE32 {
             out += &format!(" +{adds}");
@@ -128,9 +128,11 @@ fn l0s_chains_are_the_hand_written_ones() {
         r#"k_str single: source kind(d@doc, t@0.1, "string") +0; join value(d, t, s@0.2) -> k_str(d, t, s)"#.into(),
         r#"k_num single: source kind(d@doc, t@0.1, "number") +0; join value(d, t, n@0.2) -> k_num(d, t, n)"#.into(),
         r#"k_wild single: source kind(d@doc, t@0.1, "wildcard") +0 -> k_wild(d, t)"#.into(),
-        "k_order cross: source boot(p@0.0, k@0.1) after +0; join doc(d@1.0, p, _) after +1 -> k_order(d, k)".into(),
-        "k_order cross term 0: source boot(p@0.0, k@0.1) change +0; join doc(d@1.0, p, _) signed +1 -> k_order(d, k)".into(),
-        "k_order cross term 1: source doc(d@0.0, p@0.1, _) change +0; join boot(p, k@1.1) signed +1 -> k_order(d, k)".into(),
+        // `k_order` projects `p` away: a counted head. A term's steps before its source in key order read the rows
+        // kept, those after it the side of its tuple's sign.
+        "k_order cross: source boot(p@0.0, k@0.1) after +0; join doc(d@1.0, p, _) after +1 -> k_order(d, k) counted".into(),
+        "k_order cross term 0: source boot(p@0.0, k@0.1) change +0; join doc(d@1.0, p, _) signed +1 -> k_order(d, k) counted".into(),
+        "k_order cross term 1: source doc(d@0.0, p@0.1, _) change +0; join boot(p, k@1.1) kept +1 -> k_order(d, k) counted".into(),
         "k_order recheck: given k_order(d@0.0, k@0.1) before +0; join boot(p@1.0, k) after +1; semi doc(d, p, _) after -> check".into(),
     ]
     .into_iter()
@@ -139,13 +141,13 @@ fn l0s_chains_are_the_hand_written_ones() {
     assert_eq!(rendered(&fx, ch), want);
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
-    assert_eq!(answer(b), Answer { chains: 17, longest: 7, patterns: 2, refused: 0, first: None, single: 13, unported: 0 });
+    assert_eq!(answer(b), Answer { chains: 17, longest: 7, patterns: 1, refused: 0, first: None, single: 13, unported: 0 });
     let boot = fx.s("boot") as u32;
     let mut ps: Vec<_> = patterns(b).collect();
     ps.sort();
-    assert_eq!(ps, vec![(boot, 2, 0b01), (boot, 2, 0b10)], "boot by its path, from doc's term; by its stratum, from the recheck");
+    assert_eq!(ps, vec![(boot, 2, 0b01)], "boot by its path, from doc's term (the counted head has no recheck to probe it by its stratum)");
     let lists = |at: usize| rerail_delta_twins::chains::list(b, at).count();
-    assert_eq!([CH_SINGLE_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT].map(lists), [13, 1, 2, 1], "the chains' lists");
+    assert_eq!([CH_SINGLE_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT].map(lists), [13, 1, 2, 0], "the chains' lists: a counted head's recheck chain listed in none");
 }
 
 /// Each refusal named on its rule, the rules beside them lowered; the first by module and rule is the answer's.

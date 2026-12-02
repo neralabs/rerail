@@ -100,26 +100,72 @@ fn p2s_wave_over_an_edited_l0_is_the_diff_of_two_cold_runs() {
     assert!(changes > 0, "the edit changed the wave's rows");
 }
 
-/// Two cross-file rules over two input relations (J3: the Rebuild Plan's §10, step 1): a self-join, and a join with a
-/// filter.
-const TWO_RULES: &str = "two(x, z) :- edge(x, y), edge(y, z).\ntagged(x, t) :- edge(x, y), label(y, t), t != 3.\n";
+/// Four cross-file rules over two input relations (J3: the Rebuild Plan's §10, step 1): a self-join and a join with a
+/// filter, each projecting `y` away (counted heads); a join keeping every variable, and a source of `_` (set heads,
+/// rechecked: `starts`' lost rows often derived again).
+const TWO_RULES: &str = "two(x, z) :- edge(x, y), edge(y, z).\ntagged(x, t) :- edge(x, y), label(y, t), t != 3.\nlink(x, y, t) :- edge(x, y), label(y, t).\nstarts(x) :- edge(x, _).\n";
 
-/// `TWO_RULES`' ports: `edge` and `label` in, `two` and `tagged` out, each two columns.
+/// A counts port's symbol: never a rule's relation (a counts entry is found by its head's entry, not by name).
+const COUNTS: u32 = u32::MAX - 1;
+
+/// `TWO_RULES`' ports: `edge` and `label` in; `two`, `tagged`, `link` and `starts` out, then `two`'s and `tagged`'s
+/// counts (their columns and a count).
 struct TwoRules;
 
+fn cols(n: usize) -> rerail_blocks::layer::Shape {
+    rerail_blocks::layer::Shape::run(vec![rerail_blocks::layer::ColType::I64; n], (0..n as u16).collect(), None)
+}
+
 fn pair() -> rerail_blocks::layer::Shape {
-    rerail_blocks::layer::Shape::run(vec![rerail_blocks::layer::ColType::I64; 2], vec![0, 1], None)
+    cols(2)
 }
 
 impl crate::contract::PortSet for TwoRules {
     const INS: usize = 2;
     const GLOBALS: usize = 0;
-    const OUTS: usize = 2;
+    const OUTS: usize = 6;
 
     fn ports() -> crate::contract::Ports {
         use crate::contract::{Port, Ports};
-        Ports { ins: vec![Port { name: "edge", shape: pair() }, Port { name: "label", shape: pair() }], globals: Vec::new(), outs: vec![Port { name: "two", shape: pair() }, Port { name: "tagged", shape: pair() }] }
+        let outs = vec![
+            Port { name: "two", shape: pair() },
+            Port { name: "tagged", shape: pair() },
+            Port { name: "link", shape: cols(3) },
+            Port { name: "starts", shape: cols(1) },
+            Port { name: "two#counts", shape: cols(3) },
+            Port { name: "tagged#counts", shape: cols(3) },
+        ];
+        Ports { ins: vec![Port { name: "edge", shape: pair() }, Port { name: "label", shape: pair() }], globals: Vec::new(), outs }
     }
+}
+
+/// `TWO_RULES` as the cross-file wave's operator.
+fn two_rules_op(fx: &mut Fx) -> Cross<TwoRules> {
+    let ch = lowered(fx, &[("two.rerail", TWO_RULES)]);
+    assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "every rule cross-file");
+    let outs = vec![fx.s("two") as u32, fx.s("tagged") as u32, fx.s("link") as u32, fx.s("starts") as u32, COUNTS, COUNTS];
+    Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![Some(4), Some(5)], ports: core::marker::PhantomData }
+}
+
+/// Each row's derivations among `derived` (a row once a derivation): the rows, and their counts as `(row, count)`.
+fn counted(derived: impl Iterator<Item = Vec<i64>>) -> (BTreeSet<Vec<i64>>, BTreeSet<Vec<i64>>) {
+    let mut n = std::collections::BTreeMap::<Vec<i64>, i64>::new();
+    for r in derived {
+        *n.entry(r).or_default() += 1;
+    }
+    (n.keys().cloned().collect(), n.into_iter().map(|(mut r, c)| {
+        r.push(c);
+        r
+    }).collect())
+}
+
+/// `TWO_RULES`' rows over `edge` and `label`, in its ports' order.
+fn two_rules_rows(edge: &BTreeSet<Vec<i64>>, label: &BTreeSet<Vec<i64>>) -> Vec<BTreeSet<Vec<i64>>> {
+    let (two, two_n) = counted(edge.iter().flat_map(|a| edge.iter().filter(move |b| b[0] == a[1]).map(move |b| vec![a[0], b[1]])));
+    let (tagged, tagged_n) = counted(edge.iter().flat_map(|a| label.iter().filter(move |b| b[0] == a[1] && b[1] != 3).map(move |b| vec![a[0], b[1]])));
+    let link = edge.iter().flat_map(|a| label.iter().filter(move |b| b[0] == a[1]).map(move |b| vec![a[0], a[1], b[1]])).collect();
+    let starts = edge.iter().map(|a| vec![a[0]]).collect();
+    vec![two, tagged, link, starts, two_n, tagged_n]
 }
 
 /// The program of `docs` lowered into its chains on `fx`: its K-form read by L1, then `chains`.
@@ -176,26 +222,19 @@ fn fact_chain(seed: u64, ports: usize, steps: usize) -> crate::contract::Chain {
         .collect()
 }
 
-/// J3's check: two rules over a few facts as a delta operator, its every law (L1 against the reference, L2, L3 against
+/// J3's check: four rules over a few facts as a delta operator, its every law (L1 against the reference, L2, L3 against
 /// a cold run, L4, L5) over chains of fact edits, its cache dropped at several steps.
 #[test]
 fn two_rules_over_a_few_facts_keep_the_laws() {
     let mut fx = Fx::new();
-    let ch = lowered(&mut fx, &[("two.rerail", TWO_RULES)]);
-    assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "both rules cross-file");
-    let op: Cross<TwoRules> = Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs: vec![fx.s("two") as u32, fx.s("tagged") as u32], docs: None, ports: core::marker::PhantomData };
+    let op = two_rules_op(&mut fx);
     let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
     for seed in 0..4 {
         let chain = fact_chain(seed, 2, 10);
         for drop_at in [1, 3] {
             let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[pair(), pair()], &chain).unwrap();
             // The cold rows against the rules joined here, at every state.
-            cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| {
-                let (edge, label) = (&live[0], &live[1]);
-                let two = edge.iter().flat_map(|a| edge.iter().filter(move |b| b[0] == a[1]).map(move |b| vec![a[0], b[1]])).collect();
-                let tagged = edge.iter().flat_map(|a| label.iter().filter(move |b| b[0] == a[1] && b[1] != 3).map(move |b| vec![a[0], b[1]])).collect();
-                vec![two, tagged]
-            });
+            cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| two_rules_rows(&live[0], &live[1]));
             let globals = vec![Vec::new(); heads.len()];
             if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, drop_at, None) {
                 panic!("seed {seed}, cache dropped at {drop_at}: {b:?}");
@@ -234,8 +273,16 @@ fn cold_rows_are<O: crate::contract::DeltaOp>(op: &O, bench: &mut crate::contrac
     }
 }
 
-/// `k_order`'s ports: `boot(path, k)` and the document set in, `k_order(d, k)` out.
+/// `k_order`'s ports: `boot(path, k)` and the document set in, `k_order(d, k)` out and its counts.
 struct Order;
+
+/// `k_order`'s counts' shape: its columns and a count.
+fn order_counts() -> rerail_blocks::layer::Shape {
+    let mut s = shape(7);
+    s.columns.push(rerail_blocks::layer::ColType::I64);
+    s.order.push(2);
+    s
+}
 
 fn boot_shape() -> rerail_blocks::layer::Shape {
     use rerail_blocks::layer::{ColType, IndexSpec, Shape};
@@ -247,11 +294,12 @@ fn boot_shape() -> rerail_blocks::layer::Shape {
 impl crate::contract::PortSet for Order {
     const INS: usize = 2;
     const GLOBALS: usize = 0;
-    const OUTS: usize = 1;
+    const OUTS: usize = 2;
 
     fn ports() -> crate::contract::Ports {
         use crate::contract::{Port, Ports};
-        Ports { ins: vec![Port { name: "boot", shape: boot_shape() }, Port { name: "doc", shape: crate::l1::tape_shape() }], globals: Vec::new(), outs: vec![Port { name: "k_order", shape: shape(7) }] }
+        let outs = vec![Port { name: "k_order", shape: shape(7) }, Port { name: "k_order#counts", shape: order_counts() }];
+        Ports { ins: vec![Port { name: "boot", shape: boot_shape() }, Port { name: "doc", shape: crate::l1::tape_shape() }], globals: Vec::new(), outs }
     }
 }
 
@@ -295,16 +343,59 @@ fn k_order_over_boot_and_doc_keeps_the_laws() {
         vec![vec![(boot(0, 0), -1), (boot(2, 2), -1), (boot(2, 3), 1)], vec![(doc(2), -1), (edit(2), 1), (doc(0), 1)]],
         vec![vec![(boot(1, 5), -1)], vec![(edit(1), -1)]],
     ];
-    let op: Cross<Order> = Cross { ins: vec![fx.s("boot") as u32, fx.s("doc") as u32], outs: vec![fx.s("k_order") as u32], docs: Some(1), chains: ch, ports: core::marker::PhantomData };
+    let op: Cross<Order> = Cross { ins: vec![fx.s("boot") as u32, fx.s("doc") as u32], outs: vec![fx.s("k_order") as u32, COUNTS], docs: Some(1), counts: vec![Some(1)], chains: ch, ports: core::marker::PhantomData };
     let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
     for drop_at in [1, 4] {
         let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[boot_shape(), crate::l1::tape_shape()], &chain).unwrap();
         cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| {
-            vec![live[0].iter().flat_map(|b| live[1].iter().filter(move |t| t[crate::l1::TAPE_PATH] == b[0]).map(move |t| vec![t[0], b[1]])).collect()]
+            let (rows, counts) = counted(live[0].iter().flat_map(|b| live[1].iter().filter(move |t| t[crate::l1::TAPE_PATH] == b[0]).map(move |t| vec![t[0], b[1]])));
+            vec![rows, counts]
         });
         let globals = vec![Vec::new(); heads.len()];
         if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, drop_at, None) {
             panic!("cache dropped at {drop_at}: {b:?}");
         }
     }
+}
+
+/// P1's doubling test ("Deltas at the core", §15): the same chain of edits over a state of N facts, and over one of 2N
+/// (a disjoint copy beside them, its values offset so that nothing of it joins the edits' rows): each edit's work
+/// (the rows its steps read, its probes, the rows it wrote) is the same, not doubled. The first step, which loads the
+/// state, is left out.
+#[test]
+fn work_is_the_edits_not_the_state() {
+    let mut fx = Fx::new();
+    let op = two_rules_op(&mut fx);
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    // A state of facts over a domain of 5 (the live rows after a few edits), then edits of it (rows gone and added).
+    let live = live_states(&fact_chain(7, 2, 6)).pop().unwrap();
+    let first: Vec<Vec<(Vec<i64>, i32)>> = live.iter().map(|rows| rows.iter().map(|r| (r.clone(), 1)).collect()).collect();
+    let mut edits = fact_chain(11, 2, 9);
+    edits.remove(0);
+    // Each edit restricted to what it can do to the base's live rows: gone rows live, added rows not.
+    let mut now = live.clone();
+    for step in &mut edits {
+        for (p, rows) in step.iter_mut().enumerate() {
+            rows.retain(|(r, d)| if *d > 0 { now[p].insert(r.clone()) } else { now[p].remove(r) });
+        }
+    }
+    let copy: Vec<Vec<(Vec<i64>, i32)>> = first.iter().map(|rows| rows.iter().map(|(r, d)| (r.iter().map(|v| v + 1000).collect(), *d)).collect()).collect();
+    let doubled: Vec<Vec<(Vec<i64>, i32)>> = first.iter().zip(&copy).map(|(a, b)| a.iter().chain(b).cloned().collect()).collect();
+    let mut works = Vec::new();
+    for first in [first.clone(), doubled] {
+        let chain: crate::contract::Chain = std::iter::once(first).chain(edits.iter().cloned()).collect();
+        let (ins, heads) = crate::contract::inputs_of(&mut bench, &[pair(), pair()], &chain).unwrap();
+        let mut inst = crate::contract::Instance::new(&op, &mut bench.dir).unwrap();
+        let mut w = Vec::new();
+        for k in 0..chain.len() {
+            let ports: Vec<crate::contract::InPort<'_>> = ins.iter().enumerate().map(|(p, t)| (t, heads[k][p], heads[k + 1][p])).collect();
+            let got = inst.step(&op, &mut bench.cx(), &ports, &[], None).unwrap();
+            w.push((got.rows_read, got.probes, got.rows_written));
+        }
+        works.push(w);
+    }
+    eprintln!("(rows read, probes, rows written) a step, at N: {:?}\nat 2N: {:?}", works[0], works[1]);
+    assert!(works[0][1..].iter().any(|w| w.1 > 0), "the edits probe: {:?}", works[0]);
+    assert_eq!(works[0][1..], works[1][1..], "each edit's (rows read, probes, rows written), at N and at 2N");
+    assert!(works[1][0].2 > works[0][0].2, "the first step loads twice the state: {:?} {:?}", works[0][0], works[1][0]);
 }

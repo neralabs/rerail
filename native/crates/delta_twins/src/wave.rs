@@ -8,30 +8,36 @@
 //! state its step read). Values are never copied into it: a column's value is read through its row id where the tape
 //! or the trace lies. Every frame of a wave has one stride: the tag's words and the widest chain's columns.
 //!
-//! `seed` writes frame 0 by its mode: a tuple for each single-file chain and each document; for each cold chain; for
-//! each term chain; or for each candidate and recheck chain. Then, a position at a time up to the longest chain's end,
-//! each frame operator launches once over the frame: `source` and `join` (a view probed by its bound columns: a bound
-//! node read where it lies, a bound parent's children walked, else every node; a trace probed on its step's side by
-//! its bound columns, or its change walked, each row with its sign; each match a tuple, the row a column when the step
-//! adds one), `semi` (the same probe, a tuple kept when a match exists, or when none does for a `not`), `filter` (a
-//! comparison of two terms; and a chain's end, carried on unchanged to the last position), each appending its tuples
-//! to the next frame (`open`: the first to write it). At the last position `head` launches once a group of outputs
-//! over every chain's end.
+//! `seed` writes frame 0 by its mode (a tuple for each single-file chain and each document; for each cold chain; for
+//! each term chain; or for each candidate and recheck chain) and empties the ends frame. Then, a position at a time up
+//! to the longest chain's end, each frame operator launches once over the frame: `source` and `join` (a view probed by
+//! its bound columns: a bound node read where it lies, a bound parent's children walked, else every node; a trace
+//! probed on its step's side by its bound columns, or its change walked, each row with its sign; each match a tuple,
+//! the row a column when the step adds one), `semi` (the same probe, a tuple kept when a match exists, or when none
+//! does for a `not`), `filter` (a comparison of two terms; and a chain's end, moved into the ends frame), each
+//! appending its tuples to the next frame (`open`: the first to write it). At the longest chain's end `filter` moves
+//! the last ends, and `head` launches once a group of outputs over the ends frame.
 //!
-//! A term's change is its source's (each row added +1, each gone −1), and its other steps read the side of the
-//! tuple's sign (0328 §3): a row added joins the after state, a row gone the before state. So a +1 tuple is a
-//! derivation of the after state, and a −1 one a derivation of the before state that used a row now gone.
+//! A term's change is its source's (each row added +1, each gone −1). Its steps before the source in key order read
+//! the rows kept (live in both states), and those after it the side of the tuple's sign: a row added joins the after
+//! state, a row gone the before state (0678 step 5). So each derivation gained or lost is in one term at most, with its
+//! sign: a +1 tuple a derivation of the after state alone, a −1 one of the before state alone.
 //!
-//! A head writes each row once (a set of the run's rows by relation, sign and columns: the first tuple to derive one
-//! writes it). In the single-file wave a row is +1 into its K-form relation's δ runs. In the cross-file wave (0328,
-//! recheck) a derivation added writes its row +1 unless the head's before state holds it, and a derivation lost makes
-//! the before state's row a candidate; a recheck chain rederives a candidate over the after side and marks it, and
+//! A head writes each row once. In the single-file wave a row is +1 into its K-form relation's δ runs. In the
+//! cross-file wave a head is kept by its kind ("Changes in their size" §A): a counted relation (one of its rules
+//! projects a body variable away) sums its derivations' signs a row, its count before read by one probe of its counts,
+//! and its row comes when its count leaves 0 and goes when it reaches 0, its counts' rows −1 before and +1 after. A set
+//! relation (every rule keeps every body variable, so its recheck is a keyed probe a step) writes a row derived +1
+//! unless the head's before state holds it, and makes the before state's row a candidate when a derivation is lost and
+//! none gained (0328's gain rule); a recheck chain rederives a candidate over the after side and marks it, and
 //! `retract` writes −1 for each candidate no recheck derived.
 //!
 //! Each frame operator has three phases: `count` (a lane a tuple: its outputs, its tag), `scan` (one item: each owned
-//! tuple's place, the next frame grown to them) and `write` (a lane a tuple). `head` has five: `count` (its
-//! candidates; a recheck's mark), `size` (the set's table), `claim` (each row into the set), `scan` (each relation's
-//! places claimed in its runs, the candidates' in theirs) and `write`.
+//! tuple's place, the next frame and the ends frame grown to them) and `write` (a lane a tuple). `head` has six:
+//! `count` (its candidates; a recheck's mark), `size` (the set's table), `claim` (each row into the set, a counted
+//! row's signs summed), `settle` (a counted row's count before; the gain rule), `scan` (each relation's places claimed
+//! in its runs, the counts' and the candidates' in theirs) and `write`. The operators count the run's work (P1's
+//! counters) in the candidates' header.
 
 use crate::chains::{self as ch, CHAIN_WORDS, COL_WORDS, FCOL_NONE, KFORM, NONE32, SRC_DOC, STEP_WORDS, VIEW_DOC, VIEW_NODE_COL};
 use crate::tape::Reads;
@@ -73,8 +79,10 @@ pub const T_COLS: usize = 4;
 /// A tag: the operator that owns the tuple, four bits up top; its count, then its place, below.
 pub const TAG_SHIFT: u32 = 28;
 pub const TAG_MASK: u32 = (1 << TAG_SHIFT) - 1;
-/// A head tuple whose relation's runs had no room: no place.
+/// A head tuple whose relation's runs had no room, or that writes nothing: no place.
 pub const UNPLACED: u32 = TAG_MASK;
+/// A counted row's claimant whose row neither comes nor goes (its count moves, and stays above 0 or at it).
+pub const NOROW: u32 = TAG_MASK - 1;
 /// The widest tuple: the tag's words and a column a step.
 pub const MAX_STRIDE: usize = T_COLS + ch::MAX_STEPS;
 
@@ -88,9 +96,16 @@ pub const fn frame_bytes(stride: usize, n: usize) -> usize {
     FR_TUPLES_AT + 4 * stride * n
 }
 
-/// The head's set: its table's entries (a power of two), then the table (a tuple's place plus one, 0 empty).
+/// The head's set: its table's entries (a power of two), then the table, `SET_WORDS` words an entry: its claimant's
+/// place plus one (0 empty), and for a counted row the sum of its derivations' signs, its count before (`settle`'s)
+/// and its counts' place in their runs (`scan`'s).
 pub const SET_CAP_AT: usize = BODY_AT;
 pub const SET_TABLE_AT: usize = BODY_AT + 64;
+pub const SET_WORDS: usize = 4;
+pub const SET_CLAIM: usize = 0;
+pub const SET_SUM: usize = 1;
+pub const SET_C0: usize = 2;
+pub const SET_CPLACE: usize = 3;
 
 /// The relations a cross-file wave reads and writes, bound by its run (a control block the host writes, each head named
 /// by it): their count, then an entry each, `RL_WORDS` words: its symbol (its name, as the chains' steps name it), its
@@ -106,6 +121,9 @@ pub const RL_AFTER: usize = 3;
 pub const RL_OUT: usize = 4;
 pub const RL_KIND: usize = 5;
 pub const RL_BLOBS: usize = 6;
+/// A counted head's entry: the entry of the relation its rows' derivation counts are kept in (`NONE32`: none, a head
+/// kept as a set and rechecked). That relation's rows are the head's columns and the count, an output of the wave.
+pub const RL_COUNTS: usize = 7;
 /// A relation's kind: a trace read as it lies, or the document set read as `doc(d, path, module)`: its row's
 /// document and path, and its module's symbol where its symbols blob lies.
 pub const KIND_TRACE: u32 = 0;
@@ -137,6 +155,12 @@ pub fn shape_at(rels: &[u8], out: usize) -> usize {
 /// its relation's runs (`retract`'s).
 pub const CD_N_AT: usize = BODY_AT;
 pub const CD_WHY_AT: usize = BODY_AT + 4;
+/// The run's work (P1's counters, `contract::Work`), three u64s in the candidates' header: the rows its steps read
+/// (their matches), the probes they made (a tuple a step that reads a relation or a view), and the rows its heads and
+/// retractions wrote. A run's first seed zeroes them; each operator's one-item phase adds its own.
+pub const CD_READ_AT: usize = BODY_AT + 8;
+pub const CD_PROBES_AT: usize = BODY_AT + 16;
+pub const CD_WRITTEN_AT: usize = BODY_AT + 24;
 pub const CD_AT: usize = BODY_AT + 64;
 pub const CD_WORDS: usize = 4;
 
@@ -148,7 +172,15 @@ pub const fn cands_bytes(n: usize) -> usize {
 /// (its change is J4's).
 pub const WHY_HEAD_UNBOUND: u32 = 1;
 pub const WHY_NEG_TERM: u32 = 2;
-pub const WHY: [&str; 3] = ["", "a cross-file head whose relation the run binds no output", "a term whose source is a negation"];
+pub const WHY_COUNT_BELOW: u32 = 3;
+pub const WHY_COUNTS_GROUP: u32 = 4;
+pub const WHY: [&str; 5] = [
+    "",
+    "a cross-file head whose relation the run binds no output",
+    "a term whose source is a negation",
+    "a counted row whose derivations went below none",
+    "a counted head whose counts the run binds in another group of outputs",
+];
 
 /// The output relations a `head` or `retract` launch writes: a runs slot each.
 pub const OUTS: usize = KFORM;
@@ -158,6 +190,7 @@ pub const S_CHAIN: usize = 0;
 pub const S_DOCS: usize = 1;
 pub const S_OUT: usize = 2;
 pub const S_CANDS: usize = 3;
+pub const S_ENDS: usize = 4;
 /// The slots of a frame operator (the language's table: the device's tape reads).
 pub const F_CHAIN: usize = 0;
 pub const F_IN: usize = 1;
@@ -166,6 +199,8 @@ pub const F_LANG: usize = 3;
 pub const F_OUT: usize = 4;
 pub const F_RELS: usize = 5;
 pub const F_CANDS: usize = 6;
+/// The ends frame: each chain's end, moved there by `filter` at the position it reaches it; `head` reads it.
+pub const F_ENDS: usize = 7;
 /// The slots of `head`: the output relations' runs from `H_RUNS` (the single-file wave's: `kform::RELATIONS`' order).
 pub const H_CHAIN: usize = 0;
 pub const H_IN: usize = 1;
@@ -299,7 +334,7 @@ impl Step {
 }
 
 /// Chain `x`'s step at position `p`: its end (its head, or a recheck's check) at its steps' count and at every
-/// position past it, where `filter` carries the tuple to the last position (`owner`).
+/// position past it.
 pub fn step_of(chb: &[u8], x: u32, p: u32) -> Option<Step> {
     let o = ch::chain_at(chb, x as usize);
     let steps = word::<u32>(chb, o + 24);
@@ -315,11 +350,15 @@ pub fn is_end(st: &Step) -> bool {
     matches!(st.op, ch::OP_HEAD | ch::OP_CHECK)
 }
 
-/// The kernel that owns a tuple whose step at position `p` is `st`: its step's, but a chain's end before the last
-/// position is `filter`'s, which carries it on unchanged. So every chain ends at the last position, and `head` runs
-/// once a run, its set holding the run's rows.
-pub fn owner(chb: &[u8], st: &Step, p: u32) -> u32 {
-    if is_end(st) && p < word::<u32>(chb, ch::CH_LONGEST_AT) { K_FILTER } else { kernel_of(st.op) }
+/// The kernel that owns a tuple whose step is `st`: its step's, but a chain's end is `filter`'s, which moves it into
+/// the ends frame. So `head` runs once a run, over the ends frame, its set holding the run's rows.
+pub fn owner(st: &Step) -> u32 {
+    if is_end(st) { K_FILTER } else { kernel_of(st.op) }
+}
+
+/// Whether a head step's relation is counted (`chains::COUNTED`).
+pub fn counted(st: &Step) -> bool {
+    st.wh & ch::COUNTED != 0
 }
 
 /// Chain `x`'s wave (`chains::WAVE_*`).
@@ -377,7 +416,7 @@ impl<'c> Env<'c> {
     /// gone).
     fn head(&self, e: usize, side: u32, sign: i32) -> u32 {
         match side {
-            ch::SIDE_AFTER => rel(self.rels, e, RL_AFTER),
+            ch::SIDE_AFTER | ch::SIDE_KEPT => rel(self.rels, e, RL_AFTER),
             ch::SIDE_BEFORE => rel(self.rels, e, RL_BEFORE),
             _ if sign > 0 => rel(self.rels, e, RL_AFTER),
             _ => rel(self.rels, e, RL_BEFORE),
@@ -531,8 +570,15 @@ pub fn each_xmatch(env: &Env<'_>, t: &[u32], st: &Step, f: &mut dyn FnMut(u32, i
     };
     if st.side() != ch::SIDE_CHANGE {
         let Some(s) = env.state(e, env.head(e, st.side(), t[T_SIGN] as i32)) else { return };
+        // The kept rows: the after state's, live in the before state too.
+        let before = if st.side() == ch::SIDE_KEPT { Some(env.state(e, rel(env.rels, e, RL_BEFORE))) } else { None };
+        let kept = |id: RowId| match &before {
+            None => true,
+            Some(None) => false,
+            Some(Some(b)) => id < Read::end(b) && Read::live(b, id),
+        };
         for id in Read::matching(&s, &pc[..n], &pv[..n]) {
-            if fits(&s, id) && !f(id.get(), 1) {
+            if kept(id) && fits(&s, id) && !f(id.get(), 1) {
                 return;
             }
         }
@@ -677,6 +723,17 @@ fn refuse(c: &mut Ctx<'_, '_, '_>, cands_slot: usize, why: u32) {
     c.meter.fault.get_or_insert(crate::Fault::Refused(why));
 }
 
+// ---- the run's work ------------------------------------------------------------------------------------------------
+
+/// The run's work, as its operators counted it in the candidates' header: rows read, probes, rows written.
+pub fn work_of(cands: &[u8]) -> [u64; 3] {
+    [word::<u64>(cands, CD_READ_AT), word::<u64>(cands, CD_PROBES_AT), word::<u64>(cands, CD_WRITTEN_AT)]
+}
+
+fn add_work(cands: &mut [u8], at: usize, n: u64) {
+    set_word::<u64>(cands, at, word::<u64>(cands, at) + n);
+}
+
 // ---- seed ---------------------------------------------------------------------------------------------------------
 
 /// The tuples a seed of mode `mode` writes.
@@ -694,21 +751,28 @@ fn seed_items(c: &Ctx<'_, '_, '_>) -> u32 {
     seed_n(c.read(S_CHAIN), c.read(S_DOCS), c.read(S_CANDS), wave_p(c).mode) as u32
 }
 
-/// `open`: one item. Frame 0's header (its tuples, by its mode, and its stride), the frame grown to them; a terms' seed
-/// empties the candidates.
+/// `open`: one item. Frame 0's header (its tuples, by its mode, and its stride), the frame grown to them; the ends frame
+/// emptied; a terms' seed empties the candidates, and every seed but a recheck's starts the run's work.
 fn seed_open(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let mode = wave_p(c).mode;
     let n = seed_items(c) as usize;
     let stride = stride_of(c.read(S_CHAIN));
-    if !c.reach(S_OUT, frame_bytes(stride, n)) {
+    if !c.reach(S_OUT, frame_bytes(stride, n)) || !c.reach(S_ENDS, frame_bytes(stride, 0)) {
         return;
     }
-    let ([], [out, cands]) = c.views([], [S_OUT, S_CANDS]);
+    let ([], [out, cands, ends]) = c.views([], [S_OUT, S_CANDS, S_ENDS]);
     set_word::<u32>(out, FR_N_AT, n as u32);
     set_word::<u32>(out, FR_STRIDE_AT, stride as u32);
+    set_word::<u32>(ends, FR_N_AT, 0);
+    set_word::<u32>(ends, FR_STRIDE_AT, stride as u32);
     if mode == MODE_TERMS {
         set_word::<u32>(cands, CD_N_AT, 0);
         set_word::<u32>(cands, CD_WHY_AT, 0);
+    }
+    if mode != MODE_RECHECK {
+        for at in [CD_READ_AT, CD_PROBES_AT, CD_WRITTEN_AT] {
+            set_word::<u64>(cands, at, 0);
+        }
     }
 }
 
@@ -757,12 +821,23 @@ fn frame_items(c: &Ctx<'_, '_, '_>) -> u32 {
     frame_len(c.read(F_IN)) as u32
 }
 
+/// Whether tuple `i` of `fin` reaches its chain's end at position `p` (`filter` moves it into the ends frame).
+pub fn ends_here(chb: &[u8], fin: &[u8], i: usize, p: u32) -> bool {
+    let t = tuple(fin, i);
+    step_of(chb, t[T_CHAIN], p).is_some_and(|st| is_end(&st))
+}
+
+/// Whether kernel `k`'s step probes a relation or a view (P1's probes): `source`, `join` and `semi` do.
+pub const fn probes(k: u32) -> bool {
+    matches!(k, K_SOURCE | K_JOIN | K_SEMI)
+}
+
 /// Tuple `t`'s outputs at position `p` under kernel `k`, in order, each its columns and its sign's factor (none when
-/// `t` is no tuple of `k`'s at `p`); `f` until it says stop.
+/// `t` is no tuple of `k`'s at `p`); `f` until it says stop. A chain's end is its own one output, moved.
 fn outputs(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32, f: &mut dyn FnMut(&[u32], i32) -> bool) {
     let chb = env.chb;
     let Some(st) = step_of(chb, t[T_CHAIN], p) else { return };
-    if owner(chb, &st, p) != k || k == K_HEAD {
+    if owner(&st) != k || k == K_HEAD {
         return;
     }
     let cols = &t[T_COLS..T_COLS + word::<u32>(chb, ch::CH_WIDEST_AT) as usize];
@@ -864,7 +939,7 @@ fn op_count<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         let env = Env { chb, table, docs, rels };
         for i in tile.items() {
             let t = tuple(fin, i);
-            let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(chb, st, p) == K && K != K_HEAD) else { continue };
+            let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K && K != K_HEAD) else { continue };
             if st.op == ch::OP_SOURCE && st.neg() && wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE {
                 refused = true;
                 continue;
@@ -882,39 +957,63 @@ fn op_count<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     }
 }
 
-/// `scan`: one item. Each tuple kernel `k` owns, its place in the next frame from its count (the frame's tuples so
-/// far, or none when the launch opens it); the frame grown to them.
+/// `scan`: one item. Each tuple kernel `k` owns, its place from its count: a chain's end in the ends frame (after its
+/// tuples so far), any other in the next frame (after its tuples so far, or from none when the launch opens it); both
+/// grown to them. The run's work: the rows its steps read, and a probe a tuple a step that probes.
 fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let w = wave_p(c);
     let stride = stride_of(c.read(F_CHAIN));
-    let (n, total) = {
-        let fin = c.read(F_IN);
+    let (n, total, ends, owned) = {
+        let (chb, fin) = (c.read(F_CHAIN), c.read(F_IN));
         let n = frame_len(fin);
-        let total: usize = (0..n).map(|i| tag(fin, i)).filter(|t| t >> TAG_SHIFT == K).map(|t| (t & TAG_MASK) as usize).sum();
-        (n, total)
+        let (mut total, mut ends, mut owned) = (0usize, 0usize, 0u64);
+        for i in 0..n {
+            let g = tag(fin, i);
+            if g >> TAG_SHIFT != K {
+                continue;
+            }
+            if ends_here(chb, fin, i, w.p) {
+                ends += (g & TAG_MASK) as usize;
+            } else {
+                total += (g & TAG_MASK) as usize;
+                owned += 1;
+            }
+        }
+        (n, total, ends, owned)
     };
     let base = if w.open != 0 { 0 } else { frame_len(c.read(F_OUT)) };
-    if !c.reach(F_OUT, frame_bytes(stride, base + total)) {
+    let ebase = frame_len(c.read(F_ENDS));
+    if !c.reach(F_OUT, frame_bytes(stride, base + total)) || !c.reach(F_ENDS, frame_bytes(stride, ebase + ends)) {
         return;
     }
-    let ([], [fin, out]) = c.views([], [F_IN, F_OUT]);
-    let mut place = base as u32;
+    let ([chb], [fin, out, endf, cands]) = c.views([F_CHAIN], [F_IN, F_OUT, F_ENDS, F_CANDS]);
+    let (mut place, mut eplace) = (base as u32, ebase as u32);
     for i in 0..n {
-        let t = tag(fin, i);
-        if t >> TAG_SHIFT == K {
-            set_tuple_word(fin, i, T_TAG, K << TAG_SHIFT | place);
-            place += t & TAG_MASK;
+        let g = tag(fin, i);
+        if g >> TAG_SHIFT == K {
+            let at = if ends_here(chb, fin, i, w.p) { &mut eplace } else { &mut place };
+            set_tuple_word(fin, i, T_TAG, K << TAG_SHIFT | *at);
+            *at += g & TAG_MASK;
         }
     }
     set_word::<u32>(out, FR_N_AT, place);
     set_word::<u32>(out, FR_STRIDE_AT, stride as u32);
+    set_word::<u32>(endf, FR_N_AT, eplace);
+    set_word::<u32>(endf, FR_STRIDE_AT, stride as u32);
+    if probes(K) {
+        add_work(cands, CD_PROBES_AT, owned);
+        if K != K_SEMI {
+            add_work(cands, CD_READ_AT, total as u64);
+        }
+    }
 }
 
-/// `write`: a lane a tuple kernel `k` owns: its outputs, at its place, each its sign times the factor its row gave.
+/// `write`: a lane a tuple kernel `k` owns: its outputs, at its place (a chain's end in the ends frame), each its sign
+/// times the factor its row gave.
 fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let p = wave_p(c).p;
     let table = c.table;
-    let ([chb, docs, fin, rels, cands], [out]) = c.views([F_CHAIN, F_DOCS, F_IN, F_RELS, F_CANDS], [F_OUT]);
+    let ([chb, docs, fin, rels, cands], [out, endf]) = c.views([F_CHAIN, F_DOCS, F_IN, F_RELS, F_CANDS], [F_OUT, F_ENDS]);
     let env = Env { chb, table, docs, rels };
     let stride = frame_stride(out);
     for i in tile.items() {
@@ -922,12 +1021,13 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         if t[T_TAG] >> TAG_SHIFT != K {
             continue;
         }
+        let dest: &mut [u8] = if ends_here(chb, fin, i, p) { &mut *endf } else { &mut *out };
         let mut at = (t[T_TAG] & TAG_MASK) as usize;
         outputs(&env, cands, &t, p, K, &mut |cols, sign| {
             let o = FR_TUPLES_AT + 4 * stride * at;
             let s = (t[T_SIGN] as i32 * sign) as u32;
             for (w, v) in [t[T_CHAIN], t[T_DOC], s, 0].into_iter().chain(cols.iter().copied()).enumerate() {
-                set_word::<u32>(out, o + 4 * w, v);
+                set_word::<u32>(dest, o + 4 * w, v);
             }
             at += 1;
             true
@@ -955,21 +1055,23 @@ fn head_items(c: &Ctx<'_, '_, '_>) -> u32 {
     frame_len(c.read(H_IN)) as u32
 }
 
-/// How a tuple ends its chain at a position.
+/// How a tuple of the ends frame ends its chain.
 #[derive(Clone, Copy)]
 pub enum End {
     /// A head writing into output `out` (its runs slot in the launch's group); `e` its relation's entry (`None`: a
-    /// single-file chain's K-form port).
-    Head { st: Step, out: u32, e: Option<usize> },
+    /// single-file chain's K-form port); `counts`, a counted head's: its counts' entry and their output in the group.
+    Head { st: Step, out: u32, e: Option<usize>, counts: Option<(usize, u32)> },
     /// A cross-file head whose relation the run binds no output.
     Unbound,
+    /// A counted head whose counts the run binds in no output of its group.
+    Misbound,
     /// A recheck chain's end: its candidate derived.
     Check,
 }
 
-/// How tuple `t` ends its chain at position `p` in group `group`, if it does: only at the last position.
+/// How tuple `t` ends its chain (its step at position `p`, the longest chain's end, is its end), if in group `group`.
 pub fn end_of(chb: &[u8], rels: &[u8], t: &[u32], p: u32, group: u32) -> Option<End> {
-    let st = step_of(chb, t[T_CHAIN], p).filter(|s| owner(chb, s, p) == K_HEAD)?;
+    let st = step_of(chb, t[T_CHAIN], p).filter(is_end)?;
     if st.op == ch::OP_CHECK {
         return Some(End::Check);
     }
@@ -979,7 +1081,21 @@ pub fn end_of(chb: &[u8], rels: &[u8], t: &[u32], p: u32, group: u32) -> Option<
         let Some(e) = rel_find(rels, st.rel).filter(|&e| rel(rels, e, RL_OUT) != NONE32) else { return Some(End::Unbound) };
         (rel(rels, e, RL_OUT), Some(e))
     };
-    (out != NONE32 && out / OUTS as u32 == group).then_some(End::Head { st, out: out % OUTS as u32, e })
+    if out == NONE32 || out / OUTS as u32 != group {
+        return None;
+    }
+    let counts = match e {
+        Some(e) if counted(&st) => {
+            let ce = rel(rels, e, RL_COUNTS);
+            let cout = if ce == NONE32 { NONE32 } else { rel(rels, ce as usize, RL_OUT) };
+            if cout == NONE32 || cout / OUTS as u32 != group {
+                return Some(End::Misbound);
+            }
+            Some((ce as usize, cout % OUTS as u32))
+        }
+        _ => None,
+    };
+    Some(End::Head { st, out: out % OUTS as u32, e, counts })
 }
 
 /// The reads of a `head` launch.
@@ -998,26 +1114,37 @@ fn row_of(env: &Env<'_>, t: &[u32], st: &Step) -> Row {
     }
 }
 
-/// `count`: a lane a tuple: one that ends its chain here at a head of the group a candidate; a recheck's end marks its
-/// candidate derived. A cross-file head of no output bound is refused.
+/// `count`: a lane a tuple: one that ends its chain at a head of the group a candidate (any other untagged); a recheck's
+/// end marks its candidate derived. A cross-file head of no output bound, or a counted one of no counts bound in its group, is
+/// refused.
 fn head_count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
-    let mut refused = false;
+    let mut why = 0;
     {
         let ([chb, rels], [fin, cands]) = c.views([H_CHAIN, H_RELS], [H_IN, H_CANDS]);
         for i in tile.items() {
             let t = tuple(fin, i);
+            // Every tuple's tag its own: a head of the group's a candidate, any other none (another group's launch
+            // may have tagged it).
+            let mut g = 0;
             match end_of(chb, rels, &t, w.p, w.group) {
-                Some(End::Head { .. }) => set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | 1),
+                Some(End::Head { .. }) => g = K_HEAD << TAG_SHIFT | 1,
                 Some(End::Check) => set_cand(cands, t[T_DOC] as usize, 2, 1),
-                Some(End::Unbound) => refused = true,
+                Some(End::Unbound) => why = WHY_HEAD_UNBOUND,
+                Some(End::Misbound) => why = WHY_COUNTS_GROUP,
                 None => {}
             }
+            set_tuple_word(fin, i, T_TAG, g);
         }
     }
-    if refused {
-        refuse(c, H_CANDS, WHY_HEAD_UNBOUND);
+    if why != 0 {
+        refuse(c, H_CANDS, why);
     }
+}
+
+/// The byte of the set's entry `e`'s word `w`.
+pub const fn slot_at(e: usize, w: usize) -> usize {
+    SET_TABLE_AT + 4 * (SET_WORDS * e + w)
 }
 
 /// `size`: one item. The set's table, twice the candidates (a power of two, 16 the least), emptied.
@@ -1027,82 +1154,195 @@ fn head_size(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         (0..frame_len(fin)).filter(|&i| tag(fin, i) >> TAG_SHIFT == K_HEAD).count()
     };
     let cap = (2 * cand).max(16).next_power_of_two();
-    if !c.reach(H_SET, SET_TABLE_AT + 4 * cap) {
+    if !c.reach(H_SET, slot_at(cap, 0)) {
         return;
     }
     let ([], [set]) = c.views([], [H_SET]);
     set_word::<u32>(set, SET_CAP_AT, cap as u32);
-    for e in 0..cap {
+    for e in 0..cap * SET_WORDS {
         set_word::<u32>(set, SET_TABLE_AT + 4 * e, 0);
     }
 }
 
-/// A head tuple's key in the set: its output and sign (bit 31 for −1), and its row.
-fn key_of(env: &Env<'_>, rels: &[u8], fin: &[u8], i: usize, p: u32, group: u32) -> (u32, Row, usize, Option<usize>) {
-    let t = tuple(fin, i);
-    let Some(End::Head { st, out, e }) = end_of(env.chb, rels, &t, p, group) else { unreachable!("a candidate ends its chain here at a head") };
-    let neg = u32::from((t[T_SIGN] as i32) < 0) << 31;
-    (out | neg, row_of(env, &t, &st), st.arity, e)
+/// A head tuple's key in the set: its output with its sign (bit 31 for −1; none for a counted row, whose signs are
+/// summed), its row and arity, its relation's entry and its counts'.
+#[derive(Clone, Copy)]
+struct Key {
+    port: u32,
+    row: Row,
+    arity: usize,
+    e: Option<usize>,
+    counts: Option<(usize, u32)>,
+    sign: i32,
 }
 
-/// `claim`: a lane a candidate: its row into the set's table (open addressing, a slot a candidate's place plus one),
-/// unless another candidate holds it (its output, sign and row), when it writes nothing (its count 0). Whichever claims
-/// a row first writes it (the device claims by compare-and-swap): the rows written are the same. A cross-file row
-/// derived (+1) that the head's before state holds writes nothing, and one lost (−1) that it does not hold.
+fn key_of(env: &Env<'_>, rels: &[u8], fin: &[u8], i: usize, p: u32, group: u32) -> Key {
+    let t = tuple(fin, i);
+    let Some(End::Head { st, out, e, counts }) = end_of(env.chb, rels, &t, p, group) else { unreachable!("a candidate ends its chain at a head") };
+    let sign = t[T_SIGN] as i32;
+    let neg = if counts.is_none() { u32::from(sign < 0) << 31 } else { 0 };
+    Key { port: out | neg, row: row_of(env, &t, &st), arity: st.arity, e, counts, sign }
+}
+
+/// The set's entry holding key `port` and `row` (its every column), probed from its hash: `Some` its entry, or `None`
+/// at the first empty one.
+#[allow(clippy::too_many_arguments)] // The head's reads, as `key_of` takes them, and the key.
+fn find(env: &Env<'_>, rels: &[u8], fin: &[u8], set: &[u8], port: u32, row: &[i64], p: u32, group: u32) -> Option<usize> {
+    let mask = word::<u32>(set, SET_CAP_AT) as usize - 1;
+    let mut h = row_hash(port, row) as usize & mask;
+    loop {
+        let k = word::<u32>(set, slot_at(h, SET_CLAIM));
+        if k == 0 {
+            return None;
+        }
+        let o = key_of(env, rels, fin, k as usize - 1, p, group);
+        if o.port == port && o.row[..o.arity] == *row {
+            return Some(h);
+        }
+        h = (h + 1) & mask;
+    }
+}
+
+/// `claim`: a lane a candidate: its row into the set's table (open addressing, an entry a candidate's place plus one),
+/// unless another candidate holds it (its output, sign and row), when it writes nothing (`UNPLACED`). Whichever claims
+/// a row first is its claimant (the device claims by compare-and-swap): the rows written are the same. A counted row's
+/// every candidate adds its sign to the entry's sum. A set row derived (+1) that the head's before state holds writes
+/// nothing, and one lost (−1) that it does not hold.
 fn head_claim(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let table = c.table;
     let ([chb, docs, rels], [fin, set]) = c.views([H_CHAIN, H_DOCS, H_RELS], [H_IN, H_SET]);
     let env = head_env(chb, table, docs, rels);
-    let mask = word::<u32>(set, SET_CAP_AT) - 1;
+    let mask = word::<u32>(set, SET_CAP_AT) as usize - 1;
     for i in tile.items() {
         if tag(fin, i) >> TAG_SHIFT != K_HEAD {
             continue;
         }
-        let (port, row, arity, e) = key_of(&env, rels, fin, i, w.p, w.group);
-        let mut h = row_hash(port, &row[..arity]) & mask;
+        let k = key_of(&env, rels, fin, i, w.p, w.group);
+        let row = &k.row[..k.arity];
+        let mut h = row_hash(k.port, row) as usize & mask;
         let claimed = loop {
-            let at = SET_TABLE_AT + 4 * h as usize;
-            let k = word::<u32>(set, at);
-            if k == 0 {
+            let at = slot_at(h, SET_CLAIM);
+            let x = word::<u32>(set, at);
+            if x == 0 {
                 set_word::<u32>(set, at, i as u32 + 1);
                 break true;
             }
-            let (op, orow, oarity, _) = key_of(&env, rels, fin, k as usize - 1, w.p, w.group);
-            if op == port && oarity == arity && orow[..arity] == row[..arity] {
+            let o = key_of(&env, rels, fin, x as usize - 1, w.p, w.group);
+            if o.port == k.port && o.row[..o.arity] == *row {
                 break false;
             }
             h = (h + 1) & mask;
         };
-        let held = |e: usize| held_before(&env, e, &row[..arity]).is_some();
-        let writes = claimed && e.is_none_or(|e| held(e) == (port >> 31 != 0));
+        let writes = if k.counts.is_some() {
+            let at = slot_at(h, SET_SUM);
+            set_word::<u32>(set, at, word::<u32>(set, at).wrapping_add(k.sign as u32));
+            claimed
+        } else {
+            claimed && k.e.is_none_or(|e| held_before(&env, e, row).is_some() == (k.sign < 0))
+        };
         if !writes {
             set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | UNPLACED);
         }
     }
 }
 
-/// `scan`: one item. The lost rows' places among the candidates (the block grown to them); then each output's rows
-/// claimed in its runs at once, each writer's place in the frame's order (`UNPLACED`: its runs had no room; the claim
-/// counts what was needed, and the driver runs the step again).
+/// A counted row's count in its counts' before state (0: none).
+pub fn count_before(env: &Env<'_>, ce: usize, row: &[i64]) -> i64 {
+    let Some(s) = env.state(ce, rel(env.rels, ce, RL_BEFORE)) else { return 0 };
+    let cols: [ColumnIndex; ch::MAX_ARITY] = core::array::from_fn(|c| ColumnIndex::new(c as u16));
+    Read::matching(&s, &cols[..row.len()], row).next().map_or(0, |id| Read::get(&s, id, ColumnIndex::new(row.len() as u16)))
+}
+
+/// `settle`: a lane a claimant, once every sign is summed. A counted row: its count before, by one probe of its counts;
+/// its row written only when its count leaves 0 or reaches it (`NOROW` else). A set row lost (−1) that this run also
+/// derived (+1) is no candidate (0328's gain rule).
+fn head_settle(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
+    let w = wave_p(c);
+    let table = c.table;
+    let mut refused = false;
+    {
+        let ([chb, docs, rels], [fin, set]) = c.views([H_CHAIN, H_DOCS, H_RELS], [H_IN, H_SET]);
+        let env = head_env(chb, table, docs, rels);
+        for i in tile.items() {
+            if tag(fin, i) != K_HEAD << TAG_SHIFT | 1 {
+                continue;
+            }
+            let k = key_of(&env, rels, fin, i, w.p, w.group);
+            let row = &k.row[..k.arity];
+            match k.counts {
+                Some((ce, _)) => {
+                    let h = find(&env, rels, fin, set, k.port, row, w.p, w.group).expect("a claimant's entry");
+                    let c0 = count_before(&env, ce, row);
+                    let c1 = c0 + i64::from(word::<u32>(set, slot_at(h, SET_SUM)) as i32);
+                    if c1 < 0 {
+                        refused = true;
+                        continue;
+                    }
+                    set_word::<u32>(set, slot_at(h, SET_C0), c0 as u32);
+                    if (c0 == 0) == (c1 == 0) {
+                        set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | NOROW);
+                    }
+                }
+                None if k.sign < 0 && k.e.is_some() && find(&env, rels, fin, set, k.port & !(1 << 31), row, w.p, w.group).is_some() => {
+                    set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | UNPLACED);
+                }
+                None => {}
+            }
+        }
+    }
+    if refused {
+        refuse(c, H_CANDS, WHY_COUNT_BELOW);
+    }
+}
+
+/// A counted claimant's entry, its sum and its counts before and after, when tuple `i` is one.
+fn counted_claim(env: &Env<'_>, rels: &[u8], fin: &[u8], set: &[u8], i: usize, p: u32, group: u32) -> Option<(Key, usize, i64, i64)> {
+    let g = tag(fin, i);
+    if g >> TAG_SHIFT != K_HEAD {
+        return None;
+    }
+    let t = tuple(fin, i);
+    let Some(End::Head { counts: Some(_), .. }) = end_of(env.chb, rels, &t, p, group) else { return None };
+    let k = key_of(env, rels, fin, i, p, group);
+    let h = find(env, rels, fin, set, k.port, &k.row[..k.arity], p, group)?;
+    if word::<u32>(set, slot_at(h, SET_CLAIM)) != i as u32 + 1 {
+        return None;
+    }
+    let sum = i64::from(word::<u32>(set, slot_at(h, SET_SUM)) as i32);
+    let c0 = i64::from(word::<u32>(set, slot_at(h, SET_C0)));
+    Some((k, h, c0, c0 + sum))
+}
+
+/// `scan`: one item. The lost rows' places among the candidates (the block grown to them); each counted row's counts'
+/// places, its count before gone and its count after added; then each output's rows claimed in its runs at once, each
+/// writer's place in the frame's order (`UNPLACED`: its runs had no room; the claim counts what was needed, and the
+/// driver runs the step again). The rows written are the run's work.
 fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let w = wave_p(c);
-    // A writer: its output, and whether it is a candidate (−1).
+    let table = c.table;
+    // A writer: its output, and whether it is a candidate (a set row lost).
     let writer = |chb: &[u8], rels: &[u8], fin: &[u8], i: usize| {
         (tag(fin, i) == K_HEAD << TAG_SHIFT | 1).then(|| {
             let t = tuple(fin, i);
-            let Some(End::Head { out, .. }) = end_of(chb, rels, &t, w.p, w.group) else { unreachable!("a writer ends its chain here") };
-            (out, (t[T_SIGN] as i32) < 0)
+            let Some(End::Head { out, counts, .. }) = end_of(chb, rels, &t, w.p, w.group) else { unreachable!("a writer ends its chain at a head") };
+            (out, counts.is_none() && (t[T_SIGN] as i32) < 0)
         })
     };
-    let (mut n, mut lost) = ([0u32; OUTS], 0u32);
+    let (mut n, mut cn, mut lost) = ([0u32; OUTS], [0u32; OUTS], 0u32);
     {
-        let (chb, rels, fin) = (c.read(H_CHAIN), c.read(H_RELS), c.read(H_IN));
+        let (chb, docs, rels, fin, set) = (c.read(H_CHAIN), c.read(H_DOCS), c.read(H_RELS), c.read(H_IN), c.read(H_SET));
+        let env = head_env(chb, table, docs, rels);
         for i in 0..frame_len(fin) {
             match writer(chb, rels, fin, i) {
                 Some((_, true)) => lost += 1,
                 Some((out, false)) => n[out as usize] += 1,
                 None => {}
+            }
+            if let Some((Key { counts: Some((_, cout)), .. }, _, c0, c1)) = counted_claim(&env, rels, fin, set, i, w.p, w.group)
+                && c0 != c1
+            {
+                cn[cout as usize] += u32::from(c0 > 0) + u32::from(c1 > 0);
             }
         }
     }
@@ -1110,15 +1350,32 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     if lost > 0 && !c.reach(H_CANDS, cands_bytes(cbase as usize + lost as usize)) {
         return;
     }
-    let mut base = [UNPLACED; OUTS];
+    // Each output's rows: a head's, or a counted head's counts (a relation of its own, never a head's slot too).
+    let (mut base, mut cbases) = ([UNPLACED; OUTS], [UNPLACED; OUTS]);
     for k in 0..OUTS {
+        let ([], [runs]) = c.views([], [H_RUNS + k]);
         if n[k] > 0 {
-            let ([], [runs]) = c.views([], [H_RUNS + k]);
             base[k] = runs_claim_in(runs, n[k]).unwrap_or(UNPLACED);
         }
+        if cn[k] > 0 {
+            cbases[k] = runs_claim_in(runs, cn[k]).unwrap_or(UNPLACED);
+        }
     }
-    let ([chb, rels], [fin, cands]) = c.views([H_CHAIN, H_RELS], [H_IN, H_CANDS]);
+    let ([chb, docs, rels], [fin, cands, set]) = c.views([H_CHAIN, H_DOCS, H_RELS], [H_IN, H_CANDS, H_SET]);
+    let env = head_env(chb, table, docs, rels);
+    let mut written = 0u64;
     for i in 0..frame_len(fin) {
+        if let Some((Key { counts: Some((_, cout)), .. }, h, c0, c1)) = counted_claim(&env, rels, fin, set, i, w.p, w.group)
+            && c0 != c1
+        {
+            let b = &mut cbases[cout as usize];
+            set_word::<u32>(set, slot_at(h, SET_CPLACE), *b);
+            let rows = u32::from(c0 > 0) + u32::from(c1 > 0);
+            if *b != UNPLACED {
+                *b += rows;
+                written += u64::from(rows);
+            }
+        }
         let place = match writer(chb, rels, fin, i) {
             Some((_, true)) => {
                 cbase += 1;
@@ -1129,6 +1386,7 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 let place = *b;
                 if *b != UNPLACED {
                     *b += 1;
+                    written += 1;
                 }
                 place
             }
@@ -1137,30 +1395,63 @@ fn head_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         set_tuple_word(fin, i, T_TAG, K_HEAD << TAG_SHIFT | place);
     }
     set_word::<u32>(cands, CD_N_AT, cbase);
+    add_work(cands, CD_WRITTEN_AT, written);
 }
 
-/// `write`: a lane a writer: a row derived, at its place in its output's runs, its tuple's sign the diff; a row lost,
-/// a candidate: its relation's entry and its row in the before state.
+/// `write`: a lane a tuple of the head. A set row derived: at its place in its output's runs, its tuple's sign the
+/// diff; a set row lost: a candidate, its relation's entry and its row in the before state. A counted row's claimant:
+/// its row +1 when its count leaves 0 and −1 when it reaches 0, and in its counts' runs its count before −1 and its
+/// count after +1 (each where it is above 0).
 fn head_write(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let table = c.table;
     for i in tile.items() {
-        let (out, row, arity, place, sign, cand_row) = {
-            let (chb, docs, rels, fin) = (c.read(H_CHAIN), c.read(H_DOCS), c.read(H_RELS), c.read(H_IN));
+        let (out, row, arity, place, sign, cand_row, counted) = {
+            let (chb, docs, rels, fin, set) = (c.read(H_CHAIN), c.read(H_DOCS), c.read(H_RELS), c.read(H_IN), c.read(H_SET));
             let env = head_env(chb, table, docs, rels);
             let t = tuple(fin, i);
-            if t[T_TAG] >> TAG_SHIFT != K_HEAD || t[T_TAG] & TAG_MASK == UNPLACED {
+            if t[T_TAG] >> TAG_SHIFT != K_HEAD {
                 continue;
             }
-            let Some(End::Head { st, out, e }) = end_of(chb, rels, &t, w.p, w.group) else { continue };
-            let row = row_of(&env, &t, &st);
-            let sign = t[T_SIGN] as i32;
-            let cand_row = (sign < 0).then(|| {
-                let e = e.expect("a lost row's relation");
-                (e, held_before(&env, e, &row[..st.arity]).expect("a lost row the before state holds"))
-            });
-            (out, row, st.arity, t[T_TAG] & TAG_MASK, sign, cand_row)
+            let Some(End::Head { st, out, e, counts }) = end_of(chb, rels, &t, w.p, w.group) else { continue };
+            let place = t[T_TAG] & TAG_MASK;
+            if counts.is_some() {
+                let Some((k, h, c0, c1)) = counted_claim(&env, rels, fin, set, i, w.p, w.group) else { continue };
+                let cplace = word::<u32>(set, slot_at(h, SET_CPLACE));
+                (out, k.row, k.arity, place, if c0 == 0 { 1 } else { -1 }, None, Some((k.counts.expect("counted").1, cplace, c0, c1)))
+            } else {
+                if place == UNPLACED {
+                    continue;
+                }
+                let row = row_of(&env, &t, &st);
+                let sign = t[T_SIGN] as i32;
+                let cand_row = (sign < 0).then(|| {
+                    let e = e.expect("a lost row's relation");
+                    (e, held_before(&env, e, &row[..st.arity]).expect("a lost row the before state holds"))
+                });
+                (out, row, st.arity, place, sign, cand_row, None)
+            }
         };
+        if let Some((cout, cplace, c0, c1)) = counted {
+            if place != UNPLACED && place != NOROW {
+                let ([], [runs]) = c.views([], [H_RUNS + out as usize]);
+                runs_set_in(runs, place, &row[..arity], sign);
+            }
+            if c0 != c1 && cplace != UNPLACED {
+                let ([], [runs]) = c.views([], [H_RUNS + cout as usize]);
+                let mut at = cplace;
+                let mut with = [0i64; ch::MAX_ARITY + 1];
+                with[..arity].copy_from_slice(&row[..arity]);
+                for (count, diff) in [(c0, -1), (c1, 1)] {
+                    if count > 0 {
+                        with[arity] = count;
+                        runs_set_in(runs, at, &with[..=arity], diff);
+                        at += 1;
+                    }
+                }
+            }
+            continue;
+        }
         match cand_row {
             Some((e, id)) => {
                 let ([], [cands]) = c.views([], [H_CANDS]);
@@ -1180,6 +1471,7 @@ pub const HEAD_PHASES: &[TwinPhase] = &[
     TwinPhase { name: "count", items: head_items, run: head_count, again: None },
     TwinPhase { name: "size", items: |_| 1, run: head_size, again: None },
     TwinPhase { name: "claim", items: head_items, run: head_claim, again: None },
+    TwinPhase { name: "settle", items: head_items, run: head_settle, again: None },
     TwinPhase { name: "scan", items: |_| 1, run: head_scan, again: None },
     TwinPhase { name: "write", items: head_items, run: head_write, again: None },
 ];
@@ -1196,7 +1488,8 @@ fn retracted(rels: &[u8], cands: &[u8], k: usize, group: u32) -> Option<u32> {
     (cand(cands, k, 2) == 0 && out / OUTS as u32 == group).then_some(out % OUTS as u32)
 }
 
-/// `scan`: one item. Each output's candidates no recheck derived, their places claimed in its runs at once.
+/// `scan`: one item. Each output's candidates no recheck derived, their places claimed in its runs at once; the rows
+/// placed are the run's work.
 fn retract_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let g = wave_p(c).group;
     let mut n = [0u32; OUTS];
@@ -1216,15 +1509,18 @@ fn retract_scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
     }
     let ([rels], [cands]) = c.views([R_RELS], [R_CANDS]);
+    let mut written = 0u64;
     for k in 0..cands_len(cands) {
         if let Some(out) = retracted(rels, cands, k, g) {
             let b = &mut base[out as usize];
             set_cand(cands, k, 3, *b);
             if *b != UNPLACED {
                 *b += 1;
+                written += 1;
             }
         }
     }
+    add_work(cands, CD_WRITTEN_AT, written);
 }
 
 /// `write`: a lane a candidate no recheck derived: its row, read in its relation's before state, −1 at its place.

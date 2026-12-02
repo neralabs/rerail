@@ -305,7 +305,9 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
         int64_t kind = state_get(k.t, k.step, id, 4u), rel = state_get(k.t, k.step, id, 5u);
         uint32_t arity = ch_arity(k, m, rule, sk, sj);
         bool source = p == 0u && term != NONE;
-        uint32_t side = (term == NONE || kind == cmp) ? CH_SIDE_AFTER : source ? CH_SIDE_CHANGE : CH_SIDE_SIGNED;
+        // Its place in key order: the term's first, the rest around it; a step before the term's reads the kept rows.
+        uint32_t q = (term == NONE || p == 0u) ? p : p - 1u + (p > term_at ? 1u : 0u);
+        uint32_t side = (term == NONE || kind == cmp) ? CH_SIDE_AFTER : source ? CH_SIDE_CHANGE : q < term_at ? CH_SIDE_KEPT : CH_SIDE_SIGNED;
         // Its terms, and whether it binds a variable no earlier entry did.
         bool binds = false, wild = false;
         for (uint32_t i = 0u; i < arity; i++) {
@@ -333,7 +335,9 @@ UKL_INLINE uint32_t ch_lower(Kf k, Blk ch, uint32_t item, uint32_t c, uint32_t o
             wh = view == NONE ? CH_WHERE_TRACE : view;
             neg = 1u;
         } else {
-            op = (source || (binds && first)) ? CH_OP_SOURCE : binds ? CH_OP_JOIN : CH_OP_SEMI;
+            // A cross-file chain's step that binds nothing but has a `_` joins: each of its rows a derivation.
+            bool each = binds || (wild && !single && !recheck);
+            op = (source || (each && first)) ? CH_OP_SOURCE : each ? CH_OP_JOIN : CH_OP_SEMI;
             wh = view == NONE ? CH_WHERE_TRACE : view;
         }
         // The frame column its rows are read through: a view's row the node an earlier step's column holds, or a
@@ -550,6 +554,39 @@ DELTA_LANES(chains_place)
     }
 }
 
+// Whether the chain at byte `o` (a cold chain) binds a body variable its head does not read: its rule projects.
+UKL_INLINE bool ch_projects(CBlk ch, uint32_t o) {
+    uint32_t steps = U32(ch, o + 24u), s = o + 4u * CH_CHAIN_WORDS, head = s;
+    for (uint32_t q = 0u; q < steps; q++) head += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, head + 8u));
+    uint32_t head_arity = U32(ch, head + 8u);
+    for (uint32_t q = 0u; q < steps; q++) {
+        uint32_t arity = U32(ch, s + 8u);
+        for (uint32_t c = 0u; c < arity; c++) {
+            uint32_t e = s + 4u * (CH_STEP_WORDS + CH_COL_WORDS * c);
+            if (U32(ch, e) != CH_TAG_BIND) continue;
+            bool read = false;
+            for (uint32_t h = 0u; h < head_arity && !read; h++) {
+                uint32_t f = head + 4u * (CH_STEP_WORDS + CH_COL_WORDS * h);
+                read = U32(ch, f) == CH_TAG_READ && U32(ch, f + 8u) == U32(ch, e + 8u) && U32(ch, f + 12u) == U32(ch, e + 12u);
+            }
+            if (!read) return true;
+        }
+        s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * arity);
+    }
+    return false;
+}
+
+// Whether rule item `i`'s head relation is counted: a rule not refused, of the same head, projects (marked in its
+// item's third word).
+UKL_INLINE bool ch_item_live(CBlk ch, uint32_t j) { return U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 12u) == 0u && U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 4u) > 0u; }
+UKL_INLINE uint32_t ch_item_head(CBlk ch, uint32_t dir, uint32_t j) { return U32(ch, U32(ch, dir + 4u * U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j)) + 8u); }
+UKL_INLINE bool ch_counted(CBlk ch, uint32_t rules, uint32_t dir, uint32_t i) {
+    if (!ch_item_live(ch, i)) return false;
+    for (uint32_t j = 0u; j < rules; j++)
+        if (ch_item_live(ch, j) && U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) != 0u && ch_item_head(ch, dir, j) == ch_item_head(ch, dir, i)) return true;
+    return false;
+}
+
 // The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.
 UKL_INLINE uint32_t ch_list_of(CBlk ch, uint32_t o) {
     uint32_t wave = U32(ch, o + 20u);
@@ -591,11 +628,23 @@ DELTA_ONE(chains_finish)
     int32_t fm = 0;
     // Each list's count, then its place and the chains it holds so far (no private array: four words each).
     uint32_t n0 = 0u, n1 = 0u, n2 = 0u, n3 = 0u;
+    // Each cross-file rule that projects a body variable away, marked in its item (its steps' word, `scan`'s).
+    for (uint32_t i = 0u; i < rules; i++) {
+        uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u);
+        bool projects = false;
+        if (U32(ch, at + 12u) == 0u && n > 0u) {
+            uint32_t o = U32(ch, dir + 4u * chain);
+            projects = U32(ch, o + 20u) != CH_WAVE_SINGLE && ch_projects(ch, o);
+        }
+        U32(ch, at + 8u) = projects ? 1u : 0u;
+    }
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u);
         if (U32(ch, at + 12u) != 0u) continue;
+        bool counted = ch_counted(ch, rules, dir, i);
         for (uint32_t x = 0u; x < n; x++) {
             uint32_t l = ch_list_of(ch, U32(ch, dir + 4u * (chain + x)));
+            if (counted && l == 3u) continue;
             if (l == 0u) n0++; else if (l == 1u) n1++; else if (l == 2u) n2++; else n3++;
         }
     }
@@ -610,13 +659,15 @@ DELTA_ONE(chains_finish)
             if (fwhy == 0u || m < fm || (m == fm && r < frule)) { fm = m; frule = r; fwhy = why; }
             continue;
         }
+        bool counted = ch_counted(ch, rules, dir, i);
         for (uint32_t x = 0u; x < n; x++) {
             uint32_t o = U32(ch, dir + 4u * (chain + x)), steps = U32(ch, o + 24u), s = o + 4u * CH_CHAIN_WORDS;
+            uint32_t l = ch_list_of(ch, o);
+            if (counted && l == 3u) continue;
             uint32_t head = U32(ch, o + 8u), port = NONE;
             for (uint32_t k = 0u; k < CH_KFORM && port == NONE; k++)
                 if (head != 0u && U32(ch, CH_NAMES_AT + 4u * (CH_N_KFORM + k)) == head) port = k;
             U32(ch, o + 44u) = port;
-            uint32_t l = ch_list_of(ch, o);
             // A single-file chain's head is its port; a cross-file one's is the relation the run binds it to.
             if (port == NONE && l == 0u) unported++;
             if (U32(ch, o + 28u) > widest) widest = U32(ch, o + 28u);
@@ -629,6 +680,8 @@ DELTA_ONE(chains_finish)
                 if (op != CH_OP_FILTER && op != CH_OP_GIVEN && (wh & 0xFFu) == CH_WHERE_TRACE && mask != 0u && ch_pattern_insert(ch, ptable, pcap, rel, arity | mask << 16u)) patterns++;
                 s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * arity);
             }
+            // Past the steps, its head: counted when its relation is.
+            if (counted) U32(ch, s + 12u) |= CH_COUNTED;
         }
     }
     U32(ch, CH_PATTERNS_AT) = patterns;

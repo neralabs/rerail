@@ -186,9 +186,17 @@ pub const WHERE_TRACE: u32 = 0xFF;
 pub const SIDE_AFTER: u32 = 0;
 pub const SIDE_BEFORE: u32 = 1;
 pub const SIDE_CHANGE: u32 = 2;
-/// A term's step past its source: the tuple's side, by its sign (0328 §3): a row added joins the after state, a row
-/// gone the before state.
+/// A term's step past its source in key order: the tuple's side, by its sign (0328 §3): a row added joins the after
+/// state, a row gone the before state.
 pub const SIDE_SIGNED: u32 = 3;
+/// A term's step before its source in key order: the rows kept, live in both states (0678 step 5). So each derivation
+/// gained or lost is in one term at most, and a term's change is the least one: a count stays exact.
+pub const SIDE_KEPT: u32 = 4;
+
+/// A head step's `where` word: its relation counted (`finish`'s), a bit three bytes up. A cross-file relation is
+/// counted when one of its rules projects a body variable away ("Changes in their size" §A; 0678 step 9): its rows'
+/// derivation counts are kept in a relation of their own, and its rules have no recheck chain.
+pub const COUNTED: u32 = 1 << 24;
 
 pub const WHY_TOO_LONG: u32 = 1;
 pub const WHY_TOO_WIDE: u32 = 2;
@@ -556,10 +564,14 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
         let (kind, rel) = (k.get(STEP, id, 4), k.get(STEP, id, 5));
         let arity = k.arity(m, rule, sk, sj);
         let source = p == 0 && term.is_some();
+        // Its place in key order: the term's first, the rest around it.
+        let q = if term.is_none() || p == 0 { p } else { p - 1 + u32::from(p > term_at) };
         let side = if term.is_none() || kind == names[N_CMP] {
             SIDE_AFTER
         } else if source {
             SIDE_CHANGE
+        } else if q < term_at {
+            SIDE_KEPT
         } else {
             SIDE_SIGNED
         };
@@ -591,9 +603,12 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
                 (OP_ANTI, view.unwrap_or(WHERE_TRACE), 1)
             }
         } else {
-            let op = if source || (binds && first) {
+            // A cross-file chain's step that binds nothing but has a `_` joins: each of its rows is a derivation of its
+            // own, so a counted head's count is its rows' tuples. A recheck asks only whether one exists.
+            let each = binds || (wild && !single && !recheck);
+            let op = if source || (each && first) {
                 OP_SOURCE
-            } else if binds {
+            } else if each {
                 OP_JOIN
             } else {
                 OP_SEMI
@@ -862,14 +877,27 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
         let (ptable, pcap, dir) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize, word::<u32>(ch, CH_DIR_AT) as usize);
         let slist = word::<u32>(ch, CH_SLIST_AT) as usize;
+        // Each cross-file rule that projects a body variable away, marked in its item (its steps' word, which `scan`
+        // has read).
+        for i in 0..rules {
+            let at = CH_ITEMS_AT + ITEM_BYTES * i;
+            let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
+            let projects = why == 0 && n > 0 && {
+                let o = word::<u32>(ch, dir + 4 * chain) as usize;
+                word::<u32>(ch, o + 20) != WAVE_SINGLE && projects(ch, o)
+            };
+            set_word::<u32>(ch, at + 8, u32::from(projects));
+        }
         // Each list's room, back to back in the single-file list's: its chains counted first.
         let mut counts = [0u32; 4];
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
             if why == 0 {
+                let counted = counted(ch, rules, dir, i);
                 for x in 0..n as usize {
-                    counts[list_of(ch, word::<u32>(ch, dir + 4 * (chain + x)) as usize)] += 1;
+                    let l = list_of(ch, word::<u32>(ch, dir + 4 * (chain + x)) as usize);
+                    counts[l] += u32::from(!(counted && l == 3));
                 }
             }
         }
@@ -891,12 +919,16 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 }
                 continue;
             }
+            let counted = counted(ch, rules, dir, i);
             for x in 0..n as usize {
                 let o = word::<u32>(ch, dir + 4 * (chain + x)) as usize;
+                let l = list_of(ch, o);
+                if counted && l == 3 {
+                    continue;
+                }
                 let head = word::<u32>(ch, o + 8);
                 let port = (0..KFORM).find(|&k| word::<u32>(ch, CH_NAMES_AT + 4 * (N_KFORM + k)) == head && head != 0).map_or(NONE32, |k| k as u32);
                 set_word::<u32>(ch, o + 44, port);
-                let l = list_of(ch, o);
                 // A single-file chain's head is its port; a cross-file one's is the relation the run binds it to.
                 unported += u32::from(port == NONE32 && l == 0);
                 widest = widest.max(word::<u32>(ch, o + 28));
@@ -910,6 +942,10 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                         patterns += 1;
                     }
                     s += 4 * (STEP_WORDS + COL_WORDS * arity as usize);
+                }
+                // Past the steps, its head: counted when its relation is.
+                if counted {
+                    set_word::<u32>(ch, s + 12, word::<u32>(ch, s + 12) | COUNTED);
                 }
             }
         }
@@ -933,6 +969,38 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     if refused != 0 {
         c.meter.fault.get_or_insert(crate::Fault::Refused(why));
     }
+}
+
+/// Whether the chain at byte `o` (a cold chain) binds a body variable its head does not read: its rule projects.
+fn projects(ch: &[u8], o: usize) -> bool {
+    let steps = word::<u32>(ch, o + 24) as usize;
+    let mut s = o + 4 * CHAIN_WORDS;
+    let mut head = s;
+    for _ in 0..steps {
+        head += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, head + 8) as usize);
+    }
+    let entry = |at: usize| (word::<u32>(ch, at), i64::from(word::<u32>(ch, at + 8)) | i64::from(word::<u32>(ch, at + 12)) << 32);
+    let head_arity = word::<u32>(ch, head + 8) as usize;
+    let read = |name: i64| (0..head_arity).any(|c| entry(head + 4 * (STEP_WORDS + COL_WORDS * c)) == (TAG_READ, name));
+    for _ in 0..steps {
+        let arity = word::<u32>(ch, s + 8) as usize;
+        for c in 0..arity {
+            let (tag, name) = entry(s + 4 * (STEP_WORDS + COL_WORDS * c));
+            if tag == TAG_BIND && !read(name) {
+                return true;
+            }
+        }
+        s += 4 * (STEP_WORDS + COL_WORDS * arity);
+    }
+    false
+}
+
+/// Whether rule item `i`'s head relation is counted: a rule not refused, of the same head, projects (`finish` marks
+/// each in its item's third word).
+fn counted(ch: &[u8], rules: usize, dir: usize, i: usize) -> bool {
+    let head = |j: usize| word::<u32>(ch, word::<u32>(ch, dir + 4 * word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j) as usize) as usize + 8);
+    let live = |j: usize| word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 12) == 0 && word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 4) > 0;
+    live(i) && (0..rules).any(|j| live(j) && word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8) != 0 && head(j) == head(i))
 }
 
 /// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.
