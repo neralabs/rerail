@@ -100,9 +100,12 @@ lanes, unchunked. A region at a narrower width would make it chunked, and each b
 - a store and a load of each register it keeps, for each chunk;
 - the chunk loop and the dispatch.
 
-Its boundaries' registers alone cost more than 4.5%: at 16 lanes, 383 of the model's 26,170 cycles a lane under
-the old weights, against the 4.5% bound's 1,451 at most saved, and each region's first chunk reloads what the last
-one kept.
+In the model, at 16 lanes, the boundaries cost 431 cycles a lane (48 their operations, 383 their registers): the
+bound less them is 1,020 cycles, 3.2%.
+
+The model also counts chunks' cost low. It puts `label_parents` at 16 lanes 7.7% over 32 (32,162 against 29,870);
+measured, it is 27% over (19.2 against 15.3 ns a node). The cost of chunking that the model does not see is several
+times the 3.2% left, so a region at a narrower width loses.
 
 ## 5. 256- and 512-bit types
 
