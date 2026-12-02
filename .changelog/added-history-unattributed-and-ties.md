@@ -1,1 +1,1 @@
-History by rule shows how many of a rule's violations no agent claimed beside its figures, with a link to just those. Their rows read "No session · unattributed", and a violation several agents may have made lists each agent it steered.
+History by rule shows how many of a rule's violations no agent claimed beside its figures, linking to them; their rows read "No session · unattributed". A tie lists each agent it steered. Updating moves there the other worktrees' violations older releases logged as each session's own, so a Steer rule no longer reads as mostly Log only.

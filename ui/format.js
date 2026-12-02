@@ -101,7 +101,7 @@ export function violationOwner(x) {
     return { session: null, label: "Tie", title: "More than one agent may have made this change; each was steered", claimants: (x.claimants ?? []).map(claimantOwner) };
   }
   return x.sessionId === null
-    ? { session: null, label: "Repository", title: "Found in another worktree; no session made this change", claimants: [] }
+    ? { session: null, label: "No session", title: "Found in another worktree; no session made this change", claimants: [] }
     : { session: x.sessionId, label: shortSessionId(x.sessionId, x.host), title: "Open this session", claimants: [] };
 }
 

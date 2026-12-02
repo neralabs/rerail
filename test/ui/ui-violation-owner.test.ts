@@ -27,8 +27,9 @@ describe("who a violation is credited to", () => {
     ]);
   });
 
-  it("is the repository, with no session to open, for one its own audit recorded before attribution", () => {
+  // "Repository" read as a repository scan, which the history leaves out (`origin: "scan"`).
+  it("is no session, with none to open, for one the repository's own audit recorded before attribution", () => {
     expect(violationOwner({ sessionId: null, host: null, attribution: null }))
-      .toEqual({ session: null, label: "Repository", title: "Found in another worktree; no session made this change", claimants: [] });
+      .toEqual({ session: null, label: "No session", title: "Found in another worktree; no session made this change", claimants: [] });
   });
 });

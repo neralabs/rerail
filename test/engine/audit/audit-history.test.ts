@@ -647,6 +647,69 @@ describe("derived audit history", () => {
     }
   }, UPGRADE_CASE_MS);
 
+  // #1034: before attribution each open session audited the other worktrees of its repository in Log as its own, so a
+  // Steer rule read as mostly Log only. Those audits are another checkout's than the session's: a sibling worktree, and
+  // one nested under the session's folder, which a path prefix would take for the session's own.
+  it("moves to the repository, unattributed, a session's Log audits of other worktrees, so a Steer rule shows no Log only violation", async () => {
+    const path = await temporaryDatabase();
+    const previous = openRerailDatabase(path);
+    const client = previous.$client;
+    try {
+      openSessions(path);
+      for (const checkout of ["/wa-sibling", "/wa/.claude/worktrees/nested"]) {
+        client.prepare("INSERT INTO checkouts (checkout_path, repository_key, clone_id, created_at, last_seen_at) VALUES (?, ?, 'clone-/wa', 1, 1)").run(checkout, REPOSITORY_A);
+      }
+      const sessions = new SqliteSessionStore(path);
+      try {
+        sessions.openSession({ host: "claude-code", sessionId: "home", cwd: "/wa/pkg" }, 1, REPOSITORY_A);
+      } finally {
+        sessions.close();
+      }
+      // Audits as the build before `audit-attribution` wrote them: each the session's own, none with an attribution.
+      const write = client.prepare(`INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, origin, revision, catalog_revision,
+        rule_revisions_json, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json)
+        VALUES (?, 'home', ?, 'touched-files', ?, 'ongoing', 1, NULL, '[{"ruleId":"rule-a","revision":1}]', '[]', '["a.ts"]', ?, NULL, 'completed', ?, '[]')`);
+      const flagged = (file: string) => JSON.stringify([{ id: file, ruleId: "rule-a", clauseId: "c", code: "X", mode: "steer", message: "m", path: file, captures: {}, variables: {} }]);
+      write.run("own-steer", "/wa", "steer", 100, flagged("a.ts"));
+      write.run("own-log", "/wa", "log", 110, flagged("a.ts"));
+      write.run("sibling", "/wa-sibling", "log", 120, flagged("b.ts"));
+      write.run("nested", "/wa/.claude/worktrees/nested", "log", 130, flagged("c.ts"));
+      write.run("sibling-steer", "/wa-sibling", "steer", 140, flagged("e.ts"));
+      client.prepare("DELETE FROM schema_migrations WHERE id = 'audit-attribution'").run();
+    } finally {
+      client.close();
+    }
+
+    const { database, said } = openSaying(path);
+    try {
+      const opened = database.$client;
+      expect(said).toEqual([]);
+      expect(opened.prepare("SELECT audit_id, session_id, repository_id, recorded_by, attribution, log_reason FROM audits WHERE audit_id IN ('own-steer', 'own-log', 'sibling', 'nested', 'sibling-steer') ORDER BY audit_id").all()).toEqual([
+        { audit_id: "nested", session_id: null, repository_id: REPOSITORY_A, recorded_by: "home", attribution: "unattributed", log_reason: "unattributed" },
+        { audit_id: "own-log", session_id: "home", repository_id: null, recorded_by: null, attribution: null, log_reason: null },
+        { audit_id: "own-steer", session_id: "home", repository_id: null, recorded_by: null, attribution: null, log_reason: null },
+        { audit_id: "sibling", session_id: null, repository_id: REPOSITORY_A, recorded_by: "home", attribution: "unattributed", log_reason: "unattributed" },
+        { audit_id: "sibling-steer", session_id: "home", repository_id: null, recorded_by: null, attribution: null, log_reason: null },
+      ]);
+      // Every rollup row is what the sightings that count make it.
+      expect(opened.prepare(`SELECT session_id, repository_id, rule_id, violation_key, last_seen_at, last_logged_at, last_steered_at
+        FROM rule_violation_rollup ORDER BY session_id, rule_id, violation_key`).all()).toEqual(opened.prepare(`
+        SELECT session_id, repository_id, rule_id, violation_key, max(started_at) AS last_seen_at,
+          max(CASE WHEN logged = 1 THEN started_at END) AS last_logged_at, max(CASE WHEN logged = 0 THEN started_at END) AS last_steered_at
+        FROM audit_violations WHERE rule_id IS NOT NULL AND attribution IS NOT 'unattributed'
+        GROUP BY session_id, repository_id, rule_id, violation_key ORDER BY session_id, rule_id, violation_key`).all());
+      const store = new SqliteAuditStore(path, database);
+      try {
+        expect(store.ruleActivity(0).get("rule-a")).toMatchObject({ distinctViolations: 2, loggedViolations: 0, unattributedViolations: 2 });
+        expectMatchesOracle(path, opened);
+      } finally {
+        store.close();
+      }
+    } finally {
+      database.$client.close();
+    }
+  }, UPGRADE_CASE_MS);
+
   it("counts a session whose only violations name no rule among the sessions with violations", async () => {
     const path = await temporaryDatabase();
     const database = openRerailDatabase(path);
