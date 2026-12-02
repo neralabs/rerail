@@ -5631,6 +5631,7 @@ dependencies = [
  "rerail-tape-format",
  "rerail-ukl-rust",
  "rustc-hash",
+ "serde_json",
  "zstd",
 ]
 

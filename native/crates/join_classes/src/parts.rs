@@ -212,7 +212,7 @@ impl<const S: usize> Step<S> for Filter {
 }
 
 /// A map of a chunk's rows (the program's `stage_map_range`): each bind's slot a column of its own or a constant
-/// (`doc`: its top half), over every row.
+/// (`doc`: its document, `docs`), over every row.
 pub struct Map;
 pub struct MapSetup {
     pub binds: Vec<(crate::rowprog::Read, usize)>,
@@ -1341,6 +1341,9 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
     pub bind: bool,
     pub slot: usize,
     pub over: core::cell::Cell<bool>,
+    /// A bounded least or most (decision 0511): the bound's value, and whether it is strict. Only the values on its
+    /// side are folded (below it for the most, above it for the least), as the walk's bounded step folds them.
+    pub bound: Option<(Val, bool)>,
 }
 
 impl<const S: usize, D: Site> Step<S> for Agg<D> {
@@ -1360,7 +1363,29 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
         let mut q = 0;
         for &r in &at[..n] {
             let (mut cnt, mut sum, mut mn, mut mx, mut any, mut over) = (0i64, 0i64, 0i64, 0i64, false, false);
+            // The bound's value for this row, and which side of it is folded: below for the most, above for the least.
+            let limit = s.bound.map(|(v, strict)| {
+                let l = match v {
+                    Val::Slot(x) => c.cols[x][r as usize],
+                    Val::Const(k) => k,
+                };
+                (l, strict)
+            });
+            let most = s.kind == 3;
             while q < pairs.len() && pairs[q].0 == r {
+                if let (Some((l, strict)), Some(col)) = (limit, s.col) {
+                    let x = p.at(pairs[q].1, col);
+                    let inside = match (most, strict) {
+                        (true, true) => x < l,
+                        (true, false) => x <= l,
+                        (false, true) => x > l,
+                        (false, false) => x >= l,
+                    };
+                    if !inside {
+                        q += 1;
+                        continue;
+                    }
+                }
                 cnt += 1;
                 if let Some(col) = s.col {
                     let x = p.at(pairs[q].1, col);
@@ -1571,7 +1596,7 @@ pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock
 }
 
 std::thread_local! {
-    /// A drive's chunk kept for the thread's next (`spare_chunk`), its size's: a chunk of `SLOTS` slots is 96 KB, past
+    /// A drive's chunk kept for the thread's next (`spare_chunk`), its size's: a chunk of `SLOTS` slots is 128 KB, past
     /// the allocator's thread cache, and a class run a binding at a time (`Drive::Each`) took and freed one a binding,
     /// half of annotation_reachable's class runs' time.
     static SPARE: Spare = const { Spare(core::cell::Cell::new(None)) };
@@ -1631,7 +1656,7 @@ macro_rules! run_chain {
 pub(crate) use run_chain;
 
 /// The most steps a class has (`Join::run_counted`'s counts).
-pub const STEPS_MOST: usize = 16;
+pub const STEPS_MOST: usize = 20;
 
 join!(A, B);
 join!(A, B, C);
@@ -1780,6 +1805,37 @@ mod tests {
         assert!(want.len() > 2 * CHUNK, "matches past a chunk");
         assert_eq!((out.len(), out[..8.min(out.len())].to_vec()), (want.len(), want[..8].to_vec()));
         assert!(out == want);
+    }
+
+    /// A document read (`Read::doc`) reads the site's documents (`Docs`), in a map and in a filter: a node cell's
+    /// document is its page's, which its value's top half is not (decision 0724 §9). Read as the top half, every cell
+    /// of a based chunk was document 0, and `docof($f) < $d` kept rows the walk dropped.
+    #[test]
+    fn a_document_read_reads_the_sites_documents() {
+        use crate::rowprog::{Docs, Read, RowProg, Src};
+        let block = Block::anon(kind::FACTS, 16 << 20);
+        let n = 1_000;
+        let a = rel(&block, n);
+        // A page of 100 cells a document, as a chunk's cells number them.
+        let docs = Some(Docs(std::sync::Arc::new(|v: i64| v / 100)));
+        let doc_of = |k| Read { src: Src::Slot(k), doc: true };
+        let out = Out::new(2, 16);
+        let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
+        let map = MapSetup { binds: vec![(doc_of(0), 3)], docs: docs.clone() };
+        // The document of slot 0 below 3.
+        let filter = FilterSetup::new(RowProg {
+            cols: vec![doc_of(0)],
+            pars: vec![Read { src: Src::Const(3), doc: false }],
+            ops: vec![[0, 0, 0x8000_0000, (64 << 8) | 2]],
+            last: Some(0),
+            docs,
+            ..RowProg::default()
+        });
+        let emit = EmitSetup { slots: vec![0, 3], out: &out };
+        Join::<(Scan, Map, Filter, Emit)>::run::<4>(&scan, &map, &filter, &emit);
+        drop(emit);
+        let want: Vec<i64> = (0..300).flat_map(|i| [i, i / 100]).collect();
+        assert_eq!(rows(&out), want);
     }
 
     /// A stage's row program as the program's stages run it: a filter's compare of a slot with a constant, a probe's

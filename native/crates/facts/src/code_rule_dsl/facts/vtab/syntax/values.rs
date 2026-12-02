@@ -1121,15 +1121,6 @@ impl Source for Layered {
         }
         self.base_len() + self.values.total(&self.name)
     }
-    /// The batch's rows (decision 0431 §8): a value's lie past them, found by a lookup and listed by no scan. A base
-    /// made on lookup lists its values' rows made whole past its own (`Scan`), as `len` counts them. A guest relation
-    /// (`host_node`, `parsed`, …: `guests::RELATIONS`) lists them all: its rows are the values' alone, the route by which
-    /// a rule reaches a value's nodes (§8: "reached only through a guest relation, which binds them"). Cut to the batch,
-    /// a scan of `host_node` listed none, and `ann_tree(r, s) :- ann_parse(_, r), host_node(r, h), ann_host(h, s)`,
-    /// planned from that scan, held no row: no quoted annotation was read as its code.
-    fn scan_len(&self) -> usize {
-        if self.made.is_some() || super::guests::RELATIONS.contains(&self.name.as_str()) { self.len() } else { self.base_len() }
-    }
     fn estimated_len(&self) -> usize {
         self.base.estimated_len()
     }

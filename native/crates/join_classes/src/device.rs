@@ -1410,7 +1410,7 @@ mod sw {
     pub const STAGES: usize = 4 + 5 * 8 + 2;
     pub const WORDS: usize = GRID + 4 * STAGES;
     /// A head's columns at most (`CP_SLOTS`).
-    pub const COLS: usize = 12;
+    pub const COLS: usize = crate::class::SLOTS;
     /// Its tiles at most (`SW_TILES_MOST`): its scan's sums are `tiles + 1` words, its bounds two a column a tile.
     pub const TILES_MOST: usize = 256;
     /// The radix sort's tile (`UKL_RADIX_TILE`): a histogram's rows.
@@ -2891,7 +2891,7 @@ mod tests {
         for (kind, bind, slot) in [(0, true, 3), (1, true, 3), (2, true, 3), (3, true, 3), (0, false, 2)] {
             let col = (kind != 0).then_some(1);
             let out = Out::new(2, 16);
-            let agg = crate::parts::AggSetup { probe: ProbeSetup::<4>::new(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default() };
+            let agg = crate::parts::AggSetup { probe: ProbeSetup::<4>::new(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default(), bound: None };
             Join::<(Scan, crate::parts::Agg, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &agg, &EmitSetup { slots: vec![0, slot], out: &out });
             let want = cpu_rows(&out);
             assert!(!want.is_empty(), "fold {kind}");

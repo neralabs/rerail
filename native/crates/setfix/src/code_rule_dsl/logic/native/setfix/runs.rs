@@ -373,6 +373,19 @@ impl Sorted {
         });
         by.into_iter().max_by_key(|(_, n)| *n).map(|(c, _)| c)
     }
+    /// The ranges of `lo..hi` known in an order, each with its columns, in row order: what a writer reading those
+    /// rows in order carries to its own (`arrives::carried`).
+    pub(super) fn ranges(&self, lo: u32, hi: u32) -> Vec<(u32, u32, Vec<usize>)> {
+        let mut out = Vec::new();
+        self.each(&mut |a, b, c| {
+            let (a, b) = (a.max(lo), b.min(hi));
+            if a < b {
+                out.push((a, b, c.to_vec()));
+            }
+        });
+        out.sort_unstable_by_key(|r| r.0);
+        out
+    }
     /// Rows known sorted, over every range.
     pub(super) fn rows(&self) -> u64 {
         let mut n = 0;

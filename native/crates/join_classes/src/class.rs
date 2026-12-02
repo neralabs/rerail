@@ -8,7 +8,7 @@ use crate::text::{MadeTextSetup, SubTextSetup, TextCmpSetup, TextIsSetup, TextOp
 use crate::view::{NodeTextSetup, ViewSetup, WitnessSetup};
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class.
-pub const SLOTS: usize = 12;
+pub const SLOTS: usize = 16;
 
 /// The device's stage modes the parts are of (its `Stage::mode`).
 const JOIN: u32 = 0;
@@ -506,9 +506,21 @@ pub fn names<D: Site>(parts: &[Part<'_, D>]) -> Vec<&'static str> {
     parts.iter().map(Part::name).collect()
 }
 
-/// Whether a class of the parts `names` is built (`classes::BUILT`, the generator's).
+/// Whether a class of the parts `names` runs: one the generator built (`classes::BUILT`), else any chain of a source
+/// and the parts after it (`run_any`), as many as a class's counts hold.
 pub fn built(names: &[&str]) -> bool {
+    generated(names) || chained(names)
+}
+
+/// Whether the generator built a class of the parts `names` (`classes::BUILT`): else it runs wired as it runs.
+pub fn generated(names: &[&str]) -> bool {
     crate::classes::BUILT.contains(&names)
+}
+
+/// Whether `names` is a chain `run_any` runs: a source (`Scan`, `ViewScan`) first, then steps only, at most
+/// `STEPS_MOST` in all (the emit one link past the last).
+fn chained(names: &[&str]) -> bool {
+    matches!(names.first(), Some(&("Scan" | "ViewScan"))) && names.len() <= STEPS_MOST && names[1..].iter().all(|n| PART_NAMES.contains(n) && !matches!(*n, "Scan" | "ViewScan"))
 }
 
 /// The profile's count of a rule's runs with no class (`RERAIL_PROF`), the reason after it: setfix's site's.
@@ -521,5 +533,83 @@ pub const UNBUILT: &str = "no class of the parts ";
 /// `counts` (the step after the source's at 0), each part's own time to its place on `clock` (`Clock`; `()` keeps
 /// none). False where no class of those parts is built.
 pub fn run_site<D: Site, K: crate::parts::Clock>(parts: &[Part<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
-    crate::classes::run(parts, counts, clock, emit)
+    crate::classes::run(parts, counts, clock, emit) || run_any(parts, counts, clock, emit)
+}
+
+/// Any chain of parts the generator built no class of (`chained`): the same run as a generated class's (`drive`,
+/// the parts' steps each called through its link a chunk), its links wired as it runs. A generated class is only its
+/// wiring: each part's step is one function for every class, so a chain wired here runs as one built would. Its
+/// links are each a part matched on its kind a chunk, on the stack: no allocation a run (a class run a binding at a
+/// time makes a run a binding).
+pub fn run_any<D: Site, K: crate::parts::Clock>(parts: &[Part<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+    use crate::parts::{Link, Sourced, drive};
+    if !chained(&names(parts)) {
+        return false;
+    }
+    let n = parts.len();
+    let wired: [AnyLink<'_, '_, '_, D>; STEPS_MOST] = core::array::from_fn(|i| match parts.get(i + 1) {
+        Some(p) => AnyLink::Part(p),
+        None if i + 1 == n => AnyLink::Emit(emit),
+        None => AnyLink::None,
+    });
+    let links: [&dyn Link<SLOTS>; STEPS_MOST] = core::array::from_fn(|i| &wired[i] as &dyn Link<SLOTS>);
+    let links = &links[..n];
+    match &parts[0] {
+        Part::Scan(s) => drive::<SLOTS>(counts, clock, &Sourced::<crate::parts::Scan<D>, SLOTS>::new(s), links),
+        Part::ViewScan(s) => drive::<SLOTS>(counts, clock, &Sourced::<crate::view::ViewScan<D>, SLOTS>::new(s), links),
+        _ => return false,
+    }
+    true
+}
+
+/// A link of `run_any`'s chain: a part (its step by its kind), the emit, or none (past the chain).
+enum AnyLink<'s, 'a, 'e, D: Site> {
+    Part(&'s Part<'a, D>),
+    Emit(&'s EmitSetup<'e, D>),
+    None,
+}
+
+/// Each step of a part's kind, as the generated classes wire it (`classes.rs`'s `run_chain!`).
+macro_rules! any_step {
+    ($self:expr, $f:ident, $($args:expr),*) => {{
+        use crate::parts::{Agg, Anti, Emit, Filter, Map, Pass, Probe, Semi, Step, TextLen};
+        use crate::text::{Func, MadeText, SubText, TextCmp, TextIs, TextOp, TextTest};
+        use crate::view::{NodeText, ViewAnti, ViewJoin, ViewSemi, Witness};
+        match $self {
+            AnyLink::Part(p) => match p {
+                Part::TextLen(s) => <TextLen as Step<SLOTS>>::$f(s, $($args),*),
+                Part::Probe(s) => <Probe<D> as Step<SLOTS>>::$f(s, $($args),*),
+                Part::Anti(s) => <Anti<D> as Step<SLOTS>>::$f(s, $($args),*),
+                Part::Semi(s) => <Semi<D> as Step<SLOTS>>::$f(s, $($args),*),
+                Part::Filter(s) => <Filter as Step<SLOTS>>::$f(s, $($args),*),
+                Part::Map(s) => <Map as Step<SLOTS>>::$f(s, $($args),*),
+                Part::Pass => <Pass as Step<SLOTS>>::$f(&(), $($args),*),
+                Part::Agg(s) => <Agg<D> as Step<SLOTS>>::$f(s, $($args),*),
+                Part::SubText(s) => <SubText as Step<SLOTS>>::$f(s, $($args),*),
+                Part::TextIs(s) => <TextIs as Step<SLOTS>>::$f(s, $($args),*),
+                Part::ViewJoin(s) => <ViewJoin<D> as Step<SLOTS>>::$f(s, $($args),*),
+                Part::ViewSemi(s) => <ViewSemi<D> as Step<SLOTS>>::$f(s, $($args),*),
+                Part::ViewAnti(s) => <ViewAnti<D> as Step<SLOTS>>::$f(s, $($args),*),
+                Part::NodeText(s) => <NodeText as Step<SLOTS>>::$f(s, $($args),*),
+                Part::MadeText(s) => <MadeText as Step<SLOTS>>::$f(s, $($args),*),
+                Part::TextCmp(s) => <TextCmp as Step<SLOTS>>::$f(s, $($args),*),
+                Part::TextTest(s) => <TextTest as Step<SLOTS>>::$f(s, $($args),*),
+                Part::TextOp(s) => <TextOp as Step<SLOTS>>::$f(s, $($args),*),
+                Part::Witness(s) => <Witness<D> as Step<SLOTS>>::$f(s, $($args),*),
+                Part::Func(s) => <Func as Step<SLOTS>>::$f(s, $($args),*),
+                Part::Scan(_) | Part::ViewScan(_) => unreachable!("a source past a chain's first part (`chained`)"),
+            },
+            AnyLink::Emit(e) => <Emit<D> as Step<SLOTS>>::$f(e, $($args),*),
+            AnyLink::None => unreachable!("a link past the chain"),
+        }
+    }};
+}
+
+impl<D: Site> crate::parts::Link<SLOTS> for AnyLink<'_, '_, '_, D> {
+    fn run(&self, c: &mut crate::chunk::Chunk<SLOTS>, next: &mut crate::parts::Next<'_, SLOTS>) {
+        any_step!(self, run, c, next)
+    }
+    fn end(&self, next: &mut crate::parts::Next<'_, SLOTS>) {
+        any_step!(self, end, next)
+    }
 }

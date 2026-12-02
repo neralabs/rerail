@@ -23,11 +23,11 @@ fn pairs(db: &Connection, sql: &str) -> Vec<(i64, i64)> {
 
 /// Decision 0206: a probe that spends its budget is cut at the delta row it is at, and its wave goes on from there
 /// with the probe's body as it is then (here another order), over only the rows it left: the fixpoint is the
-/// unlimited run's, and the cut row is the only one read twice.
+/// unlimited run's, and no row is read twice.
 #[test]
 fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
-    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
-    super::with_join_classes(false, || {
+    // The rule's join class (decision 0724): it cuts between the windows of its scan.
+    super::with_join_classes(true, || {
         let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
         let setup = |db: &Connection| {
             db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
@@ -59,11 +59,13 @@ fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
         let n0: i64 = db.query_row("SELECT COUNT(*) FROM (SELECT DISTINCT c0, c1 FROM path)", [], |r| r.get(0)).unwrap();
         assert!(cut.led && cut.done > 0 && cut.left > 0 && (cut.done + cut.left) as i64 == n0, "{cut:?} of {n0}");
         let first: i64 = step_counts(&db, "cut").unwrap()[0][0].1;
-        // The same order again over its rows left, to the wave's end: each delta row read once, the cut row twice.
+        // The same order again over its rows left, to the wave's end: each delta row read once. The class cuts between
+        // the windows of its scan (each sized to the budget left), so no row is read twice; the walk read its cut row
+        // twice.
         let report = run(&db, "cut", 1).unwrap();
         assert_eq!(report.split_whitespace().last(), Some("0"), "the wave finished: {report}");
         let then: i64 = step_counts(&db, "cut").unwrap()[0][0].1;
-        assert_eq!(first + then, n0 + 1, "{cut:?}: {first} + {then}");
+        assert_eq!(first + then, n0, "{cut:?}: {first} + {then}");
         // A cut again in the next wave, then another order over the rows left, to the fixpoint.
         component(&db, "cut", &[(0, Some(200))]).unwrap();
         let report = run(&db, "cut", 0).unwrap();
