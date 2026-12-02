@@ -132,9 +132,13 @@ const damagedHeld: Array<{ damage: string; why: string; damaged: (text: string) 
   { damage: "an object", why: "is not the list Rerail writes there", damaged: () => JSON.stringify({ steers: 1 }) },
 ];
 
-/** Holds a steer at `path` as Rerail writes it, then leaves the file as `damaged` makes it. */
-async function damageHeld(path: string, damaged: (text: string) => string): Promise<void> {
-  await persistPending(path, [delivery(`${HELD_MARK} is the build tag; log through the project logger.`)]);
+/** Holds `held` at `path` as Rerail writes it, one steer of the session's own agent unless named, then leaves the file as `damaged` makes it. */
+async function damageHeld(
+  path: string,
+  damaged: (text: string) => string,
+  held: readonly AdapterDelivery[] = [delivery(`${HELD_MARK} is the build tag; log through the project logger.`)],
+): Promise<void> {
+  await persistPending(path, held);
   await writeFile(path, damaged(await readFile(path, "utf8")));
 }
 
@@ -361,6 +365,20 @@ describe("hook host durable state", () => {
     await holdStopSteers(path, [delivery("found at the turn's end")]);
     expect(await readPending(path)).toEqual([{ ...delivery("found at the turn's end"), late: true }]);
     expect(await failuresNaming(path)).toEqual([{ host: "codex", event: "Stop", reason: droppedReason(path, "is no JSON") }]);
+  });
+
+  it("drops every agent's held steers from a file that does not parse, and gives each agent the steers found for it from then on", async () => {
+    const root = await temporaryDirectory();
+    const path = pendingPath(root, "claude-code", "session-1");
+    const subagent = (content: string) => ({ ...delivery(content), agentId: "agent-1" });
+    await damageHeld(path, damagedHeld[0]!.damaged, [delivery(`${HELD_MARK} is the build tag.`), subagent("held for the subagent")]);
+    const contextEvents = { PreToolUse: true, SubagentStop: true } as const;
+    expect(await routeDeliveries(path, "SubagentStop", [subagent("found at its end"), delivery("found for the session")], contextEvents, "agent-1"))
+      .toEqual([subagent("found at its end")]);
+    expect(await readPending(path)).toEqual([delivery("found for the session")]);
+    expect(await routeDeliveries(path, "PreToolUse", [], contextEvents)).toEqual([delivery("found for the session")]);
+    expect(existsSync(path)).toBe(false);
+    expect(await failuresNaming(path)).toEqual([{ host: "claude-code", event: "SubagentStop", reason: droppedReason(path, "is no JSON") }]);
   });
 
   it.each(hookCases)("answers a $host hook past held steers that do not parse with its own answer, naming the file once", async ({ host, run, input }) => {

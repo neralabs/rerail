@@ -242,10 +242,11 @@ export type SteerLines = (deliveries: readonly AdapterDelivery[]) => { systemMes
  * Holds a `Stop`'s steers for their agents' next context event, each marked `late`, where that `Stop` does not carry
  * them: in Codex, which records a `Stop` block's reason as the user's turn, and in Claude Code once Rerail has already
  * kept the turn (or a subagent) going. Nothing goes out at that `Stop`, the person's lines included: they show, and the
- * steer counts, when the block reaches the agent.
+ * steer counts, when the block reaches the agent. `hook` is the `Stop` or `SubagentStop` that holds them, which
+ * `readPending` names.
  */
-export async function holdStopSteers(path: string, deliveries: readonly AdapterDelivery[]): Promise<void> {
-  await persistPending(path, deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const })), "Stop");
+export async function holdStopSteers(path: string, deliveries: readonly AdapterDelivery[], hook = "Stop"): Promise<void> {
+  await persistPending(path, deliveries.filter(delivery => steers(delivery.requested)).map(delivery => ({ ...delivery, late: true as const })), hook);
 }
 
 /**
