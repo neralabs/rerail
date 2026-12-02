@@ -86,5 +86,22 @@ describe("Undo on a deleted rule", () => {
     // Added again later, from outside the dashboard: that date stands.
     const later = Date.now() + 60_000;
     expect(keepRestoredDates(new Map([[RULE, { addedAt: later }]]), "A").get(RULE)!.addedAt).toBe(later);
+    // That record no longer applies and is gone: back at the Undo's date, the rule keeps it.
+    expect(keepRestoredDates(read(), "A").get(RULE)!.addedAt).toBe(putBackAt);
+  });
+
+  it("forgets a rule put back that is deleted again", async () => {
+    const deleting = removeRule(RULE);
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    writes()[0]!.answer(200, {});
+    await deleting;
+    const restoring = restoreRule(RULE);
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    const putBackAt = Date.now();
+    writes()[1]!.answer(200, {});
+    await restoring;
+
+    keepRestoredDates(new Map(), "A");
+    expect(keepRestoredDates(new Map([[RULE, { addedAt: putBackAt }]]), "A").get(RULE)!.addedAt).toBe(putBackAt);
   });
 });

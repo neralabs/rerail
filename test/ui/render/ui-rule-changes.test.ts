@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { changeCounts, changedParts, changedSince, editedCopyIn, lastEditedAt, setToText } from "../../../ui/render/rule-changes.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { changeCounts, changedParts, changedSince, deletedText, editedCopyIn, editedIn, lastEditedAt, setToText } from "../../../ui/render/rule-changes.js";
+import { data } from "../../../ui/state.js";
 import { toStoredRules } from "../../../ui/poll.js";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -81,6 +82,13 @@ describe("an edited copy", () => {
     expect(editedCopyIn(rules, rule("other", { origin: "pack" }))).toBeNull();
   });
 
+  it("runs in its original's place only while it is on", () => {
+    const original = rule("no-any", { origin: "pack", enabled: false });
+    const rules = [original, rule("no-any-copy", { copiedFromRuleId: "no-any", addedAt: 5 }), rule("no-any-copy-2", { copiedFromRuleId: "no-any", addedAt: 9, enabled: false })];
+    expect(editedCopyIn(rules, original)?.rule.id).toBe("no-any-copy");
+    expect(editedCopyIn(rules.slice(0, 1).concat(rules[2]!), original)).toBeNull();
+  });
+
   it("names the parts of the details an edit changed, in the details' order", () => {
     const was = rule("no-debugger", { origin: "pack" });
     const now = rule("no-debugger-copy", { copiedFromRuleId: "no-debugger" });
@@ -103,5 +111,35 @@ describe("an edited copy", () => {
 
     expect(stored.get("no-console-copy")!.copiedFromRuleId).toBe("no-console");
     expect(stored.get("agents-rule")!.copiedFromRuleId).toBeNull();
+  });
+});
+
+describe("a pack's rules that were edited, and deleting an edited copy", () => {
+  const PACKS = [{ id: "javascript", name: "JavaScript", category: "language", rules: [{ id: "no-debugger", title: "No debugger" }, { id: "no-console", title: "No console" }] }];
+  const original = (id: string, enabled = false) => ({ ...rule(id, { origin: "pack", enabled }), source: { kind: "pack", id: "javascript" } });
+  const load = (...rules: Array<ReturnType<typeof rule>>) => {
+    Object.assign(data, { loaded: true, packs: PACKS, rules: new Map(rules.map(stored => [stored.rule.id, stored])) });
+  };
+  afterEach(() => { Object.assign(data, { loaded: false, packs: [], rules: new Map() }); });
+
+  it("names the pack's rules that are off while an edited copy that is on runs in their place", () => {
+    load(original("no-debugger"), rule("no-debugger-copy", { copiedFromRuleId: "no-debugger" }),
+      original("no-console"), rule("no-console-copy", { copiedFromRuleId: "no-console", enabled: false }));
+    expect(editedIn({ id: "javascript" }).map(({ original: o, copy }) => [o.rule.id, copy.rule.id])).toEqual([["no-debugger", "no-debugger-copy"]]);
+    expect(editedIn({ id: "python" })).toEqual([]);
+  });
+
+  it("leaves out a rule switched back on: both run, and nothing here is off", () => {
+    load(original("no-debugger", true), rule("no-debugger-copy", { copiedFromRuleId: "no-debugger" }));
+    expect(editedIn({ id: "javascript" })).toEqual([]);
+  });
+
+  it("says, once an edited copy is deleted, that its original is still off and where", () => {
+    const copy = rule("no-debugger-copy", { copiedFromRuleId: "no-debugger" });
+    load(original("no-debugger"), copy);
+    expect(deletedText(copy, "acme-web")).toBe("Deleted from acme-web. “no-debugger” is still off in JavaScript: turn it on there to go back.");
+    load(original("no-debugger", true), copy);
+    expect(deletedText(copy, "acme-web")).toBe("Deleted from acme-web.");
+    expect(deletedText(rule("mine"), "acme-web")).toBe("Deleted from acme-web.");
   });
 });

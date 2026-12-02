@@ -32,14 +32,22 @@ const CREATED = "Created by you";
 const whereOf = stored => packOf(stored)?.name ?? CREATED;
 
 /**
- * The edited copy of `stored` among `rules`, the newest when there are several; `null` when it has none. Making the
- * copy turned `stored` off where the copy was added, so the copy runs in its place until `stored` is switched back on.
+ * Original rule id → its edited copy that runs in its place among `rules`: the newest copy that is on. Making the copy
+ * turned the original off where the copy was added, so the copy runs in its place until the original is switched
+ * back on. A copy switched off runs in no one's place, and neither rule runs.
  */
-export function editedCopyIn(rules, stored) {
-  const copies = rules.filter(other => isEditedCopy(other) && other.copiedFromRuleId === stored.rule.id);
-  return copies.sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0))[0] ?? null;
+export function editedCopiesIn(rules) {
+  const copies = new Map();
+  for (const copy of rules) {
+    if (!isEditedCopy(copy) || !copy.enabled) continue;
+    const newest = copies.get(copy.copiedFromRuleId);
+    if (newest === undefined || (copy.addedAt ?? 0) > (newest.addedAt ?? 0)) copies.set(copy.copiedFromRuleId, copy);
+  }
+  return copies;
 }
-/** The edited copy of `stored` that this repository runs, if any. */
+/** The edited copy of `stored` among `rules` that runs in its place (`editedCopiesIn`); `null` when it has none. */
+export const editedCopyIn = (rules, stored) => editedCopiesIn(rules).get(stored.rule.id) ?? null;
+/** The edited copy of `stored` that this repository runs in its place, if any. */
 export const editedCopyOf = stored => (data.loaded ? editedCopyIn(rulesArray(), stored) : null);
 
 /** When a rule created by you was last edited, if that was after it was added; `null` otherwise. */
@@ -145,9 +153,9 @@ export const ruleChangesKey = () => {
 /* ---------- a pack's page: a rule here was edited and turned off ---------- */
 
 /** The pack's rules that are off while their edited copy runs in their place, each with that copy. */
-function editedIn(pack) {
+export function editedIn(pack) {
   if (!data.loaded || !pack) return [];
-  return rulesArray().filter(isEditedCopy).map(copy => ({ original: originalOf(copy), copy }))
+  return [...editedCopiesIn(rulesArray()).values()].map(copy => ({ original: originalOf(copy), copy }))
     .filter(({ original }) => original && packOf(original)?.id === pack.id && !original.enabled)
     .sort((a, b) => byTitle(a.original, b.original));
 }
@@ -158,7 +166,10 @@ const packSeenHere = new Map();
 function packSeen(packId) {
   const key = packSeenKey(packId);
   if (packSeenHere.has(key)) return packSeenHere.get(key);
-  try { return JSON.parse(localStorage.getItem(key) ?? "[]"); } catch { return []; /* storage blocked, or not a list */ }
+  try {
+    const seen = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return Array.isArray(seen) ? seen : [];
+  } catch { return []; /* storage blocked, or not JSON */ }
 }
 /** The pack's edits whose notice has not been dismissed. */
 function packEdits(pack) {

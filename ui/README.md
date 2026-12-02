@@ -46,7 +46,9 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   change stream (`GET /api/changes`, followed through `api.js`) says something changed, at most every 5 s while changes
   keep coming;
   `repo-rule-counts.js` reads each repository's rule counts; `attachments.js` writes
-  rule pack changes in click order, `rule-remove.js` deletes a rule created by you from the repository (with Undo),
+  rule pack changes in click order, `rule-remove.js` deletes a rule created by you from the repository (with Undo:
+  the daemon dates the rule it adds back as new, so Undo keeps when it was first added, per repository in the
+  browser's storage, and `keepRestoredDates` in `state.js` gives the rules read after that their first date back),
   and `settings-writes.js` writes rule settings. Merge Assist's writes go through `writeMergeAssist` in `poll.js`:
   each answers the checkout's status, which replaces the page's unless a later write was sent, and a read sent before
   the write answered is dropped.

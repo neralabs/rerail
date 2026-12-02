@@ -309,6 +309,8 @@ declare module "*/ui/pack-model.js" {
   export function startGroups<R extends { on?: boolean }>(rows: readonly R[]): { on: R[]; off: R[] };
   /** What the toast after adding `pack` says it turns on, and which rules it starts on that do not run. */
   export function addedRulesText(pack: { rules: ReadonlyArray<{ on: boolean; inactive?: unknown }> } | undefined): string;
+  /** The button on the suggested packs: those installed and not added yet, and its label; null under two. */
+  export function suggestedAddition<T extends { id: string; published?: boolean }>(suggested: readonly T[]): { packs: T[]; label: string } | null;
 }
 
 declare module "*/ui/routes.js" {
@@ -472,8 +474,12 @@ declare module "*/ui/render/rule-changes.js" {
   export function setToText(rules: readonly Changed[]): string;
   /** When a rule created by you was last edited, if that was after it was added. */
   export function lastEditedAt(stored: Changed): number | null;
-  /** The edited copy of `stored` among `rules`, the newest when there are several. */
+  /** The edited copy of `stored` among `rules` that runs in its place: the newest that is on. */
   export function editedCopyIn<T extends Changed>(rules: readonly T[], stored: Changed): T | null;
+  /** What the toast says once rule `stored` is deleted from `repo`. */
+  export function deletedText(stored: Changed, repo: string): string;
+  /** The pack's rules that are off while their edited copy runs in their place, each with that copy. */
+  export function editedIn(pack: { id: string } | null): { original: Changed; copy: Changed }[];
   /** The sections of a rule's details that an edit changed, in the details' order. */
   export function changedParts(was: Changed, now: Changed): string[];
 }

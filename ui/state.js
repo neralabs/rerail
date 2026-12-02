@@ -358,11 +358,26 @@ const restoresKey = repositoryKey => `rerail-rule-restores:${repositoryKey}`;
 /** What Undo put back in this visit, by repository, which holds when storage is blocked. */
 const restoresHere = new Map();
 
+/** A record as stored: both times are numbers. */
+const isRestore = value => Number.isFinite(value?.at) && Number.isFinite(value?.addedAt);
+
 /** Rule id → `{ at, addedAt }`: when Undo put it back in repository `repositoryKey`, and when it was first added. */
 function restoresIn(repositoryKey) {
   const key = restoresKey(repositoryKey);
   if (restoresHere.has(key)) return restoresHere.get(key);
-  try { return new Map(Object.entries(JSON.parse(localStorage.getItem(key) ?? "{}"))); } catch { return new Map(); /* storage blocked, or not a record */ }
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) ?? "{}");
+    return new Map(Object.entries(stored ?? {}).filter(([, value]) => isRestore(value)));
+  } catch { return new Map(); /* storage blocked, or not JSON */ }
+}
+
+function keepRestores(repositoryKey, restores) {
+  const key = restoresKey(repositoryKey);
+  restoresHere.set(key, restores);
+  try {
+    if (restores.size === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(Object.fromEntries(restores)));
+  } catch { /* private mode: kept for this visit */ }
 }
 
 /**
@@ -370,19 +385,22 @@ function restoresIn(repositoryKey) {
  * it was first added there, as the page knew it before the delete.
  */
 export function noteRestored(repositoryKey, ruleId, addedAt) {
-  const key = restoresKey(repositoryKey), next = new Map(restoresIn(repositoryKey)).set(ruleId, { at: Date.now(), addedAt });
-  restoresHere.set(key, next);
-  try { localStorage.setItem(key, JSON.stringify(Object.fromEntries(next))); } catch { /* private mode: kept for this visit */ }
+  keepRestores(repositoryKey, new Map(restoresIn(repositoryKey)).set(ruleId, { at: Date.now(), addedAt }));
 }
 
 /**
  * `rules` (as `toStoredRules` maps them) with each rule Undo put back in repository `repositoryKey` dated as when it
- * was first added. A rule dated after its Undo was added again since, from outside the dashboard, and keeps that date.
+ * was first added. A record goes once it no longer applies: its rule is not here (deleted again), or is dated after
+ * its Undo (added again since, from outside the dashboard, and that date stands).
  */
 export function keepRestoredDates(rules, repositoryKey) {
-  for (const [id, { at, addedAt }] of restoresIn(repositoryKey)) {
+  const restores = restoresIn(repositoryKey), applying = new Map();
+  for (const [id, restore] of restores) {
     const stored = rules.get(id);
-    if (stored !== undefined && stored.addedAt !== null && stored.addedAt <= at) stored.addedAt = addedAt;
+    if (stored === undefined || stored.addedAt === null || stored.addedAt > restore.at) continue;
+    stored.addedAt = restore.addedAt;
+    applying.set(id, restore);
   }
+  if (applying.size !== restores.size) keepRestores(repositoryKey, applying);
   return rules;
 }
