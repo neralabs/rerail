@@ -5012,6 +5012,7 @@ dependencies = [
  "rerail-delta-exec",
  "rerail-delta-twins",
  "rerail-gpu",
+ "rerail-ukl",
  "rerail-ukl-rust",
  "rerail-ukl-vec",
 ]
