@@ -216,6 +216,8 @@ impl<const S: usize> Step<S> for Filter {
 pub struct Map;
 pub struct MapSetup {
     pub binds: Vec<(crate::rowprog::Read, usize)>,
+    /// A based cell's document, where its rule's chunk has cells (`rowprog::Docs`).
+    pub docs: Option<crate::rowprog::Docs>,
 }
 
 impl<const S: usize> Step<S> for Map {
@@ -223,12 +225,13 @@ impl<const S: usize> Step<S> for Map {
     #[inline(never)]
     fn run(s: &MapSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let n = c.n;
+        let doc = |v: i64| crate::rowprog::doc_of(s.docs.as_ref(), v);
         for &(x, slot) in &s.binds {
             match x.src {
-                Src::Const(v) => c.cols[slot][..n].fill(if x.doc { v >> 32 } else { v }),
+                Src::Const(v) => c.cols[slot][..n].fill(if x.doc { doc(v) } else { v }),
                 Src::Slot(k) if k == slot => {
                     if x.doc {
-                        c.cols[slot][..n].iter_mut().for_each(|v| *v >>= 32);
+                        c.cols[slot][..n].iter_mut().for_each(|v| *v = doc(*v));
                     }
                 }
                 Src::Slot(k) => {
@@ -240,7 +243,7 @@ impl<const S: usize> Step<S> for Map {
                         (&b[0], &mut a[slot])
                     };
                     for (t, &f) in to[..n].iter_mut().zip(&from[..n]) {
-                        *t = if x.doc { f >> 32 } else { f };
+                        *t = if x.doc { doc(f) } else { f };
                     }
                 }
                 Src::Col(_) => unreachable!("a map reads no relation's column"),
