@@ -170,6 +170,26 @@ describe("engine service session concurrency", () => {
     await closing;
   }, 20_000);
 
+  it("ends a connection idle after its answer as it closes while another has sent no request yet", async () => {
+    const held = await holdingService();
+    const kept = await keptConnection(held.engine.socketPath);
+    const answered = nextAnswerWritten();
+    await kept.send(keptRequest({ kind: "user-prompt", eventId: "first", sessionId: "busy", text: "continue" }));
+    await answered;
+    const accepted = nextConnection();
+    const silent = await connected(held.engine.socketPath);
+    const cutOff = once(silent, "close").then(() => performance.now());
+    await accepted;
+    const began = performance.now();
+    const closing = held.close();
+    // The idle one goes as the close begins, before any look, as when no connection is silent; the silent one gets the
+    // looks' time.
+    expect(await whenCut(kept.closed, began)).toMatch(/^cut off \d{1,3} ms in$/);
+    expect(await whenCut(cutOff, began)).toBe("cut off 1 s in");
+    held.release();
+    await closing;
+  }, 20_000);
+
   it("cuts off a next request that stalls in its headers on a connection its client keeps open when it closes", async () => {
     const held = await holdingService();
     // A client that keeps its connection open after an answer (HTTP/1.1's default), then sends part of its next

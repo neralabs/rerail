@@ -969,7 +969,7 @@ pub fn encode_sort(pass: &Pass<'_>, lead: &BufferRef, width: Width, bits: u32, n
     let passes = bits.div_ceil(8);
     let perm = Held::new(4 * n)?;
     let other = scratch(IDX, 4 * n)?;
-    let (idx_a, idx_b): (&BufferRef, &BufferRef) = if passes % 2 == 0 { (&perm.buffer, &other) } else { (&other, &perm.buffer) };
+    let (idx_a, idx_b): (&BufferRef, &BufferRef) = if passes.is_multiple_of(2) { (&perm.buffer, &other) } else { (&other, &perm.buffer) };
     let tiles = n.div_ceil(TILE).max(1);
     let starts = Held::new(4 * (n + 1))?;
     let rkeys = Held::new(kb * n)?;
@@ -986,7 +986,7 @@ pub fn encode_sort(pass: &Pass<'_>, lead: &BufferRef, width: Width, bits: u32, n
             hscan.encode(pass, &histogram)?;
             pass.run(&scatter, &[ki, ii, &histogram, ko, io], &[nn, 8 * p], &[], tiles);
         }
-        let keys = if passes % 2 == 0 { &keys_a } else { &keys_b };
+        let keys = if passes.is_multiple_of(2) { &keys_a } else { &keys_b };
         // The heads' scan after the histograms': the two share scratch, one after the other.
         let rscan = Scan::new(n)?;
         pass.run(&heads, &[keys, &heads_buf], &[nn], &[], groups(n));

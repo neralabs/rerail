@@ -207,7 +207,7 @@ declare module "*/ui/state.js" {
   };
   export function setScope(scope: { repository?: string; checkout?: string } | null): void;
   export const ui: {
-    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; view: string; settingUp: boolean;
+    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string; settingUp: boolean;
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
@@ -237,8 +237,12 @@ declare module "*/ui/api.js" {
 declare module "*/ui/format.js" {
   /** A failure toast: what did not happen, then the error as a sentence, or a `NotOnDisk` error's words alone. */
   export function failed(what: string, error: unknown): string;
-  /** Who a violation is credited to: its session, which its button opens, or the repository (`session` null). */
-  export function violationOwner(violation: { sessionId: string | null; host: string | null }): { session: string | null; label: string; title: string };
+  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed change, a tie or the repository; a tie's agents in `claimants`. */
+  export interface ViolationOwner { session: string | null; label: string; title: string }
+  export function violationOwner(violation: {
+    sessionId: string | null; host: string | null; attribution?: "writer" | "tie" | "unattributed" | null;
+    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string }>;
+  }): ViolationOwner & { claimants: ViolationOwner[] };
 }
 
 declare module "*/ui/settings-writes.js" {
@@ -305,8 +309,8 @@ declare module "*/ui/routes.js" {
   export type ViewName = "overview" | "pack" | "created" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge";
   export interface Route {
     view: ViewName | null; pack?: string; filterRule?: string; outcome?: "all" | "logged" | "steered" | "declined";
-    sessionFilter?: "all" | "corr" | "declined"; rule?: string; session?: string; jump?: boolean; conflict?: string;
-    section?: "about";
+    attribution?: "unattributed"; sessionFilter?: "all" | "corr" | "declined"; rule?: string; session?: string; jump?: boolean;
+    conflict?: string; section?: "about";
   }
   export function parseRoute(hash: string): Route;
   export function hashOf(route: Partial<Route>): string;
@@ -324,12 +328,14 @@ declare module "*/ui/views/index.js" {
 
 declare module "*/ui/history-model.js" {
   export type Outcome = "all" | "logged" | "steered" | "declined";
-  export interface RankedRule { id: string; title: string; origin: string; count: number; declined: number }
+  export interface RankedRule { id: string; title: string; origin: string; count: number; declined: number; unattributed: number }
   export function filterRanked(ranked: RankedRule[], query: string): RankedRule[];
   export function historyOrigin(id: string): string;
   export function rankedRules(outcome?: Outcome): RankedRule[];
   export function outcomesOf(id: string): Record<Outcome, number>;
   export function inRange(id: string, outcome?: Outcome): number;
+  export function unattributedOf(id: string): number;
+  export function findingsOwner(id: string): string;
   export function historyRuleId(ranked?: RankedRule[]): string | null;
   export function historyTitle(id: string): string;
   export type HistoryEmpty = { kind: "noRules" } | { kind: "noSessions" } | { kind: "noViolations"; sessions: number } | { kind: "nothingInRange" };

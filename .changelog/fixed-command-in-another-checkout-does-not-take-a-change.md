@@ -1,0 +1,1 @@
+A change in one worktree is no longer taken by an agent whose long command was running in another: it goes to the agent whose command wrote the file by name, or that ran in that worktree, preferring the agent that works there. A command Claude Code left running in the background keeps its writes its agent's until it ends.

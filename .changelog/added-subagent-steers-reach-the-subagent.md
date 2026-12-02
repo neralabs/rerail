@@ -1,0 +1,1 @@
+A steer for a change a subagent made now reaches that subagent, never the agent that started it: in Claude Code at the subagent's next step or as it stops, and for an OMP subagent or a `pi` started from Pi's shell in its own session. A session another agent started records which session started it.

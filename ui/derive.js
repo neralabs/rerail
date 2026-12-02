@@ -254,11 +254,12 @@ const folderState = entry => ({
 });
 
 /**
- * A rule's distinct violations in a range (one `rules_activity` entry), each in exactly one outcome: Log only (recorded
- * on Log, so the coding agent was not told), Declined (a steer the agent declined with `rerail feedback`, even when
- * another audit recorded it on Log), Steered (a steer of it reached the agent, and not declined), or Not sent (on Steer,
- * and no steer of it reached the agent). History by rule's chips and Overview's Violations steered both read it. An
- * answer without the declined counts reads none declined; one without `deliveredViolations` reads none not sent.
+ * A rule's distinct violations in a range (one `rules_activity` entry), each in exactly one outcome: Declined (a steer
+ * the agent declined with `rerail feedback`), else Log only (recorded on Log by every audit that saw it, so the agent
+ * was not told; one steered by any audit, though another logged it, is not), else Steered (a steer of it reached the
+ * agent), else Not sent (on Steer, and no steer of it reached the agent). Unattributed violations are in none of them.
+ * History by rule's chips and Overview's Violations steered both read it. An answer without the declined counts reads
+ * none declined; one without `deliveredViolations` reads none not sent.
  * @param {{ distinctViolations: number, loggedViolations?: number, declinedViolations?: number, declinedLoggedViolations?: number, deliveredViolations?: number, declinedDeliveredViolations?: number }} a
  * @returns {{ all: number, logged: number, steered: number, unsent: number, declined: number }}
  */
@@ -272,7 +273,7 @@ export function violationOutcomes(a) {
 }
 
 /**
- * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, no audit in range logged it), those
+ * Of a rule's delivered violations (`deliveredViolations`: a steer reached the agent, so none is Log only), those
  * not declined: the daemon counts the declined ones among them (`declinedDeliveredViolations`), since a declined
  * violation is not always a delivered one. Undefined without the delivered count.
  */
