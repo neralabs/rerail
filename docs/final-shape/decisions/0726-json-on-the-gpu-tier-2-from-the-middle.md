@@ -1531,6 +1531,60 @@ reproduced.
 - **On the M1 Max, Part 2b's walk runs at 8.3% occupancy.** A walk with the same memory pattern and frame stack runs at
   76 to 86%.
 
+### 42. The GB10's own counters (2026-12-02)
+
+**Why §41 had none.**
+- **Stopping the services did not help:** stopping the DGX Dashboard and telemetry services left Nsight Compute refused.
+  So did running it as root. No process held the device.
+- **After a reboot the counters came,** until a kernel failed under Nsight Compute's kernel replay, which saves and
+  restores the kernel's memory between passes. On one GB10 that was `t3_cells`; on the other, Part 2b's main launch
+  (`LaunchFailed`). From then on every run was refused, until the next reboot.
+- **Application replay works:** with `--replay-mode application` (the test rerun for each pass, nothing saved or
+  restored), every kernel below profiled, and the profiler stayed usable after it. The kernels' buffers are the host's
+  pageable pages (0580).
+
+Nsight Compute's figures, a launch at a time with its caches flushed, so its ms are not §41's. The GB10 gives no DRAM
+counters (`n/a`). Sectors a request: 4 is a warp's 32 words in one 128-byte line; 32 is a line a lane.
+
+| kernel | ms | L2 hit % | sectors a load request | a store request | lanes active of 32 | top stall, cycles an issue |
+|---|---|---|---|---|---|---|
+| gather a random word, 64M | 29.3 | 1.3 | 18 | 4 | 32 | long scoreboard 2,142 |
+| scatter a random 16 bytes, 16M | 16.0 | 49 | 4 | 32 | 32 | long scoreboard 1,236; `lg_throttle` 1,133 |
+| the walk, lanes 1 KB apart, stack of 8 | 87.1 | 33 | 32 | 32 | 15.4 | `lg_throttle` 1,767 |
+| the same, no stores | 28.5 | 60 | 32 | 4 | 15.2 | long scoreboard 442 |
+| the same, runs interleaved | 14.2 | 87 | 4 | 1 | 14.0 | long scoreboard 252 |
+| `t3_tiles` | 5.74 | 51 | 3.3 | 16 | 30.4 | long scoreboard 81 |
+| `t3_compact` | 1.54 | 83 | 4 | 19 | 22.0 | `lg_throttle` 247 |
+| `t3_cells` | 8.71 | 64 | 1.9 | 1.7 | 15.5 | long scoreboard 39 |
+| Part 2b's walk (`p2w`) | 15.6 | 85 | 9.0 | 2.3 | 14.3 | long scoreboard 3.9 |
+| Part 2b's fix-up (`p2`) | 3.06 | 66 | 7.5 | 7.8 | 15.0 | long scoreboard 36.5 |
+
+The last four ran on the 200 MB ordinary file, Part 2b's second run (warm).
+
+**Part 2b on the GB10.**
+- **`p2w`:**
+  - 128 registers a thread and 6,192 bytes of threadgroup memory a 32-thread group;
+  - the SM holds 14 groups by its threadgroup memory and 16 by its registers: 29% occupancy;
+  - its warps rarely wait (3.9 cycles an issue on memory) and issue 1,878M warp instructions at 14.3 lanes of 32;
+  - local memory (its stack and spills): 1.13 GB loaded and 1.15 GB stored for the 200 MB file, and 8.2 GB through
+    the L2 in all.
+- **`p2`:** 76 registers, 44% occupancy, 0.29 GB of local memory each way, 427K atomics.
+
+**The structural form on the GB10.** `t3_cells` (40 registers, 90% occupancy) does 1.97M atomics, issues 773M warp
+instructions at 15.5 lanes of 32, and waits 39 cycles an issue on memory. Its loads and stores are 1.7 to 1.9 sectors a
+request.
+
+**What the counters show.**
+- **The GB10's random accesses wait on latency, not bandwidth.** A gather's warp waits 2,142 cycles an issue, its L2
+  hits 1.3%, and its SMs are 0.8% busy. Without DRAM counters, these figures do not say whether the time is address
+  translation of the pageable pages or the memory.
+- **The walk's lanes 1 KB apart cost a line a lane** for loads and stores: 6.1 times the interleaved walk, 3.1 of it
+  from the stores.
+- **Part 2b's walk on the GB10 is bound by its instructions and local memory, not by waiting:**
+  - 29% occupancy, set by its threadgroup memory, then its registers;
+  - fewer than half its lanes active;
+  - 11 times the file in local-memory traffic.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
