@@ -74,10 +74,10 @@ export function commitEveryWriteDurably(): void {
 }
 
 /**
- * What a writer owns: the file mode, WAL, and the connection's integrity settings. The file and every file named after
- * it (WAL, journal, pre-update copies) lose any group or other access (`keepFilesPrivate`); SQLite gives a WAL it
- * creates the database file's mode. `secure_delete` zeroes what a delete frees (cells and pages), so deleted history
- * does not linger in free space; it costs writes only on deletes.
+ * What a writer owns: the WAL and the connection's integrity settings. Its caller has first taken any group or other
+ * access from the file and every file named after it (WAL, journal, pre-update copies) (`keepFilesPrivate`); SQLite
+ * gives a WAL it creates the database file's mode. `secure_delete` zeroes what a delete frees (cells and pages), so
+ * deleted history does not linger in free space; it costs writes only on deletes.
  *
  * `synchronous = NORMAL`: a commit appends to the WAL and returns without waiting for the disk; the WAL reaches the disk
  * when a checkpoint copies it into the file, when the daemon syncs it (`startHistorySync`, about every 5 s while commits
@@ -95,8 +95,7 @@ export function commitEveryWriteDurably(): void {
  * (`invokeOperation`, `syncHistoryLog`). `docs/reference.md` (Rerail database) says the same, and a test holds the two
  * together.
  */
-function prepareWriter(database: RerailDatabase, path: string): void {
-  keepFilesPrivate(dirname(path), [basename(path)]);
+function prepareWriter(database: RerailDatabase): void {
   enableWal(() => database.run(sql`PRAGMA journal_mode = WAL`));
   database.run(sql`PRAGMA foreign_keys = ON`);
   database.run(sql.raw(`PRAGMA synchronous = ${writerSynchronous}`));
@@ -126,7 +125,10 @@ export function openSqliteDatabase(path: string, options: OpenRerailDatabaseOpti
   const readonly = options.readonly === true;
   const database = connectSqlite(path, readonly);
   try {
-    if (!readonly) prepareWriter(database, path);
+    if (!readonly) {
+      keepFilesPrivate(dirname(path), [basename(path)]);
+      prepareWriter(database);
+    }
     return database;
   } catch (error) {
     database.$client.close();
@@ -415,8 +417,8 @@ function checkBeforeWriting(database: RerailDatabase, path: string, supported: n
   // A plain read: the WAL switch cannot run inside a transaction, so the stamp is read again under the lock.
   const refusal = schemaRefusal(path, schemaStamp(database), supported);
   if (refusal !== undefined) throw new Error(refusal);
-  prepareWriter(database, path);
-  keepRerailHomeFilesPrivate(dirname(path));
+  keepRerailHomeFilesPrivate(dirname(path), [basename(path)]);
+  prepareWriter(database);
 }
 
 /**

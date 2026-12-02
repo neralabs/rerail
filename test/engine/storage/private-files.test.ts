@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync } from "node:fs";
+import { chmodSync, readdirSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
@@ -224,6 +224,16 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
     openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
 
     expect(await Promise.all(left.map(mode))).toEqual([0o700, 0o700, 0o700, 0o600]);
+  });
+
+  it("lists the database's folder once when a writer opens it, for the file and the home's other private files alike", async () => {
+    const path = join(await temporaryDirectory(), "home", "rerail.sqlite");
+    openRerailDatabase(path).$client.close();
+    vi.mocked(readdirSync).mockClear();
+
+    openRerailDatabase(path).$client.close();
+
+    expect(vi.mocked(readdirSync).mock.calls.filter(([folder]) => folder === dirname(path))).toHaveLength(1);
   });
 
   it("keeps the locks a connection in this process holds while it tightens that database", async () => {

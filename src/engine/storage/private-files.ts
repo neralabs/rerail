@@ -352,7 +352,7 @@ const PRIVATE_HOME_FILES: readonly string[] = [RERAIL_DATABASE_FILE, CLAUDE_STAT
  */
 export function makeRerailHome(home: string, machine: PrivateMachine = {}): void {
   makeRerailFolder(home, { narrowFound: true, machine });
-  keepRerailHomeFilesPrivate(home);
+  keepRerailHomeFilesPrivate(home, []);
 }
 
 /** How {@link makeRerailFolder} treats a folder it finds, and the system it runs on. */
@@ -381,7 +381,10 @@ export function makeDatabaseFolder(folder: string, machine: PrivateMachine = {})
   makeRerailFolder(folder, { narrowFound: resolve(folder) === resolve(defaultRerailHome()), machine });
 }
 
-/** The files half of {@link makeRerailHome}: each file and folder of `home` that is the person's alone, kept private. */
-export function keepRerailHomeFilesPrivate(home: string): void {
-  keepFilesPrivate(home, PRIVATE_HOME_FILES);
+/**
+ * The files half of {@link makeRerailHome}: each file and folder of `home` that is the person's alone, and each whose
+ * name starts with one of `also` (a database named otherwise and its sidecars), kept private in one listing of `home`.
+ */
+export function keepRerailHomeFilesPrivate(home: string, also: readonly string[]): void {
+  keepFilesPrivate(home, [...also, ...PRIVATE_HOME_FILES]);
 }
