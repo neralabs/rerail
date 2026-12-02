@@ -6,7 +6,7 @@ import { type AdapterDelivery, conflictNote, type RerailEventLoop, sessionStartN
 import { codexCallEffect, codexHookEvents, codexToolName } from "../../../src/hosts/codex/codex-event-adapter.js";
 import { codexHookOutput, handleCodexEvent } from "../../../src/hosts/codex/codex-hook-adapter.js";
 import { runCodexHook } from "../../../src/hosts/codex/codex-hook.js";
-import { bindSteerReceipt, hostShell, type HookInput, type HookOptions } from "../../../src/harness/index.js";
+import { bindSteerReceipt, hostShell, withSessionLock, type HookInput, type HookOptions } from "../../../src/harness/index.js";
 import { dashboardOrigin, presentedSessionNoteRules } from "../../../src/presentation/index.js";
 import { answering, countingDaemon, hookOptions, scriptedLoop, serveText, temporaryDirectories, sessionDatabaseQuery, eventRows } from "../../support/hook-events.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
@@ -293,6 +293,34 @@ describe("Codex one-shot hook", () => {
     await handleCodexEvent({ ...common, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" }, tool_response: "b" }, later, storageRoot);
     await handleCodexEvent({ ...common, hook_event_name: "Stop", last_assistant_message: "Done." }, later, storageRoot);
     expect(later.events.map(event => event.kind)).toEqual(["result", "assistant-message", "turn-end"]);
+  });
+
+  // A hook whose events cannot go out leaves the patch waiting for the next, and a hook that leaves its events for a
+  // daemon that is not reading takes the session's lock for the patches file, as no lock is held for it.
+  it("keeps a shell patch waiting when its result could not go out, and takes the session's lock for it when events are left", async () => {
+    const root = await temporaryDirectory();
+    const storageRoot = join(root, "sessions");
+    const common = { session_id: "codex-session", cwd: root, turn_id: "t1" };
+    const patch = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: api/route.py\n@@\n-a\n+b\n*** End Patch\nPATCH";
+    const untaken = (): RerailEventLoop & { events: unknown[] } => ({ ...scriptedLoop({}), untaken: true });
+
+    const left = untaken();
+    await handleCodexEvent({ ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "patch-1", tool_input: { command: patch } }, left, storageRoot);
+    const cat = { ...common, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "cat-1", tool_input: { command: "cat api/route.py" } };
+    const failing: RerailEventLoop = { ingest: async () => { throw new Error("the daemon went away"); } };
+    await expect(handleCodexEvent(cat, failing, storageRoot)).rejects.toThrow("the daemon went away");
+
+    const next = untaken();
+    await handleCodexEvent(cat, next, storageRoot);
+    expect(next.events).toEqual([expect.objectContaining({ kind: "result", toolCallId: "patch-1" }), expect.objectContaining({ kind: "call", toolCallId: "cat-1" })]);
+    // Held by another hook of the session, the lock keeps an untaken hook from the patches file until it is let go of.
+    const released = Promise.withResolvers<void>();
+    const holding = withSessionLock(storageRoot, "codex", "codex-session", async () => await released.promise);
+    const waiting = handleCodexEvent({ ...cat, tool_use_id: "cat-2" }, untaken(), storageRoot);
+    const settled = await Promise.race([waiting.then(() => "answered"), new Promise(done => setImmediate(() => done("waiting")))]);
+    released.resolve();
+    await Promise.all([holding, waiting]);
+    expect(settled).toBe("waiting");
   });
 
   it("leaves a shell patch Codex ran as a command to its own PostToolUse", async () => {

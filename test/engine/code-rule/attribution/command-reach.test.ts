@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { commandReach, reaches, stashesApplied } from "../../../../src/engine/code-rule/attribution/command-reach.js";
+import { loopInPlace } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 // A call's folders are absolute in the platform's form: on Windows they have a drive.
@@ -75,6 +76,10 @@ describe("a command's reach", () => {
       expect(commandReach("install -D tool.sh src", "posix", folder).targets).toEqual([join(folder, "src", "tool.sh")]);
       // A destination that is not a folder is the file the copy writes.
       expect(commandReach("cp a.ts src/new.ts", "posix", folder).targets).toEqual([join(folder, "src", "new.ts")]);
+      // One that cannot be looked at (a link that loops) is no folder either, and reading it throws nothing.
+      await writeFile(join(folder, "loop"), "");
+      loopInPlace(join(folder, "loop"));
+      expect(commandReach("cp a.ts loop/x", "posix", folder).targets).toEqual([join(folder, "loop", "x")]);
     } finally {
       await removeFolder(folder);
     }
@@ -98,6 +103,12 @@ describe("a command's reach", () => {
     ["a stash push, which applies nothing", "git stash push -m wip", []],
     ["a stash named by an object id, left to the walk", "git stash apply 1a2b3c4d", []],
     ["a pop after a cd Rerail cannot follow", "cd $WT && git stash pop", []],
+    ["two pops, the first two entries", "git stash pop && git stash pop", [{ ref: "stash@{0}", folder: MAIN }, { ref: "stash@{1}", folder: MAIN }]],
+    ["an apply then a pop, one entry", "git stash apply && git stash pop", [{ ref: "stash@{0}", folder: MAIN }, { ref: "stash@{0}", folder: MAIN }]],
+    ["a drop then a pop, the second entry", "git stash drop; git stash pop", [{ ref: "stash@{1}", folder: MAIN }]],
+    ["a pop of what the command stashed, none", "git stash -m wip && make && git stash pop", []],
+    ["a pop of the entry under what the command stashed", "git stash && git stash pop stash@{1}", [{ ref: "stash@{0}", folder: MAIN }]],
+    ["a pop after a clear, none", "git stash clear; git stash pop", []],
   ] as const)("names the stash %s applies", (_name, command, applied) => {
     expect(stashesApplied(command, "posix", MAIN)).toEqual(applied);
   });

@@ -45,22 +45,46 @@ export function commandReach(command: string, shell: Shell, folder: string): Com
 }
 
 /**
- * The stash entries `command`, run in `shell` from `folder`, applies (`git stash pop`, `git stash apply`), each with the
- * folder its Git runs in: `stash@{0}` where it names none, `stash@{N}` for `N`. A Git run where Rerail cannot tell
- * the folder, or a stash named any other way, is left out.
+ * The stash entries `command`, run in `shell` from `folder`, applies (`git stash pop`, `git stash apply`, `git stash
+ * branch`), each with the folder its Git runs in, named as the stash list was before the command ran: `stash@{0}` where
+ * it names none, `stash@{N}` for `N`. The command's own stash commands move the list as Git does: a pop, drop or branch
+ * takes an entry out, a push or store puts one on top, and a clear empties it, so `git stash pop && git stash pop` names
+ * the first two entries. An entry the command itself made is left out, as is a Git run where Rerail cannot tell the
+ * folder, a stash named any other way, and an entry deeper than `MAX_STASH_DEPTH`.
  */
 export function stashesApplied(command: string, shell: Shell, folder: string): Array<{ readonly ref: string; readonly folder: string }> {
   const applied: Array<{ ref: string; folder: string }> = [];
+  // By folder, the stash list as the command moved it: each entry's index before the command, or null for one it made.
+  const lists = new Map<string, Array<number | null>>();
   for (const { name, words, runsIn } of placedParts(command, shell, folder)) {
     if (name !== "git" || runsIn === undefined) continue;
     const [subcommand, action, ...rest] = gitArguments(words).filter(word => !word.startsWith("-"));
-    if (subcommand !== "stash" || (action !== "pop" && action !== "apply")) continue;
-    const named = rest[0];
-    const ref = named === undefined ? "stash@{0}" : /^\d+$/u.test(named) ? `stash@{${named}}` : named;
-    if (/^stash@\{\d+\}$/u.test(ref)) applied.push({ ref, folder: runsIn });
+    if (subcommand !== "stash") continue;
+    let list = lists.get(runsIn);
+    if (list === undefined) lists.set(runsIn, list = Array.from({ length: MAX_STASH_DEPTH }, (_, index) => index));
+    if (action === "list" || action === "show" || action === "create") continue;
+    if (action === "clear") {
+      list.length = 0;
+      continue;
+    }
+    // `git stash` alone, `push`, `save`, `store`, or a push's own words (`git stash -m wip`, a pathspec) put one on top.
+    if (action !== "pop" && action !== "apply" && action !== "drop" && action !== "branch") {
+      list.unshift(null);
+      continue;
+    }
+    const named = action === "branch" ? rest[1] : rest[0];
+    const index = named === undefined ? 0 : /^\d+$/u.test(named) ? Number(named) : /^stash@\{(\d+)\}$/u.exec(named)?.[1];
+    if (index === undefined) continue;
+    const at = Number(index);
+    const before = list[at];
+    if (action !== "apply") list.splice(at, 1);
+    if (action !== "drop" && typeof before === "number") applied.push({ ref: `stash@{${before}}`, folder: runsIn });
   }
   return applied;
 }
+
+/** How deep in the stash list `stashesApplied` follows an entry. */
+const MAX_STASH_DEPTH = 64;
 
 /** `git`'s words after its own options (`-C <folder>`, `-c <key=value>`, `--no-pager`): the subcommand and its words. */
 function gitArguments(words: readonly string[]): readonly string[] {
@@ -185,8 +209,17 @@ function copyTargets(operands: readonly string[], runsIn: string | undefined): s
   const sources = operands.slice(0, -1);
   if (destination === undefined || sources.length === 0) return [];
   const at = isAbsolute(destination) ? destination : runsIn === undefined ? undefined : resolve(runsIn, destination);
-  const folder = sources.length > 1 || /[\\/]$/u.test(destination) || (at !== undefined && statSync(at, { throwIfNoEntry: false })?.isDirectory() === true);
+  const folder = sources.length > 1 || /[\\/]$/u.test(destination) || (at !== undefined && isFolder(at));
   return folder ? sources.map(source => join(destination, basename(source))) : [destination];
+}
+
+/** Whether `path` is a folder now; false where it cannot be told (not there, not permitted, a loop of links). */
+function isFolder(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
 }
 
 /** A PowerShell cmdlet's `-Path`/`-FilePath`/`-LiteralPath` value, else its operands. */
