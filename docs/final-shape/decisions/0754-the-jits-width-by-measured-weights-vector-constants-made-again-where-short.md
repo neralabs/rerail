@@ -83,7 +83,29 @@ So it depends on the loop's pressure:
 
 At 4 lanes the 20 accumulators fit: no flag, 238 us. At 8 to 32 they do not: the flag, 317 to 282 us.
 
-## Not done here
+## 4. Widths per region: what they could gain
 
-Widths per region (each region of a chunked kernel at its own width), then 256- and 512-bit types: the rest of
-step 4.
+Each region of a chunked kernel at a width of its own. `pressure::block_bound` bounds what it could gain:
+
+- over the kernel's blocks, the sum of each one's cost (its work, its own peak's registers past the target's, a
+  loop's carried ones at its header) at the one width whose sum is least;
+- against the sum of each one's at its own best width;
+- with nothing for a change of width between blocks.
+
+For `label_parents` (`paths` prints it): 31,958 at one width, 30,507 each at its own, 4.5% less.
+
+So no region-level widths for it. The 4.5% is before any cost of changing width. `label_parents` now runs at 32
+lanes, unchunked. A region at a narrower width would make it chunked, and each boundary would cost:
+
+- a store and a load of each register it keeps, for each chunk;
+- the chunk loop and the dispatch.
+
+Its boundaries' registers alone cost more than 4.5%: at 16 lanes, 383 of the model's 26,170 cycles a lane under
+the old weights, against the 4.5% bound's 1,451 at most saved, and each region's first chunk reloads what the last
+one kept.
+
+## 5. 256- and 512-bit types
+
+Cranelift's x64 back end lowers 128-bit vectors only: its assembler's encodings carry a 256-bit length (VEX.L), but
+no instruction is defined at it, no lowering rule matches a 256-bit type, and no register class holds one. On
+AArch64, NEON's registers are 128 bits. The 256-bit types (AVX2) are built in decision 0755.

@@ -76,6 +76,8 @@ fn the_label_parents_on_each_cpu_path() {
     let chosen = rerail_ukl_vec::pressure::width(&ps, files);
     let model: Vec<String> = rerail_ukl_vec::pressure::WIDTHS.iter().enumerate().map(|(j, w)| format!("w{w} {:.1}", rerail_ukl_vec::pressure::lane_cost(&ps, j, files))).collect();
     eprintln!("the JIT's chosen width: {chosen} (its model's cycles a lane: {})", model.join(", "));
+    let (whole, each) = rerail_ukl_vec::pressure::block_bound(&ps, files);
+    eprintln!("widths of their own: the whole kernel at its best width {whole:.0}, each block at its own {each:.0} ({:.1}% less)", 100.0 * (1.0 - each / whole));
     // The kernel compiled at each width: a kernel of its own each, its compiled code set.
     // `RERAIL_PATHS_W`: one width alone (a crash at one ends the process, not the others' runs).
     let only: Option<u32> = std::env::var("RERAIL_PATHS_W").ok().and_then(|w| w.parse().ok());

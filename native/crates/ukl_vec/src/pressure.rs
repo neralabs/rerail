@@ -89,6 +89,11 @@ pub struct FuncPressure {
     /// Each loop's: how often its header runs, and the registers of the values it carries round (its header's
     /// parameters) at each width.
     pub carried: Vec<(f64, [Pressure; 6])>,
+    /// Each block's operations by part, each times how often it runs: lanes, scalar, bytes, other, values, loads,
+    /// control, lanes_on (the function's are their sums).
+    pub work: Vec<[f64; 8]>,
+    /// Each loop's header block, in `carried`'s order.
+    pub headers: Vec<usize>,
 }
 
 /// The registers value `x` of `f` takes at width `w`: vector, integer, float.
@@ -288,6 +293,7 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
     let mut gen_ = vec![Bits::new(n); nb];
     let mut def = vec![Bits::new(n); nb];
     let mut fp = FuncPressure::default();
+    let mut work = vec![[0.0; 8]; nb];
     for (b, blk) in f.blocks.iter().enumerate() {
         for &p in &blk.params {
             def[b].set(p);
@@ -332,20 +338,32 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
                     _ => 'o',
                 },
             };
-            match kind {
-                'e' => fp.scalar += fr,
-                'b' => fp.bytes += fr,
-                'l' => fp.lanes += fr,
-                'L' => fp.lanes += 2.0 * fr,
-                'c' => fp.values += fr,
-                _ if i.op == O::Load => fp.loads += fr,
+            // The block's work by part (`Work`'s order), then the function's.
+            let part = match kind {
+                'e' => 1,
+                'b' => 2,
+                'l' | 'L' => 0,
+                'c' => 4,
+                _ if i.op == O::Load => 5,
                 // A branch on whether any lane is on (its condition a mask's reduction): `lanes_on`.
-                _ if i.op == O::Br && matches!(f.inst(i.a).op, O::Any | O::AnyGroup) => fp.lanes_on += fr,
-                _ if matches!(i.op, O::Br | O::Jump | O::Switch | O::Halt) => fp.control += fr,
-                _ => fp.other += fr,
-            }
+                _ if i.op == O::Br && matches!(f.inst(i.a).op, O::Any | O::AnyGroup) => 7,
+                _ if matches!(i.op, O::Br | O::Jump | O::Switch | O::Halt) => 6,
+                _ => 3,
+            };
+            work[b][part] += if kind == 'L' { 2.0 * fr } else { fr };
         }
     }
+    for w in &work {
+        fp.lanes += w[0];
+        fp.scalar += w[1];
+        fp.bytes += w[2];
+        fp.other += w[3];
+        fp.values += w[4];
+        fp.loads += w[5];
+        fp.control += w[6];
+        fp.lanes_on += w[7];
+    }
+    fp.work = work;
     // A chunked kernel's region boundaries: the kernel's own (its callees' cross-lane operations keep it at 32 lanes).
     let chunked = f.cross && f.body == 0;
     let dec = if chunked { crate::ssa::group_decisions(ssa, f) } else { vec![false; nb] };
@@ -503,6 +521,7 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
                 }
             }
             fp.carried.push((freq[b], c));
+            fp.headers.push(b);
         }
     }
     fp
@@ -635,6 +654,38 @@ impl LaneCost {
 /// instruction each time round (`width_times`: 20 accumulators at 4 lanes 31% slower with them made again).
 pub fn loops_short_of_vectors(ps: &[FuncPressure], k: usize, files: Files) -> bool {
     WIDTHS[k] > 1 && ps.iter().any(|p| p.blocks.iter().any(|&(_, lp, at)| lp != usize::MAX && at[k].vec + at[k].float > files.vec))
+}
+
+/// What widths of their own could gain, at most: over the kernel's blocks, the sum of each one's cost (its work,
+/// its own peak's registers past the target's and, at a loop's header, the loop's carried ones) at the one width
+/// whose sum is least, and the sum of each one's at its own best width, with nothing for a change of width between
+/// them.
+pub fn block_bound(ps: &[FuncPressure], files: Files) -> (f64, f64) {
+    let past = |p: u32, have: u32| f64::from(p.saturating_sub(have));
+    let mut each = 0.0;
+    let mut sums = [0.0; 6];
+    let wt = &WEIGHTS;
+    for p in ps {
+        for (b, wk) in p.work.iter().enumerate() {
+            let (fr, _, at) = p.blocks[b];
+            let costs: Vec<f64> = (0..WIDTHS.len())
+                .map(|k| {
+                    let w = f64::from(WIDTHS[k]);
+                    let over = |at: Pressure| if w == 1.0 { past(at.int, files.int) + past(at.float, files.vec) } else { past(at.vec + at.float, files.vec) + past(at.int, files.int) };
+                    let wide = w >= 2.0;
+                    let lanes = if wide { (wk[0] + 2.0 * wk[2]) / w.min(4.0) * wt.lanes + wk[1] * (wt.each + wt.moves) } else { wk[0] * wt.int + (wk[1] + wk[2]) * wt.each };
+                    let uniform = (wk[3] * wt.other + wk[4] * wt.values + wk[5] * wt.loads + wk[6] * wt.control + wk[7] * wt.lanes_on) / w;
+                    let carried = p.headers.iter().position(|&h| h == b).map_or(0.0, |j| p.carried[j].0 * over(p.carried[j].1[k]) * wt.spilled_carried);
+                    lanes + uniform + (fr * over(at[k]) * wt.spilled + carried) / w
+                })
+                .collect();
+            for (s, c) in sums.iter_mut().zip(&costs) {
+                *s += c;
+            }
+            each += costs.iter().copied().fold(f64::INFINITY, f64::min);
+        }
+    }
+    (sums.iter().copied().fold(f64::INFINITY, f64::min), each)
 }
 
 /// The kernel's `LaneCost` at width `w`, its functions' summed, as a JSON object of its parts: what `Weights` are
