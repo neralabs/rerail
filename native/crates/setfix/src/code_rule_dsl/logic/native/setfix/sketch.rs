@@ -34,11 +34,14 @@ pub(super) struct Sketch {
     /// Whether its registers count its values by their texts' hashes (`StatHash`): two sketches' registers compare
     /// (`overlap`) only where they count alike.
     pub(super) by_text: bool,
+    /// The hash it counts by, where it is its texts' (`StatHash`): its counters and its sample's ranks are by it, and
+    /// the planner's point queries of its counters hash a value by it too (`JoinCounts::by_text`).
+    text: Option<crate::code_rule_dsl::logic::join_size::TextHash>,
 }
 
 impl Default for Sketch {
     fn default() -> Sketch {
-        Sketch { core: rerail_blocks::sketch::Sketch::new_in(crate::code_rule_dsl::facts::rows::run_room()), keys: None, own_keys: true, sample: Sample::default(), hint: 0, by_text: false }
+        Sketch { core: rerail_blocks::sketch::Sketch::new_in(crate::code_rule_dsl::facts::rows::run_room()), keys: None, own_keys: true, sample: Sample::default(), hint: 0, by_text: false, text: None }
     }
 }
 
@@ -46,7 +49,7 @@ impl Default for Sketch {
 /// columns' filters only where its rows change them. Its core shares its counts the same way.
 impl Clone for Sketch {
     fn clone(&self) -> Sketch {
-        Sketch { core: self.core.clone(), keys: self.keys.clone(), own_keys: false, sample: self.sample.clone(), hint: self.hint, by_text: self.by_text }
+        Sketch { core: self.core.clone(), keys: self.keys.clone(), own_keys: false, sample: self.sample.clone(), hint: self.hint, by_text: self.by_text, text: self.text.clone() }
     }
 }
 
@@ -56,17 +59,40 @@ pub(super) fn mix(v: i64) -> u64 {
     crate::code_rule_dsl::logic::bloom::hash(v)
 }
 
-/// The hash a column's distinct values are estimated by (its HyperLogLog's registers and rank counts): `mix` of the
-/// value, or, for a column of symbols where the run hashes them by their texts (`text_hash`), the text's hash kept
-/// with its atom, the same whatever ids the run's interning gave them (decision 0742). Its keys' filter and its
-/// join-size counters are always by `mix`: probes test ids, and a join's counts point-query one column's values on the
-/// other's counters. The floor's sketch places a row by it as it adds and as it removes the row (`add_by`, `remove_by`).
-pub(super) use rerail_blocks::sketch::StatHash;
+/// The hash a column's distinct values are estimated by (its HyperLogLog's registers and rank counts) and its join-size
+/// counters count by: `mix` of the value, or, for a column of symbols where the run hashes them by their texts
+/// (`text_hash`), the text's hash kept with its atom, the same whatever ids the run's interning gave them (decision
+/// 0742). Its keys' filter is always by `mix`: probes test ids; its sample's ranks are by its texts too. The floor's
+/// sketch places a row by it as it adds and as it removes the row (`add_by`, `remove_by`).
+pub(super) type StatHash<'a> = Option<Stat<'a>>;
 
-/// Whether a column of symbols' statistics count each value by its text's hash (`RERAIL_SKETCH_TEXT_HASH=on`, a
-/// measurement switch, decision 0742).
+/// The floor's form of a `StatHash`: its hash alone.
+#[inline]
+fn floor(stat: StatHash<'_>) -> rerail_blocks::sketch::StatHash<'_> {
+    stat.map(|s| s.by)
+}
+
+/// A column's texts' hash (`StatHash`): read under one hold of the atoms (`by`), and as the planner holds it after
+/// (`owned`, each read on its own).
+#[derive(Clone, Copy)]
+pub(super) struct Stat<'a> {
+    pub by: &'a dyn Fn(i64) -> u64,
+    pub owned: &'a crate::code_rule_dsl::logic::join_size::TextHash,
+}
+
+/// Whether a column of symbols' statistics count each value by its text's hash (decision 0742): so they are the same
+/// whatever order the run's threads interned its texts in. `RERAIL_SKETCH_TEXT_HASH=off` counts them by atom id (to
+/// compare).
 pub fn text_hash() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SKETCH_TEXT_HASH").is_ok_and(|v| v == "on"))
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SKETCH_TEXT_HASH").map_or(true, |v| v != "off"))
+}
+
+#[inline]
+fn stat_of(stat: StatHash<'_>, v: i64) -> u64 {
+    match stat {
+        Some(s) => (s.by)(v),
+        None => mix(v),
+    }
 }
 
 /// The distinct keys HyperLogLog registers `registers` (`Sketch`'s format: 256, each a key's leading zeros past its
@@ -77,6 +103,12 @@ pub fn hll_distinct(registers: impl Iterator<Item = u8>) -> usize {
         *x = v;
     }
     rerail_blocks::sketch::kept_form::estimate(&r, u64::MAX) as usize
+}
+
+/// A key's rank in its column's sample: by its text's hash where the column counts so (`Sample::offer_ranked`).
+#[inline]
+fn rank_of(stat: StatHash<'_>, v: i64, h: u64) -> u64 {
+    crate::code_rule_dsl::logic::bloom::rank(if stat.is_some() { stat_of(stat, v) } else { h })
 }
 
 /// A column's values, read in turn where they lie (`Sketch::add_batch`'s).
@@ -108,35 +140,48 @@ impl Sketch {
 
     /// `add`, its statistics counting `v` by `stat`.
     pub(super) fn add_by(&mut self, v: i64, stat: StatHash<'_>) {
-        self.by_text |= stat.is_some();
-        let ended = self.core.add_n_by(v, 1, stat);
+        self.counting(stat);
+        let h = mix(v);
+        let ended = self.core.add_n_by(v, 1, floor(stat));
         if self.keys.is_some() {
-            self.add_key(mix(v));
+            self.add_key(h, rank_of(stat, v, h));
         }
         if let Some(values) = ended {
-            self.start_keys(values);
+            self.start_keys(values, stat);
         }
     }
 
-    /// Key `h` into its filter (its own copy first, where it shares one), and into its sample where it is new there.
+    /// It counts by `stat` from here on: its texts' hash kept for the planner (`counts`).
+    fn counting(&mut self, stat: StatHash<'_>) {
+        if let Some(s) = stat {
+            self.by_text = true;
+            if self.text.is_none() {
+                self.text = Some(Arc::clone(s.owned));
+            }
+        }
+    }
+
+    /// Key `h` (ranked `r`) into its filter (its own copy first, where it shares one), and offered to its sample: by
+    /// its rank, not by whether the filter took it as new (a filter's bits collide by id, so which keys it passed over
+    /// would follow the run's interning, decision 0742; the sample holds a key once).
     #[inline]
-    fn add_key(&mut self, h: u64) {
+    fn add_key(&mut self, h: u64, r: u64) {
         let Some(keys) = &mut self.keys else { return };
         if !self.own_keys {
             *keys = Arc::new(Kept::clone(keys));
             self.own_keys = true;
         }
-        if keys.add_hashed(h) {
-            self.sample.offer(h);
-        }
+        keys.add_hashed(h);
+        self.sample.offer_ranked(h, r);
     }
 
     /// Its `SMALL + 1`th value: its keys from here on in a filter, from the values it held and this one (`values`).
-    fn start_keys(&mut self, values: impl IntoIterator<Item = i64>) {
+    fn start_keys(&mut self, values: impl IntoIterator<Item = i64>, stat: StatHash<'_>) {
         let keys = Kept::new(bloom::kept_words_for((4 * SMALL).max(self.hint)));
-        for h in values.into_iter().map(mix) {
+        for v in values {
+            let h = mix(v);
             keys.add_hashed(h);
-            self.sample.offer(h);
+            self.sample.offer_ranked(h, rank_of(stat, v, h));
         }
         self.keys = Some(Arc::new(keys));
         self.own_keys = true;
@@ -146,14 +191,14 @@ impl Sketch {
     /// then their keys, and a filter they would outgrow (its distinct values, as the sketch counts them now, past its
     /// bits) made once at twice them from `all` (every value, theirs too), not written a key at a time first.
     pub(super) fn add_batch(&mut self, batch: &impl Values, all: &impl Values, stat: StatHash<'_>) {
-        self.by_text |= stat.is_some();
+        self.counting(stat);
         // The batch's first value its filter takes: none it had before its filter was made (they are in it).
         let mut from = if self.keys.is_some() { 0 } else { usize::MAX };
         let mut i = 0usize;
         batch.each(|v| {
             i += 1;
-            if let Some(values) = self.core.add_n_by(v, 1, stat) {
-                self.start_keys(values);
+            if let Some(values) = self.core.add_n_by(v, 1, floor(stat)) {
+                self.start_keys(values, stat);
                 from = i;
             }
         });
@@ -163,9 +208,8 @@ impl Sketch {
             let made = Kept::new(bloom::kept_words_for(2 * self.ndv()));
             all.each(|v| {
                 let h = mix(v);
-                if made.add_hashed(h) {
-                    self.sample.offer(h);
-                }
+                made.add_hashed(h);
+                self.sample.offer_ranked(h, rank_of(stat, v, h));
             });
             self.keys = Some(Arc::new(made));
             self.own_keys = true;
@@ -174,7 +218,8 @@ impl Sketch {
         let mut i = 0usize;
         batch.each(|v| {
             if i >= from {
-                self.add_key(mix(v));
+                let h = mix(v);
+                self.add_key(h, rank_of(stat, v, h));
             }
             i += 1;
         });
@@ -202,7 +247,7 @@ impl Sketch {
 
     /// `remove` of a row added by `stat` (`add_by`): the cells its add counted.
     pub(super) fn remove_by(&mut self, v: i64, stat: StatHash<'_>) {
-        self.core.remove_n_by(v, 1, stat);
+        self.core.remove_n_by(v, 1, floor(stat));
     }
 
     /// Distinct values.
@@ -245,14 +290,14 @@ impl Sketch {
     pub(super) fn keys(&self) -> Keys {
         match (self.core.counts().few_len(), &self.keys) {
             (Some(_), _) => Keys::Few(Arc::clone(self.core.counts())),
-            (None, Some(k)) => Keys::Filter(Arc::new(Reading::new(Arc::clone(k), self.sample.hashes()))),
+            (None, Some(k)) => Keys::Filter(Arc::new(Reading::of(Arc::clone(k), &self.sample, self.text.is_some()))),
             (None, None) => unreachable!("a sketch past its few values keeps their filter"),
         }
     }
 
     /// Its counts for the planner's join sizes (`logic::join_size`): its counters, and its few values' counts.
     pub(super) fn counts(&self) -> crate::code_rule_dsl::logic::join_size::JoinCounts {
-        crate::code_rule_dsl::logic::join_size::JoinCounts::new(Arc::clone(self.core.counts()), self.core.rows(), self.sq())
+        crate::code_rule_dsl::logic::join_size::JoinCounts::new(Arc::clone(self.core.counts()), self.core.rows(), self.sq()).by_text(self.text.clone())
     }
 
     /// Its keys' filter, where it keeps one (past its few values); else its few values are its keys.
@@ -280,6 +325,42 @@ pub mod tests {
         for i in 0..100 { t.add(i * 9_999); }
         assert!(t.core.is_exact() && t.core.in_blocks(), "a label set's slots");
         assert_eq!(t.ndv(), 100);
+    }
+
+    /// Decision 0742: two columns of symbols counted by their texts tell the same statistics whatever ids the run's
+    /// interning gave the texts: their distinct values, their rows squared, their join's size and the keys they share.
+    /// Counted by their ids, the same rows told others (a run's threads intern in their own order).
+    #[test]
+    fn a_symbol_columns_statistics_are_the_same_whatever_ids_its_texts_got() {
+        // 4,000 texts; two runs numbered them apart: one in a run of ids (the threads interned them together), the
+        // other spread among a million (each between other threads' texts). A column of 20,000 rows, a few texts
+        // heavy, and another of half its texts and some of its own.
+        let text = |i: i64| crate::code_rule_dsl::logic::bloom::hash(i ^ 0x7e57);
+        let ids = |run: i64| -> Vec<i64> { (0..4_000).map(|i| if run == 0 { i + 1 } else { (i * 7_919) % 1_000_003 + 1 }).collect() };
+        let col_a: Vec<usize> = (0..20_000usize).map(|r| if r % 10 < 3 { r % 20 } else { r % 3_000 }).collect();
+        let col_b: Vec<usize> = (0..9_000usize).map(|r| if r % 2 == 0 { r % 1_500 } else { 3_000 + r % 1_000 }).collect();
+        let told = |run: i64, by_text: bool| {
+            let id = ids(run);
+            let mut of_id = vec![0usize; 1_000_004];
+            for (t, &v) in id.iter().enumerate() {
+                of_id[v as usize] = t;
+            }
+            let owned: crate::code_rule_dsl::logic::join_size::TextHash = Arc::new(move |v: i64| text(of_id[v as usize] as i64));
+            let by = |v: i64| owned(v);
+            let stat = by_text.then_some(Stat { by: &by, owned: &owned });
+            let sketch = |col: &[usize]| {
+                let mut s = Sketch::default();
+                for &t in col {
+                    s.add_by(id[t], stat);
+                }
+                s
+            };
+            let (a, b) = (sketch(&col_a), sketch(&col_b));
+            let (ka, kb) = (a.keys(), b.keys());
+            (a.ndv(), a.sq(), b.ndv(), a.counts().join(&b.counts()).rows.to_bits(), ka.distinct().to_bits(), ka.shared(&kb).map(f64::to_bits))
+        };
+        assert_eq!(told(0, true), told(1, true), "by their texts");
+        assert_ne!(told(0, false), told(1, false), "by their ids");
     }
 
     /// Decision 0353: the planner's join counts and few keys are the sketch's own counts, read where they lie: a row

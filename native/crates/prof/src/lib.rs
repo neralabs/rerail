@@ -33,6 +33,15 @@ pub fn add_time(stage: String, d: Duration) {
     entry.1 += 1;
 }
 
+/// `d` added to `stage`'s time alone, its calls left as they are: the time of what a count counts (a walk's CPU,
+/// under the count of its runs).
+pub fn add_time_only(stage: String, d: Duration) {
+    if !stages_on() {
+        return;
+    }
+    held().entry(stage).or_default().0 += d;
+}
+
 pub fn time<T>(stage: &str, f: impl FnOnce() -> T) -> T {
     if !stages_on() {
         return f();
@@ -1126,7 +1135,7 @@ pub mod work {
     pub fn start() {
         START.call_once(|| {
             rerail_context::work::enable();
-            let _ = std::thread::Builder::new().name("rerail-work-sampler".into()).spawn(sample);
+            let _ = rerail_accel::exec::service("rerail-work-sampler", None, sample);
         });
     }
 

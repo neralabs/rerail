@@ -406,6 +406,10 @@ pub trait Source: Send + Sync {
     /// `node_read`, a text lent where the source holds it, with none made: what a join's walk reads
     /// (`NodeRead::Text`).
     fn node_read_ref(&self, name: &str, n: i64, more: &[i64]) -> Option<NodeRead<'_>> { self.node_read(name, n, more).map(NodeRead::Value) }
+    /// `name` read of the nodes `ns` made together, ahead of their `node_read`s (a join's chunk of rows): where a
+    /// source makes them so, each read after is the one already made. `@node_path`'s new bases are interned in one
+    /// batch, not one under the atoms' lease each. Nothing by default.
+    fn node_reads_ahead(&self, _name: &str, _ns: &[i64]) {}
     /// Decision 0706 E1: node `n`'s text as `name` reads it, as its value, read where the text lies, no text made: the value `held` gives
     /// it (the atom it has, or a value the reader gave it), else, with `make`, its atom made (as the `text` view's reads
     /// make it). `None` where the source has no such read, or the text has no value and none is made (a reader then
@@ -496,6 +500,12 @@ pub trait Source: Send + Sync {
     /// cursor is the caller's, kept from batch to batch (the source's hints, node memo and plan of the reads).
     /// `false` where the source has no such read of `column` (nothing written); asked with no values, whether it has
     /// one.
+    /// Whether `read_own_batch` gives a node's row whether or not a lookup made it before (made on lookup, its rows
+    /// read by their own id agree with any it scanned or filtered before): a view its constants filter may read it
+    /// so (`View::read_by_own`). `within::NearestChild`: a node's one row, its solve's or its climb's.
+    fn reads_own_whenever(&self) -> bool {
+        !self.made_on_lookup()
+    }
     fn read_own_batch(&self, _column: usize, _values: &[i64], _reads: &[usize], _out: &mut [i64], _found: &mut [u8], _cursor: &mut ProbeCursor) -> bool {
         false
     }
@@ -716,6 +726,11 @@ pub trait Source: Send + Sync {
     fn in_block(&self) -> Option<super::rows::InBlock> {
         None
     }
+    /// `in_block` where it is had without making rows: a source made on lookup whose whole rows no read has made yet
+    /// answers `None`, and is read a value at a time (`value`) as its lookups make its rows. By default `in_block`.
+    fn in_block_made(&self) -> Option<super::rows::InBlock> {
+        self.in_block()
+    }
     /// `in_block`, for a reader about to read every row (the device's stage over a whole view): a source whose rows are
     /// made later (a batch's documents, decision 0494) makes them now, the whole read the reader does, where
     /// `in_block` answers `None` until another read has made them.
@@ -751,6 +766,12 @@ pub trait Source: Send + Sync {
     /// source runs, rather than one lookup each. A source that answers so makes them (and its lookups then read
     /// them). Every source not made on lookup has them.
     fn complete_rows(&self) -> bool {
+        !self.made_on_lookup()
+    }
+    /// Whether `complete_rows` would answer true, asked without choosing anything: a plan that weighs where an atom
+    /// could be read (a join class's, `device_readable`) asks this, and only the reader that then reads the rows
+    /// whole calls `complete_rows`. Asking `complete_rows` chose the batch's solve for every later lookup.
+    fn can_complete_rows(&self) -> bool {
         !self.made_on_lookup()
     }
     /// The planner expects `keys` lookups on `column` (decision 0143): a source that can make every row at once for

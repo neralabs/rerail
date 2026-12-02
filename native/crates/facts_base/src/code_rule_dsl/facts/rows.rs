@@ -2012,6 +2012,24 @@ impl Part {
         unsafe { self.cols[c].run(self.skip + i) }
     }
 
+    /// Column `c`'s rows `i..i + vals.len()` written from `vals`, low 32 bits a value, a chunk at a time where they lie
+    /// (`ColRead::run4`): a 4-byte column's stretch, not a `put` a value (an axis's solve, each column's ids at once).
+    ///
+    /// # Safety
+    /// The rows are reserved, no reader or other writer touches them meanwhile, the column is 4 bytes wide and
+    /// unsealed, and each value's high bits are its row's run's (a column with runs) or none.
+    pub unsafe fn put_column4(&self, c: usize, i: u32, vals: &[u32]) {
+        let mut done = 0usize;
+        while done < vals.len() {
+            // SAFETY: the caller's: rows reserved, a 4-byte column, its chunks unsealed.
+            let (p, left) = unsafe { self.cols[c].run4(self.skip + i + done as u32) }.expect("a 4-byte column's unsealed chunk");
+            let n = (left as usize).min(vals.len() - done);
+            // SAFETY: `n` values from `p` lie in one chunk of the column, reserved, no one else touching them.
+            unsafe { core::ptr::copy_nonoverlapping(vals[done..].as_ptr(), p, n) };
+            done += n;
+        }
+    }
+
     /// An empty relation of `k` columns in a run's block, with room for `rows` rows that a writer other than the
     /// host fills (decision 0325 step 4: the device writes a head's rows in place, through the reads written once,
     /// `rows_at`), then says how many it wrote (`written`).
@@ -2576,13 +2594,13 @@ impl InBlock {
         part.held.keys_held.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(c, m)| *m == n && c.iter().all(|x| cols.contains(x)))
     }
 
-    /// The relation it binds, where it lies.
     /// The block its relation's chain reaches past its own (a far base, `Part::link`), which a reader binds beside
     /// `facts`' (the kernels' `far`): none when it reads only its block.
     pub fn far(&self) -> Option<Arc<Facts>> {
         self.part.as_ref().and_then(Part::far_facts)
     }
 
+    /// The relation it binds, where it lies.
     pub fn relation(&self) -> &Relation {
         // SAFETY: `at` is a relation's descriptor in `facts`' block, whose pages `own` keeps.
         unsafe { &*self.facts.block.ptr::<Relation>(self.at) }

@@ -508,13 +508,14 @@ impl LongTexts {
     }
 
     /// `f` of line `n`'s bytes where its document's source holds them (`line_text_len`, `line_indent`): a line's id is
-    /// its document's `Line` span (`granules::line_of`, decision 0724 §3), 0 the whole source (`source`'s), else its
-    /// line in the document's lines (`LineTable::text_of`). None past its last line, for an id no line's, or for a
-    /// document not in the batch. Read as a bare number, the span's low bits were past every line: no row at all.
+    /// its document's with its number as `Extra` makes it (`extra_span`, `granules::line_of`, as `in_source` and
+    /// `text_any` read it), 0 the whole source (`source`'s), else its line in the document's lines
+    /// (`LineTable::text_of`). None for no line's id, past its last line, or for a document not in the batch. Read as
+    /// the located id's low word, a line's number was its granule's, past every line: no line had a length.
     fn in_line<R>(&self, n: i64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-        let key = rerail_blocks::located::Located(n).key();
-        let l = granules::line_of(rerail_blocks::located::Located(n).low())?;
-        let p = &self.batch.docs[self.batch.docs.position(key)?];
+        let (doc, low) = self.batch.cell_at(n, &mut 0)?;
+        let l = granules::line_of(low)?;
+        let p = &self.batch.docs[doc];
         let source = p.facts.source.as_bytes();
         let [a, b] = match l {
             0 => [0, source.len() as u32],
@@ -773,6 +774,11 @@ impl Source for LongTexts {
                 Some(Value::Text(i.and_then(|i| tree::node_operators(p.f(), dialect, x).nth(i)).unwrap_or_default().to_owned()))
             }
             _ => typed(self.core_read(name, n)),
+        }
+    }
+    fn node_reads_ahead(&self, name: &str, ns: &[i64]) {
+        if name == "node_path" {
+            self.batch.node_paths_ahead(ns);
         }
     }
     fn node_read_ref(&self, name: &str, n: i64, more: &[i64]) -> Option<super::NodeRead<'_>> {
@@ -1209,12 +1215,22 @@ pub struct NodePaths {
     whole: Option<Projected>,
 }
 
+/// Node paths made ahead of their reads, a chunk's together (`Batch::node_paths_ahead`), over the process.
+#[cfg(any(test, feature = "test-hooks"))]
+pub static NODE_PATHS_AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The run's atoms as node paths' bases are interned in.
 struct RunAtoms<'a>(&'a dyn crate::content_store::AtomTable);
 
 impl paths::Atoms for RunAtoms<'_> {
     fn atom(&self, text: &str) -> u32 {
         self.0.intern(text).expect("the run's atoms take a node path's base")
+    }
+    fn table(&self) -> usize {
+        self.0 as *const dyn crate::content_store::AtomTable as *const () as usize
+    }
+    fn atoms(&self, texts: &[&str]) -> Vec<u32> {
+        self.0.intern_all(texts).expect("the run's atoms take node paths' bases").iter().copied().collect()
     }
     fn text(&self, atom: u32) -> Option<String> {
         self.0.value(atom).ok().flatten()
@@ -3238,6 +3254,62 @@ impl Batch {
         let word = self.node_path_made(n);
         self.node_words.lock().insert(n, word);
         word
+    }
+
+    /// `@node_path` of the nodes `ns` made together (`Source::node_reads_ahead`, a join's chunk of rows): each node
+    /// placed, the new bases of all of them interned in one batch (one take of the atoms' lease, not one each: the
+    /// dead-code program's threads queued 10.7 K samples on it), and each word kept for `node_path`.
+    pub fn node_paths_ahead(&self, ns: &[i64]) {
+        let mut todo: Vec<i64> = {
+            let words = self.node_words.lock();
+            ns.iter().copied().filter(|n| !words.contains_key(n)).collect()
+        };
+        todo.sort_unstable();
+        todo.dedup();
+        if todo.len() < 2 {
+            return;
+        }
+        let atoms = RunAtoms(&*self.atoms);
+        let mut done: Vec<(i64, Option<i64>)> = Vec::with_capacity(todo.len());
+        // Nodes whose bases have no atom yet: their paths, the base's place in `texts`, and their low bits.
+        let mut pending: Vec<(i64, Arc<NodePaths>, paths::BaseKey, usize, u32)> = Vec::new();
+        let mut texts: Vec<String> = Vec::new();
+        let mut at_text: rustc_hash::FxHashMap<(usize, paths::BaseKey), usize> = Default::default();
+        for n in todo {
+            let placed = (|| {
+                let (i, low) = self.cell_at(n, &mut 0)?;
+                let p = &self.docs[i];
+                let x = p.ranks().select(Item::Node, p.local_of(low)?)?;
+                let made = self.node_paths(i)?;
+                let q = made.whole.as_ref().unwrap_or(p);
+                let ahead = made.paths.ahead(q, self.dialects.get(q.tag())?, &atoms, x)?;
+                Some((made, ahead))
+            })();
+            match placed {
+                None => done.push((n, None)),
+                Some((_, paths::Ahead::Word(w))) => done.push((n, Some(w as i64))),
+                Some((made, paths::Ahead::Base { key, text, low })) => {
+                    let k = *at_text.entry((Arc::as_ptr(&made) as usize, key)).or_insert_with(|| {
+                        texts.push(text);
+                        texts.len() - 1
+                    });
+                    pending.push((n, made, key, k, low));
+                }
+            }
+        }
+        if !texts.is_empty() {
+            let made = paths::Atoms::atoms(&atoms, &texts.iter().map(String::as_str).collect::<Vec<_>>());
+            for (n, paths, key, k, low) in pending {
+                paths.paths.keep_base(key, made[k]);
+                done.push((n, Some(rerail_blocks::located::path(i64::from(made[k]), low) as i64)));
+            }
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        NODE_PATHS_AHEAD.fetch_add(done.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        let mut words = self.node_words.lock();
+        for (n, w) in done {
+            words.insert(n, w);
+        }
     }
 
     /// `node_path`'s word, made: node `n` found by its located key and low bits (no id is decoded by a shift).

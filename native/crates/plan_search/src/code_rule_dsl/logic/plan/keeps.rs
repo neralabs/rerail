@@ -1221,6 +1221,17 @@ pub(in crate::code_rule_dsl) fn observed_with(at: &Arc<Observed>, layers: &[&Sha
     observed.map_or_else(|| Arc::clone(at), Arc::new)
 }
 
+/// Decision 0742 §3: the observations `at` with a chunk's `made` added, as `file_observed` adds them to the run's: the
+/// observations the chunks after it begin from. Where it observed nothing, `at` itself.
+pub(in crate::code_rule_dsl) fn observed_filed(at: &Arc<Observed>, made: &Observed) -> Arc<Observed> {
+    if made.is_empty() {
+        return Arc::clone(at);
+    }
+    let mut o = Observed::clone(at);
+    o.add(made.clone());
+    Arc::new(o)
+}
+
 /// The observations as last published: `None` while not observing.
 pub(in crate::code_rule_dsl) fn observed_now(s: &SharedObserved) -> Option<Arc<Observed>> {
     s.published.load_full()

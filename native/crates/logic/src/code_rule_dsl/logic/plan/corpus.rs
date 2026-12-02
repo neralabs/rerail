@@ -2277,6 +2277,8 @@ fn run_observed_within(
     // run, its outputs are those relations.
     // Each fold's frame (`constants`, t33 K4), for the run's manifest to name.
     let constants_frames: std::cell::RefCell<Vec<[u8; 32]>> = Default::default();
+    // The components the last fold's own run solved natively, the run's (`Report::native`).
+    let constants_native: std::cell::Cell<usize> = Default::default();
     let fold_constants = |v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>, added: &added::Added| -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>)> {
         // The run's options, stated first (decision 0665), in the constants' own run too: a test of them is decided
         // before the run.
@@ -2290,8 +2292,9 @@ fn run_observed_within(
                 Ok(Default::default())
             }
             None => {
-                let (consulted, plans, frame) = constants::fold(v, programs, read, added, root, modes, binding, chunk_nodes, typing, options)?;
+                let (consulted, plans, frame, solved) = constants::fold(v, programs, read, added, root, modes, binding, chunk_nodes, typing, options)?;
                 constants_frames.borrow_mut().extend(frame);
+                constants_native.set(solved);
                 Ok((consulted, plans))
             }
         }
@@ -3051,8 +3054,12 @@ fn run_observed_within(
             prepared
         }
     };
-    // A preparation ahead (decision 0734) ends here: its phase's run takes the program (`Ahead::take`).
-    if phases::Ahead::only() {
+    // A preparation ahead (decision 0734) ends here: its phase's run takes the program (`Ahead::take`). Not the
+    // constants' run its preparation folds (`constants::derive`, under the preparation's binding): its rows are the
+    // facts the program is prepared with. Ended here too, it wrote none, and the stage was prepared, and its constants
+    // kept, with none: a stage reading `py_names`' exports (so prepared ahead) held `lscope` empty, no scope climbed
+    // from a class, and `subclass` was empty.
+    if phases::Ahead::only() && options.get(constants::OWN).is_none() {
         phases::Ahead::prepared(prepared_key, Arc::clone(&prepared), if reused { from } else { "prepared" });
         return Ok(Report::default());
     }
@@ -4139,6 +4146,8 @@ fn run_observed_within(
     // chunks is the same text parsed alike, its rows counted once, by the chunk that claims it first.
     let counted_docs_claimed = parking_lot::Mutex::new(rustc_hash::FxHashSet::<i64>::default());
     let (mut nodes, mut native, mut chunks) = (0, BTreeSet::new(), 0);
+    // The constants' fold ran first, over no documents: what it solved natively is this run's too.
+    native.extend((0..constants_native.get()).map(|i| format!("constants:{i}")));
     let (mut memo_hits, mut memo_unattributed) = (0usize, 0usize);
     // Why a chunk's rows were not memoised: the relation, and what its row named.
     let mut memo_why: BTreeSet<String> = BTreeSet::new();
@@ -7160,7 +7169,8 @@ fn run_observed_within(
             });
             crate::code_rule_dsl::logic::profile::decision("probe paths", || {
                 let counts = crate::code_rule_dsl::logic::native::setfix::run_counts();
-                counts.index_paths.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed).to_string()).collect::<Vec<_>>().join(" ")
+                let ms = counts.index_path_ns.iter().map(|x| format!("{:.0}", x.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6)).collect::<Vec<_>>().join(" ");
+                format!("{}; ms: {ms}", counts.index_paths.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed).to_string()).collect::<Vec<_>>().join(" "))
             });
             crate::code_rule_dsl::logic::profile::decision("frozen orders", || {
                 let counts = crate::code_rule_dsl::logic::native::setfix::run_counts();

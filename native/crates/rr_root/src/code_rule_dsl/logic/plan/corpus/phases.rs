@@ -142,6 +142,12 @@ enum AheadSlot {
     Taken(bool),
 }
 
+/// `Ahead::apart`'s bindings, dropped in the reverse of their order (a struct's fields drop in theirs).
+pub struct Apart {
+    _slots: crate::code_rule_dsl::logic::profile::Bound,
+    _whole: crate::code_rule_dsl::logic::profile::Bound,
+}
+
 /// Bound in a preparation ahead: its run ends once its program is prepared (`Ahead::prepared`).
 #[derive(Clone, Default)]
 struct PreparingAhead(bool);
@@ -203,26 +209,21 @@ impl Ahead {
         got
     }
 
-    /// A run of its own inside a phase's run or its preparation ahead (the run's constants, `constants::derive`): run
-    /// whole, its outputs written, and taking no program prepared for the phase. Inside a preparation ahead, the
-    /// constants' run ended once its program was prepared and wrote no outputs: every constant was folded empty, and
-    /// kept so for the phase's run (`lscope`, so `scope_up` and the Python names' class ancestry, held nothing).
+    /// Binds, until dropped, a run nested in a phase's run or in its preparation ahead that is not the phase's own: the
+    /// constants' run (`constants::derive`). It runs whole, as its rows read no phase's: nested in a preparation ahead,
+    /// it ended once prepared, wrote none, and its fold was kept with no rows (a stage reading `py_names`' exports
+    /// read `lscope` empty, and `scope_up` with it, from then on). And it neither takes the phase's program prepared
+    /// ahead nor puts its own in the phase's slot: under the stage's name, it took the stage's, under another key, and
+    /// the stage's run prepared its program again.
     pub fn apart() -> Apart {
-        let only = crate::code_rule_dsl::logic::profile::bind(PreparingAhead(false));
-        Apart { _ahead: crate::code_rule_dsl::logic::profile::bind(Ahead(None)), _only: only }
+        let whole = crate::code_rule_dsl::logic::profile::bind(PreparingAhead(false));
+        Apart { _slots: crate::code_rule_dsl::logic::profile::bind(Ahead(None)), _whole: whole }
     }
 
     /// Whether `name`'s run took its program prepared ahead.
     fn taken(name: &str) -> bool {
         crate::code_rule_dsl::logic::profile::bound::<Ahead>().0.is_some_and(|s| matches!(s.slots.lock().get(name), Some(AheadSlot::Taken(true))))
     }
-}
-
-/// A run of its own inside a phase's (`Ahead::apart`) until dropped: its bindings, the last made first (fields drop in
-/// order, and a binding drops in the reverse of its making).
-pub struct Apart {
-    _ahead: crate::code_rule_dsl::logic::profile::Bound,
-    _only: crate::code_rule_dsl::logic::profile::Bound,
 }
 
 /// Waits, as it is dropped, until no preparation ahead is under way: each holds the run's context, and ends inside it.
@@ -1195,7 +1196,10 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         // a reader's of a node, a document key in its node column (leg_083, 0677).
         let taken = |head: &str| exported.contains(head) || stage_alone(head);
         let fd = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::logic::plan::fields::FieldsData>(v).map_err(Error::Plan)?;
-        let cross = |head: &str| crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &fd).qualified(head, crate::code_rule_dsl::typing::file_local::CROSS_FILE);
+        let fields = crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &fd);
+        let cross = |head: &str| fields.qualified(head, crate::code_rule_dsl::typing::file_local::CROSS_FILE);
+        // The relations declared callable, read once: asked per rule, the program's settings were read for each.
+        let callables: BTreeSet<String> = rerail_corpus_prep::code_rule_dsl::logic::plan::corpus::preparation::callable::names(v).into_iter().collect();
         for r in v.rules().filter(|r| demanded.contains(v.rel_name(r.head().rel())) && !taken(v.rel_name(r.head().rel())) && !cross(v.rel_name(r.head().rel())) && r.reads().any(|a| probed(v.rel_name(a.rel())))) {
             use crate::code_rule_dsl::logic::program_image::{Lit, TermRef, build::t_of};
             fn vars_of(t: TermRef<'_>, out: &mut Vec<crate::code_rule_dsl::logic::program_image::Slot>) {
@@ -1211,7 +1215,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
             // A callable's read (decision 0725) is an ask, its pattern's columns bound before it: in a probe, which
             // leaves out the read that bound them (`nsame(f, g, _)` beside `runs_in(b, _, g)` alone), it is left out
             // too, which only widens the probe.
-            let callable = |rel: &str| rerail_corpus_prep::code_rule_dsl::logic::plan::corpus::preparation::callable::named(v, rel);
+            let callable = |rel: &str| callables.contains(rel);
             let kept: Vec<_> = r.body().filter(|l| matches!(l.view(), Lit::Atom(a) if !a.neg() && !probed(v.rel_name(a.rel())))).collect();
             let bound_by = |lits: &mut dyn Iterator<Item = &crate::code_rule_dsl::logic::program_image::LitRef<'_>>| {
                 let mut bound = Vec::new();
@@ -1485,8 +1489,8 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     Ok(Some((left, Staged { _bound: bound, name, exports, probes, whole, shared })))
 }
 
-/// The prefix of an existence read's relation (`existence_reads`).
-pub const ANY: &str = "rr_any_";
+/// The prefix of an existence read's relation (`existence_reads`; one definition, `front::ANY_READ`).
+pub const ANY: &str = rerail_rr_syntax::code_rule_dsl::logic::front::ast::ANY_READ;
 
 /// `v` with each read of a located relation that leaves every placing column open (`class_def(_, c)`: is `c` a class
 /// in any file) read from a relation of the columns it fixes, `rr_any_<relation>_<columns>(c) :- class_def(_, c)`
@@ -2490,9 +2494,13 @@ fn read_exports(name: &str, program: &(impl ProgramFields + ?Sized), declared: &
 }
 
 /// The rows of the exports `reads` names, as the reader's relations' values.
+/// Each read's relation is the export's rows, in place of any it held: a phase's own run starts from the facts its
+/// run handed down (`facts`), which hold a stage's rows already where that run read the stage too, and the stage's
+/// rows again (`StageMemo`'s) were added to them: every staged relation the nested run read held each row twice
+/// (`staged_…__rf_named_fn` 138,214 rows of the stage's 69,107; `rf_method`'s probes of it gave 719,561 rows of 359,788).
 fn hand_on(reads: &[(String, String)], rows: &BTreeMap<String, Vec<Vec<Value>>>, facts: &mut Facts) {
     for (rel, export) in reads {
-        facts.entry(rel.clone()).or_default().extend(rows.get(export).into_iter().flatten().cloned());
+        facts.insert(rel.clone(), rows.get(export).cloned().unwrap_or_default());
     }
 }
 

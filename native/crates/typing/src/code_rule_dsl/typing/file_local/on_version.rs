@@ -369,7 +369,9 @@ impl Analysis for FileLocal {
         changed.extend(self.keys.heads.keys().filter(|rel| !keys.heads.contains_key(*rel)).map(String::as_str));
         if changed.is_empty() {
             crate::code_rule_dsl::logic::profile::decision("the file-local split carried across an edit", || "no relation's rules or declaration changed: each keeps its place".to_owned());
-            return Some(p.finish(self.clone(), keys));
+            let carried = p.finish(self.clone(), keys);
+            p.check_whole(&carried);
+            return Some(carried);
         }
         // The relations split again, in waves (an early cutoff): first those whose rules or declaration changed (a
         // base relation's, its readers), then, after each wave, every relation whose place the wave changed, and its
@@ -415,10 +417,12 @@ impl Analysis for FileLocal {
                 let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: {} of {} relations again", scope.len(), p.rels.derived_count));
                 p.split(Some(&scope), Some(self))
             };
-            // The relations whose place this wave changed: those out of the scope go in, with the readers of each.
+            // The relations whose place this wave changed: those out of the scope go in, with the readers of each. A
+            // changed cause too: a reader's cause names what it reads, and one carried named the cause before the edit
+            // (`py_qrest`, "reads cross-file py_want", where a whole split found it a stage's no stage made).
             for r in (0..p.rels.n as u32).filter(|&r| p.rels.is_derived(r)) {
                 let rel = p.name(r);
-                if split.place_of(rel) != self.place_of(rel) {
+                if split.place_of(rel) != self.place_of(rel) || split.causes.get(rel) != self.causes.get(rel) {
                     if !scope.contains(&r) {
                         seed.push(r);
                     }
@@ -427,10 +431,7 @@ impl Analysis for FileLocal {
             }
             if seed.is_empty() {
                 crate::code_rule_dsl::logic::profile::decision("the file-local split carried across an edit", || format!("{} of {} relations split again, in {waves} waves ({} changed)", scope.len(), p.rels.derived_count, changed.len()));
-                if std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
-                    let whole = p.split(None, None);
-                    assert_eq!((&split.constants, &split.locations, &split.filters, &split.local), (&whole.constants, &whole.locations, &whole.filters, &whole.local), "a split of its cone differs from a whole split");
-                }
+                p.check_whole(&split);
                 return split.breaks.is_empty().then_some(split);
             }
         }
@@ -446,6 +447,23 @@ fn refuse(split: FileLocal) -> Result<FileLocal, String> {
 }
 
 impl Program<'_> {
+    /// Under `RERAIL_SPLIT_CHECK`, a carried split against a whole one, field by field: the fields that differ, named.
+    fn check_whole(&self, carried: &FileLocal) {
+        if std::env::var_os("RERAIL_SPLIT_CHECK").is_none() {
+            return;
+        }
+        let whole = match self.given_split() {
+            Some((scope, given)) => self.split(Some(&scope), Some(&given)),
+            None => self.split(None, None),
+        };
+        let (a, b) = (carried.rows(self.v).unwrap_or_default(), whole.rows(self.v).unwrap_or_default());
+        let only = |x: &[crate::code_rule_dsl::logic::program_image::manager::Row], y: &[crate::code_rule_dsl::logic::program_image::manager::Row]| {
+            x.iter().filter(|r| !y.contains(r)).map(|r| format!("{r:?}")).collect::<Vec<_>>()
+        };
+        let (carried_only, whole_only) = (only(&a, &b), only(&b, &a));
+        assert!(carried_only.is_empty() && whole_only.is_empty(), "a carried split differs from a whole split:\n carried only: {carried_only:#?}\n whole only: {whole_only:#?}");
+    }
+
     /// `split` with what it reads of every input, made again whatever the edit (the same-document columns, and
     /// whether the program reads a document: the keys digest only the inputs the fixpoints ask about), and `keys`.
     fn finish(&self, mut split: FileLocal, keys: Keys) -> FileLocal {
@@ -963,14 +981,17 @@ impl<'v> Program<'v> {
         // `git-inventory.rerail`) reads no document, nor does a native of such rows (its strings' match).
         use crate::code_rule_dsl::logic::plan::phased::{git, source_languages};
         let git_answer = |rel: &str| git::ANSWERS.contains(&rel) || source_languages::ENGINE.contains(&rel);
-        let no_document = |rel: &str| self.f.derives(rel) || self.run_constant(rel) || (self.fact(rel) && !self.f.is_input(rel)) || git_answer(rel);
+        let no_document = |rel: &str| self.f.derives(rel) || self.run_constant(rel) || (self.fact(rel) && !self.f.is_input(rel)) || git_answer(rel) || crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.contains(&rel);
         let mut phased = false;
         let none = self.f.natives().iter().all(|n| n.reads.iter().all(|&r| no_document(self.v.rel_name(r))))
             && self.rules.iter().flat_map(|r| r.body()).all(|l| match l.view() {
                 L::Atom(a) | L::Agg { atom: a, .. } => {
                     let rel = self.v.rel_name(a.rel());
                     let constant = self.run_constant(rel);
-                    phased |= (constant && !option_input(rel)) || git_answer(rel);
+                    // A coding agent's tool calls are the run's rows, no file's (`.scope tool_calls`), given as facts
+                    // or as an input: a policy reading them reads no document.
+                    let tool_call = crate::code_rule_dsl::logic::rr::lower::TOOL_CALLS.contains(&rel);
+                    phased |= (constant && !option_input(rel)) || git_answer(rel) || tool_call;
                     no_document(rel)
                 }
                 L::Cmp { .. } => true,
@@ -1327,9 +1348,19 @@ impl<'v> Program<'v> {
         // the cross part, as its stage's cross part would have made it.
         for r in derived() {
             let i = r as usize;
-            if in_scope[i] && local_now[i] && staged(r) && !reads_doc[i] && !constant[i] && was(i).is_none() {
-                local_now[i] = false;
-                causes.insert(self.name(r).to_owned(), "declared `staged`, made by no stage, and reads no document's rows: the run's, made in the cross part".to_owned());
+            if !(staged(r) && !reads_doc[i] && !constant[i]) {
+                continue;
+            }
+            let cause = || "declared `staged`, made by no stage, and reads no document's rows: the run's, made in the cross part".to_owned();
+            match was(i) {
+                None if in_scope[i] && local_now[i] => {
+                    local_now[i] = false;
+                    causes.insert(self.name(r).to_owned(), cause());
+                }
+                // One a wave left out, in the cross part before: its cause is this one, as a whole split gives it,
+                // not what it read before the edit (`py_qrest`'s "reads cross-file py_want" over `retain`'s edit).
+                Some(p) if !p.local.contains(self.name(r)) => drop(causes.insert(self.name(r).to_owned(), cause())),
+                _ => {}
             }
         }
         let mut round: Vector<u32> = derived().filter(|&r| !local_now[r as usize] || staged(r)).collect();

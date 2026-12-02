@@ -1007,14 +1007,15 @@ impl Reader<'_> {
             }
             Set::Chain { named, through, to } => {
                 // In reverse preorder a node's children come before it: `has` is complete when the
-                // node is reached.
+                // node is reached. The parents from one preorder pass, not a search back each.
                 let (through, to) = (self.row(through), self.row(to));
+                let parents: Vec<Option<u32>> = self.tape.transducer_parents().collect();
                 let mut reached = rerail_blocks::vector![0_u64; words];
                 for node in (0..len as u32).rev() {
                     let ends = has(&to, node) || (has(&through, node) && get(&reached, node));
                     if ends
                         && self.named_ok(node, *named)
-                        && let Some(parent) = self.tape.transducer_parent(node)
+                        && let Some(parent) = parents[node as usize]
                     {
                         put(&mut reached, parent);
                     }
@@ -1072,10 +1073,10 @@ impl Reader<'_> {
                         }
                     }
                     Step::Chain(through) => {
-                        // In preorder a node's parent comes before it.
+                        // In preorder a node's parent comes before it, and the parents are the pass's own.
                         let through = self.row(through);
-                        for node in 0..len as u32 {
-                            let Some(parent) = self.tape.transducer_parent(node) else { continue };
+                        for (node, parent) in (0..len as u32).zip(self.tape.transducer_parents()) {
+                            let Some(parent) = parent else { continue };
                             if self.named_ok(node, *named) && (has(&from, parent) || (get(&bits, parent) && has(&through, parent))) {
                                 put(&mut bits, node);
                             }
