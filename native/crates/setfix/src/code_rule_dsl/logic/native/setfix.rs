@@ -13084,8 +13084,13 @@ pub(super) fn ranged_order(j: &JoinRule, store: &Store, i: usize) -> Option<Vec<
             }
             (ix.runs_of(delta.then_some(rel.wave)) == 1).then(|| ix.cols.to_vec())
         }
-        Src::In(r, _) => {
-            let rel = j.bound(r);
+        Src::In(r, ix) => {
+            let (rel, ix) = j.src_in(r, ix);
+            // Read through the step's index on the range's column alone (`index_then`, `cands::candidates`' first
+            // branch): its rows arrive in that column's order.
+            if ix.then == Some(c) {
+                return ix.cols.is_empty().then(|| vec![c]);
+            }
             match rel.runs().as_slice() {
                 [(0, n, cols)] if *n as usize == rel.len() && cols.first() == Some(&c) => Some(cols.clone()),
                 _ => None,
@@ -13107,10 +13112,13 @@ pub(super) fn ranged_as_lies<'a>(j: &'a JoinRule, store: &Store, i: usize) -> Op
     }
     let lies = match src {
         Src::Delta(r) | Src::Full(r) => !store.rels[*r].idx.iter().any(|ix| ix.cols.first() == Some(&c)),
-        Src::In(r, _) => {
-            let rel = j.bound(r);
+        Src::In(r, ix) => {
+            let (rel, ix) = j.src_in(r, ix);
             let n = rel.len() as u32;
-            rel.orders().within(&[c], 0, n) == [(0, n)] || !rel.view.as_ref().is_some_and(|v| v.ids.is_none() && v.eqs.is_empty() && v.src.range_indexed(v.cols[c]))
+            // Read through the step's index on the range's column (`index_then`, `cands::candidates`' first
+            // branch): its rows arrive in that index's order, not as they lie.
+            ix.then != Some(c)
+                && (rel.orders().within(&[c], 0, n) == [(0, n)] || !rel.view.as_ref().is_some_and(|v| v.ids.is_none() && v.eqs.is_empty() && v.src.range_indexed(v.cols[c])))
         }
         Src::FullMulti(..) => false,
     };

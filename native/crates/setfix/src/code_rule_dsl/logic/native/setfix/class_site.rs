@@ -1370,17 +1370,7 @@ impl HeadState<'_> {
             return;
         }
         self.fresh[self.head].emitted += 1;
-        if (cfg!(debug_assertions) || super::order_verify()) && let Some(o) = &mut self.order {
-            if let Some(last) = &o.last {
-                let on: &[usize] = if o.runs { &rel.idx[0].cols[..o.led.unwrap_or(rel.k)] } else { &o.cols };
-                if runs::cmp_vals(on, last, &self.row).is_gt() {
-                    super::order_violated(&rel.table, on, last, &self.row, "a class's");
-                }
-            }
-            o.last = Some(self.row.clone());
-            #[cfg(any(test, feature = "test-hooks"))]
-            super::ORDER_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        check_order(&mut self.order, rel, &self.row);
         self.fresh[self.head].offer(&self.row, rel);
     }
     /// The held rows (`MadeHead`) passed on, their texts interned in one batch.
@@ -1402,6 +1392,25 @@ impl HeadState<'_> {
     /// The rows made so far, held ones too.
     fn aside_len(&self) -> usize {
         self.aside.as_ref().map_or(0, Vec::len) + self.made.as_ref().map_or(0, |m| if self.aside.is_some() { m.held.len() } else { 0 })
+    }
+}
+
+/// Row `row` of the head checked against its plan's order (AD-010), where checks are on: no row after one past it on
+/// the order's columns (the first order's leading `led` within a planned run). Each row a class offers is checked so,
+/// one at a time (`HeadState::emit`) or a chunk at a time (`Heads::take`'s batch).
+fn check_order(order: &mut Option<HeadOrder>, rel: &Rel, row: &[i64]) {
+    if (cfg!(debug_assertions) || super::order_verify()) && let Some(o) = order {
+        if let Some(last) = &o.last {
+            let on: &[usize] = if o.runs { &rel.idx[0].cols[..o.led.unwrap_or(rel.k)] } else { &o.cols };
+            if runs::cmp_vals(on, last, row).is_gt() {
+                super::order_violated(&rel.table, on, last, row, "a class's");
+            }
+        }
+        let last = o.last.get_or_insert_with(Vec::new);
+        last.clear();
+        last.extend_from_slice(row);
+        #[cfg(any(test, feature = "test-hooks"))]
+        super::ORDER_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -1436,6 +1445,11 @@ impl Sink for Heads<'_> {
                 n += 1;
             });
             st.n += n;
+            if (cfg!(debug_assertions) || super::order_verify()) && st.order.is_some() && !st.terms.is_empty() {
+                for r in rows.chunks_exact(st.terms.len()) {
+                    check_order(&mut st.order, rel, r);
+                }
+            }
             let fresh = &mut st.fresh[st.head];
             fresh.emitted += n;
             if !fresh.offer_batch(&rows, rel, st.cap) {
