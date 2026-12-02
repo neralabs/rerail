@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AdapterEvent, AdapterSession, RerailEventLoop } from "../../engine/adapter-contract.js";
 import { createHash } from "node:crypto";
 import { pendingPath, type HookInput, persistPending } from "../../harness/hook-adapter.js";
+import { recordHookFailure } from "../../harness/hook-failures.js";
 import { steers } from "../../engine/catalog/rule-mode.js";
 import { replaceFile } from "../../engine/file-replace.js";
 
@@ -159,24 +160,26 @@ async function ingestCompleteLines(
   descriptor: AdapterSession,
   runtime: RerailEventLoop,
   pending: string,
-): Promise<void> {
+): Promise<SkippedLine[]> {
+  // A whole line that holds no record costs only itself: it is passed over, the lines after it are read, and it is
+  // returned with a fixed reason (`lineRecord`). The line Cursor may still be writing is never here: it has no newline
+  // yet, and `complete` ends at the last newline.
+  const skipped: SkippedLine[] = [];
   let lineStart = 0;
   while (lineStart < complete.length) {
     const lineOffset = offset + lineStart;
     const lineEnd = complete.indexOf(0x0a, lineStart);
     const line = complete.subarray(lineStart, lineEnd);
     lineStart = lineEnd + 1;
-    if (line.length === 0 || (line.length === 1 && line[0] === 0x0d)) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line.toString("utf8")) as unknown;
-    } catch (error) {
-      throw new Error(
-        `Cursor transcript contains invalid JSON at byte ${lineOffset}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+    const record = lineRecord(line, lineOffset, skipped);
+    if (record === undefined) {
+      // The line passed over may have held the turn's prompt or last reply, so the reply read before it is not known to
+      // be the turn's: the turn's end is checked with no reply, as Cursor's own `stop` hook sends it, never another's.
+      state.latestAssistantText = "";
+      continue;
     }
     const event = eventForRecord(
-      TranscriptRecordSchema.parse(parsed),
+      record,
       descriptor,
       lineOffset,
       line,
@@ -189,6 +192,83 @@ async function ingestCompleteLines(
       (await runtime.ingest(event)).filter((delivery) => steers(delivery.requested)),
     );
     if (event.kind === "assistant-message") state.latestAssistantText = event.text;
+  }
+  return skipped;
+}
+
+/** A whole line of the transcript that holds no record: the byte it starts at, and why in fixed words. */
+interface SkippedLine {
+  offset: number;
+  reason: string;
+}
+
+/**
+ * The record a whole line of the transcript, starting at byte `offset`, holds: an empty one for a line of whitespace
+ * alone. Undefined for a line that holds no record, which goes onto `skipped` with why in fixed words: the parser's
+ * message quotes the characters around the damage, a prompt's or a reply's among them, and the reason goes to the hook
+ * failure log, which `rerail status` prints.
+ */
+function lineRecord(line: Buffer, offset: number, skipped: SkippedLine[]): TranscriptRecord | undefined {
+  const text = line.toString("utf8");
+  if (text.trim() === "") return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    skipped.push({ offset, reason: "is no JSON" });
+    return undefined;
+  }
+  const record = TranscriptRecordSchema.safeParse(parsed);
+  if (record.success) return record.data;
+  skipped.push({ offset, reason: "is not a transcript record" });
+  return undefined;
+}
+
+/**
+ * The first `length` bytes of the transcript at `path`, or none when they cannot be read: the transcript was removed,
+ * cut shorter or locked since the hook read it.
+ */
+async function transcriptStart(path: string, length: number): Promise<Buffer | undefined> {
+  try {
+    const handle = await open(path, "r");
+    try {
+      const bytes = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(bytes, 0, length, 0);
+      return bytesRead === length ? bytes : undefined;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where each line of `skipped` (in the order they start) is, with its reason: its number, from 1, counted in one pass
+ * over `bytes`, the transcript up to the last of them; its byte offset when there are no bytes.
+ */
+function placedLines(bytes: Buffer | undefined, skipped: readonly SkippedLine[]): Array<[string, string]> {
+  if (bytes === undefined) return skipped.map(({ offset, reason }) => [`the line at byte ${offset}`, reason]);
+  let line = 1;
+  let at = bytes.indexOf(0x0a);
+  return skipped.map(({ offset, reason }) => {
+    for (; at !== -1 && at < offset; at = bytes.indexOf(0x0a, at + 1)) line += 1;
+    return [`line ${line}`, reason];
+  });
+}
+
+/**
+ * Names each line of `skipped` in the hook failure log, which `rerail status` prints, by its number and fixed reason,
+ * never its text, once the sidecar has moved past it, so each is named once. The transcript at `path` is read again,
+ * up to the last of them, for the numbers: the sidecar keeps a byte offset only, and a line is skipped rarely. A read
+ * that fails names each line by its byte offset and costs the hook nothing else.
+ */
+async function nameSkippedLines(input: HookInput, path: string, skipped: readonly SkippedLine[]): Promise<void> {
+  if (skipped.length === 0) return;
+  const bytes = await transcriptStart(path, skipped.reduce((end, { offset }) => Math.max(end, offset), 0));
+  const event = typeof input.hook_event_name === "string" ? input.hook_event_name : "unknown";
+  for (const [where, reason] of placedLines(bytes, skipped)) {
+    recordHookFailure({ host: "cursor", event, reason: `${where} of the Cursor transcript ${path} ${reason}: Rerail recorded the lines after it, not this one` });
   }
 }
 
@@ -284,7 +364,7 @@ export async function ingestCursorTranscript(
   }
 
   const complete = snapshot.bytes.subarray(0, lastNewline + 1);
-  await ingestCompleteLines(
+  const skipped = await ingestCompleteLines(
     complete,
     state.offset,
     state,
@@ -295,5 +375,6 @@ export async function ingestCursorTranscript(
 
   state.offset += complete.length;
   await writeState(statePath, state);
+  await nameSkippedLines(input, path, skipped);
   return true;
 }
