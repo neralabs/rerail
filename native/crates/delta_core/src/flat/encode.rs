@@ -726,6 +726,45 @@ impl Stats {
         (self.rlo, self.rhi) = (self.rlo.min(d), self.rhi.max(d));
     }
 
+    /// `push` of each of `xs`, at positions `i..i + xs.len()`: the same statistics, gathered a chunk at a time. The
+    /// range, the runs and each group's range are folds over the chunk the compiler vectorizes; the residuals from
+    /// the line in 64 bits where the chunk's values and the line's bound them there, else in 128 as `push`.
+    pub fn push_chunk(&mut self, i: usize, xs: &[i64]) {
+        let Some((&x0, _)) = xs.split_first() else { return };
+        let (lo, hi) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+        (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
+        self.runs += usize::from(self.prev != Some(x0)) + xs.windows(2).map(|w| usize::from(w[0] != w[1])).sum::<usize>();
+        self.prev = xs.last().copied();
+        // Groups: the open one filled, then each whole one, then the rest opened.
+        let mut at = 0;
+        while at < xs.len() {
+            let k = (GROUP - self.gn).min(xs.len() - at);
+            let (gl, gh) = xs[at..at + k].iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+            (self.glo, self.gmax, self.gn) = (self.glo.min(gl), self.gmax.max(gh), self.gn + k);
+            if self.gn == GROUP {
+                self.close_group();
+            }
+            at += k;
+        }
+        // The line's offset at the chunk's last position bounds every one before it (it grows with the position).
+        const B: i128 = 1 << 61;
+        let reach = (i + xs.len()) as i128 * self.slope as i128;
+        let narrow = reach.abs() < B && (self.first as i128).abs() < B && (lo as i128) > -B && (hi as i128) < B;
+        if narrow {
+            let (first, slope) = (self.first, self.slope);
+            let (rl, rh) = xs.iter().enumerate().fold((i64::MAX, i64::MIN), |(l, h), (j, &x)| {
+                let d = x - (first + (((i + j) as i64 * slope) >> 16));
+                (l.min(d), h.max(d))
+            });
+            (self.rlo, self.rhi) = (self.rlo.min(rl as i128), self.rhi.max(rh as i128));
+        } else {
+            for (j, &x) in xs.iter().enumerate() {
+                let d = x as i128 - (self.first as i128 + (((i + j) as i128 * self.slope as i128) >> 16));
+                (self.rlo, self.rhi) = (self.rlo.min(d), self.rhi.max(d));
+            }
+        }
+    }
+
     fn close_group(&mut self) {
         if self.gn > 0 {
             self.gbits += self.gn * bits_for((self.gmax as i128 - self.glo as i128) as u64) as usize;

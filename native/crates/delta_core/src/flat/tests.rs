@@ -275,3 +275,47 @@ fn the_kernels_declarations_are_the_layouts() {
     // Each span declared once, before the structure that holds it.
     assert!(s.find("RelSpan_i32_u32 {").unwrap() < s.find("typedef struct Refs").unwrap());
 }
+
+/// `Stats::push_chunk` gathers what `push` a value at a time does: chunks starting inside a group and across group
+/// ends, a piece started past position 0 with the value before it, values whose residuals need 128 bits and values
+/// that fit 64, runs across chunk edges.
+#[test]
+fn a_chunk_pushed_is_its_values_pushed() {
+    use super::encode::Stats;
+    use std::format;
+    let n = 3_000usize;
+    let mut z = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        z
+    };
+    let cases: Vec<Vec<i64>> = std::vec![
+        (0..n).map(|i| (i / 5) as i64 * 3).collect(),
+        (0..n).map(|_| (next() % 1000) as i64 - 500).collect(),
+        (0..n).map(|i| (i as i64) << 40 | (next() % 7) as i64).collect(),
+        (0..n).map(|_| next() as i64).collect(),
+        (0..n).map(|i| if i % 3 == 0 { i64::MIN + i as i64 } else { i64::MAX - i as i64 }).collect(),
+    ];
+    for (k, xs) in cases.iter().enumerate() {
+        for start in [0usize, 128, 640] {
+            let before = (start > 0).then(|| xs[start - 1]);
+            let (first, last) = (xs[0], xs[n - 1]);
+            let mut one = Stats::piece(first, last, n, before);
+            for (j, &x) in xs[start..].iter().enumerate() {
+                one.push(start + j, x);
+            }
+            for chunk in [1usize, 7, 100, 128, 300, 1024] {
+                let mut many = Stats::piece(first, last, n, before);
+                let mut i = start;
+                while i < n {
+                    let e = (i + chunk).min(n);
+                    many.push_chunk(i, &xs[i..e]);
+                    i = e;
+                }
+                assert_eq!(format!("{many:?}"), format!("{one:?}"), "case {k}, start {start}, chunk {chunk}");
+            }
+        }
+    }
+}

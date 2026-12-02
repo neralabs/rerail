@@ -391,17 +391,19 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
             if rel_read {
                 src.read_in(0, order, i, &mut bs[..k]);
             }
-            if nf == 1 {
-                for (j, &x) in xs[..k].iter().enumerate() {
-                    st[0].push(i + j, x);
+            // Each form's values of the chunk made (a loop of one form, vectorized), then its statistics gathered a
+            // chunk at a time (`Stats::push_chunk`).
+            st[0].push_chunk(i, &xs[..k]);
+            for (s, &f) in st.iter_mut().zip(&FORMS[..nf]).skip(1) {
+                let mut fx = [0i64; crate::col::CHUNK];
+                for ((o, &x), &b) in fx[..k].iter_mut().zip(&xs[..k]).zip(&bs[..k]) {
+                    *o = form_of(f, x, b);
                 }
-            } else {
-                for (j, (&x, &b)) in xs[..k].iter().zip(&bs[..k]).enumerate() {
-                    for (s, &f) in st.iter_mut().zip(&FORMS[..nf]) {
-                        s.push(i + j, form_of(f, x, b));
-                    }
-                    wraps |= rel_read && x.checked_sub(b).is_none();
-                }
+                s.push_chunk(i, &fx[..k]);
+            }
+            if rel_read {
+                // `x - b` overflows where x and b differ in sign and the difference's sign is not x's.
+                wraps |= xs[..k].iter().zip(&bs[..k]).fold(false, |w, (&x, &b)| w | ((x ^ b) & (x ^ x.wrapping_sub(b)) < 0));
             }
             i += k;
         }
