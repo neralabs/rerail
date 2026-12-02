@@ -2953,10 +2953,11 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
                 // A lookup that binds, of a view never grown an index or chosen by constants by one column: its rows
-                // read as found (`View::find_read`, the walk's), a batch of the probe's own (`Form::Read`); the columns
-                // the probe reads and its keys (each row checked against them) read, no other.
+                // read as found (`View::find_read`, the walk's), a batch of the probe's own (`Form::Read`).
                 _ if batch && !test && read_as_found(v, &ix.cols, ix) => {
-                    let need = cols.iter().chain(&ix.cols).fold(0u64, |m, &c| m | 1u64 << c);
+                    // Every column, each row found checked against its key: read by the probe's columns and its key's
+                    // alone, `in_first_iter`'s `kind(c, k)` beside `comp_scope(k)` found no row (a5f3c23a0a).
+                    let need = (1u64 << v.cols.len()) - 1;
                     Form::Read { v, cols: &ix.cols, lead: ix.lead, need, cursor: RefCell::default(), spare: RefCell::new(None), rows: Rc::new(RefCell::new(Vec::new())) }
                 }
                 _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
