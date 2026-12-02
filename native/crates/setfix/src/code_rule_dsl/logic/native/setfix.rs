@@ -7834,7 +7834,11 @@ impl InRel {
             return None;
         }
         let key = &packed.okey[..packed.nokey as usize];
-        let lex = !key.is_empty() && key.iter().enumerate().all(|(i, &c)| c as usize == i);
+        // Sorted on every column in turn only where it records the canonical order's leading columns (`Order::Rows`:
+        // 0, 1, … up to `MAX_KEY`). A relation's entry records its one sort column (`Order::Column`, decision 0678
+        // step 8): its rows lie sorted on that column alone, its ties as they came, and its dedup order is made from
+        // them sorting only the ties (`Sorted::led`).
+        let lex = !key.is_empty() && key.len() == k.min(rerail_blocks::relation::MAX_KEY) && key.iter().enumerate().all(|(i, &c)| c as usize == i);
         let ordered = lex && k >= 2;
         let cols: Vec<_> = (0..k).map(|c| packed.col(c).dec()).collect();
         let mut rows = Rows::with_hint(k, n);
@@ -7871,8 +7875,9 @@ impl InRel {
         let home = rel.rows.home();
         // Each row's level, written once in its rows' block (decision 0478 R5).
         rel.level = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), level);
-        if lex && n > 0 {
-            rel.sorted = runs::Sorted::whole(n as u32, &(0..k).collect::<Vec<_>>());
+        if n > 0 && !key.is_empty() {
+            let on: Vec<usize> = if lex { (0..k).collect() } else { key.iter().map(|&c| c as usize).collect() };
+            rel.sorted = runs::Sorted::whole(n as u32, &on);
         }
         if ordered && n > 0 {
             rel.chains = vec![Index::of_lex(&rel.rows, k, n as u32)];
