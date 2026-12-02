@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { type BigIntStats, constants, type Dirent } from "node:fs";
-import { access, type FileHandle, lstat, mkdtemp, open, opendir, realpath, unlink } from "node:fs/promises";
+import { type BigIntStats, constants, type Dirent, existsSync } from "node:fs";
+import { access, type FileHandle, lstat, mkdtemp, open, opendir, readFile, realpath, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -14,13 +14,16 @@ import type {
   AuditSettings,
   CodeRuleSourceLanguage,
   IgnoredEditMatch,
+  SteerMetadata,
   WalkView,
 } from "./code-rule.js";
+import { type AgentRef, type CallEffect, UNKNOWN_EFFECT, writtenFiles } from "../adapter-contract.js";
 import { appendToGroup } from "./code-rule.js";
-import type { AuditMode, AuditOwner } from "../audit/audit.js";
+import type { AuditAttributed, AuditMode } from "../audit/audit.js";
 import { fileStamp, stampTime } from "../file-stamp.js";
 import {
   gitBranchTips,
+  gitStashCommits,
   gitCommitsBetween,
   gitHead,
   gitModifiedOrUntrackedListing,
@@ -49,19 +52,27 @@ import { containsSecret, scrubSecrets } from "../secret-scrub.js";
 import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./ignore-rule-files.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
-import { type CallPlace, type CallPlacesOf, type CallsAsked, type CallsCounted, type EndedCalls, ToolCallWindows } from "./tool-call-windows.js";
+import { CheckoutReaders, type CheckoutReader } from "./attribution/checkout-reader.js";
+import { FolderPaths, folderAuditor } from "./attribution/folder-auditor.js";
+import { type CallOutcome, type ClaimingCall, RepositoryClaims } from "./attribution/claims.js";
+import { commandReach, stashesApplied } from "./attribution/command-reach.js";
+import { ownCheckouts, type SessionCheckouts } from "./attribution/registrations.js";
+import { ToolCallWindows } from "./tool-call-windows.js";
 import { capturedOtherThanMade, placesBeforeWrite, type ReportedPreimage, reportedText, textBeforeWrite, unprovenCaptureBefore } from "./tool-result/reported-preimage.js";
 import { type LentBytes, WalkReadBuffers } from "./walk-read-buffers.js";
 import {
-  type ReadTurn, stampedSince, storedRegistry, tellTakeTurn, type WatcherWalk, WORKTREE_FULL_WALK_MS, type WorktreeFindings, type WorktreeRecords,
+  type ReadTurn, stampedSince, tellTakeTurn, type WatcherWalk, WORKTREE_FULL_WALK_MS, type WorktreeFindings,
   type WorktreeScan,
   type WorktreeScanned, type WorktreeSnapshot, WorktreeView, type WorktreeWalk, WorktreeWalks, type WorktreeWatch,
 } from "./worktree-walks.js";
-import type { WorktreeListLearning, WorktreeRegistry } from "../catalog/repository-identity.js";
 
 export { WORKTREE_WALK_GAP_MS } from "./worktree-walks.js";
 
-
+/**
+ * A name looked up in a call's folder to find the checkout that owns the folder (`#checkoutsOf`), as a file there would
+ * be found: no file need have it.
+ */
+const CALL_FOLDER_PROBE = ".rerail-call-folder";
 /** The name of the ignore files a walk observes whatever Git says of them. */
 const GITIGNORE = ".gitignore";
 const MAX_SOURCE_BYTES = 1_000_000;
@@ -204,6 +215,8 @@ interface PendingEdit {
   readonly preimages: ReadonlyMap<string, Preimage>;
   /** The text edits its input asks for (`inputTextEdits`), which give a "before" its start did not capture. */
   readonly textEdits?: readonly TextEdit[] | undefined;
+  /** The subagent whose call it is; absent for the session's own agent. */
+  readonly agentId?: string | undefined;
 }
 
 /** A tool call the session's ledger holds open as the session opens, with what it captured as it began. */
@@ -226,10 +239,15 @@ interface RewindableEdit {
   readonly after: ReadonlyMap<string, string | undefined>;
   readonly fromCapture: boolean;
 }
-/** What `finish` takes besides the call: whether `rewind` may roll its edit back, and what its result says the file held. */
+/**
+ * What `finish` takes besides the call: whether `rewind` may roll its edit back, what its result says the files it
+ * wrote held, and whether no result came at all (`interrupted`: the call is finished as its result would be, but no
+ * result checked what it wrote).
+ */
 interface FinishOptions {
   readonly rewindable?: boolean;
-  readonly reported?: ReportedPreimage | undefined;
+  readonly reported?: readonly ReportedPreimage[] | undefined;
+  readonly interrupted?: boolean;
 }
 /** A source as a preimage (`textPreimage` for its text). Undefined when it is none. */
 function preimageOf(source: Source): Preimage | undefined {
@@ -302,18 +320,18 @@ function certainEdit(edit: CodeRuleEdit, textEdits: readonly TextEdit[] | undefi
 }
 /**
  * What a call's edits are read against (`#readToolEdit`): what its start captured, the text edits its input asks for
- * (`inputTextEdits`), and what its result says the file it wrote held before. `notFromCapture` collects each source
+ * (`inputTextEdits`), and what its result says the files it wrote held before. `notFromCapture` collects each source
  * whose edit was read against anything but the call's own capture, which `rewind` never rolls back.
  */
 interface EditPreimages {
   readonly captured: ReadonlyMap<string, Preimage>;
   readonly textEdits: readonly TextEdit[] | undefined;
-  readonly reported: ReportedPreimage | undefined;
+  readonly reported: readonly ReportedPreimage[];
   readonly notFromCapture: Set<string>;
 }
 /** What the tool's result reports of the source at `path` before the call, when it reports that source. */
 function reportedFor(preimages: EditPreimages, path: string): ReportedPreimage | undefined {
-  return preimages.reported?.path === path ? preimages.reported : undefined;
+  return preimages.reported.find(reported => reported.path === path);
 }
 /**
  * `edit`, of a call whose start captured nothing of its file, with the text it was made on as its "before" where that is
@@ -467,6 +485,8 @@ interface VerdictReading {
  * moves through all of them belongs to a command still committing, or a rebase at work, which no reading holds for.
  */
 const GIT_VERDICT_READS = 3;
+/** How many applied stashes' commits a session keeps (`CodeRuleBridge.#appliedStashes`): a call applies one or two. */
+const MAX_APPLIED_STASHES = 16;
 /** Whether a reading takes a change for Git's: one with no text Git's move proves it was changed from. */
 function findsGitWrite(verdicts: ReadonlyMap<string, GitVerdict>): boolean {
   return [...verdicts.values()].some(verdict => verdict.previousText === undefined);
@@ -610,40 +630,6 @@ function recordReadError(scan: SourceScan, source: Source): void {
   if (unreadOversize(source)) scan.unread.set(source.path, { stamp: source.stamp, readError: source.readError });
   else scan.errors.push({ path: source.path, readError: source.readError });
 }
-/**
- * Notes each file the session folder's walk could not read, with the calls that may have written it unseen
- * (`SourceDiscovery.missedFiles`). Whether the walk lets the other calls go: it gave up on no path it met
- * (`SourceScan.gaveUp`), so it read every file but those, and the calls it keeps for them claim only their writes
- * (`ToolCallWindows.ranDuring`).
- */
-function holdMissedFiles(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan): boolean {
-  discovery.missedFiles = missedFiles(discovery, walk, scan);
-  if (scan.gaveUp === true) return false;
-  discovery.listedEnds = walk.callsEnded;
-  return true;
-}
-/**
- * Each file the walk could not read, with the calls it keeps: from those that ended after the last walk that listed
- * every folder before its first miss began, up to this walk's start. A file under a folder the walk could not list is
- * one: the walk tried no read of it. `failFolder` finds a source there only for a file the session observes, and a file
- * the last walk missed may have none (a tool call pending on it, or a read of it that failed, leaves it unobserved), so
- * each such file the last walk missed stays missed here with its calls.
- */
-function missedFiles(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan): Map<string, EndedCalls> {
-  const missed = new Map<string, EndedCalls>();
-  for (const [path, source] of scan.sources) if (missedRead(source)) missed.set(path, missedThrough(discovery, path, walk.callsEnded));
-  for (const path of discovery.missedFiles.keys())
-    if (!missed.has(path) && underBaselineRoot(scan.failedRoots, path)) missed.set(path, missedThrough(discovery, path, walk.callsEnded));
-  return missed;
-}
-/** A file whose read failed: an error with no stamp. */
-function missedRead(source: Source): boolean {
-  return source.readError !== undefined && source.stamp === undefined;
-}
-/** The calls the file at `path` keeps as a walk that began once `through` calls had ended misses it. */
-function missedThrough(discovery: SourceDiscovery, path: string, through: number): EndedCalls {
-  return { after: discovery.missedFiles.get(path)?.after ?? discovery.listedEnds, through };
-}
 function unreadOversize(source: Source): source is Source & { readonly stamp: string } {
   return source.readError === OVERSIZE_ERROR && source.stamp !== undefined && sourceLanguageOfPath(source.path) === undefined;
 }
@@ -767,6 +753,11 @@ async function textWithDigest(absolute: string, digest: string): Promise<string 
     await handle.close();
   }
 }
+/** `path` as walks name it: its real path, or for one not there yet its folder's real path and its name. */
+async function physicalPath(path: string): Promise<string> {
+  const absolute = resolve(path);
+  return await realpath(absolute).catch(async () => join(await realpath(dirname(absolute)).catch(() => dirname(absolute)), basename(absolute)));
+}
 /** `openSource`, undefined for a file it cannot open (gone, or no longer the session's to read). */
 async function openedOrNone(absolute: string): Promise<FileHandle | undefined> {
   try {
@@ -817,11 +808,11 @@ function discoveryCheckpoints(checkpoint: DiscoveryCheckpoint): CodeRuleCheckpoi
 }
 
 /**
- * What the session took last from the walk of the repository's other worktrees (`#scheduleWorktreeWalk`), which the
- * sessions watching them share and which is kept apart from the session folder's.
+ * What the reader took last from the walk of the repository's other worktrees (`#scheduleWorktreeWalk`), which the
+ * readers of the sessions watching them share and which is kept apart from the reader's own folder's.
  */
 interface WorktreeDiscovery {
-  /** The other worktrees, relative to the session folder. */
+  /** The other worktrees, relative to the reader's folder. */
   roots: ReadonlySet<string>;
   /** Those whose first walk is still to finish: as with `SourceDiscovery.baselineRoots`, what it finds is a baseline. */
   readonly fresh: Set<string>;
@@ -841,16 +832,11 @@ interface WorktreeDiscovery {
   unread: ReadonlyMap<string, { readonly stamp: string; readonly readError: string }>;
   /** Filesystem-clock reading taken as the last finished walk began; undefined until one finishes. */
   walkedFrom: number | undefined;
-  /**
-   * Changes a walk handed the session to record for the repository (`WalkStart.records`) that its take left to the next
-   * walk (`WorktreeTake.views`, `#leaveToNextWalk`): the next take records them, though its walk finds them no new change.
-   */
-  unrecorded: Set<string>;
-  /** A mark of each of `roots`, made new each time Git lists one the session did not list before (`#syncWorktrees`). */
+  /** A mark of each of `roots`, made new each time the session walks one it did not walk before (`#syncWorktrees`). */
   readonly listed: Map<string, symbol>;
   /**
    * By worktree, a place the record takes (`walkGaps`): its first read found a change no rule checked
-   * (`#markUncheckedFirstRead`). One Git no longer lists leaves it (`#forgetWorktrees`).
+   * (`#uncheckedFirstRead`). One the session no longer walks leaves it (`#forgetWorktrees`).
    */
   readonly unchecked: Map<string, WalkGap>;
 }
@@ -862,16 +848,10 @@ interface WorktreeDiscovery {
 const UNCHECKED_BEFORE_FIRST_READ =
   "UNCHECKED_FIRST_READ: Files changed here before Rerail first read this worktree were not checked; `rerail scan --repo <this worktree> --scope git-diff` checks them";
 
-/**
- * The place of a call's writes outside the session folder in its own checkout, which a walk of the other worktrees reads
- * for the sessions watching it, and asks this session's claims of (`#callPlaces`). Not a path, so no worktree is it.
- */
-const REST_OF_CHECKOUT = "\0checkout";
-
 function worktreeDiscovery(): WorktreeDiscovery {
   return {
     roots: new Set(), fresh: new Set(), taking: new Set(), baselineRoots: new Set(), watch: undefined, gaps: [], unread: new Map(),
-    walkedFrom: undefined, unrecorded: new Set(),
+    walkedFrom: undefined,
     listed: new Map(),
     unchecked: new Map(),
   };
@@ -937,12 +917,6 @@ function takeGaps(worktree: string, findings: WorktreeFindings, scan: SourceScan
  */
 function takenErrors(worktree: string, errors: readonly ScanError[], takes: (path: string) => boolean): ScanError[] {
   return errors.filter(error => takes(error.path)).map(error => ({ ...error, path: inWorktree(worktree, error.path) }));
-}
-
-/** `walk`, answering for no call in a worktree that holds one of `left`, the sources it left to the next walk. */
-function answeringAround(walk: WalkStart, left: ReadonlySet<string>): WalkStart {
-  const holding = new Set([...left].map(path => rootHolding(walk.worktrees, path)));
-  return holding.size === 0 ? walk : { ...walk, readFrom: new Map([...walk.readFrom].filter(([worktree]) => !holding.has(worktree))) };
 }
 
 /**
@@ -1072,7 +1046,6 @@ type TakeSplit = ReturnType<typeof splitTake>;
 function splitTake({ walk, scan, views }: WorktreeTake, path: (key: string) => string | undefined, checkout: (key: string) => string | undefined) {
   return {
     previous: splitBy(walk.previous, path), heads: splitBy(walk.heads, checkout), unmerged: splitBy(walk.unmerged, checkout),
-    readFrom: splitBy(walk.readFrom, path), records: splitSetBy(walk.records, path),
     sources: splitBy(scan.sources, path), failedRoots: splitSetBy(scan.failedRoots, path), firstSeen: splitBy(scan.firstSeen, path),
     checkouts: splitSetBy(scan.checkouts, checkout), passed: splitBy(scan.unmerged, checkout), lateListings: splitBy(scan.lateListings, checkout),
     views: splitBy(views, path),
@@ -1087,7 +1060,7 @@ type Walked = readonly [worktree: string, snapshot: WorktreeSnapshot];
  * with something to audit, and one part for all those with nothing to audit (`quiet`), placed where the first of them
  * comes; in order, the worktree around the session folder first when the take holds it, then the walk's order. A walk
  * that found a few worktrees changed among many costs the session a turn for each of those and one for the rest. A
- * part holds its worktrees' sources, snapshots, checkouts, records and the reads they answer for (`named` gives a
+ * part holds its worktrees' sources, snapshots and checkouts (`named` gives a
  * checkout's session-relative path, `taken` the snapshot the session took last of a worktree); the take's errors and
  * unread files are the walk's as a whole, so every part reports them as the whole take does. Each entry is looked at
  * once, so the split costs the size of the take, whatever the number of worktrees.
@@ -1127,20 +1100,12 @@ function partsOf(ordered: readonly Walked[], still: (walked: Walked) => boolean)
   return parts;
 }
 
-/** Leaves to the next walk the changes `parts`, parts of a take that never ran, were to record (`leaveRecords`). */
-function leaveUnapplied(discovery: SourceDiscovery, parts: readonly WorktreeTake[]): void {
-  for (const part of parts) leaveRecords(discovery, part.walk, part.walk.records);
-}
-
 function takePart({ walk, scan }: WorktreeTake, walked: readonly Walked[], split: TakeSplit): WorktreeTake {
   const worktrees = walked.map(([worktree]) => worktree);
   const of = <V>(parts: ReadonlyMap<string, Map<string, V>>): Map<string, V> => new Map(worktrees.flatMap(worktree => [...(parts.get(worktree) ?? [])]));
   const ofSet = (parts: ReadonlyMap<string, Set<string>>): Set<string> => new Set(worktrees.flatMap(worktree => [...(parts.get(worktree) ?? [])]));
   return {
-    walk: {
-      ...walk, worktrees: new Set(worktrees), previous: of(split.previous), heads: of(split.heads), unmerged: of(split.unmerged),
-      readFrom: of(split.readFrom), records: ofSet(split.records),
-    },
+    walk: { ...walk, worktrees: new Set(worktrees), previous: of(split.previous), heads: of(split.heads), unmerged: of(split.unmerged) },
     scan: {
       ...scan, sources: of(split.sources), failedRoots: ofSet(split.failedRoots), firstSeen: of(split.firstSeen),
       checkouts: ofSet(split.checkouts), unmerged: of(split.passed), lateListings: of(split.lateListings),
@@ -1150,6 +1115,12 @@ function takePart({ walk, scan }: WorktreeTake, walked: readonly Walked[], split
   };
 }
 
+/**
+ * What a checkout's reader holds (`CheckoutReader`, docs/attribution-registry.md C5): one for every session that starts
+ * in its folder, made by the first and dropped as the last leaves. The sessions share its tree of what was last read
+ * (`observed`, with `view` of the other worktrees), its notices, its view of Git and its first sight; each keeps its own
+ * evaluator, its tool calls' captures, and the texts its next edits are measured from.
+ */
 interface SourceDiscovery {
   /**
    * Filesystem-clock reading taken before the walk; files stamped at or after it may hold this session's shell writes.
@@ -1159,11 +1130,32 @@ interface SourceDiscovery {
   /** Filesystem-clock reading taken as the session folder's last finished walk began; `startedAt` until one finishes. */
   walkedFrom: number;
   readonly root: string;
+  /** Set once the last session reading the folder left it. */
   cancelled: boolean;
   /** Resolves once every requested pass has run; undefined while no walk is in flight. */
   idle: Promise<void> | undefined;
   baselineComplete: boolean;
+  /** The strongest checkpoint asked for since the last pass began, which labels what it finds. */
   requested: DiscoveryCheckpoint | undefined;
+  /**
+   * Whether a boundary asked for a walk of the whole folder since the last pass began: a turn's or a final checkpoint's
+   * whole read, which no whole pass begun since that session's last call ended has made yet (`#wholeReadSince`).
+   */
+  wholeAsked: boolean;
+  /**
+   * Filesystem-clock reading taken as the last pass that read the whole folder began, the one running among them: a turn
+   * whose calls all ended before then is answered by it, so the boundaries of sessions that come together ask one read.
+   */
+  wholeFrom: number | undefined;
+  /**
+   * A whole pass has begun and not yet read its start on the clock: it will be later than any call that ended so far,
+   * so it answers a turn that comes meanwhile as `wholeFrom` will (`#wholeReadSince`).
+   */
+  wholeStarting: boolean;
+  /** What was last observed of each source of the folder, and of each elsewhere a tool call of a session read. */
+  readonly observed: Map<string, ObservedSource>;
+  /** The other worktrees as the shared walk last showed them to the reader. */
+  readonly view: WorktreeView;
   readonly versions: Map<string, number>;
   /** Subtrees whose first successful observation must still be a baseline. */
   baselineRoots: Set<string>;
@@ -1212,7 +1204,10 @@ interface SourceDiscovery {
    * read goes through `git` (`unmergedNow`).
    */
   readonly readUnmerged: ReturnType<typeof gitUnmergedReader>;
-  /** When the session's tool calls ran: a change the session folder's walk finds is its own only when one ran then. */
+  /**
+   * When the tool calls of the sessions reading the folder ran, each call named by its session's prefix
+   * (`CodeRuleBridge.#callKey`): a shell command still running as a walk reads may be part way through a write.
+   */
   readonly toolCalls: ToolCallWindows;
   /** The session folder's change notices: which paths a pass for a command's result reads, when not every file. */
   readonly notices: SessionNotices;
@@ -1225,16 +1220,10 @@ interface SourceDiscovery {
    * (`leftToCommands`).
    */
   commandDuringPass: boolean;
-  /**
-   * Each file the session folder's last whole walk could not read, by path, with the calls that may have written it
-   * unseen (`holdMissedFiles`): any call from the last walk that listed every folder before the walks began to miss it,
-   * up to the last walk's start. Another program may let the file go between two walks that miss it, so each call in
-   * that time may have written it. A pass of noticed paths leaves it as it is: it lets no call go (`#finishWholeWalk`),
-   * so a file it could not read keeps every call until a whole walk reads it.
-   */
-  missedFiles: ReadonlyMap<string, EndedCalls>;
-  /** `ToolCallWindows.ends` as the last session folder walk that listed every folder began. */
-  listedEnds: number;
+  /** By path (relative to the folder), the notes waiting for their file to be quiet (`QuietNote`). */
+  readonly quiet: Map<string, QuietNote>;
+  /** How many passes of the reader's folder have begun: a quiet note waits for one begun after it (`QuietNote.afterPass`). */
+  passes: number;
 }
 
 /**
@@ -1302,7 +1291,7 @@ export interface SourceScan {
   /**
    * The walk gave up on a path it met (`gaveUpOn`): a folder it could not list, or a path gone when it examined it or
    * looked at it again, which may have moved where the walk did not look. Whether a place is recorded for it or not, the
-   * walk did not see every file: it lets no ended call go (`holdMissedFiles`), and another worktree's read is tried again.
+   * walk did not see every file, and another worktree's read is tried again.
    */
   gaveUp?: true;
   readonly errors: ScanError[];
@@ -1379,6 +1368,11 @@ interface SourceWalk {
   readonly stack: string[];
   /** Where the walk starts: a folder reached again from another is not walked twice. */
   readonly roots: ReadonlySet<string>;
+  /**
+   * The common Git folder (physical) of the checkout the walk starts in, read at the first ask: a linked worktree of the
+   * same repository below the start is a checkout of its own, which the walk leaves out (`linkedWorktreeOf`).
+   */
+  readonly gitCommon: () => Promise<string | undefined>;
   /** What the walk asks of each file and folder it finds: the auditor's `walkView` for this walk, or the auditor. */
   readonly view: WalkView;
   /**
@@ -1403,6 +1397,8 @@ interface SourceWalk {
 interface WalkStart {
   /** The session folder's walk, else the walk of the other worktrees. */
   readonly inSession: boolean;
+  /** The number of the session folder's pass (`SourceDiscovery.passes`); none for the walk of the other worktrees. */
+  readonly pass?: number;
   /** The session folder's first walk: what it finds is a baseline. */
   readonly baseline: boolean;
   readonly checkpoint: DiscoveryCheckpoint;
@@ -1421,25 +1417,14 @@ interface WalkStart {
    */
   readonly listedAtFirstSight?: ReadonlyMap<string, HeadListing>;
   /**
-   * `ToolCallWindows.ends` as the walk started: a command that ended since may have been writing what the walk read, and
-   * only the calls that ended before are those the walk answers for (`ToolCallWindows.answered`).
+   * `ToolCallWindows.ends` as the walk started: a command that ended since may have been writing what the walk read
+   * (`ToolCallWindows.commandSince`).
    */
   readonly callsEnded: number;
   /** Filesystem-clock reading taken as the walk started. */
   readonly observedAt: number;
   /** The session folder's paths this pass read, when it read only those change notices named (`SessionNotices`). */
   readonly noticed?: ReadonlyMap<string, NoticedRead>;
-  /**
-   * Of the walk of the other worktrees, when the read each worktree's findings come from began (`WorktreeFindings.readFrom`),
-   * by the worktree as the session names it: it saw every write of a call that ran there and ended before. None for a
-   * read that gave up on a path (`WorktreeFindings.gaveUp`), and empty for the session folder's walk.
-   */
-  readonly readFrom: ReadonlyMap<string, number>;
-  /**
-   * Of the walk of the other worktrees, the changes (session-relative) no watching session made that this session
-   * records once for the repository (`WorktreeWalks`). Empty for the session folder's walk.
-   */
-  readonly records: ReadonlySet<string>;
   /**
    * The auditor's view the session folder's walk asked of what it found (`SourceWalk.view`), made as it starts, which
    * groups the walk's paths by checkout too (`#byOwningCheckout`). None for the walk of the other worktrees, which one
@@ -1454,14 +1439,95 @@ interface TakenWorktree {
   readonly findings: WorktreeFindings;
   readonly scan: SourceScan;
 }
+/** A change Git wrote (`#gitVerdicts`), or another writer's, with how its text is kept: as Git's or another writer's, or not at all. */
+interface GitWrite {
+  readonly edit: CodeRuleEdit;
+  readonly keptAs: "git" | "other-writer" | undefined;
+}
 /**
- * A walk's changes as Git's verdicts sort them (`#separateOwnWrites`): those Git did not write, for the session to
- * claim; those another writer or Git made that are still audited; and the digest each uncaptured change had before.
+ * A walk's changes as Git's verdicts sort them (`#separateGitWrites`): those Git did not write, for the repository's
+ * claims to attribute; those Git wrote; and the digest each uncaptured change had before.
  */
 interface SortedWrites {
   readonly unwritten: CodeRuleEdit[];
-  readonly notOwn: CodeRuleEdit[];
+  readonly byGit: GitWrite[];
   readonly uncaptured: Map<string, string>;
+}
+/**
+ * Sorts one checkout's changes by Git's verdicts: one Git did not write stays to be attributed (`unwritten`), with the
+ * text Git's move proves it was changed from when there is one; one Git wrote goes to `byGit`.
+ */
+function sortByVerdicts(group: readonly CodeRuleEdit[], verdicts: ReadonlyMap<string, GitVerdict>, sorted: SortedWrites): void {
+  for (const edit of group) {
+    const verdict = verdicts.get(edit.path);
+    if (verdict === undefined) sorted.unwritten.push(edit);
+    else if (verdict.previousText === undefined) sorted.byGit.push({ edit, keptAs: verdict.keptAs });
+    else {
+      sorted.uncaptured.delete(edit.path);
+      sorted.unwritten.push({ ...withoutUncaptured(edit), previousText: verdict.previousText });
+    }
+  }
+}
+/** What a change was made from, as an audit measures it: its text before, or why that is unknown. */
+type MadeFrom = Pick<CodeRuleEdit, "previousText" | "previousReadError">;
+function reportBase(edit: MadeFrom): MadeFrom {
+  return {
+    ...(edit.previousText === undefined ? {} : { previousText: edit.previousText }),
+    ...(edit.previousReadError === undefined ? {} : { previousReadError: edit.previousReadError }),
+  };
+}
+/** `edit` made from `base`, where one is known. */
+function withBase(edit: CodeRuleEdit, base: MadeFrom | undefined): CodeRuleEdit {
+  if (base === undefined) return edit;
+  const { previousText: _text, previousReadError: _error, ...rest } = edit;
+  return { ...rest, ...base };
+}
+/** The changes a walk audits in one session's evaluator alike: each attributed to the same agents (`#handWalkEdits`). */
+interface HandedAudit {
+  readonly edits: CodeRuleEdit[];
+  readonly attributed: AuditAttributed;
+  /** `log` for a change no agent claims, which steers no one; the session's own mode otherwise. */
+  readonly mode: AuditMode | undefined;
+  /** The session's revision once audited: a tie's other claimants take the change from that audit. */
+  revision: number | undefined;
+  /** By path (relative to the reader's folder), what the audit measured each change from, once it began. */
+  preimages?: ReadonlyMap<string, MadeFrom>;
+}
+/** A change another evaluator audits, to a file a session reads or holds the text of; `unclaimed` when no agent made it. */
+interface RefreshedEdit {
+  readonly edit: CodeRuleEdit;
+  readonly unclaimed: boolean;
+}
+/** What a walk hands one session (`#handWalkEdits`), its paths relative to the reader's folder. */
+interface HandedShare {
+  /** By the agents they are attributed to: the changes this session's evaluator audits. */
+  readonly audits: Map<string, HandedAudit>;
+  /** A tie's changes another claimant's evaluator audits (`by`), which this session takes as its own. */
+  readonly adopted: Array<{ readonly edit: CodeRuleEdit; readonly by: string; readonly audit: HandedAudit }>;
+  /** Changes another evaluator audits, to a file this session reads or holds the text of (`#refreshHanded`). */
+  readonly refreshed: RefreshedEdit[];
+  /** Changes claimed by agents whose sessions no reader holds, those no agent claims at a worktree's first read, and Git's (`#sortUnownedWrite`). */
+  readonly unowned: GitWrite[];
+}
+/**
+ * A change no agent claims, to a file agents wrote (docs/attribution-registry.md, C18): each of `to` hears of it as a
+ * note once the file is quiet, its digest still `digest` at the first pass of the reader's folder begun after the note
+ * was made (`afterPass`, the passes begun by then), whichever walk found the change.
+ */
+interface QuietNote {
+  readonly digest: string | undefined;
+  readonly afterPass: number;
+  readonly to: readonly AgentRef[];
+}
+/** The readers of every checkout a live session works in (`CheckoutReaders`), each the sessions reading one folder share. */
+export type SessionReaders = CheckoutReaders<SourceDiscovery, CodeRuleBridge>;
+/**
+ * A session an audit's steer speaks for that no reader holds (`CodeRuleBridge.steerTied`): the steer's files
+ * (absolute), and the session's agents it is for (undefined for the session's own agent).
+ */
+export interface UnheldClaimant {
+  readonly files: readonly string[];
+  readonly agents: readonly (string | undefined)[];
 }
 /**
  * What the Git of `checkout` lists as modified or untracked: as the walk listed it, else listed now; undefined when it
@@ -1489,25 +1555,27 @@ function walkedPaths(walk: WalkStart, current: ReadonlyMap<string, Source>): Ite
   return walk.noticed?.keys() ?? new Set([...walk.previous.keys(), ...current.keys()]);
 }
 /**
- * Whether a pass for `checkpoint` reads the whole session folder whatever its notices say: at a turn's end, which so
- * finds within the turn a write no notice told of; and until a walk finished with nothing it could not read or check,
- * which only a whole walk reads again; and after a first walk a shell command of the session ran through
- * (`commandDuringPass`), which may have kept a file's earlier view without naming it. A command's
- * result reads whole too once the last whole walk began more than `WORKTREE_FULL_WALK_MS` ago (`SessionNotices`), so in
- * a long turn such a write is found at the first command result past that, read when the result arrives: no timer runs
- * for it.
+ * Whether a pass reads the whole session folder whatever its notices say: when a turn's or a final checkpoint's end
+ * asked (`wholeAsked`), which so finds within the turn a write no notice told of; and until a walk finished with
+ * nothing it could not read or check, which only a whole walk reads again; and after a first walk a shell command of
+ * the session ran through (`commandDuringPass`), which may have kept a file's earlier view without naming it. A
+ * command's result reads whole too once the last whole walk began more than `WORKTREE_FULL_WALK_MS` ago
+ * (`SessionNotices`), so in a long turn such a write is found at the first command result past that, read when the
+ * result arrives: no timer runs for it.
  */
-function readsWholeFolder(discovery: SourceDiscovery, checkpoint: DiscoveryCheckpoint): boolean {
-  if (checkpoint !== "edit" || !discovery.baselineComplete || discovery.commandDuringPass) return true;
+function readsWholeFolder(discovery: SourceDiscovery, wholeAsked: boolean): boolean {
+  if (wholeAsked || !discovery.baselineComplete || discovery.commandDuringPass) return true;
   return discovery.gaps.length > 0 || discovery.baselineRoots.size > 0;
 }
 
 /**
  * Asks for one more pass after a baseline walk, unless one is asked for already: it reconciles changes to
- * already-observed files made during the initial traversal.
+ * already-observed files made during the initial traversal, as whole as the baseline was asked to be (`wholeAsked`).
  */
-function passAfterBaseline(discovery: SourceDiscovery, walk: WalkStart, checkpoint: DiscoveryCheckpoint): void {
-  if (walk.baseline && discovery.requested === undefined) discovery.requested = checkpoint;
+function passAfterBaseline(discovery: SourceDiscovery, walk: WalkStart, checkpoint: DiscoveryCheckpoint, wholeAsked: boolean): void {
+  if (!walk.baseline || discovery.requested !== undefined) return;
+  discovery.requested = checkpoint;
+  discovery.wholeAsked = wholeAsked;
 }
 /**
  * The paths a pass left to the pass after because a shell command of the session that began by `commandSince` ran
@@ -1557,23 +1625,6 @@ function staleStamp(previous: ObservedSource | undefined, stamp: string, modifie
   return previous?.stamp === stamp && previous.observedAt !== undefined && modifiedAt < previous.observedAt;
 }
 
-function strings(value: unknown, output: string[]): void {
-  if (typeof value === "string") output.push(value);
-  else for (const item of nestedValues(value)) strings(item, output);
-}
-const PATH_LIKE_KEY = /^(?:path|paths|file|filename|file_path|filePath|patch|input|command)$/u;
-/** What `strings` looks in: an array's items, or an object's values under a path-like key. */
-function nestedValues(value: unknown): unknown[] {
-  if (Array.isArray(value)) return value;
-  if (value === null || typeof value !== "object") return [];
-  return Object.entries(value).filter(([key]) => PATH_LIKE_KEY.test(key)).map(([, item]) => item);
-}
-function patchPaths(text: string): string[] {
-  return [
-    ...[...text.matchAll(/^\[([^#\r\n]+)#[0-9A-F]{4}\]$/gmu)].map(match => match[1]!),
-    ...[...text.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): ([^\r\n]+)$/gmu)].map(match => match[1]!),
-  ];
-}
 function sameSource(left: ObservedSource | undefined, right: Source | undefined): boolean {
   return left?.digest === right?.digest && left?.readError === right?.readError;
 }
@@ -1991,6 +2042,41 @@ async function wholeListing(walk: SourceWalk, folder: string, listing: AsyncIter
 }
 
 /**
+ * Whether the folder at `absolute`, listed as `entries`, is the top folder of a linked worktree of the repository whose
+ * common Git folder `common` gives: its `.git` is a file naming a Git folder in that folder's `worktrees` folder, as
+ * `git worktree add` writes it. A submodule's names one in `modules`; another repository's worktree is walked as before.
+ */
+async function linkedWorktreeOf(absolute: string, entries: readonly Dirent[], common: () => Promise<string | undefined>): Promise<boolean> {
+  if (!entries.some(entry => entry.name === ".git" && entry.isFile())) return false;
+  const named = /^gitdir: (.+)/u.exec(await readFile(join(absolute, ".git"), "utf8").catch(() => ""))?.[1]?.trim();
+  const gitFolder = named === undefined ? undefined : resolve(absolute, named);
+  if (gitFolder === undefined || basename(dirname(gitFolder)) !== "worktrees") return false;
+  const own = await common();
+  return own !== undefined && (await realpath(dirname(dirname(gitFolder))).catch(() => undefined)) === own;
+}
+
+/** `read`, run at the first call and kept for the calls after. */
+function once<T>(read: () => Promise<T>): () => Promise<T> {
+  let kept: Promise<T> | undefined;
+  return () => (kept ??= read());
+}
+
+/** The common Git folder (physical) of the checkout whose top folder is `top`; undefined where it cannot be read. */
+async function gitCommonFolder(top: string): Promise<string | undefined> {
+  try {
+    const entry = join(top, ".git");
+    if ((await lstat(entry)).isDirectory()) return await realpath(entry);
+    const named = /^gitdir: (.+)/u.exec(await readFile(entry, "utf8"))?.[1]?.trim();
+    if (named === undefined) return undefined;
+    const gitFolder = resolve(top, named);
+    const common = await readFile(join(gitFolder, "commondir"), "utf8").then(text => resolve(gitFolder, text.trim()), () => gitFolder);
+    return await realpath(common);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Whether Git ignores the folder `child` a listing named. One removed as the walk asks (its owner's lookup `vanished`) is
  * left to its own examination, which finds it gone (`goneWhenExamined`): it never fails the folder that listed it.
  */
@@ -2017,6 +2103,12 @@ function sha256(data: string | Buffer): string {
 /** Whether `path`, an absolute path, is `folder` or lies below it. */
 function withinFolder(folder: string, path: string): boolean {
   return path === folder || path.startsWith(`${folder}${sep}`);
+}
+/** The nearest folder above `path` that exists: where a placement of a path a call names, maybe not made yet, starts. */
+async function existingFolderAbove(path: string): Promise<string> {
+  let folder = dirname(path);
+  while (dirname(folder) !== folder && !(await access(folder).then(() => true, () => false))) folder = dirname(folder);
+  return folder;
 }
 /** `edit` without the reason its preimage was unknown, once one is known. */
 function withoutUncaptured({ previousReadError: _uncaptured, ...rest }: CodeRuleEdit): CodeRuleEdit {
@@ -2086,7 +2178,7 @@ function forgetSnapshots(discovery: SourceDiscovery, worktrees: ReadonlySet<stri
 /**
  * Whether `walk` keeps what it read of the Git of the checkout at `root` as what the next walk is judged from. The
  * session folder's walk keeps all it read. The walk of the other worktrees keeps only what it read of a checkout in one
- * of its worktrees that Git listed for the whole walk (`walkHeld`).
+ * of its worktrees that the session walked for the whole walk (`walkHeld`).
  */
 function walkKeeps(discovery: SourceDiscovery, walk: WalkStart, root: string): boolean {
   if (walk.inSession) return true;
@@ -2095,25 +2187,16 @@ function walkKeeps(discovery: SourceDiscovery, walk: WalkStart, root: string): b
   return worktree !== undefined && walkHeld(discovery, walk, worktree);
 }
 /**
- * Whether Git listed `worktree`, one of the worktrees `walk` of the other worktrees read, for the whole walk: the session
- * holds the mark it held of it as the walk began (`WorktreeDiscovery.listed`). One Git stopped listing meanwhile, even
- * for a while, was let go of (`#forgetWorktrees`), and one Git lists again at its path is new to the session.
+ * Whether the session walked `worktree`, one of the worktrees `walk` of the other worktrees read, for the whole walk: it
+ * holds the mark it held of it as the walk began (`WorktreeDiscovery.listed`). One the session stopped walking
+ * meanwhile, even for a while, was let go of (`#forgetWorktrees`), and one it walks again at its path is new to it.
  */
 function walkHeld(discovery: SourceDiscovery, walk: WalkStart, worktree: string): boolean {
   return discovery.worktrees.listed.get(worktree) === walk.listed?.get(worktree);
 }
-/** The worktrees `walk` of the other worktrees read that Git did not list for the whole walk (`walkHeld`). */
+/** The worktrees `walk` of the other worktrees read that the session did not walk for the whole walk (`walkHeld`). */
 function walkLost(discovery: SourceDiscovery, walk: WalkStart): Set<string> {
   return new Set([...walk.worktrees].filter(worktree => !walk.inSession && !walkHeld(discovery, walk, worktree)));
-}
-/**
- * Leaves the records for the repository of `paths` that `walk` handed the session to the next walk
- * (`WorktreeDiscovery.unrecorded`), but those in a worktree Git did not list for the whole walk: one removed took its
- * changes with it (`#forgetWorktrees`), and the next walk reads one listed again at its path as new.
- */
-function leaveRecords(discovery: SourceDiscovery, walk: WalkStart, paths: Iterable<string>): void {
-  const lost = walkLost(discovery, walk);
-  for (const path of paths) if (!underBaselineRoot(lost, path)) discovery.worktrees.unrecorded.add(path);
 }
 /** Keeps the `HEAD` and unmerged entries a walk read, those it keeps (`walkKeeps`), as what the next walk is judged from. */
 function keepWalkedGit(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan): void {
@@ -2168,6 +2251,25 @@ function sessionRelativePath(root: string, configuredPath: string): string | und
   const path = sessionPath(root, isAbsolute(configuredPath) ? configuredPath : resolve(root, configuredPath));
   return path === "" || isAbsolute(path) ? undefined : path;
 }
+/**
+ * Each of `paths` as the walks of the session folder `root` (a real path) name it. A host may name a file through a
+ * link above the checkout (`/tmp/…` for `/private/tmp/…`): a path outside `root` is named through the real path of its
+ * topmost linked folder. A link below that, such as one inside a checkout, stays as the tool named it, as a path in
+ * `root` does.
+ */
+async function throughLinks(root: string, paths: readonly string[]): Promise<string[]> {
+  return await Promise.all(paths.map(async path => {
+    if (!isAbsolute(path) || !sessionPath(root, path).startsWith("..")) return path;
+    const parts = path.split(sep);
+    for (let count = 2; count < parts.length; count++) {
+      const folder = parts.slice(0, count).join(sep);
+      const real = await realpath(folder).catch(() => undefined);
+      if (real === undefined) return path;
+      if (real !== folder) return join(real, ...parts.slice(count));
+    }
+    return path;
+  }));
+}
 /** Why an edit of a source changed while the session's first walk was still to take it is read over its whole file. */
 const CHANGED_IN_INITIAL_DISCOVERY = "Source changed during initial discovery without a captured preimage";
 function uncapturedPreimage(baselinePath: boolean, before: ObservedSource | undefined): Pick<CodeRuleEdit, "previousReadError"> {
@@ -2198,7 +2300,7 @@ function takeFirstSeen(scan: FirstSightTake, sources: ReadonlyArray<Source | und
 
 /**
  * The digests `uncaptured` holds for `edits`. A walk's map also holds those of the changes it took for Git's, or dropped
- * with a worktree being removed (`#separateOwnWrites`): no edit needs their preimages, so no Git is read for them.
+ * with a worktree being removed (`#separateGitWrites`): no edit needs their preimages, so no Git is read for them.
  */
 function batchDigests(edits: readonly CodeRuleEdit[], uncaptured: ReadonlyMap<string, string>): Map<string, string> {
   const digests = new Map<string, string>();
@@ -2237,21 +2339,6 @@ async function recoverFromGit(
       break;
     }
   }
-}
-
-/**
- * The paths an edit tool's input names: each single-line string under a path-like key, or the files a patch in one
- * names. Any file may be one; the auditor decides which it reads (`acceptsPath`).
- */
-export function generatedEditPaths(toolName: string, input: unknown): string[] {
-  if (!/^(?:write|edit|multiedit|ast_edit|apply_patch)$/iu.test(toolName)) return [];
-  const candidates: string[] = [];
-  strings(input, candidates);
-  const paths = candidates.flatMap(candidate => {
-    const patched = patchPaths(candidate);
-    return patched.length > 0 ? patched : [candidate];
-  });
-  return [...new Set(paths.filter(path => path.trim() !== "" && !/[\0\r\n]/u.test(path)))];
 }
 
 /**
@@ -2333,20 +2420,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-/** Tools that run arbitrary commands can write any source without a preimage, so their results reconcile the workspace. */
-export function isCommandTool(toolName: string): boolean {
-  return /bash|shell|exec|terminal|command|cmd/iu.test(toolName);
-}
-
 /**
- * What `begin` and `finish` check of a call at the call's own result, given the paths its input names
- * (`generatedEditPaths`): an edit tool's call names the paths it writes, whose text `begin` captures (`edit`), and a
- * command tool's result reconciles the workspace (`command`). Any other call only opens a window (`unwatchedCall` opens
- * the same one), and what it wrote is the next walk's (undefined).
+ * What `begin` and `finish` check of a call at the call's own result, given what it does (`CallEffect`): an edit
+ * names the files it writes, whose text `begin` captures (`edit`), and a command's result reconciles the workspace
+ * (`command`). Any other call only opens a window (`unwatchedCall` opens the same one), and what it wrote is the next
+ * walk's (undefined).
  */
-export function checkAtResult(toolName: string, paths: readonly string[]): "edit" | "command" | undefined {
-  if (paths.length > 0) return "edit";
-  return isCommandTool(toolName) ? "command" : undefined;
+export function checkAtResult(effect: CallEffect): "edit" | "command" | undefined {
+  if (writtenFiles(effect).length > 0) return "edit";
+  return effect.kind === "command" ? "command" : undefined;
 }
 
 /**
@@ -2405,7 +2487,19 @@ export type IgnoredEdit = Omit<IgnoredEditMatch, "source"> & { path: string; sou
 /** Captures only changed source snapshots; the startup snapshot is discovery state, never evaluator input. */
 export class CodeRuleBridge {
   readonly #cwd: string;
-  readonly #auditor: CodeRuleAuditor;
+  /**
+   * The top folder of the checkout the session works in (`readerRoot`), whose reader it reads through: the paths the
+   * bridge keeps are relative to it. Its folder by default.
+   */
+  readonly #readerRoot: string;
+  /** The session's folder below `#readerRoot`, which turns the bridge's paths into the session's (`FolderPaths`). */
+  readonly #folderPaths = new FolderPaths();
+  /** The session's folder (physical), as its workspace opened; within `#readerRoot`. */
+  #folder: string | undefined;
+  /** The session's auditor, which names files as the session does. */
+  readonly #ownAuditor: CodeRuleAuditor;
+  /** `#ownAuditor` asked with the bridge's paths (`folderAuditor`), for a session opened in a folder inside its checkout. */
+  readonly #folderAuditor: CodeRuleAuditor;
   readonly #onRevision: ((sessionId: string, revision: number, paths: readonly string[]) => void) | undefined;
   readonly #observations: SourceObservationCache | undefined;
   readonly #pending = new Map<string, PendingEdit>();
@@ -2414,14 +2508,63 @@ export class CodeRuleBridge {
   /** Command tool calls whose results must reconcile shell writes. */
   readonly #commands = new Set<string>();
   /**
-   * What the session last observed of each source of its folder, and of each source elsewhere that a tool call of it
-   * read; of the other worktrees, only where that differs from the snapshot `#worktreeView` holds (`#observe`).
+   * Until the session joins its folder's reader: what it observed of the sources it held before its runtime suspended
+   * it (`#holdResumed`), which a reader it opens starts from. Once it reads, the reader's tree (`SourceDiscovery.observed`).
    */
-  readonly #observed = new Map<string, ObservedSource>();
-  /** The other worktrees as the shared walk last showed them to this session. */
-  readonly #worktreeView = new WorktreeView();
+  #detached: { readonly observed: Map<string, ObservedSource>; readonly view: WorktreeView } = { observed: new Map(), view: new WorktreeView() };
+  /** The readers of every checkout a live session works in (`readers`), else this session's own. */
+  readonly #readers: SessionReaders;
+  /** The reader of the session folder this session shares, while its workspace is open. */
+  #reader: CheckoutReader<SourceDiscovery, CodeRuleBridge> | undefined;
+  /** Names the session's calls in its reader's `ToolCallWindows`, which the sessions sharing the reader write together. */
+  readonly #callPrefix = `${randomBytes(6).toString("hex")}\0`;
+  /** When the session's last call ended, on the filesystem's clock: a whole read begun after it saw all its calls wrote. */
+  #callsEndedAt = Number.NEGATIVE_INFINITY;
+  /**
+   * For each path (session-relative) the session took as its own from a tie another session's evaluator audited
+   * (`#adoptHanded`): that audit's session and revision, and the session's own revision of it, which a steer that audit
+   * sends the session goes at (`steerTied`).
+   */
+  readonly #adopted = new Map<string, { readonly session: string; readonly revision: number; readonly own: number }>();
+  /** Hands the session a steer a tie's audit in another session's evaluator found for it (`steerTied`). */
+  readonly #onTiedSteer: ((content: string, metadata: SteerMetadata) => Promise<unknown>) | undefined;
+  /** Tells the session's agent of a change no agent made to a file it wrote, once the file is quiet (`onChangedFile`). */
+  readonly #onChangedFile: ((path: string, agentId: string | undefined) => void) | undefined;
   /** The walk of the other worktrees this session shares with others (`worktreeWalks`), else its own, made on first use. */
   #worktreeWalks: WorktreeWalks | (() => WorktreeWalks) | undefined;
+  /** The calls of every agent of the repository (`claims`), else this session's own, made on first use. */
+  #claims: RepositoryClaims | (() => RepositoryClaims) | undefined;
+  /** The checkouts the session works in (`checkouts`): its calls register them, and its walk of other checkouts reads them. */
+  readonly #checkouts: SessionCheckouts;
+  /** Places a folder a call reaches outside the session's checkouts before its checkout is looked up (`placeReached`). */
+  readonly #placeReached: ((folder: string) => Promise<unknown>) | undefined;
+  /** The agents programs declared wrote a file (`declaredWriters`): by absolute path and stamp. */
+  readonly #declaredWriters: ((path: string, stamp: number) => readonly AgentRef[]) | undefined;
+  /** The agent that started the session (`AdapterSession.dispatchedBy`), for the repository's claims. */
+  readonly #dispatchedBy: AgentRef | undefined;
+  /** The subagent each call still open was made by (undefined for the session's own agent), until it finishes. */
+  readonly #callAgents = new Map<string, string | undefined>();
+  /** The claims of the repository owning a checkout (`claimsOfCheckout`), where a call that reaches it is recorded too. */
+  readonly #claimsOfCheckout: ((checkout: string) => RepositoryClaims | undefined) | undefined;
+  /** For each call still open, the other repositories' claims it is recorded in too (`#claimElsewhere`). */
+  readonly #elsewhereCalls = new Map<string, readonly RepositoryClaims[]>();
+  /** Every other repository's claims a call of the session was recorded in: its interrupts and its release reach them. */
+  readonly #elsewhere = new Set<RepositoryClaims>();
+  /** The calls begun before the session was known, with how each ended, until `openWorkspace` names it (`#beginClaim`). */
+  readonly #earlyCalls = new Map<string, { readonly at: number; readonly call: ClaimingCall; readonly agentId: string | undefined; end: { at: number; outcome: CallOutcome } | undefined }>();
+  /**
+   * For each path (session-relative), the agents the latest audit of its change speaks for (`agentsOf`): the session's
+   * own, and for a tie its evaluator audited, every claimant's, each steered by that audit (`tiedWith`).
+   */
+  readonly #agentsOfPath = new Map<string, readonly AgentRef[]>();
+  /** The commands the session left running in the background (`CallEffect` `background`), until `backgroundEnded`. */
+  readonly #background = new Set<string>();
+  /**
+   * The commits of the stashes the session's calls applied (`git stash pop`, `git stash apply`), read as each call began,
+   * before it dropped the entry: what a file then holds from one is the stash's, not the agent's (`#restoredFromBranches`).
+   * The newest `MAX_APPLIED_STASHES`.
+   */
+  readonly #appliedStashes: string[] = [];
   /**
    * The text each source this session changed was last seen with: the preimage of its next change made without one
    * captured, once its digest proves it (`#recoverPreimages`). The baseline is not kept, but for a source a walk first
@@ -2451,6 +2594,8 @@ export class CodeRuleBridge {
   #revision = 0;
   #queue: Promise<void> = Promise.resolve();
   #discovery: SourceDiscovery | undefined;
+  /** The reader state a `close` is leaving, so a second `close` meanwhile does nothing. */
+  #closing: SourceDiscovery | undefined;
   readonly #discoveryWaitMs: number;
   readonly #onDiscoveryPending: ((boundary: DiscoveryPendingBoundary) => void) | undefined;
   readonly #onDiscoveryGaps: ((gaps: readonly DiscoveryGap[]) => void) | undefined;
@@ -2477,6 +2622,25 @@ export class CodeRuleBridge {
   readonly #sessionTextBytes: number;
   /** `eventTime` of the bridge's options. */
   readonly #eventTime: (() => number | undefined) | undefined;
+  /** Rerail's own state the session's runtime keeps (`rerailState`), as given. */
+  readonly #rerailStateGiven: readonly string[];
+  /** `#rerailStateGiven` physical, as walks name what they find; read as the workspace opens. */
+  #rerailState: readonly string[] = [];
+
+  /** The auditor, asked with the bridge's paths: the session's own where it opened at the top of its reader's folder. */
+  get #auditor(): CodeRuleAuditor {
+    return this.#folderPaths.same ? this.#ownAuditor : this.#folderAuditor;
+  }
+
+  /** The reader's tree of what was last observed (`SourceDiscovery.observed`); the session's own until it reads. */
+  get #observed(): Map<string, ObservedSource> {
+    return (this.#discovery ?? this.#detached).observed;
+  }
+
+  /** The reader's view of the other worktrees (`SourceDiscovery.view`); the session's own until it reads. */
+  get #worktreeView(): WorktreeView {
+    return (this.#discovery ?? this.#detached).view;
+  }
 
   constructor(
     cwd: string,
@@ -2516,6 +2680,36 @@ export class CodeRuleBridge {
        * watch it.
        */
       worktreeWalks?: WorktreeWalks | (() => WorktreeWalks);
+      /**
+       * The calls of every agent of the bridge's repository, in its runtime or engine service; its own otherwise. Shared,
+       * a session takes a change only where the repository's claims give it to the session (`RepositoryClaims`).
+       */
+      claims?: RepositoryClaims | (() => RepositoryClaims);
+      /**
+       * The calls of every agent of the repository whose checkout has its top folder at `checkout` (absolute), as the
+       * sessions reading that checkout hold them; undefined where no repository is known for it. A call that reaches a
+       * checkout of another repository is recorded in its claims too, as its reader weighs those; one where none is
+       * known, in none there.
+       */
+      claimsOfCheckout?: (checkout: string) => RepositoryClaims | undefined;
+      /**
+       * The checkouts the session works in (`CheckoutRegistrations`), shared with its runtime, which registers the one
+       * it starts in and lets go of them all as it closes; the bridge's own otherwise. Each call registers the checkout
+       * of its folder and of each file an edit tool names, and the walk of other checkouts reads those registered.
+       */
+      checkouts?: SessionCheckouts;
+      /**
+       * Learns off the daemon's thread what the first look-up of `folder`, which a call reaches outside the session's
+       * registered checkouts, asks Git (`placeReached`); nothing is placed without it.
+       */
+      placeReached?: (folder: string) => Promise<unknown>;
+      /**
+       * The agents a program declared wrote the file at `path` (absolute) as of `stamp` (`rerail provenance claim`): each
+       * claims it as a call of its running in its home would (`RepositoryClaims.claimsOn`).
+       */
+      declaredWriters?: (path: string, stamp: number) => readonly AgentRef[];
+      /** The agent that started the session (its lineage): it claims nothing by presence beside the session. */
+      dispatchedBy?: AgentRef | undefined;
       /** `FIRST_SIGHT_TEXT_BYTES` by default. */
       firstSightTextBytes?: number;
       /** `MAX_SESSION_TEXT_BYTES` by default. */
@@ -2533,10 +2727,39 @@ export class CodeRuleBridge {
        * what the call wrote is the session's own. Undefined, or returning undefined, reads the filesystem's clock.
        */
       eventTime?: () => number | undefined;
+      /**
+       * The readers of every checkout a live session works in, which the runtimes of the daemon share
+       * (`RepositoryWorktreeWalks.readers`); the bridge's own otherwise. Sessions that start in one folder read it through
+       * one reader, and a change any reader finds is handed to the sessions it is attributed to.
+       */
+      readers?: SessionReaders;
+      /**
+       * Hands the session a steer a tie's audit found in another session's evaluator, for the change it took as its own
+       * (`steerTied`), at its own revision and with its paths as it names them.
+       */
+      onTiedSteer?: (content: string, metadata: SteerMetadata) => Promise<unknown>;
+      /**
+       * Tells the session's agent `agentId` (its own when undefined) that `path`, a file it wrote, as the session names it,
+       * was changed by no agent's call, once the file is quiet (docs/attribution-registry.md, C18).
+       */
+      onChangedFile?: (path: string, agentId: string | undefined) => void;
+      /**
+       * Rerail's own state (absolute): the folder of the sessions' records, the database and its journal files. No
+       * walk reads it, wherever it is kept, so no change of it is anyone's change.
+       */
+      rerailState?: readonly string[];
+      /**
+       * The top folder of the checkout the session works in: the session reads through that checkout's reader, as every
+       * session there does, whatever folder of it the session opened in (docs/attribution-registry.md, C5). The
+       * session's folder by default.
+       */
+      readerRoot?: string;
     } = {},
   ) {
     this.#cwd = resolve(cwd);
-    this.#auditor = auditor;
+    this.#readerRoot = resolve(options.readerRoot ?? cwd);
+    this.#ownAuditor = auditor;
+    this.#folderAuditor = folderAuditor(auditor, this.#folderPaths);
     this.#onRevision = options.onRevision;
     this.#observations = options.observations;
     this.#resume = options.resume;
@@ -2552,64 +2775,193 @@ export class CodeRuleBridge {
     this.#onIgnoreRulesChanged = options.onIgnoreRulesChanged;
     this.#worktreeWalkGapMs = options.worktreeWalkGapMs;
     this.#worktreeWalks = options.worktreeWalks;
+    this.#claims = options.claims;
+    this.#claimsOfCheckout = options.claimsOfCheckout;
+    this.#checkouts = options.checkouts ?? ownCheckouts();
+    this.#placeReached = options.placeReached;
+    this.#declaredWriters = options.declaredWriters;
+    this.#dispatchedBy = options.dispatchedBy;
     this.#firstSightTextBytes = options.firstSightTextBytes ?? FIRST_SIGHT_TEXT_BYTES;
     this.#sessionTextBytes = options.sessionTextBytes ?? MAX_SESSION_TEXT_BYTES;
+    this.#readers = options.readers ?? new CheckoutReaders();
+    this.#onTiedSteer = options.onTiedSteer;
+    this.#onChangedFile = options.onChangedFile;
+    this.#rerailStateGiven = options.rerailState ?? [];
   }
 
-  /** Resolves once the evaluator is open; the baseline walk runs behind it and delays only the next checkpoint or command result. */
+  /**
+   * Resolves once the evaluator is open. The session reads its folder through the reader the sessions there share
+   * (`CheckoutReader`): the first makes it, and its baseline walk runs behind the open, delaying only the next checkpoint
+   * or command result; one that joins takes the folder as the reader last read it, and lists nothing.
+   */
   async openWorkspace(sessionId: string): Promise<void> {
     await this.#enqueue(async () => {
       const startedAt = await filesystemClock();
-      const previous = this.#discovery;
-      if (previous !== undefined) previous.cancelled = true;
-      previous?.notices.close();
-      const unwatched = previous?.worktrees.watch?.close();
+      const left = this.#leaveReader(startedAt);
+      this.#closing = undefined;
       if (this.#sessionId !== undefined) {
         this.#sessionId = undefined;
         await this.#auditor.close();
       }
-      this.#pending.clear();
-      this.#rewindable.clear();
-      this.#commands.clear();
-      this.#observed.clear();
-      this.#worktreeView.clear();
-      this.#texts.clear();
-      this.#resumedHeld.clear();
-      this.#textBytes = 0;
-      this.#firstSightBytes = 0;
-      this.#discovery = undefined;
-      await previous?.git.stop();
-      await unwatched;
-      const root = await realpath(this.#cwd);
+      this.#forgetSession();
+      await left;
+      const folder = await realpath(this.#cwd);
+      const root = await this.#readerFolder(folder);
+      this.#folderPaths.place(sessionPath(root, folder));
+      this.#folder = folder;
+      this.#rerailState = await Promise.all(this.#rerailStateGiven.map(physicalPath));
+      const held = this.#resume?.held;
       // Before the evaluator opens, which takes seconds: a shell write the agent makes meanwhile finds the text it left.
       const from = await this.#takeResume(root, startedAt);
       await this.#auditor.openWorkspace(sessionId);
-      const git = new GitReads();
-      // After the auditor opens, so it can name the checkouts whose ignore rules apply.
-      this.#ignoreRules = this.#openIgnoreRules(root, git);
       this.#sessionId = sessionId;
+      // The session works where it started: its calls in that checkout outrank those of agents that reached in.
+      this.#sharedClaims().home({ sessionId }, folder);
+      if (this.#dispatchedBy !== undefined) this.#sharedClaims().dispatched(sessionId, this.#dispatchedBy);
+      this.#claimEarlyCalls(root);
       this.#revision = 0;
       this.#lastResponse = emptyResponse(0);
       this.#readToldGaps(sessionId);
-      const discovery: SourceDiscovery = {
-        startedAt: from.since, walkedFrom: from.since, root, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
-        versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
-        heads: new Map(from.gitSeen.heads), git, unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
-        readUnmerged: gitUnmergedReader(), toolCalls: this.#unwatched, missedFiles: new Map(), listedEnds: 0,
-        late: new Set(), askingAgain: new Map(), listingsAgain: new Set(), listingSlots: { free: LISTINGS_AGAIN_AT_ONCE, waiting: [] },
-        // A write no notice tells of is found by a whole walk at the first command result ten minutes after the last
-        // one began; the other worktrees reread on a timer of the same length.
-        notices: new SessionNotices(root, { fullWalkMs: WORKTREE_FULL_WALK_MS }),
-        ignoreFiles: new WorktreeLooks(),
-        commandDuringPass: false,
-      };
+      const reading = this.#readers.at(root)?.members[0];
+      const { reader, opened } = this.#readers.join(root, this, () => this.#newReading(root, from));
+      this.#detached = { observed: new Map(), view: new WorktreeView() };
+      this.#reader = reader;
+      this.#readers.enter(sessionId, this);
+      // After the auditor opens, so it can name the checkouts whose ignore rules apply.
+      this.#ignoreRules = this.#openIgnoreRules(root, reader.state.git);
+      if (!opened) {
+        reader.state.toolCalls.takeFrom(this.#unwatched);
+        if (reading !== undefined) this.#takeFirstSightTexts(reading);
+      }
       this.#unwatched = new ToolCallWindows();
       // Before the first walk can start, which would otherwise read a held call's edit as another writer's change.
       this.#claimHeldCalls();
-      this.#discovery = discovery;
+      this.#discovery = reader.state;
+      if (!opened && held !== undefined) await this.#replayHanded(reader.state, held, sessionId);
       // The lowest priority: whichever boundary first waits on the baseline labels what it finds.
-      void this.#requestDiscovery(discovery, "edit");
+      if (opened) void this.#requestDiscovery(reader.state, "edit");
     });
+  }
+
+  /**
+   * The folder (physical) of the reader the session reads through: the top of its checkout (`readerRoot`), which holds
+   * `folder`, the session's own (physical); `folder` itself where the checkout's top does not hold it.
+   */
+  async #readerFolder(folder: string): Promise<string> {
+    const root = await realpath(this.#readerRoot).catch(() => folder);
+    const inside = relative(root, folder);
+    return inside.startsWith("..") || isAbsolute(inside) ? folder : root;
+  }
+
+  /** `#readerFolder` of the session's folder as it is now; undefined where that folder cannot be resolved. */
+  async #readerFolderNow(): Promise<string | undefined> {
+    const folder = await realpath(this.#cwd).catch(() => undefined);
+    return folder === undefined ? undefined : await this.#readerFolder(folder);
+  }
+
+  /**
+   * What the reader the session joins handed while its runtime had it suspended, for each file the session held then
+   * (`SessionWalkResume.held`): the session takes the text the change left, as its agents' own where their claim decided
+   * it (its audit ran then, recorded for them), else as another writer's, so its next shell edit of the file is measured
+   * from it. Nothing is audited again. A change the reader has not read yet comes with its next pass, which hands it to
+   * the session as to every session reading the folder.
+   */
+  async #replayHanded(discovery: SourceDiscovery, held: SessionWalkResume["held"], sessionId: string): Promise<void> {
+    for (const [path, before] of held) {
+      const now = this.#observedSource(path);
+      if (now?.digest === before?.digest) continue;
+      const absolute = resolve(discovery.root, path);
+      const text = now?.digest === undefined ? undefined : await textWithDigest(absolute, now.digest);
+      if (text === undefined) {
+        this.#forgetText(path);
+        continue;
+      }
+      const last = this.#readers.lastHanded(absolute);
+      const agents = last?.after === now?.digest ? (last?.agents ?? []).filter(agent => agent.sessionId === sessionId) : [];
+      if (agents.length > 0) this.#agentsOfPath.set(path, agents);
+      this.#rememberText(path, text, agents.length > 0 ? "edit" : "other-writer");
+    }
+  }
+
+  /**
+   * What a reader of the folder at `root` holds as the first session there opens it: nothing read yet, from where `from`
+   * says the session's walks stood, with what it observed of the sources it held before a suspension.
+   */
+  #newReading(root: string, from: Pick<SessionWalkResume, "since" | "gitSeen">): SourceDiscovery {
+    return {
+      startedAt: from.since, walkedFrom: from.since, root, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
+      wholeAsked: false, wholeFrom: undefined, wholeStarting: false, observed: this.#detached.observed, view: this.#detached.view,
+      versions: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
+      heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
+      readUnmerged: gitUnmergedReader(), toolCalls: this.#unwatched,
+      late: new Set(), askingAgain: new Map(), listingsAgain: new Set(), listingSlots: { free: LISTINGS_AGAIN_AT_ONCE, waiting: [] },
+      // A write no notice tells of is found by a whole walk at the first command result ten minutes after the last
+      // one began; the other worktrees reread on a timer of the same length.
+      notices: new SessionNotices(root, { fullWalkMs: WORKTREE_FULL_WALK_MS }),
+      ignoreFiles: new WorktreeLooks(),
+      commandDuringPass: false,
+      quiet: new Map(),
+      passes: 0,
+    };
+  }
+
+  /**
+   * Leaves the reader of the session folder, as the session closes or opens again; its calls end with it. The last
+   * session to leave stops the reader's walks, its notices, its watch of the other worktrees and its Git, which the
+   * returned promise waits out. One that leaves while a walk runs through it has the next session read the folder
+   * whole again (`#runDiscovery`): that walk took the notices and is dropped.
+   */
+  #leaveReader(at: number): Promise<void> {
+    const reader = this.#reader;
+    const discovery = this.#discovery;
+    this.#reader = undefined;
+    this.#discovery = undefined;
+    if (this.#sessionId !== undefined) this.#readers.exit(this.#sessionId, this);
+    if (reader === undefined || discovery === undefined) return Promise.resolve();
+    discovery.toolCalls.finishAll(at, this.#callPrefix);
+    const reading = reader.members[0] === this;
+    if (!this.#readers.leave(reader, this)) {
+      if (reading && discovery.idle !== undefined) this.#askWhole(discovery);
+      return Promise.resolve();
+    }
+    discovery.cancelled = true;
+    discovery.notices.close();
+    const unwatched = discovery.worktrees.watch?.close();
+    return (async () => {
+      // The walk itself is never waited for, but every Git it or the ignore rules started is: on Windows one still
+      // running would keep the checkout from being removed or renamed once the session has ended.
+      await discovery.git.stop();
+      await unwatched;
+    })();
+  }
+
+  /** Forgets what the session itself held: its calls' captures, its texts, and the agents its audits spoke for. */
+  #forgetSession(): void {
+    this.#pending.clear();
+    this.#rewindable.clear();
+    this.#commands.clear();
+    this.#appliedStashes.length = 0;
+    this.#callAgents.clear();
+    this.#elsewhereCalls.clear();
+    this.#agentsOfPath.clear();
+    this.#adopted.clear();
+    this.#background.clear();
+    this.#detached = { observed: new Map(), view: new WorktreeView() };
+    this.#texts.clear();
+    this.#resumedHeld.clear();
+    this.#textBytes = 0;
+    this.#firstSightBytes = 0;
+  }
+
+  /**
+   * Keeps the first-sight texts `reading`, a session already reading the folder, keeps (`#keepFirstSeenTexts`), while
+   * this session's budget holds them: its first shell write to such a file is measured from what was there before.
+   */
+  #takeFirstSightTexts(reading: CodeRuleBridge): void {
+    for (const [path, { text, origin }] of reading.#texts) {
+      if (origin !== "first-sight" || this.#texts.has(path)) continue;
+      if (this.#firstSightBytes + Buffer.byteLength(text) <= this.#firstSightTextBytes) this.#rememberText(path, text, "first-sight");
+    }
   }
 
   /**
@@ -2726,12 +3078,14 @@ export class CodeRuleBridge {
   }
 
   /**
-   * The files of `worktree` (session-relative) whose text the evaluator holds as the session's (`#heldPaths`), named
-   * relative to it: one set a worktree, so a first sight of 100,000 files looks up each in it rather than in `#texts`.
+   * The files of `worktree` (relative to the reader's folder) whose text the evaluator of a session reading the folder
+   * holds as its own (`#heldPaths`), named relative to it: one set a worktree, so a first sight of 100,000 files looks
+   * up each in it rather than in `#texts`.
    */
-  #heldIn(worktree: string): Set<string> {
+  #heldIn(discovery: SourceDiscovery, worktree: string): Set<string> {
     const prefix = `${worktree}/`;
-    return new Set(this.#heldPaths().filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length)));
+    const held = this.#membersOf(discovery).flatMap(member => member.#heldPaths());
+    return new Set(held.filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length)));
   }
 
   /** Whether the evaluator holds `path`'s text as the session's: one it audited, or one it held before a suspension. */
@@ -2740,20 +3094,31 @@ export class CodeRuleBridge {
     return (held !== undefined && HELD_BY_EVALUATOR[held.origin]) || this.#resumedHeld.has(path);
   }
 
+  /**
+   * A call as it starts: `effect` is what it does, as its adapter read it; `input` is its tool input, read only for the
+   * text edits it asks for (`inputTextEdits`). `cwd` is the folder it runs in, as its adapter named it; `agentId` the
+   * subagent that made it, absent for the session's own agent.
+   */
   async begin(
     toolCallId: string,
-    toolName: string,
+    effect: CallEffect,
     input: unknown,
     restoredPreimages?: Readonly<Record<string, Preimage>> | typeof UNSEEN_START,
     cwd?: string,
+    agentId?: string,
   ): Promise<Readonly<Record<string, Preimage>>> {
     const discovery = this.#requireDiscovery();
     // The call's start is read first, so the look at its folder below cannot move it later.
     const at = await this.#toolCallClock();
-    const paths = generatedEditPaths(toolName, input);
+    const paths = await throughLinks(discovery.root, writtenFiles(effect));
     const named = paths.flatMap(path => sessionRelativePath(discovery.root, path) ?? []);
-    const place = { folder: await this.#callFolder(cwd), paths: named };
-    discovery.toolCalls.begin(toolCallId, at, { command: isCommandTool(toolName), place });
+    const call = await this.#claimingCall(discovery.root, effect, cwd);
+    discovery.toolCalls.begin(this.#callKey(toolCallId), at, { command: effect.kind === "command", paths: named });
+    this.#beginClaim(toolCallId, at, call, agentId);
+    // A placement refused (the runtime is stopping) leaves the other repositories' look-ups out too: they would ask Git.
+    if (await this.#registerWorked(discovery.root, [...(cwd === undefined ? [] : [cwd]), ...call.folders], call.named)) {
+      this.#claimElsewhere(discovery.root, toolCallId, at, call);
+    }
     this.refreshCodeRules();
     this.#auditor.refreshOwners?.(paths);
     // The rules of a checkout no lane opened yet compile off the daemon's thread, before the capture asks for them.
@@ -2761,14 +3126,16 @@ export class CodeRuleBridge {
     // What the ignore files a tool is about to write hold now is the baseline its edit is compared with; one that may
     // have run already keeps the last look's, as what they hold now may be what it wrote.
     if (restoredPreimages !== UNSEEN_START) await this.#rememberIgnoreFiles(paths);
-    const check = checkAtResult(toolName, paths);
+    const check = checkAtResult(effect);
     if (check === "command") this.#commands.add(toolCallId);
+    if (effect.kind === "command" && effect.background) this.#background.add(toolCallId);
+    if (effect.kind === "command") await this.#noteAppliedStashes(discovery, effect, cwd ?? this.#folder ?? discovery.root);
     if (check !== "edit") return {};
     return await this.#enqueue(async () => {
       this.#assertDiscovery(discovery);
       const preimages = await this.#preimagesAtBegin(discovery, paths, restoredPreimages);
       for (const path of preimages.keys()) this.#touchSource(discovery, path);
-      this.#pending.set(toolCallId, { paths, preimages, textEdits: inputTextEdits(input) });
+      this.#pending.set(toolCallId, { paths, preimages, textEdits: inputTextEdits(input), agentId });
       return Object.fromEntries(preimages);
     });
   }
@@ -2786,21 +3153,276 @@ export class CodeRuleBridge {
   /**
    * A call the runtime answered without code rules while the evaluator was still opening: never begun, so nothing of it
    * is captured, but what it writes is the session's own. Its window is taken by the workspace as it opens, so the walk
-   * credits what was stamped while it ran; its result reconciles nothing, and what it wrote is the next walk's. A host
-   * whose edit tool no hook shows opens one for each turn the same way, as its writes are seen by no call. `toolName`
-   * names the call's tool, none for a turn's window; `input` is its tool input, whose files the window names, so a later
-   * call's capture of one of them knows it holds an edit no walk has checked yet (`#unobservedOpeningEdit`). `cwd` is
-   * the folder it runs in, as its host's hook named it.
+   * credits what was stamped while it ran; its result reconciles nothing, and what it wrote is the next walk's. A coding
+   * agent whose edit tool may run with no hook (`ProvenanceCapabilities.editsHooked`) opens one for each turn the same
+   * way, as such writes are seen by no call. `effect` is what the call does, none for a turn's window; the files it
+   * writes are the window's, so a later call's capture of one of them knows it holds an edit no walk has checked yet
+   * (`#unobservedOpeningEdit`). `cwd` is the folder it runs in, as its adapter named it.
    */
   async unwatchedCall(
     toolCallId: string,
-    call: { readonly toolName?: string | undefined; readonly input?: unknown; readonly cwd?: string | undefined } = {},
+    call: {
+      readonly effect?: CallEffect | undefined;
+      readonly input?: unknown;
+      readonly cwd?: string | undefined;
+      readonly agentId?: string | undefined;
+    } = {},
   ): Promise<void> {
     const at = await this.#toolCallClock();
-    const { toolName } = call;
-    const named = toolName === undefined ? [] : await this.#sessionPaths(generatedEditPaths(toolName, call.input));
-    const place = { folder: await this.#callFolder(call.cwd), paths: named };
-    (this.#discovery?.toolCalls ?? this.#unwatched).begin(toolCallId, at, { command: toolName !== undefined && isCommandTool(toolName), unwatched: true, place });
+    const { effect } = call;
+    const named = effect === undefined ? [] : await this.#sessionPaths(writtenFiles(effect));
+    const root = this.#discovery?.root ?? await this.#readerFolderNow() ?? resolve(this.#cwd);
+    const claiming = await this.#claimingCall(root, effect ?? UNKNOWN_EFFECT, call.cwd);
+    (this.#discovery?.toolCalls ?? this.#unwatched).begin(this.#callKey(toolCallId), at, { command: effect?.kind === "command", unwatched: true, paths: named });
+    this.#beginClaim(toolCallId, at, claiming, call.agentId);
+    if (await this.#registerWorked(root, [...(call.cwd === undefined ? [] : [call.cwd]), ...claiming.folders], claiming.named)) {
+      this.#claimElsewhere(root, toolCallId, at, claiming);
+    }
+  }
+
+  /**
+   * Registers the call with the repository's claims, as the agent that made it. One made before the session is known
+   * (answered while its evaluator opened) waits for `openWorkspace` to name it (`#claimEarlyCalls`): the claims are what
+   * attributes its writes.
+   */
+  #beginClaim(toolCallId: string, at: number, call: ClaimingCall, agentId: string | undefined): void {
+    if (this.#sessionId === undefined) {
+      this.#earlyCalls.set(toolCallId, { at, call, agentId, end: undefined });
+      return;
+    }
+    this.#callAgents.set(toolCallId, agentId);
+    this.#sharedClaims().begin(this.#agent(agentId), toolCallId, at, call);
+  }
+
+  /**
+   * Records the call `toolCallId`, begun in the repository's claims at `at` (`#beginClaim`), in the claims of each other
+   * repository whose checkout it reaches: that of a folder it runs in, a file it writes by name, or one an edit tool
+   * names. The reader of that checkout weighs those claims, not this session's. Asked once `#registerWorked` placed
+   * what the call reached, so each folder's checkout is the one it is now; a call that ended meanwhile is left out, and
+   * one made before the session was known is recorded as `openWorkspace` names it (`#claimEarlyCalls`).
+   */
+  #claimElsewhere(root: string, toolCallId: string, at: number, call: ClaimingCall): void {
+    const claimsOf = this.#claimsOfCheckout;
+    if (claimsOf === undefined || this.#sessionId === undefined || !this.#callAgents.has(toolCallId)) return;
+    const checkouts = new Set([
+      ...call.folders.map(folder => this.#checkoutOfFolder(root, folder)),
+      ...[...call.targets, ...call.named].flatMap(file => this.#owningCheckout(root, sessionPath(root, file)) ?? []),
+    ]);
+    const own = this.#sharedClaims();
+    const elsewhere = [...new Set([...checkouts].flatMap(checkout => claimsOf(checkout) ?? []))].filter(claims => claims !== own);
+    if (elsewhere.length === 0) return;
+    const agent = this.#agent(this.#callAgents.get(toolCallId));
+    for (const claims of elsewhere) {
+      claims.begin(agent, toolCallId, at, call);
+      this.#elsewhere.add(claims);
+    }
+    this.#elsewhereCalls.set(toolCallId, elsewhere);
+  }
+
+  /** Ends the call in the repository's claims, and each other it is recorded in, with `outcome`, as the agent that made it. */
+  #finishClaim(toolCallId: string, at: number, outcome: CallOutcome): void {
+    if (this.#sessionId === undefined) {
+      const early = this.#earlyCalls.get(toolCallId);
+      if (early !== undefined) early.end = { at, outcome };
+      return;
+    }
+    const agent = this.#agent(this.#callAgents.get(toolCallId));
+    this.#callAgents.delete(toolCallId);
+    for (const claims of [this.#sharedClaims(), ...this.#elsewhereCalls.get(toolCallId) ?? []]) claims.finish(agent, toolCallId, at, outcome);
+    this.#elsewhereCalls.delete(toolCallId);
+  }
+
+  /**
+   * The session's calls still running end at `at`, interrupted, in the repository's claims and each other they are
+   * recorded in, but those of `running` (`RepositoryClaims.interrupt`).
+   */
+  #interruptClaims(at: number, running: ReadonlySet<string> = new Set()): void {
+    if (this.#sessionId === undefined) return;
+    for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.interrupt(this.#sessionId, at, running);
+    for (const toolCallId of [...this.#elsewhereCalls.keys()]) if (!running.has(toolCallId)) this.#elsewhereCalls.delete(toolCallId);
+  }
+
+  /**
+   * Registers with the repository's claims each call made before the session was known, as `openWorkspace` names it,
+   * and with those of each other repository it reached from `root`, the reader's folder.
+   */
+  #claimEarlyCalls(root: string): void {
+    const early = [...this.#earlyCalls];
+    this.#earlyCalls.clear();
+    for (const [toolCallId, { at, call, agentId, end }] of early) {
+      this.#beginClaim(toolCallId, at, call, agentId);
+      this.#claimElsewhere(root, toolCallId, at, call);
+      if (end !== undefined) this.#finishClaim(toolCallId, end.at, end.outcome);
+    }
+  }
+
+  /** This session's agent `agentId`: a subagent, or with none the session's own. */
+  #agent(agentId: string | undefined): AgentRef {
+    return { sessionId: this.#sessionId!, ...(agentId === undefined ? {} : { agentId }) };
+  }
+
+  /**
+   * A subagent of the session began, working in `cwd`: its calls in that checkout outrank calls that reached in, and the
+   * session works there too.
+   */
+  async agentStarted(agentId: string, cwd: string | undefined): Promise<void> {
+    if (this.#sessionId === undefined) return;
+    const folder = cwd === undefined ? this.#discovery?.root : await realpath(cwd).catch(() => resolve(cwd));
+    if (folder === undefined) return;
+    this.#sharedClaims().home(this.#agent(agentId), folder);
+    if (this.#discovery !== undefined) await this.#registerWorked(this.#discovery.root, [folder], []);
+  }
+
+  /**
+   * Registers the checkouts a call works in (`checkouts`, docs/attribution-registry.md C2): that of each of `folders`,
+   * where it runs by the folder its hook names, or where a leading `cd`, `pushd` or `git -C` moves its command, and that
+   * of each of `files` (absolute) an edit tool names. A place outside every checkout registered is placed first
+   * (`placeReached`), so its look-up starts no Git the daemon waits on; a placement refused (its runtime is stopping)
+   * leaves the look-ups out, as they would ask Git on the daemon's thread, and answers false. Only a checkout that may
+   * run rules is registered (`workingCheckout`), and asking records a started clone's worktree (`recordStartedWorktree`).
+   */
+  async #registerWorked(root: string, folders: readonly string[], files: readonly string[]): Promise<boolean> {
+    const auditor = this.#auditor;
+    if (auditor.workingCheckout === undefined || folders.length + files.length === 0) return true;
+    const real = await Promise.all(folders.map(folder => realpath(folder).catch(() => resolve(folder))));
+    // A folder is looked up as a file in it would be: a checkout's top folder is its own, not its parent's.
+    const asked = [...new Set([...real.map(folder => join(folder, CALL_FOLDER_PROBE)), ...files])];
+    const registered = [...this.#checkouts.registered()];
+    const reached = asked.filter(path => !registered.some(checkout => withinFolder(checkout, path)));
+    const place = this.#placeReached;
+    if (place !== undefined) {
+      const placed = await Promise.allSettled(reached.map(async path => await place(await existingFolderAbove(path))));
+      if (placed.some(result => result.status === "rejected")) return false;
+    }
+    // A folder looked up while plain may be a checkout's by now (`git worktree add` since): its answer is asked again.
+    auditor.refreshOwners?.(reached);
+    const before = this.#checkouts.registered().size;
+    for (const path of asked) {
+      const checkout = auditor.workingCheckout(sessionPath(root, path));
+      if (checkout !== undefined) this.#checkouts.register(checkout);
+    }
+    // A checkout new to the session is one of its walk's from now: the call that reached it ran there, so no walk of
+    // the session folder answers that call for it before the first read of it takes the call's writes as its own.
+    const discovery = this.#discovery;
+    const added = this.#checkouts.registered().size > before;
+    if (added && discovery !== undefined && !this.#abandoned(discovery)) this.#syncWorktrees(discovery);
+    return true;
+  }
+
+  /**
+   * The agents of the session (undefined for its own) whose changes the latest audits of `paths` (session-relative)
+   * came from: the agent whose call's result checked an edit, or that the repository's claims gave a walk's change to.
+   * Empty where none of the paths has one, as for an audit not of an agent's change.
+   */
+  agentsOf(paths: readonly string[]): readonly (string | undefined)[] {
+    const agents = paths.flatMap(path => this.#agentsOfPath.get(this.#folderPaths.toReader(path)) ?? []).filter(agent => agent.sessionId === this.#sessionId);
+    return [...new Set(agents.map(agent => agent.agentId))];
+  }
+
+  /**
+   * The other sessions an audit this session's evaluator ran in `paths` (session-relative) steers: each that took a
+   * tie's change as its own (`#adoptHanded`), steered at its own revision through its own runtime, and each claimant no
+   * reader held as the change was handed (`steerTied`).
+   */
+  tiedWith(paths: readonly string[]): readonly string[] {
+    const sessions = paths.flatMap(path => this.#agentsOfPath.get(this.#folderPaths.toReader(path)) ?? []).map(agent => agent.sessionId);
+    return [...new Set(sessions)].filter(session => session !== this.#sessionId);
+  }
+
+  /**
+   * Hands `sessionId`, which an audit this session's evaluator ran claims too (`tiedWith`), the steer that audit found:
+   * `metadata` names this session's revision and paths, which the other session takes at its own (`#takeTiedSteer`).
+   * Nothing where it took a newer change of those paths since. For a session no reader holds (suspended, ended, or
+   * still opening): the steer's files (absolute) and that session's agents the audit spoke for, which its runtime may
+   * keep for it (undefined where an open session was handed it).
+   */
+  async steerTied(sessionId: string, content: string, metadata: SteerMetadata): Promise<UnheldClaimant | undefined> {
+    const from = this.#sessionId;
+    const root = this.#discovery?.root;
+    if (from === undefined || root === undefined) return undefined;
+    const named = metadata.scope.map(path => this.#folderPaths.toReader(path));
+    const scope = named.map(path => resolve(root, path));
+    const tied = this.#readers.session(sessionId);
+    if (tied !== undefined) {
+      await tied.#takeTiedSteer(from, scope, content, metadata);
+      return undefined;
+    }
+    const agents = named.flatMap(path => this.#agentsOfPath.get(path) ?? []).filter(agent => agent.sessionId === sessionId);
+    return { files: scope, agents: [...new Set(agents.map(agent => agent.agentId))] };
+  }
+
+  /**
+   * A steer the evaluator of `from` found for a tie this session took as its own (`#adoptHanded`): steered at the revision
+   * the session took each of `scope` (absolute) at, with its paths as the session names them, while every one is still
+   * the change that audit checked.
+   */
+  async #takeTiedSteer(from: string, scope: readonly string[], content: string, metadata: SteerMetadata): Promise<void> {
+    const root = this.#discovery?.root;
+    if (root === undefined || this.#onTiedSteer === undefined) return;
+    const paths = scope.map(path => sessionPath(root, path));
+    const taken = paths.map(path => this.#adopted.get(path));
+    if (taken.some(adopted => adopted === undefined || adopted.session !== from || adopted.revision !== metadata.revision)) return;
+    const revision = Math.max(...taken.map(adopted => adopted!.own));
+    await this.#onTiedSteer(content, { ...metadata, revision, scope: paths.map(path => this.#folderPaths.toSession(path)) });
+  }
+
+  /**
+   * Asks for a whole walk of the session folder and a walk of the other worktrees, as a turn's end does, and resolves
+   * once both are taken; no call ends: a subagent's stop waits for what its last calls wrote this way.
+   */
+  async awaitWalks(): Promise<void> {
+    const discovery = this.#requireDiscovery();
+    await this.#awaitDiscovery(discovery, "turn", "turn");
+    await this.settleWorktreeWalk();
+  }
+
+  /**
+   * Reads the commits of each stash the command `effect` applies (`stashesApplied`), run from `folder`, before the
+   * command drops the entry: `#restoredFromBranches` takes what a file then holds from one for the stash's. A stash Git
+   * cannot name is left out, and its files stay the session's.
+   */
+  async #noteAppliedStashes(discovery: SourceDiscovery, effect: Extract<CallEffect, { kind: "command" }>, folder: string): Promise<void> {
+    for (const { ref, folder: at } of stashesApplied(effect.command, effect.shell, folder)) {
+      const commits = await discovery.git.run(signal => gitStashCommits(at, ref, { signal })).catch(() => []);
+      for (const commit of commits) if (!this.#appliedStashes.includes(commit)) this.#appliedStashes.push(commit);
+    }
+    this.#appliedStashes.splice(0, Math.max(0, this.#appliedStashes.length - MAX_APPLIED_STASHES));
+  }
+
+  /**
+   * What a call may write, for the repository's claims (`RepositoryClaims`). A command runs where its hook says, or
+   * where a leading `cd` moves it (`commandReach`); one whose hook names no folder and that moves nowhere runs in its
+   * agent's home, so it names no folder. Paths outside `root` are read through links (`/tmp` is `/private/tmp` on
+   * macOS), as a walk names the changes they are matched with.
+   */
+  async #claimingCall(root: string, effect: CallEffect, cwd: string | undefined): Promise<ClaimingCall> {
+    const folder = cwd === undefined ? undefined : await realpath(cwd).catch(() => resolve(cwd));
+    const none = { named: [], targets: [], folders: [] };
+    switch (effect.kind) {
+      case "edit":
+        return { ...none, kind: "edit", named: await throughLinks(root, effect.files.map(file => resolve(root, file))) };
+      case "command": {
+        // A command whose hook names no folder runs where the session does, not at the top of its checkout.
+        const start = folder ?? this.#folder ?? root;
+        const reach = commandReach(effect.command, effect.shell, start);
+        const moved = folder !== undefined || reach.folders.some(at => at !== start);
+        const [targets, folders] = await Promise.all([throughLinks(root, reach.targets), moved ? throughLinks(root, reach.folders) : []]);
+        return { ...none, kind: "command", targets, folders };
+      }
+      case "other":
+        return { ...none, kind: "other", folders: folder === undefined ? [] : [folder] };
+      default:
+        return { ...none, kind: effect.kind };
+    }
+  }
+
+  /**
+   * The checkout (absolute root) holding `folder` (absolute), as the session's auditor names it now: the folder itself
+   * where no checkout owns it. A folder is looked up as a file in it would be, as a change's checkout is: a checkout's
+   * top folder is its own, not its parent's.
+   */
+  #checkoutOfFolder(root: string, folder: string): string {
+    return this.#owningCheckout(root, sessionPath(root, join(folder, CALL_FOLDER_PROBE))) ?? folder;
   }
 
   /** Where a tool call starts or ends on the filesystem's clock: when its event happened, or now (`eventTime`). */
@@ -2813,35 +3435,39 @@ export class CodeRuleBridge {
    * none where the session's folder cannot be resolved.
    */
   async #sessionPaths(configuredPaths: readonly string[]): Promise<string[]> {
-    const root = await realpath(this.#cwd).catch(() => undefined);
-    return root === undefined ? [] : configuredPaths.flatMap(path => sessionRelativePath(root, path) ?? []);
-  }
-
-  /**
-   * The folder a call runs in (its host's `cwd`), relative to the session folder as a walk names paths, through any link
-   * as the walks resolve the worktrees; undefined where the host did not say.
-   */
-  async #callFolder(cwd: string | undefined): Promise<string | undefined> {
-    if (cwd === undefined) return undefined;
-    const root = this.#discovery?.root ?? await realpath(this.#cwd).catch(() => resolve(this.#cwd));
-    return sessionPath(root, await realpath(cwd).catch(() => resolve(cwd)));
+    const root = await this.#readerFolderNow();
+    if (root === undefined) return [];
+    return (await throughLinks(root, configuredPaths)).flatMap(path => sessionRelativePath(root, path) ?? []);
   }
 
   /** Ends the window `unwatchedCall` opened for the call, at its result. */
   async unwatchedResult(toolCallId: string): Promise<void> {
-    (this.#discovery?.toolCalls ?? this.#unwatched).finish(toolCallId, await this.#toolCallClock());
+    const at = await this.#toolCallClock();
+    if ((this.#discovery?.toolCalls ?? this.#unwatched).finish(this.#callKey(toolCallId), at)) this.#callsEndedAt = at;
+    // No result checked what it wrote while the evaluator opened: it names no write (`#checkWhenOpen` checks it later).
+    this.#finishClaim(toolCallId, at, "interrupted");
+  }
+
+  /** `toolCallId` as the reader's windows name it: the session's calls apart from the other sessions reading the folder. */
+  #callKey(toolCallId: string): string {
+    return `${this.#callPrefix}${toolCallId}`;
   }
 
   /**
    * A failed command may still have written files, so command results reconcile regardless of `failed`. With
    * `rewindable` the call's own captures are kept for `rewind` until `release`. `reported` is what the tool's result
-   * says the file it wrote held before (`ReportedPreimage`): the edit is read against that where the call's own capture
-   * already holds the write, as it does when the call reached Rerail only after the tool ran. Such an edit is never
-   * rolled back (`RewindableEdit`), so a rewind of it leaves the file as it is.
+   * says the files it wrote held before (`ReportedPreimage`): each file's edit is read against the entry for it where
+   * the call's own capture already holds the write, as it does when the call reached Rerail only after the tool ran.
+   * Such an edit is never rolled back (`RewindableEdit`), so a rewind of it leaves the file as it is.
    */
   async finish(toolCallId: string, failed = false, options: FinishOptions = {}): Promise<readonly CodeRuleResponse[]> {
     const discovery = this.#requireDiscovery();
-    discovery.toolCalls.finish(toolCallId, await this.#toolCallClock());
+    const at = await this.#toolCallClock();
+    // A command left running in the background goes on after its result: it ends at `backgroundEnded`.
+    if (!this.#background.has(toolCallId)) {
+      if (discovery.toolCalls.finish(this.#callKey(toolCallId), at)) this.#callsEndedAt = at;
+      this.#finishClaim(toolCallId, at, options.interrupted === true ? "interrupted" : failed ? "failed" : "ok");
+    }
     if (this.#commands.delete(toolCallId)) {
       const responses = await this.#reconcile(discovery);
       await this.#noteIgnoreRules([]);
@@ -2854,20 +3480,38 @@ export class CodeRuleBridge {
   async #finishEdit(discovery: SourceDiscovery, toolCallId: string, failed: boolean, options: FinishOptions): Promise<readonly CodeRuleResponse[]> {
     this.#assertDiscovery(discovery);
     const pending = this.#pending.get(toolCallId);
-    this.#pending.delete(toolCallId);
-    if (pending === undefined || failed) return [];
-    this.refreshCodeRules();
-    this.#auditor.refreshOwners?.(pending.paths);
-    this.#reportIgnoredEdits(discovery.root, pending.paths);
-    await this.#noteIgnoreRules(pending.paths);
-    const { edits, uncaptured, notFromCapture } = await this.#readEdits(discovery, pending, options.reported);
+    if (pending === undefined || failed) {
+      this.#pending.delete(toolCallId);
+      return [];
+    }
+    const { edits, uncaptured, notFromCapture } = await this.#handFinished(discovery, pending, options.reported)
+      .finally(() => this.#pending.delete(toolCallId));
     if (edits.length === 0) return [];
     // Kept before the audit starts, so a steer its evaluation publishes finds it.
     if (options.rewindable === true) {
       const after = new Map([...pending.preimages.keys()].map(path => [path, this.#observedSource(path)?.digest]));
       this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
     }
-    return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured)];
+    const writer = [this.#agent(pending.agentId)];
+    return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer })];
+  }
+
+  /**
+   * Reads a finished call's edits (`#readEdits`) and marks them handed while the call is still pending, so its files
+   * stay out of every walk until then (`#toolChanges`): a walk that read them in between would find the call ended,
+   * take the edit for a change no result checked, and have it audited a second time.
+   */
+  async #handFinished(discovery: SourceDiscovery, pending: PendingEdit, reported: readonly ReportedPreimage[] | undefined) {
+    this.refreshCodeRules();
+    this.#auditor.refreshOwners?.(pending.paths);
+    this.#reportIgnoredEdits(discovery.root, pending.paths);
+    await this.#noteIgnoreRules(pending.paths);
+    const read = await this.#readEdits(discovery, pending, reported);
+    const writer = [this.#agent(pending.agentId)];
+    for (const edit of read.edits) this.#agentsOfPath.set(edit.path, writer);
+    // Checked here, by its own result: no reader hands the change again, whichever reads its file.
+    this.#markHanded(discovery.root, read.edits);
+    return read;
   }
 
   /** Ends the window in which `rewind` may roll the call's edit back. */
@@ -2884,14 +3528,14 @@ export class CodeRuleBridge {
    */
   async finishUnanswered(toolCallIds: readonly string[]): Promise<void> {
     for (const toolCallId of toolCallIds) this.#commands.delete(toolCallId);
-    for (const toolCallId of toolCallIds) await this.finish(toolCallId);
+    for (const toolCallId of toolCallIds) await this.finish(toolCallId, false, { interrupted: true });
   }
 
   /** Whether a steer at `revision` over `scope` is the check of the call's finished edit, from `finish` until `release`. */
   checks(toolCallId: string, revision: number, scope: readonly string[]): boolean {
     const rewindable = this.#rewindable.get(toolCallId);
     return rewindable !== undefined && rewindable.revision === revision
-      && scope.length > 0 && scope.every(path => rewindable.preimages.has(path));
+      && scope.length > 0 && scope.every(path => rewindable.preimages.has(this.#folderPaths.toReader(path)));
   }
 
   /**
@@ -2900,7 +3544,7 @@ export class CodeRuleBridge {
    * no file there.
    */
   observedDigest(path: string): string | undefined {
-    return this.#observedSource(path)?.digest;
+    return this.#observedSource(this.#folderPaths.toReader(path))?.digest;
   }
 
   /**
@@ -2914,7 +3558,7 @@ export class CodeRuleBridge {
    * audit failing is logged, never a reason to lose what was rolled back. Undefined when nothing was rolled back.
    */
   async rewind(toolCallId: string, revision: number, scope: readonly string[]): Promise<RewoundEdit | undefined> {
-    const rewindable = this.#takeRewindable(toolCallId, revision, scope);
+    const rewindable = this.#takeRewindable(toolCallId, revision, scope.map(path => this.#folderPaths.toReader(path)));
     if (rewindable === undefined) return undefined;
     const discovery = this.#discovery;
     if (discovery === undefined || discovery.cancelled) return undefined;
@@ -2939,15 +3583,15 @@ export class CodeRuleBridge {
 
   async #rollBack(discovery: SourceDiscovery, toolCallId: string, { preimages, after }: RewindableEdit): Promise<RewoundEdit | undefined> {
     if (this.#abandoned(discovery) || this.#shared(toolCallId, preimages.keys())) return undefined;
-    const root = await realpath(this.#cwd);
+    const root = discovery.root;
     const targets = await this.#rollbackTargets(root, preimages, after);
     const written = targets === undefined ? undefined : await this.#writeRollback(toolCallId, targets);
     if (written === undefined) return undefined;
     await this.#auditRollback(discovery, toolCallId, root, written);
     return {
       revision: this.#revision,
-      restored: written.filter(target => target.preimage.text !== undefined).map(target => target.location.path),
-      deleted: written.filter(target => target.preimage.text === undefined).map(target => target.location.path),
+      restored: written.filter(target => target.preimage.text !== undefined).map(target => this.#folderPaths.toSession(target.location.path)),
+      deleted: written.filter(target => target.preimage.text === undefined).map(target => this.#folderPaths.toSession(target.location.path)),
     };
   }
 
@@ -3014,7 +3658,9 @@ export class CodeRuleBridge {
   async #auditRollback(discovery: SourceDiscovery, toolCallId: string, root: string, written: readonly RollbackTarget[]): Promise<void> {
     try {
       const edits = await this.#rolledBackEdits(discovery, root, written);
-      // Every rolled-back file has its preimage (the edit's text), so nothing is left to recover.
+      // Every rolled-back file has its preimage (the edit's text), so nothing is left to recover. Rerail's own write: no
+      // reader hands it as a change.
+      this.#markHanded(discovery.root, edits);
       if (edits.length > 0) await this.#auditEdits(discovery, edits, ["edit", "function"], new Map(), "log");
     } catch (error) {
       process.stderr.write(`rerail: could not audit the rollback of tool call ${toolCallId}: ${errorMessage(error)}\n`);
@@ -3092,13 +3738,31 @@ export class CodeRuleBridge {
    */
   async checkpoint(checkpoint: Extract<CodeRuleCheckpoint, "turn" | "final">): Promise<CodeRuleResponse> {
     const discovery = this.#requireDiscovery();
-    discovery.toolCalls.finishAll(await this.#toolCallClock());
+    const at = await this.#toolCallClock();
+    if (discovery.toolCalls.finishAll(at, this.#callPrefix, new Set([...this.#background].map(id => this.#callKey(id))))) this.#callsEndedAt = at;
+    // A call still open at the turn's end was interrupted: its result never checked it, so it names no write.
+    this.#interruptClaims(at, this.#background);
     await this.#awaitDiscovery(discovery, checkpoint, checkpoint);
     await this.#noteIgnoreRules([]);
     // Once the edits queued so far reached the auditor, runs waiting for their checkout to go quiet start now.
     void this.#queue.then(() => this.#auditor.turnEnded?.());
     this.#assertDiscovery(discovery);
     return this.#discoveryResponse(discovery, checkpoint);
+  }
+
+  /**
+   * A command the session left running in the background ended, or with no `toolCallId` every one it left running did:
+   * from now on its writes are no longer the session's own.
+   */
+  async backgroundEnded(toolCallId?: string): Promise<void> {
+    const discovery = this.#discovery;
+    if (discovery === undefined) return;
+    const at = await this.#toolCallClock();
+    for (const id of toolCallId === undefined ? [...this.#background] : this.#background.has(toolCallId) ? [toolCallId] : []) {
+      this.#background.delete(id);
+      if (discovery.toolCalls.finish(this.#callKey(id), at)) this.#callsEndedAt = at;
+      this.#finishClaim(id, at, "ok");
+    }
   }
 
   async #reconcile(discovery: SourceDiscovery): Promise<readonly CodeRuleResponse[]> {
@@ -3168,33 +3832,35 @@ export class CodeRuleBridge {
 
   async close(options?: AuditorCloseOptions): Promise<void> {
     const discovery = this.#discovery;
-    if (discovery === undefined || discovery.cancelled) return;
-    // Cancel before reporting and before joining the operation queue: neither the report nor a blocked filesystem read
-    // may keep the walk going.
-    discovery.cancelled = true;
-    // A walk a boundary already gave up on is abandoned here: what it had not reached is never checked. No boundary waits
-    // for the worktree walk, so one still due is always such a walk.
-    if (sessionWalkAbandoned(discovery) || worktreeWalkAbandoned(discovery)) this.#reportDiscoveryPending("close");
-    // No walk of the other worktrees reads through this session, or reaches it, any more.
-    const unwatched = discovery.worktrees.watch?.close();
-    discovery.notices.close();
+    const reader = this.#reader;
+    if (discovery === undefined || reader === undefined || discovery.cancelled || this.#closing === discovery) return;
+    this.#closing = discovery;
+    let unwatched: Promise<void> | undefined;
+    if (reader.members.length === 1) {
+      // The last session reading the folder: no session joins it from now on, and it stops. Cancelled before reporting
+      // and before joining the operation queue: neither the report nor a blocked filesystem read may keep the walk going.
+      this.#readers.drop(reader);
+      discovery.cancelled = true;
+      // A walk a boundary already gave up on is abandoned here: what it had not reached is never checked. No boundary
+      // waits for the worktree walk, so one still due is always such a walk.
+      if (sessionWalkAbandoned(discovery) || worktreeWalkAbandoned(discovery)) this.#reportDiscoveryPending("close");
+      // No walk of the other worktrees reads through this session, or reaches it, any more.
+      unwatched = discovery.worktrees.watch?.close();
+      discovery.notices.close();
+    }
     await this.#enqueue(async () => {
       if (this.#discovery !== discovery) return;
-      this.#shareOwnObservations(discovery);
+      if (discovery.cancelled) this.#shareOwnObservations(discovery);
+      const at = await this.#toolCallClock();
+      if (this.#sessionId !== undefined) {
+        this.#interruptClaims(at);
+        for (const claims of [this.#sharedClaims(), ...this.#elsewhere]) claims.release(this.#sessionId, at);
+        this.#elsewhere.clear();
+      }
+      const left = this.#leaveReader(at);
       this.#sessionId = undefined;
-      this.#pending.clear();
-      this.#rewindable.clear();
-      this.#commands.clear();
-      this.#observed.clear();
-      this.#worktreeView.clear();
-      this.#texts.clear();
-      this.#resumedHeld.clear();
-      this.#textBytes = 0;
-      this.#firstSightBytes = 0;
-      this.#discovery = undefined;
-      // The walk itself is never waited for, but every Git it or the ignore rules started is: on Windows one still running
-      // would keep the checkout from being removed or renamed once the session has ended.
-      await discovery.git.stop();
+      this.#forgetSession();
+      await left;
       await unwatched;
       await this.#auditor.close(options);
     });
@@ -3208,12 +3874,12 @@ export class CodeRuleBridge {
    * the files of all the repository's worktrees.
    */
   #shareOwnObservations(discovery: SourceDiscovery): void {
-    const shared = this.#observations?.get(this.#cwd);
+    const shared = this.#observations?.get(discovery.root);
     if (shared === undefined) return;
     // On the event loop, which every session's hooks wait on: no copy of the whole map before the filter.
     const own = new Map<string, ObservedSource>();
     for (const [path, source] of shared) if (inSessionFolder(discovery.worktrees.roots, path)) own.set(path, source);
-    this.#observations?.set(this.#cwd, own);
+    this.#observations?.set(discovery.root, own);
   }
 
   /**
@@ -3224,7 +3890,7 @@ export class CodeRuleBridge {
    * state and never checked.
    */
   async #capturePreimages(discovery: SourceDiscovery, paths: readonly string[]): Promise<ReadonlyMap<string, Preimage>> {
-    const root = await realpath(this.#cwd);
+    const root = discovery.root;
     const preimages = new Map<string, Preimage>();
     for (const configuredPath of [...paths].sort(compareDeterministicStrings)) {
       const source = await this.#readSource(root, configuredPath);
@@ -3250,19 +3916,19 @@ export class CodeRuleBridge {
 
   /**
    * The tool call's edits, each read against its preimage (`editPreimage`): the call's own, or the one its result
-   * reports. And the digest each secret-like source had before it, of which its start kept no copy, and the sources
-   * whose edit was read against anything but the call's own capture.
+   * reports for its file. And the digest each secret-like source had before it, of which its start kept no copy, and
+   * the sources whose edit was read against anything but the call's own capture.
    */
   async #readEdits(
     discovery: SourceDiscovery,
     pending: PendingEdit,
-    reported: ReportedPreimage | undefined,
+    reported: readonly ReportedPreimage[] | undefined,
   ): Promise<{ edits: CodeRuleEdit[]; uncaptured: Map<string, string>; notFromCapture: Set<string> }> {
-    const root = await realpath(this.#cwd);
+    const root = discovery.root;
     const edits: CodeRuleEdit[] = [];
     const uncaptured = new Map<string, string>();
     const preimages: EditPreimages = {
-      captured: pending.preimages, textEdits: pending.textEdits, reported: this.#locatedReport(root, reported), notFromCapture: new Set<string>(),
+      captured: pending.preimages, textEdits: pending.textEdits, reported: this.#locatedReports(root, reported ?? []), notFromCapture: new Set<string>(),
     };
     for (const configuredPath of [...pending.paths].sort(compareDeterministicStrings)) {
       const edit = await this.#readToolEdit(discovery, root, configuredPath, preimages, uncaptured);
@@ -3271,10 +3937,12 @@ export class CodeRuleBridge {
     return { edits, uncaptured, notFromCapture: preimages.notFromCapture };
   }
 
-  /** `reported` with its path as the session names its sources; undefined when it names none the auditor takes. */
-  #locatedReport(root: string, reported: ReportedPreimage | undefined): ReportedPreimage | undefined {
-    const path = reported === undefined ? undefined : this.#sourceLocation(root, reported.path)?.path;
-    return reported === undefined || path === undefined ? undefined : { ...reported, path };
+  /** Each of `reported` with its path as the session names its sources; one naming none the auditor takes is dropped. */
+  #locatedReports(root: string, reported: readonly ReportedPreimage[]): ReportedPreimage[] {
+    return reported.flatMap(entry => {
+      const path = this.#sourceLocation(root, entry.path)?.path;
+      return path === undefined ? [] : [{ ...entry, path }];
+    });
   }
 
   /**
@@ -3306,16 +3974,28 @@ export class CodeRuleBridge {
     return edit;
   }
 
-  /** Queues a pass for `checkpoint` and resolves once the walk is idle, i.e. every pass requested so far has run. */
-  #requestDiscovery(discovery: SourceDiscovery, checkpoint: DiscoveryCheckpoint): Promise<void> {
+  /**
+   * Queues a pass of the reader `discovery` for `checkpoint`, of the whole folder with `whole`, and resolves once the
+   * reader is idle, i.e. every pass requested so far has run. A pass runs through the session reading the folder then
+   * (`#runDiscovery`), whichever session asked: asks that come while one is running are the next pass's, together.
+   */
+  #requestDiscovery(discovery: SourceDiscovery, checkpoint: DiscoveryCheckpoint, whole = false): Promise<void> {
     if (discovery.cancelled) return Promise.resolve();
     discovery.requested = strongerCheckpoint(checkpoint, discovery.requested);
+    if (whole) discovery.wholeAsked = true;
     // The traversal never occupies #queue. Only completed snapshots join ordered tool revisions.
     discovery.idle ??= this.#runDiscovery(discovery);
     return discovery.idle;
   }
 
-  /** A requested walk, waited for at most `#discoveryWaitMs`; a walk that outlasts it is reported pending at `boundary`. */
+  /**
+   * Requested walks, waited for at most `#discoveryWaitMs`; one that outlasts it is reported pending at `boundary`. The
+   * reader of the session folder walks, and so does the reader of each other checkout the session works in where
+   * another session's reader reads it (`#otherReaders`): a call that ran there is checked at its result, at the
+   * session's own boundary. A turn's or a final checkpoint's walk is of the whole folder, but where a whole read begun
+   * since the session's last call ended answers it (`#wholeReadSince`): the boundaries of sessions that come together
+   * ask one read.
+   */
   async #awaitDiscovery(
     discovery: SourceDiscovery,
     checkpoint: DiscoveryCheckpoint,
@@ -3323,8 +4003,11 @@ export class CodeRuleBridge {
   ): Promise<void> {
     const budget = Promise.withResolvers<boolean>();
     const timer = waitTimer(this.#discoveryWaitMs, () => budget.resolve(false));
+    const asked = (reader: SourceDiscovery): Promise<void> =>
+      this.#requestDiscovery(reader, checkpoint, checkpoint !== "edit" && !this.#wholeReadSince(reader));
     try {
-      const walked = await Promise.race([this.#requestDiscovery(discovery, checkpoint).then(() => true), budget.promise]);
+      const walks = Promise.all([discovery, ...this.#otherReaders(discovery)].map(asked));
+      const walked = await Promise.race([walks.then(() => true), budget.promise]);
       if (!walked && !discovery.cancelled) {
         discovery.pendingReported = true;
         this.#reportDiscoveryPending(boundary);
@@ -3332,6 +4015,33 @@ export class CodeRuleBridge {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** Whether a whole read of `reader`'s folder, running or done, began after the session's last call ended. */
+  #wholeReadSince(reader: SourceDiscovery): boolean {
+    return reader.wholeStarting || (reader.wholeFrom !== undefined && reader.wholeFrom > this.#callsEndedAt);
+  }
+
+  /**
+   * The readers of the other checkouts the session works in (`checkouts`) that another session's reader reads: their
+   * walks of the other worktrees leave those checkouts to them (`#syncWorktrees`).
+   */
+  #otherReaders(discovery: SourceDiscovery): SourceDiscovery[] {
+    const others: SourceDiscovery[] = [];
+    for (const checkout of this.#checkouts.registered()) {
+      const reader = this.#readers.at(checkout)?.state;
+      if (reader !== undefined && reader !== discovery && !reader.cancelled) others.push(reader);
+    }
+    return others;
+  }
+
+  /**
+   * Has the pass after the one running read the folder whole: the session it ran through left, and what it took of the
+   * notices is gone with it.
+   */
+  #askWhole(discovery: SourceDiscovery): void {
+    discovery.requested = strongerCheckpoint("edit", discovery.requested);
+    discovery.wholeAsked = true;
   }
 
   /** Recording a boundary that answered before its shell-write check is best-effort: it never fails the boundary. */
@@ -3358,10 +4068,15 @@ export class CodeRuleBridge {
     const untold = new Map<string, DiscoveryGap>();
     for (const gap of gaps) {
       if (untold.size === MAX_TOLD_AT_ONCE) break;
-      const told = gap.unrecorded === true ? undefined : this.#untold(toldGap(boundary, gap), untold);
+      const told = gap.unrecorded === true ? undefined : this.#untold(toldGap(boundary, this.#namedGap(gap)), untold);
       if (told !== undefined) untold.set(told.key, told);
     }
     return untold;
+  }
+
+  /** `gap` with its place as the session names it. */
+  #namedGap(gap: WalkGap): WalkGap {
+    return gap.path === undefined || this.#folderPaths.same ? gap : { ...gap, path: this.#folderPaths.toSession(gap.path) };
   }
 
   /**
@@ -3408,7 +4123,7 @@ export class CodeRuleBridge {
       process.stderr.write(`rerail: cannot read Git's ignore rule files: ${errorMessage(error)}\n`);
       return;
     }
-    for (const change of changes) reportBestEffort(() => report(change));
+    for (const change of changes) reportBestEffort(() => report({ ...change, path: this.#folderPaths.toSession(change.path) }));
   }
 
   /** Takes what the ignore files among a tool edit's `paths` hold before it runs as their baseline; best-effort. */
@@ -3457,29 +4172,44 @@ export class CodeRuleBridge {
     }
   }
 
-  /** A tool edit's `configuredPath` when no rule checked it because Git ignores it; undefined when it was checked, or no rule reads it. */
+  /**
+   * A tool edit's `configuredPath` when no rule checked it because Git ignores it, named as the session names its files;
+   * undefined when it was checked, or no rule reads it.
+   */
   #ignoredEditOf(root: string, configuredPath: string): IgnoredEdit | undefined {
     const path = sessionRelativePath(root, configuredPath);
     const match = path === undefined ? undefined : this.#auditor.ignoredEdit?.(path);
     if (path === undefined || match === undefined) return undefined;
     const source = match.source ?? undefined;
-    return { path, line: match.line, pattern: match.pattern, ...(source === undefined ? {} : { source: shownIgnoreFile(root, source) }) };
+    const folder = resolve(root, this.#folderPaths.toReader("."));
+    return { path: this.#folderPaths.toSession(path), line: match.line, pattern: match.pattern, ...(source === undefined ? {} : { source: shownIgnoreFile(folder, source) }) };
   }
 
+  /** Runs the passes asked for, each through the session reading the folder as it begins (`#readingOf`). */
   async #runDiscovery(discovery: SourceDiscovery): Promise<void> {
     try {
-      while (!discovery.cancelled && discovery.requested !== undefined) {
+      for (let reading = this.#readingOf(discovery); reading !== undefined && !discovery.cancelled && discovery.requested !== undefined; reading = this.#readingOf(discovery)) {
         try {
-          await this.#discoveryPass(discovery);
+          await reading.#discoveryPass(discovery);
         } catch (error) {
-          await this.#recordDiscoveryError(discovery, error);
+          await reading.#recordDiscoveryError(discovery, error);
         }
       }
     } finally {
       discovery.idle = undefined;
       discovery.pendingReported = false;
-      this.#scheduleWorktreeWalk(discovery);
+      const reading = this.#readingOf(discovery);
+      if (reading !== undefined) reading.#scheduleWorktreeWalk(discovery);
     }
+  }
+
+  /**
+   * The session the reader `discovery` reads through: the first of those sharing it still open, whose auditor names the
+   * files a walk reads. Undefined once every one left.
+   */
+  #readingOf(discovery: SourceDiscovery): CodeRuleBridge | undefined {
+    const reader = this.#readers.at(discovery.root);
+    return reader?.state === discovery ? reader.members[0] : undefined;
   }
 
   async #recordDiscoveryError(discovery: SourceDiscovery, error: unknown): Promise<void> {
@@ -3508,14 +4238,25 @@ export class CodeRuleBridge {
   }
 
   /**
-   * The repository's other worktrees as they are now, each relative to the session folder in `WorktreeDiscovery.roots`. One
-   * first seen now is a baseline but for what changed since the session opened, which Git's verdicts judge. One gone took
-   * its files with it, and none of them is an edit. `registry`: the list the walk's learn step gave as stored, in the same
-   * synchronous run (`worktreeRoots`); `listedInTurns`: the list `worktreeRootsInTurns` gave for it, when it was asked.
+   * The other checkouts the sessions reading the folder work in as they are now (`checkouts`), each relative to the
+   * folder in `WorktreeDiscovery.roots`: each registered one but the checkout the folder is in (a checkout around that
+   * one, such as the main checkout around a worktree kept inside it, is another), and but one another session's reader
+   * reads (`CheckoutReaders.reads`), while its top folder stands and it may run rules (`workingCheckout`). One first seen
+   * now is a baseline but for what changed since the session opened, which Git's verdicts judge. One gone took its files
+   * with it, and none of them is an edit.
    */
-  #syncWorktrees(discovery: SourceDiscovery, registry?: WorktreeRegistry, listedInTurns?: readonly string[]): readonly string[] {
-    const worktrees = (listedInTurns ?? this.#auditor.worktreeRoots?.(registry) ?? []).filter(worktree => worktree !== discovery.root);
-    const current = new Set(worktrees.map(worktree => sessionPath(discovery.root, worktree)));
+  #syncWorktrees(discovery: SourceDiscovery): readonly string[] {
+    const { root } = discovery;
+    const registered = new Set((this.#readers.at(root)?.members ?? [this]).flatMap(member => [...member.#checkouts.registered()]));
+    // Asked only once some checkout is registered: a walk of a session that works nowhere else asks nothing.
+    let own: { readonly root: string | undefined } | undefined;
+    const worktrees: string[] = [];
+    for (const checkout of registered) {
+      own ??= { root: this.#owningCheckout(root, "") };
+      if (checkout === root || checkout === own.root || this.#readers.reads(checkout) || !existsSync(checkout)) continue;
+      if (this.#auditor.workingCheckout?.(sessionPath(root, join(checkout, CALL_FOLDER_PROBE))) === checkout) worktrees.push(checkout);
+    }
+    const current = new Set(worktrees.map(worktree => sessionPath(root, worktree)));
     const { roots, fresh, listed } = discovery.worktrees;
     for (const worktree of current) {
       if (roots.has(worktree)) continue;
@@ -3529,11 +4270,11 @@ export class CodeRuleBridge {
   }
 
   /**
-   * Lets go of the worktrees Git no longer lists, and of the checkouts inside them: their files, their marks, and the
-   * `HEAD` and unmerged entries the walks kept of them. The session folder's walk reads every kept `HEAD` outside the
-   * worktrees (`#readCheckouts`), and one whose checkout is gone asks Git, one Git start at a time, inside the walk a
-   * shell command's result waits for. A walk that began before takes nothing it read of one, even when Git lists a
-   * worktree at its path again by then (`walkHeld`).
+   * Lets go of the checkouts the session no longer walks (gone, or no longer running rules), and of the checkouts inside
+   * them: their files, their marks, and the `HEAD` and unmerged entries the walks kept of them. The session folder's
+   * walk reads every kept `HEAD` outside the worktrees (`#readCheckouts`), and one whose checkout is gone asks Git, one
+   * Git start at a time, inside the walk a shell command's result waits for. A walk that began before takes nothing it
+   * read of one, even when a checkout stands at its path again by then (`walkHeld`).
    */
   #forgetWorktrees(discovery: SourceDiscovery, removed: ReadonlySet<string>): void {
     const { fresh, listed, unchecked } = discovery.worktrees;
@@ -3542,21 +4283,20 @@ export class CodeRuleBridge {
       listed.delete(worktree);
       unchecked.delete(worktree);
     }
-    discovery.worktrees.unrecorded = new Set([...discovery.worktrees.unrecorded].filter(path => !underBaselineRoot(removed, path)));
     for (const path of this.#observed.keys()) if (underBaselineRoot(removed, path)) this.#observed.delete(path);
     forgetSnapshots(discovery, removed);
     this.#worktreeView.forget(removed);
   }
 
   /**
-   * Asks for a walk of the other worktrees, behind the session folder's walk and never in its way: a command does not
-   * wait for it, and what it finds steers the session at a later answer, where the session made it (`#auditWalkEdits`). The walk is shared with every session
-   * watching those worktrees (`WorktreeWalks`). A boundary that comes before the next walk is due sets a timer rather
-   * than dropping it, and one that comes while a walk runs has it walk again after, so the last write of a turn is still
-   * seen.
+   * Asks for a walk of the other worktrees, behind the reader's own walk and never in its way: a command does not wait
+   * for it, and what it finds steers the agent it is attributed to at a later answer (`#handWalkEdits`). The walk is
+   * shared with every reader watching those worktrees (`WorktreeWalks`). A boundary that comes before the next walk is
+   * due sets a timer rather than dropping it, and one that comes while a walk runs has it walk again after, so the last
+   * write of a turn is still seen.
    */
   #scheduleWorktreeWalk(discovery: SourceDiscovery): void {
-    if (discovery.cancelled || this.#auditor.worktreeRoots === undefined) return;
+    if (discovery.cancelled || this.#auditor.workingCheckout === undefined) return;
     discovery.worktrees.watch ??= this.#watchWorktrees(discovery);
     discovery.worktrees.watch.request();
   }
@@ -3569,10 +4309,14 @@ export class CodeRuleBridge {
   #watchWorktrees(discovery: SourceDiscovery): WorktreeWatch {
     const walks = this.#sharedWorktreeWalks();
     discovery.notices.use(walks.sessionWatch());
-    const auditor = this.#auditor;
-    // An auditor that learns its worktrees ahead has each walk learn them first, so the walk's start asks Git nothing.
-    const prepare = auditor.learnWorktreeRoots === undefined ? {} : { prepare: (git: GitReads) => auditor.learnWorktreeRoots?.(git) };
-    return walks.watch({ clock: filesystemClock, ...prepare, start: registry => this.#startWorktreeWalk(discovery, registry) });
+    // Through the session reading the folder as each walk begins: the one that made the watch may have left.
+    return walks.watch({
+      clock: filesystemClock,
+      start: () => {
+        const reading = this.#readingOf(discovery);
+        return reading === undefined ? undefined : reading.#startWorktreeWalk(discovery);
+      },
+    });
   }
 
   #sharedWorktreeWalks(): WorktreeWalks {
@@ -3583,15 +4327,21 @@ export class CodeRuleBridge {
     return this.#worktreeWalks;
   }
 
+  #sharedClaims(): RepositoryClaims {
+    if (typeof this.#claims === "function") this.#claims = this.#claims();
+    this.#claims ??= new RepositoryClaims();
+    return this.#claims;
+  }
+
   /**
-   * The session's part in a walk of the other worktrees as it begins: the worktrees it watches now, and what it takes
-   * the walk's findings against. Undefined once the session has closed, or when the worktrees cannot be listed.
+   * The session's part in a walk of the other checkouts it works in as it begins: the checkouts it watches now, and what
+   * it takes the walk's findings against. Undefined once the session has closed, or when they cannot be told.
    */
-  #startWorktreeWalk(discovery: SourceDiscovery, registry: WorktreeRegistry | undefined): WatcherWalk | undefined {
+  #startWorktreeWalk(discovery: SourceDiscovery): WatcherWalk | undefined {
     if (this.#abandoned(discovery)) return undefined;
     let worktrees: readonly string[];
     try {
-      worktrees = this.#syncWorktrees(discovery, registry);
+      worktrees = this.#syncWorktrees(discovery);
     } catch (error) {
       discovery.worktrees.gaps = [{ reason: errorMessage(error) }];
       return undefined;
@@ -3604,17 +4354,13 @@ export class CodeRuleBridge {
     return {
       worktrees: new Set(worktrees),
       checkout: this.#owningCheckout(discovery.root, ""),
-      folder: discovery.root,
-      registry: this.#auditor.worktreeRegistry?.(),
       firstSight: new Set(worktrees.filter(worktree => this.#firstSightAtStart(discovery, sessionPath(discovery.root, worktree)))),
-      fresh: new Set(worktrees.filter(worktree => discovery.worktrees.fresh.has(sessionPath(discovery.root, worktree)))),
       startedAt: discovery.startedAt,
       heads: new Set([...discovery.heads.keys()].filter(root => inWorktrees(discovery, root))),
       unmerged: new Set([...discovery.unmerged.keys()].filter(root => inWorktrees(discovery, root))),
       scan: request => this.#scanWorktree(discovery, request, rules),
       holdsRefusal: (root, path) => this.#holdsRefusal(inWorktree(sessionPath(discovery.root, root), path === "." ? "" : path)),
-      claims: (root, findings) => this.#claimsIn(discovery, root, findings),
-      take: (walk, records, inTurn) => this.#takeWorktreeWalk(discovery, { start, walk, records, inTurn }),
+      take: (walk, inTurn) => this.#takeWorktreeWalk(discovery, { start, walk, inTurn }),
     };
   }
 
@@ -3636,68 +4382,62 @@ export class CodeRuleBridge {
 
   async #discoveryPass(discovery: SourceDiscovery): Promise<void> {
     const checkpoint = discovery.requested!;
+    const wholeAsked = discovery.wholeAsked;
     discovery.requested = undefined;
-    await this.#walkSources(discovery, checkpoint);
+    discovery.wholeAsked = false;
+    await this.#walkSources(discovery, checkpoint, wholeAsked);
   }
 
   /**
-   * One walk of the session folder; the other worktrees' walk is shared (`#scheduleWorktreeWalk`), and neither changes
-   * what the other owns. A pass for a command's result reads only the paths the folder's change notices named since the
-   * last pass when they vouch for the rest (`SessionNotices`); every other pass reads the whole folder.
+   * One walk of the reader's folder; the walk of the other checkouts its sessions work in is shared
+   * (`#scheduleWorktreeWalk`), and neither changes what the other owns. A pass for a command's result reads only the
+   * paths the folder's change notices named since the last pass when they vouch for the rest (`SessionNotices`); a
+   * pass a turn's end asked whole (`wholeAsked`), and every one the notices cannot vouch for, reads the whole folder.
    */
-  async #walkSources(discovery: SourceDiscovery, checkpoint: DiscoveryCheckpoint): Promise<void> {
-    const whole = readsWholeFolder(discovery, checkpoint);
+  async #walkSources(discovery: SourceDiscovery, checkpoint: DiscoveryCheckpoint, wholeAsked: boolean): Promise<void> {
+    const whole = readsWholeFolder(discovery, wholeAsked);
+    // Set before the pass reads its start, so a turn that ends meanwhile joins this pass instead of asking another.
+    discovery.wholeStarting = whole;
+    try {
+      await this.#walkSourcesFrom(discovery, checkpoint, wholeAsked, whole);
+    } finally {
+      discovery.wholeStarting = false;
+    }
+  }
+
+  async #walkSourcesFrom(discovery: SourceDiscovery, checkpoint: DiscoveryCheckpoint, wholeAsked: boolean, whole: boolean): Promise<void> {
     // Read beside the walk, as the pass begins: Git names the files once a session, so a whole pass, the session's
     // first among them, never waits for it; one that may read by notices waits, for files Git has named.
     const ignores = discovery.ignoreFiles.ignoresOf(discovery.git, discovery.root);
     // Taken before the walk: a write made from here on is a notice for the next pass.
     const reads = discovery.notices.begin(whole, whole ? undefined : await ignores);
-    // What the worktrees' list would ask Git is learnt first, as a process no thread waits on, so the list below starts
-    // none; while the stored list stands there is nothing to wait for, and the list below takes it as read here. A
-    // session that closed meanwhile has its walk stop there, as at the walk's other waits.
-    const learnt = this.#auditor.learnWorktreeRoots?.(discovery.git);
-    const learning = this.#learnWorktrees(discovery, learnt);
-    if (learning !== undefined && !(await learning)) return;
-    const registry = storedRegistry(learnt);
-    const worktrees = await this.#listWorktrees(discovery, registry);
-    if (worktrees === undefined) return;
+    const worktrees = this.#syncWorktrees(discovery);
     const start: WalkStart = {
-      inSession: true, baseline: !discovery.baselineComplete, checkpoint, worktrees: new Set(discovery.worktrees.roots),
+      inSession: true, pass: ++discovery.passes, baseline: !discovery.baselineComplete, checkpoint, worktrees: new Set(discovery.worktrees.roots),
       previous: new Map(this.#observed), versions: new Map(discovery.versions),
       // Read before the walk, so a move or conflict the walk only partly saw is still one to the next.
       ...await this.#readCheckouts(discovery),
       callsEnded: discovery.toolCalls.ends,
       observedAt: await filesystemClock(),
-      readFrom: new Map(),
-      records: new Set(),
     };
-    const { walk, scan, seen } = await this.#scanPass(discovery, start, worktrees, reads);
-    if (this.#abandoned(discovery)) return;
-    await this.#enqueue(() => this.#applyWalk(discovery, walk, scan));
-    // Only once applied: a pass whose audit failed leaves the next to read whole, which finds its changes again.
-    discovery.notices.ended(seen, { linked: reads.linked, files: scan.sources.size }, await ignores);
-    passAfterBaseline(discovery, walk, checkpoint);
-  }
-
-  /**
-   * The wait for what `learnt` learns through the session's Git reads (`learnWorktreeRoots`): resolves whether the
-   * session's walk goes on, false once the session closed meanwhile; undefined, with nothing to wait for, when there is
-   * nothing to learn or the stored list stands.
-   */
-  #learnWorktrees(discovery: SourceDiscovery, learnt: WorktreeListLearning | undefined): Promise<boolean> | undefined {
-    return learnt?.kind === "learning" ? learnt.done.then(() => !this.#abandoned(discovery)) : undefined;
-  }
-
-  /**
-   * The other worktrees a session walk takes (`#syncWorktrees`). The first list of many worktrees records each one, with
-   * turns between, so other sessions are answered meanwhile; undefined when the auditor was interrupted while it took
-   * them: a list cut short names part of the worktrees, and taken it would forget the rest.
-   */
-  async #listWorktrees(discovery: SourceDiscovery, registry: WorktreeRegistry | undefined): Promise<readonly string[] | undefined> {
-    const inTurns = this.#auditor.worktreeRootsInTurns?.(registry);
-    if (inTurns === undefined) return this.#syncWorktrees(discovery, registry);
-    const listed = await inTurns;
-    return listed === undefined ? undefined : this.#syncWorktrees(discovery, registry, listed);
+    // A whole read answers the turns whose calls all ended before it began, running or done (`#wholeReadSince`).
+    const wholeBefore = discovery.wholeFrom;
+    if (reads.whole) discovery.wholeFrom = start.observedAt;
+    discovery.wholeStarting = false;
+    try {
+      const { walk, scan, seen } = await this.#scanPass(discovery, start, worktrees, reads);
+      if (this.#abandoned(discovery)) {
+        discovery.wholeFrom = wholeBefore;
+        return;
+      }
+      await this.#applyWalk(discovery, walk, scan);
+      // Only once applied: a pass whose audit failed leaves the next to read whole, which finds its changes again.
+      discovery.notices.ended(seen, { linked: reads.linked, files: scan.sources.size }, await ignores);
+      passAfterBaseline(discovery, walk, checkpoint, wholeAsked);
+    } catch (error) {
+      discovery.wholeFrom = wholeBefore;
+      throw error;
+    }
   }
 
   #abandoned(discovery: SourceDiscovery): boolean {
@@ -3734,7 +4474,7 @@ export class CodeRuleBridge {
     linked: LinkedFiles,
   ): Promise<SourceScan & { readonly seen: WorktreeRead }> {
     // An earlier session's baseline of this workspace lets unchanged sources skip the read.
-    const seed = walk.baseline ? this.#observations?.get(this.#cwd) : undefined;
+    const seed = walk.baseline ? this.#observations?.get(discovery.root) : undefined;
     const scan = { ...emptyScan(), linked, seen: { folders: new Set<string>(), leftOut: new Set<string>() } };
     await this.#observeSources({
       ...this.#sessionTraversal(discovery, walk, scan),
@@ -3762,6 +4502,7 @@ export class CodeRuleBridge {
       buffers: new WalkReadBuffers(MAX_SOURCE_BYTES + 1),
       scan,
       stack: [], roots: new Set([discovery.root]),
+      gitCommon: once(() => gitCommonFolder(this.#owningCheckout(discovery.root, "") ?? discovery.root)),
       view: walk.view ?? this.#auditor,
       held: path => this.#holdsRefusal(path),
       withdrawn: discovery.withdrawn,
@@ -3804,6 +4545,8 @@ export class CodeRuleBridge {
    */
   async #readNoticed(walk: SourceWalk, path: string, how: NoticedRead): Promise<boolean> {
     const absolute = resolve(walk.discovery.root, path);
+    // Never there for the whole walk either.
+    if (this.#keptByRerail(absolute)) return true;
     const entry = await noticedEntry(absolute, path, how);
     // Gone, as the whole walk would not find it: an edit when the last pass saw it.
     if (entry === "gone") return true;
@@ -3840,62 +4583,12 @@ export class CodeRuleBridge {
       discovery: scope, checkoutOf: path => this.#owningCheckout(discovery.root, named(path)), view,
       observedAt: request.observedAt, previousSources: request.previous, captureChanges: request.captureChanges,
       baselineRoots: request.baselineRoots, buffers: new WalkReadBuffers(MAX_SOURCE_BYTES + 1),
-      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip,
+      scan: { ...emptyScan(), seen }, stack: [request.root], roots: request.skip, gitCommon: once(() => gitCommonFolder(request.root)),
       // Its findings serve every session watching the worktree, so only the records of them all spare a refusal its look.
       held: request.held,
       withdrawn: request.withdrawn,
     });
     return abandoned() ? undefined : { ...scan, seen };
-  }
-
-  /**
-   * Which of the changes a read found in the worktree at `root` (physical) this session made: one of its tool calls ran
-   * in that worktree as each was written (`#callRanAsWritten`), as its own take of them asks (`#writtenByCall`).
-   */
-  async #claimsIn(discovery: SourceDiscovery, root: string, findings: WorktreeFindings): Promise<Set<string>> {
-    const claimed = new Set<string>();
-    if (this.#abandoned(discovery)) return claimed;
-    const worktree = sessionPath(discovery.root, root);
-    const watched = discovery.worktrees.roots.has(worktree);
-    const claimant = this.#claimant(discovery, root, worktree, watched);
-    for (const change of findings.changes) {
-      const { path, asked } = claimant(change.path);
-      const since = change.before?.observedAt ?? discovery.startedAt;
-      const written = { stamp: change.after?.modifiedAt, deleted: change.after === undefined, since, until: findings.readFrom };
-      if (await this.#callRanAsWritten(discovery, asked, path, written)) claimed.add(change.path);
-    }
-    if (!watched) this.#restOfCheckoutRead(discovery, findings);
-    return claimed;
-  }
-
-  /**
-   * A read of the session's checkout, `findings`, answers for its calls outside the session folder, unless it left a
-   * subtree unread or gave up on a path. It comes only while another session watches the checkout and a read of it finds
-   * a change: else such a call waits for the oldest calls to go (`MAX_FINISHED_CALLS`), which costs only its memory, and
-   * comes only of a session opened below its checkout's top.
-   */
-  #restOfCheckoutRead(discovery: SourceDiscovery, findings: WorktreeFindings): void {
-    if (findings.failedRoots.size > 0 || findings.gaveUp) return;
-    discovery.toolCalls.answeredIn(REST_OF_CHECKOUT, { at: findings.readFrom }, this.#callPlaces(discovery));
-  }
-
-  /**
-   * For a change at `path` in the worktree at `root` (physical), named `worktree` from the session folder, the path
-   * the session knows it by and the calls of its that count as having made it. In a worktree it watches, a call that
-   * ran there (`#ranIn`). Else the session's own checkout, which holds its folder: the session takes nothing of it
-   * outside the folder, so only an edit tool, whose result checked the file, made a change there it records.
-   */
-  #claimant(discovery: SourceDiscovery, root: string, worktree: string, watched: boolean): (path: string) => { path: string; asked: CallsAsked } {
-    if (watched) {
-      return changed => {
-        const path = inWorktree(worktree, changed);
-        return { path, asked: { place: worktree, counted: this.#ranIn(discovery, worktree, path) } };
-      };
-    }
-    return changed => {
-      const path = sessionPath(discovery.root, join(root, changed));
-      return { path, asked: { place: REST_OF_CHECKOUT, counted: (call: CallPlace) => call.paths.includes(path) } };
-    };
   }
 
   /**
@@ -3905,7 +4598,7 @@ export class CodeRuleBridge {
    */
   async #takeWorktreeWalk(
     discovery: SourceDiscovery,
-    { start, walk, records, inTurn }: { readonly start: WorktreeStart; readonly walk: WorktreeWalk; readonly records: WorktreeRecords; readonly inTurn: ReadTurn },
+    { start, walk, inTurn }: { readonly start: WorktreeStart; readonly walk: WorktreeWalk; readonly inTurn: ReadTurn },
   ): Promise<void> {
     if (this.#abandoned(discovery)) return;
     if ("error" in walk) {
@@ -3913,7 +4606,7 @@ export class CodeRuleBridge {
       return;
     }
     try {
-      const take = await inTurn(() => this.#readTake(discovery, start, walk, records));
+      const take = await inTurn(() => this.#readTake(discovery, start, walk));
       if (take !== undefined) await this.#applyTake(discovery, take);
     } catch (error) {
       const gaps = await this.#failedWalkGaps(error);
@@ -3930,10 +4623,9 @@ export class CodeRuleBridge {
     discovery: SourceDiscovery,
     start: WorktreeStart,
     { found, observedAt }: { readonly found: ReadonlyMap<string, WorktreeFindings>; readonly observedAt: number },
-    records: WorktreeRecords,
   ): Promise<WorktreeTake | undefined> {
     if (this.#abandoned(discovery)) return undefined;
-    const take = await this.#worktreeTake(discovery, start, found, observedAt, records);
+    const take = await this.#worktreeTake(discovery, start, found, observedAt);
     for (const worktree of take.snapshots.keys()) if (discovery.worktrees.fresh.has(worktree)) discovery.worktrees.taking.add(worktree);
     return take;
   }
@@ -3942,23 +4634,16 @@ export class CodeRuleBridge {
    * Audits and keeps a take on the session's lane in parts (`takeParts`): one for each worktree with something to audit,
    * so a hook of the session waits for at most one worktree's audit however many worktrees the take holds (a first sight
    * hands it every one), and one for all the worktrees with nothing to audit, so a later walk that found little changed
-   * costs few turns. A part that fails leaves the parts after it to the next walk, as the whole take was, with the
-   * changes they were to record for the repository (`leaveRecords`): the walk hands each such change over once.
+   * costs few turns. A part that fails leaves the parts after it to the next walk, as the whole take was.
    */
   async #applyTake(discovery: SourceDiscovery, take: WorktreeTake): Promise<void> {
     const parts = takeParts(take, checkout => sessionPath(discovery.root, checkout), worktree => this.#worktreeView.snapshot(worktree));
-    let next = 0;
     try {
       for (const [index, part] of parts.entries()) {
         if (this.#abandoned(discovery)) return;
         const place = { begins: index === 0 ? take.walk.worktrees : undefined, last: index === parts.length - 1 };
-        next = index + 1;
-        await this.#enqueue(() => this.#applyTakePart(discovery, part, place));
+        await this.#applyTakePart(discovery, part, place);
       }
-    } catch (error) {
-      // The failed part left its own records (`#auditWalkEdits`); those of the parts that never ran wait with them.
-      leaveUnapplied(discovery, parts.slice(next));
-      throw error;
     } finally {
       // Applied, or a first sight again for the walks that start from now on: its part did not run.
       for (const worktree of take.snapshots.keys()) discovery.worktrees.taking.delete(worktree);
@@ -3979,7 +4664,7 @@ export class CodeRuleBridge {
     tellTakeTurn(part.snapshots.size);
     if (begins !== undefined) this.#beginTake(discovery, begins);
     await this.#applyWalk(discovery, this.#takeSnapshots(discovery, part), part.scan);
-    if (last) this.#observations?.set(this.#cwd, new Map(this.#observed));
+    if (last) this.#observations?.set(discovery.root, new Map(this.#observed));
   }
 
   #beginTake(discovery: SourceDiscovery, walked: ReadonlySet<string>): void {
@@ -4003,7 +4688,6 @@ export class CodeRuleBridge {
     start: WorktreeStart,
     found: ReadonlyMap<string, WorktreeFindings>,
     observedAt: number,
-    records: WorktreeRecords,
   ): Promise<WorktreeTake> {
     const previous = new Map<string, ObservedSource>();
     const leftOut = new Map<string, ObservedSource>();
@@ -4011,15 +4695,12 @@ export class CodeRuleBridge {
     const snapshots = new Map<string, WorktreeSnapshot>();
     const heads = new Map<string, string>();
     const unmerged = new Map<string, ReadonlyMap<string, string>>();
-    const readFrom = new Map<string, number>();
     const listedAtFirstSight = new Map<string, HeadListing>();
     const kept = this.#keptWorktreePaths(start.worktrees);
     for (const [root, findings] of found) {
       const worktree = sessionPath(discovery.root, root);
       if (!start.worktrees.has(worktree)) continue;
       snapshots.set(worktree, findings.snapshot);
-      // A read that gave up on a path answers for no call's writes there (`#finishWorktreeWalk`).
-      if (!findings.gaveUp) readFrom.set(worktree, findings.readFrom);
       takeCheckouts(root, findings, { heads, unmerged, passed: scan.unmerged });
       if (discovery.worktrees.fresh.has(worktree)) takeFirstSightListings(findings, listedAtFirstSight);
       this.#takeFindings(discovery, { root, worktree }, findings, kept.get(worktree) ?? [], { previous, scan, leftOut });
@@ -4027,19 +4708,13 @@ export class CodeRuleBridge {
     const gone = await this.#lookLeftOut(discovery, start, leftOut, previous);
     const walk: WalkStart = {
       inSession: false, baseline: false, checkpoint: "edit", worktrees: new Set(snapshots.keys()), previous, versions: start.versions,
-      heads, unmerged, callsEnded: start.callsEnded, observedAt, readFrom, listed: start.listed, listedAtFirstSight,
-      records: new Set([
-        ...[...records].flatMap(([root, paths]) => [...paths].map(path => inWorktree(sessionPath(discovery.root, root), path))),
-        ...discovery.worktrees.unrecorded,
-      ]),
+      heads, unmerged, callsEnded: start.callsEnded, observedAt, listed: start.listed, listedAtFirstSight,
     };
     const views = await this.#readTakenTexts(discovery, walk, scan, found);
-    // Not this take's to record: the session keeps what it saw of them (`#takeSnapshots`), and a record of one waits.
+    // Not this take's: the reader keeps what it saw of them (`#takeSnapshots`).
     for (const path of views.keys()) previous.delete(path);
     // Found gone (`#lookLeftOut`): compared as any source gone is, with no read to ask again.
     gone.forEach((before, path) => previous.set(path, before));
-    discovery.worktrees.unrecorded = new Set();
-    leaveRecords(discovery, walk, [...walk.records].filter(path => views.has(path)));
     return { walk, scan, snapshots, views };
   }
 
@@ -4069,7 +4744,7 @@ export class CodeRuleBridge {
     const next = findings.snapshot;
     const takes = takenFrom(root, discovery.root);
     const paths = discovery.worktrees.fresh.has(worktree)
-      ? this.#firstSightPaths(discovery, next, heldByGitAtFirstSight(root, findings, this.#heldIn(worktree)))
+      ? this.#firstSightPaths(discovery, next, heldByGitAtFirstSight(root, findings, this.#heldIn(discovery, worktree)))
       : changedPaths(this.#worktreeView.snapshot(worktree), next);
     for (const path of new Set([...paths.filter(takes).map(path => inWorktree(worktree, path)), ...kept])) {
       const before = this.#observedSource(path);
@@ -4292,84 +4967,349 @@ export class CodeRuleBridge {
   }
 
   /**
-   * Moves the session's view of each worktree the walk read to the walk's snapshot. A source a tool call of the session
-   * touched while the walk ran is not the walk's to answer for, nor one a shell command of it may still be writing
-   * (`#toolChanges`): it keeps what the session saw of it before (`#leaveToNextWalk`). So does one the take leaves to the
-   * next walk (`WorktreeTake.views`). Returns the walk to apply: one that answers for no call in a worktree where it left
-   * a source, as the call that changed it is the one that may claim it at the next walk (`#finishWorktreeWalk`).
+   * Moves the reader's view of each worktree the walk read to the walk's snapshot. A source a tool call touched while
+   * the walk ran is not the walk's to answer for, nor one a shell command may still be writing (`#toolChanges`): it
+   * keeps what the reader saw of it before (`#keepToolView`). So does one the take leaves to the next walk
+   * (`WorktreeTake.views`).
    */
   #takeSnapshots(discovery: SourceDiscovery, take: WorktreeTake): WalkStart {
     for (const [worktree, snapshot] of take.snapshots) if (walkHeld(discovery, take.walk, worktree)) this.#worktreeView.take(worktree, snapshot);
     const toolChanged = this.#toolChanges(discovery, take.walk);
-    const left = new Set(take.views.keys());
     for (const path of new Set([...take.walk.previous.keys(), ...take.scan.sources.keys()])) {
-      if (!toolChanged(path, take.scan.sources.get(path))) continue;
-      this.#leaveToNextWalk(discovery, take.walk, path);
-      left.add(path);
+      if (toolChanged(path, take.scan.sources.get(path))) this.#keepToolView(path, take.walk.previous.get(path));
     }
     for (const [path, before] of take.views) this.#keepToolView(path, before);
-    return answeringAround(take.walk, left);
+    return take.walk;
   }
 
-  /**
-   * Leaves `path` to the next walk: the session keeps what it saw of it before, and a record for the repository the walk
-   * handed this session waits with it (`WorktreeDiscovery.unrecorded`), as the shared walk hands each change over once.
-   * The next take records the file as it then is: when another session's call wrote it again meanwhile, that write is
-   * that session's own and in this record too. Dropping the record instead would lose the change no session made.
-   */
-  #leaveToNextWalk(discovery: SourceDiscovery, walk: WalkStart, path: string): void {
-    this.#keepToolView(path, walk.previous.get(path));
-    if (walk.records.has(path)) leaveRecords(discovery, walk, [path]);
-  }
-
-  /** Keeps `before`, what the session saw of `path` before this walk, unless it holds a view of its own of it. */
+  /** Keeps `before`, what the reader saw of `path` before this walk, unless it holds a view of its own of it. */
   #keepToolView(path: string, before: ObservedSource | undefined): void {
     if (this.#observed.has(path) || this.#worktreeView.isHidden(path)) return;
     if (before === undefined) this.#unobserve(path);
     else this.#observe(before);
   }
 
-  /** Audits what a finished scan found, then makes it the walk's new baseline. */
+  /**
+   * Hands on what a finished scan found, then makes it the walk's new baseline. Off every session's lane: each session's
+   * part goes on its own (`#handWalkEdits`), so two readers handing each other's sessions a change never wait on each
+   * other's lane.
+   */
   async #applyWalk(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan): Promise<void> {
     if (this.#abandoned(discovery)) return;
     const uncaptured = new Map<string, string>();
     const edits = this.#discoverEdits(discovery, walk, scan.sources, uncaptured);
-    await this.#noteWalkedIgnoreFiles(discovery, walk, scan.sources);
-    await this.#auditWalkEdits(discovery, walk, edits, uncaptured);
-    this.#keepFirstSeenTexts(scan.firstSeen);
+    const members = this.#membersOf(discovery);
+    for (const member of members) await member.#noteWalkedIgnoreFiles(discovery, walk, scan.sources);
+    this.#tellQuietFiles(discovery, walk, edits);
+    await this.#handWalkEdits(discovery, walk, edits, uncaptured);
+    for (const member of members) member.#keepFirstSeenTexts(scan.firstSeen);
     keepWalkedGit(discovery, walk, scan);
     if (!walk.inSession) {
-      // A take keeps the session's observations once, after its last part (`#applyTakePart`).
+      // A take keeps the reader's observations once, after its last part (`#applyTakePart`).
       this.#finishWorktreeWalk(discovery, walk, scan);
       return;
     }
     this.#finishSessionWalk(discovery, walk, scan);
-    this.#observations?.set(this.#cwd, new Map(this.#observed));
+    this.#observations?.set(discovery.root, new Map(this.#observed));
+  }
+
+  /** The sessions reading the folder of `discovery`, in the order they joined; this one alone once it left. */
+  #membersOf(discovery: SourceDiscovery): readonly CodeRuleBridge[] {
+    const reader = this.#readers.at(discovery.root);
+    return reader?.state === discovery ? reader.members : [this];
   }
 
   /**
-   * Audits what a walk found (`#separateOwnWrites`): the session's own changes in its mode, so they steer it, wherever
-   * they are; another writer's only where the evaluator holds the session's text, in `log` mode; and in another
-   * worktree, the changes no watching session made that the walk handed this session, once, in `log` mode, for the
-   * repository.
+   * Hands each change a walk found once (docs/attribution-registry.md, "Attribution order"). Git's writes and first
+   * sight are judged first (`#separateGitWrites`); each change left that no reader or tool result handed before
+   * (`CheckoutReaders.hand`) is attributed once by the repository's claims (`#attribute`), and then:
+   *
+   * - one agent's change is audited by its session's evaluator, in the session's mode, recorded as the `writer`'s;
+   * - a tie is audited once, by its first claimant's evaluator, recorded as a `tie` with every claimant; each other
+   *   claimant's evaluator takes the text as its own (`#adoptHanded`), and is steered by that audit (`steerTied`);
+   * - a change no agent claims is audited once, in `log` mode, by the evaluator of the first session reading the folder,
+   *   recorded as `unattributed` for the repository; it steers no one, and the agents that wrote the file hear of it once
+   *   it is quiet (`#awaitQuiet`);
+   * - every other session reading the folder, or holding the file's text, takes the change without an audit
+   *   (`#refreshHanded`);
+   * - a change claimed only by agents whose sessions no reader holds (suspended, ended, or still opening) is audited
+   *   once, as a writer's or a tie, by the evaluator of the first session reading the folder, in that session's mode, and
+   *   recorded for its claimants: it steers none of the sessions reading the folder, and its steer is owed to each
+   *   claimant's session its runtime can still give it to (`steerTied`);
+   * - one no open session's agent claims at a worktree's first read (its baseline, `#uncheckedFirstRead`), and one Git
+   *   wrote, are another writer's to each session reading the folder, audited in `log` mode only where its evaluator
+   *   holds the session's text (`#sortUnownedWrite`).
+   *
+   * The audits go first, so a tie's other claimants take its change at the revision its audit had. Each session's part
+   * runs on its own lane. One that fails puts back what the reader saw of its changes, and the next walk hands them again.
    */
-  async #auditWalkEdits(discovery: SourceDiscovery, walk: WalkStart, edits: readonly CodeRuleEdit[], uncaptured: Map<string, string>): Promise<void> {
-    const { own, notOwn, repository } = await this.#separateOwnWrites(discovery, walk, edits, uncaptured);
+  async #handWalkEdits(discovery: SourceDiscovery, walk: WalkStart, edits: readonly CodeRuleEdit[], uncaptured: Map<string, string>): Promise<void> {
+    const { unwritten, byGit } = await this.#separateGitWrites(discovery, walk, edits, uncaptured);
     const checkpoints = discoveryCheckpoints(strongerCheckpoint(walk.checkpoint, discovery.requested));
-    // The walk hands a change over once: what is not recorded for the repository yet waits for the retry.
-    const unrecorded = new Set(repository.map(edit => edit.path));
-    try {
-      if (notOwn.length > 0) await this.#auditEdits(discovery, notOwn, checkpoints, new Map(), "log");
-      if (repository.length > 0) await this.#auditEdits(discovery, repository, checkpoints, uncaptured, "log", "repository");
-      unrecorded.clear();
-      if (own.length > 0) await this.#auditEdits(discovery, own, checkpoints, uncaptured);
-    } catch (error) {
-      // A rejected evaluator submission is not an observation we have enforced.
-      // Restore these baselines so the next requested scan can retry the changes.
-      this.#restoreObservations(discovery, walk, edits);
-      leaveRecords(discovery, walk, unrecorded);
-      throw error;
+    const members = this.#membersOf(discovery);
+    const shares = new Map<CodeRuleBridge, HandedShare>();
+    const share = (target: CodeRuleBridge): HandedShare => {
+      let found = shares.get(target);
+      if (found === undefined) shares.set(target, (found = { audits: new Map(), adopted: [], refreshed: [], unowned: [] }));
+      return found;
+    };
+    for (const sorted of byGit) for (const member of members) share(member).unowned.push(sorted);
+    // A walk's changes share a few folders: each folder's checkout is asked of the disk once for them all.
+    const checkouts = new Map<string, string>();
+    for (const edit of unwritten) {
+      const agents = await this.#attribute(discovery, walk, edit, uncaptured, checkouts);
+      if (agents === undefined) continue;
+      const claimants = this.#liveSessions(agents);
+      const unclaimed = agents.length === 0;
+      // A change no agent claims, stamped no later than the tick the session's reading began, is the checkout's first
+      // sight (C17): a clock coarser than the writes (Linux's) gives a file written just before the session that stamp.
+      const stamp = this.#observedSource(edit.path)?.modifiedAt;
+      const firstSight = unclaimed && edit.previousReadError === CHANGED_IN_INITIAL_DISCOVERY && stamp !== undefined && stamp <= discovery.startedAt;
+      // A claimant open elsewhere, whose reader this one does not share, is handed the change by its own reader.
+      const elsewhere = claimants.length === 0 && agents.some(agent => this.#sharedClaims().live(agent.sessionId));
+      if (claimants.length === 0 && (this.#uncheckedFirstRead(discovery, walk, edit.path) || firstSight || elsewhere)) {
+        for (const member of members) share(member).unowned.push({ edit, keptAs: "other-writer" });
+        continue;
+      }
+      const holders = this.#holders(discovery, edit.path, members);
+      if (unclaimed) this.#awaitQuiet(discovery, edit.path, holders);
+      const attributed: AuditAttributed = unclaimed
+        ? { attribution: "unattributed", logReason: "unattributed" }
+        : { attribution: agents.length > 1 ? "tie" : "writer", claimants: agents };
+      const [first = members[0]!, ...others] = claimants;
+      const key = JSON.stringify(agents);
+      const audits = share(first).audits;
+      const audit = audits.get(key) ?? { edits: [], attributed, mode: unclaimed ? "log" : undefined, revision: undefined };
+      audits.set(key, audit);
+      audit.edits.push(edit);
+      for (const other of others) share(other).adopted.push({ edit, by: first.#sessionId!, audit });
+      for (const holder of holders) if (holder !== first && !claimants.includes(holder)) share(holder).refreshed.push({ edit, unclaimed });
     }
+    let failure: unknown;
+    const run = async (target: CodeRuleBridge, handed: readonly CodeRuleEdit[], work: () => Promise<void>): Promise<void> => {
+      try {
+        await target.#enqueue(work);
+      } catch (error) {
+        failure ??= error;
+        // A rejected evaluator submission is not an observation we have enforced: the next walk finds these again.
+        this.#restoreObservations(discovery, walk, handed);
+        for (const edit of handed) this.#readers.unhand(resolve(discovery.root, edit.path));
+      }
+    };
+    for (const [target, { audits }] of shares) {
+      for (const audit of audits.values()) await run(target, audit.edits, async () => { audit.revision = await target.#auditHanded(discovery.root, audit, uncaptured, checkpoints); });
+    }
+    for (const [target, part] of shares) await run(target, part.unowned.map(({ edit }) => edit), () => target.#takeShare(discovery.root, part, checkpoints));
+    if (failure !== undefined) throw failure;
+  }
+
+  /**
+   * Who the change `edit` is attributed to, decided once (`RepositoryClaims.claimsOn`); undefined where a reader, or the
+   * edit tool's result that checked it, handed it already (`CheckoutReaders.hand`). It is stamped when the walk observed
+   * it, or for a file gone when its folder was (removing an entry stamps the folder; a later change there moves the
+   * stamp on); with no stamp to go by, a call that ran at some point since the walk that last saw the file began claims
+   * it. A file a program declared an agent wrote claims it for that agent too (`declaredWriters`).
+   */
+  async #attribute(
+    discovery: SourceDiscovery, walk: WalkStart, edit: CodeRuleEdit, uncaptured: ReadonlyMap<string, string>, checkouts: Map<string, string>,
+  ): Promise<readonly AgentRef[] | undefined> {
+    const checkoutOf = (folder: string): string => {
+      let checkout = checkouts.get(folder);
+      if (checkout === undefined) checkouts.set(folder, checkout = this.#checkoutOfFolder(discovery.root, folder));
+      return checkout;
+    };
+    const path = resolve(discovery.root, edit.path);
+    const observed = this.#observedSource(edit.path);
+    const stamp = observed?.modifiedAt ?? (edit.deleted === true ? await folderStamp(discovery.root, edit.path) : undefined);
+    // A file is in its folder's checkout: a checkout's top is a folder, never a file.
+    const checkout = checkoutOf(dirname(path));
+    if (!this.#readers.hand({ checkout, path, stamp, before: uncaptured.get(edit.path), after: observed?.digest })) return undefined;
+    const since = walk.previous.get(edit.path)?.observedAt ?? discovery.startedAt;
+    const change = stamp === undefined ? { path, checkout, stamp: walk.observedAt, since } : { path, checkout, stamp };
+    const declared = stamp === undefined ? [] : this.#declaredWriters?.(path, stamp) ?? [];
+    const { agents } = this.#sharedClaims().claimsOn(change, checkoutOf, declared);
+    this.#readers.attributed(path, agents);
+    return agents;
+  }
+
+  /** The open sessions of `agents`, each once, in the order the claims gave them. */
+  #liveSessions(agents: readonly AgentRef[]): CodeRuleBridge[] {
+    const sessions: CodeRuleBridge[] = [];
+    for (const { sessionId } of agents) {
+      const session = this.#readers.session(sessionId);
+      if (session !== undefined && !sessions.includes(session)) sessions.push(session);
+    }
+    return sessions;
+  }
+
+  /**
+   * The sessions a change at `path` (relative to the reader's folder) reaches: each reading the folder that opened where
+   * the file is (a session opened in a folder inside the checkout takes what changes in that folder), and each other
+   * open session holding text of the file, whose next shell edit of it is measured from that text.
+   */
+  #holders(discovery: SourceDiscovery, path: string, members: readonly CodeRuleBridge[]): CodeRuleBridge[] {
+    const absolute = resolve(discovery.root, path);
+    const holders = members.filter(member => member.#folder === undefined || absolute === member.#folder || absolute.startsWith(`${member.#folder}${sep}`));
+    for (const session of this.#readers.sessions()) {
+      const root = session.#discovery?.root;
+      if (root !== undefined && !holders.includes(session) && session.#texts.has(sessionPath(root, absolute))) holders.push(session);
+    }
+    return holders;
+  }
+
+  /**
+   * Keeps a note of a change no agent claims at `path` (relative to the reader's folder) for each agent of `holders`
+   * that wrote the file (`#wroteLast`), until the reader's next pass of its folder finds it quiet (`#tellQuietFiles`).
+   * A note waiting for the file's change before is replaced: the file has not been quiet.
+   */
+  #awaitQuiet(discovery: SourceDiscovery, path: string, holders: readonly CodeRuleBridge[]): void {
+    const absolute = resolve(discovery.root, path);
+    const to = holders.flatMap(holder => holder.#wroteLast(absolute));
+    if (to.length === 0) discovery.quiet.delete(path);
+    else discovery.quiet.set(path, { digest: this.#observedSource(path)?.digest, afterPass: discovery.passes, to });
+  }
+
+  /**
+   * The agents of this session whose change of `absolute` its evaluator audited last (`#agentsOfPath`): an agent's
+   * change of the file since, by another session or a tie it did not share, takes it from them; one no agent made does not.
+   */
+  #wroteLast(absolute: string): AgentRef[] {
+    const root = this.#discovery?.root;
+    if (root === undefined) return [];
+    return (this.#agentsOfPath.get(sessionPath(root, absolute)) ?? []).filter(agent => agent.sessionId === this.#sessionId);
+  }
+
+  /**
+   * Tells the agents each note waits for (`QuietNote`) of its file once a pass of the reader's folder begun after the
+   * note was made, this one, finds it quiet: not among `edits`, and still holding the digest the change left, as the
+   * reader last observed it. A file in another checkout is as the walk of the other checkouts last read it, which runs
+   * behind each pass, so the note comes as soon as for a file of the folder, not with that checkout's next walk. A file
+   * changed again, by anyone, has not been quiet, and its note goes: a change no agent claims among `edits` keeps a new
+   * one.
+   */
+  #tellQuietFiles(discovery: SourceDiscovery, walk: WalkStart, edits: readonly CodeRuleEdit[]): void {
+    const pass = walk.pass;
+    if (pass === undefined || discovery.quiet.size === 0) return;
+    const changed = new Set(edits.map(edit => edit.path));
+    for (const [path, note] of discovery.quiet) {
+      if (note.afterPass >= pass) continue;
+      discovery.quiet.delete(path);
+      if (changed.has(path) || this.#observedSource(path)?.digest !== note.digest) continue;
+      const absolute = resolve(discovery.root, path);
+      for (const { sessionId, agentId } of note.to) {
+        const session = this.#readers.session(sessionId);
+        if (session !== undefined) session.#tellChanged(absolute, agentId);
+      }
+    }
+  }
+
+  /** Tells the session's agent `agentId` that `absolute`, a file it wrote, was changed by no agent's call (`onChangedFile`). */
+  #tellChanged(absolute: string, agentId: string | undefined): void {
+    const root = this.#discovery?.root;
+    if (root !== undefined) this.#onChangedFile?.(this.#folderPaths.toSession(sessionPath(root, absolute)), agentId);
+  }
+
+  /** Tells the runtime the session's `paths` are at `revision` (`onRevision`), as the session names them. */
+  #revised(sessionId: string, revision: number, paths: readonly string[]): void {
+    this.#onRevision?.(sessionId, revision, this.#folderPaths.same ? paths : paths.map(path => this.#folderPaths.toSession(path)));
+  }
+
+  /**
+   * Asks a pass of each reader where a note to this session waits for its file to be quiet (`QuietNote`), after a
+   * boundary has answered: the note rides a later one, as a person still editing the file changes it meanwhile.
+   */
+  lookAgainForQuietFiles(): void {
+    const discovery = this.#discovery;
+    const sessionId = this.#sessionId;
+    if (discovery === undefined || sessionId === undefined) return;
+    for (const reader of [discovery, ...this.#otherReaders(discovery)]) {
+      const waiting = [...reader.quiet.values()].some(note => note.to.some(agent => agent.sessionId === sessionId));
+      if (waiting) void this.#requestDiscovery(reader, "edit").catch(() => undefined);
+    }
+  }
+
+  /**
+   * Audits the changes of `audit`, found by the reader of `from` (paths relative to it), as this session's: their
+   * agents' changes, recorded with who they are attributed to, and for a tie steering every claimant; or a change no
+   * agent claims, which leaves the file to the agents that wrote it last. Returns the revision the session audited them
+   * at; undefined once it closed.
+   */
+  async #auditHanded(from: string, audit: HandedAudit, uncaptured: ReadonlyMap<string, string>, checkpoints: CodeRuleCheckpoint[]): Promise<number | undefined> {
+    const discovery = this.#discovery;
+    if (discovery === undefined) return undefined;
+    const named = (path: string): string => (from === discovery.root ? path : sessionPath(discovery.root, resolve(from, path)));
+    const edits = audit.edits.map(edit => ({ ...edit, path: named(edit.path) }));
+    const digests = new Map(audit.edits.flatMap(edit => {
+      const digest = uncaptured.get(edit.path);
+      return digest === undefined ? [] : [[named(edit.path), digest] as const];
+    }));
+    for (const edit of edits) {
+      // The audit speaks for every claimant: this session's agents, and for a tie those of the sessions it steers too.
+      if (audit.attributed.attribution !== "unattributed") this.#agentsOfPath.set(edit.path, audit.attributed.claimants ?? []);
+      this.#adopted.delete(edit.path);
+    }
+    await this.#auditEdits(discovery, edits, checkpoints, digests, audit.mode, audit.attributed, recovered => {
+      // What each change was made from, as the audit measured it: a tie's other claimants measure their next edit so.
+      audit.preimages = new Map(audit.edits.map((edit, index) => [edit.path, reportBase(recovered[index] ?? edit)]));
+    });
+    return this.#revision;
+  }
+
+  /** The rest of what a walk of the reader of `from` hands this session (`HandedShare`), on its lane. */
+  async #takeShare(from: string, share: HandedShare, checkpoints: CodeRuleCheckpoint[]): Promise<void> {
+    const discovery = this.#discovery;
+    if (discovery === undefined) return;
+    const named = (edit: CodeRuleEdit): CodeRuleEdit => (from === discovery.root ? edit : { ...edit, path: sessionPath(discovery.root, resolve(from, edit.path)) });
+    await this.#adoptHanded(share.adopted.map(adopted => ({ ...adopted, edit: named(withBase(adopted.edit, adopted.audit.preimages?.get(adopted.edit.path))) })));
+    this.#refreshHanded(share.refreshed.map(({ edit, unclaimed }) => ({ edit: named(edit), unclaimed })));
+    const notOwn: CodeRuleEdit[] = [];
+    for (const { edit, keptAs } of share.unowned) this.#sortUnownedWrite(named(edit), keptAs, notOwn);
+    if (notOwn.length > 0) await this.#auditEdits(discovery, notOwn, checkpoints, new Map(), "log");
+  }
+
+  /**
+   * Takes as this session's own each change of a tie whose audit ran in its first claimant's evaluator: its text is the
+   * session's, from which its next shell edit is measured, at a revision of its own (`onRevision`), which drops what it
+   * had queued for the files; that audit's steer reaches the session at this revision (`steerTied`). Its evaluator takes
+   * the changes too (`CodeRuleAuditor.adoptEdits`), made from what that audit measured them from, so its next edit of
+   * each file is measured from the tied text. Nothing is audited.
+   */
+  async #adoptHanded(adopted: ReadonlyArray<{ readonly edit: CodeRuleEdit; readonly by: string; readonly audit: HandedAudit }>): Promise<void> {
+    const sessionId = this.#sessionId;
+    if (sessionId === undefined || adopted.length === 0) return;
+    const edits = adopted.map(({ edit }) => edit);
+    this.#keepAuditedTexts(edits);
+    const paths = edits.map(edit => edit.path).sort(compareDeterministicStrings);
+    this.#revision += 1;
+    const revision = this.#revision;
+    this.#revised(sessionId, revision, paths);
+    for (const { edit, by, audit } of adopted) {
+      this.#agentsOfPath.set(edit.path, (audit.attributed.claimants ?? []).filter(agent => agent.sessionId === sessionId));
+      if (audit.revision !== undefined) this.#adopted.set(edit.path, { session: by, revision: audit.revision, own: revision });
+    }
+    await this.#auditor.adoptEdits?.(sessionId, { revision, edits });
+  }
+
+  /**
+   * Takes each of `edits`, a change another session's evaluator audits, as another writer's: its text is kept for the
+   * session's next shell edit of the file, and where the evaluator held the session's text, the session's revision moves
+   * on, which drops the steers it had queued for the file. Nothing is audited: that audit is the change's only one. Only
+   * another agent's change takes the file from the agents that wrote it (`#wroteLast`).
+   */
+  #refreshHanded(edits: readonly RefreshedEdit[]): void {
+    const sessionId = this.#sessionId;
+    if (sessionId === undefined) return;
+    const revised: string[] = [];
+    for (const { edit, unclaimed } of edits) {
+      if (this.#heldByEvaluator(edit.path)) revised.push(edit.path);
+      if (!unclaimed) this.#agentsOfPath.delete(edit.path);
+      this.#adopted.delete(edit.path);
+      if (edit.generatedText !== undefined) this.#rememberText(edit.path, edit.generatedText, "other-writer");
+      else if (edit.readError === undefined) this.#forgetText(edit.path);
+    }
+    if (revised.length === 0) return;
+    this.#revision += 1;
+    this.#revised(sessionId, this.#revision, revised.sort(compareDeterministicStrings));
   }
 
   /**
@@ -4397,45 +5337,14 @@ export class CodeRuleBridge {
   }
 
   /**
-   * What only a walk of the whole folder answers. The tool calls it covered are let go of only then: a pass of noticed
-   * paths leaves them to the next whole walk, which judges by them a write no notice told of. So does where a session
-   * opened again goes on from (`walkedFrom`): a write no notice told of before a pass of noticed paths is still judged.
+   * What only a walk of the whole folder answers: where a session opened again goes on from (`walkedFrom`), so a write
+   * no notice told of before a pass of noticed paths is still judged, and the subtrees and files it could not read.
    */
   #finishWholeWalk(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan): void {
     discovery.walkedFrom = walk.observedAt;
     discovery.baselineRoots = scan.failedRoots;
     discovery.unread = scan.unread;
     discovery.passedCheckouts = scan.checkouts;
-    // A subtree or a file it could not read may still hold writes of the calls that ended before it: the next walk that
-    // reads them judges each by its stamp. A walk that gave up on a path (a folder it could not list, or a path gone as
-    // it looked, perhaps moved) keeps every call; a file keeps those that may have written it unseen
-    // (`holdMissedFiles`), for its own writes only. A call that ran in another worktree, or named a file there, is that
-    // worktree's walk to answer for too (`#finishWorktreeWalk`).
-    if (holdMissedFiles(discovery, walk, scan)) discovery.toolCalls.answered(walk.callsEnded, [...discovery.missedFiles.values()], this.#callPlaces(discovery));
-  }
-
-  /**
-   * The places a call's writes are to be found in, each answered for by the walk that reads it (`ToolCallWindows`): the
-   * other worktree that holds the folder it ran in, else the session folder (undefined); and for each file it named, the
-   * other worktree that holds it, else the rest of the session's checkout outside its folder (`REST_OF_CHECKOUT`), else
-   * the session folder, which holds the rest: a file outside the repository is no walk's. A shell write outside the
-   * folder is no claim of the session's (`#claimsIn`), so the folder needs no mark. The checkout that owns the folder
-   * is read for the walk asking, as the walks read it (a `git init` or `git worktree add` can change it), once, and only
-   * when a file named is outside the folder.
-   */
-  #callPlaces(discovery: SourceDiscovery): CallPlacesOf {
-    let checkout: { readonly root: string | undefined } | undefined;
-    const restOfCheckout = (path: string): boolean => {
-      if (path !== ".." && !path.startsWith("../")) return false;
-      checkout ??= { root: this.#owningCheckout(discovery.root, "") };
-      if (checkout.root === undefined) return false;
-      const absolute = resolve(discovery.root, path);
-      return absolute === checkout.root || absolute.startsWith(`${checkout.root}${sep}`);
-    };
-    return call => [
-      this.#worktreeHolding(discovery, call.folder),
-      ...call.paths.map(path => this.#worktreeHolding(discovery, path) ?? (restOfCheckout(path) ? REST_OF_CHECKOUT : undefined)),
-    ];
   }
 
   /** The other worktree that holds `path` (session-relative), or is it; undefined for one in the session's own checkout. */
@@ -4447,7 +5356,7 @@ export class CodeRuleBridge {
   #finishWorktreeWalk(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan): void {
     const worktrees = discovery.worktrees;
     worktrees.walkedFrom = walk.observedAt;
-    // A worktree Git listed again at its path since the walk began is new to the session: its first walk is to come.
+    // A worktree the session walks again at its path since the walk began is new to it: its first walk is to come.
     const gone = new Set([...walk.worktrees].filter(worktree => !walkHeld(discovery, walk, worktree)));
     for (const worktree of walk.worktrees) if (!gone.has(worktree)) worktrees.fresh.delete(worktree);
     // A part of a take (`#applyTake`) replaces the unread subtrees of its own worktree, a worktree nested in it aside;
@@ -4460,12 +5369,6 @@ export class CodeRuleBridge {
     const stays = (path: string): boolean => !gone.has(path) && !underBaselineRoot(gone, path);
     worktrees.gaps = scanGaps(scan.errors.filter(error => stays(error.path)));
     worktrees.unread = new Map([...scan.unread].filter(([path]) => stays(path)));
-    // Drops the calls each worktree's read answered for, as the session folder's walk drops its own; not where the read
-    // left a subtree unread, which may still hold their writes.
-    for (const [worktree, readFrom] of walk.readFrom) {
-      const unread = [...scan.failedRoots].some(failed => failed === worktree || failed.startsWith(`${worktree}/`)) || underBaselineRoot(scan.failedRoots, worktree);
-      if (!unread) discovery.toolCalls.answeredIn(worktree, { at: readFrom, ends: walk.callsEnded }, this.#callPlaces(discovery));
-    }
     this.#listLateAgain(discovery, scan.lateListings);
   }
 
@@ -4545,7 +5448,7 @@ export class CodeRuleBridge {
     const taking: FirstSightTake = { sources: seen, firstSeen: new Map() };
     await this.#takeFirstSeenTexts(discovery, listed, taking);
     await this.#enqueue(async () => {
-      if (!this.#abandoned(discovery)) this.#keepFirstSeenTexts(taking.firstSeen);
+      if (!this.#abandoned(discovery)) for (const member of this.#membersOf(discovery)) member.#keepFirstSeenTexts(taking.firstSeen);
     });
   }
 
@@ -4644,21 +5547,19 @@ export class CodeRuleBridge {
   }
 
   /**
-   * Splits a walk's changes into the session's own and those it did not write: Git's (`#gitVerdicts`), whoever ran the
-   * Git command, and, in the session folder, any other writer's (`#claimOwnWrites`). Neither kind is reported as this
-   * session's edit. Of those, only a source this session had changed is still audited, as the source it now is with no
-   * generated lines and in `log` mode: the evaluator holds its older text, and steers queued for that text are out of
-   * date. Any other is the same to the evaluator as the files it never saw. The walk of the other worktrees drops every
-   * change of a checkout in a worktree it may show the session first (`#mayFirstSee`), or in one it knew where it finds
-   * a file gone, whose `.git` entry is gone once its Git has been read (`#checkoutStands`).
+   * Splits a walk's changes into those Git did not write, for the repository's claims to attribute (`unwritten`), and
+   * Git's (`#gitVerdicts`), whoever ran the Git command, each with the text Git left where it is to be kept (`byGit`).
+   * The walk of the other worktrees drops every change of a checkout in a worktree it may show the reader first
+   * (`#mayFirstSee`), or in one it knew where it finds a file gone, whose `.git` entry is gone once its Git has been read
+   * (`#checkoutStands`).
    */
-  async #separateOwnWrites(
+  async #separateGitWrites(
     discovery: SourceDiscovery,
     walk: WalkStart,
     edits: readonly CodeRuleEdit[],
     uncaptured: Map<string, string>,
-  ): Promise<{ own: CodeRuleEdit[]; notOwn: CodeRuleEdit[]; repository: CodeRuleEdit[] }> {
-    const sorted: SortedWrites = { unwritten: [], notOwn: [], uncaptured };
+  ): Promise<Pick<SortedWrites, "unwritten" | "byGit">> {
+    const sorted: SortedWrites = { unwritten: [], byGit: [], uncaptured };
     const { owned, unowned } = this.#byOwningCheckout(discovery.root, edits, edit => edit.path, walk);
     sorted.unwritten.push(...unowned);
     for (const [checkout, group] of owned) {
@@ -4666,12 +5567,9 @@ export class CodeRuleBridge {
       const verdicts = listed === undefined
         ? await this.#gitVerdicts(discovery, walk, checkout, group, uncaptured)
         : await this.#firstSightVerdicts(discovery, walk, { checkout, listed }, group, uncaptured);
-      if (await this.#checkoutStands(discovery, walk, checkout, group)) this.#sortByVerdicts(group, verdicts, sorted);
+      if (await this.#checkoutStands(discovery, walk, checkout, group)) sortByVerdicts(group, verdicts, sorted);
     }
-    const { unwritten, notOwn } = sorted;
-    const repository: CodeRuleEdit[] = [];
-    const own = await this.#claimOwnWrites(discovery, walk, unwritten, uncaptured, { notOwn, repository });
-    return { own, notOwn, repository };
+    return sorted;
   }
 
   /**
@@ -4697,81 +5595,15 @@ export class CodeRuleBridge {
   }
 
   /**
-   * Sorts one checkout's changes by Git's verdicts: one Git did not write stays to be claimed (`unwritten`), with the
-   * text Git's move proves it was changed from when there is one; one Git wrote is audited only as `#sortUnownedWrite`
-   * says.
+   * Whether `path` is in a worktree the walk of the other worktrees reads for the first time, where a change Git did not
+   * write that no open session's agent claims is no change (`#handWalkEdits`): the first read is the worktree's
+   * baseline, and cannot tell who wrote it. The record is marked with the worktree, as no rule checked it.
    */
-  #sortByVerdicts(group: readonly CodeRuleEdit[], verdicts: ReadonlyMap<string, GitVerdict>, sorted: SortedWrites): void {
-    for (const edit of group) {
-      const verdict = verdicts.get(edit.path);
-      if (verdict === undefined) sorted.unwritten.push(edit);
-      else if (verdict.previousText === undefined) this.#sortUnownedWrite(edit, verdict.keptAs, sorted.notOwn);
-      else {
-        sorted.uncaptured.delete(edit.path);
-        sorted.unwritten.push({ ...withoutUncaptured(edit), previousText: verdict.previousText });
-      }
-    }
-  }
-
-  /**
-   * Of the changes Git did not write, the session's own: those stamped while one of its tool calls ran (`ToolCallWindows`),
-   * whatever the tool; in another worktree, one that ran there, by its host's `cwd`. The rest are another writer's
-   * (another session, an editor, a process a command left running): their text is kept, so the session's next shell edit
-   * of one is measured from what that writer left. In another worktree, one that no watching session made and the walk
-   * handed this session (`WalkStart.records`) goes to `repository`, to be recorded once for the repository, measured
-   * from what this session last saw as its own edits are.
-   */
-  async #claimOwnWrites(
-    discovery: SourceDiscovery,
-    walk: WalkStart,
-    edits: readonly CodeRuleEdit[],
-    uncaptured: Map<string, string>,
-    { notOwn, repository }: { notOwn: CodeRuleEdit[]; repository: CodeRuleEdit[] },
-  ): Promise<CodeRuleEdit[]> {
-    const own: CodeRuleEdit[] = [];
-    for (const edit of edits) {
-      if (await this.#writtenByCall(discovery, walk, edit)) {
-        own.push(edit);
-        continue;
-      }
-      if (walk.records.has(edit.path)) {
-        repository.push(edit);
-        continue;
-      }
-      uncaptured.delete(edit.path);
-      this.#sortUnownedWrite(edit, "other-writer", notOwn);
-      this.#markUncheckedFirstRead(discovery, walk, edit.path);
-    }
-    return own;
-  }
-
-  /**
-   * Whether one of the session's tool calls ran as `edit`'s file was stamped or, for a file now gone, as its folder was
-   * (removing an entry stamps the folder; a later change there moves the stamp on). With no stamp to go by, at some point
-   * since the walk that last saw the file began. In the session folder a call counts wherever it ran, and a file the
-   * last walk could not read counts the calls kept for it too; in another worktree only one that ran in that worktree
-   * does, so a session whose long command runs elsewhere takes no other session's write there.
-   */
-  async #writtenByCall(discovery: SourceDiscovery, walk: WalkStart, edit: CodeRuleEdit): Promise<boolean> {
-    const worktree = this.#otherWorktreeOf(discovery, walk, edit.path);
-    const asked: CallsAsked = worktree === undefined
-      ? { held: discovery.missedFiles.get(edit.path) }
-      : { place: worktree, counted: this.#ranIn(discovery, worktree, edit.path) };
-    const since = walk.previous.get(edit.path)?.observedAt ?? discovery.startedAt;
-    const written = { stamp: this.#observedSource(edit.path)?.modifiedAt, deleted: edit.deleted === true, since, until: walk.observedAt };
-    return await this.#callRanAsWritten(discovery, asked, edit.path, written);
-  }
-
-  /**
-   * Marks the session's record with the worktree when the worktree's first read finds `path`, a change Git did not
-   * write, no call of the session that ran there made and no walk handed the session to record (`#claimOwnWrites`): no
-   * rule checked it, as the first read is the worktree's baseline. The read cannot tell who wrote it: a command of the
-   * session run in another folder, another session, or a person's editor.
-   */
-  #markUncheckedFirstRead(discovery: SourceDiscovery, walk: WalkStart, path: string): void {
+  #uncheckedFirstRead(discovery: SourceDiscovery, walk: WalkStart, path: string): boolean {
     const worktree = this.#otherWorktreeOf(discovery, walk, path);
-    if (worktree === undefined || !discovery.worktrees.fresh.has(worktree)) return;
+    if (worktree === undefined || !discovery.worktrees.fresh.has(worktree)) return false;
     discovery.worktrees.unchecked.set(worktree, { path: worktree, reason: UNCHECKED_BEFORE_FIRST_READ });
+    return true;
   }
 
   /** The other worktree, as the session names it, holding `path`, which a walk of the other worktrees found; none for the session folder's walk. */
@@ -4780,32 +5612,10 @@ export class CodeRuleBridge {
   }
 
   /**
-   * The calls that may have written `path` in the other worktree `worktree`: one that ran there, by its host's `cwd`, or
-   * named the file. An edit tool's call into another worktree runs where the agent is, but names the file it writes.
-   */
-  #ranIn(discovery: SourceDiscovery, worktree: string, path: string): CallsCounted {
-    return call => this.#worktreeHolding(discovery, call.folder) === worktree || call.paths.includes(path);
-  }
-
-  /**
-   * Whether a call of the session that `asked` counts ran as `path` was written: as it was stamped, or a removed file as
-   * its folder was; with no stamp to go by, at some point from `since` to `until`.
-   */
-  async #callRanAsWritten(
-    discovery: SourceDiscovery,
-    asked: CallsAsked,
-    path: string,
-    { stamp, deleted, since, until }: { stamp: number | undefined; deleted: boolean; since: number; until: number },
-  ): Promise<boolean> {
-    const at = stamp ?? (deleted ? await folderStamp(discovery.root, path) : undefined);
-    return at === undefined ? discovery.toolCalls.ranDuring(since, until, asked) : discovery.toolCalls.ranDuring(at, at, asked);
-  }
-
-  /**
-   * A write the session did not make is audited only for a source the evaluator holds the session's text of: one it
-   * edited, or one Git wrote over. Text another writer left, or a first sight, is no change of the session's, so the
-   * evaluator never held it. With `keptAs` (another writer's, or Git's text neither the index nor `HEAD` holds) its text
-   * is kept for the session's next edit of the source.
+   * A write the session's evaluator does not audit for an agent (`HandedShare.unowned`) is audited only for a source
+   * the evaluator holds the session's text of: one it edited, or one Git wrote over. Text another writer left, or a
+   * first sight, is no change of the session's, so the evaluator never held it. With `keptAs` (another writer's, or
+   * Git's text neither the index nor `HEAD` holds) its text is kept for the session's next edit of the source.
    */
   #sortUnownedWrite(edit: CodeRuleEdit, keptAs: "git" | "other-writer" | undefined, notOwn: CodeRuleEdit[]): void {
     if (this.#heldByEvaluator(edit.path))
@@ -4941,7 +5751,8 @@ export class CodeRuleBridge {
    * (`git show origin/main:f > f`, `git checkout main -- f`, `git restore --source main f`), not written. A branch whose
    * tip is one of the commits made since the last walk (`commitsMade`) is left out, so a file written, committed and pushed
    * in one command stays an edit; when Git cannot list them, nothing is restored. Text that is not valid UTF-8 never matches, and
-   * stays the session's.
+   * stays the session's. A stash a call of the session applied (`git stash pop`, `git stash apply`, `#appliedStashes`)
+   * counts as such a branch: what it restores was stashed before, not written by the agent.
    *
    * Each file's blob id is computed here, and only text the repository already holds as an object is looked for in the
    * branches: new text, which most edits write, costs one `cat-file --batch-check` and no branch is read. Text with CRLF
@@ -4962,7 +5773,8 @@ export class CodeRuleBridge {
     if (candidates.length === 0) return [];
     const excluded = await commitsMade(git, checkout, view);
     if (excluded === undefined) return [];
-    const tips = (await git.run(signal => gitBranchTips(checkout, { signal }))).filter(tip => !excluded.includes(tip));
+    const branches = (await git.run(signal => gitBranchTips(checkout, { signal }))).filter(tip => !excluded.includes(tip));
+    const tips = [...branches, ...this.#appliedStashes];
     if (tips.length === 0) return [];
     const branchRevisions = candidates.flatMap(({ path }) => tips.map(tip => `${tip}:./${path}`));
     const held = await git.run(signal => readGitBlobIds(checkout, branchRevisions, { signal }));
@@ -5096,14 +5908,21 @@ export class CodeRuleBridge {
    * Folders Git ignores (when the session follows `.gitignore`) are never entered, so nothing below them is observed.
    * A folder's `.git` is not entered either, and marks the checkout that owns the folder's files (`SourceScan.checkouts`).
    * The listing is read whole first, so the view learns whether it names a `.git` entry before any of its entries is
-   * asked about (`WalkView.folderListed`).
+   * asked about (`WalkView.folderListed`). A linked worktree of the same repository below where the walk starts is a
+   * checkout of its own, left out: a walk reads it only from its own top folder, once a session works there
+   * (`CheckoutRegistrations`).
    */
   async #expandDirectory(walk: SourceWalk, absolute: string): Promise<void> {
     const listing = await opendir(absolute);
     const seen = walk.scan.seen;
     const folder = walkPath(walk, absolute);
+    const entries = await wholeListing(walk, folder, listing);
+    if (folder !== "" && await linkedWorktreeOf(absolute, entries, walk.gitCommon)) {
+      seen?.leftOut.add(folder);
+      return;
+    }
     seen?.folders.add(folder);
-    for (const entry of await wholeListing(walk, folder, listing)) {
+    for (const entry of entries) {
       if (walk.discovery.cancelled) return;
       if (entry.name === ".git") this.#noteCheckout(walk, join(absolute, entry.name));
       else if (this.#walksInto(walk, absolute, entry)) walk.stack.push(join(absolute, entry.name));
@@ -5128,12 +5947,23 @@ export class CodeRuleBridge {
     if (checkout !== undefined) walk.scan.checkouts.add(checkout);
   }
 
-  /** A folder another walk starts at is not walked twice. */
+  /** A folder another walk starts at is not walked twice, and Rerail's own state is never walked (`#keptByRerail`). */
   #walksInto(walk: SourceWalk, absolute: string, entry: Dirent): boolean {
     if (neverWalked(entry)) return false;
-    if (!entry.isDirectory()) return entry.isFile();
     const child = join(absolute, entry.name);
+    if (this.#keptByRerail(child)) return false;
+    if (!entry.isDirectory()) return entry.isFile();
     return !walk.roots.has(child) && !ignoredFolder(walk, child);
+  }
+
+  /**
+   * Whether `absolute` is Rerail's own state, or inside it, as any session reading the folder names it (`rerailState`):
+   * its records and database change at every event, and are no one's change.
+   */
+  #keptByRerail(absolute: string): boolean {
+    for (const member of this.#reader?.members ?? [this])
+      if (member.#rerailState.some(kept => absolute === kept || absolute.startsWith(`${kept}${sep}`))) return true;
+    return false;
   }
 
   /**
@@ -5288,38 +6118,41 @@ export class CodeRuleBridge {
     return { path: location.path, language: location.language, readError: errorMessage(error) };
   }
 
+  /**
+   * Audits `captured` at the session's next revision, each made from the preimage `#recoverPreimages` gives it, which
+   * `recovered` is told of before the audit begins.
+   */
   async #auditEdits(
     discovery: SourceDiscovery,
     captured: CodeRuleEditBatch["edits"],
     checkpoints: CodeRuleCheckpoint[],
     uncaptured: ReadonlyMap<string, string>,
     mode?: AuditMode,
-    owner?: AuditOwner,
+    attributed?: AuditAttributed,
+    recovered?: (edits: CodeRuleEditBatch["edits"]) => void,
   ): Promise<CodeRuleResponse> {
     const sessionId = this.#requireSession();
     const edits = await this.#recoverPreimages(discovery, captured, uncaptured);
-    this.#keepAuditedTexts(edits, owner);
+    recovered?.(edits);
+    this.#keepAuditedTexts(edits);
     const paths = edits.map(edit => edit.path).sort(compareDeterministicStrings);
     this.#revision += 1;
-    this.#onRevision?.(sessionId, this.#revision, paths);
+    this.#revised(sessionId, this.#revision, paths);
     this.#lastResponse = await this.#auditor.auditGeneratedEdits(sessionId, {
-      revision: this.#revision, checkpoints, edits, ...(mode === undefined ? {} : { mode }), ...(owner === undefined ? {} : { owner }),
+      revision: this.#revision, checkpoints, edits, ...(mode === undefined ? {} : { mode }), ...(attributed === undefined ? {} : { attributed }),
     });
     return this.#lastResponse;
   }
 
   /**
-   * Keeps the text each edit about to be audited leaves, as the evaluator will hold it: the session's edit, or for the
-   * repository's record another writer's text, which is no edit of the session's but measures its next change. The
-   * evaluator keeps the text it held of a file it could not read, so the session keeps it too: another program's later
-   * write there is then audited for it (`#sortUnownedWrite`).
+   * Keeps the text each edit about to be audited leaves, as the evaluator will hold it: the session's edit. The
+   * evaluator keeps the text it held of a file it could not read, so the session keeps it too.
    */
-  #keepAuditedTexts(edits: CodeRuleEditBatch["edits"], owner: AuditOwner | undefined): void {
-    const origin = owner === "repository" ? "other-writer" : "edit";
+  #keepAuditedTexts(edits: CodeRuleEditBatch["edits"]): void {
     for (const edit of edits) {
       if (edit.readError !== undefined) continue;
       this.#forgetText(edit.path);
-      if (edit.generatedText !== undefined) this.#rememberText(edit.path, edit.generatedText, origin);
+      if (edit.generatedText !== undefined) this.#rememberText(edit.path, edit.generatedText, "edit");
     }
   }
 
@@ -5505,6 +6338,19 @@ export class CodeRuleBridge {
     if (entry.origin === "first-sight") this.#firstSightBytes -= entry.bytes;
   }
 
+  /**
+   * Marks each of `edits` (relative to `root`), checked by the session's own tool result or written by Rerail, as handed
+   * as it is now: a reader that finds it changed hands it to no one (`CheckoutReaders.hand`).
+   */
+  #markHanded(root: string, edits: readonly CodeRuleEdit[]): void {
+    for (const edit of edits) {
+      const path = resolve(root, edit.path);
+      const observed = this.#observedSource(edit.path);
+      const checkout = this.#checkoutOfFolder(root, dirname(path));
+      this.#readers.hand({ checkout, path, stamp: observed?.modifiedAt, before: undefined, after: observed?.digest });
+    }
+  }
+
   #touchSource(discovery: SourceDiscovery, path: string): void {
     discovery.versions.set(path, (discovery.versions.get(path) ?? 0) + 1);
   }
@@ -5526,7 +6372,7 @@ export class CodeRuleBridge {
    */
   #discoveryResponse(discovery: SourceDiscovery, boundary: DiscoveryGap["boundary"]): CodeRuleResponse {
     this.#tellGaps(boundary, discovery);
-    const message = discoveryGap(discovery, saidGaps(discovery));
+    const message = discoveryGap(discovery, saidGaps(discovery).map(gap => this.#namedGap(gap)));
     if (message === undefined) return this.#lastResponse;
     return {
       ...this.#lastResponse,

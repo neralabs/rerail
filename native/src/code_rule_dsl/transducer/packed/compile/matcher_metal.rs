@@ -168,7 +168,6 @@ fn metal<'a>(
         })
     };
     let (mut steps, mut chains) = crate::code_rule_dsl::prof::time("labels.plan", || levels(clauses, &mut pass))?;
-    drop(pass);
     drop(shared);
     crate::code_rule_dsl::prof::release();
     crate::code_rule_dsl::prof::peak("3a.plan");

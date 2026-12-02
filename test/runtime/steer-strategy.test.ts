@@ -18,6 +18,8 @@ import { testCodeRuleCatalog } from "../support/repository-rules.js";
 import { steerLatitude } from "../support/steers.js";
 import { linkFolder } from "../support/platform/links.js";
 import { literal } from "../support/platform/text-patterns.js";
+import { effectOf } from "../support/engine/tool-effects.js";
+import { claudeCodeReportedPreimage } from "../../src/hosts/claude/index.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-steer-strategy-");
 
@@ -74,13 +76,18 @@ async function strategySession(options: {
   // A boundary reached while the evaluator is still opening goes on without code rules.
   await runtime.codeRulesOpened(sessionId);
   let event = 0;
-  const call = (toolCallId: string, path: string | readonly string[]) => runtime.ingest({
-    kind: "call", eventId: `call-${++event}`, sessionId, toolCallId, toolName: "write",
-    input: typeof path === "string" ? { path, content: "" } : { paths: path },
-  });
-  const result = (toolCallId: string, output: unknown = "written") => runtime.ingest({
-    kind: "result", eventId: `result-${++event}`, sessionId, toolCallId, toolName: "write", output,
-  });
+  const call = (toolCallId: string, path: string | readonly string[]) => {
+    const input = typeof path === "string" ? { path, content: "" } : { paths: path };
+    return runtime.ingest({ kind: "call", eventId: `call-${++event}`, sessionId, toolCallId, toolName: "write", input, effect: effectOf("write", input) });
+  };
+  // Claude Code's adapter reads what its result says the file held before; no other agent's result says it.
+  const result = (toolCallId: string, output: unknown = "written") => {
+    const reported = options.host === "claude-code" ? claudeCodeReportedPreimage(output) : undefined;
+    return runtime.ingest({
+      kind: "result", eventId: `result-${++event}`, sessionId, toolCallId, toolName: "write", output,
+      ...(reported === undefined ? {} : { reported: [reported] }),
+    });
+  };
   return {
     root,
     runtime,

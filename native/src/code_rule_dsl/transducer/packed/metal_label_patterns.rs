@@ -89,9 +89,9 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize) -> (String, Vec<
     );
     for (index, vars) in names.iter().enumerate() {
         let index = first + index;
-        let _ = write!(
+        let _ = writeln!(
             out,
-            "  case {index}u:{{B{index} b;for(uint v=0u;v<{};v++){{b.v[v].mode=0u;b.v[v].a=0u;b.v[v].from=0u;b.v[v].n=0u;b.v[v].multi=0u;}}if(p{index}_root(c,node,b)!=0)return false;for(uint at=0u;at<item.constraintCount;at++){{uint2 constraint=constraints[item.constraintStart+at];Var v=b.v[constraint.x];if(v.mode!=0u&&v.multi==0u){{uint n=var_at(c,v,0u);if(((labels[constraint.y*shape.words+n/32u]>>(n%32u))&1u)==0u)return false;}}}}return true;}}\n",
+            "  case {index}u:{{B{index} b;for(uint v=0u;v<{};v++){{b.v[v].mode=0u;b.v[v].a=0u;b.v[v].from=0u;b.v[v].n=0u;b.v[v].multi=0u;}}if(p{index}_root(c,node,b)!=0)return false;for(uint at=0u;at<item.constraintCount;at++){{uint2 constraint=constraints[item.constraintStart+at];Var v=b.v[constraint.x];if(v.mode!=0u&&v.multi==0u){{uint n=var_at(c,v,0u);if(((labels[constraint.y*shape.words+n/32u]>>(n%32u))&1u)==0u)return false;}}}}return true;}}",
             vars.len().max(1)
         );
     }
@@ -111,10 +111,8 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize) -> (String, Vec<
 
 fn collect(pattern: &PackedPattern, vars: &mut Vec<String>) {
     match pattern {
-        PackedPattern::Single { name: Some(name), .. } | PackedPattern::Ellipsis(Some(name)) => {
-            if !vars.contains(name) {
-                vars.push(name.clone());
-            }
+        PackedPattern::Single { name: Some(name), .. } | PackedPattern::Ellipsis(Some(name)) if !vars.contains(name) => {
+            vars.push(name.clone());
         }
         PackedPattern::Internal { children, .. } => children.iter().for_each(|child| collect(child, vars)),
         _ => {}
