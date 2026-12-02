@@ -393,7 +393,7 @@ pub fn image(nodes: &[Node], src: &str) -> Result<rerail_tape_format::f16::Tape1
         numbers.push(number(key).ok_or_else(|| format!("key {key:#x}: a code the .rerail table lacks"))?);
     }
     let node = |i: usize| rerail_tape_format::f16::Node { number: numbers[i], start: u64::from(nodes[i].start), end: u64::from(nodes[i].end), subtree_end: ends[i] };
-    match rerail_tape_format::f16::write_present(lang(), nodes.len(), src.as_bytes(), crate::syntax::TERMINATORS, rerail_tape_format::RR_TAG, false, node)? {
+    match rerail_tape_format::f16::write_present(lang(), nodes.len(), src.as_bytes(), crate::syntax::TERMINATORS, rerail_tape_format::RR_TAG, rerail_tape_format::Format::F16, node)? {
         rerail_tape_format::f16::Written::F16(t) => Ok(t),
         rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => unreachable!("16z and 17 were not asked for"),
     }

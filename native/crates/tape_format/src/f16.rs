@@ -44,6 +44,20 @@ pub struct Lang {
     /// Its kinds' part, each code's presence word by number (`presence::kind_word`), made once from the table: every
     /// tape of the language starts with it (`ops::Writer::begin_with`).
     kinds: Box<[u8]>,
+    /// Its named codes, a bit a code (`named_codes`), made with its names.
+    named: Box<[u64]>,
+}
+
+/// `table`'s named codes by `names` (`Lang::named_codes`).
+fn named_of(table: &CodeTable, names: &Names) -> Box<[u64]> {
+    crate::aux_index::named_codes(table.len(), |c| {
+        let e = table.entry(c);
+        match e.alias {
+            Some((_, named)) => named,
+            None => e.flags & crate::CODE_ERROR != 0 || names.kind_named(e.kind),
+        }
+    })
+    .into()
 }
 
 /// A language's names, as its grammar has them (decision 0631): each kind id a node can have (a public symbol) with
@@ -122,13 +136,22 @@ impl Lang {
         let fields = table.entries().map(|e| usize::from(e.field) + 1).max().unwrap_or(0);
         let words = (kinds.div_ceil(64), fields.div_ceil(64));
         let kinds: Box<[u8]> = table.entries().flat_map(|e| presence::kind_word(e.kind, e.field, e.flags).to_le_bytes()).collect();
-        Ok(Lang { table, cut, per, low_w: if per <= 256 { 1 } else { 2 }, widths, revision, words, names: Names::default(), kinds })
+        let named = named_of(&table, &Names::default());
+        Ok(Lang { table, cut, per, low_w: if per <= 256 { 1 } else { 2 }, widths, revision, words, names: Names::default(), kinds, named })
     }
 
     /// The language with its grammar's names (`Names`).
     pub fn with_names(mut self, names: Names) -> Self {
+        self.named = named_of(&self.table, &names);
         self.names = names;
         self
+    }
+
+    /// Its named codes, a bit a code, by its names (`Names::kind_named`; an alias's own namedness, an ERROR code
+    /// named): what format 17's places count where its writer is given no set of its own (`ops::Document::named`).
+    /// The engine gives the set its auxiliary indexes are built with, from the grammar.
+    pub fn named_codes(&self) -> &[u64] {
+        &self.named
     }
 
     pub fn names(&self) -> &Names {
@@ -965,12 +988,22 @@ impl Written {
     /// Its home's bytes: the tape, then its presence.
     /// Its bytes, where it owns them (a writer's tape, not a placed one): for the writer to write the next tape in
     /// (`ops::Writer::recycle`).
+    /// Its nodes read in `lang`, whichever format it is (`tape::AnyTape`; 16z's blocks decoded as reads reach them,
+    /// none kept between reads).
+    pub fn reader<'a>(&'a self, lang: &'a Lang) -> Result<crate::tape::AnyTape<'a>, String> {
+        Ok(match self {
+            Written::F16(t) => crate::tape::AnyTape::F16(t.reader(lang)?),
+            Written::F16Z(t) => crate::tape::AnyTape::F16Z(t.reader(lang, None)?),
+            Written::F17(t) => crate::tape::AnyTape::F17(t.reader(lang)?),
+        })
+    }
+
     pub fn into_own(self) -> Option<crate::Vector<u8>> {
         match self {
             Written::F16(t) => t.buf,
             Written::F16Z(t) => t.buf,
-            // Its home is its lines' (at a cache line), not a writer's part to write the next tape in.
-            Written::F17(_) => return None,
+            // Its home at a cache line (`g17::aligned_room`): the next format 17 tape's part where it is still at one.
+            Written::F17(t) => t.into_home(),
         }
         .into_own()
     }
@@ -1298,8 +1331,10 @@ pub fn write(lang: &Lang, n: usize, source: &[u8], terminators: crate::newlines:
 }
 
 /// `write`, with each block's presence after the tape, as a parser's run writes it (§4).
-pub fn write_present(lang: &Lang, n: usize, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool, node: impl FnMut(usize) -> Node) -> Result<Written, String> {
-    write_with(Writer::new(lang, source, terminators, tag, z, true, n), n, node).map(|f| f.tape)
+pub fn write_present(lang: &Lang, n: usize, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, format: crate::Format, node: impl FnMut(usize) -> Node) -> Result<Written, String> {
+    let mut w = Writer::empty();
+    w.begin(&Document { g17: format.g17(), ..Document::new(lang, source, tag, format.z(), true, n) }, terminators);
+    write_with(w, n, node).map(|f| f.tape)
 }
 
 /// `write` by `w`'s ops.
@@ -1337,7 +1372,7 @@ pub fn write_from<T: Tape>(lang: &Lang, t: &T, number: &[u32], source: &[u8], te
 /// `write_from`, with each block's presence after the tape (`write_present`); other crates' tests' too (`test-hooks`).
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn write_from_present<T: Tape>(lang: &Lang, t: &T, number: &[u32], source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool) -> Result<Written, String> {
-    write_present(lang, t.len(), source, terminators, tag, z, nodes_of(t, number))
+    write_present(lang, t.len(), source, terminators, tag, if z { crate::Format::F16Z } else { crate::Format::F16 }, nodes_of(t, number))
 }
 
 /// Each of `table`'s codes as `lang`'s number: what `write_from` maps a tree's codes with; other crates' tests' too
@@ -4048,10 +4083,10 @@ mod tests {
         }
     }
 
-    /// AD-010: format 17 written by the writer from its record of its nodes, by its ops (a commit a node) and by a
-    /// cursor, is the conversion's (`g17_with`) of the format 16 tape the same nodes make, byte for byte, in each
-    /// variant: its presence (ERROR and MISSING nodes among them) and its auxiliary index too; and its record is the
-    /// format 16 writer's.
+    /// AD-011: format 17 written in place by the writer's ops (a commit a node), by its ops with edits (`retag`,
+    /// `set_start`) and by a cursor, is the conversion's (`g17_with`) of the format 16 tape the same nodes make, byte
+    /// for byte, in each variant: its presence (ERROR and MISSING nodes among them) and its auxiliary index too; and its
+    /// record is the format 16 writer's.
     #[test]
     fn the_writer_writes_format_17_as_the_conversion_makes_it() {
         use crate::writer16::{Cursor, Run};
@@ -4072,10 +4107,15 @@ mod tests {
         for (places, lines) in [(true, true), (true, false), (false, true), (false, false)] {
             let holds = g17::Holds { places, lines };
             let want = g17::g17_with(f16.tape.extent(), &lang, holds).unwrap();
-            let doc = Document { g17: Some(holds), ..Document::new(&lang, &source, 0, false, true, nodes.len()) };
+            let doc = Document { g17: Some(holds), named: Some(&named.named), ..Document::new(&lang, &source, 0, false, true, nodes.len()) };
             let mut by_ops_17 = Writer::empty();
             by_ops_17.begin(&doc, lf);
             by_ops(&mut by_ops_17, &nodes, 1);
+            // The same nodes, each inner one opened with another code (its namedness the other) and the start before
+            // its own, then retagged and moved once its first child is open.
+            let mut by_edits = Writer::empty();
+            by_edits.begin(&doc, lf);
+            by_ops_of(&mut by_edits, &nodes, 1, true);
             let mut by_cursor = Writer::empty();
             by_cursor.begin(&doc, lf);
             by_cursor.reserve_run(nodes.len(), 64);
@@ -4101,7 +4141,7 @@ mod tests {
                     unsafe { cur.close(end) };
                 }
             }
-            for (how, w) in [("ops", &mut by_ops_17), ("cursor", &mut by_cursor)] {
+            for (how, w) in [("ops", &mut by_ops_17), ("edits", &mut by_edits), ("cursor", &mut by_cursor)] {
                 let got = w.finish_laid(Some(&lay)).unwrap_or_else(|e| panic!("{holds:?}, {how}: {e}"));
                 let Written::F17(t) = &got.tape else { panic!("{holds:?}, {how}: format 17") };
                 assert_eq!(t.holds(), holds, "{holds:?}, {how}: what it holds");

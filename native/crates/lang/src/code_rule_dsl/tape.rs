@@ -152,6 +152,8 @@ pub struct Grammar {
     /// The code sets its documents' auxiliary indexes are built with (`formats::code_sets`), of its tape tag's format
     /// 16 table, with that tag: made once a dialect, not once a document (a quarter of the index's building, 0656).
     aux_codes: Option<(u8, rerail_tape_format::aux_index::CodeSets)>,
+    /// Its named codes among them, shared with each format 17 writer (`f16::Document::named`): what places count.
+    aux_named: Option<Arc<[u64]>>,
 }
 
 impl Grammar {
@@ -191,12 +193,18 @@ impl Grammar {
         // A name of two codes keeps its first, as the grammar's own lookup answers.
         fields.dedup_by_key(|(name, _)| *name);
         let aux_codes = crate::code_rule_dsl::language::tape_tag(lang).and_then(|tag| Some((tag, formats::code_sets(rerail_tape_format::f16::lang(tag)?.table(), lang))));
-        Ok(Arc::new(Self { lang, kinds, named, fields, aux_codes }))
+        let aux_named = aux_codes.as_ref().map(|(_, c)| Arc::from(&c.named[..]));
+        Ok(Arc::new(Self { lang, kinds, named, fields, aux_codes, aux_named }))
     }
 
     /// The code sets an auxiliary index of a tape of tag `tag` is built with, where `tag` is this dialect's.
     pub fn aux_codes(&self, tag: u8) -> Option<&rerail_tape_format::aux_index::CodeSets> {
         self.aux_codes.as_ref().filter(|(t, _)| *t == tag).map(|(_, c)| c)
+    }
+
+    /// `aux_codes`' named codes, shared: what a format 17 writer's places count (`f16::Document::named`).
+    pub fn aux_named(&self, tag: u8) -> Option<Arc<[u64]>> {
+        self.aux_codes.as_ref().filter(|(t, _)| *t == tag).and(self.aux_named.clone())
     }
 
     /// The grammar of a dialect, built once per process and shared by every document of it: built per document, a

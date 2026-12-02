@@ -258,7 +258,7 @@ impl Compiled {
 
     /// `src`'s tape in format 16 as tier 2 writes it, or why the grammar refuses the file.
     pub fn tape(&self, src: &[u8]) -> Result<Tape16, String> {
-        let w = self.parser.image16(src, TERMINATORS, self.lang(), self.numbers(), false)?;
+        let w = self.parser.image16(src, TERMINATORS, self.lang(), self.numbers(), rerail_tape_format::Format::F16)?;
         written(w).ok_or_else(|| "a 16z tape where format 16 was asked for".into())
     }
 
@@ -305,7 +305,7 @@ impl Compiled {
         let numbers = self.numbers();
         let batch: Vec<_> = files.iter().map(|f| rerail_compiler::block::BatchFile { bytes: f, program: 0 }).collect();
         match run_resident(&[&self.native], &batch, Segments { blocks: 29, warm: 1 }) {
-            Ok((_, run)) => Ok((0..files.len()).map(|i| rerail_cpu_stream::tier2_on::image16_on(&self.parser, &run, i, TERMINATORS, self.lang(), numbers, false).ok().and_then(written)).collect()),
+            Ok((_, run)) => Ok((0..files.len()).map(|i| rerail_cpu_stream::tier2_on::image16_on(&self.parser, &run, i, TERMINATORS, self.lang(), numbers, rerail_tape_format::Format::F16).ok().and_then(written)).collect()),
             Err(rerail_compiler::Error::BackendCapacity) if files.len() > 1 => {
                 let (a, b) = files.split_at(files.len() / 2);
                 let mut out = self.metal_images(a)?;

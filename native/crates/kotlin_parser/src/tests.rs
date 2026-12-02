@@ -133,10 +133,10 @@ fn rust_is_current() {
     }
 }
 
-/// `text`'s tape by the compiled tier 2 over tier 1's run `run` (the interpreter's, or a device's records), in format
-/// 16: or why it refuses the file.
+/// `text`'s tape by the compiled tier 2 over tier 1's run `run` (the interpreter's, or a device's records), in the
+/// lean parser's format: or why it refuses the file.
 fn tape_over(c: &Compiled, text: &str, run: &rerail_compiler::block::BlockRun) -> Result<Tape, String> {
-    sixteen(c.parser.tier2.image16_on(text.as_bytes(), lean::TERMINATORS, run, lang(), c.numbers(), false)?)
+    c.parser.tier2.image16_on(text.as_bytes(), lean::TERMINATORS, run, lang(), c.numbers(), crate::format())
 }
 
 /// `text`'s tape from the parser as Rust (`rerail_kotlin_aot`: tier 1, then tier 2), as text.

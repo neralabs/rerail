@@ -8,6 +8,8 @@
 
 pub mod tape;
 pub mod f16;
+mod format;
+pub use format::Format;
 pub mod home;
 pub mod newlines;
 pub mod phases;
@@ -339,8 +341,10 @@ pub struct Sixteen {
     pub terminators: newlines::Terminators,
     pub tag: u8,
     pub z: bool,
-    /// Format 17 holding what it names, where the run stores it (AD-010; then not `z`).
+    /// Format 17 holding what it names, where the run stores it (AD-011; then not `z`).
     pub g17: Option<f16::g17::Holds>,
+    /// The language's named codes, a bit a code (`f16::Document::named`): what format 17's places count.
+    pub named: Option<std::sync::Arc<[u64]>>,
     pub blocks: bool,
     pub number: std::sync::Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>,
     /// The writers a parse takes its format 16 writer from and gives it back to (`Writers`); `None`, a writer of its
@@ -449,8 +453,9 @@ pub struct KeyNames {
     pub classes: &'static [&'static str],
 }
 
-/// A lean parser's own sink (decision 0631): the tape in format 16 in its language's table (tag `tag`), each key
-/// numbered by its names (`name`), the language's line `terminators`. What the parser's crate writes its tapes with,
+/// A lean parser's own sink (decision 0631): the tape in its language's table (tag `tag`), each key numbered by its
+/// names (`name`), the language's line `terminators`, in `RERAIL_TAPE`'s format (`Format::from_env`; `with_format`
+/// another), format 17's places counting the language's named codes. What the parser's crate writes its tapes with,
 /// without the grammar; the engine gives its own (its ids from the grammar), whose tapes are the same.
 pub struct Named {
     target: Result<Sixteen, String>,
@@ -458,13 +463,19 @@ pub struct Named {
 
 impl Named {
     pub fn new(tag: u8, terminators: newlines::Terminators, name: impl Fn(u32) -> Option<KeyNames> + Send + Sync + 'static) -> Self {
+        Self::with_format(Format::from_env(), tag, terminators, name)
+    }
+
+    /// `new`, its tapes in `format`.
+    pub fn with_format(format: Format, tag: u8, terminators: newlines::Terminators, name: impl Fn(u32) -> Option<KeyNames> + Send + Sync + 'static) -> Self {
         let target = f16::lang(tag).ok_or_else(|| format!("tape tag {tag} has no format 16 table")).map(|lang| Sixteen {
             room: None,
             lang,
             terminators,
             tag,
-            z: false,
-            g17: None,
+            z: format.z(),
+            g17: format.g17(),
+            named: None,
             blocks: true,
             number: std::sync::Arc::new(move |key| lang.number_named(&name(key)?)),
             writers: None,
@@ -752,7 +763,7 @@ impl<L: Layout> Writer<L> {
         };
         // The machine's writer, used again, its tape written in the target's rooms (0353 row 17) or its one room
         // (`Sixteen::room`, decision 0736 B4), and the source's digest its reader took (0703).
-        let doc = f16::Document { lang: t.lang, source: src, tag: t.tag, z: t.z, blocks: t.blocks, nodes: self.cap, sha256: t.sha256.and_then(|d| d.of_source(src)), g17: t.g17 };
+        let doc = f16::Document { lang: t.lang, source: src, tag: t.tag, z: t.z, blocks: t.blocks, nodes: self.cap, sha256: t.sha256.and_then(|d| d.of_source(src)), g17: t.g17, named: t.named.as_deref() };
         let mut w = Writers::take_for(t.writers.as_deref(), t.rooms.clone());
         if let Some(room) = &t.room {
             w.out_in(room.clone());
@@ -1717,7 +1728,7 @@ mod tests {
             let (kind, field) = (k & 0x3ff, k >> KIND_BITS & 0x3f);
             (k >> 16 == 0 && kind < 16 && field < 8).then_some(kind + 16 * field)
         };
-        Ok(Sixteen { lang: lang(), terminators: newlines::Terminators::Lf, tag: 1, z, g17: None, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None })
+        Ok(Sixteen { lang: lang(), terminators: newlines::Terminators::Lf, tag: 1, z, g17: None, named: None, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None })
     }
 
     /// The rows of the tape `w` finishes.
@@ -1822,7 +1833,7 @@ mod tests {
             f16::Lang::new(CodeTable::new(entries), [1, 1, 1], 1).unwrap()
         });
         let number = |k: u32| (k >> 16 == 0 && k & 0x3ff < 16 && k >> 10 < 8).then(|| (k & 0x3ff) + 16 * (k >> 10));
-        let target = || Ok(Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, g17: None, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None });
+        let target = || Ok(Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, g17: None, named: None, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None });
         let src = vec![b' '; 200_000];
         // 0: the calls joined; 1: the joined calls; 2: the plain ones (no chain, no node passed on).
         let build = |way: u8| {

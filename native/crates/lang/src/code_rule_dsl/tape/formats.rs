@@ -7,7 +7,7 @@
 //! - **16z**: format 16 in fixed LZ4 blocks, a block decoded where a read falls in it;
 //! - **17**, **17p** (the default since 2026-12-01, AD-010), **17l**, **17b** (AD-002 to AD-009): format 17's groups, a
 //!   64-byte line each, read in place, holding each node's place (p), its line groups (l), both (17) or neither (b).
-//!   Its home is made from the writer's format 16 home (`written_16`), until a writer writes it directly.
+//!   Every writer writes it directly, in one pass (AD-011).
 //!
 //! Every language has its table, made from its grammar (decision 0631). A node whose code the table lacks, or past
 //! format 16's bounds, is an error: there is no other format to keep (format 15 is removed, 0631).
@@ -20,73 +20,23 @@ use rerail_tape_format::f16::{self, Lang};
 use rerail_tape_format::tape::{AnyTape, Entry};
 use std::sync::Arc;
 
-/// The format a run stores and reads its documents' tapes in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    F16,
-    F16Z,
-    /// Format 17, holding what its `Holds` names.
-    F17(f16::g17::Holds),
+/// The format a run stores and reads its documents' tapes in: the tape crate's (`rerail_tape_format::Format`), which
+/// every writer is given.
+pub use rerail_tape_format::Format;
+
+/// The format this run stores (`OfRun::of_run`).
+pub trait OfRun {
+    /// `RERAIL_TAPE` (`Format::from_env`), read once a run, or the format a test set on this thread (`as_run`).
+    fn of_run() -> Format;
 }
 
-/// Format 16's and 16z's stored layout: 3 since decision 0336 §6 (a newline index after the side lists, its count
-/// in the header; 16z holds it raw after the checkpoints). Layout 2 (0336: region starts in the header; 16z's blocks
-/// one piece an array, raw, LZ4 or a repeat) had keys 216 and 1216; layout 1, 16 and 1016. Layout 5 (decision 0434
-/// §4, step 6): the tape's presence stored after it, in its home. Layout 6: a MISSING node sets the presence's
-/// fault bit (`ERROR_CODE`'s) beside its kind's, so a presence says which blocks hold a syntax error. Layout 8
-/// (decision 0656 step 3): the tape's auxiliary index after its presence, in its home (`lay_aux`). Layout 9: its
-/// SIBLINGS of named children (version 2) and its NAMED section. Layout 10: its COUNTS' strays (version 2). Layout 11:
-/// its COMMENTS section, and every home with its index (a home without one is refused, `TapeImage::sixteen`). Its
-/// format 16 key (1116) is a 16z home's of layout 1, which holds no index: refused, so read cold.
-const F16_LAYOUT: u32 = 11;
-
-impl Format {
-    /// Every format a run may store, as the tests' matrix takes them: 17 with its places (17p) and with everything
-    /// (17), so both of its group sizes and both of its line reads are run.
-    pub const ALL: [Format; 4] = [Format::F16, Format::F16Z, Format::F17P, Format::F17_ALL];
-    /// 17p: format 17 with each node's place.
-    pub const F17P: Format = Format::F17(f16::g17::Holds { places: true, lines: false });
-    /// 17: format 17 with its places and line groups.
-    pub const F17_ALL: Format = Format::F17(f16::g17::Holds { places: true, lines: true });
-
-    /// `RERAIL_TAPE`: `17p` (the default since 2026-12-01, AD-010), `17`, `17l`, `17b`, `16` or `16z`. Another value
-    /// stops the run, so a measurement never reads a format it did not ask for.
-    pub fn of_run() -> Format {
+impl OfRun for Format {
+    fn of_run() -> Format {
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(format) = AS_RUN.with(std::cell::Cell::get) {
             return format;
         }
-        rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_TAPE").as_deref() {
-            Ok("16") => Format::F16,
-            Ok("16z") => Format::F16Z,
-            Ok("17") => Format::F17_ALL,
-            Err(_) | Ok("" | "17p") => Format::F17P,
-            Ok("17l") => Format::F17(f16::g17::Holds { places: false, lines: true }),
-            Ok("17b") => Format::F17(f16::g17::Holds { places: false, lines: false }),
-            Ok(other) => panic!("RERAIL_TAPE={other}: the formats are 16, 16z, 17, 17p, 17l and 17b (format 15 is removed, decision 0631)"),
-        })
-    }
-
-    /// The tape format version the store keys a tape by, whichever format a run stores (AD-001): a store holds each
-    /// document once, in the format its writer chose, and every run reads it, each tape by its magic
-    /// (`TapeImage::sixteen`). It carries the layout (`F16_LAYOUT`): a store built before a layout changed reads cold,
-    /// not wrong. The keys before AD-001 were one per format (16 + 100 × layout, 1016 + 100 × layout, up to 2116);
-    /// this one is past them all.
-    pub fn store_version(self) -> u32 {
-        3000 + F16_LAYOUT
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Format::F16 => "16",
-            Format::F16Z => "16z",
-            Format::F17(h) => match (h.places, h.lines) {
-                (true, true) => "17",
-                (true, false) => "17p",
-                (false, true) => "17l",
-                (false, false) => "17b",
-            },
-        }
+        rerail_prof::code_rule_dsl::logic::profile::setting(Format::from_env)
     }
 }
 
@@ -150,7 +100,7 @@ fn sixteen(language: GrammarDialect, terminators: crate::code_rule_dsl::lines::T
     let (lang, tag, z) = run_16(language)?;
     // The machine's writers (decision 0442): one made a parse worker, given back at each tape's finish.
     let writers = Some(machine_writers());
-    Ok(rerail_tape_format::Sixteen { lang, terminators, tag, z, g17: run_17(), blocks: true, number: Arc::new(move |key| number(lang, key)), room: None, writers, sha256: None, rooms: super::placed::rooms() })
+    Ok(rerail_tape_format::Sixteen { lang, terminators, tag, z, g17: run_17(), named: run_named(language, tag), blocks: true, number: Arc::new(move |key| number(lang, key)), room: None, writers, sha256: None, rooms: super::placed::rooms() })
 }
 
 /// The language's format 16 table, its tag and whether the run stores 16z; `Err` for a language with no tape tag or
@@ -161,12 +111,16 @@ pub fn run_16(language: GrammarDialect) -> Result<(&'static Lang, u8, bool), Str
     Ok((lang, tag, Format::of_run() == Format::F16Z))
 }
 
-/// What the run's format 17 holds, where the run stores format 17 (AD-010): its writers write it directly.
+/// What the run's format 17 holds, where the run stores format 17 (AD-010): its writers write it directly (AD-011).
 pub fn run_17() -> Option<f16::g17::Holds> {
-    match Format::of_run() {
-        Format::F17(holds) => Some(holds),
-        _ => None,
-    }
+    Format::of_run().g17()
+}
+
+/// The named codes `language`'s format 17 places count (tape tag `tag`), where the run's format 17 holds places:
+/// the set its auxiliary indexes are built with (`Grammar::aux_named`), so a place read off the tape is the index's.
+pub fn run_named(language: GrammarDialect, tag: u8) -> Option<Arc<[u64]>> {
+    run_17().filter(|h| h.places)?;
+    Grammar::embedded(language).ok()?.aux_named(tag)
 }
 
 /// The cursor walk's format 16 output (`tape::TreeOut`; decision 0434 §2): each node given to format 16's ops as the
@@ -199,7 +153,8 @@ impl TreeOps {
         // writer a document made them each again (1.14 M arrays, 14,091 GB·s on cold PostHog). Its tape is the
         // document's own (`finish` takes it out), written in the run's rooms (decision 0353 row 17).
         let mut w = rerail_tape_format::Writers::take_for(Some(&machine_writers()), super::placed::rooms());
-        w.begin(&f16::Document { lang, source, tag, z, blocks: true, nodes, sha256: None, g17: run_17() }, crate::code_rule_dsl::lines::terminators(language));
+        let named = run_named(language, tag);
+        w.begin(&f16::Document { lang, source, tag, z, blocks: true, nodes, sha256: None, g17: run_17(), named: named.as_deref() }, crate::code_rule_dsl::lines::terminators(language));
         Ok(TreeOps { lang, w: std::mem::ManuallyDrop::new(w), ends: Vec::with_capacity(64), numbers: Default::default(), aliases: Vec::new(), bad: None })
     }
 
@@ -342,18 +297,11 @@ impl TapeImage {
             let nodes = written.nodes.as_ref().ok_or("a tape written without the record of its nodes (`f16::Finished::nodes`)")?;
             lay_aux(&mut written.tape, nodes, language, source, &digest)?;
         }
-        let held = match (written.tape, Format::of_run()) {
-            // Format 17 as its writer wrote it, from its record of its nodes (AD-010).
-            (f16::Written::F17(t), _) => Held::F17(Arc::new(t)),
-            // A writer of format 16 alone, in a run that stores format 17: its home made from the format 16 home,
-            // index and all (`g17_with`), one pass at a cache line.
-            (f16::Written::F16(t), Format::F17(holds)) => {
-                let lang = f16::lang(t.tag()).ok_or("a format 16 tape of a language without its table")?;
-                let home = f16::g17::g17_with(t.extent(), lang, holds)?;
-                Held::F17(Arc::new(f16::g17::Tape17::from_bytes(&home)?))
-            }
-            (f16::Written::F16(t), _) => Held::F16(Arc::new(t)),
-            (f16::Written::F16Z(t), _) => Held::F16Z(Arc::new(t)),
+        // Held as its writer wrote it, in the run's format, which every writer is given (AD-011): none converted.
+        let held = match written.tape {
+            f16::Written::F17(t) => Held::F17(Arc::new(t)),
+            f16::Written::F16(t) => Held::F16(Arc::new(t)),
+            f16::Written::F16Z(t) => Held::F16Z(Arc::new(t)),
         };
         let index_at = Self::index_at(&held)?;
         Ok(TapeImage { held, language, source_len: source.len(), source_digest: Some(digest), written_from, index_at })
@@ -373,7 +321,7 @@ impl TapeImage {
 /// (`aux_of`, laid by `f16::ops::Writer::finish_laid` in a room before the room is given out): every section, built
 /// once where the tape is written, and stored, placed and loaded with it, so every reader (the host's and the
 /// device's) reads it where the tape lies. Keyed by the tape's content: its header holds the source digest's first
-/// eight bytes, and the store keys the home by its layout (`F16_LAYOUT`). A tape without a presence (one no
+/// eight bytes, and the store keys the home by its layout (`Format::store_version`). A tape without a presence (one no
 /// producer of the engine writes) is refused: its index lies after it.
 /// `nodes`: the tape's nodes as its writer recorded them (`f16::Finished::nodes`), which the index is laid from: the
 /// tape is never read back for it (decision 0703).
@@ -476,8 +424,8 @@ pub fn code_sets(table: &rerail_tape_format::tape::CodeTable, language: GrammarD
 /// numbered in the language's table), with each block's presence, through `lean::tape_to` (compiled in the parser's
 /// crate), its auxiliary index laid by its writer (`aux_of`, keyed by `digest`, the source's).
 pub(super) fn rr_tape(source: &str, aux: &AuxFor<'_>) -> Result<f16::Finished, String> {
-    let (_, _, z) = run_16(GrammarDialect::Rr)?;
-    rerail_rr_syntax::lean::tape_to(source, z, run_17(), true, super::placed::rooms(), Some(&|t, nodes, taken| aux.make(t, nodes, taken)))
+    let (_, tag, _) = run_16(GrammarDialect::Rr)?;
+    rerail_rr_syntax::lean::tape_to(source, Format::of_run(), run_named(GrammarDialect::Rr, tag), true, super::placed::rooms(), Some(&|t, nodes, taken| aux.make(t, nodes, taken)))
 }
 
 /// A document's tape as held (its image), shared by the document (`TapeDoc`) and the facts read off it

@@ -36,6 +36,9 @@ of about 40, the faster of two runs), ns a node:
 
 #### The writer writes 17
 
+(Superseded by AD-011: the writer writes each node into its group as it goes, with no record laid at `finish`, and
+nothing converts a format 16 home.)
+
 The user (2026-12-01), on the note that a writer writing 17 directly was not built: "build it".
 
 `f16::Document::g17` (and `Sixteen::g17`) names what a format 17 tape holds; the run sets it from `RERAIL_TAPE`

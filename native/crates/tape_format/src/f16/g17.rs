@@ -9,9 +9,13 @@
 //! A home: its header (`HEAD` bytes), the groups, the side lists' table and lists, the newline index (format 16's, as
 //! it is), then its presence and auxiliary index where it has them, as a format 16 home lays them after its tape.
 
-use super::{Lang, MAGIC17, Tape16, byte_table, head, presence, u32_at, u64_at};
+use super::{Lang, MAGIC17, byte_table, head, presence, u32_at, u64_at};
+#[cfg(any(test, feature = "test-hooks"))]
+use super::Tape16;
 use crate::reads::f16 as r16;
-use crate::reads::f17::{self as r, field_at, magic, ESCAPE, GAPS, GROUP, GROUP_NO_PLACES, LENGTHS, LINE, LINE_ENDS, LINE_GROUP, LINE_STEPS, PLACES, SIDES, SIDE_BLOCK, SIZES, START, STEPS, STEP_SAME};
+use crate::reads::f17::{self as r, magic, GROUP, GROUP_NO_PLACES, LINE, LINE_GROUP, SIDES, SIDE_BLOCK};
+#[cfg(any(test, feature = "test-hooks"))]
+use crate::reads::f17::{field_at, ESCAPE, GAPS, LENGTHS, LINE_ENDS, LINE_STEPS, PLACES, SIZES, START, STEPS, STEP_SAME};
 use crate::tape::{CodeSet, CodeTable, Tape};
 use rerail_clif::view::TapeView;
 
@@ -20,15 +24,15 @@ pub const HEAD: usize = 128;
 /// Its own fields, u32s (the language tag, mark, newline count, source length and node count where format 16's
 /// header has them): where the groups, the side lists' table and the newline index lie, the newline index's length,
 /// the tape's end, and its presence's blocks.
-const GROUPS_AT: usize = 32;
-const SIDE_AT: usize = 36;
-const LINES_AT: usize = 40;
-const LINES_LEN: usize = 44;
-const END: usize = 48;
-const BLOCKS: usize = 52;
-const CODES_AT: usize = 56;
-const PLACES_HELD: usize = 60;
-const LINE_GROUPS_AT: usize = 64;
+pub(crate) const GROUPS_AT: usize = 32;
+pub(crate) const SIDE_AT: usize = 36;
+pub(crate) const LINES_AT: usize = 40;
+pub(crate) const LINES_LEN: usize = 44;
+pub(crate) const END: usize = 48;
+pub(crate) const BLOCKS: usize = 52;
+pub(crate) const CODES_AT: usize = 56;
+pub(crate) const PLACES_HELD: usize = 60;
+pub(crate) const LINE_GROUPS_AT: usize = 64;
 /// The view's format number.
 pub const FORMAT: u32 = rerail_reads::view::F17_FORMAT;
 
@@ -39,6 +43,7 @@ pub struct Line(pub [u8; LINE]);
 // SAFETY: 64 bytes, every one a named field's, no address.
 unsafe impl crate::Pod for Line {}
 
+#[cfg(any(test, feature = "test-hooks"))]
 /// Value `value` of node `x` at byte `at`: the byte, or an escape and its entry in side list `f`.
 fn put(out: &mut [u8], side: &mut [Vec<(u32, u32)>; SIDES], at: usize, x: u32, f: usize, value: u32) {
     out[at] = if value < u32::from(ESCAPE) {
@@ -49,6 +54,7 @@ fn put(out: &mut [u8], side: &mut [Vec<(u32, u32)>; SIDES], at: usize, x: u32, f
     };
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 /// Format 16 home `home` (its tape, and its presence and auxiliary index where it has them) as a format 17 home, read
 /// with `lang`'s choices. A converter (the tests' and the lab's): a writer's own comes with the writer ops.
 pub fn g17_of(home: &[u8], lang: &Lang) -> Result<Vec<u8>, String> {
@@ -63,6 +69,7 @@ pub struct Holds {
     pub lines: bool,
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 /// `g17_of`, holding what `holds` names (places only where the home has an index).
 pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, String> {
     let t = Tape16::from_bytes(crate::Vector::from(home))?;
@@ -91,6 +98,7 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 /// The nodes a format 17 tape is laid from, by preorder index: each one's code (its language's number), its start and
 /// length as stated, and one past its subtree. A writer's record (`aux_index::Nodes`) or a format 16 tape's reads.
 pub struct Nodes17<C, S, L, E> {
@@ -101,6 +109,7 @@ pub struct Nodes17<C, S, L, E> {
     pub end: E,
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 /// The format 17 tape of `nodes` (its header's language tag, mark, newline count, source length and node count from
 /// `head16`, format 16's bytes 8 to 32), its codes past `cut` a byte and `per` codes a byte (its language's), its newline index the first `lines_len` bytes of
 /// `lines` (format 16's; `lines` holds at least the word's room after them, which its reads load), its line groups where `lines_held`, its places where `named` says which codes
@@ -295,6 +304,16 @@ where
     Ok(out)
 }
 
+/// `len` zero bytes at a cache line, in lines of their own: a format 17 writer's tape part (`ops::Writer`), written
+/// in place and given out as the tape's home.
+pub fn aligned_room(len: usize) -> crate::Vector<u8> {
+    let mut lines = crate::Vector::with_capacity(len.div_ceil(LINE));
+    lines.resize(len.div_ceil(LINE), Line([0; LINE]));
+    let (region, _) = lines.into_region();
+    // SAFETY: the region holds at least `len` written bytes, its own, at a line.
+    unsafe { crate::Vector::<u8>::from_region(region, len, None) }
+}
+
 /// Where a format 17 home's tape ends and its presence's blocks, from its header: what a reader of its presence alone
 /// takes (`StoredPresence`). `None` for a header too short.
 pub fn end_and_blocks(buf: &[u8]) -> Option<(usize, usize)> {
@@ -319,13 +338,10 @@ impl Tape17 {
     /// Bytes in hand as a home at a cache line, in 64-byte lines (`Line`): a copy, for bytes nothing placed (a
     /// converter's, a test's).
     pub fn aligned(bytes: &[u8]) -> crate::home::Home {
-        let mut lines = crate::Vector::with_capacity(bytes.len().div_ceil(LINE));
-        lines.resize(bytes.len().div_ceil(LINE), Line([0; LINE]));
-        // copy: bytes in hand into lines; the lines' bytes, at least `bytes.len()` of them.
-        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), lines.as_mut_ptr().cast::<u8>(), bytes.len()) };
-        let (region, _) = lines.into_region();
-        // SAFETY: the region holds `bytes.len()` written bytes, its own.
-        crate::home::Home::from(unsafe { crate::Vector::<u8>::from_region(region, bytes.len(), None) })
+        let mut room = aligned_room(bytes.len());
+        // copy: bytes in hand into lines; the room's bytes, `bytes.len()` of them.
+        room.copy_from_slice(bytes);
+        crate::home::Home::from(room)
     }
 
     /// Bytes in hand loaded at a cache line (`aligned`), checked (`from_home`).
@@ -369,6 +385,11 @@ impl Tape17 {
 
     /// Its home's bytes.
     #[inline(always)]
+    /// Its home, given back (`Written::into_own`).
+    pub fn into_home(self) -> crate::home::Home {
+        self.buf
+    }
+
     pub fn bytes(&self) -> &[u8] {
         &self.buf
     }

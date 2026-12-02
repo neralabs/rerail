@@ -395,9 +395,10 @@ fn convert_row(files: &[File], nodes: usize) {
     println!("{row}  ns a node");
 }
 
-/// AD-010: each file's nodes (read off its format 16 home before the clock) written by the writer's ops, a commit a
+/// AD-011: each file's nodes (read off its format 16 home before the clock) written by the writer's ops, a commit a
 /// node, with an auxiliary index laid from its record: in format 16 and made 17 by `g17_with` (the run's write of 17
-/// before the direct writer), and in 17 directly. The faster of two passes, ns a node, each format 17 variant.
+/// before the direct writer), and by the writer in each column's format (16's column the format 16 writer's). The
+/// faster of two passes, ns a node.
 fn write_rows(files: &[File], nodes: usize) {
     use rerail_tape_format::tape::Tape;
     // Each file, its language's tag, and its nodes in preorder: code, start, end, subtree size.
@@ -434,11 +435,22 @@ fn write_rows(files: &[File], nodes: usize) {
         w.finish_laid(Some(&lay)).expect("the tape")
     };
     let lf = rerail_tape_format::newlines::Terminators::Lf;
-    let (mut by16, mut direct) = (format!("{:<22}", "write 16 + g17_with"), format!("{:<22}", "write 17"));
+    let (mut by16, mut direct) = (format!("{:<22}", "write 16 + g17_with"), format!("{:<22}", "write"));
+    let per = |d: Duration| d.as_nanos() as f64 / nodes.max(1) as f64;
     for &format in formats() {
+        let pass = |g17: Option<f16::g17::Holds>| {
+            let t0 = Instant::now();
+            for (file, tag, nodes) in &replays {
+                let lang = f16::lang(*tag).expect("a language's table");
+                let mut w = f16::Writer::empty();
+                w.begin(&f16::Document { g17, ..f16::Document::new(lang, &file.src, *tag, false, true, nodes.len()) }, lf);
+                std::hint::black_box(write(&mut w, nodes, &file.src));
+            }
+            t0.elapsed()
+        };
         let Some(holds) = holds(format) else {
             by16 += &format!(" {:>9}", "-");
-            direct += &format!(" {:>9}", "-");
+            direct += &if format == "16" { format!(" {:>9.2}", per(pass(None).min(pass(None)))) } else { format!(" {:>9}", "-") };
             continue;
         };
         let pass16 = || {
@@ -451,19 +463,8 @@ fn write_rows(files: &[File], nodes: usize) {
             }
             t0.elapsed()
         };
-        let pass17 = || {
-            let t0 = Instant::now();
-            for (file, tag, nodes) in &replays {
-                let lang = f16::lang(*tag).expect("a language's table");
-                let mut w = f16::Writer::empty();
-                w.begin(&f16::Document { g17: Some(holds), ..f16::Document::new(lang, &file.src, *tag, false, true, nodes.len()) }, lf);
-                std::hint::black_box(write(&mut w, nodes, &file.src));
-            }
-            t0.elapsed()
-        };
-        let per = |d: Duration| d.as_nanos() as f64 / nodes.max(1) as f64;
         by16 += &format!(" {:>9.2}", per(pass16().min(pass16())));
-        direct += &format!(" {:>9.2}", per(pass17().min(pass17())));
+        direct += &format!(" {:>9.2}", per(pass(Some(holds)).min(pass(Some(holds)))));
     }
     println!("{by16}  ns a node");
     println!("{direct}  ns a node");
@@ -490,7 +491,7 @@ fn main() {
         if only.as_deref().is_none_or(|o| "g17_with".contains(o)) {
             convert_row(&files, nodes);
         }
-        if only.as_deref().is_none_or(|o| "write 17".contains(o)) {
+        if only.as_deref().is_none_or(|o| "write".contains(o)) {
             write_rows(&files, nodes);
         }
         // A 16z block's decode: formats 16 and 17 decode nothing (a block's first read is a point read).

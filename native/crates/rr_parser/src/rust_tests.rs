@@ -74,7 +74,7 @@ fn aot_loop_tape(buf: &[u8], n: usize) -> Result<crate::Tape, u32> {
 /// The tape compiled parser `p` (its tiers as the JIT runs them) writes of `text`, its keys numbered in the `.rerail`
 /// table (as `Compiled::image`), or why it wrote none.
 fn parser_tape(p: &rerail_cpu_stream::native_cpu_stream::Parser, text: &str) -> Result<crate::Tape, String> {
-    crate::written(p.image16(text.as_bytes(), crate::rr::syntax::TERMINATORS, crate::rr::tape::lang(), &p.tier2.numbers(crate::rr::tape::lang()), false)?)
+    crate::written(p.image16(text.as_bytes(), crate::rr::syntax::TERMINATORS, crate::rr::tape::lang(), &p.tier2.numbers(crate::rr::tape::lang()), rerail_tape_format::Format::F16)?)
 }
 
 /// A format 16 tape's nodes, read in place.

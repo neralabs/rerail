@@ -1,0 +1,764 @@
+//! Format 17's ops (AD-011): the writer's ops over its state where the tape is format 17 (`G17`), each node written
+//! into its group where it lies in the tape's part, as the ops are called: one pass, no record laid after, no tape of
+//! another format made first.
+//!
+//! An open writes all a group holds of its node that its open knows: its code byte (in the codes' part, laid after
+//! the groups at the end), its start or gap, its step back to its parent and its place among its named siblings (its
+//! parent's frame counts them), its line where the tape holds lines (a cursor moved along the newline index: starts
+//! only rise in preorder), its presence bits and its fault. Its close writes the rest: its subtree's size, its length
+//! and its end's lines. A value past its byte is escaped (255) to its side list: the side lists are laid in node order,
+//! so an escape is kept as written (node, value, list) and marked in its list's mask, and `finish17` places each kept
+//! entry at its rank among its list's marked nodes, as format 16's writers from the middle place theirs (decision 0726):
+//! no sort. A rewrite (`retag`, `set_start`) marks or clears a node's bit, and the last entry kept for it wins.
+//!
+//! The groups, the codes, the line groups and the side lists are format 17's (`f16::g17`, the reads' `f17`); the
+//! newline index is format 16's, as written at `begin`.
+
+use super::{ERROR_CODE, FAULT, KIND_MASK, NONE, OPEN, R, State, fail, part};
+use super::{copy, ld8, ld32, ld64, present, st8, st32, st64, zero};
+use crate::f16::g17::{BLOCKS, CODES_AT, END, GROUPS_AT, HEAD, LINES_AT, LINES_LEN, LINE_GROUPS_AT, PLACES_HELD, SIDE_AT};
+use crate::reads::f16 as r16;
+use crate::reads::f17::{ESCAPE, GROUP, GROUP_NO_PLACES, LINE, LINE_ENDS, LINE_GROUP, LINE_STEPS, SIDE_BLOCK, SIDES, START, STEP_SAME, field_at};
+use crate::reads::f17::{GAPS, LENGTHS, PLACES, SIZES, STEPS};
+use crate::reads::f17::{SIDE_CODES, SIDE_ENDS, SIDE_GAPS, SIDE_LENGTHS, SIDE_LINES, SIDE_PLACES, SIDE_SIZES, SIDE_STEPS};
+use rerail_clif::view::TapeView;
+
+/// The state's flags: the tape is format 17 (`super::G17`), holding each node's place, holding its line groups.
+pub const HOLDS_PLACES: u32 = 16;
+pub const HOLDS_LINES: u32 = 32;
+
+/// A kept escape's bytes: its node with its list in the top 3 bits, then its value (u32s).
+pub const KEPT: u64 = 8;
+/// The nodes a format 17 writer takes: an index below it leaves a kept entry's list its 3 bits.
+pub const MAX_NODES17: u32 = 1 << 29;
+const LIST_SHIFT: u32 = 29;
+/// The most escapes an open keeps (code, gap, step, place, line), and a close (size, length, end lines): a node's,
+/// what a run of nodes reserves (`rooms`).
+pub const KEPT_OPEN: u64 = 5 * KEPT;
+pub const KEPT_CLOSE: u64 = 3 * KEPT;
+pub const KEPT_NODE: u64 = KEPT_OPEN + KEPT_CLOSE;
+/// The masks' bytes for 64 nodes: a word a list.
+pub const MASK_WORDS: u64 = 8 * SIDES as u64;
+
+/// The ops' variables (`part::VARS17`): the line cursor at the last node's start (its line, the line's start, the
+/// next line's start, and that node's line), the edits that left places or the presence to be made again at the end,
+/// and the group's nodes so far, for a node of a wide family to name an earlier one (`g17::lay`'s `family`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Vars17 {
+    pub line_at: u32,
+    pub line_from: u32,
+    pub next_line: u32,
+    pub prev_line: u32,
+    pub dirty: u32,
+    /// The group's nodes that name their parent themselves (a bit a node of the group).
+    pub family_direct: u32,
+    pub family_parent: [u32; 16],
+    pub family_place: [u32; 16],
+}
+
+/// `Vars17::dirty`: a retag changed a closed node's namedness (places made again at the end), or a code's kind
+/// (the presence and faults made again).
+const PLACES_DIRTY: u32 = 1;
+const PRESENCE_DIRTY: u32 = 2;
+
+/// The room format 17's node-indexed parts need for `nodes` nodes, holding places and lines as `places` and
+/// `lines_held` say, `words` presence bytes a presence (blocks' kept where `blocks`): by part, bytes. The kept escapes
+/// and the faults are a node's at most each (`KEPT_NODE`, 4 bytes), added by their writer to what they hold.
+pub fn rooms(nodes: usize, lines_held: bool, places: bool, words: usize, blocks: bool) -> [(usize, usize); 5] {
+    let gn = if places { GROUP } else { GROUP_NO_PLACES } as usize;
+    [
+        (part::OUT, HEAD + nodes.div_ceil(gn) * LINE),
+        (part::CODES17, nodes),
+        (part::LINES17, if lines_held { nodes.div_ceil(LINE_GROUP as usize) * LINE } else { 0 }),
+        (part::MASKS17, nodes.div_ceil(64) * MASK_WORDS as usize),
+        (part::PRESENCE, words * (1 + if blocks { 1 + nodes.div_ceil(super::Z as usize) } else { 0 })),
+    ]
+}
+
+impl State {
+    fn vars(&self) -> &mut Vars17 {
+        // SAFETY: the VARS17 part holds a `Vars17` (`begin`), the state's alone.
+        unsafe { &mut *(self.part(part::VARS17) as *mut Vars17) }
+    }
+
+    /// Whether `finish17` makes every node's step and place again (`PLACES_DIRTY`).
+    pub fn places_again(&self) -> bool {
+        self.vars().dirty & PLACES_DIRTY != 0
+    }
+
+    fn holds_places(&self) -> bool {
+        self.flags & HOLDS_PLACES != 0
+    }
+
+    fn holds_lines(&self) -> bool {
+        self.flags & HOLDS_LINES != 0
+    }
+
+    /// Nodes a group.
+    fn gn(&self) -> u32 {
+        if self.holds_places() { GROUP } else { GROUP_NO_PLACES }
+    }
+
+    /// Node `i`'s group's address, and its place in it.
+    fn group(&self, i: u32) -> (usize, usize) {
+        let gn = self.gn();
+        (self.part(part::OUT) + HEAD + (i / gn) as usize * LINE, (i % gn) as usize)
+    }
+
+    /// Node `i`'s line group's address, and its place in it.
+    fn line_group(&self, i: u32) -> (usize, usize) {
+        (self.part(part::LINES17) + (i / LINE_GROUP) as usize * LINE, (i % LINE_GROUP) as usize)
+    }
+
+    /// List `f`'s mask word of node `x`.
+    fn mask_word(&self, f: usize, x: u32) -> usize {
+        self.part(part::MASKS17) + ((x / 64) as usize * SIDES + f) * 8
+    }
+
+    /// Whether number `c` is named (the NAMED17 part, a bit a number).
+    fn named17(&self, c: u32) -> bool {
+        let w = (c / 64) as u64;
+        // SAFETY: the named codes' words, `len` bytes of them.
+        8 * w < self.len(part::NAMED17) && unsafe { ld64(self.part(part::NAMED17) + 8 * w as usize) } >> (c % 64) & 1 != 0
+    }
+
+    /// The newline index, with the word's room after it its reads load.
+    fn newline_index(&self) -> &[u8] {
+        // SAFETY: the LINES part's bytes and the 8 past them every part keeps.
+        unsafe { std::slice::from_raw_parts(self.part(part::LINES) as *const u8, self.len(part::LINES) as usize + 8) }
+    }
+
+    /// Line `k`'s successor's start, or past every position for the last line.
+    fn next_of(&self, k: u32) -> u32 {
+        if k < self.newlines { r16::line_start(self.newline_index(), &TapeView::default(), k + 1) } else { u32::MAX }
+    }
+
+    /// Node `x`'s mark in list `f` cleared.
+    unsafe fn unescape(&self, f: usize, x: u32) {
+        let a = self.mask_word(f, x);
+        // SAFETY: the node's mask word, made at its first node.
+        unsafe {
+            let w = ld64(a);
+            let bit = 1u64 << (x % 64);
+            if w & bit != 0 {
+                st64(a, w & !bit);
+            }
+        }
+    }
+
+    /// Node `x`'s value `v` in list `f`: marked, and kept.
+    unsafe fn escape(&mut self, f: usize, x: u32, v: u32) -> R {
+        let len = self.len(part::KEPT17);
+        self.room(part::KEPT17, len + KEPT)?;
+        // SAFETY: the node's mask word; the kept entries' room, checked.
+        unsafe {
+            let a = self.mask_word(f, x);
+            st64(a, ld64(a) | 1u64 << (x % 64));
+            let k = self.part(part::KEPT17) + len as usize;
+            st32(k, x | (f as u32) << LIST_SHIFT);
+            st32(k + 4, v);
+        }
+        self.set_len(part::KEPT17, len + KEPT);
+        Ok(())
+    }
+
+    /// Node `x`'s value `v` at byte `at`: the byte where it is below `limit`, else an escape to list `f`.
+    #[inline(always)]
+    unsafe fn put17(&mut self, f: usize, at: usize, x: u32, v: u32, limit: u8) -> R {
+        // SAFETY: the caller's: `at` in its group or line group.
+        unsafe {
+            if v < u32::from(limit) {
+                st8(at, v);
+                self.unescape(f, x);
+                Ok(())
+            } else {
+                st8(at, u32::from(ESCAPE));
+                self.escape(f, x, v)
+            }
+        }
+    }
+
+    /// Node `x`'s value in list `f` as kept last, where its mark says it is escaped.
+    unsafe fn kept_value(&self, f: usize, x: u32) -> u32 {
+        let base = self.part(part::KEPT17);
+        let mut k = self.len(part::KEPT17);
+        let key = x | (f as u32) << LIST_SHIFT;
+        // SAFETY: the kept entries, `len` bytes of them.
+        unsafe {
+            while k >= KEPT {
+                k -= KEPT;
+                let e = base + k as usize;
+                if ld32(e) == key {
+                    return ld32(e + 4);
+                }
+            }
+        }
+        0
+    }
+
+    /// Node `x`'s value at byte `at` (list `f`'s where escaped).
+    unsafe fn value17(&self, f: usize, at: usize, x: u32) -> u32 {
+        // SAFETY: the caller's.
+        unsafe {
+            let b = ld8(at);
+            if b == u32::from(ESCAPE) && ld64(self.mask_word(f, x)) >> (x % 64) & 1 != 0 { self.kept_value(f, x) } else { b }
+        }
+    }
+
+    /// Node `x`'s number, from its code byte (and its code list's entry past the cutoff).
+    unsafe fn number17(&self, x: u32) -> u32 {
+        // SAFETY: node `x` is written.
+        let b = unsafe { ld8(self.part(part::CODES17) + x as usize) };
+        if b < self.cut { b } else { self.cut + (b - self.cut) * self.per + unsafe { self.kept_value(SIDE_CODES, x) } }
+    }
+
+    /// Node `x`'s code byte for `number`, its code list's entry kept where it is past the cutoff.
+    unsafe fn code17(&mut self, x: u32, number: u32) -> R {
+        let (cut, per) = (self.cut, self.per);
+        let byte = if number < cut { number } else { cut + (number - cut) / per };
+        if byte > 0xff {
+            return self.fail(fail::NUMBER, x);
+        }
+        // SAFETY: the codes' room for node `x` (`open17`).
+        unsafe {
+            if number < cut {
+                self.unescape(SIDE_CODES, x);
+            } else {
+                self.escape(SIDE_CODES, x, (number - cut) % per)?;
+            }
+            st8(self.part(part::CODES17) + x as usize, byte);
+        }
+        Ok(())
+    }
+
+    /// Node `x`'s presence bits and fault, for `number` (format 16's, `present`): the document's and its block's.
+    unsafe fn present17(&mut self, x: u32, number: u32) -> R {
+        let kinds = self.part(part::KINDS);
+        let kf = if u64::from(number) * 4 < self.len(part::KINDS) { unsafe { ld32(kinds + 4 * number as usize) } } else { 0 };
+        let (kind, field, fault) = (kf & KIND_MASK, kf >> 16, kf & FAULT != 0);
+        let kw = u64::from(self.kw);
+        let words = 8 * (kw + u64::from(self.fw)) as usize;
+        let base = self.part(part::PRESENCE);
+        // SAFETY: the presence's words, the document's and, where kept, each block's to the node's (`open17`).
+        unsafe {
+            present(base, kw, kind, field, fault);
+            if self.flags & 1 != 0 {
+                present(base + words * (1 + (x / super::Z) as usize), kw, kind, field, fault);
+            }
+        }
+        if kind == u32::from(ERROR_CODE) || fault {
+            let len = self.len(part::ERRORS);
+            self.room(part::ERRORS, len + 4)?;
+            // SAFETY: the faults' room, checked.
+            unsafe { st32(self.part(part::ERRORS) + len as usize, x) };
+            self.set_len(part::ERRORS, len + 4);
+        }
+        Ok(())
+    }
+
+    /// The line of position `x`, from the cursor at the last node's start (forward), else searched.
+    fn line_of17(&self, x: u32) -> u32 {
+        let v = self.vars();
+        if x >= v.line_from {
+            let (mut l, mut next) = (v.line_at, v.next_line);
+            while x >= next {
+                l += 1;
+                next = self.next_of(l);
+            }
+            l
+        } else {
+            r16::line(self.newline_index(), &TapeView::default(), x)
+        }
+    }
+
+    /// The node after the last, at `start`, of `number`: its group's bytes its open knows, and its frame where `push`
+    /// (an open node). Its index.
+    pub(super) unsafe fn open17(&mut self, number: u32, start: u64, push: bool) -> Result<u32, u32> {
+        let (i, prev) = (self.n, self.prev_start);
+        if start < prev || start > self.source_len || start > u64::from(u32::MAX) || i.wrapping_add(1) >= MAX_NODES17 {
+            return self.fail(fail::BOUNDS, i);
+        }
+        let open_len = self.open_len;
+        if i != 0 && open_len == 0 {
+            return self.fail(fail::OUTSIDE, i);
+        }
+        let (places, lines) = (self.holds_places(), self.holds_lines());
+        let words = 8 * (u64::from(self.kw) + u64::from(self.fw));
+        // Every part's room before a byte is written, so a full part leaves the node unwritten.
+        if push {
+            self.room(part::OPEN, (u64::from(open_len) + 1) * OPEN)?;
+        }
+        self.room(part::OUT, (HEAD + (i / self.gn() + 1) as usize * LINE) as u64)?;
+        self.room(part::CODES17, u64::from(i) + 1)?;
+        if lines {
+            self.room(part::LINES17, u64::from(i / LINE_GROUP + 1) * LINE as u64)?;
+        }
+        self.room(part::MASKS17, u64::from(i / 64 + 1) * MASK_WORDS)?;
+        self.room(part::KEPT17, self.len(part::KEPT17) + KEPT_OPEN)?;
+        let blocks = self.flags & 1 != 0;
+        self.room(part::PRESENCE, words * if blocks { u64::from(2 + i / super::Z) } else { 1 })?;
+        let (g, k) = self.group(i);
+        let start = start as u32;
+        // SAFETY: each part's room, checked above.
+        unsafe {
+            if i == 0 {
+                let next_line = self.next_of(0);
+                *self.vars() = Vars17 { next_line, ..Vars17::default() };
+            }
+            if k == 0 {
+                zero(g, LINE as u64);
+                self.vars().family_direct = 0;
+            }
+            if i % 64 == 0 {
+                zero(self.mask_word(0, i), MASK_WORDS);
+            }
+            if lines && i % LINE_GROUP == 0 {
+                zero(self.line_group(i).0, LINE as u64);
+            }
+            if blocks && i % super::Z == 0 {
+                zero(self.part(part::PRESENCE) + words as usize * (1 + (i / super::Z) as usize), words);
+            }
+            self.code17(i, number)?;
+            if k == 0 {
+                st32(g + START, start);
+            } else {
+                self.put17(SIDE_GAPS, g + field_at(GAPS, self.gn()) + k, i, start.wrapping_sub(prev as u32), ESCAPE)?;
+            }
+            // Its parent, the innermost open node; its place, the named children that parent had before it.
+            let named = places && self.named17(number);
+            let (parent, place) = if open_len == 0 {
+                (NONE, 0)
+            } else {
+                let t = self.part(part::OPEN) + (open_len as usize - 1) * OPEN as usize;
+                let count = ld32(t + 4);
+                st32(t + 4, count + u32::from(named));
+                (ld32(t), count)
+            };
+            let step = if parent == NONE { 0 } else { i - parent };
+            self.family17(i, g, k, parent, place, step)?;
+            if lines {
+                let line = self.advance17(start);
+                let (lg, lk) = self.line_group(i);
+                if lk == 0 {
+                    st32(lg, line);
+                } else {
+                    let step = line.wrapping_sub(self.vars().prev_line);
+                    self.put17(SIDE_LINES, lg + LINE_STEPS + lk, i, step, ESCAPE)?;
+                }
+                self.vars().prev_line = line;
+            }
+            self.present17(i, number)?;
+            self.prev_start = u64::from(start);
+            self.n = i + 1;
+            if push {
+                let t = self.part(part::OPEN) + open_len as usize * OPEN as usize;
+                st32(t, i);
+                st32(t + 4, 0);
+                st32(t + 8, NONE);
+                st64(t + 16, u64::from(start));
+                self.open_len = open_len + 1;
+            }
+        }
+        Ok(i)
+    }
+
+    /// Node `i`'s step to its parent and its place (`g17::lay`'s): where either is past its byte, an earlier node of
+    /// the group with the same parent, naming its own, names both.
+    unsafe fn family17(&mut self, i: u32, g: usize, k: usize, parent: u32, place: u32, step: u32) -> R {
+        let places = self.holds_places();
+        let gn = self.gn();
+        let (steps_at, places_at) = (g + field_at(STEPS, gn) + k, g + field_at(PLACES, gn) + k);
+        let v = *self.vars();
+        let same = if parent != NONE && (step >= u32::from(STEP_SAME) || (places && place >= u32::from(STEP_SAME))) {
+            (0..k).find(|&j| v.family_direct >> j & 1 != 0 && v.family_parent[j] == parent).filter(|&j| place - v.family_place[j] < u32::from(ESCAPE - STEP_SAME))
+        } else {
+            None
+        };
+        // SAFETY: the node's group, in the tape's room.
+        unsafe {
+            match same {
+                Some(j) => {
+                    st8(steps_at, u32::from(STEP_SAME) - 1 + (k - j) as u32);
+                    self.unescape(SIDE_STEPS, i);
+                    if places {
+                        st8(places_at, u32::from(STEP_SAME) + place - v.family_place[j]);
+                        self.unescape(SIDE_PLACES, i);
+                    }
+                }
+                None => {
+                    self.put17(SIDE_STEPS, steps_at, i, step, STEP_SAME)?;
+                    if places {
+                        self.put17(SIDE_PLACES, places_at, i, place, STEP_SAME)?;
+                    }
+                }
+            }
+        }
+        let v = self.vars();
+        v.family_parent[k] = parent;
+        v.family_place[k] = place;
+        if same.is_none() {
+            v.family_direct |= 1 << k;
+        } else {
+            v.family_direct &= !(1 << k);
+        }
+        Ok(())
+    }
+
+    /// The cursor moved to `start` (starts only rise in preorder; one before the cursor's line searched): its line.
+    fn advance17(&self, start: u32) -> u32 {
+        let index_line = |x| r16::line(self.newline_index(), &TapeView::default(), x);
+        let v = *self.vars();
+        let (mut line_at, mut line_from, mut next_line) = (v.line_at, v.line_from, v.next_line);
+        if start < line_from {
+            line_at = index_line(start);
+            (line_from, next_line) = (r16::line_start(self.newline_index(), &TapeView::default(), line_at), self.next_of(line_at));
+        }
+        while start >= next_line {
+            line_at += 1;
+            (line_from, next_line) = (next_line, self.next_of(line_at));
+        }
+        let v = self.vars();
+        (v.line_at, v.line_from, v.next_line) = (line_at, line_from, next_line);
+        line_at
+    }
+
+    /// Node `i` (from `start`) closed at `end`: its size (the nodes since it), its length, and its end's lines past
+    /// its last node's start's.
+    unsafe fn end17(&mut self, i: u32, start: u64, end: u64) -> R {
+        if end < start || end > self.source_len {
+            return self.fail(fail::BOUNDS, i);
+        }
+        self.room(part::KEPT17, self.len(part::KEPT17) + KEPT_CLOSE)?;
+        let (g, k) = self.group(i);
+        let gn = self.gn();
+        // SAFETY: the node's group and line group, made at its open.
+        unsafe {
+            self.put17(SIDE_SIZES, g + field_at(SIZES, gn) + k, i, self.n - i, ESCAPE)?;
+            self.put17(SIDE_LENGTHS, g + field_at(LENGTHS, gn) + k, i, (end - start) as u32, ESCAPE)?;
+            if self.holds_lines() {
+                let ends = self.line_of17(end as u32).wrapping_sub(self.vars().prev_line);
+                let (lg, lk) = self.line_group(i);
+                let at = lg + LINE_ENDS + lk / 4;
+                let shift = 2 * (lk % 4);
+                st8(at, ld8(at) & !(3 << shift) | ends.min(3) << shift);
+                if ends >= 3 {
+                    self.escape(SIDE_ENDS, i, ends)?;
+                } else {
+                    self.unescape(SIDE_ENDS, i);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) unsafe fn close17(&mut self, end: u64) -> R {
+        let open_len = self.open_len;
+        if open_len == 0 {
+            return self.fail(fail::NO_OPEN, self.n);
+        }
+        let t = self.part(part::OPEN) + (open_len as usize - 1) * OPEN as usize;
+        // SAFETY: the innermost open frame.
+        let (i, start) = unsafe { (ld32(t), ld64(t + 16)) };
+        self.open_len = open_len - 1;
+        // SAFETY: node `i` written.
+        unsafe { self.end17(i, start, end) }
+    }
+
+    pub(super) unsafe fn leaf17(&mut self, number: u32, start: u64, end: u64) -> R {
+        // SAFETY: the caller's.
+        unsafe {
+            let i = self.open17(number, start, false)?;
+            self.end17(i, start, end)
+        }
+    }
+
+    pub(super) unsafe fn leaf_in17(&mut self, number: u32, child: u32, start: u64, cs: u64, ce: u64, end: u64) -> R {
+        // SAFETY: the caller's.
+        unsafe {
+            self.open17(number, start, true)?;
+            self.leaf17(child, cs, ce)?;
+            self.close17(end)
+        }
+    }
+
+    /// Node `i`'s number made `number`: its code byte. Its presence and faults are made again at the end, and its
+    /// siblings' places where it is closed and its namedness changed (an open node's parent's count is fixed here).
+    pub(super) unsafe fn retag17(&mut self, i: u32, number: u32) -> R {
+        if i >= self.n {
+            return self.fail(fail::FINAL, i);
+        }
+        // SAFETY: node `i` written.
+        unsafe {
+            let old = self.number17(i);
+            if old == number {
+                return Ok(());
+            }
+            self.code17(i, number)?;
+            self.vars().dirty |= PRESENCE_DIRTY;
+            if self.holds_places() && self.named17(old) != self.named17(number) {
+                let opens = self.part(part::OPEN);
+                match (0..self.open_len).rev().find(|&k| ld32(opens + k as usize * OPEN as usize) == i) {
+                    // Open: its later siblings are not written yet; its parent's count of named children moves.
+                    Some(k) if k > 0 => {
+                        let t = opens + (k as usize - 1) * OPEN as usize;
+                        let count = ld32(t + 4);
+                        st32(t + 4, if self.named17(number) { count + 1 } else { count.wrapping_sub(1) });
+                    }
+                    Some(_) => {}
+                    None => self.vars().dirty |= PLACES_DIRTY,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Node `x`'s start (its group's first's, and the gaps after it).
+    unsafe fn start17(&self, x: u32) -> u32 {
+        let (g, k) = self.group(x);
+        let at = g + field_at(GAPS, self.gn());
+        // SAFETY: node `x`'s group, written.
+        unsafe { (1..=k).fold(ld32(g + START), |s, j| s.wrapping_add(self.value17(SIDE_GAPS, at + j, x - k as u32 + j as u32))) }
+    }
+
+    /// Node `x`'s line (its line group's first's, and the steps after it).
+    unsafe fn line17(&self, x: u32) -> u32 {
+        let (lg, k) = self.line_group(x);
+        // SAFETY: node `x`'s line group, written.
+        unsafe { (1..=k).fold(ld32(lg), |l, j| l.wrapping_add(self.value17(SIDE_LINES, lg + LINE_STEPS + j, x - k as u32 + j as u32))) }
+    }
+
+    /// Open node `i`'s start made `start`, between the node before's and the node after's: its gap or group start,
+    /// the next node's gap, and both nodes' lines.
+    pub(super) unsafe fn set_start17(&mut self, i: u32, start: u64) -> R {
+        let opens = self.part(part::OPEN);
+        // SAFETY: the open frames.
+        let found = (0..self.open_len).rev().find(|&k| unsafe { ld32(opens + k as usize * OPEN as usize) } == i);
+        let Some(fk) = found else { return self.fail(fail::NOT_OPEN, i) };
+        let has_next = i + 1 < self.n;
+        // SAFETY: nodes `i - 1`, `i` and `i + 1` written.
+        unsafe {
+            let prev = if i == 0 { 0 } else { u64::from(self.start17(i - 1)) };
+            let next = if has_next { u64::from(self.start17(i + 1)) } else { self.source_len };
+            if start < prev || start > next {
+                return self.fail(fail::BOUNDS, i);
+            }
+            let s = start as u32;
+            let gaps = field_at(GAPS, self.gn());
+            let (g, k) = self.group(i);
+            if k == 0 {
+                st32(g + START, s);
+            } else {
+                self.put17(SIDE_GAPS, g + gaps + k, i, s - prev as u32, ESCAPE)?;
+            }
+            if has_next {
+                let (g1, k1) = self.group(i + 1);
+                if k1 != 0 {
+                    self.put17(SIDE_GAPS, g1 + gaps + k1, i + 1, next as u32 - s, ESCAPE)?;
+                }
+            } else {
+                self.prev_start = start;
+            }
+            if self.holds_lines() {
+                let line_after = has_next.then(|| self.line17(i + 1));
+                let line = r16::line(self.newline_index(), &TapeView::default(), s);
+                let (lg, lk) = self.line_group(i);
+                if lk == 0 {
+                    st32(lg, line);
+                } else {
+                    self.put17(SIDE_LINES, lg + LINE_STEPS + lk, i, line.wrapping_sub(self.line17(i - 1)), ESCAPE)?;
+                }
+                match line_after {
+                    Some(after) => {
+                        let (lg1, lk1) = self.line_group(i + 1);
+                        if lk1 != 0 {
+                            self.put17(SIDE_LINES, lg1 + LINE_STEPS + lk1, i + 1, after.wrapping_sub(line), ESCAPE)?;
+                        }
+                    }
+                    // The last node: the cursor is at its start.
+                    None => {
+                        let next_line = self.next_of(line);
+                        let line_from = r16::line_start(self.newline_index(), &TapeView::default(), line);
+                        let v = self.vars();
+                        (v.line_at, v.line_from, v.next_line, v.prev_line) = (line, line_from, next_line, line);
+                    }
+                }
+            }
+            st64(opens + fk as usize * OPEN as usize + 16, start);
+        }
+        Ok(())
+    }
+
+    /// The bytes `finish17` lays after the groups, at most: the codes, the line groups, the side lists (their table,
+    /// each list's starts, the kept entries), the newline index and its word.
+    pub fn tail17(&self) -> u64 {
+        let n = u64::from(self.n);
+        let lines = if self.holds_lines() { n.div_ceil(u64::from(LINE_GROUP)) * LINE as u64 } else { 0 };
+        let starts = SIDES as u64 * 4 * (n.div_ceil(u64::from(SIDE_BLOCK)) + 1);
+        HEAD as u64 + n.div_ceil(u64::from(self.gn())) * LINE as u64 + n.next_multiple_of(LINE as u64) + lines + 8 * SIDES as u64 + starts + 8 * (self.len(part::KEPT17) / KEPT) + 8 + self.len(part::LINES) + 8
+    }
+
+    /// The tape's tail after its groups and its header (`g17::lay`'s layout), in the tape's part, its room reserved
+    /// (`tail17`): the codes, the line groups, the side lists (each kept entry at its rank), the newline index.
+    pub(super) unsafe fn finish17(&mut self) -> R {
+        if self.bad != 0 {
+            return Err(self.bad);
+        }
+        let n = self.n;
+        if self.open_len != 0 {
+            return self.fail(fail::UNCLOSED, n);
+        }
+        // SAFETY: every node written; the tape's room for its tail, checked after the passes that may keep more.
+        unsafe {
+            if self.vars().dirty & PLACES_DIRTY != 0 {
+                self.places_again17()?;
+            }
+            if self.vars().dirty & PRESENCE_DIRTY != 0 {
+                self.presence_again17();
+            }
+            self.room(part::OUT, self.tail17())?;
+            let out = self.part(part::OUT);
+            let nn = n as usize;
+            let groups = nn.div_ceil(self.gn() as usize);
+            let codes_at = HEAD + groups * LINE;
+            copy(out + codes_at, self.part(part::CODES17), nn as u64);
+            let mut pos = (codes_at + nn).next_multiple_of(LINE);
+            zero(out + codes_at + nn, (pos - codes_at - nn) as u64);
+            let line_groups_at = if self.holds_lines() {
+                let at = pos;
+                let len = nn.div_ceil(LINE_GROUP as usize) * LINE;
+                copy(out + at, self.part(part::LINES17), len as u64);
+                pos += len;
+                at
+            } else {
+                0
+            };
+            // The side lists: their table, then each list's starts (a u32 a block of `SIDE_BLOCK` nodes, and one
+            // more) and entries, each a marked node's last kept value at its rank among the list's marked nodes.
+            let side_at = pos;
+            zero(out + side_at, 8 * SIDES as u64);
+            pos += 8 * SIDES;
+            let side_blocks = nn.div_ceil(SIDE_BLOCK as usize);
+            let mask_words = nn.div_ceil(64);
+            let per_block = (SIDE_BLOCK / 64) as usize;
+            let word = |f: usize, w: usize| ld64(self.part(part::MASKS17) + (w * SIDES + f) * 8);
+            let mut lists = [(0usize, 0usize); SIDES];
+            for (f, list) in lists.iter_mut().enumerate() {
+                let starts = pos;
+                let mut k = 0u32;
+                for blk in 0..=side_blocks {
+                    st32(out + pos, k);
+                    pos += 4;
+                    for w in blk * per_block..((blk + 1) * per_block).min(mask_words) {
+                        k += word(f, w).count_ones();
+                    }
+                }
+                *list = (starts, pos);
+                st32(out + side_at + 8 * f, starts as u32);
+                st32(out + side_at + 8 * f + 4, pos as u32);
+                pos += 8 * k as usize;
+            }
+            let kept = self.part(part::KEPT17);
+            for e in (0..self.len(part::KEPT17) as usize).step_by(KEPT as usize) {
+                let (key, v) = (ld32(kept + e), ld32(kept + e + 4));
+                let (x, f) = (key & (MAX_NODES17 - 1), (key >> LIST_SHIFT) as usize);
+                let w = (x / 64) as usize;
+                let bit = 1u64 << (x % 64);
+                if word(f, w) & bit == 0 {
+                    continue;
+                }
+                let blk = (x / SIDE_BLOCK) as usize;
+                let (starts, entries) = lists[f];
+                let mut rank = ld32(out + starts + 4 * blk) + (word(f, w) & (bit - 1)).count_ones();
+                for ww in blk * per_block..w {
+                    rank += word(f, ww).count_ones();
+                }
+                let at = out + entries + 8 * rank as usize;
+                st32(at, x);
+                st32(at + 4, v);
+            }
+            // The newline index as format 16 holds it, with its word's room.
+            let lines_at = pos.next_multiple_of(8);
+            zero(out + pos, (lines_at - pos) as u64);
+            let lines_len = self.len(part::LINES) as usize;
+            copy(out + lines_at, self.part(part::LINES), lines_len as u64);
+            zero(out + lines_at + lines_len, 8);
+            let end = lines_at + lines_len + 8;
+            // The header: format 16's fields 8 to 32 where it has them, then format 17's.
+            zero(out, HEAD as u64);
+            st64(out, u64::from_le_bytes(*crate::f16::MAGIC17));
+            st8(out + 8, self.tag);
+            st8(out + 9, self.mark);
+            st8(out + 10, self.cw);
+            st32(out + 12, self.newlines);
+            st64(out + 16, self.source_len);
+            st64(out + 24, u64::from(n));
+            let fields = [
+                (GROUPS_AT, HEAD),
+                (SIDE_AT, side_at),
+                (LINES_AT, lines_at),
+                (LINES_LEN, lines_len),
+                (END, end),
+                (BLOCKS, nn.div_ceil(super::Z as usize)),
+                (CODES_AT, codes_at),
+                (PLACES_HELD, usize::from(self.holds_places())),
+                (LINE_GROUPS_AT, line_groups_at),
+            ];
+            for (at, v) in fields {
+                st32(out + at, v as u32);
+            }
+            self.set_len(part::OUT, end as u64);
+        }
+        Ok(())
+    }
+
+    /// Every node's step and place made again (a retag changed a closed node's namedness): `g17::lay`'s walk over the
+    /// written nodes, each node's subtree from its size.
+    unsafe fn places_again17(&mut self) -> R {
+        let n = self.n;
+        let gn = self.gn();
+        let mut open: Vec<(u32, u32, u32)> = Vec::new();
+        // SAFETY: every node written.
+        unsafe {
+            for i in 0..n {
+                let (g, k) = self.group(i);
+                if k == 0 {
+                    self.vars().family_direct = 0;
+                }
+                while open.last().is_some_and(|&(_, e, _)| e <= i) {
+                    open.pop();
+                }
+                let size = self.value17(SIDE_SIZES, g + field_at(SIZES, gn) + k, i);
+                let named = self.named17(self.number17(i));
+                let (parent, place) = match open.last_mut() {
+                    Some((q, _, count)) => {
+                        let place = *count;
+                        *count += u32::from(named);
+                        (*q, place)
+                    }
+                    None => (NONE, 0),
+                };
+                open.push((i, i + size, 0));
+                let step = if parent == NONE { 0 } else { i - parent };
+                self.family17(i, g, k, parent, place, step)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The presence's words and the faults made again from every node's number (a retag changed a code).
+    unsafe fn presence_again17(&mut self) {
+        let words = 8 * (u64::from(self.kw) + u64::from(self.fw));
+        let n = self.n;
+        // SAFETY: the presence's words for every block; the faults' room for every node was each node's.
+        unsafe {
+            let blocks = if self.flags & 1 != 0 { u64::from(n.div_ceil(super::Z)) } else { 0 };
+            zero(self.part(part::PRESENCE), words * (1 + blocks));
+            self.set_len(part::ERRORS, 0);
+            for x in 0..n {
+                let number = self.number17(x);
+                let _ = self.present17(x, number);
+            }
+        }
+    }
+}
