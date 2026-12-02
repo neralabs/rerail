@@ -175,6 +175,14 @@ const ID_SLOTS: usize = 1 << 19;
 /// A key's number in a thread's table (`ThreadNumbers`) where its target's table lacks it.
 const KEY_LACKS: u32 = u32::MAX;
 
+/// Whether a window's numbers (`ThreadNumbers::of`) hold a key its table lacks: eight compared at once.
+fn any_lacks(numbers: &[u32]) -> bool {
+    use rerail_simd::prelude::*;
+    let lacks = u32x8::splat(KEY_LACKS);
+    let mut chunks = numbers.chunks_exact(8);
+    chunks.by_ref().any(|c| u32x8::from_slice(c).simd_eq(lacks).any()) || chunks.remainder().contains(&KEY_LACKS)
+}
+
 /// A thread's numbers of keys in a target's table, for the nodes its writers pass on (`Writer::pass`): at a key, its
 /// number plus one (0: not yet asked, `KEY_LACKS`: the table lacks it), the whole key space by the key itself, so a
 /// window's numbers are one gather of its keys. Made zeroed once a thread (its pages untouched but where a key is
@@ -586,6 +594,8 @@ struct Passing {
     /// The thread's numbers of keys (`ThreadNumbers`), the target's table's, and the window's numbers (`pass`).
     numbers: ThreadNumbers,
     window: Vector<u32>,
+    /// Format 17's window's ops (`Writer::pass_window17`), their room kept.
+    ops: Vector<f16::ops::WOp>,
     /// The nodes passed on whose close the ops have not had, outermost first: the parse's open ancestors.
     open: Vector<Passed>,
     /// Why the nodes cannot be written in format 16 (a code the table lacks, an edit before the last commit).
@@ -819,7 +829,7 @@ impl<L: Layout> Writer<L> {
             w.out_in(room.clone());
         }
         w.begin_with(&doc, |out| newlines::index_into(out, src, t.terminators));
-        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers: ThreadNumbers::taken(), window: Vector::new(), open: Vector::new(), bad: None, lost: Default::default(), writers: t.writers }));
+        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers: ThreadNumbers::taken(), window: Vector::new(), ops: Vector::new(), open: Vector::new(), bad: None, lost: Default::default(), writers: t.writers }));
         self
     }
 
@@ -863,7 +873,12 @@ impl<L: Layout> Writer<L> {
             let Passing { numbers, window, number, key_of, .. } = &mut *s;
             window.resize(b - a, 0);
             numbers.of(&self.keys[a..b], window, |key| number(key_of(key)));
-            let mut i = from;
+            // Format 17's window given at once, where no node is omitted and every key is numbered.
+            let whole17 = s.w.is_17() && self.omit.is_empty() && !any_lacks(&s.window);
+            if whole17 {
+                self.pass_window17(&mut s, from, to);
+            }
+            let mut i = if whole17 { to } else { from };
             while i < to {
                 s.close_to(i);
                 // A closed subtree in an omitted placeholder (`omitting`): its ops never given. An open node holds
@@ -912,6 +927,39 @@ impl<L: Layout> Writer<L> {
         self.passed = to;
         self.base = to;
         self.sixteen = Ok(s);
+    }
+
+    /// Format 17's window `from..to` given at once (`f16::ops::Writer::window17`): each node's op (and the closes of
+    /// the nodes whose subtrees end before it) in order, with no omitted node and every key numbered.
+    fn pass_window17(&self, s: &mut Passing, from: usize, to: usize) {
+        use f16::ops::{W_CLOSE, W_LEAF, W_OPEN, WOp};
+        let mut ops = std::mem::take(&mut s.ops);
+        ops.clear();
+        let closes = |s: &mut Passing, ops: &mut Vector<WOp>, i: usize| {
+            while let Some(&Passed { end_at, end, .. }) = s.open.last()
+                && end_at <= i
+            {
+                ops.push(WOp { kind: W_CLOSE, number: 0, start: 0, end });
+                s.open.pop();
+            }
+        };
+        for i in from..to {
+            closes(s, &mut ops, i);
+            let c = self.cell(i);
+            let (key, start, number) = (self.keys[c], self.starts[c], s.window[i - from] - 1);
+            match self.size_here(i) as usize {
+                1 => ops.push(WOp { kind: W_LEAF, number, start, end: self.end_here(i) }),
+                size => {
+                    ops.push(WOp { kind: W_OPEN, number, start, end: 0 });
+                    let (end_at, end) = if size == 0 { (usize::MAX, 0) } else { (i + size, self.end_here(i)) };
+                    s.open.push(Passed { node: i, key, start, end_at, end, pad: 0 });
+                }
+            }
+        }
+        closes(s, &mut ops, to);
+        let (a, b) = (self.cell(from), self.cell(to));
+        s.w.window17(&ops, &s.window, &self.starts[a..b]);
+        s.ops = ops;
     }
 
     /// An edit at `at` (an insert, a truncate): one before the nodes passed on means the tape is not format 16's.

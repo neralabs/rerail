@@ -557,7 +557,9 @@ fn lean_tapes_golden() {
     let files = crate::tests::corpus();
     let bytes: usize = files.iter().map(String::len).sum();
     let mut lines = Vec::new();
-    for name in ["16", "17p"] {
+    // `LEAN_FORMATS`: the formats written (`16,17p`, the default); a profile's run takes one.
+    let formats = std::env::var("LEAN_FORMATS").unwrap_or_else(|_| "16,17p".into());
+    for name in formats.split(',') {
         let format = rerail_tape_format::Format::parse(name).expect("a format");
         let tape = |f: &str| rerail_rr_syntax::lean::tape_into(f, &mut rerail_rr_syntax::lean::Sink16::new(format, true)).expect("a tape").tape;
         for f in &files {
