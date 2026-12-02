@@ -91,6 +91,30 @@ impl rerail_join_classes::view::ViewRead for Viewed<'_> {
         });
         found
     }
+    fn batched(&self) -> bool {
+        true
+    }
+    // The probe's spans of `n` keys at once (`Ordered::spans`, as a probe part's), its range's ends after them.
+    unsafe fn spans_n(&self, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        if self.probed.empty() || n == 0 {
+            return;
+        }
+        let mut buf = self.kv.borrow_mut();
+        buf.resize((self.nkeys + self.ends.len()).max(1) * CHUNK, 0);
+        for q in 0..self.nkeys {
+            buf[q * CHUNK..q * CHUNK + n].copy_from_slice(&kv[q * CHUNK..q * CHUNK + n]);
+        }
+        for (e, &v) in self.ends.iter().enumerate() {
+            buf[(self.nkeys + e) * CHUNK..(self.nkeys + e) * CHUNK + n].fill(v);
+        }
+        let from = spans.len();
+        self.probed.spans(self.nkeys, &buf, n, spans);
+        self.walked.set(self.walked.get() + spans[from..].iter().map(|&(_, lo, hi)| u64::from(hi - lo)).sum::<u64>());
+    }
+    #[inline(always)]
+    unsafe fn holds(&self, r: u32, kv: &[i64], i: usize) -> bool {
+        (0..self.nkeys).all(|q| self.probed.at(r, q) == kv[q * CHUNK + i]) && self.tests.iter().all(|&(a, b)| self.probed.at(r, a) == self.probed.at(r, b))
+    }
 }
 
 /// Where a relation's rows lie, read in place (decision 0724): its own rows (a component relation's, an input's), or
