@@ -5376,9 +5376,31 @@ fn run_observed_within(
     let guests_unseen = std::sync::atomic::AtomicUsize::new(0);
     let programs_counted = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     let values_admitted = std::sync::atomic::AtomicUsize::new(0);
-    // The held relations a row of which named a node of no document of its own file's (a guest's, decision 0431 §8):
-    // not held for the program (`foreign_nodes`, below).
+    // A stage's held relations a guest's rows reach (`guest_rows`), in an entry the run keeps or a hit's: not held for
+    // the program, at the run's end.
     let guest_rels: parking_lot::Mutex<BTreeSet<String>> = parking_lot::Mutex::new(BTreeSet::new());
+    // The relations of `e`, document `d`'s entry, a guest's rows reach, noted for the run's end.
+    let note_guests = |e: &memo::Entry, d: i64| -> Vec<String> {
+        let Some(sh) = &stage_shared else { return Vec::new() };
+        let held: Vec<String> = sh.inner.lock().held.keys().cloned().collect();
+        let found: Vec<String> = held
+            .into_iter()
+            .filter(|rel| {
+                let Some(at) = split.locations.get(rel).and_then(|l| l.first().copied()) else { return false };
+                let nodes: Vec<usize> = pf.types(rel).iter().enumerate().filter(|(_, t)| **t == "node").map(|(c, _)| c).collect();
+                guest_rows(e, rel, d, at, &nodes)
+            })
+            .collect();
+        guest_rels.lock().extend(found.iter().cloned());
+        found
+    };
+    // A hit's: those its entry noted when it was made (`memo::GUESTS`), its other rows not decoded here.
+    let note_hit_guests = |e: &memo::Entry| {
+        let (Some(sh), Some((_, words))) = (&stage_shared, e.rows.get(memo::GUESTS)) else { return };
+        let words: BTreeSet<[i64; 2]> = words.as_chunks::<2>().0.iter().map(|w| [w[0], w[1]]).collect();
+        let held: Vec<String> = sh.inner.lock().held.keys().cloned().collect();
+        guest_rels.lock().extend(held.into_iter().filter(|rel| words.contains(&memo::guest_words(rel))));
+    };
     // The strings asked as tape values, by grammar (decision 0597 rule 8's measure): values made (one per text in a
     // chunk), places added to a value made before in the chunk, and the texts' digests over the run. A text made in
     // several chunks is made, and its context's strata run, once in each.
@@ -6846,8 +6868,11 @@ fn run_observed_within(
                     let _replay = crate::code_rule_dsl::logic::profile::span(|| "memo replay".into());
                     memo_hits += hits.len();
                     memo_hit_paths.lock().expect("the memo's hits").extend(hits.iter().map(|(path, ..)| path.clone()));
-                    // A hit whose file asked tape values made guests when it was evaluated: its rows may name them, as
-                    // an admission here would (`values_admitted`, read for a stage's held relations below).
+                    // The held relations a guest's rows reach in a hit's entry, as it noted them when made.
+                    for (_, e, ..) in &hits {
+                        note_hit_guests(e);
+                    }
+                    // A hit whose file asked tape values made guests when it was evaluated, as an admission here would.
                     if hits.iter().any(|(_, e, ..)| e.outputs.get(memo::VALUES).is_some_and(|(_, rows)| rows.len() > 0)) {
                         values_admitted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -7414,11 +7439,6 @@ fn run_observed_within(
                     (_, None) => Err(format!("export {rel}: no location column")),
                     (Some(rows), Some(at)) => held_into_entries(rel, rows.as_ref(), at, &owners, &mut entries),
                 };
-                if let (true, Some(rows), Some(at)) = (stage_shared.is_some(), rows, split.locations.get(rel).and_then(|l| l.first().copied())) {
-                    if foreign_nodes(rows.as_ref(), at, &pf.types(rel), &|d| own_docs.contains(&d)) {
-                        guest_rels.lock().insert(rel.clone());
-                    }
-                }
                 if let Err(why) = put {
                     memo_why.insert(why);
                     attributable = false;
@@ -7550,8 +7570,15 @@ fn run_observed_within(
                 }
                 // Read no more here: handed to the store's writer (decision 0102). It holds every relation under its
                 // identity now: derived, or (a partial hit's) kept from its entry.
-                let (Some(id), Some(mut entry)) = (source_id, entries.remove(d)) else { continue };
+                let Some(mut entry) = entries.remove(d) else { continue };
+                // Noted for every entry, one not written too: the stage's held rows are the chunk's all the same.
+                let guests = note_guests(&entry, *d);
+                let Some(id) = source_id else { continue };
                 let ids = ids_for(path, &entry);
+                if !guests.is_empty() {
+                    let words: Vector<i64> = guests.iter().flat_map(|r| memo::guest_words(r)).collect();
+                    entry.rows.insert(memo::GUESTS.to_owned(), (2, words));
+                }
                 memo::cover(&mut entry, ids.values());
                 let stands = standing(d, &entry);
                 publish.push((*id, world::store_path(path).to_owned(), *d, entry, stands, *digest));
@@ -11337,16 +11364,14 @@ fn run_observed_within(
     if !nested && !phase0::active() {
         crate::code_rule_dsl::logic::profile::run_ends(crate::code_rule_dsl::logic::profile::snapshot());
     }
-    // A stage's run that made guests (decision 0431 §8: tape values admitted inside its fixpoint, or a hit's file that
-    // asked them) holds no relation with a node column for the program (decision 0734): a guest takes the next base of
-    // its host's unit (0724 §9), so a row may name a node the program's chunk has not made when it binds the stage's
-    // rows (`quoted_annotations_are_read_as_their_code`: `pt_umem_rr_dk`'s entry named an annotation's node, of no
-    // document of the chunk's). Decided here, by what the run made: decided by what the stage could make (any stage
-    // with a guest request), no node relation of the Python program's stage was shared, and a moved definition cost
-    // 3.6 times its edit in place (`a_moved_definition_costs_about_itself`).
-    if let Some(sh) = &stage_shared
-        && values_admitted.load(std::sync::atomic::Ordering::Relaxed) > 0
-    {
+    // A stage's held relations a guest's rows reach (decision 0431 §8: a tape value admitted inside its fixpoint, in
+    // this run or a hit's) are not held for the program (decision 0734): a guest takes the next base of its host's
+    // unit (0724 §9), so a row may name a node the program's chunk has not made when it binds the stage's rows
+    // (`quoted_annotations_are_read_as_their_code`: `ann_tree_rr_dk`'s entry named an annotation's node, of no document
+    // of the chunk's). Decided by the rows (`guest_rows`, over every entry kept or replayed), not by whether the run
+    // made a guest: every node relation of a stage that did was dropped (150 of the data layer's first stage's 184,
+    // which its run computed whole for the program all the same), where `ann_word_at` alone holds a guest's rows.
+    if let Some(sh) = &stage_shared {
         let guests = guest_rels.lock();
         sh.inner.lock().held.retain(|r, _| !guests.contains(r));
     }
@@ -11660,20 +11685,20 @@ fn held_source(db: &Connection, got: &Outcome, rel: &str) -> Result<Arc<dyn crat
 /// size, then the rows read a batch at a time (a held relation's batches, `each_held_batch`; a source's rows
 /// otherwise), each run of one document's rows appended to its files' rows, which then move into the entries. `Err`
 /// names why a row cannot be attributed (a row naming no document, or another chunk's).
-/// Whether a row of `rows` with a node column is a guest's (decision 0431 §8): of a document not one of the chunk's own
-/// files (`own`), a value document's put in each file that asked for it (`ann_word_at`), or naming a node of one
-/// (`ann_tree`: a file's annotation read as its code). A guest's node takes the next base of its host's unit (0724 §9),
-/// so the program's chunk, which may not admit the value, may not have made it.
-fn foreign_nodes(rows: &dyn crate::code_rule_dsl::facts::vtab::Source, at: usize, types: &[&str], own: &dyn Fn(i64) -> bool) -> bool {
-    let nodes: Vec<usize> = types.iter().enumerate().filter(|(_, t)| **t == "node").map(|(c, _)| c).collect();
-    !nodes.is_empty()
-        && (0..rows.len()).any(|r| {
-            !own(memo::document_of(rows.value(r, at)))
-                || nodes.iter().any(|&c| {
-                    let v = rows.value(r, c);
-                    rerail_blocks::located::is_located(v) && !own(rerail_blocks::located::Located(v).key() as i64)
-                })
-        })
+/// Whether a row of `rel` in `entry` is a guest's (decision 0431 §8): of another document than the entry's (`at`,
+/// the relation's location: a value document's rows, put in each file that asked for it, `ann_word_at`), or naming in a
+/// node column a node of one (`ann_tree`: a file's annotation read as its code). A guest's node takes the next base of
+/// its host's unit (0724 §9), so a reader's chunk, which may not admit the value, may not have made it. `doc` is the
+/// entry's document, whose nodes are `doc << 32 | index`.
+fn guest_rows(entry: &memo::Entry, rel: &str, doc: i64, at: usize, nodes: &[usize]) -> bool {
+    let Some((w, values)) = entry.rows.get(rel) else { return false };
+    let w = *w;
+    if w == 0 || nodes.is_empty() || at >= w {
+        return false;
+    }
+    values.chunks(w).any(|row| {
+        memo::document_of(row[at]) != doc || nodes.iter().any(|&c| rerail_blocks::located::is_located(row[c]) && rerail_blocks::located::Located(row[c]).key() as i64 != doc)
+    })
 }
 
 fn held_into_entries<'o>(rel: &str, rows: &dyn crate::code_rule_dsl::facts::vtab::Source, at: usize, owners: &dyn Fn(i64) -> Owners<'o>, entries: &mut HashMap<i64, memo::Entry>) -> std::result::Result<(), String> {
