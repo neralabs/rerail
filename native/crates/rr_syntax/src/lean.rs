@@ -640,6 +640,14 @@ pub struct Sink16<'a> {
 }
 
 impl Sink16<'_> {
+    /// The sink given `source`'s digest (`sha256`), as a reader that took it gives it: the parse takes none (a test's
+    /// measure of the parse without its hash).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn given_digest(mut self, sha256: [u8; 32], source: &[u8]) -> Self {
+        self.target.sha256 = Some(rerail_tape_format::f16::SourceDigest::taken(sha256, source));
+        self
+    }
+
     /// A sink of tapes in `format`, with each block's presence where `blocks`.
     pub fn new(format: rerail_tape_format::Format, blocks: bool) -> Self {
         Self::placing(format, blocks, None)
