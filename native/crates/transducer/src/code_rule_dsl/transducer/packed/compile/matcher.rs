@@ -349,7 +349,13 @@ pub fn fact_rows<'a>(facts: impl Iterator<Item = &'a Arc<crate::code_rule_dsl::m
                   let _in = carry.enter("fact_rows.tape");
                   crate::code_rule_dsl::prof::time("fact_rows.tape", || {
                     let file = ast_grep_core::AstGrep::doc(tape.clone());
-                    let _scopes = crate::code_rule_dsl::matcher::FileScopeSlot::install(Vec::new(), None, tape.has_syntax_error());
+                    // The table W's reference graph built for the file, where it did, with the module it was built
+                    // for: one build a file (`BuiltTables`). Elsewhere the facts build it, with no module.
+                    let (module, tables) = match crate::code_rule_dsl::matcher::resolve::BuiltTables::take(tape.document_source()) {
+                        Some((module, table)) => (module, vec![table]),
+                        None => (None, Vec::new()),
+                    };
+                    let _scopes = crate::code_rule_dsl::matcher::FileScopeSlot::install(tables, module, tape.has_syntax_error());
                     // The tape's parents' gaps for its facts' gap tests, each parent's made once (Q135).
                     let _gaps = crate::code_rule_dsl::matcher::gap::GapScope::install(tape.transducer_len());
                     let source = Arc::as_ptr(tape.document_source()) as usize;
@@ -3148,12 +3154,22 @@ impl<'a> Builder<'a> {
     }
 
     /// A program emitting each root `tree` matches.
-    fn roots(mut self, tree: &MatchTree) -> Result<Program, Error> {
-        match tree {
+    fn roots(self, tree: &MatchTree) -> Result<Program, Error> {
+        self.roots_within(tree).map(|(program, _)| program)
+    }
+
+    /// `roots`, and the set its starts can match within: a top `all`'s neighbor set (`neighbor`), where it tests
+    /// one. The program tests that conjunct at each start, so a pass started only within the set finds the same
+    /// roots (decision 0365: a walk starts within its anchor).
+    fn roots_within(mut self, tree: &MatchTree) -> Result<(Program, Option<super::compile_sets::Set>), Error> {
+        let within = match tree {
             MatchTree::All(all) => self.all(tree, all)?,
-            _ => self.test(tree)?,
-        }
-        self.finish(&[word(CAPTURE, 0, 0), word(EMIT, 0, 1)])
+            _ => {
+                self.test(tree)?;
+                None
+            }
+        };
+        Ok((self.finish(&[word(CAPTURE, 0, 0), word(EMIT, 0, 1)])?, within))
     }
 
     /// An `all`'s first conjunct that tests a neighbor, `inside X` or `has X` by `neighbor`, and the
@@ -3200,7 +3216,8 @@ impl<'a> Builder<'a> {
 
     /// `all`'s conjuncts at the node, the one that tests a neighbor (`neighbor`) first: it is the selective one,
     /// and so in the program's anchor (decision 0365). The labels made for the others start within its set.
-    fn all(&mut self, tree: &MatchTree, all: &[MatchTree]) -> Result<(), Error> {
+    /// Returns its neighbor's set (`neighbor`), where it tests one: the nodes it can hold at.
+    fn all(&mut self, tree: &MatchTree, all: &[MatchTree]) -> Result<Option<super::compile_sets::Set>, Error> {
         let mut demand = self.within(tree);
         let neighbor = self.neighbor(all)?;
         if let Some((at, set)) = &neighbor {
@@ -3212,7 +3229,8 @@ impl<'a> Builder<'a> {
         }
         self.demanding(demand, |b| {
             all.iter().enumerate().filter(|(at, _)| neighbor.as_ref().is_none_or(|(first, _)| first != at)).try_for_each(|(_, tree)| b.test(tree))
-        })
+        })?;
+        Ok(neighbor.map(|(_, set)| set))
     }
 
     fn finish(mut self, tail: &[u32]) -> Result<Program, Error> {
@@ -3285,9 +3303,16 @@ impl<'a> Builder<'a> {
             }
             _ => {}
         }
-        // A roots label is the starts that emit: set mode.
-        let starts = self.narrowed(Domain::of(tree));
-        let program = Builder::new(self.labels).roots(tree)?;
+        // A roots label is the starts that emit: set mode. It starts within its own neighbor's set too, where its
+        // `all` tests one (`roots_within`): `all[$X, not …, inside k by neighbor]` started at every node of every file.
+        let (program, within) = Builder::new(self.labels).roots_within(tree)?;
+        let starts = match (self.narrowed(Domain::of(tree)), within) {
+            (starts, None) => starts,
+            (Domain::All, Some(set)) => Domain::Within(None, set),
+            (Domain::Kinds(kinds), Some(set)) => Domain::Within(Some(kinds), set),
+            (Domain::Within(kinds, outer), Some(set)) => Domain::Within(kinds, super::compile_sets::Set::all_of(vec![outer, set])),
+            (starts @ Domain::Label(_), Some(_)) => starts,
+        };
         Ok(self.label(Label::Roots(program.in_set_mode(), starts)))
     }
 
@@ -3370,7 +3395,9 @@ impl<'a> Builder<'a> {
                 };
                 self.push(SUPERTYPE, 0, label);
             }
-            MatchTree::All(all) => self.all(tree, all)?,
+            MatchTree::All(all) => {
+                self.all(tree, all)?;
+            }
             MatchTree::Any(trees) => {
                 let Some((last, alternatives)) = trees.split_last() else {
                     let label = self.label(Label::Empty);

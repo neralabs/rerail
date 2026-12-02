@@ -278,7 +278,12 @@ mod tests {
     fn a_made_text_packs_short_and_long() {
         let x = vec![b'a'; 70_000];
         let m = packed(&x, 3, 10);
-        assert!(m >= 0 && (m & SHORT as i64) == 7);
+        // By address where it lies below 2^47 (macOS's heap), else by its offset (a Linux host's heap may lie above).
+        if (x[3..].as_ptr() as u64) >> 47 == 0 {
+            assert!(m >= 0 && (m & SHORT as i64) == 7);
+        } else {
+            assert!(m < 0 && ((m >> 31) & ((1 << 31) - 1)) == 3 && (m & ((1 << 31) - 1)) == 7);
+        }
         let m = packed(&x, 3, 69_000);
         assert!(m < 0 && ((m >> 31) & ((1 << 31) - 1)) == 3 && (m & ((1 << 31) - 1)) == 68_997);
     }

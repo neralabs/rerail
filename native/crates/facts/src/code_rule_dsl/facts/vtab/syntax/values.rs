@@ -987,6 +987,15 @@ impl Layered {
     /// An axis's rows on the device (a base made on lookup): the device's solve of the batch and of its values', off
     /// their tapes, in one relation, made again when values are admitted after it. Its rows are more than the source
     /// numbers (a value's are made on lookup, `MADE_AT`): a reader that binds it reads every pair.
+    /// `solved_in_block`'s answer where it was made for the values admitted now; nothing made.
+    fn made_in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        let parts = self.values.parts.load();
+        let p = parts.get(self.name.as_str())?;
+        let solved = self.values.solved.lock();
+        let (n, made) = solved.get(self.name.as_str())?;
+        (*n == p.list.len()).then(|| made.as_ref().map(|w| w.in_block(w.len()))).flatten()
+    }
+
     fn solved_in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         let base = self.base.as_any()?.downcast_ref::<super::within::Within>()?;
         let parts = self.values.parts.load();
@@ -1027,6 +1036,10 @@ impl Source for Layered {
         let parts = self.values.parts.load();
         let p = parts.get(self.name.as_str())?;
         self.values.key_of(n).into_iter().flat_map(|k| p.by_key.parts(k, p.list.len())).find_map(|i| p.list[i].src.node_read(name, n, more))
+    }
+    /// The base's reads made ahead (a part's are read one at a time).
+    fn node_reads_ahead(&self, name: &str, ns: &[i64]) {
+        self.base.node_reads_ahead(name, ns)
     }
     /// `node_read`, the base's text lent; a part's is made (the parts are read under their list's guard).
     fn node_read_ref(&self, name: &str, n: i64, more: &[i64]) -> Option<super::super::NodeRead<'_>> {
@@ -1108,6 +1121,11 @@ impl Source for Layered {
         }
         self.base_len() + self.values.total(&self.name)
     }
+    /// The batch's rows (decision 0431 §8): a value's lie past them, found by a lookup and listed by no scan. A base
+    /// made on lookup lists its values' rows made whole past its own (`Scan`), as `len` counts them.
+    fn scan_len(&self) -> usize {
+        if self.made.is_some() { self.len() } else { self.base_len() }
+    }
     fn estimated_len(&self) -> usize {
         self.base.estimated_len()
     }
@@ -1171,8 +1189,8 @@ impl Source for Layered {
     fn complete_rows(&self) -> bool {
         self.base.complete_rows()
     }
-    fn completes_rows(&self) -> bool {
-        self.base.completes_rows()
+    fn can_complete_rows(&self) -> bool {
+        self.base.can_complete_rows()
     }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.base.expect_lookups(column, keys)
@@ -1675,6 +1693,21 @@ impl Source for Layered {
             return self.solved_in_block();
         }
         self.values.whole(&self.name).filter(|w| w.len() == self.len()).and_then(|w| w.in_block())
+    }
+    /// The base's (`Source::in_block_made`) where only it holds rows; a made layering's solve where a whole read made
+    /// it for the values admitted (`made_in_block`), never made by the asking; else `in_block`. Asked of a made
+    /// layering, `in_block` solved its axis over the batch and every value's batch (`Within::solved_with`) once a chunk
+    /// for each class that read it, 1.7 s of the classes' CPU on `all` (`cls_early`, `gbefore`, `ann_host`: 1.1 s
+    /// against the walk's 0.13 s), and the class never read it: its rows are more than the source numbers.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn in_block_made(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        if !self.has_parts() {
+            return self.base.in_block_made();
+        }
+        if self.made.is_some() {
+            return self.made_in_block();
+        }
+        self.in_block()
     }
     /// `has` and containment off the tape (`Within::has_walk`): the chunk's, or with values admitted one walk over the
     /// layered directory of the batch and its values (`views_over`), each value's axis the base's (its mode and set). A

@@ -154,9 +154,21 @@ impl Compiled {
 
 /// A multi-literal searcher that reports every literal, overlapping, and supports anchored search.
 pub(in crate::code_rule_dsl) fn literal_searcher(literals: &[Vec<u8>]) -> Option<aho_corasick::AhoCorasick> {
-    aho_corasick::AhoCorasick::builder()
-        .match_kind(aho_corasick::MatchKind::Standard)
-        .start_kind(aho_corasick::StartKind::Both)
-        .build(literals)
-        .ok()
+    let builder = |kind: Option<aho_corasick::AhoCorasickKind>| {
+        aho_corasick::AhoCorasick::builder().match_kind(aho_corasick::MatchKind::Standard).start_kind(aho_corasick::StartKind::Both).kind(kind).build(literals).ok()
+    };
+    // A file's whole text goes through it (`scan::Batch`'s overlapping pass): a DFA, a table step a byte, where its
+    // literals are few enough for its table; the builder's own choice (a contiguous NFA from about a hundred
+    // literals) was several times the DFA's time a byte on the data-layer triggers' words.
+    let bytes: usize = literals.iter().map(Vec::len).sum();
+    if bytes <= DFA_BYTES
+        && let Some(dfa) = builder(Some(aho_corasick::AhoCorasickKind::DFA))
+    {
+        return Some(dfa);
+    }
+    builder(None)
 }
+
+/// The most literal bytes `literal_searcher` builds a DFA for: its states are about the literals' bytes, each a row of
+/// the byte classes, so a few thousand bytes is at most a few megabytes of table.
+const DFA_BYTES: usize = 4096;

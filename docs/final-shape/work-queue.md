@@ -12573,3 +12573,16 @@ index ahead.
 Checked under Relax: tests-corpus base_tests (56), plan-base placement (1), boot reference (3 pass; 1 red as on the
 hub before: the_reference_graphs_joins_are_bounded_a_name_read, one of cost_shape's 15, 119 units against 118). No
 Metal, farm or clippy runs.
+
+### Q607. A join on a skewed key, 20 M rows of work, never flagged slow (behind dead code's `.shape dead_traits after structural_protocol`)
+
+`internal_dead_code`'s protocol rule, `reach_edges(mid, oid) :- structural_protocol(c), class_id(mid, c),
+dead_traits(mid, …, n, …), dead_traits(oid, …, n, "method", …), class_id(oid, oc), oc != c`, joins on the method name
+`n`, which is skewed (`__init__` and the like: 536 methods a name where 102 were priced). Its two orders priced near
+even, and one profiled run on `all` took the methods first: 20 M rows of work, 3.15 s, the join morsels' 8.4 G to
+34.7 G. That run recorded no slow or mispredicted line for the rule, so the slow-line notes (exact statistics, heavy
+values raised, decision 0209 §4) never took it. The rule now carries a `.shape` (decision 0137), which hides this.
+
+Open: why a line 20 M rows over its estimate was not flagged; and pricing a join on a column with heavy values from
+the values' squares, not their mean, before any run. When fixed, the profile reports the directive as no longer
+needed; remove it then.

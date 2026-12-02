@@ -132,7 +132,7 @@ fn the_memory_profile_asks_no_view_its_length() {
 
 /// A join class reads a source made on lookup (a tree axis) through the source, as the walk does: its rows are named
 /// by how they were made (`within`'s by an outer node from 1 << 31), not by places in its block, and asking a
-/// solvable axis for its block solves the batch. Read as its block, a class's probe of `within` by its outer node
+/// solvable axis for its block solves the batch: a block is read only where a read made it (`in_block_made`). Read as its block, a class's probe of `within` by its outer node
 /// read id 2,147,500,458 of a 320,999-row solve and panicked.
 #[test]
 fn a_class_reads_a_source_made_on_lookup_through_the_source() {
@@ -162,6 +162,9 @@ fn a_class_reads_a_source_made_on_lookup_through_the_source() {
         }
         fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
             panic!("a class asked a source made on lookup for its block")
+        }
+        fn in_block_made(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+            None
         }
     }
     let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
@@ -314,7 +317,7 @@ fn asking_whether_the_device_reads_an_axis_chooses_no_solve() {
         fn made_on_lookup(&self) -> bool {
             true
         }
-        fn completes_rows(&self) -> bool {
+        fn can_complete_rows(&self) -> bool {
             true
         }
         fn complete_rows(&self) -> bool {
@@ -322,5 +325,5 @@ fn asking_whether_the_device_reads_an_axis_chooses_no_solve() {
         }
     }
     let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
-    assert_eq!(super::device_readable(&rel, 1), Ok(()), "readable by keys, once solved");
+    assert_eq!(super::device_readable(&rel, 1, false), Ok(()), "readable by keys, once solved");
 }

@@ -67,8 +67,8 @@ impl Source for Overlay {
     fn complete_rows(&self) -> bool {
         self.current.complete_rows()
     }
-    fn completes_rows(&self) -> bool {
-        self.current.completes_rows()
+    fn can_complete_rows(&self) -> bool {
+        self.current.can_complete_rows()
     }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.current.expect_lookups(column, keys);

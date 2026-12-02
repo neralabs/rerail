@@ -1401,8 +1401,8 @@ impl Source for Renamed {
     fn complete_rows(&self) -> bool {
         self.0.complete_rows()
     }
-    fn completes_rows(&self) -> bool {
-        self.0.completes_rows()
+    fn can_complete_rows(&self) -> bool {
+        self.0.can_complete_rows()
     }
     fn rows_owned(&self, g: usize, owned: &dyn Fn(i64) -> bool) -> Option<rerail_blocks::vector::Vector<usize>> {
         self.0.rows_owned(g, owned)
@@ -2683,8 +2683,8 @@ impl Source for Traced {
     fn complete_rows(&self) -> bool {
         self.inner.complete_rows()
     }
-    fn completes_rows(&self) -> bool {
-        self.inner.completes_rows()
+    fn can_complete_rows(&self) -> bool {
+        self.inner.can_complete_rows()
     }
     fn rows_owned(&self, g: usize, owned: &dyn Fn(i64) -> bool) -> Option<rerail_blocks::vector::Vector<usize>> {
         self.inner.rows_owned(g, owned)

@@ -216,8 +216,8 @@ impl<const S: usize> Step<S> for Filter {
 pub struct Map;
 pub struct MapSetup {
     pub binds: Vec<(crate::rowprog::Read, usize)>,
-    /// The document its `doc` binds read (`rowprog::Docs`).
-    pub docs: crate::rowprog::Docs,
+    /// A based cell's document, where its rule's chunk has cells (`rowprog::Docs`).
+    pub docs: Option<crate::rowprog::Docs>,
 }
 
 impl<const S: usize> Step<S> for Map {
@@ -225,12 +225,13 @@ impl<const S: usize> Step<S> for Map {
     #[inline(never)]
     fn run(s: &MapSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let n = c.n;
+        let doc = |v: i64| crate::rowprog::doc_of(s.docs.as_ref(), v);
         for &(x, slot) in &s.binds {
             match x.src {
-                Src::Const(v) => c.cols[slot][..n].fill(if x.doc { s.docs.of(v) } else { v }),
+                Src::Const(v) => c.cols[slot][..n].fill(if x.doc { doc(v) } else { v }),
                 Src::Slot(k) if k == slot => {
                     if x.doc {
-                        c.cols[slot][..n].iter_mut().for_each(|v| *v = s.docs.of(*v));
+                        c.cols[slot][..n].iter_mut().for_each(|v| *v = doc(*v));
                     }
                 }
                 Src::Slot(k) => {
@@ -242,7 +243,7 @@ impl<const S: usize> Step<S> for Map {
                         (&b[0], &mut a[slot])
                     };
                     for (t, &f) in to[..n].iter_mut().zip(&from[..n]) {
-                        *t = if x.doc { s.docs.of(f) } else { f };
+                        *t = if x.doc { doc(f) } else { f };
                     }
                 }
                 Src::Col(_) => unreachable!("a map reads no relation's column"),
@@ -889,6 +890,23 @@ pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     /// A plain probe's held matches' bound columns (`held_binds`), and a column's values at them.
     flat: core::cell::RefCell<Vec<i64>>,
     gathered: core::cell::RefCell<Vec<i64>>,
+    /// A chunk's places (`Places`), kept: made zeroed a chunk, 8 KB, they were most of annotation_reachable's probes
+    /// of a few rows a chunk (its largest memset).
+    places: core::cell::RefCell<Box<Places>>,
+}
+
+/// A probe's chunk's live rows' places (`at`), each one's distinct key (`of`), and where each distinct key's matches
+/// begin among the held ones (`from`): only the first rows' and keys' are written and read.
+struct Places {
+    at: [u16; CHUNK],
+    of: [u16; CHUNK],
+    from: [u32; CHUNK + 1],
+}
+
+impl Default for Places {
+    fn default() -> Self {
+        Places { at: [0; CHUNK], of: [0; CHUNK], from: [0; CHUNK + 1] }
+    }
 }
 
 /// A batch of a probe's matches, as its row program reads them.
@@ -936,7 +954,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
         let passed = vec![0; 1 + prog.passed.len()];
-        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default() }
+        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default(), places: Default::default() }
     }
 
     /// It, its probed handed the values `ends` after the keys' (`Probed::spans`'s `kv`, past `nkeys`): a range's ends.
@@ -1049,16 +1067,16 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// rows share the key), not the match's place.
     #[inline(always)]
     fn matched(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>, by_held: bool) {
-        let (mut at, mut of) = ([0u16; CHUNK], [0u16; CHUNK]);
+        let mut places = self.places.borrow_mut();
+        let Places { at, of, from } = &mut **places;
         let mut kv = self.kv.borrow_mut();
         let mut spans = self.spans.borrow_mut();
-        let (n, nd) = self.spans(c, &mut at, &mut of, &mut kv, &mut spans);
+        let (n, nd) = self.spans(c, at, of, &mut kv, &mut spans);
         if n == 0 {
             return;
         }
         let mut held = self.held.borrow_mut();
-        let mut from = [0u32; CHUNK + 1];
-        let tried = self.holding(&spans, &kv, nd, first, &mut held, &mut from);
+        let tried = self.holding(&spans, &kv, nd, first, &mut held, from);
         let base = pairs.len();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
             let (lo, hi) = (from[d as usize], from[d as usize + 1]);
@@ -1079,8 +1097,11 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         self.matched(c, false, pairs, true);
         let held = self.held.borrow();
         let w = binds.iter().map(|&(col, _)| col + 1).max().unwrap_or(0);
-        flat.clear();
-        flat.resize(held.len() * w, 0);
+        // Grown, not cleared: only the bound columns are written and read (`Flat`), so a chunk zeroes none of it (a
+        // clear and fill a chunk was annotation_reachable's second largest cost by class).
+        if flat.len() < held.len() * w {
+            flat.resize(held.len() * w, 0);
+        }
         let mut vals = self.gathered.borrow_mut();
         vals.resize(held.len(), 0);
         for &(col, _) in binds {
@@ -1112,10 +1133,11 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         // tail) is run on each match, as a join's matches are kept: a match exists where one passes it.
         let filters = self.prog.filters();
         if self.prog.tests.is_empty() && !filters {
-            let (mut at, mut of) = ([0u16; CHUNK], [0u16; CHUNK]);
+            let mut places = self.places.borrow_mut();
+            let Places { at, of, .. } = &mut **places;
             let mut kv = self.kv.borrow_mut();
             let mut spans = self.spans.borrow_mut();
-            let (n, nd) = self.spans(c, &mut at, &mut of, &mut kv, &mut spans);
+            let (n, nd) = self.spans(c, at, of, &mut kv, &mut spans);
             // Each distinct key's first holding candidate, and no candidate past it.
             let mut any = [0u64; WORDS];
             let (mut tried, mut held) = (0u64, 0u64);
@@ -1536,7 +1558,7 @@ pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock
         clock.to(was);
     }
     let counts = &counts[..];
-    let mut c = Chunk::<S>::boxed();
+    let mut c = spare_chunk::<S>();
     let was = clock.to(0);
     src.each(&mut c, &mut |c: &mut Chunk<S>| through(counts, clock, links, 0, c));
     for (i, link) in links.iter().enumerate() {
@@ -1545,6 +1567,53 @@ pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock
         clock.to(at);
     }
     clock.to(was);
+    keep_chunk(c);
+}
+
+std::thread_local! {
+    /// A drive's chunk kept for the thread's next (`spare_chunk`), its size's: a chunk of `SLOTS` slots is 96 KB, past
+    /// the allocator's thread cache, and a class run a binding at a time (`Drive::Each`) took and freed one a binding,
+    /// half of annotation_reachable's class runs' time.
+    static SPARE: Spare = const { Spare(core::cell::Cell::new(None)) };
+}
+
+/// The thread's spare chunk (`SPARE`), freed as the thread ends.
+struct Spare(core::cell::Cell<Option<(core::ptr::NonNull<u8>, core::alloc::Layout)>>);
+
+impl Drop for Spare {
+    fn drop(&mut self) {
+        if let Some(old) = self.0.take() {
+            free_spare(old);
+        }
+    }
+}
+
+/// The thread's spare chunk where it has one of `Chunk<S>`'s size (a drive within a drive's part finds none taken), else
+/// a new one. Its rows are as `Chunk::boxed`'s: none read before written.
+fn spare_chunk<const S: usize>() -> Box<Chunk<S>> {
+    let want = core::alloc::Layout::new::<Chunk<S>>();
+    match SPARE.with(|s| s.0.take()) {
+        // SAFETY: a chunk `keep_chunk` let go of, of this layout: the box's own allocation, every field plain integers.
+        Some((p, l)) if l == want => unsafe { Box::from_raw(p.as_ptr().cast::<Chunk<S>>()) },
+        Some(other) => {
+            free_spare(other);
+            Chunk::<S>::boxed()
+        }
+        None => Chunk::<S>::boxed(),
+    }
+}
+
+/// Keeps `c` as the thread's spare (`spare_chunk`), freeing the one it held.
+fn keep_chunk<const S: usize>(c: Box<Chunk<S>>) {
+    let p = core::ptr::NonNull::new(Box::into_raw(c).cast::<u8>()).expect("a box's pointer");
+    if let Some(old) = SPARE.with(|s| s.0.replace(Some((p, core::alloc::Layout::new::<Chunk<S>>())))) {
+        free_spare(old);
+    }
+}
+
+fn free_spare((p, l): (core::ptr::NonNull<u8>, core::alloc::Layout)) {
+    // SAFETY: a chunk's box's allocation, of layout `l` (`keep_chunk`), no longer referenced.
+    unsafe { std::alloc::dealloc(p.as_ptr(), l) }
 }
 
 /// A class's chain (`drive`'s, over `SLOTS` slots): `counts` and `clock`, then each part's type and setup, the

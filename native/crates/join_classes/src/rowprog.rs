@@ -36,6 +36,26 @@ impl Range {
     }
 }
 
+/// The document of a node a `doc` read reads where the node is a based cell (`0 <= v < 1 << 32`, a node of a chunk's
+/// batch, decision 0724 §9): the chunk's cells' (the walk's `JoinRule::document`). Any other value's is its top half.
+#[derive(Clone)]
+pub struct Docs(pub std::sync::Arc<dyn Fn(i64) -> i64 + Send + Sync>);
+
+impl core::fmt::Debug for Docs {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Docs")
+    }
+}
+
+/// The document of `v`: through `docs` where it is a based cell and they are given, else its top half.
+#[inline(always)]
+pub fn doc_of(docs: Option<&Docs>, v: i64) -> i64 {
+    match docs {
+        Some(d) if (0..1i64 << 32).contains(&v) => (d.0)(v),
+        _ => v >> 32,
+    }
+}
+
 /// A bind of a match into a slot: a column of its row, a read (`col_kind`'s or `par_kind`'s), or arithmetic `j`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bind {
@@ -66,32 +86,8 @@ pub struct RowProg {
     pub passed: Vec<Option<u32>>,
     /// Its binds, each into its slot.
     pub binds: Vec<(Bind, usize)>,
-    /// The document its `doc` reads read (`Docs`).
-    pub docs: Docs,
-}
-
-/// The document of a location value, as a `doc` read reads it: a node's located id's key (its top half, `None`), or
-/// the site's, which knows the cells of the chunk the rule is made in (decision 0724 §9: a based cell's document is
-/// its page's, as setfix's `JoinRule::document` reads it). Read as the top half alone, every based cell's document
-/// was 0: `docof($f) < $d` passed nodes the walk refused.
-#[derive(Clone, Default)]
-pub struct Docs(pub Option<std::sync::Arc<dyn Fn(i64) -> i64 + Send + Sync>>);
-
-impl Docs {
-    /// The document of `v`.
-    #[inline(always)]
-    pub fn of(&self, v: i64) -> i64 {
-        match &self.0 {
-            Some(f) => f(v),
-            None => v >> 32,
-        }
-    }
-}
-
-impl std::fmt::Debug for Docs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.is_some() { "Docs(the site's)" } else { "Docs(top half)" })
-    }
+    /// A based cell's document, where its rule's chunk has cells (`Docs`).
+    pub docs: Option<Docs>,
 }
 
 /// What a pass reads of its matches: match `j`'s binding's slot `k`, and its row's table column `c`.
@@ -134,7 +130,7 @@ impl RowProg {
             Src::Slot(k) => r.slot(j, k),
             Src::Const(v) => v,
         };
-        if x.doc { self.docs.of(v) } else { v }
+        if x.doc { doc_of(self.docs.as_ref(), v) } else { v }
     }
 
     /// Of `m` matches, those whose rows pass its tests, a bit each (`matches`'s tests), into `keep`.
