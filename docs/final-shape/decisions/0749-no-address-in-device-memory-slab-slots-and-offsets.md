@@ -306,3 +306,25 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    to Apple's OpenCL. Step 3'b replaced the table with the bound blocks, and the failures stayed: every reference a
    job record holds names a block the launch binds (`Binds::new`, which would refuse one), so what is left is in
    the kernel's reads on that driver. Apple's OpenCL prints nothing from a kernel's `printf`.
+
+## Amended 2026-12-02: a program cut at its blocks, one atoms directory a batch, fewer atoms blocks
+
+The dead-code run on `all` bound by `logic --metal` stopped at "a program reaches 39 blocks, past the 20 a launch
+binds", before and after the sealing changes of 0622 (41 blocks before them; 21 with every relation sealed). Its
+blocks, by kind: eleven atoms directories of 80 KB, one a stage; five pending atoms blocks; the rest chunks, facts,
+scratch and leases. Three changes, each a cause:
+
+- A batch's atoms directory grows in place (`AtomsDir::grow`, `DevAtoms::grow`): the store's atoms appended to the
+  same runs move its entries' ends, and every job of the batch, queued or launched, reads the one directory. Before,
+  each stage that read symbols after an atom was interned made a directory of its own, a block each.
+- The pending atoms start at 8,192 and each next block has four times the last's room (`PENDING_GROWTH`; 0478 step
+  2a, twice the last before): five blocks on this run become three. Their pages are taken as atoms are appended.
+- A job whose blocks would take its program past the 20 slots, with the most blocks a program's own buffers have
+  taken (`OWN_BLOCKS`, at least 8), cuts the program (`Batch::cut`): the work encoded so far launches on its own,
+  as a cut at a grown wrap does. A program of rounds (`again_on_rewrap`) is one launch and is not cut; with the two
+  changes above its largest bound 20. The run cut 5 programs.
+
+The run completes on Metal. Its findings are not the CPU's (16,042 against 14,668), and differ from run to run on a
+subset of `all` (3,893 and 5,462 against the CPU's 3,662) with the binary from before these changes as well, which
+gave 3,893 where it did not stop at the slots: the device's waves (`RERAIL_DEVICE_WAVES=off` gives the CPU's rows;
+`RERAIL_DEVICE_JOINS=off` does not), not the blocks.

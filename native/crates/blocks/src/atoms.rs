@@ -649,7 +649,7 @@ pub struct AtomsDir {
     block: Block,
 }
 
-// SAFETY: written once when made, before any reader is given it; read-only after.
+// SAFETY: written when made, before any reader is given it; after, only its runs' ends, which only grow (`grow`).
 unsafe impl Send for AtomsDir {}
 unsafe impl Sync for AtomsDir {}
 
@@ -684,6 +684,30 @@ impl AtomsDir {
     /// Its block (a device binds its wrap at `root`'s offset).
     pub fn block(&self) -> &Block {
         &self.block
+    }
+
+    /// Its runs' ends moved up to `runs`', where `runs` are its runs (each from the same first id, in the same block)
+    /// ending no earlier: true. Atoms are only appended, each written before its run's end passes it, so a reader of
+    /// it, before or after (a launch already running), finds every atom it found and those appended since, in the
+    /// blocks it binds already. Otherwise false, and it is as it was: a reader keeps a directory made apart.
+    /// A batch's stages each made a directory of their own as the store's atoms grew, a block each, which a program of
+    /// them all bound: 11 of a launch's 20 block slots, past them on the dead-code run (decision 0749).
+    pub fn grow(&self, runs: &[Run]) -> bool {
+        let root = self.block.root::<AtomsDirRoot>();
+        let entries = root.entries.as_ptr().cast_mut();
+        let same = root.n as usize == runs.len()
+            && runs.iter().enumerate().all(|(k, r)| {
+                // SAFETY: entry `k` of its `n`, written when it was made.
+                let e = unsafe { &*entries.add(k) };
+                e.first == r.first && e.end <= r.end && Some(e.run) == crate::descriptor::of_address(r.root as usize)
+            });
+        if same {
+            for (k, r) in runs.iter().enumerate() {
+                // SAFETY: entry `k`'s end, a word readers load as a whole; it only grows.
+                unsafe { std::sync::atomic::AtomicU32::from_ptr(&raw mut (*entries.add(k)).end).store(r.end, std::sync::atomic::Ordering::Release) };
+            }
+        }
+        same
     }
 
     /// The root's offset in its block.
@@ -824,6 +848,35 @@ mod tests {
             assert_eq!(super::find_through(dir.root(), b"absent", k_hash("absent")), None);
             assert_eq!(super::find_through(dir.root(), b"w1", k_hash("w2z")), None, "another string's hash");
         }
+    }
+
+    /// A directory grown in place (`AtomsDir::grow`): its runs appended to read their new atoms through the same
+    /// root, which a launch already bound reads too; other runs (another block, another first id) are refused, and it
+    /// reads as it did.
+    #[test]
+    fn a_directory_grows_in_place_over_its_runs_appended_and_refuses_other_runs() {
+        use super::{AtomsDir, AtomsW, find_through, str_in};
+        let mut a = AtomsW::anon(1, 16, 1024);
+        a.append("one", k_hash("one")).unwrap();
+        let dir = AtomsDir::new(&[a.run_from(1)]);
+        let root = dir.root();
+        a.append("two", k_hash("two")).unwrap();
+        // SAFETY: a host directory over a block that lives here.
+        unsafe { assert_eq!(str_in(root, 2), None, "appended, not yet in the directory") };
+        assert!(dir.grow(&[a.run_from(1)]), "its own run, appended");
+        assert_eq!(dir.root(), root, "the same directory");
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(str_in(root, 2), Some(&b"two"[..]));
+            assert_eq!(find_through(root, b"two", k_hash("two")), Some(2));
+        }
+        let mut b = AtomsW::anon(3, 16, 1024);
+        b.append("three", k_hash("three")).unwrap();
+        assert!(!dir.grow(&[a.run_from(1), b.run_from(3)]), "a run more");
+        assert!(!dir.grow(&[b.run_from(3)]), "another block's run");
+        assert!(!dir.grow(&[a.run_from(2)]), "from another first id");
+        // SAFETY: as above.
+        unsafe { assert_eq!(str_in(root, 3), None, "refused: as it was") };
     }
 
     fn k_hash(s: &str) -> u64 {
