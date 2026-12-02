@@ -163,10 +163,11 @@ function findingsItems(text: string, missing: MissingText): unknown[] | string {
 
 /**
  * A findings list that does not read, with its secrets replaced. One that is JSON has each of its strings scrubbed
- * first (`scrubValue`), as an event's payload is, since in its text a quoted value's quotes are escaped (`\"`), where
- * the keyed rule of `scrubSecrets` finds no value. Then every list is scrubbed as text, which reaches what the walk
- * does not: a value under a duplicated key that `JSON.parse` drops. No JSON reader reads such a list, so its text need
- * not stay JSON.
+ * first (`scrubValue`), as an event's payload is, since the walk reads each string as it is, where the list's text
+ * escapes it: there the keyed rule of `scrubSecrets` reads a value in escaped quotes (`\"`), but not one holding
+ * another escape (`\\`, `\n`) or in quotes escaped twice (`\\\"`). Then every list is scrubbed as text, which reaches
+ * what the walk does not: a value under a duplicated key that `JSON.parse` drops. No JSON reader reads such a list, so
+ * its text need not stay JSON.
  */
 function scrubbedUnreadList(text: string): string {
   const stored = jsonValue(text);
