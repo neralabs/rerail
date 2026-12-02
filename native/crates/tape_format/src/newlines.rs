@@ -153,10 +153,17 @@ pub fn index(source: &[u8], terminators: Terminators) -> crate::Vector<u8> {
 
 /// `index`, into `out` (its bytes replaced): a scan of the source for its terminators, each one's last byte.
 pub fn index_into(out: &mut crate::Vector<u8>, source: &[u8], terminators: Terminators) {
-    // Two passes of the source's words of line ends (`end_bits`): their count, then their offsets into the index.
-    let words = source.len().div_ceil(64);
-    let m = (0..words).map(|w| u64::from(end_bits(source, 64 * w, terminators).count_ones())).sum();
-    index_of(out, source.len() as u64, m, Ends { source, terminators, word: 0, bits: 0, words });
+    // One pass of the source: its words of line ends (`end_bits`), kept (a thread's buffer); their count, then their
+    // offsets into the index, from the words.
+    thread_local! {
+        static WORDS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    WORDS.with_borrow_mut(|words| {
+        words.clear();
+        words.extend((0..source.len().div_ceil(64)).map(|w| end_bits(source, 64 * w, terminators)));
+        let m = words.iter().map(|w| u64::from(w.count_ones())).sum();
+        index_of(out, source.len() as u64, m, Ends { words, word: 0, bits: 0 });
+    });
 }
 
 /// The bytes of `source[at..at + 64]` that end a line, as bits (bit `j`: byte `at + j`, the last byte of a terminator,
@@ -191,13 +198,11 @@ fn end_bits(source: &[u8], at: usize, terminators: Terminators) -> u64 {
     ends
 }
 
-/// The offsets of a source's line ends, ascending: each word of `end_bits` read a bit at a time.
+/// The offsets of a source's line ends, ascending: its words of `end_bits` read a bit at a time.
 struct Ends<'a> {
-    source: &'a [u8],
-    terminators: Terminators,
+    words: &'a [u64],
     word: usize,
     bits: u64,
-    words: usize,
 }
 
 impl Iterator for Ends<'_> {
@@ -205,10 +210,7 @@ impl Iterator for Ends<'_> {
     #[inline]
     fn next(&mut self) -> Option<u64> {
         while self.bits == 0 {
-            if self.word == self.words {
-                return None;
-            }
-            self.bits = end_bits(self.source, 64 * self.word, self.terminators);
+            self.bits = *self.words.get(self.word)?;
             self.word += 1;
         }
         let j = self.bits.trailing_zeros();

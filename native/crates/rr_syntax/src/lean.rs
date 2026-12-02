@@ -851,12 +851,14 @@ impl<L: Layout> Parser<'_, L> {
         if self.next_comment < end.max(start) {
             return self.push_near_comment(kind, start, end, open);
         }
-        let id = self.out.push(code(kind, 0, false), start) as u32;
-        self.kids.push(id);
         if open {
+            let id = self.out.push(code(kind, 0, false), start) as u32;
+            self.kids.push(id);
             self.push_open((id, self.kids.len() as u32));
         } else {
-            self.out.close(id as usize, end);
+            // A leaf pushed and closed at once (`Writer::push_leaf`).
+            let id = self.out.push_leaf(code(kind, 0, false), start, end) as u32;
+            self.kids.push(id);
         }
     }
 
