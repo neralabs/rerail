@@ -54,8 +54,8 @@ class ScriptedWatch implements TreeWatch {
   readonly overBudget = new Set<string>();
   closed = false;
 
-  watch(root: string, folders: readonly string[], spare?: boolean): boolean {
-    this.calls.push(`watch ${root} [${folders.join(",")}]${spare === true ? " spare" : ""}`);
+  watch(root: string, folders: readonly string[]): boolean {
+    this.calls.push(`watch ${root} [${folders.join(",")}]`);
     if (!this.refused.has(root) && !folders.some(folder => this.overBudget.has(folder))) return true;
     // As the engine does, a refused root's queued notices go with it.
     this.queued.splice(0, this.queued.length, ...this.queued.filter(notice => notice.root !== root));
@@ -533,54 +533,6 @@ describe("WorktreeNotices", () => {
     }
   });
 
-  it("hands on the folder where Git registers the worktrees once an entry there came or went, or its gitdir or locked file did, and not for Git's work in an entry", () => {
-    const watch = new ScriptedWatch();
-    const { notices: subject } = notices(watch);
-    subject.watchRegistry("/r");
-    subject.watchRegistry("/r");
-    expect([watch.calls, subject.watchingAny()]).toEqual([["watch /r [] spare"], true]);
-    watch.notice("/r", { changed: ["w1", "w1/index", "w1/HEAD"], renamed: ["w1/index.lock", "w1/logs/HEAD"] });
-    subject.collect();
-    expect(subject.noticed()).toEqual(new Set());
-    for (const notice of [{ renamed: ["w2"] }, { changed: ["w1/gitdir"] }, { renamed: ["w1/locked"] }, { lost: true }, { ended: true }]) {
-      watch.notice("/r", notice);
-      subject.collect();
-      expect(subject.noticed()).toEqual(new Set(["/r"]));
-    }
-    // Its watch ended: watched again as the next walk names it.
-    subject.watchRegistry("/r");
-    expect(watch.calls).toEqual(["watch /r [] spare", "watch /r [] spare"]);
-    subject.retain(new Set());
-    expect([watch.calls.at(-1), subject.watchingAny()]).toEqual(["unwatch /r", false]);
-  });
-
-  it("follows each worktree's entry where Git registers the worktrees on Linux, and the entries there once one came", async () => {
-    const folder = await mkdtemp(join(tmpdir(), "rerail-registry-"));
-    try {
-      await mkdir(join(folder, "w1"));
-      await writeFile(join(folder, "stray"), "");
-      const watch = new ScriptedWatch();
-      const { notices: subject } = notices(watch, "linux");
-      subject.watchRegistry(folder);
-      await mkdir(join(folder, "w2"));
-      watch.notice(folder, { changed: ["w1/index"] });
-      subject.collect();
-      watch.notice(folder, { renamed: ["w2"] });
-      subject.collect();
-      expect(watch.calls).toEqual([`watch ${folder} [,w1] spare`, `watch ${folder} [,w1,w2] spare`]);
-      // One the watch refuses to follow is let go, and watched again as the next walk names it.
-      watch.refused.add(folder);
-      watch.notice(folder, { lost: true });
-      subject.collect();
-      expect(subject.watchingAny()).toBe(false);
-      watch.refused.delete(folder);
-      subject.watchRegistry(folder);
-      expect([watch.calls.at(-1), subject.watchingAny()]).toEqual([`watch ${folder} [,w1,w2] spare`, true]);
-    } finally {
-      await removeFolder(folder);
-    }
-  });
-
   it("lets go of each worktree no walk watches any more", async () => {
     const watch = new ScriptedWatch();
     const { notices: subject } = notices(watch);
@@ -655,28 +607,6 @@ describe("SharedTreeWatch", () => {
       { root: "/s", changed: [], renamed: [], lost: false, ended: true },
     ]);
     expect(walk.take()).toEqual([{ root: "/r", changed: ["c.py"], renamed: [], lost: true, ended: false }]);
-  });
-
-
-  it("watches a root spare while each walk on it watches it spare, also once one of them lets go", () => {
-    const watch = new ScriptedWatch();
-    const shared = new SharedTreeWatch(watch);
-    const [first, second] = [shared.user(), shared.user()];
-    first.watch("/r", [""], true);
-    second.watch("/r", ["", "x"], true);
-    second.unwatch("/r");
-    first.watch("/w", [""]);
-    expect(watch.calls).toEqual(["watch /r [] spare", "watch /r [,x] spare", "watch /r [] spare", "watch /w []"]);
-  });
-
-  it("watches a root without spare while any walk on it watches it so, and spare again once that walk lets go", () => {
-    const watch = new ScriptedWatch();
-    const shared = new SharedTreeWatch(watch);
-    const [first, second] = [shared.user(), shared.user()];
-    first.watch("/r", [""], true);
-    second.watch("/r", ["", "x"]);
-    second.unwatch("/r");
-    expect(watch.calls).toEqual(["watch /r [] spare", "watch /r [,x]", "watch /r [] spare"]);
   });
 
   it("lets go of a root a walk was refused, so another walk's watch of it ends as that walk lets go", () => {

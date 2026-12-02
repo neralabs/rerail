@@ -143,7 +143,8 @@ export async function createNativeSession<Context>(
   const current = host.current();
   if (await keptInProcess(host, current, session)) return "host";
   const { instance, token } = sessionEndpoint(await attachedDaemon(session.cwd));
-  const input = { ...initialization, cwd: session.cwd, rebuild };
+  // The session's lineage travels with it, so the daemon's session start records who started it.
+  const input = { ...initialization, cwd: session.cwd, rebuild, ...(session.dispatchedBy === undefined ? {} : { dispatchedBy: session.dispatchedBy }) };
   if (current !== undefined && host.matchesCurrent(session) && current.matches(instance, token)) {
     await current.initialize(input, host.entries(context));
     current.setEntries(() => host.entries(context));

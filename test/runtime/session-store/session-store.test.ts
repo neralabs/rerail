@@ -95,6 +95,7 @@ describe("SQLite session persistence", () => {
       startedAt: 100,
       endedAt: 140,
       eventCount: 3,
+      dispatchedBy: null,
     }]);
     store.close();
 
@@ -188,7 +189,10 @@ describe("SQLite session persistence", () => {
     const session = { host: "claude-code" as const, sessionId: "secret-session", cwd: root };
     const secret = "API_TOKEN=sk-live-0123456789";
     await runtime.ingest({ kind: "session-start", eventId: "start", session });
-    await runtime.ingest({ kind: "call", eventId: "env-call", toolCallId: "env", sessionId: session.sessionId, toolName: "Bash", input: { command: "cat .env" } });
+    await runtime.ingest({
+      kind: "call", eventId: "env-call", toolCallId: "env", sessionId: session.sessionId, toolName: "Bash", input: { command: "cat .env" },
+      effect: { kind: "command", command: "cat .env", shell: "posix", background: false },
+    });
     await runtime.ingest({ kind: "result", eventId: "env-result", toolCallId: "env", sessionId: session.sessionId, toolName: "Bash", output: secret });
     await runtime.ingest({ kind: "call", eventId: "ci-call", toolCallId: "ci", sessionId: session.sessionId, toolName: "Read", input: { file_path: ".github/workflows/ci.yml" } });
     await runtime.ingest({ kind: "result", eventId: "ci-result", toolCallId: "ci", sessionId: session.sessionId, toolName: "Read", output: "on: push" });
@@ -216,7 +220,10 @@ describe("SQLite session persistence", () => {
     const secret = "API_TOKEN=sk-live-0123456789";
     const before = new RerailRuntime({ storageRoot, databasePath, workspaceRoot: root, embedder: testEmbedder });
     await before.ingest({ kind: "session-start", eventId: "start", session });
-    await before.ingest({ kind: "call", eventId: "env-call", toolCallId: "env", sessionId: session.sessionId, toolName: "Bash", input: { command: "cat .env" } });
+    await before.ingest({
+      kind: "call", eventId: "env-call", toolCallId: "env", sessionId: session.sessionId, toolName: "Bash", input: { command: "cat .env" },
+      effect: { kind: "command", command: "cat .env", shell: "posix", background: false },
+    });
     await before.ingest({ kind: "call", eventId: "src-call", toolCallId: "src", sessionId: session.sessionId, toolName: "Read", input: { file_path: "src/a.ts" } });
     await before.dispose();
 
@@ -259,7 +266,10 @@ describe("SQLite session persistence", () => {
     });
     const command = "curl -s https://net/192.0.2.1/api/v1 | jq .";
     await runtime.ingest({ kind: "session-start", eventId: "start", session });
-    await runtime.ingest({ kind: "call", eventId: "url-call", toolCallId: "url", sessionId: session.sessionId, toolName: "Bash", input: { command } });
+    await runtime.ingest({
+      kind: "call", eventId: "url-call", toolCallId: "url", sessionId: session.sessionId, toolName: "Bash", input: { command },
+      effect: { kind: "command", command, shell: "posix", background: false },
+    });
     await runtime.ingest({ kind: "result", eventId: "url-result", toolCallId: "url", sessionId: session.sessionId, toolName: "Bash", output: "{\"ok\":true}" });
     await runtime.dispose();
 
@@ -537,6 +547,7 @@ describe("SQLite session persistence", () => {
       startedAt: 10,
       endedAt: 13,
       eventCount: 2,
+      dispatchedBy: null,
     }]);
     expect(reader.events("session-1", { limit: 1 })).toEqual([{
       sequence: 1,
@@ -781,6 +792,26 @@ describe("one database for every repository", () => {
       ]);
   });
 
+  it("records the agent that started a session, keeps it when a later open does not tell it, and pages it", async () => {
+    await temporaryDirectory();
+    const path = defaultRerailDatabasePath();
+    const store = closeAfterTest(new SqliteSessionStore(path, { repositoryId: "alpha" }));
+    store.openSession({ host: "claude-code", sessionId: "worker", cwd: "/w", dispatchedBy: { sessionId: "orchestrator", agentId: "task-1" } }, 100);
+    store.openSession({ host: "claude-code", sessionId: "child", cwd: "/w", dispatchedBy: { sessionId: "orchestrator" } }, 110);
+    store.openSession({ host: "claude-code", sessionId: "orchestrator", cwd: "/w" }, 90);
+    // Resumed by a hook that does not know its lineage: the row keeps what it had.
+    store.openSession({ host: "claude-code", sessionId: "worker", cwd: "/w" }, 120);
+    const reader = closeAfterTest(new SqliteSessionReader(path));
+    expect(reader.session("worker")?.dispatchedBy).toEqual({ sessionId: "orchestrator", agentId: "task-1" });
+    expect(reader.session("child")?.dispatchedBy).toEqual({ sessionId: "orchestrator" });
+    expect(reader.session("orchestrator")?.dispatchedBy).toBeNull();
+    expect(reader.sessionPage({ limit: 50 }).sessions.map(({ sessionId, dispatchedBy }) => ({ sessionId, dispatchedBy }))).toEqual([
+      { sessionId: "child", dispatchedBy: { sessionId: "orchestrator" } },
+      { sessionId: "worker", dispatchedBy: { sessionId: "orchestrator", agentId: "task-1" } },
+      { sessionId: "orchestrator", dispatchedBy: null },
+    ]);
+  });
+
   it("dates the install by the database's earliest record, which a reset keeps", async () => {
     await temporaryDirectory();
     const path = defaultRerailDatabasePath();
@@ -803,8 +834,8 @@ describe("resetRepositoryHistory", () => {
   it("clears or explicitly keeps every session-keyed table, so a new one cannot slip past a reset", () => {
     const reset = new Set<SQLiteTable>(schema.SESSION_HISTORY_TABLES);
     // Handled by hand: ended sessions and their runtime ownership go, running ones stay. The derived audit history
-    // goes with the audits it came from, through the triggers on `audits`.
-    const handled = new Set<SQLiteTable>([schema.sessions, schema.policySessionOwners, ...schema.DERIVED_AUDIT_HISTORY_TABLES]);
+    // goes with the audits it came from, through the triggers on `audits`, and an audit's claimants cascade with it.
+    const handled = new Set<SQLiteTable>([schema.sessions, schema.policySessionOwners, ...schema.DERIVED_AUDIT_HISTORY_TABLES, schema.auditClaimants]);
     const exported: unknown[] = Object.values(schema);
     const tables = exported.filter((value): value is SQLiteTable => is(value, SQLiteTable));
     for (const table of tables) {

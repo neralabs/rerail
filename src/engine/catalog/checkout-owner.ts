@@ -5,7 +5,7 @@
  */
 import { lstatSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { physicalPath } from "./checkout-control.js";
+import { physicalPath, storedForm } from "./checkout-control.js";
 import { declaredSubmodulePaths } from "./checkouts/declared-submodules.js";
 import { FolderPlaces } from "./checkouts/folder-places.js";
 import { repositoryIdentityLocation } from "./repository-identity.js";
@@ -373,11 +373,15 @@ export class CheckoutOwners {
 
 /**
  * The physical top level of the checkout whose `.git` entry `directory` holds, when Git takes `directory` for it;
- * {@link UNANSWERED} when Git gave no answer (the location's `unanswered`).
+ * {@link UNANSWERED} when Git gave no answer (the location's `unanswered`). Spelled as `directory` is: on macOS its
+ * physical path keeps the letter case it was typed in, while Git prints the case the disk stores, so a folder Git takes
+ * is matched by its stored spelling there. A case-sensitive volume stores each spelling as a folder of its own.
  */
 function topLevelAt(directory: string): string | Unanswered | undefined {
   const location = repositoryIdentityLocation(directory);
   if (location.unanswered !== undefined) return UNANSWERED;
-  const top = location.git ? physicalPath(location.workspaceRoot) : undefined;
-  return top !== undefined && top === physicalPath(directory) ? top : undefined;
+  if (!location.git) return undefined;
+  const top = physicalPath(location.workspaceRoot);
+  const own = physicalPath(directory);
+  return top === own || storedForm(own) === storedForm(top) ? own : undefined;
 }

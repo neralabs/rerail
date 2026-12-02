@@ -9,3 +9,5 @@ export {
   MUTATION_ENTRY_TYPE,
   TURN_ENTRY_TYPE,
 } from "./extension.js";
+export { ompCallEvent, ompSession } from "./omp-events.js";
+export { noteSubagentSpawn } from "./omp-lineage.js";

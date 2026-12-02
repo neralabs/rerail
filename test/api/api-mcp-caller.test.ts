@@ -511,6 +511,20 @@ describe("MCP callers and the agent guard", () => {
       expect((await call(name, { sessionId: "missing" }, caller)).result).toBe("session-not-found: session missing does not exist");
     }
     expect((await call("work_links_add", { sessionId: "in-lib", kind: "branch", reference: "main" }, caller)).result).toMatch(/^session-not-found: /u);
+    // Provenance names only sessions of the agent's own repository, as the claimed session and as the dispatcher.
+    const generated = join(parent, "web", "src", "generated.ts");
+    expect((await call("provenance_claims_add", { sessionId: "in-lib", paths: [generated] }, caller)).result).toMatch(/^session-not-found: /u);
+    expect((await call("provenance_dispatch", { sessionId: "in-app", by: { sessionId: "in-lib" } }, caller)).result).toMatch(/^session-not-found: /u);
+    expect((await call("provenance_dispatch", { sessionId: "in-lib", by: { sessionId: "in-app" } }, caller)).result).toMatch(/^session-not-found: /u);
+    expect((await call("provenance_claims_add", { sessionId: "in-app", paths: [generated, generated] }, caller)).result).toEqual({ claims: 1 });
+    // And only files of its own repository: not one of the repository inside it, nor one reached through a link into
+    // that repository, nor one outside every checkout.
+    const linked = join(parent, "web", "lib-link");
+    linkFolder(nested, linked);
+    for (const elsewhere of [join(nested, "src", "lib.ts"), join(linked, "lib.ts"), join(root, "outside.ts")]) {
+      expect((await call("provenance_claims_add", { sessionId: "in-app", paths: [generated, elsewhere] }, caller)).result)
+        .toMatch(/^agent-not-permitted: a coding agent claims only files of the repository it works in/u);
+    }
     expect((await call("repository_audit_entries_list", { auditId: repositoryAuditIds.get("in-lib") }, caller)).result)
       .toBe(`repository-audit-not-found: repository audit ${repositoryAuditIds.get("in-lib")} does not exist`);
 

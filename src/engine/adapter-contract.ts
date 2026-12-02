@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { steers, type RuleMode } from "./catalog/rule-mode.js";
 import type { Shell } from "./command-line.js";
+import type { ReportedPreimage } from "./code-rule/tool-result/reported-preimage.js";
 
 /** Every coding agent Rerail works with. */
 export const RERAIL_HOSTS = ["omp", "pi", "claude-code", "codex", "cursor"] as const;
@@ -45,12 +46,6 @@ export type SteerStrategy = (typeof STEER_STRATEGIES)[number];
 /** How a person types a Rerail command in a coding agent: Codex runs skills as `$name`, every other agent as `/name`. */
 export type CommandSigil = "/" | "$";
 
-/**
- * How a coding agent writes a file so that Rerail's hooks see the edit: Codex's hooks see a write through its shell
- * tool, not through apply_patch; every other agent's own edit tool is seen.
- */
-export type ObservedFileWrite = "edit-tool" | "shell";
-
 export interface AdapterCapabilityProfile {
   host: RerailHost;
   assistantObservation: AssistantObservation;
@@ -63,14 +58,68 @@ export interface AdapterCapabilityProfile {
   statusLine: boolean;
   /** What Rerail's commands start with in this coding agent, in every text that names one. */
   commandSigil: CommandSigil;
-  /** How this coding agent writes a file so that Rerail's hooks see the edit. */
-  observedFileWrite: ObservedFileWrite;
+  /** What this coding agent tells of who wrote what (docs/attribution-registry.md, "Harness boundary"). */
+  provenance: ProvenanceCapabilities;
   /**
    * The shell this coding agent runs the commands Rerail names in on Windows (steers, command files, set-up answers):
    * Git Bash (`posix`) or PowerShell. Off Windows every agent runs a POSIX shell. Hooks are separate: their commands
    * are registered per agent in `harness-registration.ts`.
    */
   windowsCommandShell: Shell;
+}
+
+/**
+ * The provenance a coding agent's adapter gives with its events, so the core falls back by capability and never by the
+ * agent's name.
+ */
+export interface ProvenanceCapabilities {
+  /** Whether each call names the folder it runs in (`cwd`); else a call runs nowhere the core can tell. */
+  readonly callFolder: "per-call" | "none";
+  /**
+   * How a subagent shows: on each call it makes, under its parent's session (`agentId`), as a session of its own
+   * (`sessions`), or not at all.
+   */
+  readonly agents: "per-call" | "sessions" | "none";
+  /** Whether a subagent's stop is an event (`agent-stop`), where what is owed it can still reach it. */
+  readonly agentStop: boolean;
+  /** Whether a command left running after its result is told (`background: true`, `background-ended`). */
+  readonly backgroundTasks: boolean;
+  /**
+   * How a session learns, and passes on, the session that started it (`AdapterSession.dispatchedBy`): an environment
+   * file its agent's shell reads, the adapter's own process environment, the spawn its adapter saw in the same process,
+   * reading an inherited variable without passing its own on, or not at all.
+   */
+  readonly lineage: "env-file" | "process-env" | "in-process" | "inherited" | "none";
+  /** Whether a tool's result says what the file it wrote held before (`reported`). */
+  readonly editReport: "preimage" | "none";
+  /** Whether a session's end is an event; else a session ends at idle suspension. */
+  readonly sessionEnd: boolean;
+  /**
+   * Whether every version's hooks show its edit tool (`always`), or only later ones (`detect`: Codex's `apply_patch`
+   * from 0.124.0). Until a `detect` session's calls show an edit, its whole turn counts as one call, so what an unseen
+   * edit wrote is still its own (`RerailRuntime`'s turn window).
+   */
+  readonly editsHooked: "always" | "detect";
+}
+
+/**
+ * What a tool call does, as its coding agent's adapter reads it from the tool and its input: writes the files it names
+ * (`edit`; absolute, a relative one read from the session's folder), runs a command in a shell, possibly on after its
+ * result (`background`), starts another agent (`dispatch`), only reads (`read`), or may write anything (`other`).
+ */
+export type CallEffect =
+  | { readonly kind: "edit"; readonly files: readonly string[] }
+  | { readonly kind: "command"; readonly command: string; readonly shell: Shell; readonly background: boolean }
+  | { readonly kind: "dispatch"; readonly agentId?: string | undefined }
+  | { readonly kind: "read" }
+  | { readonly kind: "other" };
+
+/** What a call says when its adapter gave no effect: an adapter older than the daemon. It may write anything. */
+export const UNKNOWN_EFFECT: CallEffect = { kind: "other" };
+
+/** The files a call's effect names as written: an edit's, none for any other. */
+export function writtenFiles(effect: CallEffect): readonly string[] {
+  return effect.kind === "edit" ? effect.files : [];
 }
 
 export const ADAPTER_CAPABILITIES = {
@@ -93,7 +142,11 @@ export const ADAPTER_CAPABILITIES = {
       turn: "turn_end",
     },
     commandSigil: "/",
-    observedFileWrite: "edit-tool",
+    // A `task` subagent is a session of its own, in this process: the extension sees its spawn (`omp-lineage.ts`).
+    provenance: {
+      callFolder: "none", agents: "sessions", agentStop: false, backgroundTasks: false, lineage: "in-process",
+      editReport: "none", sessionEnd: true, editsHooked: "always",
+    },
     windowsCommandShell: "posix",
   },
   pi: {
@@ -115,7 +168,11 @@ export const ADAPTER_CAPABILITIES = {
       turn: "turn_end",
     },
     commandSigil: "/",
-    observedFileWrite: "edit-tool",
+    // A subagent is a child `pi` process (`rerail_fix`), which inherits the extension's process environment.
+    provenance: {
+      callFolder: "none", agents: "sessions", agentStop: false, backgroundTasks: false, lineage: "process-env",
+      editReport: "none", sessionEnd: true, editsHooked: "always",
+    },
     windowsCommandShell: "posix",
   },
   "claude-code": {
@@ -137,7 +194,11 @@ export const ADAPTER_CAPABILITIES = {
       turn: "Stop/StopFailure",
     },
     commandSigil: "/",
-    observedFileWrite: "edit-tool",
+    // Hooks run in a subagent name it (`agent_id`); `SubagentStop` keeps it working; `CLAUDE_ENV_FILE` reaches its shell.
+    provenance: {
+      callFolder: "per-call", agents: "per-call", agentStop: true, backgroundTasks: true, lineage: "env-file",
+      editReport: "preimage", sessionEnd: true, editsHooked: "always",
+    },
     windowsCommandShell: "posix",
   },
   codex: {
@@ -159,7 +220,11 @@ export const ADAPTER_CAPABILITIES = {
       turn: "Stop",
     },
     commandSigil: "$",
-    observedFileWrite: "shell",
+    // Codex fires PreToolUse and PostToolUse for `apply_patch` only from 0.124.0, and has no SessionEnd hook.
+    provenance: {
+      callFolder: "per-call", agents: "none", agentStop: false, backgroundTasks: false, lineage: "inherited",
+      editReport: "none", sessionEnd: false, editsHooked: "detect",
+    },
     windowsCommandShell: "powershell",
   },
   cursor: {
@@ -181,7 +246,10 @@ export const ADAPTER_CAPABILITIES = {
       turn: "stop",
     },
     commandSigil: "/",
-    observedFileWrite: "edit-tool",
+    provenance: {
+      callFolder: "per-call", agents: "none", agentStop: false, backgroundTasks: false, lineage: "none",
+      editReport: "none", sessionEnd: true, editsHooked: "always",
+    },
     windowsCommandShell: "powershell",
   },
 } as const satisfies Record<RerailHost, AdapterCapabilityProfile>;
@@ -190,6 +258,17 @@ export interface AdapterSession {
   host: RerailHost;
   sessionId: string;
   cwd: string;
+  /**
+   * The session whose agent started this one (its lineage), as its adapter learned it (`ProvenanceCapabilities.lineage`),
+   * and the subagent of it that did, if one did. Absent where the adapter does not know.
+   */
+  dispatchedBy?: AgentRef | undefined;
+}
+
+/** One agent: a session's own (`agentId` absent), or a subagent its coding agent runs under it. */
+export interface AgentRef {
+  readonly sessionId: string;
+  readonly agentId?: string | undefined;
 }
 
 /**
@@ -271,9 +350,28 @@ export type AdapterEvent =
        * host does not say.
        */
       cwd?: string | undefined;
+      /** What the call does, as the adapter read its tool and input; absent from an older adapter (`UNKNOWN_EFFECT`). */
+      effect?: CallEffect | undefined;
     })
-  | (ContextualAdapterEvent & { kind: "result"; toolCallId: string; toolName: string; output: unknown; failed?: boolean | undefined })
-  | (ContextualAdapterEvent & { kind: "turn-end"; text: string });
+  | (ContextualAdapterEvent & {
+      kind: "result";
+      toolCallId: string;
+      toolName: string;
+      output: unknown;
+      failed?: boolean | undefined;
+      /** What the tool's result says the files it wrote held before (`ProvenanceCapabilities.editReport`). */
+      reported?: readonly ReportedPreimage[] | undefined;
+    })
+  | (ContextualAdapterEvent & { kind: "turn-end"; text: string })
+  /** A subagent began (or resumed) under the session: Claude Code's `SubagentStart`; `cwd`, where it works. */
+  | (ContextualAdapterEvent & { kind: "agent-start"; agentId: string; cwd?: string | undefined })
+  /** A subagent finished responding: Claude Code's `SubagentStop`, a point where what is owed it reaches it. */
+  | (ContextualAdapterEvent & { kind: "agent-stop"; agentId: string })
+  /**
+   * A command a call left running in the background ended (`CallEffect` `background`); with no `toolCallId`, every one
+   * the session left running has: Claude Code's Stop lists no background task any more.
+   */
+  | (ContextualAdapterEvent & { kind: "background-ended"; toolCallId?: string | undefined });
 
 export function userPromptEvent(sessionId: string, eventId: string, text: string): AdapterEvent {
   return { kind: "user-prompt", eventId, sessionId, text };
@@ -353,6 +451,11 @@ export interface AdapterSample {
 
 export interface AdapterDelivery {
   sessionId: string;
+  /**
+   * The subagent the delivery is for (`AgentRef.agentId`), as its adapter named it: only that agent's own events carry
+   * it, at its calls and its stop, never the agent that dispatched it. Absent for the session's own agent.
+   */
+  agentId?: string | undefined;
   requested: RuleMode;
   mechanism: DeliveryMechanism;
   content: string;
@@ -515,8 +618,17 @@ export interface HeldSession {
   readonly sessionNote?: SessionNoteRules;
 }
 
+/** What a hook that hands an event on is told of it as it goes (`RerailEventLoop.ingest`). */
+export interface EventHandover {
+  /**
+   * Called once the event's request is written to the daemon, so a hook that will not wait for the answer knows the
+   * event left it. A loop that sends no request (the daemon not reading, a runtime in the hook's process) never calls it.
+   */
+  readonly written?: () => void;
+}
+
 export interface RerailEventLoop {
-  ingest(event: AdapterEvent): Promise<readonly AdapterDelivery[]>;
+  ingest(event: AdapterEvent, handover?: EventHandover): Promise<readonly AdapterDelivery[]>;
   /** The {@link EventAnswerFacts} of the answers to the events ingested so far; absent where answers carry none. */
   answerFacts?(): EventAnswerFacts;
   /**
