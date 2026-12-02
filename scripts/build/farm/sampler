@@ -14,7 +14,8 @@ what the sampler itself used (`probe_cpu`, of one core), so its cost shows on th
 
 A line: {"t", "os", "cores", "cpu": {"busy", "farm", "fleet", "probe", "other"} (fractions of all
 cores), "load", "mem": {...bytes}, "gpu": {...}, "disk": {...bytes}, "net": {"rx", "tx"} (bytes a
-second), "jobs": [...], "compiles", "fleet_jobs", "idle_s", "probe_cpu"}.
+second), "jobs": [...], "compiles", "fleet_jobs", "idle_s", "cache" (the compile cache: `CacheWatch`),
+"probe_cpu"}.
 """
 import json
 import os
@@ -53,6 +54,109 @@ def run(argv, timeout=10):
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
+
+
+# ---- The compile cache: the farm's sccache here (this Mac's shared one; a host's own, farm 68)
+
+CACHE_EVERY = 5            # samples between two reads of its statistics: 15 s
+CACHE_WINDOW = 3600        # the hit rate's window
+CACHE_MIN = 50             # Rust compiles in the window before a low hit rate counts as a problem
+CACHE_WARN, CACHE_BAD = 0.5, 0.25
+CACHE_ERRORS = 5         # cache errors in the window that count as a problem (one now and then is noise)
+
+
+class CacheWatch:
+    """The cache's hits, misses and errors over the last hour, from the server's statistics, which
+    start again at 0 whenever its server does (it exits after 10 idle minutes, the agent starts it
+    for the next command): a counter lower than at the last read is a new server's whole count.
+    The server is asked only when its port is open, with the environment it was started with, so a
+    server the query started (if it stopped in between) is the same one. A read says what is wrong
+    (`problems`): another server on the port, cache errors, a low hit rate."""
+
+    def __init__(self):
+        self.events = []       # (t, hits, misses, errors) since the last read
+        self.last = None
+        self.seeded = None     # when the first read took the server's whole count, of unknown age
+
+    def setup(self):
+        """(sccache, its environment, the cache directory it should report) or a state without one."""
+        if LOCAL:
+            sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+            import farm
+            return farm.SCCACHE, farm.sccache_env(dict(os.environ)), os.path.join(farm.STATE, "sccache")
+        if sys.platform == "darwin":
+            here = os.path.expanduser("~/Library/Caches/rerail-farm")
+        else:
+            here = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "rerail-farm")
+        binary = os.path.join(here, "bin", "sccache")
+        if not os.access(binary, os.X_OK):
+            return "none"
+        try:
+            env = json.load(open(os.path.join(here, "sccache.env")))
+        except (OSError, ValueError):
+            return "unused"
+        return binary, dict(os.environ, **env), env.get("SCCACHE_DIR")
+
+    def read(self):
+        import socket
+        now = time.time()
+        try:
+            got = self.setup()
+        except Exception as e:  # noqa: BLE001 - the dashboard shows it
+            return {"state": "error", "problems": [{"level": "warn", "text": f"cannot read the cache: {e}"}]}
+        if isinstance(got, str):
+            return {"state": got, "problems": []}
+        binary, env, expect = got
+        port = int(env.get("SCCACHE_SERVER_PORT", "4226"))
+        try:
+            socket.create_connection(("127.0.0.1", port), 0.3).close()
+        except OSError:
+            return self.summary(now, {"state": "down", "port": port})
+        try:
+            out = subprocess.run([binary, "--show-stats", "--stats-format=json"], env=env, capture_output=True, text=True,
+                                 timeout=10, stdin=subprocess.DEVNULL, start_new_session=True).stdout
+            d = json.loads(out)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return self.summary(now, {"state": "unreadable", "port": port})
+        s = d.get("stats", {})
+        rust = lambda k: (s.get(k) or {}).get("counts", {}).get("Rust", 0)
+        cur = (rust("cache_hits"), rust("cache_misses"),
+               rust("cache_errors") + s.get("cache_read_errors", 0)
+               + s.get("cache_write_errors", 0) + s.get("cache_timeouts", 0))
+        prev = self.last
+        delta = cur if prev is None or any(c < p for c, p in zip(cur, prev)) else tuple(c - p for c, p in zip(cur, prev))
+        # The first read counts what the running server has seen (since at most its start).
+        if any(delta):
+            self.events.append((now,) + delta)
+            if prev is None:
+                self.seeded = now
+        self.last = cur
+        where = d.get("cache_location", "")
+        info = {"state": "up", "port": port, "size": d.get("cache_size"), "max": d.get("max_cache_size"),
+                "foreign": bool(expect) and expect not in where, "location": where}
+        return self.summary(now, info)
+
+    def summary(self, now, info):
+        self.events = [e for e in self.events if e[0] > now - CACHE_WINDOW]
+        hits, misses, errors = (sum(e[i] for e in self.events) for i in (1, 2, 3))
+        # While the first read's count is in the window, the window reaches back to the server's start.
+        seeded = self.seeded is not None and self.seeded > now - CACHE_WINDOW
+        when = "since its server started" if seeded else "in the last hour"
+        info.update(hits=hits, misses=misses, errors=errors, window=CACHE_WINDOW, since_server_start=seeded)
+        problems = []
+        if info.get("foreign"):
+            problems.append({"level": "bad", "text": f"port {info['port']} is another sccache's ({info['location']}): "
+                                                     "this machine's compiles do not reach its own cache"})
+        if errors >= CACHE_ERRORS:
+            problems.append({"level": "warn", "text": f"{errors} cache error{'' if errors == 1 else 's'} {when}"})
+        total = hits + misses
+        if total >= CACHE_MIN and hits / total < CACHE_WARN:
+            problems.append({"level": "bad" if hits / total < CACHE_BAD else "warn",
+                             "text": f"only {round(100 * hits / total)}% of {total} Rust compiles hit {when}"})
+        if info.get("size") and info.get("max") and info["size"] >= 0.97 * info["max"]:
+            info["full"] = True
+        info["problems"] = problems
+        return info
 
 
 # ---- CPU ticks: (busy, total) over all cores
@@ -346,6 +450,7 @@ def main():
     prev_self = self_seconds()
     i, g, imp, idle, xc, fleet = 0, None, None, None, [], []
     model, sysinfo = cpu_name(), system()
+    watch, cache = CacheWatch(), None
     while True:
         time.sleep(PERIOD)
         i += 1
@@ -407,6 +512,8 @@ def main():
             imp = important_free()
         if not LINUX and i % 10 == 1:
             idle = input_idle()
+        if i % CACHE_EVERY == 1:
+            cache = watch.read()
         mem = memory()
         mem["farm_rss"] = sum(procs[p][2] for p in farm_pids if p in procs)
         self_cpu = self_seconds()
@@ -415,7 +522,7 @@ def main():
                       "other": round(max(busy - farm - fleet_share - probe, 0), 4)},
               "load": round(load(), 2), "mem": mem, "gpu": g, "disk": disk(imp),
               "net": {"rx": (nb[0] - prev_net[0]) / dt, "tx": (nb[1] - prev_net[1]) / dt},
-              "jobs": jobs, "compiles": compiles, "fleet_jobs": len(fleet), "idle_s": idle,
+              "jobs": jobs, "compiles": compiles, "fleet_jobs": len(fleet), "idle_s": idle, "cache": cache,
               "probe_cpu": round((self_cpu - prev_self) / dt, 4)})
         prev_ticks, prev_procs, prev_net, prev_t, prev_self = ticks, procs, nb, now, self_cpu
         # Forget processes gone.
