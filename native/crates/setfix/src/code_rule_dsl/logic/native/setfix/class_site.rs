@@ -2258,11 +2258,15 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
     // A fused program's fit to a record, its reads aside.
     let fits = |f: &rowcode::Fused, filter: bool| record_prog(f, &mut |x| Col::Col(x), &mut |_| Ok(Col::Const(0)), filter, &mut RowProg::default());
     Ok(match step {
-            Step::Scalar { src, keys, col, kind, out, bind, bound: None, .. } if i > 0 => {
+            Step::Scalar { src, keys, col, kind, out, bind, bound: limit, .. } if i > 0 => {
                 // A sum may pass 64 bits (the walk's pending sum), and a least or most joined back at its extreme
                 // reads its rows there (`back_at_extreme`): both walk.
                 if !matches!(kind, ScalarKind::Count | ScalarKind::Min | ScalarKind::Max) || (*kind != ScalarKind::Count && col.is_none()) {
                     return Err("an aggregate other than a count, a least or a most");
+                }
+                // A bounded one (decision 0511) is a least or a most, folded on its bound's side (`AggSetup::bound`).
+                if limit.is_some() && !matches!(kind, ScalarKind::Min | ScalarKind::Max) {
+                    return Err("a bounded aggregate other than a least or a most");
                 }
                 if back_at_extreme(j, i) {
                     return Err("an aggregate joined back at its extreme");
@@ -3240,7 +3244,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 continue;
             }
             Kind::Agg => {
-                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, .. } = step else { unreachable!("an aggregate's part") };
+                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, bound: limit, .. } = step else { unreachable!("an aggregate's part") };
                 // Its probe's columns: its keys', its tests', then the value's.
                 let (mut cols, prog) = prog_of(keys, &[], tests);
                 let col = col.map(|c| cols.iter().position(|&x| x == c).unwrap_or_else(|| {
@@ -3256,7 +3260,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     ScalarKind::Max => 3,
                     _ => unreachable!("a planned aggregate's fold (`chain`)"),
                 };
-                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default() }));
+                let bound = limit.map(|(k, strict)| (val(anti_key(&plan.anti, k)), strict));
+                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), bound }));
                 continue;
             }
             Kind::Scan | Kind::Probe | Kind::Anti | Kind::Semi | Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti => {}
@@ -4345,7 +4350,11 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 part
             }
             Kind::Agg => {
-                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, .. } = step else { return Err("an aggregate's part of no aggregate") };
+                let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, bound: limit, .. } = step else { return Err("an aggregate's part of no aggregate") };
+                // Decision 0511 §4: the device refuses a bounded least or most.
+                if limit.is_some() {
+                    return Err("a bounded aggregate (the device has no form of it)");
+                }
                 // Its probe's columns: its keys', its tests', then the value's (the CPU's `AggSetup`'s).
                 let (mut cols, prog) = prog_of(keys, &[], tests);
                 let col = col.map(|c| cols.iter().position(|&x| x == c).unwrap_or_else(|| {

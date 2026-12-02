@@ -1341,6 +1341,9 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
     pub bind: bool,
     pub slot: usize,
     pub over: core::cell::Cell<bool>,
+    /// A bounded least or most (decision 0511): the bound's value, and whether it is strict. Only the values on its
+    /// side are folded (below it for the most, above it for the least), as the walk's bounded step folds them.
+    pub bound: Option<(Val, bool)>,
 }
 
 impl<const S: usize, D: Site> Step<S> for Agg<D> {
@@ -1360,7 +1363,29 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
         let mut q = 0;
         for &r in &at[..n] {
             let (mut cnt, mut sum, mut mn, mut mx, mut any, mut over) = (0i64, 0i64, 0i64, 0i64, false, false);
+            // The bound's value for this row, and which side of it is folded: below for the most, above for the least.
+            let limit = s.bound.map(|(v, strict)| {
+                let l = match v {
+                    Val::Slot(x) => c.cols[x][r as usize],
+                    Val::Const(k) => k,
+                };
+                (l, strict)
+            });
+            let most = s.kind == 3;
             while q < pairs.len() && pairs[q].0 == r {
+                if let (Some((l, strict)), Some(col)) = (limit, s.col) {
+                    let x = p.at(pairs[q].1, col);
+                    let inside = match (most, strict) {
+                        (true, true) => x < l,
+                        (true, false) => x <= l,
+                        (false, true) => x > l,
+                        (false, false) => x >= l,
+                    };
+                    if !inside {
+                        q += 1;
+                        continue;
+                    }
+                }
                 cnt += 1;
                 if let Some(col) = s.col {
                     let x = p.at(pairs[q].1, col);

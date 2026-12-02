@@ -443,3 +443,41 @@ fn a_node_read_of_a_view_chosen_by_a_constant_reads_a_chunk_at_once() {
     assert!(batches > 0, "the nodes read a chunk at once");
     assert_eq!(values, 0, "no node read a value a call ({batches} batches)");
 }
+
+/// A bounded least or most (decision 0511: `u = max t : { at(s, t), t < r }`) runs by its class (`AggSetup::bound`),
+/// folding only its group's values on the bound's side: each of the four forms gives the walk's rows. Refused a part,
+/// `rf_fn_seen`'s rule ran walked under classes, 906 k folds of a group each probed alone.
+#[test]
+fn a_bounded_least_or_most_runs_by_its_class_and_gives_the_walks_rows() {
+    // Group g holds values when g % 7 != 0, some twice (ties); probes each side of every group's values.
+    let vals: Vec<String> = (0..3_000i64).filter(|i| (i % 100) % 7 != 0).map(|i| format!("({}, {})", i % 100, (i * 7919) % 1000 / (1 + i % 3))).collect();
+    let probes: Vec<String> = (0..3_000i64).map(|i| format!("({i}, {}, {})", (i * 31) % 100, (i * 104_729) % 1100 - 50)).collect();
+    let run_as = |m: class_site::Mode, step: &str| {
+        class_site::with_mode(m, || {
+            let db = connection();
+            db.execute_batch(&format!("CREATE TABLE vals(c0, c1); INSERT INTO vals VALUES {}; CREATE TABLE probes(c0, c1, c2); INSERT INTO probes VALUES {}; CREATE TABLE out(c0, c1);", vals.join(", "), probes.join(", "))).unwrap();
+            let src = format!("t:b:{}:{}:ii", hex("vals"), hex("c0, c1"));
+            let spec = [
+                "name bnd".to_owned(),
+                format!("rel probes iii from {}", hex("SELECT c0, c1, c2 FROM probes")),
+                "rel out ii".to_owned(),
+                format!("join 1 0 {}", hex(&format!("pos d0 v0 v1 v2\n{step} {src} v1 _ 1 v2 v3\nhead v0 v3"))),
+            ]
+            .join("\n");
+            open(&db, &spec).unwrap();
+            run(&db, "bnd", 0).unwrap();
+            let classes: u64 = class_runs(&db, "bnd").unwrap().iter().sum();
+            close(&db, "bnd").unwrap();
+            let mut out: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM out").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            out.sort_unstable();
+            (out, classes)
+        })
+    };
+    for step in ["maxlt", "maxle", "mingt", "minge"] {
+        let (walked, _) = run_as(class_site::Mode::Off, step);
+        let (by_class, classes) = run_as(class_site::Mode::On, step);
+        assert!(walked.len() > 1_000 && walked.len() < 3_000, "{step}: probes with and without a value ({})", walked.len());
+        assert!(classes > 0, "{step}: the rule ran by its class");
+        assert_eq!(by_class, walked, "{step}: the class's rows are the walk's");
+    }
+}
