@@ -2587,7 +2587,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // A view's scan first, under a budget or for each value: the rows its scan gives, read a window at a time, those
     // a cut left where the run goes on from one (decision 0206).
     let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
-    let windowed = budget != u64::MAX || !ys.is_empty();
+    // Its rows a window at a time where a budget cuts them, a binding gives them, or a cut left them (`view_only`): a
+    // checked class (`run_aside`, no budget) of a cut's rows read every row of its key, the walk the cut's (the dead-code
+    // program's `imports` by its kind, 108,078 rows for 8,097).
+    let windowed = budget != u64::MAX || !ys.is_empty() || view_only.is_some();
     let mut view_rows: Vec<u32> = Vec::new();
     let mut vals = vec![0i64; ys.len()];
     let mut ends = Vec::new();

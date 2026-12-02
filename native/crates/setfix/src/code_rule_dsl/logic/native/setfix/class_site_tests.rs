@@ -452,3 +452,39 @@ fn a_witness_past_a_probe_past_the_tail_makes_a_row_a_binding() {
     assert_eq!(made(class_site::Mode::On), want, "by class");
     assert_eq!(made(class_site::Mode::Check), want, "checked");
 }
+
+/// A rule whose first step reads an input by a constant key (a view's scan, `Kind::ViewScan`), cut under a budget
+/// (decision 0206) and checked: the class runs aside over the rows the cut left (`run_aside`'s `only`, no budget of
+/// its own), not every row of its key. The dead-code program's `imports` by its kind read 108,078 rows by class
+/// against the walk's 8,097 left. Its rows are the walk's, by class and checked.
+#[test]
+fn a_first_scan_by_a_constant_cut_under_a_budget_reads_the_rows_left() {
+    let t = format!("t:b:{}:{}:iii", hex("tk"), hex("c0, c1, c2"));
+    let spec = ["name vc".to_owned(), "rel out ii".to_owned(), format!("join 0 {} {}", usize::MAX, hex(&format!("pos {t} i:7 v0 v1\nhead v0 v1")))].join("\n");
+    let made = |mode: class_site::Mode| class_site::with_mode(mode, || {
+        let db = connection();
+        let rows: Vec<String> = (0..6000).map(|i| format!("({}, {i}, {})", 7 + i % 2, i % 13)).collect();
+        db.execute_batch(&format!("CREATE TABLE out(c0, c1); CREATE TABLE tk(c0, c1, c2); INSERT INTO tk VALUES {};", rows.join(", "))).unwrap();
+        open(&db, &spec).unwrap();
+        set_budgets(&db, "vc", &[(0, Some(1000))]).unwrap();
+        let mut cuts = 0;
+        loop {
+            let report = run(&db, "vc", 0).unwrap();
+            match report.split_whitespace().last() {
+                Some("1") => break,
+                Some("5") => cuts += 1,
+                _ => panic!("{report}"),
+            }
+            assert!(cuts < 10_000, "cut on and on");
+        }
+        assert!(cuts > 0, "the budget cut the probe");
+        close(&db, "vc").unwrap();
+        let got: Vec<(i64, i64)> = db.prepare("SELECT DISTINCT c0, c1 FROM out ORDER BY 1, 2").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        got
+    });
+    let mut want: Vec<(i64, i64)> = (0..6000i64).filter(|i| i % 2 == 0).map(|i| (i, i % 13)).collect();
+    want.sort_unstable();
+    assert_eq!(made(class_site::Mode::Off), want, "walked");
+    assert_eq!(made(class_site::Mode::On), want, "by class");
+    assert_eq!(made(class_site::Mode::Check), want, "checked");
+}
