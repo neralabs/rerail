@@ -366,6 +366,8 @@ impl<'a> Tape<'a> {
         1 + match self.t {
             AnyTape::F16(t) => t.line(x as u32) as usize,
             AnyTape::F16Z(t) => t.line(x as u32) as usize,
+            // Format 17's line groups where it holds them, else its newline index.
+            AnyTape::F17(t) => t.held_line(n as usize).unwrap_or_else(|| t.line(x as u32)) as usize,
         }
     }
 

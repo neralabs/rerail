@@ -68,7 +68,7 @@ DELTA_GROUPS(docs_of_docs_of)
 
 // Whether node `n` of document `r` is a statement: a counted child of the root.
 UKL_INLINE bool k0_is_statement(UKL_PRIVATE const Rr* r, uint32_t n) {
-    return n != 0u && clif_f16_parent(r->tape, r->v, r->tape, n) == 0u && rr_counted(r, n);
+    return n != 0u && clif_tape_parent(r->tape, r->v, r->tape, n) == 0u && rr_counted(r, n);
 }
 UKL_INLINE uint32_t k0_nodes(DT t, CBlk docs, uint32_t k) { return (uint32_t)U64(blk(t, (uint32_t)DOC(docs, k, 3u)), SYMS_N_AT); }
 

@@ -1761,7 +1761,7 @@ fn run_in_pool(plan: &Plan<'_>, files: &[TapeDoc]) -> Result<Outcome, Error> {
                 .map(|tape| {
                     let mut nested = vec![0_usize; tape.transducer_len()];
                     let mut longest = 0;
-                    for (node, parent) in (0..tape.transducer_len() as u32).zip(tape.transducer_parents()) {
+                    tape.transducer_each_parent(|node, parent| {
                         let above = parent.map_or(0, |parent| nested[parent as usize]);
                         nested[node as usize] = above + usize::from(has(tape, node));
                         longest = longest.max(nested[node as usize]);
@@ -1772,7 +1772,7 @@ fn run_in_pool(plan: &Plan<'_>, files: &[TapeDoc]) -> Result<Outcome, Error> {
                                 longest = longest.max(run);
                             }
                         }
-                    }
+                    });
                     longest
                 })
                 .max()

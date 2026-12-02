@@ -306,7 +306,7 @@ fn simdjson_form_against_simdjson() {
     for (name, f) in &files {
         let nodes = f.len() / 2 + 16;
         // Ours writes the JIT's tape.
-        let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, false).map(|w| w.extent().to_vec()).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e:?}"));
+        let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, rerail_tape_format::Format::F16).map(|w| w.extent().to_vec()).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e:?}"));
         // The file padded once, as simdjson's caller pads it (`padded_string`).
         let fp = rerail_json_aot::padded(f);
         let mut w = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, tag, false, true, nodes);
@@ -397,7 +397,8 @@ fn simdjson_form_jit_and_aot_phase_by_phase() {
         let fp = rerail_json_aot::padded(f);
         let (mut wj, mut wa) = (Writer::empty(), Writer::empty());
         for z in [false, true] {
-            let want = jit.parser.image16_in(&mut wj, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, z).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e}"));
+            let format = if z { rerail_tape_format::Format::F16Z } else { rerail_tape_format::Format::F16 };
+            let want = jit.parser.image16_in(&mut wj, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, format).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e}"));
             wa.begin(&rerail_tape_format::f16::Document::new(&lang, f, tag, z, true, nodes), rerail_tape_format::newlines::Terminators::Newlines);
             rerail_json_aot::parse(&fp, f.len(), &mut wa).unwrap_or_else(|e| panic!("{name}: the Rust refuses it at byte {e}"));
             let got = wa.finish().expect("finishes").tape;
@@ -406,7 +407,7 @@ fn simdjson_form_jit_and_aot_phase_by_phase() {
             wj.recycle(want);
         }
         let jit_whole = |w: &mut Writer, z: bool| {
-            let t = jit.parser.image16_in(w, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, z).expect("parses");
+            let t = jit.parser.image16_in(w, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, if z { rerail_tape_format::Format::F16Z } else { rerail_tape_format::Format::F16 }).expect("parses");
             w.recycle(std::hint::black_box(t));
         };
         let j16 = least(&mut || jit_whole(&mut wj, false));
@@ -1198,7 +1199,7 @@ fn jsonc_refusals_by_reason() {
     let numbers = t2.numbers(lang);
     for path in list.lines().filter(|l| !l.is_empty()) {
         let Ok(bytes) = std::fs::read(path) else { continue };
-        if let Err(e) = c.parser.image16(&bytes, rerail_tape_format::newlines::Terminators::Newlines, lang, &numbers, false) {
+        if let Err(e) = c.parser.image16(&bytes, rerail_tape_format::newlines::Terminators::Newlines, lang, &numbers, rerail_tape_format::Format::F16) {
             let r = reasons.entry(format!("{e:?}")).or_insert((0, path.to_owned()));
             r.0 += 1;
         }
@@ -1327,17 +1328,20 @@ fn json_rusts_tapes_are_the_jits() {
     let (mut same, mut refused) = (0, 0);
     for (k, f) in inputs.iter().enumerate() {
         let show = || String::from_utf8_lossy(&f[..f.len().min(60)]).into_owned();
-        for z in [false, true] {
-            let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, z).map(|w| w.extent().to_vec());
-            let mut w = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, tag, z, true, f.len() / 2 + 16);
+        // Every format: the JIT's 17 by its CLIF ops' calls of the host's, the Rust's by its cursor.
+        for format in rerail_tape_format::Format::ALL {
+            let z = format.name();
+            let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, format).map(|w| w.extent().to_vec());
+            let mut w = rerail_tape_format::f16::Writer::empty();
+            w.begin(&rerail_tape_format::f16::Document { g17: format.g17(), ..rerail_tape_format::f16::Document::new(&lang, f, tag, format.z(), true, f.len() / 2 + 16) }, rerail_tape_format::newlines::Terminators::Newlines);
             let got = rerail_json_aot::parse(&rerail_json_aot::padded(f), f.len(), &mut w).map_err(|b| format!("refused at byte {b}")).and_then(|()| w.finish().map(|d| d.tape.extent().to_vec()));
             match (&want, &got) {
                 (Ok(a), Ok(b)) => {
-                    assert!(a == b, "file {k} ({:?}, 16z {z}): the Rust's tape is not the JIT's; the JIT's nodes {:?}", show(), ours(&jit, f));
+                    assert!(a == b, "file {k} ({:?}, {z}): the Rust's tape is not the JIT's; the JIT's nodes {:?}", show(), ours(&jit, f));
                     same += 1;
                 }
                 (Err(_), Err(_)) => refused += 1,
-                _ => panic!("file {k} ({:?}, 16z {z}): the JIT {want:?}, the Rust {got:?}", show()),
+                _ => panic!("file {k} ({:?}, {z}): the JIT {want:?}, the Rust {got:?}", show()),
             }
         }
     }

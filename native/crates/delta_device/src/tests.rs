@@ -258,6 +258,28 @@ UKL_DEFINE_KERNEL(delta_exec_tests, desc_probe, ROBUFFER, uint8_t, t, "[table]",
     }
 }
 
+/// The delta programs read a tape by the reads that take its format from its view (`clif_tape_*`), never one format's
+/// by name (`clif_f16_*`, `clif_f16z_*`, `clif_f17_*`): a `.rerail` tape is the run's format (AD-011), and format 16's
+/// parent read on a format 17 tape read past its bytes (`k0_is_statement`).
+#[test]
+fn the_delta_programs_read_tapes_in_any_format() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dirs = [root.join("delta_exec/ukl"), root.join("ukl/lib/ukl/delta")];
+    let mut seen = 0;
+    for d in dirs {
+        for e in std::fs::read_dir(&d).unwrap_or_else(|e| panic!("{}: {e}", d.display())) {
+            let p = e.unwrap().path();
+            let text = std::fs::read_to_string(&p).unwrap();
+            seen += 1;
+            for (k, line) in text.lines().enumerate() {
+                for by_name in ["clif_f16_", "clif_f16z_", "clif_f17_"] {
+                    assert!(!line.contains(by_name), "{}:{}: a tape read by one format's name: {line}", p.display(), k + 1);
+                }
+            }
+        }
+    }
+    assert!(seen > 5, "the delta programs' sources and headers");
+}
 
 /// Every operation's UKL version, checked on the tests' device against its twin and registered: a runner there.
 #[test]

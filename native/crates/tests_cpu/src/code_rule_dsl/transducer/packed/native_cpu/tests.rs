@@ -49,7 +49,7 @@
             let node = |i: usize| Node { number: i as u32, start: u64::from(nodes[i].source_start), end: u64::from(nodes[i].source_end), subtree_end: i + size[i] as usize };
             let tape = match write(&lang, n, &source, rerail_tape_format::newlines::Terminators::Lf, 0, false, node) {
                 Ok(Written::F16(tape)) => tape,
-                Ok(Written::F16Z(_)) => unreachable!("format 16 was asked for"),
+                Ok(Written::F16Z(_) | Written::F17(_)) => unreachable!("format 16 was asked for"),
                 Err(why) => panic!("the test's nodes are not a format 16 tape: {why}"),
             };
             let view = placement(tape.as_bytes()).and_then(|p| p.view(&lang, 0)).expect("the tape's view");

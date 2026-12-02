@@ -149,6 +149,37 @@ fn every_format_reads_the_same_facts_off_the_tape() {
     }
 }
 
+/// AD-001: the store keys a tape by its document, language and layout, not by the run's format, and a tape names its
+/// own format (its magic). A tape a run of format 16 stored is read warm by a run of 16z, and the other way round,
+/// each in the format it was written in.
+#[test]
+fn a_run_reads_the_tapes_another_formats_run_stored() {
+    use crate::code_rule_dsl::build_ids::grammar_version;
+    use crate::code_rule_dsl::tape;
+    use crate::code_rule_dsl::tape::formats::{Format, this_thread_stores};
+    use crate::code_rule_dsl::facts::core::build_cached_with_tape;
+    for (wrote, reads) in [(Format::F16, Format::F16Z), (Format::F16Z, Format::F16), (Format::F16, Format::F17P), (Format::F17P, Format::F16), (Format::F17_ALL, Format::F16Z)] {
+        let at = format!("written by {}, read by {}", wrote.name(), reads.name());
+        let dir = tempfile::tempdir().unwrap();
+        let cache = crate::content_store::ContentStore::open(&dir.path().join("p.sqlite")).unwrap();
+        let file = Text("python".into(), Arc::new(format!("class A:\n    def f(self):\n        return g(1)\n{}", "x = 1\n".repeat(500)).into()));
+        this_thread_stores(wrote);
+        let (_, _, parsed) = build_cached_with_tape(&file, &cache, None, true).unwrap();
+        let parsed = parsed.expect("the tape");
+        assert_eq!(parsed.image.format(), wrote, "{at}: the writer's format");
+        cache.written().unwrap();
+        this_thread_stores(reads);
+        let tag = i64::from(tape_tag(dialect_by_label("python").unwrap()).unwrap());
+        let source = cache.source_by_hash(crate::content_store::HashKey::sha256(file.source().as_bytes())).unwrap().expect("the source, stored");
+        let frame = cache.tape_frames_for(&[source], tag, grammar_version(), i64::from(tape::formats::stored_version())).unwrap().remove(0).unwrap_or_else(|| panic!("{at}: the stored tape, found under the reading run's key"));
+        let (_, doc) = build_in_wave_with_tape(&file, &cache, None, Some(&frame), false, true).unwrap();
+        let doc = doc.unwrap_or_else(|| panic!("{at}: the tape, read from the store"));
+        assert_eq!(doc.image.format(), wrote, "{at}: read in the format it was written in");
+        assert_eq!(doc.transducer_len(), parsed.transducer_len(), "{at}: its nodes");
+        assert_eq!(doc.tape_digest().unwrap(), parsed.tape_digest().unwrap(), "{at}: its digest");
+    }
+}
+
 /// Decision 0434 §4, step 6: a parsed tape's home holds its presence after it; the store keeps the two as one, and a
 /// tape read back from the store answers each block's kinds as the parse's did, by the same read where it lies
 /// (`tape_has_kind`). Format 16 and 16z alike: the stored frame is the tape's bytes as they are, and its presence is
@@ -159,7 +190,7 @@ fn a_stored_tape_holds_the_presence_its_writer_made() {
     use crate::code_rule_dsl::tape::{self, PRESENCE_BLOCK};
     use crate::code_rule_dsl::tape::formats::{Format, this_thread_stores};
     use crate::code_rule_dsl::facts::core::build_cached_with_tape;
-    for format in [Format::F16, Format::F16Z] {
+    for format in [Format::F16, Format::F16Z, Format::F17P] {
         this_thread_stores(format);
         let at = format.name();
         let dir = tempfile::tempdir().unwrap();
@@ -196,5 +227,128 @@ fn a_stored_tape_holds_the_presence_its_writer_made() {
             lacking |= parsed.may_have_kind(kind) && !parsed.block_may_have_kind(blocks - 1, kind);
         }
         assert!(lacking, "{at}: a kind of the document the last block lacks");
+    }
+}
+
+/// AD-001's inventory: what a product tape's home holds past format 16's tape (its presence, its auxiliary index by
+/// section), over the files under `RERAIL_HOME_PY` (Python) and `RERAIL_HOME_JSON` (JSON), each part's bytes and its
+/// bytes under zstd 3. Run by name, `--ignored`.
+#[test]
+#[ignore]
+fn a_homes_parts_measured() {
+    use crate::code_rule_dsl::facts::core::build_cached_with_tape;
+    use rerail_tape_format::aux_index::{ENTRY, HEADER};
+    let names = ["", "LEAVES", "NAMES", "VOCAB", "SIBLINGS", "COUNTS", "RARE", "NAMED", "COMMENTS"];
+    for (lang, var, ext) in [("python", "RERAIL_HOME_PY", "py"), ("json", "RERAIL_HOME_JSON", "json")] {
+        let Some(dir) = std::env::var_os(var) else { continue };
+        let (mut files, mut dirs) = (Vec::new(), vec![std::path::PathBuf::from(&dir)]);
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) {
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|e| e == ext) {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        let store_dir = tempfile::tempdir().unwrap();
+        let cache = crate::content_store::ContentStore::open(&store_dir.path().join("p.sqlite")).unwrap();
+        let (mut nodes, mut tape, mut presence, mut aux, mut count) = (0usize, [0usize; 2], [0usize; 2], [0usize; 2], 0);
+        let mut sections = [[0usize; 2]; 9];
+        let z = |b: &[u8]| if b.is_empty() { 0 } else { zstd::bulk::compress(b, 3).unwrap().len() };
+        for f in &files {
+            let src = std::fs::read_to_string(f).unwrap();
+            let file = Text(lang.into(), Arc::new(src.into()));
+            let Ok((_, _, Some(doc))) = build_cached_with_tape(&file, &cache, None, true) else { continue };
+            count += 1;
+            nodes += doc.transducer_len();
+            let home = doc.image.stored_extent();
+            let p = rerail_tape_format::f16::placement(home).unwrap();
+            let a = doc.image.aux_bytes().unwrap_or(&[]);
+            let aux_at = home.len() - a.len();
+            tape[0] += p.end;
+            tape[1] += z(&home[..p.end]);
+            presence[0] += aux_at - p.end;
+            presence[1] += z(&home[p.end..aux_at]);
+            aux[0] += a.len();
+            aux[1] += z(a);
+            if a.len() >= HEADER {
+                let n = u16::from_le_bytes([a[6], a[7]]) as usize;
+                for e in 0..n {
+                    let d = HEADER + ENTRY * e;
+                    let kind = u16::from_le_bytes([a[d], a[d + 1]]) as usize;
+                    let off = u32::from_le_bytes(a[d + 8..d + 12].try_into().unwrap()) as usize;
+                    let len = u32::from_le_bytes(a[d + 12..d + 16].try_into().unwrap()) as usize;
+                    if kind < 9 {
+                        sections[kind][0] += len;
+                        sections[kind][1] += z(&a[off..off + len]);
+                    }
+                }
+            }
+        }
+        eprintln!("== {lang}: {count} files, {nodes} nodes; bytes (zstd 3)");
+        eprintln!("format 16's tape {} ({}); presence {} ({}); auxiliary index {} ({})", tape[0], tape[1], presence[0], presence[1], aux[0], aux[1]);
+        for k in 1..9 {
+            eprintln!("  {}: {} ({})", names[k], sections[k][0], sections[k][1]);
+        }
+    }
+}
+
+/// The tape access library's inputs (the page "Tape access library"): each file of `RERAIL_CAPTURE` parsed by the
+/// product, in format 16 and in 16z, its stored home (tape, presence, auxiliary index) and its source written under
+/// `RERAIL_CAPTURE_OUT`: `<label>/<name>.src`, `<label>/16/<name>.home`, `<label>/16z/<name>.home`.
+/// `RERAIL_CAPTURE` is `label:dir:ext:max` items, comma-separated. Run by name, `--ignored`.
+#[test]
+#[ignore]
+fn capture_homes_for_the_access_library() {
+    use crate::code_rule_dsl::facts::core::build_cached_with_tape;
+    use crate::code_rule_dsl::tape::formats::{Format, this_thread_stores};
+    let (Some(sets), Some(out)) = (std::env::var("RERAIL_CAPTURE").ok(), std::env::var_os("RERAIL_CAPTURE_OUT")) else { return };
+    let out = std::path::PathBuf::from(out);
+    for item in sets.split(',') {
+        let [label, dir, ext, max] = item.split(':').collect::<Vec<_>>()[..] else { panic!("{item}: label:dir:ext:max") };
+        let max: usize = max.parse().unwrap();
+        let (mut files, mut dirs) = (Vec::new(), vec![std::path::PathBuf::from(dir)]);
+        while let Some(d) = dirs.pop() {
+            for p in std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()) {
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|e| e == ext) {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        files.truncate(max);
+        let (mut kept, mut refused) = (0, 0);
+        for format in [Format::F16, Format::F16Z] {
+            std::fs::create_dir_all(out.join(label).join(format.name())).unwrap();
+        }
+        for (i, f) in files.iter().enumerate() {
+            let Ok(src) = std::fs::read_to_string(f) else { continue };
+            let name = format!("{i:05}");
+            let mut homes = Vec::new();
+            for format in [Format::F16, Format::F16Z] {
+                this_thread_stores(format);
+                let store = tempfile::tempdir().unwrap();
+                let cache = crate::content_store::ContentStore::open(&store.path().join("p.sqlite")).unwrap();
+                let file = Text(label.into(), Arc::new(src.clone().into()));
+                match build_cached_with_tape(&file, &cache, None, true) {
+                    Ok((_, _, Some(doc))) if doc.image.aux_bytes().is_some() => homes.push((format, doc.image.stored_extent().to_vec())),
+                    _ => break,
+                }
+            }
+            if homes.len() != 2 {
+                refused += 1;
+                continue;
+            }
+            std::fs::write(out.join(label).join(format!("{name}.src")), &src).unwrap();
+            for (format, home) in homes {
+                std::fs::write(out.join(label).join(format.name()).join(format!("{name}.home")), home).unwrap();
+            }
+            kept += 1;
+        }
+        eprintln!("{label}: {kept} files captured, {refused} refused, of {}", files.len());
     }
 }

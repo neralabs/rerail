@@ -513,9 +513,11 @@ fn view_source(format: u32) -> String {
 
 /// The format a run's views are of, as it stores its tapes (`Format::of_run`): the view kernels compiled ahead.
 pub(in crate::code_rule_dsl) fn run_view_format() -> u32 {
+    use crate::code_rule_dsl::tape::formats::OfRun;
     match crate::code_rule_dsl::tape::formats::Format::of_run() {
         crate::code_rule_dsl::tape::formats::Format::F16 => 16,
         crate::code_rule_dsl::tape::formats::Format::F16Z => rerail_clif::view::F16Z_FORMAT,
+        crate::code_rule_dsl::tape::formats::Format::F17(_) => rerail_clif::view::F17_FORMAT,
     }
 }
 

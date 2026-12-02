@@ -940,13 +940,14 @@ impl Reader<'_> {
                 let of = self.row(of);
                 let mut bits = rerail_blocks::vector![0_u64; words];
                 // One pass in preorder, each node's parent the subtree open around it: no parent is searched for.
-                for (node, parent) in (0..self.tape.transducer_len() as u32).zip(self.tape.transducer_parents()) {
-                    let Some(parent) = parent else { continue };
-                    if !has(&of, node) || (*named && self.flags()[node as usize] & NAMED == 0) {
-                        continue;
+                let flags = self.flags();
+                self.tape.transducer_each_parent(|node, parent| {
+                    let Some(parent) = parent else { return };
+                    if !has(&of, node) || (*named && flags[node as usize] & NAMED == 0) {
+                        return;
                     }
                     put(&mut bits, parent);
-                }
+                });
                 bits
             }
             Set::Descendant { named, of } => {
@@ -1009,7 +1010,8 @@ impl Reader<'_> {
                 // In reverse preorder a node's children come before it: `has` is complete when the
                 // node is reached. The parents from one preorder pass, not a search back each.
                 let (through, to) = (self.row(through), self.row(to));
-                let parents: Vec<Option<u32>> = self.tape.transducer_parents().collect();
+                let mut parents: Vec<Option<u32>> = vec![None; len];
+                self.tape.transducer_each_parent(|n, p| parents[n as usize] = p);
                 let mut reached = rerail_blocks::vector![0_u64; words];
                 for node in (0..len as u32).rev() {
                     let ends = has(&to, node) || (has(&through, node) && get(&reached, node));
@@ -1075,12 +1077,12 @@ impl Reader<'_> {
                     Step::Chain(through) => {
                         // In preorder a node's parent comes before it, and the parents are the pass's own.
                         let through = self.row(through);
-                        for (node, parent) in (0..len as u32).zip(self.tape.transducer_parents()) {
-                            let Some(parent) = parent else { continue };
+                        self.tape.transducer_each_parent(|node, parent| {
+                            let Some(parent) = parent else { return };
                             if self.named_ok(node, *named) && (has(&from, parent) || (get(&bits, parent) && has(&through, parent))) {
                                 put(&mut bits, node);
                             }
-                        }
+                        });
                     }
                 }
                 bits

@@ -46,19 +46,19 @@ pub unsafe fn k0_pass_count_w8(argv: *const *const u8, l: &Launch) {
 	let arg26: *const u8 = (*argv.add(26) as *const *const u8).read_unaligned();
 	let arg27: *const u8 = (*argv.add(27) as *const *const u8).read_unaligned();
 	let x28: u32 = (*argv.add(28) as *const u32).read_unaligned();
-	let mut t2164: bool = !arg27.is_null();
-	if t2164 {
-		let mut t2165: bool = l.group[0] >= (arg27.wrapping_add((x28 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t2165 {
-			t2165 = l.group[1] >= (arg27.wrapping_add((x28.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t2618: bool = !arg27.is_null();
+	if t2618 {
+		let mut t2619: bool = l.group[0] >= (arg27.wrapping_add((x28 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t2619 {
+			t2619 = l.group[1] >= (arg27.wrapping_add((x28.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t2166: bool = t2165;
-		if !t2166 {
-			t2166 = l.group[2] >= (arg27.wrapping_add((x28.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t2620: bool = t2619;
+		if !t2620 {
+			t2620 = l.group[2] >= (arg27.wrapping_add((x28.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t2164 = t2166;
+		t2618 = t2620;
 	}
-	if t2164 {
+	if t2618 {
 		return;
 	}
 	{
@@ -66,7 +66,7 @@ pub unsafe fn k0_pass_count_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ie1c36ae95eff1eb1(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25, arg26, l.group[0], lid0);
+			ibfc37211931ff4ca(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25, arg26, l.group[0], lid0);
 		}
 	}
 }
