@@ -874,7 +874,7 @@ pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     /// Its row program's plain binds, each `(probe column, slot)`, where it has nothing else (`RowProg::is_plain`).
     plain: Option<Vec<(usize, usize)>>,
     /// Its matches not yet given on (a join's), and how many.
-    out: core::cell::RefCell<Box<Chunk<S>>>,
+    out: core::cell::RefCell<crate::chunk::Boxed<S>>,
     /// A chunk's matches: each its row's place in the chunk and the match's place in the index.
     pairs: core::cell::RefCell<Vec<(u16, u32)>>,
     /// A chunk's live rows' keys' values, key by key (`CHUNK` a key), and their candidates' spans.
@@ -890,23 +890,6 @@ pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     /// A plain probe's held matches' bound columns (`held_binds`), and a column's values at them.
     flat: core::cell::RefCell<Vec<i64>>,
     gathered: core::cell::RefCell<Vec<i64>>,
-    /// A chunk's places (`Places`), kept: made zeroed a chunk, 8 KB, they were most of annotation_reachable's probes
-    /// of a few rows a chunk (its largest memset).
-    places: core::cell::RefCell<Box<Places>>,
-}
-
-/// A probe's chunk's live rows' places (`at`), each one's distinct key (`of`), and where each distinct key's matches
-/// begin among the held ones (`from`): only the first rows' and keys' are written and read.
-struct Places {
-    at: [u16; CHUNK],
-    of: [u16; CHUNK],
-    from: [u32; CHUNK + 1],
-}
-
-impl Default for Places {
-    fn default() -> Self {
-        Places { at: [0; CHUNK], of: [0; CHUNK], from: [0; CHUNK + 1] }
-    }
 }
 
 /// A batch of a probe's matches, as its row program reads them.
@@ -954,7 +937,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             _ => unreachable!("a plain program's binds are columns"),
         }).collect());
         let passed = vec![0; 1 + prog.passed.len()];
-        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default(), places: Default::default() }
+        ProbeSetup { probed, keys, ends: Vec::new(), prog, carry: (0..S).collect(), plain, out: core::cell::RefCell::new(out), pairs: Default::default(), kv: core::cell::RefCell::new(kv), spans: Default::default(), distinct: Default::default(), held: Default::default(), passed: core::cell::RefCell::new(passed), lookups: Lookups::default(), flat: Default::default(), gathered: Default::default() }
     }
 
     /// It, its probed handed the values `ends` after the keys' (`Probed::spans`'s `kv`, past `nkeys`): a range's ends.
@@ -1067,8 +1050,12 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     /// rows share the key), not the match's place.
     #[inline(always)]
     fn matched(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>, by_held: bool) {
-        let mut places = self.places.borrow_mut();
-        let Places { at, of, from } = &mut **places;
+        with_probe_rows(|rows| self.matched_in(c, first, pairs, by_held, rows))
+    }
+
+    #[inline(always)]
+    fn matched_in(&self, c: &Chunk<S>, first: bool, pairs: &mut Vec<(u16, u32)>, by_held: bool, rows: &mut ProbeRows) {
+        let ProbeRows { at, of, from } = rows;
         let mut kv = self.kv.borrow_mut();
         let mut spans = self.spans.borrow_mut();
         let (n, nd) = self.spans(c, at, of, &mut kv, &mut spans);
@@ -1124,6 +1111,39 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         self.probed.at(p, col)
     }
 
+    /// `exists`'s rows of a probe with no tests: each distinct key's first holding candidate, the rows whose key it is
+    /// set in `found`.
+    #[inline(always)]
+    fn exists_any(&self, c: &Chunk<S>, found: &mut [u64; WORDS], rows: &mut ProbeRows) {
+        let ProbeRows { at, of, .. } = rows;
+        let mut kv = self.kv.borrow_mut();
+        let mut spans = self.spans.borrow_mut();
+        let (n, nd) = self.spans(c, at, of, &mut kv, &mut spans);
+        // Each distinct key's first holding candidate, and no candidate past it.
+        let mut any = [0u64; WORDS];
+        let (mut tried, mut held) = (0u64, 0u64);
+        for &(d, lo, hi) in spans.iter() {
+            let d = d as usize;
+            if any[d / 64] >> (d % 64) & 1 != 0 {
+                continue;
+            }
+            for p in lo..hi {
+                tried += 1;
+                if self.holds(p, &kv, d) {
+                    any[d / 64] |= 1 << (d % 64);
+                    break;
+                }
+            }
+        }
+        for (&r, &d) in at[..n].iter().zip(&of[..n]) {
+            let hit = any[d as usize / 64] >> (d % 64) & 1;
+            held += hit;
+            found[(r as usize / 64) & (WORDS - 1)] |= hit << (r % 64);
+        }
+        self.lookups.add(nd as u64, tried, held);
+        self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+    }
+
     /// Of `c`'s live rows, those with a match (that passes the program's tests) no longer live where `no`, else
     /// those with none.
     #[inline(never)]
@@ -1133,34 +1153,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         // tail) is run on each match, as a join's matches are kept: a match exists where one passes it.
         let filters = self.prog.filters();
         if self.prog.tests.is_empty() && !filters {
-            let mut places = self.places.borrow_mut();
-            let Places { at, of, .. } = &mut **places;
-            let mut kv = self.kv.borrow_mut();
-            let mut spans = self.spans.borrow_mut();
-            let (n, nd) = self.spans(c, at, of, &mut kv, &mut spans);
-            // Each distinct key's first holding candidate, and no candidate past it.
-            let mut any = [0u64; WORDS];
-            let (mut tried, mut held) = (0u64, 0u64);
-            for &(d, lo, hi) in spans.iter() {
-                let d = d as usize;
-                if any[d / 64] >> (d % 64) & 1 != 0 {
-                    continue;
-                }
-                for p in lo..hi {
-                    tried += 1;
-                    if self.holds(p, &kv, d) {
-                        any[d / 64] |= 1 << (d % 64);
-                        break;
-                    }
-                }
-            }
-            for (&r, &d) in at[..n].iter().zip(&of[..n]) {
-                let hit = any[d as usize / 64] >> (d % 64) & 1;
-                held += hit;
-                found[(r as usize / 64) & (WORDS - 1)] |= hit << (r % 64);
-            }
-            self.lookups.add(nd as u64, tried, held);
-            self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+            with_probe_rows(|rows| self.exists_any(c, &mut found, rows));
         } else {
             let mut pairs = self.pairs.borrow_mut();
             pairs.clear();
@@ -1185,6 +1178,36 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         for (l, f) in c.live.iter_mut().zip(found) {
             *l &= if no { !f } else { f };
         }
+    }
+}
+
+/// A probe's places a chunk (`ProbeSetup::spans`, `holding`): each live row's place and its distinct key's, and each
+/// key's first held match; each place read is one the probe set. Zeroed at each chunk's probe (8 KB), they cost more
+/// than a probe of a few keys; a probe setup's own, allocated with it, cost more again (setups outnumber chunks).
+struct ProbeRows {
+    at: [u16; CHUNK],
+    of: [u16; CHUNK],
+    from: [u32; CHUNK + 1],
+}
+
+impl Default for ProbeRows {
+    fn default() -> Self {
+        ProbeRows { at: [0; CHUNK], of: [0; CHUNK], from: [0; CHUNK + 1] }
+    }
+}
+
+std::thread_local! {
+    /// The thread's probe places (`ProbeRows`), zeroed once.
+    static PROBE_ROWS: core::cell::RefCell<Box<ProbeRows>> = core::cell::RefCell::new(Box::default());
+}
+
+/// `f` of the thread's probe places; a probe inside another's (a lookup's rows made by a join of their own) its own.
+fn with_probe_rows<R>(f: impl FnOnce(&mut ProbeRows) -> R) -> R {
+    let mut f = Some(f);
+    let r = PROBE_ROWS.try_with(|cell| cell.try_borrow_mut().ok().map(|mut rows| (f.take().expect("once"))(&mut rows)));
+    match r {
+        Ok(Some(r)) => r,
+        _ => (f.take().expect("once"))(&mut ProbeRows::default()),
     }
 }
 
@@ -1583,7 +1606,8 @@ pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock
         clock.to(was);
     }
     let counts = &counts[..];
-    let mut c = spare_chunk::<S>();
+    // From the thread's pool (`Chunk::boxed`), its memory the pool's again when dropped.
+    let mut c = Chunk::<S>::boxed();
     let was = clock.to(0);
     src.each(&mut c, &mut |c: &mut Chunk<S>| through(counts, clock, links, 0, c));
     for (i, link) in links.iter().enumerate() {
@@ -1592,53 +1616,6 @@ pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock
         clock.to(at);
     }
     clock.to(was);
-    keep_chunk(c);
-}
-
-std::thread_local! {
-    /// A drive's chunk kept for the thread's next (`spare_chunk`), its size's: a chunk of `SLOTS` slots is 96 KB, past
-    /// the allocator's thread cache, and a class run a binding at a time (`Drive::Each`) took and freed one a binding,
-    /// half of annotation_reachable's class runs' time.
-    static SPARE: Spare = const { Spare(core::cell::Cell::new(None)) };
-}
-
-/// The thread's spare chunk (`SPARE`), freed as the thread ends.
-struct Spare(core::cell::Cell<Option<(core::ptr::NonNull<u8>, core::alloc::Layout)>>);
-
-impl Drop for Spare {
-    fn drop(&mut self) {
-        if let Some(old) = self.0.take() {
-            free_spare(old);
-        }
-    }
-}
-
-/// The thread's spare chunk where it has one of `Chunk<S>`'s size (a drive within a drive's part finds none taken), else
-/// a new one. Its rows are as `Chunk::boxed`'s: none read before written.
-fn spare_chunk<const S: usize>() -> Box<Chunk<S>> {
-    let want = core::alloc::Layout::new::<Chunk<S>>();
-    match SPARE.with(|s| s.0.take()) {
-        // SAFETY: a chunk `keep_chunk` let go of, of this layout: the box's own allocation, every field plain integers.
-        Some((p, l)) if l == want => unsafe { Box::from_raw(p.as_ptr().cast::<Chunk<S>>()) },
-        Some(other) => {
-            free_spare(other);
-            Chunk::<S>::boxed()
-        }
-        None => Chunk::<S>::boxed(),
-    }
-}
-
-/// Keeps `c` as the thread's spare (`spare_chunk`), freeing the one it held.
-fn keep_chunk<const S: usize>(c: Box<Chunk<S>>) {
-    let p = core::ptr::NonNull::new(Box::into_raw(c).cast::<u8>()).expect("a box's pointer");
-    if let Some(old) = SPARE.with(|s| s.0.replace(Some((p, core::alloc::Layout::new::<Chunk<S>>())))) {
-        free_spare(old);
-    }
-}
-
-fn free_spare((p, l): (core::ptr::NonNull<u8>, core::alloc::Layout)) {
-    // SAFETY: a chunk's box's allocation, of layout `l` (`keep_chunk`), no longer referenced.
-    unsafe { std::alloc::dealloc(p.as_ptr(), l) }
 }
 
 /// A class's chain (`drive`'s, over `SLOTS` slots): `counts` and `clock`, then each part's type and setup, the

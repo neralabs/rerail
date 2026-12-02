@@ -30,11 +30,85 @@ pub struct Chunk<const S: usize> {
     pub cols: [[i64; CHUNK]; S],
 }
 
+/// A chunk on the heap, its memory its thread's again when dropped (`POOL`): a class's run takes one for its source
+/// and one for each probe, about 100 KB each, and a run over a few rows (a delta's wave) paid a large allocation and
+/// its release for each, more than its rows' work.
+pub struct Boxed<const S: usize>(core::ptr::NonNull<Chunk<S>>);
+
+/// The chunks' memory this thread let go, each by its size (`Chunk<S>`'s for its `S`), at most `POOL_MOST`.
+struct Pool(Vec<(usize, core::ptr::NonNull<u8>)>);
+const POOL_MOST: usize = 16;
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        for &(size, p) in &self.0 {
+            // SAFETY: allocated as a `Chunk<S>` of this size, whose alignment is a word's (`Boxed::new`).
+            unsafe { std::alloc::dealloc(p.as_ptr(), std::alloc::Layout::from_size_align_unchecked(size, ALIGN)) }
+        }
+    }
+}
+
+thread_local! {
+    static POOL: core::cell::RefCell<Pool> = const { core::cell::RefCell::new(Pool(Vec::new())) };
+}
+
+/// Every chunk's alignment: its fields are words.
+const ALIGN: usize = core::mem::align_of::<u64>();
+
+impl<const S: usize> Boxed<S> {
+    fn new() -> Self {
+        const { assert!(core::mem::align_of::<Chunk<S>>() == ALIGN) };
+        let size = core::mem::size_of::<Chunk<S>>();
+        let kept = POOL.try_with(|p| {
+            let mut p = p.borrow_mut();
+            let at = p.0.iter().rposition(|&(s, _)| s == size)?;
+            Some(p.0.swap_remove(at).1)
+        }).ok().flatten();
+        let p = kept.unwrap_or_else(|| {
+            // SAFETY: a nonzero size (a chunk holds its live mask at least).
+            let p = unsafe { std::alloc::alloc(std::alloc::Layout::new::<Chunk<S>>()) };
+            core::ptr::NonNull::new(p).unwrap_or_else(|| std::alloc::handle_alloc_error(std::alloc::Layout::new::<Chunk<S>>()))
+        });
+        let mut c = Boxed(p.cast());
+        c.n = 0;
+        c
+    }
+}
+
+impl<const S: usize> core::ops::Deref for Boxed<S> {
+    type Target = Chunk<S>;
+    fn deref(&self) -> &Chunk<S> {
+        // SAFETY: a chunk's memory, owned by this box; every field is plain integers, any bit pattern a value.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<const S: usize> core::ops::DerefMut for Boxed<S> {
+    fn deref_mut(&mut self) -> &mut Chunk<S> {
+        // SAFETY: as `deref`, and this box its only owner.
+        unsafe { self.0.as_mut() }
+    }
+}
+
+impl<const S: usize> Drop for Boxed<S> {
+    fn drop(&mut self) {
+        let size = core::mem::size_of::<Chunk<S>>();
+        let p = self.0.cast::<u8>();
+        let kept = POOL.try_with(|pool| {
+            let mut pool = pool.borrow_mut();
+            (pool.0.len() < POOL_MOST).then(|| pool.0.push((size, p))).is_some()
+        }).unwrap_or(false);
+        if !kept {
+            // SAFETY: allocated with this layout (`Boxed::new`).
+            unsafe { std::alloc::dealloc(p.as_ptr(), std::alloc::Layout::new::<Chunk<S>>()) }
+        }
+    }
+}
+
 impl<const S: usize> Chunk<S> {
-    /// An empty chunk, on the heap (`S` columns of `CHUNK` values are too big for a stack).
-    pub fn boxed() -> Box<Chunk<S>> {
-        // SAFETY: every field is plain integers, any bit pattern a value; `n` is 0 so no row is read before written.
-        unsafe { Box::<Chunk<S>>::new_uninit().assume_init() }
+    /// An empty chunk, on the heap (`S` columns of `CHUNK` values are too big for a stack), from its thread's pool.
+    pub fn boxed() -> Boxed<S> {
+        Boxed::new()
     }
 
     /// Rows [0, n) live, none after.

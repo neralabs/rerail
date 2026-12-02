@@ -431,7 +431,11 @@ impl Scanned<'_> {
             rc.vals.resize(rc.src.len(), 0);
         }
         // Its rows `0..n` of each column written, and no more read (`read_range` copies a window's of them): the
-        // buffer is sized once, never zeroed.
+        // buffer is sized once, never zeroed; its thread's buffer of an earlier scan where it has one (`VIEW_BUFS`,
+        // given back as the scan ends).
+        if rc.buf.is_empty() {
+            rc.buf = VIEW_BUFS.with(|b| b.borrow_mut().pop()).unwrap_or_default();
+        }
         if rc.buf.len() < rc.src.len() * CHUNK {
             rc.buf.resize(rc.src.len() * CHUNK, 0);
         }
@@ -452,6 +456,25 @@ impl Scanned<'_> {
                     buf[i * CHUNK + k] = g;
                 }
             }
+        }
+    }
+}
+
+thread_local! {
+    /// Scans' view buffers given back (`Scanned`'s drop), at most a few.
+    static VIEW_BUFS: RefCell<Vec<Vec<i64>>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Drop for Scanned<'_> {
+    fn drop(&mut self) {
+        let buf = std::mem::take(&mut self.read.get_mut().buf);
+        if !buf.is_empty() {
+            let _ = VIEW_BUFS.try_with(|b| {
+                let mut b = b.borrow_mut();
+                if b.len() < 4 {
+                    b.push(buf);
+                }
+            });
         }
     }
 }
@@ -2010,6 +2033,16 @@ fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
     })
 }
 
+/// Whether a witness reads `rel` by `keys` keys: its reader is setfix's probe (`witness_reader`), a lookup a key,
+/// which reads every source but one whose scan makes more than its rows (`Source::scan_cost`, `device_readable`'s
+/// last arm). Not `device_readable` itself: that asks the source for its device forms, and asking chooses them (a
+/// walked axis's views' directory built, `has_walk`; a kind-set axis's batch solve chosen, `complete_rows`, after
+/// which every lookup of it solves the batch), work no witness reads. Data layer, 50 files: those cost the classes
+/// 9.5 G over the walk (the solves 5.1 G, the directory 2.7 G, the solve's rows by outer node 2.1 G).
+fn witness_readable(rel: &InRel, keys: usize) -> bool {
+    !rel.view.as_ref().is_some_and(|v| keys > 0 && v.src.scan_cost() > 1.0)
+}
+
 /// A witness's reader of an atom's rows (`Kind::Witness`): setfix's probe of `src` by `keys`, checked against them
 /// and the atom's `tests` (`Viewed`); a row's columns read by the relation's.
 fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)]) -> Viewed<'a> {
@@ -2520,6 +2553,13 @@ fn probed_by(j: &JoinRule, src: &Src, keys: &[(usize, Key)]) -> Result<(), &'sta
             let (rel, ix) = j.src_in(rel, ix);
             if rel.view.is_some() && rel.ndead > 0 {
                 return Err("a view with dead rows");
+            }
+            // A whole view made on lookup that no read has made yet: the walk looks its keys up, making those rows
+            // alone; the class reads its block (`source`, `device_placed`), whose whole read makes every row first (a
+            // text test's every string, a batch's whole solve), several times the rule's own work.
+            let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+            if !keys.is_empty() && super::made_whole_by(rel, &kcols) {
+                return Err("a probe of a view made on lookup, its rows not made");
             }
             if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
                 return Err("an input's probe by another index");

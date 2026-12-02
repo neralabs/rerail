@@ -174,8 +174,15 @@ impl FileLocal {
                     // Its own rule reading another staged relation and a document's rows (`runner(d, "node") :-
                     // needs(d), doc(d, f, _), !mapped(f)`): the cross part reads no document's rows (decision 0727), so
                     // the rule is the next stage's, run in each file over the first's rows, as a file's rule is.
+                    // A document's rows are a base relation's with locations (`doc`): the cross part reads none (decision
+                    // 0727 rule 2). A derived relation it reads is a view the stage's per-file part derives, as before
+                    // layers; one of those reading a staged relation is refused by the walk below (`todo`). Counted as a
+                    // document's rows, a derived read moved its rule to a later layer: `pt_mro_shadowed` (`pt_mro_cand`
+                    // beside `pt_anc`, declared `staged`, a request here) and `resolve_export` (`export_query` beside
+                    // `exported`), and their readers after them. `points_to` ran in five stages where one did, the
+                    // program's first in two, each a phase of its own (the 50-file data layer, 541 G to 1007 G).
                     if x == r {
-                        let rows = |z: u32| z != r && !taken.contains(&z) && !constants.contains(p.name(z)) && if p.rels.is_derived(z) { !p.f.qualified(p.name(z), super::CROSS_FILE) } else { !p.rels.base_locs[z as usize].is_empty() };
+                        let rows = |z: u32| z != r && !taken.contains(&z) && !constants.contains(p.name(z)) && !p.rels.is_derived(z) && !p.rels.base_locs[z as usize].is_empty();
                         let staged_read = p.rules[k].reads().map(|a| a.rel().0).find(|&y| y != r && taken.contains(&y) && !constants.contains(p.name(y)));
                         if let Some(y) = staged_read.filter(|_| p.rules[k].reads().any(|a| rows(a.rel().0))) {
                             return Some((x, y));

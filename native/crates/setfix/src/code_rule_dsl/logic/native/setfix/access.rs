@@ -153,7 +153,8 @@ impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Readers {
 /// Each is given by its columns as a mask, with the share of its build a reader pays. The search asks them a join at a time; every order the run had probed, copied for each search, grew
 /// with the run (2,337 of the plan search's 4,762 busy samples over the data layer's 50 files). An order sorts first
 /// among an access's kinds, and the empty one first among orders, so a relation's orders are one range. Its readers are
-/// a filed record (decision 0742): those of the chunks filed when this one began (`base`), joined by its own.
+/// a filed record (decision 0742): those of the chunks filed when this one began, of the strata this one reads from,
+/// and its own, each a layer (`filed::read`): an order's readers are their union, its size the last layer's.
 pub fn orders_of(rel: &str) -> Vec<(u64, f64)> {
     let from = Access { rel: rel.to_owned(), kind: Kind::Order(Vec::new()) };
     /// `rel`'s orders in `r`: a range from `from`.
@@ -165,17 +166,26 @@ pub fn orders_of(rel: &str) -> Vec<(u64, f64)> {
     }
     let price = |k: &Access, cols: &[u16], readers: usize, rows: u64| (cols.iter().fold(0u64, |m, &c| m | 1 << c.min(63)), access::build_ns(&k.kind, rows) / f64::from((readers as u32).max(1)));
     let mut out = Vec::new();
-    rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Readers>, own: Option<&Readers>| {
-        for (k, cols, (plans, rows)) in orders(base, &from, rel) {
-            out.push(match own.and_then(|o| o.0.get(k)) {
-                Some((more, rows)) => price(k, cols, plans.union(more).count(), *rows),
-                None => price(k, cols, plans.len(), *rows),
-            });
-        }
-        for (k, cols, (plans, rows)) in orders(own, &from, rel) {
-            if !base.is_some_and(|b| b.0.contains_key(k)) {
-                out.push(price(k, cols, plans.len(), *rows));
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|layers: &[&Readers]| {
+        // Each order in the order a layer first lists it: its readers in each layer, its size the last's.
+        let mut found: Vec<(&Access, &Vec<u16>, Vec<&BTreeSet<u64>>, u64)> = Vec::new();
+        for (l, layer) in layers.iter().enumerate() {
+            for (k, cols, (plans, rows)) in orders(Some(layer), &from, rel) {
+                match (l > 0).then(|| found.iter_mut().find(|f| f.0 == k)).flatten() {
+                    Some(f) => {
+                        f.2.push(plans);
+                        f.3 = *rows;
+                    }
+                    None => found.push((k, cols, vec![plans], *rows)),
+                }
             }
+        }
+        for (k, cols, plans, rows) in found {
+            let readers = match plans.as_slice() {
+                [one] => one.len(),
+                many => many.iter().flat_map(|p| p.iter()).collect::<BTreeSet<_>>().len(),
+            };
+            out.push(price(k, cols, readers, rows));
         }
     });
     out

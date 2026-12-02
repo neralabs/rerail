@@ -2541,6 +2541,20 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
 #[derive(Default)]
 struct Seen { table: Vector<u64>, n: usize, stale: bool, last: usize }
 
+/// The tables a thread's `Seen`s let go, for its next waves' (`Seen::table_of`).
+const SEEN_KEPT: usize = 8;
+/// The largest table kept (512 KB).
+const SEEN_KEPT_MAX: usize = 1 << 16;
+thread_local! {
+    static SEEN_TABLES: std::cell::RefCell<Vec<Vector<u64>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Drop for Seen {
+    fn drop(&mut self) {
+        Self::let_go(std::mem::take(&mut self.table));
+    }
+}
+
 impl Seen {
     /// A row's hash: the key map's (`rerail_blocks::key_hash`), so the relation's set (`keys::RowSet`) is asked
     /// with the same one.
@@ -2574,22 +2588,54 @@ impl Seen {
     /// Room for `rows` rows without growing (an empty table's: a wave's first offer sizes it by the last wave's).
     fn presize(&mut self, rows: usize) {
         if self.table.is_empty() && rows > 512 {
-            self.table = rerail_blocks::vector![0u64; (rows * 2).next_power_of_two()];
+            self.table = Self::table_of((rows * 2).next_power_of_two());
         }
     }
     /// Twice the room (at least 1024 entries), its entries placed again by their tags: no row read.
     fn grow(&mut self) {
         let old = std::mem::take(&mut self.table);
         let cap = (old.len() * 2).max(1024);
-        self.table = rerail_blocks::vector![0u64; cap];
+        self.table = Self::table_of(cap);
         let mask = cap - 1;
-        for e in old.into_iter().filter(|&e| e != 0) {
+        for &e in old.iter().filter(|&&e| e != 0) {
             let mut i = Self::place(e >> 32) & mask;
             while self.table[i] != 0 {
                 i = (i + 1) & mask;
             }
             self.table[i] = e;
         }
+        Self::let_go(old);
+    }
+    /// A table of `cap` free entries: one of the thread's let go (`let_go`) of that size, zeroed, or a new one. A
+    /// wave's `Fresh` lives a wave: a region made and freed for each wave's table cost more than its rows (data
+    /// layer, 50 files: 98 samples of `grow`, nearly all the region's making, `madvise` and its freeing).
+    fn table_of(cap: usize) -> Vector<u64> {
+        let kept = SEEN_TABLES.with(|t| {
+            let mut t = t.borrow_mut();
+            let i = t.iter().position(|v| v.len() == cap)?;
+            Some(t.swap_remove(i))
+        });
+        match kept {
+            Some(mut v) => {
+                v.as_mut_slice().fill(0);
+                v
+            }
+            None => rerail_blocks::vector![0u64; cap],
+        }
+    }
+    /// `table` kept for the thread's next `table_of` of its size, up to `SEEN_KEPT` tables of at most
+    /// `SEEN_KEPT_MAX` entries; else freed.
+    fn let_go(table: Vector<u64>) {
+        if table.is_empty() || table.len() > SEEN_KEPT_MAX {
+            return;
+        }
+        SEEN_TABLES.with(|t| {
+            if let Ok(mut t) = t.try_borrow_mut()
+                && t.len() < SEEN_KEPT
+            {
+                t.push(table);
+            }
+        });
     }
     /// The entry `find_or_add` reads first for hash `h`, asked of memory (`keys::prefetch`).
     #[inline(always)]
@@ -11230,6 +11276,15 @@ pub fn owner_col(rel: &InRel, c: usize) -> usize {
 /// (`Source::has_walk`).
 pub fn device_walked(rel: &InRel, cols: &[usize]) -> bool {
     rel.ndead == 0 && matches!(cols.iter().map(|&c| owner_col(rel, c)).collect::<Vec<_>>()[..], [0] | [1] | [0, 1] | [1, 0])
+}
+
+/// Whether reading `rel` in place for a stage keyed by `cols` would make rows no read has made: a whole view whose
+/// source is made on lookup (`Source::made_on_lookup`) and not made yet (`in_block` answers none), which
+/// `device_placed` makes whole (`in_block_whole`). A walked axis is read off the tape (`device_read`), making nothing.
+pub fn made_whole_by(rel: &InRel, cols: &[usize]) -> bool {
+    let Some(view) = rel.view.as_ref() else { return false };
+    let axis = device_walked(rel, cols) && view.src.has_walk().is_some();
+    !axis && view.whole() && rel.ndead == 0 && view.src.made_on_lookup() && view.src.in_block().is_none()
 }
 
 /// Where the device reads `rel` for a stage keyed by its columns `cols`, one that checks keys (`keyed`: a join, a

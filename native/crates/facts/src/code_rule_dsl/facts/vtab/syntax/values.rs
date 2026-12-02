@@ -984,10 +984,32 @@ impl Layered {
         dv
     }
 
+    /// A view's rows on the host, as `view_over` reads them on the device: the batch's and its values', numbered as
+    /// this source numbers them, through their directory (`views_over`) at the host's addresses. A view of a batch
+    /// with values admitted was read a value a call by a join class (data layer, 50 files: `node`, `child`, `field`
+    /// and `docof` of 58,000 to 87,000 rows, "host view none"), where the batch's alone is read in place.
+    fn host_over(&self) -> Option<crate::code_rule_dsl::facts::vtab::HostView> {
+        let base = self.base.host_view()?;
+        let viewed = self.base.as_any()?.downcast_ref::<super::Viewed>()?;
+        let view = super::device_chunk::device_view(viewed.view)?;
+        let dir = self.values.dir(&viewed.batch)?;
+        // Each value's batch's entries hold what the view's read reads (`doc`'s atoms), as the chunk's do.
+        if !dir.batches.iter().all(|b| super::tape_rows::entries_hold(view, b)) {
+            return None;
+        }
+        let host = dir.views.host;
+        let loc = (super::device_chunk::VIEW_LOC_LINE..=super::device_chunk::VIEW_LOC_DOCOF).contains(&view) || (super::device_chunk::VIEW_TOK_LINE..=super::device_chunk::VIEW_TOK_DOCOF).contains(&view);
+        if (view == super::device_chunk::VIEW_LINE && !host.lines) || (loc && !host.locs) {
+            return None;
+        }
+        Some(crate::code_rule_dsl::facts::vtab::HostView { dir: host.dir, kind: base.kind, rows: self.len(), keep: dir as Arc<dyn std::any::Any + Send + Sync> })
+    }
+
     /// An axis's rows on the device (a base made on lookup): the device's solve of the batch and of its values', off
     /// their tapes, in one relation, made again when values are admitted after it. Its rows are more than the source
     /// numbers (a value's are made on lookup, `MADE_AT`): a reader that binds it reads every pair.
-    /// `solved_in_block`'s answer where it was made for the values admitted now; nothing made.
+    /// `solved_in_block`'s solve where it is made for the values admitted now, nothing made (`Source::in_block` and
+    /// `in_block_made`, as `Within::in_block` answers its batch's solve only once made).
     fn made_in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         let parts = self.values.parts.load();
         let p = parts.get(self.name.as_str())?;
@@ -1689,8 +1711,10 @@ impl Source for Layered {
         if !self.has_parts() {
             return self.base.in_block();
         }
+        // A made layering's solve where it is made: asking makes none (a class's plan asks of every view it reads,
+        // `setfix::made_whole_by`; the solve is `in_block_whole`'s to make).
         if self.made.is_some() {
-            return self.solved_in_block();
+            return self.made_in_block();
         }
         self.values.whole(&self.name).filter(|w| w.len() == self.len()).and_then(|w| w.in_block())
     }
@@ -1759,6 +1783,9 @@ impl Source for Layered {
         if !self.has_parts() {
             return self.base.in_block_whole();
         }
+        if self.made.is_some() {
+            return self.solved_in_block();
+        }
         self.in_block()
     }
     /// `in_block_whole`'s answer, nothing made: the base's alone; a made layering's, its base axis's solve over every
@@ -1779,6 +1806,22 @@ impl Source for Layered {
             return None;
         }
         self.view_over()
+    }
+    /// Its rows where they lie, as the host reads them: the base's, with no value admitted; else the batch's and its
+    /// values' through their directory (`host_over`). A base made on lookup has none (its rows grow as it is read).
+    fn host_view(&self) -> Option<crate::code_rule_dsl::facts::vtab::HostView> {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        {
+            if !self.has_parts() {
+                return self.base.host_view();
+            }
+            if self.made.is_some() {
+                return None;
+            }
+            return self.host_over();
+        }
+        #[allow(unreachable_code)]
+        None
     }
 }
 
