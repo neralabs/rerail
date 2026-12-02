@@ -2716,7 +2716,7 @@ DEFINE_KERNEL2(tier2, {p}p2w,
                LANE,     uint16_t, lane,   )
 {{
 #if UKL_T1_SHAPE == 2
-    ukl_p2_group(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, c, lane, sh __UKL_ARGS);
+    ukl_p2_group(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, args.phase, c, lane, sh __UKL_ARGS);
 #endif
 }}
 

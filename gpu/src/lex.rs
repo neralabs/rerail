@@ -40,6 +40,8 @@ pub struct Grammar {
     pub lane_inside: u32,
     /// Tier 2's walk's places (`STEP_PLACES`): Part 1's lanes (`<ukl/part1_run.h>`).
     pub places: usize,
+    /// The places a run is walked from at most (`STEP_REACH_MAX`): WALK's slots, each span's rows stored for SUM.
+    pub reach: usize,
 }
 
 impl Grammar {
@@ -168,9 +170,11 @@ impl Lexer {
                 .unwrap();
         };
         match phase {
-            // The old rows, a lane a run, to measure against until they are removed (decision 0726, Part 2b v2's step 6).
+            // The walk (each run's cells but those on frames open at its start), the fix-up (those), the rare tokens.
             0 => {
                 launch(q, "p2w", lex.rchunks, 0);
+                q.barrier();
+                launch(q, "p2w", lex.rchunks, 1);
                 q.barrier();
                 launch(q, "p2", room.div_ceil(sw).max(1), PART2_RARE);
             }
@@ -326,7 +330,7 @@ impl Lexer {
                 // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node); B's area,
                 // Part 1's.
                 let rc = r_chunks(records, o.run, sw);
-                let pool = b_at(chunks, sw, k) + b_words(rc, sw, records) + p1_words(rc, sw, g.places, kept.frames_room(records)) + rec_places_words(rc * sw, o.run);
+                let pool = b_at(chunks, sw, k) + b_words(rc, sw, records) + p1_words(rc, sw, g.places, kept.frames_room(records)) + slot_rows_words(rc * sw, g.reach);
                 // The records' list (and its three words after), or the masks' shape's lane blocks' words.
                 let recs = if o.shape == 2 { (4 * (records + 3)).max(2 * g.slots * n.div_ceil(lb)) } else { 4 * (records + 3) };
                 // The tokens: a word a record, the long tokens' area (`<ukl/token.h>`), the long records' work, the
@@ -763,18 +767,6 @@ impl Lex {
     pub fn p1_frames_head(&self) -> [u32; 2] {
         Lex::part(&self.pool, self.p1_frames_at(), 2).try_into().unwrap()
     }
-    /// Each record's entry (Part 2a's, `<ukl/part1_run.h>`'s `ukl_p1_rec_places`, its runs of `run` records): the
-    /// walk's place before each of the `count` records in its low byte, its step's byte classes (the walk's column)
-    /// in its high byte; past the last, the place alone.
-    pub fn p1_rec_places(&self, count: usize, run: usize) -> Vec<u16> {
-        let sw = crate::device::simd_width() as usize;
-        let at = self.p1_frames_at() + 4 * (2 + P1_FW * self.frames) as u64;
-        let h: Vec<u16> = Lex::part(&self.pool, at, rec_places_words(self.rchunks * sw, run)).iter().flat_map(|x| [*x as u16, (*x >> 16) as u16]).collect();
-        let runp = run.next_multiple_of(2);
-        let mut out: Vec<u16> = (0..count).map(|i| h[i / run * runp + i % run]).collect();
-        out.push(if count == 0 { h[0] } else { h[(count - 1) / run * runp + (count - 1) % run + 1] });
-        out
-    }
     pub fn p1_frames(&self) -> Vec<[u32; P1_FW]> {
         let [room, need] = self.p1_frames_head();
         let w = Lex::part(&self.pool, self.p1_frames_at() + 8, P1_FW * need.min(room) as usize);
@@ -926,11 +918,17 @@ fn p1_words(chunks: usize, sw: usize, places: usize, frames: usize) -> usize {
     P1_W * places * (2 * chunks + 64) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4) + P1_RUNW) + 1 + 2 + P1_FW * frames
 }
 
-/// Part 2a's places' words: each of `spans` runs of `run` records its words (a byte a record), and the next one's for
-/// the place past the last record.
-fn rec_places_words(spans: usize, run: usize) -> usize {
-    (spans + 1) * run.div_ceil(2)
+/// WALK's slots' rows' words (`<ukl/part1_run.h>`'s `UKL_P1_SRW` a span: its places' mask, a row of `P1_RW` words a
+/// slot), which SUM reads; Part 2b's deferred cells (`UKL_P2D_W` words a run) after, in the same words.
+fn slot_rows_words(spans: usize, reach: usize) -> usize {
+    spans * (1 + reach * P1_RW).max(P2D_W)
 }
+
+/// A slot's row's words in WALK (`<ukl/part1_run.h>`'s `UKL_P1_RW`).
+const P1_RW: usize = 5;
+
+/// A run's deferred cells' words in Part 2b (`<ukl/part2_walk.h>`'s `UKL_P2D_W`).
+const P2D_W: usize = 8;
 
 /// A span's own record's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_RUNW`).
 pub const P1_RUNW: usize = 7;
