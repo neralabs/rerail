@@ -1,0 +1,193 @@
+//! The ladder's tests on the CPU's twins: the oracle's own (hand-computed rows), R0 (the programs J3 and J4 checked
+//! against their own oracles, through the ladder's), and each rung's grid.
+
+use super::check::{R0_PROGRAMS, grid_case, laws_against, program_case};
+use super::draw::{Rng, chain};
+use super::spec::parse;
+use crate::contract::Bench;
+use crate::sym::Atoms;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn rows(rs: &[&[i64]]) -> BTreeSet<Vec<i64>> {
+    rs.iter().map(|r| r.to_vec()).collect()
+}
+
+fn db(rels: &[(&str, &[&[i64]])]) -> super::spec::Db {
+    rels.iter().map(|(n, rs)| (n.to_string(), rows(rs))).collect()
+}
+
+/// The oracle by hand: a join, a projection's counts, a filter, a negation, a wildcard and a repeated variable.
+#[test]
+fn the_oracle_joins_counts_filters_and_negates() {
+    let p = parse("q(x, z) :- e(x, y), e(y, z).\np(x) :- e(x, y), !f(y, _), x != 2.\nr(x, x) :- e(x, x).\ns(x, y, 7) :- e(x, y), g(_).\n").unwrap();
+    let e = p.eval(&db(&[("e", &[&[1, 2], &[2, 3], &[1, 3], &[3, 3]]), ("f", &[&[3, 0]]), ("g", &[&[5], &[6]])])).unwrap();
+    assert_eq!(e.rows["q"], rows(&[&[1, 3], &[2, 3], &[3, 3]]));
+    // q(1, 3) twice: through 2 and through 3.
+    assert_eq!(e.counts["q"], [(vec![1, 3], 2), (vec![2, 3], 1), (vec![3, 3], 1)].into_iter().collect::<BTreeMap<_, _>>());
+    // e(1, 2): 2 has no f; e(2, 3): x = 2; e(1, 3), e(3, 3): 3 has.
+    assert_eq!(e.rows["p"], rows(&[&[1]]));
+    assert_eq!(e.counts["p"], [(vec![1], 1)].into_iter().collect::<BTreeMap<_, _>>());
+    assert_eq!(e.rows["r"], rows(&[&[3, 3]]));
+    assert!(!p.counted("r"), "a head that reads every variable is a set head");
+    // `g(_)` binds nothing: s is not counted, though each of g's rows is a derivation.
+    assert_eq!(e.rows["s"], rows(&[&[1, 2, 7], &[2, 3, 7], &[1, 3, 7], &[3, 3, 7]]));
+    assert!(!p.counted("s"));
+}
+
+/// The oracle's levels: a closure's rows by the pass that made them, the ring's, and a witness only from below.
+#[test]
+fn the_oracle_levels_a_closure_and_finds_witnesses_from_below() {
+    let p = parse("q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), e(y, z).\n").unwrap();
+    // x → 1 → 2 → 3 → 1: a ring entered from 0.
+    let input = db(&[("e", &[&[0, 1], &[1, 2], &[2, 3], &[3, 1]])]);
+    let e = p.eval(&input).unwrap();
+    assert!(p.recursive("q") && !p.counted("q"));
+    let l = &e.levels["q"];
+    assert_eq!((l[&vec![0, 1]], l[&vec![0, 2]], l[&vec![0, 3]]), (1, 2, 3));
+    assert_eq!(l[&vec![1, 1]], 3, "1 → 2 → 3 → 1");
+    // With e(0, 1) gone, q(0, 1)'s other derivation reads q(0, 3), of a higher level: no witness from below.
+    let mut after = input.clone();
+    after.get_mut("e").unwrap().remove(&vec![0, 1]);
+    let mut db_after = e.rows.clone();
+    db_after.insert("e".into(), after["e"].clone());
+    assert!(p.witness("q", &[0, 1], 1, &db_after, &e.levels).is_none(), "the ring keeps no support from below");
+    assert!(p.witness("q", &[1, 2], 1, &db_after, &e.levels).is_some(), "e(1, 2) still derives q(1, 2) at level 1");
+    // The ring's rows are gone from the program's rows over the inputs after.
+    let gone = p.eval(&after).unwrap();
+    assert!(gone.rows["q"].iter().all(|r| r[0] != 0), "nothing reaches from 0");
+}
+
+/// The oracle refuses a negation inside its own cycle.
+#[test]
+fn the_oracle_refuses_a_negation_in_a_cycle() {
+    let p = parse("p(x) :- g(x), !q(x, x).\nq(x, x) :- p(x).\n").unwrap();
+    assert!(p.eval(&db(&[("g", &[&[1]])])).unwrap_err().contains("negation"));
+}
+
+/// A program's text is the engine's input and the oracle's: printed and parsed, it is the same program.
+#[test]
+fn a_programs_text_parses_back() {
+    for seed in 0..32 {
+        let p = super::draw::program(&mut Rng::new(seed), super::draw::Features::of(7));
+        assert_eq!(parse(&p.to_string()).unwrap(), p, "{p}");
+    }
+}
+
+/// C14: what the engine cannot run is refused by name, at lowering: a head `_`, a head variable no atom binds, a
+/// comparison of a variable nothing binds.
+#[test]
+fn r0_refusals_are_named() {
+    for text in ["p(_) :- e(x, y).", "p(z) :- e(x, y).", "p(x) :- e(x, y), z < 3."] {
+        let (mut bench, atoms) = bench();
+        let e = super::op(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: lowered"));
+        assert!(e.contains("refused") && e.contains("rule"), "{text}: {e}");
+    }
+}
+
+fn bench() -> (Bench, Atoms) {
+    let mut bench = Bench::new().unwrap();
+    let atoms = Atoms::new(&mut bench.dir);
+    (bench, atoms)
+}
+
+fn r0_over(text: &str) {
+    for seed in 0..4 {
+        let (mut bench, atoms) = bench();
+        program_case(&mut bench, atoms, text, seed).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
+/// R0: J3's rules through the ladder.
+#[test]
+fn r0_j3s_rules_keep_every_invariant() {
+    r0_over(R0_PROGRAMS[0]);
+}
+
+/// R0: J4's negations through the ladder.
+#[test]
+fn r0_j4s_negations_keep_every_invariant() {
+    r0_over(R0_PROGRAMS[1]);
+}
+
+/// `keyed`: a join reached by keys from every seed, or not.
+#[test]
+fn keyed_programs_reach_every_atom_by_a_key() {
+    let keyed = |t: &str| parse(t).unwrap().keyed();
+    assert!(keyed("q(x, z) :- e(x, y), e(y, z)."));
+    assert!(keyed("p(x) :- e(x, 0), f(0, z)."), "a constant is a key");
+    assert!(!keyed("q(3, v) :- g(3), e(_, v)."), "from g(3), e is read whole");
+    assert!(!keyed("p(x) :- e(x, y), f(z, _)."));
+    assert!(keyed("p(x) :- e(x, y), !f(y, _)."), "a negation is no join");
+    assert!(!keyed("p(x) :- e(x, y), !g(4)."), "g(4)'s change flips every derivation");
+    assert!(!keyed("q(y, x) :- f(_, y), e(x, 0), !e(x, x)."), "from e(x, x)'s change, f comes first, unkeyed");
+    assert!(keyed("q(y, x) :- e(x, 0), f(x, y), !e(x, x)."));
+}
+
+/// The checkers catch a wrong engine: a join on the wrong column, a lost filter, a lost negation, a count of one.
+#[test]
+fn the_checkers_catch_a_wrong_engine() {
+    let wrong = [
+        ("q(x, z) :- e(x, y), e(y, z).", "q(x, z) :- e(y, x), e(y, z)."),
+        ("r(x, t) :- e(x, y), f(y, t), t != 3.", "r(x, t) :- e(x, y), f(y, t)."),
+        ("q(x, y) :- e(x, y), !f(y, _).", "q(x, y) :- e(x, y)."),
+        ("p(x) :- e(x, y).", "p(x) :- e(x, x)."),
+    ];
+    for (right, engine) in wrong {
+        let (mut bench, atoms) = bench();
+        let (c, _) = chain(&mut Rng::new(3), 6);
+        let b = laws_against(&mut bench, atoms, &parse(engine).unwrap(), &parse(right).unwrap(), &c, 2).expect_err(engine);
+        assert_eq!(b.id, "C1", "{engine}: {}", b.what);
+    }
+}
+
+/// Rung `rung`'s grid over `seeds` seeds, or `RERAIL_LADDER_SEEDS` (a sweep's, run by hand).
+fn grid(rung: u32, seeds: u64) {
+    let seeds = std::env::var("RERAIL_LADDER_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(seeds);
+    let (mut failed, mut compared) = (Vec::new(), 0);
+    for seed in 0..seeds {
+        let (mut bench, atoms) = bench();
+        match grid_case(&mut bench, atoms, rung, seed) {
+            Ok(c) => compared += u64::from(c),
+            Err(e) => failed.push(e),
+        }
+    }
+    assert!(failed.is_empty(), "{} of {seeds} cases broke:\n\n{}", failed.len(), failed.join("\n\n"));
+    // C8 must have compared work in at least a quarter of the cases, or it says nothing of the rung.
+    assert!(4 * compared >= seeds, "C8 compared {compared} of {seeds} cases");
+}
+
+/// R1's grid: one atom (projection, constants, wildcards, a repeated variable, a constant in the head).
+#[test]
+fn r1_grid() {
+    grid(1, 16);
+}
+
+/// R2's grid: two atoms (a key, two keys, none).
+#[test]
+fn r2_grid() {
+    grid(2, 16);
+}
+
+/// R3's grid: comparisons and fully bound atoms.
+#[test]
+fn r3_grid() {
+    grid(3, 16);
+}
+
+/// R4's grid: bodies of up to four atoms, self-joins.
+#[test]
+fn r4_grid() {
+    grid(4, 16);
+}
+
+/// R5's grid: several rules of one head.
+#[test]
+fn r5_grid() {
+    grid(5, 16);
+}
+
+/// R7's grid: negations.
+#[test]
+fn r7_grid() {
+    grid(7, 16);
+}

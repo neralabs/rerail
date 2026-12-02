@@ -46,6 +46,8 @@ pub mod intern;
 pub mod k0;
 pub mod l1;
 #[cfg(any(test, feature = "test-hooks"))]
+pub mod ladder;
+#[cfg(any(test, feature = "test-hooks"))]
 pub mod laws;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod toys;
