@@ -11793,14 +11793,6 @@ fn run_join_collect(j: &JoinRule, store: &Store, syms: &mut Interner, preset: &[
     run_join_in(j, 0, store, syms, &mut [], preset, Some(out), None)
 }
 
-/// The join's rows for each value of slot `y` in turn, collected: `next` is handed the previous value's rows (empty
-/// the first time) and gives the next value, or `None` to stop. One context for every value (a closure's search of
-/// its edges, node after node), not one per value.
-fn run_join_each(j: &JoinRule, store: &Store, syms: &mut Interner, y: usize, next: &mut dyn FnMut(&mut Vector<i64>) -> Option<i64>) -> Result<u64> {
-    let mut one = |out: &mut Vector<i64>, v: &mut [i64]| next(out).map(|x| v[0] = x).is_some();
-    run_join_each_row(j, store, syms, &[y], &mut one)
-}
-
 /// The join's rows for each binding of slots `ys` in turn, collected: `next` is handed the previous binding's rows
 /// (empty the first time) and writes the next binding's values, one per slot of `ys`, or returns false to stop. One
 /// context for every binding (a keyed closure's steps, row after row: decision 0570).
@@ -11808,6 +11800,102 @@ fn run_join_each_row(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usi
     let mut out = rerail_blocks::vector::Vector::new();
     walk_entry("each binding");
     run_join_in_each(j, 0, store, syms, &mut [], &[], Some(&mut out), None, Some((ys, next)), None)
+}
+
+/// The join's rows for each of `n` bindings of slots `ys` (their values `vals`, a row of `ys.len()` each), into
+/// `rows` (`j.out.len()` values a row) by binding: binding `b`'s rows are `spans[b]`, a range of row numbers. Where
+/// the rule's class runs, it runs them all at once (`class_site::Drive::Batch`: a chunk of many bindings' rows
+/// through each part), its rows taken apart by the binding values each carries; else a binding at a time, as
+/// `run_join_each_row`. Bindings with the same values have the same rows. A closure's adjacency and a keyed closure's
+/// steps each have every binding of a round at hand.
+fn run_join_batch(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize], vals: &[i64], rows: &mut Vector<i64>, spans: &mut Vec<(u32, u32)>) -> Result<u64> {
+    let ny = ys.len();
+    let n = if ny == 0 { 0 } else { vals.len() / ny };
+    let w = j.out.len();
+    rows.clear();
+    spans.clear();
+    let empty = n == 0 || reads_empty_input(j) || j.steps.iter().any(|step| match step {
+        Step::Atom { src, neg: false, .. } => match src {
+            Src::Delta(r) => store.rels[*r].lo == store.rels[*r].hi,
+            Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].n == 0,
+            Src::In(..) => false,
+        },
+        _ => false,
+    });
+    if empty {
+        spans.resize(n, (0, 0));
+        return Ok(0);
+    }
+    let plan = (ny > 0 && class_site::mode() == class_site::Mode::On && class_site::takes(None))
+        .then(|| j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| class_site::fits(p, true, false, false)))
+        .flatten();
+    let screen = plan.map(|_| class_site::screen_of(j, store, true)).filter(|s| s.1);
+    let (Some(plan), Some((screen, _))) = (plan, screen) else {
+        // A binding at a time (the walk's, or a class's where its plan is checked or not taken).
+        let mut i = 0usize;
+        let got = run_join_each_row(j, store, syms, ys, &mut |out: &mut Vector<i64>, v: &mut [i64]| {
+            if i > 0 {
+                let at = (rows.len() / w.max(1)) as u32;
+                rows.extend_from_slice(out);
+                spans.push((at, (rows.len() / w.max(1)) as u32));
+            }
+            if i == n {
+                return false;
+            }
+            v.copy_from_slice(&vals[i * ny..(i + 1) * ny]);
+            i += 1;
+            true
+        })?;
+        return Ok(got);
+    };
+    // The class's rows, each with its binding's values after the head's (`Drive::Batch`).
+    let mut made: Vector<i64> = Vector::new();
+    walk_entry("batch");
+    let (c0, runs0) = (thread_cpu(), j.class_runs.get());
+    let got = class_site::run(plan, class_site::Args { j, head: 0, store, fresh: &mut [], preset: &[], collect: Some(&mut made), paired: None, syms, screen: screen.as_ref() }, None, None, class_site::Drive::Batch(ys, vals, n as u64));
+    let by = usize::from(j.class_runs.get() != runs0);
+    run_counts().join_ns[by].fetch_add(((thread_cpu() - c0) * 1e9) as u64, std::sync::atomic::Ordering::Relaxed);
+    let got = got?;
+    // Each binding's number by its values (the first of equal ones), then its rows counted and placed in binding
+    // order, each in the order made.
+    use std::hash::BuildHasher as _;
+    let hasher = foldhash::fast::FixedState::with_seed(0);
+    let key = |b: u32| &vals[b as usize * ny..(b as usize + 1) * ny];
+    let mut by_vals: hashbrown::HashTable<u32> = hashbrown::HashTable::with_capacity(n);
+    let mut first_of: Vec<u32> = Vec::with_capacity(n);
+    for b in 0..n as u32 {
+        let h = hasher.hash_one(key(b));
+        let f = match by_vals.find(h, |&x| key(x) == key(b)) {
+            Some(&x) => x,
+            None => {
+                by_vals.insert_unique(h, b, |&x| hasher.hash_one(key(x)));
+                b
+            }
+        };
+        first_of.push(f);
+    }
+    let rw = w + ny;
+    let nrows = made.len() / rw.max(1);
+    let mut of: Vec<u32> = Vec::with_capacity(nrows);
+    let mut count = vec![0u32; n + 1];
+    for r in made.chunks_exact(rw) {
+        let tail = &r[w..];
+        let b = *by_vals.find(hasher.hash_one(tail), |&x| key(x) == tail).expect("a batch's row carries a binding's values");
+        of.push(b);
+        count[b as usize + 1] += 1;
+    }
+    for b in 0..n {
+        count[b + 1] += count[b];
+    }
+    rows.resize(nrows * w, 0);
+    let mut put = count.clone();
+    for (r, &b) in made.chunks_exact(rw).zip(&of) {
+        let at = put[b as usize] as usize;
+        rows[at * w..(at + 1) * w].copy_from_slice(&r[..w]);
+        put[b as usize] += 1;
+    }
+    spans.extend(first_of.iter().map(|&f| (count[f as usize], count[f as usize + 1])));
+    Ok(got)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -12097,7 +12185,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     let mode = class_site::mode();
     let each_ys: Option<&[usize]> = each.as_ref().map(|e| e.0);
     let fits = |p: &class_site::Plan| !(each.is_some() && paired.is_some()) && class_site::fits(p, collect.is_some(), paired.is_some(), each.is_none() && limit.is_none());
-    let plan = if mode != class_site::Mode::Off && class_site::takes(limit.as_ref()) { j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| fits(p)) } else { None };
+    let plan = if mode != class_site::Mode::Off && class_site::takes(limit.as_ref()) {
+        j.class.get_or_init(|| {
+            let _plan = crate::code_rule_dsl::logic::profile::span(|| "class: plan".to_owned());
+            class_site::plan(j)
+        }).as_ref().ok().filter(|p| fits(p))
+    } else {
+        None
+    };
     // The walk's screen (decision 0488), chosen as the walk chooses it, for a rule with a class: the class takes one
     // that selects its first step's rows (`class_site::screen_of`).
     let (screen, screen_fits) = match plan {
@@ -12106,6 +12201,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     };
     if let Some(plan) = plan.filter(|_| screen_fits) {
         if mode == class_site::Mode::On {
+            if crate::code_rule_dsl::prof::on() {
+                crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: by head: class @ {}", store.rels.get(head).map_or("-", |r| r.table.as_str())), 1);
+            }
             let drive = match each {
                 Some((ys, next)) => class_site::Drive::Each(ys, next),
                 None => class_site::Drive::Once,
@@ -12124,6 +12222,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             check = Some(Box::new(class_site::Check { class: Some(class), walked: Vec::new(), each: None, class_ns: ((t1 - t0) * 1e9) as u64, walk_t0: t1 }));
         }
     } else if mode != class_site::Mode::Off && (crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on()) {
+        // Profiled alone (a walk with classes off has none): why it walks, counted.
+        let _why = crate::code_rule_dsl::logic::profile::span(|| "class: why a rule walks (profiled)".to_owned());
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
             Ok(_) if !screen_fits => "a screen asked a binding at a time",
@@ -12150,6 +12250,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // Profiled, on or checked: why a shape walks, and the steps of one with no class.
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: by head: walk @ {}: {why}", store.rels.get(head).map_or("-", |r| r.table.as_str())), 1);
             // Its steps, with the tail (`tail`: from where the body binds no slot the head reads) marked `|`.
             let tail = tail(j);
             let steps: Vec<String> = j.steps.iter().enumerate().map(|(i, s)| if i == tail { format!("| {}", shape_token(s)) } else { shape_token(s) }).collect();

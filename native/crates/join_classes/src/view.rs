@@ -36,6 +36,24 @@ pub trait ViewRead {
     ///
     /// As `each`'s.
     unsafe fn exists(&self, kv: &[i64; 8]) -> bool;
+    /// The rows of a chunk's `nd` keys at once: `kvs` their values, key column by key column (`CHUNK` a column, in the
+    /// record's order), each row given to `f` with its key's place, the keys in order, while `f` returns true for that
+    /// key. By default `each` a key; a reader that probes a chunk of keys at once (setfix's, a call a chunk) reads
+    /// them in one probe.
+    ///
+    /// # Safety
+    ///
+    /// As `each`'s.
+    unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
+        for d in 0..nd {
+            let mut kv = [0i64; 8];
+            for (q, x) in kv[..nk].iter_mut().enumerate() {
+                *x = kvs[q * CHUNK + d];
+            }
+            // SAFETY: as this call's.
+            unsafe { self.each(&kv, |r| f(d, r)) };
+        }
+    }
 }
 
 /// No view: a site that reads none (`Program`, a relation in its block).
@@ -171,28 +189,39 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
         let mut of = [0u16; CHUNK];
         let nd = self.distinct.borrow_mut().of(&mut kvs, nk, n, &mut of);
         let width = self.width();
-        let mut from = [0u32; CHUNK + 1];
-        for (d, f) in from[..nd].iter_mut().enumerate() {
-            *f = (table.len() / width) as u32;
+        for d in 0..nd {
             let mut kv = [0i64; 8];
             for (q, x) in kv[..nk].iter_mut().enumerate() {
                 *x = kvs[q * CHUNK + d];
             }
             self.lookups.key(&kv[..nk]);
-            // SAFETY: the reader's view is live (`new`); its rows are those it gave.
-            unsafe {
-                self.reader.each(&kv, |row| {
-                    for &col in &self.cols {
-                        table.push(self.reader.get(row, col));
-                    }
-                    if self.cols.is_empty() {
-                        table.push(0);
-                    }
-                    !first
-                });
-            }
         }
-        from[nd] = (table.len() / width) as u32;
+        // The distinct keys' rows in one read (`each_keys`), key by key in order: key `d`'s rows of `table` from
+        // `from[d]`.
+        let mut from = [0u32; CHUNK + 1];
+        let mut upto = 0usize;
+        from[0] = (table.len() / width) as u32;
+        // SAFETY: the reader's view is live (`new`); its rows are those it gave.
+        unsafe {
+            self.reader.each_keys(&kvs, nk, nd, |d, row| {
+                debug_assert!(d >= upto, "a reader's keys' rows in the keys' order");
+                while upto < d {
+                    upto += 1;
+                    from[upto] = (table.len() / width) as u32;
+                }
+                for &col in &self.cols {
+                    table.push(self.reader.get(row, col));
+                }
+                if self.cols.is_empty() {
+                    table.push(0);
+                }
+                !first
+            });
+        }
+        while upto < nd {
+            upto += 1;
+            from[upto] = (table.len() / width) as u32;
+        }
         let before = pairs.len();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
             pairs.extend((from[d as usize]..from[d as usize + 1]).map(|t| (r, t)));
@@ -355,6 +384,8 @@ pub struct NodeText;
 pub enum NodeBytes<'a> {
     Lent(&'a [u8]),
     Made(Vec<u8>),
+    /// A value the source gives as it is, no text (a node's path word): the slot's value.
+    Value(i64),
 }
 
 pub struct NodeTextSetup<'a> {
@@ -371,12 +402,31 @@ pub struct NodeTextSetup<'a> {
     or_none: bool,
     /// Each node's value once found (none: no row).
     by_node: core::cell::RefCell<std::collections::HashMap<i64, Option<i64>>>,
+    /// The site's read ahead of a chunk's nodes not yet found (`ahead`), and its buffer.
+    ahead: Option<Box<dyn Fn(&[i64]) + 'a>>,
+    nodes: core::cell::RefCell<Vec<i64>>,
+    /// Each node read through `read` every time, no value kept (`unmemoized`): a source that keeps its own.
+    unmemoized: bool,
 }
 
 impl<'a> NodeTextSetup<'a> {
     /// A node's text of slot `from` into `to`, read by the site's `read`, its values in `book`.
     pub fn reading(read: Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>, from: usize, to: usize, book: Texts) -> Self {
-        NodeTextSetup { read, from, node: None, to, book, found: None, or_none: false, by_node: Default::default() }
+        NodeTextSetup { read, from, node: None, to, book, found: None, or_none: false, by_node: Default::default(), ahead: None, nodes: Default::default(), unmemoized: false }
+    }
+
+    /// Each node read through its reader every time, none kept here: a source that keeps its values itself (a node's
+    /// path, `node_path`'s words), where a table of them a run was two lookups and an insert a row more than the walk's.
+    pub fn unmemoized(mut self) -> Self {
+        self.unmemoized = true;
+        self
+    }
+
+    /// Its chunk's nodes not yet found handed to `f` first, at once (two or more): a source that reads them together
+    /// (a node's path, its granules made at once).
+    pub fn ahead(mut self, f: Box<dyn Fn(&[i64]) + 'a>) -> Self {
+        self.ahead = Some(f);
+        self
     }
 
     /// Its node constant `node`, not a slot's.
@@ -419,16 +469,24 @@ impl<'a> NodeTextSetup<'a> {
 
     /// Its node's value: none where the source holds no text of it.
     fn value(&self, node: i64) -> Option<i64> {
+        if self.unmemoized {
+            return self.read_value(node);
+        }
         if let Some(&v) = self.by_node.borrow().get(&node) {
             return v;
         }
-        let v = match (self.read)(node) {
-            Some(NodeBytes::Lent(b)) => self.of_bytes(b, true),
-            Some(NodeBytes::Made(b)) => self.of_bytes(&b, false),
-            None => None,
-        };
+        let v = self.read_value(node);
         self.by_node.borrow_mut().insert(node, v);
         v
+    }
+
+    fn read_value(&self, node: i64) -> Option<i64> {
+        match (self.read)(node) {
+            Some(NodeBytes::Lent(b)) => self.of_bytes(b, true),
+            Some(NodeBytes::Made(b)) => self.of_bytes(&b, false),
+            Some(NodeBytes::Value(v)) => Some(v),
+            None => None,
+        }
     }
 }
 
@@ -438,6 +496,19 @@ impl<const S: usize> Step<S> for NodeText {
     fn run(s: &NodeTextSetup<'_>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
+        if let (Some(ahead), None) = (&s.ahead, s.node) {
+            let mut nodes = s.nodes.borrow_mut();
+            nodes.clear();
+            if s.unmemoized {
+                nodes.extend(at[..n].iter().map(|&r| c.cols[s.from][r as usize]));
+            } else {
+                let by_node = s.by_node.borrow();
+                nodes.extend(at[..n].iter().map(|&r| c.cols[s.from][r as usize]).filter(|n| !by_node.contains_key(n)));
+            }
+            if nodes.len() >= 2 {
+                ahead(&nodes);
+            }
+        }
         for &r in &at[..n] {
             let r = r as usize;
             match s.value(s.node.unwrap_or(c.cols[s.from][r])) {
@@ -527,40 +598,103 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
         let np = 1 + s.probes.len();
         let mut found = [0u64; WORDS];
         let mut counts = vec![0u64; nd * np];
-        for d in 0..nd {
-            let mut kv = [0i64; 8];
-            for (q, x) in kv[..s.keys.len()].iter_mut().enumerate() {
-                *x = kvs[q * CHUNK + d];
-            }
-            let tally = &mut counts[d * np..(d + 1) * np];
-            let mut any = false;
-            // SAFETY: the readers' relations are live (`new`); `row` is one the first atom's gave.
+        let nk = s.keys.len();
+        // Every distinct key's rows of the first atom, in one read (`each_keys`, a chunk's keys in one probe), each
+        // key's from `from[d]`. Asked a key at a time and its probes a row at a time, a witness was a probe a call:
+        // `rf_in_loop`'s 466,570 rows each a node read and a kind test of their own (0.29 s, the walk's 0.21).
+        let mut cands: Vec<u32> = Vec::new();
+        let mut from = vec![0u32; nd + 1];
+        {
+            let mut upto = 0usize;
+            // SAFETY: the readers' relations are live (`new`).
             unsafe {
-                s.lookups[0].add(1, 0, 0);
-                s.lookups[0].key(&kv[..s.keys.len()]);
-                s.main.each(&kv, |row| {
-                    tally[0] += 1;
-                    s.lookups[0].found.set(s.lookups[0].found.get() + 1);
-                    let all = s.probes.iter().zip(tally[1..].iter_mut()).zip(&s.lookups[1..]).all(|(((p, keys, anti), t), l)| {
-                        let mut pk = [0i64; 8];
-                        for (x, k) in pk.iter_mut().zip(keys) {
-                            *x = match *k {
-                                WKey::Slot(q) => slot(d, q),
-                                WKey::Col(col) => s.main.get(row, col),
-                                WKey::Const(v) => v,
-                            };
-                        }
-                        l.key(&pk[..keys.len()]);
-                        let held = p.exists(&pk) != *anti;
-                        l.add(1, 0, u64::from(held));
-                        *t += u64::from(held);
-                        held
-                    });
-                    any |= all;
-                    !all
+                s.main.each_keys(&kvs, nk, nd, |d, row| {
+                    while upto < d {
+                        upto += 1;
+                        from[upto] = cands.len() as u32;
+                    }
+                    cands.push(row);
+                    true
                 });
             }
-            found[d / 64] |= u64::from(any) << (d % 64);
+            while upto < nd {
+                upto += 1;
+                from[upto] = cands.len() as u32;
+            }
+        }
+        for d in 0..nd {
+            s.lookups[0].add(1, 0, 0);
+            let mut kv = [0i64; 8];
+            for (q, x) in kv[..nk].iter_mut().enumerate() {
+                *x = kvs[q * CHUNK + d];
+            }
+            s.lookups[0].key(&kv[..nk]);
+        }
+        // In rounds: each key not yet witnessed offers its next row, and each probe is asked for the round's rows at
+        // once (in order, a row that failed one asked no further), as the row-at-a-time walk of them: a key's rows
+        // past its first witness tried by none, and each probe's count its rows that held of those asked.
+        let mut next_at: Vec<u32> = from[..nd].to_vec();
+        let mut round: Vec<(u32, u32)> = Vec::with_capacity(nd);
+        let mut pks = vec![0i64; 8 * CHUNK];
+        let mut hit = vec![false; nd];
+        loop {
+            round.clear();
+            for d in 0..nd {
+                if found[d / 64] >> (d % 64) & 1 == 0 && next_at[d] < from[d + 1] {
+                    round.push((d as u32, cands[next_at[d] as usize]));
+                    next_at[d] += 1;
+                    counts[d * np] += 1;
+                }
+            }
+            if round.is_empty() {
+                break;
+            }
+            s.lookups[0].found.set(s.lookups[0].found.get() + round.len() as u64);
+            for (k, ((p, keys, anti), l)) in s.probes.iter().zip(&s.lookups[1..]).enumerate() {
+                let m = round.len();
+                let pk_n = keys.len();
+                for (i, &(d, row)) in round.iter().enumerate() {
+                    for (q, key) in keys.iter().enumerate() {
+                        pks[q * CHUNK + i] = match *key {
+                            WKey::Slot(x) => slot(d as usize, x),
+                            // SAFETY: the readers' relations are live (`new`); `row` is one the first atom's gave.
+                            WKey::Col(col) => unsafe { s.main.get(row, col) },
+                            WKey::Const(v) => v,
+                        };
+                    }
+                    if l.keys.borrow().is_some() {
+                        l.key(&(0..pk_n).map(|q| pks[q * CHUNK + i]).collect::<Vec<_>>());
+                    }
+                }
+                hit[..m].fill(false);
+                // SAFETY: as above.
+                unsafe {
+                    p.each_keys(&pks, pk_n, m, |i, _| {
+                        hit[i] = true;
+                        false
+                    });
+                }
+                let mut held_n = 0u64;
+                let mut kept = 0;
+                for i in 0..m {
+                    let held = hit[i] != *anti;
+                    if held {
+                        let (d, _) = round[i];
+                        counts[d as usize * np + 1 + k] += 1;
+                        round[kept] = round[i];
+                        kept += 1;
+                        held_n += 1;
+                    }
+                }
+                l.add(m as u64, 0, held_n);
+                round.truncate(kept);
+                if round.is_empty() {
+                    break;
+                }
+            }
+            for &(d, _) in &round {
+                found[d as usize / 64] |= 1u64 << (d % 64);
+            }
         }
         let mut passed = s.passed.borrow_mut();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
