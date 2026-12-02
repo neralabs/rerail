@@ -918,6 +918,60 @@ describe("Rerail tool results waiting for their edit's check", () => {
     }
   }, 30_000);
 
+  // A call whose result never came is checked at the stop. That check outlasts the stop and ends while the next edit's
+  // result waits for its own check: the result answers with both steers, and only its own edit's keeps the edit's lead.
+  it("leads late an earlier edit's steer that ends while a later edit's result waits, and keeps that result's own steer", async () => {
+    const { runtime, root, session, check, settles, turnEnd } = await hookSession();
+    const write = (id: string, file: string) => ({ eventId: `call-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: "Write", input: { file_path: join(root, file), content: BAD } });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await runtime.ingest({ kind: "call", ...write("t1", "a.ts") });
+      await writeFile(join(root, "a.ts"), BAD);
+      const ending = turnEnd("stop");
+      await vi.waitFor(() => expect(settles).toContain(undefined), { timeout: 10_000 });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await ending).toEqual([]);
+
+      await runtime.ingest({ kind: "call", ...write("t2", "b.ts") });
+      await writeFile(join(root, "b.ts"), BAD);
+      const answering = runtime.ingest({ kind: "result", eventId: "result-t2", sessionId: session.sessionId, toolCallId: "t2", toolName: "Write", output: "ok" });
+      await vi.waitFor(() => expect(settles).toContain("steering"), { timeout: 10_000 });
+      check.resolve();
+      expect((await answering).map(delivery => delivery.content)).toEqual([LATE, renderSteer([finding("b.ts")])]);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
+  // A check that outlasts its turn's stop can end while the next turn's stop waits: that stop waits for its own turn's
+  // edits, and the steer it carries of the earlier one is led late.
+  it("leads late the steer of an edit's check that outlasts its turn's stop and ends while the next turn's stop waits", async () => {
+    const { runtime, check, checking, settles, edit, turnEnd } = await hookSession();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { answering } = await edit("t1", BAD);
+      await checking.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answering).toEqual([]);
+      const first = turnEnd("stop-1");
+      await vi.waitFor(() => expect(settles).toContain(undefined), { timeout: 10_000 });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await first).toEqual([]);
+      expect(await runtime.ingest({ kind: "user-prompt", eventId: "next", sessionId: "hook-check", text: "next" })).toEqual([]);
+
+      const second = turnEnd("stop-2");
+      await vi.waitFor(() => expect(settles.filter(only => only === undefined)).toHaveLength(2), { timeout: 10_000 });
+      check.resolve();
+      expect((await second).map(delivery => delivery.content)).toEqual([LATE]);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
   // An idle close opens the session again from its ledger, which holds neither a steer still to deliver nor a check
   // still running; the agent may only have gone quiet behind a permission prompt or a long tool.
   it("keeps a quiet session open while an edit's check runs or its steer waits for the next event, so the steer still reaches the agent", async () => {

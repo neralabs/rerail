@@ -930,7 +930,7 @@ interface RuntimeSessionState {
   overdueEditChecks: OverdueEditChecks;
   /**
    * The boundaries of this session waiting for its edit checks right now: a generated-edit steer that arrives while
-   * one waits rides that boundary's answer, and one that arrives while none does is held for the yield digest.
+   * one waits for its edit rides that boundary's answer, and any other is held for the yield digest (`#boundaryPassed`).
    */
   editCheckWaits: number;
   /**
@@ -938,6 +938,11 @@ interface RuntimeSessionState {
    * steer belongs to a step the agent has left, so only a yield carries it as it comes; any other boundary holds it.
    */
   yieldWaits: number;
+  /**
+   * The code-rule revision as the session's last yield stopped waiting: that yield waited for the checks of every edit
+   * up to it, so a steer of one of them that comes later reaches a later turn (`#boundaryPassed`).
+   */
+  yieldRevision: number;
   /** Generated-edit findings no boundary waited for, in the order they arrived, until the session's next yield. */
   missedFindings: MissedFinding[];
   owed: OwedState;
@@ -1905,7 +1910,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       await wait();
     } finally {
       state.editCheckWaits -= 1;
-      if (yields) state.yieldWaits -= 1;
+      if (yields) {
+        state.yieldWaits -= 1;
+        state.yieldRevision = state.codeRuleRevision;
+      }
     }
   }
 
@@ -3025,6 +3033,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       overdueEditChecks: {},
       editCheckWaits: 0,
       yieldWaits: 0,
+      yieldRevision: 0,
       missedFindings: [],
       owed: restoredOwed(ledger.entries),
       keepsOwed: false,
@@ -3747,7 +3756,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * every coding agent, and is kept so while it waits (`asLateSteer`, which changes only an edit's or a re-check's lead).
    */
   #leadLateOncePassed(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): void {
-    if (metadata?.generatedEdit === undefined || !this.#boundaryPassed(state)) return;
+    if (metadata?.generatedEdit === undefined || !this.#boundaryPassed(state, pending, metadata)) return;
     pending.delivery = { ...pending.delivery, content: asLateSteer(pending.delivery.content) };
   }
 
@@ -3796,10 +3805,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Whether the boundary that waited for this edit has already answered, so a steer now would reach the agent at some
-   * later step: none waits, or the one that does skipped its wait behind an overdue `steering` wait (`waitsBehind`).
+   * later step: a tool result waits for its own edit only, a yield for the edits since the last one (`yieldRevision`);
+   * otherwise none waits, or the one that does skipped its wait behind an overdue `steering` wait (`waitsBehind`).
    */
-  #boundaryPassed(state: RuntimeSessionState): boolean {
-    return state.editCheckWaits === 0 || (state.overdueEditChecks.steering !== undefined && state.yieldWaits === 0);
+  #boundaryPassed(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): boolean {
+    if (state.resultWindow !== undefined) return this.#ownResultWindow(state, metadata) === undefined;
+    if (state.yieldWaits > 0) return pending.revision <= state.yieldRevision;
+    return state.editCheckWaits === 0 || state.overdueEditChecks.steering !== undefined;
   }
 
   /**
@@ -3808,7 +3820,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   #holdForDigest(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): boolean {
     const findings = metadata?.generatedEdit;
-    if (findings === undefined || !this.#boundaryPassed(state) || !missedSteerDigestEnabled()) return false;
+    if (findings === undefined || !this.#boundaryPassed(state, pending, metadata) || !missedSteerDigestEnabled()) return false;
     this.#holdFindings(state, pending, findings);
     return true;
   }
