@@ -169,7 +169,8 @@ const PATTERN_RULES: readonly PatternRule[] = [
  * A key ending in a secret-like term, its separator (with the key's closing quote, plain or escaped as `\"`) and its
  * value: double-quoted, in escaped double quotes, single-quoted or bare up to white space or punctuation that ends a
  * value. Escaped quotes are how JSON text holds a quoted value (`{"command":"PGPASSWORD=\"...\" psql"}`), as a tool
- * call's input kept as text and a JSON file read as text do; a bare value stops before one, and the text stays JSON.
+ * call's input kept as text and a JSON file read as text do; a bare value stops before one and takes an escaped
+ * backslash (`\\`) whole, so the text stays JSON.
  * The escaped branch reads its value in one pass: its look-ahead takes the run of value characters (up to 512),
  * a search never gives back characters a look-ahead took, and `\4` reads that run again. Only the whole run can be
  * followed by `\"`, since a shorter one is followed by another value character, so the branch matches what
@@ -178,7 +179,7 @@ const PATTERN_RULES: readonly PatternRule[] = [
 const KEYED = new RegExp(
   `(?<![A-Za-z0-9_-])([A-Za-z0-9_-]{0,64}?(?:${KEY_TERMS})(?:[_-]?key)?)`
     + `((?:\\\\?["'])?[ \\t]{0,8}(?:=>|:=|=|:)[ \\t]{0,8})`
-    + `(?:"([^"\\\\\\r\\n]{1,512})"|\\\\"(?=([^"\\\\\\r\\n]{1,512}))\\4\\\\"|'([^'\\\\\\r\\n]{1,512})'|((?:[^\\s"'\`,;)\\]}\\\\]|\\\\(?!")){1,512}))`,
+    + `(?:"([^"\\\\\\r\\n]{1,512})"|\\\\"(?=([^"\\\\\\r\\n]{1,512}))\\4\\\\"|'([^'\\\\\\r\\n]{1,512})'|((?:[^\\s"'\`,;)\\]}\\\\]|\\\\\\\\|\\\\(?!["\\\\])){1,512}))`,
   "gi",
 );
 

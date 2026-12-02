@@ -342,6 +342,9 @@ describe("scrubSecrets", () => {
   it("ends a bare value before an escaped quote, so JSON text still parses, and keeps any other backslash in it", () => {
     const text = JSON.stringify({ command: 'echo "TOKEN=Zk9xQ2mP7vLw8s"' });
     expect(JSON.parse(scrubSecrets(text))).toEqual({ command: 'echo "TOKEN=[redacted:token]"' });
+    // A value ending in a backslash is followed by `\\"` in JSON text: both backslashes are the value's.
+    const backslash = JSON.stringify({ command: "TOKEN=Zk9xQ2mP7vLw8s\\" });
+    expect(JSON.parse(scrubSecrets(backslash))).toEqual({ command: "TOKEN=[redacted:token]" });
     expect(scrubSecrets("DB_PASSWORD=Zk9x\\Q2mP7vLw8s")).toBe("DB_PASSWORD=[redacted:password]");
   });
 
