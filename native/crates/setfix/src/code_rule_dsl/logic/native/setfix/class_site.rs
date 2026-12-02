@@ -2533,7 +2533,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // A view's scan first, under a budget or for each value: the rows its scan gives, read a window at a time, those
     // a cut left where the run goes on from one (decision 0206).
     let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
-    let windowed = budget != u64::MAX || !ys.is_empty();
+    // Windowed where it has a budget, runs for each value, or reads the rows a cut left (a checked class run aside
+    // from a cut walk's rerun, whose budget is unspent: read whole, it made every row of the scan again).
+    let windowed = budget != u64::MAX || !ys.is_empty() || view_only.is_some();
     let mut view_rows: Vec<u32> = Vec::new();
     let mut vals = vec![0i64; ys.len()];
     let mut ends = Vec::new();
