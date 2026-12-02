@@ -2640,10 +2640,12 @@ fn a_solved_axis_by_its_outer_node_is_the_scans_rows_of_it() {
     }
 }
 
-/// The join classes plan (and, where its shape fits, run) a rule over a kind-set axis or containment probed by a few
-/// keys without the batch's solve: no planner expected many lookups, so a lookup each is the read, and neither the class's plan (which asks how
-/// the device would read each atom: `device_readable`, `device_viewed`) nor its run makes the solve or chooses it
-/// (`complete_rows`). Its rows are the axis's lookups, by the node, by the outer node, and by both.
+/// The join classes plan and run a rule over a kind-set axis or containment probed by a few keys without the batch's
+/// solve: no planner expected many lookups, so a lookup each is the read, as the walk reads it, and neither the class's
+/// plan (which asks how the device would read each atom: `device_readable`, `device_viewed`) nor its run makes the
+/// solve or chooses it (`complete_rows`). Its rows are the axis's lookups, by the node, by the outer node, and by both.
+/// The contract of a class probe of an axis: it never solves the whole axis where the walk would read it a node at a
+/// time.
 #[test]
 fn a_class_over_an_axis_probed_by_few_keys_makes_no_solve() {
     use crate::code_rule_dsl::facts::core::kind_atom;
@@ -2709,8 +2711,10 @@ fn a_class_over_an_axis_probed_by_few_keys_makes_no_solve() {
             let rule = format!("{}\npos {h} v0 v1\nhead v0 v1", read.replace("{q}", &q));
             setfix::open(&db, &format!("name axis_class\nrel h0 ii empty\nseed 0 {}", hex(&rule))).unwrap();
             setfix::run(&db, "axis_class", 0).unwrap();
-            // Its class is planned at its first run whether or not its shape then runs by it (`j.class`).
+            // Its class is planned at its first run, and its shape (a scan of the keys, a probe of the axis) runs by
+            // it: the probe is the class's, which reads the axis as the walk does, a lookup a key.
             let by_class = setfix::class_runs(&db, "axis_class").unwrap().iter().sum::<u64>();
+            assert!(by_class > 0, "{name} by {by}: the rule ran by its class");
             setfix::close(&db, "axis_class").unwrap();
             let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
             rows.sort_unstable();

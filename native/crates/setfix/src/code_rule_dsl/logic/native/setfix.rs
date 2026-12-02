@@ -10818,7 +10818,9 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
         if view.src.device_view().is_some() {
             return DeviceRead::FilteredView;
         }
-        if view.src.in_block().is_some_and(|b| b.rows as usize == view.src.len()) {
+        // A source made on lookup (an axis) is not asked for its block: asking solves the whole batch (and a layered
+        // one's every value), where the walk reads it a node at a time.
+        if !view.src.made_on_lookup() && view.src.in_block().is_some_and(|b| b.rows as usize == view.src.len()) {
             return DeviceRead::FilteredBlock;
         }
     }
