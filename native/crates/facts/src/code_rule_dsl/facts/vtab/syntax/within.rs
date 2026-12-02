@@ -1144,6 +1144,34 @@ impl Source for Within {
     fn columns(&self) -> Vec<String> {
         self.names().iter().map(|&c| c.to_owned()).collect()
     }
+    /// By the inner node (column 0). A solvable axis's rows are its solve's, each node row's run in node row order: a
+    /// document's rows a run, its nodes' ids rising with their rows. An axis made by lookup holds each node's run
+    /// where it was made: every node's made (a scan), its runs in the order of their rows, each one node's, joined
+    /// where a node's id follows the last run's.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        use rerail_blocks::order::{Laid, Order};
+        let mut laid = Laid::no_rows();
+        if self.solvable() {
+            let (start, nodes) = (self.starts(), self.batch.nodes());
+            for i in 0..self.batch.docs.len() {
+                laid.push(start[nodes.at(i + 1)] - start[nodes.at(i)], Order::on(0, &[]));
+            }
+            return laid;
+        }
+        let n = Source::len(self);
+        let runs = self.runs[0].get_or_init(|| Pairs::new(self.batch.nodes().total().max(1)));
+        let mut made: Vec<(u32, u32)> = (0..self.batch.nodes().total() as u32).filter_map(|row| made_run(runs, row)).filter(|r| r.1 > 0).collect();
+        made.sort_unstable();
+        let mut last: Option<i64> = None;
+        for (at, len) in made {
+            debug_assert_eq!(at, laid.len(), "within: a node's run where the last ends");
+            let first = self.value(at as usize, 0);
+            laid.push_joined(len, Order::on(0, &[]), last.is_some_and(|l| l <= first));
+            last = Some(first);
+        }
+        debug_assert_eq!(laid.len() as usize, n, "within: every row in a node's run");
+        laid
+    }
     fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
         self.col_kind(column).map(|k| self.batch.bounds_of(k))
     }
@@ -1203,6 +1231,9 @@ impl Source for Within {
     /// A kind-set axis or containment read whole (the device's keyed read, decision 0277): the batch's solve
     /// (decision 0143), one pass over the nodes, chosen from here on, so its `n` lookups read the same rows. Spans
     /// have no such solve.
+    fn can_complete_rows(&self) -> bool {
+        self.solvable()
+    }
     fn complete_rows(&self) -> bool {
         if !self.solvable() {
             return false;
@@ -1588,6 +1619,15 @@ impl NearestChild {
 impl Source for NearestChild {
     fn columns(&self) -> Vec<String> {
         vec!["n".into(), "a".into(), "c".into(), "f".into()]
+    }
+    /// A row a node at most, in node row order: a document's rows a run by `n`, its nodes' ids rising with their rows.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let (s, nodes) = (self.starts(), self.axis.batch.nodes());
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        for i in 0..self.axis.batch.docs.len() {
+            laid.push(s[nodes.at(i + 1)] - s[nodes.at(i)], rerail_blocks::order::Order::on(0, &[]));
+        }
+        laid
     }
     fn len(&self) -> usize {
         let s = self.starts();

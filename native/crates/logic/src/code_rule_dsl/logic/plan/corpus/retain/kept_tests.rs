@@ -51,7 +51,7 @@ fn fixture(store: &ContentStore, count: usize) -> (V, HashMap<String, u64>, InKe
         let input = format!("input{i}");
         let result = format!("result{i}");
         let rows: Vector<i64> = (1..=3).map(|d| (d << 32) | i as i64).collect();
-        let source = component::columns_source(vec!["c0".into()], vec![Some(rows.clone())]);
+        let source = component::columns_source(vec!["c0".into()], vec![Some(rows.clone())], rerail_blocks::order::Order::on(0, &[]));
         let docs = docs_of(source.as_ref(), 0, &crate::code_rule_dsl::logic::plan::Cells::plain(1));
         let d = digest(source.as_ref(), &crate::code_rule_dsl::logic::plan::Cells::plain(1));
         assert_eq!(digest_of_docs(&docs), d);
@@ -367,7 +367,7 @@ fn a_frames_digests_are_of_content_whichever_ids_its_atoms_have() {
     assert_ne!(ra, rb, "the same rows, held under other ids");
     let digest = crate::code_rule_dsl::logic::plan::rows_digest;
     assert_eq!(digest(&ca, &ra, 2), digest(&cb, &rb, 2), "the same rows' digest in either");
-    let source = |r: &[i64]| component::columns_source(vec!["m".into(), "x".into(), "k".into()], (0..3).map(|c| Some(r.chunks(3).map(|row| row[c]).collect())).collect());
+    let source = |r: &[i64]| component::columns_source(vec!["m".into(), "x".into(), "k".into()], (0..3).map(|c| Some(r.chunks(3).map(|row| row[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
     assert_eq!(super::digest(source(&ra).as_ref(), &ca), super::digest(source(&rb).as_ref(), &cb), "a source's too");
     assert_eq!(super::digest(source(&ra).as_ref(), &ca), digest(&ca, &ra, 2), "a source's digest is its rows'");
     // Other rows, other digests: `len` and `os.path` swapped in one row.
@@ -400,7 +400,7 @@ fn a_picked_granules_columns_are_its_rows_by_ranges_or_the_whole_decode() {
         }
         i += 1;
     }
-    let source = component::columns_source(vec!["n".into(), "a".into(), "b".into()], (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect());
+    let source = component::columns_source(vec!["n".into(), "a".into(), "b".into()], (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
     let gr = |d: i64| granule(d, None);
     for every in [true, false] {
         // Granules by the rows' owners, as `picked_ids` finds them (`document_of`).

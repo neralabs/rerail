@@ -17,7 +17,7 @@ fn pairs(db: &Connection, sql: &str) -> Vec<(i64, i64)> {
 
 /// Decision 0206: a probe that spends its budget is cut at the delta row it is at, and its wave goes on from there
 /// with the probe's body as it is then (here another order), over only the rows it left: the fixpoint is the
-/// unlimited run's, and the cut row is the only one read twice.
+/// unlimited run's, and no row is read twice.
 #[test]
 fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
     let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
@@ -51,11 +51,13 @@ fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
     let n0: i64 = db.query_row("SELECT COUNT(*) FROM (SELECT DISTINCT c0, c1 FROM path)", [], |r| r.get(0)).unwrap();
     assert!(cut.led && cut.done > 0 && cut.left > 0 && (cut.done + cut.left) as i64 == n0, "{cut:?} of {n0}");
     let first: i64 = step_counts(&db, "cut").unwrap()[0][0].1;
-    // The same order again over its rows left, to the wave's end: each delta row read once, the cut row twice.
+    // The same order again over its rows left, to the wave's end: each delta row read once. The class cuts between
+    // the windows of its scan (each sized to the budget left), so no row is read twice; the walk read its cut row
+    // twice.
     let report = run(&db, "cut", 1).unwrap();
     assert_eq!(report.split_whitespace().last(), Some("0"), "the wave finished: {report}");
     let then: i64 = step_counts(&db, "cut").unwrap()[0][0].1;
-    assert_eq!(first + then, n0 + 1, "{cut:?}: {first} + {then}");
+    assert_eq!(first + then, n0, "{cut:?}: {first} + {then}");
     // A cut again in the next wave, then another order over the rows left, to the fixpoint.
     component(&db, "cut", &[(0, Some(200))]).unwrap();
     let report = run(&db, "cut", 0).unwrap();
@@ -257,6 +259,8 @@ fn a_cut_inside_a_fused_chunk_leaves_the_rows_it_did_not_run() {
 /// and left are all the delta's, and the wave going on from the rows left reaches the same fixpoint.
 #[test]
 fn a_scan_walked_in_morsels_makes_one_walks_rows_and_cuts_within_its_budget() {
+    // The walk's own mechanics, which the walk keeps for the shapes with no class: run by the walk.
+    with_join_classes(false, || {
     if crate::threads::max() < 2 {
         return;
     }
@@ -321,6 +325,7 @@ fn a_scan_walked_in_morsels_makes_one_walks_rows_and_cuts_within_its_budget() {
     close(&db, "mors").unwrap();
     assert_eq!(rows(&db), one, "the fixpoint is the unlimited run's");
     closure::semi_naive_here(false);
+    })
 }
 
 /// Decision 0279 §7: a scan whose join only reads texts (here a split whose parts are looked up) walks in morsels, and
@@ -415,6 +420,8 @@ fn a_profiled_walk_times_each_step_and_its_heads_rows() {
 /// its probes ran, and `text`'s 709 ns a row on `all` was mostly the batch made inside its first probe.
 #[test]
 fn a_make_inside_a_probe_is_its_spans_not_the_steps() {
+    // The walk's own mechanics, which the walk keeps for the shapes with no class: run by the walk.
+    with_join_classes(false, || {
     use crate::code_rule_dsl::facts::vtab::{Relation, Source};
     use crate::code_rule_dsl::logic::profile;
     /// Spins until this thread has taken `seconds` of CPU.
@@ -433,6 +440,7 @@ fn a_make_inside_a_probe_is_its_spans_not_the_steps() {
         }
     }
     impl Source for Slow {
+        fn laid(&self) -> rerail_blocks::order::Laid { self.0.laid() }
         fn columns(&self) -> Vec<String> { self.0.columns() }
         fn len(&self) -> usize { self.0.len() }
         fn estimated_matches(&self, column: usize, batch: bool) -> usize { self.0.estimated_matches(column, batch) }
@@ -449,7 +457,7 @@ fn a_make_inside_a_probe_is_its_spans_not_the_steps() {
     }
     let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
     profile::set(true);
-    let mut r = Relation::new(&["c0", "c1"]);
+    let mut r = Relation::new(&["c0", "c1"], rerail_blocks::order::Order::on(0, &[]));
     for i in 0..300i64 {
         r.push(&[i, i + 1]);
     }
@@ -466,6 +474,7 @@ fn a_make_inside_a_probe_is_its_spans_not_the_steps() {
     profile::set(false);
     assert!(made >= 0.18, "the make is its span's: {made} s");
     assert!(steps < 0.1, "the steps are charged their reads, not the make inside a probe: {steps} s");
+    })
 }
 
 /// A literal that makes two steps (`$k = @sub(@strlen($d), 1)`) is one plan step: its counts are the bindings into
@@ -727,6 +736,8 @@ fn a_step_clocks_switches_are_no_steps_time() {
 /// by 3. The rows are the rule's.
 #[test]
 fn a_chunk_asks_a_derived_lookup_and_test_a_chunk_at_a_time() {
+    // The walk's own mechanics, which the walk keeps for the shapes with no class: run by the walk.
+    with_join_classes(false, || {
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let node = |d: i64, l: i64| d << 32 | l;
     let flat = |rows: Vec<Vec<i64>>| {
@@ -767,6 +778,7 @@ fn a_chunk_asks_a_derived_lookup_and_test_a_chunk_at_a_time() {
     let mut got = pairs(&db, "SELECT c0, c1 FROM r");
     got.sort_unstable();
     assert_eq!(got, want);
+    })
 }
 
 /// A chunk asks a derived input by its whole key at once, by hash (`cands::ask_derived_chunk`): `p` by two columns
@@ -774,6 +786,8 @@ fn a_chunk_asks_a_derived_lookup_and_test_a_chunk_at_a_time() {
 /// nodes at places divisible by 3 with 7 and every node with 8. The rows are the rule's.
 #[test]
 fn a_chunk_asks_a_derived_inputs_whole_key_by_its_hash() {
+    // The walk's own mechanics, which the walk keeps for the shapes with no class: run by the walk.
+    with_join_classes(false, || {
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let node = |d: i64, l: i64| d << 32 | l;
     let flat = |rows: Vec<Vec<i64>>| {
@@ -796,4 +810,5 @@ fn a_chunk_asks_a_derived_inputs_whole_key_by_its_hash() {
     let mut got = pairs(&db, "SELECT c0, c1 FROM r");
     got.sort_unstable();
     assert_eq!(got, want);
+    })
 }

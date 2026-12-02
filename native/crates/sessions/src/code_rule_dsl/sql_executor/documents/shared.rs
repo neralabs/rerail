@@ -85,6 +85,10 @@ impl Shared {
     }
 }
 impl Source for Shared {
+    /// Its rows in its primary index's order: on `v`, then `t`.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::one(self.len() as u32, rerail_blocks::order::Order::on(0, &[1]))
+    }
     fn revision(&self)->Option<u64> {Some(0)}
     fn columns(&self) -> Vec<String> {
         vec!["v".into(), "t".into()]

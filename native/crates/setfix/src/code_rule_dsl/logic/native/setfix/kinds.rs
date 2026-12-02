@@ -124,6 +124,10 @@ pub(super) struct Keyed {
 }
 
 impl Keyed {
+    /// The slot the batch's rows are put in order by (`order`).
+    pub fn slot(&self) -> usize {
+        self.slot
+    }
     /// The places of `rows` (`width` a row), in the order of their keys (and their place, for equal keys: the
     /// order the walk gave them).
     pub fn order(&self, rows: &[i64], width: usize) -> Vec<u32> {

@@ -766,6 +766,12 @@ pub trait Source: Send + Sync {
     fn complete_rows(&self) -> bool {
         !self.made_on_lookup()
     }
+    /// Whether `complete_rows` would answer true, asked without choosing anything: a plan that weighs where an atom
+    /// could be read (a join class's, `device_readable`) asks this, and only the reader that then reads the rows
+    /// whole calls `complete_rows`. Asking `complete_rows` chose the batch's solve for every later lookup.
+    fn can_complete_rows(&self) -> bool {
+        !self.made_on_lookup()
+    }
     /// The planner expects `keys` lookups on `column` (decision 0143): a source that can make every row at once for
     /// less than that many lookups cost chooses to.
     fn expect_lookups(&self, _column: usize, _keys: f64) {}
@@ -906,11 +912,10 @@ pub trait Source: Send + Sync {
     fn sorts_rows(&self, column: usize) -> bool {
         self.sorted_rows(column, 0).is_some()
     }
-    /// The columns its rows lie in order on, in turn (a kept relation's canonical order, decision 0456 K7), when
-    /// they do: a scan of its rows is in that order, with no sort.
-    fn order(&self) -> Option<rerail_blocks::vector::Vector<usize>> {
-        None
-    }
+    /// How its rows lie (the design "Planned Row Orders", step 4): runs back to back, each in its order, every row
+    /// in one. A scan of its rows reads them so, and a reader's plan reads that order in place. Every source states
+    /// it; none has no order.
+    fn laid(&self) -> rerail_blocks::order::Laid;
     /// Whether its rows are a kept relation's, read where they lie in the store's mapped chain (decision 0456 step
     /// 6b): rows that are work, which a run keeps as it keeps a relation it holds, where a view of an input's columns
     /// or an index's relation is made again in less than reading it back costs.
@@ -986,6 +991,9 @@ impl Source for Metadata {
     }
     fn value(&self, _: usize, _: usize) -> i64 {
         unreachable!("an empty binding has no rows")
+    }
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::no_rows()
     }
 }
 
@@ -2116,6 +2124,11 @@ pub struct Relation {
     atoms: Box<[bool]>,
     /// Counted where it lies (`counted_in_place`).
     in_place: bool,
+    /// The order its producer writes its rows in (`new`), each run of them.
+    order: rerail_blocks::order::Order,
+    /// How its rows lie (the design "Planned Row Orders", step 4): runs in `order`, a run ending where a row is pushed
+    /// that is below the last in it (the producer's next document, whose ids lie apart), every row in one.
+    laid: rerail_blocks::order::Laid,
 }
 /// A column's sorted order, in the relation's block (t56 step 3), searched by the orders' one search
 /// (`rerail_blocks::order`): its rows in value order (then row), the value at every `FENCE`th, and each row's print of
@@ -2191,9 +2204,13 @@ impl Relation {
         self.cells.get().map_or(0, super::rows::Rows::capacity_bytes)
     }
 
-    pub fn new(columns: &[&str]) -> Self {
+    /// No rows yet, of `columns`, which its producer writes in `order`, a run at a time (`laid`).
+    pub fn new(columns: &[&str], order: rerail_blocks::order::Order) -> Self {
         assert!(!columns.is_empty());
+        assert!(order.value_cols().chain(order.hash_cols().into_iter().flatten()).all(|c| c < columns.len()), "an order of columns it has");
         Self {
+            order,
+            laid: rerail_blocks::order::Laid::no_rows(),
             columns: column_names(columns),
             staged: Default::default(),
             rows: 0,
@@ -2282,7 +2299,17 @@ impl Relation {
         }
         let cells = super::rows::Rows::of_parts(k, super::rows::Life::Source, parts);
         let rows = cells.rows();
+        // Each run's rows lie as they did in its relation: those runs cut to it, back to back.
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        for (r, range) in runs {
+            for (a, b, o) in r.laid.within(range.start as u32, range.end as u32) {
+                laid.push(b - a, o.clone());
+            }
+        }
+        let order = runs.first().map_or_else(|| rerail_blocks::order::Order::on(0, &[]), |(r, _)| r.order.clone());
         Relation {
+            order,
+            laid,
             columns: column_names(columns),
             staged: Default::default(),
             rows,
@@ -2306,6 +2333,8 @@ impl Relation {
         let k = self.columns.len();
         let base = self.cells();
         let mut r = Relation {
+            order: self.order.clone(),
+            laid: self.laid.clone(),
             columns: self.columns,
             staged: Default::default(),
             rows: self.rows,
@@ -2317,7 +2346,9 @@ impl Relation {
             atoms: self.atoms.clone(),
             in_place: self.in_place,
         };
-        let Relation { staged, cells, rows, .. } = more;
+        // `more`'s rows lie in its producer's order, a run after these.
+        let Relation { staged, cells, rows, order, .. } = more;
+        r.order = order;
         match cells.into_inner() {
             Some(cells) => {
                 let mut row = vec![0; k];
@@ -2332,17 +2363,28 @@ impl Relation {
         let _ = r.cells.set(cells.freeze(r.rows));
         r
     }
+    /// A relation of `rows`, which its producer makes in no order of their values (a configuration's settings, each a
+    /// string's atom): written sorted on every column in turn, that order recorded. The sort is its producer's, counted
+    /// as `relation.rows_sorted_by_producer`.
+    pub fn sorted<R: AsRef<[i64]>>(columns: &[&str], mut rows: Vec<R>) -> Self {
+        rows.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        crate::code_rule_dsl::prof::count("relation.rows_sorted_by_producer", rows.len());
+        let then: Vec<usize> = (1..columns.len()).collect();
+        let mut r = Relation::new(columns, rerail_blocks::order::Order::on(0, &then));
+        rows.iter().for_each(|row| r.push(row.as_ref()));
+        r
+    }
     /// A relation of `rows`, staged (`push`), not yet written into a block: rows a relation that goes on from another
     /// writes once, past that one's (`grown`: a tape value's rows admitted inside a chunk's fixpoint, decision 0431 §8).
-    pub fn staged(columns: &[&str], rows: &mut dyn Iterator<Item = Row>) -> Self {
-        let mut r = Relation::new(columns);
+    pub fn staged(columns: &[&str], order: rerail_blocks::order::Order, rows: &mut dyn Iterator<Item = Row>) -> Self {
+        let mut r = Relation::new(columns, order);
         rows.for_each(|row| r.push(&row));
         r
     }
     /// A relation of `rows`: written straight into its block, at their number, when the iterator knows it exactly
     /// (no staging, no growth or move); else staged, as `push` stages them.
-    pub fn from_rows(columns: &[&str], rows: &mut dyn Iterator<Item = Row>) -> Self {
-        let mut r = Relation::new(columns);
+    pub fn from_rows(columns: &[&str], order: rerail_blocks::order::Order, rows: &mut dyn Iterator<Item = Row>) -> Self {
+        let mut r = Relation::new(columns, order);
         if let (n, Some(m)) = rows.size_hint()
             && n == m
             && n > 0
@@ -2362,8 +2404,12 @@ impl Relation {
         // The last row read where it is: staged, or (pushed after a read) in the block.
         let staged = self.staged.get_mut().unwrap_or_else(|e| e.into_inner());
         let cells = self.cells.get();
+        // A row below the last in its producer's order starts a run (`laid`).
+        let prev_of = |c: usize| last.map(|l| cells.map_or_else(|| staged[l * k + c], |r| r.get(l as u32, c)));
+        let joins = last.is_some() && self.order.le(&|c| prev_of(c).expect("a last row"), &|c| row[c]);
+        self.laid.push_joined(1, self.order.clone(), joins);
         for (c, o) in self.cols.iter_mut().map(|c| &mut c.ordered).enumerate() {
-            let prev = last.map(|l| cells.map_or_else(|| staged[l * k + c], |r| r.get(l as u32, c)));
+            let prev = prev_of(c);
             *o = match (*o, prev) {
                 (Some(d), None) => Some(d + 1),
                 (Some(d), Some(p)) if row[c] > p => Some(d + 1),
@@ -2480,6 +2526,9 @@ fn first_from(n: usize, from: usize, below: impl Fn(usize) -> bool) -> usize {
     a
 }
 impl Source for Relation {
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.laid.clone()
+    }
     fn revision(&self)->Option<u64> {Some(0)}
     fn columns(&self) -> Vec<String> {
         self.columns.iter().map(|c| (*c).to_owned()).collect()

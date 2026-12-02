@@ -392,6 +392,7 @@ mod tests {
         use crate::code_rule_dsl::facts::vtab::Source;
         struct Counted(std::sync::atomic::AtomicUsize);
         impl Source for Counted {
+            fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::stated(self.len() as u32, rerail_blocks::order::Order::every(self.columns().len()), &|r, c| self.value(r as usize, c)) }
             fn columns(&self) -> Vec<String> {
                 vec!["v".into()]
             }

@@ -4,6 +4,8 @@
         use std::sync::atomic::{AtomicUsize, Ordering};
         struct Synthetic { reads: AtomicUsize, known: bool }
         impl Source for Synthetic {
+            // Its rows ascend on `n`, `kind` one value: one run in order on both (no value read).
+            fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::one(1_000_000, rerail_blocks::order::Order::every(2)) }
             fn columns(&self) -> Vec<String> { vec!["n".into(), "kind".into()] }
             fn len(&self) -> usize { 1_000_000 }
             fn estimated_matches(&self, _:usize, _:bool)->usize { 1 }

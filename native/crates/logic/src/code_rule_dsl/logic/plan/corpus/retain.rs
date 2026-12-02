@@ -1294,6 +1294,18 @@ impl OldInput {
 }
 
 impl Source for OldInput {
+    /// `new`'s runs of the unchanged documents' rows, each run cut to them, then the changed documents' rows as they
+    /// lie in `changed` (`Laid::picked`).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let new = self.new.laid();
+        let mut l = rerail_blocks::order::Laid::no_rows();
+        for (i, &(from, here)) in self.runs.iter().enumerate() {
+            let next = self.runs.get(i + 1).map_or(self.kept as u32, |r| r.1);
+            l.extend(&new.slice(from, from + (next - here)));
+        }
+        l.extend(&self.changed.laid().picked(&self.pick));
+        l
+    }
     fn columns(&self) -> Vec<String> {
         self.names.clone()
     }
@@ -1337,6 +1349,9 @@ impl Source for OldInput {
     }
 }
 impl Source for Renamed {
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.0.laid()
+    }
     fn columns(&self) -> Vec<String> {
         self.1.clone()
     }
@@ -1400,6 +1415,9 @@ impl Source for Renamed {
     }
     fn complete_rows(&self) -> bool {
         self.0.complete_rows()
+    }
+    fn can_complete_rows(&self) -> bool {
+        self.0.can_complete_rows()
     }
     fn rows_owned(&self, g: usize, owned: &dyn Fn(i64) -> bool) -> Option<rerail_blocks::vector::Vector<usize>> {
         self.0.rows_owned(g, owned)
@@ -1513,7 +1531,7 @@ impl Layered {
             }
             appended.insert(owner, (start, rows.len() as u32));
         }
-        let added = crate::code_rule_dsl::logic::native::component::columns_source(names.clone(), columns.into_iter().map(Some).collect());
+        let added = crate::code_rule_dsl::logic::native::component::columns_source(names.clone(), columns.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[]));
         Layered { names, kept, ranges, dead, before, added, appended, now: std::sync::OnceLock::new() }
     }
 
@@ -1597,6 +1615,13 @@ impl Layered {
 }
 
 impl Source for Layered {
+    /// `kept`'s runs less the changed owners' rows, then `added`'s.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let gone: Vec<u32> = self.dead.iter().flat_map(|&(s, n)| s..s + n).collect();
+        let mut l = self.kept.laid().without(&gone);
+        l.extend(&self.added.laid());
+        l
+    }
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -1655,7 +1680,7 @@ pub mod tests {
     fn a_layered_input_reads_its_kept_rows_less_the_changed_owners_with_their_new_rows() {
         let node = |d: i64, i: i64| d << 32 | i;
         let rows = [[node(1, 0), 10], [node(1, 1), 11], [node(2, 0), 20], [node(2, 1), 21], [node(3, 0), 30], [node(4, 0), 40]];
-        let kept = crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".into(), "v".into()], (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect());
+        let kept = crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".into(), "v".into()], (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
         let ranges: Ranges = [(1, (0, 2)), (2, (2, 2)), (3, (4, 1)), (4, (5, 1))].into_iter().collect();
         // Owner 2 edited, 3 gone, 5 new.
         let l = Layered::new(vec!["n".into(), "v".into()], kept, Arc::new(ranges), vec![(2, vec![rerail_blocks::vector![node(2, 0), 22]]), (3, Vec::new()), (5, vec![rerail_blocks::vector![node(5, 0), 50]])]);
@@ -1681,7 +1706,7 @@ pub mod tests {
     fn a_document_delta_is_the_diff_of_the_documents_that_changed() {
         let node = |d: i64, i: i64| d << 32 | i;
         let source = |rows: &[[i64; 2]]| {
-            crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".into(), "v".into()], vec![Some(rows.iter().map(|r| r[0]).collect()), Some(rows.iter().map(|r| r[1]).collect())])
+            crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".into(), "v".into()], vec![Some(rows.iter().map(|r| r[0]).collect()), Some(rows.iter().map(|r| r[1]).collect())], rerail_blocks::order::Order::on(0, &[]))
         };
         // Document 1 unchanged (its rows in another order), 2 edited, 3 gone, 4 new.
         let old = source(&[[node(1, 0), 10], [node(1, 1), 11], [node(2, 0), 20], [node(2, 1), 21], [node(3, 0), 30]]);
@@ -2579,6 +2604,9 @@ impl Drop for Traced {
     }
 }
 impl Source for Traced {
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.inner.laid()
+    }
     fn columns(&self) -> Vec<String> {
         self.inner.columns()
     }
@@ -2679,6 +2707,9 @@ impl Source for Traced {
     }
     fn complete_rows(&self) -> bool {
         self.inner.complete_rows()
+    }
+    fn can_complete_rows(&self) -> bool {
+        self.inner.can_complete_rows()
     }
     fn rows_owned(&self, g: usize, owned: &dyn Fn(i64) -> bool) -> Option<rerail_blocks::vector::Vector<usize>> {
         self.inner.rows_owned(g, owned)

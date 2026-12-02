@@ -229,6 +229,10 @@ impl Version {
     }
 }
 impl Source for Version {
+    /// Its rows in its tree's order: on every column.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::one(self.len() as u32, rerail_blocks::order::Order::every(self.schema.columns.len()))
+    }
     fn row_stream(
         &self,
         range: std::ops::Range<usize>,
@@ -470,6 +474,9 @@ fn constraint(code: i32, message: &str) -> rusqlite::Error {
     )
 }
 impl Source for Mutable {
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.state.read().laid()
+    }
     fn prepare_lookup(&self, columns: &[usize]) {
         let lazy = self.state.read().lazy;
         if lazy {

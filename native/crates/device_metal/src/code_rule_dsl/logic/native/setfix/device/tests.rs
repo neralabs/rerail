@@ -2900,7 +2900,7 @@ head v0 v2");
         let mut next = |m: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x % m) as i64 };
         // Three columns, past several chunks of the block's relation; the view reads its first two.
         let n = 5_000;
-        let mut r = Relation::new(&["a", "b", "c"]);
+        let mut r = Relation::new(&["a", "b", "c"], rerail_blocks::order::Order::on(0, &[]));
         for i in 0..n {
             r.push(&[i as i64, next(97) - 40, (next(1 << 20) << 20) | i as i64]);
         }

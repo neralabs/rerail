@@ -578,6 +578,10 @@ impl Source for Slice {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
+    /// Its rows as they lie in the relation that holds them.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.whole.laid().slice(self.from as u32, (self.from + self.len) as u32)
+    }
     fn columns(&self) -> Vec<String> {
         self.whole.columns()
     }
@@ -1100,6 +1104,31 @@ impl Source for Layered {
         };
         Some([lo.min(alo), hi.max(ahi)])
     }
+    /// The base's rows as they lie, then each admitted value's part's as its rows do, in the order admitted (a scan
+    /// of a base made on lookup: the base's rows to where the scan numbers the values', then the parts it made whole).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let parts = |n: Option<usize>| {
+            self.parts(|p| {
+                let mut l = rerail_blocks::order::Laid::no_rows();
+                for part in (&p.list).into_iter().take(n.unwrap_or(usize::MAX)) {
+                    l.extend(&part.src.laid());
+                }
+                l
+            })
+            .unwrap_or_else(rerail_blocks::order::Laid::no_rows)
+        };
+        let (upto, n) = if self.made.is_some() {
+            match self.scanned(|s| s.parts) {
+                Some(n) => (self.scan_at(), Some(n)),
+                None => return self.base.laid(),
+            }
+        } else {
+            (self.base_len(), None)
+        };
+        let mut laid = self.base.laid().slice(0, upto as u32);
+        laid.extend(&parts(n));
+        laid
+    }
     fn len(&self) -> usize {
         // Made on lookup, the base's rows grow as it is read; a scan's are every one of them, then the values' made
         // whole past them (`Scan`). A lookup's of a value not scanned are at `MADE_AT`.
@@ -1175,6 +1204,9 @@ impl Source for Layered {
     }
     fn complete_rows(&self) -> bool {
         self.base.complete_rows()
+    }
+    fn can_complete_rows(&self) -> bool {
+        self.base.can_complete_rows()
     }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.base.expect_lookups(column, keys)
@@ -1759,6 +1791,10 @@ mod tests {
     /// A source whose rows are made when counted, as `within`'s are, counting its counts.
     struct Counted(AtomicUsize, bool);
     impl Source for Counted {
+        /// Its rows as they lie (each column's value its row: in order on every column).
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::stated(3, rerail_blocks::order::Order::every(2), &|r, _| i64::from(r))
+        }
         fn columns(&self) -> Vec<String> {
             vec!["n".into(), "a".into()]
         }
@@ -1800,7 +1836,7 @@ mod tests {
         let values = Values::default();
         let id = located;
         let (host, a, b) = (|l| id(5, l), |l| id(10, l), |l| id(11, l));
-        let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
+        let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], rerail_blocks::order::Order::on(0, &[]), &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
         values.add(&[10], &[5], vec![("guest_of".to_owned(), rel(vec![vec![a(1), host(7)], vec![a(2), host(7)]]))]);
         values.add(&[11], &[5], vec![("guest_of".to_owned(), rel(vec![vec![b(1), host(9)]]))]);
         let parts = values.parts.load().get("guest_of").cloned().expect("guest_of's parts");
@@ -1828,7 +1864,7 @@ mod tests {
         let values = Arc::new(Values::default());
         let id = located;
         let (host, a) = (|l| id(5, l), |l| id(10, l));
-        let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
+        let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], rerail_blocks::order::Order::on(0, &[]), &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
         let base = rel(vec![vec![host(1), 3], vec![host(7), 4], vec![host(7), 5]]);
         values.add(&[10], &[5], vec![("r".to_owned(), rel(vec![vec![a(1), host(7)], vec![host(7), 6]]))]);
         let layered = Layered::new("r", base, Arc::clone(&values));
@@ -1884,6 +1920,10 @@ mod tests {
         read: bool,
     }
     impl Source for Table {
+        /// Its rows as they lie: runs in order on both columns.
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::stated(self.rows.len() as u32, rerail_blocks::order::Order::every(2), &|r, c| self.rows[r as usize][c])
+        }
         fn columns(&self) -> Vec<String> {
             vec!["n".into(), "d".into()]
         }
@@ -2000,7 +2040,7 @@ mod tests {
         let id = located;
         let nodes = Arc::new(Counted(AtomicUsize::new(0), false)) as Arc<dyn Source>;
         // Another relation's row of the value's node and its host's node 3.
-        let r = Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut [[id(7, 1), id(1, 3)]].iter().map(|row| row.iter().copied().collect()))) as Arc<dyn Source>;
+        let r = Arc::new(super::super::Relation::from_rows(&["n", "s"], rerail_blocks::order::Order::on(0, &[]), &mut [[id(7, 1), id(1, 3)]].iter().map(|row| row.iter().copied().collect()))) as Arc<dyn Source>;
         values.add(&[7], &[1], vec![(super::super::LONG_TEXT_NODES.to_owned(), nodes), ("r".to_owned(), r)]);
         assert!(values.source_of(super::super::LONG_TEXT_NODES, id(7, 0)).is_some(), "the value's own node");
         assert!(values.source_of(super::super::LONG_TEXT_NODES, id(1, 3)).is_none(), "its host's node is the batch's");

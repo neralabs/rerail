@@ -144,7 +144,8 @@ pub(super) fn run(db: &std::ffi::OsStr, sources: &[(String, Arc<dyn Source>, Kin
     if let Ok(mut select) = conn.prepare("SELECT cols, rows, blob FROM proj WHERE doc = ?1 AND rel = ?2") {
         for (name, _, columns, _) in &parts {
             let names: Vec<&str> = columns.iter().map(String::as_str).collect();
-            let mut r = Relation::new(&names);
+            // As the batch's were written, a document at a time (`syntax::written`).
+            let mut r = Relation::new(&names, rerail_blocks::order::Order::on(0, &[]));
             for &key in keys {
                 let t0 = cpu();
                 let got: Option<(i64, i64, Vec<u8>)> = select.query_row(rusqlite::params![i64::from(key), name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).ok();

@@ -31,6 +31,12 @@ impl Overlay {
     }
 }
 impl Source for Overlay {
+    /// The current rows' runs, then the deleted ones'.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut l = self.current.laid();
+        l.extend(&self.deleted.laid());
+        l
+    }
     fn columns(&self) -> Vec<String> {
         (0..self.current.columns().len())
             .map(|c| format!("c{c}"))
@@ -66,6 +72,9 @@ impl Source for Overlay {
     }
     fn complete_rows(&self) -> bool {
         self.current.complete_rows()
+    }
+    fn can_complete_rows(&self) -> bool {
+        self.current.can_complete_rows()
     }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.current.expect_lookups(column, keys);
@@ -133,6 +142,7 @@ impl<'a> Overlays<'a> {
             return Ok(None);
         };
         let width = current.columns().len();
+        // The deleted rows as SQL gives them: stated in order on every column, a run where a row falls.
         let mut deleted = Relation::new(
             &(0..width)
                 .map(|c| format!("c{c}"))
@@ -140,6 +150,7 @@ impl<'a> Overlays<'a> {
                 .iter()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
+            rerail_blocks::order::Order::every(width),
         );
         let mut stmt = self
             .db
