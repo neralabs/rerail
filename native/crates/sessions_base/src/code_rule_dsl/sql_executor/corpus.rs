@@ -88,6 +88,9 @@ pub struct Corpus {
     atoms: Arc<Atoms>,
     /// The columns whose values name a document (`node`, `loc`).
     locations: Vector<usize>,
+    /// The columns whose values are a document's key (`doc`): what the cross part reads is keyed so, never by a node
+    /// (decision 0677).
+    documents: Vector<usize>,
     docs: Vec<OnceLock<Arc<[i64]>>>,
     all: OnceLock<Vector<i64>>,
     /// Rows per document, from the first document, for the planner.
@@ -99,8 +102,9 @@ impl Corpus {
         let nullary = types.is_empty();
         let types = if nullary { vec!["int".to_owned()] } else { types };
         let locations = types.iter().enumerate().filter(|(_, t)| matches!(t.as_str(), "node" | "place")).map(|(i, _)| i).collect();
+        let documents = types.iter().enumerate().filter(|(_, t)| t.as_str() == "doc").map(|(i, _)| i).collect();
         let docs = (0..run.len()).map(|_| OnceLock::new()).collect();
-        let mut source = Self { run, name: name.to_owned(), columns, types, form, nullary, atoms, locations, docs, all: OnceLock::new(), per_doc: 1 };
+        let mut source = Self { run, name: name.to_owned(), columns, types, form, nullary, atoms, locations, documents, docs, all: OnceLock::new(), per_doc: 1 };
         if source.run.len() > 0 {
             source.per_doc = (source.rows_of(0).len() / source.width()).max(1);
         }
@@ -114,7 +118,7 @@ impl Corpus {
             .iter()
             .map(|t| match (t.as_str(), self.form) {
                 _ if self.nullary => None,
-                ("int", _) => Some("number".to_owned()),
+                ("int" | "doc", _) => Some("number".to_owned()),
                 ("node" | "place", _) => Some(t.clone()),
                 ("sym", _) | (_, Form::Lines) => Some("symbol".to_owned()),
                 _ => None,
@@ -156,7 +160,7 @@ impl Corpus {
         if rows.width() != w {
             return vec![];
         }
-        let integer = |t: &str| matches!(t, "int" | "node" | "line" | "match" | "token" | "place" | "node_path");
+        let integer = |t: &str| matches!(t, "int" | "doc" | "node" | "line" | "match" | "token" | "place" | "node_path");
         // A text column's values, each shown (an integer a text column holds: as it is written).
         let shown: Vec<String> = (0..rows.len())
             .flat_map(|i| (0..w).filter(|&c| !integer(&self.types[c])).map(move |c| (i, c)))
@@ -202,10 +206,16 @@ impl Source for Corpus {
         self.per_doc * self.run.len()
     }
     fn estimated_matches(&self, column: usize, _batch: bool) -> usize {
-        if self.locations.contains(&column) { 1 } else { self.estimated_len() }
+        if self.locations.contains(&column) {
+            1
+        } else if self.documents.contains(&column) {
+            self.per_doc
+        } else {
+            self.estimated_len()
+        }
     }
     fn indexed(&self, column: usize) -> bool {
-        self.locations.contains(&column)
+        self.locations.contains(&column) || self.documents.contains(&column)
     }
     fn made_on_lookup(&self) -> bool {
         true
@@ -214,13 +224,14 @@ impl Source for Corpus {
         self.run.failure()
     }
     fn lookup(&self, column: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
-        if !self.locations.contains(&column) {
+        let document = self.documents.contains(&column);
+        if !document && !self.locations.contains(&column) {
             return None;
         }
         let w = self.width();
         let mut found = rerail_blocks::vector![];
         for &v in values.iter().filter(|v| **v > 0) {
-            let key = rerail_blocks::located::document_of(v);
+            let key = if document { v } else { rerail_blocks::located::document_of(v) };
             let Some(&doc) = self.run.by_key.get(&key) else { continue };
             let rows = self.rows_of(doc);
             found.extend(rows.chunks(w).enumerate().filter(|(_, r)| r[column] == v).map(|(i, _)| PROBE | doc << 32 | i)); // bits: a probe's row handle

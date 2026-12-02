@@ -171,6 +171,9 @@ fn native_shards_match_the_original_batch_and_both_probe_directions() {
         &syntax::Projection::core(),
     )
     .unwrap();
+    // As the shards' rows leave their files' batches: located (decision 0724 §9).
+    let node = rerail_sessions::code_rule_dsl::sql_executor::documents::shards::located_column;
+    let reference = crate::code_rule_dsl::facts::vtab::leaving_chunk(reference, &node);
     for (name, source) in reference {
         let actual = e.inputs[&name].as_ref();
         let tuples = |s: &dyn Source| {

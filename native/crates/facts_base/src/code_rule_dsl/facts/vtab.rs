@@ -1013,18 +1013,28 @@ pub trait Cells: Send + Sync + std::any::Any {
     fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<ViewInPlace>;
 }
 
-/// `source` as its rows leave its chunk (decision 0724 §9: a node leaves its file as `Located`), for a reader that keeps
-/// them past it: each column that may hold a node (`keys_nodes`) gives its cells located (`Cells::located`), and a
-/// probe of one is asked of the cells it names (`Cells::cell_of`). A chunk's cells are its growth's, and the next
+/// A chunk's `sources` as their rows leave it (decision 0724 §9: a node leaves its file as `Located`), for a reader that
+/// keeps them past it: each column declared a node's (`node_column(relation, column, its name)`, the declarations' types: a source of no
+/// kinds says only that a column may hold one, and a sibling's `a`, a node or -1, says it holds none) gives its cells located (`Cells::located`), and a probe of
+/// one is asked of the cells it names (`Cells::cell_of`). The chunk's sources share its cells, which a plain relation of
+/// its (`intval`) does not hold: they are the first source's that does. A chunk's cells are its growth's, and the next
 /// chunk's growth hands the same cells to other documents: SQL's waves keep a program's rows in tables across its
-/// chunks, where two documents' nodes were one value and their rows one. `source` itself where it holds no cells.
-pub fn leaving_chunk(source: Arc<dyn Source>) -> Arc<dyn Source> {
-    let Some(cells) = source.cells() else { return source };
-    let nodes: Vec<bool> = (0..source.columns().len()).map(|c| source.keys_nodes(c)).collect();
-    if !nodes.contains(&true) {
-        return source;
-    }
-    Arc::new(LeavingChunk { inner: source, cells, nodes })
+/// chunks, and a session's families hold each file's batch beside the others', where two documents' nodes were one
+/// value and their rows one. The sources as they are where none holds cells.
+pub fn leaving_chunk<N: AsRef<str>>(sources: impl IntoIterator<Item = (N, Arc<dyn Source>)>, node_column: &dyn Fn(&str, usize, &str) -> bool) -> Vec<(N, Arc<dyn Source>)> {
+    let sources: Vec<(N, Arc<dyn Source>)> = sources.into_iter().collect();
+    let Some(cells) = sources.iter().find_map(|(_, s)| s.cells()) else { return sources };
+    sources
+        .into_iter()
+        .map(|(name, source)| {
+            let nodes: Vec<bool> = source.columns().iter().enumerate().map(|(c, col)| node_column(name.as_ref(), c, col)).collect();
+            if !nodes.contains(&true) {
+                return (name, source);
+            }
+            let located: Arc<dyn Source> = Arc::new(LeavingChunk { inner: source, cells: Arc::clone(&cells), nodes });
+            (name, located)
+        })
+        .collect()
 }
 
 /// `leaving_chunk`'s source: `inner`'s rows, their node columns (`nodes`) located by `cells`. Only what maps a node's
@@ -1049,6 +1059,75 @@ impl LeavingChunk {
 impl Source for LeavingChunk {
     fn columns(&self) -> Vec<String> {
         self.inner.columns()
+    }
+    // What says nothing of a value is `inner`'s as it is: a source made on lookup (a session family's lazy part) is so
+    // through this one too, its length and documents its own.
+    fn revision(&self) -> Option<u64> {
+        self.inner.revision()
+    }
+    fn made_on_lookup(&self) -> bool {
+        self.inner.made_on_lookup()
+    }
+    fn complete_rows(&self) -> bool {
+        self.inner.complete_rows()
+    }
+    fn estimated_len(&self) -> usize {
+        self.inner.estimated_len()
+    }
+    fn known_len(&self) -> Option<usize> {
+        self.inner.known_len()
+    }
+    fn may_hold_rows(&self) -> bool {
+        self.inner.may_hold_rows()
+    }
+    fn lookup_cost(&self, column: usize) -> f64 {
+        self.inner.lookup_cost(column)
+    }
+    fn scan_cost(&self) -> f64 {
+        self.inner.scan_cost()
+    }
+    fn expect_lookups(&self, column: usize, keys: f64) {
+        self.inner.expect_lookups(column, keys)
+    }
+    fn prepare_lookup(&self, columns: &[usize]) {
+        self.inner.prepare_lookup(columns)
+    }
+    fn prepare_index(&self, columns: &[usize]) {
+        self.inner.prepare_index(columns)
+    }
+    fn doc_column(&self) -> Option<usize> {
+        self.inner.doc_column()
+    }
+    fn kept_to_doc(&self, column: usize) -> bool {
+        self.inner.kept_to_doc(column)
+    }
+    fn rows_of_own_documents(&self) -> bool {
+        self.inner.rows_of_own_documents()
+    }
+    fn rows_of_documents(&self, docs: &std::collections::BTreeSet<u32>) -> Option<rerail_blocks::vector::Vector<usize>> {
+        self.inner.rows_of_documents(docs)
+    }
+    fn failure(&self) -> Option<String> {
+        self.inner.failure()
+    }
+    fn failed(&self) -> Option<String> {
+        self.inner.failed()
+    }
+    // A probe by value is asked of the cells its node columns' values name.
+    fn lookup_in(&self, column: usize, values: &[i64], doc: i64) -> Option<rerail_blocks::vector::Vector<usize>> {
+        let asked: Vec<i64> = values.iter().map(|&v| self.asked(column, v)).collect();
+        self.inner.lookup_in(column, &asked, doc)
+    }
+    fn lookup_all(&self, equal: &[(usize, i64)]) -> Option<rerail_blocks::vector::Vector<usize>> {
+        let equal: Vec<(usize, i64)> = equal.iter().map(|&(c, v)| (c, self.asked(c, v))).collect();
+        self.inner.lookup_all(&equal)
+    }
+    fn holds(&self, equal: &[(usize, i64)]) -> Option<bool> {
+        let equal: Vec<(usize, i64)> = equal.iter().map(|&(c, v)| (c, self.asked(c, v))).collect();
+        self.inner.holds(&equal)
+    }
+    fn has_value(&self, column: usize, value: i64) -> Option<bool> {
+        self.inner.has_value(column, self.asked(column, value))
     }
     fn len(&self) -> usize {
         self.inner.len()

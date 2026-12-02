@@ -2325,7 +2325,7 @@ fn run_observed_within(
         }
     };
     phase("combine", 0);
-    let (mut folded, mut constants_plans) = fold_constants(&mut v, &added)?;
+    let (folded, constants_plans) = fold_constants(&mut v, &added)?;
     shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     phase("constants", 0);
     let t = t_facts.map(|t_facts| Connection::open_with_flags(t_facts, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)).transpose()?;
@@ -8641,13 +8641,26 @@ fn run_observed_within(
     // Publish all source references before releasing the lease and starting collection (decision 0053).
     // The memo's relations, named and typed, so a SQL session can read the run's frames (docs/sql-access).
     // An export's entry holds rows (its columns, as JSON); a file-local output's holds lines (`{"lines": columns}`).
+    // A `doc` column keeps its type, which the lowering made `int` (it names it in the `docs` field): a session looks
+    // a document's rows up by its key.
+    let doc_columns = ProgramFields::docs(head);
+    let recorded_columns = |rel: &str| {
+        pf.columns(rel).map(|mut cols| {
+            for &i in doc_columns.get(rel).into_iter().flatten() {
+                if let Some(c) = cols.get_mut(i) {
+                    c.1 = "doc";
+                }
+            }
+            cols
+        })
+    };
     let mut relations: Vec<(String, String)> = split
         .exports
         .iter()
-        .filter_map(|rel| pf.columns(rel).map(|cols| (rel.clone(), serde_json::to_string(&cols).unwrap_or_default())))
+        .filter_map(|rel| recorded_columns(rel).map(|cols| (rel.clone(), serde_json::to_string(&cols).unwrap_or_default())))
         .collect();
     for rel in &local_outputs {
-        if let Some(cols) = pf.columns(rel).filter(|_| !relations.iter().any(|(r, _)| r == rel)) {
+        if let Some(cols) = recorded_columns(rel).filter(|_| !relations.iter().any(|(r, _)| r == rel)) {
             relations.push((rel.clone(), serde_json::json!({ "lines": cols }).to_string()));
         }
     }

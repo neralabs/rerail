@@ -79,7 +79,11 @@ fn native_sources(store: &ContentStore, docs: Vec<syntax::Document>) -> Result<S
         super::super::typing::file_local::Binding::Cpu,
         &syntax::Projection::core(),
     )
-    .map(|s| s.into_iter().collect())
+    // Each file's rows leave its batch located (decision 0724 §9): a file's batch is its own, its cells its growth's,
+    // and every file's start at one base. Side by side in a family, two files' nodes were one value.
+    .map(|s| {
+        crate::code_rule_dsl::facts::vtab::leaving_chunk(s, &shards::located_column).into_iter().collect()
+    })
     .map_err(error)
 }
 fn document(store: &ContentStore, file: File) -> Result<Document> {

@@ -5758,6 +5758,13 @@ struct Viewed {
     /// 3): made the first time it is read there. `None` inside when no block could be had.
     home: std::sync::OnceLock<Option<crate::code_rule_dsl::facts::rows::Part>>,
 }
+/// Whether a base relation's column of this name holds a node, as the batch's makers name them (`n`, `p`, `c`, `a`,
+/// `b`: `intval(n, v)`, `child(p, c, i)`; a tape's parent `par`, -1 at a root), where no declaration says
+/// (`place_type::base_node_column`).
+pub fn node_column_name(column: &str) -> bool {
+    matches!(column, "n" | "p" | "c" | "a" | "b" | "par")
+}
+
 impl Viewed {
     fn columns(view: View) -> &'static [&'static str] {
         match view {
@@ -5795,7 +5802,8 @@ impl Viewed {
             (View::Sibling, "a") | (View::End, "p") => Some(ColKind::NodeOrNone),
             // A text's atom (`Projected::text_atom`), an anonymous child's name's (`ViewDoc::names`).
             (View::Text | View::Op, "s") => Some(ColKind::Atom),
-            (View::Order, "k") | (_, "n" | "p" | "c" | "a" | "b") => Some(ColKind::Node),
+            (View::Order, "k") => Some(ColKind::Node),
+            (_, c) if node_column_name(c) => Some(ColKind::Node),
             (View::Node, "kind" | "start" | "end_")
             | (View::Child, "idx")
             | (View::Field, "f")
