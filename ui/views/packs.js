@@ -17,7 +17,7 @@ import { data, ui, isAttached, packById, repoName, stateHere, isSetUp, keptPacks
 import { captureScope, inScope, publishedPacksFor, recommendationsFor } from "../poll.js";
 import { invalidate, toast, writes } from "../shell.js";
 import { commonActions, keepPack } from "../actions.js";
-import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, suggestedReason, suggestedSplit } from "../pack-model.js";
+import { catalogEntries, catalogKinds, catalogPacks, catalogSuggestions, installCommand, suggestedAddition, suggestedReason, suggestedSplit } from "../pack-model.js";
 import { packAction, packIcon, packKind, removePackControl, suggestedBox } from "../render/pack-panel.js";
 
 export const needs = ["rules", "packs", "activity"];
@@ -141,16 +141,12 @@ const packBox = packs => (ui.catView === "cards" ? h("div.cards", null, packs.ma
 const groupHead = (title, n, line, action = null) => h("div.ghead.grp", null, h("h3", null, title, h("span.n2", null, fmt(n))), h("p", null, line),
   action === null ? null : h("div.act", null, action));
 
-/**
- * "Add all 5", on the suggested packs: those installed and not added yet, in one click. From two packs: one has its
- * own Add pack. Once some are added it reads "Add the other 3". A pack only published on npm is installed first, so
- * it is not counted, and it does not make the label "the other" while none is added.
- */
+/** "Add all 5" on the suggested packs, or "Add the other 3" (`suggestedAddition`). */
 function addSuggested(suggested) {
-  const toAdd = suggested.filter(pack => !pack.published && !isAttached(pack));
-  if (toAdd.length < 2) return null;
-  const label = suggested.some(isAttached) ? `Add the other ${fmt(toAdd.length)}` : `Add all ${fmt(toAdd.length)}`;
-  return h("button.btn.sm.solid", { "data-act": "addsuggested", "data-i": toAdd.map(pack => pack.id).join(","), title: `Add ${andList(toAdd.map(pack => pack.name))}` }, icon("plus"), label);
+  const addition = suggestedAddition(suggested);
+  if (addition === null) return null;
+  const { packs, label } = addition;
+  return h("button.btn.sm.solid", { "data-act": "addsuggested", "data-i": packs.map(pack => pack.id).join(","), title: `Add ${andList(packs.map(pack => pack.name))}` }, icon("plus"), label);
 }
 
 /**
