@@ -837,6 +837,19 @@ pub const BUILT: &[&[&str]] = &[
     &["ViewScan", "Semi", "Probe", "Probe"],
     &["ViewScan", "Semi", "Semi", "Anti"],
     &["ViewScan", "Semi", "Semi", "Map"],
+    &["Scan", "Filter", "Semi", "Semi", "Probe"],
+    &["Scan", "Func", "Probe", "Probe", "Anti", "Anti", "Func", "TextIs"],
+    &["Scan", "Map", "NodeText", "Semi"],
+    &["Scan", "Map", "Probe", "NodeText"],
+    &["Scan", "Map", "Semi", "Probe", "NodeText"],
+    &["Scan", "NodeText", "Map", "Filter", "Map", "NodeText", "Semi"],
+    &["Scan", "Probe", "Filter", "Semi", "Semi", "Probe"],
+    &["Scan", "Probe", "Func", "Probe", "Probe", "Anti", "Anti", "Func", "TextIs"],
+    &["Scan", "Probe", "NodeText", "Map", "NodeText", "Map", "Semi"],
+    &["Scan", "Probe", "NodeText", "Pass"],
+    &["Scan", "Probe", "Probe", "Probe", "Filter", "Probe", "Semi"],
+    &["Scan", "Probe", "Probe", "Probe", "Probe", "Filter", "Probe", "Semi"],
+    &["ViewScan", "Probe", "Semi", "Probe", "Filter", "NodeText"],
 ];
 
 /// `parts`' class run, its rows into `emit`, each step's rows in into `counts` and each part's time to its place
@@ -1669,6 +1682,19 @@ pub fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64
         [P::ViewScan(_), P::Semi(_), P::Probe(_), P::Probe(_)] => c821::run(parts, counts, clock, emit),
         [P::ViewScan(_), P::Semi(_), P::Semi(_), P::Anti(_)] => c822::run(parts, counts, clock, emit),
         [P::ViewScan(_), P::Semi(_), P::Semi(_), P::Map(_)] => c823::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Filter(_), P::Semi(_), P::Semi(_), P::Probe(_)] => c824::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Func(_), P::Probe(_), P::Probe(_), P::Anti(_), P::Anti(_), P::Func(_), P::TextIs(_)] => c825::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Map(_), P::NodeText(_), P::Semi(_)] => c826::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Map(_), P::Probe(_), P::NodeText(_)] => c827::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Map(_), P::Semi(_), P::Probe(_), P::NodeText(_)] => c828::run(parts, counts, clock, emit),
+        [P::Scan(_), P::NodeText(_), P::Map(_), P::Filter(_), P::Map(_), P::NodeText(_), P::Semi(_)] => c829::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Probe(_), P::Filter(_), P::Semi(_), P::Semi(_), P::Probe(_)] => c830::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Probe(_), P::Func(_), P::Probe(_), P::Probe(_), P::Anti(_), P::Anti(_), P::Func(_), P::TextIs(_)] => c831::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Probe(_), P::NodeText(_), P::Map(_), P::NodeText(_), P::Map(_), P::Semi(_)] => c832::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Probe(_), P::NodeText(_), P::Pass] => c833::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Probe(_), P::Probe(_), P::Probe(_), P::Filter(_), P::Probe(_), P::Semi(_)] => c834::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Probe(_), P::Probe(_), P::Probe(_), P::Probe(_), P::Filter(_), P::Probe(_), P::Semi(_)] => c835::run(parts, counts, clock, emit),
+        [P::ViewScan(_), P::Probe(_), P::Semi(_), P::Probe(_), P::Filter(_), P::NodeText(_)] => c836::run(parts, counts, clock, emit),
         _ => false,
     }
 }
@@ -10733,6 +10759,149 @@ mod c823 {
     pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
         let [P::ViewScan(a0), P::Semi(a1), P::Semi(a2), P::Map(a3)] = parts else { return false };
         crate::parts::run_chain!(counts, clock; (ViewScan<D>, a0), (Semi<D>, a1), (Semi<D>, a2), (Map, a3), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c824 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Filter(a1), P::Semi(a2), P::Semi(a3), P::Probe(a4)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Filter, a1), (Semi<D>, a2), (Semi<D>, a3), (Probe<D>, a4), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c825 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Func(a1), P::Probe(a2), P::Probe(a3), P::Anti(a4), P::Anti(a5), P::Func(a6), P::TextIs(a7)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Func, a1), (Probe<D>, a2), (Probe<D>, a3), (Anti<D>, a4), (Anti<D>, a5), (Func, a6), (TextIs, a7), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c826 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Map(a1), P::NodeText(a2), P::Semi(a3)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Map, a1), (NodeText, a2), (Semi<D>, a3), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c827 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Map(a1), P::Probe(a2), P::NodeText(a3)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Map, a1), (Probe<D>, a2), (NodeText, a3), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c828 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Map(a1), P::Semi(a2), P::Probe(a3), P::NodeText(a4)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Map, a1), (Semi<D>, a2), (Probe<D>, a3), (NodeText, a4), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c829 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::NodeText(a1), P::Map(a2), P::Filter(a3), P::Map(a4), P::NodeText(a5), P::Semi(a6)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (NodeText, a1), (Map, a2), (Filter, a3), (Map, a4), (NodeText, a5), (Semi<D>, a6), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c830 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Probe(a1), P::Filter(a2), P::Semi(a3), P::Semi(a4), P::Probe(a5)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Probe<D>, a1), (Filter, a2), (Semi<D>, a3), (Semi<D>, a4), (Probe<D>, a5), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c831 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Probe(a1), P::Func(a2), P::Probe(a3), P::Probe(a4), P::Anti(a5), P::Anti(a6), P::Func(a7), P::TextIs(a8)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Probe<D>, a1), (Func, a2), (Probe<D>, a3), (Probe<D>, a4), (Anti<D>, a5), (Anti<D>, a6), (Func, a7), (TextIs, a8), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c832 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Probe(a1), P::NodeText(a2), P::Map(a3), P::NodeText(a4), P::Map(a5), P::Semi(a6)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Probe<D>, a1), (NodeText, a2), (Map, a3), (NodeText, a4), (Map, a5), (Semi<D>, a6), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c833 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Probe(a1), P::NodeText(a2), P::Pass] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Probe<D>, a1), (NodeText, a2), (Pass, &()), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c834 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Probe(a1), P::Probe(a2), P::Probe(a3), P::Filter(a4), P::Probe(a5), P::Semi(a6)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Probe<D>, a1), (Probe<D>, a2), (Probe<D>, a3), (Filter, a4), (Probe<D>, a5), (Semi<D>, a6), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c835 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Probe(a1), P::Probe(a2), P::Probe(a3), P::Probe(a4), P::Filter(a5), P::Probe(a6), P::Semi(a7)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Probe<D>, a1), (Probe<D>, a2), (Probe<D>, a3), (Probe<D>, a4), (Filter, a5), (Probe<D>, a6), (Semi<D>, a7), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c836 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::ViewScan(a0), P::Probe(a1), P::Semi(a2), P::Probe(a3), P::Filter(a4), P::NodeText(a5)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (ViewScan<D>, a0), (Probe<D>, a1), (Semi<D>, a2), (Probe<D>, a3), (Filter, a4), (NodeText, a5), (Emit<D>, emit));
         true
     }
 }
