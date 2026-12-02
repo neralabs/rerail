@@ -16,7 +16,7 @@ import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWrite
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
-import { auditViolations, checkouts, events, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
+import { audits, auditViolations, checkouts, events, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
@@ -136,18 +136,36 @@ export interface SessionDeclines {
 }
 
 /**
- * The audit whose steer the `steer_feedback` row aliased `note` declined. A note keeps no audit, so time places it:
- * `rerail feedback` runs after the steer it answers, so that steer is the latest audit of the note's session to report
- * the rule's violations steered (`logged = 0`) and start at or before the note. Null when no audit did. The `+` keeps
- * SQLite off `audit_violations_rule_started`, which reads the rule's violations in every session: it walks the
- * session's own back from the note (`audit_violations_session_started`) and stops at the first. Two audits that start
- * at the same moment are told apart by rowid, the later row first: the index already orders equal times by rowid, so
- * the tie-break needs no sort.
+ * When a steer of the rule of the `steer_feedback` row aliased `note` last reached the coding agent of the note's
+ * session at or before the note: the latest receipt (`steering-delivered`) there that names the rule, as `rerail
+ * feedback` reads receipts to find the note's session. A hook records its receipt once its answer is written, before
+ * the agent reads it. Null when no receipt names the rule, as an older Rerail's receipts named none. A receipt whose
+ * text is no JSON names no rule, nor does an item of a `ruleIds` that is no list, which `json_each` gives no index.
+ */
+const LAST_STEER_SENT = sql`(
+  SELECT max(receipt.observed_at) FROM ${events} receipt,
+    json_each(CASE WHEN json_valid(receipt.payload_json) THEN receipt.payload_json ELSE '{}' END, '$.ruleIds') named
+  WHERE receipt.session_id = note.session_id AND receipt.kind = 'steering-delivered'
+    AND receipt.observed_at <= note.recorded_at
+    AND typeof(named.key) = 'integer' AND named.type = 'text' AND named.value = note.rule_id)`;
+
+/**
+ * The audit whose steer the `steer_feedback` row aliased `note` declined. A note keeps no audit, so the session's
+ * receipts place it: it answers the last steer of its rule that reached the agent before it ({@link LAST_STEER_SENT}),
+ * read as the latest audit of the note's session to report the rule's violations steered (`logged = 0`) and finish by
+ * then, since an audit finishes before its steer goes out. A check still running when that steer reached the agent, or
+ * finished after it, takes no note. With no receipt naming the rule, the note's own time bounds the finish. Null when
+ * no audit did. The `+` keeps SQLite off `audit_violations_rule_started`, which reads the
+ * rule's violations in every session: it walks the session's own back from the note
+ * (`audit_violations_session_started`), probes each row's audit by its key, and stops at the first that finished in
+ * time. Two audits that start at the same moment are told apart by rowid, the later row first: the index already
+ * orders equal times by rowid, so the tie-break needs no sort.
  */
 const DECLINED_AUDIT = sql`(
-  SELECT steered.audit_id FROM ${auditViolations} steered
+  SELECT steered.audit_id FROM ${auditViolations} steered, ${audits} audit
   WHERE steered.session_id = note.session_id AND +steered.rule_id = note.rule_id
     AND steered.logged = 0 AND steered.started_at <= note.recorded_at
+    AND audit.audit_id = steered.audit_id AND audit.finished_at <= coalesce(${LAST_STEER_SENT}, note.recorded_at)
   ORDER BY steered.started_at DESC, steered.rowid DESC LIMIT 1)`;
 
 /**

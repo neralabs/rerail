@@ -91,7 +91,7 @@ describe("Rerail API over HTTP", () => {
   });
 
   /** A completed run with an explicit start time, which is what every range query is bounded by. */
-  function seedAudit(audit: { sessionId?: string; at: number; violations?: CodeRuleViolation[]; audited?: string[]; mode?: "steer" | "log" }): string {
+  function seedAudit(audit: { sessionId?: string; at: number; finishedAt?: number; violations?: CodeRuleViolation[]; audited?: string[]; mode?: "steer" | "log" }): string {
     const auditId = auditStore.start({
       sessionId: audit.sessionId ?? SESSION.sessionId,
       workspaceRoot: root,
@@ -104,7 +104,8 @@ describe("Rerail API over HTTP", () => {
       ruleProvenance: [],
     });
     auditStore.finish(auditId, { status: "completed", violations: audit.violations ?? [], failures: [] });
-    database.update(audits).set({ startedAt: audit.at }).where(eq(audits.auditId, auditId)).run();
+    database.update(audits).set({ startedAt: audit.at, ...(audit.finishedAt === undefined ? {} : { finishedAt: audit.finishedAt }) })
+      .where(eq(audits.auditId, auditId)).run();
     return auditId;
   }
 
@@ -343,7 +344,7 @@ describe("Rerail API over HTTP", () => {
     sessionStore.openSession({ ...SESSION, sessionId: "session-other" }, 1_000);
     const steered = { ...flagged, id: "violation-steered", path: "web/src/z.ts", mode: "steer" as const };
     const logged = { ...flagged, id: "violation-logged", path: "web/src/y.ts", mode: "log" as const };
-    const declinedAudit = seedAudit({ sessionId: "session-declined", at: 2_100, violations: [steered, logged] });
+    const declinedAudit = seedAudit({ sessionId: "session-declined", at: 2_100, finishedAt: 2_120, violations: [steered, logged] });
     // Reported steered again after the agent declined: a later steer the notes say nothing about.
     seedAudit({ sessionId: "session-declined", at: 2_200, violations: [steered] });
     seedAudit({ sessionId: "session-other", at: 1_100, violations: [steered] });
@@ -377,6 +378,41 @@ describe("Rerail API over HTTP", () => {
     expect((await getJson<{ declined: unknown }>("/api/sessions/session-other")).declined).toEqual({ violations: 0, notes: [] });
   });
 
+  it("places a note on the last steer of its rule that reached the agent before it, not on a later check whose steer had not", async () => {
+    for (const sessionId of ["session-answered", "session-elsewhere"]) sessionStore.openSession({ ...SESSION, sessionId }, 2_000);
+    const steered = { ...flagged, id: "violation-steered", path: "web/src/z.ts", mode: "steer" as const };
+    const check = (at: number, finishedAt: number) => seedAudit({ sessionId: "session-answered", at, finishedAt, violations: [steered] });
+    const receipt = (observedAt: number, payload: unknown, sessionId = "session-answered") =>
+      sessionStore.append({ sessionId, kind: "steering-delivered", observedAt, payload });
+    // The steer the agent answers: its check finished, then the turn's end carried it.
+    const answered = check(2_100, 2_150);
+    receipt(2_200, { ruleIds: [flagged.ruleId] });
+    // Later checks of the rule whose steers had not reached the agent when it wrote the note: one started before the
+    // answered steer went out and finished after it, one finished with its steer still waiting, one still running.
+    check(2_180, 2_300);
+    check(2_310, 2_320);
+    check(2_330, 2_450);
+    // Receipts that say no steer of the rule reached this session's agent: another rule's, a `ruleIds` that is no
+    // list, another session's, and one whose text is no JSON.
+    receipt(2_340, { ruleIds: ["another-rule"] });
+    receipt(2_341, { ruleIds: flagged.ruleId });
+    receipt(2_342, { ruleIds: [flagged.ruleId] }, "session-elsewhere");
+    const damaged = receipt(2_343, { ruleIds: [flagged.ruleId] });
+    database.$client.prepare("UPDATE events SET payload_json = '{' WHERE event_id = ?").run(damaged);
+    database.insert(steerFeedback).values({
+      id: "answer", ruleId: flagged.ruleId, sessionId: "session-answered", repositoryId: "repo", reason: "The branches mirror the spec's table.",
+      rerailVersion: "0", recordedAt: 2_400,
+    }).run();
+    // The waiting steers go out after the note.
+    receipt(2_500, { ruleIds: [flagged.ruleId] });
+
+    const { declined } = await getJson<{ declined: { notes: Array<{ auditId: string | null }> } }>("/api/sessions/session-answered");
+    expect(declined.notes.map(note => note.auditId)).toEqual([answered]);
+    const { violations } = await getJson<{ violations: Array<{ auditId: string; declinedReasons: string[] }> }>(
+      "/api/violations?since=0&sessionId=session-answered");
+    expect(violations.filter(row => row.declinedReasons.length > 0).map(row => row.auditId)).toEqual([answered]);
+  });
+
   it("counts a rule's declined violations apart from its steered and log-only ones, and gives each violation of a declined steer its reasons", async () => {
     addLibraryRules();
     const at = (id: string, path: string, mode: CodeRuleViolation["mode"] = "steer") => ({ ...flagged, id, path, mode });
@@ -390,6 +426,8 @@ describe("Rerail API over HTTP", () => {
       id, ruleId: flagged.ruleId, sessionId: SESSION.sessionId, repositoryId: "repo", reason: `reason ${id}`, rerailVersion: "0", recordedAt,
     });
     database.insert(steerFeedback).values([note("early", 600), note("declined", 2_150), note("again", 2_160)]).run();
+    // Each check finished as it started, before the notes that answer it.
+    database.$client.prepare("UPDATE audits SET finished_at = started_at").run();
 
     const activity = async (since: number) =>
       (await getJson<{ rules: Record<string, Record<string, unknown>> }>(`/api/rules/activity?since=${since}`)).rules[flagged.ruleId];
