@@ -1127,3 +1127,5 @@ pub mod neon;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod atomic_tests;

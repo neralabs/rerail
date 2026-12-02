@@ -2026,3 +2026,58 @@ fn the_neon_preludes_are_the_checked_in_ones() {
         assert!(kept == text, "{at} is not the prelude's Rust (UKL_RS_WRITE=1 writes it)");
     }
 }
+
+/// A kernel whose atomics are the builtins themselves, which rs lowers (no library function between): its own load,
+/// a gather of others' cells, and a store of its own where some lanes run.
+const ATOMIC_CELLS: &str = r#"
+#include <ukl/backend.h>
+
+typedef struct CellArgs { uint32_t n, pad0, pad1, pad2; } CellArgs;
+UKL_REFLECT_STRUCT(CellArgs, n, pad0, pad1, pad2)
+
+UKL_DEFINE_KERNEL(cells, atomic_cells,
+                  RWBUFFER, uint32_t, cells, "[args.n]",
+                  RWBUFFER, uint32_t, out,   "[args.n]",
+                  ARGS,     CellArgs, args,  ,
+                  GID0,     uint32_t, i,     )
+{
+  if(i>=args.n)return;
+  uint32_t v=__ukl_atomic_load(&cells[i]);
+  uint32_t w=__ukl_atomic_load(&cells[v%args.n]);
+  if(v&1u){ __ukl_atomic_store(&cells[i], w); }
+  out[i]=v+w;
+}
+"#;
+
+fn atomic_cells_rust() -> String {
+    let src = super::source("/<kernels>/atomic_cells.uglykl", ATOMIC_CELLS, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("atomic_cells").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}", e.0))
+}
+
+/// rs's lowering of the atomic builtins: each access of `cells` is each running lane's atomic
+/// (`rerail_ukl_lanes::atomic`), never a plain load or store of the lanes (a data race the compiler may hoist, sink,
+/// merge, tear or reorder) and never a store of lanes that do not run (a load, a choice and a store of all of them,
+/// which races another thread's read): its own cell, a gather of others', and its own cell's store where some run.
+#[test]
+fn rs_lowers_the_atomic_builtins_to_each_lanes_atomic() {
+    let rust = atomic_cells_rust();
+    let own = own_code(&rust);
+    let atomic = "::rerail_ukl_lanes::atomic::<u32, _, _, _, _, 8>(";
+    // Every line that reaches `cells` (`arg0`) is an atomic of it, but the functions' parameters and calls.
+    for l in own.lines().filter(|l| l.contains("arg0")) {
+        let t = l.trim_start();
+        let passes = t.starts_with("unsafe fn ") || t.starts_with("pub unsafe fn ") || t.starts_with("let arg0: *const u8 = ") || t.contains("(l, lid0, ");
+        assert!(passes || l.contains(atomic), "a plain access of an atomic's buffer: {l}\n{rust}");
+    }
+    for (op, at_least) in [("Load", 2), ("Store", 1)] {
+        let n = own.lines().filter(|l| l.contains(atomic) && l.contains(&format!("::rerail_ukl_lanes::Rmw::{op}, "))).count();
+        assert!(n >= at_least, "{n} atomic {op}s where the kernel makes {at_least} in each function:\n{rust}");
+    }
+    // The store where some lanes run: of those lanes alone.
+    assert!(own.lines().any(|l| l.contains(atomic) && l.contains("Rmw::Store") && l.contains("::rerail_ukl_lanes::of_mask::<8>(")), "no store of some lanes:\n{rust}");
+    let blend: Vec<&str> = own.lines().filter(|l| l.contains("vbslq_u32(") && l.contains("vld1q_u32(") && l.contains("vst1q_u32(")).collect();
+    assert!(blend.is_empty(), "a store of lanes that do not run: {blend:?}\n{rust}");
+}
