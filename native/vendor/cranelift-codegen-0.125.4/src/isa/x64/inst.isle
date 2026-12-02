@@ -1389,6 +1389,10 @@
 (rule 0 (x64_load (multi_lane _bits _lanes) addr _ext_kind)
       (x64_movdqu_load addr))
 
+;; A 256-bit vector's 32 bytes (rerail's patch, decision 0755).
+(rule 3 (x64_load (ty_vec256 _) addr _ext_kind)
+      (x64_vmovdqu_ay addr))
+
 (decl x64_mov (SyntheticAmode) Reg)
 (spec (x64_mov addr)
       (provide (= result (conv_to 64 (load_effect (extract 79 64 addr) 64 (extract 63 0 addr))))))

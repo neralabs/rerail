@@ -235,3 +235,5 @@ mod tests;
 mod simplify_tests;
 #[cfg(test)]
 mod aux_index_tests;
+#[cfg(all(test, target_arch = "x86_64"))]
+mod wide_tests;

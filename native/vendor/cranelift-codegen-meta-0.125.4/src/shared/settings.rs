@@ -30,6 +30,17 @@ pub(crate) fn define() -> SettingGroup {
     );
 
     settings.add_bool(
+        "wide_vectors",
+        "Vector registers hold 256 bits (x64 with AVX2; rerail's patch).",
+        r#"
+            A function may hold 256-bit vectors (`I32X8` and the like) in its vector registers: the register
+            allocator's spills, reloads and moves of them, their spill slots and a callee's saves of them are 256
+            bits wide. Set where the code uses 256-bit types; it needs AVX2.
+        "#,
+        false,
+    );
+
+    settings.add_bool(
         "regalloc_verbose_logs",
         "Enable verbose debug logs for regalloc2.",
         r#"

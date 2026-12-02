@@ -5071,3 +5071,26 @@
 
 (rule (lower (nop))
       (invalid_reg))
+
+;;;; 256-bit vectors (rerail's patch: AVX2, decision 0755) ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;;
+;; The twins of the 128-bit instructions (`instructions/wide.rs` in the assembler's meta, format names ending `Y`).
+;; Each rule's priority is above every other rule's: a generic rule that matches any type matches 256-bit ones too.
+
+(rule 40 (lower (has_type (ty_vec256 _) (load (little_or_native_endian flags) address offset)))
+      (x64_vmovdqu_ay (to_amode flags address offset)))
+
+(rule 40 (lower (store (little_or_native_endian flags) value @ (value_type (ty_vec256 _)) address offset))
+      (side_effect (x64_vmovdqu_by_mem (to_amode flags address offset) value)))
+
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 8 32)) (iadd x y))) (x64_vpaddb_by x y))
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 16 16)) (iadd x y))) (x64_vpaddw_by x y))
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 32 8)) (iadd x y))) (x64_vpaddd_by x y))
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 64 4)) (iadd x y))) (x64_vpaddq_by x y))
+
+(rule 40 (lower (has_type (ty_vec256 _) (band x y))) (x64_vpand_by x y))
+(rule 40 (lower (has_type (ty_vec256 _) (bor x y))) (x64_vpor_by x y))
+(rule 40 (lower (has_type (ty_vec256 _) (bxor x y))) (x64_vpxor_by x y))
+
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 32 8)) (splat src)))
+      (x64_vpbroadcastd_ay (bitcast_gpr_to_xmm 32 src)))
