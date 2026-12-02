@@ -3372,7 +3372,9 @@ fn run_observed_within(
         let mut left: Vec<String> = Vec::new();
         for sh in &read_shared {
             let inner = sh.inner.lock();
-            left.extend(inner.held.iter().filter(|(r, _)| !shared_taken.contains(*r) && derives(r)).map(|(r, cols)| {
+            // One the stage's preparation narrowed below this run's columns (`p9_csa_owner`, its class column read by
+            // the program alone) is another relation here, derived by this run.
+            left.extend(inner.held.iter().filter(|(r, cols)| !shared_taken.contains(*r) && derives(r) && !(per_file(r) && same_ids(r) && projection_of(cols.as_deref(), local_v.columns_of(r).as_deref()).is_none())).map(|(r, cols)| {
                 let why = if !split.file_local.contains(r) { "not file-local here".to_owned() } else if !per_file(r) { "no location here".to_owned() } else if !same_ids(r) { "ids of its run".to_owned() } else if projection_of(cols.as_deref(), local_v.columns_of(r).as_deref()).is_none() { format!("columns not the stage's: the stage's {cols:?}, here {:?}", local_v.columns_of(r)) } else { format!("the stage's run left files without their entries: {}", inner.why.iter().cloned().collect::<Vec<_>>().join("; ")) };
                 format!("{r} ({}: {why})", sh.stage)
             }));
@@ -5374,6 +5376,9 @@ fn run_observed_within(
     let guests_unseen = std::sync::atomic::AtomicUsize::new(0);
     let programs_counted = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     let values_admitted = std::sync::atomic::AtomicUsize::new(0);
+    // The held relations a row of which named a node of no document of its own file's (a guest's, decision 0431 §8):
+    // not held for the program (`foreign_nodes`, below).
+    let guest_rels: parking_lot::Mutex<BTreeSet<String>> = parking_lot::Mutex::new(BTreeSet::new());
     // The strings asked as tape values, by grammar (decision 0597 rule 8's measure): values made (one per text in a
     // chunk), places added to a value made before in the chunk, and the texts' digests over the run. A text made in
     // several chunks is made, and its context's strata run, once in each.
@@ -6622,7 +6627,8 @@ fn run_observed_within(
         // its table.
         let mut export_rows: Vec<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>)> = Vec::new();
         for rel in split.exports.iter().filter(|r| !got.handed.contains(*r) && cone.as_ref().is_none_or(|c| c.contains(*r))) {
-            let held = crate::code_rule_dsl::logic::native::component::derived(db, rel);
+            // One the chunk took from an earlier stage's entries (decision 0734) is an input here, bound to its name.
+            let held = crate::code_rule_dsl::logic::native::component::derived(db, rel).or_else(|| crate::code_rule_dsl::facts::vtab::bound_source(db, rel).filter(|_| shared_taken.contains(rel)));
             let rows: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = match held {
                 Some(rows) => rows,
                 None if got.kept.contains(rel) => return Err(Error::Plan(format!("{rel} is not held"))),
@@ -6640,6 +6646,7 @@ fn run_observed_within(
         if let Some(cone) = &cone {
             for rel in call_reads.iter().filter(|r| cone.contains(*r)) {
                 let rows: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> = crate::code_rule_dsl::logic::native::component::derived(db, rel)
+                    .or_else(|| crate::code_rule_dsl::facts::vtab::bound_source(db, rel).filter(|_| shared_taken.contains(rel)))
                     .or_else(|| Rows::of(db, rel, &format!("temp.{}", crate::code_rule_dsl::logic::sql::ident(rel))).ok().map(|r| Arc::new(r) as Arc<dyn crate::code_rule_dsl::facts::vtab::Source>));
                 if let Some(rows) = rows {
                     call_rows.push((rel.clone(), rows));
@@ -6648,7 +6655,10 @@ fn run_observed_within(
         }
         if cone.is_none() {
             for rel in asked_held_rels.iter() {
+                // A held relation the chunk took from an earlier stage's entries (decision 0734) is an input here, bound
+                // to its name: its rows are those, not a table's (one read by SQL inside the waves, decision 0104).
                 let rows: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> = crate::code_rule_dsl::logic::native::component::derived(db, rel)
+                    .or_else(|| crate::code_rule_dsl::facts::vtab::bound_source(db, rel).filter(|_| shared_taken.contains(rel)))
                     .or_else(|| Rows::of(db, rel, &format!("temp.{}", crate::code_rule_dsl::logic::sql::ident(rel))).ok().map(|r| Arc::new(r) as Arc<dyn crate::code_rule_dsl::facts::vtab::Source>));
                 let rows = rows.map(|r| located_rows(crate::code_rule_dsl::facts::vtab::cells_of(db).as_deref(), &pf.types(rel), r));
                 held_rows.push((rel.clone(), rows));
@@ -7404,6 +7414,11 @@ fn run_observed_within(
                     (_, None) => Err(format!("export {rel}: no location column")),
                     (Some(rows), Some(at)) => held_into_entries(rel, rows.as_ref(), at, &owners, &mut entries),
                 };
+                if let (true, Some(rows), Some(at)) = (stage_shared.is_some(), rows, split.locations.get(rel).and_then(|l| l.first().copied())) {
+                    if foreign_nodes(rows.as_ref(), at, &pf.types(rel), &|d| own_docs.contains(&d)) {
+                        guest_rels.lock().insert(rel.clone());
+                    }
+                }
                 if let Err(why) = put {
                     memo_why.insert(why);
                     attributable = false;
@@ -11332,7 +11347,8 @@ fn run_observed_within(
     if let Some(sh) = &stage_shared
         && values_admitted.load(std::sync::atomic::Ordering::Relaxed) > 0
     {
-        sh.inner.lock().held.retain(|_, cols| !cols.iter().flatten().any(|(_, t)| t == "node"));
+        let guests = guest_rels.lock();
+        sh.inner.lock().held.retain(|r, _| !guests.contains(r));
     }
     let corpus_docs = {
         let (made, documents) = corpus_batch.as_ref().map_or((0, 0), |b| b.documents_made());
@@ -11644,6 +11660,22 @@ fn held_source(db: &Connection, got: &Outcome, rel: &str) -> Result<Arc<dyn crat
 /// size, then the rows read a batch at a time (a held relation's batches, `each_held_batch`; a source's rows
 /// otherwise), each run of one document's rows appended to its files' rows, which then move into the entries. `Err`
 /// names why a row cannot be attributed (a row naming no document, or another chunk's).
+/// Whether a row of `rows` with a node column is a guest's (decision 0431 §8): of a document not one of the chunk's own
+/// files (`own`), a value document's put in each file that asked for it (`ann_word_at`), or naming a node of one
+/// (`ann_tree`: a file's annotation read as its code). A guest's node takes the next base of its host's unit (0724 §9),
+/// so the program's chunk, which may not admit the value, may not have made it.
+fn foreign_nodes(rows: &dyn crate::code_rule_dsl::facts::vtab::Source, at: usize, types: &[&str], own: &dyn Fn(i64) -> bool) -> bool {
+    let nodes: Vec<usize> = types.iter().enumerate().filter(|(_, t)| **t == "node").map(|(c, _)| c).collect();
+    !nodes.is_empty()
+        && (0..rows.len()).any(|r| {
+            !own(memo::document_of(rows.value(r, at)))
+                || nodes.iter().any(|&c| {
+                    let v = rows.value(r, c);
+                    rerail_blocks::located::is_located(v) && !own(rerail_blocks::located::Located(v).key() as i64)
+                })
+        })
+}
+
 fn held_into_entries<'o>(rel: &str, rows: &dyn crate::code_rule_dsl::facts::vtab::Source, at: usize, owners: &dyn Fn(i64) -> Owners<'o>, entries: &mut HashMap<i64, memo::Entry>) -> std::result::Result<(), String> {
     use rustc_hash::FxHashMap;
     let width = rows.columns().len();
