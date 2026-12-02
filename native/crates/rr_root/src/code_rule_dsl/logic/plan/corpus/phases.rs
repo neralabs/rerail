@@ -576,6 +576,21 @@ pub(super) fn wanted_in(prog: &(impl ProgramFields + ?Sized), shape: &super::sha
             out.entry(phase.to_owned()).or_default().push((rel.to_owned(), export.to_owned()));
         }
     }
+    // A stage's typing relations (`typing::HELD`, exported by `stage`): the typing outputs read them by name after the
+    // run, as no rule does, so each stage the program reads hands them on too. Only for a program whose typing outputs
+    // are written (it declares `declared_ret`), and at their widths: a library's own `returns` (`python/typing.rerail`,
+    // two columns) is not the typing's, and handed on as one it was a read no rule of the program makes.
+    if prog.declares("declared_ret") {
+        for (phase, reads) in out.iter_mut() {
+            let Some(stage) = staged(phase) else { continue };
+            let outputs = stage.output_names();
+            for (rel, width) in rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::typing::HELD {
+                if outputs.iter().any(|o| o == rel) && stage.columns_of(rel).is_some_and(|c| c.len() == width) && !reads.iter().any(|(_, e)| e == rel) {
+                    reads.push((format!("{phase}{SEP}{rel}"), (*rel).to_owned()));
+                }
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -850,7 +865,10 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         return Ok(None);
     }
     // An earlier phase's export the program reads (decision 0709 §3): probed as a stage's is.
-    let phase_read = !again && v.rules().any(|r| r.reads().any(|a| crate::code_rule_dsl::logic::plan::phased::is_probed(v.rel_name(a.rel())) && !v.rules().any(|q| q.head().rel() == a.rel())));
+    let phase_read = !again && {
+        let derived: std::collections::HashSet<_> = v.rules().map(|q| q.head().rel()).collect();
+        v.rules().any(|r| r.reads().any(|a| crate::code_rule_dsl::logic::plan::phased::is_probed(v.rel_name(a.rel())) && !derived.contains(&a.rel())))
+    };
     let requests: BTreeSet<String> = {
         let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::logic::plan::fields::FieldsData>(v).map_err(Error::Plan)?;
         let f = crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &d);
@@ -860,6 +878,14 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     // columns it fixes, which a stage may take (§1).
     let projected = existence_reads(v)?;
     let v = projected.as_ref().unwrap_or(v);
+    // The program's rules by their heads, once: asked per relation (and per read, by `probed`), every rule was scanned
+    // for each (the merge d3ef9c85b8 dropped the index; 4.1 s of the 50-file data layer's main thread in `stage`).
+    let mut v_heads: HashMap<&str, Vec<crate::code_rule_dsl::logic::program_image::RuleRef<'_>>> = HashMap::new();
+    for r in v.rules() {
+        v_heads.entry(v.rel_name(r.head().rel())).or_default().push(r);
+    }
+    let v_rules_of = |rel: &str| v_heads.get(rel).map_or(&[][..], Vec::as_slice);
+    let v_derives = |rel: &str| v_heads.contains_key(rel);
     // What the run folds before the program (decision 0094 §6): facts by the time any stage runs.
     let constants = super::constants::foldable_of(v)?;
     // A callable (decision 0725), its router and the router's asks are read by name by the callable split, after
@@ -893,7 +919,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         let mut read: BTreeSet<&str> = f.outputs().filter_map(|o| v.rel(o).map(|r| v.rel_name(r))).collect();
         let mut todo: Vec<&str> = read.iter().copied().collect();
         while let Some(rel) = todo.pop() {
-            for r in v.rules().filter(|r| v.rel_name(r.head().rel()) == rel) {
+            for r in v_rules_of(rel) {
                 for a in r.reads() {
                     let x = v.rel_name(a.rel());
                     if read.insert(x) {
@@ -1004,7 +1030,18 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         let d: [u8; 32] = h.finalize().into();
         format!("{STAGE}{}", d[..6].iter().map(|b| format!("{b:02x}")).collect::<String>())
     };
-    let exports: Vec<String> = exported.iter().cloned().collect();
+    let mut exports: Vec<String> = exported.iter().cloned().collect();
+    // The relations the typing outputs read by name after the run (`typing::HELD`: `returns`, `functions`) that the
+    // stage derives at their widths: handed on as its exports are, so the run reads them where the stage made them.
+    // Left in the stage alone, the program held none, and the summaries and conflicts were of no function.
+    let held: Vec<String> = rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::typing::HELD
+        .iter()
+        .filter(|(rel, width)| v.declares("declared_ret") && below.contains(*rel) && derived(rel) && v.columns_of(rel).is_some_and(|c| c.len() == *width) && !exports.iter().any(|e| e == rel))
+        .map(|(rel, _)| (*rel).to_owned())
+        .collect();
+    if !exports.is_empty() {
+        exports.extend(held);
+    }
     let stage = (!exports.is_empty()).then(|| {
         let mut b = Builder::on(v);
         b.retain(|r| below.contains(v.rel_name(r.head().rel())));
@@ -1035,7 +1072,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         // the names another file imports (`a_finding_s_places_moved_are_maintained`). Only those: a per-file relation
         // keyed by its path (`bcgp_first_def(p, m, a)`) is its path's document, and the rule's `doc(d, p, _)` ties it.
         let one_document = |rel: &str| {
-            v.rules().filter(|r| v.rel_name(r.head().rel()) == rel).all(|r| {
+            v_rules_of(rel).iter().all(|r| {
                 let mut class: Vec<Vec<_>> = Vec::new();
                 let mut alone = 0usize;
                 for a in r.reads().filter(|a| !a.neg()) {
@@ -1111,7 +1148,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     }
     let reads_staged = |r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>| r.reads().any(|a| exported.contains(v.rel_name(a.rel())));
     // A read the probes key: of a staged relation, or of an earlier phase's export the program does not derive.
-    let probed = |rel: &str| exported.contains(rel) || (!again && crate::code_rule_dsl::logic::plan::phased::is_probed(rel) && !v.rules().any(|q| v.rel_name(q.head().rel()) == rel));
+    let probed = |rel: &str| exported.contains(rel) || (!again && crate::code_rule_dsl::logic::plan::phased::is_probed(rel) && !v_derives(rel));
     let (mut probes, mut whole): (Vec<(String, String, Vec<usize>)>, BTreeSet<String>) = Default::default();
     // The relations below the staged ones that the program still reaches: from its outputs and the rules the stage does
     // not take, through the rules below. The others are the stage's alone: their rules and qualifiers go with it. Left
@@ -1180,15 +1217,18 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
             let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::logic::plan::fields::FieldsData>(v).map_err(Error::Plan)?;
             let f = crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &d);
             let mut set: BTreeSet<&str> = f.outputs().filter_map(|o| v.rel(o).map(|r| v.rel_name(r))).collect();
-            loop {
-                let before = set.len();
-                for r in v.rules().filter(|r| set.contains(v.rel_name(r.head().rel()))).collect::<Vec<_>>() {
-                    set.extend(r.reads().map(|a| v.rel_name(a.rel())));
-                }
-                if set.len() == before {
-                    break set;
+            let mut todo: Vec<&str> = set.iter().copied().collect();
+            while let Some(rel) = todo.pop() {
+                for r in v_rules_of(rel) {
+                    for a in r.reads() {
+                        let x = v.rel_name(a.rel());
+                        if set.insert(x) {
+                            todo.push(x);
+                        }
+                    }
                 }
             }
+            set
         };
         // A rule the stage takes (of a staged relation, or of one the stage alone reads) is no reader of the program: the
         // program reads the stage's export, not that rule. Probed, `eager(q) :- calls(q, g), def_doc(q, d), def_doc(g,
@@ -1281,7 +1321,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                 let is_export = |l: &crate::code_rule_dsl::logic::program_image::LitRef<'_>| {
                     matches!(l.view(), Lit::Atom(o) if {
                         let rel = v.rel_name(o.rel());
-                        probed(rel) || (!staging.split.local.contains(rel) && v.rules().any(|q| v.rel_name(q.head().rel()) == rel))
+                        probed(rel) || (!staging.split.local.contains(rel) && v_derives(rel))
                     })
                 };
                 // A relation of constants (`constructor_hook("__init__")`, the program's facts; the run's options and
@@ -1293,7 +1333,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
                         let rel = v.rel_name(o.rel());
                         staging.split.constants.contains(rel)
                             || crate::code_rule_dsl::typing::file_local::run_constant(&**v, rel)
-                            || (v.find(rel).and_then(|a| v.facts(a)).is_some_and(|f| !f.about()) && !v.rules().any(|q| v.rel_name(q.head().rel()) == rel))
+                            || (v.find(rel).and_then(|a| v.facts(a)).is_some_and(|f| !f.about()) && !v_derives(rel))
                     })
                 };
                 let mut joined = bound_by(&mut others.iter().filter(|(_, l)| own(l)).map(|(_, l)| l));
@@ -1456,6 +1496,15 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     // the stage would drop one: a relation it reads whole, or whose columns it reads, is as before. Before, the stage
     // narrowed `import_alias` to the columns its own rules read, the program read one more, and its run refused the
     // stage's rows, so it would derive them again (decision 0734). An output is read whole.
+    // The columns each relation is read at (not `_`), over the program's rules once: asked per shared relation, every
+    // rule was scanned for each.
+    let mut read_cols: HashMap<&str, BTreeSet<usize>> = HashMap::new();
+    for q in left.rules() {
+        for a in q.reads() {
+            let at = read_cols.entry(left.rel_name(a.rel())).or_default();
+            at.extend(a.args().enumerate().filter(|(_, t)| !matches!(t, crate::code_rule_dsl::logic::program_image::TermRef::Wild)).map(|(c, _)| c));
+        }
+    }
     let keeps: Vec<String> = shared
         .iter()
         .filter_map(|r| {
@@ -1463,9 +1512,8 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
             let read: BTreeSet<&str> = if outputs.contains(r.as_str()) {
                 cols.iter().map(|(c, _)| c.as_str()).collect()
             } else {
-                left.rules()
-                    .flat_map(|q| q.reads().filter(|a| left.rel_name(a.rel()) == r).flat_map(|a| a.args().enumerate().filter(|(_, t)| !matches!(t, crate::code_rule_dsl::logic::program_image::TermRef::Wild)).map(|(c, _)| c).collect::<Vec<_>>()))
-                    .filter_map(|c| cols.get(c).map(|(n, _)| n.as_str()))
+                read_cols.get(r.as_str()).into_iter().flatten()
+                    .filter_map(|&c| cols.get(c).map(|(n, _)| n.as_str()))
                     .collect()
             };
             (!read.is_empty()).then(|| format!("{r} {}", read.into_iter().collect::<Vec<_>>().join(" ")))

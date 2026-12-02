@@ -1046,7 +1046,8 @@ impl DevRel {
 pub(in crate::code_rule_dsl) struct DevAtoms {
     dir: (Buffer, u64),
     reads: Vec<Buffer>,
-    end: u32,
+    end: std::cell::Cell<u32>,
+    held: std::sync::Arc<rerail_blocks::atoms::AtomsDir>,
     keep: std::sync::Arc<dyn std::any::Any + Send + Sync>,
 }
 
@@ -1066,12 +1067,24 @@ impl DevAtoms {
         let dir = rerail_blocks::atoms::AtomsDir::new(&only);
         let dir_buf = dir.block().device_buffer(device).map_err(|_| Error::BackendCapacity)?;
         let dir_at = dir.root_at() as u64;
-        Ok(DevAtoms { dir: (dir_buf, dir_at), reads, end, keep: std::sync::Arc::new((dir, blocks)) })
+        let held = std::sync::Arc::new(dir);
+        Ok(DevAtoms { dir: (dir_buf, dir_at), reads, end: std::cell::Cell::new(end), held, keep: std::sync::Arc::new(blocks) })
     }
 
     /// The atoms below which it holds every one.
     pub(in crate::code_rule_dsl) fn end(&self) -> u32 {
-        self.end
+        self.end.get()
+    }
+
+    /// Its directory grown in place to `runs`, where they are its runs grown (`AtomsDir::grow`): its jobs, queued and
+    /// launched, read the one directory, and a program binds it once. False where they are other runs.
+    fn grow(&self, runs: &[(rerail_blocks::atoms::Run, std::sync::Arc<rerail_blocks::block::Block>)]) -> bool {
+        let only: Vec<rerail_blocks::atoms::Run> = runs.iter().map(|(r, _)| *r).collect();
+        let grown = self.held.grow(&only);
+        if grown {
+            self.end.set(self.end.get().max(only.iter().map(|r| r.end).max().unwrap_or(0)));
+        }
+        grown
     }
 
     /// The directory's reference for `job`, which reaches it and its runs' blocks: the references its entries hold
@@ -2332,12 +2345,13 @@ struct Written {
 impl Batch {
     /// The atoms directory its text kernels read through: the one it has, unless `end` (the store's atoms now) is
     /// past it, then `make`'s, the one before kept until the work that reads it completes.
-    pub(in crate::code_rule_dsl) fn atoms(&mut self, end: u32, make: impl FnOnce() -> Result<DevAtoms, Error>) -> Result<(), Error> {
-        if self.atoms.as_ref().is_some_and(|a| a.end() >= end) {
+    pub(in crate::code_rule_dsl) fn atoms(&mut self, runs: Vec<(rerail_blocks::atoms::Run, std::sync::Arc<rerail_blocks::block::Block>)>) -> Result<(), Error> {
+        let end = runs.iter().map(|(r, _)| r.end).max().unwrap_or(0);
+        if self.atoms.as_ref().is_some_and(|a| a.end() >= end || a.grow(&runs)) {
             return Ok(());
         }
         // The one before goes: a pass that binds its buffers holds them until its work completes (decision 0491 step 2).
-        self.atoms = Some(std::rc::Rc::new(make()?));
+        self.atoms = Some(std::rc::Rc::new(DevAtoms::new(runs)?));
         Ok(())
     }
 
@@ -3139,12 +3153,12 @@ impl Batch {
 
     /// Commits the open work as a submission of its own (`submit_open`), and opens the next pass with what was resident
     /// on it: the work after reaches those buffers too (a view's tapes, by address).
-    fn cut(&mut self) -> Result<(), Error> {
+    fn cut(&mut self, why: &str) -> Result<(), Error> {
         let residents = self.pass.as_ref().map(|p| p.residents()).unwrap_or_default();
         self.submit_open()?;
         // What follows reads what the work before wrote: it runs once that work is whole (`Batch::held`).
         self.program.continues = true;
-        crate::code_rule_dsl::prof::count_named("device.batch cut: a block reached through a grown wrap".into(), 1);
+        crate::code_rule_dsl::prof::count_named(format!("device.batch cut: {why}"), 1);
         let pass = self.open()?;
         for (b, reach) in &residents {
             pass.use_as(b, *reach);
@@ -4194,8 +4208,27 @@ impl Batch {
                 cut |= self.reached_otherwise(u)?;
             }
             if cut {
-                self.cut()?;
+                self.cut("a block reached through a grown wrap")?;
             }
+        }
+        // A job whose blocks would take its program past what a launch binds (decision 0749: 20, `BLOCK_SLOTS`), with
+        // the blocks a program's own buffers took (`OWN_BLOCKS`): the work encoded so far launches on its own, and this
+        // job, and the rest, after it on the one queue. A batch's stages each reaching a block of its own (the atoms'
+        // runs, a relation's chunks) made a program of 25 blocks on the dead-code run, which the launch refused.
+        // A program of rounds (`again_on_rewrap`) is one launch, cut by none.
+        {
+            let reached: Vec<u32> = job.uses.iter().filter(|(b, _)| !b.contents().is_null()).filter_map(|(b, _)| reference(b).ok()).map(|r| rerail_blocks::descriptor::split(r).0).collect();
+            let new = {
+                let mut n: Vec<u32> = reached.iter().copied().filter(|d| !self.program.blocks.contains(d)).collect();
+                n.sort_unstable();
+                n.dedup();
+                n.len()
+            };
+            let own = OWN_BLOCKS.load(std::sync::atomic::Ordering::Relaxed);
+            if !self.again_on_rewrap && new > 0 && !self.program.blocks.is_empty() && self.program.blocks.len() + new + own > BLOCK_SLOTS {
+                self.cut("a program's blocks past a launch's slots")?;
+            }
+            self.program.blocks.extend(reached);
         }
         // Held from now, as a launch encoded now would hold them: the level launches at its end, and a caller may drop
         // what the job reads or writes once it is queued (decision 0491 step 2).
@@ -4804,6 +4837,9 @@ impl Batch {
             &std::mem::take(&mut prog.dirs),
             &device_only,
         )?;
+        // The blocks its own buffers took past its jobs' (`OWN_BLOCKS`), the most of any program's so far.
+        let own = binds.slots.iter().map(|s| s.d).filter(|d| !prog.blocks.contains(d)).collect::<rustc_hash::FxHashSet<u32>>().len();
+        OWN_BLOCKS.fetch_max(own, std::sync::atomic::Ordering::Relaxed);
         let held = std::mem::replace(&mut self.queued_held, rerail_blocks::ledger::Fence::new());
         for (b, _) in &prog.uses {
             if !b.contents().is_null() {
@@ -5498,6 +5534,11 @@ const ROWS_LEN: u64 = std::mem::offset_of!(rerail_blocks::rows::Rows, len) as u6
 /// The blocks a launch binds (`<ukl/blocks.h>`'s `UKL_BLOCK_SLOTS`).
 use rerail_blocks::descriptor::BLOCK_SLOTS;
 
+/// The most blocks a program's own buffers bound beside its jobs' (its descriptors, items, counts, arena, sorts' rooms,
+/// the open submission's residents), at least 8: what `Batch::queue` leaves of a launch's slots for them. Measured
+/// at each launch (`run_program`).
+static OWN_BLOCKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(8);
+
 struct Binds {
     /// The buffers it binds, each its block's descriptor and offset there.
     slots: Vec<Slot>,
@@ -5602,7 +5643,8 @@ impl Binds {
             assert!(s.off + s.len <= first.off + first.len, "block {}: a wrap past its first, which a launch binds (decision 0749): its wraps (offset, bytes) {:?}", s.d, self.slots.iter().filter(|w| w.d == s.d).map(|w| (w.off, w.len)).collect::<Vec<_>>());
         }
         by.dedup_by_key(|s| s.d);
-        assert!(by.len() <= BLOCK_SLOTS, "a program reaches {} blocks, past the {BLOCK_SLOTS} a launch binds (decision 0749)", by.len());
+        assert!(by.len() <= BLOCK_SLOTS, "a program reaches {} blocks, past the {BLOCK_SLOTS} a launch binds (decision 0749): (descriptor, bytes bound, kind, top) {:?}", by.len(),
+            by.iter().map(|s| { let p = rerail_blocks::ledger::placed_at(rerail_blocks::descriptor::host_base(s.d) as usize + s.off as usize); (s.d, s.len, p.as_ref().map(|p| p.kind), p.map(|p| p.top)) }).collect::<Vec<_>>());
         by
     }
 
@@ -6194,6 +6236,9 @@ const SEG_EMPTY: u32 = 1 << 31;
 struct Program {
     /// The memory its uses reach, with the address it reaches each through (`Batch::reached_otherwise`).
     wraps: Wraps,
+    /// The blocks its jobs reach, its queued jobs' too, by descriptor (`Batch::queue`): with its own buffers' (`OWN_BLOCKS`),
+    /// what its launch binds (decision 0749).
+    blocks: rustc_hash::FxHashSet<u32>,
     /// It goes on from a program before it (`Batch::cut`, or an index that one builds): its jobs read what that one's
     /// wrote, so it runs once that one is whole (`Batch::held`).
     continues: bool,

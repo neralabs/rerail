@@ -171,9 +171,7 @@ fn reads_names(mode: u32) -> bool {
 /// The batch's atoms directory, made (or made again, the store's atoms grown) for a stage that reads symbols' texts.
 fn dev_atoms(batch: &mut mj::Batch, names: &Interner) -> Result<(), String> {
     let atoms = &names.atoms;
-    let runs = atoms.runs();
-    let end = runs.iter().map(|(r, _)| r.end).max().unwrap_or(0);
-    batch.atoms(end, || mj::DevAtoms::new(runs)).map_err(|e| format!("{e:?}: the atoms directory"))?;
+    batch.atoms(atoms.runs()).map_err(|e| format!("{e:?}: the atoms directory"))?;
     batch.kept(|| mj::DevKept::new(atoms.kept())).map_err(|e| format!("{e:?}: the rolling cache"))
 }
 

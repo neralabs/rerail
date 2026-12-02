@@ -46,7 +46,7 @@ fn state() -> std::sync::Arc<State> {
 
 fn hash_one(bytes: &[u8]) -> u64 {
     use std::hash::BuildHasher as _;
-    foldhash::fast::FixedState::with_seed(0x6a6f_696e_6c61_62).hash_one(bytes)
+    foldhash::fast::FixedState::with_seed(0x006a_6f69_6e6c_6162).hash_one(bytes)
 }
 
 /// One stratum's record: its identity, its name, the CPU its runs took, each relation's table, live rows and digest.

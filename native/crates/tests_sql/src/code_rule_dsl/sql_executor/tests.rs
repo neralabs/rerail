@@ -546,7 +546,8 @@ a(x) :- b(x).
 }
 
 /// A corpus run's per-file memo is readable from a session without evaluating anything: the run's exported
-/// relations under their declared columns, and each file's document key with its path.
+/// relations under their declared columns, and each file's document key with its path. What the cross part reads is
+/// keyed by document and value, never a node (decision 0677): `def(d, x)`, each file's names.
 #[test]
 #[cfg(feature = "tape-cache")]
 fn a_corpus_runs_memoised_rows_bind_by_name_from_their_frames() {
@@ -582,6 +583,11 @@ named(n, x) :- kind(n, "function_definition"), field(n, "name", c), text(c, x).
     assert_eq!(
         rows(&mut executor, "SELECT sym_text(c.path), sym_text(x) FROM def JOIN corpus_document c ON c.doc = def.d ORDER BY 1, 2"),
         json!([["a.py", "f"], ["b.py", "f"], ["b.py", "g"]])
+    );
+    // A point lookup on a document decodes only that document.
+    assert_eq!(
+        rows(&mut executor, "SELECT sym_text(x) FROM def JOIN corpus_document c ON c.doc = def.d WHERE sym_text(c.path) LIKE '%b.py' AND sym_text(x) = 'g'"),
+        json!([["g"]])
     );
     // The bound rows are ordinary inputs: rules run over them.
     executor

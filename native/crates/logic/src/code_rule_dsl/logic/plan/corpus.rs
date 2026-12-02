@@ -2153,6 +2153,32 @@ fn run_observed_within(
     // fields where they are (`fields`), and its rules' shape (`shape::Shape`); an edit of them is a version's edit.
     let (mut v, mut texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
     let mut shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
+    // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`), in the program before anything
+    // is cut from it: its stages (decision 0709) and its constants' run read them as the program does. Added after
+    // staging, the program was combined again from its texts, unstaged, and its staged relations' readers were the
+    // cross part's (`gives`, read by `type_of`, which holds a node: decision 0677). A run's files are listed here as
+    // its listing lists them (`scoped`): their imports name the summaries a site demands.
+    let mut typed = TypingReport::default();
+    let mut declared = BTreeMap::new();
+    if v.declares("declared_ret") && (!typing.declarations.is_empty() || typing.site.is_some()) {
+        let files: Vec<String> = match (typing.site.is_some(), options.get("inputFiles").and_then(|f| f.as_array())) {
+            (false, _) => Vec::new(),
+            (true, Some(supplied)) => supplied.iter().filter_map(|p| p.as_str().map(str::to_owned)).collect(),
+            (true, None) => {
+                let language = v.setting_values("language").into_iter().next().map(|value| value.trim_matches('"').to_owned());
+                let found = scoped(corpus_files(root)?, &*v, options);
+                let label = corpus_language(language.as_deref(), typing, &found);
+                found.of(label).into_iter().filter(|p| !text_document(root, p, label)).collect()
+            }
+        };
+        let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
+        if !facts.is_empty() {
+            added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
+            (v, texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
+            shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
+        }
+        declared = d;
+    }
     let git_metadata_only = crate::git_workspace::snapshot::contains(root) && git::metadata_only(&v);
     drop(combining);
     // The cross-file relations of names its per-file rules read are staged (decision 0709): a phase cut from the
@@ -3477,9 +3503,11 @@ fn run_observed_within(
     };
     // The file-local outputs, whose memo entries hold lines (recorded for a SQL session below).
     let local_outputs: Vec<String> = local_f.outputs().map(str::to_owned).collect();
-    // `declared_ret` rows come from outside the memo's key (`corpus::typing`): a program whose file-local rules read
-    // them is not memoised (a round of `world` does not read them). Its cross part's are not in a file's entry: a stage
-    // whose cross part reads them (workload.rerail's `gives`) is memoised, as 0734 has the stage's held relations be.
+    // `declared_ret` rows come from outside the memo's key (`corpus::typing`): a program whose per-file rules still read
+    // them after pruning is not memoised (a round of `world` does not read them). The memo holds the per-file part's
+    // entries alone; the cross part reads the rows as an input of each run. Asked of the whole program, a stage whose
+    // cross part read them (`gives` in `typing/programs/workload.rerail`) kept no entry, and the program refused its
+    // held relations (decision 0734).
     let reads_declared = { let _s = crate::code_rule_dsl::logic::profile::span(|| "whether declared_ret is read".into()); local_v.rules().any(|r| r.body().filter_map(|l| l.atom()).any(|a| local_v.rel_name(a.rel()) == "declared_ret")) };
     // The memo: the tape cache's (decision 0052), a session's too.
     let memo = match &tapes {
@@ -11157,6 +11185,21 @@ fn run_observed_within(
     if head.declares("declared_ret") {
         // `type_of`'s rows, its parts as the runs handed them.
         let type_of: Option<&[Arc<output::Rows>]> = outputs.get("type_of").map(|v| v.as_slice());
+        // A typing relation a stage made (decision 0709; `phases::stage` hands `typing::HELD`'s on as exports): read
+        // from the stage's exports, which the run was handed, where the program's own part holds none of it.
+        for (rel, width) in typing::HELD {
+            if typing_held.contains_key(rel) {
+                continue;
+            }
+            let suffix = format!("{}{rel}", crate::code_rule_dsl::logic::plan::phased::SEP);
+            let staged: Vec<&Vec<front::Value>> = phased.iter().filter(|(name, _)| name.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE) && name.ends_with(&suffix)).flat_map(|(_, rows)| rows.iter()).filter(|row| row.len() == width).collect();
+            if staged.is_empty() && !phased.keys().any(|name| name.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE) && name.ends_with(&suffix)) {
+                continue;
+            }
+            let types: Vec<(String, String)> = (0..width).map(|c| (format!("c{c}"), "symbol".to_owned())).collect();
+            let source = atoms_source(store, &types, staged.into_iter())?;
+            typing_held.insert(rel.to_owned(), (0..source.len()).map(|i| (0..width).map(|c| source.value(i, c)).collect()).collect());
+        }
         typing::outputs(typing, db, store, root, type_of, &typing_held, &declared, &mut typed)?;
         // A stage that holds the typing relations (`typing::HELD`: workload.rerail's `returns` and `functions`, below
         // its `gives_at`) reports their conflicts and summaries in its own run: the run's are its stages' too.

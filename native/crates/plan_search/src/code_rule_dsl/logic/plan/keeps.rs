@@ -188,7 +188,7 @@ pub fn choose(base: &Placed, model: &mut Model) -> Result<Option<(Vec<String>, P
         true => (Some(run), Some(crate::code_rule_dsl::logic::profile::bind(ObservedAt(Arc::new(ObservedShared::observing(true)))))),
         false => (None, None),
     };
-    let observed_any = held.as_ref().is_some_and(|run| run.published.load().as_ref().is_some_and(|o| !o.rules.is_empty()));
+    let observed_any = held.as_ref().is_some_and(|run| run.published.load().as_ref().is_some_and(|o| o.any_rules()));
     // The statistics the cone's plans read, if they are made when first planned with (`Model::resolve`); and its
     // readers' (the pricing below plans them).
     let read: Vec<&str> = need.iter().flat_map(|rel| ids_of.get(rel).into_iter().flatten()).flat_map(|&k| reads_of(k)).collect();
@@ -1128,34 +1128,88 @@ fn observing_into(f: impl FnOnce(&mut Observed, Option<&Observed>)) {
     }
 }
 
+impl Rel {
+    fn add(&mut self, r: &Rel) {
+        self.rows += r.rows;
+        self.nodes += r.nodes;
+        if self.ndv.len() < r.ndv.len() {
+            self.ndv.resize(r.ndv.len(), (0.0, 0.0));
+        }
+        if self.fan.len() < r.fan.len().max(r.ndv.len()) {
+            self.fan.resize(r.fan.len().max(r.ndv.len()), (0.0, 0.0));
+        }
+        for (c, &(x, y)) in r.ndv.iter().enumerate() {
+            self.ndv[c].0 += x;
+            self.ndv[c].1 += y;
+        }
+        for (c, &(x, y)) in r.fan.iter().enumerate() {
+            self.fan[c].0 += x;
+            self.fan[c].1 += y;
+        }
+    }
+}
+
 impl Observed {
-    /// Whether nothing was observed.
+    /// Whether nothing was observed, here or beneath.
     fn is_empty(&self) -> bool {
         self.rules.is_empty() && self.rels.is_empty() && self.steps.is_empty() && self.pooled.is_empty() && self.copies.is_empty() && self.inlined.is_empty()
+            && self.under.as_ref().is_none_or(|u| u.is_empty())
+    }
+    /// These and the layers beneath, the newest first.
+    fn layers(&self) -> impl Iterator<Item = &Observed> {
+        std::iter::successors(Some(self), |o| o.under.as_deref())
+    }
+    /// A sum over the layers of what `at` reads in each (none where no layer has it).
+    fn summed<T: Copy>(&self, at: impl Fn(&Observed) -> Option<T>, plus: impl Fn(T, T) -> T) -> Option<T> {
+        self.layers().filter_map(at).reduce(plus)
+    }
+    fn rule(&self, key: u64) -> Option<(f64, f64)> {
+        self.summed(|o| o.rules.get(&key).copied(), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+    fn step(&self, key: &(u64, String)) -> Option<[f64; 2]> {
+        self.summed(|o| o.steps.get(key).copied(), |a, b| [a[0] + b[0], a[1] + b[1]])
+    }
+    fn pooled_at(&self, p: &str) -> Option<[f64; 2]> {
+        self.summed(|o| o.pooled.get(p).copied(), |a, b| [a[0] + b[0], a[1] + b[1]])
+    }
+    fn inlined_at(&self, key: &(String, u64)) -> Option<(f64, f64)> {
+        self.summed(|o| o.inlined.get(key).copied(), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+    fn rel(&self, rel: &str) -> Option<Rel> {
+        let mut found: Option<Rel> = None;
+        for r in self.layers().filter_map(|o| o.rels.get(rel)) {
+            match &mut found {
+                Some(f) => f.add(r),
+                None => found = Some(r.clone()),
+            }
+        }
+        found
+    }
+    /// A rule inlining made: the newest layer's word (`add` keeps the last added).
+    fn copy_of(&self, rule: u64) -> Option<&(u64, BTreeSet<String>)> {
+        self.layers().find_map(|o| o.copies.get(&rule))
+    }
+    fn any_rules(&self) -> bool {
+        self.layers().any(|o| !o.rules.is_empty())
+    }
+    /// One layer holding these and every one beneath, summed.
+    fn flattened(mut self) -> Observed {
+        let Some(under) = self.under.take() else { return self };
+        let mut base = Observed::clone(&under).flattened();
+        self.depth = 0;
+        base.add(self);
+        base
     }
     /// Adds `other` (a job's, `OWN_OBSERVED`) to these.
     fn add(&mut self, other: Observed) {
+        let other = other.flattened();
         for (k, (a, b)) in other.rules {
             let e = self.rules.entry(k).or_default();
             e.0 += a;
             e.1 += b;
         }
         for (k, r) in other.rels {
-            let e = self.rels.entry(k).or_default();
-            e.rows += r.rows;
-            e.nodes += r.nodes;
-            if e.ndv.len() < r.ndv.len() {
-                e.ndv.resize(r.ndv.len(), (0.0, 0.0));
-                e.fan.resize(r.fan.len().max(r.ndv.len()), (0.0, 0.0));
-            }
-            for (c, (x, y)) in r.ndv.into_iter().enumerate() {
-                e.ndv[c].0 += x;
-                e.ndv[c].1 += y;
-            }
-            for (c, (x, y)) in r.fan.into_iter().enumerate() {
-                e.fan[c].0 += x;
-                e.fan[c].1 += y;
-            }
+            self.rels.entry(k).or_default().add(&r);
         }
         for (k, [a, b]) in other.steps {
             let e = self.steps.entry(k).or_default();
@@ -1215,20 +1269,32 @@ pub(in crate::code_rule_dsl) fn observed_with(at: &Arc<Observed>, layers: &[&Sha
         let Some(made) = l.made.as_ref() else { continue };
         let made = made.lock();
         if !made.is_empty() {
-            observed.get_or_insert_with(|| Observed::clone(at)).add(made.clone());
+            observed.get_or_insert_with(Observed::default).add(made.clone());
         }
     }
-    observed.map_or_else(|| Arc::clone(at), Arc::new)
+    // A layer over `at`, read beneath it; past `LAYERS_MOST` deep, one layer of them all.
+    let Some(mut own) = observed else { return Arc::clone(at) };
+    if at.depth + 1 >= LAYERS_MOST {
+        let mut flat = Observed::clone(at).flattened();
+        flat.add(own);
+        return Arc::new(flat);
+    }
+    own.depth = at.depth + 1;
+    own.under = Some(Arc::clone(at));
+    Arc::new(own)
 }
 
-/// Decision 0742 §3: the observations `at` with a chunk's `made` added, as `file_observed` adds them to the run's: the
-/// observations the chunks after it begin from. Where it observed nothing, `at` itself.
-pub(in crate::code_rule_dsl) fn observed_filed(at: &Arc<Observed>, made: &Observed) -> Arc<Observed> {
-    if made.is_empty() {
+/// Decision 0742 §3: the observations `at` with a chunk's layers' `made` added in their order, as `file_observed` adds
+/// them to the run's: the observations the chunks after it begin from, `at` copied once. Where they observed nothing,
+/// `at` itself.
+pub(in crate::code_rule_dsl) fn observed_filed(at: &Arc<Observed>, made: &[Observed]) -> Arc<Observed> {
+    if made.iter().all(Observed::is_empty) {
         return Arc::clone(at);
     }
     let mut o = Observed::clone(at);
-    o.add(made.clone());
+    for m in made.iter().filter(|m| !m.is_empty()) {
+        o.add(m.clone());
+    }
     Arc::new(o)
 }
 
@@ -1237,9 +1303,17 @@ pub(in crate::code_rule_dsl) fn observed_now(s: &SharedObserved) -> Option<Arc<O
     s.published.load_full()
 }
 
-/// Adds a chunk's observations to the run's, as the main thread files it (Q88: in the chunks' order).
-pub(in crate::code_rule_dsl) fn file_observed(run: &SharedObserved, made: Observed) {
-    run.change(|o| o.add(made));
+/// Adds a chunk's observations to the run's, as the main thread files it (Q88: in the chunks' order): its own, then
+/// its strata's layers in their order (decision 0742 §2), the run's copied once.
+pub(in crate::code_rule_dsl) fn file_observed(run: &SharedObserved, made: Vec<Observed>) {
+    if made.is_empty() {
+        return;
+    }
+    run.change(|o| {
+        for m in made {
+            o.add(m);
+        }
+    });
 }
 
 /// Makes `observed` the run's observations while the guard lives (a chunk's, Q88: `plan::in_view`), for this thread
@@ -1297,7 +1371,15 @@ pub(in crate::code_rule_dsl) struct Observed {
     /// unfolded into it; and what they did, per (relation, reader), with the nodes of the runs that observed it.
     copies: rustc_hash::FxHashMap<u64, (u64, BTreeSet<String>)>,
     inlined: rustc_hash::FxHashMap<(String, u64), (f64, f64)>,
+    /// Decision 0742 §2: the observations these are a layer over (`observed_with`), read beneath them, summed: a
+    /// stratum's view took a copy of the run's whole maps for its strata's few rows of observations, and let it go
+    /// as the stratum ended. `depth` layers deep (`LAYERS_MOST`).
+    under: Option<Arc<Observed>>,
+    depth: u32,
 }
+
+/// The most layers an observation is read through before a view's are summed into one (`observed_with`).
+const LAYERS_MOST: u32 = 8;
 
 /// A relation as its strata left it, summed over the runs that observed it: rows and nodes, and per column the
 /// distinct values (summed: a rate per node) and the fanout of an equality probe weighted by the run's rows.
@@ -1338,7 +1420,7 @@ pub fn observe(rules: &[(u64, &[(u64, u64)])], rels: &[Seen], nodes: f64) {
             let e = o.rules.entry(rule).or_default();
             e.0 += work;
             e.1 += nodes.max(1.0);
-            if let Some((reader, into)) = o.copies.get(&rule).or_else(|| run.and_then(|r| r.copies.get(&rule))) {
+            if let Some((reader, into)) = o.copy_of(rule).or_else(|| run.and_then(|r| r.copy_of(rule))) {
                 for rel in into {
                     *through.entry((rel.clone(), *reader)).or_default() += work;
                 }
@@ -1451,7 +1533,7 @@ fn calibrated_rows_at(f: Fields<'_>, model: &Model, b: &Body<'_>, first: Option<
         let o = o.borrow();
         let seen = |p: &str| -> Option<f64> {
             let o = o.as_ref()?;
-            let e = o.steps.get(&(key, p.to_owned())).filter(|e| e[0] >= STEP_MIN).or_else(|| o.pooled.get(p).filter(|e| e[0] >= STEP_MIN))?;
+            let e = o.step(&(key, p.to_owned())).filter(|e| e[0] >= STEP_MIN).or_else(|| o.pooled_at(p).filter(|e| e[0] >= STEP_MIN))?;
             Some(e[1] / e[0])
         };
         let mut bound = super::body::VarSet::new();
@@ -1475,7 +1557,7 @@ fn calibrated_rows_at(f: Fields<'_>, model: &Model, b: &Body<'_>, first: Option<
 /// `rule`'s observed work, scaled to a corpus of `nodes`.
 fn observed_rule(rule: &Body<'_>, nodes: f64) -> Option<f64> {
     let key = rule.observed_key();
-    OBSERVED.with(|o| o.borrow().as_ref()?.rules.get(&key).map(|(w, n)| w / n * nodes.max(1.0)))
+    OBSERVED.with(|o| o.borrow().as_ref()?.rule(key).map(|(w, n)| w / n * nodes.max(1.0)))
 }
 
 /// The rules inlining made, each as (its hash, the hash of the reader it was unfolded from, the relations unfolded
@@ -1491,12 +1573,12 @@ fn copied<'a>(made: impl Iterator<Item = (u64, u64, &'a BTreeSet<String>)>) {
 /// What `reader`'s copies did with `rel` inlined, scaled to a corpus of `nodes`.
 fn observed_copies(rel: &str, reader: &Body<'_>, nodes: f64) -> Option<f64> {
     let key = (rel.to_owned(), reader.observed_key());
-    OBSERVED.with(|o| o.borrow().as_ref()?.inlined.get(&key).map(|(w, n)| w / n * nodes.max(1.0)))
+    OBSERVED.with(|o| o.borrow().as_ref()?.inlined_at(&key).map(|(w, n)| w / n * nodes.max(1.0)))
 }
 
 /// `rel`'s observed rows, scaled to a corpus of `nodes`.
 fn observed_rows(rel: &str, nodes: f64) -> Option<f64> {
-    OBSERVED.with(|o| o.borrow().as_ref()?.rels.get(rel).map(|r| r.rows / r.nodes * nodes.max(1.0)))
+    OBSERVED.with(|o| o.borrow().as_ref()?.rel(rel).map(|r| r.rows / r.nodes * nodes.max(1.0)))
 }
 
 /// `rel`'s observed columns, per column its distinct values (scaled to a corpus of `nodes`, at most `rows`) and its
@@ -1504,7 +1586,7 @@ fn observed_rows(rel: &str, nodes: f64) -> Option<f64> {
 fn observed_cols(rel: &str, nodes: f64, rows: f64) -> Vec<(Option<f64>, Option<f64>)> {
     OBSERVED.with(|o| {
         let o = o.borrow();
-        let Some(r) = o.as_ref().and_then(|o| o.rels.get(rel)) else { return Vec::new() };
+        let Some(r) = o.as_ref().and_then(|o| o.rel(rel)) else { return Vec::new() };
         r.ndv
             .iter()
             .zip(&r.fan)

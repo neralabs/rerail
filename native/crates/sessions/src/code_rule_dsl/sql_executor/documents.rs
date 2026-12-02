@@ -82,6 +82,8 @@ fn native_sources(store: &ContentStore, docs: Vec<syntax::Document>) -> Result<S
         super::super::typing::file_local::Binding::Cpu,
         &syntax::Projection::core(),
     )
+    // Each file's rows leave its batch located (decision 0724 §9) in its families' parts (`shards::Locate`), by
+    // `shards::node_columns`: the batch's own sources here, their cells for the parts to locate by.
     .map(|s| s.into_iter().collect())
     .map_err(error)
 }

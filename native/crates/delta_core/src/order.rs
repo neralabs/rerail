@@ -11,6 +11,8 @@ use core::cmp::Ordering;
 
 /// Ids between fences.
 pub const FENCE: usize = 64;
+/// The widest span `within` reads by its prints (four fences, 32 words of prints); a wider one is bisected.
+pub const PRINTED_SPAN_MOST: usize = 4 * FENCE;
 
 /// A key's print: 8 bits of a hash of its values in order.
 #[inline]
@@ -145,10 +147,16 @@ pub fn find(n: usize, fences: &[i64], prints: &[u8], printed: usize, key: &[i64]
 /// prints, eight a word, reading only the rows whose print is the key's (`print_span`); a longer key is then bisected
 /// within that span alone. Else the span is bisected. Bisection reads a row a step, a sealed chunk's decode: the prints
 /// leave one row read where there were about seven (t56 step 7 C).
+///
+/// The prints are read only over a span of a few fences (`PRINTED_SPAN_MOST`): they replace the bisection's row reads
+/// in the span a selective lead gives. Over a wider one (an order led by a column of few values: `import_start(m, n,
+/// k, t)` led by its kind, of two, half its rows a lead) a probe read every print to the key's, a pass over half the
+/// relation a probe (`import_last`'s max a row of it: 849 ms of 1,061 on the data layer's `idc_tree_new`), where
+/// bisection reads two rows a halving.
 #[inline]
 pub fn within(lo: usize, hi: usize, prints: &[u8], printed: usize, key: &[i64], cmp: impl Fn(usize, usize) -> Ordering) -> (usize, usize) {
     let m = key.len();
-    let (lo, hi) = if !prints.is_empty() && printed > 0 && m >= printed {
+    let (lo, hi) = if !prints.is_empty() && printed > 0 && m >= printed && hi - lo <= PRINTED_SPAN_MOST {
         let (s, e) = print_span(prints, lo, hi, print_of_key(&key[..printed]), |i| cmp(i, printed).is_eq());
         if m == printed || s == e {
             return (s, e);
@@ -160,4 +168,42 @@ pub fn within(lo: usize, hi: usize, prints: &[u8], printed: usize, key: &[i64], 
     let s = split_at_pos(lo, hi, |i| cmp(i, m) == Ordering::Less);
     let e = split_at_pos(s, hi, |i| cmp(i, m) == Ordering::Equal);
     (s, e)
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    /// An order led by a column of two values: a key's span by the fences is half the order. `within` finds the key's
+    /// rows there by bisection, reading a few rows (two a halving), not by the prints of the whole span (made all
+    /// the key's, a scan of them reads every row before it); and over a span of a fence by the prints, reading the
+    /// key's rows alone. The rows found are the same either way.
+    #[test]
+    fn a_wide_span_is_bisected_and_a_narrow_one_read_by_its_prints() {
+        // Rows (lead, a, b) sorted: lead 0 or 1, 20,000 rows each, every (a, b) twice.
+        let rows: Vec<[i64; 3]> = (0..2).flat_map(|l| (0..20_000i64).map(move |i| [l, i / 2, i / 2 * 7])).collect();
+        let prints: Vec<u8> = rows.iter().map(|r| print_vals(r.iter().copied())).collect();
+        let reads = std::cell::Cell::new(0usize);
+        let cmp = |key: [i64; 3]| {
+            let reads = &reads;
+            let rows = &rows;
+            move |i: usize, m: usize| { reads.set(reads.get() + 1); rows[i][..m].cmp(&key[..m]) }
+        };
+        let key = [1i64, 9_000, 63_000];
+        let fences: Vec<i64> = rows.iter().step_by(FENCE).map(|r| r[0]).collect();
+        let (lo, hi) = fence_span(&fences, rows.len(), key[0]);
+        assert!(hi - lo > PRINTED_SPAN_MOST, "a wide span: {lo}..{hi}");
+        // Every print the key's (prints equal by chance, as any may be): a scan of them reads each row to the key's.
+        let same = std::vec![print_of_key(&key); rows.len()];
+        let found = within(lo, hi, &same, 3, &key, cmp(key));
+        assert_eq!(found, (20_000 + 18_000, 20_000 + 18_002), "the key's two rows");
+        assert!(reads.get() <= 2 * 64, "bisected: {} rows read", reads.get());
+        // A narrow span, a fence about the key's rows: by the prints.
+        reads.set(0);
+        let near = within(found.0 - 30, found.0 + 30, &prints, 3, &key, cmp(key));
+        assert_eq!(near, found, "the same rows by the prints");
+        assert!(reads.get() <= 8, "by the prints, the key's rows read: {}", reads.get());
+    }
 }

@@ -485,7 +485,11 @@ impl Scanned<'_> {
             rc.vals.resize(rc.src.len(), 0);
         }
         // Its rows `0..n` of each column written, and no more read (`read_range` copies a window's of them): the
-        // buffer is sized once, never zeroed.
+        // buffer is sized once, never zeroed; its thread's buffer of an earlier scan where it has one (`VIEW_BUFS`,
+        // given back as the scan ends).
+        if rc.buf.is_empty() {
+            rc.buf = VIEW_BUFS.with(|b| b.borrow_mut().pop()).unwrap_or_default();
+        }
         if rc.buf.len() < rc.src.len() * CHUNK {
             rc.buf.resize(rc.src.len() * CHUNK, 0);
         }
@@ -506,6 +510,25 @@ impl Scanned<'_> {
                     buf[i * CHUNK + k] = g;
                 }
             }
+        }
+    }
+}
+
+thread_local! {
+    /// Scans' view buffers given back (`Scanned`'s drop), at most a few.
+    static VIEW_BUFS: RefCell<Vec<Vec<i64>>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Drop for Scanned<'_> {
+    fn drop(&mut self) {
+        let buf = std::mem::take(&mut self.read.get_mut().buf);
+        if !buf.is_empty() {
+            let _ = VIEW_BUFS.try_with(|b| {
+                let mut b = b.borrow_mut();
+                if b.len() < 4 {
+                    b.push(buf);
+                }
+            });
         }
     }
 }
@@ -717,7 +740,12 @@ enum Form<'a> {
     /// its place among the probe's keys), their candidates found a word of keys at once (`candidates_word`), each
     /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
     /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
-    Hashed(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize]),
+    ///
+    /// Where the input has an order on the key's columns (`Merged`), its keys are first merged with that order while
+    /// they come in it, and the hash is built only once the keys out of it are many against the rows: built at the
+    /// first test, it was 790 instructions a row, 1.8 G over dead code's run (`public_route`'s 290,363 rows, tested by
+    /// keys that came sorted by the scan before it, 230 M).
+    Hashed(Hashing<'a>, Vec<usize>, &'a [usize]),
     /// The rows of a derived input's whole key by its sorted hash, as the walk's probe reads them
     /// (`cands::ask_derived_chunk`): the chunk's keys hashed in the index's columns' order, their candidates found a
     /// word of keys at once (`candidates_word`), each candidate's key checked in place and its row given. Read by its
@@ -739,6 +767,41 @@ enum Form<'a> {
     Read { v: &'a View, cols: &'a [usize], lead: usize, need: u64, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, spare: RefCell<Option<Arc<Vec<(u32, [i64; super::READ])>>>>, rows: Rc<RefCell<Vec<i64>>> },
     /// No index and no rows.
     None,
+}
+
+/// The chunks out of an order a membership test merges before it takes the hash (`Merged`).
+const MERGE_BREAKS: u32 = 4;
+
+/// Whether a membership test merges its keys with an order before it builds a sorted hash (`Merged`), under
+/// `RERAIL_MERGE_TESTS=on`, a measurement aid. Off by default: placed by its hashes' top bits (8088b940f0), the hash
+/// costs less than the merge and the order it reads, which the sorted settle's rows (0750) rarely come in: dead code's
+/// six public strata 10.4 G against 11.6, its run 416–419 G against 421–425.
+fn merge_tests_on() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_MERGE_TESTS").is_ok_and(|v| v == "on"))
+}
+
+/// A membership test's sorted hash (`Form::Hashed`), made at its first use, and the input's order on the key's columns
+/// its keys are merged with until then (`Merged`).
+pub(super) struct Hashing<'a> {
+    ix: &'a Csr,
+    rel: &'a InRel,
+    merged: Option<Merged<'a>>,
+}
+
+/// A membership test merged with an order on its whole key (`Form::Hashed`): its keys searched forward from where the
+/// last ended (`find_at`'s hints, kept from chunk to chunk), while they come in the order's order. A chunk out of it
+/// (the scan's runs meeting) is sorted and searched; past `MERGE_BREAKS` of them the keys come in no order, and the
+/// test is the hash's. Searched to a quarter of the input's rows first, `public_route`'s and `public_methods`'s
+/// unsorted keys cost 2 G each more than the hash.
+struct Merged<'a> {
+    order: &'a Index,
+    /// Each order column's place among the probe's keys.
+    perm: Vec<usize>,
+    /// The last key searched, in the order's columns.
+    last: RefCell<Option<[i64; MAX_KEY]>>,
+    /// Chunks whose keys came out of the order's order.
+    out: Cell<u32>,
+    on: Cell<bool>,
 }
 
 /// A whole view probed by its source a key at a time (`Form::Source`, `Form::Tested`), until its keys are many against
@@ -865,6 +928,60 @@ impl Ordered<'_> {
                 spans.push((j as u16, 0, 1));
             }
         }
+    }
+    /// A membership test's `n` keys merged with the order (`Merged`): a held key's one span its answer, as the hash's.
+    /// `false` (nothing done) once the keys out of the order's order are too many: the hash's from then on.
+    fn merged_tests(&self, m: &Merged, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) -> bool {
+        let &Data::Rows(data) = &self.data else { unreachable!("an order of a relation's own rows") };
+        let w = m.perm.len();
+        let key_of = |j: usize| {
+            let mut key = [0i64; MAX_KEY];
+            for (t, &q) in m.perm.iter().enumerate() {
+                key[t] = kv[q * CHUNK + j];
+            }
+            key
+        };
+        // The chunk's keys in its order where they come in the order's, from the last chunk's last; else sorted.
+        let mut by = [0u16; CHUNK];
+        let by = &mut by[..n];
+        for (i, b) in by.iter_mut().enumerate() {
+            *b = i as u16;
+        }
+        let mut last = m.last.borrow_mut();
+        let in_order = (0..n).all(|j| {
+            let k = key_of(j);
+            let prev = if j == 0 { *last } else { Some(key_of(j - 1)) };
+            prev.is_none_or(|p| p[..w] <= k[..w])
+        });
+        if !in_order {
+            m.out.set(m.out.get() + 1);
+            if m.out.get() > MERGE_BREAKS {
+                m.on.set(false);
+                return false;
+            }
+            by.sort_unstable_by(|&a, &b| key_of(a as usize)[..w].cmp(&key_of(b as usize)[..w]));
+        }
+        counted(super::CLASS_MERGED);
+        let mut hints = self.hints.borrow_mut();
+        let mut held = [false; CHUNK];
+        for &j in by.iter() {
+            let j = j as usize;
+            let key = key_of(j);
+            let found = m.order.find_at(data, self.k, &key[..w], None, &mut hints);
+            held[j] = found.parts().any(|part| match part {
+                runs::Part::Rows(lo, hi) => (lo..hi).any(|id| !(self.some_dead && self.dead.of(id))),
+                runs::Part::Ids(ids) => ids.iter().any(|&id| !(self.some_dead && self.dead.of(id))),
+            });
+        }
+        if n > 0 {
+            *last = Some(key_of(by[n - 1] as usize));
+        }
+        for (j, &h) in held[..n].iter().enumerate() {
+            if h {
+                spans.push((j as u16, 0, 1));
+            }
+        }
+        true
     }
     #[inline(always)]
     fn push_range(&self, j: u16, lo: u32, hi: u32, spans: &mut Vec<(u16, u32, u32)>) {
@@ -1124,11 +1241,13 @@ impl Ordered<'_> {
                         }
                         continue;
                     }
+                    let keys = &key[..nkeys];
                     let at = (rows.len() / w) as u32;
-                    match v.find_read(cols, &key[..nkeys], *lead, *need, &mut cursor, &mut spare) {
+                    match v.find_read(cols, keys, *lead, *need, &mut cursor, &mut spare) {
                         Some(found) => {
+                            // Each row found checked against its key, read with it (`need` holds the key's columns).
                             for (_, vals) in found.rows() {
-                                if cols.iter().zip(&key[..nkeys]).all(|(&c, &x)| vals[c] == x) {
+                                if cols.iter().zip(keys).all(|(&c, &x)| vals[c] == x) {
                                     rows.extend_from_slice(&vals[..w]);
                                 }
                             }
@@ -1137,11 +1256,12 @@ impl Ordered<'_> {
                                 *spare = Some(list);
                             }
                         }
-                        // No read as found (the source's): its rows listed, each one's columns read (`need`'s: its keys among them).
-                        None => v.each_keyed(cols, &key[..nkeys], *lead, &mut |r| {
-                            let val = |c: usize| if *need >> c & 1 != 0 { v.src.value(r as usize, v.cols[c]) } else { 0 };
-                            if cols.iter().zip(&key[..nkeys]).all(|(&c, &x)| val(c) == x) {
-                                rows.extend((0..w).map(val));
+                        // No read as found (the source's): its rows listed, each checked against its key, the columns
+                        // the probe reads read.
+                        None => v.each_keyed(cols, keys, *lead, &mut |r| {
+                            let val = |c: usize| v.src.value(r as usize, v.cols[c]);
+                            if cols.iter().zip(keys).all(|(&c, &x)| val(c) == x) {
+                                rows.extend((0..w).map(|c| if *need >> c & 1 != 0 { val(c) } else { 0 }));
                             }
                         }),
                     }
@@ -1278,8 +1398,8 @@ impl Ordered<'_> {
                 // The chunk's keys asked by value, a chunk at once (the walk's `cands::ask_chunk`, counted as it is).
                 super::run_counts().chunk_asks[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut hints = self.hints.borrow_mut();
-                for j in 0..n {
-                    if let Some(ids) = ix.by_value(rel, kv[j], &mut hints[0]) {
+                for (j, &key) in kv[..n].iter().enumerate() {
+                    if let Some(ids) = ix.by_value(rel, key, &mut hints[0]) {
                         self.push_ids(j as u16, ids, spans);
                     }
                 }
@@ -1299,7 +1419,14 @@ impl Ordered<'_> {
                     self.push_ids(j as u16, &ids, spans);
                 }
             }
-            Form::Hashed(hashed, at, cols) => {
+            Form::Hashed(hashing, at, cols) => {
+                if let Some(m) = &hashing.merged
+                    && m.on.get()
+                    && self.merged_tests(m, kv, n, spans)
+                {
+                    return;
+                }
+                let hashed = hashing.ix.hashed(hashing.rel);
                 counted(super::CLASS_HASHED);
                 // The chunk's keys asked by their hashes, a word at once (the walk's `cands::ask_derived_chunk`).
                 super::run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1312,9 +1439,9 @@ impl Ordered<'_> {
                     }
                     let live = if m == 64 { u64::MAX } else { (1u64 << m) - 1 };
                     hashed.candidates_word(&hs, live, &mut out);
-                    for t in 0..m {
+                    for (t, &found) in out[..m].iter().enumerate() {
                         let j = w + t;
-                        let held = hashed.ids(out[t]).iter().any(|&id| {
+                        let held = hashed.ids(found).iter().any(|&id| {
                             !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j])
                         });
                         if held {
@@ -1369,8 +1496,9 @@ struct HeadState<'a> {
     collect: Option<&'a mut Vector<i64>>,
     /// The check's (`Mode::Check`): the rows made, kept here, none offered.
     aside: Option<Vec<i64>>,
-    /// A chunk's rows, offered as one batch (`take`).
+    /// A chunk's rows, offered to the head's fresh rows in one batch (`emit_all`), and how many.
     batch: Vec<i64>,
+    batched: usize,
 }
 
 /// A head's made texts, as the walk's morsels defer theirs (`Deferred`, `settle_deferred`): each row held with its
@@ -1427,23 +1555,36 @@ impl MadeHead<'_> {
 }
 
 impl HeadState<'_> {
-    /// A row made (`row`): set aside, collected, or offered to the head's fresh rows up to the run's width cap.
-    fn emit(&mut self) {
-        if let Some(out) = &mut self.aside {
-            out.extend_from_slice(&self.row);
+    /// The rows made since the last (`batch`, `batched` of them, the head's terms each): set aside, collected, or
+    /// offered to the head's fresh rows up to the run's width cap, in one batch (`Fresh::offer_batch`: their hashes
+    /// made and their slots asked of memory ahead of the probes, where a row offered alone waited on two misses).
+    fn emit_all(&mut self) {
+        let n = std::mem::take(&mut self.batched);
+        if n == 0 {
             return;
         }
-        if let Some(out) = &mut self.collect {
-            out.extend_from_slice(&self.row);
-            return;
+        let batch = std::mem::take(&mut self.batch);
+        match (&mut self.aside, &mut self.collect, self.rel) {
+            (Some(out), _, _) => out.extend_from_slice(&batch),
+            (None, Some(out), _) => out.extend_from_slice(&batch),
+            (None, None, rel) => {
+                let rel = rel.expect("a head relation where nothing collects");
+                let fresh = &mut self.fresh[self.head];
+                fresh.emitted += n as u64;
+                if rel.k == 0 {
+                    // A head of no terms: its one row (`offer_batch` reads rows of `k` values).
+                    if fresh.n + rel.n >= self.cap {
+                        self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
+                    } else {
+                        fresh.offer(&[], rel);
+                    }
+                } else if !fresh.offer_batch(&batch, rel, self.cap) {
+                    self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
+                }
+            }
         }
-        let rel = self.rel.expect("a head relation where nothing collects");
-        if self.fresh[self.head].n + rel.n >= self.cap {
-            self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
-            return;
-        }
-        self.fresh[self.head].emitted += 1;
-        self.fresh[self.head].offer(&self.row, rel);
+        self.batch = batch;
+        self.batch.clear();
     }
     /// The held rows (`MadeHead`) passed on, their texts interned in one batch.
     fn settle(&mut self) {
@@ -1470,10 +1611,13 @@ impl HeadState<'_> {
             if self.error.is_some() {
                 break;
             }
-            self.row.clear();
-            self.row.extend(r.iter().zip(&self.terms).map(|(&v, t)| if matches!(t, Out::Made(_)) { m.atoms[v as usize] } else { v }));
-            self.emit();
+            self.batch.extend(r.iter().zip(&self.terms).map(|(&v, t)| if matches!(t, Out::Made(_)) { m.atoms[v as usize] } else { v }));
+            self.batched += 1;
+            if self.batched >= CHUNK {
+                self.emit_all();
+            }
         }
+        self.emit_all();
         m.held.clear();
         self.made = Some(m);
     }
@@ -1497,8 +1641,9 @@ impl Sink for Heads<'_> {
         let st = &mut *self.st.borrow_mut();
         // The chunk's rows offered as one batch (`Fresh::offer_batch`: hashes made and the dedup tables' slots asked of
         // memory ahead of each offer), where every term is a slot or a constant and the rows go to the head: a row at a
-        // time, each offer waited on its slots' lines.
-        if st.error.is_none() && st.made.is_none() && st.aside.is_none() && st.collect.is_none() && let Some(rel) = st.rel {
+        // time, each offer waited on its slots' lines. Not a head of no terms: `offer_batch` reads rows of `k` values,
+        // and offered none of its one row (`emit_all` offers it); a guest's request (`string_annotation`'s) was lost.
+        if st.error.is_none() && st.made.is_none() && st.aside.is_none() && st.collect.is_none() && let Some(rel) = st.rel.filter(|r| r.k > 0) {
             let mut rows = std::mem::take(&mut st.batch);
             rows.clear();
             let mut n = 0u64;
@@ -1519,6 +1664,8 @@ impl Sink for Heads<'_> {
             if !fresh.offer_batch(&rows, rel, st.cap) {
                 st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
             }
+            // Left empty: `batch` holds the `batched` rows `emit_all` offers, none here.
+            rows.clear();
             st.batch = rows;
             return;
         }
@@ -1549,8 +1696,11 @@ impl Sink for Heads<'_> {
                 }
                 return;
             }
-            st.emit();
+            let HeadState { row, batch, .. } = st;
+            batch.extend_from_slice(row);
+            st.batched += 1;
         });
+        st.emit_all();
     }
 }
 
@@ -1989,6 +2139,16 @@ fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
     })
 }
 
+/// Whether a witness reads `rel` by `keys` keys: its reader is setfix's probe (`witness_reader`), a lookup a key,
+/// which reads every source but one whose scan makes more than its rows (`Source::scan_cost`, `device_readable`'s
+/// last arm). Not `device_readable` itself: that asks the source for its device forms, and asking chooses them (a
+/// walked axis's views' directory built, `has_walk`; a kind-set axis's batch solve chosen, `complete_rows`, after
+/// which every lookup of it solves the batch), work no witness reads. Data layer, 50 files: those cost the classes
+/// 9.5 G over the walk (the solves 5.1 G, the directory 2.7 G, the solve's rows by outer node 2.1 G).
+fn witness_readable(rel: &InRel, keys: usize) -> bool {
+    !rel.view.as_ref().is_some_and(|v| keys > 0 && v.src.scan_cost() > 1.0)
+}
+
 /// A witness's reader of an atom's rows (`Kind::Witness`): setfix's probe of `src` by `keys`, checked against them
 /// and the atom's `tests` (`Viewed`); a row's columns read by the relation's.
 fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)]) -> Viewed<'a> {
@@ -2211,7 +2371,8 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         return Some(r);
     }
     match step {
-        // A node's text whole, read through the walk's node source (`Step::Func`'s `texts`).
+        // A node's text whole, read through the walk's node source (`Step::Func`'s `texts`). A node's path is a number
+        // (`NODE_NUMS`, `TextPart::NodeNum`).
         Step::Func { name, args, out, bind: true, texts, .. } if name.as_str() == "rr_node_text_any" && texts.is_some() => {
             let [Key::Slot(from)] = args[..] else { return Some(Err("a node's text of a constant")) };
             if !bound.contains(&from) || ts.texty(from) {
@@ -2528,6 +2689,13 @@ fn probed_by(j: &JoinRule, src: &Src, keys: &[(usize, Key)]) -> Result<(), &'sta
             if rel.view.is_some() && rel.ndead > 0 {
                 return Err("a view with dead rows");
             }
+            // A whole view made on lookup that no read has made yet: the walk looks its keys up, making those rows
+            // alone; the class reads its block (`source`, `device_placed`), whose whole read makes every row first (a
+            // text test's every string, a batch's whole solve), several times the rule's own work.
+            let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+            if !keys.is_empty() && super::made_whole_by(rel, &kcols) {
+                return Err("a probe of a view made on lookup, its rows not made");
+            }
             if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
                 return Err("an input's probe by another index");
             }
@@ -2787,10 +2955,11 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
                 // A lookup that binds, of a view never grown an index or chosen by constants by one column: its rows
-                // read as found (`View::find_read`, the walk's), a batch of the probe's own (`Form::Read`); the columns
-                // the probe reads and its keys (each row checked against them) read, no other.
+                // read as found (`View::find_read`, the walk's), a batch of the probe's own (`Form::Read`).
                 _ if batch && !test && read_as_found(v, &ix.cols, ix) => {
-                    let need = cols.iter().chain(&ix.cols).fold(0u64, |m, &c| m | 1u64 << c);
+                    // Every column, each row found checked against its key: read by the probe's columns and its key's
+                    // alone, `in_first_iter`'s `kind(c, k)` beside `comp_scope(k)` found no row (a5f3c23a0a).
+                    let need = (1u64 << v.cols.len()) - 1;
                     Form::Read { v, cols: &ix.cols, lead: ix.lead, need, cursor: RefCell::default(), spare: RefCell::new(None), rows: Rc::new(RefCell::new(Vec::new())) }
                 }
                 _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
@@ -2798,14 +2967,17 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         }
         (Src::In(rel, ix), _) => {
             let (rel, ix) = j.src_in(rel, ix);
-            // A test or a lookup by the whole key: its rows by the input's sorted hash, as the walk's fused ask reads
-            // them (`cands::ask_derived_chunk`): a test's answer (`Hashed`), a lookup's rows (`HashedRows`). A lookup by
-            // sorted runs (`Form::Runs`) searched three columns a key: `home_rr_dk(0,1,2)` was 71 ms where the walk's
-            // whole step took 36. Not a lookup with a range: the runs narrow a key's rows to it (`p0_cand(f, at, n, r,
-            // _), q < r`), the walk's count.
+            // A test by the whole key: the input's sorted hash (`Form::Hashed`); a lookup by it, below
+            // (`Form::HashedRows`), as the walk's fused ask reads them (`cands::ask_derived_chunk`). Not a lookup with a
+            // range: the runs narrow a key's rows to it (`p0_cand(f, at, n, r, _), q < r`), the walk's count.
             if test && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
-                Form::Hashed(ix.hashed(rel), at, &ix.cols)
+                // Merged first where an order leads with the whole key (`Merged`).
+                let merged = merge_tests_on().then(|| ix.runs(rel)).flatten().and_then(|index| {
+                    let m = index.cols.iter().take_while(|c| kcols.contains(c)).count();
+                    (m == kcols.len()).then(|| Merged { order: index, perm: perm(index, m), last: RefCell::new(None), out: Cell::new(0), on: Cell::new(true) })
+                });
+                Form::Hashed(Hashing { ix, rel, merged }, at, &ix.cols)
             } else if !test && range.is_none() && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
                 Form::HashedRows(ix.hashed(rel), at, &ix.cols)
@@ -2889,13 +3061,17 @@ fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize, binds: bool) -> Opt
         checks = cols.iter().enumerate().filter(|&(q, _)| q != own).map(|(q, &c)| (q, c - usize::from(c > own_col))).collect();
         Rc::new(RefCell::new(Vec::new()))
     });
-    // Each constant's column read after the others (a bound row's view columns are `reads`' first, in order).
+    // Each constant's column read after the others (a bound row's view columns are `reads`' first, in order), a
+    // column read already checked where it is.
     let eqs = v
         .eqs()
         .iter()
         .map(|&(c, x)| {
-            reads.push(c);
-            (reads.len() - 1, x)
+            let at = reads.iter().position(|&r| r == c).unwrap_or_else(|| {
+                reads.push(c);
+                reads.len() - 1
+            });
+            (at, x)
         })
         .collect();
     Some(Form::Own { v, cols, lead, own, col, reads, checks, eqs, cursor: RefCell::default(), out: RefCell::default(), rows })
@@ -3230,8 +3406,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let repeated0 = REPEATED.with(Cell::get);
     // Whether a repeat of a binding makes nothing new (`Ordered::repeat`): the head a set, nothing collected, no step
     // that folds or counts the rows it reads (an aggregate's, a string join's), not from a level's pairs.
-    // (A collecting run's head is no relation of the store's: read last.)
-    let sets_only = !collecting && collect.is_none() && paired.is_none() && store.rels[head].lat.is_none()
+    // A run that collects (`run_join_collect`) has no head relation to read: the store may hold none (and a
+    // collecting run's head is no relation of the store's: read last).
+    let sets_only = !collecting && collect.is_none() && paired.is_none() && store.rels.get(head).is_some_and(|r| r.lat.is_none())
         && !j.steps.iter().any(|st| matches!(st, Step::Scalar { .. } | Step::StrJoin { .. }));
     // A run's made texts (`Book::of_ids`), its atoms' texts read through a directory of the arena's runs as they are
     // now, their blocks held while it runs: every row it reads holds atoms from before it.
@@ -3424,8 +3601,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let Some(TextPart::Func { to, found, test, made }) = plan.texts[q + shift] else { unreachable!("a function's part (`text_step`)") };
                 let Step::Func { name, kinds, args, kept, .. } = step else { unreachable!("a function's part is of a function") };
                 let book = book.clone().expect("a text part's book");
-                // A text kept for its symbol (decision 0478 step 2e), as the walk's: of a symbol's text, not a made one.
-                let kept = (*kept).filter(|_| made & 1 == 0 && matches!(args.first(), Some(Key::Slot(_))));
+                // Its text kept by its symbol argument's (`func_call`), as the walk's: not of a constant or a made text.
+                let kept = kept.filter(|_| made & 1 == 0 && matches!(args.first().map(|&a| val(a)), Some(Val::Slot(_))));
                 let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, kept, Arc::clone(&syms.atoms), book.clone());
                 let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
                 let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
@@ -3697,7 +3874,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
     let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
-    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), batch: Vec::new() };
+    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), batch: Vec::new(), batched: 0 };
     let heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
@@ -3705,7 +3882,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // it entered (`arrive_at`). Under a budget the scan's rows go a chunk at a time, and the
     // run stops at the first chunk that took it past the budget; the rows after are left.
     let budget = limit.map_or(u64::MAX, |l| l.budget);
-    let work = |counts: &[Cell<u64>; STEPS_MOST], parts: &[Part<'_, SetfixSite>], runs: u64| class_work(&step_outs(parts, &kinds, &spans, counts, steps, runs, shift, lefts), parts, &spans);
+    let work = |counts: &[Cell<u64>; STEPS_MOST], parts: &[Part<'_, SetfixSite>], runs: u64| class_work(&step_outs(parts, kinds, &spans, counts, steps, runs, shift, lefts), parts, &spans);
     // Profiled, each part's own time to its step's place (`StepClock`, as the walk's: the source and each part a
     // step, the sink the head's rows made), added to the join's `step_ns`; not for a run aside (the check's walk
     // adds its own).
@@ -4024,6 +4201,13 @@ fn func_call<'a>(name: &'a str, kinds: Vec<crate::code_rule_dsl::logic::strings:
     use rusqlite::types::Value;
     let text = signature(name).is_some_and(|(_, _, k)| k == Of::Text);
     Box::new(move |vals: &[i64], out: &mut Vec<u8>| {
+        let keep = kept.filter(|_| text).and_then(|f| u32::try_from(vals[0]).ok().map(|s| (f, s)));
+        if let Some((f, s)) = keep
+            && let Some(t) = atoms.kept().text(f, s)
+        {
+            out.extend_from_slice(t.as_bytes());
+            return FuncOut::Text;
+        }
         const ARGS: usize = 8;
         let keep = kept.zip(vals.first().and_then(|&v| u32::try_from(v).ok()));
         if text && let Some((f, s)) = keep && let Some(t) = atoms.kept().text(f, s) {

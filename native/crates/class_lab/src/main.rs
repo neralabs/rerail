@@ -64,7 +64,8 @@ fn main() {
             }
             Ok(r) => {
                 ran += 1;
-                let (w, l) = replay::rows_of(&c, &r, atoms).unwrap_or_else(|e| panic!("{}: {e}", c.name));
+                // SAFETY: the capture's atoms' directory, its blocks mapped while the capture lives.
+                let (w, l) = unsafe { replay::rows_of(&c, &r, atoms) }.unwrap_or_else(|e| panic!("{}: {e}", c.name));
                 let ok = w == l;
                 same += usize::from(ok);
                 for (s, v) in sums.iter_mut().zip([c.walk_ns, c.class_ns, best]) {
