@@ -1036,6 +1036,32 @@ describe("Rerail tool results waiting for their edit's check", () => {
     }
   }, 30_000);
 
+  // A subagent's stop answers that subagent alone: one that stops waiting for the agent's check leaves the agent's own
+  // stop the first of its boundaries to wait for it, so the steer that stop carries keeps its edit's lead.
+  it("keeps an edit's lead on the steer its agent's stop carries, though a subagent's stop stopped waiting for its check first", async () => {
+    const { runtime, session, check, checking, settles, edit, turnEnd } = await hookSession();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { answering } = await edit("t1", BAD);
+      await checking.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answering).toEqual([]);
+      const subagentStop = runtime.ingest({ kind: "agent-stop", eventId: "agent-stop", sessionId: session.sessionId, agentId: "helper" });
+      await vi.waitFor(() => expect(settles).toContain(undefined), { timeout: 10_000 });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await subagentStop).toEqual([]);
+
+      const ending = turnEnd("stop");
+      await vi.waitFor(() => expect(settles.filter(only => only === undefined)).toHaveLength(2), { timeout: 10_000 });
+      check.resolve();
+      expect((await ending).map(delivery => delivery.content)).toEqual([STEER]);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
   // An idle close opens the session again from its ledger, which holds neither a steer still to deliver nor a check
   // still running; the agent may only have gone quiet behind a permission prompt or a long tool.
   it("keeps a quiet session open while an edit's check runs or its steer waits for the next event, so the steer still reaches the agent", async () => {

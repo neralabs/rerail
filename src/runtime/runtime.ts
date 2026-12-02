@@ -1024,8 +1024,9 @@ interface RuntimeSessionState {
    */
   yieldWaits: number;
   /**
-   * The code-rule revision as the session's last yield stopped waiting: that yield waited for the checks of every edit
-   * up to it, so a steer of one of them that comes later reaches a later turn (`#boundaryPassed`).
+   * The code-rule revision as the session's own agent's last yield stopped waiting: that yield waited for the checks of
+   * every edit up to it, so a steer of one of them that comes later reaches a later turn (`#boundaryPassed`). A
+   * subagent's stop answers that subagent alone, so it leaves the revision as it is.
    */
   yieldRevision: number;
   /** Generated-edit findings no boundary waited for, in the order they arrived, until the session's next yield. */
@@ -2046,7 +2047,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     await this.#waitingForEditChecks(state, true, async () => {
       await this.#walksWithin(bridge);
       await this.#settleWhileAnswerWaited(state, bridge, signal);
-    });
+    }, false);
   }
 
   /** The bridge's walks (`awaitWalks`), waited for as long as a turn end waits for its walk; past that they carry on. */
@@ -2142,18 +2143,20 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     }
   }
 
-  /** Runs `wait` as a boundary waiting for the session's edit checks: the steers they produce meanwhile ride its answer. */
-  async #waitingForEditChecks(state: RuntimeSessionState, yields: boolean, wait: () => Promise<void>): Promise<void> {
+  /**
+   * Runs `wait` as a boundary waiting for the session's edit checks: the steers they produce meanwhile ride its answer.
+   * A yield of the session's own agent (`ownYield`) marks the revision it waited for (`yieldRevision`); a subagent's stop
+   * answers that subagent alone, so it marks none.
+   */
+  async #waitingForEditChecks(state: RuntimeSessionState, yields: boolean, wait: () => Promise<void>, ownYield = yields): Promise<void> {
     state.editCheckWaits += 1;
     if (yields) state.yieldWaits += 1;
     try {
       await wait();
     } finally {
       state.editCheckWaits -= 1;
-      if (yields) {
-        state.yieldWaits -= 1;
-        state.yieldRevision = state.codeRuleRevision;
-      }
+      if (yields) state.yieldWaits -= 1;
+      if (ownYield) state.yieldRevision = state.codeRuleRevision;
     }
   }
 
@@ -4205,8 +4208,9 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Whether the boundary that waited for this edit has already answered, so a steer now would reach the agent at some
-   * later step: a tool result waits for its own edit only, a yield for the edits since the last one (`yieldRevision`);
-   * otherwise none waits, or the one that does skipped its wait behind an overdue `steering` wait (`waitsBehind`).
+   * later step: a tool result waits for its own edit only, a yield for the edits since the session's own agent last
+   * yielded (`yieldRevision`); otherwise none waits, or the one that does skipped its wait behind an overdue `steering`
+   * wait (`waitsBehind`).
    */
   #boundaryPassed(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): boolean {
     if (state.resultWindow !== undefined) return this.#ownResultWindow(state, pending, metadata) === undefined;
