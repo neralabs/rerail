@@ -175,9 +175,9 @@ fn compact(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
         .buffer("srank", &b.srank)
         .buffer("sidx", &b.sidx)
         .buffer("keys", &b.keys)
+        .buffer("rows", &b.rows)
         .run(&[s.words.div_ceil(256) as u64], &[256])
         .unwrap();
-    launch(q, p.function("t3_rows").unwrap()).value("args", &TreeArgs { n: s.m, tiles: 0, flags: 0, room: 0 }).buffer("sidx", &b.sidx).buffer("keys", &b.keys).buffer("rows", &b.rows).run(&[s.m.div_ceil(256) as u64], &[256]).unwrap();
 }
 
 fn sort(q: &ComputeQueue, b: &Bufs, s: &Sizes) -> Sorted {
@@ -338,7 +338,7 @@ fn tree_by_a_sort_on_level() {
     let tb = time(&mut q, &|q| bits(p, q, &b, &s));
     let tr = time(&mut q, &|q| ranks(q, &b, &s));
     let tc = time(&mut q, &|q| compact(p, q, &b, &s));
-    // Each sort from the rows `t3_rows` wrote: the pass reads `keys` and `rows` and writes the others.
+    // Each sort from the rows `t3_compact` wrote: the pass reads `keys` and `rows` and writes the others.
     let ts = time(&mut q, &|q| {
         sort(q, &b, &s);
     });

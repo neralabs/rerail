@@ -1677,6 +1677,50 @@ The atomic add on one count stores the entries one after another as they come, a
 tokens, the same stores land spread across the room, and the cells are 0.7 ms (GB10) and 0.6 ms (M5 Max) slower. A
 scan of the counts would also take a pass of its own before the stores.
 
+### 46. The structural form's bytes by stage; the rows fused into the compaction; the records written whole (2026-12-02)
+
+**Two changes, the cells checked equal after each.**
+- **The records written whole.** Each open's thread in `t3_tiles` writes its own record and its close's (sorted right
+  after it), each as two 8-byte words: the open's parent and close, then its ordinal; the close's open and parent, then
+  the ordinal. Before, four 4-byte stores came from the open's thread and the close's, plus one more into the open's
+  record. The cells read the records as before.
+- **The rows fused into the compaction.** `t3_compact` writes each structural token's sort key and value as it compacts
+  it, from the structural token before it (in its word, or found in the words before). `t3_rows`, which read `sidx`
+  and `keys` back and wrote `keys` and `rows`, is gone.
+
+Device ms, the median of 9:
+
+| | the scan and records | compaction and rows | all at once |
+|---|---|---|---|
+| GB10, before (§44, §45) | 6.29 to 6.30 | 2.41 to 2.45 | 22.6 to 23.2 |
+| GB10, records whole | 6.30 to 6.40 | 2.41 to 2.42 | 22.75 to 23.15 |
+| GB10, and the rows fused | 6.30 | 1.88 to 1.91 | 22.31 to 22.78 |
+| M5 Max, before (alternated twice, load 2 to 3) | 2.91 to 2.95 | 0.85 to 0.90 | 8.81 to 8.94 |
+| M5 Max, records whole (alternated twice) | 2.31 to 2.33 | 0.85 | 8.23 to 8.37 |
+| M5 Max, and the rows fused (load 4) | 2.29 | 0.55 | 7.99 |
+
+**The bytes each stage moves at 64M tokens**, from its buffers, against its time now:
+
+| stage | MB | GB10 ms | GB/s | M5 Max ms | GB/s |
+|---|---|---|---|---|---|
+| bitsets | 285 | 1.71 | 167 | 0.68 | 419 |
+| ranks | 34 | 0.31 | 108 | 0.07 | 479 |
+| compaction and rows | 222 | 1.90 | 117 | 0.55 | 404 |
+| sort by level | 314 | 2.36 | 133 | 0.79 | 398 |
+| the scan and records | 502 | 6.30 | 80 | 2.30 | 218 |
+| the cells | 1,181 | 8.70 | 136 | 3.46 | 341 |
+| all | 2,538 | | | | |
+
+At the GB10's 165 GB/s the 2,538 MB take 15.4 ms; at the M5 Max's 450, 5.6 ms. Part 2b takes 17.5 ms on the GB10.
+
+**What the budget shows.**
+- **The bitsets stream at the device's rate.**
+- **The scan and records run furthest below it:** 80 GB/s on the GB10 and 218 on the M5 Max. Its passes read the
+  sorted pairs twice (126 MB each), and each open's thread looks up its own and its close's ranks at tokens in level
+  order, far apart.
+- **The cells' 1,181 MB are 537 MB of `start` and `len`** (4 bytes a token each), 296 MB of the tape and 251 MB of
+  records.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

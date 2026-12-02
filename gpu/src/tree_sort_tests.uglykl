@@ -146,7 +146,11 @@ UKL_INLINE bool t3_is_close(UKL_GLOBAL const uint32_t* obits, UKL_GLOBAL const u
     return ((sbits[t / 32u] & ~obits[t / 32u]) >> (t % 32u) & 1u) != 0u;
 }
 
-// Each structural token's row `sidx[r]` (its token, a close's flagged) and level `keys[r]`, a thread a word.
+// Each structural token's row `sidx[r]` (its token, a close's flagged), and its sort key and value, a thread a word
+// (§46: `t3_rows` fused in, so the rows are written once and not read back). The key: its level, over its ordinal's
+// increment (an open's: the leaves between it and the structural token `s` before it, and 1 where `s` closes a sibling;
+// a close's 0). The value: its token, flagged a first structural child's (`s` its parent) or a close's. A word's first
+// structural token finds `s` in the words before it.
 DEFINE_KERNEL2(tree, t3_compact,
                ARGS,     TreeArgs, args,  ,
                ROBUFFER, uint32_t, obits, "[tiles]",
@@ -155,45 +159,42 @@ DEFINE_KERNEL2(tree, t3_compact,
                ROBUFFER, uint32_t, srank, "[tiles + 1]",
                RWBUFFER, uint32_t, sidx,  "[n]",
                RWBUFFER, uint32_t, keys,  "[n]",
+               RWBUFFER, uint32_t, rows,  "[n]",
                GID0,     uint32_t, w,     )
 {
     if (w >= args.tiles)
         return;
     uint32_t ob = obits[w], sb = sbits[w], o = orank[w], r = srank[w];
+    if (sb == 0u)
+        return;
+    // The structural token before the word's first, and whether it opens.
+    uint32_t s = 0u;
+    bool s_open = false;
+    if (r > 0u) {
+        uint32_t v = w - 1u;
+        while (sbits[v] == 0u)
+            v--;
+        uint32_t b = 31u - ukl_clz32(sbits[v]);
+        s = v * 32u + b;
+        s_open = (obits[v] >> b & 1u) != 0u;
+    }
     for (uint32_t m = sb; m != 0u; m &= m - 1u) {
         uint32_t b = ukl_ctz32(m), i = w * 32u + b;
         bool open = (ob >> b & 1u) != 0u;
         // Opens before it less closes before it: 2 O - r.
-        uint32_t depth = 2u * o - r;
+        uint32_t depth = 2u * o - r, val = 0u, first = 0u;
+        if (open && r > 0u) {
+            val = i - s - (s_open ? 1u : 0u);
+            first = s_open ? T3_FIRST : 0u;
+        }
         sidx[r] = i | (open ? 0u : T3_CLOSED);
-        keys[r] = open ? depth : depth - 1u;
+        keys[r] = (open ? depth : depth - 1u) | val << 8;
+        rows[r] = i | first | (open ? 0u : T3_CLOSED);
+        s = i;
+        s_open = open;
         o += open ? 1u : 0u;
         r++;
     }
-}
-
-// Each structural token's sort key and value. The key: its level, over its ordinal's increment (an open's: the leaves
-// between it and the structural token `s` before it, and 1 where `s` closes a sibling; a close's 0). The value: its
-// token, flagged a first structural child's (`s` its parent) or a close's.
-DEFINE_KERNEL2(tree, t3_rows,
-               ARGS,     TreeArgs, args, ,
-               ROBUFFER, uint32_t, sidx, "[n]",
-               RWBUFFER, uint32_t, keys, "[n]",
-               RWBUFFER, uint32_t, rows, "[n]",
-               GID0,     uint32_t, r,    )
-{
-    if (r >= args.n)
-        return;
-    uint32_t c = sidx[r], t = c & T3_MASK;
-    uint32_t val = 0u, first = 0u;
-    if ((c & T3_CLOSED) == 0u && r > 0u) {
-        uint32_t s = sidx[r - 1u];
-        bool after_open = (s & T3_CLOSED) == 0u;
-        val = t - (s & T3_MASK) - (after_open ? 1u : 0u);
-        first = after_open ? T3_FIRST : 0u;
-    }
-    keys[r] = keys[r] | val << 8;
-    rows[r] = t | first | (c & T3_CLOSED);
 }
 
 // Sorted place `k`'s element: a first child's mark (its level over its parent's token + 1: the token `val` + 1 before
@@ -267,8 +268,9 @@ DEFINE_KERNEL2(tree, t3_scan_sums,
     }
 }
 
-// Each tile scanned from its carry into the ranks' records: an open's parent and ordinal at its rank; a close's open,
-// parent and its open's ordinal at its rank, and itself as its open's close.
+// Each tile scanned from its carry into the ranks' records, each open's thread writing its own and its close's (sorted
+// right after it) whole, two 8-byte words each: an open's parent and close, then its ordinal, at its rank; the close's
+// open and parent, then the ordinal, at the close's (§46).
 DEFINE_KERNEL2(tree, t3_tiles,
                ARGS,     TreeArgs, args,    ,
                ROBUFFER, uint32_t, skeys,   "[n]",
@@ -276,7 +278,7 @@ DEFINE_KERNEL2(tree, t3_tiles,
                ROBUFFER, uint32_t, sums,    "[3 * tiles]",
                ROBUFFER, uint32_t, sbits,   "[n]",
                ROBUFFER, uint32_t, srank,   "[n]",
-               RWBUFFER, uint32_t, rec,     "[4 * n]",
+               RWBUFFER, uint64_t, rec,     "[2 * n]",
                SHARED,   uint32_t, scratch, 3u * UKL_TG_SCRATCH,
                TGID0,    uint32_t, tile,    ,
                LID0,     uint32_t, lid,     ,
@@ -292,20 +294,15 @@ DEFINE_KERNEL2(tree, t3_tiles,
         T3E ex, total;
         T3E inc = t3_then(carry, t3_tg_scan(e, lid, lsz, scratch, &ex, &total __UKL_ARGS));
         carry = t3_then(carry, total);
-        if (k >= args.n)
+        if (k >= args.n || (srows[k] & T3_CLOSED) != 0u)
             continue;
-        uint32_t v = srows[k], t = v & T3_MASK, r = t3_rank(sbits, srank, t);
+        uint32_t t = srows[k] & T3_MASK, c = srows[k + 1u] & T3_MASK;
+        uint32_t r = t3_rank(sbits, srank, t), rc = t3_rank(sbits, srank, c);
         uint32_t parent = (skeys[k] & 255u) == 0u ? T3_NONE : (inc.m & T3_MASK) - 1u;
-        if ((v & T3_CLOSED) != 0u) {
-            uint32_t o = srows[k - 1u] & T3_MASK, ro = t3_rank(sbits, srank, o);
-            rec[T3_RW * r] = o;
-            rec[T3_RW * r + 1u] = parent;
-            rec[T3_RW * r + 2u] = inc.s;
-            rec[T3_RW * ro + 1u] = t;
-        } else {
-            rec[T3_RW * r] = parent;
-            rec[T3_RW * r + 2u] = inc.s;
-        }
+        rec[2u * r] = (uint64_t)c << 32 | parent;
+        rec[2u * r + 1u] = inc.s;
+        rec[2u * rc] = (uint64_t)parent << 32 | t;
+        rec[2u * rc + 1u] = inc.s;
     }
 }
 
