@@ -2063,7 +2063,14 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
             return Ok(parts);
         }
         if ts.texty(out) {
-            return Err("a made text compared with a text no symbol is");
+            // Compared with a text no symbol is (a made text, a held cat): made into a slot of the class's own, then the
+            // two texts compared (`TextOp`), as the walk compares the atoms of the two (equal where the texts are).
+            let y = ts.op(Key::Slot(out));
+            let to = ts.extra;
+            ts.extra += 1;
+            ts.made.push(to);
+            ts.last = None;
+            return Ok(vec![(Kind::MadeText, 0, Some(TextPart::Made { x, make, to, found: false, none: false })), (Kind::TextOp, 1, Some(TextPart::Op { x: TOp::Made(to), y, op: 0, keep: true, split: false }))]);
         }
         let to = ts.extra;
         ts.extra += 1;

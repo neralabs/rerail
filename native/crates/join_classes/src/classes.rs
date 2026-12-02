@@ -2,7 +2,7 @@
 // And the chains a run of the engine found no class of (`--unfit`: a `RERAIL_PROF` run's report, its sites'
 // `class unfit` counts), those run `--unfit-min` times or more whose walks took `--unfit-min-ms` ms of CPU or more
 // (`scripts/dev/add-join-classes`).
-// Made by: join-lab gen-classes shapes-none.yaml --top 0 --keep classes.rs --unfit unfit36.report --unfit-min 1 --unfit-min-ms 0
+// Made by: join-lab gen-classes shapes-none.yaml --top 0 --keep classes.rs --unfit unfit37.report --unfit-min 1 --unfit-min-ms 0
 // Each chain of parts a class (`Join<(..., Emit)>`, its own type); `run` the one of a run's parts.
 
 use crate::class::{Part as P, SLOTS};
@@ -872,6 +872,10 @@ pub const BUILT: &[&[&str]] = &[
     &["Scan", "Anti", "Split", "Pass", "Func", "Filter", "Probe", "Semi"],
     &["Scan", "Anti", "Split", "Pass"],
     &["Scan", "Split"],
+    &["Scan", "Probe", "Semi", "Probe", "MadeText", "Pass", "MadeText", "MadeText", "Pass", "Pass", "MadeText", "MadeText", "TextOp"],
+    &["Scan", "Probe", "Semi", "Probe", "MadeText", "Pass", "MadeText", "Pass", "Pass", "Pass", "MadeText", "MadeText", "TextOp"],
+    &["Scan", "Map", "Semi", "Probe", "MadeText", "Probe", "Pass", "MadeText", "MadeText", "Pass", "Pass", "MadeText", "MadeText", "TextOp"],
+    &["Scan", "Map", "Semi", "Probe", "MadeText", "Probe", "Pass", "MadeText", "Pass", "Pass", "Pass", "MadeText", "MadeText", "TextOp"],
 ];
 
 /// `parts`' class run, its rows into `emit`, each step's rows in into `counts` and each part's time to its place
@@ -1738,6 +1742,10 @@ pub fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64
         [P::Scan(_), P::Anti(_), P::Split(_), P::Pass, P::Func(_), P::Filter(_), P::Probe(_), P::Semi(_)] => c855::run(parts, counts, clock, emit),
         [P::Scan(_), P::Anti(_), P::Split(_), P::Pass] => c856::run(parts, counts, clock, emit),
         [P::Scan(_), P::Split(_)] => c857::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Probe(_), P::Semi(_), P::Probe(_), P::MadeText(_), P::Pass, P::MadeText(_), P::MadeText(_), P::Pass, P::Pass, P::MadeText(_), P::MadeText(_), P::TextOp(_)] => c858::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Probe(_), P::Semi(_), P::Probe(_), P::MadeText(_), P::Pass, P::MadeText(_), P::Pass, P::Pass, P::Pass, P::MadeText(_), P::MadeText(_), P::TextOp(_)] => c859::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Map(_), P::Semi(_), P::Probe(_), P::MadeText(_), P::Probe(_), P::Pass, P::MadeText(_), P::MadeText(_), P::Pass, P::Pass, P::MadeText(_), P::MadeText(_), P::TextOp(_)] => c860::run(parts, counts, clock, emit),
+        [P::Scan(_), P::Map(_), P::Semi(_), P::Probe(_), P::MadeText(_), P::Probe(_), P::Pass, P::MadeText(_), P::Pass, P::Pass, P::Pass, P::MadeText(_), P::MadeText(_), P::TextOp(_)] => c861::run(parts, counts, clock, emit),
         _ => false,
     }
 }
@@ -11176,6 +11184,50 @@ mod c857 {
     pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
         let [P::Scan(a0), P::Split(a1)] = parts else { return false };
         crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Split, a1), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c858 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Probe(a1), P::Semi(a2), P::Probe(a3), P::MadeText(a4), P::Pass, P::MadeText(a6), P::MadeText(a7), P::Pass, P::Pass, P::MadeText(a10), P::MadeText(a11), P::TextOp(a12)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Probe<D>, a1), (Semi<D>, a2), (Probe<D>, a3), (MadeText, a4), (Pass, &()), (MadeText, a6), (MadeText, a7), (Pass, &()), (Pass, &()), (MadeText, a10), (MadeText, a11), (TextOp, a12), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c859 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Probe(a1), P::Semi(a2), P::Probe(a3), P::MadeText(a4), P::Pass, P::MadeText(a6), P::Pass, P::Pass, P::Pass, P::MadeText(a10), P::MadeText(a11), P::TextOp(a12)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Probe<D>, a1), (Semi<D>, a2), (Probe<D>, a3), (MadeText, a4), (Pass, &()), (MadeText, a6), (Pass, &()), (Pass, &()), (Pass, &()), (MadeText, a10), (MadeText, a11), (TextOp, a12), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c860 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Map(a1), P::Semi(a2), P::Probe(a3), P::MadeText(a4), P::Probe(a5), P::Pass, P::MadeText(a7), P::MadeText(a8), P::Pass, P::Pass, P::MadeText(a11), P::MadeText(a12), P::TextOp(a13)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Map, a1), (Semi<D>, a2), (Probe<D>, a3), (MadeText, a4), (Probe<D>, a5), (Pass, &()), (MadeText, a7), (MadeText, a8), (Pass, &()), (Pass, &()), (MadeText, a11), (MadeText, a12), (TextOp, a13), (Emit<D>, emit));
+        true
+    }
+}
+
+mod c861 {
+    use super::*;
+
+    #[inline(never)]
+    pub(super) fn run<D: Site, K: Clock>(parts: &[P<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
+        let [P::Scan(a0), P::Map(a1), P::Semi(a2), P::Probe(a3), P::MadeText(a4), P::Probe(a5), P::Pass, P::MadeText(a7), P::Pass, P::Pass, P::Pass, P::MadeText(a11), P::MadeText(a12), P::TextOp(a13)] = parts else { return false };
+        crate::parts::run_chain!(counts, clock; (Scan<D>, a0), (Map, a1), (Semi<D>, a2), (Probe<D>, a3), (MadeText, a4), (Probe<D>, a5), (Pass, &()), (MadeText, a7), (Pass, &()), (Pass, &()), (Pass, &()), (MadeText, a11), (MadeText, a12), (TextOp, a13), (Emit<D>, emit));
         true
     }
 }
