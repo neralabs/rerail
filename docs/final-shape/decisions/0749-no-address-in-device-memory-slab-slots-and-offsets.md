@@ -52,6 +52,10 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
 2. **A launch binds its slabs as slots.** The slabs a launch reads are its arguments, a slot each, in a fixed number
    per kernel; slot 0 is the launch's own block. A batch whose level reads more slabs than a kernel's slots is split
    into levels that fit: scheduling, not a fallback.
+   In the delta executor, a wide launch past the slots runs as two narrower ones (`op::execute`, `op::queue`), and
+   L1's K0 pass, one instance whose reach grows with its documents (each document's symbols are a block of their own,
+   a pure answer kept by key), runs over halves of its documents, each halved again while it does (`k0_pass`,
+   `DocsIn::halves`): a cold step over 5 documents reached 21 blocks (`the_work_ledger_holds_p1_on_the_device`).
 3. **`SlabRef`** is one 64-bit word: the slot in its top 8 bits, the offset in the slab below; 0 is none. A
    `TapeView`'s `at` is its document's offset in its slab and `at_high` that slab's slot; `source` and `source_high` the
    same for its source. The reads (CLIF, written once, decision 0310) resolve a view against the slot table they are
