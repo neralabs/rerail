@@ -57,12 +57,14 @@ pub fn image(source: &str, sha256: Option<[u8; 32]>) -> Option<crate::code_rule_
     let (lang, tag, z) = crate::code_rule_dsl::tape::formats::run_16(GrammarDialect::Json).ok()?;
     let numbers = numbers(lang).ok()?;
     let src = source.as_bytes();
-    let doc = f16::Document { lang, source: src, tag, z, blocks: true, nodes: src.len() / 2 + 16, sha256 };
+    let doc = f16::Document { lang, source: src, tag, z, blocks: true, nodes: src.len() / 2 + 16, sha256, g17: crate::code_rule_dsl::tape::formats::run_17() };
     let mut w = f16::Writer::empty();
     w.begin_with(&doc, |out| crate::code_rule_dsl::lines::index_into(out, src, crate::code_rule_dsl::lines::terminators(GrammarDialect::Json)));
     // The parser reads past the file's end, as simdjson's does: the file padded, as simdjson's shim pads it.
     rerail_json_aot::parse_numbered(&rerail_json_aot::padded(src), src.len(), &mut w, &numbers).ok()?;
-    w.finish().ok()
+    // Its auxiliary index laid by the writer, from its record (format 17's places are read in it as it is laid).
+    let aux = crate::code_rule_dsl::tape::formats::AuxFor::new(GrammarDialect::Json, source, sha256, &|| false);
+    w.finish_laid(Some(&|tag, nodes, taken| aux.make(tag, nodes, taken))).ok()
 }
 
 /// Why JSON's codes cannot be numbered in its table, if they cannot.

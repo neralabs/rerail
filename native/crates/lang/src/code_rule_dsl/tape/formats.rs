@@ -150,7 +150,7 @@ fn sixteen(language: GrammarDialect, terminators: crate::code_rule_dsl::lines::T
     let (lang, tag, z) = run_16(language)?;
     // The machine's writers (decision 0442): one made a parse worker, given back at each tape's finish.
     let writers = Some(machine_writers());
-    Ok(rerail_tape_format::Sixteen { lang, terminators, tag, z, blocks: true, number: Arc::new(move |key| number(lang, key)), room: None, writers, sha256: None, rooms: super::placed::rooms() })
+    Ok(rerail_tape_format::Sixteen { lang, terminators, tag, z, g17: run_17(), blocks: true, number: Arc::new(move |key| number(lang, key)), room: None, writers, sha256: None, rooms: super::placed::rooms() })
 }
 
 /// The language's format 16 table, its tag and whether the run stores 16z; `Err` for a language with no tape tag or
@@ -159,6 +159,14 @@ pub fn run_16(language: GrammarDialect) -> Result<(&'static Lang, u8, bool), Str
     let tag = crate::code_rule_dsl::language::tape_tag(language).ok_or_else(|| format!("{language:?} has no tape tag"))?;
     let lang = f16::lang(tag).ok_or_else(|| format!("{language:?} (tape tag {tag}) has no format 16 table"))?;
     Ok((lang, tag, Format::of_run() == Format::F16Z))
+}
+
+/// What the run's format 17 holds, where the run stores format 17 (AD-010): its writers write it directly.
+pub fn run_17() -> Option<f16::g17::Holds> {
+    match Format::of_run() {
+        Format::F17(holds) => Some(holds),
+        _ => None,
+    }
 }
 
 /// The cursor walk's format 16 output (`tape::TreeOut`; decision 0434 §2): each node given to format 16's ops as the
@@ -191,7 +199,7 @@ impl TreeOps {
         // writer a document made them each again (1.14 M arrays, 14,091 GB·s on cold PostHog). Its tape is the
         // document's own (`finish` takes it out), written in the run's rooms (decision 0353 row 17).
         let mut w = rerail_tape_format::Writers::take_for(Some(&machine_writers()), super::placed::rooms());
-        w.begin(&f16::Document { lang, source, tag, z, blocks: true, nodes, sha256: None }, crate::code_rule_dsl::lines::terminators(language));
+        w.begin(&f16::Document { lang, source, tag, z, blocks: true, nodes, sha256: None, g17: run_17() }, crate::code_rule_dsl::lines::terminators(language));
         Ok(TreeOps { lang, w: std::mem::ManuallyDrop::new(w), ends: Vec::with_capacity(64), numbers: Default::default(), aliases: Vec::new(), bad: None })
     }
 
@@ -335,8 +343,10 @@ impl TapeImage {
             lay_aux(&mut written.tape, nodes, language, source, &digest)?;
         }
         let held = match (written.tape, Format::of_run()) {
-            // A run that stores format 17: its home made from the writer's format 16 home, index and all (`g17_with`),
-            // one pass at a cache line, until a writer writes format 17 itself.
+            // Format 17 as its writer wrote it, from its record of its nodes (AD-010).
+            (f16::Written::F17(t), _) => Held::F17(Arc::new(t)),
+            // A writer of format 16 alone, in a run that stores format 17: its home made from the format 16 home,
+            // index and all (`g17_with`), one pass at a cache line.
             (f16::Written::F16(t), Format::F17(holds)) => {
                 let lang = f16::lang(t.tag()).ok_or("a format 16 tape of a language without its table")?;
                 let home = f16::g17::g17_with(t.extent(), lang, holds)?;
@@ -368,7 +378,10 @@ impl TapeImage {
 /// `nodes`: the tape's nodes as its writer recorded them (`f16::Finished::nodes`), which the index is laid from: the
 /// tape is never read back for it (decision 0703).
 fn lay_aux(tape: &mut f16::Written, nodes: &rerail_tape_format::aux_index::Nodes, language: GrammarDialect, source: &str, digest: &[u8; 32]) -> Result<(), String> {
-    let aux = aux_of(tape, nodes, language, source, digest)?;
+    if tape.presence_bytes().is_none() {
+        return Err("a written tape without its presence".into());
+    }
+    let aux = aux_of(tape.tag(), nodes, language, source, digest)?;
     tape.lay_aux(&aux)
 }
 
@@ -390,7 +403,7 @@ impl<'a> AuxFor<'a> {
 
     /// The index of `tape`, the writer's tape of the source as it lies, from the writer's record of its nodes and
     /// the digest it took (`taken`).
-    pub fn make(&self, tape: &f16::Written, nodes: &rerail_tape_format::aux_index::Nodes, taken: Option<&f16::SourceDigest>) -> Result<Vec<u8>, String> {
+    pub fn make(&self, tag: u8, nodes: &rerail_tape_format::aux_index::Nodes, taken: Option<&f16::SourceDigest>) -> Result<Vec<u8>, String> {
         let digest = match self.digest.get().or_else(|| taken.and_then(|d| d.of_source(self.source.as_bytes()))) {
             Some(d) => {
                 self.digest.set(Some(d));
@@ -402,7 +415,7 @@ impl<'a> AuxFor<'a> {
                 d
             }
         };
-        aux_of(tape, nodes, self.language, self.source, &digest)
+        aux_of(tag, nodes, self.language, self.source, &digest)
     }
 
     /// The source's digest, where it was given or made.
@@ -412,15 +425,8 @@ impl<'a> AuxFor<'a> {
 }
 
 /// `tape`'s auxiliary index, every section (decision 0656 step 3), from its writer's record of its nodes.
-fn aux_of(tape: &f16::Written, nodes: &rerail_tape_format::aux_index::Nodes, language: GrammarDialect, source: &str, digest: &[u8; 32]) -> Result<Vec<u8>, String> {
-    if tape.presence_bytes().is_none() {
-        return Err("a written tape without its presence".into());
-    }
+fn aux_of(tag: u8, nodes: &rerail_tape_format::aux_index::Nodes, language: GrammarDialect, source: &str, digest: &[u8; 32]) -> Result<Vec<u8>, String> {
     let key = u64::from_le_bytes(digest[..8].try_into().expect("8 bytes"));
-    let tag = match tape {
-        f16::Written::F16(t) => t.tag(),
-        f16::Written::F16Z(t) => t.tag(),
-    };
     let lang = f16::lang(tag).ok_or("a format 16 tape of a language without its table")?;
     // The dialect's code sets, made once with its grammar (`Grammar::aux_codes`); a tape of another tag's, here.
     let grammar = super::Grammar::embedded(language).ok();
@@ -471,7 +477,7 @@ pub fn code_sets(table: &rerail_tape_format::tape::CodeTable, language: GrammarD
 /// crate), its auxiliary index laid by its writer (`aux_of`, keyed by `digest`, the source's).
 pub(super) fn rr_tape(source: &str, aux: &AuxFor<'_>) -> Result<f16::Finished, String> {
     let (_, _, z) = run_16(GrammarDialect::Rr)?;
-    rerail_rr_syntax::lean::tape_to(source, z, true, super::placed::rooms(), Some(&|t, nodes, taken| aux.make(t, nodes, taken)))
+    rerail_rr_syntax::lean::tape_to(source, z, run_17(), true, super::placed::rooms(), Some(&|t, nodes, taken| aux.make(t, nodes, taken)))
 }
 
 /// A document's tape as held (its image), shared by the document (`TapeDoc`) and the facts read off it

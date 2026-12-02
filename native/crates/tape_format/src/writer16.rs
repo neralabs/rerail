@@ -18,6 +18,9 @@ pub const NONE: u32 = u32::MAX;
 /// The state's flag: each node is final as it is written (no `retag` or `set_start`), so the frontier is the count
 /// and a block settles once the node after it opens or its last open node closes, as after a commit each node.
 pub const FINAL_AS_WRITTEN: u32 = 4;
+/// The state's flag: the tape is format 17 (AD-010), laid at `finish` from the writer's record of its nodes, so the ops
+/// and a cursor keep the record and the open frames alone, and write no cell.
+pub const G17: u32 = 8;
 pub const MAGIC16: u64 = u64::from_le_bytes(*b"TMPTAPB6");
 pub const MAGIC16Z: u64 = u64::from_le_bytes(*b"TMPTAPBZ");
 /// An open node's frame: its node (u32 at 0), its children so far (4), its last child (8), its start (u64 at 16).
@@ -2309,6 +2312,8 @@ pub struct Cursor<X: CellWidths, const MID: bool = false> {
     /// A cursor from the middle's held block's number, and the kept entries' room (`State::mid_entry`).
     hb: u32,
     kept: usize,
+    /// Format 17's writer (`G17`): each node only recorded, its frame kept while it is open.
+    rec_only: bool,
     x: core::marker::PhantomData<X>,
 }
 
@@ -2340,7 +2345,7 @@ impl<X: CellWidths> Cursor<X, true> {
                 st32(t + 8, last);
                 st64(t + 16, start);
             }
-            Cursor { s, room: block.room, area: block.area, n, prev_start, source_len: st.source_len, opens, open_len: frames.len() as u32, hb, kept: kept as usize, rec: std::ptr::null_mut(), numbers: std::ptr::null(), numbers_len: 0, x: core::marker::PhantomData }
+            Cursor { s, room: block.room, area: block.area, n, prev_start, source_len: st.source_len, opens, open_len: frames.len() as u32, hb, kept: kept as usize, rec: std::ptr::null_mut(), numbers: std::ptr::null(), numbers_len: 0, rec_only: false, x: core::marker::PhantomData }
         }
     }
 
@@ -2370,13 +2375,14 @@ impl<X: CellWidths> Cursor<X> {
         // SAFETY: as above; the block of the node before is made.
         unsafe {
             let st = &*s;
-            let (room, area) = if st.n == 0 {
+            let rec_only = st.flags & G17 != 0;
+            let (room, area) = if st.n == 0 || rec_only {
                 (0, 0)
             } else {
                 let b = st.block((st.n - 1) / Z);
                 (b.room, b.area)
             };
-            Cursor { s, room, area, n: st.n, prev_start: st.prev_start, source_len: st.source_len, opens: st.part(part::OPEN), open_len: st.open_len, hb: 0, kept: 0, rec: std::ptr::null_mut(), numbers: std::ptr::null(), numbers_len: 0, x: core::marker::PhantomData }
+            Cursor { s, room, area, n: st.n, prev_start: st.prev_start, source_len: st.source_len, opens: st.part(part::OPEN), open_len: st.open_len, hb: 0, kept: 0, rec: std::ptr::null_mut(), numbers: std::ptr::null(), numbers_len: 0, rec_only, x: core::marker::PhantomData }
         }
     }
 
@@ -2449,6 +2455,23 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
             // SAFETY: `recording`'s: the record is the cursor's while held.
             unsafe { (*self.rec).push(code, subtree, start as u32, end as u32) };
         }
+    }
+
+    /// Format 17's node `n` at `start` (`rec_only`): its frame pushed where it opens (its node and start, as the ops'),
+    /// the count moved on.
+    #[inline(always)]
+    fn only_recorded(&mut self, start: u64, push: bool, nodes: u32) {
+        if push {
+            let t = self.opens + self.open_len as usize * OPEN as usize;
+            // SAFETY: the OPEN part's room for every frame (`reserve_run`).
+            unsafe {
+                st32(t, self.n);
+                st64(t + 16, start);
+            }
+            self.open_len += 1;
+        }
+        self.prev_start = start;
+        self.n += nodes;
     }
 
     /// The state, its fields the cursor's.
@@ -2595,6 +2618,9 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
     #[inline(always)]
     pub unsafe fn open(&mut self, number: u32, start: u64) {
         self.record(number, u32::MAX, start, 0);
+        if self.rec_only {
+            return self.only_recorded(start, true, 1);
+        }
         // SAFETY: the caller's.
         unsafe {
             if self.n == 0 && MID {
@@ -2628,6 +2654,9 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
     pub unsafe fn leaf(&mut self, number: u32, start: u64, end: u64) {
         debug_assert!(end >= start && end <= self.source_len, "a leaf's end past its start, in the source");
         self.record(number, self.n + 1, start, end);
+        if self.rec_only {
+            return self.only_recorded(start, false, 1);
+        }
         // SAFETY: the caller's.
         unsafe {
             if self.n == 0 && MID {
@@ -2666,6 +2695,9 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
         debug_assert!(cs >= start && ce >= cs && end >= ce && end <= self.source_len, "the node's and its child's bounds in order");
         self.record(number, self.n + 2, start, end);
         self.record(child, self.n + 2, cs, ce);
+        if self.rec_only {
+            return self.only_recorded(cs, false, 2);
+        }
         // SAFETY: the caller's.
         unsafe {
             debug_assert!(!(MID && self.n == 0), "a cursor from the middle's first node is opened");
@@ -2735,6 +2767,10 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
                 let rec = &mut *self.rec;
                 rec.end[i as usize] = self.n;
                 rec.stop[i as usize] = end as u32;
+            }
+            if self.rec_only {
+                self.open_len -= 1;
+                return;
             }
             // The node in the held block: its cells there, and no block to settle.
             if i / Z == (self.n - 1) / Z {

@@ -633,7 +633,7 @@ impl Sink16<'_> {
     /// `new`, its tape written in a room of `rooms` where there is one (`None`: its own vector).
     pub fn placing(z: bool, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>) -> Self {
         let number = std::sync::Arc::new(crate::tape::number);
-        Sink16 { target: rerail_tape_format::Sixteen { room: None, writers: None, lang: crate::tape::lang(), terminators: crate::syntax::TERMINATORS, tag: rerail_tape_format::RR_TAG, z, blocks, number, rooms, sha256: None }, lay: None }
+        Sink16 { target: rerail_tape_format::Sixteen { room: None, writers: None, lang: crate::tape::lang(), terminators: crate::syntax::TERMINATORS, tag: rerail_tape_format::RR_TAG, z, g17: None, blocks, number, rooms, sha256: None }, lay: None }
     }
 
     /// `new`, the tape's bytes written in `room` (`Sixteen::room`): the tape lies where the parser wrote it.
@@ -668,7 +668,7 @@ impl Finish for Sink16<'_> {
 pub fn tape(src: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
     match tape_into(src, &mut Sink16::new(false, true))?.tape {
         rerail_tape_format::f16::Written::F16(t) => Ok(t),
-        rerail_tape_format::f16::Written::F16Z(_) => unreachable!("16z was not asked for"),
+        rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => unreachable!("16z and 17 were not asked for"),
     }
 }
 
@@ -683,7 +683,7 @@ pub fn tape_in_deep(src: &str, room: std::sync::Arc<dyn rerail_tape_format::Vect
     let (out, deepest) = tape_into_deep(src, &mut Sink16::in_room(false, true, room));
     match out?.tape {
         rerail_tape_format::f16::Written::F16(t) => Ok((t, deepest)),
-        rerail_tape_format::f16::Written::F16Z(_) => unreachable!("16z was not asked for"),
+        rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => unreachable!("16z and 17 were not asked for"),
     }
 }
 
@@ -693,8 +693,9 @@ pub fn tape_in_deep(src: &str, room: std::sync::Arc<dyn rerail_tape_format::Vect
 /// decision 0631). Not generic, so the parser is compiled here (optimized in dev builds), not in the engine's crate
 /// (`tape_into`'s caller).
 #[inline(never)]
-pub fn tape_to(src: &str, z: bool, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>, lay: Option<rerail_tape_format::f16::LayAux<'_>>) -> Result<rerail_tape_format::f16::Finished, String> {
+pub fn tape_to(src: &str, z: bool, g17: Option<rerail_tape_format::f16::g17::Holds>, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>, lay: Option<rerail_tape_format::f16::LayAux<'_>>) -> Result<rerail_tape_format::f16::Finished, String> {
     let mut sink = Sink16::placing(z, blocks, rooms);
+    sink.target.g17 = g17;
     sink.lay = lay;
     tape_into(src, &mut sink)
 }

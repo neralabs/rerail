@@ -71,7 +71,7 @@ pub fn encode_with<'s>(route: Option<rerail_simdjson::Kernel>, grammar: &Grammar
         // About a node for every 8 bytes: the writer grows past it.
         // The source's digest where its reader took it: the writer takes none of its own. Its tape is written in the
         // run's rooms (0353 row 17).
-        let doc = f16::Document { lang, source: src, tag, z, blocks: true, nodes: src.len() / 8 + 16, sha256: source.sha256 };
+        let doc = f16::Document { lang, source: src, tag, z, blocks: true, nodes: src.len() / 8 + 16, sha256: source.sha256, g17: formats::run_17() };
         let mut w = f16::Writer::placing(crate::code_rule_dsl::tape::placed::rooms());
         w.begin_with(&doc, |out| crate::code_rule_dsl::lines::index_into(out, src, crate::code_rule_dsl::lines::terminators(GrammarDialect::Json)));
         let mut numbers: Vector<u32> = rerail_blocks::vector::Vector::new();

@@ -678,7 +678,7 @@ mod tests {
         let number: Vec<u32> = crate::f16::numbers(&lang, &d.table).unwrap();
         for z in [false, true] {
             let mut w = crate::f16::write_from_present(&lang, &d, &number, &d.source, crate::newlines::Terminators::Lf, 0, z).unwrap();
-            let (tape, presence) = (match &w { Written::F16(t) => t.as_bytes().to_vec(), Written::F16Z(t) => t.as_bytes().to_vec() }, w.presence_bytes().unwrap().to_vec());
+            let (tape, presence) = (match &w { Written::F16(t) => t.as_bytes().to_vec(), Written::F16Z(t) => t.as_bytes().to_vec(), Written::F17(_) => unreachable!("17 was not asked for") }, w.presence_bytes().unwrap().to_vec());
             assert!(w.aux_bytes().is_none());
             let aux = build(&d, &d.source, 7, &sample::codes(), Sections::ALL).unwrap();
             w.lay_aux(&aux).unwrap();

@@ -395,6 +395,80 @@ fn convert_row(files: &[File], nodes: usize) {
     println!("{row}  ns a node");
 }
 
+/// AD-010: each file's nodes (read off its format 16 home before the clock) written by the writer's ops, a commit a
+/// node, with an auxiliary index laid from its record: in format 16 and made 17 by `g17_with` (the run's write of 17
+/// before the direct writer), and in 17 directly. The faster of two passes, ns a node, each format 17 variant.
+fn write_rows(files: &[File], nodes: usize) {
+    use rerail_tape_format::tape::Tape;
+    // Each file, its language's tag, and its nodes in preorder: code, start, end, subtree size.
+    type Replay<'a> = (&'a File, u8, Vec<(u32, u64, u64, usize)>);
+    let replays: Vec<Replay<'_>> = files
+        .iter()
+        .filter_map(|file| {
+            let h16 = &file.homes.iter().find(|h| h.0 == "16")?.1;
+            let tag = h16[f16::head::LANGUAGE];
+            let t = Tape16::from_bytes(rerail_tape_format::Vector::from(&h16[..])).ok()?;
+            let rd = t.reader(f16::lang(tag)?).ok()?;
+            Some((file, tag, (0..rd.len()).map(|i| (rd.code(i), rd.start(i), rd.end(i), rd.subtree_end(i) - i)).collect()))
+        })
+        .collect();
+    let named = rerail_tape_format::aux_index::CodeSets { named: rerail_tape_format::aux_index::named_codes(1 << 16, |c| c % 2 == 0), comments: rerail_tape_format::aux_index::named_codes(1 << 16, |c| c % 11 == 3) };
+    let write = |w: &mut f16::Writer, nodes: &[(u32, u64, u64, usize)], src: &[u8]| -> f16::Finished {
+        let mut ends: Vec<(usize, u64)> = Vec::new();
+        for (i, &(code, start, end, size)) in nodes.iter().enumerate() {
+            while ends.last().is_some_and(|e| e.0 <= i) {
+                w.close(ends.pop().unwrap().1);
+            }
+            if size == 1 {
+                w.leaf(code, start, end);
+            } else {
+                w.open(code, start);
+                ends.push((i + size, end));
+            }
+            w.commit();
+        }
+        while let Some((_, end)) = ends.pop() {
+            w.close(end);
+        }
+        let lay = |_: u8, record: &rerail_tape_format::aux_index::Nodes, _: Option<&f16::SourceDigest>| rerail_tape_format::aux_index::build_from(record, src, 7, &named, rerail_tape_format::aux_index::Sections::ALL);
+        w.finish_laid(Some(&lay)).expect("the tape")
+    };
+    let lf = rerail_tape_format::newlines::Terminators::Lf;
+    let (mut by16, mut direct) = (format!("{:<22}", "write 16 + g17_with"), format!("{:<22}", "write 17"));
+    for &format in formats() {
+        let Some(holds) = holds(format) else {
+            by16 += &format!(" {:>9}", "-");
+            direct += &format!(" {:>9}", "-");
+            continue;
+        };
+        let pass16 = || {
+            let t0 = Instant::now();
+            for (file, tag, nodes) in &replays {
+                let lang = f16::lang(*tag).expect("a language's table");
+                let mut w = f16::Writer::new(lang, &file.src, lf, *tag, false, true, nodes.len());
+                let f = write(&mut w, nodes, &file.src);
+                std::hint::black_box(f16::g17::g17_with(f.tape.extent(), lang, holds).expect("format 17"));
+            }
+            t0.elapsed()
+        };
+        let pass17 = || {
+            let t0 = Instant::now();
+            for (file, tag, nodes) in &replays {
+                let lang = f16::lang(*tag).expect("a language's table");
+                let mut w = f16::Writer::empty();
+                w.begin(&f16::Document { g17: Some(holds), ..f16::Document::new(lang, &file.src, *tag, false, true, nodes.len()) }, lf);
+                std::hint::black_box(write(&mut w, nodes, &file.src));
+            }
+            t0.elapsed()
+        };
+        let per = |d: Duration| d.as_nanos() as f64 / nodes.max(1) as f64;
+        by16 += &format!(" {:>9.2}", per(pass16().min(pass16())));
+        direct += &format!(" {:>9.2}", per(pass17().min(pass17())));
+    }
+    println!("{by16}  ns a node");
+    println!("{direct}  ns a node");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = PathBuf::from(args.first().expect("tape-lab DIR [LANG...]"));
@@ -415,6 +489,9 @@ fn main() {
         // Making format 17's home from format 16's (`g17_with`, the run's write of 17): ns a node, each variant.
         if only.as_deref().is_none_or(|o| "g17_with".contains(o)) {
             convert_row(&files, nodes);
+        }
+        if only.as_deref().is_none_or(|o| "write 17".contains(o)) {
+            write_rows(&files, nodes);
         }
         // A 16z block's decode: formats 16 and 17 decode nothing (a block's first read is a point read).
         if formats().contains(&"16z") && only.as_deref().is_none_or(|o| "block_decode".contains(o)) {

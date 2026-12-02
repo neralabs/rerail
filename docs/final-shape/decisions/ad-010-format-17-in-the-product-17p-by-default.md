@@ -20,10 +20,10 @@ formats 16 and 16z alone. The plan for hooking it in was the page "Format 17 Hoo
 run reads each stored tape in the format its writer chose, by its magic, so a store written by a run of 16 is read by
 a run of 17p and the other way.
 
-A run of format 17 makes each document's home from its writer's format 16 home, its presence and auxiliary index
-included (`g17_with`), at a cache line (`Tape17::aligned`), in `TapeImage::written_16`. That is one pass over the home
-at write time, on the CPU, where every writer of the product runs. The pass reads no parent, place or line by a
-search: the subtrees open around a node, each with its named children so far, give its parent and place, and its
+A run of format 17 has its writers write format 17 directly (below, "The writer writes 17"). A producer that writes
+format 16 alone has its home made from that format 16 home, its presence and auxiliary index included (`g17_with`), at
+a cache line (`Tape17::aligned`), in `TapeImage::written_16`: one pass over the home at write time. The pass reads no
+parent, place or line by a search: the subtrees open around a node, each with its named children so far, give its parent and place, and its
 start's line moves on along the newline index (starts only rise in preorder); its end lines take the start lines it
 found. Measured by the lab's `g17_with` row (`tape_lab --profile profiling`, one C file of 979 nodes, this Mac at a load
 of about 40, the faster of two runs), ns a node:
@@ -34,8 +34,43 @@ of about 40, the faster of two runs), ns a node:
 | 17 | 135.0 | 49.6 |
 | 17b | 26.8 | 14.7 |
 
-A writer that writes 17 directly would save the rest of this pass. It is not built: the writer is one writer in
-Rust, CLIF and UKL, held to the same bytes, and the pass is now the cost of reading the 16 home once.
+#### The writer writes 17
+
+The user (2026-12-01), on the note that a writer writing 17 directly was not built: "build it".
+
+`f16::Document::g17` (and `Sixteen::g17`) names what a format 17 tape holds; the run sets it from `RERAIL_TAPE`
+(`formats::run_17`). Then the writer writes no cell: its record of its nodes (`aux_index::Nodes`: code, subtree end,
+start, end), which it keeps for the auxiliary index already (decision 0703), is the tape's whole state.
+
+- **Ops** (`f16::ops::Writer`): `open`, `leaf` and `close` push and close the record's entries; `retag` and `set_start`
+  edit them; `commit` has nothing to make final. Writing from the middle (`make_blocks`) and finishing by phases are
+  refused in 17.
+- **Cursor** (`writer16::Cursor`, JSON's tier 2): the state's flag `G17` makes it record each node and keep only the
+  open frames (`rec_only`).
+- **Finish** (`finish_17`): the record is checked as the ops check each node (starts in order, ends within the source,
+  every subtree within the document and closed). Its presence and faults are read off its codes by the language's kind
+  words, as the ops read a block's. Its auxiliary index is laid from it (17p and 17 count places among its named
+  codes, so a writer of them is finished with `lay`). Then `g17::lay` lays the groups, codes, line groups and side
+  lists from the record in one preorder pass, as `g17_with` lays them from a format 16 home, followed by the presence
+  and the index.
+- **Who writes it**: every product writer of the run's format, through `Sixteen` or `Document`: the cursor walk
+  (`TreeOps`), the lean parsers (`.rerail` by `lean::tape_to`), JSON's tier 2 and simdjson's walk. The compiled
+  transducer (`native_cpu_stream`) writes through the ops' state alone, with no record, and the C preprocessor's and
+  uglycl's tapes ask for 16 by name: their homes are made 17 by `g17_with`.
+
+The writer's 17 is `g17_with`'s of its 16, byte for byte, in every variant, by the ops and by the cursor
+(`the_writer_writes_format_17_as_the_conversion_makes_it`). Measured by the lab's `write` rows (`tape_lab --profile
+profiling`, the 200 C files of 517,587 nodes, the nodes replayed through the writer's ops, a commit a node, with an
+auxiliary index laid from the record in both; this Mac at a load of about 18), ns a node:
+
+| variant | write 16 + `g17_with` | write 17 |
+|---|---|---|
+| 17p | 144.1 | 75.2 |
+| 17 | 200.3 | 133.2 |
+| 17b | 141.0 | 81.6 |
+
+A written 17 tape is copied once into its home at a cache line (`Tape17::from_bytes`); a 17 tape whose writer was not
+given `lay` takes its index after the run lays it, by one more copy (`Written::lay_aux`).
 
 ### 2. Every reader reads format 17
 
@@ -73,6 +108,8 @@ runs only in the tape crate's replay test. The requirement holds for the device 
 
 ## Tests
 
+- `the_writer_writes_format_17_as_the_conversion_makes_it` (tape_format): the writer's 17, by its ops and by a
+  cursor, is `g17_with`'s of its 16, in each variant, presence (ERROR and MISSING nodes) and index included.
 - `format_17_groups_read_as_format_16` (tape_format): `AnyTape`'s reads, and the JIT's reads of all four variants,
   against format 16's.
 - `the_device_reads_read_every_node_as_the_crate_does` (tape_format, Metal): every node of a format 17 tape through

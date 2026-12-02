@@ -82,7 +82,7 @@ impl rerail_tape_format::Finish for Sink {
     type Out = Result<rerail_tape_format::f16::Finished, String>;
     fn target(&self) -> rerail_tape_format::Target {
         let number = std::sync::Arc::new(number);
-        Ok(rerail_tape_format::Sixteen { lang: lang(), terminators: rerail_tape_format::newlines::Terminators::Newlines, tag: 0, z: false, blocks: false, number, room: None, writers: None, rooms: None, sha256: None })
+        Ok(rerail_tape_format::Sixteen { lang: lang(), terminators: rerail_tape_format::newlines::Terminators::Newlines, tag: 0, z: false, g17: None, blocks: false, number, room: None, writers: None, rooms: None, sha256: None })
     }
     fn finish<L: rerail_tape_format::Layout>(&mut self, mut w: rerail_tape_format::Writer<L>) -> Result<Self::Out, rerail_tape_format::Redo> {
         w.finish_16_laid(None)
@@ -108,7 +108,7 @@ pub fn tape(text: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
         Err(b) => Err(format!("line {}: not an s-expression from here (byte {b})", line(b))),
         Ok(f) => match f?.tape {
             rerail_tape_format::f16::Written::F16(t) => Ok(t),
-            rerail_tape_format::f16::Written::F16Z(_) => unreachable!("16z was not asked for"),
+            rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => unreachable!("16z and 17 were not asked for"),
         },
     }
 }

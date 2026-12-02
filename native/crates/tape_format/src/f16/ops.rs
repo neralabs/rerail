@@ -71,6 +71,8 @@ const FRESH: u8 = if cfg!(test) { 0xa5 } else { 0 };
 /// What a writer writes a tape of (`Writer::begin_with`): a document of `source` in `lang`, of about `nodes` nodes,
 /// the producer's `tag`, in 16z where `z`, with each block's presence where `blocks`. `sha256`: the source's digest
 /// where its reader took it already (the observer's, as it read the file), so the writer takes none of its own.
+/// `g17`: format 17 holding what it names (AD-010), written from the writer's record of its nodes at `finish`, where
+/// given (then `z` is not).
 pub struct Document<'a> {
     pub lang: &'a Lang,
     pub source: &'a [u8],
@@ -79,12 +81,13 @@ pub struct Document<'a> {
     pub blocks: bool,
     pub nodes: usize,
     pub sha256: Option<[u8; 32]>,
+    pub g17: Option<super::g17::Holds>,
 }
 
 impl<'a> Document<'a> {
     /// A document of no known hash.
     pub fn new(lang: &'a Lang, source: &'a [u8], tag: u8, z: bool, blocks: bool, nodes: usize) -> Self {
-        Document { lang, source, tag, z, blocks, nodes, sha256: None }
+        Document { lang, source, tag, z, blocks, nodes, sha256: None, g17: None }
     }
 }
 
@@ -98,6 +101,9 @@ pub struct Writer {
     presence_words: (usize, usize),
     keep_blocks: bool,
     z: bool,
+    /// Format 17 holding what it names (AD-010): the ops write nothing, the record of the nodes is the tape's whole
+    /// state, and `finish` lays the tape from it (`g17::lay`).
+    g17: Option<super::g17::Holds>,
     /// The tape `finish` gave out: its buffer's address and the bytes of it written (its length before it was cut to
     /// the tape's), which `recycle` takes back as they are.
     given: (usize, usize),
@@ -129,7 +135,7 @@ impl Writer {
     pub fn new(lang: &Lang, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool, blocks: bool, nodes: usize) -> Self {
         // (`Writers::take_for` takes the machine's writer between documents instead.)
         let mut w = Writer::empty();
-        w.begin(&Document { lang, source, tag, z, blocks, nodes, sha256: None }, terminators);
+        w.begin(&Document { lang, source, tag, z, blocks, nodes, sha256: None, g17: None }, terminators);
         w
     }
 
@@ -157,7 +163,7 @@ impl Writer {
 
     /// A writer of no document yet, its parts empty: `begin` starts each.
     pub fn empty() -> Self {
-        Writer { state: Box::default(), parts: Default::default(), presence_words: (0, 0), keep_blocks: false, z: false, given: (0, 0), nodes: Default::default(), opened: Vec::new(), digest: None, rooms: None, region: None, #[cfg(test)] fixed: None, #[cfg(test)] jit: None }
+        Writer { state: Box::default(), parts: Default::default(), presence_words: (0, 0), keep_blocks: false, z: false, g17: None, given: (0, 0), nodes: Default::default(), opened: Vec::new(), digest: None, rooms: None, region: None, #[cfg(test)] fixed: None, #[cfg(test)] jit: None }
     }
 
     /// A writer of no document yet whose tapes go to `rooms` where it is given them (decision 0353 step 4a): each
@@ -184,7 +190,9 @@ impl Writer {
     /// `begin`, the newline index written into its part by `lines` (`newlines::index_of`), in the part's own buffer: a
     /// producer that has the source's newlines (tier 1's bits) makes it with no scan of the source.
     pub fn begin_with(&mut self, doc: &Document<'_>, lines: impl FnOnce(&mut crate::Vector<u8>)) {
-        let &Document { lang, source, tag, z, blocks, nodes, sha256 } = doc;
+        let &Document { lang, source, tag, z, blocks, nodes, sha256, g17 } = doc;
+        let z = z && g17.is_none();
+        self.g17 = g17;
         let source_len = source.len() as u64;
         let wd = lang.widths;
         let cw = bytes_for(source_len);
@@ -214,7 +222,7 @@ impl Writer {
             per: lang.per,
             stride: stride_of(wd, cw) as u32,
             at: std::array::from_fn(|r| (Z * before(wd, r)) as u32),
-            flags: u32::from(blocks) | u32::from(z) << 1,
+            flags: u32::from(blocks) | u32::from(z) << 1 | if g17.is_some() { ops::G17 } else { 0 },
             kw: kind_words as u32,
             fw: field_words as u32,
             tag: u32::from(tag),
@@ -271,7 +279,9 @@ impl Writer {
         self.parts[part::LINES as usize] = lines;
         // The tape's part in a region of the writer's rooms, where it has them: its free bytes kept from the document
         // before where they hold the hint, else a region of the hint's size (the one before given back).
-        if let Some(rooms) = &self.rooms
+        // (Format 17's tape is laid at `finish` from the record, in a home of its own at a cache line.)
+        if g17.is_none()
+            && let Some(rooms) = &self.rooms
             && self.region.as_mut().is_none_or(|r| r.free().len() < caps[part::OUT as usize])
         {
             self.region = None;
@@ -489,6 +499,12 @@ impl Writer {
     /// and room for every block made final as `reserve_final` does. A part found full after it is the run's
     /// failure (`fail::FULL`), and the run goes again with more room.
     pub fn reserve_run(&mut self, nodes: usize, depth: usize) {
+        if self.g17.is_some() {
+            // Format 17: the cursor's open frames, and the record.
+            self.reserve(part::OPEN, (depth + 1) * OPEN as usize);
+            self.nodes.reserve(nodes.saturating_sub(self.nodes.len()));
+            return;
+        }
         let count = nodes.div_ceil(Z).max(1);
         let stride = self.state.stride as usize;
         self.reserve(part::OPEN, (depth + 1) * OPEN as usize);
@@ -520,6 +536,9 @@ impl Writer {
     /// (`writer16::Cursor::resume`, decision 0726), each writing a chunk of its nodes; then `place_kept`, `end_middle`
     /// and `finish`.
     pub fn make_blocks(&mut self, n: usize) -> Result<(), String> {
+        if self.g17.is_some() {
+            return Err("format 17 is not written from the middle".into());
+        }
         let desc = self.desc();
         // SAFETY: the parts' room is `reserve_run`'s; the state is the writer's own.
         match unsafe { ops::w_make_blocks(desc, n as u32) } {
@@ -685,6 +704,13 @@ impl Writer {
 
     /// The next node opened, of `number`, at `start` (`w_open`): its index.
     pub fn open(&mut self, number: u32, start: u64) -> usize {
+        if self.g17.is_some() {
+            let i = self.state.n as usize;
+            self.state.n += 1;
+            self.nodes.push(number, u32::MAX, start as u32, 0);
+            self.opened.push(i as u32);
+            return i;
+        }
         let i = self.room_to_open();
         let desc = self.desc();
         // SAFETY: the state's parts lie in their buffers, each with the room the op can need, reserved above.
@@ -724,6 +750,16 @@ impl Writer {
 
     /// The innermost open node closed at `end` (`w_close`).
     pub fn close(&mut self, end: u64) {
+        if self.g17.is_some() {
+            match self.opened.pop() {
+                Some(i) => {
+                    self.nodes.end[i as usize] = self.state.n;
+                    self.nodes.stop[i as usize] = end as u32;
+                }
+                None => self.g17_fail(w::fail::NO_OPEN),
+            }
+            return;
+        }
         // A close makes the closing node's block final only once a later block has begun.
         let open = self.state.open_len as usize;
         if open > 0 {
@@ -745,6 +781,12 @@ impl Writer {
 
     /// A closed node with no children.
     pub fn leaf(&mut self, number: u32, start: u64, end: u64) -> usize {
+        if self.g17.is_some() {
+            let i = self.state.n as usize;
+            self.state.n += 1;
+            self.nodes.push(number, i as u32 + 1, start as u32, end as u32);
+            return i;
+        }
         // A leaf's close makes no block final (`w_leaf`): the room is its open's.
         let i = self.room_to_open();
         let desc = self.desc();
@@ -756,6 +798,9 @@ impl Writer {
 
     /// The nodes so far final but for the open ones (`w_commit`): no edit reaches before them (decision 0434 §2).
     pub fn commit(&mut self) {
+        if self.g17.is_some() {
+            return;
+        }
         let blocks = (self.state.n as usize / Z).saturating_sub(self.state.frontier as usize / Z);
         self.reserve_final(blocks);
         let desc = self.desc();
@@ -765,9 +810,11 @@ impl Writer {
 
     /// Node `i`'s number made `number` (`w_retag`): an edit of a node not yet final.
     pub fn retag(&mut self, i: usize, number: u32) {
-        let desc = self.desc();
-        // SAFETY: as `open`'s; a code's entry takes no room past its list's.
-        call!(self, w_retag(desc, i as u32, number));
+        if self.g17.is_none() {
+            let desc = self.desc();
+            // SAFETY: as `open`'s; a code's entry takes no room past its list's.
+            call!(self, w_retag(desc, i as u32, number));
+        }
         if let Some(c) = self.nodes.code.get_mut(i) {
             *c = number;
         }
@@ -775,9 +822,11 @@ impl Writer {
 
     /// Node `i`'s start made `start` (`w_set_start`): an edit of a node not yet final.
     pub fn set_start(&mut self, i: usize, start: u64) {
-        let desc = self.desc();
-        // SAFETY: as `open`'s.
-        call!(self, w_set_start(desc, i as u32, start));
+        if self.g17.is_none() {
+            let desc = self.desc();
+            // SAFETY: as `open`'s.
+            call!(self, w_set_start(desc, i as u32, start));
+        }
         if let Some(s) = self.nodes.start.get_mut(i) {
             *s = start as u32;
         }
@@ -799,6 +848,9 @@ impl Writer {
     /// region (decision 0353 row 17), it is laid after its presence before the region gives the room out, so the tape, its presence and its index are
     /// one room, never written after it is given; in the tape's own bytes, by `Written::lay_aux`.
     pub fn finish_laid(&mut self, lay: Option<super::LayAux<'_>>) -> Result<Finished, String> {
+        if let Some(holds) = self.g17 {
+            return self.finish_17(holds, lay);
+        }
         self.finish_ops()?;
         // The nodes as the ops had them, where every node was given through them (what the index is laid from), and
         // the source's digest the writer took.
@@ -825,7 +877,7 @@ impl Writer {
                 let lent: std::sync::Arc<dyn crate::home::Room> = std::sync::Arc::new(Lent(at_tape, len));
                 let built = {
                     let tape = self.written(crate::home::Home::Placed(lent.clone()))?;
-                    Some(lay(&tape, record, digest.as_ref())?)
+                    Some(lay(tape.tag(), record, digest.as_ref())?)
                 };
                 if std::sync::Arc::strong_count(&lent) != 1 {
                     return Err("a tape lent to its index's maker was kept".into());
@@ -863,7 +915,7 @@ impl Writer {
         let mut f = finished(out, &low[part::PRESENCE as usize], &mut high[0][..faults], self.presence_words, blocks, self.z)?;
         let aux = match (aux, lay) {
             (Some(bytes), _) => Some(bytes),
-            (None, Some(lay)) => Some(lay(&f.tape, nodes.as_ref().ok_or("a tape without the record of its nodes, for its index")?, digest.as_ref())?),
+            (None, Some(lay)) => Some(lay(f.tape.tag(), nodes.as_ref().ok_or("a tape without the record of its nodes, for its index")?, digest.as_ref())?),
             (None, None) => None,
         };
         if let Some(bytes) = aux {
@@ -872,6 +924,115 @@ impl Writer {
         f.nodes = nodes;
         f.digest = digest;
         Ok(f)
+    }
+
+    /// A failure of format 17's record (its ops write nothing to fail at), kept as the ops keep theirs: the first.
+    fn g17_fail(&mut self, code: u32) {
+        if self.state.bad == 0 {
+            (self.state.bad, self.state.bad_node) = (code, self.state.n);
+        }
+    }
+
+    /// Format 17's `finish` (AD-010): the record of the nodes checked as the ops check each node (each start at or past
+    /// the one before, each end at or past its start and within the source, every node inside the first and closed),
+    /// its presence and faults read off its codes as the ops read a block's (`writer16::decode_rows`, `present`), its
+    /// auxiliary index laid from it where `lay` builds one, and the tape laid from it (`g17::lay`) with them after it.
+    fn finish_17(&mut self, holds: super::g17::Holds, lay: Option<super::LayAux<'_>>) -> Result<Finished, String> {
+        let n = self.state.n as usize;
+        let rec = std::mem::take(&mut self.nodes);
+        let digest = self.digest.take();
+        if self.state.bad != 0 {
+            return Err(format!("the writer's ops failed: {:#x} at node {}", self.state.bad, self.state.bad_node as i32));
+        }
+        if !self.opened.is_empty() || self.state.open_len != 0 {
+            return Err(format!("the writer's ops failed: {:#x} at node {n}", w::fail::UNCLOSED));
+        }
+        if rec.len() != n || n >= ops::MAX_NODES as usize {
+            return Err(format!("a format 17 tape of {n} nodes, its record of {}", rec.len()));
+        }
+        let source_len = self.state.source_len;
+        let bounds = |i: usize| Err(format!("the writer's ops failed: {:#x} at node {i}", w::fail::BOUNDS));
+        for i in 0..n {
+            let (start, stop, end) = (rec.start[i], rec.stop[i], rec.end[i] as usize);
+            if (i != 0 && start < rec.start[i - 1]) || stop < start || u64::from(stop) > source_len || end <= i || end > n {
+                return bounds(i);
+            }
+        }
+        if n != 0 && rec.end[0] as usize != n {
+            return Err(format!("the writer's ops failed: {:#x} at node {}", w::fail::OUTSIDE, rec.end[0]));
+        }
+        // The presence: the document's words, then each block's (`Z` nodes) where kept; a code's kind and field (and a
+        // MISSING code's fault bit) by the language's kind words; an ERROR or MISSING node listed.
+        let (kw, fw) = self.presence_words;
+        let words = kw + fw;
+        let blocks = self.keep_blocks.then_some(n.div_ceil(Z));
+        let count = 1 + blocks.unwrap_or(0);
+        let mut presence = vec![0u64; words * count];
+        let mut faults: Vec<u8> = Vec::new();
+        let kinds = &self.parts[part::KINDS as usize][..self.len_of(part::KINDS)];
+        let numbers = kinds.len() / 4;
+        for (i, &code) in rec.code.iter().enumerate() {
+            let kf = if (code as usize) < numbers { u32::from_le_bytes(kinds[4 * code as usize..4 * code as usize + 4].try_into().expect("4 bytes")) } else { 0 };
+            let (kind, field, fault) = (kf & ops::KIND_MASK, kf >> 16, kf & ops::FAULT != 0);
+            let mut set = |base: usize| {
+                presence[base + (kind >> 6) as usize] |= 1 << (kind & 63);
+                presence[base + kw + (field >> 6) as usize] |= 1 << (field & 63);
+                if fault {
+                    presence[base] |= 1 << u32::from(ops::ERROR_CODE);
+                }
+            };
+            set(0);
+            if blocks.is_some() {
+                set(words * (1 + i / Z));
+            }
+            if kind == u32::from(ops::ERROR_CODE) || fault {
+                faults.extend_from_slice(&(i as u32).to_le_bytes());
+            }
+        }
+        let tag = self.state.tag as u8;
+        if holds.places && lay.is_none() {
+            return Err("format 17 holding places, finished without its auxiliary index (`lay`), whose named codes they count".into());
+        }
+        let aux = lay.map(|lay| lay(tag, &rec, digest.as_ref())).transpose()?;
+        let index = match (&aux, holds.places) {
+            (Some(bytes), true) => Some(crate::aux_index::AuxIndex::read(bytes)?),
+            _ => None,
+        };
+        // Format 16's header fields format 17 keeps (its bytes 8 to 32): the tag, mark, checkpoints' width, newline
+        // count, source length and node count.
+        let mut head16 = [0u8; 24];
+        (head16[0], head16[1], head16[2]) = (tag, self.state.mark as u8, self.state.cw as u8);
+        head16[4..8].copy_from_slice(&self.state.newlines.to_le_bytes());
+        head16[8..16].copy_from_slice(&source_len.to_le_bytes());
+        head16[16..24].copy_from_slice(&(n as u64).to_le_bytes());
+        let nodes = super::g17::Nodes17 {
+            n,
+            code: |i: usize| rec.code[i],
+            start: |i: usize| rec.start[i],
+            length: |i: usize| rec.stop[i] - rec.start[i],
+            end: |i: usize| rec.end[i] as usize,
+        };
+        let lines_len = self.len_of(part::LINES);
+        let lines = &self.parts[part::LINES as usize];
+        let named = index.as_ref().map(|a| move |c: u32| a.named(c));
+        let mut out = super::g17::lay(&nodes, &head16, (self.state.cut, self.state.per), lines, lines_len, holds.lines, named)?;
+        // Its presence after it (`presence::lay_words`' layout), then its index (`presence::aux_at`).
+        let at = super::presence::at(out.len());
+        out.resize(at, 0);
+        for v in [kw, fw, count, faults.len() / 4] {
+            out.extend_from_slice(&(v as u32).to_le_bytes());
+        }
+        for word in &presence {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+        out.extend_from_slice(&faults);
+        if let Some(bytes) = &aux {
+            let aux_at = super::presence::aux_at(at, out.len());
+            out.resize(aux_at, 0);
+            out.extend_from_slice(bytes);
+        }
+        let tape = Written::F17(super::g17::Tape17::from_bytes(&out)?);
+        Ok(Finished { tape, nodes: Some(rec), digest })
     }
 
     /// The tape in `home`, in the writer's format (16 or 16z).
@@ -890,6 +1051,9 @@ impl Writer {
     /// `finish_by_phases`, 16z's LZ4 blocks by `encode` where given (a device's encoder: `lz4_greedy`), else the
     /// writer's own.
     pub fn finish_by_phases_with(&mut self, order: crate::phases::Order<'_>, encode: Option<&dyn Fn(&[u8]) -> Vec<u8>>) -> Result<Finished, String> {
+        if self.g17.is_some() {
+            return Err("format 17 is not finished by phases".into());
+        }
         use crate::phases::{each, prefix};
         let why = |r: u32| format!("the writer's ops failed: {r:#x}");
         let count = (self.state.n as usize).div_ceil(Z);

@@ -55,7 +55,7 @@ fn number(kind: u16, field: u16, classes: &[u16], extra: bool) -> Option<u32> {
 fn sixteen(w: rerail_tape_format::f16::Written) -> Result<Tape, String> {
     match w {
         rerail_tape_format::f16::Written::F16(t) => Ok(t),
-        rerail_tape_format::f16::Written::F16Z(_) => Err("a 16z tape where format 16 was asked for".into()),
+        rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => Err("a 16z or 17 tape where format 16 was asked for".into()),
     }
 }
 

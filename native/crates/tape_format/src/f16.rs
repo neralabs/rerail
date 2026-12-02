@@ -838,6 +838,8 @@ pub struct Node {
 pub enum Written {
     F16(Tape16),
     F16Z(Tape16Z),
+    /// Format 17 (AD-010), laid from its writer's record of its nodes, its presence and index laid with it.
+    F17(g17::Tape17),
 }
 
 /// A stored format 16, 16z or 17 tape's presence, read in place in its stored bytes (`buf`, its home as stored: the tape,
@@ -916,6 +918,7 @@ impl Written {
         match self {
             Written::F16(t) => t.len(),
             Written::F16Z(z) => z.len(),
+            Written::F17(t) => t.len(),
         }
     }
 
@@ -928,6 +931,7 @@ impl Written {
         match self {
             Written::F16(t) => t.tag(),
             Written::F16Z(z) => z.tag(),
+            Written::F17(t) => t.tag(),
         }
     }
 
@@ -936,6 +940,7 @@ impl Written {
         match self {
             Written::F16(t) => t.as_bytes(),
             Written::F16Z(z) => z.as_bytes(),
+            Written::F17(t) => t.bytes(),
         }
     }
 
@@ -953,6 +958,7 @@ impl Written {
                 let cache = ZCache::of([z]);
                 crate::tape::plain_text(&z.reader(lang, Some(&cache))?, lang.names())
             }
+            Written::F17(t) => crate::tape::plain_text(&t.reader(lang)?, lang.names()),
         })
     }
 
@@ -963,6 +969,8 @@ impl Written {
         match self {
             Written::F16(t) => t.buf,
             Written::F16Z(t) => t.buf,
+            // Its home is its lines' (at a cache line), not a writer's part to write the next tape in.
+            Written::F17(_) => return None,
         }
         .into_own()
     }
@@ -970,6 +978,7 @@ impl Written {
         match self {
             Written::F16(t) => t.extent(),
             Written::F16Z(t) => t.extent(),
+            Written::F17(t) => t.extent(),
         }
     }
     /// Its presence's bytes in its home, if it has one.
@@ -977,6 +986,7 @@ impl Written {
         match self {
             Written::F16(t) => t.presence_bytes(),
             Written::F16Z(t) => t.presence_bytes(),
+            Written::F17(t) => t.presence_bytes(),
         }
     }
     /// Its presence, read out of its home: a test's oracle (the engine reads it in place, `tape_has_kind`).
@@ -989,6 +999,7 @@ impl Written {
         match self {
             Written::F16(t) => t.aux_bytes(),
             Written::F16Z(t) => t.aux_bytes(),
+            Written::F17(t) => t.aux_bytes(),
         }
     }
     /// Lays the auxiliary index `aux` (`aux_index::build`'s bytes of this tape) in its home, after its presence
@@ -998,6 +1009,20 @@ impl Written {
         let (buf, p) = match self {
             Written::F16(t) => (&mut t.buf, &mut t.p),
             Written::F16Z(t) => (&mut t.buf, &mut t.p),
+            // Format 17's home at a cache line: made again with the index after its presence (one copy; its writer
+            // lays it with the presence where it is given `lay`).
+            Written::F17(t) => {
+                if t.presence_bytes().is_none() || t.aux_bytes().is_some() {
+                    return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
+                }
+                crate::aux_index::AuxIndex::read(aux)?;
+                let mut v = t.bytes().to_vec();
+                let at = presence::aux_at(t.bytes().len() - t.presence_bytes().map_or(0, <[u8]>::len), v.len());
+                v.resize(at, 0);
+                v.extend_from_slice(aux);
+                *t = g17::Tape17::from_bytes(&v)?;
+                return Ok(());
+            }
         };
         if p.presence == 0 || p.aux != 0 || buf.placed() {
             return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
@@ -1014,10 +1039,10 @@ impl Written {
 
 /// What builds a tape's auxiliary index (decision 0656 step 3), for its writer to lay in its home
 /// (`ops::Writer::finish_laid`): in its room before giving it out (0353 row 17), else in its own vector. It is given
-/// the tape as it lies (its header), the writer's record of its nodes, which the index is built from (the tape is never
-/// read back, decision 0703), and the source's digest the writer took. A tape without a presence is refused: every
-/// place is read in its index (0656 step 4).
-pub type LayAux<'a> = &'a dyn Fn(&Written, &crate::aux_index::Nodes, Option<&SourceDigest>) -> Result<Vec<u8>, String>;
+/// the tape's language tag, the writer's record of its nodes, which the index is built from (the tape is never read
+/// back, decision 0703), and the source's digest the writer took. Every writer lays its tape's presence, before the
+/// index after it.
+pub type LayAux<'a> = &'a dyn Fn(u8, &crate::aux_index::Nodes, Option<&SourceDigest>) -> Result<Vec<u8>, String>;
 
 /// A tape's presence in its home (decision 0434 §4, step 6): after the tape, at its end rounded up to 8 bytes, a
 /// header of four u32s (its kinds' words, its fields' words, its presences, its faults), then the document's words
@@ -3110,6 +3135,7 @@ mod tests {
             let named = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 3 == 0), comments: crate::aux_index::named_codes(600, |_| false) };
             let aux = match &w {
                 Written::F16(t) => crate::aux_index::build(&t.reader(lang).unwrap(), &source, 0, &named, crate::aux_index::Sections::ALL).unwrap(),
+                Written::F17(_) => unreachable!("17 was not asked for"),
                 Written::F16Z(_) => panic!("16"),
             };
             w.lay_aux(&aux).unwrap();
@@ -4022,6 +4048,69 @@ mod tests {
         }
     }
 
+    /// AD-010: format 17 written by the writer from its record of its nodes, by its ops (a commit a node) and by a
+    /// cursor, is the conversion's (`g17_with`) of the format 16 tape the same nodes make, byte for byte, in each
+    /// variant: its presence (ERROR and MISSING nodes among them) and its auxiliary index too; and its record is the
+    /// format 16 writer's.
+    #[test]
+    fn the_writer_writes_format_17_as_the_conversion_makes_it() {
+        use crate::writer16::{Cursor, Run};
+        let entries: Vec<Entry> = (0..600u16)
+            .map(|k| Entry { kind: if k % 37 == 5 { crate::ERROR_CODE } else { k % 300 }, field: k % 7, flags: if k % 41 == 3 { crate::CODE_MISSING } else { 0 }, alias: None, classes: Vec::new() })
+            .collect();
+        let table = CodeTable::new(entries);
+        let lang = lang_of(&table);
+        let (nodes, pos) = escaped_nodes();
+        let source = source_of(pos + 2);
+        let named = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 2 == 0), comments: crate::aux_index::named_codes(600, |c| c % 5 == 0) };
+        let lay = |_: u8, record: &crate::aux_index::Nodes, _: Option<&SourceDigest>| crate::aux_index::build_from(record, &source, 7, &named, crate::aux_index::Sections::ALL);
+        let lf = crate::newlines::Terminators::Lf;
+        let mut w16 = Writer::new(&lang, &source, lf, 0, false, true, nodes.len());
+        by_ops(&mut w16, &nodes, 1);
+        let f16 = w16.finish_laid(Some(&lay)).expect("format 16");
+        assert!(f16.tape.presence().faults.len() > 10, "ERROR and MISSING nodes");
+        for (places, lines) in [(true, true), (true, false), (false, true), (false, false)] {
+            let holds = g17::Holds { places, lines };
+            let want = g17::g17_with(f16.tape.extent(), &lang, holds).unwrap();
+            let doc = Document { g17: Some(holds), ..Document::new(&lang, &source, 0, false, true, nodes.len()) };
+            let mut by_ops_17 = Writer::empty();
+            by_ops_17.begin(&doc, lf);
+            by_ops(&mut by_ops_17, &nodes, 1);
+            let mut by_cursor = Writer::empty();
+            by_cursor.begin(&doc, lf);
+            by_cursor.reserve_run(nodes.len(), 64);
+            by_cursor.final_as_written();
+            {
+                let (state, record) = by_cursor.cursor_parts();
+                // SAFETY: the writer's state and record, its room reserved for every node and level, written by the
+                // cursor alone; each close is an open's.
+                let mut cur = unsafe { Cursor::<Run>::recording(state, record, &[]) };
+                let mut ends: Vec<(usize, u64)> = Vec::new();
+                for (i, &(code, start, end, size)) in nodes.iter().enumerate() {
+                    while ends.last().is_some_and(|e| e.0 <= i) {
+                        unsafe { cur.close(ends.pop().unwrap().1) };
+                    }
+                    if size == 1 {
+                        unsafe { cur.leaf(code, start, end) };
+                    } else {
+                        unsafe { cur.open(code, start) };
+                        ends.push((i + size, end));
+                    }
+                }
+                while let Some((_, end)) = ends.pop() {
+                    unsafe { cur.close(end) };
+                }
+            }
+            for (how, w) in [("ops", &mut by_ops_17), ("cursor", &mut by_cursor)] {
+                let got = w.finish_laid(Some(&lay)).unwrap_or_else(|e| panic!("{holds:?}, {how}: {e}"));
+                let Written::F17(t) = &got.tape else { panic!("{holds:?}, {how}: format 17") };
+                assert_eq!(t.holds(), holds, "{holds:?}, {how}: what it holds");
+                assert!(t.bytes() == &want[..], "{holds:?}, {how}: the writer's format 17 is the conversion's ({} and {} bytes)", t.bytes().len(), want.len());
+                assert!(got.nodes == f16.nodes, "{holds:?}, {how}: its record is the format 16 writer's");
+            }
+        }
+    }
+
     /// `finish_by_phases` (decision 0726's tier 2 as phases) is `finish` byte for byte, its presence and faults
     /// too: a tree with side lists and ERROR nodes, its blocks made final at the end (one commit) or as they are
     /// written (a commit a node), in 16; in 16z (final at the end), the tree and a flat one whose blocks' pieces
@@ -4048,6 +4137,7 @@ mod tests {
         };
         let bytes = |w: &Written| match w {
             Written::F16(t) => t.as_bytes().to_vec(),
+            Written::F17(_) => unreachable!("17 was not asked for"),
             Written::F16Z(t) => t.as_bytes().to_vec(),
         };
         // A root over 20,000 leaves alike, 3 bytes apart: its blocks' codes alike (16z's repeats).
@@ -4095,6 +4185,7 @@ mod tests {
         let source = source_of(pos + 2);
         let bytes = |w: &Written| match w {
             Written::F16(t) => t.as_bytes().to_vec(),
+            Written::F17(_) => unreachable!("17 was not asked for"),
             Written::F16Z(t) => t.as_bytes().to_vec(),
         };
         let mut w = Writer::new(&lang, &source, crate::newlines::Terminators::Lf, 0, false, true, nodes.len());
@@ -4144,6 +4235,7 @@ mod tests {
                         in_place += 1;
                     }
                 }
+                Written::F17(_) => unreachable!("17 was not asked for"),
                 Written::F16Z(t) => {
                     let mut d = vec![0u8; t.decoded_len()];
                     t.decode_into(&mut d).unwrap();
@@ -4170,6 +4262,7 @@ mod tests {
             // The tape's read (`tape_has_kind`, the kernels' too) answers each block's and the document's, where it lies.
             let has = |b: u32, kind: u16| match &f.tape {
                 Written::F16(t) => t.reader(&lang).unwrap().has_kind(b, kind),
+                Written::F17(_) => unreachable!("17 was not asked for"),
                 Written::F16Z(t) => t.reader(&lang, Some(&ZCache::of([t]))).unwrap().has_kind(b, kind),
             };
             let blocks = nodes.len().div_ceil(Z) as u32;
@@ -4248,6 +4341,7 @@ mod tests {
                     assert_eq!(t.as_bytes(), want.as_bytes(), "16 retagged");
                     assert_eq!(laid, crate::aux_index::build(&t.reader(&lang).unwrap(), &source, 7, &codes, all).unwrap(), "16: the writer's index");
                 }
+                Written::F17(_) => unreachable!("17 was not asked for"),
                 Written::F16Z(t) => {
                     let mut d = vec![0u8; t.decoded_len()];
                     t.decode_into(&mut d).unwrap();
@@ -4379,6 +4473,7 @@ mod tests {
         for z in [false, true] {
             let bytes = |w: Written| match w {
                 Written::F16(t) => t.as_bytes().to_vec(),
+                Written::F17(_) => unreachable!("17 was not asked for"),
                 Written::F16Z(t) => t.as_bytes().to_vec(),
             };
             let got = bytes(write_from(&lang, &Plain(&nodes, &table), &number, &source, crate::newlines::Terminators::Lf, 0, z).unwrap());
@@ -4552,6 +4647,7 @@ mod tests {
             for t in &tapes {
                 let home = match t {
                     Written::F16(t) => t.home(),
+                    Written::F17(_) => unreachable!("17 was not asked for"),
                     Written::F16Z(t) => t.home(),
                 };
                 assert!(home.placed(), "z {z}: the tape given out of its region");
@@ -4575,23 +4671,18 @@ mod tests {
         let named = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 2 == 0), comments: crate::aux_index::named_codes(600, |_| false) };
         // The index from the writer's record of its nodes (decision 0703), held to the one built by reading the tape
         // back (the oracle).
-        let lay = |t: &Written, record: &crate::aux_index::Nodes, _: Option<&SourceDigest>| -> Result<Vec<u8>, String> {
-            let all = crate::aux_index::Sections::ALL;
-            let built = crate::aux_index::build_from(record, &source, 7, &named, all)?;
-            let read_back = match t {
-                Written::F16(t) => crate::aux_index::build(&t.reader(&lang)?, &source, 7, &named, all)?,
-                Written::F16Z(t) => {
-                    let cache = ZCache::of([t]);
-                    crate::aux_index::build(&t.reader(&lang, Some(&cache))?, &source, 7, &named, all)?
-                }
-            };
-            assert_eq!(built, read_back, "the index from the record is the tape's");
-            Ok(built)
+        let all = crate::aux_index::Sections::ALL;
+        let lay = |_: u8, record: &crate::aux_index::Nodes, _: Option<&SourceDigest>| crate::aux_index::build_from(record, &source, 7, &named, all);
+        let read_back = |t: &Written| match t {
+            Written::F16(t) => crate::aux_index::build(&t.reader(&lang).unwrap(), &source, 7, &named, all).unwrap(),
+            Written::F16Z(t) => crate::aux_index::build(&t.reader(&lang, Some(&ZCache::of([t]))).unwrap(), &source, 7, &named, all).unwrap(),
+            Written::F17(_) => unreachable!("17 was not asked for"),
         };
         let home = |t: &Written| -> crate::home::Home {
             match t {
                 Written::F16(t) => t.home().clone(),
                 Written::F16Z(t) => t.home().clone(),
+                Written::F17(t) => t.home().clone(),
             }
         };
         for z in [false, true] {
@@ -4599,6 +4690,7 @@ mod tests {
             by_ops(&mut own, &nodes, 1);
             let want = Writer::finish_laid(&mut own, Some(&lay)).expect("the tape").tape;
             assert!(want.aux_bytes().is_some(), "z {z}: a writer without rooms lays the index in its own bytes");
+            assert_eq!(want.aux_bytes(), Some(&read_back(&want)[..]), "z {z}: the index from the record is the tape's");
             for refuse in [0, 1, 2] {
                 let mut w = Writer::placing(test_rooms(refuse));
                 w.begin(&crate::f16::Document::new(&lang, &source, 0, z, true, nodes.len()), crate::newlines::Terminators::Lf);

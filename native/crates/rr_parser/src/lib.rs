@@ -182,7 +182,7 @@ pub fn interpreted(nodes: &[rerail_compiler::stream::Node], extras: &[u16], src:
 fn written(w: rerail_tape_format::f16::Written) -> Result<Tape, String> {
     match w {
         rerail_tape_format::f16::Written::F16(t) => Ok(t),
-        rerail_tape_format::f16::Written::F16Z(_) => Err("a 16z tape where format 16 was asked for".into()),
+        rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => Err("a 16z or 17 tape where format 16 was asked for".into()),
     }
 }
 

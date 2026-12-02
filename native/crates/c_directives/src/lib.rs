@@ -97,7 +97,7 @@ const TERMINATORS: rerail_tape_format::newlines::Terminators = rerail_c_pp::tape
 fn written(w: rerail_tape_format::f16::Written) -> Option<Tape16> {
     match w {
         rerail_tape_format::f16::Written::F16(t) => Some(t),
-        rerail_tape_format::f16::Written::F16Z(_) => None,
+        rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => None,
     }
 }
 

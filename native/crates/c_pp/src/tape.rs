@@ -155,12 +155,12 @@ impl Gather<'_> {
 pub fn image(src: &[u8], opts: Options) -> Tape16 {
     let nodes = nodes(src, opts);
     let mut widths = Widths::guess(src.len());
-    let target: Target = Ok(Sixteen { lang: lang(), terminators: LINE_ENDS, tag: TAG, z: false, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None });
+    let target: Target = Ok(Sixteen { lang: lang(), terminators: LINE_ENDS, tag: TAG, z: false, g17: None, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None });
     loop {
         match write(&nodes, src, widths, target.clone()).and_then(|mut w| w.finish_16()) {
             Ok(Ok(f)) => match f.tape {
                 Written::F16(t) => return t,
-                Written::F16Z(_) => unreachable!("16z was not asked for"),
+                Written::F16Z(_) | Written::F17(_) => unreachable!("16z and 17 were not asked for"),
             },
             Ok(Err(e)) => panic!("the preprocessor tape in format 16: {e}"),
             Err(Redo(w)) => widths = w,

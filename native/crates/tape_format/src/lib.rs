@@ -339,6 +339,8 @@ pub struct Sixteen {
     pub terminators: newlines::Terminators,
     pub tag: u8,
     pub z: bool,
+    /// Format 17 holding what it names, where the run stores it (AD-010; then not `z`).
+    pub g17: Option<f16::g17::Holds>,
     pub blocks: bool,
     pub number: std::sync::Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>,
     /// The writers a parse takes its format 16 writer from and gives it back to (`Writers`); `None`, a writer of its
@@ -462,6 +464,7 @@ impl Named {
             terminators,
             tag,
             z: false,
+            g17: None,
             blocks: true,
             number: std::sync::Arc::new(move |key| lang.number_named(&name(key)?)),
             writers: None,
@@ -749,7 +752,7 @@ impl<L: Layout> Writer<L> {
         };
         // The machine's writer, used again, its tape written in the target's rooms (0353 row 17) or its one room
         // (`Sixteen::room`, decision 0736 B4), and the source's digest its reader took (0703).
-        let doc = f16::Document { lang: t.lang, source: src, tag: t.tag, z: t.z, blocks: t.blocks, nodes: self.cap, sha256: t.sha256.and_then(|d| d.of_source(src)) };
+        let doc = f16::Document { lang: t.lang, source: src, tag: t.tag, z: t.z, blocks: t.blocks, nodes: self.cap, sha256: t.sha256.and_then(|d| d.of_source(src)), g17: t.g17 };
         let mut w = Writers::take_for(t.writers.as_deref(), t.rooms.clone());
         if let Some(room) = &t.room {
             w.out_in(room.clone());
@@ -1714,7 +1717,7 @@ mod tests {
             let (kind, field) = (k & 0x3ff, k >> KIND_BITS & 0x3f);
             (k >> 16 == 0 && kind < 16 && field < 8).then_some(kind + 16 * field)
         };
-        Ok(Sixteen { lang: lang(), terminators: newlines::Terminators::Lf, tag: 1, z, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None })
+        Ok(Sixteen { lang: lang(), terminators: newlines::Terminators::Lf, tag: 1, z, g17: None, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None })
     }
 
     /// The rows of the tape `w` finishes.
@@ -1725,6 +1728,7 @@ mod tests {
         let f = w.finish_16()?.unwrap();
         Ok(match f.tape {
             f16::Written::F16(t) => of(&t.reader(lang()).unwrap()),
+            f16::Written::F17(_) => unreachable!("17 was not asked for"),
             f16::Written::F16Z(t) => {
                 assert!(z);
                 let cache = f16::ZCache::of([&t]);
@@ -1818,7 +1822,7 @@ mod tests {
             f16::Lang::new(CodeTable::new(entries), [1, 1, 1], 1).unwrap()
         });
         let number = |k: u32| (k >> 16 == 0 && k & 0x3ff < 16 && k >> 10 < 8).then(|| (k & 0x3ff) + 16 * (k >> 10));
-        let target = || Ok(Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None });
+        let target = || Ok(Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, g17: None, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None });
         let src = vec![b' '; 200_000];
         // 0: the calls joined; 1: the joined calls; 2: the plain ones (no chain, no node passed on).
         let build = |way: u8| {

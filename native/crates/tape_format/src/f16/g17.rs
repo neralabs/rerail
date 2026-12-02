@@ -70,33 +70,77 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
     let v = p.view(lang, 0)?;
     let b: &[u8] = t.home();
     let rd = t.reader(lang)?;
-    let n = t.len();
-    let (cut, per, _) = lang.device();
-    let mut out = vec![0u8; HEAD];
-    out[..8].copy_from_slice(MAGIC17);
-    out[8..HEAD.min(head::NODES + 8)].copy_from_slice(&home[8..head::NODES + 8]);
     // Places from the home's index, where it has one and they are held (`aux_index::place`).
     let aux = if holds.places { t.aux_bytes().map(crate::aux_index::AuxIndex::read).transpose()? } else { None };
-    let gn = if aux.is_some() { GROUP } else { GROUP_NO_PLACES } as usize;
+    let head16: &[u8; 24] = home[8..32].try_into().expect("a format 16 header");
+    let nodes = Nodes17 {
+        n: t.len(),
+        code: |i: usize| rd.code(i),
+        start: |i: usize| r16::start_stated(b, &v, i as u32),
+        length: |i: usize| r16::length(b, &v, i as u32),
+        end: |i: usize| rd.subtree_end(i),
+    };
+    let (cut, per, _) = lang.device();
+    let mut out = lay(&nodes, head16, (cut, per), &b[p.lines..p.end], p.end - 8 - p.lines, holds.lines, aux.as_ref().map(|a| move |c: u32| a.named(c)))?;
+    // The home's presence and index after the tape, as they lay after format 16's (`presence::at`).
+    let at16 = presence::at(p.end);
+    if home.len() > at16 {
+        out.resize(presence::at(out.len()), 0);
+        out.extend_from_slice(&home[at16..]);
+    }
+    Ok(out)
+}
+
+/// The nodes a format 17 tape is laid from, by preorder index: each one's code (its language's number), its start and
+/// length as stated, and one past its subtree. A writer's record (`aux_index::Nodes`) or a format 16 tape's reads.
+pub struct Nodes17<C, S, L, E> {
+    pub n: usize,
+    pub code: C,
+    pub start: S,
+    pub length: L,
+    pub end: E,
+}
+
+/// The format 17 tape of `nodes` (its header's language tag, mark, newline count, source length and node count from
+/// `head16`, format 16's bytes 8 to 32), its codes past `cut` a byte and `per` codes a byte (its language's), its newline index the first `lines_len` bytes of
+/// `lines` (format 16's; `lines` holds at least the word's room after them, which its reads load), its line groups where `lines_held`, its places where `named` says which codes
+/// are named: the tape alone, its end rounded to nothing; its presence and index are laid after it.
+///
+/// One pass in preorder (AD-010): the subtrees open around a node, each with its named children so far, give its
+/// parent and its place (its named siblings before it, `aux_index::place`) with no search; starts only rise in
+/// preorder, so its start's line is the last line found moved on; its end lines take the start lines it found.
+pub fn lay<C, S, L, E, N>(nodes: &Nodes17<C, S, L, E>, head16: &[u8; 24], (cut, per): (u32, u32), lines: &[u8], lines_len: usize, lines_held: bool, named: Option<N>) -> Result<Vec<u8>, String>
+where
+    C: Fn(usize) -> u32,
+    S: Fn(usize) -> u32,
+    L: Fn(usize) -> u32,
+    E: Fn(usize) -> usize,
+    N: Fn(u32) -> bool,
+{
+    let n = nodes.n;
+    // The newline index read where it lies, as a view of it alone reads it (`view_reads`' `loc_start`).
+    let lv = TapeView::default();
+    let mut out = vec![0u8; HEAD];
+    out[..8].copy_from_slice(MAGIC17);
+    out[8..32].copy_from_slice(head16);
+    let places_held = named.is_some();
+    let gn = if places_held { GROUP } else { GROUP_NO_PLACES } as usize;
     let [sizes, gaps, lengths, steps, places] = [SIZES, GAPS, LENGTHS, STEPS, PLACES].map(|f| field_at(f, gn as u32));
     let groups = n.div_ceil(gn);
     // The code bytes after the groups, at a line: 64 a line, as format 16's code column.
     let codes_at = HEAD + groups * LINE;
     out.resize((codes_at + n).next_multiple_of(LINE), 0);
     // The line groups after them (AD-006): a line a group's first node's start's, and a byte a node after it.
-    let line_groups_at = if holds.lines { out.len() } else { 0 };
-    if holds.lines {
+    let line_groups_at = if lines_held { out.len() } else { 0 };
+    if lines_held {
         out.resize(line_groups_at + n.div_ceil(LINE_GROUP as usize) * LINE, 0);
     }
     let mut prev_line = 0u32;
-    // One pass in preorder (AD-010): the subtrees open around the node, each with its named children so far, give its
-    // parent and its place (its named siblings before it, `aux_index::place`) with no search; starts only rise in
-    // preorder, so its start's line is the last line found moved on.
     let mut open: Vec<(usize, usize, u32)> = Vec::new();
-    let newlines = u32_at(home, head::NEWLINES);
-    let next_of = |k: u32| if k < newlines { r16::line_start(b, &v, k + 1) } else { u32::MAX };
+    let newlines = u32::from_le_bytes(head16[head::NEWLINES - 8..head::NEWLINES - 4].try_into().expect("4 bytes"));
+    let next_of = |k: u32| if k < newlines { r16::line_start(lines, &lv, k + 1) } else { u32::MAX };
     let (mut line_at, mut line_from, mut next_line) = (0u32, 0u32, next_of(0));
-    let mut start_lines: Vec<u32> = Vec::with_capacity(if holds.lines { n } else { 0 });
+    let mut start_lines: Vec<u32> = Vec::with_capacity(if lines_held { n } else { 0 });
     // Each field's escapes: (node, value), in node order.
     let mut side: [Vec<(u32, u32)>; SIDES] = Default::default();
     let mut prev = 0u32;
@@ -108,7 +152,7 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
         }
         let x = i as u32;
         let (g, k) = (HEAD + (i / gn) * LINE, i % gn);
-        let number = rd.code(i);
+        let number = (nodes.code)(i);
         let byte = if number < cut {
             number
         } else {
@@ -117,18 +161,18 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
             cut + over / per
         };
         let byte = u8::try_from(byte).map_err(|_| format!("node {i}'s code {number} past a code byte"))?;
-        let start = r16::start_stated(b, &v, x);
-        let end = rd.subtree_end(i);
+        let start = (nodes.start)(i);
+        let end = (nodes.end)(i);
         put(&mut out, &mut side, g + sizes + k, x, r::SIDE_SIZES, (end - i) as u32);
-        put(&mut out, &mut side, g + lengths + k, x, r::SIDE_LENGTHS, r16::length(b, &v, x));
+        put(&mut out, &mut side, g + lengths + k, x, r::SIDE_LENGTHS, (nodes.length)(i));
         while open.last().is_some_and(|&(_, e, _)| e <= i) {
             open.pop();
         }
-        let named = aux.as_ref().is_some_and(|aux| aux.named(number));
+        let is_named = named.as_ref().is_some_and(|named| named(number));
         let (parent, place) = match open.last_mut() {
             Some((q, _, count)) => {
                 let place = *count;
-                *count += u32::from(named);
+                *count += u32::from(is_named);
                 (Some(*q), place)
             }
             None => (None, 0),
@@ -136,14 +180,14 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
         open.push((i, end, 0));
         let step = parent.map_or(0, |q| (i - q) as u32);
         // A step or place past a byte: an earlier node of the group with the same parent, if one, names both.
-        let same = (step >= u32::from(STEP_SAME) || (aux.is_some() && place >= u32::from(STEP_SAME)))
+        let same = (step >= u32::from(STEP_SAME) || (places_held && place >= u32::from(STEP_SAME)))
             .then(|| family.iter().position(|&(p, _, direct)| direct && p == parent && parent.is_some()))
             .flatten()
             .filter(|&j| place - family[j].1 < u32::from(ESCAPE - STEP_SAME));
         match same {
             Some(j) => {
                 out[g + steps + k] = STEP_SAME - 1 + (k - j) as u8;
-                if aux.is_some() {
+                if places_held {
                     out[g + places + k] = STEP_SAME + (place - family[j].1) as u8;
                 }
             }
@@ -154,7 +198,7 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
                     side[r::SIDE_STEPS].push((x, step));
                     ESCAPE
                 };
-                if aux.is_some() {
+                if places_held {
                     // A place's byte below 240 (above it, a family's mark).
                     out[g + places + k] = if place < u32::from(STEP_SAME) {
                         place as u8
@@ -173,13 +217,13 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
         }
         out[codes_at + i] = byte;
         prev = start;
-        if !holds.lines {
+        if !lines_held {
             continue;
         }
         if start < line_from {
             // A start before the last one's line (none in a parser's preorder): its line searched for.
-            line_at = r16::line(b, &v, start);
-            (line_from, next_line) = (r16::line_start(b, &v, line_at), next_of(line_at));
+            line_at = r16::line(lines, &lv, start);
+            (line_from, next_line) = (r16::line_start(lines, &lv, line_at), next_of(line_at));
         }
         while start >= next_line {
             line_at += 1;
@@ -203,12 +247,12 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
     }
     // The lines from each node's last leaf's start (its start's line, found above) to its end: two bits, 3 escaping to
     // the side list.
-    for i in 0..if holds.lines { n } else { 0 } {
+    for i in 0..if lines_held { n } else { 0 } {
         let x = i as u32;
         let lg = line_groups_at + (i / LINE_GROUP as usize) * LINE;
         let lk = i % LINE_GROUP as usize;
-        let last = rd.subtree_end(i) - 1;
-        let ends = r16::line(b, &v, r16::start_stated(b, &v, x) + r16::length(b, &v, x)) - start_lines[last];
+        let last = (nodes.end)(i) - 1;
+        let ends = r16::line(lines, &lv, (nodes.start)(i) + (nodes.length)(i)) - start_lines[last];
         out[lg + LINE_ENDS + lk / 4] |= (ends.min(3) as u8) << (2 * (lk % 4));
         if ends >= 3 {
             side[r::SIDE_ENDS].push((x, ends));
@@ -239,18 +283,14 @@ pub fn g17_with(home: &[u8], lang: &Lang, holds: Holds) -> Result<Vec<u8>, Strin
     // The newline index as format 16 holds it, with its word's room.
     out.resize(out.len().next_multiple_of(8), 0);
     let lines_at = out.len();
-    let lines = &b[p.lines..p.end - 8];
-    out.extend_from_slice(lines);
+    if lines.len() < lines_len + 8 {
+        return Err("a newline index without its word's room".into());
+    }
+    out.extend_from_slice(&lines[..lines_len]);
     out.extend_from_slice(&[0; 8]);
     let end = out.len();
-    for (at, value) in [(GROUPS_AT, HEAD), (SIDE_AT, side_at), (LINES_AT, lines_at), (LINES_LEN, lines.len()), (END, end), (BLOCKS, p.block_count()), (CODES_AT, codes_at), (PLACES_HELD, usize::from(aux.is_some())), (LINE_GROUPS_AT, line_groups_at)] {
+    for (at, value) in [(GROUPS_AT, HEAD), (SIDE_AT, side_at), (LINES_AT, lines_at), (LINES_LEN, lines_len), (END, end), (BLOCKS, n.div_ceil(super::PART)), (CODES_AT, codes_at), (PLACES_HELD, usize::from(places_held)), (LINE_GROUPS_AT, line_groups_at)] {
         out[at..at + 4].copy_from_slice(&u32::try_from(value).map_err(|_| "a tape past 4 GiB")?.to_le_bytes());
-    }
-    // The home's presence and index after the tape, as they lay after format 16's (`presence::at`).
-    let at16 = presence::at(p.end);
-    if home.len() > at16 {
-        out.resize(presence::at(end), 0);
-        out.extend_from_slice(&home[at16..]);
     }
     Ok(out)
 }
