@@ -1607,12 +1607,8 @@ fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut 
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     let Chain { kinds, cut, before, steps: spans, fused, texts, made_head, cat_head, anti } = chain(j)?;
     // A document read of a node cell (decision 0724 §9: below `1 << 32`, its document its base's) is the chunk's
-    // cells' (`rowcode::Program::program`, `Cells::document`); a class reads a document as a located id's high word
-    // (`rowprog::read`), which of a cell is 0: hiding's bound `@doc(x) < key` passed a parsed string's nodes to every
-    // rule (`parsed_strings_are_reached_through_parsed`). Such a rule walks.
-    if j.cells.is_some() && fused.iter().flatten().any(|f| f.columns.iter().any(|w| matches!(w, rowcode::Word::Doc(_))) || f.params.iter().any(|p| p.doc)) {
-        return Err("a document read of a node cell");
-    }
+    // cells' (`Cells::document`), as the walk's: each row program and map is given them (`docs_of`,
+    // `rowprog::doc_of`), so such a rule has its class (`parsed_strings_are_reached_through_parsed`).
     let steps = &j.steps;
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
@@ -1675,7 +1671,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let mut whole = true;
     let mut i = 0;
     while i < steps.len() {
-        if witness.is_none() && i > 0 && witness_at(j, i, &bound) {
+        if witness.is_none() && i > 0 && witness_at(j, i, cut, &bound) {
             witness = Some((kinds.len(), i));
         }
         // A text step's parts (`text_step`, the device's staging of it), else the step's part.
@@ -1784,9 +1780,10 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
 /// `bound` the slots bound before `i`: past the tail (`tail`), an atom over an input that binds slots, then at most
 /// `WITNESS_PROBES` atoms (or negated atoms) over inputs, keyed by slots bound before `i`, constants or the first
 /// atom's columns; none with a fused program, each within a stage's keys and tests, each read where the device reads
-/// it (`device_readable`).
-fn witness_at(j: &JoinRule, i: usize, bound: &[usize]) -> bool {
-    if i < tail(j) {
+/// it (`device_readable`). `cut`: the rule's tail (`tail`), asked once by the chain, not a step (its head's slots
+/// listed again each time: a third of the chain's cost, made for each rule run).
+fn witness_at(j: &JoinRule, i: usize, cut: usize, bound: &[usize]) -> bool {
+    if i < cut {
         return false;
     }
     let Step::Atom { src: Src::In(rel, ix), neg: false, keys, binds, tests } = &j.steps[i] else { return false };
