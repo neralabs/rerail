@@ -4637,7 +4637,9 @@ fn the_join_programs_view_reads_are_the_jits() {
             docs.push(document(22, "k.ts", "typescript", "import { a } from 'b';\nexport const App = () => 1;\nclass K { x = 1; m(): number { return this.x; } }\n"));
             docs.push(document(40, "last.py", "python", "x = 1\n"));
             let batch = Batch::new(&store, docs, &projection, &[], &[], false, None, &HashMap::new()).unwrap();
-            let views = device_chunk::views_in_place(&batch).expect("a directory");
+            // Its documents' values in its entries, as a reader of them on the host asks (a device's directory makes
+            // them itself).
+            let views = device_chunk::views_valued(&batch).expect("a directory");
             let d = batch.block().ptr::<ViewDir>(views.at).cast_const();
             // SAFETY: the directory in the batch's block, which the batch holds; its documents' tapes and lines.
             let dir = unsafe { &*d };
