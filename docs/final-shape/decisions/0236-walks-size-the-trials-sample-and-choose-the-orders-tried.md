@@ -126,20 +126,29 @@ Now:
   `!declared_fq(fq)`) has no key to read by, and is drawn at its limit as before. Read whole, `reexport`'s 2,048
   probes read 163 M rows on the data layer's idc_tree_new, 19 G instructions.
 
-## Amendment (2026-12-02): a walk's repeated probes, found and answered once
+## Amendment (2026-12-02): a walk's step plans its probes' reuse
 
 A walk probes a literal once a binding, and bindings often share its key: `reexport`'s `!declared_fq(fq)` had an
-empty key (`fq` a function's value) and 2,048 probes; read whole, they read the same 80 K rows each time.
+empty key (`fq` a function's value, which a walk does not bind) and 2,048 probes; read whole, they read the same
+80 K rows each time.
 
-- **Answered once:** a walk keeps each probe's outcome by its literal, its limit and its key (`Walker::memo`): its
-  estimate, the rows it read, whether one matched, and an expansion's matches by its free columns. A probe by a key
-  already probed reads nothing. A sampled outcome reused is still an unbiased estimate for each binding reading it.
-  The memo lasts one walk: a walker's walks are averaged, and kept across them, 2,000 walks of the triangle were one
-  draw's 0.84 of its work. It holds at most 65,536 rows. `probe_size` (exact) is kept for the walker's life.
-- **Found:** each literal's line in the joins log (`walks HEAD: …`, now in `Model::walk` too) counts its probes, those
-  by a key probed before, and the rows read. A literal whose probes are mostly repeats has a key that does not vary
-  with the binding: the walk's question about it does not depend on the binding.
+- **Planned, not guessed at each probe.** Before a step probes, it plans how its probes are reused (`Reuse::plan`),
+  from the order and the planner's statistics:
+  - **once:** its key reads no variable of the binding (constants, or variables the walk does not bind). One probe
+    answers every binding; no map.
+  - **by key:** its key's variables take `d` values together (the product of the planner's `ndv` of the columns
+    that bound them), and its bindings number at least `2d`. A probe a value, in a map of `d`, with no cap: the
+    map holds what the plan expects to save, and is dropped with the step.
+  - **each:** fewer than two bindings a key expected, or no count: a probe a binding, nothing hashed or kept.
 
-Test: `plan::joins::tests::a_walks_probe_by_a_key_probed_before_is_answered_by_its_memo` (100 bindings, one key: one
-probe reads, 99 answered; red before, `[(1, 100, 0)]`). idc_tree_new: `declared_fq: 2048 probes (2047 by a key probed
-before) reading 64 rows`; 514.5 G (519.5 G before), rows unchanged (e991216e).
+  A sampled outcome its key's bindings share is an unbiased estimate for each. Nothing is kept past its step, so a
+  walker's walks draw again (kept across them, 2,000 walks of the triangle were one draw's 0.84 of its work).
+  `probe_size`, read to thin a step's sample, follows the same plan. The walker reads the planner's `ndv` by atom and
+  column (`Walker::new`'s `ndv`, `WalkSnap::ndv`).
+- **Found:** each literal's line in the joins log (`walks HEAD: …`, from `Model::walk` too) counts its probes, those
+  its plan answered by a key probed before, and the rows read.
+
+Tests: `plan::joins::tests::a_walks_step_reuses_its_probes_as_planned` (the plan's three cases) and
+`a_walks_step_probes_once_a_key_its_plan_repeats` (100 bindings through `!d(7, _)`, `!d(g, _)` and `!d(a, _)`:
+99, 98 and 0 answered, the same work). idc_tree_new: `declared_fq: 2048 probes (2047 by a key probed before)
+reading 64 rows`; 516.5 G, rows unchanged (e991216e).
