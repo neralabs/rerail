@@ -356,12 +356,13 @@ la_at(f, w, l) :- la_canon_of(f, g), la_line(g, w, l).
 // la_find(c, p, l, sym): a finding with code c at line l of file p; sym is the allowlist symbol. la_ffind gives
 // the findings of a fact (its symbol, its file); la_nfind those at a node.
 .decl la_find(c: symbol, p: symbol, l: number, sym: symbol)
-la_find(c, p, l, s) :- la_hit(c, d, l, s), doc(d, p, _).
-// la_hit(c, d, l, sym): la_find at its document's id, which places it in its file: the budget counts these across
-// files (la_over), where la_find, placed by its path, is the findings' (decision 0695).
-.decl la_hit(c: symbol, d: doc, l: number, sym: symbol)
-la_hit(c, d, l, s) :- la_ffind(c, f, l), la_fact(f, d, s, _, _).
-la_hit(c, d, l, s) :- la_nfind(c, n, s), docof(n, d), node_line_number(n, l).
+la_find(c, p, l, s) :- la_hit(c, _, p, l, s).
+// la_hit(c, d, p, l, sym): la_find at its document's id, which places it in its file: the budget counts these across
+// files (la_over), where la_find, placed by its path, is the findings' (decision 0695). Each file's own, by its
+// document (RR326: read at `_`), made once: the budget's stage makes them, and the findings read its rows.
+.decl la_hit(c: symbol, d: doc, p: symbol, l: number, sym: symbol) staged
+la_hit(c, d, p, l, s) :- la_ffind(c, f, l), la_fact(f, d, s, _, _), doc(d, p, _).
+la_hit(c, d, p, l, s) :- la_nfind(c, n, s), docof(n, d), node_line_number(n, l), doc(d, p, _).
 .decl la_nfind(c: symbol, n: node, sym: symbol)
 .decl la_ffind(c: symbol, f: node, l: number)
 la_ffind("LA-001", f, l) :- la_pure(f), la_at(f, "io", l).
@@ -383,7 +384,7 @@ la_ffind("LA-012", f, l) :- la_fact(f, _, _, _, _), !la_legacy(f), la_first(f, "
 .decl la_defer(d: doc, s: symbol, k: number, j: number, l: number, t: symbol)
 la_defer(d, s, k, j, l, t) :- la_fact(f, d, s, _, x), suffix("_lazy", x), !la_pure(f), node_line_number(f, k),
     la_deferred(f, c, t), visit_index(c, j), node_line_number(c, l).
-la_hit("LA-009", d, l, s) :- la_defer(d, s, k, i, l, t), la_eager_delegate(_, t),
+la_hit("LA-009", d, p, l, s) :- la_defer(d, s, k, i, l, t), la_eager_delegate(_, t), doc(d, p, _),
     i = min j : { la_defer(d, s, k, j, _, t2), la_eager_delegate(_, t2) }.
 la_ffind("LA-002", f, l) :- la_at(f, "intent", _), la_at(f, "io", l).
 la_ffind("LA-003", f, l) :- la_fact(f, d, _, _, _), la_in(d, "feature"), la_is(f, "public"), !la_lazy(f),
@@ -485,7 +486,7 @@ la_ceil(c, 0) :- la_ceiling(_, _), (c = "LA-013" ; c = "LA-017"), !la_ceiling(c,
 LA_budget(@place(".ratchet-baselines/lint_lazy_architecture.json", 1), c) :- la_over(c).
 // la_over(c): code c's sites in every file, counted against its ceiling: a crossing meant (decision 0695).
 .decl la_over(c: symbol) cross_file staged
-la_over(c) :- la_ceil(c, n), count : { la_hit(c, _, _, _) } > n.
+la_over(c) :- la_ceil(c, n), count : { la_hit(c, _, _, _, _) } > n.
 // Like the signature check, only where the script itself is present.
 .violation LA_000_budget(at: node) cross_file code "LA-000" "Could not load the lazy-architecture budget."
 .gate LA_000_budget
