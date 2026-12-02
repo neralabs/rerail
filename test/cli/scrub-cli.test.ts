@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { deserialize, serialize } from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rewriteAppendedFile, runScrubCommand, scrubHintOnce } from "../../src/cli/scrub-cli.js";
-import { openRerailDatabase, recordCheckout } from "../../src/engine/index.js";
+import { openRerailDatabase, recordCheckout, stableJsonText } from "../../src/engine/index.js";
 import { withPendingFileLock } from "../../src/harness/index.js";
 import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
@@ -799,6 +799,48 @@ describe("rerail scrub alongside running sessions", () => {
 
       const held = JSON.parse(readFileSync(file, "utf8")) as Array<{ content: string }>;
       expect(held.map(delivery => delivery.content)).toEqual([expect.stringMatching(/^use \[redacted:github-token:[0-9a-f]{6}\]$/u), "a later steer"]);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("redacts a token held as a key, and one under the first of two equal keys, which the stored value drops", async () => {
+    const { root, token, live, printed } = await scrubFixture();
+    try {
+      const event = live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES ('s1', ?, 'call', 1, ?, ?)");
+      const grant = { kind: "call", toolName: "mcp__vault__grant", input: { grants: { [token]: "read" } } };
+      event.run("as-key", stableJsonText(grant), serialize(grant));
+      // Only a hand edit repeats a key, and an event's text is read only where its node:v8 copy is gone too.
+      event.run("repeated", `{"kind":"call","toolName":"note","input":{"note":"${token}","note":"x"}}`, null);
+      // A number under a secret-like key: the text rule reads it as a value, and the store writes the row as it is.
+      const asStored = stableJsonText({ kind: "call", toolName: "pin", input: { token: 123456789012345 } })!;
+      event.run("as-stored", asStored, null);
+      const violations = JSON.stringify([{
+        id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: "x", path: "src/a.ts", captures: {}, variables: {},
+      }]);
+      live.$client.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES ('a1', 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, '[]')",
+      ).run(join(root, "repo"), violations.replace('"message":', `"message":"${token}","message":`));
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const rows = live.$client.prepare("SELECT event_id AS id, payload_json AS json, payload_v8 AS v8 FROM events ORDER BY sequence")
+        .all() as Array<{ id: string; json: string; v8: Buffer | null }>;
+      for (const row of rows) expect(row.json, row.id).not.toContain(token);
+      const stored = new Map(rows.map(row => [row.id, row]));
+      const marker = `[redacted:github-token:${createHash("sha256").update(token).digest("hex").slice(0, 6)}]`;
+      expect(JSON.parse(stored.get("as-key")!.json)).toEqual({ ...grant, input: { grants: { [marker]: "read" } } });
+      expect(deserialize(stored.get("as-key")!.v8!)).toEqual(JSON.parse(stored.get("as-key")!.json));
+      expect(JSON.parse(stored.get("repeated")!.json)).toEqual({ kind: "call", toolName: "note", input: { note: "x" } });
+      expect(stored.get("as-stored")!.json).toBe(asStored);
+      expect(live.$client.prepare("SELECT violations_json FROM audits WHERE audit_id = 'a1'").pluck().get()).toBe(violations);
+      expect(printed()).toContain("3 of 4 events, 1 of 1 audit,");
+
+      const rowsAfterFirst = live.$client.prepare("SELECT payload_json FROM events ORDER BY sequence").pluck().all();
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(live.$client.prepare("SELECT payload_json FROM events ORDER BY sequence").pluck().all()).toEqual(rowsAfterFirst);
+      expect(printed()).toContain("0 of 4 events, 0 of 1 audit,");
     } finally {
       live.$client.close();
     }

@@ -82,18 +82,33 @@ function jsonValue(json: string): { value: unknown } | undefined {
   }
 }
 
+/** A stored event payload's text, as `persistEvent` writes `payload`. */
+function payloadText(payload: unknown): string {
+  return stableJsonText(payload) ?? JSON.stringify({ encoding: "node:v8" });
+}
+
+/**
+ * Whether `stored`, the JSON text of a value the walk (`scrubValue`) left as it is, holds a secret the walk does not
+ * see and the store would now write that value otherwise (`written`): a value under the first of two equal keys, which
+ * `JSON.parse` drops for the last. Such a row is written again from its value, so the earlier key goes with it.
+ */
+function heldOnlyInText(stored: string, written: () => string): boolean {
+  return scrubSecrets(stored) !== stored && written() !== stored;
+}
+
 /**
  * A stored event payload as `persistEvent` would now write it; undefined when it holds no secret. A text with no
  * `node:v8` copy that is no JSON (a damaged file or a hand edit) is scrubbed as text, so a secret in it goes as one in
- * any other row does, and the rows after it are still read.
+ * any other row does, and the rows after it are still read. A text holding a secret its value lacks
+ * (`heldOnlyInText`) is written again from the value, the `node:v8` copy where there is one.
  */
 function scrubbedPayload(json: string, v8: Buffer | null): { json: string; v8: Buffer | null } | undefined {
   const stored = v8 === null ? jsonValue(json) : { value: deserialize(v8) as unknown };
   if (stored === undefined) return scrubbedText(json);
   const payload = stored.value;
   const scrubbed = scrubValue(payload);
-  if (scrubbed === payload) return undefined;
-  return { json: stableJsonText(scrubbed) ?? JSON.stringify({ encoding: "node:v8" }), v8: v8 === null ? null : serialize(scrubbed) };
+  if (scrubbed !== payload) return { json: payloadText(scrubbed), v8: v8 === null ? null : serialize(scrubbed) };
+  return heldOnlyInText(json, () => payloadText(payload)) ? { json: payloadText(payload), v8 } : undefined;
 }
 
 /**
@@ -146,8 +161,8 @@ function findingsItems(text: string, missing: MissingText): unknown[] | string {
  * A findings list that does not read, with its secrets replaced. One that is JSON has each of its strings scrubbed
  * first (`scrubValue`), as an event's payload is, since in its text a quoted value's quotes are escaped (`\"`), where
  * the keyed rule of `scrubSecrets` finds no value. Then every list is scrubbed as text, which reaches what the walk
- * does not: an object's keys, and a value under a duplicated key that `JSON.parse` drops. No JSON reader reads such a
- * list, so its text need not stay JSON.
+ * does not: a value under a duplicated key that `JSON.parse` drops. No JSON reader reads such a list, so its text need
+ * not stay JSON.
  */
 function scrubbedUnreadList(text: string): string {
   const stored = jsonValue(text);
@@ -161,7 +176,8 @@ function scrubbedUnreadList(text: string): string {
  * list is scrubbed by `asText` (`scrubbedUnreadList`), so a secret in it goes and the audits after it are still read;
  * with no `asText` it is left as stored. `asText` takes the list's own type: a list read as stored is a
  * Buffer where the file holds a BLOB, so no function that takes only text can be given for it. A Buffer's bytes are
- * parsed as UTF-8 text, as `JSON.parse` reads a Buffer.
+ * parsed as UTF-8 text, as `JSON.parse` reads a Buffer. A list that reads, whose text holds a secret its items lack
+ * (`heldOnlyInText`), is written again from the items.
  */
 function scrubbedList<Item, Stored extends string | Buffer>(
   stored: Stored,
@@ -174,7 +190,8 @@ function scrubbedList<Item, Stored extends string | Buffer>(
   // Objects holding each text `list.store` scrubs, as `findingsItems` checked; the audit store wrote them as `Item`s.
   const items = before as Item[];
   const after = list.store(items);
-  return { text: after.some((item, index) => item !== items[index]) ? JSON.stringify(after) : stored, unread: null };
+  const changed = after.some((item, index) => item !== items[index]) || heldOnlyInText(String(stored), () => JSON.stringify(after));
+  return { text: changed ? JSON.stringify(after) : stored, unread: null };
 }
 
 /** An audit's two findings lists as the audit store now writes them, each read alone (`scrubbedList`). */

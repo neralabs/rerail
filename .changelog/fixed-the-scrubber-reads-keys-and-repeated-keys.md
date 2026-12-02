@@ -1,0 +1,1 @@
+A token held as an object key, as in a tool call's input, is now redacted where Rerail stores it and by `rerail scrub`. `rerail scrub` also removes a token kept under the first of two equal keys in a stored event or an audit's findings, which only a hand edit makes.
