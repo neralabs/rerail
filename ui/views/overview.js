@@ -70,19 +70,37 @@ function stoppedBanner(repo) {
     h("p.acts", null, h("button.btn.sm.solid", { "data-act": "repostart", "data-i": data.repository.repositoryKey, title: `Starts Rerail in every checkout and worktree of ${repo}.` }, "Start Rerail"))));
 }
 
+/** The packs added here, by name, as the menu lists them. */
+const addedPacks = () => [...data.attachedPacks.keys()].map(id => packById(id)).filter(Boolean)
+  .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+
+/**
+ * The welcome's lines under its title: that the added packs are in the menu, and a button to one of their pages,
+ * where its rules show on or off (Add rule packs does not show that). With several packs the label names none ("View
+ * one of the packs"), so it holds whichever page opens: the first by name, as the Rules on tile opens. With no pack
+ * added the button goes to Add rule packs still.
+ */
+function welcomeBody(packs) {
+  const first = packs[0], one = packs.length === 1;
+  if (first === undefined) return [h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": "packs" }, "See your rule packs"))];
+  return [
+    h("p", null, `The rule ${one ? "pack you added is" : "packs you added are"} in the menu, under Rule packs: ${andList(packs.map(pack => pack.name))}. `,
+      `${one ? "It starts" : "Each pack starts"} some of its rules on and the rest off. Open ${one ? "it" : "one"} to see which are on, and to turn more on.`),
+    h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": `pack/${first.id}` }, one ? `View the ${first.name} pack` : "View one of the packs")),
+  ];
+}
+
 /**
  * Day one, before the first session: which rule packs are added, how many rules steer (a pack's rules steer from the
- * start; only the ones it starts off are off), and what Rerail adds to a linter, in set-up's own words. The welcome
- * shows only where Rerail is started: a repository set up but never started reads as stopped.
+ * start; only the ones it starts off are off), and where the packs are. The welcome shows only where Rerail is
+ * started: a repository set up but never started reads as stopped.
  */
 function welcomeBanner(repo) {
   const running = rulesArray().filter(isRunning), log = running.filter(isLog).length, steer = running.length - log;
-  const names = [...data.attachedPacks.keys()].map(id => packById(id)?.name).filter(Boolean).sort((a, b) => a.localeCompare(b));
+  const packs = addedPacks();
   return h("div.welcome", { role: "status" }, icon("wave", 22), h("div", null,
-    h("b", null, `Hi! Rerail is on in ${repo}: ${fmt(names.length)} ${plural(names.length, "rule pack")}, ${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
-    names.length ? h("p", null, `${andList(names)}. Each pack starts some of its rules on and the rest off; turn more on from its page.`) : null,
-    h("p", null, "Your linter checks code after it’s written; Rerail tells your coding agent as it writes, so problems are fixed in the same turn."),
-    h("p.acts", null, h("button.btn.sm", { "data-act": "nav", "data-i": "packs" }, "See your rule packs"))),
+    h("b", null, `Hi! Rerail is on in ${repo}: ${fmt(packs.length)} ${plural(packs.length, "rule pack")}, ${fmt(steer)} ${plural(steer, "rule")} steering${log ? `, ${fmt(log)} on Log only` : ""}.`),
+    welcomeBody(packs)),
   h("button.x", { "data-act": "dismisswelcome", "aria-label": "Dismiss" }, "✕"));
 }
 
@@ -138,6 +156,7 @@ function renderLeftOut(root) {
     ...leftOut.map(({ file, reason }) => h("p", null, h("span.mono", null, file), `: ${reason}`)),
     h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the worktree says the same.")))));
 }
+
 
 /**
  * What changed in the rules created by you since this notice was last dismissed. A rule added or edited from a coding
