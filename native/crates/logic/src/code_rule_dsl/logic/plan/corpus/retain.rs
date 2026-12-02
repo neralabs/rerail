@@ -3696,6 +3696,36 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
         // The ids read once, a range of their column (`Part::read_range`), not each twice by `get`.
         let mut idv = vec![0i64; n];
         self.ids.read_range(0, self.lo, &mut idv);
+        // Rows in runs of a few consecutive ids (a granule's rows scattered among the relation's, an owner's few
+        // together): every row at once by its id, where the source's rows lie as columns (`Source::gather_in`), for
+        // a range read of a run of one or two rows found its part and decoded its chunk again for each. Longer runs
+        // read as ranges (below), a chunk decoded once for many rows.
+        const FEW: usize = 4;
+        let runs = 1 + idv.windows(2).filter(|w| w[1] != w[0] + 1).count();
+        // `RERAIL_KEPT_GATHER_CHECK` (a check, not a mode): every granule gathered, and read by ranges too, the two
+        // asserted equal.
+        static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let check = *CHECK.get_or_init(|| std::env::var_os("RERAIL_KEPT_GATHER_CHECK").is_some());
+        if n < FEW * runs || check {
+            let ids32: Vec<u32> = idv.iter().map(|&i| i as u32).collect();
+            if self.source.gather_in(&ids32, &cols, out, n, 0) {
+                if check {
+                    let mut by_ranges = vec![0i64; out.len()];
+                    self.by_ranges(&idv, &cols, &mut by_ranges);
+                    assert!(out == &by_ranges[..], "a granule gathered by id reads as by ranges ({n} rows, {runs} runs)");
+                }
+                return;
+            }
+        }
+        self.by_ranges(&idv, &cols, out);
+    }
+}
+
+impl PickedRows {
+    /// Rows `idv` (ids) into `out`'s columns, each run of consecutive ids a range of the source
+    /// (`Source::columns_in`: where they lie, a column a range, for a source of rows; a walk of its rows for a view).
+    fn by_ranges(&self, idv: &[i64], cols: &[usize], out: &mut [i64]) {
+        let n = idv.len();
         let id = |j: usize| idv[j] as usize;
         let mut j = 0;
         while j < n {
@@ -3703,9 +3733,7 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
             while e < n && id(e) == first + (e - j) {
                 e += 1;
             }
-            // The run's rows into their columns (`Source::columns_in`: where they lie, a column a range, for a
-            // source of rows; a walk of its rows for a view).
-            self.source.columns_in(first..first + (e - j), &cols, out, n, j);
+            self.source.columns_in(first..first + (e - j), cols, out, n, j);
             j = e;
         }
     }

@@ -8580,6 +8580,22 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
         }
         crate::code_rule_dsl::facts::vtab::columns_by_rows(self, range, columns, out, stride, at)
     }
+    /// Its own rows (no view, nothing held): each column's rows gathered where they lie; a view's, through its
+    /// source where it views every row.
+    fn gather_in(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) -> bool {
+        match &self.0.view {
+            _ if self.2.is_some() => false,
+            None => {
+                crate::code_rule_dsl::facts::vtab::gather_by_columns(&self.0.rows, ids, columns, out, stride, at);
+                true
+            }
+            Some(v) if v.ids().is_none() => {
+                let cols: Vec<usize> = columns.iter().map(|&c| v.cols[c]).collect();
+                v.src.gather_in(ids, &cols, out, stride, at)
+            }
+            _ => false,
+        }
+    }
     fn value_counts(&self, wanted: &[(usize, i64)]) -> Option<Vector<i64>> {
         // The held index counts dead rows too: with dead rows, the live ones are counted here.
         if self.2.is_none() && let Some(src) = self.0.held_source() { return src.value_counts(wanted); }

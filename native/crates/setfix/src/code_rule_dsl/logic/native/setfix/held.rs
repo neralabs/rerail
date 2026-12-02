@@ -236,6 +236,17 @@ impl Source for Held {
             }
         }
     }
+    /// Each held column's rows gathered where they lie (`Rows::gather`); a column not held, 0s.
+    fn gather_in(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) -> bool {
+        for (k, &c) in columns.iter().enumerate() {
+            let o = &mut out[k * stride + at..k * stride + at + ids.len()];
+            match self.slot[c] {
+                Some(s) => self.rows.gather(usize::from(s), ids, o),
+                None => o.fill(0),
+            }
+        }
+        true
+    }
     /// Each held column's range read where it lies (`Rows::read_range`); a column not held, 0s.
     fn columns_in(&self, range: std::ops::Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
         let len = range.len();

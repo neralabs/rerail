@@ -3834,6 +3834,15 @@ mod tests {
                     assert_eq!(out[j * stride + 3..j * stride + 3 + len], col[..], "width {k}, rows {range:?}, column {j}");
                 }
             }
+            // Rows by id, scattered across the parts and repeated (`Source::gather_in` of rows), as columns.
+            let ids: Vec<u32> = (0..n as u32).rev().step_by(7).chain([3, 3, 650, 0]).collect();
+            let stride = ids.len() + 2;
+            let mut out = vec![-1i64; cols.len() * stride];
+            crate::code_rule_dsl::facts::vtab::gather_by_columns(&rows, &ids, &cols, &mut out, stride, 2);
+            for (j, &c) in cols.iter().enumerate() {
+                let want: Vec<i64> = ids.iter().map(|&id| rows.get(id, c)).collect();
+                assert_eq!(out[j * stride + 2..j * stride + 2 + ids.len()], want[..], "width {k}, column {c}, gathered");
+            }
             let mut seen = 0;
             rows.for_rows_in(0..n, &cols, &mut |_, _| {
                 seen += 1;
