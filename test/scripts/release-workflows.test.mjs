@@ -269,7 +269,7 @@ describe("release-packs.yml", () => {
 
 describe("journeys.yml", () => {
   const { jobs, on } = workflow("journeys.yml");
-  const lanes = ["scripted", "agent", "agent-windows"];
+  const testJobs = ["scripted", "agent", "agent-windows"];
 
   it("is called by the release workflows and run by hand, on a core version or next", () => {
     for (const trigger of [on.workflow_call, on.workflow_dispatch]) {
@@ -280,7 +280,7 @@ describe("journeys.yml", () => {
 
   it("runs the scripted tier on Linux, macOS and Windows, the agent tier on Linux, and Claude Code's real session on Windows", () => {
     expect(jobs.scripted.strategy["fail-fast"]).toBe(false);
-    expect(jobs.scripted.strategy.matrix.include.map((lane) => lane.runner)).toEqual(["ubuntu-24.04", "macos-15", "windows-2025"]);
+    expect(jobs.scripted.strategy.matrix.include.map((job) => job.runner)).toEqual(["ubuntu-24.04", "macos-15", "windows-2025"]);
     expect(jobs.agent["runs-on"]).toBe("ubuntu-24.04");
     expect(jobs["agent-windows"]["runs-on"]).toBe("windows-2025");
     const agentRun = jobs.agent.steps[runs(jobs.agent.steps, "npm run journeys")].run;
@@ -288,12 +288,12 @@ describe("journeys.yml", () => {
     expect(jobs["agent-windows"].steps[runs(jobs["agent-windows"].steps, "npm run journeys")].run).toContain("--agent journeys/agent/real-agents.journey.ts");
     // A1 reads the Claude Code plugin from the candidate's tag.
     expect(jobs.agent.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@")).with["fetch-depth"]).toBe(0);
-    // Every lane tests the core version the plan resolved, from the commit it resolved, and fails when vitest wrote no
-    // report, so a lane that ran nothing never counts as passed.
-    for (const lane of lanes) {
-      const steps = jobs[lane].steps;
+    // Every job tests the core version the plan resolved, from the commit it resolved, and fails when vitest wrote no
+    // report, so a job that ran nothing never counts as passed.
+    for (const job of testJobs) {
+      const steps = jobs[job].steps;
       const run = steps[runs(steps, "npm run journeys")];
-      expect(jobs[lane].needs).toBe("plan");
+      expect(jobs[job].needs).toBe("plan");
       expect(run.env.CORE).toBe("${{ needs.plan.outputs.core }}");
       expect(run.run).toMatch(/set -e(uo|o) pipefail/u);
       expect(run.run).toContain('node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"');
@@ -301,9 +301,9 @@ describe("journeys.yml", () => {
     }
   });
 
-  it("uploads an agent lane's transcripts only once the provider keys are blanked in them", () => {
-    for (const lane of ["agent", "agent-windows"]) {
-      const steps = jobs[lane].steps;
+  it("uploads an agent job's transcripts only once the provider keys are blanked in them", () => {
+    for (const job of ["agent", "agent-windows"]) {
+      const steps = jobs[job].steps;
       const redact = steps.findIndex((step) => step.id === "redact");
       const upload = steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
       expect(steps[redact].run).toContain("journeys-record.mjs redact");
@@ -313,9 +313,9 @@ describe("journeys.yml", () => {
     }
   });
 
-  it("records a pass only when every lane passed, under the hash of the set the plan resolved, for 90 days", () => {
+  it("records a pass only when every job passed, under the hash of the set the plan resolved, for 90 days", () => {
     const { record } = jobs;
-    expect(record.needs).toEqual(["plan", ...lanes]);
+    expect(record.needs).toEqual(["plan", ...testJobs]);
     expect(record.if).toBe("success()");
     // A run given another ref tests other journeys than its workflow's ref, which a pass vouches for: it records nothing.
     const otherCode = runs(record.steps, '"$COMMIT" != "$GITHUB_SHA"');
@@ -329,14 +329,14 @@ describe("journeys.yml", () => {
     expect(record.steps[upload].with).toMatchObject({ name: "journeys-pass-${{ needs.plan.outputs.hash }}", "retention-days": 90, overwrite: true, "if-no-files-found": "error" });
   });
 
-  it("writes the run summary whatever the lanes' outcome, from every lane", () => {
+  it("writes the run summary whatever the jobs' outcome, from every job", () => {
     const { summary } = jobs;
-    expect(summary.needs).toEqual(["plan", ...lanes]);
+    expect(summary.needs).toEqual(["plan", ...testJobs]);
     expect(summary.if).toBe("always()");
     // Its own install or download failing must not fail the run, whose success a pass needs; record needs none of it.
     expect(summary["continue-on-error"]).toBe(true);
     expect(jobs.record.needs).not.toContain("summary");
-    expect(summary.steps.at(-1).run).toContain("--lanes scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows");
+    expect(summary.steps.at(-1).run).toContain("--jobs scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows");
   });
 
   it("runs no job in the release environment, and hands the provider keys only to the steps that run the agents or blank them", () => {

@@ -247,8 +247,8 @@ describe("journeys-record resolve", () => {
 });
 
 describe("journeys-record summary", () => {
-  /** A lane's results: vitest's JSON report, and the run's log, which holds the agent tier's retry annotations. */
-  function lane(results, name, report, log = "") {
+  /** A job's results: vitest's JSON report, and the run's log, which holds the agent tier's retry annotations. */
+  function job(results, name, report, log = "") {
     const folder = join(results, `journeys-results-${name}`);
     mkdirSync(folder, { recursive: true });
     if (report !== undefined) writeFileSync(join(folder, "results.json"), JSON.stringify(report));
@@ -263,14 +263,14 @@ describe("journeys-record summary", () => {
 
   it("lists failures only, with the passed count, known bugs found fixed as switch-ons, and agent journeys that passed only on their retry", async () => {
     const results = mkdtempSync(join(scratch, "results-"));
-    lane(results, "scripted-linux", report("journeys/flows/upgrade.journey.ts", [
+    job(results, "scripted-linux", report("journeys/flows/upgrade.journey.ts", [
       test("upgrade keeps the created rule", "passed"),
       test("upgrade moves the packs", "failed", "AssertionError: expected '0.1.12' to be '0.1.13'\n    at upgrade.journey.ts:40:3"),
       test("known bug #642: the daemon restarts after an update", "failed", "Error: known bug #642 no longer holds: its assertion passed. Make the check a plain test, and take the issue out of KNOWN_BUGS."),
       test("known bug #731: rule mode has no control", "passed"),
     ]));
     // A1 failed its first attempt and passed its second; A3 failed both, so it is a failure, not a retry that passed.
-    lane(results, "agent-linux", report("journeys/agent/skills.journey.ts", [
+    job(results, "agent-linux", report("journeys/agent/skills.journey.ts", [
       test("agent tier A1 the install skill sets Rerail up", "passed"),
       test("agent tier A3 bug report files nothing", "failed", "Error: no shell call ran support-bundle"),
     ]), [
@@ -280,12 +280,12 @@ describe("journeys-record summary", () => {
       "",
       "::warning title=Agent journey retried::agent tier > A3 bug report files nothing: attempt 1 of 2 failed, so another runs in a fresh sandbox: no shell call ran support-bundle",
     ].join("\n"));
-    // A lane whose job failed before vitest wrote its report.
-    lane(results, "scripted-windows", undefined);
+    // A job that ended before vitest wrote its report.
+    job(results, "scripted-windows", undefined);
 
-    const { code, output } = await run(["summary", "--results", results, "--lanes", "scripted-linux,scripted-windows,agent-linux", "--run-url", "https://github.test/runs/5"]);
+    const { code, output } = await run(["summary", "--results", results, "--jobs", "scripted-linux,scripted-windows,agent-linux", "--run-url", "https://github.test/runs/5"]);
     assert.equal(code, 0, output);
-    assert.match(output, /\*\*3 passed\*\*, 3 failed, 1 lane wrote no results\./u);
+    assert.match(output, /\*\*3 passed\*\*, 3 failed, 1 job wrote no results\./u);
     assert.match(output, /scripted-linux.*journeys\/flows\/upgrade\.journey\.ts.*upgrade moves the packs.*expected '0\.1\.12' to be '0\.1\.13'/u);
     assert.doesNotMatch(output, /upgrade keeps the created rule/u);
     assert.match(output, /fixed: switch on.*#642/u);
@@ -298,8 +298,8 @@ describe("journeys-record summary", () => {
 
   it("says every journey passed, with the count, when nothing failed", async () => {
     const results = mkdtempSync(join(scratch, "results-"));
-    lane(results, "scripted-linux", report("journeys/flows/upgrade.journey.ts", [test("upgrade keeps the created rule", "passed")]));
-    const { code, output } = await run(["summary", "--results", results, "--lanes", "scripted-linux"]);
+    job(results, "scripted-linux", report("journeys/flows/upgrade.journey.ts", [test("upgrade keeps the created rule", "passed")]));
+    const { code, output } = await run(["summary", "--results", results, "--jobs", "scripted-linux"]);
     assert.equal(code, 0, output);
     assert.match(output, /\*\*1 passed\*\*, none failed/u);
     assert.doesNotMatch(output, /Failures|fixed: switch on|retry/u);
@@ -353,7 +353,7 @@ describe("journeys-record summary of a journey whose set-up failed", () => {
   }
 
   it("counts each failed set-up as a failure, with its error from the report or the log", async () => {
-    const { code, output } = await run(["summary", "--results", results(REPORT), "--lanes", "scripted-linux"]);
+    const { code, output } = await run(["summary", "--results", results(REPORT), "--jobs", "scripted-linux"]);
     assert.equal(code, 0, output);
     assert.match(output, /\*\*1 passed\*\*, 2 failed\./u);
     assert.match(output, /\| scripted-linux \| `journeys\/flows\/fresh-install\.journey\.ts` \| set-up failed \(beforeAll\) in fresh install, so its tests did not run \| Error: rerail version printed "" \(exit 1\), not "rerail 0\.2\.2" \|/u);
@@ -361,34 +361,34 @@ describe("journeys-record summary of a journey whose set-up failed", () => {
   });
 
   it("still counts a failed set-up whose error is in no log, saying where to look", async () => {
-    const { output } = await run(["summary", "--results", results(REPORT, ""), "--lanes", "scripted-linux"]);
+    const { output } = await run(["summary", "--results", results(REPORT, ""), "--jobs", "scripted-linux"]);
     assert.match(output, /2 failed/u);
     assert.match(output, /fresh-install\.journey\.ts` \| set-up failed \(beforeAll\), so its tests did not run \| the error is in the job's log \|/u);
   });
 
-  it("names a lane whose vitest failed with no failed test or set-up, and one where no journey ran", async () => {
+  it("names a job whose vitest failed with no failed test or set-up, and one where no journey ran", async () => {
     const unhandled = { numPassedTests: 2, numFailedTests: 0, success: false, testResults: [{ name: "/r/journeys/flows/a.journey.ts", status: "passed", message: "", assertionResults: [{ title: "a", fullName: "a", status: "passed", failureMessages: [] }] }] };
-    assert.match((await run(["summary", "--results", results(unhandled, ""), "--lanes", "scripted-linux"])).output, /scripted-linux \| \| \| vitest failed outside any test \(an unhandled error\); see the job's log/u);
+    assert.match((await run(["summary", "--results", results(unhandled, ""), "--jobs", "scripted-linux"])).output, /scripted-linux \| \| \| vitest failed outside any test \(an unhandled error\); see the job's log/u);
     const skipped = { numPassedTests: 0, numFailedTests: 0, numPendingTests: 3, success: true, testResults: [] };
-    assert.match((await run(["summary", "--results", results(skipped, ""), "--lanes", "scripted-linux"])).output, /1 failed[\s\S]*no journey ran: every one was skipped/u);
+    assert.match((await run(["summary", "--results", results(skipped, ""), "--jobs", "scripted-linux"])).output, /1 failed[\s\S]*no journey ran: every one was skipped/u);
   });
 
   it("lists the known bugs whose checks found them still there, once each, and the packs the set left out", async () => {
     const report = { ...REPORT, testResults: [...REPORT.testResults, { name: "/r/journeys/flows/upgrade.journey.ts", status: "passed", message: "", assertionResults: [{ title: "known bug, not filed yet: the update installs every engine", fullName: "upgrade known bug, not filed yet: the update installs every engine", status: "passed", failureMessages: [] }] }] };
     const set = join(mkdtempSync(join(scratch, "set-")), "candidate-set.json");
     writeFileSync(set, JSON.stringify({ core: "0.2.3", packs: {}, leftOut: { "@neralabs/rerail-pack-prisma": "0.1.0 needs @neralabs/rerail >=0.2.3-0, which leaves out 0.2.2", "@neralabs/rerail-pack-fastapi": NOT_ON_NPM } }));
-    const { output } = await run(["summary", "--results", results(report), "--lanes", "scripted-linux", "--set", set]);
+    const { output } = await run(["summary", "--results", results(report), "--jobs", "scripted-linux", "--set", set]);
     assert.match(output, /### Known bugs still open\n\n- known: #1325 cursor: a shell write in another worktree is no session's \(scripted-linux\)\n- known: not filed yet, the update installs every engine \(scripted-linux\)/u);
     assert.match(output, /### Packs left out of the candidate set, so not tested\n\n- @neralabs\/rerail-pack-fastapi: not on npm yet\n- @neralabs\/rerail-pack-prisma: 0\.1\.0 needs/u);
   });
 });
 
 describe("journeys-record summary when a report is broken", () => {
-  it("never fails, naming the lane whose report it could not read", async () => {
+  it("never fails, naming the job whose report it could not read", async () => {
     const results = mkdtempSync(join(scratch, "results-"));
     mkdirSync(join(results, "journeys-results-scripted-linux"), { recursive: true });
     writeFileSync(join(results, "journeys-results-scripted-linux", "results.json"), '{"numPassedTests": 3, "testResu');
-    const { code, output } = await run(["summary", "--results", results, "--lanes", "scripted-linux"]);
+    const { code, output } = await run(["summary", "--results", results, "--jobs", "scripted-linux"]);
     assert.equal(code, 0, output);
     assert.match(output, /scripted-linux \| \| \| its results could not be read: .*JSON/u);
   });

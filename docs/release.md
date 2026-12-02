@@ -127,14 +127,14 @@ promotion is refused unless the release journeys passed on what it would promote
     and Pi steered by the candidate.
 
   The scripted journeys run on Linux x64, macOS arm64 and Windows x64; the coding agents run on Linux, with Claude
-  Code's real session on Windows too. A run that passes on every lane records the set it tested as the artifact
+  Code's real session on Windows too. A run that passes on every job records the set it tested as the artifact
   `journeys-pass-<hash>`, kept 90 days. Once approved, each promote job resolves the set npm holds then and refuses
   unless a pass names exactly it (`scripts/release/candidates/journeys-record.mjs check`): a packs release after core's
   run, or a core release after the packs' run, moves `next` and makes the earlier pass stale.
 
-  **Where to read a failure:** the run's summary lists only failures (lane, journey, test, error) and the passed count,
+  **Where to read a failure:** the run's summary lists only failures (job, journey, test, error) and the passed count,
   a known bug whose check found it fixed (the check to switch on as a plain test), and any agent journey that passed
-  only on its retry. Each lane uploads `journeys-results-<lane>`: vitest's report, the run's log, and the `artifacts`
+  only on its retry. Each job uploads `journeys-results-<job>`: vitest's report, the run's log, and the `artifacts`
   folder of every sandbox a failed journey kept (set-up's steps, the agents' transcripts, the dashboard's traces, and
   the daemon's, the hooks' and npm's logs, with the dashboard's access token blanked; never the database).
 

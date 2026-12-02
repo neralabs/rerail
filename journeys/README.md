@@ -89,7 +89,7 @@ gh workflow run journeys.yml --ref main -f core=<version | next>
 ```
 
 It resolves the candidate set once, runs the scripted tier on Linux x64, macOS arm64 and Windows x64 and the agent tier
-on Linux x64 (with S5's Claude Code session on Windows x64 too), and, when every lane passes, records the set it tested
+on Linux x64 (with S5's Claude Code session on Windows x64 too), and, when every job passes, records the set it tested
 as the artifact `journeys-pass-<hash>`. Each promotion refuses unless a pass names the set npm holds once it is
 approved (`scripts/release/candidates/journeys-record.mjs check`; [docs/release.md](../docs/release.md#before-promoting)).
 The run summary lists only failures and the passed count, a known bug whose check found it fixed (switch the check on

@@ -18,10 +18,10 @@
 //     put-back, to a version the set does not hold, since no pass covers it. Exits 1 otherwise, naming the set, its hash, why each record does not count and the
 //     command that runs the journeys on it: a pass on another set is stale, since `next` moved after it ran. Exits 2
 //     when the GitHub API cannot be read.
-//   summary --results <folder> --lanes <lane,...> [--set <candidate-set.json>] [--run-url <url>]
-//     The run summary, in Markdown: the failures of each lane (one folder `journeys-results-<lane>` holding vitest's
+//   summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>]
+//     The run summary, in Markdown: the failures of each job (one folder `journeys-results-<job>` holding vitest's
 //     JSON report `results.json` and the run's log `journeys.log`), among them a journey whose set-up (`beforeAll`)
-//     failed, which vitest reports as skipped tests in a failed file; a lane that wrote no report; each known bug whose
+//     failed, which vitest reports as skipped tests in a failed file; a job that wrote no report; each known bug whose
 //     check found it fixed ("fixed: switch on"); each known bug still open, as its check found it; each agent journey
 //     that passed only on its retry (from the `Agent journey retried` annotations in the log); the packs the set left
 //     out, and why; and the passed count. Passing tests are not listed. It never fails: a report it cannot read is
@@ -31,7 +31,7 @@
 //     nothing, every journey skipped, must not count as passed.
 //   redact --folder <folder> --variables <NAME,...>
 //     Replaces the value of each named environment variable with `***` in every file under <folder>, before the agent
-//     lanes upload their transcripts and logs: the repository is public, and an agent can print a key it was given.
+//     jobs upload their transcripts and logs: the repository is public, and an agent can print a key it was given.
 //
 // The set comes from candidate-set.mjs, the one implementation the journeys themselves resolve with. The GitHub API is
 // read with GH_TOKEN (or GITHUB_TOKEN) for GITHUB_REPOSITORY (or GH_REPO), at GITHUB_API_URL when set.
@@ -56,7 +56,7 @@ export function rerunCommand(core) {
 const USAGE = [
   "usage: node scripts/release/candidates/journeys-record.mjs resolve --core <version|next> [--out <file>]",
   "       node scripts/release/candidates/journeys-record.mjs check --core <version|next> [--promote <plan JSON>]",
-  "       node scripts/release/candidates/journeys-record.mjs summary --results <folder> --lanes <lane,...> [--set <candidate-set.json>] [--run-url <url>]",
+  "       node scripts/release/candidates/journeys-record.mjs summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>]",
   "       node scripts/release/candidates/journeys-record.mjs redact --folder <folder> --variables <NAME,...>",
   "       node scripts/release/candidates/journeys-record.mjs ran --report <results.json>",
 ].join("\n");
@@ -353,9 +353,9 @@ function readRetries(log) {
   return retried;
 }
 
-/** One lane's results (vitest's report and the run's log), or undefined when the lane wrote no report. */
-function readLane(results, lane) {
-  const folder = join(results, `journeys-results-${lane}`);
+/** One job's results (vitest's report and the run's log), or undefined when the job wrote no report. */
+function readJob(results, job) {
+  const folder = join(results, `journeys-results-${job}`);
   if (!existsSync(join(folder, "results.json"))) return undefined;
   const logPath = join(folder, "journeys.log");
   const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
@@ -363,10 +363,10 @@ function readLane(results, lane) {
 }
 
 /** Files a failed test under `part`: a known bug's check that found the bug fixed, or a failure. */
-function addFailure(part, lane, test) {
+function addFailure(part, job, test) {
   const bug = KNOWN_BUG_FIXED.exec(firstLine(test.failure));
-  if (bug === null) part.failures.push(`| ${lane} | \`${test.file}\` | ${cell(test.name)} | ${cell(firstLine(test.failure))} |`);
-  else part.fixed.push(`- fixed: switch on. ${lane}: \`${test.file}\` › ${test.name}: ${bug[1]} no longer reproduces. Make the check a plain test and take the issue out of \`KNOWN_BUGS\`.`);
+  if (bug === null) part.failures.push(`| ${job} | \`${test.file}\` | ${cell(test.name)} | ${cell(firstLine(test.failure))} |`);
+  else part.fixed.push(`- fixed: switch on. ${job}: \`${test.file}\` › ${test.name}: ${bug[1]} no longer reproduces. Make the check a plain test and take the issue out of \`KNOWN_BUGS\`.`);
 }
 
 /**
@@ -374,11 +374,11 @@ function addFailure(part, lane, test) {
  * names what failed: its set-up, or the file's load), each counted as a failure. The error is the report's message, or
  * the log's; when neither has it, the row says where to look.
  */
-function addSetUpFailure(part, lane, failed, suites) {
+function addSetUpFailure(part, job, failed, suites) {
   const named = suites.length > 0 ? suites : [{ suite: "", error: "" }];
   for (const { suite, error } of named) {
     const why = firstLine(failed.message) || firstLine(error) || "the error is in the job's log";
-    part.failures.push(`| ${lane} | \`${failed.file}\` | ${cell(setUpWhat(failed, suite))} | ${cell(why)} |`);
+    part.failures.push(`| ${job} | \`${failed.file}\` | ${cell(setUpWhat(failed, suite))} | ${cell(why)} |`);
   }
 }
 
@@ -389,48 +389,48 @@ function setUpWhat(failed, suite) {
 }
 
 /**
- * The row of a lane whose vitest failed with no failure to show for it, an error outside every test or no journey run
- * at all; undefined when the lane has a failure row, or vitest did not fail.
+ * The row of a job whose vitest failed with no failure to show for it, an error outside every test or no journey run
+ * at all; undefined when the job has a failure row, or vitest did not fail.
  */
-function unexplainedFailure(lane, read, part) {
+function unexplainedFailure(job, read, part) {
   if (part.failures.length + part.fixed.length > 0 || (read.success && read.ran > 0)) return undefined;
-  return `| ${lane} | | | ${read.ran === 0 ? "no journey ran: every one was skipped" : "vitest failed outside any test (an unhandled error)"}; see the job's log |`;
+  return `| ${job} | | | ${read.ran === 0 ? "no journey ran: every one was skipped" : "vitest failed outside any test (an unhandled error)"}; see the job's log |`;
 }
 
 /** The open known bugs whose checks passed, which they do while the bug holds. */
-function openBugs(lane, passed) {
+function openBugs(job, passed) {
   return passed.flatMap((test) => {
     const bug = KNOWN_BUG_TITLE.exec(test.title);
-    return bug === null ? [] : [{ issue: bug[1], name: bug[2], lane }];
+    return bug === null ? [] : [{ issue: bug[1], name: bug[2], job }];
   });
 }
 
-/** A lane's part of the summary: passed count, failure rows, fixed and open known bugs, retries that passed, and no report. */
-function summarizeLane(lane, read) {
+/** A job's part of the summary: passed count, failure rows, fixed and open known bugs, retries that passed, and no report. */
+function summarizeJob(job, read) {
   const part = { passed: 0, failures: [], fixed: [], open: [], retriedPasses: [], unreported: [] };
   if (read === undefined) {
-    part.unreported.push(`| ${lane} | | | no results: the job ended before the journeys wrote their report; see its log |`);
+    part.unreported.push(`| ${job} | | | no results: the job ended before the journeys wrote their report; see its log |`);
     return part;
   }
   const passed = read.tests.filter((test) => test.status === "passed");
   part.passed = passed.length;
-  for (const test of read.tests.filter((one) => one.status === "failed")) addFailure(part, lane, test);
-  for (const failed of read.setUpFailed) addSetUpFailure(part, lane, failed, read.failedSuites.get(failed.file) ?? []);
-  part.failures.push(...[unexplainedFailure(lane, read, part)].filter((row) => row !== undefined));
-  part.open = openBugs(lane, passed);
+  for (const test of read.tests.filter((one) => one.status === "failed")) addFailure(part, job, test);
+  for (const failed of read.setUpFailed) addSetUpFailure(part, job, failed, read.failedSuites.get(failed.file) ?? []);
+  part.failures.push(...[unexplainedFailure(job, read, part)].filter((row) => row !== undefined));
+  part.open = openBugs(job, passed);
   const passedNames = new Set(passed.map((test) => test.name));
-  for (const retry of read.retried.filter((one) => passedNames.has(one.name))) part.retriedPasses.push(`- ${lane}: ${retry.name} (first attempt: ${retry.failure})`);
+  for (const retry of read.retried.filter((one) => passedNames.has(one.name))) part.retriedPasses.push(`- ${job}: ${retry.name} (first attempt: ${retry.failure})`);
   return part;
 }
 
-/** The open known bugs the lanes' checks found still there, each once, with the lanes that found it. */
+/** The open known bugs the jobs' checks found still there, each once, with the jobs that found it. */
 function openBugLines(open) {
   const byBug = new Map();
-  for (const { issue, name, lane } of open) {
+  for (const { issue, name, job } of open) {
     const key = `${issue ?? ""}\u0000${name}`;
-    byBug.set(key, { issue, name, lanes: [...(byBug.get(key)?.lanes ?? []), lane] });
+    byBug.set(key, { issue, name, jobs: [...(byBug.get(key)?.jobs ?? []), job] });
   }
-  return [...byBug.values()].map(({ issue, name, lanes }) => `- known: ${issue === undefined ? "not filed yet," : `#${issue}`} ${name} (${[...new Set(lanes)].join(", ")})`);
+  return [...byBug.values()].map(({ issue, name, jobs }) => `- known: ${issue === undefined ? "not filed yet," : `#${issue}`} ${name} (${[...new Set(jobs)].join(", ")})`);
 }
 
 /** The packs the candidate set left out, and why, from its `candidate-set.json`; a line saying so when it cannot be read. */
@@ -446,21 +446,21 @@ function leftOutLines(setPath) {
 /** A heading and its lines, or nothing when it has none. */
 const section = (heading, lines) => (lines.length === 0 ? [] : ["", `### ${heading}`, "", ...lines]);
 
-/** The summary's first line: the passed count, the failed count, and the lanes that wrote no report. */
+/** The summary's first line: the passed count, the failed count, and the jobs that wrote no report. */
 function countsLine(passed, failed, unreported) {
   const counts = [`**${passed} passed**`, failed === 0 ? "none failed" : `${failed} failed`];
-  if (unreported > 0) counts.push(`${unreported} ${unreported === 1 ? "lane" : "lanes"} wrote no results`);
+  if (unreported > 0) counts.push(`${unreported} ${unreported === 1 ? "job" : "jobs"} wrote no results`);
   return `${counts.join(", ")}.`;
 }
 
-/** The summary's Markdown from every lane's part: the counts, then only what needs a person's attention. */
+/** The summary's Markdown from every job's part: the counts, then only what needs a person's attention. */
 function renderSummary(parts, runUrl, leftOut) {
   const all = (key) => parts.flatMap((part) => part[key]);
   const failed = all("failures").length + all("fixed").length;
   const unreported = all("unreported").length;
   const failures = [...all("failures"), ...all("unreported")];
-  const table = failures.length === 0 ? [] : ["| Lane | Journey | Test | Error |", "|---|---|---|---|", ...failures];
-  const link = failed + unreported > 0 && runUrl ? ["", `Each lane's kept sandboxes (their \`artifacts\` folders) are in the run's artifacts: ${runUrl}`] : [];
+  const table = failures.length === 0 ? [] : ["| Job | Journey | Test | Error |", "|---|---|---|---|", ...failures];
+  const link = failed + unreported > 0 && runUrl ? ["", `Each job's kept sandboxes (their \`artifacts\` folders) are in the run's artifacts: ${runUrl}`] : [];
   return [
     "## Release journeys",
     "",
@@ -474,13 +474,13 @@ function renderSummary(parts, runUrl, leftOut) {
   ].join("\n");
 }
 
-/** A lane's part of the summary; a report it cannot read (a truncated file, say) is a row naming why, never a throw. */
-function summarizeLaneSafely(results, lane) {
+/** A job's part of the summary; a report it cannot read (a truncated file, say) is a row naming why, never a throw. */
+function summarizeJobSafely(results, job) {
   try {
-    return summarizeLane(lane, readLane(results, lane));
+    return summarizeJob(job, readJob(results, job));
   } catch (error) {
-    const part = summarizeLane(lane, undefined);
-    part.unreported = [`| ${lane} | | | its results could not be read: ${cell(firstLine(error instanceof Error ? error.message : String(error)))} |`];
+    const part = summarizeJob(job, undefined);
+    part.unreported = [`| ${job} | | | its results could not be read: ${cell(firstLine(error instanceof Error ? error.message : String(error)))} |`];
     return part;
   }
 }
@@ -488,11 +488,11 @@ function summarizeLaneSafely(results, lane) {
 // The summary never fails its job: the recording run must conclude successfully for its pass to count, so a summary
 // that threw would block a promotion whose journeys passed. Anything it cannot read is named in the summary instead.
 function summaryCommand(argv, io) {
-  const found = options(argv, ["results", "lanes", "set", "run-url"]);
+  const found = options(argv, ["results", "jobs", "set", "run-url"]);
   const results = resolvePath(io.cwd, required(found, "results"));
-  const lanes = required(found, "lanes").split(",").map((lane) => lane.trim()).filter((lane) => lane !== "");
+  const jobs = required(found, "jobs").split(",").map((job) => job.trim()).filter((job) => job !== "");
   try {
-    io.print(renderSummary(lanes.map((lane) => summarizeLaneSafely(results, lane)), found["run-url"], leftOutLines(found.set === undefined ? undefined : resolvePath(io.cwd, found.set))));
+    io.print(renderSummary(jobs.map((job) => summarizeJobSafely(results, job)), found["run-url"], leftOutLines(found.set === undefined ? undefined : resolvePath(io.cwd, found.set))));
   } catch (error) {
     io.print(`## Release journeys\n\nThe summary could not be written: ${error instanceof Error ? error.message : String(error)}. Each job's log and its \`journeys-results-*\` artifact hold the results.`);
   }

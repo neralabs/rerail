@@ -15,15 +15,15 @@ name: Release journeys
 #
 #   gh workflow run journeys.yml --ref main -f core=<version|next>
 #
-# Jobs: `plan` resolves the set once, so every lane tests the same core version. The scripted tier runs on Linux x64,
+# Jobs: `plan` resolves the set once, so every job tests the same core version. The scripted tier runs on Linux x64,
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
-# journey on Windows x64 too. Only when every lane passed does `record` upload the set as the artifact
+# journey on Windows x64 too. Only when every job passed does `record` upload the set as the artifact
 # `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
 # moved during the run. `summary` writes the run summary: failures only (a journey whose set-up failed among them), the
 # passed count, the known bugs found fixed and those still open, the agent journeys that passed on their retry, and the
 # packs the set left out.
 #
-# No job runs in the `release` environment, so the run starts without an approval. The agent lanes get only the
+# No job runs in the `release` environment, so the run starts without an approval. The agent jobs get only the
 # provider variables CI's provider-smoke and real-sessions jobs use, and only on the step that runs the journeys. They
 # run the agents with full permissions, which is why they run only on CI's disposable runners (journeys/README.md).
 
@@ -64,8 +64,8 @@ permissions:
   contents: read
 
 jobs:
-  # Resolves the candidate set once. The lanes test its core version, not `next`, so a publish during the run cannot
-  # split them; the packs each lane installs are checked again by `record`.
+  # Resolves the candidate set once. The jobs test its core version, not `next`, so a publish during the run cannot
+  # split them; the packs each job installs are checked again by `record`.
   plan:
     name: Candidate set
     runs-on: ubuntu-24.04
@@ -82,7 +82,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # `ref` resolved once, so every lane runs the same journeys even when it names a branch that moves meanwhile.
+      # `ref` resolved once, so every job runs the same journeys even when it names a branch that moves meanwhile.
       - id: commit
         name: Name the commit whose journeys run
         run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -110,7 +110,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Everything but the agent tier, on the three platforms the release's install checks use. Each lane's results (vitest's
+  # Everything but the agent tier, on the three platforms the release's install checks use. Each job's results (vitest's
   # JSON report and the run's log) and the `artifacts` folder of each sandbox a failed journey kept are uploaded; a
   # passing journey keeps no sandbox.
   scripted:
@@ -123,13 +123,13 @@ jobs:
       matrix:
         include:
           - name: Linux x64
-            lane: scripted-linux
+            job: scripted-linux
             runner: ubuntu-24.04
           - name: macOS arm64
-            lane: scripted-macos
+            job: scripted-macos
             runner: macos-15
           - name: Windows x64
-            lane: scripted-windows
+            job: scripted-windows
             runner: windows-2025
     defaults:
       run:
@@ -183,7 +183,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: journeys-results-${{ matrix.lane }}
+          name: journeys-results-${{ matrix.job }}
           path: |
             ${{ runner.temp }}/journeys/results.json
             ${{ runner.temp }}/journeys/journeys.log
@@ -295,8 +295,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # S5's Claude Code lane on Windows x64: the hooks Claude Code registers there run through Git Bash and PowerShell,
-  # which no other lane reaches with a real agent. The journey runs Claude Code alone on Windows.
+  # S5's Claude Code job on Windows x64: the hooks Claude Code registers there run through Git Bash and PowerShell,
+  # which no other job reaches with a real agent. The journey runs Claude Code alone on Windows.
   agent-windows:
     name: Agent journeys (Windows x64)
     needs: plan
@@ -374,8 +374,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The pass record: only after every lane passed, and only for the set npm still holds. A set that moved during the run
-  # (a pack published to `next` meanwhile) was not the one every lane installed, so the run records nothing; run it again.
+  # The pass record: only after every job passed, and only for the set npm still holds. A set that moved during the run
+  # (a pack published to `next` meanwhile) was not the one every job installed, so the run records nothing; run it again.
   record:
     name: Record the pass
     needs: [plan, scripted, agent, agent-windows]
@@ -409,7 +409,7 @@ jobs:
       - name: Install the release scripts' dependencies
         run: npm ci --ignore-scripts
 
-      - name: Download the candidate set the lanes tested
+      - name: Download the candidate set the jobs tested
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: journeys-candidate-set
@@ -437,7 +437,7 @@ jobs:
           retention-days: 90
           overwrite: true
 
-  # Failures only and the passed count, whatever the lanes' outcome (journeys-record.mjs summary). The summary never fails:
+  # Failures only and the passed count, whatever the jobs' outcome (journeys-record.mjs summary). The summary never fails:
   # a run must conclude successfully for its pass to count, so a summary that failed would block the promotion.
   summary:
     name: Run summary
@@ -463,7 +463,7 @@ jobs:
       - name: Install the release scripts' dependencies
         run: npm ci --ignore-scripts
 
-      - name: Download each lane's results
+      - name: Download each job's results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: journeys-results-*
@@ -484,4 +484,4 @@ jobs:
           set=()
           if [ -f "$RUNNER_TEMP/set/candidate-set.json" ]; then set=(--set "$RUNNER_TEMP/set/candidate-set.json"); fi
           node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
-            --lanes scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows "${set[@]}" --run-url "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+            --jobs scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows "${set[@]}" --run-url "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
