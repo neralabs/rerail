@@ -14,9 +14,17 @@ import { ApiError, invokeOperation, operationAvailable, type Operation, type Rer
 import { operationInputShape } from "./operations.js";
 import { within } from "./repository-operations.js";
 
-/** What a tool's listing says of what it does to the daemon's state, from its operation's HTTP method. */
-function toolAnnotations(operation: Operation): NonNullable<Tool["annotations"]> {
-  return { readOnlyHint: operation.method === "GET", destructiveHint: operation.method === "DELETE", idempotentHint: operation.method !== "POST" };
+/**
+ * The operation's MCP tool as `registerTool` takes it: the description and schemas of its HTTP route, and what the tool
+ * does to the daemon's state, from the route's method.
+ */
+export function mcpToolRegistration(operation: Operation) {
+  return {
+    description: operation.summary,
+    inputSchema: operationInputShape(operation),
+    outputSchema: operation.output,
+    annotations: { readOnlyHint: operation.method === "GET", destructiveHint: operation.method === "DELETE", idempotentHint: operation.method !== "POST" },
+  };
 }
 
 /**
@@ -35,14 +43,15 @@ const listings = new WeakMap<Operation, Tool>();
 function toolListing(operation: Operation): Tool {
   let listing = listings.get(operation);
   if (listing !== undefined) return listing;
-  const inputSchema = z.toJSONSchema(z.object(operationInputShape(operation)), { target: "draft-7", io: "input" });
-  const output = operation.output instanceof z.ZodObject ? z.toJSONSchema(operation.output, { target: "draft-7", io: "output" }) : undefined;
+  const { description, inputSchema, outputSchema, annotations } = mcpToolRegistration(operation);
+  const input = z.toJSONSchema(z.object(inputSchema), { target: "draft-7", io: "input" });
+  const output = outputSchema instanceof z.ZodObject ? z.toJSONSchema(outputSchema, { target: "draft-7", io: "output" }) : undefined;
   // Both are written from object schemas, so each is the object JSON Schema a tool's listing declares.
   listing = {
     name: operation.id,
-    description: operation.summary,
-    inputSchema: inputSchema as Tool["inputSchema"],
-    annotations: toolAnnotations(operation),
+    description,
+    inputSchema: input as Tool["inputSchema"],
+    annotations,
     execution: { taskSupport: "forbidden" },
     ...(output === undefined ? {} : { outputSchema: output as Tool["outputSchema"] }),
   };
@@ -66,12 +75,7 @@ export function createRerailMcpServer(
   for (const operation of offered) {
     server.registerTool(
       operation.id,
-      {
-        description: operation.summary,
-        inputSchema: operationInputShape(operation),
-        outputSchema: operation.output,
-        annotations: toolAnnotations(operation),
-      },
+      mcpToolRegistration(operation),
       async input => {
         try {
           const result = await invokeOperation(operation, stores, input as Record<string, unknown>, caller) as Record<string, unknown>;

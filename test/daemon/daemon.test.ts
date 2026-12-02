@@ -12,10 +12,9 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv-provider.js";
 import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
-import { operationInputShape } from "../../src/index.js";
+import { mcpToolRegistration, publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
 import {
   assertHostBindable,
   DEFAULT_DAEMON_PORT,
@@ -144,12 +143,15 @@ describe("Rerail daemon", () => {
     return { status: response.status, body: parsed };
   }
 
-  afterEach(async () => {
+  /** Closes the daemons started since the last call, puts `RERAIL_HOME` back, and removes `root`. */
+  async function stopDaemons(): Promise<void> {
     await Promise.all(daemons.splice(0).map(daemon => daemon.close()));
     if (originalRerailHome === undefined) delete process.env.RERAIL_HOME;
     else process.env.RERAIL_HOME = originalRerailHome;
     await removeFolder(root);
-  });
+  }
+
+  afterEach(stopDaemons);
 
   /** `fetch` refuses a caller-supplied `Host`; only a raw request can imitate a rebinding page or a port mapping. */
   function rawRequest(
@@ -1350,6 +1352,19 @@ describe("Rerail daemon", () => {
     return ((await answer.json()) as { result: { tools: Tool[] } }).result.tools;
   }
 
+  // The first tools/list in a process writes every tool's schemas as JSON Schema: about a quarter of a second at rest,
+  // over 3 s on a fifth of one core. The file lists the tools once before its cases, so each case's listing is a later
+  // one whichever of them runs first, and a case's limit holds only what that case checks.
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    try {
+      const daemon = await start();
+      await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+    } finally {
+      await stopDaemons();
+    }
+  }, 60_000);
+
   it("writes each MCP tool's schemas as JSON Schema once, not again for each agent that lists the tools", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
@@ -1406,9 +1421,7 @@ describe("Rerail daemon", () => {
     const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
     const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
     for (const tool of tools) {
-      const operation = operations.find(candidate => candidate.id === tool.name)!;
-      const registration = { description: operation.summary, inputSchema: operationInputShape(operation), outputSchema: operation.output };
-      sdk.registerTool(tool.name, { ...registration, ...(tool.annotations === undefined ? {} : { annotations: tool.annotations }) }, () => ({ content: [] }));
+      sdk.registerTool(tool.name, mcpToolRegistration(operations.find(operation => operation.id === tool.name)!), () => ({ content: [] }));
     }
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
     await sdk.connect(transport);
