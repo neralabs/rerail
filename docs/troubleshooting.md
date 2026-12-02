@@ -664,7 +664,11 @@ the event is larger than the 1 MiB one event may hold` (a tool call that large, 
 too), `… and the event could not be left for it` with the error that kept it out of `untaken-events`,
 `the Rerail daemon (pid …) refused the access capability in daemon.json` (`daemon.json` was edited or written by
 another daemon; run `rerail daemon stop`, then `rerail daemon start`) or a payload field the coding agent sent in a
-shape Rerail did not expect. The failures are kept in `hook-failures.jsonl` in the Rerail home; past 256 KB one hook
+shape Rerail did not expect. Where Rerail reads a Cursor session's prompts and replies from Cursor's transcript, the
+reason can be `line N of the Cursor transcript <path> is no JSON` (or `is not a transcript record`; `the line at byte N`
+when the transcript was gone before Rerail counted its lines): that line was damaged, so the prompt or reply it held
+was not checked, the end of its turn is checked with no reply unless a reply follows that line, and Rerail recorded
+the lines after it as usual. The failures are kept in `hook-failures.jsonl` in the Rerail home; past 256 KB one hook
 moves it to `hook-failures.jsonl.1`, replacing the one there, and the line counts both. While it cannot be moved, as
 when another program holds `hook-failures.jsonl.1`, it stops taking failures at 1 MB. Update Rerail with
 `rerail update`; if the line stays, report it with `rerail support-bundle`.
@@ -677,6 +681,15 @@ before `hook-failures.jsonl.1` began may be gone, so the line counts the failure
 was: `since <time>, as far back as the log goes`; when another program keeps `hook-failures.jsonl.1` from being read,
 it counts from when `hook-failures.jsonl` began. When every failure it still holds came after the last recorded
 event, hooks may have failed before the time it leads with, and the line says `as far back as the log goes` too.
+
+Where Rerail reads a Cursor session's prompts and replies from Cursor's transcript, it keeps how far it has read in a
+file of its own beside the session's held steers. When a hand edit or a system crash just after Rerail wrote that file
+leaves it unreadable, the reason is `<path>, where Rerail keeps how far it read this Cursor session's transcript, is no
+JSON` (or `is not what Rerail writes there`). The hook still records its event: Rerail starts that file again from the
+transcript's first line, and the daemon records only the lines it did not have. The line is written once. That file
+also says whether the session sends its own prompts and replies, as the Cursor IDE and cloud agents do: where the
+damaged file still says so, the session goes on as before; where it does not, its prompts and replies are recorded a
+second time until its next prompt.
 
 A daemon that runs but does not answer costs only the hooks that start in its first 12 s their wait: each leaves its
 event in `untaken-events` in the Rerail home and answers, and while such an event waits there each later hook leaves
