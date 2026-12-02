@@ -282,6 +282,7 @@ declare module "*/ui/pack-model.js" {
   export const PAGE_FILTERS: ReadonlyArray<readonly [string, string]>;
   export const PAGE_SORTS: ReadonlyArray<readonly [string, string]>;
   export function pageRiskFilters(rules: readonly Stored[]): Array<[string, string]>;
+  export function pageWhereFilters(rules: readonly object[]): Array<[string, string]>;
   export function pageKey(view: string, packId: string | null): string;
   export function pageRules(key: string): Stored[] | null;
   export function sortPageRules<R extends Stored>(rules: readonly R[], sort: string): R[];

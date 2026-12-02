@@ -4,6 +4,7 @@
  * repository that are not added yet; with none, the section is left out.
  */
 import { h, setContent, icon } from "../dom.js";
+import { CUSTOM_RULES } from "../derive.js";
 import { data, ui, repoName } from "../state.js";
 import { failed } from "../format.js";
 import { loadRecommendations } from "../poll.js";
@@ -42,7 +43,7 @@ export function render(root) {
     h("p.pintro", null, "Rules are written with your coding agent. Open a session in this repo and type:"),
     commandBlock(CREATE_COMMAND),
     h("p.pintro", null, "Your coding agent writes a rule in your own words, changes one, or gets rule suggestions for this repo from its sessions and standards. Each is tested on this repo and read back before it’s added."),
-    h("p.pintro", null, "It lands under Created by you, switched on, and its violations show in History."),
+    h("p.pintro", null, `It lands under ${CUSTOM_RULES}, switched on, and its violations show in History.`),
     placesToStart(suggestions)));
 }
 

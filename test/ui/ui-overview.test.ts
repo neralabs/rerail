@@ -126,10 +126,10 @@ describe("first-open state", () => {
 });
 
 describe("Rules on tile line", () => {
-  it("names the packs, adds yours, and says when there is nothing", () => {
+  it("names the packs, adds Custom rules, and says when there is nothing", () => {
     expect(rulesOnSource(1, 0)).toBe("in 1 rule pack");
-    expect(rulesOnSource(3, 2)).toBe("in 3 rule packs and yours");
-    expect(rulesOnSource(0, 2)).toBe("all created by you");
+    expect(rulesOnSource(3, 2)).toBe("in 3 rule packs and Custom rules");
+    expect(rulesOnSource(0, 2)).toBe("all in Custom rules");
     expect(rulesOnSource(0, 0)).toBe("no rules added yet");
   });
 });

@@ -16,6 +16,14 @@ export const isRerailPack = pack => pack.publisher === "rerail" && pack.installe
 /** Whether a pack is the checkout's own rules (`.rerail/rules`): never installed or added, it runs in that worktree alone. */
 export const isWorktreePack = pack => pack.publisher === "worktree";
 /**
+ * The list of the rules that come from no installed pack: the checkout's own (`.rerail/rules`) and the ones kept on
+ * this computer (the library). It is named for what it holds, never for who wrote a rule: Rerail cannot know that.
+ */
+export const CUSTOM_RULES = "Custom rules";
+/** The two places a custom rule lives, as its row, its details and the Filter say them. */
+export const IN_REPO = "In the repo";
+export const ON_COMPUTER = "On this computer";
+/**
  * Who publishes a pack, as the page names it: "By Rerail", "In this worktree", "By @acme · not reviewed", and for one
  * installed from a folder or tarball "From a folder · not reviewed" (a third party's: "By @acme · From a folder · not
  * reviewed"). A third party is always marked as one, so a scope that reads like Rerail's (`@rerail`) is never mistaken
@@ -27,8 +35,11 @@ export const publisherLabel = pack => {
   const by = pack.publisher === "rerail" ? "" : `By ${pack.publisher} · `;
   return pack.installedFrom === undefined ? `${by}not reviewed` : `${by}From a ${pack.installedFrom} · not reviewed`;
 };
-/** A pack as a rule's origin names it: its name, with its publisher when that is a third party ("Acme SQL · By @acme · not reviewed"). */
-export const packOriginName = pack => (isRerailPack(pack) || isWorktreePack(pack) ? pack.name : `${pack.name} · ${publisherLabel(pack)}`);
+/**
+ * A pack as a rule's origin names it: its name, with its publisher when that is a third party ("Acme SQL · By @acme ·
+ * not reviewed"). The checkout's own rules are listed in Custom rules, so that is their origin's name.
+ */
+export const packOriginName = pack => (isWorktreePack(pack) ? CUSTOM_RULES : isRerailPack(pack) ? pack.name : `${pack.name} · ${publisherLabel(pack)}`);
 
 /** The origin of a rule that came in a rule pack this page does not know (its pack was removed): no publisher is claimed. */
 export const UNKNOWN_PACK_ORIGIN = "From a rule pack";

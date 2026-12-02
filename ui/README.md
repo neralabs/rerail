@@ -9,8 +9,8 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   and the sheet (`#panel`). `app.js` renders it and routes clicks to the region's actions.
 - `frame/` draws the frame: `topbar.js` the top bar (sidebar toggle, the wordmark, which opens Overview, repository
   pill and menu, status with the version, "Pre-release" while it is one, and while there is a release to update to (a newer one, or the pre-release running once promoted to `latest`) "Update available", whose popover gives the
-  command to paste into a coding agent's session, `/rerail-update`, with Copy and Details in Settings) and `sidenav.js` the sidebar (Overview, one item per added rule pack with how many of its
-  rules are on, Created by you, Add rule packs, Create a rule, History by rule and by session, Merge Assist with how
+  command to paste into a coding agent's session, `/rerail-update`, with Copy and Details in Settings) and `sidenav.js` the sidebar (Overview, Custom rules, Create a rule, one item per added rule
+  pack with how many of its rules are on, Add rule packs, History by rule and by session, Merge Assist with how
   many of its conflicts are open and not quiet, Settings).
 - `routes.js` holds the routes as pure functions of the URL: `#overview`, `#pack/<id>`, `#created`, `#packs`,
   `#packs?review=1`, `#create`, `#history` (`?rule=<id>`, and `?outcome=steered|logged` for its chip), `#sessions`
@@ -21,7 +21,8 @@ daemon's `/api` operations and `/healthz` (`api.js`).
 - `actions.js` holds the actions any region may carry (open the sheet, move to a view or repository, a rule's
   switch, a pack's Add and Remove, the time range); `sheet.js` the sheet's own and what a poll loads while it is open.
 - `views/` holds one module per view (`overview`, whose banner for a newer Rerail copies `/rerail-update`; `pack` for
-  a pack page and Created by you; `packs` for the catalog, which lists the packs Rerail suggests for the repository
+  a pack page and Custom rules, the rules that come from no pack: the checkout's own `.rerail/rules` and the ones kept on
+  this computer; `packs` for the catalog, which lists the packs Rerail suggests for the repository
   first, each with why, then the others, and after the installed packs of each the ones only published on npm, each
   with the command that installs it, and the review; `create`, `history`, `sessions`, `settings`, `merge` for Merge Assist) and the pages shown in their
   place (`access`, `no-repo`, `missing`, `not-set-up`); `views/index.js` lists them and says what each module exports.

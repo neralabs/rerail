@@ -4,8 +4,8 @@
  * order and the packs suggested for the repository, the sheet's rules, and what adding a pack turns on. Nothing here
  * touches the DOM.
  */
-import { categoryLabel, isLog, isRunning, RISK_LABELS } from "./derive.js";
-import { activityOf, dimensionsOf, fires, matches, RISK_FILTER, ruleSections, titleOf, ui } from "./state.js";
+import { categoryLabel, IN_REPO, isLog, isRunning, ON_COMPUTER, RISK_LABELS } from "./derive.js";
+import { activityOf, dimensionsOf, fires, isRepoRule, matches, RISK_FILTER, ruleSections, titleOf, ui, WHERE_COMPUTER, WHERE_REPO } from "./state.js";
 
 /** The Filter select of a pack page: `ui.filter` values `matches()` reads. */
 export const PAGE_FILTERS = [["all", "All rules"], ["on", "On"], ["steer", "Steer"], ["log", "Log only"], ["off", "Off"], ["fired", "Has violations"]];
@@ -21,10 +21,19 @@ export function pageRiskFilters(rules) {
   }
   return RISK_LABELS.filter(([risk]) => counts.has(risk)).map(([risk, label]) => [`${RISK_FILTER}${risk}`, `${label} (${counts.get(risk)})`]);
 }
+/**
+ * The Filter select's choices for where a page's `rules` live, with how many live there: In the repo and On this
+ * computer. None unless the page has rules in both places (only Custom rules can): a choice that keeps every rule, or
+ * none, tells nothing.
+ */
+export function pageWhereFilters(rules) {
+  const repo = rules.filter(isRepoRule).length, computer = rules.length - repo;
+  return repo > 0 && computer > 0 ? [[WHERE_REPO, `${IN_REPO} (${repo})`], [WHERE_COMPUTER, `${ON_COMPUTER} (${computer})`]] : [];
+}
 /** The Sort select of a pack page: `ui.sort` values `sortPageRules` reads. */
 export const PAGE_SORTS = [["violations", "Most violations logged"], ["recent", "Most recent violations logged"], ["newest", "Newest first"], ["az", "A to Z"]];
 
-/** The rule list section a pack page shows: Created by you, or the pack's. */
+/** The rule list section a pack page shows: Custom rules, or the pack's. */
 export const pageKey = (view, packId) => (view === "created" ? "mine" : `pack:${packId}`);
 
 /** Every rule of a page's section (`pageKey`); `null` when the section is not here (the pack is not added). */

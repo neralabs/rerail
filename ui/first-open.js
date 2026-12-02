@@ -3,7 +3,7 @@
  * first-open state (which banner, which empty block), the tiles' figures and the Most violations logged ranking.
  * Nothing here reads `data` or `ui`; `views/overview.js` passes in what it needs.
  */
-import { violationOutcomes } from "./derive.js";
+import { CUSTOM_RULES, violationOutcomes } from "./derive.js";
 
 /**
  * @typedef {"no-repo" | "missing" | "not-set-up" | "stopped" | "no-packs" | "packs-no-session" | "mature"} FirstOpenState
@@ -95,11 +95,11 @@ export function topRules(rules, limit = TOP_RULES) {
 /**
  * The Rules on tile's line: where the rules come from.
  * @param {number} packCount  Rule packs added here with at least one rule.
- * @param {number} mineCount  Rules created by you added here.
+ * @param {number} mineCount  Custom rules here: the checkout's own and the ones kept on this computer.
  */
 export function rulesOnSource(packCount, mineCount) {
-  if (packCount > 0) return `in ${packCount} rule ${packCount === 1 ? "pack" : "packs"}${mineCount > 0 ? " and yours" : ""}`;
-  return mineCount > 0 ? "all created by you" : "no rules added yet";
+  if (packCount > 0) return `in ${packCount} rule ${packCount === 1 ? "pack" : "packs"}${mineCount > 0 ? ` and ${CUSTOM_RULES}` : ""}`;
+  return mineCount > 0 ? `all in ${CUSTOM_RULES}` : "no rules added yet";
 }
 
 /** Minutes an open session may stay silent and still read as in progress. */

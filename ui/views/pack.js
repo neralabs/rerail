@@ -1,23 +1,29 @@
 /**
- * One rule pack's page (`#pack/<packId>`) and Created by you (`#created`). The heading leads: the name with Remove
- * pack at its right (an outline button; it asks first, in the counts line), what the pack covers, then how many of its
+ * One rule pack's page (`#pack/<packId>`) and Custom rules (`#created`: the rules that come from no pack, the
+ * checkout's own and the ones kept on this computer). The heading leads: the name with Remove pack at its right (an
+ * outline button; it asks first, in the counts line), what the pack covers or what Custom rules holds, then how many of its
  * rules are on (or shown, under a search or filter) and its share of the violations logged. Then Search, Filter and
  * Sort with the whole-pack switch at the right end, on the On/off column, and the rule table. No primary button: the
  * switches are the page's action. A page with nothing to list keeps its own.
  */
 import { h, setAttr, setClass, setContent, setText, icon } from "../dom.js";
 import { fmt } from "../format.js";
-import { isWorktreePack } from "../derive.js";
-import { data, ui, packById, repoName, totalFires, rangeLabel, fires, filtering, isAttached, RISK_FILTER } from "../state.js";
+import { CUSTOM_RULES, isWorktreePack } from "../derive.js";
+import { data, ui, packById, repoName, totalFires, rangeLabel, fires, filtering, isAttached, isRepoRule, onCustomRules, RISK_FILTER, WHERE_FILTER } from "../state.js";
 import { writes } from "../shell.js";
-import { enforcementCounts, pageKey, pageRiskFilters, pageRules, packSwitch, runningOf, shownRules, switchTurnsOn } from "../pack-model.js";
+import { enforcementCounts, pageKey, pageRiskFilters, pageWhereFilters, pageRules, packSwitch, runningOf, shownRules, switchTurnsOn } from "../pack-model.js";
 import { CREATE_COMMAND, renderRuleTable } from "../render/rules.js";
 import { ruleControls, ruleControlActions, ruleControlInput, ruleControlChange } from "../render/rule-controls.js";
 import { removePackControl } from "../render/pack-panel.js";
 
 export const needs = ["rules", "packs", "activity"];
 
-const CREATED = "Created by you";
+/** The pack whose page this is: null on Custom rules, which no pack holds, and undefined for a pack Rerail does not know. */
+const pagePack = () => (onCustomRules() ? null : packById(ui.pack));
+/** The page's rules: Custom rules', or the pack's; `null` when the pack is not added here. */
+const pageAll = () => pageRules(pageKey(onCustomRules() ? "created" : ui.view, ui.pack));
+/** What Custom rules holds, under its name, as a pack's page says what the pack covers. */
+const customPitch = repo => `Rules made by you or others working in ${repo}, not from a pack. Some are files in its .rerail/rules folder, shared through Git once committed. Others are kept on this computer, for ${repo} only. Click a rule to see where it lives.`;
 
 let page = null;
 let notice = null;
@@ -36,11 +42,11 @@ function build() {
 /** The pack is not added here, not one Rerail knows, nothing is created yet, or the rules are still loading. */
 function renderNotice(root) {
   if (notice.parentNode !== root) root.replaceChildren(notice);
-  const created = ui.view === "created", pack = created ? null : packById(ui.pack), repo = repoName() || "this repo";
+  const created = onCustomRules(), pack = pagePack(), repo = repoName() || "this repo";
   const added = pack ? isAttached(pack) : false;
   setContent(notice, JSON.stringify([data.loaded, ui.view, ui.pack, pack?.name, added, ui.removeAsk, repo]), () => h("div.list", null, h("div.empty", null,
     !data.loaded ? h("h3", null, "Loading…")
-      : created ? [h("h3", null, "No rules of your own yet."),
+      : created ? [h("h3", null, "No custom rules yet."),
         h("p", null, "Write one with your coding agent: run ", h("span.mono", null, CREATE_COMMAND), " in a session and it lands here."),
         h("p.acts", null, h("button.btn.sm.solid", { "data-act": "nav", "data-i": "create" }, icon("plus"), "Create a rule"))]
       : pack === undefined ? [h("h3", null, "No rule pack by that name."), h("p", null, h("span.mono", null, ui.pack))]
@@ -50,7 +56,7 @@ function renderNotice(root) {
 }
 
 function renderHead(all, shown, pack) {
-  const name = pack?.name ?? CREATED, onN = runningOf(all);
+  const name = pack?.name ?? CUSTOM_RULES, onN = runningOf(all);
   setText(page.title, name);
   setText(page.count, filtering() && shown.length < all.length ? `${fmt(shown.length)} of ${fmt(all.length)} shown` : enforcementCounts(all));
   setClass(page.count, "mix", onN < all.length);
@@ -65,8 +71,9 @@ function renderHead(all, shown, pack) {
     ? h("button.btn.sm.danger.outline", { "data-act": "removepack", "data-i": pack.id }, "Remove pack")
     : null));
   setContent(page.ask, JSON.stringify([pack?.id, asking, repoName()]), () => (asking ? removePackControl(pack) : null));
-  setAttr(page.pitch, "hidden", !pack);
-  setText(page.pitch, pack?.covers ?? "");
+  const pitch = pack ? pack.covers ?? "" : customPitch(repoName() || "this repo");
+  setAttr(page.pitch, "hidden", pitch === "");
+  setText(page.pitch, pitch);
 }
 
 /** The whole-pack switch, labelled All: on while every rule is on, halfway while some are, with how many beside it. */
@@ -81,47 +88,54 @@ function renderPackAll(all, name) {
 }
 
 /**
- * The page's risk choices for the Filter (`pageRiskFilters`). A risk chosen on another pack's page that no rule here
- * has is let go first, so this page lists its rules.
+ * The page's risk and where-it-lives choices for the Filter (`pageRiskFilters`, `pageWhereFilters`). A choice made
+ * on another page that this one does not offer (a risk no rule here has, where a rule lives on a pack's page) is let
+ * go first, so this page lists its rules.
  */
-function keptRiskFilters(all) {
-  const riskFilters = pageRiskFilters(all);
-  if (ui.filter.startsWith(RISK_FILTER) && !riskFilters.some(([v]) => v === ui.filter)) ui.filter = "all";
-  return riskFilters;
+function keptFilters(all) {
+  const riskFilters = pageRiskFilters(all), whereFilters = pageWhereFilters(all);
+  const offers = choices => choices.some(([v]) => v === ui.filter);
+  if (ui.filter.startsWith(RISK_FILTER) && !offers(riskFilters)) ui.filter = "all";
+  if (ui.filter.startsWith(WHERE_FILTER) && !offers(whereFilters)) ui.filter = "all";
+  return { riskFilters, whereFilters };
 }
 
 /** The search, Filter and Sort over the table, with the whole-pack switch at the end of their row. */
-function renderControls(all, pack, riskFilters) {
-  const controls = ruleControls(riskFilters);
+function renderControls(all, pack, riskFilters, whereFilters) {
+  const controls = ruleControls(riskFilters, whereFilters);
   if (controls.root.parentNode !== page.controls) page.controls.replaceChildren(controls.root);
   if (page.packAll.parentNode !== controls.slot) controls.slot.replaceChildren(page.packAll);
-  renderPackAll(all, pack?.name ?? CREATED);
+  renderPackAll(all, pack?.name ?? "custom");
 }
 
 export function render(root) {
   if (page === null) build();
-  const all = pageRules(pageKey(ui.view, ui.pack));
+  const all = pageAll();
   if (all === null || all.length === 0) { renderNotice(root); return; }
   if (page.root.parentNode !== root) root.replaceChildren(page.root);
-  const riskFilters = keptRiskFilters(all);
-  const pack = ui.view === "created" ? null : packById(ui.pack), shown = shownRules(all);
+  const { riskFilters, whereFilters } = keptFilters(all);
+  const pack = pagePack(), shown = shownRules(all);
   renderHead(all, shown, pack);
-  renderControls(all, pack, riskFilters);
+  renderControls(all, pack, riskFilters, whereFilters);
   renderRuleTable(page.table, shown);
 }
 
 /** The whole-pack switch: a mixed or all-off page turns every rule on, an all-on page turns them all off. */
 function togglePage() {
-  const all = pageRules(pageKey(ui.view, ui.pack));
+  const all = pageAll();
   if (all === null || all.length === 0) return;
-  const turnOn = switchTurnsOn(packSwitch(all).state), pack = ui.view === "created" ? null : packById(ui.pack);
+  const turnOn = switchTurnsOn(packSwitch(all).state), pack = pagePack();
   const state = turnOn ? "on" : "off", one = all.length === 1;
   const label = pack ? (one ? `The ${pack.name} rule is ${state}.` : `All ${fmt(all.length)} ${pack.name} rules are ${state}.`)
-    : (one ? `Your rule is ${state}.` : `All ${fmt(all.length)} of your rules are ${state}.`);
-  const failure = `Couldn’t turn ${pack ? `${pack.name} rules` : "your rules"} ${state}`;
-  // A pack's rules follow one setting for the pack; rules created by you have no pack, so each gets its own.
-  if (pack) writes.setPackEnabled(pack.id, turnOn, label, failure);
-  else writes.setEnabled(all.map(r => r.rule.id), turnOn, label, failure);
+    : (one ? `The custom rule is ${state}.` : `All ${fmt(all.length)} custom rules are ${state}.`);
+  const failure = `Couldn’t turn ${pack ? `${pack.name} rules` : "the custom rules"} ${state}`;
+  // A pack's rules follow one setting for the pack.
+  if (pack) { writes.setPackEnabled(pack.id, turnOn, label, failure); return; }
+  // Custom rules holds two kinds. The checkout's own rules follow one setting too, which belongs to this worktree; the
+  // rules kept on this computer have no pack, so each gets its own. The two writes go in order and say the same.
+  const own = all.filter(isRepoRule), kept = all.filter(r => !isRepoRule(r));
+  if (own.length > 0) writes.setPackEnabled(own[0].source.id, turnOn, label, failure);
+  if (kept.length > 0) writes.setEnabled(kept.map(r => r.rule.id), turnOn, label, failure);
 }
 
 export const actions = { ...ruleControlActions, ptoggle: togglePage };

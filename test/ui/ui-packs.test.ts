@@ -240,7 +240,7 @@ describe("a pack page's rules", () => {
     data.activity = { "ts:a": { measured: true, distinctViolations: 2, lastSeenAt: 10 }, "ts:c": { measured: true, distinctViolations: 5, lastSeenAt: 5 } };
   });
 
-  it("lists the pack's rules only, Created by you's own, and nothing for a pack not added", () => {
+  it("lists the pack's rules only, Custom rules' own, and nothing for a pack not added", () => {
     expect(pageRules("pack:typescript")!.map(r => r.rule.id).sort()).toEqual(["ts:a", "ts:b", "ts:c"]);
     expect(pageRules("mine")!.map(r => r.rule.id)).toEqual(["mine:x"]);
     expect(pageRules("pack:python")).toBeNull();

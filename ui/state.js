@@ -3,7 +3,7 @@
  * `sheet.js`, the frame and each view's own actions) write `ui` and optimistic `data`, and `poll.js` writes fetches.
  * Rules are keyed by id so a poll can patch the row that changed and nothing else.
  */
-import { isFromPack, isLog, isRunning, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText } from "./derive.js";
+import { CUSTOM_RULES, isFromPack, isLog, isRunning, isWorktreePack, packOriginName, riskLabel, ruleTitle, rulePrefix, scopeText } from "./derive.js";
 import { startOfDay } from "./format.js";
 
 /**
@@ -248,6 +248,15 @@ export const packRuleOf = id => packs().rules.get(id);
 export const packOfRule = stored => packRuleOf(stored.rule.id)?.pack;
 /** The added pack a rule is present through; `undefined` for a rule added on its own. */
 export const attachedPackOf = stored => (stored.source?.kind === "pack" ? packById(stored.source.id) : undefined);
+/** Whether a rule is one of the checkout's own (`.rerail/rules`): in the repo, where everyone who has the file gets it. */
+export const isRepoRule = stored => {
+  const pack = attachedPackOf(stored);
+  return pack !== undefined && isWorktreePack(pack);
+};
+/** Whether Custom rules lists a rule: it comes from no installed pack, so it is the checkout's own or kept on this computer. */
+export const isCustomRule = stored => !isFromPack(stored) || isRepoRule(stored);
+/** Whether the page shown is Custom rules: `#created`, and the address the checkout's own rules had as a pack's page. */
+export const onCustomRules = () => ui.view === "created" || (ui.view === "pack" && isWorktreePack(packById(ui.pack) ?? {}));
 /** A pack is added here when the repository has an attachment for it, at any folder. */
 export const isAttached = pack => data.attachedPacks.has(pack.id);
 export const packGroups = pack => [...new Set(pack.rules.map(r => r.group))];
@@ -287,24 +296,29 @@ const FILTER_KEEPS = {
 };
 /** A Filter choice for one risk (`pageRiskFilters`): `risk:<risk>` keeps the rules its pack gives that risk. */
 export const RISK_FILTER = "risk:";
+/** The Filter's choices for where a custom rule lives (`pageWhereFilters`): the checkout's own rules, or the ones on this computer. */
+export const WHERE_FILTER = "where:";
+export const WHERE_REPO = `${WHERE_FILTER}repo`;
+export const WHERE_COMPUTER = `${WHERE_FILTER}computer`;
 
 export function matches(stored) {
   const kept = ui.filter.startsWith(RISK_FILTER)
     ? dimensionsOf(stored)?.risk === ui.filter.slice(RISK_FILTER.length)
+    : ui.filter.startsWith(WHERE_FILTER) ? (ui.filter === WHERE_REPO) === isRepoRule(stored)
     : FILTER_KEEPS[ui.filter]?.(stored) ?? true;
   return kept && (!ui.query || searchText(stored).includes(ui.query));
 }
 export const filtering = () => ui.filter !== "all" || ui.query !== "";
 
 /**
- * The rule list's sections, in order: Created rules, one per rule pack added here, then every other
- * rule from a pack (added on its own, not through it). Each section holds its groups; a group holds
- * every rule (`all`).
+ * The rule list's sections, in order: Custom rules (the checkout's own and the ones kept on this computer), one per
+ * rule pack added here, then every other rule from a pack (added on its own, not through it). Each section holds its
+ * groups; a group holds every rule (`all`).
  */
 export function ruleSections() {
   const mine = [], byPack = new Map(), other = new Map();
   for (const r of data.rules.values()) {
-    if (!isFromPack(r)) { mine.push(r); continue; }
+    if (isCustomRule(r)) { mine.push(r); continue; }
     const pack = attachedPackOf(r);
     if (pack === undefined) {
       const known = packOfRule(r);
@@ -320,7 +334,7 @@ export function ruleSections() {
     groups.get(group).push(r);
   }
   const group = (name, all) => ({ name, all });
-  const sections = [{ key: "mine", kind: "mine", groups: [group("Created by you", mine)] }];
+  const sections = [{ key: "mine", kind: "mine", groups: [group(CUSTOM_RULES, mine)] }];
   for (const pack of data.packs) {
     const groups = byPack.get(pack.id);
     if (groups === undefined) continue;

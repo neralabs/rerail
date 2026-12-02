@@ -5,7 +5,7 @@
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
 import { ago, andList, clock, fmt, plural, shortSessionId, whenLabel, HOST_NAME } from "../format.js";
-import { isFromPack, isLog, isRunning, worktreeLeftOut } from "../derive.js";
+import { isLog, isRunning, worktreeLeftOut } from "../derive.js";
 import { data, ui, ALL_TIME, activityAllOf, fires, isSetUp, packById, rangeLabel, repoName, rulesArray, ruleSections, stateHere, titleOf } from "../state.js";
 import { availableRelease, promotedNote } from "../settings-model.js";
 import { ensureTitle } from "../poll.js";
@@ -23,11 +23,11 @@ const RECENT_SESSIONS = 5;
 
 /* ---------- what the page knows ---------- */
 
-/** Rule packs added here with a rule, and rules created by you: the Rules on tile's line and its link. */
+/** Rule packs added here with a rule, and the custom rules: the Rules on tile's line and its link. */
 function ruleSources() {
   const sections = ruleSections();
   const packs = sections.filter(s => s.kind === "pack");
-  const mine = rulesArray().filter(r => !isFromPack(r)).length;
+  const mine = sections.find(s => s.kind === "mine").groups[0].all.length;
   return { packs, mine };
 }
 
@@ -159,7 +159,7 @@ function setTile(el, hash, big, of, line) {
   setText(el.querySelector(".s"), line);
 }
 
-/** Rules on opens the sidebar's first rule source: Created by you, else the first pack, else the catalog. */
+/** Rules on opens the sidebar's first rule source: Custom rules, else the first pack, else the catalog. */
 function rulesOnHash({ packs, mine }) {
   if (mine > 0) return "created";
   const first = [...packs].sort((a, b) => a.pack.name.localeCompare(b.pack.name, undefined, { sensitivity: "base" }))[0];
