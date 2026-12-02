@@ -51,12 +51,14 @@ pub struct Features {
     pub unions: bool,
     /// Negated atoms (R7).
     pub neg: bool,
+    /// Bodies that read lower heads (R6): a rule of output `h` may read outputs before it.
+    pub strata: bool,
 }
 
 impl Features {
-    /// The features of every rung up to `rung` (R6, strata, has none in one wave yet).
+    /// The features of every rung up to `rung`.
     pub fn of(rung: u32) -> Features {
-        Features { atoms: match rung { 0 | 1 => 1, 2 | 3 => 2, _ => 4 }, self_join: rung >= 4, filters: rung >= 3, unions: rung >= 5, neg: rung >= 7 }
+        Features { atoms: match rung { 0 | 1 => 1, 2 | 3 => 2, _ => 4 }, self_join: rung >= 4, filters: rung >= 3, unions: rung >= 5, neg: rung >= 7, strata: rung >= 6 }
     }
 }
 
@@ -79,13 +81,15 @@ fn rule(rng: &mut Rng, f: Features, head: usize) -> Rule {
     let mut body = Vec::new();
     let atoms = 1 + rng.below(f.atoms);
     let mut used = BTreeSet::new();
+    // The relations a body reads: the inputs, and with strata the outputs before its head's.
+    let rels: Vec<(&str, usize)> = INPUTS.iter().copied().chain(OUTPUTS[..if f.strata { head } else { 0 }].iter().copied()).collect();
     for i in 0..atoms {
-        let choices: Vec<usize> = (0..INPUTS.len()).filter(|r| f.self_join || !used.contains(r)).collect();
+        let choices: Vec<usize> = (0..rels.len()).filter(|r| f.self_join || !used.contains(r)).collect();
         let r = choices[rng.below(choices.len())];
         used.insert(r);
         let mut args = Vec::new();
         let mut here: Vec<String> = Vec::new();
-        for _ in 0..INPUTS[r].1 {
+        for _ in 0..rels[r].1 {
             let t = if i > 0 && !bound.is_empty() && rng.odds(50) {
                 Term::Var(bound[rng.below(bound.len())].clone())
             } else if !here.is_empty() && rng.odds(10) {
@@ -103,7 +107,7 @@ fn rule(rng: &mut Rng, f: Features, head: usize) -> Rule {
             args.push(t);
         }
         bound.extend(here);
-        body.push(Lit::Atom { rel: INPUTS[r].0.into(), args, neg: false });
+        body.push(Lit::Atom { rel: rels[r].0.into(), args, neg: false });
     }
     let pick = |rng: &mut Rng, bound: &[String]| -> Term {
         if !bound.is_empty() && rng.odds(80) { Term::Var(bound[rng.below(bound.len())].clone()) } else { Term::Num(rng.value()) }
@@ -126,9 +130,9 @@ fn rule(rng: &mut Rng, f: Features, head: usize) -> Rule {
     }
     if f.neg {
         for _ in 0..rng.below(3) {
-            let r = rng.below(INPUTS.len());
-            let args = (0..INPUTS[r].1).map(|_| if rng.odds(25) { Term::Wild } else { pick(rng, &bound) }).collect();
-            body.push(Lit::Atom { rel: INPUTS[r].0.into(), args, neg: true });
+            let r = rng.below(rels.len());
+            let args = (0..rels[r].1).map(|_| if rng.odds(25) { Term::Wild } else { pick(rng, &bound) }).collect();
+            body.push(Lit::Atom { rel: rels[r].0.into(), args, neg: true });
         }
     }
     let args = (0..OUTPUTS[head].1).map(|_| pick(rng, &bound)).collect();

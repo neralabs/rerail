@@ -418,6 +418,7 @@
 #define OUTS 8u
 #define RL_N_AT 320u
 #define RL_SHAPES_AT 324u
+#define RL_STRATUM_AT 328u
 #define RL_AT 384u
 #define RL_WORDS 8u
 #define RL_SYM 0u

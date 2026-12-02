@@ -284,7 +284,7 @@ pub struct Bind {
 
 /// The relations block binding `rels`, with the shapes of the outputs (`shapes[k]` output `k`'s; the rest of the last
 /// group a facts block of none's, never written), each head named by it.
-pub fn rels_block(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW]) -> Result<BlockId, String> {
+pub fn rels_block(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW], stratum: Option<u32>) -> Result<BlockId, String> {
     let groups = shapes.len().div_ceil(OUTS).max(1);
     let id = dir.make(kind::CONTROL, twin::rels_bytes(rels.len(), OUTS * groups) - BODY_AT);
     let none = |h: Option<BlockId>| h.map_or(rerail_delta_twins::chains::NONE32, |b| b.0);
@@ -293,6 +293,7 @@ pub fn rels_block(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW]) -> Resu
         let mut w = rerail_blocks::region::pin_block(&b, "a wave's relations", true)?;
         let b = w.bytes_mut().expect("a write pin");
         set_word::<u32>(b, twin::RL_N_AT, rels.len() as u32);
+        set_word::<u32>(b, twin::RL_STRATUM_AT, stratum.unwrap_or(rerail_delta_twins::chains::NONE32));
         let place = twin::shapes_place(rels.len());
         set_word::<u32>(b, twin::RL_SHAPES_AT, place as u32);
         for (e, r) in rels.iter().enumerate() {
@@ -333,7 +334,7 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
         return Err(format!("the single-file wave: {} chains' heads are no K-form relation", chains.answer.unported));
     }
     let shapes: Vec<ShapeW> = (0..RELATIONS.len()).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
-    let rels = rels_block(dir, &[], &shapes)?;
+    let rels = rels_block(dir, &[], &shapes, None)?;
     let s = Scratch::new(dir);
     let on = Blocks { chains: chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels, cands: s.cands, runs: runs.to_vec() };
     let ran = launches(&on, chains.answer.longest).into_iter().try_for_each(|l| ops.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE));
@@ -343,12 +344,13 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
 }
 
 /// The cross-file wave of the program whose chain block is `chains` over the relations `rels` binds (each output's
-/// shape in `shapes`, its runs in `runs`): a cold run (`cold`: its outputs' rows from ∅, each +1 once), or a delta
+/// shape in `shapes`, its runs in `runs`), its chains of stratum `stratum` alone (`None`: every chain): a cold run (`cold`: its outputs' rows from ∅, each +1 once), or a delta
 /// (each output's change from its before state). Its work is the operators' count of it (P1's counters: the rows its
 /// steps read, its probes, the rows it wrote). A refusal names why (the wave's `WHY`).
-pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bind], shapes: &[ShapeW], runs: &[BlockId], cold: bool) -> Result<crate::contract::Work, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bind], shapes: &[ShapeW], runs: &[BlockId], stratum: Option<u32>, cold: bool) -> Result<crate::contract::Work, String> {
     let lang = crate::intern::language(ops, dir)?;
-    let rels_id = rels_block(dir, rels, shapes)?;
+    let rels_id = rels_block(dir, rels, shapes, stratum)?;
     let docs = crate::k0::empty_docs(dir)?;
     let s = Scratch::new(dir);
     let cands = s.cands;
@@ -403,6 +405,8 @@ pub struct Cross<P> {
     pub outs: Vec<u32>,
     pub docs: Option<usize>,
     pub counts: Vec<Option<usize>>,
+    /// The stratum whose chains it runs (Δphase: a wave a stratum, in `k_order`); `None`, every chain.
+    pub stratum: Option<u32>,
     pub ports: core::marker::PhantomData<fn() -> P>,
 }
 
@@ -451,7 +455,7 @@ impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
         let (outs, shapes) = self.outputs(|k| out.kept(crate::contract::PortOut::new(k)))?;
         binds.extend(outs);
         let runs: Vec<BlockId> = (0..P::OUTS).map(|k| out.block(crate::contract::PortOut::new(k))).collect();
-        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, false)
+        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, self.stratum, false)
     }
 
     fn run(&self, cx: &mut crate::contract::Cx<'_>, ins: &crate::contract::At<'_, P>, out: &mut crate::contract::Out<P>) -> Result<(), String> {
@@ -459,7 +463,7 @@ impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
         let (outs, shapes) = self.outputs(|_| None)?;
         binds.extend(outs);
         let runs: Vec<BlockId> = (0..P::OUTS).map(|k| out.block(crate::contract::PortOut::new(k))).collect();
-        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, true).map(|_| ())
+        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, self.stratum, true).map(|_| ())
     }
 }
 

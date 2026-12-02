@@ -305,7 +305,7 @@ pub const PROGRAMS: [u64; 12] = [
     0x9f0b2f3c6f41ddec, // trace
     0x9f52891ef642906c, // house
     0x1d38f25832ebd4ad, // chains
-    0x7a04544eb5d499e3, // wave
+    0x622b3344d818ac3b, // wave
     0xd934636f8bbbe1b1, // refs
     0x789ccb777571dcb3, // square
     0xa815dec1e4e9206f, // cube
@@ -517,7 +517,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("chains_finish_items", chains_chains_finish_items::chains_finish_items_w16 as Kernel),
             ("chains_finish", chains_chains_finish::chains_finish_w16 as Kernel),
         ],
-        0x7a04544eb5d499e3 => vec![
+        0x622b3344d818ac3b => vec![
             ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", wave_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("wave_seed_open_items", wave_wave_seed_open_items::wave_seed_open_items_w16 as Kernel),

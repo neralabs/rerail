@@ -192,8 +192,43 @@ fn r5_grid() {
     grid(5, 16);
 }
 
+/// R6's grid: heads read by later rules, the strata in order (Δphase).
+#[test]
+fn r6_grid() {
+    grid(6, 16);
+}
+
+/// R6: an edit that changes stratum 0 and cancels in stratum 1, so stratum 2 is cut off (no work); a counted head read
+/// by a set head.
+#[test]
+fn r6_a_change_that_cancels_cuts_the_next_stratum_off() {
+    let prog = parse(super::check::R6_PROGRAM).unwrap();
+    // e(1, 2) added beside e(1, 1): q changes, r does not, so s's stratum reads only identities.
+    let chain = vec![
+        vec![vec![(vec![1, 1], 1)], Vec::new(), Vec::new(), Vec::new()],
+        vec![vec![(vec![1, 2], 1)], Vec::new(), Vec::new(), Vec::new()],
+        vec![vec![(vec![1, 1], -1)], Vec::new(), Vec::new(), Vec::new()],
+    ];
+    let (mut bench, atoms) = bench();
+    let steps = super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+    // Strata: q (0); r and p (1); s (2). Step 1 (e(1, 2) added) changes q, not r: s's stratum does no work (its
+    // launches find r's change empty on the device: the host reads no word to skip them, AD-004).
+    let rows = |w: &crate::contract::Work| w.rows_read + w.probes + w.rows_written;
+    assert_eq!(steps.len(), 3);
+    assert!(rows(&steps[1][0].0) > 0 && rows(&steps[1][1].0) > 0, "q's and r's strata work");
+    assert_eq!(rows(&steps[1][2].0), 0, "s's stratum is cut off: {:?}", steps[1][2].0);
+    assert!(rows(&steps[2][2].0) > 0, "e(1, 1) gone: r loses (1, 1), so s's stratum works");
+}
+
+/// R6's program over random chains, every checker.
+#[test]
+fn r6_three_strata_keep_every_invariant() {
+    r0_over(super::check::R6_PROGRAM);
+}
+
 /// R7's grid: negations.
 #[test]
 fn r7_grid() {
     grid(7, 16);
 }
+

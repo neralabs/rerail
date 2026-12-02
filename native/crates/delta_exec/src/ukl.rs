@@ -909,7 +909,7 @@ fn wave_launch(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &str
     let s = crate::wave::Scratch::new(dir);
     let runs = (0..8).map(|k| Trace::new(&crate::kform::shape(k)).expect("a K-form trace").open(dir, 4096)).collect();
     let shapes: Vec<_> = (0..8).map(|k| crate::kform::shape(k).encode().expect("a K-form shape")).collect();
-    let rels = crate::wave::rels_block(dir, &[], &shapes).expect("the relations block");
+    let rels = crate::wave::rels_block(dir, &[], &shapes, None).expect("the relations block");
     let on = crate::wave::Blocks { chains: ch.block, docs: d.first, lang: read.lang, frames: s.frames, ends: s.ends, set: s.set, rels, cands: s.cands, runs };
     let kernel = |s: &Signature| [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(x, _)| core::ptr::eq(*x, s)).map(|(_, k)| k);
     for l in crate::wave::launches(&on, ch.answer.longest) {
@@ -943,7 +943,7 @@ fn cross_launch(dir: &mut Directory, sig: &'static Signature, x: Cross) -> Case 
     use rerail_delta_twins::wave as wt;
     let cpu = Runner::new().expect("the CPU's runner");
     let lang = crate::intern::language(&cpu, dir).expect("the language's table");
-    let rels = crate::wave::rels_block(dir, &x.binds, &x.shapes).expect("the relations block");
+    let rels = crate::wave::rels_block(dir, &x.binds, &x.shapes, None).expect("the relations block");
     let docs = crate::k0::empty_docs(dir).expect("an empty docs block");
     let s = crate::wave::Scratch::new(dir);
     let cands = s.cands;
@@ -2025,6 +2025,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("OUTS", wave_twin::OUTS),
         ("RL_N_AT", wave_twin::RL_N_AT),
         ("RL_SHAPES_AT", wave_twin::RL_SHAPES_AT),
+        ("RL_STRATUM_AT", wave_twin::RL_STRATUM_AT),
         ("RL_AT", wave_twin::RL_AT),
         ("RL_WORDS", wave_twin::RL_WORDS),
         ("RL_SYM", wave_twin::RL_SYM),

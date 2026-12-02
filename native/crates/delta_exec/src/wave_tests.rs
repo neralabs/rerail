@@ -144,7 +144,7 @@ fn two_rules_op(fx: &mut Fx) -> Cross<TwoRules> {
     let ch = lowered(fx, &[("two.rerail", TWO_RULES)]);
     assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "every rule cross-file");
     let outs = vec![fx.s("two") as u32, fx.s("tagged") as u32, fx.s("link") as u32, fx.s("starts") as u32, COUNTS, COUNTS];
-    Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![Some(4), Some(5)], ports: core::marker::PhantomData }
+    Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![Some(4), Some(5)], stratum: None, ports: core::marker::PhantomData }
 }
 
 /// Each row's derivations among `derived` (a row once a derivation): the rows, and their counts as `(row, count)`.
@@ -271,7 +271,7 @@ fn negations_whose_matches_come_and_go_keep_the_laws() {
     let ch = lowered(&mut fx, &[("neg.rerail", NEG_RULES)]);
     assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "both rules cross-file");
     let outs = vec![fx.s("lone") as u32, fx.s("bare") as u32, COUNTS];
-    let op: Cross<NegRules> = Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![None, Some(2)], ports: core::marker::PhantomData };
+    let op: Cross<NegRules> = Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![None, Some(2)], stratum: None, ports: core::marker::PhantomData };
     let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
     for seed in 0..4 {
         let chain = fact_chain(seed, 2, 10);
@@ -391,7 +391,7 @@ fn k_order_over_boot_and_doc_keeps_the_laws() {
         vec![vec![(boot(0, 0), -1), (boot(2, 2), -1), (boot(2, 3), 1)], vec![(doc(2), -1), (edit(2), 1), (doc(0), 1)]],
         vec![vec![(boot(1, 5), -1)], vec![(edit(1), -1)]],
     ];
-    let op: Cross<Order> = Cross { ins: vec![fx.s("boot") as u32, fx.s("doc") as u32], outs: vec![fx.s("k_order") as u32, COUNTS], docs: Some(1), counts: vec![Some(1)], chains: ch, ports: core::marker::PhantomData };
+    let op: Cross<Order> = Cross { ins: vec![fx.s("boot") as u32, fx.s("doc") as u32], outs: vec![fx.s("k_order") as u32, COUNTS], docs: Some(1), counts: vec![Some(1)], chains: ch, stratum: None, ports: core::marker::PhantomData };
     let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
     for drop_at in [1, 4] {
         let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[boot_shape(), crate::l1::tape_shape()], &chain).unwrap();

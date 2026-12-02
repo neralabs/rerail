@@ -196,10 +196,17 @@ UKL_INLINE bool wv_holds(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk 
     return a >= b;
 }
 
-// Tuple `i`'s step at the launch's position if kernel `k` owns it (NONE: not its; `head` owns no frame operator's).
-UKL_INLINE uint32_t wv_ours(CBlk ch, CBlk fin, uint32_t i, uint32_t p, uint32_t k) {
+// Whether chain `x` is of the run's stratum (`RL_STRATUM_AT`; every chain is when it names none).
+UKL_INLINE bool wv_of_stratum(CBlk ch, CBlk rels, uint32_t x) {
+    uint32_t s = U32(rels, RL_STRATUM_AT);
+    return s == NONE || U32(ch, wv_chain_at(ch, x) + 12u) == s;
+}
+
+// Tuple `i`'s step at the launch's position if kernel `k` owns it (NONE: not its; `head` owns no frame operator's; a
+// chain of a stratum other than the run's, nobody's).
+UKL_INLINE uint32_t wv_ours(CBlk ch, CBlk rels, CBlk fin, uint32_t i, uint32_t p, uint32_t k) {
     uint32_t s = wv_step(ch, FT(fin, i, T_CHAIN), p);
-    if (k == CH_OP_HEAD || wv_owner(ch, s) != k) return NONE;
+    if (k == CH_OP_HEAD || wv_owner(ch, s) != k || !wv_of_stratum(ch, rels, FT(fin, i, T_CHAIN))) return NONE;
     return s;
 }
 
@@ -615,7 +622,7 @@ UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return
         DELTA_ITEM(i);                                                                                                \
         CBlk ch = SLOT(F_CHAIN);                                                                                      \
         Blk fin = SLOT(F_IN);                                                                                         \
-        uint32_t s = wv_ours(ch, fin, i, PARAMS(WaveP).p, K);                                                         \
+        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, PARAMS(WaveP).p, K);                                           \
         if (s == NONE) return;                                                                                        \
         uint32_t n = wv_outputs(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), fin, i, s, K, 0, 0u);  \
         FT(fin, i, T_TAG) = (K) << TAG_SHIFT | n;                                                                     \
@@ -665,7 +672,7 @@ UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return
         CBlk fin = SLOT(F_IN);                                                                                        \
         uint32_t g = FT(fin, i, T_TAG), at = PARAMS(WaveP).p;                                                         \
         if (g >> TAG_SHIFT != (K)) return;                                                                            \
-        uint32_t s = wv_ours(ch, fin, i, at, K);                                                                       \
+        uint32_t s = wv_ours(ch, SLOT(F_RELS), fin, i, at, K);                                                         \
         if (s == NONE) return;                                                                                        \
         Blk dest = wv_ends_here(ch, fin, i, at) ? SLOT(F_ENDS) : SLOT(F_OUT);                                          \
         wv_outputs(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), fin, i, s, K, dest, g & TAG_MASK);  \

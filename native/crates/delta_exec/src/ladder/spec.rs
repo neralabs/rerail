@@ -337,6 +337,12 @@ impl Program {
     }
 }
 
+/// Whether some rule of `prog` reads a relation a rule derives (strata, or recursion).
+pub fn reads_heads(prog: &Program) -> bool {
+    let heads = prog.heads();
+    prog.rules.iter().flat_map(|r| &r.body).any(|l| matches!(l, Lit::Atom { rel, .. } if heads.contains(rel)))
+}
+
 /// Every derivation of rule `r` over `db`: a row a positive atom, in the body's order, its variables agreeing, its
 /// negations and comparisons holding.
 pub fn derivations(r: &Rule, db: &Db) -> Vec<Derivation> {

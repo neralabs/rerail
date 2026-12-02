@@ -1121,6 +1121,31 @@ pub struct Piped {
 /// only, no launch, its output where it was. The first breach is returned.
 #[allow(clippy::too_many_arguments)]
 pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], stages: &mut [Box<dyn Stage + '_>], wires: &[Vec<Wire>], gwires: &[Vec<usize>]) -> Result<Piped, Broken> {
+    pipeline_laws_with(bench, ins, heads, globals, stages, wires, gwires, &mut |_, _, _| Ok(()))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A stage's step at a state: its work, its launches, and in the validation mode its phases' ledger (`take_work`).
+pub type StageStep = (Work, u64, Vec<crate::dir::PhaseWork>);
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A pipeline's check at each state (`pipeline_laws_with`): the state, each stage's composed outputs, each stage's step.
+pub type StateCheck<'c> = dyn FnMut(usize, &[Vec<BTreeSet<Vec<i64>>>], &[StageStep]) -> Result<(), Broken> + 'c;
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// `pipeline_laws`, and at each state `check` given the state, each stage's composed outputs (the cold reference) and
+/// each stage's step: a caller's own laws over them (the delta join ladder's oracle, its work over a doubled state).
+#[allow(clippy::too_many_arguments)]
+pub fn pipeline_laws_with(
+    bench: &mut Bench,
+    ins: &[Trace],
+    heads: &[Vec<Option<BlockId>>],
+    globals: &[Vec<Global>],
+    stages: &mut [Box<dyn Stage + '_>],
+    wires: &[Vec<Wire>],
+    gwires: &[Vec<usize>],
+    check: &mut StateCheck<'_>,
+) -> Result<Piped, Broken> {
     let fail = |law, step, what: String| Broken { law, step, what };
     let ports: Vec<Ports> = stages.iter().map(|s| s.ports()).collect::<Result<_, _>>().map_err(|e| fail("setup", 0, e))?;
     if gwires.len() != stages.len() || globals.len() != heads.len() {
@@ -1179,6 +1204,7 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
         // The threaded pipeline: each stage stepped over its sources' change, its sources' befores held (`Trace::hold`:
         // no fold reaches below them) until every stage has read them.
         let befores: Vec<Vec<Option<BlockId>>> = stages.iter().map(|s| s.instance().heads()).collect();
+        let mut steps: Vec<StageStep> = Vec::new();
         for (st, b) in stages.iter_mut().zip(&befores) {
             st.instance_mut().outs.iter_mut().zip(b).for_each(|(t, b)| t.hold(*b));
         }
@@ -1195,7 +1221,9 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
             let gs: Vec<GlobalIn> = gwires[s].iter().map(|&i| GlobalIn { block: globals[k][i].block, before: (k > 0).then(|| globals[k - 1][i].count), after: globals[k][i].count }).collect();
             let identity = k > 0 && src.iter().all(|p| p.1 == p.2) && gs.iter().all(GlobalIn::is_identity);
             let launched = cx.ops.launches();
+            cx.dir.take_work();
             let work = st.step(&mut cx, &src, &gs).map_err(|e| fail("L6", k, format!("stage {s}: {e}")))?;
+            steps.push((work.clone(), cx.ops.launches() - launched, cx.dir.take_work()));
             if identity {
                 seen.cutoffs += 1;
                 if !work.is_checks_only() || cx.ops.launches() != launched {
@@ -1210,6 +1238,7 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
                 return Err(fail("L6", k, format!("stage {s}'s output is not the composed function's: {got:?}, want {:?}", composed[s])));
             }
         }
+        check(k, &composed, &steps)?;
         // The run's end: the befores let go, and the outputs read as chains folded as due, their readers done.
         for (st, b) in stages.iter_mut().zip(&befores) {
             st.instance_mut().outs.iter_mut().zip(b).for_each(|(t, b)| t.let_go(*b));

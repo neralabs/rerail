@@ -75,4 +75,4 @@ R5 5.00 (seven), R7 4.25 (eight). A case past the bound breaks C8. A rung that n
 
 - C13 (each recursive row's level and witness): the oracle answers it, and the checker over the engine's levels
   comes with Δfix (R8).
-- R6 (strata) needs programs of several waves. One cross-file wave is one stratum.
+- R6 (strata) needs programs of several waves: AD-011.

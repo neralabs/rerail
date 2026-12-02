@@ -135,6 +135,9 @@ pub const DOC_SYMS_COL: usize = 11;
 /// The shapes' table's place: each output's runs shape (a `ShapeW`), by its output, what `head` and `retract` begin
 /// its runs with (a `RUNS` row's `rel`).
 pub const RL_SHAPES_AT: usize = BODY_AT + 4;
+/// The run's stratum (a chain's, `k_order`'s): the run's frame operators own its chains' tuples alone, so the seed's
+/// tuples of any other stratum end at its first step (Δphase: a stratum a wave). `NONE32`: every chain's.
+pub const RL_STRATUM_AT: usize = BODY_AT + 8;
 pub const SHAPE_BYTES: usize = core::mem::size_of::<ShapeW>();
 
 /// The shapes' table's place in a relations block of `n` entries, and the block's bytes with `outs` shapes.
@@ -343,6 +346,12 @@ pub fn step_of(chb: &[u8], x: u32, p: u32) -> Option<Step> {
         s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(chb, s + 8) as usize);
     }
     Some(Step::at(chb, s))
+}
+
+/// Whether chain `x` is of the run's stratum (`RL_STRATUM_AT`; every chain is when it names none).
+pub fn of_stratum(chb: &[u8], rels: &[u8], x: u32) -> bool {
+    let s = word::<u32>(rels, RL_STRATUM_AT);
+    s == ch::NONE32 || word::<u32>(chb, ch::chain_at(chb, x as usize) + 12) == s
 }
 
 /// Whether step `st` ends its chain (a head, or a recheck's check).
@@ -888,7 +897,7 @@ pub const fn probes(k: u32) -> bool {
 fn outputs(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32, f: &mut dyn FnMut(&[u32], i32) -> bool) {
     let chb = env.chb;
     let Some(st) = step_of(chb, t[T_CHAIN], p) else { return };
-    if owner(&st) != k || k == K_HEAD {
+    if owner(&st) != k || k == K_HEAD || !of_stratum(chb, env.rels, t[T_CHAIN]) {
         return;
     }
     let cols = &t[T_COLS..T_COLS + word::<u32>(chb, ch::CH_WIDEST_AT) as usize];
@@ -994,7 +1003,7 @@ fn op_count<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let env = Env { chb, table, docs, rels };
     for i in tile.items() {
         let t = tuple(fin, i);
-        if step_of(chb, t[T_CHAIN], p).is_none_or(|st| owner(&st) != K || K == K_HEAD) {
+        if step_of(chb, t[T_CHAIN], p).is_none_or(|st| owner(&st) != K || K == K_HEAD) || !of_stratum(chb, rels, t[T_CHAIN]) {
             continue;
         }
         let mut n = 0u32;
