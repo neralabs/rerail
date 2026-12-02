@@ -180,6 +180,16 @@ impl Src<'_> {
         }
     }
 
+    /// Column `c`'s `k` values from row `from` where they lie as a slice (columns read in their order): nothing to
+    /// copy before a pass reads them. `None` for rows in another order or read through a reader.
+    #[inline]
+    fn lies(&self, c: usize, order: Option<&[u32]>, from: usize, k: usize) -> Option<&[i64]> {
+        match (self, order) {
+            (Src::Cols { raw, n }, None) => Some(&raw[c * n + from..c * n + from + k]),
+            _ => None,
+        }
+    }
+
     /// Column `c` at the rows `order` holds from `from` (all from `from` with none), into `out`.
     #[inline]
     fn read_in(&self, c: usize, order: Option<&[u32]>, from: usize, out: &mut [i64]) {
@@ -342,6 +352,11 @@ fn form_of(form: Form, x: i64, b: i64) -> i64 {
     }
 }
 
+std::thread_local! {
+    /// `plan_col`'s chunk buffers for a pass's piece (the column's values, column 0's, a form's), a thread's own.
+    static CHUNK_BUFS: std::cell::RefCell<[[i64; crate::col::CHUNK]; 3]> = const { std::cell::RefCell::new([[0; crate::col::CHUNK]; 3]) };
+}
+
 /// Column `c`'s form and encodings, the smallest of: whole; split at `ID_SPLIT`; and, where `rel` may be (`Rel`),
 /// each of those less column 0's. Only a column whose values span past `2^ID_SPLIT` is tried split or relative:
 /// below it its high part is constant. Every form's statistics come from one pass over the rows, each row's value
@@ -388,41 +403,57 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         let mut i = r.start;
         while i < r.end {
             let k = (r.end - i).min(xs.len());
-            src.read_in(c, order, i, &mut xs[..k]);
-            if rel_read {
-                src.read_in(0, order, i, &mut bs[..k]);
-            }
+            // The chunk where it lies when the columns are read in their order, else read into the buffers.
+            let x_now: &[i64] = match src.lies(c, order, i, k) {
+                Some(x) => x,
+                None => {
+                    src.read_in(c, order, i, &mut xs[..k]);
+                    &xs[..k]
+                }
+            };
+            let b_now: &[i64] = match (rel_read, src.lies(0, order, i, k)) {
+                (false, _) => &bs[..k],
+                (true, Some(b)) => b,
+                (true, None) => {
+                    src.read_in(0, order, i, &mut bs[..k]);
+                    &bs[..k]
+                }
+            };
             for j in fs.clone() {
                 if j == 0 {
-                    st[0].push_chunk(i, &xs[..k]);
+                    st[0].push_chunk(i, x_now);
                     continue;
                 }
                 // The form's values of the chunk made (a loop of one form, vectorized).
                 let f = FORMS[j];
-                for ((o, &x), &b) in fx[..k].iter_mut().zip(&xs[..k]).zip(&bs[..k]) {
+                for ((o, &x), &b) in fx[..k].iter_mut().zip(x_now).zip(b_now) {
                     *o = form_of(f, x, b);
                 }
                 st[j].push_chunk(i, &fx[..k]);
             }
             if rel_read {
                 // `x - b` overflows where x and b differ in sign and the difference's sign is not x's.
-                wraps |= xs[..k].iter().zip(&bs[..k]).fold(false, |w, (&x, &b)| w | ((x ^ b) & (x ^ x.wrapping_sub(b)) < 0));
+                wraps |= x_now.iter().zip(b_now).fold(false, |w, (&x, &b)| w | ((x ^ b) & (x ^ x.wrapping_sub(b)) < 0));
             }
             i += k;
         }
         (st, wraps)
     };
+    // The thread's chunk buffers (`CHUNK_BUFS`), set once a thread and reused by every piece: a piece's own were
+    // cleared each time, 6 KB a sample's piece of 256 values. A piece run while they are held on its thread (a pool
+    // job taken while a reader waited) has its own.
     let piece = |fs: std::ops::Range<usize>, r: std::ops::Range<usize>| {
-        const FEW: usize = 32;
-        if r.len() <= FEW {
-            let mut b = [[0i64; FEW]; 3];
-            let [xs, bs, fx] = &mut b;
-            piece_in(fs, r, xs, bs, fx)
-        } else {
-            let mut b = [[0i64; crate::col::CHUNK]; 3];
-            let [xs, bs, fx] = &mut b;
-            piece_in(fs, r, xs, bs, fx)
-        }
+        CHUNK_BUFS.with(|cell| match cell.try_borrow_mut() {
+            Ok(mut b) => {
+                let [xs, bs, fx] = &mut *b;
+                piece_in(fs, r, xs, bs, fx)
+            }
+            Err(_) => {
+                let mut b = [[0i64; crate::col::CHUNK]; 3];
+                let [xs, bs, fx] = &mut b;
+                piece_in(fs, r, xs, bs, fx)
+            }
+        })
     };
     let join = |(a, wa): ([Stats; 6], bool), (b, wb): ([Stats; 6], bool)| {
         let mut k = 0;
