@@ -55,12 +55,12 @@ unplanned path, `Arrives::none`, and `members`.
   or more was taken as in order with its ties unsorted. Measured: ties put in order 7,999,915 (6,553,213), every site
   35,931,007 (34,439,132), findings identical. A screened scan is planned from its range as it lies (its rows are
   chosen from it in order); no change measured.
-- **Rejected: a writer planned to sort its own run.** Pass 1 priced each relation's first order by the sorts of its
-  writers (each writer's rows, by their logarithm) and planned every writer whose order leads with none of it to
-  write its run sorted. Rows sorted in no planned run fell to 4,884,023, but the writers' planned sorts took
-  8,512,595, and every site rose to 40,453,202: a planned run's sort takes the whole run, where the settle merged the
-  stretches already in order. With the writers' sort off, the pricing alone gave 36,651,336 at every site and
-  9,374,022 sorted in no planned run. Neither is kept: a sort moved to a writer is not one less.
+- **A writer whose rows lead with none of its relation's first order writes them sorted** (the plan's item 2): pass 1
+  prices each relation's first order by its writers' sorts (each writer's rows as its plan estimates them, by their
+  logarithm) and plans every writer whose order leads with none of it to write its run sorted
+  (`JoinRule::write_sorted`), counted by relation. Measured: rows sorted in no planned run 4,884,023, the writers'
+  planned sorts 8,512,595, every site 40,453,202. A planned run is sorted whole, where the settle merged stretches
+  already in order: the next items (another driving scan, the producers' orders, hashed writes) take these down.
 
 ## Tests
 

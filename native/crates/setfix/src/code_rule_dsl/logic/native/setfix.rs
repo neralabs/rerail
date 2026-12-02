@@ -2409,7 +2409,10 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    unplanned_by: Vec<(&'static str, u64)>,
                    /// The planned runs in order on the first order's leading columns alone (`plan_run_led`): each its
                    /// start (a break) and how many columns lead. The settle puts each one's ties on them in order.
-                   led: Vec<(u32, usize)> }
+                   led: Vec<(u32, usize)>,
+                   /// Its writer's plan writes its rows sorted (`JoinRule::write_sorted`): where a planned run of its
+                   /// own ends, its rows after are a run it sorts, not rows in no planned run.
+                   sorting: bool }
 
 /// The slots of a wave's written rows by their values' hash, open addressing: each entry a row's hash's high 32 bits
 /// (its tag, which places it) and its slot plus one (0: free). Only a shortcut: a repeat it misses is dropped by
@@ -2898,12 +2901,29 @@ impl Fresh {
         }
         self.planning = true;
     }
-    /// The planned run ends: rows offered after it are in no order the plan knows.
+    /// The planned run ends: rows offered after it are in no order the plan knows, or, its writer's plan writing
+    /// them sorted (`plan_sorted`), a run it sorts.
     pub(super) fn plan_end(&mut self) {
+        if self.sorting {
+            self.plan_run_led(Some(0));
+            return;
+        }
         if self.planning && self.breaks.last() != Some(&(self.end as u32)) {
             self.breaks.push(self.end as u32);
         }
         self.planning = false;
+    }
+    /// A writer whose plan writes its rows sorted (`JoinRule::write_sorted`) starts (`on`) or ends: its rows a run
+    /// of their own, sorted whole by the settle (a run led by none of the first order's columns, `plan_run_led`),
+    /// counted as its plan's sort.
+    pub(super) fn plan_sorted(&mut self, on: bool) {
+        if on {
+            self.sorting = true;
+            self.plan_run_led(Some(0));
+        } else {
+            self.sorting = false;
+            self.plan_end();
+        }
     }
     fn offer_hashed(&mut self, row: &[i64], h: u64, rel: &Rel) {
         let k = rel.k;
@@ -3053,7 +3073,7 @@ impl Fresh {
             let mut known: Vec<(usize, usize)> = Vec::new();
             let mut start = 0;
             // The run each piece starts: led by some columns alone (`led`), its ties on them put in order here.
-            let (mut from, mut tied) = (settled as u32, 0usize);
+            let (mut from, mut tied, mut whole) = (settled as u32, 0usize, 0usize);
             let mut ties = |v: &mut [u32], from: u32| {
                 let Some(&(_, m)) = self.led.iter().find(|l| l.0 == from) else { return };
                 let mut i = 0;
@@ -3063,7 +3083,7 @@ impl Fresh {
                         j += 1;
                     }
                     if j - i > 1 {
-                        tied += j - i;
+                        if m == 0 { whole += j - i } else { tied += j - i }
                         runs::note_ordered((j - i) as u64);
                         v[i..j].sort_unstable_by(|&a, &b| cmp(a, b));
                     }
@@ -3092,6 +3112,10 @@ impl Fresh {
             }
             if order.len() - start >= IN_ORDER || ((planned || is_led) && order.len() > start) {
                 known.push((start, order.len()));
+            }
+            if whole > 0 {
+                crate::code_rule_dsl::prof::count("settle: a writer's run sorted, as its plan chose (AD-015)", whole);
+                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a writer's run sorted, as its plan chose, of {}", rel.table), whole);
             }
             if tied > 0 {
                 crate::code_rule_dsl::prof::count("settle: a led run's ties put in order (AD-013)", tied);
@@ -10789,6 +10813,10 @@ pub struct JoinRule {
     /// The rows the planner expects after each plan step, every row walked (`JoinSpec::est`); empty where it did not
     /// price the rule.
     pub est: Vector<f64>,
+    /// Its write's plan (the design "Planned Row Orders", step 4, pass 1, `plan_orders`): its rows arrive in no order
+    /// its head's first order leads with, so it writes them sorted into it, a run its own, priced and counted by
+    /// its relation (`Fresh::plan_sorted`).
+    pub write_sorted: std::sync::atomic::AtomicBool,
     /// Nonzero once a device has run it (`setfix::device`'s counts): its steps are then walked as the device's
     /// stages walk them (`in_stage`), not as the CPU's row programs fuse them.
     pub on_device: Count,
@@ -10830,6 +10858,7 @@ impl JoinRule {
             counts: (0..n).map(|_| Default::default()).collect(),
             forms: (0..n).map(|_| table::StepForm::default()).collect(),
             passed_over: Default::default(),
+            write_sorted: Default::default(),
             class_runs: Default::default(),
             class_work: Default::default(),
             step_ns: (0..=n).map(|_| Default::default()).collect(),
@@ -12291,7 +12320,15 @@ fn run_join_in_each(j: &JoinRule, head: usize, store: &Store, syms: &mut Interne
     // The join's thread CPU, the walk's or the class's (`SetfixCounts::join_ns`).
     let (c0, runs0) = (thread_cpu(), j.class_runs.get());
     why_unplanned(if each.is_some() { "walk: for each value" } else if paired.is_some() { "walk: a level's pairs" } else { "walk: no first scan of a range" });
+    // Its plan writes its rows sorted (pass 1, `plan_orders`): a run of their own, sorted as planned.
+    let sorted = collect.is_none() && head < fresh.len() && j.write_sorted.load(std::sync::atomic::Ordering::Relaxed);
+    if sorted {
+        fresh[head].plan_sorted(true);
+    }
     let out = run_join_in_each_framed(j, head, store, syms, fresh, preset, collect, paired, each, limited);
+    if sorted {
+        fresh[head].plan_sorted(false);
+    }
     why_unplanned("another writer");
     let by = usize::from(j.class_runs.get() != runs0);
     run_counts().join_ns[by].fetch_add(((thread_cpu() - c0) * 1e9) as u64, std::sync::atomic::Ordering::Relaxed);
@@ -12622,53 +12659,96 @@ pub(super) fn natural_arrives(j: &JoinRule, store: &Store, class: bool) -> Optio
 }
 
 /// Pass 1 of the design "Planned Row Orders", step 4: each relation of a component not yet holding rows stores them
-/// in the order its writers' rows arrive in (`natural_arrives`, on what every writer that derives one holds,
-/// `arrives::together`), its other columns after, in turn. The key sets its readers' probes asked of its first order
-/// (`want`) go to an order of their own where that order does not answer them. A writer reading its relation's delta
-/// carries the relation's order, so the plan is found again until it holds (three times at most). Where no writer
-/// derives an order the readers' choice stands, and its writers sort into it.
+/// in the order that costs its writers least to write in: each writer's rows arrive in an order (`natural_arrives`),
+/// and a writer whose order leads with none of the relation's first order sorts its rows into it (priced at its
+/// rows, as its plan estimates them, by their logarithm). The candidates are each writer's order and the one every
+/// writer holds (`arrives::together`), each completed by the relation's other columns in turn. The key sets its
+/// readers' probes asked of its first order (`want`) go to an order of their own where that order does not answer
+/// them. A writer reading its relation's delta carries the relation's order, so the plan is found again until it
+/// holds (three times at most). Then every writer of the component whose rows lead with none of its relation's first
+/// order is planned to write them sorted (`JoinRule::write_sorted`).
 fn plan_orders(store: &mut Store, probes: &[ProbeRule]) {
-    use crate::code_rule_dsl::logic::plan::arrives::together;
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, together};
+    let writers_of = |r: usize| probes.iter().filter(move |p| p.head == r).flat_map(|p| {
+        let body = match &p.body { Body::Join(j) => Some(&**j), _ => None };
+        body.into_iter().chain(p.whole.as_ref())
+    });
+    // A writer's rows as its plan estimates them (at least one).
+    let rows = |j: &JoinRule| j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
+    // What a writer of `rows` rows arriving in `arrives` costs to write in `cols`: nothing in it, its ties' sort
+    // where it leads with some of it, a sort where it leads with none.
+    let price = |arrives: Option<&Arrives>, rows: f64, cols: &[usize]| match arrives.and_then(|a| led_by(a, cols)) {
+        Some(None) => 0.0,
+        Some(Some(_)) => rows,
+        None => rows * rows.log2().max(1.0),
+    };
+    let complete = |order: &[usize], k: usize| -> Vector<usize> {
+        let mut cols: Vector<usize> = order.iter().copied().filter(|&c| c < k).collect();
+        for c in 0..k {
+            if !cols.contains(&c) {
+                cols.push(c);
+            }
+        }
+        cols
+    };
     for _ in 0..3 {
-        let mut planned: Vec<(usize, Vector<usize>)> = Vec::new();
+        let mut planned: Vec<(usize, Vector<usize>, f64)> = Vec::new();
         for (r, rel) in store.rels.iter().enumerate() {
             if rel.n > 0 || rel.lat.is_some() || rel.ordered || rel.k == 0 {
                 continue;
             }
-            let writers: Vec<_> = probes.iter().filter(|p| p.head == r).flat_map(|p| {
-                let body = match &p.body { Body::Join(j) => Some(&**j), _ => None };
-                body.into_iter().chain(p.whole.as_ref())
-            }).filter_map(|j| natural_arrives(j, store, j.class_runs.get() > 0)).collect();
-            if writers.is_empty() {
+            let writers: Vec<(Option<Arrives>, f64)> = writers_of(r).map(|j| (natural_arrives(j, store, j.class_runs.get() > 0), rows(j))).collect();
+            if writers.iter().all(|w| w.0.is_none()) {
                 continue;
             }
-            let all = together(&writers);
-            if all.cols.is_empty() {
-                continue;
-            }
-            let mut cols: Vector<usize> = all.cols.iter().copied().filter(|&c| c < rel.k).collect();
-            for c in 0..rel.k {
-                if !cols.contains(&c) {
-                    cols.push(c);
+            let mut candidates: Vec<Vector<usize>> = vec![rel.idx[0].cols.clone()];
+            let known: Vec<Arrives> = writers.iter().filter_map(|w| w.0.clone()).collect();
+            let all = together(&known);
+            for a in std::iter::once(&all).chain(known.iter()) {
+                if !a.cols.is_empty() {
+                    candidates.push(complete(&a.cols, rel.k));
                 }
             }
-            if cols[..] != rel.idx[0].cols[..] {
-                planned.push((r, cols));
+            let cost = |cols: &[usize]| writers.iter().map(|(a, n)| price(a.as_ref(), *n, cols)).sum::<f64>();
+            // The cheapest; of equal ones, the first (the readers' choice, then the order every writer holds).
+            let mut best = (cost(&candidates[0]), 0);
+            for (i, c) in candidates.iter().enumerate().skip(1) {
+                let x = cost(c);
+                if x < best.0 {
+                    best = (x, i);
+                }
+            }
+            if best.1 != 0 {
+                planned.push((r, candidates[best.1].clone(), best.0));
             }
         }
         if planned.is_empty() {
-            return;
+            break;
         }
-        for (r, cols) in planned {
+        for (r, cols, cost) in planned {
             let rel = &mut store.rels[r];
             let asked = std::mem::take(&mut rel.serves[0]);
             if crate::code_rule_dsl::logic::profile::on() {
-                crate::code_rule_dsl::logic::profile::decision("relations stored in their writers' order (Planned Row Orders, step 4, pass 1)", || format!("{}: {:?}, was {:?}", rel.table, &cols[..], &rel.idx[0].cols[..]));
+                crate::code_rule_dsl::logic::profile::decision("relations stored in their writers' order (Planned Row Orders, step 4, pass 1)", || format!("{}: {:?}, was {:?}, its writers' sorts priced {cost:.0}", rel.table, &cols[..], &rel.idx[0].cols[..]));
             }
             rel.idx[0] = runs::Index::led(cols);
             rel.order_planned = true;
             for set in asked {
                 rel.want(&set);
+            }
+        }
+    }
+    // Each writer whose rows lead with none of its relation's first order writes them sorted.
+    for (r, rel) in store.rels.iter().enumerate() {
+        if rel.k == 0 {
+            continue;
+        }
+        for j in writers_of(r) {
+            let a = natural_arrives(j, store, j.class_runs.get() > 0);
+            let sorted = a.as_ref().and_then(|a| led_by(a, &rel.idx[0].cols)).is_none();
+            j.write_sorted.store(sorted, std::sync::atomic::Ordering::Relaxed);
+            if sorted && crate::code_rule_dsl::logic::profile::on() {
+                crate::code_rule_dsl::logic::profile::decision("writers that write their rows sorted (Planned Row Orders, step 4, pass 1)", || format!("{}: {:.0} rows, its order {:?} :: {}", rel.table, rows(j), a.as_ref().map(|a| &a.cols), spec_line(j, store)));
             }
         }
     }

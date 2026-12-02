@@ -301,8 +301,9 @@ fn a_walks_rows_arrive_in_the_order_its_plan_derives() {
 /// A head whose plan's order covers its first order (AD-010) is settled with no row put in order: each walk's rows a
 /// planned run of its fresh rows, none compared with the last, the runs merged and their repeats dropped as
 /// neighbours. Two rules write it here, from two inputs in order, with rows in common. The same rules over the same
-/// rows in no order compare each row offered with the last, and put them in order at the settle. The head's rows are
-/// the inputs' set, in order, and recorded so. Both by the walk and by the rule's join class.
+/// rows in no order they carry are planned to write their rows sorted (AD-015, `JoinRule::write_sorted`): none is
+/// compared with the last, and the settle sorts each writer's run as its plan chose. The head's rows are the inputs'
+/// set, in order, and recorded so. Both by the walk and by the rule's join class.
 #[test]
 fn a_planned_heads_waves_are_settled_with_no_row_put_in_order() {
     for class in [false, true] { with_join_classes(class, || {
@@ -325,7 +326,7 @@ fn a_planned_heads_waves_are_settled_with_no_row_put_in_order() {
             if planned {
                 assert_eq!((ordered, compared), (0, 0), "{name} (class {class}): rows put in order, and compared with the last");
             } else {
-                assert!(ordered > 0 && compared > 0, "{name} (class {class}): its rows compared ({compared}) and put in order ({ordered})");
+                assert!(ordered > 0 && compared == 0, "{name} (class {class}): its rows compared ({compared}), and put in order by its plan's sort ({ordered})");
             }
             let rel = held(&db, name).expect("the head");
             let got = live(&rel);
