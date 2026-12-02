@@ -109,6 +109,83 @@ pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64],
     }
 }
 
+/// Sorts `keys` stably by their low `bits` bits alone, the bits above moving with them (a row packed a word, its
+/// sort column lowest: `packed::sorted_columns`): keys only, no ids. One counting pass where those bits' values are
+/// few beside the keys (`count_pairs`'s test; the counts on this thread's scratch), else a pass a digit, the bits
+/// shared evenly over passes as `radix_pairs` shares them. `tk` is room for as many keys. Returns whichever of the
+/// two holds the keys sorted (no copy home).
+pub fn radix_keys<'a>(keys: &'a mut [u64], bits: u32, tk: &'a mut [u64]) -> &'a mut [u64] {
+    let n = keys.len();
+    if n < 2 || bits == 0 {
+        return keys;
+    }
+    let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    if n <= INSERTION {
+        for i in 1..n {
+            let k = keys[i];
+            let mut j = i;
+            while j > 0 && keys[j - 1] & mask > k & mask {
+                keys[j] = keys[j - 1];
+                j -= 1;
+            }
+            keys[j] = k;
+        }
+        return keys;
+    }
+    let tk = &mut tk[..n];
+    if bits <= COUNT_BITS && (1usize << bits) <= 2 * n {
+        crate::scratch::with(|s| {
+            let at: &mut [u32] = s.take(1 << bits);
+            at.fill(0);
+            for &k in keys.iter() {
+                at[(k & mask) as usize] += 1;
+            }
+            let mut sum = 0u32;
+            for x in at.iter_mut() {
+                (*x, sum) = (sum, sum + *x);
+            }
+            for &k in keys.iter() {
+                let to = &mut at[(k & mask) as usize];
+                tk[*to as usize] = k;
+                *to += 1;
+            }
+        });
+        return tk;
+    }
+    let passes = bits.div_ceil(DIGIT) as usize;
+    let digit = bits.div_ceil(passes as u32);
+    let buckets = 1usize << digit;
+    let mut all = [const { core::mem::MaybeUninit::<u32>::uninit() }; BUCKETS * 64usize.div_ceil(DIGIT as usize)];
+    let used = &mut all[..passes * buckets];
+    used.fill(core::mem::MaybeUninit::new(0));
+    // SAFETY: every count of `used` was set just now.
+    let counts = unsafe { &mut *(core::ptr::from_mut(used) as *mut [u32]) };
+    let digit_of = |k: u64, p: usize| (((k & mask) >> (p as u32 * digit)) as usize) & (buckets - 1);
+    for &k in keys.iter() {
+        for p in 0..passes {
+            counts[p * buckets + digit_of(k, p)] += 1;
+        }
+    }
+    let (mut sk, mut dk) = (keys, tk);
+    for (p, c) in counts.chunks_exact_mut(buckets).enumerate() {
+        // A pass whose digit is the same for every key moves nothing.
+        if c.iter().any(|&x| x as usize == n) {
+            continue;
+        }
+        let mut at = 0u32;
+        for x in c.iter_mut() {
+            (*x, at) = (at, at + *x);
+        }
+        for &k in sk.iter() {
+            let b = digit_of(k, p);
+            dk[c[b] as usize] = k;
+            c[b] += 1;
+        }
+        std::mem::swap(&mut sk, &mut dk);
+    }
+    sk
+}
+
 /// Key bits a counting sort (`count_pairs`) takes at most: a table of 2^20 counts, 4 MB.
 const COUNT_BITS: u32 = 20;
 /// Keys a run in order holds at least, on average, for a counting sort (`count_pairs`).
@@ -226,6 +303,27 @@ fn split_par(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keys sorted by their low bits alone, the bits above moving with them (`radix_keys`): a few (insertion), dense
+    /// low values (one counting pass) and sparse ones (digits), each as a stable sort on the low bits orders them.
+    #[test]
+    fn keys_sort_on_their_low_bits_as_a_stable_sort_does() {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for (n, bits) in [(50usize, 9u32), (10_000, 12), (10_000, 22), (100_000, 17), (70_000, 33)] {
+            let mask = (1u64 << bits) - 1;
+            let keys: Vec<u64> = (0..n).map(|_| next() & !(mask & !(next() & mask))).collect();
+            let mut want = keys.clone();
+            want.sort_by_key(|k| k & mask);
+            let (mut got, mut tk) = (keys, vec![0u64; n]);
+            assert_eq!(radix_keys(&mut got, bits, &mut tk), &want[..], "{n} keys on {bits} bits");
+        }
+    }
 
     /// Many keys in ascending runs, values repeated across runs (sorted in one pass by the whole key,
     /// `count_pairs`), and the same keys shuffled (by digits): as a stable sort orders them.

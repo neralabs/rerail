@@ -1006,27 +1006,28 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
     // With a sort column: the rows sorted (unless in order), their columns laid out once in that order, and made
     // distinct within runs of one sort value (`sorted_columns`). Without one (no sort column, none in order): by a
     // table of every row's hash, read where they lie.
-    let (m, on, cols, whole) = match range {
+    let (m, on, cols, whole, worded) = match range {
         Some(_) => {
-            let (m, on, cols, whole) = sorted_columns(s, src, a, range, others, set, ids, par);
-            (m, on, Some(cols), whole)
+            let (m, on, cols, whole, worded) = sorted_columns(s, src, a, range, others, set, ids, par, levels);
+            (m, on, Some(cols), whole, worded)
         }
         None => {
             let (m, on) = distinct_src(s, src, a, range, others, ids, par);
-            (m, on, None, None)
+            (m, on, None, None, None)
         }
     };
     let t2 = ticks();
     let ids = &ids[..m];
-    let in_order = m == n && ids.iter().enumerate().all(|(i, &id)| id as usize == i);
+    // Rows sorted as words leave no order in `ids`: they moved (their sort column was not in order).
+    let in_order = worded.is_none() && m == n && ids.iter().enumerate().all(|(i, &id)| id as usize == i);
     let order = (!in_order).then_some(ids);
-    let lv = levels.map(|l| {
+    let lv = if let Some(lv) = worded { lv } else { levels.map(|l| {
         let out: &mut [i64] = s.take(m);
         for (p, o) in out.iter_mut().enumerate() {
             *o = l[order.map_or(p, |ids| ids[p] as usize)] as i64;
         }
         &*out
-    });
+    }) };
     let lead: Vec<u16> = on.map(|c| c as u16).into_iter().collect();
     // The laid out columns are read in their order (none); else the source through the order.
     let mut plan = match cols {
@@ -1049,8 +1050,10 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
 /// are distinct already, none dropped (checked where debug assertions are on). With them, where rows moved and
 /// none was dropped, each column's whole form's statistics (`Stats`, `plan_col`'s first pass), gathered a chunk at a
 /// time as the column is laid out, while the chunk is in cache: the plan then reads no column again for them.
+/// Where the rows (and their `levels`, a set's) fit a word each (`WORD_SORT_BITS`), they are sorted as words, and
+/// `ids` then hold no order: the last item returned is then the levels in the rows' order (`None`: `ids` hold it).
 #[allow(clippy::too_many_arguments)]
-fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option<(usize, i64, i64)>, others: bool, set: bool, ids: &mut [u32], par: bool) -> (usize, Option<usize>, &'s [i64], Option<Vec<crate::col::Stats>>) {
+fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option<(usize, i64, i64)>, others: bool, set: bool, ids: &mut [u32], par: bool, levels: Option<&[u32]>) -> Sorted<'s> {
     let n = ids.len();
     let (c, lo, hi) = want.expect("a sort column");
     let varies = |c: usize| n > 0 && src.get(0, c) != src.get(n - 1, c);
@@ -1063,9 +1066,14 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
     let mut buf = [0i64; crate::col::CHUNK];
     // The sort's keys, sorted: the sort column's values less its least, in the rows' new order.
     let mut sorted: Option<&[u64]> = None;
+    // Or the rows as words, sorted: each column's least, shift and bits (the levels' last, where given).
+    let mut words: Option<Words<'_>> = None;
     let moved = on.is_none() && {
         let bits = 64 - ((hi as i128 - lo as i128) as u64).leading_zeros();
-        if n > 1 && bits > 0 {
+        if n > 1 && bits > 0 && bits <= WORD_SORT_BITS && !par && (set || levels.is_none()) && let Some(w) = rows_as_words(scratch, src, n, a, c, (lo, bits), levels) {
+            words = Some(w);
+            true
+        } else if n > 1 && bits > 0 {
             let keys: &'s mut [u64] = scratch.take(n);
             let mut i = 0;
             while i < n {
@@ -1079,18 +1087,31 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
             let (tk, ti) = (scratch.take::<u64>(n), scratch.take::<u32>(n));
             crate::sort::radix_pairs(keys, ids, bits, tk, ti, par);
             sorted = Some(keys);
+            ids.iter().enumerate().any(|(i, &id)| id as usize != i)
+        } else {
+            false
         }
-        ids.iter().enumerate().any(|(i, &id)| id as usize != i)
     };
+    // Sorted as words: the levels unpacked in the rows' order, as the columns are below.
+    let worded = words.as_ref().map(|(ws, f)| {
+        levels.map(|_| {
+            let (lo, sh, bits) = f[a];
+            let out: &'s mut [i64] = scratch.take(n);
+            for (o, &w) in out.iter_mut().zip(ws.iter()) {
+                *o = lo.wrapping_add(((w >> sh) & ((1u64 << bits) - 1)) as i64);
+            }
+            &*out
+        })
+    });
     // The columns in the rows' order: the source's own where they lie as columns and nothing moved.
     let cols: (&'s mut [i64], Option<Vec<crate::col::Stats>>) = match src {
         Src::Cols { raw, .. } if !moved => {
             if set {
                 debug_assert!(dedupe_runs(scratch, a, key, raw, n, ids).is_none(), "a set's rows are distinct");
-                return (n, on.or(Some(c)), raw, None);
+                return (n, on.or(Some(c)), raw, None, None);
             }
             // Read-only from here unless a row is dropped (then copied first, below).
-            return dedupe_runs(scratch, a, key, raw, n, ids).map_or((n, on.or(Some(c)), raw, None), |(m, cols)| (m, on.or(Some(c)), cols, None));
+            return dedupe_runs(scratch, a, key, raw, n, ids).map_or((n, on.or(Some(c)), raw, None, None), |(m, cols)| (m, on.or(Some(c)), cols, None, None));
         }
         _ => {
             let out: &mut [i64] = scratch.take(a * n);
@@ -1098,23 +1119,36 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
             let mut whole = Vec::with_capacity(if gather { a } else { 0 });
             for k in 0..a {
                 let col = &mut out[k * n..(k + 1) * n];
-                // The sort column's from its sorted keys (no gather); the others read through the order.
+                // The sort column's from its sorted keys (no gather); every column's from the sorted words; else
+                // read through the order.
                 let keys = sorted.filter(|_| moved && k == c);
+                let word = words.as_ref().map(|(ws, f)| (*ws, f[k]));
+                // The field's value less its least fits its bits, so its least added back wraps to the value.
+                let unpack = |(lo, sh, bits): (i64, u32, u32), w: u64| lo.wrapping_add(((w >> sh) & ((1u64 << bits) - 1)) as i64);
                 let mut st = gather.then(|| {
-                    let at = |r: usize| keys.map_or_else(|| src.get(ids[r] as usize, k), |ks| (ks[r] as i128 + lo as i128) as i64);
+                    let at = |r: usize| match (word, keys) {
+                        (Some((ws, f)), _) => unpack(f, ws[r]),
+                        (None, Some(ks)) => (ks[r] as i128 + lo as i128) as i64,
+                        (None, None) => src.get(ids[r] as usize, k),
+                    };
                     crate::col::Stats::piece(at(0), at(n - 1), n, None)
                 });
                 let mut i = 0;
                 while i < n {
                     let e = (n - i).min(crate::col::CHUNK);
                     let o = &mut col[i..i + e];
-                    match keys {
-                        Some(ks) => {
+                    match (word, keys) {
+                        (Some((ws, f)), _) => {
+                            for (o, &w) in o.iter_mut().zip(&ws[i..i + e]) {
+                                *o = unpack(f, w);
+                            }
+                        }
+                        (None, Some(ks)) => {
                             for (o, &x) in o.iter_mut().zip(&ks[i..i + e]) {
                                 *o = (x as i128 + lo as i128) as i64;
                             }
                         }
-                        None => src.read(k, if moved { At::Rows(&ids[i..i + e]) } else { At::From(i) }, o),
+                        (None, None) => src.read(k, if moved { At::Rows(&ids[i..i + e]) } else { At::From(i) }, o),
                     }
                     if let Some(st) = &mut st {
                         st.push_chunk(i, o);
@@ -1129,12 +1163,78 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
     let (cols, whole) = cols;
     if set {
         debug_assert!(dedupe_runs(scratch, a, key, cols, n, ids).is_none(), "a set's rows are distinct");
-        return (n, on.or(Some(c)), cols, whole);
+        return (n, on.or(Some(c)), cols, whole, worded);
     }
     match dedupe_runs(scratch, a, key, cols, n, ids) {
-        Some((m, kept)) => (m, on.or(Some(c)), kept, None),
-        None => (n, on.or(Some(c)), cols, whole),
+        Some((m, kept)) => (m, on.or(Some(c)), kept, None, worded),
+        None => (n, on.or(Some(c)), cols, whole, worded),
     }
+}
+
+/// The sort column's bits at most for its rows to be sorted as words (`rows_as_words`): past them, the rows' keys
+/// and ids sort as fast (kept_lab_spike_word_sort: a 30-bit sort column's words were slower).
+const WORD_SORT_BITS: u32 = 22;
+
+/// `sorted_columns`'s result: the rows kept, the column they lie sorted on, their columns, the whole forms'
+/// statistics, and the levels in the rows' order where the rows were sorted as words.
+type Sorted<'s> = (usize, Option<usize>, &'s [i64], Option<Vec<crate::col::Stats>>, Option<Option<&'s [i64]>>);
+
+/// Rows sorted as words (`rows_as_words`), and each field's least, shift and bits.
+type Words<'s> = (&'s [u64], Vec<(i64, u32, u32)>);
+
+/// `src`'s `n` rows a word each, sorted stably on column `c` (`sort_col`: its least value and bits): each column's
+/// value less its least, in the bits its range takes, column `c` lowest, the words sorted on its bits alone
+/// (`sort::radix_keys`, keys only). `None` where the columns take more than 64 bits together. Each column's least,
+/// shift and bits besides, and the `levels`' (a field past the columns) where given. Where it applies, no id moves and no column is gathered through them
+/// (kept_lab_spike_word_sort, m3: range and distinct 5.27 -> 3.27 ns a row over idc_db28n's big puts; the captured
+/// replay, every put: 8.30 -> 7.37 ns, 29.6 -> 26.4 cycles a row, the same bytes).
+fn rows_as_words<'s>(scratch: &'s Scratch, src: Src<'_>, n: usize, a: usize, c: usize, sort_col: (i64, u32), levels: Option<&[u32]>) -> Option<Words<'s>> {
+    let mut fields = vec![(0i64, 0u32, 0u32); a + usize::from(levels.is_some())];
+    fields[c] = (sort_col.0, 0, sort_col.1);
+    let mut sh = sort_col.1;
+    for (k, f) in fields.iter_mut().enumerate() {
+        if k == c {
+            continue;
+        }
+        let (lo, hi) = match levels.filter(|_| k == a) {
+            Some(l) => l.iter().fold((i64::MAX, i64::MIN), |(lo, hi), &x| (lo.min(i64::from(x)), hi.max(i64::from(x)))),
+            None => col_range(src, n, k),
+        };
+        let bits = 64 - ((hi.max(lo) as i128 - lo as i128) as u64).leading_zeros();
+        if sh + bits > 64 {
+            return None;
+        }
+        *f = (lo, sh, bits);
+        sh += bits;
+    }
+    let keys: &'s mut [u64] = scratch.take(n);
+    let mut buf = [0i64; crate::col::CHUNK];
+    for k in std::iter::once(c).chain((0..fields.len()).filter(|&k| k != c)) {
+        let (lo, sh, bits) = fields[k];
+        if bits == 0 && k != c {
+            continue;
+        }
+        let mut i = 0;
+        while i < n {
+            let e = (n - i).min(crate::col::CHUNK);
+            match levels.filter(|_| k == a) {
+                Some(l) => buf[..e].iter_mut().zip(&l[i..i + e]).for_each(|(b, &x)| *b = i64::from(x)),
+                None => src.read(k, At::From(i), &mut buf[..e]),
+            }
+            let ks = &mut keys[i..i + e];
+            if k == c {
+                for (x, &v) in ks.iter_mut().zip(&buf[..e]) {
+                    *x = (v as i128 - lo as i128) as u64;
+                }
+            } else {
+                for (x, &v) in ks.iter_mut().zip(&buf[..e]) {
+                    *x |= ((v as i128 - lo as i128) as u64) << sh;
+                }
+            }
+            i += e;
+        }
+    }
+    Some((crate::sort::radix_keys(keys, sort_col.1, scratch.take(n)), fields))
 }
 
 /// `cols` (`a` columns of `n` rows, column-major), sorted on column `key`, with each row equal to an earlier one in
@@ -1552,7 +1652,7 @@ mod tests {
                     // `sorted_columns`: the same rows kept, in the same order, laid out as columns.
                     let ids: &mut [u32] = s.take(n);
                     ids.iter_mut().enumerate().for_each(|(i, id)| *id = i as u32);
-                    let (m, on, cols, _) = sorted_columns(s, src, 2, want, others, false, ids, true);
+                    let (m, on, cols, _, _) = sorted_columns(s, src, 2, want, others, false, ids, true, None);
                     assert_eq!((m, on, &ids[..m]), (was.0, was.1, &was_ids[..]), "columns: case {k}, others {others}");
                     for (j, &id) in was_ids.iter().enumerate() {
                         assert_eq!([cols[j], cols[m + j]], [raw[id as usize], raw[n + id as usize]], "case {k}, row {j}");
@@ -1563,12 +1663,16 @@ mod tests {
     }
 
     /// Rows (row-major) as columns.
-    fn columns(rows: &[[i64; 2]]) -> Vec<i64> {
-        (0..2).flat_map(|c| rows.iter().map(move |r| r[c])).collect()
+    fn columns<const A: usize>(rows: &[[i64; A]]) -> Vec<i64> {
+        (0..A).flat_map(|c| rows.iter().map(move |r| r[c])).collect()
     }
 
     fn read(p: &Packed) -> Vec<[i64; 2]> {
-        (0..p.len()).map(|i| [p.get(i, 0), p.get(i, 1)]).collect()
+        read_rows(p)
+    }
+
+    fn read_rows<const A: usize>(p: &Packed) -> Vec<[i64; A]> {
+        (0..p.len()).map(|i| std::array::from_fn(|c| p.get(i, c))).collect()
     }
 
     /// K-R2 (decision 0456): rows already in canonical order and distinct are packed without a sort, and read as the
@@ -1593,6 +1697,44 @@ mod tests {
         });
         assert_eq!(a, sorted);
         assert_eq!(b, sorted);
+    }
+
+    /// Rows sorted as words (`rows_as_words`, on one thread) read as those sorted by keys and ids (`par`): a set's,
+    /// with and without levels, and a column's with duplicates dropped, three columns of 12, 9 and 25 bits; and
+    /// columns past 64 bits (by ids).
+    #[test]
+    fn rows_sorted_as_words_read_as_by_ids() {
+        let mut x = 0x5DEE_CE66_D1CE_4E5Bu64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let n = 6000;
+        let set: Vec<[i64; 3]> = (0..n).map(|i| [(next() % 3000) as i64 + 77, (i % 400) as i64 - 9, (((i * 7919) % 6000) as i64) << 12 | (next() % 4096) as i64]).collect();
+        let mut dup = set.clone();
+        dup.extend_from_slice(&set[..700]);
+        let wide: Vec<[i64; 3]> = (0..n).map(|i| [(next() % 3000) as i64, (next() >> 14) as i64, ((i * 7919) % 6000) as i64]).collect();
+        let block = Block::anon(kind::KEPT, 64 << 20);
+        let levels: Vec<u32> = (0..n).map(|i| (i % 13) as u32 + 5).collect();
+        for (rows, order, lv) in [(&set, Order::Set, None), (&set, Order::Set, Some(&levels[..])), (&dup, Order::Column, None), (&wide, Order::Set, Some(&levels[..]))] {
+            let m = rows.len();
+            let [words, by_ids] = [false, true].map(|par| {
+                crate::scratch::with(|s| {
+                    let c = s.take::<i64>(3 * m);
+                    c.copy_from_slice(&columns(rows));
+                    let p = prepare(s, c, m, 3, &spec(3), lv, order, par);
+                    assert!(!p.in_order);
+                    let placed = p.place_in(&block).0;
+                    let lvs: Option<Vec<i64>> = placed.levels().map(|l| (0..placed.len()).map(|i| l.get(i)).collect());
+                    (read_rows::<3>(placed), lvs)
+                })
+            });
+            assert_eq!(words.0.len(), n, "duplicates dropped");
+            assert_eq!(words.1.is_some(), lv.is_some());
+            assert_eq!(words, by_ids);
+        }
     }
 
     /// A set's rows (`Order::Set`: distinct already) are laid out as `Order::Column` lays them out, sorted where they
