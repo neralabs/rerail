@@ -7,11 +7,13 @@
 //     Resolves the candidate set now, writes it with its hash to <file> (candidate-set.json), prints the hash, and,
 //     in a workflow, sets the step outputs `hash` and `core` (core's version, `next` resolved).
 //   check --core <version|next>
-//     Resolves the set now and looks up `journeys-pass-<hash>` (GET /repos/{owner}/{repo}/actions/artifacts). Exits 0
-//     when a run of this repository on main or on a release tag recorded it and the artifact has not expired. Exits 1
-//     otherwise, naming the set, its hash and the command that runs the journeys on it: a pass on another set is stale,
-//     since `next` moved after it ran. Exits 2 when the GitHub API cannot be read. A fork's or a branch's run can
-//     upload an artifact of any name, so neither counts.
+//     Resolves the set now and looks up `journeys-pass-<hash>` (GET /repos/{owner}/{repo}/actions/artifacts), then
+//     each record's run (GET .../actions/runs/{id}). Exits 0 when a record has not expired and its run is this
+//     repository's, of journeys.yml, release.yml or release-packs.yml, on main or a release tag, and succeeded (or is
+//     the run checking, whose promote job starts only once its journeys passed). Any run can upload an artifact of any
+//     name, so no other counts. Exits 1 otherwise, naming the set, its hash, why each record does not count and the
+//     command that runs the journeys on it: a pass on another set is stale, since `next` moved after it ran. Exits 2
+//     when the GitHub API cannot be read.
 //   summary --results <folder> --lanes <lane,...> [--run-url <url>]
 //     The run summary, in Markdown: the failures of each lane (one folder `journeys-results-<lane>` holding vitest's
 //     JSON report `results.json` and the run's log `journeys.log`), a lane that wrote no report, each known bug whose
@@ -85,12 +87,11 @@ async function resolveCommand(argv, io) {
   return 0;
 }
 
-/** Whether `artifact` was uploaded by a run of this repository on main or on a release tag, not by a fork or a branch. */
-function recordedByRelease(artifact) {
-  const run = artifact.workflow_run;
-  if (run === undefined || run.head_repository_id !== run.repository_id) return false;
-  return run.head_branch === "main" || /^v\d+\.\d+\.\d+/u.test(run.head_branch ?? "");
-}
+/** The workflows whose runs record a pass: journeys.yml run by hand, or as release.yml and release-packs.yml call it. */
+export const RECORDING_WORKFLOWS = [".github/workflows/journeys.yml", ".github/workflows/release.yml", ".github/workflows/release-packs.yml"];
+
+/** The refs a recording run may be on: main, or a release tag, `v<version>` with an optional prerelease. */
+const RECORDING_REF = /^(?:main|v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$/u;
 
 /** The repository the pass records are read from, and the GitHub API's address and request headers. */
 function githubApi(env) {
@@ -101,46 +102,96 @@ function githubApi(env) {
   return { repository, api: env.GITHUB_API_URL || "https://api.github.com", headers };
 }
 
-/** The repository's artifacts named `name`, or the error a failed read answered. */
-async function listArtifacts(name, io) {
+/** GETs `path` of the repository's API: the JSON, or the error a failed read answered. */
+async function getJson(path, io) {
   const { repository, api, headers } = githubApi(io.env);
-  const url = `${api}/repos/${repository}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`;
+  const url = `${api}/repos/${repository}/${path}`;
   const response = await io.fetch(url, { headers });
-  if (!response.ok) return { repository, error: `GET ${url} answered ${response.status} ${await response.text()}` };
-  return { repository, artifacts: ((await response.json()).artifacts ?? []).filter((artifact) => artifact.name === name) };
+  if (!response.ok) return { error: `GET ${url} answered ${response.status} ${await response.text()}` };
+  return { json: await response.json() };
 }
 
-/** Why `records`, none of which counts as a pass, leave the set without one. */
-function missingPassReason(records) {
-  if (records.some((artifact) => artifact.expired)) return "its pass record has expired";
-  if (records.length > 0) return "its only pass records come from a fork or a branch other than main or a release tag";
-  return "no run of the release journeys passed on it: none ran since npm last moved, or the last one failed";
+/** The commit the release tag `name` points at, or undefined when there is no such tag (an annotated tag is followed). */
+async function taggedCommit(name, io) {
+  const ref = await getJson(`git/ref/tags/${encodeURIComponent(name)}`, io);
+  if (ref.error !== undefined) return undefined;
+  if (ref.json.object?.type !== "tag") return ref.json.object?.sha;
+  const tag = await getJson(`git/tags/${ref.json.object.sha}`, io);
+  return tag.error === undefined ? tag.json.object?.sha : undefined;
+}
+
+/**
+ * Why `run`'s ref cannot record a pass, or undefined when it can: main, or a release tag (`v<version>`, an optional
+ * prerelease) at the run's commit. A branch can carry a tag's name, and head_branch does not tell them apart.
+ */
+async function refRefusal(run, io) {
+  if (run.head_branch === "main") return undefined;
+  const refusal = `a run on ${run.head_branch}, not main or a release tag`;
+  if (!RECORDING_REF.test(run.head_branch ?? "")) return refusal;
+  const commit = await taggedCommit(run.head_branch, io);
+  return commit !== undefined && commit === run.head_sha ? undefined : refusal;
+}
+
+/**
+ * Why the workflow run `run` cannot have recorded a pass, or undefined when it can: a run of this repository (not a
+ * fork's) of one of RECORDING_WORKFLOWS, on main or a release tag, that succeeded. The run checking is the exception: a
+ * release run's promote job starts only after its own journeys passed, while the run itself still waits for approval.
+ */
+async function runRefusal(run, io) {
+  if (run.head_repository?.id !== run.repository?.id) return "a fork's run";
+  if (!RECORDING_WORKFLOWS.includes(run.path)) return `a run of ${run.path}, which does not run the journeys`;
+  if (run.conclusion !== "success" && String(run.id) !== io.env.GITHUB_RUN_ID) return `a run that did not succeed (${run.conclusion ?? run.status})`;
+  return refRefusal(run, io);
+}
+
+/** The first of `artifacts` a run that may record a pass uploaded, and why each other one does not count. */
+async function findPass(artifacts, io) {
+  const refusals = [];
+  for (const artifact of artifacts) {
+    if (artifact.expired) {
+      refusals.push(`run ${artifact.workflow_run?.id}: its record has expired`);
+      continue;
+    }
+    const run = await getJson(`actions/runs/${artifact.workflow_run?.id}`, io);
+    if (run.error !== undefined) return { error: run.error };
+    const refusal = await runRefusal(run.json, io);
+    if (refusal === undefined) return { pass: artifact, refusals };
+    refusals.push(`run ${artifact.workflow_run?.id}: ${refusal}`);
+  }
+  return { refusals };
+}
+
+/** The message of a check that found no pass: why, the set, and the command that runs the journeys on it. */
+function noPassMessage(hash, set, core, refusals) {
+  const why = refusals.length === 0 ? "no run of the release journeys passed on it: none ran since npm last moved, or the last one failed" : "no record of it counts";
+  return [
+    `::error::No release journeys pass for the candidate set npm holds now (${hash}): ${why}.`,
+    ...refusals.map((refusal) => `  not counted: ${refusal}`),
+    describeSet(set),
+    "Run the journeys on it, and promote once they pass:",
+    `  ${rerunCommand(core)}`,
+  ].join("\n");
 }
 
 async function checkCommand(argv, io) {
   const core = required(options(argv, ["core"]), "core");
   const set = await resolveCandidateSet({ core }, io.view, io.root);
   const hash = candidateSetHash(set);
-  const listed = await listArtifacts(passArtifactName(hash), io);
-  if (listed.error !== undefined) {
-    io.print(`::error::Reading the journeys' pass records failed: ${listed.error}`);
+  const name = passArtifactName(hash);
+  const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, io);
+  const found = listed.error === undefined ? await findPass((listed.json.artifacts ?? []).filter((artifact) => artifact.name === name), io) : listed;
+  if (found.error !== undefined) {
+    io.print(`::error::Reading the journeys' pass records failed: ${found.error}`);
     return 2;
   }
-  const pass = listed.artifacts.find((artifact) => !artifact.expired && recordedByRelease(artifact));
-  if (pass !== undefined) {
-    const server = io.env.GITHUB_SERVER_URL || "https://github.com";
-    io.print(`The release journeys passed on this candidate set (${hash}):\n${describeSet(set)}\nRecorded by ${server}/${listed.repository}/actions/runs/${pass.workflow_run.id}`);
-    return 0;
+  if (found.pass === undefined) {
+    io.print(noPassMessage(hash, set, core, found.refusals));
+    return 1;
   }
-  io.print(
-    [
-      `::error::No release journeys pass for the candidate set npm holds now (${hash}): ${missingPassReason(listed.artifacts)}.`,
-      describeSet(set),
-      "Run the journeys on it, and promote once they pass:",
-      `  ${rerunCommand(core)}`,
-    ].join("\n"),
-  );
-  return 1;
+  const server = io.env.GITHUB_SERVER_URL || "https://github.com";
+  const { repository } = githubApi(io.env);
+  io.print(`The release journeys passed on this candidate set (${hash}):\n${describeSet(set)}\nRecorded by ${server}/${repository}/actions/runs/${found.pass.workflow_run.id}`);
+  return 0;
 }
 
 /** Decodes a workflow command's data (`%25`, `%0D`, `%0A`). */

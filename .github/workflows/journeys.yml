@@ -4,7 +4,8 @@ name: Release journeys
 # installed from npm, never on the checkout's build. A candidate set is core at the version `core` names (a published
 # version, or `next`) and each published pack at the version `rerail update --channel next` installs with it
 # (scripts/release/candidates/candidate-set.mjs). The checkout at `ref` (the caller's commit when empty) supplies only
-# the journeys and their expectations.
+# the journeys and their expectations; a run given a `ref` other than its own commit tests those journeys but records no
+# pass, since a pass vouches for the journeys of the workflow's own ref (main, or a release tag).
 #
 # The run is the gate before promotion (docs/release.md, "Before promoting"). release.yml calls it once core's publish
 # to `next` is read back, and release-packs.yml's promotion run calls it before its promote job; each promote job then
@@ -33,7 +34,7 @@ on:
         default: next
         type: string
       ref:
-        description: The commit whose journeys and expectations run; empty for the caller's
+        description: The commit whose journeys and expectations run; empty for the caller's. A run given another commit records no pass
         required: false
         default: ""
         type: string
@@ -52,7 +53,7 @@ on:
         default: next
         type: string
       ref:
-        description: The commit whose journeys and expectations run; empty for the branch this runs on
+        description: The commit whose journeys and expectations run; empty for the branch this runs on. A run given another commit records no pass
         required: false
         default: ""
         type: string
@@ -70,6 +71,7 @@ jobs:
     outputs:
       core: ${{ steps.resolve.outputs.core }}
       hash: ${{ steps.resolve.outputs.hash }}
+      commit: ${{ steps.commit.outputs.commit }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +79,11 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 1
           persist-credentials: false
+
+      # `ref` resolved once, so every lane runs the same journeys even when it names a branch that moves meanwhile.
+      - id: commit
+        name: Name the commit whose journeys run
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node.js v24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -134,7 +141,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -162,9 +169,11 @@ jobs:
           TEMP: ${{ runner.temp }}/journeys/sandboxes
           TMP: ${{ runner.temp }}/journeys/sandboxes
         run: |
-          set -o pipefail
+          set -eo pipefail
           npm run journeys -- --core "$CORE" --exclude 'journeys/agent/**' \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
+          # A run that wrote no report ran nothing, which must not count as a pass.
+          test -s "$RESULTS/results.json" || { echo "::error::The journeys wrote no report"; exit 1; }
 
       - name: Upload the results and the kept sandboxes' artifacts
         if: always()
@@ -190,7 +199,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -256,18 +265,22 @@ jobs:
           fi
           npm run journeys -- --core "$CORE" --agent journeys/agent \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
+          # A run that wrote no report ran nothing, which must not count as a pass.
+          test -s "$RESULTS/results.json" || { echo "::error::The journeys wrote no report"; exit 1; }
 
       # The kept sandboxes' artifacts hold the agents' transcripts, and the repository is public: any provider key a
       # transcript or log printed is blanked before the upload.
-      - name: Blank the provider keys in the kept artifacts
+      - id: redact
+        name: Blank the provider keys in the kept artifacts
         if: always()
         env:
           AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
         run: node scripts/release/candidates/journeys-record.mjs redact --folder "$RUNNER_TEMP/journeys" --variables AZURE_OPENAI_API_KEY,CURSOR_API_KEY
 
+      # Only once the keys are blanked: an upload after a failed blanking could publish one.
       - name: Upload the results and the kept sandboxes' artifacts
-        if: always()
+        if: always() && steps.redact.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: journeys-results-agent-linux
@@ -295,7 +308,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -334,15 +347,19 @@ jobs:
           fi
           npm run journeys -- --core "$CORE" --agent journeys/agent/real-agents.journey.ts \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
+          # A run that wrote no report ran nothing, which must not count as a pass.
+          test -s "$RESULTS/results.json" || { echo "::error::The journeys wrote no report"; exit 1; }
 
-      - name: Blank the provider keys in the kept artifacts
+      - id: redact
+        name: Blank the provider keys in the kept artifacts
         if: always()
         env:
           AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
         run: node scripts/release/candidates/journeys-record.mjs redact --folder "$RUNNER_TEMP/journeys" --variables AZURE_OPENAI_API_KEY
 
+      # Only once the keys are blanked: an upload after a failed blanking could publish one.
       - name: Upload the results and the kept sandboxes' artifacts
-        if: always()
+        if: always() && steps.redact.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: journeys-results-agent-windows
@@ -365,9 +382,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 1
           persist-credentials: false
+
+      # A pass vouches for the journeys of the run's own commit: the one its workflow file and the promotion's check name
+      # (main, or a release tag). A run given another `ref` tests other journeys, so it records nothing.
+      - name: Refuse a run of journeys other than the run's commit
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          if [ "$COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error::The journeys ran from ${COMMIT}, not the run's commit ${GITHUB_SHA} (the ref input), so this run records no pass."
+            exit 1
+          fi
 
       - name: Set up Node.js v24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -416,7 +444,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 1
           persist-credentials: false
 

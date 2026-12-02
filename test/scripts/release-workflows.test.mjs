@@ -282,10 +282,28 @@ describe("journeys.yml", () => {
     expect(jobs["agent-windows"].steps[runs(jobs["agent-windows"].steps, "npm run journeys")].run).toContain("--agent journeys/agent/real-agents.journey.ts");
     // A1 reads the Claude Code plugin from the candidate's tag.
     expect(jobs.agent.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@")).with["fetch-depth"]).toBe(0);
-    // Every lane tests the core version the plan resolved, not whatever next names by then.
+    // Every lane tests the core version the plan resolved, from the commit it resolved, and fails when vitest wrote no
+    // report, so a lane that ran nothing never counts as passed.
     for (const lane of lanes) {
+      const steps = jobs[lane].steps;
+      const run = steps[runs(steps, "npm run journeys")];
       expect(jobs[lane].needs).toBe("plan");
-      expect(jobs[lane].steps[runs(jobs[lane].steps, "npm run journeys")].env.CORE).toBe("${{ needs.plan.outputs.core }}");
+      expect(run.env.CORE).toBe("${{ needs.plan.outputs.core }}");
+      expect(run.run).toMatch(/set -e(uo|o) pipefail/u);
+      expect(run.run).toContain('test -s "$RESULTS/results.json"');
+      expect(steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@")).with.ref).toBe("${{ needs.plan.outputs.commit }}");
+    }
+  });
+
+  it("uploads an agent lane's transcripts only once the provider keys are blanked in them", () => {
+    for (const lane of ["agent", "agent-windows"]) {
+      const steps = jobs[lane].steps;
+      const redact = steps.findIndex((step) => step.id === "redact");
+      const upload = steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
+      expect(steps[redact].run).toContain("journeys-record.mjs redact");
+      expect(steps[redact].if).toBe("always()");
+      expect(upload).toBeGreaterThan(redact);
+      expect(steps[upload].if).toBe("always() && steps.redact.outcome == 'success'");
     }
   });
 
@@ -293,7 +311,12 @@ describe("journeys.yml", () => {
     const { record } = jobs;
     expect(record.needs).toEqual(["plan", ...lanes]);
     expect(record.if).toBe("success()");
+    // A run given another ref tests other journeys than its workflow's ref, which a pass vouches for: it records nothing.
+    const otherCode = runs(record.steps, '"$COMMIT" != "$GITHUB_SHA"');
+    expect(record.steps[otherCode].env.COMMIT).toBe("${{ needs.plan.outputs.commit }}");
+    expect(record.steps[otherCode].run).toContain("exit 1");
     const moved = runs(record.steps, "journeys-record.mjs resolve");
+    expect(otherCode).toBeLessThan(moved);
     const upload = record.steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
     expect(record.steps[moved].env.HASH).toBe("${{ needs.plan.outputs.hash }}");
     expect(moved).toBeLessThan(upload);
