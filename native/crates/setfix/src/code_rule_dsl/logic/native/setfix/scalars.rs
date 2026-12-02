@@ -1020,6 +1020,7 @@ pub mod tests {
         use crate::code_rule_dsl::facts::vtab::{Modules, Source};
         struct Cells(Arc<Mutex<Vector<[i64; 2]>>>);
         impl Source for Cells {
+            fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::stated(self.len() as u32, rerail_blocks::order::Order::every(self.columns().len()), &|r, c| self.value(r as usize, c)) }
             fn columns(&self) -> Vec<String> {
                 vec!["g".into(), "v".into()]
             }

@@ -187,9 +187,18 @@ impl Source for KeptSource {
 
     /// A single entry's order: the columns it records (`Packed::okey`: a relation's one sort column, a store table's
     /// leading columns); an entry put as given, or granules one after another, record none.
-    fn order(&self) -> Option<rerail_blocks::vector::Vector<usize>> {
-        let rows = self.single()?;
-        let key = &rows.okey[..rows.nokey as usize];
-        (!key.is_empty()).then(|| key.iter().map(|&c| c as usize).collect())
+    /// Each part's rows in its kept order (`Packed::okey`), a part with none stated in order on every column, a run
+    /// where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut l = rerail_blocks::order::Laid::no_rows();
+        for i in 0..self.parts.len() {
+            let p = self.part(i);
+            let key: Vec<usize> = p.okey[..p.nokey as usize].iter().map(|&c| c as usize).collect();
+            match rerail_blocks::order::Order::of_cols(&key) {
+                Some(o) => l.push(p.len() as u32, o),
+                None => l.extend(&rerail_blocks::order::Laid::stated(p.len() as u32, rerail_blocks::order::Order::every(self.names.len()), &|r, c| p.get(r as usize, c))),
+            }
+        }
+        l
     }
 }

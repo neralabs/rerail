@@ -562,9 +562,8 @@ pub fn relations(store: &dyn FactStore, root: &Path, docs: &[String], opts: &Val
     let mut sym = || next.next().expect("an atom per string");
     let mut out = Vec::new();
     let mut make = |name: &'static str, columns: &[&str], rows: Vec<Vector<i64>>| {
-        let mut r = Relation::new(columns);
-        rows.iter().for_each(|row| r.push(row));
-        out.push((name, r));
+        // Atoms of strings read off the disk, in no order of theirs: written sorted (`Relation::sorted`).
+        out.push((name, Relation::sorted(columns, rows)));
     };
     let option: Vec<Vector<i64>> = rows.option.iter().map(|_| rerail_blocks::vector![sym(), sym()]).collect();
     make("option", &["name", "v"], option);

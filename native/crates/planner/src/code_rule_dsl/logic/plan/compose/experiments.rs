@@ -192,7 +192,9 @@ pub(super) fn replay(
         assert!(report["error"].is_null(), "snapshot {name}: {report}");
         let width = db.prepare_cached(&sql)?.column_count();
         let cols: Vec<_> = (0..width).map(|i| format!("c{i}")).collect();
-        let mut source = Rows::new(&cols.iter().map(String::as_str).collect::<Vec<_>>());
+        // A query's rows as SQL gives them: stated in order on every column, a run where a row falls.
+        let then: Vec<usize> = (1..width.max(1)).collect();
+        let mut source = Rows::new(&cols.iter().map(String::as_str).collect::<Vec<_>>(), rerail_blocks::order::Order::on(0, &then));
         for row in &rows {
             source.push(
                 &row.iter()

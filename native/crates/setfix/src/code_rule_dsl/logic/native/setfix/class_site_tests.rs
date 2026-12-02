@@ -162,11 +162,7 @@ fn a_rules_class_makes_the_walks_rows_and_counts() {
 /// tail, its comparison fused; rule 9 a sum, run once offering: `Plan::sums`).
 #[test]
 fn each_rule_of_the_component_has_a_class() {
-    take_probed_whole();
     let (_, _, classes) = ran(2, None);
-    // Rule 10's semi of every column of `reach` asked the set (`class_site::Form::Whole`): with no order to search,
-    // it had read every row of `reach` a key.
-    assert!(take_probed_whole() > 0, "the class's probe of every column asked the set");
     assert_eq!(classes.len(), 12, "a probe per rule");
     assert!(classes.iter().all(|&n| n > 0), "every rule run by its class: {classes:?}");
 }
@@ -319,6 +315,9 @@ fn a_lookup_of_a_view_chosen_by_a_constant_reads_its_matches_as_found() {
     // Each parent p < 60 has children 100p + i under field 7 (i < p % 4) and 100p + 50 + i under field 8 (i < 3).
     struct Child(Vec<[i64; 3]>);
     impl Source for Child {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::stated(self.0.len() as u32, rerail_blocks::order::Order::every(3), &|r, c| self.0[r as usize][c])
+        }
         fn columns(&self) -> Vec<String> {
             vec!["c0".into(), "c1".into(), "c2".into()]
         }
@@ -404,6 +403,9 @@ fn a_node_read_of_a_view_chosen_by_a_constant_reads_a_chunk_at_once() {
         }
     }
     impl Source for Nodes {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::stated(self.0.len() as u32, rerail_blocks::order::Order::every(3), &|r, c| self.0[r as usize][c])
+        }
         fn columns(&self) -> Vec<String> {
             vec!["c0".into(), "c1".into(), "c2".into()]
         }

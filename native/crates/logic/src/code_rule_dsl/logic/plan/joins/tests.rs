@@ -1049,7 +1049,7 @@ fn a_held_walk_never_holds_a_view_in_place() {
     native::register(&db).unwrap();
     native::register_symbols(&db).unwrap();
     component::retain(&db, "r", vec![rerail_blocks::vector![1, 2], rerail_blocks::vector![2, 3]], vec![b'i'; 2]).unwrap();
-    let source = component::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![2, 3]), Some(rerail_blocks::vector![5, 6])]);
+    let source = component::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![2, 3]), Some(rerail_blocks::vector![5, 6])], rerail_blocks::order::Order::on(0, &[]));
     component::hold_view_in_place(&db, "v", std::sync::Arc::clone(&source), rerail_blocks::vector![0, 1], vec![b'i'; 2]);
     let held = |rule: &str| -> Option<Vec<String>> {
         let p = parse(&format!(".decl r(x: number, y: number)\n.decl v(x: number, y: number)\n.decl h(x: number)\n{rule}\n.output h\n")).unwrap();

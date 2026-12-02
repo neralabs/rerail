@@ -73,7 +73,7 @@ fn run<const TRACE: bool>(r: &Relation, column: usize, keys: &[i64], mut mode: M
 #[ignore = "controlled index traversal experiments"]
 fn lookup_shape_matrix() {
     use std::{hint::black_box,time::Instant};
-    let mut relation=Relation::new(&["key","row"]);
+    let mut relation=Relation::new(&["key","row"], rerail_blocks::order::Order::on(0, &[]));
     for i in 0..100_000 {relation.push(&[(i/2)*3,i]);}
     let cpu=||{let (u,s)=crate::code_rule_dsl::prof::thread_usage();u+s};
     let build=cpu();relation.index(0);let index_cpu=cpu()-build;

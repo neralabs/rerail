@@ -2,7 +2,7 @@ use rerail_blocks::vector::Vector;
 use super::*;
 
 fn relation(columns: &[&str], rows: &[&[i64]]) -> Arc<Relation> {
-    let mut r = Relation::new(columns);
+    let mut r = Relation::new(columns, rerail_blocks::order::Order::on(0, &[]));
     rows.iter().for_each(|row| r.push(row));
     Arc::new(r)
 }
@@ -54,7 +54,7 @@ fn lookups_use_the_index_and_agree_with_sqlite() -> Result<()> {
     let db = Connection::open_in_memory()?;
     let modules = Modules::default();
     let rows: Vector<[i64; 2]> = (0..200).map(|i| [i % 50, i]).collect();
-    let mut r = Relation::new(&["k", "n"]);
+    let mut r = Relation::new(&["k", "n"], rerail_blocks::order::Order::on(0, &[]));
     rows.iter().for_each(|row| r.push(row));
     modules.bind(&db, "rel", Arc::new(r))?;
     db.execute_batch("CREATE TABLE plain(k INTEGER, n INTEGER)")?;
@@ -116,12 +116,12 @@ fn several_equalities_probe_once_and_agree_with_sqlite() -> Result<()> {
     let modules = Modules::default();
     // `a` has 4 values, `b` 50, `c` 2000: no single column but `c` is selective; `a` and `b` together are.
     let rows: Vector<[i64; 3]> = (0..2000).map(|i| [i % 4, (i / 4) % 50, i]).collect();
-    let mut r = Relation::new(&["a", "b", "c"]);
+    let mut r = Relation::new(&["a", "b", "c"], rerail_blocks::order::Order::on(0, &[]));
     rows.iter().for_each(|row| r.push(row));
     modules.bind(&db, "probe", Arc::new(r))?;
     let columns = ["a", "b", "c"].map(str::to_owned).to_vec();
     let values = (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect();
-    modules.bind(&db, "ordered", crate::code_rule_dsl::logic::native::component::columns_source(columns, values))?;
+    modules.bind(&db, "ordered", crate::code_rule_dsl::logic::native::component::columns_source(columns, values, rerail_blocks::order::Order::on(0, &[])))?;
     db.execute_batch("CREATE TABLE plain(a INTEGER, b INTEGER, c INTEGER)")?;
     for [a, b, c] in &rows {
         db.execute("INSERT INTO plain VALUES (?1, ?2, ?3)", [a, b, c])?;
@@ -153,7 +153,7 @@ fn several_equalities_probe_once_and_agree_with_sqlite() -> Result<()> {
 /// values repeated across fence spans, at their ends, absent, below and above every value.
 #[test]
 fn a_relations_fenced_search_finds_what_a_whole_search_finds() {
-    let mut r = Relation::new(&["k", "n"]);
+    let mut r = Relation::new(&["k", "n"], rerail_blocks::order::Order::on(0, &[]));
     // 1,000 rows, keys 0..300 step 3 with runs of up to 9 (a run spans fences), out of order.
     let keys: Vector<i64> = (0..1000).map(|i| (i * 7919 % 1000) as i64 / 10 * 3).collect();
     keys.iter().enumerate().for_each(|(i, &k)| r.push(&[k, i as i64]));
@@ -180,7 +180,7 @@ fn a_relations_fenced_search_finds_what_a_whole_search_finds() {
 fn a_column_pushed_in_order_answers_as_its_sorted_index_does() {
     // `n` in order with repeats, `l` out of order.
     let rows: Vector<[i64; 2]> = (0..300).map(|i| [i / 3, (i * 37) % 101]).collect();
-    let mut r = Relation::new(&["n", "l"]);
+    let mut r = Relation::new(&["n", "l"], rerail_blocks::order::Order::on(0, &[]));
     rows.iter().for_each(|row| r.push(row));
     assert!(r.ordered(0) && !r.ordered(1));
     for column in 0..2 {
@@ -201,7 +201,7 @@ fn a_column_pushed_in_order_answers_as_its_sorted_index_does() {
     }
     assert_eq!(r.estimated_matches(0, false), 3);
     // A value below the last one ends the order.
-    let mut late = Relation::new(&["n"]);
+    let mut late = Relation::new(&["n"], rerail_blocks::order::Order::on(0, &[]));
     [[1], [2], [2], [1]].iter().for_each(|row| late.push(row));
     assert!(!late.ordered(0));
     assert_eq!(late.lookup(0, &[1]).unwrap(), vec![0, 3]);
@@ -212,11 +212,11 @@ fn a_column_pushed_in_order_answers_as_its_sorted_index_does() {
 #[test]
 fn a_column_pushed_in_order_once_a_value_is_a_key() {
     // `n` ascending once each, `d` ascending with repeats, `l` out of order.
-    let mut r = Relation::new(&["n", "d", "l"]);
+    let mut r = Relation::new(&["n", "d", "l"], rerail_blocks::order::Order::on(0, &[]));
     (0..300i64).for_each(|i| r.push(&[i * 2 + 5, i / 3, (i * 37) % 101]));
     assert!(r.keys_rows(0) && !r.keys_rows(1) && !r.keys_rows(2));
     for v in [-1, 4, 5, 6, 7, 299, 603, 604, 605, i64::MAX] {
         assert_eq!(r.key_row(0, v), r.lookup(0, &[v]).unwrap().first().copied(), "{v}");
     }
-    assert!(Relation::new(&["n"]).keys_rows(0), "no rows: every value once");
+    assert!(Relation::new(&["n"], rerail_blocks::order::Order::on(0, &[])).keys_rows(0), "no rows: every value once");
 }

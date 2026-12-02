@@ -208,6 +208,10 @@ impl Corpus {
 }
 
 impl Source for Corpus {
+    /// Its rows, one of each, in order on every column (`all`'s set of them).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::one(self.len() as u32, rerail_blocks::order::Order::every(self.width()))
+    }
     fn columns(&self) -> Vec<String> {
         self.columns.clone()
     }

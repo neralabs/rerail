@@ -43,11 +43,9 @@ fn a_join_probes_an_input_through_an_index_made_for_its_columns_in_another_order
     assert_eq!(got, vec![1, 3], "the rows of `want` that `pair` holds");
 }
 
-/// The rows of a relation derived from `rows` through a run (`copy`), so that it holds the chains its wave kept: its
-/// first order built (`set_first_order_built`), which nothing in the run reads and the relation frozen leaves unbuilt
-/// otherwise.
+/// The rows of a relation derived from `rows` through a run (`copy`), so that it holds the chains its wave kept (its
+/// first order built at its first wave, AD-015).
 fn derived(db: &Connection, name: &str, rows: &[[i64; 2]]) -> Arc<InRel> {
-    set_first_order_built(true);
     let refs: Vec<&[i64]> = rows.iter().map(|r| r.as_slice()).collect();
     let input = format!("{name}_in");
     adopt(db, &input, Arc::new(rel_of(&refs, b"ii")));
@@ -55,7 +53,6 @@ fn derived(db: &Connection, name: &str, rows: &[[i64; 2]]) -> Arc<InRel> {
     open(db, &format!("name {name}\nrel {name} ii empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
     run(db, name, 0).unwrap();
     close(db, name).unwrap();
-    set_first_order_built(false);
     held(db, name).expect("the derived relation")
 }
 
@@ -74,10 +71,10 @@ fn a_probe_leads_with_a_column_only_where_its_values_hold_few_rows_each() {
     assert_eq!(even.chain_lead(&[0, 1]).map(|(_, j)| j), Some(0), "the even column leads");
 }
 
-/// A derived relation whose first order no probe of its run read is frozen with no order (`Rel::index_rest`): no chain
-/// is built at its close, and a later run's probe of it makes the order it reads (`Csr::runs`) and finds its rows.
+/// A derived relation whose first order no probe of its run read is frozen with that order all the same (AD-015: no
+/// first order is left unbuilt, built at its first wave as its rows lie), and a later run's probe of it finds its rows.
 #[test]
-fn a_first_order_nothing_read_is_not_built_at_close_and_a_reader_makes_its_own() {
+fn a_first_order_nothing_read_is_built_and_a_reader_finds_its_rows() {
     let db = connection();
     let rows: Vec<[i64; 2]> = (0..3000).map(|i| [(i * 7919) % 3001, i % 13]).collect();
     let refs: Vec<&[i64]> = rows.iter().map(|r| r.as_slice()).collect();
@@ -87,7 +84,7 @@ fn a_first_order_nothing_read_is_not_built_at_close_and_a_reader_makes_its_own()
     run(&db, "unread", 0).unwrap();
     close(&db, "unread").unwrap();
     let unread = held(&db, "unread").expect("the derived relation");
-    assert!(unread.chains.is_empty(), "no order built at close");
+    assert!(!unread.chains.is_empty(), "its first order built, though nothing read it");
     adopt(&db, "unread_want", Arc::new(rel_of(&[&[7919 % 3001, 1], &[5, 5], &[(2 * 7919) % 3001, 2]], b"ii")));
     let r = |t: &str| format!("r:{}", hex(t));
     let body = format!("pos {} v0 v1\npos {} v0 v1\nhead v0", r("unread_want"), r("unread"));

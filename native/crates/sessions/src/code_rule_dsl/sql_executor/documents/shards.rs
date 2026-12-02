@@ -407,6 +407,12 @@ impl Family {
     }
 }
 impl Source for Family {
+    /// Its parts' runs, part after part in its tree's order, each as its part's source lays them.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut l = rerail_blocks::order::Laid::no_rows();
+        Tree::visit(&self.root, &mut |n| l.extend(&n.value.source.laid()));
+        l
+    }
     fn revision(&self)->Option<u64> {Some(0)}
     fn columns(&self) -> Vec<String> {
         self.columns.clone()
@@ -583,6 +589,9 @@ pub mod tests {
         probes: Arc<AtomicUsize>,
     }
     impl Source for Counted {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::one(1, rerail_blocks::order::Order::every(self.row.len()))
+        }
         fn columns(&self) -> Vec<String> {
             (0..self.row.len()).map(|i| format!("c{i}")).collect()
         }

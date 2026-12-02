@@ -115,7 +115,7 @@ impl Py {
         let py = self;
         py.rows.get_or_init(|| {
             let started = std::time::Instant::now();
-            let mut out: Vec<Relation> = PY_COLUMNS.iter().map(|columns| Relation::new(columns)).collect();
+            let mut out: Vec<Relation> = PY_COLUMNS.iter().map(|columns| Relation::new(columns, rerail_blocks::order::Order::on(0, &[]))).collect();
             let mut skipped = 0;
             for p in batch.docs.iter().filter(|p| p.tag() == py.grammar.tag()) {
                 let rows = py::structure(&py.grammar, p.f());
@@ -159,7 +159,7 @@ impl Py {
     fn arguments(&self, batch: &Batch) -> &Relation {
         let py = self;
         py.argument_rows.get_or_init(|| {
-            let mut out=Relation::new(PY_COLUMNS[3]);
+            let mut out=Relation::new(PY_COLUMNS[3], rerail_blocks::order::Order::on(0, &[]));
             for p in batch.docs.iter().filter(|p|p.tag()==py.grammar.tag()) {
                 let rows=py::rows(&py.grammar,p.f());
                 let id=|n:u32| if n==NONE {Some(-1)}else{Some(p.local_of_node(n)).filter(|&l|l!=NONE).map(|l|p.global(l))};
