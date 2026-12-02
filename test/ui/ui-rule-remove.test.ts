@@ -79,18 +79,18 @@ describe("Undo on a deleted rule", () => {
     await restoring;
 
     // The rules answer after the Undo dates the rule as added by it: the page dates it as first added.
-    const read = () => new Map([[RULE, { addedAt: putBackAt }]]);
-    expect(keepRestoredDates(read(), "A").get(RULE)!.addedAt).toBe(FIRST_ADDED);
+    const read = () => new Map([[RULE, { addedAt: putBackAt }]]), after = Date.now() + 1;
+    expect(keepRestoredDates(read(), "A", after).get(RULE)!.addedAt).toBe(FIRST_ADDED);
     // Only in the repository it was put back in.
-    expect(keepRestoredDates(read(), "B").get(RULE)!.addedAt).toBe(putBackAt);
+    expect(keepRestoredDates(read(), "B", after).get(RULE)!.addedAt).toBe(putBackAt);
     // Added again later, from outside the dashboard: that date stands.
     const later = Date.now() + 60_000;
-    expect(keepRestoredDates(new Map([[RULE, { addedAt: later }]]), "A").get(RULE)!.addedAt).toBe(later);
+    expect(keepRestoredDates(new Map([[RULE, { addedAt: later }]]), "A", later).get(RULE)!.addedAt).toBe(later);
     // That record no longer applies and is gone: back at the Undo's date, the rule keeps it.
-    expect(keepRestoredDates(read(), "A").get(RULE)!.addedAt).toBe(putBackAt);
+    expect(keepRestoredDates(read(), "A", later).get(RULE)!.addedAt).toBe(putBackAt);
   });
 
-  it("forgets a rule put back that is deleted again", async () => {
+  it("forgets a rule put back that a read sent after the Undo no longer holds, and not one a read sent before it lacks", async () => {
     const deleting = removeRule(RULE);
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
     writes()[0]!.answer(200, {});
@@ -101,7 +101,11 @@ describe("Undo on a deleted rule", () => {
     writes()[1]!.answer(200, {});
     await restoring;
 
-    keepRestoredDates(new Map(), "A");
-    expect(keepRestoredDates(new Map([[RULE, { addedAt: putBackAt }]]), "A").get(RULE)!.addedAt).toBe(putBackAt);
+    // A read sent before the Undo answers without the rule: the record stays for the read after it.
+    keepRestoredDates(new Map(), "A", putBackAt - 1);
+    expect(keepRestoredDates(new Map([[RULE, { addedAt: putBackAt }]]), "A", Date.now() + 1).get(RULE)!.addedAt).toBe(FIRST_ADDED);
+    // A read sent after the Undo answers without it: deleted again, so the record goes.
+    keepRestoredDates(new Map(), "A", Date.now() + 1);
+    expect(keepRestoredDates(new Map([[RULE, { addedAt: putBackAt }]]), "A", Date.now() + 1).get(RULE)!.addedAt).toBe(putBackAt);
   });
 });

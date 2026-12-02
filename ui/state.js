@@ -389,17 +389,17 @@ export function noteRestored(repositoryKey, ruleId, addedAt) {
 }
 
 /**
- * `rules` (as `toStoredRules` maps them) with each rule Undo put back in repository `repositoryKey` dated as when it
- * was first added. A record goes once it no longer applies: its rule is not here (deleted again), or is dated after
- * its Undo (added again since, from outside the dashboard, and that date stands).
+ * `rules` (as `toStoredRules` maps them, from a read sent at `readAt`) with each rule Undo put back in repository
+ * `repositoryKey` dated as when it was first added. A record goes once it no longer applies: its rule is dated after
+ * its Undo (added again since, from outside the dashboard, and that date stands), or a read sent after the Undo does
+ * not hold it (deleted again). A read sent before the Undo may not hold the rule yet, and keeps the record.
  */
-export function keepRestoredDates(rules, repositoryKey) {
+export function keepRestoredDates(rules, repositoryKey, readAt) {
   const restores = restoresIn(repositoryKey), applying = new Map();
   for (const [id, restore] of restores) {
-    const stored = rules.get(id);
-    if (stored === undefined || stored.addedAt === null || stored.addedAt > restore.at) continue;
-    stored.addedAt = restore.addedAt;
-    applying.set(id, restore);
+    const stored = rules.get(id), dated = stored !== undefined && stored.addedAt !== null;
+    if (dated && stored.addedAt <= restore.at) stored.addedAt = restore.addedAt;
+    if (dated ? stored.addedAt <= restore.at : readAt <= restore.at) applying.set(id, restore);
   }
   if (applying.size !== restores.size) keepRestores(repositoryKey, applying);
   return rules;

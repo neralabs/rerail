@@ -215,8 +215,8 @@ declare module "*/ui/state.js" {
   export function keptPacks(): readonly string[];
   /** Undo put rule `ruleId` back in repository `repositoryKey`; `addedAt` is when it was first added there. */
   export function noteRestored(repositoryKey: string, ruleId: string, addedAt: number): void;
-  /** `rules` with each rule Undo put back in `repositoryKey` dated as when it was first added. */
-  export function keepRestoredDates<T extends { addedAt: number | null }>(rules: Map<string, T>, repositoryKey: string): Map<string, T>;
+  /** `rules`, from a read sent at `readAt`, with each rule Undo put back in `repositoryKey` dated as when it was first added. */
+  export function keepRestoredDates<T extends { addedAt: number | null }>(rules: Map<string, T>, repositoryKey: string, readAt: number): Map<string, T>;
   export function isAudited(id: string): boolean;
   export function runningCount(): number;
   export function matches(stored: object): boolean;

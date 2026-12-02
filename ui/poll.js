@@ -232,10 +232,11 @@ export function attachedPacksOf(entries, unavailable) {
 }
 
 async function loadRules() {
+  const sentAt = Date.now();
   const body = await fetchFresh(`/api/repository/rules?${scopeQuery()}`, "rules");
   if (body === undefined) return false;
   // A rule the toast's Undo put back keeps the date it was first added.
-  data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "");
+  data.rules = keepRestoredDates(toStoredRules(body.rules), scopeTarget().repository ?? "", sentAt);
   data.attachedPacks = attachedPacksOf(body.rules, body.unavailable);
   return true;
 }
