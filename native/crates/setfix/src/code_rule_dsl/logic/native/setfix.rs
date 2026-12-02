@@ -10436,10 +10436,7 @@ impl JoinRule {
     /// chunk's cells' (`cells`), the one read of a cell's document in the evaluator. A cell's key where none is bound.
     #[inline]
     pub(super) fn document(&self, v: i64) -> i64 {
-        match &self.cells {
-            Some(c) if rerail_blocks::located::is_based_cell(v) => c.document(v).unwrap_or(-1),
-            _ => rerail_blocks::located::Located::key_wide(v),
-        }
+        document_in(self.cells.as_deref(), v)
     }
 
     /// The row program step `i` is fused into, if it is one's atom.
@@ -12095,10 +12092,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         }
         if mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
-            if matches!(j.class.get(), Some(Err(_))) {
-                let steps: Vec<String> = j.steps.iter().map(shape_token).collect();
-                crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}", steps.join(" , ")), 1);
-            }
+            // Its steps, with the tail (`tail`: from where the body binds no slot the head reads) marked `|`.
+            let tail = tail(j);
+            let steps: Vec<String> = j.steps.iter().enumerate().map(|(i, s)| if i == tail { format!("| {}", shape_token(s)) } else { shape_token(s) }).collect();
+            // And its plan's parts, each with the steps it spans (`class_site::Plan::parts`), where it has one.
+            let parts = j.class.get().and_then(|p| p.as_ref().ok()).map_or(String::new(), |p| format!(" => {}", p.parts()));
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}{parts}", steps.join(" , ")), 1);
         }
     }
     struct Ctx<'a, 'c> { j: &'a JoinRule, head: usize, store: &'a Store, syms: &'a mut Interner, fresh: &'a mut [Fresh], n: u64,
@@ -12690,21 +12689,35 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let ask = |mut a: rowcode::Ask<'_>| {
             let t = a.test;
             let at = i + 1 + f.tests[t].at;
-            let Some((none, one)) = cands::ask_chunk(j, &j.steps[at], &f.tests[t], &mut a, &mut asked.borrow_mut()[t]) else { return false };
+            let step = &j.steps[at];
+            let Some((none, one)) = cands::ask_chunk(j, step, &f.tests[t], &mut a, &mut asked.borrow_mut()[t]) else {
+                // Asked row by row (`held`): counted by why (`cands::CHUNK_REFUSALS`), as `enter`'s chunk counts it.
+                if profiled && let Some(c) = j.shapes.get(at) {
+                    let live: u32 = a.alive.iter().map(|w| w.count_ones()).sum();
+                    c[27 + cands::chunk_refusal(j, step)].add(u64::from(live));
+                }
+                return false;
+            };
             if profiled { count_asks(j, at, none, one); }
             true
         };
         let held = |t: usize, r: usize, columns: &[rerail_blocks::vector::Vector<i64>], params: &[i64], vals: &mut [i64]| {
             let test = &f.tests[t];
+            let at = i + 1 + test.at;
             let b = from[r] as usize;
+            // copy: not block data (the row's binding's slots, the walk's scratch).
             out.copy_from_slice(&rows[b * w..(b + 1) * w]);
             for &(slot, bd) in &test.slots {
                 out[slot] = match bd { rowcode::Bind::Column(k) => columns[k][r], rowcode::Bind::Param(k) => params[k] };
             }
-            if j.lookups.get(i + 1 + test.at).copied().unwrap_or(false) {
-                return cands::look(j, &j.steps[i + 1 + test.at], store, out, &mut asked.borrow_mut()[t], vals);
-            }
-            cands::holds(j, &j.steps[i + 1 + test.at], store, out, &mut asked.borrow_mut()[t])
+            let found = if j.lookups.get(at).copied().unwrap_or(false) {
+                cands::look(j, &j.steps[at], store, out, &mut asked.borrow_mut()[t], vals)
+            } else {
+                cands::holds(j, &j.steps[at], store, out, &mut asked.borrow_mut()[t])
+            };
+            // Each row's ask a lookup of its own (`LOOKUPS`), as a chunk's asks are counted.
+            if profiled { count_asks(j, at, u64::from(!found), u64::from(found)); }
+            found
         };
         let words: rerail_blocks::frame::InlineVec<u64, { rowcode::CHUNK / 64 }> =
             { let _kind = rerail_prof::work::doing(rerail_prof::work::CHUNK); f.run(s, |m, n| if m + 1 < f.steps { bump(m + 1, n); added.set(added.get() + n) }, ask, held) }.iter().copied().collect();
@@ -15414,4 +15427,14 @@ pub fn register(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     const DERIVED: Module<DerivedTab> = Module::eponymous_only_module();
     db.create_module(c"set_derived", &DERIVED, None)?;
     Ok(())
+}
+
+/// The document of node cell `v` read by `cells`, the chunk's the rule is made in (`JoinRule::document`, and a join
+/// class's document reads, `class_site::docs_of`): a based cell's by its page, else a located id's key.
+#[inline]
+pub(super) fn document_in(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, v: i64) -> i64 {
+    match cells {
+        Some(c) if rerail_blocks::located::is_based_cell(v) => c.document(v).unwrap_or(-1),
+        _ => rerail_blocks::located::Located::key_wide(v),
+    }
 }

@@ -212,7 +212,7 @@ impl<const S: usize> Step<S> for Filter {
 }
 
 /// A map of a chunk's rows (the program's `stage_map_range`): each bind's slot a column of its own or a constant
-/// (`doc`: its top half), over every row.
+/// (`doc`: its document, `docs`), over every row.
 pub struct Map;
 pub struct MapSetup {
     pub binds: Vec<(crate::rowprog::Read, usize)>,
@@ -1129,7 +1129,10 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
     #[inline(never)]
     fn exists(&self, c: &mut Chunk<S>, no: bool) {
         let mut found = [0u64; WORDS];
-        if self.prog.tests.is_empty() {
+        // A program that filters (`RowProg::filters`: a probe's fused filters, its part made a semi-join past the
+        // tail) is run on each match, as a join's matches are kept: a match exists where one passes it.
+        let filters = self.prog.filters();
+        if self.prog.tests.is_empty() && !filters {
             let mut places = self.places.borrow_mut();
             let Places { at, of, .. } = &mut **places;
             let mut kv = self.kv.borrow_mut();
@@ -1162,9 +1165,21 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
             let mut pairs = self.pairs.borrow_mut();
             pairs.clear();
             self.find(c, false, &mut pairs);
-            self.kept(c, &mut pairs, true);
-            for &(r, _) in pairs.iter() {
-                found[(r as usize / 64) & (WORDS - 1)] |= 1u64 << (r % 64);
+            if filters {
+                // As the walk's fused probe counts them: every match its program ran on (`passed[0]`, the walk's batch
+                // of a binding's candidates), the rows with one it kept the part's rows out.
+                let mut scratch = vec![0u64; 1 + self.prog.passed.len()];
+                let n = pairs.len() as u64;
+                kept(&self.prog, c, &mut pairs, &self.probed, false, &mut scratch);
+                for &(r, _) in pairs.iter() {
+                    found[(r as usize / 64) & (WORDS - 1)] |= 1u64 << (r % 64);
+                }
+                self.passed.borrow_mut()[0] += n;
+            } else {
+                self.kept(c, &mut pairs, true);
+                for &(r, _) in pairs.iter() {
+                    found[(r as usize / 64) & (WORDS - 1)] |= 1u64 << (r % 64);
+                }
             }
         }
         for (l, f) in c.live.iter_mut().zip(found) {
@@ -1885,6 +1900,37 @@ mod tests {
             let matches: u64 = (0..n).map(|i| (i % 7) as u64).sum();
             assert_eq!(agg.probe.lookups.found.get(), matches, "fold {kind}: every row's matches counted");
         }
+    }
+
+    /// A document read (`Read::doc`) reads the site's documents (`Docs`), in a map and in a filter: a node cell's
+    /// document is its page's, which its value's top half is not (decision 0724 §9). Read as the top half, every cell
+    /// of a based chunk was document 0, and `docof($f) < $d` kept rows the walk dropped.
+    #[test]
+    fn a_document_read_reads_the_sites_documents() {
+        use crate::rowprog::{Docs, Read, RowProg, Src};
+        let block = Block::anon(kind::FACTS, 16 << 20);
+        let n = 1_000;
+        let a = rel(&block, n);
+        // A page of 100 cells a document, as a chunk's cells number them.
+        let docs = Some(Docs(std::sync::Arc::new(|v: i64| v / 100)));
+        let doc_of = |k| Read { src: Src::Slot(k), doc: true };
+        let out = Out::new(2, 16);
+        let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
+        let map = MapSetup { binds: vec![(doc_of(0), 3)], docs: docs.clone() };
+        // The document of slot 0 below 3.
+        let filter = FilterSetup::new(RowProg {
+            cols: vec![doc_of(0)],
+            pars: vec![Read { src: Src::Const(3), doc: false }],
+            ops: vec![[0, 0, 0x8000_0000, (64 << 8) | 2]],
+            last: Some(0),
+            docs,
+            ..RowProg::default()
+        });
+        let emit = EmitSetup { slots: vec![0, 3], out: &out };
+        Join::<(Scan, Map, Filter, Emit)>::run::<4>(&scan, &map, &filter, &emit);
+        drop(emit);
+        let want: Vec<i64> = (0..300).flat_map(|i| [i, i / 100]).collect();
+        assert_eq!(rows(&out), want);
     }
 
     /// A stage's row program as the program's stages run it: a filter's compare of a slot with a constant, a probe's
