@@ -17,7 +17,7 @@ import { applyEdits, deriveEdits, knownEdit, pushSet, runDigest } from "../../sc
 import { behindShown, entriesChecked, entriesLine, recordedWatermark, runResult, statusText } from "../../scripts/release/prep/state.mjs";
 import { editablePath, readTaskFile, releasePrepTask } from "../../scripts/release/prep/task-file.mjs";
 import { SHIPPED_FROM_NOT_SHIPPED } from "../../scripts/release/core-paths.mjs";
-import { dispatchAsks, entriesBehind, linkOnTheWay, localSince, npmViewResult, planRun, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
+import { dispatchAsks, entriesBehind, linkOnTheWay, localOrigin, localSince, npmViewResult, planRun, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
 import { prsComplete } from "../../scripts/release/prep/export.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
@@ -589,7 +589,11 @@ describe("localSince", () => {
 
   it("starts an incremental run, fresh from an empty edit set, with the stable release unmoved, when nothing else is due", () => {
     const commits = { kind: "release", head: "1".repeat(40), release: "2".repeat(40), watermark };
-    const plan = planRun({ commits, since, lastStable: "0.2.1", stable: "0.2.1", full: false, previous: [], previousDigest: "", merged: [], stale: [], fresh: true });
+    const origin = localOrigin(since);
+    expect(origin).toMatchObject({ body: "", bodyPull: null, since, start: { previous: [], status: null, fresh: true } });
+    // As main wires runOrigin's result into planRun: a fresh start keeps no digest.
+    const { previous, fresh } = origin.start;
+    const plan = planRun({ commits, since: origin.since, lastStable: origin.lastStable("0.2.3"), stable: "0.2.3", full: false, previous, previousDigest: fresh ? "" : "d".repeat(64), merged: [], stale: [], fresh });
     expect(plan).toMatchObject({ kind: "incremental", since, stableMoved: false, previousDigest: "" });
   });
 });

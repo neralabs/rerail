@@ -407,8 +407,14 @@ const workTreeStat = (path) => lstatSync(path, { throwIfNoEntry: false }) ?? nul
  * release the last run saw. A run by hand from RELEASE_PREP_SINCE (`local`, localSince) reads no status comment: it
  * starts fresh from `local`, and takes the stable release as unmoved.
  */
+/**
+ * runOrigin's answer for a run by hand from RELEASE_PREP_SINCE `since` (localSince): no status comment, a fresh start
+ * from an empty edit set, and the stable release taken as unmoved.
+ */
+export const localOrigin = (since) => ({ body: "", bodyPull: null, since, start: { previous: [], status: null, fresh: true }, lastStable: (stable) => stable });
+
 function runOrigin(pull, commits, { full, local, previous }) {
-  if (local !== null) return { body: "", bodyPull: null, since: local, start: { previous: [], status: null, fresh: true }, lastStable: (stable) => stable };
+  if (local !== null) return localOrigin(local);
   const { markers, markersPull } = statusComments(gh, pull);
   const body = markers?.body ?? "";
   const start = runStart({ body: markers?.body ?? null, bodyPull: markersPull, openPull: pull.number, edits: downloaded(previous.edits), status: downloaded(previous.status), full });
