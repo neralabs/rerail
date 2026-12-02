@@ -730,8 +730,18 @@ impl Stats {
     /// range, the runs and each group's range are folds over the chunk the compiler vectorizes; the residuals from
     /// the line in 64 bits where the chunk's values and the line's bound them there, else in 128 as `push`.
     pub fn push_chunk(&mut self, i: usize, xs: &[i64]) {
+        // At most `CHUNK` values a pass: the narrow pass's offsets lie in a buffer on the stack.
+        if xs.len() > CHUNK {
+            for (k, c) in xs.chunks(CHUNK).enumerate() {
+                self.push_chunk(i + k * CHUNK, c);
+            }
+            return;
+        }
         let Some((&x0, _)) = xs.split_first() else { return };
         let (lo, hi) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+        if self.push_narrow(i, xs, lo, hi) {
+            return;
+        }
         (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
         self.runs += usize::from(self.prev != Some(x0)) + xs.windows(2).map(|w| usize::from(w[0] != w[1])).sum::<usize>();
         self.prev = xs.last().copied();
@@ -763,6 +773,52 @@ impl Stats {
                 (self.rlo, self.rhi) = (self.rlo.min(d), self.rhi.max(d));
             }
         }
+    }
+
+    /// `push_chunk` where the chunk's values span less than 2^30 and the line's offsets across it fit too: every
+    /// fold on 32-bit offsets (from the chunk's least value; the residuals from the line at the chunk's start), four
+    /// lanes a vector with the vector's own min and max (64-bit lanes have neither, two lanes a vector). `false`:
+    /// not narrow, nothing pushed.
+    fn push_narrow(&mut self, i: usize, xs: &[i64], lo: i64, hi: i64) -> bool {
+        const NARROW: i128 = 1 << 30;
+        let len = xs.len();
+        let start = i as i128 * self.slope as i128;
+        let end = (i + len) as i128 * self.slope as i128;
+        if hi as i128 - lo as i128 >= NARROW || start.abs() >= 1 << 62 || end.abs() >= 1 << 62 || ((end - start) >> 16).abs() >= NARROW - 1 {
+            return false;
+        }
+        let mut buf = [core::mem::MaybeUninit::<i32>::uninit(); CHUNK];
+        for (b, &x) in buf[..len].iter_mut().zip(xs) {
+            b.write((x - lo) as i32);
+        }
+        // SAFETY: the first `len` were written just above.
+        let o: &[i32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i32>(), len) };
+        (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
+        self.runs += usize::from(self.prev != Some(xs[0])) + o.windows(2).map(|w| usize::from(w[0] != w[1])).sum::<usize>();
+        self.prev = xs.last().copied();
+        let mut at = 0;
+        while at < len {
+            let k = (GROUP - self.gn).min(len - at);
+            let (gl, gh) = o[at..at + k].iter().fold((i32::MAX, i32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+            (self.glo, self.gmax, self.gn) = (self.glo.min(lo + i64::from(gl)), self.gmax.max(lo + i64::from(gh)), self.gn + k);
+            if self.gn == GROUP {
+                self.close_group();
+            }
+            at += k;
+        }
+        // The line at position `i + j` less its value at `i` (`t`), stepped by the slope; each residual less the
+        // chunk's least value and the line at `i`.
+        let (s0, slope) = (start as i64, self.slope);
+        let base = s0 >> 16;
+        let (mut rl, mut rh, mut acc) = (i32::MAX, i32::MIN, s0);
+        for &x in o.iter() {
+            let e = x - ((acc >> 16) - base) as i32;
+            (rl, rh) = (rl.min(e), rh.max(e));
+            acc += slope;
+        }
+        let off = lo as i128 - (self.first as i128 + base as i128);
+        (self.rlo, self.rhi) = (self.rlo.min(i128::from(rl) + off), self.rhi.max(i128::from(rh) + off));
+        true
     }
 
     fn close_group(&mut self) {

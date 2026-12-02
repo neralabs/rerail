@@ -297,6 +297,11 @@ fn a_chunk_pushed_is_its_values_pushed() {
         (0..n).map(|i| (i as i64) << 40 | (next() % 7) as i64).collect(),
         (0..n).map(|_| next() as i64).collect(),
         (0..n).map(|i| if i % 3 == 0 { i64::MIN + i as i64 } else { i64::MAX - i as i64 }).collect(),
+        // Narrow values far from 0 on a falling line, a steep line near the narrow pass's bound, and narrow values
+        // off a line whose first value is far from them.
+        (0..n).map(|i| (1i64 << 50) - (i as i64) * 37 + (next() % 11) as i64).collect(),
+        (0..n).map(|i| i as i64 * 350_000 + (next() % 3) as i64).collect(),
+        (0..n).map(|i| if i == 0 { -(1i64 << 45) } else { (next() % 5000) as i64 + (1 << 20) }).collect(),
     ];
     for (k, xs) in cases.iter().enumerate() {
         for start in [0usize, 128, 640] {
