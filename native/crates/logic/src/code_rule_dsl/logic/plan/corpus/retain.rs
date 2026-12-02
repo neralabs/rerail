@@ -3524,9 +3524,13 @@ pub(in crate::code_rule_dsl) fn write_input_kept(store: &ContentStore, was: &InK
             }
             None if !changed.is_empty() => {
                 let (ids, ranges) = picked_ids(source.as_ref(), g, &changed, &granule);
+                // Where the picked rows are most of the source's (a cold run's every granule), its columns decoded
+                // once, whole, for all its granules' puts (`PickedRows::whole`).
+                let picked: usize = ranges.iter().map(|(_, (lo, hi))| (hi - lo) as usize).sum();
+                let whole = (2 * picked >= source.len()).then(|| Arc::new(std::sync::OnceLock::new()));
                 for (part, (lo, hi)) in ranges {
                     written += (hi - lo) as usize;
-                    let picked = PickedRows { source: Arc::clone(source), ids: Arc::clone(&ids), lo, hi, width, memo: std::sync::atomic::AtomicU32::new(crate::code_rule_dsl::facts::vtab::NO_MEMO) };
+                    let picked = PickedRows { source: Arc::clone(source), ids: Arc::clone(&ids), lo, hi, width, memo: std::sync::atomic::AtomicU32::new(crate::code_rule_dsl::facts::vtab::NO_MEMO), whole: whole.clone() };
                     kept.push(kept_picked(name, part, types.clone(), Box::new(picked)));
                 }
             }
@@ -3641,6 +3645,11 @@ struct PickedRows {
     hi: u32,
     width: usize,
     memo: std::sync::atomic::AtomicU32,
+    /// The source's columns decoded whole, column `c`'s rows at `[c * len..][..len]`, shared by the relation's
+    /// granules and decoded by the first of them written, where they pick most of its rows: a granule's rows lie in
+    /// short runs (about 10 rows) scattered over the source, and read as ranges each run cost every column a chunk
+    /// found and a decoder set up, about 40 cycles a value; one sequential decode and a copy a value instead.
+    whole: Option<Arc<std::sync::OnceLock<Vec<i64>>>>,
 }
 
 impl crate::content_store::kept_facts::KeptPicked for PickedRows {}
@@ -3696,16 +3705,36 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
         // The ids read once, a range of their column (`Part::read_range`), not each twice by `get`.
         let mut idv = vec![0i64; n];
         self.ids.read_range(0, self.lo, &mut idv);
+        // `RERAIL_KEPT_GATHER_CHECK` (a check, not a mode): every granule gathered, or copied from the whole decode,
+        // and read by ranges too, the two asserted equal.
+        static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let check = *CHECK.get_or_init(|| std::env::var_os("RERAIL_KEPT_GATHER_CHECK").is_some());
+        if let Some(whole) = &self.whole {
+            let len = self.source.len();
+            let w = whole.get_or_init(|| {
+                let mut w = vec![0i64; len * self.width];
+                self.source.columns_in(0..len, &cols, &mut w, len, 0);
+                w
+            });
+            for (c, o) in out.chunks_exact_mut(n).enumerate() {
+                let col = &w[c * len..][..len];
+                for (o, &id) in o.iter_mut().zip(&idv) {
+                    *o = col[id as usize];
+                }
+            }
+            if check {
+                let mut by_ranges = vec![0i64; out.len()];
+                self.by_ranges(&idv, &cols, &mut by_ranges);
+                assert!(out == &by_ranges[..], "a granule copied from the whole decode reads as by ranges ({n} rows)");
+            }
+            return;
+        }
         // Rows in runs of a few consecutive ids (a granule's rows scattered among the relation's, an owner's few
         // together): every row at once by its id, where the source's rows lie as columns (`Source::gather_in`), for
         // a range read of a run of one or two rows found its part and decoded its chunk again for each. Longer runs
         // read as ranges (below), a chunk decoded once for many rows.
         const FEW: usize = 4;
         let runs = 1 + idv.windows(2).filter(|w| w[1] != w[0] + 1).count();
-        // `RERAIL_KEPT_GATHER_CHECK` (a check, not a mode): every granule gathered, and read by ranges too, the two
-        // asserted equal.
-        static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let check = *CHECK.get_or_init(|| std::env::var_os("RERAIL_KEPT_GATHER_CHECK").is_some());
         if n < FEW * runs || check {
             let ids32: Vec<u32> = idv.iter().map(|&i| i as u32).collect();
             if self.source.gather_in(&ids32, &cols, out, n, 0) {
