@@ -3711,11 +3711,9 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
         let check = *CHECK.get_or_init(|| std::env::var_os("RERAIL_KEPT_GATHER_CHECK").is_some());
         if let Some(whole) = &self.whole {
             let len = self.source.len();
-            let w = whole.get_or_init(|| {
-                let mut w = vec![0i64; len * self.width];
-                self.source.columns_in(0..len, &cols, &mut w, len, 0);
-                w
-            });
+            // Not cleared first (a large allocation's clearing was half the decode's time, m3): `columns_in` writes
+            // each of the `width` columns' `len` values (its range `0..len` at stride `len`) before any is read.
+            let w = whole.get_or_init(|| written(len * self.width, |w| self.source.columns_in(0..len, &cols, w, len, 0)));
             for (c, o) in out.chunks_exact_mut(n).enumerate() {
                 let col = &w[c * len..][..len];
                 for (o, &id) in o.iter_mut().zip(&idv) {
@@ -3748,6 +3746,18 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
         }
         self.by_ranges(&idv, &cols, out);
     }
+}
+
+/// `m` values, not cleared first: `fill` writes every one of them before anything reads them (its contract).
+fn written(m: usize, fill: impl FnOnce(&mut [i64])) -> Vec<i64> {
+    let mut w: Vec<std::mem::MaybeUninit<i64>> = Vec::with_capacity(m);
+    // SAFETY: room for `m`; a `MaybeUninit` needs no value.
+    unsafe { w.set_len(m) };
+    // SAFETY: the room's `m` values as `i64`s (one layout), each written by `fill` before any read.
+    fill(unsafe { std::slice::from_raw_parts_mut(w.as_mut_ptr().cast::<i64>(), m) });
+    let mut w = std::mem::ManuallyDrop::new(w);
+    // SAFETY: the same allocation, its `m` values written; `MaybeUninit<i64>` has `i64`'s layout.
+    unsafe { Vec::from_raw_parts(w.as_mut_ptr().cast::<i64>(), m, w.capacity()) }
 }
 
 impl PickedRows {
