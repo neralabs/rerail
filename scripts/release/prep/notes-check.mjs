@@ -88,20 +88,24 @@ function hunks(diff, path) {
  * <n>'s copies no longer read the same`, from `read(path)`, a changelog's text in the work tree (null: none). A copy
  * may now read as its section's bullet that pairs with it (pairedBullets), or, when none does (its section changed size
  * or another bullet there has its text), as any bullet of its section left unpaired; with none left unpaired, it was
- * removed. The copies read the same when one of those texts is a bullet of every copy's section, or when all were
- * removed. A copy removed while another bullet of its section was reworded past pairing is held to that bullet's text.
+ * removed. Bullets of its section with its old text are interchangeable with it, so it may read as theirs too. The
+ * copies read the same when one text is among every copy's readings, or when all were removed. A copy removed while
+ * another bullet of its section was reworded past pairing is held to that bullet's text, and a bullet added to every
+ * section alike reads as each unpaired copy, as the pairing cannot tell it from the copy.
  */
 export function copiesRefusals(groups, read) {
   const section = ({ path, section: heading }) => changelogBullets({ path, pack: null, text: read(path) ?? "", until: null }).filter((bullet) => bullet.section === heading);
   const readings = (copy) => {
     const bullets = section(copy);
     const paired = pairedBullets(copy.bullets.map((text) => ({ text })), bullets);
-    const own = paired[copy.index];
-    return own === undefined ? bullets.filter((bullet) => !paired.includes(bullet)).map(({ text }) => text) : [own.text];
+    const unpaired = bullets.filter((bullet) => !paired.includes(bullet)).map(({ text }) => text);
+    const twins = copy.bullets.flatMap((text, index) => (text === copy.bullets[copy.index] ? [paired[index]] : []));
+    return [...new Set(twins.flatMap((bullet) => (bullet === undefined ? unpaired : [bullet.text])))];
   };
   return groups.flatMap(({ entry, copies }) => {
-    const texts = new Set(copies.flatMap(readings));
-    const held = [...texts].some((text) => copies.every((copy) => section(copy).some((bullet) => bullet.text === text)));
+    const read = copies.map(readings);
+    const texts = new Set(read.flat());
+    const held = [...texts].some((text) => read.every((texts) => texts.includes(text)));
     return texts.size === 0 || held ? [] : [`${copies.map(({ path }) => path).join(", ")}: entry ${entry}'s copies no longer read the same`];
   });
 }

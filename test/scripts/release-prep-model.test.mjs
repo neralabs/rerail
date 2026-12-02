@@ -634,6 +634,14 @@ describe("copies of one bullet", () => {
     const addOne = (change) => (text) => change(text).replace(/(- [^\n]*\n)/u, "$1- Another.\n");
     expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": dropOnlyA, "packs/b/CHANGELOG.md": addOne(other), "packs/c/CHANGELOG.md": addOne(other) }))).toEqual([refusal]);
     expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": dropOnlyA, "packs/b/CHANGELOG.md": addOne(reworded), "packs/c/CHANGELOG.md": addOne(reworded) }))).toEqual([]);
+    // An unpaired copy reads as its section's unpaired bullets, not as any bullet the other sections also have.
+    const third = (text) => text.replace(shared, "Every rule ships in `.rerail` now.");
+    const withNew = (change) => (text) => change(text).replace("- Only a.\n", "- Only a.\n- New.\n");
+    const newOnce = { ...once, "packs/b/CHANGELOG.md": pack("b", "0.3.0", [shared, "New."]), "packs/c/CHANGELOG.md": pack("c", "0.2.0", [shared, "New."]) };
+    const newGroups = copyGroups(changelogs.map((changelog) => ({ ...changelog, text: newOnce[changelog.path], edited: newOnce[changelog.path] })));
+    const afterNew = (changes) => (path) => (changes[path] ?? ((text) => text))(newOnce[path]);
+    expect(copiesRefusals(newGroups, afterNew({ "packs/a/CHANGELOG.md": withNew(reworded), "packs/b/CHANGELOG.md": other, "packs/c/CHANGELOG.md": third }))).toEqual([refusal]);
+    expect(copiesRefusals(newGroups, afterNew({ "packs/a/CHANGELOG.md": withNew(reworded), "packs/b/CHANGELOG.md": reworded, "packs/c/CHANGELOG.md": reworded }))).toEqual([]);
     expect(notesCheck({ diff: "", changelog: "", changed: [], copies: [refusal] })).toMatchObject({ ok: false, refusals: [refusal] });
   });
 
