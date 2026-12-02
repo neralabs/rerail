@@ -5,24 +5,73 @@ use crate::rowprog::{BATCH, Bind, Read, RowProg, Rows, Src};
 use rerail_blocks::relation::{Relation, RelationW};
 use rerail_blocks::rows::RowsW;
 
-/// The rest of a class's chain after a part, called a chunk at a time: a call through it (not a type each class
-/// instantiates its parts over) keeps each part's code one copy for every class, and a class only its wiring.
-pub type Next<'n, const S: usize> = dyn FnMut(&mut Chunk<S>) + 'n;
+/// The rest of a class's chain after a part (`Then`, ending in `Done`): a type each class's parts are monomorphized
+/// over, so a class is one loop, its parts inlined into it (never a call through `dyn`).
+pub trait Next<const S: usize> {
+    /// A chunk handed on: the rest's parts run over it.
+    fn run(&mut self, c: &mut Chunk<S>);
+    /// The source done: each part of the rest gives what it holds back to the parts after it, in order.
+    fn end(&mut self);
+}
+
+/// Part `P` (its setup `setup`, its place `at` on the clock, its live-row count `count`), then the rest `R`. Each
+/// suffix of a chain is one type, its code made once: a chain of n parts is n instances, not n squared.
+pub struct Then<'s, 'a, P: Step<S>, R: Next<S>, K: Clock, const S: usize> {
+    setup: &'s P::Setup<'a>,
+    count: &'s core::cell::Cell<u64>,
+    clock: &'s K,
+    at: usize,
+    rest: R,
+}
+
+impl<'s, 'a, P: Step<S>, R: Next<S>, K: Clock, const S: usize> Then<'s, 'a, P, R, K, S> {
+    #[inline(always)]
+    pub fn new(setup: &'s P::Setup<'a>, count: &'s core::cell::Cell<u64>, clock: &'s K, at: usize, rest: R) -> Self {
+        Then { setup, count, clock, at, rest }
+    }
+}
+
+impl<P: Step<S>, R: Next<S>, K: Clock, const S: usize> Next<S> for Then<'_, '_, P, R, K, S> {
+    #[inline(always)]
+    fn run(&mut self, c: &mut Chunk<S>) {
+        self.count.set(self.count.get() + c.live_count() as u64);
+        let was = self.clock.to(self.at);
+        P::run(self.setup, c, &mut self.rest);
+        self.clock.to(was);
+    }
+    #[inline(always)]
+    fn end(&mut self) {
+        let was = self.clock.to(self.at);
+        P::end(self.setup, &mut self.rest);
+        self.clock.to(was);
+        self.rest.end();
+    }
+}
+
+/// The end of a chain: past its last part (an emit, which hands nothing on).
+pub struct Done;
+
+impl<const S: usize> Next<S> for Done {
+    #[inline(always)]
+    fn run(&mut self, _c: &mut Chunk<S>) {}
+    #[inline(always)]
+    fn end(&mut self) {}
+}
 
 /// What makes a class's chunks: its first step.
 pub trait Source<const S: usize> {
     type Setup<'a>;
     /// Each chunk it makes, given to `next`.
-    fn each(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut Next<'_, S>);
+    fn each(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut impl Next<S>);
 }
 
 /// A step over a chunk: what it makes from the chunk's live rows given to `next` (the chunk itself, for a test).
 pub trait Step<const S: usize> {
     type Setup<'a>;
-    fn run(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut Next<'_, S>);
+    fn run(s: &Self::Setup<'_>, c: &mut Chunk<S>, next: &mut impl Next<S>);
     /// Its source done: what it holds back given to `next` (a probe's chunk of matches not yet full).
     #[inline(always)]
-    fn end(_s: &Self::Setup<'_>, _next: &mut Next<'_, S>) {}
+    fn end(_s: &Self::Setup<'_>, _next: &mut impl Next<S>) {}
 }
 
 /// A relation's rows, its dead rows not live, through its row program (`prog`, its columns `cols` of the relation):
@@ -90,7 +139,7 @@ impl Rows for Scanned<'_> {
 impl<const S: usize, D: Site> Source<S> for Scan<D> {
     type Setup<'a> = ScanSetup<'a, D>;
     #[inline(never)]
-    fn each(s: &ScanSetup<'_, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn each(s: &ScanSetup<'_, D>, c: &mut Chunk<S>, next: &mut impl Next<S>) {
         let rows = &s.rel;
         let n = rows.len();
         let mut scratch = s.scratch.borrow_mut();
@@ -135,7 +184,7 @@ impl<const S: usize, D: Site> Source<S> for Scan<D> {
             } else {
                 s.passed.borrow_mut()[0] += c.live_count() as u64;
             }
-            next(c);
+            next.run(c);
             at += len;
         }
     }
@@ -177,7 +226,7 @@ impl<const S: usize> Rows for Live<'_, S> {
 impl<const S: usize> Step<S> for Filter {
     type Setup<'a> = FilterSetup;
     #[inline(never)]
-    fn run(s: &FilterSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run(s: &FilterSetup, c: &mut Chunk<S>, next: &mut impl Next<S>) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let mut keep = [0u64; BATCH / 64];
@@ -207,7 +256,7 @@ impl<const S: usize> Step<S> for Filter {
             }
         }
         c.live = live;
-        next(c);
+        next.run(c);
     }
 }
 
@@ -223,7 +272,7 @@ pub struct MapSetup {
 impl<const S: usize> Step<S> for Map {
     type Setup<'a> = MapSetup;
     #[inline(never)]
-    fn run(s: &MapSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run(s: &MapSetup, c: &mut Chunk<S>, next: &mut impl Next<S>) {
         let n = c.n;
         let doc = |v: i64| crate::rowprog::doc_of(s.docs.as_ref(), v);
         for &(x, slot) in &s.binds {
@@ -249,7 +298,7 @@ impl<const S: usize> Step<S> for Map {
                 Src::Col(_) => unreachable!("a map reads no relation's column"),
             }
         }
-        next(c);
+        next.run(c);
     }
 }
 
@@ -259,8 +308,8 @@ pub struct Pass;
 impl<const S: usize> Step<S> for Pass {
     type Setup<'a> = ();
     #[inline(never)]
-    fn run(_s: &(), c: &mut Chunk<S>, next: &mut Next<'_, S>) {
-        next(c);
+    fn run(_s: &(), c: &mut Chunk<S>, next: &mut impl Next<S>) {
+        next.run(c);
     }
 }
 
@@ -478,7 +527,7 @@ pub struct EmitSetup<'o, D: Site = Program> {
 impl<const S: usize, D: Site> Step<S> for Emit<D> {
     type Setup<'a> = EmitSetup<'a, D>;
     #[inline(never)]
-    fn run(s: &EmitSetup<'_, D>, c: &mut Chunk<S>, _next: &mut Next<'_, S>) {
+    fn run(s: &EmitSetup<'_, D>, c: &mut Chunk<S>, _next: &mut impl Next<S>) {
         s.out.take(&s.slots, c);
     }
 }
@@ -528,7 +577,7 @@ pub struct TextLenSetup {
 impl<const S: usize> Step<S> for TextLen {
     type Setup<'a> = TextLenSetup;
     #[inline(never)]
-    fn run(s: &TextLenSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run(s: &TextLenSetup, c: &mut Chunk<S>, next: &mut impl Next<S>) {
         let mut unheld = 0;
         for r in 0..c.n {
             let v = c.cols[s.from][r];
@@ -547,7 +596,7 @@ impl<const S: usize> Step<S> for TextLen {
             };
         }
         s.unheld.set(s.unheld.get() + unheld);
-        next(c);
+        next.run(c);
     }
 }
 
@@ -1259,7 +1308,7 @@ pub(crate) fn kept<X: At, const S: usize>(prog: &RowProg, c: &Chunk<S>, pairs: &
 /// `carry` and its binds (`plain`'s, each `(probe column, slot)`, else `prog`'s), a column at a time.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn give<X: At, const S: usize>(carry: &[usize], plain: Option<&[(usize, usize)]>, prog: &RowProg, x: &X, c: &Chunk<S>, pairs: &[(u16, u32)], o: &mut Chunk<S>, next: &mut Next<'_, S>) {
+pub(crate) fn give<X: At, const S: usize>(carry: &[usize], plain: Option<&[(usize, usize)]>, prog: &RowProg, x: &X, c: &Chunk<S>, pairs: &[(u16, u32)], o: &mut Chunk<S>, next: &mut impl Next<S>) {
     let mut done = 0;
     while done < pairs.len() {
         let take = (CHUNK - o.n).min(pairs.len() - done);
@@ -1307,7 +1356,7 @@ pub(crate) fn give<X: At, const S: usize>(carry: &[usize], plain: Option<&[(usiz
         done += take;
         if o.n == CHUNK {
             o.set_all_live(CHUNK);
-            next(o);
+            next.run(o);
             o.n = 0;
         }
     }
@@ -1320,7 +1369,7 @@ pub struct Probe<D: Site = Program>(core::marker::PhantomData<D>);
 impl<const S: usize, D: Site> Step<S> for Probe<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut impl Next<S>) {
         // The chunk's matches first, each its row's place and the match's place (`pairs`), those its program keeps,
         // then the rows out a column at a time, a chunk of them full at a time.
         let mut pairs = s.pairs.borrow_mut();
@@ -1343,13 +1392,13 @@ impl<const S: usize, D: Site> Step<S> for Probe<D> {
         }
     }
 
-    fn end(s: &ProbeSetup<'_, S, D>, next: &mut Next<'_, S>) {
+    fn end(s: &ProbeSetup<'_, S, D>, next: &mut impl Next<S>) {
         let mut held = s.out.borrow_mut();
         let o: &mut Chunk<S> = &mut held;
         if o.n > 0 {
             let n = o.n;
             o.set_all_live(n);
-            next(o);
+            next.run(o);
             o.n = 0;
         }
     }
@@ -1361,9 +1410,9 @@ pub struct Anti<D: Site = Program>(core::marker::PhantomData<D>);
 impl<const S: usize, D: Site> Step<S> for Anti<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut impl Next<S>) {
         s.exists(c, true);
-        next(c);
+        next.run(c);
     }
 }
 
@@ -1391,7 +1440,7 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
 impl<const S: usize, D: Site> Step<S> for Agg<D> {
     type Setup<'a> = AggSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut impl Next<S>) {
         let p = &s.probe;
         // No test of a match against its row: each distinct key's matches folded once (`holding`, a key the chunk's
         // rows share read once), each row given its key's fold, as the walk's summary of a key (`Summary`, its bag)
@@ -1399,7 +1448,7 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
         // it: `import_last`'s max over its own key, 1.13 s against the walk's 0.05 s on `all`.
         if p.prog.tests.is_empty() && s.bound.is_none() {
             Self::by_key(s, c);
-            next(c);
+            next.run(c);
             return;
         }
         let mut pairs = p.pairs.borrow_mut();
@@ -1468,7 +1517,7 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
                 c.live[r / 64] &= !(1 << (r % 64));
             }
         }
-        next(c);
+        next.run(c);
     }
 }
 
@@ -1540,9 +1589,9 @@ pub struct Semi<D: Site = Program>(core::marker::PhantomData<D>);
 impl<const S: usize, D: Site> Step<S> for Semi<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut impl Next<S>) {
         s.exists(c, false);
-        next(c);
+        next.run(c);
     }
 }
 
@@ -1563,11 +1612,23 @@ impl Clock for () {
     }
 }
 
+/// A class's run over `S` slots: every chunk of source `T` (its setup `src`) through `rest`, then each part's end,
+/// its own time charged to place 0 on `clock`. Monomorphized for the class's whole chain.
+#[inline(always)]
+pub fn drive<T: Source<S>, R: Next<S>, K: Clock, const S: usize>(clock: &K, src: &T::Setup<'_>, rest: &mut R) {
+    let mut c = spare_chunk::<S>();
+    let was = clock.to(0);
+    T::each(src, &mut c, rest);
+    rest.end();
+    clock.to(was);
+    keep_chunk(c);
+}
+
 macro_rules! join {
     ($src:ident $(, $step:ident)*) => {
         #[allow(non_snake_case)]
         impl<$src, $($step),*> Join<($src, $($step,)*)> {
-            /// The class's work over `S` slots: every chunk of its source through its steps, in one loop a step.
+            /// The class's work over `S` slots: every chunk of its source through its steps, in one loop.
             pub fn run<const S: usize>($src: &<$src as Source<S>>::Setup<'_>, $($step: &<$step as Step<S>>::Setup<'_>),*)
             where
                 $src: Source<S>,
@@ -1594,114 +1655,22 @@ macro_rules! join {
                 $src: Source<S>,
                 $($step: Step<S>,)*
             {
-                let mut c = Chunk::<S>::boxed();
-                let counts = &counts[..];
-                let was = clock.to(0);
-                join!(@chain $src, c, counts, clock; $($step),*);
-                join!(@ends counts, clock; $($step),*);
-                clock.to(was);
+                let mut rest = $crate::parts::chain_of!(counts, clock, 0; $(($step, $step)),*);
+                drive::<$src, _, Clk, S>(clock, $src, &mut rest);
             }
         }
     };
-    (@chain $src:ident, $c:ident, $n:ident, $k:ident; $($step:ident),*) => {
-        <$src as Source<S>>::each($src, &mut $c, &mut |c: &mut Chunk<S>| join!(@steps c, $n, $k; $($step),*));
-    };
-    (@ends $n:ident, $k:ident; ) => {};
-    (@ends $n:ident, $k:ident; $first:ident $(, $rest:ident)*) => {
-        {
-            // A part's place: its counts' (the slice of them from its own), one past the source's.
-            let was = $k.to(STEPS_MOST - $n.len() + 1);
-            let next = &$n[1..];
-            <$first as Step<S>>::end($first, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
-            $k.to(was);
-            join!(@ends next, $k; $($rest),*);
-        }
-    };
-    (@steps $c:ident, $n:ident, $k:ident; ) => {
-        let _ = ($c, $n, $k);
-    };
-    (@steps $c:ident, $n:ident, $k:ident; $first:ident $(, $rest:ident)*) => {
-        {
-            $n[0].set($n[0].get() + $c.live_count() as u64);
-            let next = &$n[1..];
-            let was = $k.to(STEPS_MOST - $n.len() + 1);
-            <$first as Step<S>>::run($first, $c, &mut |c: &mut Chunk<S>| { join!(@steps c, next, $k; $($rest),*); });
-            $k.to(was);
-        }
+}
+
+/// The rest of a chain as its `Then` type: from part `$i` on (its counts' index; its clock place `$i + 1`), each
+/// `(type, setup)`, ending in `Done`.
+macro_rules! chain_of {
+    ($counts:expr, $clock:expr, $i:expr; ) => { $crate::parts::Done };
+    ($counts:expr, $clock:expr, $i:expr; ($t:ty, $v:expr) $(, ($ts:ty, $vs:expr))*) => {
+        $crate::parts::Then::<$t, _, _, _>::new($v, &$counts[$i], $clock, $i + 1, $crate::parts::chain_of!($counts, $clock, $i + 1; $(($ts, $vs)),*))
     };
 }
-
-/// A step as the chain's runner (`drive`) takes it: its type's `run` and `end` over its setup, called once a chunk.
-pub trait Link<const S: usize> {
-    fn run(&self, c: &mut Chunk<S>, next: &mut Next<'_, S>);
-    fn end(&self, next: &mut Next<'_, S>);
-}
-
-/// A source as `drive` takes it: its type's `each` over its setup.
-pub trait Head<const S: usize> {
-    fn each(&self, c: &mut Chunk<S>, next: &mut Next<'_, S>);
-}
-
-/// Step `T`'s setup as a `Link`.
-pub struct Linked<'s, 'a, T: Step<S>, const S: usize>(&'s T::Setup<'a>, core::marker::PhantomData<T>);
-
-impl<'s, 'a, T: Step<S>, const S: usize> Linked<'s, 'a, T, S> {
-    #[inline(always)]
-    pub fn new(s: &'s T::Setup<'a>) -> Self {
-        Self(s, core::marker::PhantomData)
-    }
-}
-
-impl<T: Step<S>, const S: usize> Link<S> for Linked<'_, '_, T, S> {
-    fn run(&self, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
-        T::run(self.0, c, next)
-    }
-    fn end(&self, next: &mut Next<'_, S>) {
-        T::end(self.0, next)
-    }
-}
-
-/// Source `T`'s setup as a `Head`.
-pub struct Sourced<'s, 'a, T: Source<S>, const S: usize>(&'s T::Setup<'a>, core::marker::PhantomData<T>);
-
-impl<'s, 'a, T: Source<S>, const S: usize> Sourced<'s, 'a, T, S> {
-    #[inline(always)]
-    pub fn new(s: &'s T::Setup<'a>) -> Self {
-        Self(s, core::marker::PhantomData)
-    }
-}
-
-impl<T: Source<S>, const S: usize> Head<S> for Sourced<'_, '_, T, S> {
-    fn each(&self, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
-        T::each(self.0, c, next)
-    }
-}
-
-/// A class's chain run (`Join::run_clocked`'s work, over `S` slots): every chunk of `src` through `links`, the live
-/// rows each link takes added to `counts` (the first link's at 0), each part's own time charged to its place on
-/// `clock` (the source's 0, link `i`'s `i + 1`); then each link's end, what it holds back through the links after it.
-/// One copy for every class of `S` slots: a class is its parts' wiring, a call a part a chunk.
-#[inline(never)]
-pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &dyn Clock, src: &dyn Head<S>, links: &[&dyn Link<S>]) {
-    fn through<const S: usize>(counts: &[core::cell::Cell<u64>], clock: &dyn Clock, links: &[&dyn Link<S>], i: usize, c: &mut Chunk<S>) {
-        let Some(link) = links.get(i) else { return };
-        counts[i].set(counts[i].get() + c.live_count() as u64);
-        let was = clock.to(i + 1);
-        link.run(c, &mut |c: &mut Chunk<S>| through(counts, clock, links, i + 1, c));
-        clock.to(was);
-    }
-    let counts = &counts[..];
-    let mut c = spare_chunk::<S>();
-    let was = clock.to(0);
-    src.each(&mut c, &mut |c: &mut Chunk<S>| through(counts, clock, links, 0, c));
-    for (i, link) in links.iter().enumerate() {
-        let at = clock.to(i + 1);
-        link.end(&mut |c: &mut Chunk<S>| through(counts, clock, links, i + 1, c));
-        clock.to(at);
-    }
-    clock.to(was);
-    keep_chunk(c);
-}
+pub(crate) use chain_of;
 
 std::thread_local! {
     /// A drive's chunk kept for the thread's next (`spare_chunk`), its size's: a chunk of `SLOTS` slots is 96 KB, past
@@ -1749,16 +1718,13 @@ fn free_spare((p, l): (core::ptr::NonNull<u8>, core::alloc::Layout)) {
     unsafe { std::alloc::dealloc(p.as_ptr(), l) }
 }
 
-/// A class's chain (`drive`'s, over `SLOTS` slots): `counts` and `clock`, then each part's type and setup, the
-/// source's first and the emit's last. The generated classes expand it each in a module of its own (`classes::c<i>`).
+/// A class's chain over `SLOTS` slots: `counts` and `clock`, then each part's type and setup, the source's first and
+/// the emit's last; one loop, monomorphized for the chain (`drive` over its `Then` type).
 macro_rules! run_chain {
     ($counts:expr, $clock:expr; ($st:ty, $s:expr) $(, ($t:ty, $v:expr))*) => {{
-        $crate::parts::drive::<SLOTS>(
-            $counts,
-            $clock,
-            &$crate::parts::Sourced::<$st, SLOTS>::new($s),
-            &[$(&$crate::parts::Linked::<$t, SLOTS>::new($v) as &dyn $crate::parts::Link<SLOTS>),*],
-        );
+        let counts: &[core::cell::Cell<u64>] = &$counts[..];
+        let mut rest = $crate::parts::chain_of!(counts, $clock, 0; $(($t, $v)),*);
+        $crate::parts::drive::<$st, _, _, SLOTS>($clock, $s, &mut rest);
     }};
 }
 pub(crate) use run_chain;
@@ -1788,6 +1754,21 @@ mod tests {
     use rerail_blocks::block::{Block, kind};
     use rerail_blocks::relation::{RelW, Spec};
     use std::sync::Mutex;
+
+    /// A class is one loop over its chain's types: no part reaches the next through `dyn` (the wiring of 0a12b985c5),
+    /// and no chain is wired from its parts' names as it runs.
+    #[test]
+    fn classes_are_monomorphized_chains_never_wired() {
+        let wired = ["dyn FnMut", "dyn Link", "dyn Head", "dyn Step", "dyn Source", "dyn Next", "run_any"];
+        for (name, src) in [("parts.rs", include_str!("parts.rs")), ("classes.rs", include_str!("classes.rs")), ("view.rs", include_str!("view.rs")), ("text.rs", include_str!("text.rs"))] {
+            for w in wired {
+                let hits = src.lines().filter(|l| !l.trim_start().starts_with("//") && !l.contains("let wired") && l.contains(w)).count();
+                assert_eq!(hits, 0, "{name} wires a chain at run time: {w}");
+            }
+        }
+        let classes = include_str!("classes.rs");
+        assert!(classes.matches("crate::parts::run_chain!(").count() > 0);
+    }
 
     /// `Distinct::of` over chunks of keys all distinct, then of few keys each shared by many rows: every row's place
     /// holds its key, while it looks for shared keys and while it skips; after the skip it finds the shared ones again.
