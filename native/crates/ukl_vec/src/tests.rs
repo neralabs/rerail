@@ -1385,9 +1385,12 @@ fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
             i += 1;
         }
     }
-    // `nearest_jump`'s own and its load of `state[cell]` (the gather and the store run in the loop only); its maximum,
-    // at one address, is the library's, of all lanes (one atomic of the lanes' largest: `rerail_ukl_lanes::atomic`).
-    assert!(full == 2, "{full} functions of all lanes:\n{rust}");
+    // `nearest_jump`'s own: its accesses are the library's. `state[cell]`, of the thread's id, is passed as an address
+    // of consecutive lanes (`At<Seq, ..>`: one load of them all), and owned where it is written (`OWN`: a lane that does
+    // not run writes back its own); its maximum, at one address, is of all lanes (one atomic of the lanes' largest).
+    assert!(full == 1, "{full} functions of all lanes:\n{rust}");
+    assert!(rust.contains("lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::every::<8>(), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 8>("), "the load of the thread's own cell not of consecutive lanes:\n{rust}");
+    assert!(rust.contains("::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, true, 8>("), "the store of the thread's own cell not owned:\n{rust}");
     assert!(rust.contains("lib_ukl::ukl_atomic_max(::rerail_ukl_lanes::every::<8>(), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>("), "the maximum not the library's of all lanes at one address:\n{rust}");
     // Its loop's lanes part early, and it says nothing of them: no full rounds, whose test would be a second branch.
     assert!(!rust.contains("// Full rounds"), "full rounds of a loop not said to go on together:\n{rust}");
@@ -1402,17 +1405,16 @@ fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
     let selected: Vec<&&str> = lines.iter().filter(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = R([vbslq_u32(") }).collect();
     assert!(selected.is_empty(), "variables set by a select: {selected:?}\n{rust}");
     assert!(lines.iter().any(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = R([vsubq_u32(x") }), "`steps` not counted by its mask:\n{rust}");
-    // (5) In the loop, after every lane read its own cell of `state` (`_v0`, its address valid in each): the gather
-    // of a lane that does not run reads its own cell, not a running lane's (no reduction for one); and the store of
-    // `state[cell]`, whose every write is a thread's own cell (no other thread writes a lane's), writes back what is
-    // there in a lane that does not run: a load, a select and the registers' store, no store of each lane.
-    let funcs: Vec<(&str, String)> = rust.split("\nunsafe fn ").skip(1).map(|f| (f.split('(').next().unwrap(), f.split("\n}\n").next().unwrap().to_string())).collect();
-    let owned: Vec<&(&str, String)> = funcs.iter().filter(|(n, _)| n.contains("_v0")).collect();
-    assert!(owned.len() >= 2, "functions of lanes whose own cells are valid: {:?}\n{rust}", funcs.iter().map(|f| f.0).collect::<Vec<_>>());
-    for (n, f) in &owned {
-        assert!(!f.contains("vdupq_n_u32(vmaxvq_u32(") && !f.contains("select_unpredictable"), "{n}: a running lane's address for one that does not run, or a store of each lane:\n{f}");
-    }
-    assert!(owned.iter().any(|(_, f)| f.contains("vst1q_u32(") && f.contains("vbslq_u32(") && f.contains("vld1q_u32(")), "no store of the registers, its lanes that do not run what is there:\n{rust}");
+    // (5) In the loop, after every lane read its own cell of `state` (its address valid in each): the store of
+    // `state[cell]`, whose every write is a thread's own cell (no other thread writes a lane's), is the library's of
+    // an owned address (`OWN`: a load, a select and one store of the lanes, `rerail_ukl_lanes::store`); before it, and
+    // where a lane may not have read its own, not owned. The gather is each lane's address, with no reduction.
+    let ul = "::rerail_ukl_lanes";
+    let owned = format!("{ul}::addr::<{ul}::Seq, 4, true, 8>(");
+    assert!(lines.iter().any(|l| l.contains("lib_ukl::ukl_atomic_store(") && l.contains(&owned)), "the store after every lane read its own cell not owned:\n{rust}");
+    assert_eq!(rust.matches(&owned).count(), 1, "an owned address before every lane read its own:\n{rust}");
+    assert!(rust.contains(&format!("{ul}::addr::<{ul}::L, 4, false, 8>(")), "the gather not of each lane's address:\n{rust}");
+    assert!(!own_code(&rust).contains("vdupq_n_u32(vmaxvq_u32(") && !own_code(&rust).contains("select_unpredictable"), "a running lane's address for one that does not run, or a store of each lane:\n{rust}");
 }
 
 /// `mix.uglykl` (rerail-ukl-aot's test kernel) as Rust at 8 lanes, checked in as `nearest` is.
@@ -1630,7 +1632,7 @@ fn a_uniform_atomic_add_is_each_lanes() {
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}", e.0));
     let one = "::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>(";
     assert!(rust.contains(&format!("lib_ukl::ukl_atomic_add(::rerail_ukl_lanes::every::<8>(), {one}")), "no add of every lane at one address where all run:\n{rust}");
-    assert!(rust.contains(&format!("lib_ukl::ukl_atomic_add(::rerail_ukl_lanes::of_mask::<8>(")), "no add of the running lanes where some run:\n{rust}");
+    assert!(rust.contains("lib_ukl::ukl_atomic_add(::rerail_ukl_lanes::of_mask::<8>("), "no add of the running lanes where some run:\n{rust}");
     assert!(rust.contains("::rerail_ukl_lanes::V::<u32, ::rerail_ukl_lanes::U, 8>(3u32)"), "the value not one value:\n{rust}");
 }
 

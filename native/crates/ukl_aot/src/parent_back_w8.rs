@@ -293,7 +293,7 @@ unsafe fn b3_r0r1r2r3sllig_p(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, ar
 		let t5: R<2> = R([vandq_u32(t1[0], t4[0]), vandq_u32(t1[1], t4[1])]);
 		{
 			let t6 = b7_r0r1sg_p(l, lid0, t5, arg0, arg1, arg0);
-			b6_ag4r2l_p(l, lid0, t5, arg2, t6);
+			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<8>(words2(t5)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 8>(arg2 as usize, ::rerail_ukl_lanes::seq::<u32, 8>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 8>(words2(t6)));
 		}
 		live = R([vbicq_u32(live[0], t1[0]), vbicq_u32(live[1], t1[1])]);
 	}
@@ -326,9 +326,9 @@ unsafe fn b3_r0r1r2r3sllig_p(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, ar
 				t18 = R([vbslq_u32(t20[0], t24[0], t18[0]), vbslq_u32(t20[1], t24[1], t18[1])]);
 			}
 			x9 = R([vbslq_u32(t10[0], t18[0], x9[0]), vbslq_u32(t10[1], t18[1], x9[1])]);
-			b6_ag4r2l_p(l, lid0, t10, arg2, x9);
+			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<8>(words2(t10)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 8>(arg2 as usize, ::rerail_ukl_lanes::seq::<u32, 8>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 8>(words2(x9)));
 		}
-		b9_r3gi_p(l, lid0, live, arg3, x7);
+		::rerail_ukl_lanes::lib_ukl::ukl_sg_publish(::rerail_ukl_lanes::of_mask::<8>(words2(live)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>(arg3 as usize), ::rerail_ukl_lanes::seq::<u32, 8>(gid0 as u32), ::rerail_ukl_lanes::seq::<u32, 8>(x7 as u32));
 		let t25 = R([vdupq_n_u32(x4); 2]);
 		let t26: R<2> = R([vcgeq_u32(t7[0], t25[0]), vcgeq_u32(t7[1], t25[1])]);
 		let t27: R<2> = R([vandq_u32(live[0], t26[0]), vandq_u32(live[1], t26[1])]);
@@ -355,8 +355,8 @@ unsafe fn b3_r0r1r2r3sllig_p(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, ar
 				x13 = t33;
 				let t38 = regs2(::rerail_ukl_lanes::mask_words(::rerail_ukl_lanes::lib_ukl::ukl_sg_published(::rerail_ukl_lanes::of_mask::<8>(words2(t28)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>(arg3 as usize), ::rerail_ukl_lanes::of32::<u32, 8>(words2(x12)), ::rerail_ukl_lanes::of32::<u32, 8>(words2(x6)))));
 				let t39: R<2> = R([vandq_u32(t28[0], t38[0]), vandq_u32(t28[1], t38[1])]);
-				if any(&t39) {
-					let t40 = b11_al4r2_p(l, lid0, t39, arg2, x12);
+				{
+					let t40 = regs2(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<8>(words2(t39)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::L, 4, false, 8>(arg2 as usize, ::rerail_ukl_lanes::of32::<u32, 8>(words2(x12))))));
 					x13 = R([vbslq_u32(t39[0], t40[0], x13[0]), vbslq_u32(t39[1], t40[1], x13[1])]);
 				}
 				let t41: R<2> = R([vceqq_u32(x13[0], t33[0]), vceqq_u32(x13[1], t33[1])]);
@@ -402,7 +402,7 @@ unsafe fn b3_r0r1r2r3sllig_p(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, ar
 				let t67 = b7_r0r1sl_p(l, lid0, t64, arg0, arg1, arg0, t66);
 				x9 = R([vbslq_u32(t64[0], t67[0], x9[0]), vbslq_u32(t64[1], t67[1], x9[1])]);
 			}
-			b6_ag4r2l_p(l, lid0, live, arg2, x9);
+			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<8>(words2(live)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 8>(arg2 as usize, ::rerail_ukl_lanes::seq::<u32, 8>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 8>(words2(x9)));
 		}
 	}
 }
@@ -423,7 +423,7 @@ unsafe fn b3_r0r1r2r3sllig_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *cons
 		let t4: R<2> = R([vandq_u32(t0[0], t3[0]), vandq_u32(t0[1], t3[1])]);
 		{
 			let t5 = b7_r0r1sg_p(l, lid0, t4, arg0, arg1, arg0);
-			b6_ag4r2l_p(l, lid0, t4, arg2, t5);
+			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<8>(words2(t4)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 8>(arg2 as usize, ::rerail_ukl_lanes::seq::<u32, 8>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 8>(words2(t5)));
 		}
 		live = R([vbicq_u32(live[0], t0[0]), vbicq_u32(live[1], t0[1])]);
 	}
@@ -456,9 +456,9 @@ unsafe fn b3_r0r1r2r3sllig_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *cons
 				t17 = R([vbslq_u32(t19[0], t23[0], t17[0]), vbslq_u32(t19[1], t23[1], t17[1])]);
 			}
 			x9 = R([vbslq_u32(t9[0], t17[0], x9[0]), vbslq_u32(t9[1], t17[1], x9[1])]);
-			b6_ag4r2l_p(l, lid0, t9, arg2, x9);
+			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<8>(words2(t9)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 8>(arg2 as usize, ::rerail_ukl_lanes::seq::<u32, 8>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 8>(words2(x9)));
 		}
-		b9_r3gi_p(l, lid0, live, arg3, x7);
+		::rerail_ukl_lanes::lib_ukl::ukl_sg_publish(::rerail_ukl_lanes::of_mask::<8>(words2(live)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>(arg3 as usize), ::rerail_ukl_lanes::seq::<u32, 8>(gid0 as u32), ::rerail_ukl_lanes::seq::<u32, 8>(x7 as u32));
 		let t24 = R([vdupq_n_u32(x4); 2]);
 		let t25: R<2> = R([vcgeq_u32(t6[0], t24[0]), vcgeq_u32(t6[1], t24[1])]);
 		let t26: R<2> = R([vandq_u32(live[0], t25[0]), vandq_u32(live[1], t25[1])]);
@@ -485,8 +485,8 @@ unsafe fn b3_r0r1r2r3sllig_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *cons
 				x13 = t32;
 				let t37 = regs2(::rerail_ukl_lanes::mask_words(::rerail_ukl_lanes::lib_ukl::ukl_sg_published(::rerail_ukl_lanes::of_mask::<8>(words2(t27)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>(arg3 as usize), ::rerail_ukl_lanes::of32::<u32, 8>(words2(x12)), ::rerail_ukl_lanes::of32::<u32, 8>(words2(x6)))));
 				let t38: R<2> = R([vandq_u32(t27[0], t37[0]), vandq_u32(t27[1], t37[1])]);
-				if any(&t38) {
-					let t39 = b11_al4r2_p(l, lid0, t38, arg2, x12);
+				{
+					let t39 = regs2(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<8>(words2(t38)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::L, 4, false, 8>(arg2 as usize, ::rerail_ukl_lanes::of32::<u32, 8>(words2(x12))))));
 					x13 = R([vbslq_u32(t38[0], t39[0], x13[0]), vbslq_u32(t38[1], t39[1], x13[1])]);
 				}
 				let t40: R<2> = R([vceqq_u32(x13[0], t32[0]), vceqq_u32(x13[1], t32[1])]);
@@ -532,32 +532,8 @@ unsafe fn b3_r0r1r2r3sllig_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *cons
 				let t66 = b7_r0r1sl_p(l, lid0, t63, arg0, arg1, arg0, t65);
 				x9 = R([vbslq_u32(t63[0], t66[0], x9[0]), vbslq_u32(t63[1], t66[1], x9[1])]);
 			}
-			b6_ag4r2l_p(l, lid0, live, arg2, x9);
+			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<8>(words2(live)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 8>(arg2 as usize, ::rerail_ukl_lanes::seq::<u32, 8>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 8>(words2(x9)));
 		}
-	}
-}
-
-/// `ukl_atomic_store`.
-#[inline(always)]
-unsafe fn b6_ag4r2l_p(l: &Launch, lid0: u32, k: R<2>, arg2: *const u8, x1: R<2>) {
-	let gid0 = l.group[0] * l.block[0] + lid0;
-	let mut live = k;
-	if !any(&live) { return; }
-	let t0 = (arg2 as *mut u32).add(gid0 as usize);
-	if all(&live) {
-		vst1q_u32(t0.add(0), x1[0]);
-		vst1q_u32(t0.add(4), x1[1]);
-	} else {
-		let mut t1w = 0u32;
-		let t1 = core::hint::black_box(&raw mut t1w);
-		core::hint::select_unpredictable(vgetq_lane_u32::<0>(live[0]) != 0, t0.add(0), t1).write(vgetq_lane_u32::<0>(x1[0]));
-		core::hint::select_unpredictable(vgetq_lane_u32::<1>(live[0]) != 0, t0.add(1), t1).write(vgetq_lane_u32::<1>(x1[0]));
-		core::hint::select_unpredictable(vgetq_lane_u32::<2>(live[0]) != 0, t0.add(2), t1).write(vgetq_lane_u32::<2>(x1[0]));
-		core::hint::select_unpredictable(vgetq_lane_u32::<3>(live[0]) != 0, t0.add(3), t1).write(vgetq_lane_u32::<3>(x1[0]));
-		core::hint::select_unpredictable(vgetq_lane_u32::<0>(live[1]) != 0, t0.add(4), t1).write(vgetq_lane_u32::<0>(x1[1]));
-		core::hint::select_unpredictable(vgetq_lane_u32::<1>(live[1]) != 0, t0.add(5), t1).write(vgetq_lane_u32::<1>(x1[1]));
-		core::hint::select_unpredictable(vgetq_lane_u32::<2>(live[1]) != 0, t0.add(6), t1).write(vgetq_lane_u32::<2>(x1[1]));
-		core::hint::select_unpredictable(vgetq_lane_u32::<3>(live[1]) != 0, t0.add(7), t1).write(vgetq_lane_u32::<3>(x1[1]));
 	}
 }
 
@@ -771,48 +747,6 @@ unsafe fn b8_r0r1sl_p(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, arg1: *co
 	res
 }
 
-/// `ukl_sg_publish`.
-#[inline(always)]
-unsafe fn b9_r3gi_p(l: &Launch, lid0: u32, k: R<2>, arg3: *const u8, x2: u32) {
-	let gid0 = l.group[0] * l.block[0] + lid0;
-	let mut live = k;
-	let t0: R<2> = R([vaddq_u32(vdupq_n_u32(x2), vld1q_u32(LANE[0].as_ptr())), vaddq_u32(vdupq_n_u32(x2), vld1q_u32(LANE[1].as_ptr()))]);
-	let t1 = R([vdupq_n_u32(31u32); 2]);
-	let t2: R<2> = R([vceqq_u32(t0[0], t1[0]), vceqq_u32(t0[1], t1[1])]);
-	let t3: R<2> = R([vandq_u32(live[0], t2[0]), vandq_u32(live[1], t2[1])]);
-	{
-		let t4: R<2> = R([vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[0].as_ptr())), vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[1].as_ptr()))]);
-		let t5: R<2> = R([vshlq_u32(t4[0], vnegq_s32(vdupq_n_s32((10u32 & 31) as i32))), vshlq_u32(t4[1], vnegq_s32(vdupq_n_s32((10u32 & 31) as i32)))]);
-		let t6: R<2> = R([vshlq_u32(t4[0], vnegq_s32(vdupq_n_s32((5u32 & 31) as i32))), vshlq_u32(t4[1], vnegq_s32(vdupq_n_s32((5u32 & 31) as i32)))]);
-		let t7: R<2> = R([vandq_u32(t6[0], t1[0]), vandq_u32(t6[1], t1[1])]);
-		let t8 = R([vdupq_n_u32(1u32); 2]);
-		let t9: R<2> = R([vshlq_u32(t8[0], vreinterpretq_s32_u32(vandq_u32(t7[0], vdupq_n_u32(31)))), vshlq_u32(t8[1], vreinterpretq_s32_u32(vandq_u32(t7[1], vdupq_n_u32(31))))]);
-		let t10 = b13_al4r3l_p(l, lid0, t3, arg3, t5, t9);
-	}
-}
-
-/// `ukl_atomic_load`.
-#[inline(always)]
-unsafe fn b11_al4r2_p(l: &Launch, lid0: u32, k: R<2>, arg2: *const u8, x0i: R<2>) -> R<2> {
-	let mut live = k;
-	let mut res = Z2;
-	if !any(&live) { return res; }
-	let t0 = vdupq_n_u32(maxv_on(&live, &x0i));
-	let t1: R<2> = R([vbslq_u32(live[0], x0i[0], t0), vbslq_u32(live[1], x0i[1], t0)]);
-	let t2 = arg2 as *const u32;
-	let mut t3 = Z2;
-	t3[0] = vld1q_lane_u32::<0>(t2.add(vgetq_lane_u32::<0>(t1[0]) as usize), t3[0]);
-	t3[0] = vld1q_lane_u32::<1>(t2.add(vgetq_lane_u32::<1>(t1[0]) as usize), t3[0]);
-	t3[0] = vld1q_lane_u32::<2>(t2.add(vgetq_lane_u32::<2>(t1[0]) as usize), t3[0]);
-	t3[0] = vld1q_lane_u32::<3>(t2.add(vgetq_lane_u32::<3>(t1[0]) as usize), t3[0]);
-	t3[1] = vld1q_lane_u32::<0>(t2.add(vgetq_lane_u32::<0>(t1[1]) as usize), t3[1]);
-	t3[1] = vld1q_lane_u32::<1>(t2.add(vgetq_lane_u32::<1>(t1[1]) as usize), t3[1]);
-	t3[1] = vld1q_lane_u32::<2>(t2.add(vgetq_lane_u32::<2>(t1[1]) as usize), t3[1]);
-	t3[1] = vld1q_lane_u32::<3>(t2.add(vgetq_lane_u32::<3>(t1[1]) as usize), t3[1]);
-	res = t3;
-	return res;
-}
-
 /// `clif_f16_slot`.
 #[inline(always)]
 unsafe fn b12_r0r1si_p(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, arg1: *const u8, x2: *const u8, x3: u32) -> R<4> {
@@ -830,19 +764,6 @@ unsafe fn b12_r0r1sl_p(l: &Launch, lid0: u32, k: R<2>, arg0: *const u8, arg1: *c
 	let mut live = k;
 	let mut res = Z4;
 	res = b14_r0r1ssl_p(l, lid0, live, arg0, arg1, x2, 0u32, x3);
-	return res;
-}
-
-/// `ukl_atomic_or`.
-#[inline(always)]
-unsafe fn b13_al4r3l_p(l: &Launch, lid0: u32, k: R<2>, arg3: *const u8, x0i: R<2>, x1: R<2>) -> R<2> {
-	let mut live = k;
-	let mut res = Z2;
-	if !any(&live) { return res; }
-	let (mut t0, mut t1, mut t2, mut t3) = ([0u32; 8], [0u32; 8], [0u32; 8], [0u32; 8]);
-	for r in 0..2 { vst1q_u32(t0.as_mut_ptr().add(4 * r), live[r]); vst1q_u32(t1.as_mut_ptr().add(4 * r), x0i[r]); vst1q_u32(t2.as_mut_ptr().add(4 * r), x1[r]); }
-	for j in 0..8 { if t0[j] != 0 { t3[j] = AtomicU32::from_ptr((arg3 as *mut u8).add(t1[j] as usize * 4) as *mut u32).fetch_or(t2[j], Relaxed); } }
-	res = R([vld1q_u32(t3.as_ptr().add(0)), vld1q_u32(t3.as_ptr().add(4))]);
 	return res;
 }
 
@@ -1212,19 +1133,19 @@ pub unsafe fn parent_back_w8(argv: *const *const u8, l: &Launch) {
 	let x5: *const u8 = *argv.add(5);
 	let arg6: *const u8 = (*argv.add(6) as *const *const u8).read_unaligned();
 	let x7: u32 = (*argv.add(7) as *const u32).read_unaligned();
-	let mut t681: bool = !arg6.is_null();
-	if t681 {
-		let mut t682: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t682 {
-			t682 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t667: bool = !arg6.is_null();
+	if t667 {
+		let mut t668: bool = l.group[0] >= (arg6.wrapping_add((x7 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t668 {
+			t668 = l.group[1] >= (arg6.wrapping_add((x7.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t683: bool = t682;
-		if !t683 {
-			t683 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t669: bool = t668;
+		if !t669 {
+			t669 = l.group[2] >= (arg6.wrapping_add((x7.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t681 = t683;
+		t667 = t669;
 	}
-	if t681 {
+	if t667 {
 		return;
 	}
 	let mut lid0 = 0u32;
@@ -1238,8 +1159,8 @@ pub unsafe fn parent_back_w8(argv: *const *const u8, l: &Launch) {
 	}
 	if lid0 < n {
 		// Lanes part: the group's last threads, those under `n`.
-		let t684: R<2> = R([vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[0].as_ptr())), vdupq_n_u32(n)), vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[1].as_ptr())), vdupq_n_u32(n))]);
-		let mut live = t684;
+		let t670: R<2> = R([vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[0].as_ptr())), vdupq_n_u32(n)), vcltq_u32(vaddq_u32(vdupq_n_u32(lid0), vld1q_u32(LANE[1].as_ptr())), vdupq_n_u32(n))]);
+		let mut live = t670;
 		let gid0 = l.group[0] * l.block[0] + lid0;
 		'chunk: {
 			b0_r0r1r2r3r4sgu3_p(l, lid0, live, arg0, arg1, arg2, arg3, arg4, x5, lid0);

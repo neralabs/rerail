@@ -303,8 +303,19 @@ fn shape(s: Set) -> String {
     let ps: Vec<u32> = (0..63).filter(|i| s >> i & 1 != 0).collect();
     match ps.split_last() {
         None => "U".into(),
+        // One parameter's, as plain lanes or one value (`Pl`): a variable's or a result's, whatever is assigned to
+        // it (a shape of known lanes, `Seq`, `Lin`, `At`, is a parameter's own only as passed, `Fun::write`).
+        Some((last, [])) => format!("Pl<P{last}>"),
         Some((last, rest)) => rest.iter().rev().fold(format!("P{last}"), |acc, p| format!("J<P{p}, {acc}>")),
     }
+}
+
+/// Parameter `i`'s type, of its own shape `P{i}`.
+fn param_ty(m: M, i: usize) -> Result<String, String> {
+    Ok(match el(m)? {
+        Some(t) => format!("V<{t}, P{i}, N>"),
+        None => format!("C<P{i}, N>"),
+    })
 }
 
 /// A machine type's Rust element (`None`: a condition, a `bool`).
@@ -356,6 +367,8 @@ struct Fun<'a> {
     /// Each running-lanes condition's shape, by its name (the passes name them alike): its enclosing condition's, its
     /// test's, and the conditions' lanes leave it from.
     msets: HashMap<String, Set>,
+    /// The parameters assigned in the body (the others are bound as passed).
+    reassigned: std::collections::HashSet<u32>,
     /// The shape of its result.
     ret_set: Set,
     out: String,
@@ -388,7 +401,7 @@ impl<'a> Fun<'a> {
         if np > 62 {
             return Err("more than 62 parameters".into());
         }
-        Ok(Fun { p, v, id, node, sums, callees, params, ret, vars, msets: HashMap::new(), ret_set: 0, out: String::new(), ind: 0, tmp: 0, stack: Vec::new(), dry: true })
+        Ok(Fun { p, v, id, node, sums, callees, params, ret, vars, msets: HashMap::new(), reassigned: Default::default(), ret_set: 0, out: String::new(), ind: 0, tmp: 0, stack: Vec::new(), dry: true })
     }
 
     fn summary(&self) -> Summary {
@@ -437,7 +450,7 @@ impl<'a> Fun<'a> {
         for (i, &m) in self.params.clone().iter().enumerate() {
             let pn = f.names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("a{i}"));
             let _ = pn;
-            args.push(format!("a{i}: {}", ty(m, 1 << i)?));
+            args.push(format!("a{i}: {}", param_ty(m, i)?));
         }
         let ret = if self.ret == M::VOID { String::new() } else { format!(" -> {}", ty(self.ret, self.ret_set)?) };
         let _ = writeln!(self.out, "/// `{}` (FILES).", f.name);
@@ -450,7 +463,10 @@ impl<'a> Fun<'a> {
             self.line(format!("let mut res: {} = {};", ty(self.ret, self.ret_set)?, zero(self.ret, self.ret_set)?));
         }
         for (&n, &(m, s)) in &self.vars.clone() {
-            if (n as usize) < self.params.len() {
+            if (n as usize) < self.params.len() && !self.reassigned.contains(&n) {
+                // A parameter never assigned: as passed, its shape its own (a shape of known lanes kept).
+                self.line(format!("let v{n} = a{n};"));
+            } else if (n as usize) < self.params.len() {
                 self.line(format!("let mut v{n}: {} = a{n}.at();", ty(m, s)?));
             } else {
                 self.line(format!("let mut v{n}: {} = {};", ty(m, s)?, zero(m, s)?));
@@ -533,6 +549,9 @@ impl<'a> Fun<'a> {
 
     /// Variable `var` assigned a value of shape `s`, under the lanes running here.
     fn assigned(&mut self, var: u32, m: M, s: Set) {
+        if (var as usize) < self.params.len() {
+            self.reassigned.insert(var);
+        }
         let under = self.mset(&self.cur());
         let e = self.vars.entry(var).or_insert((m, 0));
         e.1 |= s | under;

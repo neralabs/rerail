@@ -5751,12 +5751,6 @@ impl Em<'_> {
         if ret.is_agg() || self.phases(self.v.w(b, 0)).is_some() {
             return Ok(None);
         }
-        // The library's shapes are one value and a lane each: an argument whose lanes rs knows more of (consecutive
-        // lanes, a stride, the thread's id, an address of each lane's own element, valid in each) is its instance's,
-        // which keeps what it knows (one load of consecutive lanes, a lane that does not run reading its own cell).
-        if vals.iter().any(|a| !matches!(Sh::of(a), Sh::S | Sh::L | Sh::Arg(_) | Sh::In(_))) {
-            return Ok(None);
-        }
         let (n, p) = (self.w, self.p);
         let ul = "::rerail_ukl_lanes";
         let mut args = vec![if cx.full { format!("{ul}::every::<{n}>()") } else { format!("{ul}::of_mask::<{n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({}))", cx.cur) }];
@@ -5780,6 +5774,30 @@ impl Em<'_> {
                     let k = self.mask(a)?;
                     format!("{ul}::of_mask::<{n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({k}))")
                 }
+                // What rs knows of an argument's lanes, as the library's shapes of known lanes: consecutive lanes
+                // (`Seq`: the thread's id, `Iota`), a stride (`Lin`), each lane's address of an index (`At`, its
+                // index's shape and scale; `OWN` where it is each thread's own element and every lane's is valid).
+                (V::Iota(f, _), Some(t)) if pm.bytes() == 4 && !pm.float() => {
+                    lanes |= 1 << j;
+                    format!("{ul}::seq::<{t}, {n}>(({f}) as {t})")
+                }
+                (V::Lin(f, st), Some(t)) if pm.bytes() == 4 && !pm.float() => {
+                    lanes |= 1 << j;
+                    format!("{ul}::lin::<{t}, {n}>(({f}) as {t}, ({st}) as {t})")
+                }
+                (V::At { base, idx, scale }, Some(_)) if pm == M::PTR && !base.is_empty() => {
+                    lanes |= 1 << j;
+                    let own = matches!(Sh::of(a), Sh::At(_, Ix::Gid, Some(r)) if self.is_valid(r));
+                    let (shape, ix) = match &**idx {
+                        V::Iota(f, _) => ("Seq", format!("{ul}::seq::<u32, {n}>(({f}) as u32)")),
+                        V::Lin(f, st) => ("Lin", format!("{ul}::lin::<u32, {n}>(({f}) as u32, ({st}) as u32)")),
+                        i => {
+                            let l = self.lanes(i, M::U32)?;
+                            ("L", format!("{ul}::of32::<u32, {n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({l}))"))
+                        }
+                    };
+                    format!("{ul}::addr::<{ul}::{shape}, {scale}, {own}, {n}>(({base}) as usize, {ix})")
+                }
                 (a, Some(t)) => {
                     lanes |= 1 << j;
                     let l = self.lanes(a, pm)?;
@@ -5792,6 +5810,19 @@ impl Em<'_> {
             });
         }
         let call = format!("{}::{}", e.module, e.callee.call(&args, &n.to_string()));
+        // Where every lane runs, a parameter of each lane's own element its body reads first: every lane's is valid
+        // from here (`Em::valid`), as a call of rs's own instance makes it.
+        if cx.full {
+            for (j, a) in vals.iter().enumerate() {
+                if let Sh::At(_, Ix::Gid, Some(r)) = Sh::of(a)
+                    && !self.is_valid(r)
+                    && self.first_access(b, j)
+                {
+                    let d = self.ind;
+                    self.valid.push((r, d));
+                }
+            }
+        }
         // Its result each lane's where the library's is of a parameter given each lane's (or of the lanes).
         let each = e.ret & crate::lib_rs::LANES != 0 || e.ret & lanes != 0;
         let t = self.tmp();

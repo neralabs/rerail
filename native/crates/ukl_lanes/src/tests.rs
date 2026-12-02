@@ -142,7 +142,7 @@ fn the_librarys_select_and_rank_are_the_cs_at_one_value_and_at_lanes() {
         let t = lib::ukl_ctz32(every::<4>(), V::<u32, L, 4>([1, 8, 0x8000_0000, 12])).lanes();
         assert_eq!(t, [0, 3, 31, 2]);
         let h = lib::ukl_umulhi64(every::<2>(), V::<u64, L, 2>([u64::MAX, 1 << 40]), u::<u64, 2>(1 << 30)).lanes();
-        assert_eq!(h, [(u64::MAX as u128 * (1 << 30) >> 64) as u64, 1 << 6]);
+        assert_eq!(h, [((u64::MAX as u128 * (1 << 30)) >> 64) as u64, 1 << 6]);
     }
 }
 
@@ -173,5 +173,66 @@ fn the_librarys_bitset_search_reads_each_lanes_words() {
             let one: u32 = lib::ukl_bitset_next(every::<8>(), u::<usize, 8>(p), u::<u32, 8>(nbits), u::<u32, 8>(f)).0;
             assert_eq!(one, bitset_next(&words, nbits, f));
         }
+    }
+}
+
+// ---- Shapes of known lanes: consecutive lanes, a stride, an address of an index. ----
+
+/// Each shape of known lanes holds the lanes it says; `+`, `-` and `*` of one value keep it (`Seq * U` a `Lin`), and
+/// any other operation gives its lanes.
+#[test]
+fn shapes_of_known_lanes_are_their_lanes_and_keep_them_by_one_value() {
+    let s = seq::<u32, 4>(10);
+    assert_eq!(s.lanes(), [10, 11, 12, 13]);
+    let t: V<u32, Seq, 4> = s + u(5u32) - u(1u32);
+    assert_eq!(t.lanes(), [14, 15, 16, 17]);
+    let n: V<u32, Lin, 4> = s * u(3u32);
+    assert_eq!(n.lanes(), [30, 33, 36, 39]);
+    let n2: V<u32, Lin, 4> = u(2u32) * n + u(1u32);
+    assert_eq!(n2.lanes(), [61, 67, 73, 79]);
+    // With lanes, or another shape of known lanes, or any other operation: lanes.
+    let l: V<u32, L, 4> = s + s;
+    assert_eq!(l.lanes(), [20, 22, 24, 26]);
+    let l: V<u32, L, 4> = s & u(1u32);
+    assert_eq!(l.lanes(), [0, 1, 0, 1]);
+    let d: V<u32, L, 4> = u(20u32) - s;
+    assert_eq!(d.lanes(), [10, 9, 8, 7]);
+    assert_eq!(s.lt(u(12u32)).mask(), [true, true, false, false]);
+    assert_eq!(s.cast::<u64>().lanes(), [10, 11, 12, 13]);
+    // Consecutive lanes that wrap are not one run.
+    assert_eq!(Seq::first::<4>(u32::MAX - 1), None);
+    assert_eq!(seq::<u32, 4>(u32::MAX - 1).lanes(), [u32::MAX - 1, u32::MAX, 0, 1]);
+    let a = addr::<Seq, 4, false, 4>(1000, seq(2));
+    assert_eq!(a.lanes(), [1008, 1012, 1016, 1020]);
+    let a2: V<usize, At<Seq, 4, false>, 4> = a + u(8usize);
+    assert_eq!(a2.lanes(), [1016, 1020, 1024, 1028]);
+    let a3 = addr::<L, 136, false, 4>(0, V::<u32, L, 4>([3, 0, 1, 7]));
+    assert_eq!(a3.lanes(), [408, 0, 136, 952]);
+}
+
+/// Loads and stores at an address of consecutive elements are one of them all where every lane runs; with `OWN`, a
+/// lane that does not run reads its own and writes back what is there; others are each lane's.
+#[test]
+fn consecutive_and_own_addresses_read_and_write_as_each_lane() {
+    let mut w = [1u32, 2, 3, 4, 5, 6, 7, 8];
+    let base = w.as_mut_ptr() as usize;
+    let some = C::<L, 4>([true, false, true, false]);
+    // SAFETY: every address is one of `w`'s words.
+    unsafe {
+        let a = addr::<Seq, 4, false, 4>(base, seq(2));
+        assert_eq!(load::<u32, U, _, 4>(every(), a).lanes(), [3, 4, 5, 6]);
+        assert_eq!(load::<u32, L, _, 4>(some, a).lanes(), [3, 0, 5, 0]);
+        let own = addr::<Seq, 4, true, 4>(base, seq(2));
+        assert_eq!(load::<u32, L, _, 4>(some, own).lanes(), [3, 0, 5, 0]);
+        // An element of another size: each lane's.
+        let bytes = addr::<Seq, 1, false, 4>(base, seq(0));
+        assert_eq!(load::<u8, U, _, 4>(every(), bytes).lanes(), [1, 0, 0, 0]);
+        store(some, own, V::<u32, L, 4>([30, 40, 50, 60]));
+        assert_eq!(w, [1, 2, 30, 4, 50, 6, 7, 8]);
+        store(every(), a, V::<u32, L, 4>([9, 9, 9, 9]));
+        assert_eq!(w, [1, 2, 9, 9, 9, 9, 7, 8]);
+        store(some, addr::<L, 4, false, 4>(base, V::<u32, L, 4>([7, 5, 0, 1])), u(70u32));
+        assert_eq!(w, [70, 2, 9, 9, 9, 9, 7, 70]);
+        assert_eq!(load::<u32, U, _, 4>(every(), addr::<L, 4, true, 4>(base, V::<u32, L, 4>([7, 6, 0, 1]))).lanes(), [70, 7, 70, 2]);
     }
 }
