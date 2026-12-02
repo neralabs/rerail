@@ -649,22 +649,49 @@ impl State {
             let (steps_f, places_f, gaps_f) = (field_at(STEPS, gn), field_at(PLACES, gn), field_at(GAPS, gn));
             let (sizes_f, lengths_f) = (field_at(SIZES, gn), field_at(LENGTHS, gn));
             let mut prev = self.prev_start as u32;
-            // 2. Each node's bytes, in order.
-            for j in 0..nn {
+            // 2a. The codes, a column: 16 nodes a store where none is past the cutoff.
+            {
+                use rerail_simd::prelude::*;
+                let mut j = 0usize;
+                while j < nn {
+                    if j + 16 <= nn {
+                        let num = u32x16::from_slice(&numbers[j..]);
+                        if !num.simd_ge(u32x16::splat(cut)).any() {
+                            let bytes = num.cast::<u8>().to_array();
+                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), (codes + i0 as usize + j) as *mut u8, 16);
+                            j += 16;
+                            continue;
+                        }
+                    }
+                    let (i, number) = (i0 + j as u32, numbers[j]);
+                    if number < cut {
+                        st8(codes + i as usize, number);
+                    } else {
+                        let byte = cut + (number - cut) / per;
+                        if byte > 0xff {
+                            return self.fail(fail::NUMBER, i);
+                        }
+                        self.escape(SIDE_CODES, i, (number - cut) % per)?;
+                        st8(codes + i as usize, byte);
+                    }
+                    j += 1;
+                }
+            }
+            // 2b. Each group's bytes: a whole group of the run from its columns at once (`group_columns17`), a group
+            // the run begins or ends in the middle of node by node.
+            let mut j = 0usize;
+            while j < nn {
+                if k == 0 && j + gn as usize <= nn {
+                    self.group_columns17(g, i0 + j as u32, j, gn as usize, places, starts, sizes, ends, parent_of, place_of)?;
+                    prev = starts[j + gn as usize - 1];
+                    j += gn as usize;
+                    g += LINE;
+                    continue;
+                }
                 let i = i0 + j as u32;
-                let (number, start, size) = (numbers[j], starts[j], sizes[j]);
+                let (start, size) = (starts[j], sizes[j]);
                 if k == 0 {
                     self.vars().family_direct = 0;
-                }
-                if number < cut {
-                    st8(codes + i as usize, number);
-                } else {
-                    let byte = cut + (number - cut) / per;
-                    if byte > 0xff {
-                        return self.fail(fail::NUMBER, i);
-                    }
-                    self.escape(SIDE_CODES, i, (number - cut) % per)?;
-                    st8(codes + i as usize, byte);
                 }
                 if k == 0 {
                     st32(g + START, start);
@@ -701,19 +728,6 @@ impl State {
                 let v = self.vars();
                 v.family_parent[k] = parent;
                 v.family_place[k] = place;
-                if lines {
-                    let line = self.advance17(start);
-                    let (lg, lk) = self.line_group(i);
-                    if lk == 0 {
-                        st32(lg, line);
-                    } else {
-                        let step = line.wrapping_sub(self.vars().prev_line);
-                        self.put_new(SIDE_LINES, lg + LINE_STEPS + lk, i, step, ESCAPE)?;
-                    }
-                    self.vars().prev_line = line;
-                    line_of[j] = line;
-                }
-                self.present17(i, number)?;
                 // A closed node's size and length (`end17`'s), known at its open: its bounds the run's, checked.
                 if size != 0 {
                     self.put_new(SIDE_SIZES, g + sizes_f + k, i, size, ESCAPE)?;
@@ -724,6 +738,24 @@ impl State {
                 if k == gn as usize {
                     (g, k) = (g + LINE, 0);
                 }
+                j += 1;
+            }
+            // 2c. Each node's line and presence, in order (the line cursor moves forward).
+            for j in 0..nn {
+                let i = i0 + j as u32;
+                if lines {
+                    let line = self.advance17(starts[j]);
+                    let (lg, lk) = self.line_group(i);
+                    if lk == 0 {
+                        st32(lg, line);
+                    } else {
+                        let step = line.wrapping_sub(self.vars().prev_line);
+                        self.put_new(SIDE_LINES, lg + LINE_STEPS + lk, i, step, ESCAPE)?;
+                    }
+                    self.vars().prev_line = line;
+                    line_of[j] = line;
+                }
+                self.present17(i, numbers[j])?;
             }
             self.prev_start = u64::from(prev);
             self.n = i0 + n;
@@ -760,6 +792,114 @@ impl State {
         }
         RUN_COLUMNS.set(cols);
         OPEN_AFTER.set(open_after);
+        Ok(())
+    }
+
+    /// A whole group of a run (`run17`), from the run's columns at node `j` on (node `i` the group's first): its
+    /// line made at once, each field a vector of its nodes' values (a lane a node), and stored once; the escapes and a
+    /// wide family's nodes (a step or place past `STEP_SAME`'s, naming an earlier node of the group) from their masks.
+    /// The bytes `run17`'s node by node writes, the group's family state left as a group begun after it needs none.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn group_columns17(
+        &mut self,
+        g: usize,
+        i: u32,
+        j: usize,
+        gn: usize,
+        places: bool,
+        starts: &[u32],
+        sizes: &[u32],
+        ends: &[u32],
+        parent_of: &[u32],
+        place_of: &[u32],
+    ) -> R {
+        use rerail_simd::prelude::*;
+        // A column's 16 lanes from node `j`: the group's `gn`, and past it the next group's (masked) or zeros.
+        let load = |col: &[u32]| {
+            if j + 16 <= col.len() {
+                u32x16::from_slice(&col[j..])
+            } else {
+                let mut a = [0u32; 16];
+                a[..gn].copy_from_slice(&col[j..j + gn]);
+                u32x16::from_array(a)
+            }
+        };
+        let (st, sz, en, par, pl) = (load(starts), load(sizes), load(ends), load(parent_of), load(place_of));
+        let zero = u32x16::splat(0);
+        let lane = u32x16::from_array(std::array::from_fn(|q| q as u32));
+        let valid = lane.simd_lt(u32x16::splat(gn as u32));
+        let (esc, same_lim) = (u32x16::splat(u32::from(ESCAPE)), u32x16::splat(u32::from(STEP_SAME)));
+        // Gaps: each start's from the one before (the first node's start is the group's, not a gap).
+        let gap = st - st.rotate_elements_right::<1>();
+        let gapped = valid & lane.simd_ne(zero);
+        let gap_esc = gapped & gap.simd_ge(esc);
+        let gap_b = gapped.select(gap_esc.select(esc, gap), zero);
+        // A closed node's size and length; an open one's are its close's.
+        let closed = valid & sz.simd_ne(zero);
+        let len = en - st;
+        let (size_esc, len_esc) = (closed & sz.simd_ge(esc), closed & len.simd_ge(esc));
+        let size_b = closed.select(size_esc.select(esc, sz), zero);
+        let len_b = closed.select(len_esc.select(esc, len), zero);
+        // Steps and places: each its own where below `STEP_SAME`, else escaped; a wide family's node may name the
+        // group's first earlier direct node of its parent instead.
+        let parented = valid & par.simd_ne(u32x16::splat(NONE));
+        let step = parented.select(u32x16::splat(i) + lane - par, zero);
+        let (step_wide, place_wide) = (step.simd_ge(same_lim), pl.simd_ge(same_lim));
+        let mut step_esc = (valid & step_wide).to_bitmask() as u32;
+        let mut place_esc = if places { (valid & place_wide).to_bitmask() as u32 } else { 0 };
+        let mut step_a = step_wide.select(esc, step).to_array();
+        let mut place_a = place_wide.select(esc, pl).to_array();
+        let mut wide = (parented & (step_wide | (place_wide & places))).to_bitmask() as u32;
+        if wide != 0 {
+            let (pa, pla) = (par.to_array(), pl.to_array());
+            let mut direct = !wide;
+            while wide != 0 {
+                let k = wide.trailing_zeros() as usize;
+                wide &= wide - 1;
+                let m = par.simd_eq(u32x16::splat(pa[k])).to_bitmask() as u32 & direct & ((1u32 << k) - 1);
+                if m != 0 {
+                    let q = m.trailing_zeros() as usize;
+                    if pla[k].wrapping_sub(pla[q]) < u32::from(ESCAPE - STEP_SAME) {
+                        step_a[k] = u32::from(STEP_SAME) - 1 + (k - q) as u32;
+                        place_a[k] = u32::from(STEP_SAME) + pla[k] - pla[q];
+                        (step_esc, place_esc) = (step_esc & !(1 << k), place_esc & !(1 << k));
+                        continue;
+                    }
+                }
+                direct |= 1 << k;
+            }
+        }
+        // The line: its start, then each field's lanes at its place, in order, each store's lanes past the group's
+        // overwritten by the next field's (the last's past the line, into the buffer's tail).
+        let mut line = [0u8; LINE + 16];
+        line[START..START + 4].copy_from_slice(&st[0].to_le_bytes());
+        let mut put = |f: usize, v: u32x16| line[field_at(f, gn as u32)..field_at(f, gn as u32) + 16].copy_from_slice(&v.cast::<u8>().to_array());
+        put(SIZES, size_b);
+        put(GAPS, gap_b);
+        put(LENGTHS, len_b);
+        put(STEPS, valid.select(u32x16::from_array(step_a), zero));
+        if places {
+            put(PLACES, valid.select(u32x16::from_array(place_a), zero));
+        }
+        // SAFETY: the caller's: the group's line, in the tape part's room (`begin_run`).
+        unsafe { std::ptr::copy_nonoverlapping(line.as_ptr(), g as *mut u8, LINE) };
+        // The escapes, each to its list.
+        let lists: [(usize, u32, [u32; 16]); 5] = [
+            (SIDE_GAPS, gap_esc.to_bitmask() as u32, gap.to_array()),
+            (SIDE_SIZES, size_esc.to_bitmask() as u32, sz.to_array()),
+            (SIDE_LENGTHS, len_esc.to_bitmask() as u32, len.to_array()),
+            (SIDE_STEPS, step_esc, step.to_array()),
+            (SIDE_PLACES, place_esc, pl.to_array()),
+        ];
+        for (f, mut m, v) in lists {
+            while m != 0 {
+                let k = m.trailing_zeros() as usize;
+                m &= m - 1;
+                // SAFETY: the caller's.
+                unsafe { self.escape(f, i + k as u32, v[k])? };
+            }
+        }
         Ok(())
     }
 
