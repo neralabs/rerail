@@ -410,6 +410,37 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
+  it("redacts a key in the audit error messages stored as BLOBs, counts them, exits 0, and a second run changes nothing", async () => {
+    const { home, token, live, printed } = await scrubFixture();
+    try {
+      // A damaged file or a hand edit leaves an error as a BLOB.
+      const error = Buffer.from(`git fetch failed: GITHUB_TOKEN=${token} was refused`);
+      live.$client.prepare("INSERT INTO repository_audits (workspace_root, session_id, status, started_at, error) VALUES ('/w1', 's1', 'failed', 1, ?)")
+        .run(error);
+      live.$client.prepare(
+        "INSERT INTO audit_requests (id, session_id, workspace_root, scope, mode, paths_json, status, created_at, audit_ids_json, error) "
+          + "VALUES ('q1', 's1', '/w1', 'repository', 'log', '[]', 'failed', 1, '[]', ?)",
+      ).run(error);
+      const errors = () => [
+        live.$client.prepare("SELECT error FROM repository_audits WHERE workspace_root = '/w1'").pluck().get(),
+        live.$client.prepare("SELECT error FROM audit_requests WHERE id = 'q1'").pluck().get(),
+      ];
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const scrubbed = errors();
+      const redacted = expect.stringMatching(/^git fetch failed: GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\] was refused$/u);
+      expect(scrubbed).toEqual([redacted, redacted]);
+      expect(databaseBytes(join(home, "rerail.sqlite"))).not.toContain(token);
+      expect(printed()).toContain(", 2 error messages, ");
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(errors()).toEqual(scrubbed);
+      expect(printed()).toContain(", 0 error messages, ");
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("scrubs the audits around one whose stored violations are no JSON, names it with the delete that finishes, erases the old text and exits 1 until it is deleted", async () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
