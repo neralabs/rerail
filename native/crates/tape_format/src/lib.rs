@@ -940,8 +940,8 @@ impl<L: Layout> Writer<L> {
         let a = self.cell(from);
         let (mut sizes, mut ends) = (std::mem::take(&mut s.sizes), std::mem::take(&mut s.ends));
         let n = to - from;
-        sizes.resize(n, 0);
-        ends.resize(n, 0);
+        sizes.clear();
+        ends.clear();
         let w = self.layout.widths();
         let mut k = 0;
         if w.size == 2 && w.tail == 2 && !w.from_start {
@@ -957,15 +957,15 @@ impl<L: Layout> Writer<L> {
                 let at = u32x8::from_array(std::array::from_fn(|q| (c + q) as u32));
                 let last = open.select(at, at + size - one).cast::<usize>();
                 let end = u32x8::gather_or(&self.starts, last, zero) + cell16(&self.tail, c);
-                size.copy_to_slice(&mut sizes[k..k + 8]);
-                open.select(zero, end).copy_to_slice(&mut ends[k..k + 8]);
+                sizes.extend_from_slice(&size.to_array());
+                ends.extend_from_slice(&open.select(zero, end).to_array());
                 k += 8;
             }
         }
         for q in k..n {
             let size = self.size_here(from + q);
-            sizes[q] = size;
-            ends[q] = if size == 0 { 0 } else { self.end_here(from + q) };
+            sizes.push(size);
+            ends.push(if size == 0 { 0 } else { self.end_here(from + q) });
         }
         let mut at = from;
         loop {

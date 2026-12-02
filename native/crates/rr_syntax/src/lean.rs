@@ -316,6 +316,7 @@ const WORD_LIST: [(&[u8], u8); 30] = [
 
 /// A word's slot in `WORDS`: its first 8 bytes and its length, hashed by a multiplier under
 /// which the 30 words take 30 slots.
+#[inline(always)]
 const fn word_slot(key: u64, len: usize) -> usize {
     ((key ^ len as u64).wrapping_mul(0x9c65_3938_2b05_37e7) >> 57) as usize
 }
@@ -413,8 +414,9 @@ fn lex_with<const HASHED: bool>(src: &str, hash: &mut rerail_tape_format::f16::S
     }
     // No token starts before `cursor`.
     let (mut base, mut cursor) = (0usize, 0usize);
+    let mut pad = [0u8; 80];
     'read: while base < n {
-        let w = micro::Window::at(b, base);
+        let w = micro::Window::at(b, base, &mut pad);
         let valid = if n - base >= 64 { !0 } else { (1u64 << (n - base)) - 1 };
         let mut starts = !w.space & !(w.word & (w.word << 1)) & valid & micro::bits(cursor.saturating_sub(base) as u32, 64);
         let mut pairs = w.pair & starts;
