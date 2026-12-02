@@ -450,6 +450,16 @@ enum Form<'a> {
     Runs { order: &'a Index, perm: Vec<usize>, wave: Option<u32>, pending: Option<(u32, u32)> },
     /// Every row of a range: a probe by no index (a delta's, or all).
     All(u32, u32),
+    /// A membership test of a view by a composite key (every key exact, no column read): the source's own test
+    /// (`Source::holds`, the walk's in `cands::candidates`: `within` with both bound, a place by its node and
+    /// document); where it has none, the key's rows by its `lead`th column, each checked (`Form::Tested`'s).
+    Holds(&'a View, &'a [usize], usize),
+    /// A membership test of a whole view keyed on the column its source keeps its rows' own ids in (a node's): the
+    /// chunk's nodes read at once (`Source::read_own_batch`, the walk's node read, `kinds::OwnRead`), each other key
+    /// checked against its column read (`checks`: each key's place among the probe's keys and its read's); a node the
+    /// source leaves to a probe (`found` 2) tested as `Form::Tested`'s fallback. The source's cursor kept from chunk
+    /// to chunk.
+    Own { v: &'a View, cols: &'a [usize], lead: usize, own: usize, col: usize, reads: Vec<usize>, checks: Vec<(usize, usize)>, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, out: RefCell<Vec<i64>> },
     /// An input's rows of its keyed column's value (`InRel::keyed_rows`), the key's `lead`th.
     Keyed(&'a InRel, usize),
     /// A hashed index in the rows' block relation (`Csr::block`): the key's bucket.
@@ -508,6 +518,12 @@ impl<'a> Grows<'a> {
     fn block(&self, n: usize) -> Option<&'a (crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         if let Some(b) = self.ix.grouped.get() {
             return b.as_ref();
+        }
+        // A source made on lookup (an axis, containment) is probed through its lookups whatever their number: an index
+        // of every row would make every one (`Source::made_on_lookup`; containment's batch solve, made by the class's
+        // probe, where the device walks the tree).
+        if self.rel.view.as_ref().is_some_and(|v| v.src.made_on_lookup()) {
+            return None;
         }
         let asked = self.asked.get() + n as u64;
         self.asked.set(asked);
@@ -594,7 +610,7 @@ impl Probed for Ordered<'_> {
     }
     #[inline(always)]
     fn exact(&self) -> bool {
-        matches!(self.form, Form::Tested(..) | Form::Hashed(..))
+        matches!(self.form, Form::Tested(..) | Form::Hashed(..) | Form::Holds(..) | Form::Own { .. })
     }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         if self.repeat.is_empty() {
@@ -780,6 +796,59 @@ impl Ordered<'_> {
                     let held = v.tests_keys(cols, key, *lead, &mut cursor).unwrap_or_else(|| {
                         let mut hit = false;
                         v.each_keyed(cols, key, *lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &k)| self.data.get(r, c) == k));
+                        hit
+                    });
+                    if held {
+                        spans.push((j as u16, 0, 1));
+                    }
+                }
+            }
+            Form::Own { v, cols, lead, own, col, reads, checks, cursor, out } => {
+                let mut nodes = [0i64; CHUNK];
+                for (j, x) in nodes[..n].iter_mut().enumerate() {
+                    *x = kv[own * CHUNK + j];
+                }
+                let k = reads.len();
+                let mut out = out.borrow_mut();
+                out.clear();
+                out.resize(n * k, 0);
+                let mut found = [0u8; CHUNK];
+                let read = v.src.read_own_batch(*col, &nodes[..n], reads, &mut out, &mut found[..n], &mut cursor.borrow_mut());
+                debug_assert!(read, "a node read's source reads batches (checked when it was chosen)");
+                let mut key = [0i64; MAX_KEY];
+                for j in 0..n {
+                    let held = match found[j] {
+                        0 => false,
+                        1 => checks.iter().all(|&(q, at)| out[j * k + at] == kv[q * CHUNK + j]),
+                        _ => {
+                            for (q, x) in key[..nkeys].iter_mut().enumerate() {
+                                *x = kv[q * CHUNK + j];
+                            }
+                            let key = &key[..nkeys];
+                            let mut hit = false;
+                            v.each_keyed(cols, key, *lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &x)| self.data.get(r, c) == x));
+                            hit
+                        }
+                    };
+                    if held {
+                        spans.push((j as u16, 0, 1));
+                    }
+                }
+            }
+            &Form::Holds(v, cols, lead) => {
+                let mut key = [0i64; MAX_KEY];
+                let mut eq = [(0usize, 0i64); MAX_KEY];
+                for j in 0..n {
+                    for (q, k) in key[..nkeys].iter_mut().enumerate() {
+                        *k = kv[q * CHUNK + j];
+                    }
+                    let key = &key[..nkeys];
+                    for (t, (&c, &k)) in cols.iter().zip(key).enumerate() {
+                        eq[t] = (v.cols[c], k);
+                    }
+                    let held = v.src.holds(&eq[..cols.len()]).unwrap_or_else(|| {
+                        let mut hit = false;
+                        v.each_keyed(cols, key, lead, &mut |r| hit = hit || cols.iter().zip(key).all(|(&c, &k)| self.data.get(r, c) == k));
                         hit
                     });
                     if held {
@@ -1207,8 +1276,11 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
         let built = rerail_join_classes::class::built(&names);
+        // Each chain the site looks up and finds no class of, as the site names it: what `join-lab gen-classes
+        // --unfit` builds (`class::UNFIT`, `class::UNBUILT`), the cut's, the whole's, and each from a level's pairs.
         if !built && crate::code_rule_dsl::prof::on() {
-            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: chain not built: {}", names.join(",")), 1);
+            use rerail_join_classes::class::{UNBUILT, UNFIT};
+            crate::code_rule_dsl::prof::count_named_args(format_args!("{UNFIT}{UNBUILT}{}", names.join(",")), 1);
         }
         built.then_some(kinds)
     };
@@ -1797,11 +1869,12 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
             }
             Step::Atom { src, neg, keys, binds, .. } => {
                 probed_by(j, src, keys)?;
-                // As the device reads it: a view in place (`device_read`), and a first join keyed by constants alone,
+                // As the device reads it: a view in place (`device_viewed`: `device_read`'s answer, asked without making a
+                // row, so naming a part solves no axis), and a first join keyed by constants alone,
                 // are its view parts' (`DeviceRead::viewed`, `first_by_consts`).
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let viewed = match src {
-                    Src::In(rel, ix) => super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed(),
+                    Src::In(rel, ix) => super::device_viewed(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS),
                     _ => false,
                 };
                 let consts = keys.iter().all(|&(_, k)| matches!(k, Key::Const(_)));
@@ -2073,6 +2146,10 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 // A whole view's rows are its source's: an index of them in a block holds the source's rows.
                 Some((ib, i)) if v.whole() => Form::Group(ib.relation(), *i),
                 // The walk's branch (`cands::candidates`): a view's index read by its source, no sorted or composite read.
+                // A test keyed on the source's own ids (a node's): the walk's node read, a chunk at once.
+                _ if test && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) && let Some(f) = own_form(v, &ix.cols, ix.lead) => f,
+                // A composite key's test (every key exact, nothing read): the source's own (`cands::candidates`'s).
+                _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
                 _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
             }
@@ -2095,7 +2172,9 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 Form::None
             }
         }
-        (_, Some(rel)) if rel.set_answers(kcols.len(), wave.is_some()) => {
+        // Every column bound while the first order is unbuilt: the relation's set, as the walk's `probe_whole` asks it
+        // (`Rel::set_answers`), the keys covering every column.
+        (_, Some(rel)) if rel.set_answers(kcols.len(), wave.is_some()) && (0..rel.k).all(|c| kcols.contains(&c)) => {
             let at = (0..rel.k).map(|c| kcols.iter().position(|&x| x == c).expect("a key column")).collect();
             let pending = (wave.is_none() && rel.members_n < rel.n).then_some((rel.members_n as u32, rel.n as u32));
             Form::Whole { rel, at, delta: wave.is_some(), pending }
@@ -2116,6 +2195,37 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         _ => false,
     });
     Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range, repeat: Vec::new(), passed: RefCell::default() }
+}
+
+/// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
+/// one key on the column its source reads batches by, every other key a column read and checked.
+fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize) -> Option<Form<'a>> {
+    use crate::code_rule_dsl::facts::vtab::ProbeCursor;
+    if v.ids.is_some() || !v.eqs().is_empty() {
+        return None;
+    }
+    let src = v.src.as_ref();
+    let own = cols.iter().position(|&c| v.cols.get(c).is_some_and(|&c| src.read_own_batch(c, &[], &[], &mut [], &mut [], &mut ProbeCursor::default())))?;
+    let col = v.cols[cols[own]];
+    let mut reads: Vec<usize> = Vec::new();
+    let mut checks = Vec::new();
+    for (q, &c) in cols.iter().enumerate() {
+        if q == own {
+            continue;
+        }
+        let sc = *v.cols.get(c)?;
+        let at = reads.iter().position(|&r| r == sc).unwrap_or_else(|| {
+            reads.push(sc);
+            reads.len() - 1
+        });
+        checks.push((q, at));
+    }
+    Some(Form::Own { v, cols, lead, own, col, reads, checks, cursor: RefCell::default(), out: RefCell::default() })
+}
+
+/// Whether the probe's keys are the index's columns, in its order: a key's values read as the index's columns.
+fn cols_exact(ix: &[usize], kcols: &[usize]) -> bool {
+    ix == kcols
 }
 
 /// A profiled walk's step clock as a class's (`Clock`): a part's place is its first step's (`.1`, a place a part and
@@ -3307,7 +3417,7 @@ pub struct DeviceClass {
 fn in_place(j: &JoinRule, step: &Step) -> bool {
     let Step::Atom { src: Src::In(rel, ix), keys, .. } = step else { return false };
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-    super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed()
+    super::device_viewed(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS)
 }
 
 /// A probe's part `part` of `src` keyed by its first `nk` columns of `cols` (the relation's own), screened as the

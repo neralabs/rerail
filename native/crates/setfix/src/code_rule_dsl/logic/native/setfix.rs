@@ -8716,7 +8716,10 @@ impl InRel {
         out
     }
     fn moved_rows(mut rel: Rel) -> InRel {
-        rel.index_rest();
+        {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "close: index the rest".into());
+            rel.index_rest();
+        }
         if let Some(o) = &mut rel.from {
             let killed = o.killed();
             killed.sort_unstable();
@@ -8726,9 +8729,11 @@ impl InRel {
         // unless its rows are numbered as the kept relation it started from numbers them (its versions are read by
         // id, decision 0364).
         if rel.ordered && rel.from.is_none() && rel.lat.is_none() && rel.k > 0 {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "close: sorted on one".into());
             return InRel::sorted_on_one(rel);
         }
         let rows = rel.data.freeze(rel.n);
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "close: orders into the block".into());
         let chains = in_block_orders(rel.idx, &rows, rel.k, rel.n);
         // Its known-sorted ranges in its block too (decision 0478 step 5c).
         let mut sorted = rel.sorted;
@@ -10665,6 +10670,37 @@ pub fn device_placed(rel: &InRel) -> Option<(InBlock, usize)> {
         Some(view) if view.whole() && rel.ndead == 0 => view.src.in_block_whole().filter(|b| b.rows as usize == rel.len() || view.src.made_on_lookup()).map(|b| (b, view.src.columns().len())),
         _ => rel.in_block().map(|b| (b, rel.k)),
     }
+}
+
+/// `device_placed(rel).is_some()`, asked without making a row (`Source::whole_in_block`): a join's shape named before
+/// any read (the class planner's) never makes a source whose whole read makes its rows (a `within` axis's solve).
+pub fn device_placed_asked(rel: &InRel) -> bool {
+    match &rel.view {
+        Some(view) if view.whole() && rel.ndead == 0 => {
+            view.src.whole_in_block() && (view.src.made_on_lookup() || view.src.in_block().is_none_or(|b| b.rows as usize == rel.len()))
+        }
+        _ => rel.in_block().is_some(),
+    }
+}
+
+/// `device_read(rel, cols, keyed, max_keys).viewed()`, asked without making a row (`device_placed_asked`): the class
+/// planner's question, which names a part and reads nothing.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn device_viewed(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) -> bool {
+    if device_walked(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
+        return true;
+    }
+    if device_placed_asked(rel) {
+        return false;
+    }
+    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= max_keys)
+        && keyed
+        && view.src.device_view().is_some()
+    {
+        return true;
+    }
+    let n = rel.len() - rel.ndead;
+    matches!(&rel.view, Some(view) if view.whole() && rel.ndead == 0 && view.src.device_view().is_some_and(|d| d.rows == n))
 }
 
 /// Column `c` of `rel` as its owner holds it: a whole view's source's column, else its own.

@@ -1131,10 +1131,14 @@ impl Source for Within {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
-    /// Read whole (the device, a whole read's own index, on every target): the batch's solve, the relation it was
-    /// written into, where it lies (decision 0353 step 5). An axis with no solve has none: its rows are made per
-    /// looked-up node.
+    /// The batch's solve, the relation it was written into, where it lies (decision 0353 step 5), once a read made it:
+    /// asked by a reader that probes (the CPU's join classes, an index of a whole view), the solve is not made for it,
+    /// and its lookups walk the tree per looked-up node. An axis with no solve has none.
     fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        (self.solvable() && self.solved.get().is_some()).then(|| self.solved_rows().in_block(self.solved_rows().len()))
+    }
+    /// Read whole (the device's stage over the whole axis, on every target): the batch's solve, made now.
+    fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         self.solvable().then(|| self.solved_rows().in_block(self.solved_rows().len()))
     }
     /// A solvable axis's solve is a relation in a block (`in_block`), not made by the asking.
