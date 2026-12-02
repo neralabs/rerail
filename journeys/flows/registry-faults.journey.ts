@@ -12,8 +12,8 @@
  *   registry and says what to do. Open bug #557.
  *
  * "Changes nothing" is read from the files: the Rerail home, the repository and the home folder, which holds the
- * coding agents' configuration, are byte for byte what they were, but for logs, a cache, and the records of when npm
- * was last asked ({@link personsFiles}).
+ * coding agents' configuration, are byte for byte what they were, but for logs, a cache, the records of when npm was
+ * last asked, and the record of the launcher's place on PATH ({@link personsFiles}).
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -56,6 +56,9 @@ const LOG = /\.log$/u;
  *   does (`src/setup/update-check.ts`);
  * - `pack-compile-checks.json`, a cache of the packs' compile verdicts that a Rerail command may write as it reads the
  *   packs (`src/engine/catalog/pack-compile-checks.ts`);
+ * - `launcher-path.json`, which records the launcher's place on PATH (each set-up that handles PATH writes it again,
+ *   with the time, `src/setup/shell-path.ts`), not set-up's work on the repository, the coding agents or Rerail's
+ *   state: a set-up offline that stops as #633 asks still writes it, so comparing it would keep the known bug known;
  * - `lastCheckAt` of `update-state.json`, the time `rerail update` last asked npm, which it records answered or not (the
  *   updater's `update`, `src/setup/updater.ts`); the rest of that file, the channel and the versions, is compared.
  */
@@ -64,15 +67,20 @@ function personsFiles(sandbox: Sandbox, repo: string): Map<string, string> {
   for (const path of files.keys()) if (LOG.test(path)) files.delete(path);
   files.delete(join(sandbox.rerailHome, UPDATE_CHECK_FILE));
   files.delete(join(sandbox.rerailHome, PACK_COMPILE_CHECKS_FILE));
+  files.delete(join(sandbox.rerailHome, LAUNCHER_PATH_FILE));
   const state = join(sandbox.rerailHome, UPDATE_STATE_FILE);
   if (files.has(state)) files.set(state, JSON.stringify({ ...(JSON.parse(readFileSync(state, "utf8")) as object), lastCheckAt: undefined }));
   return files;
 }
 
-/** Files of the Rerail home, as the release names them (`src/engine/storage/rerail-home.ts`, `src/engine/catalog/pack-compile-checks.ts`). */
+/**
+ * Files of the Rerail home, as the release names them (`src/engine/storage/rerail-home.ts`,
+ * `src/engine/catalog/pack-compile-checks.ts`, `src/setup/shell-path.ts`).
+ */
 const UPDATE_CHECK_FILE = "update-check.json";
 const UPDATE_STATE_FILE = "update-state.json";
 const PACK_COMPILE_CHECKS_FILE = "pack-compile-checks.json";
+const LAUNCHER_PATH_FILE = "launcher-path.json";
 
 /** Keeps the registry's requests under the sandbox's artifacts: when each came and was answered, and what it asked for. */
 function keepRequests(sandbox: Sandbox): void {
