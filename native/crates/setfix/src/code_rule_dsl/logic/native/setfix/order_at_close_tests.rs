@@ -357,3 +357,36 @@ fn a_keyed_batch_a_row_program_takes_in_puts_no_binding_in_order() {
         assert!(rel.len() > 256, "more rows than a batch: {}", rel.len());
     });
 }
+
+/// A writer whose plan orders its head on the first order's leading columns alone (a wildcard ends its scan's order:
+/// `pos in v0 _ v1`, the head `(v0, v1)`) writes runs led by them (AD-013): none of its rows is compared with the
+/// last, and the settle puts in order only the rows tied on the leading column, not the run. Rows alone on their
+/// value stay where they came. The head holds its rows in order, recorded so. By the walk and by the class.
+#[test]
+fn a_led_runs_ties_alone_are_put_in_order() {
+    for class in [false, true] { with_join_classes(class, || {
+        let db = connection();
+        // 1,000 values alone on column 0, then 200 values with 10 rows each whose column 2 falls as column 1 rises.
+        let mut flat: Vec<i64> = (0..1000i64).flat_map(|a| [a, 0, a]).collect();
+        flat.extend((0..2000i64).flat_map(|i| [1000 + i / 10, i % 10, 9 - i % 10]));
+        let n = flat.len() / 3;
+        adopt(&db, "led_in", InRel::from_flat_in_order(flat.into_iter().collect(), n, b"iii".to_vec(), &[0, 1, 2]));
+        let name = if class { "led_head_c" } else { "led_head_w" };
+        let rule = hex(&format!("pos r:{} v0 _ v1\nhead v0 v1", hex("led_in")));
+        open(&db, &format!("name {name}\nrel {name} ii empty\nnowrite\nseed 0 {rule}")).unwrap();
+        let (before, compared) = (runs::ordered_here(), ROWS_COMPARED.with(std::cell::Cell::get));
+        run(&db, name, 0).unwrap();
+        close(&db, name).unwrap();
+        let ordered = runs::ordered_here() - before;
+        let compared = ROWS_COMPARED.with(std::cell::Cell::get) - compared;
+        assert_eq!((ordered, compared), (2000, 0), "{name}: the tied rows alone put in order, none compared with the last");
+        let rel = held(&db, name).expect("the head");
+        let got = live(&rel);
+        let mut want: Vec<[i64; 2]> = (0..1000i64).map(|a| [a, a]).chain((0..2000i64).map(|i| [1000 + i / 10, 9 - i % 10])).collect();
+        want.sort_unstable();
+        assert_eq!(got, want, "{name}: its rows in order");
+        let m = rel.len() as u32;
+        let known: u32 = rel.sorted.within(&[0, 1], 0, m).iter().map(|(a, b)| b - a).sum();
+        assert_eq!(known, m, "{name}: the order recorded over every row");
+    }) }
+}

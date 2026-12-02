@@ -2384,7 +2384,10 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    /// came outside one (its stretch's order is then the one `breaks` found).
                    planning: bool, unplanned: bool,
                    /// Profiled: the rows written in no planned run, by why their writer wrote none (`why_unplanned`).
-                   unplanned_by: Vec<(&'static str, u64)> }
+                   unplanned_by: Vec<(&'static str, u64)>,
+                   /// The planned runs in order on the first order's leading columns alone (`plan_run_led`): each its
+                   /// start (a break) and how many columns lead. The settle puts each one's ties on them in order.
+                   led: Vec<(u32, usize)> }
 
 /// The slots of a wave's written rows by their values' hash, open addressing: each entry a row's hash's high 32 bits
 /// (its tag, which places it) and its slot plus one (0: free). Only a shortcut: a repeat it misses is dropped by
@@ -2855,8 +2858,21 @@ impl Fresh {
     /// the relation's first order as its writer's plan derives it (`arrives::of_join`). Its start is a break; no row
     /// in it is compared with the last, and the settle takes it as known in order, whatever its length.
     pub(super) fn plan_run(&mut self) {
+        self.plan_run_led(None);
+    }
+    /// `plan_run`, its rows in the first order's leading `m` columns' order alone (`Some(m)`, AD-013): rows equal on
+    /// them come in no order the plan knows. The settle puts each such tie in order, nothing else.
+    pub(super) fn plan_run_led(&mut self, m: Option<usize>) {
         if self.breaks.last() != Some(&(self.end as u32)) {
             self.breaks.push(self.end as u32);
+        }
+        if let Some(m) = m {
+            match self.led.last_mut() {
+                Some(l) if l.0 == self.end as u32 => l.1 = m,
+                _ => self.led.push((self.end as u32, m)),
+            }
+        } else if self.led.last().is_some_and(|l| l.0 == self.end as u32) {
+            self.led.pop();
         }
         self.planning = true;
     }
@@ -3014,15 +3030,45 @@ impl Fresh {
             // The stretches between breaks, as derived, are in order: the long ones merged, not sorted again.
             let mut known: Vec<(usize, usize)> = Vec::new();
             let mut start = 0;
-            for &b in self.breaks.iter() {
-                let b = order.partition_point(|&q| q < b);
-                if b - start >= IN_ORDER || (planned && b > start) {
-                    known.push((start, b));
+            // The run each piece starts: led by some columns alone (`led`), its ties on them put in order here.
+            let (mut from, mut tied) = (settled as u32, 0usize);
+            let mut ties = |v: &mut [u32], from: u32| {
+                let Some(&(_, m)) = self.led.iter().find(|l| l.0 == from) else { return };
+                let mut i = 0;
+                while i < v.len() {
+                    let mut j = i + 1;
+                    while j < v.len() && runs::cmp_ids(&data, k, &cols[..m], v[i], v[j]).is_eq() {
+                        j += 1;
+                    }
+                    if j - i > 1 {
+                        tied += j - i;
+                        runs::note_ordered((j - i) as u64);
+                        v[i..j].sort_unstable_by(|&a, &b| cmp(a, b));
+                    }
+                    i = j;
                 }
-                start = b;
+            };
+            for &b in self.breaks.iter() {
+                let bi = order.partition_point(|&q| q < b);
+                if planned && bi > start {
+                    ties(&mut order[start..bi], from);
+                }
+                if bi - start >= IN_ORDER || (planned && bi > start) {
+                    known.push((start, bi));
+                }
+                start = bi;
+                from = b;
+            }
+            if planned && order.len() > start {
+                let n = order.len();
+                ties(&mut order[start..n], from);
             }
             if order.len() - start >= IN_ORDER || (planned && order.len() > start) {
                 known.push((start, order.len()));
+            }
+            if tied > 0 {
+                crate::code_rule_dsl::prof::count("settle: a led run's ties put in order (AD-013)", tied);
+                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a led run's ties put in order, of {}", rel.table), tied);
             }
             let taken = runs::sort_pieces(&mut order, &known, sort, |a, b| cmp(a, b).is_le());
             runs::presorted::site_known(runs::presorted::FRESH, taken as u64);
@@ -3032,6 +3078,7 @@ impl Fresh {
         }
         let whole = self.lost || !runs::known_beyond_runs();
         self.breaks.clear();
+        self.led.clear();
         self.lost = false;
         self.unplanned = false;
         let rows_in = order.len();
@@ -3198,6 +3245,7 @@ impl Fresh {
         // Its rows lie as they came: a sorted settle after (`settle`) sorts them all.
         self.order = Vector::new();
         self.breaks.clear();
+        self.led.clear();
         self.lost = false;
         self.checked = None;
         self.unchecked = false;
@@ -12228,6 +12276,16 @@ pub(super) fn order_violated(table: &str, on: &[usize], last: &[i64], row: &[i64
     crate::code_rule_dsl::prof::count_named_args(format_args!("order verify: rows out of their plan's order, of {table}"), 1);
 }
 
+/// How a writer whose plan's order is `arrives` writes a head whose first order is `first` (AD-010, AD-013): in planned
+/// runs in that order (`Some(None)`), in runs led by its first `m` columns alone (`Some(Some(m))`: the longest leading
+/// part the order holds), or in none (`None`).
+pub(super) fn led_by(arrives: &crate::code_rule_dsl::logic::plan::arrives::Arrives, first: &[usize]) -> Option<Option<usize>> {
+    if arrives.holds(first) {
+        return Some(None);
+    }
+    (1..first.len()).rev().find(|&m| arrives.holds(&first[..m])).map(Some)
+}
+
 /// A walk's or a class's plan as `order_violated` says it: its first scan's step, the slots bound before, the item
 /// left out, each step's item and its probe's order (`probe_order`).
 pub(super) fn plan_detail(j: &JoinRule, store: &Store, class: bool, first: usize) -> String {
@@ -12520,7 +12578,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     /// run of the rows, so its batch's start starts the check again.
     /// `runs`: the order covers the head's first order, and the walk's rows are planned runs of its fresh rows
     /// (`Fresh::plan_run`).
-    struct OrderCheck { cols: Vec<usize>, fixed: Vec<usize>, last: Option<Vector<i64>>, batch: Option<usize>, runs: bool, first: usize }
+    struct OrderCheck { cols: Vec<usize>, fixed: Vec<usize>, last: Option<Vector<i64>>, batch: Option<usize>, runs: bool, led: Option<usize>, first: usize }
     /// The walk leaves its plan's order: its planned run, if any, ends.
     fn leave_order(cx: &mut Ctx<'_, '_>) {
         if cx.order_check.take().is_some_and(|c| c.runs) {
@@ -12554,14 +12612,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             }
         };
         let batch = regroups.iter().rposition(Option::is_some);
-        let runs = arrives.holds(first_order);
-        if !runs {
-            why_unplanned("its plan's order not the head's first order");
-            if crate::code_rule_dsl::prof::on() {
-                crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: walk order {:?} fixed {:?}, first {:?} :: {}", arrives.cols, arrives.fixed, &first_order[..], spec_line(j, store)), (hi - lo) as usize);
-            }
+        let led = led_by(&arrives, first_order);
+        let runs = led.is_some();
+        if led != Some(None) && crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: walk order {:?} fixed {:?}, first {:?} :: {}", arrives.cols, arrives.fixed, &first_order[..], spec_line(j, store)), (hi - lo) as usize);
         }
-        Some(OrderCheck { cols: arrives.cols, fixed: arrives.fixed, last: None, batch, runs, first: i })
+        if !runs {
+            why_unplanned("its plan's order leads with none of the head's first order");
+        }
+        Some(OrderCheck { cols: arrives.cols, fixed: arrives.fixed, last: None, batch, runs, led: led.flatten(), first: i })
     }
     fn val(slots: &[i64], k: Key) -> i64 { match k { Key::Slot(s) => slots[s], Key::Const(c) => c } }
     use self::cands::Rows;
@@ -12848,7 +12907,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         if let Some(c) = &mut cx.order_check && c.batch == Some(i) {
             c.last = None;
             if c.runs {
-                cx.fresh[cx.head].plan_run();
+                cx.fresh[cx.head].plan_run_led(c.led);
             }
         }
         let w = cx.j.nslots.max(1);
@@ -13192,8 +13251,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         cx.fresh[cx.head].emitted += 1;
         if (cfg!(debug_assertions) || order_verify()) && let Some(c) = &mut cx.order_check {
             if let Some(last) = &c.last {
-                // Its planned run's claim, the head's first order (AD-010); else the plan's order.
-                let on: &[usize] = if c.runs { &rel.idx[0].cols } else { &c.cols };
+                // Its planned run's claim, the head's first order (AD-010) or its leading columns (AD-013); else the
+                // plan's order.
+                let on: &[usize] = if c.runs { &rel.idx[0].cols[..c.led.unwrap_or(rel.k)] } else { &c.cols };
                 if runs::cmp_vals(on, last, &cx.row).is_gt() {
                     order_violated(&rel.table, on, last, &cx.row, &format!("{} | {}", spec_line(cx.j, cx.store), plan_detail(cx.j, cx.store, false, c.first)));
                 }
@@ -13351,8 +13411,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             _ => None,
                         }).collect();
                         cx.order_check = order_check(j, store, i, rows, lo, hi, &regroups, &store.rels[cx.head].idx[0].cols);
-                        if cx.order_check.as_ref().is_some_and(|c| c.runs) {
-                            cx.fresh[cx.head].plan_run();
+                        if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                            cx.fresh[cx.head].plan_run_led(c.led);
                         }
                     }
                 } else if cx.order_entered && keys.is_empty() && !handed {

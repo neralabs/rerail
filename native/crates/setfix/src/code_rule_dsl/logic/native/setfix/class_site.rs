@@ -764,6 +764,8 @@ struct HeadState<'a> {
 struct HeadOrder {
     cols: Vec<usize>,
     last: Option<Vec<i64>>,
+    /// Planned runs of the head's fresh rows (AD-010), led by the first order's first `led` columns alone (AD-013).
+    led: Option<usize>,
     runs: bool,
 }
 
@@ -839,7 +841,7 @@ impl HeadState<'_> {
         self.fresh[self.head].emitted += 1;
         if (cfg!(debug_assertions) || super::order_verify()) && let Some(o) = &mut self.order {
             if let Some(last) = &o.last {
-                let on: &[usize] = if o.runs { &rel.idx[0].cols } else { &o.cols };
+                let on: &[usize] = if o.runs { &rel.idx[0].cols[..o.led.unwrap_or(rel.k)] } else { &o.cols };
                 if runs::cmp_vals(on, last, &self.row).is_gt() {
                     super::order_violated(&rel.table, on, last, &self.row, "a class's");
                 }
@@ -2578,14 +2580,15 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             };
             match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[]) {
                 Ok(a) => {
-                    let runs = a.holds(&store.rels[head].idx[0].cols);
-                    if !runs {
-                        super::why_unplanned("its plan's order not the head's first order");
-                        if crate::code_rule_dsl::prof::on() {
-                            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), (hi - lo) as usize);
-                        }
+                    let led = super::led_by(&a, &store.rels[head].idx[0].cols);
+                    let runs = led.is_some();
+                    if led != Some(None) && crate::code_rule_dsl::prof::on() {
+                        crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), (hi - lo) as usize);
                     }
-                    Some(HeadOrder { runs, cols: a.cols, last: None })
+                    if !runs {
+                        super::why_unplanned("its plan's order leads with none of the head's first order");
+                    }
+                    Some(HeadOrder { runs, led: led.flatten(), cols: a.cols, last: None })
                 }
                 Err(why) => {
                     super::why_unplanned(why);
@@ -2605,8 +2608,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         (Drive::Once, _, _) => { super::why_unplanned(if shift == 1 { "class: a level's pairs" } else { "class: its first part a view's" }); None }
         _ => { super::why_unplanned("class: for each value"); None }
     };
-    if order.as_ref().is_some_and(|o| o.runs) {
-        fresh[head].plan_run();
+    if let Some(o) = order.as_ref().filter(|o| o.runs) {
+        fresh[head].plan_run_led(o.led);
     }
     let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), order };
     let heads = Heads { st: RefCell::new(st) };
