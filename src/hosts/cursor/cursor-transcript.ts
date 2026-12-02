@@ -196,6 +196,7 @@ async function ingestCompleteLines(
   descriptor: AdapterSession,
   runtime: RerailEventLoop,
   pending: string,
+  hook: string,
 ): Promise<SkippedLine[]> {
   // A whole line that holds no record costs only itself: it is passed over, the lines after it are read, and it is
   // returned with a fixed reason (`lineRecord`). The line Cursor may still be writing is never here: it has no newline
@@ -226,6 +227,7 @@ async function ingestCompleteLines(
     await persistPending(
       pending,
       (await runtime.ingest(event)).filter((delivery) => steers(delivery.requested)),
+      hook,
     );
     if (event.kind === "assistant-message") state.latestAssistantText = event.text;
   }
@@ -409,6 +411,7 @@ export async function ingestCursorTranscript(
     descriptor,
     runtime,
     pendingPath(storageRoot, "cursor", descriptor.sessionId),
+    hookName(input),
   );
 
   state.offset += complete.length;
