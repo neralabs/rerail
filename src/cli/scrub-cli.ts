@@ -46,6 +46,8 @@ interface DatabaseReport {
   /** Each audit or result page whose stored findings list does not read (`UnreadList`), with the list and why. */
   unreadAudits: UnreadAudit[];
   errors: number;
+  /** Work links whose URL it rewrote (`scrubWorkLinks`). */
+  workLinks: number;
   /** False when another connection's read kept the WAL from being emptied (`eraseFreedPages`). */
   erased: boolean;
   /** Why `eraseFreedPages` failed (busy, or no disk space for `VACUUM`'s copy); the rows are rewritten all the same. */
@@ -277,8 +279,9 @@ function rewriteRows<Row extends Record<string, unknown>>(
 
 /**
  * Rewrites the Rerail database's stored text through the scrubber the writers now use: event payloads, audit findings
- * and pages, and audit error text. Then `eraseFreedPages` on the same connection rewrites the file, so the replaced
- * text cannot be read back from free pages or the WAL; its failure is reported, not thrown, since the rows are done.
+ * and pages, audit error text, and work-link URLs. Then `eraseFreedPages` on the same connection rewrites the file, so
+ * the replaced text cannot be read back from free pages or the WAL; its failure is reported, not thrown, since the rows
+ * are done.
  */
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
@@ -305,6 +308,7 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
       return error === row.error ? undefined : [error];
     }).scrubbed;
   }
+  const workLinks = scrubWorkLinks(database);
   let eraseFailure: string | undefined;
   let erased = false;
   try {
@@ -312,7 +316,25 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
   } catch (error) {
     eraseFailure = message(error);
   }
-  return { events, audits, auditPages, unreadAudits, errors, erased, ...(eraseFailure === undefined ? {} : { eraseFailure }) };
+  return { events, audits, auditPages, unreadAudits, errors, workLinks, erased, ...(eraseFailure === undefined ? {} : { eraseFailure }) };
+}
+
+/**
+ * Rewrites each work link's URL as `linkWork` now stores it (`scrubSecrets`); the number rewritten. The URL is read as
+ * text, so one a damaged file or a hand edit left as a BLOB is scrubbed as its text and never reaches the scrubber as
+ * bytes.
+ */
+function scrubWorkLinks(database: RerailDatabase): number {
+  return rewriteRows<{ linkId: number; url: string }>(database, {
+    columns: ["work_links", "link_id", "url"],
+    select: "SELECT link_id AS linkId, CAST(url AS TEXT) AS url FROM work_links "
+      + "WHERE url IS NOT NULL AND link_id > coalesce(?, -1) ORDER BY link_id LIMIT ?",
+    update: "UPDATE work_links SET url = ? WHERE link_id = ?",
+    start: [null],
+  }, row => [row.linkId], row => {
+    const url = scrubSecrets(row.url);
+    return url === row.url ? undefined : [url];
+  }).scrubbed;
 }
 
 /**
@@ -779,7 +801,7 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
     `Scrubbed ${path}: ${report.events.scrubbed} of ${plural(report.events.read, "event")}, `
     + `${report.audits.scrubbed} of ${plural(report.audits.read, "audit")}, `
     + `${report.auditPages.scrubbed} of ${plural(report.auditPages.read, "audit result page")}, `
-    + `${plural(report.errors, "error message")}.\n`,
+    + `${plural(report.errors, "error message")}, ${plural(report.workLinks, "work-link URL")}.\n`,
   );
   const scrubbedAll = printUnreadAudits(path, report.unreadAudits);
   if (report.eraseFailure !== undefined) {

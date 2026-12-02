@@ -405,6 +405,39 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
+  it("redacts a password in the work-link URLs earlier builds stored, one stored as a BLOB too, counts them, and a second run changes nothing", async () => {
+    const { home, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const password = randomUUID().replaceAll("-", "").slice(0, 18);
+      const marker = `[redacted:url-password:${createHash("sha256").update(password).digest("hex").slice(0, 6)}]`;
+      const link = live.$client.prepare("INSERT INTO work_links (session_id, kind, reference, url, created_at) VALUES ('s1', ?, ?, ?, 1)");
+      link.run("github-pr", "acme/app#7", `https://deploy:${password}@git.example.com/acme/app/pull/7`);
+      link.run("linear-issue", "ABC-1", "https://linear.app/example/issue/ABC-1");
+      link.run("git-branch", "feature/x", null);
+      // A damaged file or a hand edit leaves a URL as a BLOB.
+      link.run("git-branch", "deploy", Buffer.from(`https://ci:${password}@git.example.com/acme/app/tree/deploy`));
+      const scrubbed = [
+        `https://deploy:${marker}@git.example.com/acme/app/pull/7`,
+        "https://linear.app/example/issue/ABC-1",
+        null,
+        `https://ci:${marker}@git.example.com/acme/app/tree/deploy`,
+      ];
+      const urls = () => live.$client.prepare("SELECT url FROM work_links ORDER BY link_id").pluck().all();
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(urls()).toEqual(scrubbed);
+      expect(databaseBytes(path)).not.toContain(password);
+      expect(printed()).toMatch(/^Scrubbed .+, 2 work-link URLs[.,]/mu);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(urls()).toEqual(scrubbed);
+      expect(printed()).toMatch(/^Scrubbed .+, 0 work-link URLs[.,]/mu);
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("scrubs the audits around one whose stored violations are no JSON, names it with the delete that finishes, erases the old text and exits 1 until it is deleted", async () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
