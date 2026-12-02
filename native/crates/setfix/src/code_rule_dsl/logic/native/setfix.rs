@@ -2876,6 +2876,10 @@ impl RowData for Placed {
 /// neighbours, as merging them costs about what sorting them does.
 const IN_ORDER: usize = 64;
 
+/// The stretch of a settle's planned sort (a led run's ties, or a run its writer's plan sorts whole) from which its
+/// values are held beside its ids to sort it (`runs::sort_keyed`); a shorter one is compared through its rows.
+const KEYED_TIES: usize = 32;
+
 /// Rows a wave's derived tuples hold before they are checked against their relation (`Fresh::offer`): a wave that
 /// derives many rows already held keeps at most about this many more.
 const FRESH_BATCH: usize = 1 << 16;
@@ -3465,9 +3469,11 @@ impl Fresh {
         } else {
             // The stretches between breaks, as derived, are in order: the long ones merged, not sorted again.
             let mut known: Vec<(usize, usize)> = Vec::new();
-            let mut start = 0;
             // The run each piece starts: led by some columns alone (`led`), its ties on them put in order here.
-            let (mut from, mut tied, mut whole) = (settled as u32, 0usize, 0usize);
+            let (mut tied, mut whole) = (0usize, 0usize);
+            // A led run's ties, or a run its writer's plan sorts whole (led by none, AD-015), sorted by their values
+            // held beside the ids (`runs::sort_keyed`), where a stretch is long enough to repay holding them: compared
+            // through the rows, each comparison read two scattered rows of the wave's slots.
             let mut ties = |v: &mut [u32], from: u32| {
                 let Some(&(_, m)) = self.led.iter().find(|l| l.0 == from).filter(|l| l.1 < cols.len()) else { return };
                 let mut i = 0;
@@ -3479,7 +3485,11 @@ impl Fresh {
                     if j - i > 1 {
                         if m == 0 { whole += j - i } else { tied += j - i }
                         runs::note_ordered((j - i) as u64);
-                        v[i..j].sort_unstable_by(|&a, &b| cmp(a, b));
+                        if j - i >= KEYED_TIES {
+                            runs::sort_keyed(&mut v[i..j], cols.len() - m, |q, x| data.value(q, k, cols[m + x]), cmp);
+                        } else {
+                            v[i..j].sort_unstable_by(|&a, &b| cmp(a, b));
+                        }
                     }
                     i = j;
                 }
@@ -3487,25 +3497,28 @@ impl Fresh {
             // A led run's stretch (`led`, its writer's plan's) has its ties put in order and is known in order, whatever
             // else the wave holds.
             let led_at = |from: u32| self.led.iter().any(|l| l.0 == from);
+            // The pieces between breaks, each with the run it starts.
+            let mut pieces: Vec<(usize, usize, u32)> = Vec::new();
+            let (mut start, mut from) = (0, settled as u32);
             for &b in self.breaks.iter() {
                 let bi = order.partition_point(|&q| q < b);
-                let is_led = led_at(from);
-                if is_led && bi > start {
-                    ties(&mut order[start..bi], from);
-                }
-                if (bi - start >= IN_ORDER && !self.scrambled) || ((planned || is_led) && bi > start) {
-                    known.push((start, bi));
-                }
+                pieces.push((start, bi, from));
                 start = bi;
                 from = b;
             }
-            let is_led = led_at(from);
-            if is_led && order.len() > start {
-                let n = order.len();
-                ties(&mut order[start..n], from);
+            pieces.push((start, order.len(), from));
+            {
+                let _planned = crate::code_rule_dsl::logic::profile::span(|| "settle (sorted): planned runs' sorts (AD-013, AD-015)".into());
+                for &(a, b, from) in &pieces {
+                    if b > a && led_at(from) {
+                        ties(&mut order[a..b], from);
+                    }
+                }
             }
-            if (order.len() - start >= IN_ORDER && !self.scrambled) || ((planned || is_led) && order.len() > start) {
-                known.push((start, order.len()));
+            for &(a, b, from) in &pieces {
+                if (b - a >= IN_ORDER && !self.scrambled) || ((planned || led_at(from)) && b > a) {
+                    known.push((a, b));
+                }
             }
             if whole > 0 {
                 crate::code_rule_dsl::prof::count("settle: a writer's run sorted, as its plan chose (AD-015)", whole);
