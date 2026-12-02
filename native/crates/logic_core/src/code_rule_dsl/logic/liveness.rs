@@ -150,6 +150,9 @@ pub fn program(v: &Version) -> Result<Arc<Version>, String> {
         }
     }
     b.fields().declare(COUNTS, &[("rel", "symbol"), ("what", "symbol"), ("n", "number")]);
+    // A count over every row the program reads, every file's: the run's rows, declared so (decision 0729 rule 3: an
+    // output that names no document is refused per file, RR323).
+    b.fields().add_qualifiers(&[(COUNTS, "cross_file")]);
     let library = v.declares("doc") && v.declares("loaded");
     for t in &targets {
         let cols = v.columns_of(t).unwrap_or_default();

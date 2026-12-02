@@ -1027,7 +1027,7 @@ pub mod work {
     pub fn start() {
         START.call_once(|| {
             rerail_context::work::enable();
-            let _ = std::thread::Builder::new().name("rerail-work-sampler".into()).spawn(sample);
+            let _ = rerail_accel::exec::service("rerail-work-sampler", None, sample);
         });
     }
 

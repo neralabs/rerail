@@ -307,10 +307,10 @@ fn an_ast_pattern_places_its_document_so_names_above_it_are_staged() {
 fn_def(f, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
 .decl call_of(c: node, name: symbol)
 call_of(c, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
-.decl called(name: symbol) cross_file staged
-called(x) :- call_of(_, x).
+.decl called(d: doc, name: symbol) cross_file staged  // by the call's document (RR326)
+called(d, x) :- call_of(c, x), docof(c, d).
 .decl unused(f: node)
-unused(f) :- fn_def(f, x), !called(x).
+unused(f) :- fn_def(f, x), !called(_, x).
 .output unused
 "##;
     let staging = FileLocal::staging(&branded(read(text)), &Default::default(), &Default::default()).unwrap();

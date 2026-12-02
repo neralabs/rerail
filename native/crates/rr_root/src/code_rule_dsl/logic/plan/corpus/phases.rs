@@ -1153,7 +1153,10 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         // a reader's of a node, a document key in its node column (leg_083, 0677).
         let taken = |head: &str| staging.staged.contains(head) || stage_alone(head);
         let fd = crate::code_rule_dsl::logic::program_image::manager::analysis::<crate::code_rule_dsl::logic::plan::fields::FieldsData>(v).map_err(Error::Plan)?;
-        let cross = |head: &str| crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &fd).qualified(head, crate::code_rule_dsl::typing::file_local::CROSS_FILE);
+        let fields = crate::code_rule_dsl::logic::plan::fields::Fields::over(v, &fd);
+        let cross = |head: &str| fields.qualified(head, crate::code_rule_dsl::typing::file_local::CROSS_FILE);
+        // The relations declared callable, read once: asked per rule, the program's settings were read for each.
+        let callables: BTreeSet<String> = rerail_corpus_prep::code_rule_dsl::logic::plan::corpus::preparation::callable::names(v).into_iter().collect();
         for r in v.rules().filter(|r| demanded.contains(v.rel_name(r.head().rel())) && !taken(v.rel_name(r.head().rel())) && !cross(v.rel_name(r.head().rel())) && r.reads().any(|a| probed(v.rel_name(a.rel())))) {
             use crate::code_rule_dsl::logic::program_image::{Lit, TermRef, build::t_of};
             fn vars_of(t: TermRef<'_>, out: &mut Vec<crate::code_rule_dsl::logic::program_image::Slot>) {
@@ -1169,7 +1172,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
             // A callable's read (decision 0725) is an ask, its pattern's columns bound before it: in a probe, which
             // leaves out the read that bound them (`nsame(f, g, _)` beside `runs_in(b, _, g)` alone), it is left out
             // too, which only widens the probe.
-            let callable = |rel: &str| rerail_corpus_prep::code_rule_dsl::logic::plan::corpus::preparation::callable::named(v, rel);
+            let callable = |rel: &str| callables.contains(rel);
             let kept: Vec<_> = r.body().filter(|l| matches!(l.view(), Lit::Atom(a) if !a.neg() && !probed(v.rel_name(a.rel())))).collect();
             let bound_by = |lits: &mut dyn Iterator<Item = &crate::code_rule_dsl::logic::program_image::LitRef<'_>>| {
                 let mut bound = Vec::new();
@@ -1368,15 +1371,20 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     // The relations below the staged ones the program left derives too, where the program reads them: read by one of
     // its rules outside them, or an output. The stage's run holds those (`calls::Shared`), and the program's chunks
     // read them from its entries instead of deriving them again (decision 0734). One read only inside them is not.
-    let both: BTreeSet<&str> = below.iter().map(String::as_str).filter(|r| !staging.staged.contains(*r) && left.rules().any(|q| left.rel_name(q.head().rel()) == *r)).collect();
+    // The program's rules by their heads, once: asked per relation below, every rule was scanned for each.
+    let mut by_head: HashMap<&str, Vec<_>> = HashMap::new();
+    for q in left.rules() {
+        by_head.entry(left.rel_name(q.head().rel())).or_default().push(q);
+    }
+    let rules_of = |rel: &str| by_head.get(rel).map_or(&[][..], Vec::as_slice);
+    let both: BTreeSet<&str> = below.iter().map(String::as_str).filter(|r| !staging.staged.contains(*r) && by_head.contains_key(r)).collect();
     let outputs: BTreeSet<&str> = left.outputs().map(|o| left.text(o)).collect();
     // A relation each rule of which reads one input alone (`kind(n, k) :- node(_, n, k, _, _)`) is a read of the tape (a
     // view, decision 0353): the program reads it there, never from an entry that would hold its rows a second time.
-    let derived_in_left = |rel: &str| left.rules().any(|q| left.rel_name(q.head().rel()) == rel);
     let view_read = |rel: &str| {
-        left.rules().filter(|q| left.rel_name(q.head().rel()) == rel).all(|q| {
+        rules_of(rel).iter().all(|q| {
             let mut body = q.body();
-            matches!((body.next().map(|l| l.view()), body.next()), (Some(crate::code_rule_dsl::logic::program_image::Lit::Atom(a)), None) if !a.neg() && !derived_in_left(left.rel_name(a.rel())))
+            matches!((body.next().map(|l| l.view()), body.next()), (Some(crate::code_rule_dsl::logic::program_image::Lit::Atom(a)), None) if !a.neg() && !by_head.contains_key(left.rel_name(a.rel())))
         })
     };
     // A relation one of whose rules has an `ast` atom (decision 0106; its matcher's rows once prepared): held, so the
@@ -1385,9 +1393,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
     // `raw_parameter`) leaves the relations under it read by its file-local part, and the matcher readers are where
     // that part reaches the tape. One the stage's preparation narrows (a column no stage rule reads) is the program's
     // own (`calls::SharedInner::held`'s columns).
-    let reads_matcher = |rel: &str| {
-        left.rules().filter(|q| left.rel_name(q.head().rel()) == rel).any(|q| q.body().any(|l| matches!(l.view(), crate::code_rule_dsl::logic::program_image::Lit::Ast { .. })))
-    };
+    let reads_matcher = |rel: &str| rules_of(rel).iter().any(|q| q.body().any(|l| matches!(l.view(), crate::code_rule_dsl::logic::program_image::Lit::Ast { .. })));
     // What the program's rules outside them read, once. A relation among them that is never per file (`cross_file`,
     // `staged`) is the program's own whatever the stage holds, so its rules read from outside too: the data layer's
     // `pt_outside_dec_l_0` (`staged`) read `pt_nameref`, which the program then derived again beside the stage.

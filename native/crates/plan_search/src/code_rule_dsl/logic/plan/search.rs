@@ -4676,9 +4676,12 @@ impl Model {
                     // value (rows / distinct). Between the two by how often the binding's column repeats a value
                     // (`dup`, its rows over its distinct values, the fewest of the atoms that bind `v`): `reach_edges`'s
                     // `class_id($mid, $c)` by the 750 protocols of `structural_protocol($c)`, one row each, was priced
-                    // at 24 classes a protocol by the common classes' rows, for 2.6.
+                    // at 24 classes a protocol by the common classes' rows, for 2.6. A binding drawn from this very
+                    // column (a self-join, `r(f, a), r(f, b)`) is drawn as it holds its rows: the fanout, exactly (its
+                    // rows over its distinct values says nothing of a skew: 100 values of one row and one of 300 were
+                    // priced at 169 a binding for 225).
                     let own = t.col(c, b, i, self);
-                    if own.ndv.is_some() {
+                    if own.ndv.is_some() && !by_cols.iter().any(|&(dr, dc)| dr == rel && dc == c) {
                         let dup = by_cols
                             .iter()
                             .filter_map(|&(dr, dc)| {

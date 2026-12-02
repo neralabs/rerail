@@ -1183,6 +1183,12 @@ fn a_patterns_document_fills_a_doc_column() {
     let bad = format!("{FACTS}.decl at(d: doc, s: number)\nat(d, s) :- node(_, _, \"identifier\", s, _), d = s.\n.output at\n");
     let err = parse(&bad).map(|_| ()).unwrap_err().to_string();
     assert!(err.contains("no `doc` column of the body binds it"), "{err}");
+    // The translator's `ast(n, {…})` names the node alone: `n` is no document (ruff-f823's `F823(n, N) :- …, N = n`).
+    let node_alone = format!("{FACTS}.decl seen(n: node, m: node)
+seen(n, m) :- ast(n, {{\"rule\": {{\"kind\": \"identifier\"}}}}), node(_, n, _, _, _), m = n.
+.output seen
+");
+    parse(&node_alone).unwrap();
 }
 
 /// The `.rdl` programs whose `.rerail` beside them was rewritten after it was translated: keyed by symbols and terms, so
@@ -1966,7 +1972,7 @@ fn repository_json_selectors_preserve_typed_rows_and_wildcard_keys() {
 .input entries(IO=json, filename="policy.json", path="/groups/*/entries", records=true)
 .decl title(t: symbol)
 .input title(IO=json, filename="policy.json", path="/title")
-.violation Row(at: place, family: symbol, value: symbol, n: number) "{family}:{value}:{n}"
+.violation Row(at: place, family: symbol, value: symbol, n: number) cross_file "{family}:{value}:{n}"
 Row(@place("policy.json", 1), "count", k, n) :- counts(k, n).
 Row(@place("policy.json", 1), g, name, n) :- entries(g, name, n).
 Row(@place("policy.json", 1), "title", t, 0) :- title(t).
@@ -2022,9 +2028,9 @@ fn repository_inputs_report_missing_and_malformed_without_partial_rows() {
 .input bad(IO=json, filename="bad.json")
 .decl missing(t: symbol)
 .input missing(IO=lines, filename="missing.txt")
-.violation Error(at: place, kind: symbol) "{kind}"
+.violation Error(at: place, kind: symbol) cross_file "{kind}"
 Error(@place(p, 1), kind) :- input_error(p, kind, _).
-.violation Leaked(at: place) "partial row leaked"
+.violation Leaked(at: place) cross_file "partial row leaked"
 Leaked(@place("bad.json", 1)) :- bad(_).
 "#).unwrap();
     let report = crate::code_rule_dsl::tools::run_rr(&rule, &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
@@ -2042,7 +2048,7 @@ allow_sig("original", "lint_admin_async_purity", "xN3ugqWFKXrfdfYHOWH14S9NfLPHCw
 allow_sig("tampered", "lint_admin_async_purity", "xN3ugqWFKXrfdfYHOWH14S9NfLPHCwnni7yf1errzrn17xHvVgd6C3y/QXR7mwfGPnFwpuq/HcCWAx9C2crzDg==").
 allow_entry("tampered", "added.py").
 allow_sig("unsigned", "lint_admin_async_purity", "UNSIGNED").
-.violation Status(at: place, name: symbol, status: symbol) "{name}:{status}"
+.violation Status(at: place, name: symbol, status: symbol) cross_file "{name}:{status}"
 Status(@place("allowlist.json", 1), name, status) :- allow_status(name, status).
 "#);
     let mut actual: Vec<_> = rows.iter().map(|r| r["message"].as_str().unwrap()).collect();
@@ -2242,9 +2248,9 @@ whole(x, k) :- document_line(d, sp), line_number(sp, k), match("x = (?<v>\\d+).*
 .decl sv(s: symbol)
 sv("a=1 b=22 c=x").
 sv("none here").
-.decl kv(k: symbol, v: symbol)
+.decl kv(k: symbol, v: symbol) cross_file
 kv(k, v) :- sv(s), match_all("(?<k>[a-z]+)=(?<v>[0-9]+)", s).
-.decl hasb(s: symbol)
+.decl hasb(s: symbol) cross_file
 hasb(s) :- sv(s), match_all("b=", s).
 .decl nob(s: symbol)
 nob(s) :- sv(s), !match_all("b=", s).
@@ -2518,8 +2524,8 @@ fn a_staged_relation_no_output_reads_runs_no_stage() {
     std::fs::write(&rule, r#"
 .decl fname(n: node, x: symbol)
 fname(n, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
-.decl unread(x: symbol) cross_file staged
-unread(x) :- fname(_, x).
+.decl unread(d: doc, x: symbol) cross_file staged  // by the function's document (RR326)
+unread(d, x) :- fname(n, x), docof(n, d).
 .violation FIRST(at: node, x: symbol) "the first file's function {x}"
 FIRST(n, x) :- fname(n, x), x = "f0".
 "#).unwrap();
@@ -2551,12 +2557,12 @@ fn outputs_do_not_depend_on_the_chunk_size() {
     // `defined` is every file's names (decision 0729 rule 3): a call in one file of a function another defines is
     // called, at every chunking. Per file, it would be the call's own file's alone.
     std::fs::write(&rule, r#"
-.decl defined(x: symbol) cross_file staged
-defined(x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
+.decl defined(d: doc, x: symbol) cross_file staged  // by the definition's document (RR326)
+defined(d, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x), docof(n, d).
 .decl called(x: symbol, p: symbol)
-called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(x), docof(c, d), doc(d, p, _).
+called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(_, x), docof(c, d), doc(d, p, _).
 .violation UNKNOWN(at: node, x: symbol) "call of {x}"
-UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(x).
+UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(_, x).
 .output called
 "#).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
@@ -2640,9 +2646,9 @@ e(1, 2). e(2, 3). e(3, 2). e(4, 2).
 own(1, "a"). own(2, "b"). own(3, "c"). own(4, "a").
 .decl comp(d: number, c: number, k: symbol)
 comp(d, c, k) :- components(d, c, k, e, own).
-.decl same(a: number, b: number)
+.decl same(a: number, b: number) cross_file
 same(a, b) :- comp(a, _, k), comp(b, _, k), a < b.
-.decl named(d: number, c: number)
+.decl named(d: number, c: number) cross_file
 named(d, c) :- comp(d, c, _).
 .output named, same
 "#;
@@ -3389,9 +3395,9 @@ fn match_all_symbol_positions_keep_duplicate_matches_and_unicode_offsets() {
 .language python
 .decl sample(s: symbol)
 sample("é xx xx").
-.violation Found(at: place, ordinal: number, start: number, end: number, capture: symbol) code "MATCH" "found"
+.violation Found(at: place, ordinal: number, start: number, end: number, capture: symbol) cross_file code "MATCH" "found"
 Found(@place("a.py", 1), i, a, b, capture) :- sample(s), match_all("(?<capture>xx)", s, i, a, b).
-.violation Bare(at: place, ordinal: number, start: number, end: number) code "BARE" "found"
+.violation Bare(at: place, ordinal: number, start: number, end: number) cross_file code "BARE" "found"
 Bare(@place("a.py", 1), i, a, b) :- sample(s), match_all("x", s, i, a, b).
 "#;
     let wanted = |rows: &[serde_json::Value], code: &str| {
