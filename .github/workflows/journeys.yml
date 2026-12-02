@@ -1,0 +1,442 @@
+name: Release journeys
+
+# The release journeys (journeys/README.md): what a person and a coding agent do with Rerail, run on a candidate set
+# installed from npm, never on the checkout's build. A candidate set is core at the version `core` names (a published
+# version, or `next`) and each published pack at the version `rerail update --channel next` installs with it
+# (scripts/release/candidates/candidate-set.mjs). The checkout at `ref` (the caller's commit when empty) supplies only
+# the journeys and their expectations.
+#
+# The run is the gate before promotion (docs/release.md, "Before promoting"). release.yml calls it once core's publish
+# to `next` is read back, and release-packs.yml's promotion run calls it before its promote job; each promote job then
+# refuses unless a run recorded a pass on exactly the set npm holds once the promotion is approved
+# (`journeys-record.mjs check`). Run it by hand to pass the set as it stands after a failure is fixed or `next` moved:
+#
+#   gh workflow run journeys.yml --ref main -f core=<version|next>
+#
+# Jobs: `plan` resolves the set once, so every lane tests the same core version. The scripted tier runs on Linux x64,
+# macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
+# journey on Windows x64 too. Only when every lane passed does `record` upload the set as the artifact
+# `journeys-pass-<hash>`, kept 90 days, after checking that npm still holds that set, so a pass never names a set that
+# moved during the run. `summary` writes the run summary: failures only, the passed count, the known bugs found fixed,
+# and the agent journeys that passed on their retry.
+#
+# No job runs in the `release` environment, so the run starts without an approval. The agent lanes get only the
+# provider variables CI's provider-smoke and real-sessions jobs use, and only on the step that runs the journeys. They
+# run the agents with full permissions, which is why they run only on CI's disposable runners (journeys/README.md).
+
+on:
+  workflow_call:
+    inputs:
+      core:
+        description: Core's published version whose candidate set the journeys test, or next for core's next
+        required: false
+        default: next
+        type: string
+      ref:
+        description: The commit whose journeys and expectations run; empty for the caller's
+        required: false
+        default: ""
+        type: string
+    secrets:
+      AZURE_OPENAI_API_KEY:
+        description: The Azure AI key for Claude Code (Foundry), Codex, OMP and Pi
+        required: false
+      CURSOR_API_KEY:
+        description: Cursor's CLI key
+        required: false
+  workflow_dispatch:
+    inputs:
+      core:
+        description: Core's published version whose candidate set the journeys test, or next for core's next
+        required: false
+        default: next
+        type: string
+      ref:
+        description: The commit whose journeys and expectations run; empty for the branch this runs on
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # Resolves the candidate set once. The lanes test its core version, not `next`, so a publish during the run cannot
+  # split them; the packs each lane installs are checked again by `record`.
+  plan:
+    name: Candidate set
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      core: ${{ steps.resolve.outputs.core }}
+      hash: ${{ steps.resolve.outputs.hash }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      # candidate-set.mjs compares versions with semver; no install script runs.
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      - id: resolve
+        name: Resolve the candidate set
+        env:
+          CORE: ${{ inputs.core }}
+        run: node scripts/release/candidates/journeys-record.mjs resolve --core "$CORE" --out "$RUNNER_TEMP/candidate-set.json"
+
+      - name: Upload the candidate set
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-candidate-set
+          path: ${{ runner.temp }}/candidate-set.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # Everything but the agent tier, on the three platforms the release's install checks use. Each lane's results (vitest's
+  # JSON report and the run's log) and the `artifacts` folder of each sandbox a failed journey kept are uploaded; a
+  # passing journey keeps no sandbox.
+  scripted:
+    name: Scripted journeys (${{ matrix.name }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            lane: scripted-linux
+            runner: ubuntu-24.04
+          - name: macOS arm64
+            lane: scripted-macos
+            runner: macos-15
+          - name: Windows x64
+            lane: scripted-windows
+            runner: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Windows refuses paths over 260 characters unless Git is told to use long paths (as in ci.yml's Windows jobs).
+      - name: Allow long paths in Git on Windows
+        if: runner.os == 'Windows'
+        run: git config --system core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/node-deps
+
+      - name: Install Chromium and its system dependencies
+        run: npx playwright install --with-deps chromium
+
+      # The journeys find the processes on a sandbox's ports with lsof off Windows (netstat on Windows).
+      - name: Require lsof
+        if: runner.os != 'Windows'
+        run: command -v lsof || sudo apt-get install --yes lsof
+
+      # Sandboxes go under runner.temp, so a failed journey's are found for the upload. On Windows that is also the long
+      # spelling of the temporary folder, not the runner's 8.3 TEMP (as in ci.yml's unit-windows job).
+      - name: Make the results' and the sandboxes' folders
+        run: |
+          node -e 'require("node:fs").mkdirSync(require("node:path").join(process.env.RUNNER_TEMP, "journeys", "sandboxes"), { recursive: true })'
+
+      - name: Run the scripted journeys
+        env:
+          CORE: ${{ needs.plan.outputs.core }}
+          RESULTS: ${{ runner.temp }}/journeys
+          TMPDIR: ${{ runner.temp }}/journeys/sandboxes
+          TEMP: ${{ runner.temp }}/journeys/sandboxes
+          TMP: ${{ runner.temp }}/journeys/sandboxes
+        run: |
+          set -o pipefail
+          npm run journeys -- --core "$CORE" --exclude 'journeys/agent/**' \
+            --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
+
+      - name: Upload the results and the kept sandboxes' artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-results-${{ matrix.lane }}
+          path: |
+            ${{ runner.temp }}/journeys/results.json
+            ${{ runner.temp }}/journeys/journeys.log
+            ${{ runner.temp }}/journeys/sandboxes/rerail-journey-*/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The agent tier: Claude Code runs the skills and slash commands (A1 to A4), and Claude Code, Codex, Cursor, OMP and Pi
+  # each run a real session that Rerail steers (S5). The CLIs are the versions provider-smoke and real-sessions pin. A1
+  # installs the Claude Code plugin from the candidate's own tag, so the checkout has every tag.
+  agent:
+    name: Agent journeys (Linux x64)
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/node-deps
+
+      - name: Install Chromium and its system dependencies
+        run: npx playwright install --with-deps chromium
+
+      - name: Require lsof
+        run: command -v lsof || sudo apt-get install --yes lsof
+
+      # Claude Code and Codex at provider-smoke's versions, Cursor's CLI at its build, and the standalone OMP host as
+      # real-sessions provisions it; Pi is the repository's own dependency, on the PATH `npm run` gives the journeys.
+      # TODO: pin the SHA-256 of Cursor's Linux x64 package (provider-smoke pins only the macOS arm64 one).
+      - name: Install the coding agents' CLIs
+        run: |
+          set -euo pipefail
+          npm install --global --ignore-scripts @anthropic-ai/claude-code-linux-x64@2.1.266 @openai/codex@0.153.4
+          echo "RERAIL_CLAUDE_BIN=$(npm root --global)/@anthropic-ai/claude-code-linux-x64/claude" >> "$GITHUB_ENV"
+          cursor_sha256=""
+          if [ -z "$cursor_sha256" ]; then
+            echo "::error::The SHA-256 of Cursor's Linux x64 agent package is not pinned in journeys.yml yet"
+            exit 1
+          fi
+          curl --fail --location --proto '=https' --proto-redir '=https' --silent --show-error \
+            https://downloads.cursor.com/lab/2026.09.08-6caf4ff/linux/x64/agent-cli-package.tar.gz \
+            --output "$RUNNER_TEMP/cursor-agent.tar.gz"
+          echo "$cursor_sha256  $RUNNER_TEMP/cursor-agent.tar.gz" | sha256sum --check
+          mkdir -p "$HOME/.local/share/cursor-agent"
+          tar --strip-components=1 -xzf "$RUNNER_TEMP/cursor-agent.tar.gz" -C "$HOME/.local/share/cursor-agent"
+          echo "RERAIL_CURSOR_AGENT_BIN=$HOME/.local/share/cursor-agent/cursor-agent" >> "$GITHUB_ENV"
+          host="$(node scripts/host/install-omp-host.mjs)"
+          echo "RERAIL_OMP_EXECUTABLE=$host" >> "$GITHUB_ENV"
+
+      - name: Make the results' and the sandboxes' folders
+        run: mkdir -p "$RUNNER_TEMP/journeys/sandboxes"
+
+      # CI=true, which GitHub sets, is what lets the agents run with full permissions (requireDisposableRunner).
+      - name: Run the agent journeys
+        env:
+          CORE: ${{ needs.plan.outputs.core }}
+          RESULTS: ${{ runner.temp }}/journeys
+          TMPDIR: ${{ runner.temp }}/journeys/sandboxes
+          # One Azure AI key serves both the Foundry Anthropic endpoint and the Azure OpenAI endpoint (provider-smoke).
+          ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          ANTHROPIC_FOUNDRY_BASE_URL: ${{ vars.ANTHROPIC_FOUNDRY_BASE_URL }}
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          AZURE_OPENAI_BASE_URL: ${{ vars.AZURE_OPENAI_BASE_URL }}
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          RERAIL_CODEX_MODEL: ${{ vars.RERAIL_CODEX_MODEL }}
+          RERAIL_JOURNEY_CLAUDE_MODEL: ${{ vars.RERAIL_CLAUDE_MODEL }}
+          RERAIL_SMOKE_OMP_MODEL: ${{ vars.RERAIL_SMOKE_OMP_MODEL }}
+          RERAIL_SMOKE_PI_MODEL: ${{ vars.RERAIL_SMOKE_PI_MODEL }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_FOUNDRY_BASE_URL AZURE_OPENAI_API_KEY AZURE_OPENAI_BASE_URL CURSOR_API_KEY RERAIL_CODEX_MODEL RERAIL_JOURNEY_CLAUDE_MODEL RERAIL_SMOKE_OMP_MODEL RERAIL_SMOKE_PI_MODEL; do
+            if [ -z "${!name:-}" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::The agent journeys need repository secret/variable(s): ${missing[*]}"
+            exit 1
+          fi
+          npm run journeys -- --core "$CORE" --agent journeys/agent \
+            --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
+
+      # The kept sandboxes' artifacts hold the agents' transcripts, and the repository is public: any provider key a
+      # transcript or log printed is blanked before the upload.
+      - name: Blank the provider keys in the kept artifacts
+        if: always()
+        env:
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: node scripts/release/candidates/journeys-record.mjs redact --folder "$RUNNER_TEMP/journeys" --variables AZURE_OPENAI_API_KEY,CURSOR_API_KEY
+
+      - name: Upload the results and the kept sandboxes' artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-results-agent-linux
+          path: |
+            ${{ runner.temp }}/journeys/results.json
+            ${{ runner.temp }}/journeys/journeys.log
+            ${{ runner.temp }}/journeys/sandboxes/rerail-journey-*/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # S5's Claude Code lane on Windows x64: the hooks Claude Code registers there run through Git Bash and PowerShell,
+  # which no other lane reaches with a real agent. The journey runs Claude Code alone on Windows.
+  agent-windows:
+    name: Agent journeys (Windows x64)
+    needs: plan
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Allow long paths in Git on Windows
+        run: git config --system core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/node-deps
+
+      - name: Install Claude Code
+        run: |
+          set -euo pipefail
+          npm install --global --ignore-scripts @anthropic-ai/claude-code-win32-x64@2.1.266
+          claude="$(npm root --global)/@anthropic-ai/claude-code-win32-x64/claude.exe"
+          node -e 'require("node:fs").accessSync(process.argv[1])' "$claude"
+          echo "RERAIL_CLAUDE_BIN=$claude" >> "$GITHUB_ENV"
+
+      - name: Make the results' and the sandboxes' folders
+        run: |
+          node -e 'require("node:fs").mkdirSync(require("node:path").join(process.env.RUNNER_TEMP, "journeys", "sandboxes"), { recursive: true })'
+
+      - name: Run Claude Code's real-session journey
+        env:
+          CORE: ${{ needs.plan.outputs.core }}
+          RESULTS: ${{ runner.temp }}/journeys
+          TEMP: ${{ runner.temp }}/journeys/sandboxes
+          TMP: ${{ runner.temp }}/journeys/sandboxes
+          ANTHROPIC_FOUNDRY_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          ANTHROPIC_FOUNDRY_BASE_URL: ${{ vars.ANTHROPIC_FOUNDRY_BASE_URL }}
+          RERAIL_JOURNEY_CLAUDE_MODEL: ${{ vars.RERAIL_CLAUDE_MODEL }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_FOUNDRY_BASE_URL RERAIL_JOURNEY_CLAUDE_MODEL; do
+            if [ -z "${!name:-}" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::The agent journeys need repository secret/variable(s): ${missing[*]}"
+            exit 1
+          fi
+          npm run journeys -- --core "$CORE" --agent journeys/agent/real-agents.journey.ts \
+            --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
+
+      - name: Blank the provider keys in the kept artifacts
+        if: always()
+        env:
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+        run: node scripts/release/candidates/journeys-record.mjs redact --folder "$RUNNER_TEMP/journeys" --variables AZURE_OPENAI_API_KEY
+
+      - name: Upload the results and the kept sandboxes' artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-results-agent-windows
+          path: |
+            ${{ runner.temp }}/journeys/results.json
+            ${{ runner.temp }}/journeys/journeys.log
+            ${{ runner.temp }}/journeys/sandboxes/rerail-journey-*/artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The pass record: only after every lane passed, and only for the set npm still holds. A set that moved during the run
+  # (a pack published to `next` meanwhile) was not the one every lane installed, so the run records nothing; run it again.
+  record:
+    name: Record the pass
+    needs: [plan, scripted, agent, agent-windows]
+    if: success()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Download the candidate set the lanes tested
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: journeys-candidate-set
+          path: ${{ runner.temp }}/tested
+
+      - name: Refuse a set that moved during the run
+        env:
+          CORE: ${{ needs.plan.outputs.core }}
+          HASH: ${{ needs.plan.outputs.hash }}
+        run: |
+          set -euo pipefail
+          now="$(node scripts/release/candidates/journeys-record.mjs resolve --core "$CORE" --out "$RUNNER_TEMP/candidate-set-now.json")"
+          if [ "$now" != "$HASH" ]; then
+            echo "::error::npm's candidate set moved during the run (${HASH} when it started, ${now} now), so this run records no pass. Run the journeys again."
+            diff "$RUNNER_TEMP/tested/candidate-set.json" "$RUNNER_TEMP/candidate-set-now.json" || true
+            exit 1
+          fi
+
+      - name: Upload the pass record
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journeys-pass-${{ needs.plan.outputs.hash }}
+          path: ${{ runner.temp }}/tested/candidate-set.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  # Failures only and the passed count, whatever the lanes' outcome (journeys-record.mjs summary).
+  summary:
+    name: Run summary
+    needs: [plan, scripted, agent, agent-windows]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install the release scripts' dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Download each lane's results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: journeys-results-*
+          path: ${{ runner.temp }}/results
+
+      - name: Write the run summary
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
+            --lanes scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows --run-url "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"

@@ -13,6 +13,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { expect } from "vitest";
 import { configureHostAuth, hostCli, run } from "../../scripts/host/host-harness.js";
 import { CORE_PACKAGE, type CandidateSet } from "./candidate-set.js";
 import { journeyCandidate } from "./run-config.js";
@@ -155,8 +156,8 @@ function annotation(text: string): string {
  * Runs `run` once per attempt, up to `attempts`, and answers the first attempt that passes. A real model fails a
  * journey now and then for reasons of its own (a stalled stream, a turn spent elsewhere), so an agent journey gets one
  * more attempt, in a fresh sandbox; a second failure is the candidate's. A {@link FailedBeforeAgentRun} is not retried:
- * its own error is thrown at once. Each failure that is retried is written as a `::warning::` annotation, so a journey
- * that passed only on another attempt shows in the run; the last failure is thrown.
+ * its own error is thrown at once. Each failure that is retried is written as a `::warning::` annotation that names the
+ * test, so a journey that passed only on another attempt shows in the run and its summary; the last failure is thrown.
  */
 export async function withRetry<T>(attempts: number, run: (attempt: number) => Promise<T>): Promise<T> {
   if (!Number.isSafeInteger(attempts) || attempts < 1) throw new Error(`withRetry needs at least one attempt, not ${attempts}`);
@@ -180,7 +181,10 @@ async function settled<T>(run: () => Promise<T>): Promise<{ value: T } | { error
 function retryOrThrow(error: unknown, attempt: number, attempts: number): void {
   if (error instanceof FailedBeforeAgentRun) throw error.cause;
   if (attempt >= attempts) throw error;
-  process.stdout.write(`\n::warning title=Agent journey retried::${annotation(`attempt ${attempt} of ${attempts} failed, so another runs in a fresh sandbox: ${messageOf(error)}`)}\n`);
+  // The test's name leads, so the run summary (journeys-record.mjs summary) can tell which journey passed on its retry.
+  const journey = expect.getState().currentTestName;
+  const prefix = journey === undefined ? "" : `${journey}: `;
+  process.stdout.write(`\n::warning title=Agent journey retried::${annotation(`${prefix}attempt ${attempt} of ${attempts} failed, so another runs in a fresh sandbox: ${messageOf(error)}`)}\n`);
 }
 
 function messageOf(error: unknown): string {

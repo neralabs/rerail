@@ -136,10 +136,37 @@ describe("release.yml", () => {
   it("ends a release run with the promotion of what it published, waiting for a person to approve it", () => {
     const { promote, metadata } = jobs;
     expect(promote.environment).toBe("release");
-    expect(promote.needs).toEqual(["metadata", "publish"]);
+    expect(promote.needs).toEqual(["metadata", "publish", "journeys"]);
     expect(metadata.outputs.promotable).toBe("${{ steps.release-channel.outputs.promotable }}");
-    expect(promote.if).toContain("needs.metadata.outputs.promotable == 'true' && needs.publish.result == 'success'");
+    expect(promote.if).toContain("needs.metadata.outputs.promotable == 'true' && needs.publish.result == 'success' && needs.journeys.result == 'success'");
     expect(promote.if).toContain("github.event_name == 'workflow_dispatch' && inputs.latest");
+  });
+
+  it("runs the release journeys on the published version once next names it, outside the release environment", () => {
+    const { journeys } = jobs;
+    expect(journeys.uses).toBe("./.github/workflows/journeys.yml");
+    expect(journeys.needs).toEqual(["metadata", "publish", "dist-tags"]);
+    expect(journeys.if).toBe("needs.metadata.outputs.promotable == 'true'");
+    expect(journeys.with).toEqual({ core: "${{ needs.metadata.outputs.version }}" });
+    expect(journeys.secrets).toBe("inherit");
+    expect(journeys.environment).toBeUndefined();
+  });
+
+  it("refuses, once approved and before moving anything, a promotion the journeys never passed on the set npm holds, though a put-back needs no pass", () => {
+    const { promote } = jobs;
+    const steps = promote.steps;
+    const install = runs(steps, "npm ci --ignore-scripts");
+    const putBack = steps.findIndex((step) => step.id === "put-back");
+    const check = runs(steps, "journeys-record.mjs check");
+    expect(steps[check].run).toBe('node scripts/release/candidates/journeys-record.mjs check --core "$VERSION"');
+    expect(steps[check].if).toBe("steps.put-back.outputs.put-back != 'true'");
+    expect(steps[check].env.GH_TOKEN).toBe("${{ github.token }}");
+    expect(steps[putBack].run).toContain("compareVersions(process.env.VERSION, latest) < 0");
+    expect(install).toBeLessThan(putBack);
+    expect(putBack).toBeLessThan(check);
+    // The first check the job makes, ahead of every other refusal and every move.
+    for (const later of ["git/ref/tags/v${VERSION}", "superseded", "npm dist-tag add"]) expect(check).toBeLessThan(runs(steps, later));
+    expect(promote.permissions).toEqual({ contents: "read", "id-token": "write", actions: "read" });
   });
 
   it("refuses, once approved, to move latest back past a newer release, though a put-back by hand may", () => {
@@ -197,6 +224,26 @@ describe("release-packs.yml", () => {
 
   it("installs nothing the promote job runs with id-token write, so no install script reaches it", () => {
     expect(jobs.promote.steps.some((step) => step.uses === "./.github/actions/node-deps")).toBe(false);
+    for (const step of jobs.promote.steps.filter((one) => String(one.run ?? "").includes("npm ci"))) expect(step.run).toBe("npm ci --ignore-scripts");
+  });
+
+  it("runs the release journeys on core's next and the packs' next before a promotion, and on nothing for a put-back", () => {
+    const { journeys, promote } = jobs;
+    const promoting = "contains(needs.promote-plan.outputs.promote, '\"hold\":false')";
+    expect(journeys.uses).toBe("./.github/workflows/journeys.yml");
+    expect(journeys.needs).toBe("promote-plan");
+    expect(journeys.if).toContain(promoting);
+    expect(journeys.with).toEqual({ core: "next" });
+    // The provider keys by name: the packs' promotion has no reason to hand the journeys anything else.
+    expect(journeys.secrets).toEqual({ AZURE_OPENAI_API_KEY: "${{ secrets.AZURE_OPENAI_API_KEY }}", CURSOR_API_KEY: "${{ secrets.CURSOR_API_KEY }}" });
+    expect(journeys.environment).toBeUndefined();
+    expect(promote.needs).toEqual(["promote-plan", "journeys"]);
+    expect(promote.if).toContain(`needs.journeys.result == 'success' || !${promoting}`);
+    const check = runs(promote.steps, "journeys-record.mjs check");
+    expect(promote.steps[check].run).toBe("node scripts/release/candidates/journeys-record.mjs check --core next");
+    expect(promote.steps[check].if).toBe(promoting);
+    expect(check).toBeLessThan(runs(promote.steps, "packs-promote.mjs"));
+    expect(promote.permissions.actions).toBe("read");
   });
 
   it("makes each promoted pack's GitHub Release a full release", () => {
@@ -214,6 +261,67 @@ describe("release-packs.yml", () => {
   });
 });
 
+describe("journeys.yml", () => {
+  const { jobs, on } = workflow("journeys.yml");
+  const lanes = ["scripted", "agent", "agent-windows"];
+
+  it("is called by the release workflows and run by hand, on a core version or next", () => {
+    for (const trigger of [on.workflow_call, on.workflow_dispatch]) {
+      expect(trigger.inputs.core.default).toBe("next");
+      expect(Object.keys(trigger.inputs).sort()).toEqual(["core", "ref"]);
+    }
+  });
+
+  it("runs the scripted tier on Linux, macOS and Windows, the agent tier on Linux, and Claude Code's real session on Windows", () => {
+    expect(jobs.scripted.strategy["fail-fast"]).toBe(false);
+    expect(jobs.scripted.strategy.matrix.include.map((lane) => lane.runner)).toEqual(["ubuntu-24.04", "macos-15", "windows-2025"]);
+    expect(jobs.agent["runs-on"]).toBe("ubuntu-24.04");
+    expect(jobs["agent-windows"]["runs-on"]).toBe("windows-2025");
+    const agentRun = jobs.agent.steps[runs(jobs.agent.steps, "npm run journeys")].run;
+    expect(agentRun).toContain("--agent journeys/agent ");
+    expect(jobs["agent-windows"].steps[runs(jobs["agent-windows"].steps, "npm run journeys")].run).toContain("--agent journeys/agent/real-agents.journey.ts");
+    // A1 reads the Claude Code plugin from the candidate's tag.
+    expect(jobs.agent.steps.find((step) => String(step.uses ?? "").startsWith("actions/checkout@")).with["fetch-depth"]).toBe(0);
+    // Every lane tests the core version the plan resolved, not whatever next names by then.
+    for (const lane of lanes) {
+      expect(jobs[lane].needs).toBe("plan");
+      expect(jobs[lane].steps[runs(jobs[lane].steps, "npm run journeys")].env.CORE).toBe("${{ needs.plan.outputs.core }}");
+    }
+  });
+
+  it("records a pass only when every lane passed, under the hash of the set the plan resolved, for 90 days", () => {
+    const { record } = jobs;
+    expect(record.needs).toEqual(["plan", ...lanes]);
+    expect(record.if).toBe("success()");
+    const moved = runs(record.steps, "journeys-record.mjs resolve");
+    const upload = record.steps.findIndex((step) => String(step.uses ?? "").startsWith("actions/upload-artifact@"));
+    expect(record.steps[moved].env.HASH).toBe("${{ needs.plan.outputs.hash }}");
+    expect(moved).toBeLessThan(upload);
+    expect(record.steps[upload].with).toMatchObject({ name: "journeys-pass-${{ needs.plan.outputs.hash }}", "retention-days": 90, overwrite: true, "if-no-files-found": "error" });
+  });
+
+  it("writes the run summary whatever the lanes' outcome, from every lane", () => {
+    const { summary } = jobs;
+    expect(summary.needs).toEqual(["plan", ...lanes]);
+    expect(summary.if).toBe("always()");
+    expect(summary.steps.at(-1).run).toContain("--lanes scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows");
+  });
+
+  it("runs no job in the release environment, and hands the provider keys only to the steps that run the agents or blank them", () => {
+    for (const [id, job] of Object.entries(jobs)) {
+      expect(job.environment, id).toBeUndefined();
+      expect(JSON.stringify(job.env ?? {}), id).not.toContain("secrets.");
+      for (const step of job.steps ?? []) {
+        const secrets = [...JSON.stringify(step).matchAll(/secrets\.([A-Z_]+)/gu)].map((match) => match[1]);
+        if (secrets.length === 0) continue;
+        expect(["agent", "agent-windows"], `${id}: ${step.name}`).toContain(id);
+        expect(String(step.run ?? ""), `${id}: ${step.name}`).toMatch(/npm run journeys|journeys-record\.mjs redact/u);
+        for (const secret of secrets) expect(["AZURE_OPENAI_API_KEY", "CURSOR_API_KEY"]).toContain(secret);
+      }
+    }
+  });
+});
+
 describe("every release workflow", () => {
   // One table names the engine packages (ENGINE_PACKAGES in scripts/release/engine/packages.mjs), and a name is
   // permanent once published: a workflow or a host script asks the scripts for the names.
@@ -225,7 +333,7 @@ describe("every release workflow", () => {
   });
 
   it("reads only the outputs of the jobs each job needs, which are all GitHub gives it", () => {
-    for (const name of ["release.yml", "release-packs.yml"]) {
+    for (const name of ["release.yml", "release-packs.yml", "journeys.yml"]) {
       for (const [id, job] of Object.entries(workflow(name).jobs)) {
         const needs = [job.needs ?? []].flat();
         const read = [...JSON.stringify(job).matchAll(/needs\.([a-z0-9-]+)\./gu)].map((match) => match[1]);

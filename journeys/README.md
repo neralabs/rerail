@@ -27,9 +27,21 @@ Add it to the matching record in `exemptions.ts` with the reason. An exemption w
 
 ## Running
 
-`npm run journeys -- <vitest arguments>` runs the journeys. `RERAIL_JOURNEY_CORE` names the core version they test, a
-published version or `next` (the default); the packs are the candidate set that version resolves to. A failed
-journey keeps its sandbox, and says where: set-up's steps and the dashboard's trace are in its `artifacts` folder.
+```bash
+npm run journeys -- --core <published version | next> [--agent] [<vitest arguments>]
+```
+
+- `--core` names the core version under test: one npm has published (a release on `next`, or a `-next.N` preview), or
+  `next`, the default. The packs are the candidate set that version resolves to
+  (`support/candidate-set.ts`). It sets `RERAIL_JOURNEY_CORE`, which a run without the flag reads instead.
+- A local tarball is refused. It has no registry signatures, so the managed install's `npm audit signatures` step would
+  refuse it, and getting past that would test another install path than the one people take. Publish it to `next`, or
+  tag a `-next.N` preview, and name that version.
+- `--agent` runs the agent tier too (`RERAIL_JOURNEY_AGENT=1`); see below.
+- Everything else goes to vitest: `npm run journeys -- --core next journeys/flows/upgrade.journey.ts -t "packs"`.
+
+A failed journey keeps its sandbox, and says where: set-up's steps and the dashboard's trace are in its `artifacts`
+folder.
 
 The agent tier (`agent/`) runs real coding agents, so it is skipped unless `RERAIL_JOURNEY_AGENT=1`, and then needs
 the provider variables CI's `provider-smoke` and `real-sessions` jobs set; a journey missing one fails, naming it. No
@@ -40,6 +52,22 @@ starts only on a disposable machine: CI's runner (`CI=true`), or a VM or contain
 `RERAIL_JOURNEY_AGENT_LOCAL=1`. A1 reads the Claude Code plugin from the candidate's own tag (`v<version>`), so the
 checkout needs the release tags (`git fetch --tags`).
 
+## In CI
+
+`.github/workflows/journeys.yml` runs the suite around a release, never on a schedule or a pull request: after core's
+publish to `next` (`release.yml`), before the packs' promotion (`release-packs.yml`), and by hand:
+
+```bash
+gh workflow run journeys.yml --ref main -f core=<version | next>
+```
+
+It resolves the candidate set once, runs the scripted tier on Linux x64, macOS arm64 and Windows x64 and the agent tier
+on Linux x64 (with S5's Claude Code session on Windows x64 too), and, when every lane passes, records the set it tested
+as the artifact `journeys-pass-<hash>`. Each promotion refuses unless a pass names the set npm holds once it is
+approved (`scripts/release/candidates/journeys-record.mjs check`; [docs/release.md](../docs/release.md#before-promoting)).
+The run summary lists only failures and the passed count, a known bug whose check found it fixed (switch the check on
+as a plain test), and each agent journey that passed only on its retry.
+
 `npm run test:journeys:unit` runs the unit tests in this folder, such as `inventories.test.ts`; CI's lint job runs them
 on every pull request.
 
@@ -47,3 +75,4 @@ on every pull request.
 
 - `support/`: the inventories, and the helpers the journeys share.
 - `manifest.ts`, `exemptions.ts`: what each journey covers, and what is exempt.
+- `run.ts`: `npm run journeys`, which reads `--core` and `--agent` and hands the rest to vitest.

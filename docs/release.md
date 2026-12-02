@@ -109,16 +109,46 @@ releases. Nothing in CI reads them: the checklist is the merger's word (`BEFORE_
 
 ### Before promoting
 
-Merging publishes the release to `next`; nothing reaches `latest` until a person approves its promotion. First:
+Merging publishes the release to `next`; nothing reaches `latest` until a person approves its promotion, and the
+promotion is refused unless the release journeys passed on what it would promote.
 
-- **End-user testing.** One hour using the release the way a user does. `rerail update --channel next` installs its
-  core, then updates your installed packs to their newest versions on `next`, so the packs under test are the
-  release's too. Once it is promoted, the dashboard offers the update to `latest`, which a bare `rerail update`
-  installs.
-- **Skills and CLI.** In a coding agent on the release, run each skill and `/rerail-*` slash command end to end, and
-  each `rerail` command the release changed. Where the release changed the engine, make a skill use what changed: a
-  rule in a language it added, a feature it now matches. The docs and `context7.json` checks read text; this one runs
-  it.
+- **Release journeys: the gate.** Once core's publish is read back from npm, the **Release** run starts the journeys
+  (`.github/workflows/journeys.yml`, [journeys/README.md](../journeys/README.md)), and the **Release packs** promotion
+  run starts them before its promote job. They test a candidate set: core at the released version (or at `next`, for
+  the packs) and each published pack at the version `rerail update --channel next` installs with it, all installed from
+  npm, never built from the checkout. They cover:
+  - install, and upgrade from today's `latest`, for core and the packs;
+  - every CLI command's happy path, and every rule of every published pack loading and running, with the rules that
+    ship examples caught and passed through a real session and shown on the dashboard;
+  - creating a rule and a pack through the CLI and the skills, and what each asks a person for;
+  - the skills and `/rerail-*` slash commands run by Claude Code, and a real session in Claude Code, Codex, Cursor, OMP
+    and Pi steered by the candidate.
+
+  The scripted journeys run on Linux x64, macOS arm64 and Windows x64; the coding agents run on Linux, with Claude
+  Code's real session on Windows too. A run that passes on every lane records the set it tested as the artifact
+  `journeys-pass-<hash>`, kept 90 days. Once approved, each promote job resolves the set npm holds then and refuses
+  unless a pass names exactly it (`scripts/release/candidates/journeys-record.mjs check`): a packs release after core's
+  run, or a core release after the packs' run, moves `next` and makes the earlier pass stale.
+
+  **Where to read a failure:** the run's summary lists only failures (lane, journey, test, error) and the passed count,
+  a known bug whose check found it fixed (the check to switch on as a plain test), and any agent journey that passed
+  only on its retry. Each lane uploads `journeys-results-<lane>`: vitest's report, the run's log, and the `artifacts`
+  folder of every sandbox a failed journey kept (set-up's steps, the agents' transcripts, the dashboard's traces).
+
+  **To run them again on the set as it stands,** after a failure is fixed and released, or after `next` moved:
+
+  ```bash
+  gh workflow run journeys.yml --ref main -f core=<version>   # core's promotion: the version it promotes
+  gh workflow run journeys.yml --ref main -f core=next        # the packs' promotion
+  ```
+
+  A refused promotion prints the set, its hash and this command. Once that run passes, re-run the refused promote job.
+  A release run whose own journeys failed skipped its promotion: promote by hand ([Promoting](#promoting)).
+- **Exploratory testing of what changed.** The manual hour now goes to exploratory testing of what this release
+  changed. `rerail update --channel next` installs its core, then updates your installed packs to their newest
+  versions on `next`, so the packs under test are the release's too. Once it is promoted, the dashboard offers the
+  update to `latest`, which a bare `rerail update` installs. Where the release changed the engine, make a skill use
+  what changed: a rule in a language it added, a feature it now matches.
 
 If testing finds a problem, fix it on `main` as any pull request. The next Release pull request releases the fix as the
 next version on `next`, and that version is the one to test and promote. The version that failed stays on `next` and
@@ -146,6 +176,10 @@ tested. Approve core's first, then the packs':
 
 Each promotion is checked once approved, so a wait of days is safe:
 
+- A promotion the release journeys never passed on the candidate set npm holds then is refused, naming the set and the
+  command that runs the journeys on it ([Before promoting](#before-promoting)). A put-back needs no pass: it restores
+  a version that passed when it shipped.
+
 - A release a newer one has already promoted is refused, so approving an older release's promotion last never moves
   `latest` back. It stays on `next`; reject its approval instead.
 - A pack whose core range leaves out the core on `latest` is refused, naming it: Rerail leaves such a pack out, so the
@@ -157,7 +191,7 @@ Each promotion is checked once approved, so a wait of days is safe:
   approved alongside a put-back can move `latest` past the version just put back.
 
 GitHub fails a job left waiting 30 days for its approval. To promote then, run the promotion by hand, behind the same
-approval. For core, name the version:
+approval and the same journeys pass. For core, name the version:
 
 ```bash
 gh workflow run release.yml --ref main -f latest=<version>
@@ -239,7 +273,8 @@ that version to npmjs on the channel it names, after a reviewer approves.
   is, the published engine is not this build's, fails the pin, and npm leaves it out.
 - **`publish` set to a version:** retries that version's release from `main`, to `next`; see below.
 - **`latest` set to a released plain version:** builds nothing and points `latest` at it: a newer version promotes it,
-  as a release run's own promotion does once approved ([Promoting](#promoting)), an older one puts core back.
+  as a release run's own promotion does once approved, and needs the journeys' pass on its candidate set
+  ([Promoting](#promoting)); an older one puts core back, with no pass needed.
 
 <details>
 <summary>Retrying a failed release</summary>

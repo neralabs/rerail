@@ -838,7 +838,7 @@ describe("an agent journey's attempts", () => {
       });
       expect(answer).toBe(2);
       expect(attempts).toEqual([1, 2]);
-      expect(written.mock.calls.map(([text]) => String(text)).join("")).toContain("::warning title=Agent journey retried::attempt 1 of 2 failed, so another runs in a fresh sandbox: the model stalled%0Aat its second turn\n");
+      expect(written.mock.calls.map(([text]) => String(text)).join("")).toContain(`::warning title=Agent journey retried::${expect.getState().currentTestName}: attempt 1 of 2 failed, so another runs in a fresh sandbox: the model stalled%0Aat its second turn\n`);
     } finally {
       written.mockRestore();
     }
