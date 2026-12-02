@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/candidate-registry.js";
 import { candidateSetHash, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
-import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
+import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghCalls, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
 import { changedFiles, fileHashes } from "./support/file-hashes.js";
@@ -422,7 +422,10 @@ describe("the sandbox", () => {
       expect(spawnSync("gh", ["auth", "status"], { env, encoding: "utf8" }).status).toBe(0);
       const listed = spawnSync("gh", ["issue", "list", "--repo", "neralabs/rerail"], { env, encoding: "utf8" });
       expect([listed.status, listed.stdout.trim()]).toEqual([0, "[]"]);
-      expect(readFileSync(sandbox.ghLog, "utf8").split("\n").filter(Boolean)).toEqual(["auth status", "issue list --repo neralabs/rerail"]);
+      spawnSync("gh", ["api", "graphql", "-f", "query=\nmutation {\n  addComment\n}"], { env, encoding: "utf8" });
+      // A multi-line argument stays one call, so a mutation on its second line is still read as a write.
+      expect(readFileSync(sandbox.ghLog, "utf8").split("\n").filter(Boolean)).toEqual(["auth status", "issue list --repo neralabs/rerail", "api graphql -f query= mutation {   addComment }"]);
+      expect(ghWrites(ghCalls(sandbox))).toEqual(["api graphql -f query= mutation {   addComment }"]);
     } finally {
       await sandbox.close();
     }
@@ -1201,6 +1204,11 @@ describe("the writes in a stand-in gh's log", () => {
     const query = "api graphql -f query=query { repository(owner: \"neralabs\", name: \"rerail\") { issues(first: 5) { nodes { title } } } }";
     const mutation = "api graphql -f query=mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }";
     expect(ghWrites([query, mutation])).toEqual([mutation]);
+  });
+
+  it("reads a GraphQL call whose query comes from a file or stdin as a write, since the log cannot show it", () => {
+    const calls = ["api graphql -F query=@mutation.graphql", "api graphql --field=query=@-", "api graphql --input body.json"];
+    expect(ghWrites(calls)).toEqual(calls);
   });
 });
 

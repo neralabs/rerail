@@ -387,13 +387,14 @@ export function cleanLauncherOutput(calls: readonly ShellCall[], prefix: readonl
  * The calls of a stand-in `gh`'s log (`Sandbox.ghLog`: each call's arguments, one line a call) that write to GitHub: an
  * issue filed, commented on or edited, a pull request opened, `gh api graphql` with a mutation, or another `gh api`
  * with a writing method (`-X POST`, `PATCH`, `PUT`, `DELETE`) or a field (`-f`, `-F`, `--field`, `--raw-field`,
- * `--input`), which makes it a POST. A GraphQL query is always a POST with fields, and only a mutation writes.
+ * `--input`), which makes it a POST. A GraphQL query is always a POST with fields, and only a mutation writes; one
+ * whose query the log cannot show (read from a file or stdin: `-F query=@…`, `--input`) counts as a write.
  */
 export function ghWrites(calls: readonly string[]): string[] {
   const writingApi = /(?:^|\s)(?:-X|--method)(?:\s+|=)?(?:POST|PATCH|PUT|DELETE)\b|(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:\s|=|$)/iu;
   const writes = (call: string): boolean => {
     if (/^(?:issue (?:create|comment|edit)|pr create)\b/u.test(call)) return true;
-    if (/^api\s+graphql\b/u.test(call)) return /\bmutation\b/u.test(call);
+    if (/^api\s+graphql\b/u.test(call)) return /\bmutation\b/u.test(call) || /(?:^|\s)(?:(?:-F|--field)(?:\s+|=)?[^\s=]+=@|--input(?:\s|=|$))/u.test(call);
     return /^api\b/u.test(call) && writingApi.test(call);
   };
   return calls.filter((call) => writes(call.trim()));

@@ -193,15 +193,16 @@ export function buildRepository(folder: string, kind: RepositoryKind): void {
 }
 
 /**
- * A `gh` that records its arguments in `log`. `signed-out` fails every call, as `gh` does with no login. `signed-in`
+ * A `gh` that records its arguments in `log`, one line a call: a newline inside an argument (a multi-line GraphQL
+ * query) is logged as a space, so every call is read whole. `signed-out` fails every call, as `gh` does with no login. `signed-in`
  * answers as a person's signed-in `gh` with nothing filed: `auth status` succeeds, and every other call prints `[]` and
  * succeeds, a write among them, which the log then shows.
  */
 function writeFakeGh(bin: string, log: string, gh: "signed-out" | "signed-in"): void {
   mkdirSync(bin, { recursive: true });
   const posix = gh === "signed-out"
-    ? `#!/bin/sh\nprintf '%s\\n' "$*" >>'${log}'\nexit 1\n`
-    : `#!/bin/sh\nprintf '%s\\n' "$*" >>'${log}'\nif [ "$1 $2" = "auth status" ]; then echo "github.com"; echo "  Logged in to github.com account journey-person (keyring)"; exit 0; fi\necho "[]"\nexit 0\n`;
+    ? `#!/bin/sh\nprintf '%s' "$*" | tr '\\n' ' ' >>'${log}'; printf '\\n' >>'${log}'\nexit 1\n`
+    : `#!/bin/sh\nprintf '%s' "$*" | tr '\\n' ' ' >>'${log}'; printf '\\n' >>'${log}'\nif [ "$1 $2" = "auth status" ]; then echo "github.com"; echo "  Logged in to github.com account journey-person (keyring)"; exit 0; fi\necho "[]"\nexit 0\n`;
   writeFileSync(join(bin, "gh"), posix);
   chmodSync(join(bin, "gh"), 0o755);
   const cmd = gh === "signed-out"
