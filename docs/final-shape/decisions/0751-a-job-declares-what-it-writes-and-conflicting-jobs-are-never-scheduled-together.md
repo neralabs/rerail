@@ -1,6 +1,6 @@
 # 0751: A job declares what it writes, and conflicting jobs are never scheduled together
 
-Status: being built (2026-12-02). Steps 1 to 5 built; step 6 on every backend but the V100. Decided by the user
+Status: built (2026-12-02). Steps 1 to 6, step 6 on every backend, the V100's included. Decided by the user
 (2026-12-02), on the V100's OpenCL failures: "the engine is supposed to handle this by identifying hazards and not
 scheduling invalid simultaneous write jobs on the same block of memory ... design the solution which needs to be
 fundamental in the scheduling of jobs", then "go ahead" on the design page ("Hazards in Job Scheduling"). Follows
@@ -125,4 +125,19 @@ small 32-bit values (19, 13) reads as an address inside one. The capture no long
 multiple of 4 GB (`join_capture`), and the test passes on the M3. On Apple's OpenCL 104 of 107: the capture test, and
 two of node texts (`a_nodes_text_on_the_device_is_read_where_its_source_lies`,
 `a_stages_node_texts_past_the_arena_run_again_in_one_program`: "no symbol"), which fail the same before this
-decision. The V100 not run: its guest's cloud sign-in expired.
+decision.
+
+Step 6 on Apple's OpenCL (2026-12-02): the node texts' failures were a finisher sizing the next phase from a count
+another group of its dispatch claimed, read by a plain load, which Apple's OpenCL answers from a cache that write has
+not reached (88af0a6c14); counts are read atomically since, and a canonical text's bytes stored coherently there
+(276d10eddf). The M3's Apple OpenCL: 107 of 108, the capture's replay failing (its control words: the device runs a
+phase a dispatch, the replay's Rust inlines phases). The M1 Max's: 102 of 108, five tape walks giving a node's
+previous one as its parent there alone (its Metal passes them), and the capture's replay; both fail the same before
+this decision.
+
+Step 6 on the V100 (2026-12-02), its CUDA and its OpenCL (images kept, the shim's warps): the ledger's and the
+regions' tests (32) and the join program's and device strata's (76) pass, the two this decision began from
+(`an_index_past_a_full_directory_goes_in_a_block_beside`, `the_device_reads_a_fork_through_its_base`) among them on
+its OpenCL. Run by `cargo test` there (the host has no nextest), every test a thread of one process: the capture's
+test then captured other tests' launches beside its own, and a timing test missed its wave; each of the three that
+failed so (with a recursive set's made texts on OpenCL) passes run alone, on both.
