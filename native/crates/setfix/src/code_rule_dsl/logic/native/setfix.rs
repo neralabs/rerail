@@ -210,6 +210,20 @@ fn seals(only: Option<&std::collections::HashSet<String>>, table: &str, bytes: u
 
 #[cfg(test)]
 #[test]
+fn a_rows_hash_read_a_column_at_a_time_is_its_hash_read_a_row_at_a_time() {
+    let k = 3;
+    let flat: Vec<i64> = (0..3 * 700).map(|x| (x * 7919) % 1013 - 400).collect();
+    let rows: &[i64] = &flat;
+    // Runs of consecutive ids, longer and shorter than a window, and gaps.
+    let ids: Vec<u32> = (0..300).chain(305..306).chain(310..700).collect();
+    let got = row_hashes(rows, k, &ids);
+    for (&q, &h) in ids.iter().zip(&got) {
+        assert_eq!(h, Seen::hash((0..k).map(|c| runs::RowData::value(rows, q, k, c))), "row {q}");
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn a_relation_is_sealed_at_close_where_its_planner_keeps_it_and_it_is_large() {
     let only: std::collections::HashSet<String> = ["kept".to_owned()].into();
     assert!(seals(None, "any", 0, 1 << 20), "no planner's list: every relation, as before");
@@ -305,6 +319,30 @@ fn lying_order<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32, fir
     out
 }
 
+/// Each of rows `ids`' hash (`Seen::hash`), read a column at a time, a window of rows of each contiguous run of `ids`
+/// at a time where they lie (`RowData::values`), not a value at a time.
+fn row_hashes<D: runs::RowData + ?Sized>(d: &D, k: usize, ids: &[u32]) -> Vec<u64> {
+    const W: usize = 256;
+    let mut out = vec![rerail_blocks::SEED; ids.len()];
+    let mut buf = [0i64; W];
+    let mut i = 0;
+    while i < ids.len() {
+        // The run of consecutive ids from `i`, at most a window.
+        let mut j = i + 1;
+        while j < ids.len() && j - i < W && ids[j] == ids[j - 1] + 1 {
+            j += 1;
+        }
+        for c in 0..k {
+            d.values(ids[i], k, c, &mut buf[..j - i]);
+            for (h, &v) in out[i..j].iter_mut().zip(&buf[..j - i]) {
+                *h = rerail_blocks::mix(*h, v);
+            }
+        }
+        i = j;
+    }
+    out
+}
+
 /// Each column's steps from row to row over rows `lo..hi`, two bits a row (bit `i - lo` of a column's words): the row
 /// equal to the row before on the column, and after it. The first row is neither (it has no row before).
 struct Steps {
@@ -316,26 +354,39 @@ struct Steps {
 
 impl Steps {
     fn of<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32) -> Steps {
+        // A window of rows a read, a whole number of words: each word's 64 bits made in one loop of compares, its
+        // row before it the window's slot before it (`buf[0]`: the last row of the window before).
         const W: usize = 256;
         let n = (hi - lo) as usize;
         let words = n.div_ceil(64);
         let mut bits = vec![0u64; 2 * words * k];
-        let mut buf = [0i64; W];
+        let mut buf = [0i64; W + 1];
         for c in 0..k {
             let (eq, gt) = bits[2 * words * c..2 * words * (c + 1)].split_at_mut(words);
-            let mut prev = None;
             let mut at = 0usize;
             while at < n {
                 let m = (n - at).min(W);
-                d.values(lo + at as u32, k, c, &mut buf[..m]);
-                for (x, &v) in buf[..m].iter().enumerate() {
-                    let i = at + x;
-                    if let Some(p) = prev {
-                        eq[i / 64] |= u64::from(p == v) << (i % 64);
-                        gt[i / 64] |= u64::from(p > v) << (i % 64);
-                    }
-                    prev = Some(v);
+                d.values(lo + at as u32, k, c, &mut buf[1..=m]);
+                // The first row has no row before it: its own value, neither equal nor after.
+                if at == 0 {
+                    buf[0] = buf[1];
                 }
+                for (j, (e, g)) in eq[at / 64..(at + m).div_ceil(64)].iter_mut().zip(&mut gt[at / 64..(at + m).div_ceil(64)]).enumerate() {
+                    let from = j * 64;
+                    let len = (m - from).min(64);
+                    let (mut we, mut wg) = (0u64, 0u64);
+                    for x in 0..len {
+                        let (p, v) = (buf[from + x], buf[from + x + 1]);
+                        we |= u64::from(p == v) << x;
+                        wg |= u64::from(p > v) << x;
+                    }
+                    *e = we;
+                    *g = wg;
+                }
+                if at == 0 {
+                    eq[0] &= !1;
+                }
+                buf[0] = buf[m];
                 at += m;
             }
         }
@@ -1780,6 +1831,7 @@ impl Rel {
     fn push_fresh(&mut self, f: Fresh, pend: bool) -> bool {
         let (from, placed) = (self.n, !f.placed.is_empty());
         let new = self.push_fresh_rows(f, pend);
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "push: members to n, keys checked".into());
         self.members_to_n();
         // A declared key's check over the rows written (decision 0361 step 6). Rows a GPU placed are not read on the
         // host (decision 0384: no host work on the Metal path): their key's check is the device's, left open.
@@ -1841,7 +1893,11 @@ impl Rel {
             drop(self.room.take());
             return any;
         }
-        f.settle(self);
+        {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "push: settle".into());
+            f.settle(self);
+        }
+        let _s0 = crate::code_rule_dsl::logic::profile::span(|| "push: slots each row comes from".into());
         let from = self.n;
         // The CPU's rows: slots `0..n`, sorted, distinct, none held. Those a device's lot holds too are dropped (each
         // lot distinct, none held), the lots read where they lie in the first order.
@@ -1895,6 +1951,8 @@ impl Rel {
         drop(f);
         // Each lot by its place in `placed` (`in_order` names them so).
         let lots: Vec<(usize, (Placed, Option<Vector<u32>>))> = placed.into_iter().enumerate().filter(|(_, (p, _))| !matches!(p, Placed::Wave { .. })).collect();
+        drop(_s0);
+        let _s1 = crate::code_rule_dsl::logic::profile::span(|| "push: laid out into the relation".into());
         if let Some(room) = room {
             let room = Arc::try_unwrap(room).unwrap_or_else(|_| panic!("{}: a wave's room still held past its end", self.table));
             // SAFETY: every writer of the room is done (its last holder is this), and wrote the slots `src` names.
@@ -1903,6 +1961,8 @@ impl Rel {
                 room.finish(&mut self.data, src.len() as u32);
             }
         }
+        drop(_s1);
+        let _s2 = crate::code_rule_dsl::logic::profile::span(|| "push: members tagged, orders noted".into());
         if let Some(tags) = tags {
             self.members_tagged(from, &tags);
         }
@@ -2690,6 +2750,30 @@ impl RowData for SlotRuns<'_> {
             None => self.slots.value(q, k, c),
         }
     }
+    /// Slots `lo..`'s values in column `c`: each span's stretch below and above its split copied where it lies, a
+    /// stretch not resolved read a value at a time.
+    fn values(&self, lo: u32, k: usize, c: usize, out: &mut [i64]) {
+        let mut q = lo;
+        let mut done = 0;
+        while done < out.len() {
+            let span = self.runs[(q / rows::WAVE_SPAN) as usize * self.k + c];
+            let o = q % rows::WAVE_SPAN;
+            // This stretch: to the span's split, else to its end, and no further than `out`.
+            let (base, end) = if o < span.split { (span.p0, span.split) } else if !span.p1.is_null() { (span.p1, rows::WAVE_SPAN) } else { (std::ptr::null_mut(), rows::WAVE_SPAN) };
+            let m = ((end - o) as usize).min(out.len() - done);
+            let dst = &mut out[done..done + m];
+            if base.is_null() {
+                for (j, d) in dst.iter_mut().enumerate() {
+                    *d = self.slots.value(q + j as u32, k, c);
+                }
+            } else {
+                // SAFETY: written slots `o..o + m` of the span's stretch, contiguous where it lies (`SpanCol`).
+                dst.copy_from_slice(unsafe { std::slice::from_raw_parts(base.wrapping_add(o as usize), m) });
+            }
+            done += m;
+            q += m as u32;
+        }
+    }
 }
 
 impl RowData for Slots<'_> {
@@ -2947,18 +3031,24 @@ impl Fresh {
     fn map_rows(&mut self, k: usize, mut f: impl FnMut(&mut [i64])) {
         let Some(slots) = self.slots() else { return };
         let mut row = vec![0i64; k];
+        // Each row tagged again by its new values' hash, as it is written: the relation's set takes the rows by their
+        // tags (`members_tagged`), not hashing each again. A hole's slots' tags are never read.
+        let mut tags: Vector<u32> = Vector::new();
+        tags.resize(self.end, 0);
         for q in self.live_from(0) {
             row.copy_from_slice(&slots.row(q, k));
             f(&mut row);
+            tags[q as usize] = keys::RowSet::tag(Seen::hash(row.iter().copied()));
             // SAFETY: the slot is this writer's, and it alone writes them now.
             unsafe { slots.put(q, &row) };
         }
+        self.tags = tags;
+        self.untagged = false;
         self.settled = 0;
         self.lost = true;
         self.breaks.clear();
         self.seen.stale = true;
         self.unchecked = true;
-        self.untagged = true;
     }
     /// Drops the rows `rel` holds and the repeats: the rest, distinct, sorted by `rel`'s first order (so a wave's rows
     /// are checked against it as one sorted batch, each run searched once in order, not row by row), laid out in
@@ -2989,6 +3079,7 @@ impl Fresh {
         let cmp = |a: u32, b: u32| -> std::cmp::Ordering {
             runs::cmp_ids(&data, k, cols, a, b)
         };
+        let sorting = crate::code_rule_dsl::logic::profile::span(|| "settle (sorted): rows sorted".into());
         let mut order = self.live_from(settled);
         runs::presorted::site(runs::presorted::FRESH, order.len(), |i| cmp(order[i - 1], order[i]).is_gt());
         let sort = |v: &mut [u32]| {
@@ -3013,6 +3104,7 @@ impl Fresh {
             let taken = runs::sort_pieces(&mut order, &known, sort, |a, b| cmp(a, b).is_le());
             runs::presorted::site_known(runs::presorted::FRESH, taken as u64);
         }
+        drop(sorting);
         let whole = self.lost || !runs::known_beyond_runs();
         self.breaks.clear();
         self.lost = false;
@@ -3024,6 +3116,7 @@ impl Fresh {
             order.dedup_by(|a, b| cmp(*a, *b).is_eq());
         }
         // The new rows' check: rows pushed since the last wave (in no order yet), then the first order.
+        let checking = crate::code_rule_dsl::logic::profile::span(|| "settle (sorted): rows held found".into());
         let mut held = vec![false; order.len()];
         let one_by_one = if !checked && rel.indexed < rel.n { order.len() } else { 0 };
         if !checked {
@@ -3043,6 +3136,8 @@ impl Fresh {
         self.checked = None;
         self.unchecked = false;
         self.absorbed = false;
+        drop(checking);
+        let _moving = crate::code_rule_dsl::logic::profile::span(|| "settle (sorted): merged with the settled, moved".into());
         let nheld = held.iter().filter(|&&h| h).count();
         // Merged with the settled rows (sorted, distinct, not held), less those the new rows repeat: the slots each
         // kept row comes from, in order.
@@ -3109,11 +3204,13 @@ impl Fresh {
         let mut row = vec![0i64; k];
         // Rows another writer wrote (`absorb`) may repeat these: each writer's `seen` was its own.
         if self.absorbed {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "settle: repeats of rows absorbed dropped".into());
             let mut seen = Seen::default();
             seen.presize(self.end);
             let at = |q: u32| live.binary_search(&q).ok();
-            for q in self.live_from(0) {
-                let h = Seen::hash((0..k).map(|c| data.value(q, k, c)));
+            let all = self.live_from(0);
+            let hashes = row_hashes(&data, k, &all);
+            for (&q, &h) in all.iter().zip(&hashes) {
                 if seen.find_or_add(h, q, |p| (0..k).all(|c| data.value(p, k, c) == data.value(q, k, c))).is_some()
                     && let Some(i) = at(q)
                 {
@@ -3204,7 +3301,9 @@ impl Fresh {
             return;
         }
         self.absorbed = true;
-        self.untagged = true;
+        // Each row's tag (its hash's, `RowSet::tag`) kept where both writers kept theirs: the relation's set takes the
+        // rows by them (`members_tagged`), not hashing each again (`members_to_n`).
+        let tagged = !self.untagged && self.tags.len() == self.end && !o.untagged && o.tags.len() == o.end;
         debug_assert_eq!(o.settled, o.n, "a morsel's rows are settled");
         if self.n == 0 {
             self.order = o.order.clone();
@@ -3229,6 +3328,13 @@ impl Fresh {
         }
         if self.end < base {
             self.holes.push((self.end as u32, base as u32));
+        }
+        if tagged {
+            // A hole's slots' tags are never read: no row lies there.
+            self.tags.resize(base, 0);
+            self.tags.extend_from_slice(&o.tags);
+        } else {
+            self.untagged = true;
         }
         if !o.levels.is_empty() || !self.levels.is_empty() {
             self.levels.resize(base, 0);
@@ -15293,6 +15399,67 @@ pub mod fresh_tests {
                 }
             }
         }
+    }
+
+    /// A wave's rows read a column's stretch at a time (`SlotRuns::values`, each span's stretch copied where it lies)
+    /// are those read a value at a time, across spans and the chunks within them.
+    #[test]
+    fn a_waves_rows_read_a_stretch_at_a_time_are_those_read_a_value_at_a_time() {
+        let rel = Rel::new("t", b"iii");
+        let mut f = Fresh::default();
+        let n = 5 * rows::WAVE_SPAN as i64 + 77;
+        for i in 0..n {
+            f.offer(&[i, (i * 37) % 101, -i], &rel);
+        }
+        let room = Arc::clone(f.room.as_ref().expect("rows in a room"));
+        let data = SlotRuns { slots: Slots { room: &room, spans: &f.spans }, k: 3, runs: std::mem::take(&mut f.span_cols) };
+        let end = f.end as u32;
+        for (lo, len) in [(0u32, end as usize), (1, 255), (1000, 300), (rows::WAVE_SPAN - 3, 7), (2 * rows::WAVE_SPAN + 500, 2000), (end - 5, 5)] {
+            for c in 0..3 {
+                let mut got = vec![0i64; len];
+                data.values(lo, 3, c, &mut got);
+                let want: Vec<i64> = (lo..lo + len as u32).map(|q| data.value(q, 3, c)).collect();
+                assert_eq!(got, want, "rows {lo}.. column {c}");
+            }
+        }
+    }
+
+    /// Two writers' rows absorbed into one (a morsel's into its stratum's) keep each row's tag, and the relation's
+    /// set, given the rows by their tags, holds each of them: the repeats across the writers dropped, and the rows the
+    /// relation held before.
+    #[test]
+    fn an_absorbed_writers_rows_keep_their_tags_and_the_set_holds_them() {
+        let row = |i: i64| [i % 1500, i / 3];
+        let mut rel = Rel::new("t", b"ii");
+        let mut f = Fresh::default();
+        for i in (0..9000).step_by(7) {
+            f.offer(&row(i), &rel);
+        }
+        assert!(rel.push_fresh(f, false));
+        rel.set_delta(0, rel.n);
+        let from = rel.n;
+        let (mut a, mut b) = (Fresh::default(), Fresh::default());
+        for i in 0..3000 {
+            a.offer(&row(i), &rel);
+        }
+        for i in 2000..6000 {
+            b.offer(&row(i), &rel);
+        }
+        a.settle(&rel);
+        b.settle(&rel);
+        a.absorb(b);
+        assert!(!a.untagged && a.tags.len() == a.end, "the writers' tags kept");
+        assert!(rel.push_fresh(a, false));
+        let want: std::collections::BTreeSet<[i64; 2]> = (0..6000).map(row).filter(|r| !(0..9000).step_by(7).map(row).any(|h| h == *r)).collect();
+        let got: Vec<[i64; 2]> = (from..rel.n).map(|id| { let r = rel.row(id); [r[0], r[1]] }).collect();
+        assert_eq!(got.len(), want.len(), "each new row once");
+        assert_eq!(got.iter().copied().collect::<std::collections::BTreeSet<_>>(), want);
+        assert_eq!(rel.members_n, rel.n, "the set holds every row");
+        for id in 0..rel.n {
+            let r = rel.row(id);
+            assert_eq!(rel.holds(&r, Seen::hash(r.iter().copied())), Some(true), "row {id} held");
+        }
+        assert_eq!(rel.holds(&[-1, -1], Seen::hash([-1i64, -1].into_iter())), Some(false));
     }
 
     #[test]
