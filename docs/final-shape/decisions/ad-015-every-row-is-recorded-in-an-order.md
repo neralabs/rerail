@@ -165,6 +165,13 @@ unplanned path, `Arrives::none`, and `members`.
   writer opens its run: the walk and its morsels, a class, SQL seed rows, edge rules; `settle`, `settle_as_came`
   and `absorb` reopen the run the writer had. Measured: rows sorted again 0, the writers' planned sorts 12,025,846;
   findings identical.
+- **A relation's record of its runs has no default, and covers every row** (`Sorted::no_rows` for a relation of no
+  rows; `Default` goes): a relation frozen with a row in no range panics, naming the relation and its rows
+  (`InRel::moved`). A relation given its rows flat (`InRel::from_flat`) records them as they lie (`stated_sorted`, a
+  run where a row falls below the one before it), and a kept relation with no sort key the same. `Source::laid` is
+  required of every source already (steps 1–3). The block-index tests' rows are recorded in order on column 1, so
+  their probe of column 0 is one the recorded order does not serve; a key to a relation's index is given in the
+  index's column order, its relation's recorded order where it reads in place. Findings identical.
 
 ## Tests
 

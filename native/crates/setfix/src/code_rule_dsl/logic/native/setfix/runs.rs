@@ -237,7 +237,10 @@ impl Iterator for PartIter<'_> {
 ///
 /// A frozen relation's ranges are in its block (`Relation::known`, decision 0478 step 5c): `base` reads them there,
 /// holding its part. `own` are the ranges noted since (a relation's waves while it is derived), after `base`'s.
-#[derive(Clone, Default)]
+///
+/// It has no default (AD-015): a relation of no rows starts from `no_rows`, and every row appended is noted in an
+/// order by its writer, so every row is in a range (`laid`, checked as the relation is frozen).
+#[derive(Clone)]
 pub(super) struct Sorted {
     base: Option<crate::code_rule_dsl::facts::rows::Part>,
     own: Vec<(u32, u32, Arc<[usize]>)>,
@@ -256,6 +259,10 @@ fn implies(have: &[usize], want: &[usize]) -> bool {
 }
 
 impl Sorted {
+    /// The record of a relation of no rows yet: its writers note each row's range as they append it.
+    pub(super) fn no_rows() -> Sorted {
+        Sorted { base: None, own: Vec::new() }
+    }
     /// Rows `0..n`, all in the order on `cols` (a source whose rows lie in an order, `Source::order`).
     pub(super) fn whole(n: u32, cols: &[usize]) -> Sorted {
         Sorted { base: None, own: if n > 0 && !cols.is_empty() { vec![(0, n, cols.into())] } else { Vec::new() } }
@@ -2089,7 +2096,7 @@ pub mod tests {
         for k in [2usize, 3] {
             let n = 2_000u32;
             let data: Vec<i64> = (0..i64::from(n)).flat_map(|i| [(i * 7919) % 13, i / 7, (i * 31) % 5].into_iter().take(k)).collect();
-            let mut sorted = Sorted::default();
+            let mut sorted = Sorted::no_rows();
             sorted.note(&data[..], k, &[1], 0, n);
             let cols: Vector<usize> = [1usize, 0, 2].into_iter().take(k).collect();
             assert_eq!(sorted.led(&cols, 0, n), vec![(0, n, 1)], "known on the order's first column");
@@ -2369,7 +2376,7 @@ pub mod tests {
         // Three waves, each written sorted by the full-row order, as `Fresh::settle` writes them; a fourth sorted by
         // [0, 1].
         let mut rows: Vector<i64> = rerail_blocks::vector::Vector::new();
-        let mut known = Sorted::default();
+        let mut known = Sorted::no_rows();
         let full: Vector<usize> = rerail_blocks::vector![0, 1, 2];
         let waves = [(0u32, 900u32), (900, 2000), (2000, 2600), (2600, n)];
         for (w, &(lo, hi)) in waves.iter().enumerate() {
