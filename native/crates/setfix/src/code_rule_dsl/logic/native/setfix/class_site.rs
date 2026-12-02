@@ -3131,6 +3131,7 @@ pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: 
     };
     j.class_runs.add(1);
     j.class_work.add(made.work);
+    j.class_repeats.add(made.repeats);
     for (c, m) in j.counts.iter().zip(&made.counts) {
         c[0].add(m[0]);
         c[1].add(m[1]);

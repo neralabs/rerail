@@ -1191,6 +1191,23 @@ seen(n, m) :- ast(n, {{\"rule\": {{\"kind\": \"identifier\"}}}}), node(_, n, _, 
     parse(&node_alone).unwrap();
 }
 
+/// A column's declared type that the engine's names collapse (a place, `doc`, `float`, `unsigned`, `tape`, …) is the
+/// program's (`Field::ColumnTypes`): `docs` reads it, and the program prints each column as it was declared.
+#[test]
+fn a_columns_declared_type_is_the_programs_and_prints_as_declared() {
+    use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
+    let decl = ".decl at(d: doc, n: node, l: line, m: match, t: token, p: place, f: float, u: unsigned, x: number, s: symbol)";
+    let v = parse(&format!("{decl}\n.input at\n.decl out(l: line, d: doc)\nout(l, d) :- at(d, _, l, _, _, _, _, _, _, _).\n.output out\n")).unwrap();
+    let types = ProgramFields::column_types(&*v);
+    let named = |pairs: &[(usize, &str)]| pairs.iter().map(|&(i, t)| (i, t.to_owned())).collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(types["at"], named(&[(0, "doc"), (1, "node"), (2, "line"), (3, "match"), (4, "token"), (5, "place"), (6, "float"), (7, "unsigned")]));
+    assert_eq!(types["out"], named(&[(0, "line"), (1, "doc")]));
+    assert_eq!(ProgramFields::docs(&*v)["out"], [1usize].into());
+    let printed = print_version(&v).unwrap();
+    assert!(printed.contains(decl) && printed.contains(".decl out(l: line, d: doc)"), "{printed}");
+    assert_eq!(ProgramFields::column_types(&*parse(&printed).unwrap()), types, "{printed}");
+}
+
 /// The `.rdl` programs whose `.rerail` beside them was rewritten after it was translated: keyed by symbols and terms, so
 /// that no node is in their cross-file part (decision 0677). Their `.rdl` is T's still, and is translated, lowered and
 /// printed back as the others are.

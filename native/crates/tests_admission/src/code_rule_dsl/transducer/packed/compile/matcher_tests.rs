@@ -834,6 +834,10 @@ fn a_clause_over_its_budget_goes_to_w_where_w_costs_less_and_runs_again_where_it
     };
     // A slack of 1: the budget is the prediction's floor (`MIN_PREDICTED`), which the large file's root walks outrun.
     let replan = WorkBudget::Replan { slack: 1, doublings: 0 };
+    // Each walk from every candidate of its domain (`RERAIL_ANCHORS=off`): anchored (decision 0365), a walk starts only
+    // where the clause can match, and none of these clauses' walks outran the floor. The replanning at an overrun is the
+    // same either way (`run_budgeted`).
+    let _unanchored = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_ANCHORS", "off")]);
     let active = vec![vec![true; tapes.len()]];
     evaluation_costs::keep(true);
     let (mut checked, mut handed, mut overran) = (0, 0, 0);

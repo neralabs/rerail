@@ -45,6 +45,9 @@ fn hex(digest: &[u8; 32]) -> super::TapeHex {
 /// makes their rows (`made::ByDocument::Host`).
 pub(super) const HOST_ROUTED: &[&str] = &["parsed", "sub_tape"];
 
+/// The relations the guests make (`Guests::relations`): the rows of tape values, which a rule reaches values by.
+pub(super) const RELATIONS: &[&str] = &["rr_program", "doc_grammar", "tape_of", "parsed", "sub_tape", "host_node", "guest_of", "guest_place", "parse_of", "splice_of", "unparse_of"];
+
 /// The guests' relations' other columns of a node of the guest itself (`made::Rows::also`): `parsed`'s root.
 pub(super) const OWN_NODES: &[(&str, &[usize])] = &[("parsed", &[2])];
 
@@ -211,7 +214,7 @@ impl GuestRows {
     }
 
     pub(super) fn relations(&self, atom: &dyn Fn(i64) -> i64, rel: super::Make) -> Vec<(&'static str, Relation)> {
-        vec![
+        let made = vec![
             ("rr_program", rel(&["d", "file", "grammar"], &mut self.program.iter().map(|&[d, f, s]| rerail_facts_base::row![d, f, atom(s)])).with_atoms(&[false, false, true]).counted_in_place()),
             ("doc_grammar", rel(&["d", "g"], &mut self.grammar.iter().map(|&[d, g]| rerail_facts_base::row![d, atom(g)])).with_atoms(&[false, true]).counted_in_place()),
             ("tape_of", rel(&["d", "t"], &mut self.tape.iter().map(|&[d, t]| rerail_facts_base::row![d, atom(t)])).with_atoms(&[false, true]).counted_in_place()),
@@ -223,6 +226,8 @@ impl GuestRows {
             ("parse_of", rel(&["x", "g", "t"], &mut self.parse_of.iter().map(|&[x, g, t]| rerail_facts_base::row![atom(x), atom(g), atom(t)])).with_atoms(&[true, true, true]).counted_in_place()),
             ("splice_of", rel(&["t", "n", "t2", "t3"], &mut self.splice_of.iter().map(|&[t, n, t2, t3]| rerail_facts_base::row![atom(t), n, atom(t2), atom(t3)])).with_atoms(&[true, false, true, true]).counted_in_place()),
             ("unparse_of", rel(&["t", "x"], &mut self.unparse_of.iter().map(|&[t, x]| rerail_facts_base::row![atom(t), atom(x)])).with_atoms(&[true, true]).counted_in_place()),
-        ]
+        ];
+        debug_assert!(made.iter().map(|(n, _)| *n).eq(RELATIONS.iter().copied()), "`RELATIONS` names the guests' relations");
+        made
     }
 }
