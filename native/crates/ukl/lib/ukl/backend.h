@@ -616,15 +616,13 @@ UKL_INLINE int32_t ukl_dot4_i8_native(uint32_t a, uint32_t b, int32_t acc) { ret
 UKL_INLINE uint32_t ukl_dot4_u8_native(uint32_t a, uint32_t b, uint32_t acc) { return acc + dot(as_uchar4(a), as_uchar4(b)); }
 #endif
 
-// A kernel NVIDIA's OpenCL builds without its optimizer: a statement of the kernel's body (nothing on other backends,
-// below), a mark the host finds in the
-// kernel's source (`ClComputeFunctionLibrary::compile_from_source`, `-cl-opt-disable`). The join program's `join_run`,
-// on the GB10 (the driver's of 580.95.05): optimized, it faulted (-36) in its items' code, with its scans' and sorts'
-// code left out and with its stages' left out; with ptxas's optimization alone off too. With the optimizer off
-// (`-cl-opt-disable`) it passed, as the same source does under NVIDIA's CUDA compiler (decision 0749 step 6; decision
-// 0731 met this driver's optimizer on the join program before).
+// A function NVIDIA's OpenCL keeps a call (`UKL_OPENCL_NV_APART`; inlined on every other backend, below): the join
+// program's `phase_enter`, on the GB10 (the driver's of 580.95.05). Inlined into `prog_finish`, its optimizer broke
+// `join_run` (-36, then -9999 on every launch after); called, or with `prog_finish` alone not optimized, it passes, as
+// the same source does under NVIDIA's CUDA compiler (decision 0749 step 6; decision 0731 met this driver's optimizer on
+// the join program before).
 #if defined(UKL_OPENCL_NVIDIA)
-#define UKL_OPENCL_NV_UNOPTIMIZED (void)"__ukl_opencl_nv_unoptimized";
+#define UKL_OPENCL_NV_APART static __attribute__((noinline))
 #endif
 
 #if defined(UKL_OPENCL_NVIDIA)
@@ -947,7 +945,7 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 #define ukl_tail_launch(Counts) ((void)(Counts), 0)
 #endif
 
-// `UKL_OPENCL_NV_UNOPTIMIZED` (above) on every backend but NVIDIA's OpenCL: nothing.
-#ifndef UKL_OPENCL_NV_UNOPTIMIZED
-#define UKL_OPENCL_NV_UNOPTIMIZED
+// `UKL_OPENCL_NV_APART` (above) on every backend but NVIDIA's OpenCL: inlined.
+#ifndef UKL_OPENCL_NV_APART
+#define UKL_OPENCL_NV_APART UKL_INLINE
 #endif

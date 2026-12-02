@@ -3842,8 +3842,9 @@ UKL_INLINE uint32_t phase_after(UKL_GLOBAL uint32_t* ctl, uint32_t p, uint32_t e
 
 // Phase `next - 1` (0: none) reset (`phase_reset`) and made the one running (`ctl[0]`, `ctl[3]` its `none`); its
 // groups. A phase whose segments' counts start no group (`SEG_EMPTY`) is passed over as run, to the one after it: its
-// count its items', as a phase run whole has it (the host's check of the program's last phase).
-UKL_INLINE uint32_t phase_enter(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, UKL_GLOBAL uint32_t* done,
+// count its items', as a phase run whole has it (the host's check of the program's last phase). A call on NVIDIA's
+// OpenCL (`UKL_OPENCL_NV_APART`).
+UKL_OPENCL_NV_APART uint32_t phase_enter(Bases JB, UKL_GLOBAL uint32_t* ctl, UKL_GLOBAL const uint32_t* phases, UKL_GLOBAL const Seg* segs, UKL_GLOBAL uint32_t* done,
                                 UKL_GLOBAL uint32_t* target, uint32_t next, uint32_t end, uint32_t nphases)
 {
     for (uint32_t k = 0u; k <= nphases && next != 0u; k++) {
@@ -3980,8 +3981,6 @@ UKL_DEFINE_KERNEL(join, join_run,
                TGID0,    uint32_t,  g,       ,
                LID0,     uint32_t,  l,       )
 {
-    // Built without NVIDIA's OpenCL optimizer (decision 0749 step 6).
-    UKL_OPENCL_NV_UNOPTIMIZED
     Bases JB = UKL_BLOCKS_BOUND;
     ProgLocal m;
     m.scratch = scratch;

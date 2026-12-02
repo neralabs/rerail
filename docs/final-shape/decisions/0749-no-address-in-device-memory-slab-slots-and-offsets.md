@@ -329,12 +329,25 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    stages' left out; registers capped at 128 fault too, and a kernel of a private frame up to 8 KB runs there, so
    neither registers nor the stack. Not the SIMD groups: NVIDIA's warps not inlined fail the same, and so does the
    emulation (`RERAIL_OPENCL_SUBGROUPS=0`). The same source passes under NVIDIA's CUDA compiler on the GB10, and
-   on Apple's OpenCL. So `join_run` is built without the optimizer on NVIDIA's OpenCL alone: a mark in its body
-   (`UKL_OPENCL_NV_UNOPTIMIZED`, ukl/backend.h; nothing elsewhere) that the OpenCL build finds and adds
-   `-cl-opt-disable` for (`compile_from_source`). The construct the optimizer breaks is not found. On the way,
-   `ukl_ref` no longer adds an offset to no block (0), which C leaves undefined: alone it did not fix the fault.
+   on Apple's OpenCL. Found by halves (2026-12-01, the optimizer on): the size scripts' items alone (the other kinds
+   passed over) fault (every kind passed over, no fault: its tests fail for the work not done); `size_one` inlined, its
+   division guarded, or it alone not optimized (`optnone`) fault; `phase_light` a call faults. `prog_finish` alone not
+   optimized passes the 16, and so does `phase_enter` alone a call, optimized: the fault is the optimizer's on
+   `phase_enter` inlined into `prog_finish` (the loop over phases passed over as empty, `phase_reset`'s and
+   `phase_after`'s atomics). Nothing there is undefined in C that was found. So `phase_enter` is a call on NVIDIA's
+   OpenCL alone (`UKL_OPENCL_NV_APART`, ukl/backend.h; inlined elsewhere), and `join_run` is built optimized there as
+   everywhere. (Before, `join_run` was built without the optimizer there, `-cl-opt-disable`.) On the way, `ukl_ref` no
+   longer adds an offset to no block (0), which C leaves undefined: alone it did not fix the fault.
    The V100's OpenCL (a measurement beside the step, its CUDA being the discrete device's backend): its warp probe
-   faults and its compiler fails to build `join_run` (`-9999`): not run further.
+   faulted and its compiler failed to build `join_run` (`-9999`). The probe of whether kernels follow the host's
+   addresses (`follows_host_addresses`) faulted first, in a context of its own, and NVIDIA's driver then failed the
+   device's own context too: a device not sharing the host's memory is no longer asked. Then its warps are the shim's,
+   `join_run` builds, and the join program's 16 tests pass but two (2026-12-01):
+   `an_index_past_a_full_directory_goes_in_a_block_beside` and `the_device_reads_a_fork_through_its_base`, a relation's
+   descriptor overwritten while its index was built (Q265). The V100's OpenCL buffers are `synced`: the driver's image
+   of each block the work names is written back whole into the host's pages at the submission's end, over a word of a
+   descriptor the host wrote meanwhile (decision 0731's fault, which the GB10 left by its kernels following the host's
+   addresses). A discrete device's OpenCL has no such way out, so this stays open there.
    After these (2026-12-01), the step's set (the join program's, the node texts', the views read in place, the slab
    batches', the fused joins', the levels', the pools', the device layer's and OpenCL's own, and the join program's
    digest; 46) passes on each: the GB10's OpenCL and its CUDA, the CPU device, the M3's Metal, and Apple's OpenCL on

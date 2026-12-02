@@ -597,7 +597,11 @@ impl ClDevice {
         // itself (NVIDIA's on a GB10): kernels read and write the host's pages there, and no image is made. Its image
         // was a second copy of a block, written back whole at each submission's end over what the host wrote meanwhile
         // (a relation's descriptor, decision 0731). `RERAIL_OPENCL_HOST_ADDRESSES=0` keeps the images.
+        // Only a device sharing the host's memory is asked: a discrete GPU's (the V100's) write through a host address
+        // faults, and NVIDIA's driver then failed the device's own context too (every build after it, -9999), though
+        // the probe's context is its own.
         let host = synced
+            && unified
             && !forced
             && std::env::var("RERAIL_OPENCL_HOST_ADDRESSES").map_or(true, |v| v != "0")
             && match follows_host_addresses(a, device) {
@@ -1121,14 +1125,10 @@ impl ClComputeFunctionLibrary {
             Groups::Emulated | Groups::Nvidia => "-cl-std=CL1.2",
         };
         // `RERAIL_OPENCL_OPTIONS`: more of the driver's build options, a measurement aid (they are in the key).
-        let mut options_text = match std::env::var("RERAIL_OPENCL_OPTIONS") {
+        let options_text = match std::env::var("RERAIL_OPENCL_OPTIONS") {
             Ok(more) if !more.is_empty() => format!("{version} {more}"),
             _ => version.to_owned(),
         };
-        // A kernel NVIDIA's OpenCL builds without its optimizer (`UKL_OPENCL_NV_UNOPTIMIZED`, ukl/backend.h).
-        if device.groups() == Groups::Nvidia && preprocessed_source.contains("__ukl_opencl_nv_unoptimized") {
-            options_text.push_str(" -cl-opt-disable");
-        }
         let options = CString::new(options_text.as_str()).unwrap();
         // The store's binary (`crate::store`), keyed by the device's name, version and driver beside the source.
         let driver = device_info_string(a, device.0.device, CL_DRIVER_VERSION);
