@@ -6,10 +6,11 @@
 // entry, the grid the widest file's by the files; the writer's region (its blocks made: `writer16::State::make_blocks`) and the scratch
 // (`writer16::kept_init`'s) the file's own.
 //
-//   ROWS   Part 2b, its own kernel (`ukl_p2_group`, a SIMD group 32 runs): each run's rows written once, by Part 2a's
-//          walk again (`<ukl/part2_walk.h>`) from its place, its first node and the start before it (Part 2a's), the
-//          frames open at its start it closes or writes into (the frame walk's), into its group's write image, stored
-//          after; each side entry's row marked in its list's mask, the entry kept.
+//   ROWS   Part 2b, its own kernel (`ukl_p2_group`, a SIMD group 32 runs, two launches: `<ukl/part2_walk.h>`): each
+//          run walked once from its place, its first node and the start before it (SUM's), writing every cell but those
+//          on the frames open at its start into its group's write image, stored after, and keeping those as its
+//          deferred cells; then the fix-up writes them from those frames (the frame walk's). Each side entry's row
+//          marked in its list's mask, the entry kept.
 //   RARE   Part 2b's tokens of more than their node and content, walked by the grammar's primitive.
 //   SIZE   Part 2c: each block's side area made for its lists' rows, its counts set; the blocks Part 1's nodes'.
 //   PLACE  each kept entry at its rank among its list's rows, in its block's area.

@@ -1704,7 +1704,8 @@ return json_t2_value_primitive_P2_walk(src, starts, d, ip, n);
 #define UKL_P2_PRIM_N 5u
 #include <ukl/part2_run.h>
 
-// Part 2b: a SIMD group 32 runs, their cells gathered in its write image (`<ukl/part2_walk.h>`).
+// Part 2b: a SIMD group 32 runs, their cells gathered in its write image (`<ukl/part2_walk.h>`); its phase the walk or
+// the fix-up.
 DEFINE_KERNEL2(tier2, json_t2_p2w,
                ARGS,     json_t2_BArgs, args,   ,
                RWBUFFER, uint32_t, blk,    "[n]",

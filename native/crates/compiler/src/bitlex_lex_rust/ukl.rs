@@ -2702,7 +2702,8 @@ DEFINE_KERNEL2(tier2, {p}p1,
 #define UKL_P2_PRIM_N {arity}u
 #include <ukl/part2_run.h>
 
-// Part 2b: a SIMD group 32 runs, their cells gathered in its write image (`<ukl/part2_walk.h>`).
+// Part 2b: a SIMD group 32 runs, their cells gathered in its write image (`<ukl/part2_walk.h>`); its phase the walk or
+// the fix-up.
 DEFINE_KERNEL2(tier2, {p}p2w,
                ARGS,     {p}BArgs, args,   ,
                RWBUFFER, uint32_t, blk,    "[n]",

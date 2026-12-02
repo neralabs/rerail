@@ -919,16 +919,15 @@ fn p1_words(chunks: usize, sw: usize, places: usize, frames: usize) -> usize {
 }
 
 /// WALK's slots' rows' words (`<ukl/part1_run.h>`'s `UKL_P1_SRW` a span: its places' mask, a row of `P1_RW` words a
-/// slot), which SUM reads; Part 2b's deferred cells (`UKL_P2D_W` words a run) after, in the same words.
+/// slot), which SUM reads; Part 2b's deferred cells (`<ukl/part2_walk.h>`'s `UKL_P2D_W`, as many a run) after, in the
+/// same words.
 fn slot_rows_words(spans: usize, reach: usize) -> usize {
-    spans * (1 + reach * P1_RW).max(P2D_W)
+    spans * (1 + reach * P1_RW)
 }
 
 /// A slot's row's words in WALK (`<ukl/part1_run.h>`'s `UKL_P1_RW`).
 const P1_RW: usize = 5;
 
-/// A run's deferred cells' words in Part 2b (`<ukl/part2_walk.h>`'s `UKL_P2D_W`).
-const P2D_W: usize = 8;
 
 /// A span's own record's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_RUNW`).
 pub const P1_RUNW: usize = 7;
