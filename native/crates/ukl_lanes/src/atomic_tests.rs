@@ -13,9 +13,13 @@ extern crate std;
 
 use super::*;
 use core::hint::black_box;
-use core::sync::atomic::{AtomicU32, Ordering::*};
+use core::sync::atomic::AtomicU32;
+#[cfg(not(target_os = "wasi"))]
+use core::sync::atomic::Ordering::*;
 use std::prelude::rust_2024::*;
-use std::{cell::RefCell, format, thread, vec};
+use std::{cell::RefCell, vec};
+#[cfg(not(target_os = "wasi"))]
+use std::{format, thread};
 
 const N: usize = 8;
 const ALL: [Rmw; 11] = [Rmw::Add, Rmw::Sub, Rmw::And, Rmw::Or, Rmw::Xor, Rmw::Xchg, Rmw::Min, Rmw::Max, Rmw::Cas, Rmw::Load, Rmw::Store];
@@ -56,6 +60,7 @@ macro_rules! each_address {
 }
 
 /// An operation's result at an element holding `old`: its new value.
+#[cfg(not(target_os = "wasi"))]
 fn apply(op: Rmw, old: u32, v: u32, w: u32) -> u32 {
     match op {
         Rmw::Add => old.wrapping_add(v),
@@ -187,6 +192,7 @@ fn no_lane_that_does_not_run_writes() {
 
 /// A structure's copy and clear (`copy`, `zero`) write each running lane's bytes and none of a lane that does not run:
 /// those lanes' destinations are on the read-only page.
+#[cfg(unix)]
 #[test]
 fn copies_and_clears_write_no_lane_that_does_not_run() {
     let g = page::Guard::new();
@@ -216,6 +222,7 @@ fn copies_and_clears_write_no_lane_that_does_not_run() {
 
 /// Threads' operations on shared elements through `a`, each running lane's value `val(thread, round, lane)`: each
 /// running lane's (element, value, old value).
+#[cfg(not(target_os = "wasi"))]
 fn contend<A: Shape>(a: V<usize, A, N>, cell: [usize; N], k: [bool; N], op: Rmw, val: impl Fn(usize, usize, usize) -> u32 + Sync) -> Vec<(usize, u32, u32)>
 where
     V<usize, A, N>: Copy + Send + Sync,
@@ -244,6 +251,7 @@ where
 
 /// Of each element, from `init` and the operations `rec` made on it, its final value `fin`: what each operation
 /// says of an atomic one.
+#[cfg(not(target_os = "wasi"))]
 fn check(op: Rmw, init: u32, rec: &[(u32, u32)], fin: u32, what: &str) {
     let mut olds: Vec<u32> = rec.iter().map(|r| r.1).collect();
     olds.sort_unstable();
@@ -277,6 +285,7 @@ fn check(op: Rmw, init: u32, rec: &[(u32, u32)], fin: u32, what: &str) {
 
 /// Every operation that changes an element, at every shape of address (and at one address, whose lanes are one
 /// atomic), with threads contending and some lanes not running, is each running lane's atomic: exact.
+#[cfg(not(target_os = "wasi"))] // threads; wasip1 has none
 #[test]
 fn every_operation_is_atomic_when_threads_contend() {
     let k = [true, true, false, true, true, true, false, true];
@@ -314,6 +323,7 @@ fn every_operation_is_atomic_when_threads_contend() {
 
 /// A compare-exchange's increment, retried by each lane until it holds, counts every lane's: at every shape of
 /// address, lanes sharing elements and threads contending.
+#[cfg(not(target_os = "wasi"))] // threads; wasip1 has none
 #[test]
 fn compare_exchange_increments_count_every_lane() {
     const THREADS: usize = 4;

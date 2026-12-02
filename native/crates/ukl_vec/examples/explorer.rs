@@ -1,6 +1,6 @@
 //! The UglyKL explorer's data: each kernel in `examples/explorer/` taken through every stage the engine takes a kernel
-//! through, written as one JSON file the explorer page reads (`cargo run -p rerail-ukl-vec --example explorer --
-//! OUT.json`).
+//! through, written as one JSON file the explorer page reads (`cargo run -p rerail-ukl-vec --features test-hooks
+//! --example explorer -- OUT.json`).
 //!
 //! - **Each GPU backend's text**: the kernel preprocessed by `rerail-c-pp` with that backend's shim (decision 0440
 //!   §4), what its compiler is handed: MSL, CUDA C++, HIP C++, OpenCL C, the CPU's coroutine C++. Only the lines from
@@ -8,10 +8,12 @@
 //!   preprocessor leaves a macro's expansion on one line and drops indentation, so the text is laid out again
 //!   (`indent`): a statement a line, indented by its blocks, a long line broken at its arguments' commas.
 //! - **The CPU's vector path** (decision 0567): the kernel tape (the C lowered, one machine type a node), the vector
-//!   tape (calls inlined, each value's uniformity, barriers cut), its SSA, and the Rust the generator writes, at 8
-//!   lanes and as one SIMD group of 32. The Rust's whole text (`whole_rust`) is its own, then what it reads: NEON's
-//!   prelude at its width (`rerail_ukl_lanes::neon`), the library functions it calls and theirs (`lib_ukl`,
-//!   `rerail_reads::lanes`), and the vocabulary they are written in (`rerail_ukl_lanes`).
+//!   tape (calls inlined, each value's uniformity, barriers cut), its SSA, the machine code the JIT compiles the SSA
+//!   to (Cranelift, at the width its register pressure chooses, `cl::compile_listed`), and the Rust the generator
+//!   writes, at 8 lanes and as one SIMD group of 32 on NEON, AVX2, AVX-512 and wasm's SIMD. The Rust's whole text
+//!   (`whole_rust`) is its own, then what it reads: the target's prelude at its width (`rerail_ukl_lanes::neon`,
+//!   `x86`, `wasm`), the library functions it calls and theirs (`lib_ukl`, `rerail_reads::lanes`), and the
+//!   vocabulary they are written in (`rerail_ukl_lanes`).
 //!
 //! A stage that refuses a kernel writes its message in place of its output: the refusal is what the stage says.
 
@@ -112,7 +114,7 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
         }
     };
     let count = p.funcs.iter().filter(|f| f.kernel).count();
-    let mut rust: Vec<(&'static str, Vec<String>)> = ["rs8", "rsgroup", "avx2", "avx512"].iter().map(|k| (*k, Vec::new())).collect();
+    let mut rust: Vec<(&'static str, Vec<String>)> = ["rs8", "rsgroup", "avx2", "avx512", "wasm"].iter().map(|k| (*k, Vec::new())).collect();
     let mut ks = Vec::new();
     for (id, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
         let mut o = Obj::default();
@@ -127,17 +129,34 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
                 let names = |i: u32| if i == u32::MAX { vk.name.clone() } else { p.funcs[i as usize].name.clone() };
                 let called = |i: u32| p.funcs[i as usize].called;
                 match ssa::build(&vk.tape, &names, &called) {
-                    Ok(s) => o.str("ssa", &s.listing()),
-                    Err(e) => o.str("ssa", &format!("refused: {}", e.0)),
+                    Ok(s) => {
+                        o.str("ssa", &s.listing());
+                        // The JIT's machine code: each function's, at the width the kernel's pressure chooses.
+                        match rerail_ukl_vec::cl::compile_listed(&s, &vk.name, 0, &rerail_ukl_vec::exec::places()) {
+                            Ok((c, _)) => {
+                                let mut t = format!("// {} lanes{}\n", c.width, if c.chunked { ", its SIMD group's 32 in chunks" } else { "" });
+                                for (j, l) in c.listing.iter().enumerate() {
+                                    let _ = write!(t, "{}{l}", if j > 0 { "\n" } else { "" });
+                                }
+                                o.str("jit", &t);
+                            }
+                            Err(e) => o.str("jit", &format!("refused: {}", e.0)),
+                        }
+                    }
+                    Err(e) => {
+                        o.str("ssa", &format!("refused: {}", e.0));
+                        o.str("jit", &format!("refused: {}", e.0));
+                    }
                 }
-                // NEON at 8 lanes a thread's chunk; a group of one SIMD group (32 lanes) on NEON, AVX2 and AVX-512
-                // (decision 0747: the same text over NEON's names, each target's registers).
+                // NEON at 8 lanes a thread's chunk; a group of one SIMD group (32 lanes) on NEON, AVX2, AVX-512 and wasm's
+                // SIMD (decision 0747: the same text over NEON's names, each target's registers).
                 let group = |t: rs::Target| rs::kernel_group_joined(&p, &vk, 32, t, &rs::Joins::default(), &mut None).map(|(text, _, _)| rs::for_target(&text, t));
-                for (key, r) in [("rs8", rs::kernel(&p, &vk, 8)), ("rsgroup", group(rs::Target::Neon)), ("avx2", group(rs::Target::Avx2)), ("avx512", group(rs::Target::Avx512))] {
+                for (key, r) in [("rs8", rs::kernel(&p, &vk, 8)), ("rsgroup", group(rs::Target::Neon)), ("avx2", group(rs::Target::Avx2)), ("avx512", group(rs::Target::Avx512)), ("wasm", group(rs::Target::Wasm))] {
                     let w = match key {
                         "rs8" => Some((rs::Target::Neon, 8)),
                         "rsgroup" => Some((rs::Target::Neon, 32)),
                         "avx2" => Some((rs::Target::Avx2, 32)),
+                        "wasm" => Some((rs::Target::Wasm, 32)),
                         _ => Some((rs::Target::Avx512, 32)),
                     };
                     let t = match r {

@@ -501,6 +501,8 @@ impl JobAt {
     }
 }
 
+// C's layout with 64-bit pointers (wasm32's are 32 bits: there the layout is that of C at 32 bits).
+#[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<Job>() == 240 && size_of::<JobAt>() == 240);
 
 #[repr(C)]

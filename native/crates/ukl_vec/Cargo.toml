@@ -32,3 +32,8 @@ rerail-ukl-vec = { path = ".", features = ["test-hooks"] }
 rerail-clif = { path = "../clif", default-features = false, features = ["test-hooks"] }
 # The engine's kernels as Rust: the digest of the source a kernel there was written from (`digest`).
 rerail-ukl-rust = { path = "../ukl_rust" }
+
+# The explorer's data shows the JIT's machine code (`cl::compile_listed`, a test hook).
+[[example]]
+name = "explorer"
+required-features = ["test-hooks"]

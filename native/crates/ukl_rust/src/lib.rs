@@ -8,6 +8,15 @@
 pub mod label_parents_w8;
 #[cfg(target_arch = "aarch64")]
 pub mod label_leaves_w8;
+/// `label_parents` on x86-64: AVX2 at 8 lanes, AVX-512 at 16 (a register each), run where the processor has them
+/// (`x86::avx2`, `x86::avx512`).
+#[cfg(target_arch = "x86_64")]
+pub mod label_parents_avx2_w8;
+#[cfg(target_arch = "x86_64")]
+pub mod label_parents_avx512_w16;
+/// `label_parents` on wasm's 128-bit SIMD at 8 lanes (the browser's build).
+#[cfg(target_arch = "wasm32")]
+pub mod label_parents_wasm_w8;
 /// x86-64's operations of the generator's vector Rust (rerail-ukl-vec's `rs::Target::Avx2` and `Avx512`, decision
 /// 0747): NEON's names at AVX2's 8 lanes and AVX-512's 16, rerail-ukl-lanes' with the kernels' preludes there.
 #[cfg(target_arch = "x86_64")]

@@ -35,6 +35,8 @@ pub enum Target {
     Avx2,
     /// x86-64's AVX-512: 16 lanes a register (zmm).
     Avx512,
+    /// WebAssembly's 128-bit SIMD (`simd128`): 4 lanes a register (v128), NEON's shape.
+    Wasm,
 }
 
 impl Target {
@@ -44,6 +46,7 @@ impl Target {
             Target::Neon => 4,
             Target::Avx2 => 8,
             Target::Avx512 => 16,
+            Target::Wasm => 4,
         }
     }
     /// The module whose operations the Rust's are.
@@ -52,6 +55,7 @@ impl Target {
             Target::Neon => "core::arch::aarch64::*",
             Target::Avx2 => "rerail_ukl_lanes::x86::avx2::*",
             Target::Avx512 => "rerail_ukl_lanes::x86::avx512::*",
+            Target::Wasm => "rerail_ukl_lanes::wasm::simd128::*",
         }
     }
     /// The widths whose prelude is the library's (`prelude`): each a whole number of registers.
@@ -60,6 +64,7 @@ impl Target {
             Target::Neon => &NEON_WIDTHS,
             Target::Avx2 => &[8, 16, 32],
             Target::Avx512 => &[16, 32],
+            Target::Wasm => &NEON_WIDTHS,
         }
     }
     /// The library's module of the prelude at `w` lanes (`prelude`), which a kernel's module reads, if it has one.
@@ -71,6 +76,7 @@ impl Target {
             Target::Neon => format!("rerail_ukl_lanes::neon::w{w}"),
             Target::Avx2 => format!("rerail_ukl_lanes::x86::avx2_w{w}"),
             Target::Avx512 => format!("rerail_ukl_lanes::x86::avx512_w{w}"),
+            Target::Wasm => format!("rerail_ukl_lanes::wasm::w{w}"),
         })
     }
     /// The module's name in rerail-ukl-lanes (`neon`, `x86::avx2`) and its file's path there.
@@ -79,6 +85,7 @@ impl Target {
             Target::Neon => format!("neon/w{w}.rs"),
             Target::Avx2 => format!("x86/avx2_w{w}.rs"),
             Target::Avx512 => format!("x86/avx512_w{w}.rs"),
+            Target::Wasm => format!("wasm/w{w}.rs"),
         }
     }
     /// The features a function not always inlined is compiled with (`#[target_feature]`): the always-inlined ones,
@@ -88,6 +95,7 @@ impl Target {
             Target::Neon => None,
             Target::Avx2 => Some("avx2,bmi1,bmi2,lzcnt,popcnt"),
             Target::Avx512 => Some("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt"),
+            Target::Wasm => Some("simd128"),
         }
     }
     /// The registers' name in the text written (the generator's own, `uint32x4_t`, is NEON's).
@@ -592,6 +600,12 @@ fn var_off(name: &str) -> u32 {
     digits.parse::<u32>().unwrap_or(u32::MAX)
 }
 
+/// Kernel `k` as Rust at `w` lanes on target `t` (`kernel`'s, of `t`'s registers and its features, `for_target`):
+/// a module's text, its entry `pub unsafe fn {name}_w{w}(argv: *const *const u8, l: &Launch)`.
+pub fn kernel_for(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Target) -> R<String> {
+    Ok(for_target(&emit(prog, k, w, t, false, &Joins::default(), false, &mut None)?.0, t))
+}
+
 /// Kernel `name`'s vector tape `k` (of program `prog`, whose constant memory it reads) as Rust at `w` lanes (4, 8, 16
 /// or 32): a module's text, its entry
 /// `pub unsafe fn {name}_w{w}(argv: *const *const u8, l: &Launch)`.
@@ -815,6 +829,7 @@ pub fn prelude(t: Target, w: u32) -> String {
         Target::Neon => ("NEON", "core::arch::aarch64::*", public),
         Target::Avx2 => ("AVX2", "crate::x86::avx2::*", for_target(&public, t)),
         Target::Avx512 => ("AVX-512", "crate::x86::avx512::*", for_target(&public, t)),
+        Target::Wasm => ("wasm SIMD", "crate::wasm::simd128::*", for_target(&public, t)),
     };
     format!(
         "//! The prelude of every kernel's Rust at {w} lanes on {name} ({p} registers a value), written by rerail-ukl-vec's Rust\n\
@@ -842,7 +857,12 @@ fn helpers(t: Target, p: u32, generic: bool) -> String {
     line("/// Whether a lane of mask `k` is on: a comparison of its bits, which the compiler folds where it knows `k`.".to_string());
     line("#[inline(always)]".to_string());
     line(format!("unsafe fn any(k: &[uint32x4_t; {p}]) -> bool {{"));
-    let (any, all) = if t == Target::Neon { ("core::mem::transmute::<uint32x4_t, u128>(x) != 0", "core::mem::transmute::<uint32x4_t, u128>(x) == u128::MAX") } else { ("vmaxvq_u32(x) != 0", "vminvq_u32(x) == u32::MAX") };
+    let (any, all) = match t {
+        Target::Neon => ("core::mem::transmute::<uint32x4_t, u128>(x) != 0", "core::mem::transmute::<uint32x4_t, u128>(x) == u128::MAX"),
+        // Wasm's own tests of a register (`v128.any_true`, `i32x4.all_true`).
+        Target::Wasm => ("v128_any_true(x)", "i32x4_all_true(x)"),
+        _ => ("vmaxvq_u32(x) != 0", "vminvq_u32(x) == u32::MAX"),
+    };
     line(format!("    let mut x = k[0];\n    for r in 1..{p} {{\n        x = vorrq_u32(x, k[r]);\n    }}\n    {any}"));
     line("}".to_string());
     line("".to_string());
@@ -2212,6 +2232,8 @@ impl Em<'_> {
             (Target::Avx2, _) => "AVX2 registers",
             (Target::Avx512, 1) => "AVX-512 register",
             (Target::Avx512, _) => "AVX-512 registers",
+            (Target::Wasm, 1) => "wasm SIMD register",
+            (Target::Wasm, _) => "wasm SIMD registers",
         };
         self.line(format!("//! `{name}` at {w} lanes ({p} {regs}), written by rerail-ukl-vec's Rust (`rs.rs`) from its vector tape: do"));
         self.line("//! not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _kernels_rust_is` writes it again.");
@@ -2480,9 +2502,10 @@ impl Em<'_> {
         Some((r, (a..b).collect(), body))
     }
 
-    /// A slot of a phase's saved value: the bytes of the widest lanes, `[uint32x4_t; 2P]`.
+    /// A slot of a phase's saved value: the bytes of the widest lanes, 8 a lane (`[uint32x4_t; 2P]` of NEON's
+    /// 4-lane registers; AVX2's and AVX-512's hold 8 and 16 lanes a register, so not of `P`).
     fn slot(&self) -> usize {
-        32 * self.p as usize
+        8 * self.w as usize
     }
 
     /// Variable node `local`'s number in its function (its parameters first, then its declarations in order):

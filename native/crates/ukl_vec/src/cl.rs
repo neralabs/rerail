@@ -54,6 +54,10 @@ pub struct Places {
     /// and the half its next exchange writes (`u32`; the chunks read the other after it).
     pub xbuf: i32,
     pub xpar: i32,
+    /// Its frame's copy for each chunk (`u64`, the bytes from one chunk's copy to the next): each chunk's lanes'
+    /// variables in a copy of their own, so a chunk's run of a region writes none of another chunk's (variables
+    /// apart in time share the frame's bytes, each lane's at its own stride, and the chunks run a region in turn).
+    pub cframe: i32,
     /// The environment's: the constant memory's address, the threadgroup memory's, the grid's, group's and group
     /// id's sizes (`[u32; 3]` each), a scratch area's address (64 bytes, what a lane that does not run reads and
     /// writes), and the helpers' addresses (`H_*`).
@@ -1336,6 +1340,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         let save = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 4));
         (self.st, self.save_slot) = (Some(st), Some(save));
         self.save_base = self.b.ins().stack_addr(I64, save, 0);
+        let fp0 = self.fp;
         let (zero, none, zero64) = (self.b.ins().iconst(I32, 0), self.b.ins().iconst(I32, NEXT_NONE), self.b.ins().iconst(I64, 0));
         self.b.ins().stack_store(zero, st, 0);
         self.b.ins().stack_store(none, st, 4);
@@ -1351,6 +1356,10 @@ impl<'a, 'b> Cg<'a, 'b> {
         let c = self.b.block_params(each)[0];
         self.chunk = c;
         self.lane0 = self.b.ins().ishl_imm(c, i64::from(w.trailing_zeros()));
+        // The chunk's copy of the frame (`Places::cframe`).
+        let cframe = self.b.ins().load(I64, mf(), self.sg, self.pl.cframe);
+        let at = self.b.ins().imul(c, cframe);
+        self.fp = self.b.ins().iadd(fp0, at);
         let bits = if self.full {
             self.b.ins().jump(body, &[]);
             None
@@ -1685,7 +1694,19 @@ impl<'a, 'b> Cg<'a, 'b> {
             self.b.ins().jump(self.blocks[b], &ba);
         } else {
             let lab = self.lab[b].expect("a reached block's region");
-            let k = self.reg_ids[&lab];
+            // A region `ssa::regions` names that the code made no region for: `ssa::splits` and the code disagree
+            // on an instruction's regions (an error, not a panic, naming it).
+            let Some(&k) = self.reg_ids.get(&lab) else {
+                let what = match lab {
+                    crate::ssa::Lab::Split(x, n) => format!("after {:?} {x}'s split {n}", self.f.inst(x).op),
+                    l => format!("{l:?}"),
+                };
+                self.err.get_or_insert(Error(format!("block {b}: its region ({what}) is one the code made none for")));
+                let k = self.reg(lab);
+                self.enter(k);
+                self.b.switch_to_block(self.blocks[b]);
+                return;
+            };
             self.enter(k);
         }
         self.b.switch_to_block(self.blocks[b]);
@@ -4075,16 +4096,7 @@ impl<'a, 'b> Cg<'a, 'b> {
 
     /// Whether atomic `bi` of operand `x` leaves its word as it is (a poll: `atomic_or(p, 0)`, ...).
     fn leaves_word(&self, bi: Builtin, x: V) -> bool {
-        if x == NONE || self.f.inst(x).op != O::Const {
-            return false;
-        }
-        let c = self.f.inst(x);
-        let v = crate::ops::norm(c.m, u64::from(c.a) | u64::from(c.b) << 32);
-        match bi {
-            Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicXor => v == 0,
-            Builtin::AtomicAnd => v == crate::ops::norm(c.m, u64::MAX),
-            _ => false,
-        }
+        crate::ssa::leaves_word(self.f, bi, x)
     }
 
     /// The lanes of `mask` of `x` folded by SIMD-group reduction `bi` (add, minimum, maximum), this chunk's alone.

@@ -6,7 +6,6 @@
 /// side; 2026-11-23: 98.1, 117.3, 103.3; the CPU device's c++ of the same UKL took 111.7, 157.0, 118.7), and
 /// under the host's read of each node's parent (`parent::scalar`). A lowering that makes it faster lowers these.
 /// Where the thread's counter is not read (`counts::instructions`), only its parents are checked.
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn the_label_passes_parents_take_no_more_instructions() {
     let lang = crate::parent::json_lang();
@@ -29,15 +28,20 @@ fn the_label_passes_parents_take_no_more_instructions() {
         };
         let d = crate::parent::json_doc(&lang, kind, text.as_bytes());
         let b = crate::label::Batch::new(&[&d]);
-        let got = unsafe { crate::label::run_parents(crate::label_parents_w8::label_parents_w8, &b) };
-        assert!(got[0] == crate::parent::scalar(&d), "{kind}: not the host's parents");
         let n = f64::from(d.nodes());
-        let Some(rust) = crate::counts::fewest(5, || drop(std::hint::black_box(unsafe { crate::label::run_parents(crate::label_parents_w8::label_parents_w8, &b) }))) else {
-            continue;
-        };
-        let host = crate::counts::fewest(5, || drop(std::hint::black_box(crate::parent::scalar(&d)))).unwrap_or(u64::MAX);
-        let (rust, host) = (rust as f64 / n, host as f64 / n);
-        eprintln!("{kind}: {rust:.1} instructions a node (at most {most}; the host read's {host:.1})");
-        assert!(rust <= most && rust < host, "{kind}: {rust:.1} instructions a node (at most {most}, and under the host read's {host:.1})");
+        for (name, k) in crate::kernels() {
+            eprintln!("{kind}: {name} ...");
+            let got = unsafe { crate::label::run_parents(k, &b) };
+            assert!(got[0] == crate::parent::scalar(&d), "{kind}: {name}: not the host's parents");
+            let Some(rust) = crate::counts::fewest(5, || drop(std::hint::black_box(unsafe { crate::label::run_parents(k, &b) }))) else {
+                continue;
+            };
+            let host = crate::counts::fewest(5, || drop(std::hint::black_box(crate::parent::scalar(&d)))).unwrap_or(u64::MAX);
+            let (rust, host) = (rust as f64 / n, host as f64 / n);
+            // The bounds are NEON's (the m3's); another target's kernel is held under the host's read.
+            let most = if cfg!(target_arch = "aarch64") { most } else { f64::INFINITY };
+            eprintln!("{kind}: {name}: {rust:.1} instructions a node (at most {most}; the host read's {host:.1})");
+            assert!(rust <= most && rust < host, "{kind}: {name}: {rust:.1} instructions a node (at most {most}, and under the host read's {host:.1})");
+        }
     }
 }

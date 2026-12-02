@@ -2882,13 +2882,41 @@ pub fn splits(f: &Func, dec: &[bool], b: usize, x: V) -> u8 {
     let i = f.inst(x);
     match i.op {
         O::AnyGroup | O::Bits | O::Shuffle | O::Reduce | O::Agree | O::Bar | O::Yield | O::SgBar => 1,
-        O::Atomic if i.shape == Shape::Uniform => 2,
+        O::Atomic if i.shape == Shape::Uniform && atomic_once(f, x) => 2,
         O::Br | O::Switch if dec[b] => match f.inst(i.a).op {
             O::Agree | O::Const | O::AnyGroup => 0,
             _ => 1,
         },
         _ => 0,
     }
+}
+
+/// Whether atomic `x` of value `b` (its operand) leaves its word as it was: an `or`, `add`, `sub` or `xor` of 0, an
+/// `and` of all ones. Its compiled form is a load.
+pub fn leaves_word(f: &Func, bi: Builtin, b: V) -> bool {
+    if b == NONE || f.inst(b).op != O::Const {
+        return false;
+    }
+    let c = f.inst(b);
+    let v = crate::ops::norm(c.m, u64::from(c.a) | u64::from(c.b) << 32);
+    match bi {
+        Builtin::AtomicOr | Builtin::AtomicAdd | Builtin::AtomicSub | Builtin::AtomicXor => v == 0,
+        Builtin::AtomicAnd => v == crate::ops::norm(c.m, u64::MAX),
+        _ => false,
+    }
+}
+
+/// Whether atomic `x`, uniform, is made once for the SIMD group by its leader's chunk (`cl`'s, two regions): not a
+/// load (an atomic load, or one that leaves its word), nor an exchange or a store whose old value no one reads (a
+/// store). Those are each chunk's own, and end no region; `splits` and the compiled code agree by this one test.
+pub fn atomic_once(f: &Func, x: V) -> bool {
+    let i = f.inst(x);
+    let bi = Builtin::of(u32::from(i.sub));
+    if bi == Builtin::AtomicLoad || leaves_word(f, bi, i.b) {
+        return false;
+    }
+    let read = f.blocks.iter().any(|b| b.insts.iter().any(|&y| reads(f, y).contains(&x)));
+    read || !matches!(bi, Builtin::AtomicXchg | Builtin::AtomicStore)
 }
 
 /// Each block's region at its start (none: not reached), and the blocks that start one: a block that regions of

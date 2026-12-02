@@ -10048,6 +10048,7 @@ dependencies = [
  "rerail-tape-format",
  "rerail-ukl-label",
  "rerail-ukl-rust",
+ "rerail-ukl-vec",
 ]
 
 [[package]]

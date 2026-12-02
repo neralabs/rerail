@@ -1381,6 +1381,13 @@ pub mod neon;
 /// kernels' preludes at each width there (`avx2_w{w}`, `avx512_w{w}`), as `neon`'s.
 #[cfg(target_arch = "x86_64")]
 pub mod x86;
+/// WebAssembly's operations of the kernels' Rust, NEON's names on its 128-bit SIMD (`simd128`, 4 lanes of 32 bits),
+/// and the kernels' preludes at each width there (`w{w}`), as `neon`'s.
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
+/// The operations of a register's lanes one at a time, which `x86` and `wasm` write alike.
+#[cfg(any(target_arch = "x86_64", target_arch = "wasm32"))]
+mod each;
 
 #[cfg(test)]
 mod tests;

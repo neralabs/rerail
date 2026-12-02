@@ -219,6 +219,40 @@ fn run_on(p: &super::lower::Program, k: &super::vector::Kernel, exec: super::run
     out
 }
 
+/// A structure copied into a lane's frame (a parameter passed by value, as `phase_parents`' view) and read through its
+/// address after a barrier, directly and by a function called with it, is each lane's at every width. Before it, a
+/// smaller structure's copies (`tape_batch`'s), dead by then, whose bytes the frame gives the later one: each lane's
+/// at its own stride, so chunked code that ran a region for one chunk after another on one frame wrote a later chunk's
+/// temporaries over an earlier chunk's kept structure (`cl::Places::cframe`, a frame for each chunk).
+#[test]
+fn a_structure_in_the_frame_read_after_a_barrier_is_each_lanes() {
+    let out = ran_with(
+        "typedef struct Sm { uint32_t w[18]; } Sm;\n\
+         typedef struct Dv { uint32_t w[34]; } Dv;\n\
+         UKL_INLINE Sm sm_make(uint32_t lid) { Sm s; for (uint32_t k = 0u; k < 18u; k++) s.w[k] = lid * 0x9e3779b9u + k; return s; }\n\
+         UKL_INLINE Sm sm_pass(Sm s) { Sm t = s; t.w[3] ^= 0x55u; return t; }\n\
+         UKL_INLINE uint32_t sm_sum(Sm s) { uint32_t a = 0u; for (uint32_t k = 0u; k < 18u; k++) a += s.w[k] * (k + 1u); return a; }\n\
+         uint32_t dv_pick(UKL_PRIVATE const Dv* d, uint32_t k) { return d->w[k % 34u] ^ k; }\n\
+         UKL_INLINE uint32_t dv_use(Dv d, uint32_t lid) {\n\
+             uint32_t pre = dv_pick(&d, lid);\n\
+             ukl_tg_barrier();\n\
+             uint32_t s = pre;\n\
+             for (uint32_t b = 0u; b < 4u; b++) s += ((UKL_PRIVATE const uint32_t*)&d)[(lid + b * 7u) % 34u] * (b + 1u) + dv_pick(&d, lid + b);\n\
+             return s;\n\
+         }\n",
+        concat!(
+            "    out[lid] = lid * 2654435761u + 17u;\n",
+            "    ukl_tg_barrier();\n",
+            "    uint32_t a = sm_sum(sm_pass(sm_pass(sm_make(lid))));\n",
+            "    Dv d = *(UKL_GLOBAL const Dv*)(out + (lid % 29u));\n",
+            "    uint32_t s = dv_use(d, lid) + a;\n",
+            "    ukl_tg_barrier();\n",
+            "    out[lid] = s;",
+        ),
+    );
+    assert!(out.iter().collect::<std::collections::HashSet<_>>().len() > 32, "{out:?}");
+}
+
 /// Uniform 32-bit values whose readers read only their low 32 bits are held with the bits past 32 not made
 /// (`Cg::low_only`): products and sums of them, a left shift of one, a store of one, its narrowings, its bits as a
 /// float; and the values made of them that other readers read (a right shift, a compare, a division, a widening to 64
@@ -1599,6 +1633,29 @@ fn a_barrier_not_at_the_top_of_the_kernels_function_is_refused() {
     assert!(e.0.contains("Barrier"), "{}", e.0);
 }
 
+/// The label passes' `label_parents` as Rust on the other targets, as checked in beside NEON's
+/// (`the_label_parents_kernels_rust_is_the_checked_in_one`): AVX2 at 8 lanes and AVX-512 at 16 (a register each), and
+/// wasm's SIMD at 8, the same text over each target's operations (`rs::kernel_for`). rerail-ukl-label's gate runs the
+/// one of the processor it is on.
+#[test]
+fn the_label_parents_kernels_rust_on_other_targets_is_the_checked_in_one() {
+    use super::rs::Target;
+    let src = label_passes_source();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("label_parents").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    for (t, w, file) in [(Target::Avx2, 8, "label_parents_avx2_w8"), (Target::Avx512, 16, "label_parents_avx512_w16"), (Target::Wasm, 8, "label_parents_wasm_w8")] {
+        let rust = super::rs::kernel_for(&p, &k, w, t).unwrap_or_else(|e| panic!("{file}: {}", e.0));
+        assert!(rust.contains(&format!("use {}::*;", t.prelude_module(w).unwrap())), "{file}: not the library's prelude");
+        let at = format!("{}/../ukl_rust/src/{file}.rs", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("UKL_RS_WRITE").is_some() {
+            std::fs::write(&at, &rust).unwrap();
+        }
+        let kept = std::fs::read_to_string(&at).unwrap_or_default();
+        assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it)");
+    }
+}
+
 /// Spike: `f16_parent`'s look-back kernel (no barrier) as Rust at 8 lanes, as checked in.
 #[test]
 fn the_f16_parent_back_kernels_rust_is_the_checked_in_one() {
@@ -2075,7 +2132,7 @@ fn the_libraries_write_structures_by_value_and_constant_memory() {
 #[test]
 fn the_preludes_are_the_checked_in_ones() {
     use super::rs::Target;
-    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
+    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512, Target::Wasm].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
         let text = super::rs::prelude(t, w);
         let at = format!("{}/../ukl_lanes/src/{}", env!("CARGO_MANIFEST_DIR"), t.prelude_file(w));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
