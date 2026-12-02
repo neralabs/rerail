@@ -204,7 +204,7 @@ impl Op for Merge {
         }
         assert!(layers[p.count as usize - 1].is_some(), "as many members as merged");
         // A fold takes every delta: the member below is a layer (AD-004, a chain's deltas lie above its layers).
-        assert_eq!(below.flatten().map_or(NONE, |b| b), p.below, "the merged members lie over the layer below them");
+        assert_eq!(below.flatten().unwrap_or(NONE), p.below, "the merged members lie over the layer below them");
         Src::Layers { chain, layers, off, k: p.count as usize }
     }
     fn below(params: &[u8]) -> u32 {
@@ -1140,9 +1140,10 @@ pipeline!(CONSOLIDATE, Cons);
 pipeline!(MERGE, Merge);
 
 /// A layer's facts by meaning (F1), each a tagged row: its rows (id, values), its kills, its partitions' change, its
-/// kills by partition, each index (an order's ids, fences and prints by its key; a Bloom filter's words), each
-/// column's statistics, its counts and the layer below; a control block's words; a block holding no committed layer,
-/// that alone. Where the block put each structure is not a fact.
+/// kills by partition, each index (an order's ids, fences and prints by its key; a Bloom filter's words), an encoded
+/// layer's form (its columns', ranges' and permutation indexes' encodings, an index's values), each column's
+/// statistics, its counts and the layer below; a control block's words; a block holding no committed layer, that
+/// alone. Where the block put each structure is not a fact.
 #[cfg(feature = "facts")]
 pub fn facts_of(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
     if slot == 2 {
@@ -1176,6 +1177,40 @@ pub fn facts_of(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> a
         out.extend(ix.rows.as_slice().iter().enumerate().map(|(i, &id)| alloc::vec![5, x as i64, i as i64, i64::from(id)]));
         out.extend(ix.fences.as_slice().iter().enumerate().map(|(i, &f)| alloc::vec![6, x as i64, i as i64, f]));
         out.extend(ix.prints.as_slice().iter().enumerate().map(|(i, &p)| alloc::vec![7, x as i64, i as i64, i64::from(p)]));
+    }
+    // An encoded layer's form (AD-005 step 4): each column's split and relative flags and its parts' fields, each
+    // range's, each permutation index's fields and values. Its words follow from the fields and the rows.
+    let fields = |c: &rerail_blocks::col::IntCol| [i64::from(c.tag), i64::from(c.bits), i64::from(c.n), i64::from(c.rbits), i64::from(c.nruns), c.base, c.slope, c.rmin];
+    match l.own {
+        OwnRows::Packed { p, .. } => {
+            for (c, pc) in p.cols.as_slice().iter().enumerate() {
+                let mut f = alloc::vec![10, c as i64, i64::from(pc.split), i64::from(pc.rel)];
+                f.extend(fields(&pc.hi));
+                if pc.split > 0 {
+                    f.extend(fields(&pc.lo));
+                }
+                out.push(f);
+            }
+            for (x, ix) in p.indexes.as_slice().iter().enumerate() {
+                for (k, part) in [&ix.keys, &ix.starts, &ix.perm].into_iter().enumerate() {
+                    let mut f = alloc::vec![11, x as i64, i64::from(ix.col), k as i64];
+                    f.extend(fields(part));
+                    out.push(f);
+                    out.extend((0..part.len()).map(|i| alloc::vec![12, x as i64, k as i64, i as i64, part.get(i)]));
+                }
+            }
+        }
+        OwnRows::Ranged { cols, .. } => {
+            for c in 0..a {
+                let rc = cols.col(c);
+                for (k, r) in rc.ranges.as_slice().iter().enumerate() {
+                    let mut f = alloc::vec![13, c as i64, i64::from(rc.split), i64::from(rc.parts), k as i64];
+                    f.extend(fields(r));
+                    out.push(f);
+                }
+            }
+        }
+        OwnRows::Open(_) => {}
     }
     for c in 0..a {
         let r = l.reading(c).unwrap_or_default();

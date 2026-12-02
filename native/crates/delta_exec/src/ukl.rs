@@ -78,8 +78,8 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
     Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
-    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
-    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case, consolidate_packed_case, consolidate_dict_case, consolidate_ranged_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
 ];
@@ -928,6 +928,68 @@ fn consolidate_levels_refused_case(dir: &mut Directory) -> Case {
     consolidate_launch(dir, &t, &pairs)
 }
 
+/// An encoded layer's shape (AD-005 step 4), its columns shaped for the forms a column takes, its rows in their
+/// order: node ids (`d / 3 << 32 | slot << 18 | index`: split), their positions (on a line), a few values spread wide
+/// (a dictionary's), ids beside the first column's (relative to it), long runs, and narrow groups of a wide range;
+/// unpartitioned (a partition holds 32 bits). An order and a hashed index; a Packed or Dict layer's permutations on
+/// the wide values and the runs beside them (a Ranged layer takes none).
+fn encoded_shape(encoding: rerail_blocks::layer::Encoding) -> Shape {
+    use rerail_blocks::layer::{Encoding, IndexSpec};
+    let mut s = Shape::run(vec![ColType::I64, ColType::I32, ColType::I64, ColType::I64, ColType::I32, ColType::I64], (0..6).collect(), None);
+    s.encoding = encoding;
+    s.indexes = vec![IndexSpec::Order { key: vec![2], fences: true, prints: false }, IndexSpec::Hash(vec![3])];
+    if encoding != Encoding::Ranged {
+        s.indexes.extend([IndexSpec::Perm(vec![2]), IndexSpec::Perm(vec![4])]);
+    }
+    s
+}
+
+fn encoded_row(d: i64) -> Vec<i64> {
+    let id = (d / 3) << 32 | (d % 3) << 18 | (d % 50);
+    vec![id, d, (d % 4) * 1_000_000_007_000, id + d % 3, d / 700, (d / 1000) * 1_000_000_000_000 + d % 7]
+}
+
+/// `encoded_shape`'s layers: 2,000 rows; a tenth of them killed and 4,500 added; then some of each killed and 4,500
+/// more added (a ranged layer's more than one range).
+fn encoded_layers() -> [Vec<(Vec<i64>, i32)>; 3] {
+    let r = |d: i64, s: i32| (encoded_row(d), s);
+    let first = (0..2000).map(|d| r(d, 1)).collect();
+    let second = (0..2000).filter(|d| d % 10 == 0).map(|d| r(d, -1)).chain((2000..6500).map(|d| r(d, 1))).collect();
+    let third = (2000..2100).map(|d| r(d, -1)).chain((0..2000).filter(|d| d % 10 == 5).map(|d| r(d, -1))).chain((6500..11000).map(|d| r(d, 1))).collect();
+    [first, second, third]
+}
+
+/// A layer of `encoding` over two: its encoded form written as the twin's, its columns', ranges' and permutations'.
+fn consolidate_encoded(dir: &mut Directory, encoding: rerail_blocks::layer::Encoding) -> Case {
+    let [first, second, third] = encoded_layers();
+    let t = trace_of(dir, encoded_shape(encoding), &[first, second]);
+    consolidate_launch(dir, &t, &third)
+}
+
+fn consolidate_packed_case(dir: &mut Directory) -> Case {
+    consolidate_encoded(dir, rerail_blocks::layer::Encoding::Packed)
+}
+
+fn consolidate_dict_case(dir: &mut Directory) -> Case {
+    consolidate_encoded(dir, rerail_blocks::layer::Encoding::Dict)
+}
+
+fn consolidate_ranged_case(dir: &mut Directory) -> Case {
+    consolidate_encoded(dir, rerail_blocks::layer::Encoding::Ranged)
+}
+
+fn merge_packed_case(dir: &mut Directory) -> Case {
+    merge_launch_shaped(dir, encoded_shape(rerail_blocks::layer::Encoding::Packed), &encoded_layers(), 0)
+}
+
+fn merge_dict_case(dir: &mut Directory) -> Case {
+    merge_launch_shaped(dir, encoded_shape(rerail_blocks::layer::Encoding::Dict), &encoded_layers(), 0)
+}
+
+fn merge_ranged_case(dir: &mut Directory) -> Case {
+    merge_launch_shaped(dir, encoded_shape(rerail_blocks::layer::Encoding::Ranged), &encoded_layers(), 0)
+}
+
 /// `orders_shape`'s second layer and a third merged over its first.
 fn merge_orders_case(dir: &mut Directory) -> Case {
     let [first, second] = order_layers();
@@ -1252,7 +1314,13 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("PCOL_HI_AT", offset_of!(PCol, hi)),
         ("PCOL_LO_AT", offset_of!(PCol, lo)),
         ("PCOL_BYTES", size_of::<PCol>()),
+        ("PACKED_ARITY_AT", offset_of!(Packed, arity)),
         ("PACKED_N_AT", offset_of!(Packed, n)),
+        ("PACKED_NOKEY_AT", offset_of!(Packed, nokey)),
+        ("PACKED_OKEY_AT", offset_of!(Packed, okey)),
+        ("PACKED_BYTES", size_of::<Packed>()),
+        ("PACKED_ALIGN", align_of::<Packed>()),
+        ("ID_SPLIT", rerail_blocks::packed::ID_SPLIT as usize),
         ("PACKED_NINDEX_AT", offset_of!(Packed, nindex)),
         ("PACKED_COLS_AT", offset_of!(Packed, cols)),
         ("PACKED_INDEXES_AT", offset_of!(Packed, indexes)),
@@ -1261,7 +1329,11 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("PIX_STARTS_AT", offset_of!(PIndex, starts)),
         ("PIX_PERM_AT", offset_of!(PIndex, perm)),
         ("PIX_BYTES", size_of::<PIndex>()),
+        ("RANGED_ARITY_AT", offset_of!(Columns, arity)),
         ("RANGED_N_AT", offset_of!(Columns, n)),
+        ("RANGED_BYTES", size_of::<Columns>()),
+        ("RANGED_ALIGN", align_of::<Columns>()),
+        ("RCOL_N_AT", offset_of!(RangedCol, n)),
         ("RANGED_COLS_AT", offset_of!(Columns, cols)),
         ("RCOL_SPLIT_AT", offset_of!(RangedCol, split)),
         ("RCOL_PARTS_AT", offset_of!(RangedCol, parts)),

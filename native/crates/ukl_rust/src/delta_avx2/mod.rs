@@ -30,6 +30,11 @@ mod shared_21;
 mod shared_22;
 mod shared_23;
 mod shared_24;
+mod shared_25;
+mod shared_26;
+mod shared_27;
+mod shared_28;
+mod shared_29;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;
@@ -127,6 +132,18 @@ mod trace_consolidate_xpasses;
 mod trace_consolidate_xpasses_again;
 mod trace_consolidate_places_items;
 mod trace_consolidate_places;
+mod trace_consolidate_enc_items;
+mod trace_consolidate_enc;
+mod trace_consolidate_encsum_items;
+mod trace_consolidate_encsum;
+mod trace_consolidate_encruns_items;
+mod trace_consolidate_encruns;
+mod trace_consolidate_enckeys_items;
+mod trace_consolidate_enckeys;
+mod trace_consolidate_encplan_items;
+mod trace_consolidate_encplan;
+mod trace_consolidate_encwords_items;
+mod trace_consolidate_encwords;
 mod trace_consolidate_stats_items;
 mod trace_consolidate_stats;
 mod trace_consolidate_ranges_items;
@@ -161,6 +178,18 @@ mod trace_merge_xpasses;
 mod trace_merge_xpasses_again;
 mod trace_merge_places_items;
 mod trace_merge_places;
+mod trace_merge_enc_items;
+mod trace_merge_enc;
+mod trace_merge_encsum_items;
+mod trace_merge_encsum;
+mod trace_merge_encruns_items;
+mod trace_merge_encruns;
+mod trace_merge_enckeys_items;
+mod trace_merge_enckeys;
+mod trace_merge_encplan_items;
+mod trace_merge_encplan;
+mod trace_merge_encwords_items;
+mod trace_merge_encwords;
 mod trace_merge_stats_items;
 mod trace_merge_stats;
 mod trace_merge_ranges_items;
@@ -201,7 +230,7 @@ pub const PROGRAMS: [u64; 10] = [
     0x5ec9cd313c6a8a09, // semi
     0x06c4eb79950ee21e, // k0
     0x43fdd466a435c4f2, // intern
-    0xceef1ad9782d291b, // trace
+    0xc4233a8fffeeafb6, // trace
     0xc7d470abdfea35fe, // house
     0x0fd1d44a628acdbb, // refs
     0xc1d3a5ddb3c41265, // square
@@ -290,7 +319,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w8 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w8 as Kernel),
         ],
-        0xceef1ad9782d291b => vec![
+        0xc4233a8fffeeafb6 => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", trace_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("consolidate_sort_items", trace_consolidate_sort_items::consolidate_sort_items_w8 as Kernel),
@@ -319,6 +348,18 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("consolidate_xpasses_again", trace_consolidate_xpasses_again::consolidate_xpasses_again_w8 as Kernel),
             ("consolidate_places_items", trace_consolidate_places_items::consolidate_places_items_w8 as Kernel),
             ("consolidate_places", trace_consolidate_places::consolidate_places_w8 as Kernel),
+            ("consolidate_enc_items", trace_consolidate_enc_items::consolidate_enc_items_w8 as Kernel),
+            ("consolidate_enc", trace_consolidate_enc::consolidate_enc_w8 as Kernel),
+            ("consolidate_encsum_items", trace_consolidate_encsum_items::consolidate_encsum_items_w8 as Kernel),
+            ("consolidate_encsum", trace_consolidate_encsum::consolidate_encsum_w8 as Kernel),
+            ("consolidate_encruns_items", trace_consolidate_encruns_items::consolidate_encruns_items_w8 as Kernel),
+            ("consolidate_encruns", trace_consolidate_encruns::consolidate_encruns_w8 as Kernel),
+            ("consolidate_enckeys_items", trace_consolidate_enckeys_items::consolidate_enckeys_items_w8 as Kernel),
+            ("consolidate_enckeys", trace_consolidate_enckeys::consolidate_enckeys_w8 as Kernel),
+            ("consolidate_encplan_items", trace_consolidate_encplan_items::consolidate_encplan_items_w8 as Kernel),
+            ("consolidate_encplan", trace_consolidate_encplan::consolidate_encplan_w8 as Kernel),
+            ("consolidate_encwords_items", trace_consolidate_encwords_items::consolidate_encwords_items_w8 as Kernel),
+            ("consolidate_encwords", trace_consolidate_encwords::consolidate_encwords_w8 as Kernel),
             ("consolidate_stats_items", trace_consolidate_stats_items::consolidate_stats_items_w8 as Kernel),
             ("consolidate_stats", trace_consolidate_stats::consolidate_stats_w8 as Kernel),
             ("consolidate_ranges_items", trace_consolidate_ranges_items::consolidate_ranges_items_w8 as Kernel),
@@ -353,6 +394,18 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("merge_xpasses_again", trace_merge_xpasses_again::merge_xpasses_again_w8 as Kernel),
             ("merge_places_items", trace_merge_places_items::merge_places_items_w8 as Kernel),
             ("merge_places", trace_merge_places::merge_places_w8 as Kernel),
+            ("merge_enc_items", trace_merge_enc_items::merge_enc_items_w8 as Kernel),
+            ("merge_enc", trace_merge_enc::merge_enc_w8 as Kernel),
+            ("merge_encsum_items", trace_merge_encsum_items::merge_encsum_items_w8 as Kernel),
+            ("merge_encsum", trace_merge_encsum::merge_encsum_w8 as Kernel),
+            ("merge_encruns_items", trace_merge_encruns_items::merge_encruns_items_w8 as Kernel),
+            ("merge_encruns", trace_merge_encruns::merge_encruns_w8 as Kernel),
+            ("merge_enckeys_items", trace_merge_enckeys_items::merge_enckeys_items_w8 as Kernel),
+            ("merge_enckeys", trace_merge_enckeys::merge_enckeys_w8 as Kernel),
+            ("merge_encplan_items", trace_merge_encplan_items::merge_encplan_items_w8 as Kernel),
+            ("merge_encplan", trace_merge_encplan::merge_encplan_w8 as Kernel),
+            ("merge_encwords_items", trace_merge_encwords_items::merge_encwords_items_w8 as Kernel),
+            ("merge_encwords", trace_merge_encwords::merge_encwords_w8 as Kernel),
             ("merge_stats_items", trace_merge_stats_items::merge_stats_items_w8 as Kernel),
             ("merge_stats", trace_merge_stats::merge_stats_w8 as Kernel),
             ("merge_ranges_items", trace_merge_ranges_items::merge_ranges_items_w8 as Kernel),

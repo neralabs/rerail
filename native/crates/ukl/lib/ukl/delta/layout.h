@@ -144,7 +144,13 @@
 #define PCOL_HI_AT 8u
 #define PCOL_LO_AT 72u
 #define PCOL_BYTES 136u
+#define PACKED_ARITY_AT 0u
 #define PACKED_N_AT 4u
+#define PACKED_NOKEY_AT 8u
+#define PACKED_OKEY_AT 16u
+#define PACKED_BYTES 112u
+#define PACKED_ALIGN 8u
+#define ID_SPLIT 18u
 #define PACKED_NINDEX_AT 12u
 #define PACKED_COLS_AT 32u
 #define PACKED_INDEXES_AT 40u
@@ -153,7 +159,11 @@
 #define PIX_STARTS_AT 72u
 #define PIX_PERM_AT 136u
 #define PIX_BYTES 200u
+#define RANGED_ARITY_AT 0u
 #define RANGED_N_AT 4u
+#define RANGED_BYTES 16u
+#define RANGED_ALIGN 4u
+#define RCOL_N_AT 0u
 #define RANGED_COLS_AT 8u
 #define RCOL_SPLIT_AT 4u
 #define RCOL_PARTS_AT 8u

@@ -77,10 +77,12 @@ static PIPELINE: [Phase; 19] = {
 /// each row out's kill and partition start, each index element's hash (a lane each); the digests summed (a chunk a
 /// group), the partitions numbered and the digests' chunks scanned (one group); each partition's change, each row out
 /// and index element ranked in its chunk (a lane each), the kills' and the indexes' merge passes (rounds, a lane an
-/// element of either); the kills, the indexes' rows and marks and their buckets' starts placed (a lane each); each
-/// column's range (a chunk of rows a group, then a column a lane, with each index place's mark); each column's sketch
+/// element of either); the kills, the indexes' rows and marks and their buckets' starts placed (a lane each); an
+/// encoded layer's rows (AD-005 step 4: each line's group's statistics, each sequence's joined, each sorted extra's
+/// run starts, each permutation's keys' and starts' groups' statistics, a lane each; the encodings chosen and their
+/// words claimed, one lane; each word, a lane each); each column's range (a chunk of rows a group, then a column a lane, with each index place's mark); each column's sketch
 /// (a group, claimed so too); the freeze and the header last.
-pub(crate) static TRACE_UKL: [Phase; 16] = {
+pub(crate) static TRACE_UKL: [Phase; 22] = {
     use Found::*;
     use Output::*;
     use Unit::*;
@@ -99,6 +101,12 @@ pub(crate) static TRACE_UKL: [Phase; 16] = {
         ph("ranks", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
         ph("xpasses", Indirect, Lane, Inside::Nothing, Across::Rounds, ByIndex, PASSES),
         ph("places", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
+        ph("enc", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
+        ph("encsum", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
+        ph("encruns", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
+        ph("enckeys", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
+        ph("encplan", Indirect, Lane, Inside::Nothing, Across::Nothing, InPlace, CLAIMS),
+        ph("encwords", Indirect, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
         ph("stats", Indirect, Threadgroup, Inside::GroupMemory, Across::Nothing, ByIndex, &[]),
         ph("ranges", Fixed, Lane, Inside::Nothing, Across::Nothing, ByIndex, &[]),
         ph("sketch", Fixed, Threadgroup, Inside::GroupMemory, Across::Nothing, Sketch, CLAIMS),

@@ -94,7 +94,46 @@ miscompiled private arrays the same way.
   `delta_start`.
 - The probe reads a packed layer's `Perm` index on the key's one column after an `Order` and before a `Hash`, as
   `ProbeIter` (`PROBE_PERM`: positions in its `perm`, each an own row).
-- Writing the encodings stays refused (`src_written`): step 4's write half.
+- Writing the encodings was refused (`src_written`) until step 4's write half, below.
+
+## Step 4, writes: built, 2026-12-01
+
+The device writes the twin's forms, the same plan and choices, so a layer is the same whichever side wrote it.
+`src_written` takes a Packed, Dict or Ranged layer and its `Perm` indexes (a Ranged layer with permutations stays
+refused, as the twin refuses it).
+
+- **Own rows.** An encoded layer keeps no rows in its relation: `place` writes each added row's item (`addsrc`), and
+  every later phase reads its own rows through `Own` (`own_get`: the run's row by its item), the sort, the hashes, the
+  Bloom filters, the sketches and the statistics alike.
+- **Sorted extras.** A `Perm` index's column, and each column of a Dict layer, join the index sort as extra keys past
+  the directory's (`Keys::ne`, `np`), ranked by the one column's value then position: their places are the
+  permutation's positions and the dictionary's order.
+- **Six phases after `places`** (`<ukl/delta/packw.h>` the twin's arithmetic: `Stats`, `Sizes`, `pick`, `dict`, the
+  128-bit line and residuals as two 64-bit words):
+  `enc`, each column's statistics in each of its six forms over groups of 128 rows; `encsum`, their prefixes and
+  totals; `encruns`, the sorted extras' runs (a permutation's keys and starts, a dictionary's values); `enckeys`, the
+  keys' and starts' statistics; `encplan`, one thread's choice of every column's forms (`plan_col`, `ColPlan::cost`),
+  the dictionaries' (`Sizes::dict`) and every part's words claimed (a claim short of room reruns the launch, 0736
+  D6); `encwords`, a word an item, each from the values whose bits fall in it (no clearing, no atomics).
+- **Facts.** `trace::facts_of` gives an encoded layer's form: each column's split and relative flags and each part's
+  `IntCol` fields (tag, bits, count, run bits, runs, base, slope, residual minimum), each range's, and each `Perm`
+  index's fields and its keys, starts and positions. The words follow from the fields and the rows.
+- The vector Rust backend refuses a nested structure copied to a local and passed on (`Sw x = e.x; f(x)`, "a thread
+  variable's address at one lane") and a structure of structures in a loop: the phases read `e.x` in place and keep
+  their statistics in scalars. Metal's `constant` is a keyword: no field takes the name.
+
+The plan the phases follow:
+
+1. **Packed columns.** Each column's statistics in every form it may take (`plan_col`: whole, split at `ID_SPLIT`,
+   less column 0's), a reduction of pieces of whole groups (`Stats::join` is associative); the choice (`Stats::choice`,
+   `ColPlan::cost`) one thread's arithmetic; each part's words written a word an item (each word from the values whose
+   bits fall in it: no clearing, no atomics); `RUNS`' starts and `GROUPS`' offsets by a scan.
+2. **Perm.** A permutation index's positions are an `Order`'s ids on its column (the index sort, ranked by value then
+   position); its keys and starts, the runs of that order; each of the three chosen as `choose` chooses (`scan`,
+   `line_fit`'s sample then its exact residuals).
+3. **Dict.** A column's distinct values, sorted (the same sort), its codes by their place among them; `DICT` where
+   `Sizes::dict` takes it.
+4. **Ranged.** Each range of `RANGE` rows a column of its own, chosen and written as a whole column.
 
 ## Tests
 
@@ -114,6 +153,12 @@ miscompiled private arrays the same way.
   node id column split (its high part `RUNS`, its low `PACK`), one relative to it, `LINE`, `CONST`, `DICT` and
   `GROUPS` (Dict's whole columns); `B` probed through its `Perm` index (Packed, Dict; its keys, starts and positions
   `LINE`s) or its rows (Ranged).
+- Step 4's writes, the same check: `consolidate_{packed,dict,ranged}_case` and `merge_{packed,dict,ranged}_case`
+  (`encoded_shape`: six columns, node ids split and one relative to them, a line, a few wide values, long runs, narrow
+  groups of a wide range; an order and a hash, and in Packed and Dict permutations on two columns; 2,000 rows then
+  4,500 and 4,500 more, so a Ranged layer holds three ranges) write the twin's facts. The reference's forms take every
+  tag (`CONST`, `PACK`, `RUNS`, `LINE`, `GROUPS`, `DICT`), split and relative columns, and a permutation's three
+  parts; a word with one bit flipped fails the check.
 - `order::tests::an_orders_search_finds_a_scans_span`: with no fences, by fences alone, and printed.
 - `trace::tests::every_index_kind_answers_its_probes` and `ukl::tests::the_layout_header_is_the_twins` (Relax).
 
