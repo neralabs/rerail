@@ -2320,7 +2320,7 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    /// came outside one (its stretch's order is then the one `breaks` found).
                    planning: bool, unplanned: bool,
                    /// Profiled: the rows written in no planned run, by why their writer wrote none (`why_unplanned`).
-                   unplanned_by: Vec<(&'static str, u64)>,
+                   unplanned_by: Vec<(&'static str, u64, u64)>,
                    /// The planned runs (`plan_run_led`): each its start (a break) and how many of the first order's
                    /// columns lead its order (`usize::MAX`: all of them). Each is known in order whatever else its wave
                    /// holds; the settle puts the ties of one led by fewer in order.
@@ -2915,9 +2915,10 @@ impl Fresh {
         self.unplanned |= !self.planning;
         if !self.planning && crate::code_rule_dsl::prof::on() {
             let why = WHY_UNPLANNED.with(std::cell::Cell::get);
-            match self.unplanned_by.iter_mut().find(|(w, _)| std::ptr::eq(*w, why)) {
-                Some((_, n)) => *n += 1,
-                None => self.unplanned_by.push((why, 1)),
+            let rule = UNPLANNED_RULE.with(std::cell::Cell::get);
+            match self.unplanned_by.iter_mut().find(|(w, r, _)| std::ptr::eq(*w, why) && *r == rule) {
+                Some((_, _, n)) => *n += 1,
+                None => self.unplanned_by.push((why, rule, 1)),
             }
         }
         self.write(row, rel);
@@ -2971,8 +2972,10 @@ impl Fresh {
     /// are checked against it as one sorted batch, each run searched once in order, not row by row), laid out in
     /// place at slots `0..n`.
     fn settle(&mut self, rel: &Rel) {
-        for (why, n) in std::mem::take(&mut self.unplanned_by) {
+        for (why, rule, n) in std::mem::take(&mut self.unplanned_by) {
             crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned rows: {why}: {}", rel.table), n as usize);
+            let line = RULE_LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&rule).cloned().unwrap_or_default();
+            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned rule: {why}: {} :: {line}", rel.table), n as usize);
         }
         let _reads_for = rerail_blocks::col::reads::tag(3);
         let _kind = rerail_prof::work::doing(rerail_prof::work::HEAD);
@@ -12264,6 +12267,9 @@ fn run_join_in_each(j: &JoinRule, head: usize, store: &Store, syms: &mut Interne
     // The join's thread CPU, the walk's or the class's (`SetfixCounts::join_ns`).
     let (c0, runs0) = (thread_cpu(), j.class_runs.get());
     why_unplanned(if each.is_some() { "walk: for each value" } else if paired.is_some() { "walk: a level's pairs" } else { "walk: no first scan of a range" });
+    if crate::code_rule_dsl::prof::on() {
+        unplanned_rule(j, store);
+    }
     // Its plan writes its rows sorted (pass 1, `plan_orders`): a run of their own, sorted as planned.
     let sorted = collect.is_none() && head < fresh.len() && j.write_sorted.load(std::sync::atomic::Ordering::Relaxed);
     if sorted {
@@ -12424,6 +12430,18 @@ thread_local! {
     /// Profiled: why the writer running on this thread writes no planned run (AD-010), read by the fresh rows it
     /// offers to (`Fresh::offer`, per relation and reason).
     static WHY_UNPLANNED: std::cell::Cell<&'static str> = const { std::cell::Cell::new("another writer") };
+    /// Profiled: the writer running on this thread (its spec, `JoinRule::spec`), named in `RULE_LINES`.
+    static UNPLANNED_RULE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Profiled: each writer's spec as one line (`spec_line`), by its spec, for the rows it writes in no planned run.
+static RULE_LINES: std::sync::LazyLock<Mutex<HashMap<u64, String>>> = std::sync::LazyLock::new(Default::default);
+
+/// Profiled: writer `j` runs on this thread now.
+fn unplanned_rule(j: &JoinRule, store: &Store) {
+    UNPLANNED_RULE.with(|c| c.set(j.spec));
+    let mut lines = RULE_LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    lines.entry(j.spec).or_insert_with(|| spec_line(j, store));
 }
 
 /// Profiled: a join's spec as one line, its component relations named (`d<i>`/`c<i>` as `d<i>=<table>`), for the
@@ -13746,6 +13764,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         if cx.order_check.as_ref().is_some_and(|c| c.batch.is_some()) && i <= cx.cut_from && matches!(cx.batch.get(i), Some(Some(_)))
             && !(cx.pending.is_empty() && cx.texts.is_empty())
         {
+            why_unplanned("walk: a binding past its keyed batch");
             leave_order(cx);
         }
         if i <= cx.cut_from && let Some(Some((_, rows))) = cx.batch.get_mut(i) && cx.pending.is_empty() && cx.texts.is_empty() {
@@ -13823,7 +13842,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 // A screened scan's rows are chosen from the range in its order (`Screening::select`): they lie in its
                 // runs still.
                 // A morsel's range (`morsels`) is the scan's rows as they lie too: its head rows a planned run each.
-                let handed_range = handed && matches!(cands, Cands::Range(..));
+                // A morsel's rows listed (`Cands::Slice`) ascending lie in the range's runs as well; listed in another
+                // order, they are in its next probe's key order (`scan_order`).
+                let handed_slice = match &cands { Cands::Slice(ids) if handed && keys.is_empty() && !ids.is_empty() => Some(*ids), _ => None };
+                let handed_range = handed && (matches!(cands, Cands::Range(..)) || handed_slice.is_some());
                 // A cut's rows left in the order they lie (`Rows0::left`, read as they lie) are in the range's
                 // recorded runs: the range's plan holds for them (its runs start by row id, `order_crosses`).
                 if keys.is_empty() && (!handed || handed_range) && !cx.order_entered && cx.collect.is_none()
@@ -13835,12 +13857,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 let as_lies = early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs));
                 // The columns the scan was put in order on (`scan_order`), if it was; the range a screen chose its rows
                 // from as they lie, if one did.
-                let mut reordered: Option<Vector<usize>> = None;
                 let mut screened: Option<(u32, u32)> = None;
                 // Why the scan is read in no order its plan derives, where it is not (the profile's).
                 let mut scan_why = "walk: its scan reordered or screened";
                 // A cut's rows left in place, read as they lie: the range they lie in, planned as it is.
-                let mut left_in_place: Option<(u32, u32)> = None;
+                let mut left_in_place: Option<(u32, u32)> = handed_slice.filter(|v| v.is_sorted()).map(|v| (v[0], v[v.len() - 1] + 1));
+                let mut reordered: Option<Vector<usize>> = if handed_slice.is_some_and(|v| !v.is_sorted()) { scan_by(j, store, i, binds) } else { None };
                 if as_lies && keys.is_empty() && !handed
                     && let Some((ids, (lo, hi))) = only.as_ref().and_then(|o| o.order.as_deref()).zip(match cands { Cands::Range(lo, hi) => Some((lo, hi)), _ => None })
                 {
@@ -13890,7 +13912,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         cands = Cands::Owned(ids);
                     }
                 }
-                if i == 0 || !cx.order_entered {
+                if !cx.order_entered && (i == 0 || i == cx.first_atom) {
                     if handed && !handed_range { why_unplanned("walk: a morsel's rows"); } else if !keys.is_empty() { why_unplanned("walk: its first atom probed by a key"); }
                 }
                 if (!handed || handed_range) && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
@@ -13905,7 +13927,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             cx.fresh[cx.head].plan_run_led(c.led);
                         }
                     }
-                    if let (Some(by), Cands::Owned(_) | Cands::Read(_)) = (&reordered, &cands) {
+                    if let (Some(by), Cands::Owned(_) | Cands::Read(_) | Cands::Slice(_)) = (&reordered, &cands) {
                         cx.order_check = reordered_check(j, store, i, by, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols);
                         if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
                             cx.fresh[cx.head].plan_run_led(c.led);
@@ -13938,6 +13960,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         }
                     }
                 } else if cx.order_entered && keys.is_empty() && !handed {
+                    why_unplanned("walk: its first atom scanned again");
                     leave_order(cx);
                 }
                 if i == 0 && cx.budget != u64::MAX {
@@ -14515,7 +14538,16 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // The rows a cut left, in their order where that is the key's; else the range's in the key's order (then
         // restricted to the rows left).
         let left: Option<Vector<u32>> = only.as_ref().and_then(|o| o.order.as_ref()).map(|ids| ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect());
-        let order = { let _s = crate::code_rule_dsl::logic::profile::span(|| "the morsels' scan order (scan_order)".into()); scan_order(j, store, 0, rows, &Cands::Range(lo, hi), binds, left.as_deref(), None) };
+        // Read as they lie where its plan derives the head's runs from that order (`order_check`, as the walk asks it,
+        // AD-015): no scan order made; the rows a cut left then those it left in place.
+        let as_lies = cx.collect.is_none() && left.as_ref().is_none_or(|l| l.is_sorted())
+            && order_check(j, store, 0, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols).is_some_and(|c| c.runs);
+        let order = if as_lies {
+            None
+        } else {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "the morsels' scan order (scan_order)".into());
+            scan_order(j, store, 0, rows, &Cands::Range(lo, hi), binds, left.as_deref(), None)
+        };
         let list: Option<Vector<u32>> = match (order, &only, left) {
             (o, _, Some(left)) => Some(o.unwrap_or(left)),
             (o, Some(only), None) => Some(o.map_or_else(|| (lo..hi).filter(|&id| only.has(id)).collect(), |o| o.into_iter().filter(|&id| only.has(id)).collect())),
@@ -14553,6 +14585,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             for (first, out) in firsts.into_iter().zip(outs.iter_mut()) {
                 let atoms = Arc::clone(&atoms);
                 jobs.spawn("a join's morsel", move |_| {
+                    if crate::code_rule_dsl::prof::on() {
+                        crate::code_rule_dsl::logic::native::setfix::unplanned_rule(j, store);
+                    }
                     let mut syms = Interner { atoms, buf: String::new(), failed: Mutex::new(None), deferred: defer.then(Default::default) };
                     let mut fresh: Vec<Fresh> = if collecting { Vec::new() } else { vec![Fresh::default(); head + 1] };
                     if sorting {

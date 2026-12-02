@@ -88,6 +88,11 @@ unplanned path, `Arrives::none`, and `members`.
   before the first made one. Measured: rows sorted in no planned run 928,057 (2,401,778 with the cut's rows planned
   alone, 1,606,223 before them), every site 39,993,520 (41,218,560); findings identical, no row out of its plan's
   order.
+- **Morsels read their scan as it lies where its plan derives the head's runs from it** (as the walk does): they put
+  it in their next probe's key order (`scan_order`) whatever the plan, and each morsel's rows were in no planned run.
+  A morsel's rows listed ascending are planned as the range they lie in, listed in the probe's order by that order
+  (`scan_by`). Measured: rows sorted in no planned run 554,009 (928,057), every site 40,153,984; findings identical
+  (61af181ed8's run again as the baseline), no row out of its plan's order.
 
 ## Tests
 
