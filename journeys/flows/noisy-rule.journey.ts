@@ -20,7 +20,7 @@ import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { expect as expectPage, type Page } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { auditSettled } from "../support/audit.js";
+import { auditSettled, type RecordedFinding } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -42,12 +42,6 @@ const NOISY: CreatedRule = { id: "local:journey-noisy-call", marker: "noisyCall"
 /** The rule that stays on throughout: every write breaks it too. */
 const STEADY: CreatedRule = { id: "local:journey-steady-call", marker: "steadyCall", mode: "steer" };
 
-interface Violation {
-  id: string;
-  ruleId: string;
-  logged: boolean;
-}
-
 describe("turning a noisy rule down from the dashboard", () => {
   let sandbox: Sandbox | undefined;
   let session: ScriptedSession | undefined;
@@ -64,8 +58,8 @@ describe("turning a noisy rule down from the dashboard", () => {
     return session;
   };
   const api = () => daemonClient(installed());
-  const findings = async (): Promise<Violation[]> =>
-    (await api().get<{ violations: Violation[] }>("/api/violations", { sessionId: SESSION_ID, since: "0", limit: "200" })).violations;
+  const findings = async (): Promise<RecordedFinding[]> =>
+    (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { sessionId: SESSION_ID, since: "0", limit: "200" })).violations;
 
   /**
    * The session's next write: a new file that breaks both rules. Answers whether it steered, what it said, and the

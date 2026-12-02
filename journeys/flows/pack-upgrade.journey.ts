@@ -22,6 +22,7 @@ import { addPack } from "../support/pack-add.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
+import type { EffectiveRule } from "../support/state-checks.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
 
@@ -66,12 +67,6 @@ async function pickPack(candidate: CandidateSet): Promise<{ id: string; npmName:
     if (earlier !== undefined) return { id: npmName.slice(PACK_PREFIX.length), npmName, earlier, latest };
   }
   throw new Error(`no pack of the candidate set has an earlier release that core ${candidate.core} takes, so there is no pack to upgrade: ${Object.entries(candidate.packs).map(([name, version]) => `${name}@${version}`).join(", ")}`);
-}
-
-interface EffectiveRule {
-  rule: { id: string };
-  source: { kind: string; id: string };
-  on: boolean;
 }
 
 describe("a published pack, added at an earlier version, updated and removed", () => {

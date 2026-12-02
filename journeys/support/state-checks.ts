@@ -37,6 +37,8 @@ export interface EffectiveRule {
   inactive?: { code: string; reason: string };
   copiedFromRuleId?: string | null;
   updatedAt?: number | null;
+  /** On a candidate that predates the approval guard's removal: whether the rule's approval was given. */
+  approval?: { approved: boolean };
 }
 
 /** The installed copy of a pack's `pack.json`, under the Rerail home's packs, with the version installed. */

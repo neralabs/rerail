@@ -13,7 +13,7 @@ import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
+import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -158,7 +158,7 @@ describe("rule creation on the candidate", () => {
       const { rules } = await api.get<{ rules: Array<{ rule: { id: string }; on: boolean; mode: string }> }>("/api/repository/rules", { repository: repositoryKey, checkout });
       const listed = rules.find((each) => each.rule.id === id);
       expect(listed, `${id} in /api/repository/rules`).toMatchObject({ on: true });
-      if (predates) console.warn(`${id}: steering skipped: ${APPROVAL_GUARD_SKIP_REASON}`);
+      if (predates) await skippedPart(context, `${id} steers at once`, APPROVAL_GUARD_SKIP_REASON);
       else expect(listed, id).toMatchObject({ mode: "steer" });
       expect((await api.get<{ rules: Array<{ rule?: { id: string }; id?: string }> }>("/api/library-rules")).rules.map((each) => each.rule?.id ?? each.id), "the library").toContain(id);
 
@@ -187,7 +187,7 @@ describe("rule creation on the candidate", () => {
         await dashboard.close();
       }
 
-      await assertNothingAsksForApproval(rerail, sessionId);
+      await assertNothingAsksForApproval(rerail, sessionId, context);
     } finally {
       await session.stop();
     }

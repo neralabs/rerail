@@ -35,13 +35,6 @@ const HOSTS: Host[] = ["claude-code", "cursor"];
 const RULE: CreatedRule = { id: "local:journey-shell-call", marker: "shellCall", mode: "steer" };
 const BREAKS = `${RULE.marker}();\n`;
 
-interface Violation {
-  ruleId: string;
-  path: string | null;
-  sessionId: string | null;
-  logged: boolean;
-}
-
 /** Whose a finding is, and whether it was only logged. */
 const owner = (finding: { sessionId: string | null; logged: boolean }): { sessionId: string | null; logged: boolean } => ({ sessionId: finding.sessionId, logged: finding.logged });
 
@@ -56,8 +49,8 @@ describe("files a coding agent writes with a shell command", () => {
   /** The worktree of the repository beside the checkout. */
   const other = (): string => realpathSync(join(installed().root, "other"));
   const api = () => daemonClient(installed());
-  const violations = async (query: Record<string, string>): Promise<Violation[]> =>
-    (await api().get<{ violations: Violation[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
+  const violations = async (query: Record<string, string>): Promise<RecordedFinding[]> =>
+    (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
   const inSession = async (host: Host, sessionId: string, run: (session: ScriptedSession) => Promise<void>): Promise<void> => {
     const session = scriptedSession(installed(), host, sessionId);
     await session.start();

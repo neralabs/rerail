@@ -18,7 +18,7 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
-import { auditSettled } from "../support/audit.js";
+import { auditSettled, type RecordedFinding } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { approveWhereAsked, draftOf, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -27,6 +27,7 @@ import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, type ScriptedSession } from "../support/scripted-agent.js";
 import { gitAsPerson, useGitIdentity } from "../support/situations.js";
+import type { EffectiveRule } from "../support/state-checks.js";
 
 /** npx downloads core and its engine package. */
 const SETUP_TIMEOUT_MS = 1_200_000;
@@ -39,20 +40,6 @@ const RULE_FILE = ".rerail/rules/teammate-call.json";
 const COMMITTED = "src/teammate.ts";
 const SESSION_ID = "teammate-clone";
 
-interface Violation {
-  path: string | null;
-  sessionId: string | null;
-  logged: boolean;
-}
-
-interface EffectiveRule {
-  rule: { id: string };
-  source: { kind: string; id: string };
-  on: boolean;
-  mode: string;
-  approval?: { approved: boolean };
-}
-
 describe("a teammate's clone of a repository with a committed rule", () => {
   let teammate: Sandbox | undefined;
   let person: Sandbox | undefined;
@@ -64,8 +51,8 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     return person;
   };
   const api = () => daemonClient(clone());
-  const violations = async (query: Record<string, string> = {}): Promise<Violation[]> =>
-    (await api().get<{ violations: Violation[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
+  const violations = async (query: Record<string, string> = {}): Promise<RecordedFinding[]> =>
+    (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
   /** The committed rule, as the daemon lists it for the clone's checkout. */
   const committedRule = async (): Promise<EffectiveRule | undefined> => {
     const { repositories } = await api().get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
@@ -111,18 +98,19 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     if (teammate !== undefined) await teammate.close({ keepFiles: failed });
   }, 120_000);
 
-  it("runs the committed rule in the clone in Steer, as its document sets, with no approval asked", async () => {
+  it("runs the committed rule in the clone, from the worktree, on", async () => {
     const listed = await committedRule();
     expect(listed, `${RULE.id} in the clone`).toBeDefined();
     expect({ source: listed!.source.kind === "pack" ? listed!.source.id : listed!.source.kind, on: listed!.on }, "where the rule comes from, and whether it is on").toEqual({ source: "worktree", on: true });
-    if (await candidatePredatesApprovalRemoval(clone())) {
-      console.warn(`teammate-clone: the rule runs in Steer with no approval: skipped: ${APPROVAL_GUARD_SKIP_REASON}`);
-      return;
-    }
-    expect({ mode: listed!.mode, approval: listed!.approval?.approved ?? true }, "the rule's mode, and whether it waits for an approval").toEqual({ mode: RULE.mode, approval: true });
   }, STEP_TIMEOUT_MS);
 
-  it("steers a session in the clone for its own edit that breaks the committed rule, never for the committed file", async () => {
+  it("runs the committed rule in Steer, as its document sets, with no approval asked", async (context) => {
+    if (await candidatePredatesApprovalRemoval(clone())) context.skip(APPROVAL_GUARD_SKIP_REASON);
+    const listed = await committedRule();
+    expect({ mode: listed?.mode, approval: listed?.approval?.approved ?? true }, "the rule's mode, and whether it waits for an approval").toEqual({ mode: RULE.mode, approval: true });
+  }, STEP_TIMEOUT_MS);
+
+  it("steers a session in the clone for its own edit that breaks the committed rule, never for the committed file", async (context) => {
     // The step a person on a candidate with the approval guard takes before the rule steers.
     await approveWhereAsked(clone(), RULE);
     session = scriptedSession(clone(), "claude-code", SESSION_ID);
@@ -140,6 +128,6 @@ describe("a teammate's clone of a repository with a committed rule", () => {
     expect(own.map((each) => ({ file: each.path?.replace(/^.*[\\/]/u, "") ?? null, logged: each.logged })), "the session's findings of the rule").toEqual([{ file: "own.ts", logged: false }]);
     expect(`${plain.output}\n${broken.output}\n${next?.output ?? ""}`, `the session's steers name ${COMMITTED}`).not.toContain("teammate.ts");
     expect((await violations()).filter((each) => !each.logged && each.path?.endsWith("teammate.ts") === true), `findings of ${COMMITTED} that steered anyone`).toEqual([]);
-    await assertNothingAsksForApproval(clone(), SESSION_ID);
+    await assertNothingAsksForApproval(clone(), SESSION_ID, context);
   }, STEP_TIMEOUT_MS);
 });

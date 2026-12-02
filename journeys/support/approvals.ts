@@ -14,6 +14,19 @@ import { lastSteerPath } from "./scripted-agent.js";
 
 export const APPROVAL_GUARD_SKIP_REASON = "the candidate predates the approval guard's removal";
 
+/** What a skipped part of a test needs of its context: vitest's `annotate`. */
+export interface TestNotes {
+  annotate(message: string, type?: string): Promise<unknown>;
+}
+
+/**
+ * Notes on the running test that `what`, a part of it, was skipped for `reason`, where the rest of the test ran and
+ * counts. A test skipped whole calls `context.skip(reason)` instead; neither is a `console.warn` beside a pass.
+ */
+export async function skippedPart(context: TestNotes, what: string, reason: string): Promise<void> {
+  await context.annotate(`${what}: skipped: ${reason}`, "skipped");
+}
+
 /** Whether core `version` is older than the first release without the approval guard; a prerelease of that release is not. */
 export function predatesApprovalRemoval(version: string): boolean {
   return predatesRelease(version, FIRST_CORE_WITHOUT_APPROVAL_GUARD);
@@ -120,13 +133,13 @@ export async function approvalAsked(sandbox: Sandbox, sessionId?: string): Promi
 
 /**
  * Asserts nothing asks for an approval: the API, the CLI, the last steer and the dashboard (`approvalAsked`). A
- * candidate that predates the guard's removal still asks, so it is skipped for it, with the reason, and the answer
- * says which happened. The skip is decided by the candidate's version alone: a release that brings the guard back
+ * candidate that predates the guard's removal still asks, so it is skipped for it, noted on the test with the reason
+ * ({@link skippedPart}), and the answer says which happened. The skip is decided by the candidate's version alone: a release that brings the guard back
  * fails here instead of skipping.
  */
-export async function assertNothingAsksForApproval(sandbox: Sandbox, sessionId: string): Promise<"checked" | "skipped"> {
+export async function assertNothingAsksForApproval(sandbox: Sandbox, sessionId: string, context: TestNotes): Promise<"checked" | "skipped"> {
   if (await candidatePredatesApprovalRemoval(sandbox)) {
-    console.warn(`nothing asks for approval: skipped: ${APPROVAL_GUARD_SKIP_REASON}`);
+    await skippedPart(context, "nothing asks for approval", APPROVAL_GUARD_SKIP_REASON);
     return "skipped";
   }
   expect(await approvalAsked(sandbox, sessionId), `where an approval is asked for (session ${sessionId})`).toEqual({ api: false, cli: false, steer: false, dashboard: false });

@@ -27,6 +27,7 @@ import { sampleRules, shippedExamples, type ExampleFile, type ShippedExample } f
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, type Host } from "../support/scripted-agent.js";
+import type { EffectiveRule } from "../support/state-checks.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
@@ -55,16 +56,6 @@ interface HostRun {
 const HOST_RUNS: HostRun[] = FULL_PLAN
   ? [{ host: "claude-code", kind: "all" }, { host: "codex", kind: "sample" }, { host: "cursor", kind: "sample" }]
   : [{ host: "claude-code", kind: "sample" }];
-
-interface EffectiveRule {
-  rule: { id: string };
-  source: { kind: string; id: string };
-  on: boolean;
-  mode: string;
-  configError: string | null;
-  inactive?: { code: string; reason: string };
-  approval?: { approved: boolean };
-}
 
 interface ViolationRecord {
   ruleId: string;
@@ -158,7 +149,7 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
     await sandbox.close({ keepFiles: failed });
   }, 120_000);
 
-  it("loads every rule of the installed pack, running, with nothing awaiting approval", async () => {
+  it("loads every rule of the installed pack, running", async () => {
     const { rules, unavailable } = await repositoryRules();
     const listed = new Map(rules.filter((rule) => rule.source.kind === "pack" && rule.source.id === id).map((rule) => [rule.rule.id, rule]));
     expect([...listed.keys()].sort(), `${id}'s rules in /api/repository/rules`).toEqual(packRules.map((rule) => rule.id).sort());
@@ -177,11 +168,12 @@ describe.each(PACKS)("pack $id", ({ id, npmName, version }) => {
     expect(list.status, list.stderr).toBe(0);
     expect(list.stdout).toContain(`  ${id}@${version}  `);
 
-    // Nothing awaits approval: no pack, no rule, and the count a session's HUD shows is known and exactly 0.
-    if (await candidatePredatesApprovalRemoval(installed())) {
-      console.warn(`pack ${id}: approval assertions skipped: ${APPROVAL_GUARD_SKIP_REASON}`);
-      return;
-    }
+  });
+
+  it("has nothing awaiting approval: no pack, no rule, and a session's count of them exactly 0", async (context) => {
+    if (await candidatePredatesApprovalRemoval(installed())) context.skip(APPROVAL_GUARD_SKIP_REASON);
+    const { rules } = await repositoryRules();
+    const { packs } = await daemonClient(installed()).get<{ packs: Array<{ id: string; approval?: { approved: boolean } }> }>("/api/rule-packs");
     expect(packs.filter((pack) => pack.approval !== undefined && !pack.approval.approved).map((pack) => pack.id)).toEqual([]);
     expect(rules.filter((rule) => rule.on && rule.approval !== undefined && !rule.approval.approved).map((rule) => rule.rule.id)).toEqual([]);
     const session = scriptedSession(installed(), "claude-code", `pack-${id}-load`);

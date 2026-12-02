@@ -17,7 +17,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { auditSettled } from "../support/audit.js";
+import { auditSettled, type RecordedFinding } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -51,12 +51,6 @@ const MOVED_OTHER = `${CALL};\nexport const v = 1;\nexport const w = ${CALL};\n`
 const MOVED_MAIN = `${CALL};\nexport const v = 1;\nexport const u = ${CALL};\n`;
 const MOVED_STASHED = `${MOVED_MAIN}export const s = ${CALL};\n`;
 
-interface Violation {
-  id: string;
-  path: string | null;
-  logged: boolean;
-}
-
 describe("old violations in a repository", () => {
   let sandbox: Sandbox | undefined;
   let writer: ScriptedSession | undefined;
@@ -70,9 +64,9 @@ describe("old violations in a repository", () => {
     return sandbox;
   };
   const api = () => daemonClient(installed());
-  const own = async (sessionId: string): Promise<Violation[]> =>
-    (await api().get<{ violations: Violation[] }>("/api/violations", { sessionId, ruleId: RULE.id, since: "0", limit: "200" })).violations;
-  const ownIn = async (sessionId: string, file: string): Promise<Violation[]> => (await own(sessionId)).filter((each) => each.path?.endsWith(file) === true);
+  const own = async (sessionId: string): Promise<RecordedFinding[]> =>
+    (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { sessionId, ruleId: RULE.id, since: "0", limit: "200" })).violations;
+  const ownIn = async (sessionId: string, file: string): Promise<RecordedFinding[]> => (await own(sessionId)).filter((each) => each.path?.endsWith(file) === true);
   const session = (which: ScriptedSession | undefined): ScriptedSession => {
     if (which === undefined) throw new Error("the session was not started");
     return which;

@@ -17,6 +17,7 @@ export async function auditSettled(api: DaemonClient, sessionId: string): Promis
 
 /** A finding as `GET /api/violations` lists it: whose it is, and whether it was logged rather than steered. */
 export interface RecordedFinding {
+  id: string;
   ruleId: string;
   path: string | null;
   sessionId: string | null;

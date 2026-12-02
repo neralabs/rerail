@@ -16,7 +16,7 @@
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { auditSettled, awaitFindings } from "../support/audit.js";
+import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -37,13 +37,6 @@ const FIRST = "two-sessions-first";
 const SECOND = "two-sessions-second";
 /** How long the second session's shell call runs while the first session writes with its edit tool (#1028). */
 const LONG_CALL_SECONDS = 4;
-
-interface Violation {
-  id: string;
-  path: string | null;
-  sessionId: string | null;
-  logged: boolean;
-}
 
 /** Whose a finding is, and whether it was only logged. */
 const owner = (finding: { sessionId: string | null; logged: boolean }): { sessionId: string | null; logged: boolean } => ({ sessionId: finding.sessionId, logged: finding.logged });
@@ -66,9 +59,9 @@ describe("two sessions open in one checkout", () => {
   /** The worktree of the repository beside the checkout. */
   const other = (): string => realpathSync(join(installed().root, "other"));
   const api = () => daemonClient(installed());
-  const own = async (sessionId: string): Promise<Violation[]> =>
-    (await api().get<{ violations: Violation[] }>("/api/violations", { sessionId, ruleId: RULE.id, since: "0", limit: "200" })).violations;
-  const ownIn = async (sessionId: string, file: string): Promise<Violation[]> => (await own(sessionId)).filter((each) => each.path?.endsWith(file) === true);
+  const own = async (sessionId: string): Promise<RecordedFinding[]> =>
+    (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { sessionId, ruleId: RULE.id, since: "0", limit: "200" })).violations;
+  const ownIn = async (sessionId: string, file: string): Promise<RecordedFinding[]> => (await own(sessionId)).filter((each) => each.path?.endsWith(file) === true);
 
   /**
    * `sessionId` writes a new file that breaks the rule and is steered for it, and its audit is waited for: what is read
@@ -153,7 +146,7 @@ describe("two sessions open in one checkout", () => {
     const next = await session(FIRST).shell("git status --short", { cwd: other() });
     await auditSettled(api(), FIRST);
 
-    const { violations } = await api().get<{ violations: Violation[] }>("/api/violations", { ruleId: RULE.id, since: String(since), limit: "200" });
+    const { violations } = await api().get<{ violations: RecordedFinding[] }>("/api/violations", { ruleId: RULE.id, since: String(since), limit: "200" });
     expect(violations.filter((each) => each.path?.endsWith("elsewhere.ts") === true).map(owner), "the findings of src/elsewhere.ts, for any session or the repository").toEqual([{ sessionId: FIRST, logged: false }]);
     expect(writtenThere.steered || next.steered, `${RULE.id} steers the first session for its write in the other worktree:\n${writtenThere.output}\n${next.output}`).toBe(true);
   }, STEP_TIMEOUT_MS);

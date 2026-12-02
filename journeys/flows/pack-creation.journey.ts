@@ -15,7 +15,7 @@ import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
+import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -25,6 +25,7 @@ import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession } from "../support/scripted-agent.js";
+import type { EffectiveRule } from "../support/state-checks.js";
 
 /** npx downloads core and its engine package. */
 const SETUP_TIMEOUT_MS = 1_200_000;
@@ -103,14 +104,6 @@ function writePackFolder(folder: string): void {
   for (const rule of RULES) write(`rules/${rule.id}.json`, ruleDocument(rule));
 }
 
-interface EffectiveRule {
-  rule: { id: string };
-  source: { kind: string; id: string };
-  on: boolean;
-  inactive?: { code: string; reason: string };
-  configError: string | null;
-}
-
 /** Where `packs add` is run, and the argument that names the pack's folder from there. */
 interface Where {
   name: string;
@@ -165,7 +158,7 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
     await sandbox.close({ keepFiles: failed });
   }, 120_000);
 
-  it("is added and on, steers a session on each rule's example, is shown on the dashboard, and nothing asks for an approval", async () => {
+  it("is added and on, steers a session on each rule's example, is shown on the dashboard, and nothing asks for an approval", async (context) => {
     const rerail = installed();
     const api = daemonClient(rerail);
 
@@ -200,7 +193,7 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
 
     // Each rule steers a session that breaks it, and the fix is not steered.
     const sessionId = "pack-creation";
-    if (predates) console.warn(`${PACK_ID}: steering skipped: ${APPROVAL_GUARD_SKIP_REASON}`);
+    if (predates) await skippedPart(context, `${PACK_ID} steers`, APPROVAL_GUARD_SKIP_REASON);
     const session = scriptedSession(rerail, "claude-code", sessionId);
     await session.start();
     try {
@@ -239,7 +232,7 @@ describe.each(WHERE)("a pack made in the repository, added from $name", ({ cwd, 
         }
       }
 
-      await assertNothingAsksForApproval(rerail, sessionId);
+      await assertNothingAsksForApproval(rerail, sessionId, context);
     } finally {
       await session.stop();
     }

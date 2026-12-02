@@ -16,7 +16,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { auditSettled, awaitFindings } from "../support/audit.js";
+import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -41,14 +41,6 @@ const WORKTREES = join(".claude", "worktrees");
 /** The file the person committed before any session, which already breaks the rule. */
 const COMMITTED = "src/committed.ts";
 
-interface Violation {
-  ruleId: string;
-  path: string | null;
-  sessionId: string | null;
-  auditId: string;
-  logged: boolean;
-}
-
 describe("a session in a worktree", () => {
   let sandbox: Sandbox | undefined;
   let repositoryKey = "";
@@ -60,10 +52,10 @@ describe("a session in a worktree", () => {
   };
   const linked = (): string => realpathSync(join(installed().repo, WORKTREES, "linked"));
   const api = () => daemonClient(installed());
-  const violationsOf = async (query: Record<string, string>): Promise<Violation[]> =>
-    (await api().get<{ violations: Violation[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
+  const violationsOf = async (query: Record<string, string>): Promise<RecordedFinding[]> =>
+    (await api().get<{ violations: RecordedFinding[] }>("/api/violations", { ruleId: RULE.id, since: "0", limit: "200", ...query })).violations;
   /** The folder the audit that found `violation` checked. */
-  const auditedFolder = async (violation: Violation): Promise<string> => {
+  const auditedFolder = async (violation: RecordedFinding): Promise<string> => {
     const { audits } = await api().get<{ audits: Array<{ workspaceRoot: string }> }>("/api/audits", { auditId: violation.auditId });
     expect(audits, `the audit ${violation.auditId}`).toHaveLength(1);
     return realpathSync(audits[0]!.workspaceRoot);

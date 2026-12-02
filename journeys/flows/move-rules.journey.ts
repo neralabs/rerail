@@ -20,6 +20,7 @@ import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession } from "../support/scripted-agent.js";
+import type { EffectiveRule } from "../support/state-checks.js";
 
 /** npx downloads core and its engine package; set-up then installs the packs. */
 const SETUP_TIMEOUT_MS = 1_200_000;
@@ -28,13 +29,6 @@ const LOGS: CreatedRule = { id: "local:journey-moved-logs", marker: "movedLoggin
 const STEERS: CreatedRule = { id: "local:journey-moved-steers", marker: "movedSteering", mode: "steer" };
 /** The repository's remote on both machines: a repository is the same one by its remote. */
 const REMOTE = "https://github.com/example-org/journey-moved-rules.git";
-
-interface EffectiveRule {
-  rule: { id: string };
-  source: { kind: string; id: string };
-  on: boolean;
-  mode: string;
-}
 
 /** What a person sees of each rule in the repository: whether it is on, and its mode, by rule id. */
 type Settings = Record<string, { on: boolean; mode: string }>;

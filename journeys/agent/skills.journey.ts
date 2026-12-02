@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
-import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
+import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { candidateSlashCommands, notShippedReason } from "../support/inventories.js";
 import type { CandidateSet } from "../support/candidate-set.js";
 import { AGENT_TIER, checkPluginPins, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
@@ -269,7 +269,7 @@ const SLASH_CHECKS: Array<{ names: string[]; check: (run: SlashRun) => Promise<v
 ];
 
 describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands against the candidate", () => {
-  it("A1: the install skill sets Rerail up in the repository, in the state F1 finds", async () => {
+  it("A1: the install skill sets Rerail up in the repository, in the state F1 finds", async (context) => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
     // The plugin of the candidate's own release, which installs the version it pins: the candidate's.
@@ -301,7 +301,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
         expect((await expectRecommendedPacksInstalled(sandbox, candidate)).size, "the packs recommended").toBeGreaterThan(0);
         await expectStartedWithPackRules(sandbox, "");
         await expectOverviewShowsPacks(sandbox);
-        if (await candidatePredatesApprovalRemoval(sandbox)) console.warn(`A1, nothing asks for approval: skipped: ${APPROVAL_GUARD_SKIP_REASON}`);
+        if (await candidatePredatesApprovalRemoval(sandbox)) await skippedPart(context, "nothing asks for approval", APPROVAL_GUARD_SKIP_REASON);
         else expect(await approvalAsked(sandbox), "where an approval is asked for").toEqual({ api: false, cli: false, steer: false, dashboard: false });
       }));
     } finally {
@@ -309,7 +309,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
     }
   }, journeyTimeout(1 + MOST_SETUP_REPLIES, true));
 
-  it("A2: /rerail-create adds a rule that steers a new session, and narrows where it applies", async () => {
+  it("A2: /rerail-create adds a rule that steers a new session, and narrows where it applies", async (context) => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
     await withRetry(2, (attempt) => inFreshSandbox(`agent-create-${attempt}`, "react-ts", async (sandbox, candidate) => {
@@ -332,7 +332,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       const rule = (await repositoryRules(sandbox)).rules.find((each) => each.rule.id === ruleId);
       expect(rule, `${ruleId} in the repository's rules`).toMatchObject({ on: true, mode: "steer", configError: null });
       expect(rule!.inactive, `${ruleId} runs`).toBeUndefined();
-      await assertNothingAsksForApproval(sandbox, createSession);
+      await assertNothingAsksForApproval(sandbox, createSession, context);
 
       // A new session breaks it in src/, which the repository-wide rule checks: it is steered, and src/index.ts has no console.log when it ends.
       const breakSession = crypto.randomUUID();

@@ -37,6 +37,7 @@ import { listenerPids } from "../support/port-listeners.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession } from "../support/scripted-agent.js";
+import type { EffectiveRule } from "../support/state-checks.js";
 
 const PACK_PREFIX = "@neralabs/rerail-pack-";
 
@@ -157,14 +158,6 @@ interface PackListed {
 }
 
 /** One rule of `/api/repository/rules`, as far as this journey reads it. */
-interface EffectiveRule {
-  rule: { id: string };
-  source: { kind: string; id: string };
-  on: boolean;
-  mode: string;
-  [field: string]: unknown;
-}
-
 /**
  * `value` without the `approval` fields, at any depth. A release that still has the approval guard lists them and one
  * without does not, so what an earlier release listed is compared without them.
@@ -282,7 +275,7 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
   }, 120_000);
 
   /** One test for the whole upgrade: each step builds on the one before, so none runs after another failed. */
-  it("updates to the candidate and keeps the person's rule, history and steering", async () => {
+  it("updates to the candidate and keeps the person's rule, history and steering", async (context) => {
     // The update, on the path the variant takes.
     if (variant.promote) installed().registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
     const updated = await installed().rerail(variant.args, { env: AUTOSTART_ALLOWED });
@@ -360,7 +353,7 @@ describe.each(STARTS)("upgrade from $name", (start) => describe.each(VARIANTS)("
     assertSteers(await snapshot("after-steer"));
     await session.stop();
     // From the first release without the approval guard, nothing asks for an approval after the upgrade either.
-    await assertNothingAsksForApproval(installed(), "upgrade-after");
+    await assertNothingAsksForApproval(installed(), "upgrade-after", context);
   }, UPDATE_TIMEOUT_MS);
 
   // TODO: knownBug(<issue>) once filed. 0.1.4's updater runs `npm install @neralabs/rerail@<candidate>` with optional

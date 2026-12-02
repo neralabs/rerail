@@ -11,7 +11,7 @@
 import { realpathSync } from "node:fs";
 import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { auditSettled } from "../support/audit.js";
+import { auditSettled, type RecordedFinding } from "../support/audit.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -21,6 +21,9 @@ import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, type ScriptedSession } from "../support/scripted-agent.js";
 
+/** A finding as `GET /api/violations` lists it. */
+type Violation = RecordedFinding & { declinedReasons: string[] };
+
 /** npx downloads core and its engine package. */
 const SETUP_TIMEOUT_MS = 1_200_000;
 /** How long a dashboard page has to draw what the daemon holds after it opens. */
@@ -29,12 +32,6 @@ const DRAW_TIMEOUT_MS = 30_000;
 const SESSION_ID = "feedback-declined";
 const RULE: CreatedRule = { id: "local:journey-declined-call", marker: "declinedCall", mode: "steer" };
 const REASON = "this call is part of a migration the rule does not know about yet";
-
-interface Violation {
-  ruleId: string;
-  logged: boolean;
-  declinedReasons: string[];
-}
 
 describe("declining a steer with a reason", () => {
   let sandbox: Sandbox | undefined;

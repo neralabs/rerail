@@ -12,7 +12,7 @@
  */
 import { basename } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { assertNothingAsksForApproval } from "../support/approvals.js";
+import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { setUpRerail, type SetupScreens } from "../support/install.js";
@@ -171,7 +171,8 @@ describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind rep
     await expectOverviewShowsPacks(installed());
   });
 
-  it("asks for no approval in the API, the CLI, the steer or the dashboard", async () => {
-    await assertNothingAsksForApproval(installed(), "fresh-install-claude-code");
+  it("asks for no approval in the API, the CLI, the steer or the dashboard", async (context) => {
+    if (await candidatePredatesApprovalRemoval(installed())) context.skip(APPROVAL_GUARD_SKIP_REASON);
+    await assertNothingAsksForApproval(installed(), "fresh-install-claude-code", context);
   });
 });
