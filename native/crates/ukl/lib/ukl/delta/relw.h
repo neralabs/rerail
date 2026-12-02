@@ -15,9 +15,6 @@ UKL_INLINE void span_set(Blk b, uint32_t f, uint32_t to, uint32_t n, uint32_t al
     I32(b, f) = n == 0u ? 0 : (int32_t)(((int64_t)to - base) / (int64_t)align);
     U32(b, f + 4u) = n;
 }
-// Where a span's items start, and how many.
-UKL_INLINE uint32_t span_at(CBlk b, uint32_t f, uint32_t align) { return (uint32_t)((int64_t)(f & ~(align - 1u)) + (int64_t)I32(b, f) * align); }
-UKL_INLINE uint32_t span_len(CBlk b, uint32_t f) { return U32(b, f + 4u); }
 
 // The first chunk's rows a relation of `n` rows takes (`layer::one_chunk`): their log.
 UKL_INLINE uint32_t one_chunk(uint32_t n) {

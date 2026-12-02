@@ -1,0 +1,70 @@
+# AD-005: the device writes and reads every index kind a layer holds
+
+Status: building (2026-12-01).
+
+## Why
+
+Item 3 of the joins design pass ("Incremental Joins: Design Pass", §4.6, agreed 2026-11-30): the join steps probe a
+layer by the pattern their bound columns make, so the device has to read every index a layer may hold, and a fold on
+the device has to write them. Today the two sides differ:
+
+| | The twin (`rerail_delta_twins::trace`, `State::matching`) | The device (`ukl/trace.uglykl`, `<ukl/delta/trace.h>`) |
+|---|---|---|
+| Writes | Hash, Order (fences, prints), Bloom, levels, the Packed, Ranged and Dict encodings with Perm | Hash only; another shape is refused (`src_written`) |
+| Reads | Bloom (`may_hold`), the canonical order's prefix, an Order's range, Perm's range, a Hash on the key's columns, a delta's key index | the canonical order's prefix, a Hash on one column, a delta's key index |
+
+A shape the device refuses runs on the CPU, and a stratum refused to the CPU is a gap, not a placement.
+
+## The decision
+
+The device's `consolidate` and `merge` write every index kind and encoding the twin writes, each byte for byte the
+twin's facts (`trace::facts_of`: an order's ids, fences and prints; a Bloom filter's words). The device's probe reads
+each one as `ProbeIter` does, in its order: a Bloom filter rules a layer out, then the canonical prefix, an Order's
+range (`order::find`: fences, then prints), Perm's range, a Hash on the key's columns, else the layer's rows. The
+probe takes a key of up to `MAX_COLS` columns.
+
+No new index form: the forms are the twin's, which the CPU's readers already read in place.
+
+A probe's key lies where it was given, in no private array: its columns 4 bits each in one word, its values in the
+runs row they come from (or its one value). Held as two private arrays of `MAX_COLS` (16) entries indexed by its
+loops, the M5's Metal back end (`AGXMetalG17X`) died compiling `replace_rows` and `anti_rows` (the compiler service's
+connection interrupted, in under a second, every time); of 8 entries, or masked to 8, it compiled. Decision 0540's M3
+miscompiled private arrays the same way.
+
+## Steps
+
+1. **Orders.** Each Order index's elements join the hashed indexes' sort, ranked by (index, the key's values, id);
+   placed, they are the order's ids; every `FENCE`th one's leading value is a fence, each one's key's print
+   (`order::print_vals`) its print; its directory entry is the twin's (`try_add_order`'s: `ORDER`, its rows, fences
+   and prints). The probe reads an Order's range by its fences and prints. Checked: `consolidate` and `merge` cases of
+   an Order shape against the twin; a probe of each kind against the brute-force set on the device.
+2. **Bloom filters.** A row an item, its key's bits set by an atomic or (the words' result is the twin's whatever the
+   order); the probe skips a layer whose filter rules the key out.
+3. **Levels.** The level column written and kept as the twin keeps it (0364: a key live at one level).
+4. **Encodings.** The device reads a Packed, Ranged or Dict layer's columns and Perm's range, then writes them.
+
+## Step 1: built, 2026-12-01
+
+- The device's `consolidate` and `merge` write `Order` indexes (`ukl/trace.uglykl`): `Keys` holds the hashed keys
+  (`nh`), then each order's; an order's elements join the index sort, ranked by its entry's key columns' values, then
+  id (`ix_less`); `ixopen` claims its ids, fences and prints and writes its entry (`INDEX_ORDER`), `ixplace` writes
+  each id, its print (`own_print`, `order::PRINT_SEED`, `PRINT_MUL`) and every `ORDER_FENCE`th lead. `src_written`
+  takes `Hash` and `Order` indexes; Bloom, levels and the encodings stay refused (steps 2 to 4).
+- The device's probe (`<ukl/delta/trace.h>`) takes a key of up to `MAX_COLS` columns and reads, as `ProbeIter`: a
+  delta's key index, the canonical order's whole-key prefix, an `Order` (`probe_order`: `order::find`'s fences, prints
+  and bisection), a `Hash` on exactly the key's columns (its hash over every value), the canonical order's partial
+  prefix, else the rows. `span_at` and `span_len` moved to `<ukl/delta/op.h>`.
+- `order::fence_span` of an order that keeps no fences was empty: it is the whole order.
+- `ukl-metal TARGET FILE` (rerail-ukl): a UKL text's Metal source, to compile one kernel's pipeline alone
+  (`tmp/metal-pipes.swift`, kept out of the tree, makes each kernel's pipeline and times it).
+
+## Tests
+
+- `delta_device::tests::every_ukl_version_checks_against_its_twin`, on the M5's Metal and the CPU device (cargo):
+  `consolidate_orders_case` and `merge_orders_case` (`orders_shape`: an order by column 1 with fences and prints, one
+  by columns 2 and 1 with prints alone, a hash on column 2; 400 to 700 rows, a key's rows crossing fences) write the
+  twin's facts; `semi_change_orders_case` probes `B` by a column only an `Order` serves.
+- `order::tests::an_orders_search_finds_a_scans_span`: with no fences, by fences alone, and printed.
+- `trace::tests::every_index_kind_answers_its_probes` and `ukl::tests::the_layout_header_is_the_twins` (Relax).
+
+## Open

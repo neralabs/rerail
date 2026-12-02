@@ -286,6 +286,11 @@ UKL_INLINE void delta_touch(CLIF_BLOCK_SPACE uint32_t* work, uint32_t n) {
 #define U64(b, at) (*(CLIF_BLOCK_SPACE uint64_t*)((b) + (at)))
 #define I64(b, at) (*(CLIF_BLOCK_SPACE int64_t*)((b) + (at)))
 
+// A span (`flat::RelSpan<T>`) at byte `f` of `b`: where its items start, in units of `align` from its field aligned
+// down, and how many.
+UKL_INLINE uint32_t span_at(CBlk b, uint32_t f, uint32_t align) { return (uint32_t)((int64_t)(f & ~(align - 1u)) + (int64_t)I32(b, f) * align); }
+UKL_INLINE uint32_t span_len(CBlk b, uint32_t f) { return U32(b, f + 4u); }
+
 // The body bytes slot `k`'s block holds as the launch ends, said by the operation that filled it, in its last phase
 // (AD-003 A4; the twins' `Ctx::seal`): what the block's freeze keeps, read back with the meter. 0: none said (a block
 // its operation sizes exactly, kept whole).

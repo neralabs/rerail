@@ -66,7 +66,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &CACHE_COMMIT, module: "cache", cases: &[cache_commit_case], shape: None },
     Ukl { sig: &ORDER, module: "cache", cases: &[order_case, order_large_case], shape: Some(&crate::cache::ORDER_UKL) },
     Ukl { sig: &DROP_PARTS, module: "drop", cases: &[drop_parts_case, drop_parts_large_case, drop_parts_deltas_case], shape: None },
-    Ukl { sig: &SEMI_CHANGE, module: "semi", cases: &[semi_change_case, semi_change_large_case, semi_change_deltas_case], shape: None },
+    Ukl { sig: &SEMI_CHANGE, module: "semi", cases: &[semi_change_case, semi_change_large_case, semi_change_deltas_case, semi_change_orders_case], shape: None },
     Ukl { sig: &CHANGE_ROWS, module: "semi", cases: &[change_rows_case, change_rows_large_case, change_rows_deltas_case], shape: None },
     Ukl { sig: &REPLACE_ROWS, module: "semi", cases: &[replace_rows_case, replace_rows_large_case], shape: None },
     Ukl { sig: &crate::semi::ANTI_ROWS, module: "semi", cases: &[replace_anti_case], shape: None },
@@ -75,8 +75,8 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
     Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
-    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case], shape: Some(&crate::trace::TRACE_UKL) },
-    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
 ];
@@ -482,6 +482,37 @@ fn semi_change_case(dir: &mut Directory) -> Case {
     Case { slots: vec![ah[2], bh[2], rows, parts, keys], params: semi_p(&ah, Some(&bh)) }
 }
 
+/// `A ⋉ B` where `B`'s probe column is served by an order alone (AD-005): `B` partitioned by its first column, an
+/// `Order` on its second (its runs crossing fences), probed by `A`'s first; each over three layers.
+fn semi_change_orders_case(dir: &mut Directory) -> Case {
+    use rerail_blocks::layer::IndexSpec;
+    let cpu = Runner::new().expect("the CPU's runner");
+    let mut a = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64], vec![0, 1], Some(0))).expect("a trace").with_roll_up(RollUp::Never);
+    let mut bs = Shape::run(vec![ColType::I32, ColType::I32], vec![0, 1], Some(0));
+    bs.indexes = vec![IndexSpec::Order { key: vec![1], fences: true, prints: true }];
+    let mut b = Trace::new(&bs).expect("a trace").with_roll_up(RollUp::Never);
+    let al: [Vec<(Vec<i64>, i32)>; 3] = [
+        (0..120).map(|d| (vec![d, d * 10], 1)).collect(),
+        (0..20).map(|d| (vec![d * 5, d * 50], -1)).chain((120..150).map(|d| (vec![d, d * 10], 1))).collect(),
+        (121..126).map(|d| (vec![d, d * 10], -1)).chain((31..35).map(|d| (vec![d, d * 10 + 1], 1))).collect(),
+    ];
+    // B's keys: each of 0..150 held by three partitions (450 rows, a key's three ids next to each other in the order),
+    // then some taken from one partition and others added.
+    let bl: [Vec<(Vec<i64>, i32)>; 3] = [
+        (0..450).map(|i| (vec![i / 150, i % 150], 1)).collect(),
+        (0..40).map(|k| (vec![0, k], -1)).chain((150..200).map(|k| (vec![k % 3, k], 1))).collect(),
+        (60..90).map(|k| (vec![1, k], -1)).chain((200..210).map(|k| (vec![1, k], 1))).collect(),
+    ];
+    let (mut ah, mut bh) = (vec![], vec![]);
+    for (x, y) in al.iter().zip(&bl) {
+        ah.push(push_layer(&cpu, dir, &mut a, x).expect("a layer"));
+        bh.push(push_layer(&cpu, dir, &mut b, y).expect("a layer"));
+    }
+    let asks = Trace::new(&crate::contract::asks_shape()).expect("a trace");
+    let (rows, parts, keys) = (a.open(dir, 512), Parts::open(dir, 256).expect("a parts block"), asks.open(dir, 256));
+    Case { slots: vec![ah[2], bh[2], rows, parts, keys], params: semi_p(&ah, Some(&bh)) }
+}
+
 /// `A`'s change alone between its first and last states.
 fn change_rows_case(dir: &mut Directory) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
@@ -772,6 +803,41 @@ fn consolidate_wide_case(dir: &mut Directory) -> Case {
     consolidate_launch(dir, &t, &pairs)
 }
 
+/// A shape of two orders beside a hashed index (AD-005): one by its second column with fences and prints (its keys'
+/// rows crossing fences), one by its third and second with prints alone; its rows (`order_row`) over two layers.
+fn orders_shape() -> Shape {
+    use rerail_blocks::layer::IndexSpec;
+    let mut s = Shape::run(vec![ColType::I32, ColType::I64, ColType::I32], vec![0, 1, 2], Some(0));
+    s.indexes = vec![IndexSpec::Order { key: vec![1], fences: true, prints: true }, IndexSpec::Order { key: vec![2, 1], fences: false, prints: true }, IndexSpec::Hash(vec![2])];
+    s
+}
+
+/// Row `i` of `orders_shape`: five partitions, a value three rows share, one of eleven.
+fn order_row(i: i64) -> Vec<i64> {
+    vec![i % 5, i / 3, i % 11]
+}
+
+/// `orders_shape`'s layers: 400 rows, then 50 of them killed and 100 added.
+fn order_layers() -> [Vec<(Vec<i64>, i32)>; 2] {
+    let first = (0..400).map(|i| (order_row(i), 1)).collect();
+    let second = (0..50).map(|i| (order_row(i * 7), -1)).chain((400..500).map(|i| (order_row(i), 1))).collect();
+    [first, second]
+}
+
+/// A layer of `orders_shape` over two: its orders written as the twin's, their ids, fences and prints.
+fn consolidate_orders_case(dir: &mut Directory) -> Case {
+    let t = trace_of(dir, orders_shape(), &order_layers());
+    let pairs: Vec<(Vec<i64>, i32)> = (0..30).map(|i| (order_row(i * 7 + 3), -1)).chain((500..700).map(|i| (order_row(i), 1))).collect();
+    consolidate_launch(dir, &t, &pairs)
+}
+
+/// `orders_shape`'s second layer and a third merged over its first.
+fn merge_orders_case(dir: &mut Directory) -> Case {
+    let [first, second] = order_layers();
+    let third: Vec<(Vec<i64>, i32)> = (400..430).map(|i| (order_row(i), -1)).chain((600..650).map(|i| (order_row(i), 1))).collect();
+    merge_launch_shaped(dir, orders_shape(), &[first, second, third], 0)
+}
+
 /// The newest two layers of three merged over the first: rows added and killed among them cancel, a row killed below
 /// stays killed.
 fn merge_case(dir: &mut Directory) -> Case {
@@ -816,8 +882,13 @@ fn merge_launch(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>]) -> Case {
 
 /// `merge_launch`, its newest `deltas` members deltas (AD-004): a fold of them, and of the layers above the first.
 fn merge_launch_of(dir: &mut Directory, layers: &[Vec<(Vec<i64>, i32)>], deltas: usize) -> Case {
+    merge_launch_shaped(dir, two_cols(), layers, deltas)
+}
+
+/// `merge_launch_of` a trace of `shape`.
+fn merge_launch_shaped(dir: &mut Directory, shape: Shape, layers: &[Vec<(Vec<i64>, i32)>], deltas: usize) -> Case {
     let cpu = Runner::new().expect("the CPU's runner");
-    let mut t = Trace::new(&two_cols()).expect("a trace").with_roll_up(RollUp::Never);
+    let mut t = Trace::new(&shape).expect("a trace").with_roll_up(RollUp::Never);
     let first = push_layer(&cpu, dir, &mut t, &layers[0]).expect("a layer");
     let mut head = first;
     for (k, pairs) in layers[1..3].iter().enumerate() {
@@ -1019,6 +1090,13 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("INDEX_OFFS_AT", offset_of!(Index, offs)),
         ("INDEX_ROWS_AT", offset_of!(Index, rows)),
         ("INDEX_MARKS_AT", offset_of!(Index, marks)),
+        ("INDEX_FENCES_AT", offset_of!(Index, fences)),
+        ("INDEX_PRINTS_AT", offset_of!(Index, prints)),
+        // A sorted order's entry (`Relation::try_add_order`), its fences' spacing and its prints' hash.
+        ("INDEX_ORDER", rerail_blocks::relation::ORDER as usize),
+        ("ORDER_FENCE", rerail_blocks::order::FENCE),
+        ("ORDER_PRINT_SEED", rerail_blocks::order::PRINT_SEED as usize),
+        ("ORDER_PRINT_MUL", rerail_blocks::order::PRINT_MUL as usize),
         ("INDEX_MARK_SAME", rerail_blocks::relation::MARK_SAME as usize),
         ("INDEX_MARK_REACH", MARK_REACH),
         ("KEY_SEED", rerail_blocks::SEED as usize),
@@ -1048,6 +1126,9 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("SHAPE_INDEXES_AT", offset_of!(ShapeW, indexes)),
         ("SHAPE_INDEX_BYTES", size_of::<rerail_blocks::layer::IndexW>()),
         ("IX_HASH", rerail_blocks::layer::IX_HASH as usize),
+        ("IX_ORDER", rerail_blocks::layer::IX_ORDER as usize),
+        ("IX_FENCES", rerail_blocks::layer::IX_FENCES as usize),
+        ("IX_PRINTS", rerail_blocks::layer::IX_PRINTS as usize),
         ("RUNS_SHAPE_AT", BODY_AT + offset_of!(RunsHead, shape)),
         // `rerail_delta_twins::trace`'s control, and a column's sketch (`rerail_delta_core::sketch`'s kept form).
         ("TRACE_CONTROL_BYTES", rerail_delta_twins::trace::CONTROL_BYTES),
