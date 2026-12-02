@@ -1,1 +1,0 @@
-A list of installed rule packs that no longer parses is now named with a fixed reason, `it is no JSON`, in `daemon.log`, `rerail packs list`, `GET /api/rule-packs` and `rerail support-bundle`'s file, instead of the parser's message, which copied the characters around the damage there, such as the folder a pack came from.

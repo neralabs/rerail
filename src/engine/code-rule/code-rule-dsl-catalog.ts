@@ -10,6 +10,7 @@ import { and, desc, eq, inArray, or } from "drizzle-orm";
 import { loadRuleCatalog } from "../catalog/rule-catalog.js";
 import { conversationRulesEnabled } from "../experimental-features.js";
 import { worktreeRuleCatalog } from "../catalog/worktree-pack.js";
+import { sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
 import { physicalPath } from "../catalog/checkout-control.js";
 import { CheckoutOwners, type CheckoutOwner } from "../catalog/checkout-owner.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
@@ -790,6 +791,7 @@ export class CheckoutCatalogs {
   readonly databasePath: string;
   readonly database: RerailDatabase;
   readonly #ruleCatalog: RuleCatalog | undefined;
+  readonly #listedPacks: boolean;
   readonly #capabilities: CodeRuleCapabilities;
   readonly #entries = new Map<string, CheckoutEntry>();
   readonly #recordedCheckoutsVersion: () => string;
@@ -799,12 +801,14 @@ export class CheckoutCatalogs {
 
   /**
    * `options.ruleCatalog` fixes the installed packs; without it each read follows them (`loadRuleCatalog`). Either way a
-   * checkout's own rules are added to its catalog.
+   * checkout's own rules are added to its catalog, and, unless `options.listedPacks` is false, the packs its
+   * `.rerail/packs.json` keeps in the repository (`sessionRuleCatalog`): a scan chooses its packs itself.
    */
-  constructor(databasePath: string = defaultRerailDatabasePath(), options: { capabilities?: CodeRuleCapabilities; ruleCatalog?: RuleCatalog } = {}) {
+  constructor(databasePath: string = defaultRerailDatabasePath(), options: { capabilities?: CodeRuleCapabilities; ruleCatalog?: RuleCatalog; listedPacks?: boolean } = {}) {
     this.databasePath = resolve(databasePath);
     this.database = openRerailDatabase(this.databasePath);
     this.#ruleCatalog = options.ruleCatalog;
+    this.#listedPacks = options.listedPacks ?? true;
     this.#capabilities = options.capabilities ?? loadCodeRuleCapabilities();
     this.#recordedCheckoutsVersion = recordedCheckoutsVersionReader(this.database);
     this.#recorded = recordedCheckoutsReader(this.database);
@@ -817,7 +821,8 @@ export class CheckoutCatalogs {
    * checkout's configuration signature, so the next refresh rebuilds its rules.
    */
   #ruleCatalogOf(root: string): RuleCatalog {
-    return worktreeRuleCatalog(this.#ruleCatalog ?? loadRuleCatalog(), root);
+    const installed = this.#ruleCatalog ?? loadRuleCatalog();
+    return this.#listedPacks ? sessionRuleCatalog(installed, root) : worktreeRuleCatalog(installed, root);
   }
 
   /** The checkout at `root` (a physical checkout top level) as last read; refreshed with `refresh`. */

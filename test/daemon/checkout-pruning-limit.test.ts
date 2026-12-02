@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startCheckoutPruning } from "../../src/daemon/checkout-pruning.js";
 import { openRerailDatabase, recordCheckout } from "../../src/engine/index.js";
@@ -31,6 +32,15 @@ vi.mock("node:fs/promises", async importOriginal => {
     },
   };
 });
+
+/** Waits in real time, with the faked clock held, until `done` holds; fails after 30 s. */
+async function untilTrue(done: () => boolean): Promise<void> {
+  const end = performance.now() + 30_000;
+  while (!done()) {
+    if (performance.now() > end) throw new Error("gave up waiting after 30 s");
+    await sleep(10);
+  }
+}
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -86,11 +96,13 @@ describe("the daemon's checkout pruning over a share that never answers", () => 
     expect(share.localStats).toBe(localStats);
     expect(lines).toHaveLength(1);
 
-    // Once the share answers, the next pass looks at every checkout again.
+    // Once the share answers, the next pass looks at every checkout again. The clock goes on to that pass only: the pass
+    // reads real folders and runs Git, which on a loaded machine take longer than its limit, and a clock moved past the
+    // limit while it reads would give it up before it reaches the local checkout.
     share.root = "\0";
     for (const answer of share.answer.splice(0)) answer();
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.waitFor(() => expect(share.localStats).toBeGreaterThan(localStats));
+    await vi.advanceTimersToNextTimerAsync();
+    await untilTrue(() => share.localStats > localStats);
     expect(share.waiting).toBe(1);
   });
 });

@@ -1,1 +1,0 @@
-With `RERAIL_HOME` set to another folder, `rerail install --remove --delete-data` now deletes the coding agents' recovery records, `harness.sqlite`, from `~/.rerail`, where set-up keeps them, and `~/.rerail` once they were all it held. Before, they stayed behind. They still stay when `~/.rerail` is another Rerail home, which needs them.

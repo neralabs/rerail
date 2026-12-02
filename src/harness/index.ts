@@ -14,5 +14,5 @@ export { registerHostCommands, type HostCommandContext, type HostCommandHost } f
 export { RERAIL_COMMANDS } from "./rerail-commands.js";
 export { SETUP_CANCELLED } from "./setup-picker.js";
 export { CONFIRM_PACKS_ANSWERS, type DashboardLink, NO_REPO_ANSWERS, READ_REPO_ANSWERS, readRepoQuestion, renderQuestion, renderRecommendedPacks, type SetupCommand } from "./setup-screens.js";
-export { type SetupQuestion, type SetupStep } from "./setup-step.js";
+export { setupStepSchema, type SetupQuestion, type SetupStep } from "./setup-step.js";
 export { commandEffect, editEffect, hostShell, namedPaths } from "./tool-inputs.js";

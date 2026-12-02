@@ -451,7 +451,7 @@ describe("rules written in .rerail, against a daemon of this build", () => {
   }, 240_000);
 
   it("reports the .rerail rules' findings in rerail scan", async () => {
-    const report = JSON.parse(await rerail(["scan", "--repo", repo, "--json", "--no-send"], { RERAIL_EXPERIMENTAL_HEADLESS_SCAN: "1" })) as {
+    const report = JSON.parse(await rerail(["scan", "--repo", repo, "--json", "--no-send"])) as {
       rules: { ruleId: string }[]; violations: { ruleId: string; path: string; start: { line: number } | null }[];
     };
     expect(report.rules.map(rule => rule.ruleId)).toEqual(expect.arrayContaining(["rr-sample-assert", "rr-sample-deprecated-call", COMPLEXITY_RULE]));
