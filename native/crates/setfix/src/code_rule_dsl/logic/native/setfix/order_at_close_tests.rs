@@ -1,0 +1,109 @@
+//! A relation's close and its readers' open put no row in an order: the classes order and dedup a head's rows as they
+//! make them, and record the order they lie in (`Fresh::known`, `Rel::sorted`, the block's known ranges). Close moves
+//! the rows and that record into the block; a reader probing the columns the rows lie in reads them in place. Before,
+//! a wave's rows were kept as they came and the first order deferred, and close built it (`index_rest`: 1.75 s of the
+//! `all` corpus's 3.5 s of closes), and a reader's open built a hash index in the block where the rows lay sorted.
+use super::spec::hex;
+use super::*;
+
+fn connection() -> Connection {
+    let path = crate::code_rule_dsl::fixtures::temp();
+    drop(crate::content_store::ContentStore::open(&path).unwrap());
+    let db = Connection::open(path).unwrap();
+    crate::code_rule_dsl::logic::native::register(&db).unwrap();
+    db
+}
+
+fn rel_of(rows: &[[i64; 2]]) -> InRel {
+    let mut r = Rel::new("x", b"ii");
+    for row in rows {
+        r.push(row);
+    }
+    InRel::moved(r)
+}
+
+/// `rows` turned through a run into `name` (`head v1 v0 :- in(v0, v1)`, its class's): its rows come in the input's
+/// order, which is no order on the head's first column. The relation, and the rows put in an order by its close.
+fn derived(db: &Connection, name: &str, rows: &[[i64; 2]]) -> (Arc<InRel>, u64) {
+    let input = format!("{name}_in");
+    adopt(db, &input, Arc::new(rel_of(rows)));
+    let body = format!("pos r:{} v0 v1\nhead v1 v0", hex(&input));
+    open(db, &format!("name {name}\nrel {name} ii empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
+    run(db, name, 0).unwrap();
+    let before = runs::ordered_here();
+    close(db, name).unwrap();
+    (held(db, name).expect("the derived relation"), runs::ordered_here() - before)
+}
+
+/// 3,000 rows in no order on either column, with repeats.
+fn shuffled() -> Vec<[i64; 2]> {
+    (0..3000i64).map(|i| [(i * 7919) % 2500, (i * 104_729) % 17]).collect()
+}
+
+/// The live rows of `rel`, in row order.
+fn live(rel: &InRel) -> Vec<[i64; 2]> {
+    (0..rel.len()).filter(|&i| !is_dead(&rel.dead, i as u32)).map(|i| { let r = rel.at(i); [r.at(0), r.at(1)] }).collect()
+}
+
+/// A head made of rows in no order is frozen with none put in order at its close: the class put them in its first
+/// order, distinct, as it made them, and close moved them and that record. Its rows are the input's set, they lie in
+/// order on both columns, and that order is recorded over every row.
+#[test]
+fn a_head_made_of_rows_in_no_order_is_frozen_with_none_ordered_at_its_close() {
+    let db = connection();
+    let rows = shuffled();
+    let (rel, ordered) = derived(&db, "close_shuffled", &rows);
+    assert_eq!(ordered, 0, "close put {ordered} rows in an order");
+    let mut want: Vec<[i64; 2]> = rows.iter().map(|&[a, b]| [b, a]).collect();
+    want.sort_unstable();
+    want.dedup();
+    let got = live(&rel);
+    let mut set = got.clone();
+    set.sort_unstable();
+    set.dedup();
+    assert_eq!(set, want, "the head holds the input's rows, turned");
+    assert_eq!(got.len(), want.len(), "each row once");
+    assert!(got.windows(2).all(|w| w[0] < w[1]), "they lie in order on both columns, distinct");
+    let n = rel.len() as u32;
+    let known: u32 = rel.sorted.within(&[0, 1], 0, n).iter().map(|(a, b)| b - a).sum();
+    assert_eq!(known, n, "that order recorded over every row");
+}
+
+/// A reader's probe of a relation by the columns its rows are recorded to lie in reads them in place: none put in
+/// an order, no index built in its block. A derived relation lies in its first order (kept as its first order's
+/// runs); a relation declared sorted whose rows came in order on another column (a join's output, in its probe side's
+/// order: decision 0456 K7, `sorted_on_one`) keeps no order, only the record, and was given a hash index in its block
+/// at its reader's open. Each key's rows are the relation's.
+#[test]
+fn a_reader_probing_the_columns_a_relation_lies_in_builds_nothing() {
+    let db = connection();
+    let (derived, _) = derived(&db, "open_lying", &shuffled());
+    let mut sorted = Rel::new("on_one", b"ii");
+    sorted.ordered = true;
+    for i in 0..2000i64 {
+        assert!(sorted.push(&[(i * 7919) % 1500, i / 3]));
+    }
+    let sorted = InRel::moved(sorted);
+    assert_eq!(sorted.sorted.within(&[1], 0, sorted.n as u32), vec![(0, 2000)], "left in column 1's order, recorded");
+    assert!(sorted.chains.is_empty(), "no order kept");
+    for (name, rel, probes) in [("derived", &*derived, vec![vec![0], vec![0, 1], vec![1, 0]]), ("sorted on one", &sorted, vec![vec![1]])] {
+        let rows = live(rel);
+        for cols in probes {
+            let before = runs::ordered_here();
+            let mut checked = 0;
+            for row in rows.iter().step_by(97) {
+                let key: Vec<i64> = cols.iter().map(|&c| row[c]).collect();
+                let mut got: Vec<[i64; 2]> = Vec::new();
+                rel.probe_each(&cols, &key, &mut |v| got.push([v(0), v(1)]));
+                let mut want: Vec<[i64; 2]> = rows.iter().filter(|r| cols.iter().zip(&key).all(|(&c, &k)| r[c] == k)).copied().collect();
+                got.sort_unstable();
+                want.sort_unstable();
+                assert_eq!(got, want, "{name} by {cols:?} = {key:?}");
+                checked += 1;
+            }
+            assert!(checked > 10);
+            assert!(rel.index(&cols).block.is_none(), "{name} by {cols:?}: no index built in its block");
+            assert_eq!(runs::ordered_here() - before, 0, "{name} by {cols:?}: its rows read where they lie, none put in an order");
+        }
+    }
+}

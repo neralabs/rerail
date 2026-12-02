@@ -3453,13 +3453,17 @@ Seen(@place("commit", 1), subject) :- git_source_commit(r, c), git_subject(r, c,
 .input title(IO=json, filename="data/value.json", path="/title")
 .decl allowed(path: symbol, line: number, text: symbol)
 .input allowed(IO=lines, dir="allow")
-.violation Seen(at: place, key: symbol, value: symbol) "{key}:{value}"
+.violation Seen(at: place, key: symbol, value: symbol) cross_file "{key}:{value}"
 Seen(@place("a.py", 1), "config", value) :- env("mark", value).
 Seen(@place("a.py", 1), "json", value) :- title(value).
 Seen(@place("a.py", 1), "dirinput", value) :- allowed("allow/one.txt", 1, value).
 Seen(@place("a.py", 1), "line", value) :- file_line("allow/one.txt", 1, value).
 Seen(@place("a.py", 1), "listing", value) :- dir_entry("allow", value, 0).
-Seen(@place("a.py", 1), "source", value) :- doc(d, "a.py", _), document_line(d, sp), line_number(sp, 1), place_text(sp, value).
+// A document's own line, read in its file's rule; the run's finding joins it (decision 0727: the cross part reads no
+// document's facts).
+.decl first_line(d: doc, p: symbol, text: symbol)
+first_line(d, p, value) :- doc(d, p, _), document_line(d, sp), line_number(sp, 1), place_text(sp, value).
+Seen(@place("a.py", 1), "source", value) :- first_line(_, "a.py", value).
 "#).unwrap();
         let options = serde_json::json!({"revision": commit, "analysisScope": "review"});
         let report = run_rr(&policy, &root, &fixture.path().join("out"), &options).unwrap();
@@ -3507,8 +3511,12 @@ Old(@place("a.py", 1)).
 git_revision_request(r, "HEAD") :- git_root_repo(r).
 git_object_request(r, h) :- git_revision(r, "HEAD", h).
 git_object_request(r, p) :- git_parent(r, _, _, p).
-.violation Seen(at: place, text: symbol, message: symbol, email: symbol, head: symbol) "{text}"
-Seen(@place(p, 1), text, message, email, head) :- doc(d, p, _), document_line(d, sp), line_number(sp, 1), place_text(sp, text),
+.violation Seen(at: place, text: symbol, message: symbol, email: symbol, head: symbol) cross_file "{text}"
+// A document's own line, read in its file's rule; the run's finding joins it with the repository's rows (decision
+// 0727: the cross part reads no document's facts).
+.decl first_line(d: doc, p: symbol, text: symbol)
+first_line(d, p, text) :- doc(d, p, _), document_line(d, sp), line_number(sp, 1), place_text(sp, text).
+Seen(@place(p, 1), text, message, email, head) :- first_line(_, p, text),
     git_source_commit(r, c), git_message(r, c, message), git_author(r, c, _, email, _, _),
     git_revision(r, "HEAD", h), git_parent(r, h, 0, c), git_subject(r, h, head).
 "#).unwrap();
@@ -3527,8 +3535,10 @@ Seen(@place(p, 1), text, message, email, head) :- doc(d, p, _), document_line(d,
         std::fs::write(&policy, r#"
 .policy "git-tree" revision 1
 .language python
-.violation Seen(at: place, text: symbol, tree: symbol) "{text}"
-Seen(@place(p, 1), text, tree) :- doc(d, p, _), document_line(d, sp), line_number(sp, 1), place_text(sp, text), git_rev("tree", tree).
+.violation Seen(at: place, text: symbol, tree: symbol) cross_file "{text}"
+.decl first_line(d: doc, p: symbol, text: symbol)
+first_line(d, p, text) :- doc(d, p, _), document_line(d, sp), line_number(sp, 1), place_text(sp, text).
+Seen(@place(p, 1), text, tree) :- first_line(_, p, text), git_rev("tree", tree).
 "#).unwrap();
         let result = run_rr(&policy, &root, &fixture.path().join("tree-out"), &serde_json::json!({"revision": tree, "analysisScope": "review"})).unwrap();
         let diagnostics = result["diagnostics"].as_array().unwrap();

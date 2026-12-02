@@ -464,15 +464,17 @@ impl Stage {
 /// read in place (`AXIS_KERNELS`), to compile ahead of their first use (`MatcherDevice::kernels_ahead`): each asked for as its
 /// use asks for it (`pipeline`), so its use finds it.
 pub(in crate::code_rule_dsl) fn kernels_ahead() -> Vec<super::device::KernelAhead> {
-    // The programs' kernels for the run's views' format.
-    let mut v: Vec<super::device::KernelAhead> = vec![{
+    // The programs' kernels for the run's views' format, where the device runs the join program: the CPU's runs none
+    // (decision 0724, `available`), and compiling its `join_run` there is refused (`ukl_rust::kernels`).
+    let mut v: Vec<super::device::KernelAhead> = Vec::new();
+    v.extend(available().then(|| -> super::device::KernelAhead {
         let make = move || {
             let mut made = Ok(());
             rerail_accel::gpu::released(|| rerail_accel_gpu::gpu::caught(|| made = program_pipe(run_view_format()).map(drop)))?;
             made
         };
         ("join join_run".to_owned(), Box::new(make))
-    }];
+    }));
     let format = run_view_format();
     v.extend(AXIS_KERNELS.map(|name| -> super::device::KernelAhead {
         let make = move || {

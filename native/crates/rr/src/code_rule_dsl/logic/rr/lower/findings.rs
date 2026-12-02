@@ -299,6 +299,11 @@ impl<'p> Findings<'_, 'p> {
             .and_then(|(_, text)| text.split('"').nth(1).map(str::to_owned))
             .unwrap_or_default();
         let scoped = self.scope_filter()?;
+        // Every finding the run's (each declared `cross_file`, an input's error): their index is the run's too, declared
+        // so (decision 0729 rule 3). One finding in a file keeps it per file; so does a scope, whose drop
+        // (`!rr_scope_drop(p)`, made from each document's path) is a document's relation the cross part does not hold
+        // (RR320: `a_guest_reading_policys_findings_beside_a_scoped_place_finding_stay_per_file`'s `.scope dirs`).
+        let all_run = !scoped && violations.iter().all(|f| f.cross) && on.iter().all(|(what, _, _)| what == "input_error") && guest_errors.is_empty();
         // A finding is its rule, clause, code, path, line and column (the anchor's 0-based byte column): two findings
         // on one line are two rows. A finding with no column (a place, an error of a file or input) has column 0.
         self.b.fields().declare("violation", &[("rule", "sym"), ("clause", "sym"), ("code", "sym"), ("path", "sym"), ("line", "int"), ("col", "int")]);
@@ -306,6 +311,9 @@ impl<'p> Findings<'_, 'p> {
         // (`lowering_tail`'s findings step), for this sees no rules.
         // Where it is already (a printed program's `.output`), else last.
         self.b.fields().add_output("violation");
+        if all_run {
+            self.b.fields().add_qualifiers(&[("violation", "cross_file")]);
+        }
         // Whether a rule makes a `@place` value: only then can a span or loc `at` hold one.
         let place_values = seen.place_values;
         let (p, l, c, d, v0) = (self.v("rr_p"), self.v("rr_l"), self.v("rr_c"), self.v("rr_d"), self.v("rr_v0"));
@@ -718,7 +726,9 @@ impl<'p> Findings<'_, 'p> {
     fn error_diagnostic(&mut self, policy: &str, clause: &str, code: &str, body: &dyn Fn(&mut Self, &mut Open)) -> Result<(), Error> {
         let finding = Violation {
             name: clause.to_owned(), arity: 1, code: FindingCode::Constant(code.to_owned()), node: false,
-            places: true, columns: vec![("at".to_owned(), "place".to_owned())], message: String::new(), tag: None, cross: false,
+            places: true, columns: vec![("at".to_owned(), "place".to_owned())], message: String::new(), tag: None,
+            // An input's error is the run's, no file's (decision 0729 rule 3): its finding reads `input_error` alone.
+            cross: clause == "input_error",
         };
         self.diagnostic_rule(policy, &finding, &[Tm::Int(0)], Tm::Int(0), Location::File, body)
     }

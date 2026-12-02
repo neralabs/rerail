@@ -618,9 +618,10 @@ fn a_device_domains_copies_stay_within_its_budget() {
 /// E1 on a device: a launch handed to its fence (`Launch::to_fence`) holds every slot by its mode and every block it
 /// reaches to read until the fence completes: another launch that writes a slot it reads, or reads the slot it writes,
 /// is refused until then. On a discrete GPU's domain each block reached is the directory's replica there
-/// (`Directory::replicate`): a launch with a block not placed there is refused and given back as it was, and the
-/// device's table binds each row's descriptor to its replica's buffer (`gens::device_rows_in`, decision 0749: the device
-/// layer gives no address).
+/// (`Directory::replicate`): a launch with a block not placed there is refused and given back as it was. The device's
+/// table rows hold each block's reference with its slot bound to the replica's buffer (decision 0749,
+/// `gens::device_rows_in`): a replica of no device buffer is refused there, and the binding on a device is
+/// rerail-delta-device's (`a_ukl_version_runs_on_replicas_in_a_device_domain`).
 #[test]
 fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     use rerail_blocks::ledger::Fence;
@@ -641,14 +642,61 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     f.complete();
     assert!(dir.launch("next", &[(out, true)]).is_ok(), "the device's pins end with its fence");
 
-    // The replicas' buffers are the process's device's (any backend; none: nothing to bind them to).
-    let Some(shared) = rerail_device::shared::get() else { return };
-    /// A discrete GPU's copy of a block, in a buffer of its own.
-    struct Copy(Mutex<Vec<u8>>, rerail_device::device::Buffer, Arc<AtomicU64>);
+    /// A discrete GPU's copy of a block, in memory of its own (no device buffer: this crate opens no device).
+    struct Copy(Mutex<Vec<u8>>, Arc<AtomicU64>);
     impl Mirror for Copy {
         fn upload(&self, host: &[u8], _: &Fence) {
             *self.0.lock().unwrap() = host.to_vec();
-            self.2.fetch_add(1, SeqCst);
+            self.1.fetch_add(1, SeqCst);
+        }
+        fn download(&self, at: usize, host: &mut [u8]) {
+            let m = self.0.lock().unwrap();
+            let n = host.len().min(m.len().saturating_sub(at));
+            host[..n].copy_from_slice(&m[at..at + n]);
+        }
+    }
+    let ups = Arc::new(AtomicU64::new(0));
+    let copy = || Box::new(Copy(Mutex::new(Vec::new()), ups.clone()));
+    dir.replicate(out, 1, copy()).unwrap();
+    assert!(dir.replicate(out, 1, copy()).is_err(), "one replica a domain");
+    let l = dir.launch("k", &[(out, true)]).unwrap();
+    let Err(refused) = l.to_fence(&Fence::new(), "k", 1) else { panic!("a block reached has no replica in domain 1") };
+    let (l, e) = *refused;
+    assert!(e.contains("no replica"), "{e}");
+    let rows = l.table().rows().to_vec();
+    assert!(rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).is_err(), "nor a table row there");
+    drop(l);
+    dir.replicate(a, 1, copy()).unwrap();
+    let l = dir.launch("k", &[(out, true)]).unwrap();
+    let rows = l.table().rows().to_vec();
+    let e = rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).err().expect("a replica of no device buffer is bound by none");
+    assert!(e.contains("has no buffer"), "{e}");
+    let g = Fence::new();
+    assert!(l.to_fence(&g, "k", 1).is_ok());
+    assert_eq!(ups.load(SeqCst), 2, "each replica brought to the latest version once");
+    assert!(dir.launch("rival", &[(out, false)]).is_err(), "held until the fence completes");
+    g.mark_committed();
+    g.complete();
+}
+
+/// 0749 on a device: the device's table binds each row's descriptor to its replica's buffer (`gens::device_rows_in`;
+/// the device layer gives no address). The replicas' buffers are the process's device's, on any backend; with none
+/// there is nothing to bind them to.
+#[test]
+fn a_launchs_device_rows_bind_each_descriptor_to_its_replicas_buffer() {
+    use rerail_blocks::ledger::Fence;
+    use rerail_blocks::region::Mirror;
+    use std::sync::Mutex;
+    let Some(shared) = rerail_device::shared::get() else { return };
+    let mut dir = Directory::default();
+    let a = values_block(&mut dir, &(0..100).collect::<Vec<_>>());
+    let out = dir.make(kind::FACTS, 64);
+    dir.refer(out, a, BODY_AT).unwrap();
+    /// A discrete GPU's copy of a block, in a buffer of its own.
+    struct Copy(Mutex<Vec<u8>>, rerail_device::device::Buffer);
+    impl Mirror for Copy {
+        fn upload(&self, host: &[u8], _: &Fence) {
+            *self.0.lock().unwrap() = host.to_vec();
         }
         fn download(&self, at: usize, host: &mut [u8]) {
             let m = self.0.lock().unwrap();
@@ -659,19 +707,10 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
             Some(self.1.clone())
         }
     }
-    let ups = Arc::new(AtomicU64::new(0));
     let buffer = || rerail_device::device::alloc_private(&shared.device, 4096);
-    let copy = |b: &rerail_device::device::Buffer| Box::new(Copy(Mutex::new(Vec::new()), b.clone(), ups.clone()));
+    let copy = |b: &rerail_device::device::Buffer| Box::new(Copy(Mutex::new(Vec::new()), b.clone()));
     let (out_buf, a_buf) = (buffer(), buffer());
     dir.replicate(out, 1, copy(&out_buf)).unwrap();
-    assert!(dir.replicate(out, 1, copy(&buffer())).is_err(), "one replica a domain");
-    let l = dir.launch("k", &[(out, true)]).unwrap();
-    let Err(refused) = l.to_fence(&Fence::new(), "k", 1) else { panic!("a block reached has no replica in domain 1") };
-    let (l, e) = *refused;
-    assert!(e.contains("no replica"), "{e}");
-    let rows = l.table().rows().to_vec();
-    assert!(rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).is_err(), "nor a table row there");
-    drop(l);
     dir.replicate(a, 1, copy(&a_buf)).unwrap();
     let l = dir.launch("k", &[(out, true)]).unwrap();
     let rows = l.table().rows().to_vec();
@@ -684,12 +723,6 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     };
     assert!(bound(out).is_some_and(|b| b.same(&out_buf)) && bound(a).is_some_and(|b| b.same(&a_buf)), "each row's slot is its replica's buffer");
     assert!(dev.iter().zip(&rows).all(|(d, r)| (d.id, d.kind, d.version, d.len) == (r.id, r.kind, r.version, r.len)));
-    let g = Fence::new();
-    assert!(l.to_fence(&g, "k", 1).is_ok());
-    assert_eq!(ups.load(SeqCst), 2, "each replica brought to the latest version once");
-    assert!(dir.launch("rival", &[(out, false)]).is_err(), "held until the fence completes");
-    g.mark_committed();
-    g.complete();
 }
 
 // ---- Bounds (Operations §4, the bounds axis): each held by the executor ---------------------------------------------

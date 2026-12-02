@@ -261,6 +261,7 @@ fn report_chunked_speed() {
     }
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Trees whose levels cross chunks: lists of objects and of arrays, deep nests, empty levels, and the refusals tier 2
 /// makes of a level's closer, a separator and a value.
 fn trees() -> Vec<Vec<u8>> {
@@ -297,9 +298,11 @@ fn trees() -> Vec<Vec<u8>> {
     out.into_iter().map(String::into_bytes).collect()
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// A walk that writes nothing: the serial walk's places, its oracle.
 struct Nothing;
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 impl crate::middle::Out for Nothing {
     unsafe fn open(&mut self, _: u32, _: u64) {}
     unsafe fn leaf(&mut self, _: u32, _: u64, _: u64) {}
@@ -307,6 +310,7 @@ impl crate::middle::Out for Nothing {
     unsafe fn close(&mut self, _: u64) {}
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The serial walk a record at a time (`run_step` from the root, its levels its own): its place at each record, up
 /// to its end or refusal.
 fn serial_places(buf: &[u8], lx: &crate::tier1::Lexed) -> Vec<u8> {
@@ -323,6 +327,7 @@ fn serial_places(buf: &[u8], lx: &crate::tier1::Lexed) -> Vec<u8> {
     }
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Tier 2 as phases (decision 0726): at chunks of 1, 2, 3 and 16 records and in order and two random orders, each
 /// chunk's place at its start (P4's sum) is the serial walk's at that record, every verdict the serial walk's (a
 /// refusal at its byte), and every tape, in 16 and in 16z, the serial tape byte for byte, made wholly by phases: its
@@ -390,6 +395,7 @@ fn tier2_by_phases_is_the_serial_tape() {
     eprintln!("{tapes} tapes by phases, each the serial tape byte for byte; {refused} refusals, each at the serial byte; {places} chunks' places, each the serial walk's");
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The serial walk with the writer's frames: each node's frame while it is open (its node, its children so far, its
 /// last child, its start), as the writer's cursor keeps them; the nodes and the last node's start.
 #[derive(Default)]
@@ -399,6 +405,7 @@ struct Mirror {
     frames: Vec<crate::middle::Frame>,
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 impl Mirror {
     /// A node of the innermost frame: its child.
     fn child(&mut self) {
@@ -410,6 +417,7 @@ impl Mirror {
     }
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 impl crate::middle::Out for Mirror {
     unsafe fn open(&mut self, _: u32, start: u64) {
         self.child();
@@ -432,6 +440,7 @@ impl crate::middle::Out for Mirror {
     }
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The serial walk's state at each record, up to its end or refusal: its place, the last token's end, the nodes, the
 /// last node's start and the writer's frames open there.
 fn serial_states(buf: &[u8], lx: &crate::tier1::Lexed) -> Vec<(u8, usize, u32, Option<u64>, Vec<crate::middle::Frame>)> {
@@ -449,6 +458,7 @@ fn serial_states(buf: &[u8], lx: &crate::tier1::Lexed) -> Vec<(u8, usize, u32, O
     }
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Part 1 and Part 2a (decision 0726's four functions, version 4, step 2): at chunks of 1, 2, 3 and 16 records, in
 /// order and at random, each live chunk's sum on Part 1's tree (its place, its first node, its frame depth, its last
 /// node's start, its last token's end) and its frames by the frame walk on Part 2a's pushes (`f_find`) are the serial
@@ -500,6 +510,7 @@ fn part1_gives_each_chunk_its_state() {
     eprintln!("{} files, chunks of 1, 2, 3 and 16 records, in order and at random: {chunks} chunks' place, first node, frame depth, last start, last token's end and {frames} frames by Part 1 and Part 2a the serial walk's; {refusals} refusals", all.len());
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// The device program's trees and arrays (`<ukl/t2_phases.h>`'s `UKL_T2_T*` and `UKL_T2_O_*`) are the layout's
 /// (`t2_layout`'s `T_*` and `O_*`), name for name and number for number, and the layout's words lie in order.
 #[test]
@@ -534,6 +545,7 @@ fn the_device_programs_numbers_are_the_layouts() {
     assert_eq!(KEPT_WORDS as usize, 2 * rerail_tape_format::writer16::KEPT_LISTS * rerail_tape_format::writer16::Z as usize);
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// Every phase's merge is associative, on random triples (and its unit an identity).
 #[test]
 fn tier2_phase_merges_are_associative() {
@@ -635,6 +647,7 @@ fn the_lexers_newlines_are_the_line_index() {
     eprintln!("{checked} line indexes from the lexer, each the scan's");
 }
 
+#[cfg(any())] // tier 2 as phases: its code removed until the compiler generates it
 /// B, the brackets (decision 0726's four functions, version 4): its merge is associative on random triples; at
 /// chunks of 1, 2, 3 and 16 records and at random cuts, in order and in random orders, each chunk's levels at its
 /// start, read by `b_find` on B's tree from the kinds the chunks pushed, are the serial walk's stack, and the first

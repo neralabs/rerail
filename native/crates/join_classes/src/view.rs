@@ -36,6 +36,24 @@ pub trait ViewRead {
     ///
     /// As `each`'s.
     unsafe fn exists(&self, kv: &[i64; 8]) -> bool;
+    /// The rows of a chunk's `nd` keys at once: `kvs` their values, key column by key column (`CHUNK` a column, in the
+    /// record's order), each row given to `f` with its key's place, the keys in order, while `f` returns true for that
+    /// key. By default `each` a key; a reader that probes a chunk of keys at once (setfix's, a call a chunk) reads
+    /// them in one probe.
+    ///
+    /// # Safety
+    ///
+    /// As `each`'s.
+    unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
+        for d in 0..nd {
+            let mut kv = [0i64; 8];
+            for (q, x) in kv[..nk].iter_mut().enumerate() {
+                *x = kvs[q * CHUNK + d];
+            }
+            // SAFETY: as this call's.
+            unsafe { self.each(&kv, |r| f(d, r)) };
+        }
+    }
 }
 
 /// No view: a site that reads none (`Program`, a relation in its block).
@@ -171,28 +189,39 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
         let mut of = [0u16; CHUNK];
         let nd = self.distinct.borrow_mut().of(&mut kvs, nk, n, &mut of);
         let width = self.width();
-        let mut from = [0u32; CHUNK + 1];
-        for (d, f) in from[..nd].iter_mut().enumerate() {
-            *f = (table.len() / width) as u32;
+        for d in 0..nd {
             let mut kv = [0i64; 8];
             for (q, x) in kv[..nk].iter_mut().enumerate() {
                 *x = kvs[q * CHUNK + d];
             }
             self.lookups.key(&kv[..nk]);
-            // SAFETY: the reader's view is live (`new`); its rows are those it gave.
-            unsafe {
-                self.reader.each(&kv, |row| {
-                    for &col in &self.cols {
-                        table.push(self.reader.get(row, col));
-                    }
-                    if self.cols.is_empty() {
-                        table.push(0);
-                    }
-                    !first
-                });
-            }
         }
-        from[nd] = (table.len() / width) as u32;
+        // The distinct keys' rows in one read (`each_keys`), key by key in order: key `d`'s rows of `table` from
+        // `from[d]`.
+        let mut from = [0u32; CHUNK + 1];
+        let mut upto = 0usize;
+        from[0] = (table.len() / width) as u32;
+        // SAFETY: the reader's view is live (`new`); its rows are those it gave.
+        unsafe {
+            self.reader.each_keys(&kvs, nk, nd, |d, row| {
+                debug_assert!(d >= upto, "a reader's keys' rows in the keys' order");
+                while upto < d {
+                    upto += 1;
+                    from[upto] = (table.len() / width) as u32;
+                }
+                for &col in &self.cols {
+                    table.push(self.reader.get(row, col));
+                }
+                if self.cols.is_empty() {
+                    table.push(0);
+                }
+                !first
+            });
+        }
+        while upto < nd {
+            upto += 1;
+            from[upto] = (table.len() / width) as u32;
+        }
         let before = pairs.len();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
             pairs.extend((from[d as usize]..from[d as usize + 1]).map(|t| (r, t)));

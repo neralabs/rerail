@@ -11,6 +11,12 @@ fn connection() -> Connection {
     db
 }
 
+/// A test of the walk's cut (decision 0206), run by setfix's walk: decision 0724's classes count their work as their
+/// lookups and rows (`class_site::class_work`), so a class reaches none of these budgets and makes no cut.
+fn walked(test: fn()) {
+    with_join_classes(false, test)
+}
+
 fn pairs(db: &Connection, sql: &str) -> Vec<(i64, i64)> {
     db.prepare(sql).unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap()
 }
@@ -20,66 +26,69 @@ fn pairs(db: &Connection, sql: &str) -> Vec<(i64, i64)> {
 /// unlimited run's, and the cut row is the only one read twice.
 #[test]
 fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
-    let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
-    let setup = |db: &Connection| {
-        db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
-    };
-    let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
-    // Semi-naive, not as a closure (decision 0098 §1): the probe's waves are what is cut.
-    closure::semi_naive_here(true);
-    let node = format!("t:b:{}:{}:i", hex("node"), hex("c0"));
-    let delta_first = format!("pos d0 v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
-    let edge_first = format!("pos {input} v1 v2\npos d0 v0 v1\npos {node} v2\nhead v0 v2");
-    let spec = format!("name cut\nrel path ii\njoin 0 0 {}", hex(&delta_first));
-    let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
-    let whole = {
+    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
+    super::with_join_classes(false, || {
+        let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
+        let setup = |db: &Connection| {
+            db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
+        };
+        let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+        // Semi-naive, not as a closure (decision 0098 §1): the probe's waves are what is cut.
+        closure::semi_naive_here(true);
+        let node = format!("t:b:{}:{}:i", hex("node"), hex("c0"));
+        let delta_first = format!("pos d0 v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
+        let edge_first = format!("pos {input} v1 v2\npos d0 v0 v1\npos {node} v2\nhead v0 v2");
+        let spec = format!("name cut\nrel path ii\njoin 0 0 {}", hex(&delta_first));
+        let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
+        let whole = {
+            let db = connection();
+            setup(&db);
+            open(&db, &spec).unwrap();
+            assert_eq!(run(&db, "cut", 0).unwrap().split_whitespace().last(), Some("1"));
+            close(&db, "cut").unwrap();
+            rows(&db)
+        };
         let db = connection();
         setup(&db);
         open(&db, &spec).unwrap();
+        let component = set_budgets;
+        component(&db, "cut", &[(0, Some(300))]).unwrap();
+        let report = run(&db, "cut", 1).unwrap();
+        assert_eq!(report.split_whitespace().last(), Some("5"), "cut: {report}");
+        let cut = take_cut(&db, "cut").unwrap().expect("a cut");
+        let n0: i64 = db.query_row("SELECT COUNT(*) FROM (SELECT DISTINCT c0, c1 FROM path)", [], |r| r.get(0)).unwrap();
+        assert!(cut.led && cut.done > 0 && cut.left > 0 && (cut.done + cut.left) as i64 == n0, "{cut:?} of {n0}");
+        let first: i64 = step_counts(&db, "cut").unwrap()[0][0].1;
+        // The same order again over its rows left, to the wave's end: each delta row read once, the cut row twice.
+        let report = run(&db, "cut", 1).unwrap();
+        assert_eq!(report.split_whitespace().last(), Some("0"), "the wave finished: {report}");
+        let then: i64 = step_counts(&db, "cut").unwrap()[0][0].1;
+        assert_eq!(first + then, n0 + 1, "{cut:?}: {first} + {then}");
+        // A cut again in the next wave, then another order over the rows left, to the fixpoint.
+        component(&db, "cut", &[(0, Some(200))]).unwrap();
+        let report = run(&db, "cut", 0).unwrap();
+        assert_eq!(report.split_whitespace().last(), Some("5"), "cut: {report}");
+        assert!(take_cut(&db, "cut").unwrap().is_some_and(|c| c.left > 0));
+        // Decision 0207: trials over a sample of the rows the cut left. Both orders make the same rows from it, at their
+        // own work; a budget under that work cuts the trial. Nothing is added, and the probe's counts are as they were.
+        let other_spec = JoinSpec::parse(&edge_first).unwrap().encode();
+        // Read (and so reset) the counts first: trials leave them at nothing.
+        step_counts(&db, "cut").unwrap();
+        let own = trial(&db, "cut", 0, None, None, 64, u64::MAX / 2).unwrap().expect("a trial of its own body");
+        let swapped = trial(&db, "cut", 0, Some(other_spec.get()), None, 64, u64::MAX / 2).unwrap().expect("the delta is placed in the other order");
+        assert!(!own.cut && !swapped.cut && own.rows == swapped.rows && own.rows <= 64 && own.rows > 0, "{own:?} {swapped:?}");
+        assert_eq!(own.made, swapped.made, "the same rows from the same sample: {own:?} {swapped:?}");
+        assert_ne!(own.work, swapped.work);
+        let short = trial(&db, "cut", 0, Some(other_spec.get()), None, 64, swapped.work / 2).unwrap().unwrap();
+        assert!(short.cut && short.work <= swapped.work / 2 + 1, "{short:?}");
+        assert!(step_counts(&db, "cut").unwrap()[0].iter().all(|&(a, b)| a == 0 && b == 0), "the probe's counts are as they were");
+        let other = Reprobe::Join(JoinSpec::parse(&edge_first).unwrap().encode());
+        reprobe_spec(&db, "cut", 0, &other).unwrap();
         assert_eq!(run(&db, "cut", 0).unwrap().split_whitespace().last(), Some("1"));
         close(&db, "cut").unwrap();
-        rows(&db)
-    };
-    let db = connection();
-    setup(&db);
-    open(&db, &spec).unwrap();
-    let component = set_budgets;
-    component(&db, "cut", &[(0, Some(300))]).unwrap();
-    let report = run(&db, "cut", 1).unwrap();
-    assert_eq!(report.split_whitespace().last(), Some("5"), "cut: {report}");
-    let cut = take_cut(&db, "cut").unwrap().expect("a cut");
-    let n0: i64 = db.query_row("SELECT COUNT(*) FROM (SELECT DISTINCT c0, c1 FROM path)", [], |r| r.get(0)).unwrap();
-    assert!(cut.led && cut.done > 0 && cut.left > 0 && (cut.done + cut.left) as i64 == n0, "{cut:?} of {n0}");
-    let first: i64 = step_counts(&db, "cut").unwrap()[0][0].1;
-    // The same order again over its rows left, to the wave's end: each delta row read once, the cut row twice.
-    let report = run(&db, "cut", 1).unwrap();
-    assert_eq!(report.split_whitespace().last(), Some("0"), "the wave finished: {report}");
-    let then: i64 = step_counts(&db, "cut").unwrap()[0][0].1;
-    assert_eq!(first + then, n0 + 1, "{cut:?}: {first} + {then}");
-    // A cut again in the next wave, then another order over the rows left, to the fixpoint.
-    component(&db, "cut", &[(0, Some(200))]).unwrap();
-    let report = run(&db, "cut", 0).unwrap();
-    assert_eq!(report.split_whitespace().last(), Some("5"), "cut: {report}");
-    assert!(take_cut(&db, "cut").unwrap().is_some_and(|c| c.left > 0));
-    // Decision 0207: trials over a sample of the rows the cut left. Both orders make the same rows from it, at their
-    // own work; a budget under that work cuts the trial. Nothing is added, and the probe's counts are as they were.
-    let other_spec = JoinSpec::parse(&edge_first).unwrap().encode();
-    // Read (and so reset) the counts first: trials leave them at nothing.
-    step_counts(&db, "cut").unwrap();
-    let own = trial(&db, "cut", 0, None, None, 64, u64::MAX / 2).unwrap().expect("a trial of its own body");
-    let swapped = trial(&db, "cut", 0, Some(other_spec.get()), None, 64, u64::MAX / 2).unwrap().expect("the delta is placed in the other order");
-    assert!(!own.cut && !swapped.cut && own.rows == swapped.rows && own.rows <= 64 && own.rows > 0, "{own:?} {swapped:?}");
-    assert_eq!(own.made, swapped.made, "the same rows from the same sample: {own:?} {swapped:?}");
-    assert_ne!(own.work, swapped.work);
-    let short = trial(&db, "cut", 0, Some(other_spec.get()), None, 64, swapped.work / 2).unwrap().unwrap();
-    assert!(short.cut && short.work <= swapped.work / 2 + 1, "{short:?}");
-    assert!(step_counts(&db, "cut").unwrap()[0].iter().all(|&(a, b)| a == 0 && b == 0), "the probe's counts are as they were");
-    let other = Reprobe::Join(JoinSpec::parse(&edge_first).unwrap().encode());
-    reprobe_spec(&db, "cut", 0, &other).unwrap();
-    assert_eq!(run(&db, "cut", 0).unwrap().split_whitespace().last(), Some("1"));
-    close(&db, "cut").unwrap();
-    assert_eq!(rows(&db), whole, "the fixpoint is the unlimited run's");
-    closure::semi_naive_here(false);
+        assert_eq!(rows(&db), whole, "the fixpoint is the unlimited run's");
+        closure::semi_naive_here(false);
+    })
 }
 
 /// O168 and O169: a probe's whole plan (its delta is all its relation, in the first wave) is cut at its budget too,
@@ -88,45 +97,48 @@ fn a_probe_cut_at_its_budget_hands_its_rows_left_to_another_order() {
 /// unlimited run's.
 #[test]
 fn a_whole_plan_is_cut_and_a_finished_trial_keeps_its_rows() {
-    closure::semi_naive_here(true);
-    let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
-    let setup = |db: &Connection| {
-        db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
-    };
-    let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
-    let node = format!("t:b:{}:{}:i", hex("node"), hex("c0"));
-    let delta = format!("pos d0 v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
-    let whole = format!("pos c0 v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
-    let other = format!("pos {input} v1 v2\npos c0 v0 v1\npos {node} v2\nhead v0 v2");
-    let spec = format!("name wcut\nrel path ii\njoin 0 0 {} {}", hex(&delta), hex(&whole));
-    let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
-    let unlimited = {
+    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
+    super::with_join_classes(false, || {
+        closure::semi_naive_here(true);
+        let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
+        let setup = |db: &Connection| {
+            db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
+        };
+        let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+        let node = format!("t:b:{}:{}:i", hex("node"), hex("c0"));
+        let delta = format!("pos d0 v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
+        let whole = format!("pos c0 v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
+        let other = format!("pos {input} v1 v2\npos c0 v0 v1\npos {node} v2\nhead v0 v2");
+        let spec = format!("name wcut\nrel path ii\njoin 0 0 {} {}", hex(&delta), hex(&whole));
+        let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
+        let unlimited = {
+            let db = connection();
+            setup(&db);
+            open(&db, &spec).unwrap();
+            assert_eq!(run(&db, "wcut", 0).unwrap().split_whitespace().last(), Some("1"));
+            close(&db, "wcut").unwrap();
+            rows(&db)
+        };
         let db = connection();
         setup(&db);
         open(&db, &spec).unwrap();
+        set_budgets(&db, "wcut", &[(0, Some(300))]).unwrap();
+        assert_eq!(run(&db, "wcut", 1).unwrap().split_whitespace().last(), Some("5"));
+        let cut = take_cut(&db, "wcut").unwrap().expect("a cut");
+        assert!(cut.whole && cut.led && cut.left > 64, "{cut:?}");
+        let other_spec = JoinSpec::parse(&other).unwrap().encode();
+        let own = trial(&db, "wcut", 0, None, None, 32, u64::MAX / 2).unwrap().expect("its whole body");
+        let swapped = trial(&db, "wcut", 0, Some(other_spec.get()), None, 32, u64::MAX / 2).unwrap().expect("placed");
+        assert_eq!(own.made, swapped.made, "{own:?} {swapped:?}");
+        let kept = keep_trial_rows(&db, "wcut").unwrap();
+        assert_eq!(kept, own.made, "the first finished trial's rows");
+        assert_eq!(keep_trial_rows(&db, "wcut").unwrap(), 0, "kept once");
+        reprobe_spec(&db, "wcut", 0, &Reprobe::Whole(other_spec.clone())).unwrap();
         assert_eq!(run(&db, "wcut", 0).unwrap().split_whitespace().last(), Some("1"));
         close(&db, "wcut").unwrap();
-        rows(&db)
-    };
-    let db = connection();
-    setup(&db);
-    open(&db, &spec).unwrap();
-    set_budgets(&db, "wcut", &[(0, Some(300))]).unwrap();
-    assert_eq!(run(&db, "wcut", 1).unwrap().split_whitespace().last(), Some("5"));
-    let cut = take_cut(&db, "wcut").unwrap().expect("a cut");
-    assert!(cut.whole && cut.led && cut.left > 64, "{cut:?}");
-    let other_spec = JoinSpec::parse(&other).unwrap().encode();
-    let own = trial(&db, "wcut", 0, None, None, 32, u64::MAX / 2).unwrap().expect("its whole body");
-    let swapped = trial(&db, "wcut", 0, Some(other_spec.get()), None, 32, u64::MAX / 2).unwrap().expect("placed");
-    assert_eq!(own.made, swapped.made, "{own:?} {swapped:?}");
-    let kept = keep_trial_rows(&db, "wcut").unwrap();
-    assert_eq!(kept, own.made, "the first finished trial's rows");
-    assert_eq!(keep_trial_rows(&db, "wcut").unwrap(), 0, "kept once");
-    reprobe_spec(&db, "wcut", 0, &Reprobe::Whole(other_spec.clone())).unwrap();
-    assert_eq!(run(&db, "wcut", 0).unwrap().split_whitespace().last(), Some("1"));
-    close(&db, "wcut").unwrap();
-    assert_eq!(rows(&db), unlimited, "the fixpoint is the unlimited run's");
-    closure::semi_naive_here(false);
+        assert_eq!(rows(&db), unlimited, "the fixpoint is the unlimited run's");
+        closure::semi_naive_here(false);
+    })
 }
 
 /// Decision 0203 §3 at a whole plan's cut: the planner's statistics are of the whole plan's order, so its steps' histograms
@@ -134,6 +146,10 @@ fn a_whole_plan_is_cut_and_a_finished_trial_keeps_its_rows() {
 /// column past that atom's width was out of bounds (a panic in the cross-file part over PostHog).
 #[test]
 fn a_whole_plans_step_histograms_are_read_in_its_whole_join() {
+    walked(a_whole_plans_step_histograms_are_read_in_its_whole_join_walked)
+}
+
+fn a_whole_plans_step_histograms_are_read_in_its_whole_join_walked() {
     let db = connection();
     db.execute_batch("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES (1, 2), (2, 3), (3, 3);\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node VALUES (2), (3);").unwrap();
     let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
@@ -154,6 +170,10 @@ fn a_whole_plans_step_histograms_are_read_in_its_whole_join() {
 /// table's growth, scaled for a strided read, and 0 for a key no row has.
 #[test]
 fn a_histograms_counts_are_each_keys_through_growth() {
+    walked(a_histograms_counts_are_each_keys_through_growth_walked)
+}
+
+fn a_histograms_counts_are_each_keys_through_growth_walked() {
     let mut c = super::Counts::new();
     for k in 0..5000u64 {
         for _ in 0..(k % 3 + 1) {
@@ -174,38 +194,41 @@ fn a_histograms_counts_are_each_keys_through_growth() {
 /// row it passed over as reached: the cut left one row, and the fixpoint lost what the rest derive.
 #[test]
 fn a_fused_first_step_cut_leaves_the_rows_after_its_row() {
-    let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
-    let setup = |db: &Connection| {
-        db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
-    };
-    let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
-    let node = format!("t:b:{}:{}:i", hex("node"), hex("c0"));
-    closure::semi_naive_here(true);
-    // `ne v0 v1` after the delta: the first step is fused with it into a row program.
-    let fused_first = format!("pos d0 v0 v1\nne v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
-    let spec = format!("name cutf\nrel path ii\njoin 0 0 {}", hex(&fused_first));
-    let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
-    let whole = {
+    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
+    super::with_join_classes(false, || {
+        let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
+        let setup = |db: &Connection| {
+            db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
+        };
+        let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+        let node = format!("t:b:{}:{}:i", hex("node"), hex("c0"));
+        closure::semi_naive_here(true);
+        // `ne v0 v1` after the delta: the first step is fused with it into a row program.
+        let fused_first = format!("pos d0 v0 v1\nne v0 v1\npos {input} v1 v2\npos {node} v2\nhead v0 v2");
+        let spec = format!("name cutf\nrel path ii\njoin 0 0 {}", hex(&fused_first));
+        let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
+        let whole = {
+            let db = connection();
+            setup(&db);
+            open(&db, &spec).unwrap();
+            assert_eq!(run(&db, "cutf", 0).unwrap().split_whitespace().last(), Some("1"));
+            close(&db, "cutf").unwrap();
+            rows(&db)
+        };
         let db = connection();
         setup(&db);
         open(&db, &spec).unwrap();
+        assert!(matches!(&component(&db, "cutf").unwrap().lock().unwrap().probes[0].body, Body::Join(j) if j.fused[0].is_some()), "the first step is fused");
+        set_budgets(&db, "cutf", &[(0, Some(300))]).unwrap();
+        let report = run(&db, "cutf", 1).unwrap();
+        assert_eq!(report.split_whitespace().last(), Some("5"), "cut: {report}");
+        let cut = take_cut(&db, "cutf").unwrap().expect("a cut");
+        assert!(cut.left > 1 && cut.done < 300, "a cut in the chunk leaves the rows after its row: {cut:?}");
         assert_eq!(run(&db, "cutf", 0).unwrap().split_whitespace().last(), Some("1"));
         close(&db, "cutf").unwrap();
-        rows(&db)
-    };
-    let db = connection();
-    setup(&db);
-    open(&db, &spec).unwrap();
-    assert!(matches!(&component(&db, "cutf").unwrap().lock().unwrap().probes[0].body, Body::Join(j) if j.fused[0].is_some()), "the first step is fused");
-    set_budgets(&db, "cutf", &[(0, Some(300))]).unwrap();
-    let report = run(&db, "cutf", 1).unwrap();
-    assert_eq!(report.split_whitespace().last(), Some("5"), "cut: {report}");
-    let cut = take_cut(&db, "cutf").unwrap().expect("a cut");
-    assert!(cut.left > 1 && cut.done < 300, "a cut in the chunk leaves the rows after its row: {cut:?}");
-    assert_eq!(run(&db, "cutf", 0).unwrap().split_whitespace().last(), Some("1"));
-    close(&db, "cutf").unwrap();
-    assert_eq!(rows(&db), whole, "the fixpoint is the unlimited run's");
-    closure::semi_naive_here(false);
+        assert_eq!(rows(&db), whole, "the fixpoint is the unlimited run's");
+        closure::semi_naive_here(false);
+    })
 }
 
 /// Decision 0206 over a fused first step (an atom with the test after it run a chunk of rows at a time, `rowcode`):
@@ -214,6 +237,10 @@ fn a_fused_first_step_cut_leaves_the_rows_after_its_row() {
 /// fixpoint short of rows: typescript-eslint's no-shadow flagged valid code, its `count : { … } = 0` missing them).
 #[test]
 fn a_cut_inside_a_fused_chunk_leaves_the_rows_it_did_not_run() {
+    walked(a_cut_inside_a_fused_chunk_leaves_the_rows_it_did_not_run_walked)
+}
+
+fn a_cut_inside_a_fused_chunk_leaves_the_rows_it_did_not_run_walked() {
     let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
     let setup = |db: &Connection| {
         db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
@@ -257,70 +284,73 @@ fn a_cut_inside_a_fused_chunk_leaves_the_rows_it_did_not_run() {
 /// and left are all the delta's, and the wave going on from the rows left reaches the same fixpoint.
 #[test]
 fn a_scan_walked_in_morsels_makes_one_walks_rows_and_cuts_within_its_budget() {
-    if crate::threads::max() < 2 {
-        return;
-    }
-    // A run of its own: the rows left read in order are the run's count (decision 0442).
-    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
-    // Chains of three: 0 → 1 → 2, 3 → 4 → 5, …: 40,000 edges, each node reaching at most two others.
-    let edges: Vec<String> = (0..60_000).filter(|i| i % 3 != 2).map(|i| format!("({i}, {})", i + 1)).collect();
-    let setup = |db: &Connection| {
-        db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;", edges.join(", "))).unwrap();
-    };
-    let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
-    closure::semi_naive_here(true);
-    // The scan is of `edge`, the probe of `path`'s delta, whose waves keep its orders: the scan is sorted by their
-    // key (decision 0294). An input's probes go to its block's hash index (decision 0478 step 5), for which no scan
-    // is sorted.
-    let spec = format!("name mors\nrel path ii\njoin 0 0 {}", hex(&format!("pos {input} v0 v1\npos d0 v1 v2\nhead v0 v2")));
-    let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
-    let unlimited = |whole: bool| {
+    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
+    super::with_join_classes(false, || {
+        if crate::threads::max() < 2 {
+            return;
+        }
+        // A run of its own: the rows left read in order are the run's count (decision 0442).
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        // Chains of three: 0 → 1 → 2, 3 → 4 → 5, …: 40,000 edges, each node reaching at most two others.
+        let edges: Vec<String> = (0..60_000).filter(|i| i % 3 != 2).map(|i| format!("({i}, {})", i + 1)).collect();
+        let setup = |db: &Connection| {
+            db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;", edges.join(", "))).unwrap();
+        };
+        let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+        closure::semi_naive_here(true);
+        // The scan is of `edge`, the probe of `path`'s delta, whose waves keep its orders: the scan is sorted by their
+        // key (decision 0294). An input's probes go to its block's hash index (decision 0478 step 5), for which no scan
+        // is sorted.
+        let spec = format!("name mors\nrel path ii\njoin 0 0 {}", hex(&format!("pos {input} v0 v1\npos d0 v1 v2\nhead v0 v2")));
+        let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM path ORDER BY c0, c1") };
+        let unlimited = |whole: bool| {
+            let db = connection();
+            setup(&db);
+            open(&db, &spec).unwrap();
+            let before = morsels_walked();
+            let go = || run(&db, "mors", 0).unwrap();
+            let report = if whole { walks_whole(go) } else { go() };
+            assert_eq!(report.split_whitespace().last(), Some("1"), "{report}");
+            let walked = morsels_walked() - before;
+            let counts = step_counts(&db, "mors").unwrap();
+            close(&db, "mors").unwrap();
+            (rows(&db), counts, walked)
+        };
+        let (one, one_counts, none) = unlimited(true);
+        let (many, many_counts, walked) = unlimited(false);
+        assert_eq!(none, 0, "under walks_whole, no morsels");
+        assert!(walked > 0, "the first wave's scan of 40,000 rows is walked in morsels");
+        assert_eq!(many, one, "the same fixpoint");
+        assert_eq!(one.len(), 60_000, "each chain's three pairs");
+        assert_eq!(many_counts, one_counts, "the same step counts");
+        // Under a budget: cut, the morsels' rows left read on, to the same fixpoint.
         let db = connection();
         setup(&db);
         open(&db, &spec).unwrap();
+        set_budgets(&db, "mors", &[(0, Some(30_000))]).unwrap();
         let before = morsels_walked();
-        let go = || run(&db, "mors", 0).unwrap();
-        let report = if whole { walks_whole(go) } else { go() };
-        assert_eq!(report.split_whitespace().last(), Some("1"), "{report}");
-        let walked = morsels_walked() - before;
-        let counts = step_counts(&db, "mors").unwrap();
+        let report = run(&db, "mors", 1).unwrap();
+        assert_eq!(report.split_whitespace().last(), Some("5"), "cut: {report}");
+        assert!(morsels_walked() > before, "the cut walk ran in morsels");
+        let cut = take_cut(&db, "mors").unwrap().expect("a cut");
+        assert!(cut.led && cut.done > 0 && cut.left > 0 && cut.done + cut.left == 40_000, "{cut:?}");
+        // The walk's work is what the planner counts of it, and its counts reach the budget (decision 0294), as one
+        // walk's: each morsel's own entry into the first step counted once for the walk, and the one step a cut walk is
+        // refused once. Short of it, the planner gave the line a budget of a few rows more, and judged its work so far
+        // by the few rows that walk read.
+        let counted = crate::code_rule_dsl::logic::profile::plan_work(&step_counts(&db, "mors").unwrap()[0].iter().map(|&(a, b)| (a as u64, b as u64)).collect::<Vec<_>>());
+        assert_eq!(cut.work, counted + 1, "{cut:?}");
+        assert!(counted >= 30_000, "{cut:?}: {counted}");
+        set_budgets(&db, "mors", &[(0, None)]).unwrap();
+        // The walk going on reads the rows left in the order the cut walk was to read them, which is its scan's key
+        // order: none sorted again (decision 0294).
+        let in_order = left_read_in_order();
+        assert_eq!(run(&db, "mors", 0).unwrap().split_whitespace().last(), Some("1"));
+        assert_eq!(left_read_in_order() - in_order, cut.left, "{cut:?}");
         close(&db, "mors").unwrap();
-        (rows(&db), counts, walked)
-    };
-    let (one, one_counts, none) = unlimited(true);
-    let (many, many_counts, walked) = unlimited(false);
-    assert_eq!(none, 0, "under walks_whole, no morsels");
-    assert!(walked > 0, "the first wave's scan of 40,000 rows is walked in morsels");
-    assert_eq!(many, one, "the same fixpoint");
-    assert_eq!(one.len(), 60_000, "each chain's three pairs");
-    assert_eq!(many_counts, one_counts, "the same step counts");
-    // Under a budget: cut, the morsels' rows left read on, to the same fixpoint.
-    let db = connection();
-    setup(&db);
-    open(&db, &spec).unwrap();
-    set_budgets(&db, "mors", &[(0, Some(30_000))]).unwrap();
-    let before = morsels_walked();
-    let report = run(&db, "mors", 1).unwrap();
-    assert_eq!(report.split_whitespace().last(), Some("5"), "cut: {report}");
-    assert!(morsels_walked() > before, "the cut walk ran in morsels");
-    let cut = take_cut(&db, "mors").unwrap().expect("a cut");
-    assert!(cut.led && cut.done > 0 && cut.left > 0 && cut.done + cut.left == 40_000, "{cut:?}");
-    // The walk's work is what the planner counts of it, and its counts reach the budget (decision 0294), as one
-    // walk's: each morsel's own entry into the first step counted once for the walk, and the one step a cut walk is
-    // refused once. Short of it, the planner gave the line a budget of a few rows more, and judged its work so far
-    // by the few rows that walk read.
-    let counted = crate::code_rule_dsl::logic::profile::plan_work(&step_counts(&db, "mors").unwrap()[0].iter().map(|&(a, b)| (a as u64, b as u64)).collect::<Vec<_>>());
-    assert_eq!(cut.work, counted + 1, "{cut:?}");
-    assert!(counted >= 30_000, "{cut:?}: {counted}");
-    set_budgets(&db, "mors", &[(0, None)]).unwrap();
-    // The walk going on reads the rows left in the order the cut walk was to read them, which is its scan's key
-    // order: none sorted again (decision 0294).
-    let in_order = left_read_in_order();
-    assert_eq!(run(&db, "mors", 0).unwrap().split_whitespace().last(), Some("1"));
-    assert_eq!(left_read_in_order() - in_order, cut.left, "{cut:?}");
-    close(&db, "mors").unwrap();
-    assert_eq!(rows(&db), one, "the fixpoint is the unlimited run's");
-    closure::semi_naive_here(false);
+        assert_eq!(rows(&db), one, "the fixpoint is the unlimited run's");
+        closure::semi_naive_here(false);
+    })
 }
 
 /// Decision 0279 §7: a scan whose join only reads texts (here a split whose parts are looked up) walks in morsels, and
@@ -329,6 +359,10 @@ fn a_scan_walked_in_morsels_makes_one_walks_rows_and_cuts_within_its_budget() {
 /// walk gives them (each walk's connection has an arena of its own).
 #[test]
 fn a_join_that_reads_texts_or_makes_atoms_walks_in_morsels_and_makes_one_walks_atoms() {
+    walked(a_join_that_reads_texts_or_makes_atoms_walks_in_morsels_and_makes_one_walks_atoms_walked)
+}
+
+fn a_join_that_reads_texts_or_makes_atoms_walks_in_morsels_and_makes_one_walks_atoms_walked() {
     if crate::threads::max() < 2 {
         return;
     }
@@ -380,6 +414,10 @@ fn a_join_that_reads_texts_or_makes_atoms_walks_in_morsels_and_makes_one_walks_a
 /// thread's CPU; `step_cpu` takes them as `step_counts` takes the counts. Unprofiled, nothing is timed.
 #[test]
 fn a_profiled_walk_times_each_step_and_its_heads_rows() {
+    walked(a_profiled_walk_times_each_step_and_its_heads_rows_walked)
+}
+
+fn a_profiled_walk_times_each_step_and_its_heads_rows_walked() {
     let edges: Vec<String> = (0..300).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 300)]).collect();
     let setup = |db: &Connection| {
         db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};\nCREATE TABLE path(c0, c1); INSERT INTO path SELECT c0, c1 FROM edge;\nCREATE TABLE node(c0); INSERT INTO node SELECT DISTINCT c1 FROM edge;", edges.join(", "))).unwrap();
@@ -415,57 +453,60 @@ fn a_profiled_walk_times_each_step_and_its_heads_rows() {
 /// its probes ran, and `text`'s 709 ns a row on `all` was mostly the batch made inside its first probe.
 #[test]
 fn a_make_inside_a_probe_is_its_spans_not_the_steps() {
-    use crate::code_rule_dsl::facts::vtab::{Relation, Source};
-    use crate::code_rule_dsl::logic::profile;
-    /// Spins until this thread has taken `seconds` of CPU.
-    fn burn(seconds: f64) {
-        let start = profile::now();
-        let mut x = 0u64;
-        while profile::now() - start < seconds {
-            x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
+    super::with_join_classes(false, || {
+        use crate::code_rule_dsl::facts::vtab::{Relation, Source};
+        use crate::code_rule_dsl::logic::profile;
+        /// Spins until this thread has taken `seconds` of CPU.
+        fn burn(seconds: f64) {
+            let start = profile::now();
+            let mut x = 0u64;
+            while profile::now() - start < seconds {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
         }
-    }
-    /// A relation whose first probe makes something first, in a span (as `Batch::ensure` makes the batch's rows).
-    struct Slow(Relation, std::sync::OnceLock<()>);
-    impl Slow {
-        fn made(&self) {
-            profile::once(&self.1, "test: made inside a probe", || burn(0.2));
+        /// A relation whose first probe makes something first, in a span (as `Batch::ensure` makes the batch's rows).
+        struct Slow(Relation, std::sync::OnceLock<()>);
+        impl Slow {
+            fn made(&self) {
+                profile::once(&self.1, "test: made inside a probe", || burn(0.2));
+            }
         }
-    }
-    impl Source for Slow {
-        fn columns(&self) -> Vec<String> { self.0.columns() }
-        fn len(&self) -> usize { self.0.len() }
-        fn estimated_matches(&self, column: usize, batch: bool) -> usize { self.0.estimated_matches(column, batch) }
-        fn indexed(&self, column: usize) -> bool { self.0.indexed(column) }
-        fn lookup(&self, column: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
-            self.made();
-            self.0.lookup(column, values)
+        impl Source for Slow {
+            fn columns(&self) -> Vec<String> { self.0.columns() }
+            fn len(&self) -> usize { self.0.len() }
+            fn estimated_matches(&self, column: usize, batch: bool) -> usize { self.0.estimated_matches(column, batch) }
+            fn indexed(&self, column: usize) -> bool { self.0.indexed(column) }
+            fn lookup(&self, column: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+                self.made();
+                self.0.lookup(column, values)
+            }
+            fn lookup_read(&self, column: usize, value: i64, columns: &[usize], each: &mut dyn FnMut(usize, &[i64])) -> bool {
+                self.made();
+                self.0.lookup_read(column, value, columns, each)
+            }
+            fn value(&self, row: usize, column: usize) -> i64 { self.0.value(row, column) }
         }
-        fn lookup_read(&self, column: usize, value: i64, columns: &[usize], each: &mut dyn FnMut(usize, &[i64])) -> bool {
-            self.made();
-            self.0.lookup_read(column, value, columns, each)
+        let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        profile::set(true);
+        let mut r = Relation::new(&["c0", "c1"]);
+        for i in 0..300i64 {
+            r.push(&[i, i + 1]);
         }
-        fn value(&self, row: usize, column: usize) -> i64 { self.0.value(row, column) }
-    }
-    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
-    profile::set(true);
-    let mut r = Relation::new(&["c0", "c1"]);
-    for i in 0..300i64 {
-        r.push(&[i, i + 1]);
-    }
-    let db = connection();
-    db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};", (0..300).map(|i| format!("({i}, {})", (i * 7) % 300)).collect::<Vec<_>>().join(", "))).unwrap();
-    hold_source(&db, "slow", Arc::new(Slow(r, std::sync::OnceLock::new())), b"ii".to_vec());
-    let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
-    let body = format!("pos {input} v0 v1\npos r:{} v1 v2\nhead v0 v2", hex("slow"));
-    open(&db, &format!("name probed\nrel probed_out ii empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
-    run(&db, "probed", 0).unwrap();
-    let steps: f64 = step_cpu(&db, "probed").unwrap().iter().flatten().sum();
-    close(&db, "probed").unwrap();
-    let made = profile::merged().spans.iter().filter(|(p, _)| p.ends_with("test: made inside a probe")).map(|(_, t)| t.total).sum::<f64>();
-    profile::set(false);
-    assert!(made >= 0.18, "the make is its span's: {made} s");
-    assert!(steps < 0.1, "the steps are charged their reads, not the make inside a probe: {steps} s");
+        let db = connection();
+        db.execute_batch(&format!("CREATE TABLE edge(c0, c1); INSERT INTO edge VALUES {};", (0..300).map(|i| format!("({i}, {})", (i * 7) % 300)).collect::<Vec<_>>().join(", "))).unwrap();
+        hold_source(&db, "slow", Arc::new(Slow(r, std::sync::OnceLock::new())), b"ii".to_vec());
+        let input = format!("t:b:{}:{}:ii", hex("edge"), hex("c0, c1"));
+        let body = format!("pos {input} v0 v1\npos r:{} v1 v2\nhead v0 v2", hex("slow"));
+        open(&db, &format!("name probed\nrel probed_out ii empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
+        run(&db, "probed", 0).unwrap();
+        let steps: f64 = step_cpu(&db, "probed").unwrap().iter().flatten().sum();
+        close(&db, "probed").unwrap();
+        let made = profile::merged().spans.iter().filter(|(p, _)| p.ends_with("test: made inside a probe")).map(|(_, t)| t.total).sum::<f64>();
+        profile::set(false);
+        assert!(made >= 0.18, "the make is its span's: {made} s");
+        assert!(steps < 0.1, "the steps are charged their reads, not the make inside a probe: {steps} s");
+    })
 }
 
 /// A literal that makes two steps (`$k = @sub(@strlen($d), 1)`) is one plan step: its counts are the bindings into
@@ -473,6 +514,10 @@ fn a_make_inside_a_probe_is_its_spans_not_the_steps() {
 /// plan step that made no step passes its rows on. Zipped by place, the steps after it were their neighbours'.
 #[test]
 fn counts_and_cpu_are_reported_by_the_plan_step_that_made_the_steps() {
+    walked(counts_and_cpu_are_reported_by_the_plan_step_that_made_the_steps_walked)
+}
+
+fn counts_and_cpu_are_reported_by_the_plan_step_that_made_the_steps_walked() {
     // Plan steps: 0 (an atom), 1 (two steps), 2 (none), 3 (an atom); then a head's `@pkg_up` (one step).
     let from = [0, 1, 1, 3, 4];
     let counts = [(1, 10), (10, 10), (10, 8), (8, 3), (3, 3)];
@@ -491,6 +536,10 @@ fn counts_and_cpu_are_reported_by_the_plan_step_that_made_the_steps() {
 /// took a cross product there (1.4 G rows on PostHog).
 #[test]
 fn a_fused_step_past_the_bound_head_stops_at_its_first_witness() {
+    walked(a_fused_step_past_the_bound_head_stops_at_its_first_witness_walked)
+}
+
+fn a_fused_step_past_the_bound_head_stops_at_its_first_witness_walked() {
     let setup = |db: &Connection| {
         let k: Vec<String> = (0..20).map(|d| format!("({d})")).collect();
         let m: Vec<String> = (0..20).flat_map(|d| (0..500).map(move |i| format!("({d}, {})", 1_000 + d * 500 + i))).collect();
@@ -519,6 +568,10 @@ fn a_fused_step_past_the_bound_head_stops_at_its_first_witness() {
 /// divisible by 3.
 #[test]
 fn a_scans_tests_on_its_nodes_are_asked_a_chunk_at_a_time() {
+    walked(a_scans_tests_on_its_nodes_are_asked_a_chunk_at_a_time_walked)
+}
+
+fn a_scans_tests_on_its_nodes_are_asked_a_chunk_at_a_time_walked() {
     let nodes = |d: i64| (0..50).map(move |i| 1_000 + d * 50 + i);
     let k: Vec<String> = (0..20).map(|d| format!("({d})")).collect();
     let m: Vec<String> = (0..20).flat_map(|d| nodes(d).map(move |n| format!("({d}, {n})"))).collect();
@@ -554,6 +607,10 @@ fn a_scans_tests_on_its_nodes_are_asked_a_chunk_at_a_time() {
 /// last row left it. `r(d, n) :- k(d), m(d, n), d != n, e = d, c(e, n)`; `c` holds each document's nodes divisible by 5.
 #[test]
 fn a_fused_tests_key_from_a_let_is_the_bound_value() {
+    walked(a_fused_tests_key_from_a_let_is_the_bound_value_walked)
+}
+
+fn a_fused_tests_key_from_a_let_is_the_bound_value_walked() {
     let nodes = |d: i64| (0..50).map(move |i| 1_000 + d * 50 + i);
     let k: Vec<String> = (0..20).map(|d| format!("({d})")).collect();
     let m: Vec<String> = (0..20).flat_map(|d| nodes(d).map(move |n| format!("({d}, {n})"))).collect();
@@ -584,45 +641,48 @@ fn a_fused_tests_key_from_a_let_is_the_bound_value() {
 /// stratum under a budget of 100,000) was never cut, so decision 0203 never checked it against its price.
 #[test]
 fn a_closures_seed_is_cut_at_its_budget_and_goes_on_from_its_rows_left() {
-    let setup = |db: &Connection| {
-        let seeds: Vec<String> = (0..2_000).map(|i| format!("({}, {i})", i % 50)).collect();
-        let edges: Vec<String> = (0..60).map(|i| format!("({i}, {})", i + 1)).collect();
-        db.execute_batch(&format!("CREATE TABLE s(c0, c1); INSERT INTO s VALUES {};\nCREATE TABLE e(c0, c1); INSERT INTO e VALUES {};\nCREATE TABLE r(c0, c1);", seeds.join(", "), edges.join(", "))).unwrap();
-    };
-    let src = |t: &str| format!("t:b:{}:{}:ii", hex(t), hex("c0, c1"));
-    let seed = format!("pos {} v0 v1\nhead v0 v1", src("s"));
-    let walk = format!("pos d0 v0 v1\npos {} v0 v2\nhead v2 v1", src("e"));
-    let spec = format!("name cutc\nrel r ii empty\nseed 0 {}\njoin 0 0 {}", hex(&seed), hex(&walk));
-    let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM r ORDER BY c0, c1") };
-    let whole = {
+    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
+    super::with_join_classes(false, || {
+        let setup = |db: &Connection| {
+            let seeds: Vec<String> = (0..2_000).map(|i| format!("({}, {i})", i % 50)).collect();
+            let edges: Vec<String> = (0..60).map(|i| format!("({i}, {})", i + 1)).collect();
+            db.execute_batch(&format!("CREATE TABLE s(c0, c1); INSERT INTO s VALUES {};\nCREATE TABLE e(c0, c1); INSERT INTO e VALUES {};\nCREATE TABLE r(c0, c1);", seeds.join(", "), edges.join(", "))).unwrap();
+        };
+        let src = |t: &str| format!("t:b:{}:{}:ii", hex(t), hex("c0, c1"));
+        let seed = format!("pos {} v0 v1\nhead v0 v1", src("s"));
+        let walk = format!("pos d0 v0 v1\npos {} v0 v2\nhead v2 v1", src("e"));
+        let spec = format!("name cutc\nrel r ii empty\nseed 0 {}\njoin 0 0 {}", hex(&seed), hex(&walk));
+        let rows = |db: &Connection| -> Vec<(i64, i64)> { pairs(db, "SELECT DISTINCT c0, c1 FROM r ORDER BY c0, c1") };
+        let whole = {
+            let db = connection();
+            setup(&db);
+            open(&db, &spec).unwrap();
+            assert_eq!(run(&db, "cutc", 0).unwrap().split_whitespace().last(), Some("1"));
+            close(&db, "cutc").unwrap();
+            rows(&db)
+        };
         let db = connection();
         setup(&db);
         open(&db, &spec).unwrap();
-        assert_eq!(run(&db, "cutc", 0).unwrap().split_whitespace().last(), Some("1"));
-        close(&db, "cutc").unwrap();
-        rows(&db)
-    };
-    let db = connection();
-    setup(&db);
-    open(&db, &spec).unwrap();
-    assert!(component(&db, "cutc").unwrap().lock().unwrap().form.as_ref().is_some_and(|f| f.name() == "reach" || f.name() == "keyed walk"), "the component runs as its closure");
-    let (mut cuts, mut done, mut last) = (0, false, String::new());
-    for _ in 0..1_000 {
-        set_budgets(&db, "cutc", &[(0, Some(300))]).unwrap();
-        last = run(&db, "cutc", 0).unwrap();
-        match last.split_whitespace().last() {
-            Some("1") => { done = true; break }
-            Some("5") => {
-                cuts += 1;
-                let cut = take_cut(&db, "cutc").unwrap().expect("a cut");
-                assert!(cut.probe == 0 && cut.led && cut.left > 0, "the seed, cut at a row of its first atom: {cut:?}");
+        assert!(component(&db, "cutc").unwrap().lock().unwrap().form.as_ref().is_some_and(|f| f.name() == "reach" || f.name() == "keyed walk"), "the component runs as its closure");
+        let (mut cuts, mut done, mut last) = (0, false, String::new());
+        for _ in 0..1_000 {
+            set_budgets(&db, "cutc", &[(0, Some(300))]).unwrap();
+            last = run(&db, "cutc", 0).unwrap();
+            match last.split_whitespace().last() {
+                Some("1") => { done = true; break }
+                Some("5") => {
+                    cuts += 1;
+                    let cut = take_cut(&db, "cutc").unwrap().expect("a cut");
+                    assert!(cut.probe == 0 && cut.led && cut.left > 0, "the seed, cut at a row of its first atom: {cut:?}");
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
-    close(&db, "cutc").unwrap();
-    assert!(done && cuts > 1, "to the fixpoint, the seed cut on the way: {cuts} cuts, last {last}");
-    assert_eq!(rows(&db), whole, "the fixpoint is the unlimited run's");
+        close(&db, "cutc").unwrap();
+        assert!(done && cuts > 1, "to the fixpoint, the seed cut on the way: {cuts} cuts, last {last}");
+        assert_eq!(rows(&db), whole, "the fixpoint is the unlimited run's");
+    })
 }
 
 /// Decision 0122: a probe's whole plan made when its wave comes (`wholes_due`). The run returns for it (`done 4`)
@@ -631,6 +691,10 @@ fn a_closures_seed_is_cut_at_its_budget_and_goes_on_from_its_rows_left() {
 /// whole plan given at open. A seed has no whole plan to mark.
 #[test]
 fn a_whole_plan_due_is_asked_for_before_its_wave_and_its_work_counted() {
+    walked(a_whole_plan_due_is_asked_for_before_its_wave_and_its_work_counted_walked)
+}
+
+fn a_whole_plan_due_is_asked_for_before_its_wave_and_its_work_counted_walked() {
     closure::semi_naive_here(true);
     let edges: Vec<String> = (0..60).flat_map(|i| [format!("({i}, {})", i + 1), format!("({i}, {})", (i * 7) % 60)]).collect();
     let setup = |db: &Connection| {
@@ -690,6 +754,10 @@ fn a_whole_plan_due_is_asked_for_before_its_wave_and_its_work_counted() {
 /// works keeps its time. Measured on the clock itself, one thread, in ticks.
 #[test]
 fn a_step_clocks_switches_are_no_steps_time() {
+    walked(a_step_clocks_switches_are_no_steps_time_walked)
+}
+
+fn a_step_clocks_switches_are_no_steps_time_walked() {
     let fresh = |cost: f64| StepClock { ticks: rerail_blocks::vector![0; 4], switches: rerail_blocks::vector![0; 4], at: 3, last: ticks(), t0: 0, cpu0: 0.0, acc: crate::code_rule_dsl::logic::profile::accounted_ticks(), acc0: (0, 0.0), cost, word: None };
     // Empty steps 0 and 1, entered in turn: their charge is the switches'. They are made by the code the cost is
     // measured on (`switch_between_empty`): a loop here costs what this module's code costs, and that time is between
@@ -727,46 +795,49 @@ fn a_step_clocks_switches_are_no_steps_time() {
 /// by 3. The rows are the rule's.
 #[test]
 fn a_chunk_asks_a_derived_lookup_and_test_a_chunk_at_a_time() {
-    let _run = crate::code_rule_dsl::logic::profile::test_run();
-    let node = |d: i64, l: i64| d << 32 | l;
-    let flat = |rows: Vec<Vec<i64>>| {
-        let (n, k) = (rows.len(), rows.first().map_or(1, Vec::len));
-        InRel::from_flat(rows.into_iter().flatten().collect(), n, vec![b'i'; k])
-    };
-    let db = connection();
-    adopt(&db, "ck_k", flat((0..4).map(|d| vec![d]).collect()));
-    adopt(&db, "ck_m", flat((0..4).flat_map(|d| (0..300).map(move |l| vec![d, node(d, l)])).collect()));
-    adopt(&db, "ck_l", flat((0..4).flat_map(|d| (0..300).filter(|l| l % 2 == 0).map(move |l| vec![node(d, l), l * 10])).collect()));
-    adopt(&db, "ck_b", flat((0..4).flat_map(|d| (0..300).filter(|l| l % 3 == 0).map(move |l| vec![node(d, l)])).collect()));
-    db.execute_batch("CREATE TABLE r(c0, c1);").unwrap();
-    let rel = |t: &str| format!("r:{}", hex(t));
-    let join = format!("pos {} v0\npos {} v0 v1\nne v0 v1\npos {} v1 v2\nneg {} v1\nhead v0 v2", rel("ck_k"), rel("ck_m"), rel("ck_l"), rel("ck_b"));
-    open(&db, &format!("name chunk\nrel r ii empty\nseed 0 {}", hex(&join))).unwrap();
-    {
-        let comp = component(&db, "chunk").unwrap();
-        let comp = comp.lock().unwrap();
-        let Body::Join(j) = &comp.probes[0].body else { panic!("a join") };
-        assert!(j.plan.one.get(3).copied().unwrap_or(false) && j.lookups.get(3).copied().unwrap_or(false), "`l` by `n`: one row, a lookup");
-        assert!((0..j.steps.len()).filter_map(|i| j.fused_at(i)).any(|f| f.tests.len() == 2 && f.tests.iter().any(|t| !t.reads.is_empty())), "the lookup and the test fused into the scan's chunk");
-        // Built ahead, as the level's build ahead builds them (decision 0706 §5; a reader builds none): `l`'s rows by
-        // its key's value and `b`'s node bits.
-        for (i, bits) in [(3, false), (4, true)] {
-            let Step::Atom { src: Src::In(rel, ix), .. } = &j.steps[i] else { panic!("an input's atom") };
-            let ib = j.src_in(rel, ix).0.in_block().expect("an input in a block");
-            if bits { ib.own_node_bits(0) } else { ib.own_node_rows(0) }.expect("room");
+    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
+    super::with_join_classes(false, || {
+        let _run = crate::code_rule_dsl::logic::profile::test_run();
+        let node = |d: i64, l: i64| d << 32 | l;
+        let flat = |rows: Vec<Vec<i64>>| {
+            let (n, k) = (rows.len(), rows.first().map_or(1, Vec::len));
+            InRel::from_flat(rows.into_iter().flatten().collect(), n, vec![b'i'; k])
+        };
+        let db = connection();
+        adopt(&db, "ck_k", flat((0..4).map(|d| vec![d]).collect()));
+        adopt(&db, "ck_m", flat((0..4).flat_map(|d| (0..300).map(move |l| vec![d, node(d, l)])).collect()));
+        adopt(&db, "ck_l", flat((0..4).flat_map(|d| (0..300).filter(|l| l % 2 == 0).map(move |l| vec![node(d, l), l * 10])).collect()));
+        adopt(&db, "ck_b", flat((0..4).flat_map(|d| (0..300).filter(|l| l % 3 == 0).map(move |l| vec![node(d, l)])).collect()));
+        db.execute_batch("CREATE TABLE r(c0, c1);").unwrap();
+        let rel = |t: &str| format!("r:{}", hex(t));
+        let join = format!("pos {} v0\npos {} v0 v1\nne v0 v1\npos {} v1 v2\nneg {} v1\nhead v0 v2", rel("ck_k"), rel("ck_m"), rel("ck_l"), rel("ck_b"));
+        open(&db, &format!("name chunk\nrel r ii empty\nseed 0 {}", hex(&join))).unwrap();
+        {
+            let comp = component(&db, "chunk").unwrap();
+            let comp = comp.lock().unwrap();
+            let Body::Join(j) = &comp.probes[0].body else { panic!("a join") };
+            assert!(j.plan.one.get(3).copied().unwrap_or(false) && j.lookups.get(3).copied().unwrap_or(false), "`l` by `n`: one row, a lookup");
+            assert!((0..j.steps.len()).filter_map(|i| j.fused_at(i)).any(|f| f.tests.len() == 2 && f.tests.iter().any(|t| !t.reads.is_empty())), "the lookup and the test fused into the scan's chunk");
+            // Built ahead, as the level's build ahead builds them (decision 0706 §5; a reader builds none): `l`'s rows by
+            // its key's value and `b`'s node bits.
+            for (i, bits) in [(3, false), (4, true)] {
+                let Step::Atom { src: Src::In(rel, ix), .. } = &j.steps[i] else { panic!("an input's atom") };
+                let ib = j.src_in(rel, ix).0.in_block().expect("an input in a block");
+                if bits { ib.own_node_bits(0) } else { ib.own_node_rows(0) }.expect("room");
+            }
         }
-    }
-    walks_whole(|| run(&db, "chunk", 0).unwrap());
-    close(&db, "chunk").unwrap();
-    let asks = &run_counts().chunk_asks;
-    // The test asked by its node bits (0) or, where they don't pay their build (decision 0706, `looks_again`), by its
-    // key's hash (2, `cands::ask_derived_chunk`); the lookup by its rows by value (1): each a chunk at a time.
-    let got = |k: usize| asks[k].load(std::sync::atomic::Ordering::Relaxed);
-    assert!(got(0) + got(2) > 0 && got(1) > 0, "asked a chunk at a time: {asks:?}");
-    let want: Vec<(i64, i64)> = (0..4).flat_map(|d| (0..300).filter(|l| l % 2 == 0 && l % 3 != 0).map(move |l| (d, l * 10))).collect();
-    let mut got = pairs(&db, "SELECT c0, c1 FROM r");
-    got.sort_unstable();
-    assert_eq!(got, want);
+        walks_whole(|| run(&db, "chunk", 0).unwrap());
+        close(&db, "chunk").unwrap();
+        let asks = &run_counts().chunk_asks;
+        // The test asked by its node bits (0) or, where they don't pay their build (decision 0706, `looks_again`), by its
+        // key's hash (2, `cands::ask_derived_chunk`); the lookup by its rows by value (1): each a chunk at a time.
+        let got = |k: usize| asks[k].load(std::sync::atomic::Ordering::Relaxed);
+        assert!(got(0) + got(2) > 0 && got(1) > 0, "asked a chunk at a time: {asks:?}");
+        let want: Vec<(i64, i64)> = (0..4).flat_map(|d| (0..300).filter(|l| l % 2 == 0 && l % 3 != 0).map(move |l| (d, l * 10))).collect();
+        let mut got = pairs(&db, "SELECT c0, c1 FROM r");
+        got.sort_unstable();
+        assert_eq!(got, want);
+    })
 }
 
 /// A chunk asks a derived input by its whole key at once, by hash (`cands::ask_derived_chunk`): `p` by two columns
@@ -774,26 +845,57 @@ fn a_chunk_asks_a_derived_lookup_and_test_a_chunk_at_a_time() {
 /// nodes at places divisible by 3 with 7 and every node with 8. The rows are the rule's.
 #[test]
 fn a_chunk_asks_a_derived_inputs_whole_key_by_its_hash() {
-    let _run = crate::code_rule_dsl::logic::profile::test_run();
-    let node = |d: i64, l: i64| d << 32 | l;
-    let flat = |rows: Vec<Vec<i64>>| {
-        let (n, k) = (rows.len(), rows.first().map_or(1, Vec::len));
-        InRel::from_flat(rows.into_iter().flatten().collect(), n, vec![b'i'; k])
-    };
+    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
+    super::with_join_classes(false, || {
+        let _run = crate::code_rule_dsl::logic::profile::test_run();
+        let node = |d: i64, l: i64| d << 32 | l;
+        let flat = |rows: Vec<Vec<i64>>| {
+            let (n, k) = (rows.len(), rows.first().map_or(1, Vec::len));
+            InRel::from_flat(rows.into_iter().flatten().collect(), n, vec![b'i'; k])
+        };
+        let db = connection();
+        adopt(&db, "hk_k", flat((0..4).map(|d| vec![d]).collect()));
+        adopt(&db, "hk_m", flat((0..4).flat_map(|d| (0..300).map(move |l| vec![d, node(d, l)])).collect()));
+        adopt(&db, "hk_p", flat((0..4).flat_map(|d| (0..300).filter(|l| l % 2 == 0).map(move |l| vec![d, node(d, l), l * 10])).collect()));
+        adopt(&db, "hk_q", flat((0..4).flat_map(|d| (0..300).flat_map(move |l| [vec![node(d, l), 8]].into_iter().chain((l % 3 == 0).then(|| vec![node(d, l), 7])))).collect()));
+        db.execute_batch("CREATE TABLE r(c0, c1);").unwrap();
+        let rel = |t: &str| format!("r:{}", hex(t));
+        let join = format!("pos {} v0\npos {} v0 v1\nne v0 v1\npos {} v0 v1 v2\nneg {} v1 i:7\nhead v0 v2", rel("hk_k"), rel("hk_m"), rel("hk_p"), rel("hk_q"));
+        open(&db, &format!("name hashed\nrel r ii empty\nseed 0 {}", hex(&join))).unwrap();
+        walks_whole(|| run(&db, "hashed", 0).unwrap());
+        close(&db, "hashed").unwrap();
+        assert!(run_counts().chunk_asks[2].load(std::sync::atomic::Ordering::Relaxed) > 0, "asked by hash a chunk at a time");
+        let want: Vec<(i64, i64)> = (0..4).flat_map(|d| (0..300).filter(|l| l % 2 == 0 && l % 3 != 0).map(move |l| (d, l * 10))).collect();
+        let mut got = pairs(&db, "SELECT c0, c1 FROM r");
+        got.sort_unstable();
+        assert_eq!(got, want);
+    })
+}
+
+/// A seed whose first step is keyed by constants (a class's `ViewScan`), cut at its budget and run again over the rows
+/// it left (decision 0206), checked against its class (`class_site::Mode::Check`): the class run aside reads the rows
+/// the cut left, not the scan's every row again. Read whole (no budget of its own, so not windowed), it made all 667
+/// rows each rerun where the walk made the rest (dead code's `imported_module` on `all`: 108,078 against 8,097).
+#[test]
+fn a_checked_class_reads_the_rows_a_cut_seed_left() {
     let db = connection();
-    adopt(&db, "hk_k", flat((0..4).map(|d| vec![d]).collect()));
-    adopt(&db, "hk_m", flat((0..4).flat_map(|d| (0..300).map(move |l| vec![d, node(d, l)])).collect()));
-    adopt(&db, "hk_p", flat((0..4).flat_map(|d| (0..300).filter(|l| l % 2 == 0).map(move |l| vec![d, node(d, l), l * 10])).collect()));
-    adopt(&db, "hk_q", flat((0..4).flat_map(|d| (0..300).flat_map(move |l| [vec![node(d, l), 8]].into_iter().chain((l % 3 == 0).then(|| vec![node(d, l), 7])))).collect()));
-    db.execute_batch("CREATE TABLE r(c0, c1);").unwrap();
-    let rel = |t: &str| format!("r:{}", hex(t));
-    let join = format!("pos {} v0\npos {} v0 v1\nne v0 v1\npos {} v0 v1 v2\nneg {} v1 i:7\nhead v0 v2", rel("hk_k"), rel("hk_m"), rel("hk_p"), rel("hk_q"));
-    open(&db, &format!("name hashed\nrel r ii empty\nseed 0 {}", hex(&join))).unwrap();
-    walks_whole(|| run(&db, "hashed", 0).unwrap());
-    close(&db, "hashed").unwrap();
-    assert!(run_counts().chunk_asks[2].load(std::sync::atomic::Ordering::Relaxed) > 0, "asked by hash a chunk at a time");
-    let want: Vec<(i64, i64)> = (0..4).flat_map(|d| (0..300).filter(|l| l % 2 == 0 && l % 3 != 0).map(move |l| (d, l * 10))).collect();
-    let mut got = pairs(&db, "SELECT c0, c1 FROM r");
-    got.sort_unstable();
-    assert_eq!(got, want);
+    db.execute_batch("CREATE TABLE imp(c0, c1); WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999) INSERT INTO imp SELECT i, i % 3 FROM n; CREATE TABLE r_imp(c0);").unwrap();
+    let imp = format!("t:b:{}:{}:ii", hex("imp"), hex("c0, c1"));
+    let join = format!("pos {imp} v0 i:1\nhead v0");
+    open(&db, &format!("name cimp\nrel r_imp i empty\nseed 0 {}", hex(&join))).unwrap();
+    set_budgets(&db, "cimp", &[(0, Some(100))]).unwrap();
+    let mut cuts = 0;
+    loop {
+        let report = checking_join_classes(|| run(&db, "cimp", 1)).unwrap();
+        match report.split_whitespace().last() {
+            Some("5") => cuts += 1,
+            Some("1") => break,
+            _ => {}
+        }
+        assert!(cuts < 100, "the seed finishes: {report}");
+    }
+    close(&db, "cimp").unwrap();
+    let n: i64 = db.query_row("SELECT COUNT(DISTINCT c0) FROM r_imp", [], |r| r.get(0)).unwrap();
+    assert!(cuts > 0, "the seed is cut at its budget");
+    assert_eq!(n, 667, "every row of the key, after {cuts} cuts");
 }
