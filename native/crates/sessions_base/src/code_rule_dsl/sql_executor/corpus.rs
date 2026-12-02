@@ -90,14 +90,18 @@ pub struct Corpus {
     run: Arc<Run>,
     name: String,
     columns: Vec<String>,
-    /// The `.decl` types: `int` and `node`/`loc` columns of lines are parsed, the rest interned.
+    /// The `.decl` types as the run recorded them: each column's declared type where the engine's names collapse it
+    /// (a place, `doc`, `tape`, …: `Field::ColumnTypes`), else the engine's.
     types: Vec<String>,
+    /// Each column's type in the engine's names (`rr::lower::ty`): an `int` or `node` column of lines is parsed, the
+    /// rest interned.
+    engine: Vec<String>,
     form: Form,
     /// A logically nullary relation: one `present` column, `1` where a document holds it.
     nullary: bool,
     atoms: Arc<Atoms>,
-    /// The columns whose values name a document: a place's (`node`, `place`: `key << 32 | index`) or a document's key
-    /// (`doc`), `located::document_of`.
+    /// The columns whose values name a document (`located::document_of`): a place's (a `node` to the engine, `key << 32
+    /// | index`) or a document's key (`doc`, decision 0729).
     locations: Vector<usize>,
     docs: Vec<OnceLock<Arc<[i64]>>>,
     all: OnceLock<Vector<i64>>,
@@ -109,9 +113,10 @@ impl Corpus {
     pub fn new(run: Arc<Run>, name: &str, columns: Vec<String>, types: Vec<String>, form: Form, atoms: Arc<Atoms>) -> Self {
         let nullary = types.is_empty();
         let types = if nullary { vec!["int".to_owned()] } else { types };
-        let locations = types.iter().enumerate().filter(|(_, t)| matches!(t.as_str(), "node" | "place" | "doc")).map(|(i, _)| i).collect();
+        let engine: Vec<String> = types.iter().map(|t| rerail_rr::code_rule_dsl::logic::rr::lower::ty(t)).collect();
+        let locations = (0..types.len()).filter(|&i| types[i] == "doc" || engine[i] == "node").collect();
         let docs = (0..run.len()).map(|_| OnceLock::new()).collect();
-        let mut source = Self { run, name: name.to_owned(), columns, types, form, nullary, atoms, locations, docs, all: OnceLock::new(), per_doc: 1 };
+        let mut source = Self { run, name: name.to_owned(), columns, types, engine, form, nullary, atoms, locations, docs, all: OnceLock::new(), per_doc: 1 };
         if source.run.len() > 0 && source.run.estimate_entry(0).is_some() {
             source.per_doc = (source.rows_of(0).len() / source.width()).max(1);
         }
@@ -121,12 +126,12 @@ impl Corpus {
     /// The binding's column types (`bindRelation`'s names): rows keep the run's values, lines are
     /// parsed or interned.
     pub fn bound_types(&self) -> Option<Vec<String>> {
-        self.types
+        self.engine
             .iter()
             .map(|t| match (t.as_str(), self.form) {
                 _ if self.nullary => None,
-                ("int" | "doc", _) => Some("number".to_owned()),
-                ("node" | "place", _) => Some(t.clone()),
+                ("int", _) => Some("number".to_owned()),
+                ("node", _) => Some(t.clone()),
                 ("sym", _) | (_, Form::Lines) => Some("symbol".to_owned()),
                 _ => None,
             })
@@ -167,10 +172,10 @@ impl Corpus {
         if rows.width() != w {
             return vec![];
         }
-        let integer = |t: &str| matches!(t, "int" | "node" | "line" | "match" | "token" | "place" | "doc" | "node_path");
+        let integer = |c: usize| matches!(self.engine[c].as_str(), "int" | "node" | "node_path");
         // A text column's values, each shown (an integer a text column holds: as it is written).
         let shown: Vec<String> = (0..rows.len())
-            .flat_map(|i| (0..w).filter(|&c| !integer(&self.types[c])).map(move |c| (i, c)))
+            .flat_map(|i| (0..w).filter(|&c| !integer(c)).map(move |c| (i, c)))
             .map(|(i, c)| match rows.cell(i, c) {
                 Cell::Text(t) => t.to_owned(),
                 Cell::Int(v) => v.to_string(),
@@ -181,7 +186,7 @@ impl Corpus {
         (0..rows.len())
             .filter_map(|i| {
                 let row: Vec<Option<i64>> = (0..w)
-                    .map(|c| match (rows.cell(i, c), integer(&self.types[c])) {
+                    .map(|c| match (rows.cell(i, c), integer(c)) {
                         (Cell::Int(v), true) => Some(v),
                         (Cell::Text(_), true) => None,
                         (_, false) => atoms.next().map(i64::from),

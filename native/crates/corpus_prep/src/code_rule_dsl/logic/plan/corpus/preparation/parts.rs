@@ -162,7 +162,7 @@ fn shared_of(v: &Version, made_by_parts: &BTreeSet<&str>) -> BTreeSet<String> {
         .chain(v.fact_names())
         .chain(v.qualifiers().into_keys())
         .chain(v.tapes().into_keys())
-        .chain(v.docs().into_keys())
+        .chain(v.column_types().into_keys())
         .chain(v.demand())
         .collect();
     shared.extend(named.into_iter().filter(|r| !made_by_parts.contains(r.as_str())));
@@ -253,6 +253,9 @@ impl ProgramFields for Selected<'_> {
     fn docs(&self) -> BTreeMap<String, BTreeSet<usize>> {
         self.v.docs().into_iter().filter(|(r, _)| self.has(r)).collect()
     }
+    fn column_types(&self) -> BTreeMap<String, BTreeMap<usize, String>> {
+        self.v.column_types().into_iter().filter(|(r, _)| self.has(r)).collect()
+    }
     fn lattice(&self) -> BTreeMap<String, front::ast::LatticeDecl> {
         self.v.lattice().into_iter().filter(|(r, _)| self.has(r)).collect()
     }
@@ -306,9 +309,9 @@ fn per_relation(p: &dyn ProgramFields, pick: &dyn Fn(&str) -> bool) -> String {
     }).collect();
     let qualifiers: Vec<_> = p.qualifiers().into_iter().filter(|(r, _)| pick(r)).collect();
     let tapes: Vec<_> = p.tapes().into_iter().filter(|(r, _)| pick(r)).collect();
-    let docs: Vec<_> = p.docs().into_iter().filter(|(r, _)| pick(r)).collect();
+    let column_types: Vec<_> = p.column_types().into_iter().filter(|(r, _)| pick(r)).collect();
     let demand: Vec<_> = p.demand().into_iter().filter(|r| pick(r)).collect();
-    format!("{:?}", (decls, nullary, lattice, facts, qualifiers, tapes, docs, demand))
+    format!("{:?}", (decls, nullary, lattice, facts, qualifiers, tapes, column_types, demand))
 }
 
 /// `common` with what every part's header holds of the program's relations: the shared ones' fields (`shared_of`)
@@ -349,7 +352,7 @@ struct RelFields {
     facts: Option<Vec<front::List<Value>>>,
     qualifiers: Option<BTreeSet<String>>,
     tapes: Option<BTreeSet<usize>>,
-    docs: Option<BTreeSet<usize>>,
+    column_types: Option<BTreeMap<usize, String>>,
     /// Its places in the demand list.
     demand: Vector<usize>,
 }
@@ -383,8 +386,8 @@ impl ByRelation {
         for (r, t) in v.tapes() {
             m.entry(r).or_default().tapes = Some(t);
         }
-        for (r, t) in v.docs() {
-            m.entry(r).or_default().docs = Some(t);
+        for (r, t) in v.column_types() {
+            m.entry(r).or_default().column_types = Some(t);
         }
         for (i, r) in v.demand().into_iter().enumerate() {
             m.entry(r).or_default().demand.push(i);
@@ -443,7 +446,7 @@ fn state_fields(b: &mut Builder<'_>, own: &dyn ProgramFields, shared: &dyn Progr
     b.fields().set_field(Field::Lattice(&own.lattice()));
     b.fields().set_field(Field::Qualifiers(&own.qualifiers()));
     b.fields().set_field(Field::Tapes(&own.tapes()));
-    b.fields().set_field(Field::Docs(&own.docs()));
+    b.fields().set_field(Field::ColumnTypes(&own.column_types()));
     b.fields().set_field(Field::Demand(&own.demand()));
     // A shared field as `shared` holds it, or none where `whole` holds it alike.
     macro_rules! shared {
@@ -820,7 +823,7 @@ fn merge_header(all: &mut Builder<'_>, before: &Selected<'_>, after: &dyn Progra
     map!(lattice, Lattice, |v| v);
     map!(qualifiers, Qualifiers, |v| v);
     map!(tapes, Tapes, |v| v);
-    map!(docs, Docs, |v| v);
+    map!(column_types, ColumnTypes, |v| v);
     map!(natives, Natives, |mut n: front::ast::Native| {
         n.rename_reads(rename);
         n

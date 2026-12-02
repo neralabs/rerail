@@ -8618,13 +8618,13 @@ fn run_observed_within(
     // Publish all source references before releasing the lease and starting collection (decision 0053).
     // The memo's relations, named and typed, so a SQL session can read the run's frames (docs/sql-access).
     // An export's entry holds rows (its columns, as JSON); a file-local output's holds lines (`{"lines": columns}`).
-    // A column declared `doc` (decision 0729), an `int` to the engine, is named `doc`: its values are documents' keys,
-    // so a reader finds a value's rows in that one document's frame.
-    let doc_columns = ProgramFields::docs(pf.v);
+    // Each column by its declared type (`Field::ColumnTypes`), where the engine's names collapse it: a reader takes a
+    // place's or a document key's values as naming a document, and reads its rows from that document's frame alone.
+    let column_types = ProgramFields::column_types(pf.v);
     let columns = |rel: &str| {
         pf.columns(rel).map(|cols| {
-            let docs = doc_columns.get(rel);
-            cols.into_iter().enumerate().map(|(i, (c, t))| (c, if docs.is_some_and(|d| d.contains(&i)) { "doc" } else { t })).collect::<Vec<_>>()
+            let declared = column_types.get(rel);
+            cols.into_iter().enumerate().map(|(i, (c, t))| (c, declared.and_then(|d| d.get(&i)).map_or(t, String::as_str))).collect::<Vec<_>>()
         })
     };
     let mut relations: Vec<(String, String)> = split
