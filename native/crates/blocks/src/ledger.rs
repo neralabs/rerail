@@ -117,6 +117,15 @@ pub fn gated() -> u64 {
     GATED.load(Relaxed)
 }
 
+/// Submissions held back at their commit for a conflicting one made before them (`Fence::admit`).
+static ADMITTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Submissions held back so far at their commit until a conflicting one made before them was committed (decision
+/// 0751 §3).
+pub fn admitted_after() -> u64 {
+    ADMITTED.load(Relaxed)
+}
+
 /// What is wrong, found under the lock and reported after it is let go (a poisoned ledger would fail every later use).
 type Verdict = Result<(), String>;
 
@@ -559,9 +568,12 @@ impl Ledger {
             // SAFETY: a use is in `chunks` until its fence completes (`Fence::complete` ends it, under this lock),
             // and a fence completes before it is dropped: it is alive while its use is listed.
             let f = unsafe { &*(u.fence as *const Fence) };
-            if f.thread == me && !f.is_committed() {
+            // Its fence waiting at its commit for one this thread has not committed (`Fence::admit`): a wait for it
+            // could never end either.
+            let cycle = !f.is_committed() && f.admitting.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|w| w.thread == me && !w.is_committed());
+            if (f.thread == me && !f.is_committed()) || cycle {
                 break Err(format!(
-                    "a CPU {} of {len} bytes at {at}, with a GPU {:?} of {} bytes at {} its own thread has not committed (commit it, then wait for its fence)",
+                    "a CPU {} of {len} bytes at {at}, with a GPU {:?} of {} bytes at {} whose fence waits for this thread's commit, or is this thread's, not committed (commit it, then wait for its fence)",
                     if write { "write" } else { "read" },
                     u.access,
                     u.len,
@@ -589,8 +601,22 @@ impl Ledger {
     }
 
     /// A GPU use begins: of the whole block, or of the chunk `len` bytes at `at`. Its id, to end it.
-    fn begin(&self, access: Access, chunk: Option<(usize, usize)>, fence: usize) -> (u64, u64) {
+    /// Also the fences whose uses of the chunk it conflicts with (overlapping bytes, either a write), made before the
+    /// fence `fence` on another thread: what it is committed after (`Fence::admit`, decision 0751 §3).
+    fn begin(&self, access: Access, chunk: Option<(usize, usize)>, fence: usize) -> (u64, u64, Vec<std::sync::Weak<Fence>>) {
         let mut s = self.lock();
+        let mut after = Vec::new();
+        if let Some((at, len)) = chunk {
+            // SAFETY: the fence adding the use, alive across this call; and each listed use's, alive while listed
+            // (`cpu_locked`'s reasoning).
+            let me = unsafe { &*(fence as *const Fence) };
+            for u in s.chunks.iter().filter(|u| u.fence != fence && u.at < at + len && at < u.at + u.len && (access == Access::Write || u.access == Access::Write)) {
+                let f = unsafe { &*(u.fence as *const Fence) };
+                if f.seq < me.seq && f.thread != me.thread && !after.iter().any(|w: &std::sync::Weak<Fence>| std::ptr::eq(w.as_ptr(), f)) {
+                    after.push(f.me.clone());
+                }
+            }
+        }
         let epoch = s.epoch;
         match s.open.last_mut() {
             Some((e, n)) if *e == epoch => *n += 1,
@@ -603,7 +629,7 @@ impl Ledger {
             s.chunks.push(ChunkUse { id, at, len, access, fence });
             self.chunk_uses.store(s.chunks.len(), std::sync::atomic::Ordering::Release);
         }
-        (id, epoch)
+        (id, epoch, after)
     }
 
     /// A GPU use ends: the frees it held finish, and the block's memory goes when it was dropped and none is left.
@@ -972,12 +998,59 @@ pub struct Fence {
     /// The thread that made it, which encodes its work: a CPU access it gates there before it is committed could
     /// never end (`Ledger::cpu_locked`).
     thread: std::thread::ThreadId,
+    /// Its place in the order fences are made: a fence is committed after the conflicting ones made before it.
+    seq: u64,
+    /// Itself, for another fence to be committed after it.
+    me: std::sync::Weak<Fence>,
+    /// The fences made before it on other threads whose uses its own conflict with: its work is committed after
+    /// theirs (`admit`), so it runs after them on the one queue (decision 0751 §3).
+    admit_after: Mutex<Vec<std::sync::Weak<Fence>>>,
+    /// The fence it waits for at its commit now (`admit`).
+    admitting: Mutex<Option<std::sync::Weak<Fence>>>,
     signal: Condvar,
 }
 
 impl Fence {
     pub fn new() -> Arc<Fence> {
-        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), whole_writes: Mutex::new(Vec::new()), held_writes: Mutex::new(Vec::new()), thread: std::thread::current().id(), signal: Condvar::new() })
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Arc::new_cyclic(|me| Fence {
+            uses: Mutex::new(Vec::new()),
+            after: Mutex::new(Vec::new()),
+            done: AtomicBool::new(false),
+            committed: AtomicBool::new(false),
+            pinned: Mutex::new(Vec::new()),
+            bound: Mutex::new(Default::default()),
+            done_binds: Mutex::new(Default::default()),
+            whole_writes: Mutex::new(Vec::new()),
+            held_writes: Mutex::new(Vec::new()),
+            thread: std::thread::current().id(),
+            seq: SEQ.fetch_add(1, Relaxed),
+            me: me.clone(),
+            admit_after: Mutex::new(Vec::new()),
+            admitting: Mutex::new(None),
+            signal: Condvar::new(),
+        })
+    }
+
+    /// Admits its work to the queue (decision 0751 §3): waits until every fence whose uses its own conflict with, made
+    /// before it on another thread, is committed, so its work runs after theirs on the one queue. Before it is
+    /// committed (`rerail_accel::gpu::shared::Queue::flush`).
+    pub fn admit(&self) {
+        let after = std::mem::take(&mut *self.admit_after.lock().unwrap_or_else(|e| e.into_inner()));
+        for w in after {
+            let Some(f) = w.upgrade() else { continue };
+            if f.is_committed() {
+                continue;
+            }
+            ADMITTED.fetch_add(1, Relaxed);
+            *self.admitting.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.clone());
+            let mut g = f.uses.lock().unwrap_or_else(|e| e.into_inner());
+            while !f.is_committed() {
+                g = f.signal.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+            drop(g);
+            *self.admitting.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 
     fn add(&self, ledger: &Arc<Ledger>, access: Access, chunk: Option<(usize, usize)>) {
@@ -986,8 +1059,16 @@ impl Fence {
             drop(uses);
             panic!("block ledger: a use registered on a fence already complete");
         }
-        let (id, epoch) = ledger.begin(access, chunk, std::ptr::from_ref(self) as usize);
+        let (id, epoch, after) = ledger.begin(access, chunk, std::ptr::from_ref(self) as usize);
         uses.push((ledger.clone(), id, epoch));
+        if !after.is_empty() {
+            let mut a = self.admit_after.lock().unwrap_or_else(|e| e.into_inner());
+            for w in after {
+                if !a.iter().any(|x| x.ptr_eq(&w)) {
+                    a.push(w);
+                }
+            }
+        }
     }
 
     /// What its work writes of `ledger`'s block, each as (address, length): its whole memory where declared so
@@ -1147,6 +1228,9 @@ impl Fence {
     /// Its command buffer was committed: its work will complete, so a wait for it ends.
     pub fn mark_committed(&self) {
         self.committed.store(true, Release);
+        // A fence admitted after it waits for this (`admit`).
+        let _g = self.uses.lock().unwrap_or_else(|e| e.into_inner());
+        self.signal.notify_all();
     }
 
     /// Whether a wait for it ends: committed, or already complete.
@@ -1290,6 +1374,85 @@ mod tests {
         assert!(w.is_complete(), "the read ran once the write's fence completed");
         assert!(gated() > before, "counted as gated");
         done.join().unwrap();
+    }
+
+    /// Decision 0751 §3: a submission whose uses conflict with one made before it on another thread is committed after
+    /// it (`Fence::admit`); one whose uses do not, or one of its own thread's, is not held back.
+    #[test]
+    fn a_conflicting_submission_is_committed_after_the_one_made_before_it() {
+        let b = Arc::new(listed());
+        let at = b.try_alloc_chunk(4096, 64).unwrap();
+        let beside = b.try_alloc_chunk(4096, 64).unwrap();
+        // Made first, on another thread, its work still encoded there.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let first = std::thread::spawn({
+            let b = b.clone();
+            move || {
+                let f = Fence::new();
+                f.writes_chunk(&b, at, 4096);
+                tx.send(f.clone()).unwrap();
+                wait.recv().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                f.mark_committed();
+                f
+            }
+        });
+        let earlier = rx.recv().unwrap();
+        // Beside it: admitted at once.
+        let other = Fence::new();
+        other.writes_chunk(&b, beside, 4096);
+        other.admit();
+        // Reading what it writes: admitted once it is committed.
+        let later = Fence::new();
+        later.reads_chunk(&b, at + 64, 64);
+        let before = admitted_after();
+        go.send(()).unwrap();
+        later.admit();
+        assert!(earlier.is_committed(), "committed after the conflicting submission made before it");
+        assert!(admitted_after() > before);
+        // Its own thread's: program order, not held back.
+        let mine = Fence::new();
+        mine.writes_chunk(&b, beside, 4096);
+        let again = Fence::new();
+        again.writes_chunk(&b, beside, 64);
+        again.admit();
+        for f in [other, later, mine, again] {
+            f.complete();
+        }
+        first.join().unwrap().complete();
+    }
+
+    /// A CPU access gated on a fence that waits at its commit for one this thread has not committed fails, not hangs:
+    /// neither wait could end.
+    #[test]
+    fn a_gate_on_a_fence_admitted_after_this_threads_fails() {
+        let b = Arc::new(listed());
+        let x = b.try_alloc_chunk(4096, 64).unwrap();
+        let y = b.try_alloc_chunk(4096, 64).unwrap();
+        let mine = Fence::new();
+        mine.writes_chunk(&b, x, 4096);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = std::thread::spawn({
+            let b = b.clone();
+            move || {
+                let f = Fence::new();
+                f.writes_chunk(&b, y, 4096);
+                f.reads_chunk(&b, x, 64);
+                tx.send(f.clone()).unwrap();
+                f.admit();
+                f.mark_committed();
+                f
+            }
+        });
+        let theirs = rx.recv().unwrap();
+        while theirs.admitting.lock().unwrap().is_none() {
+            std::thread::yield_now();
+        }
+        assert!(fails(|| b.ledger().cpu_write(y, 8)), "a wait for its fence could never end");
+        mine.mark_committed();
+        other.join().unwrap().complete();
+        mine.complete();
     }
 
     /// R4: the CPU may not write a chunk a queued GPU use reads or writes, nor read one it writes, while its own thread

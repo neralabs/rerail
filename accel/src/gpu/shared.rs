@@ -450,6 +450,8 @@ impl Queue {
 
     /// Commits its work: what to wait for. What it reached is held until that completes.
     pub fn flush(mut self) -> Flushed {
+        // After every conflicting submission made before it on another thread (decision 0751 §3).
+        self.fence.admit();
         let event = self.queue.flush();
         self.fence.mark_committed();
         Flushed { event: Some(event), fence: self.fence.clone() }
