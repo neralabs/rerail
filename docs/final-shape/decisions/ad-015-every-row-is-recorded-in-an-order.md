@@ -141,6 +141,12 @@ unplanned path, `Arrives::none`, and `members`.
   Measured: rows sorted in no planned run 106 (the run before: 2,193); findings identical (61af181ed8's run again as
   the baseline), no row out of its plan's order. Offered in no planned run still: a walk's first atom scanned again
   (import_package_rr_dk, 54,115), another writer of the relation (2,777), a view read through its source (42).
+- **A later atom with no key keeps the walk's plan** where it is read in the order the plan takes it in
+  (`probe_order`: as it lies in one recorded run, or in no order known): the walk ended the plan at any keyless
+  atom entered again, taking it for the first atom scanned again. **A cut's rows kept as it left them** (ascending,
+  where its next probe's key order was not taken) are planned as the range is. Measured: rows sorted in no planned
+  run 171 (import_package_rr_dk's 54,115 rows offered in no planned run gone; public_candidate's cut, 3,017 sorted
+  in the run before, did not fall in the measured run); findings identical, no row out of its plan's order.
 
 ## Tests
 

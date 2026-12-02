@@ -14032,7 +14032,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                 reordered = scan_by(j, store, i, binds);
                                 order
                             }
-                            None => ids,
+                            None => {
+                                // Kept as the cut left them: where they lie in place (ascending), the range's plan holds
+                                // for them (`early`).
+                                if early.is_some() && ids.is_sorted() {
+                                    left_in_place = Some((lo, hi));
+                                }
+                                ids
+                            }
                         });
                     } else if let Some(read) = walked_in_order(j, store, i, rows, &cands, binds, need, &mut reordered) {
                         scan_why = if reordered.is_some() { "walk: its scan read in its probe's order" } else { "walk: its scan read as it lies, no order derived" };
@@ -14126,8 +14133,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             cx.fresh[cx.head].plan_run_led(led);
                         }
                     }
+                } else if cx.order_entered && keys.is_empty() && !handed && i != cx.first_atom
+                    && (probe_order(j, store, false, &j.steps[i]).is_none() || (matches!(cands, Cands::Range(..)) && reordered.is_none()))
+                {
+                    // A later atom with no key, scanned for each binding: its rows in the order the plan takes them
+                    // in (`probe_order`: as they lie in one recorded run, read so; else none known).
                 } else if cx.order_entered && keys.is_empty() && !handed {
-                    why_unplanned("walk: its first atom scanned again");
+                    why_unplanned(if i == cx.first_atom { "walk: its first atom scanned again" } else { "walk: a later scan put in another order" });
                     leave_order(cx);
                 }
                 if i == 0 && cx.budget != u64::MAX {
