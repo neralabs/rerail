@@ -1,6 +1,7 @@
 # 0749: No address in device memory: slab slots and offsets
 
-Status: in progress (2026-11-30). Enforces decision 0260 §1 and 0266 §3 on every backend.
+Status: built (2026-12-01): steps 1 to 6; the Radeon not run (its host resets under load). Enforces decision 0260 §1
+and 0266 §3 on every backend.
 
 ## Intro
 

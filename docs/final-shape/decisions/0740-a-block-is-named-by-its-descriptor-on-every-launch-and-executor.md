@@ -1,7 +1,7 @@
 # 0740: A block is named by its descriptor, the same on every launch and every executor
 
-Status: being built (2026-11-29). Steps 1 to 6 built. Asked by the user: "It should be impossible for a pointer to get
-into a device", then "most GPUs can only use a small number of blocks (31 or so), but we need a way to address them
+Status: built (2026-11-29). Steps 1 to 7 built; its per-launch tables of bases since replaced by bound blocks (0749).
+Asked by the user: "It should be impossible for a pointer to get into a device", then "most GPUs can only use a small number of blocks (31 or so), but we need a way to address them
 that is stable across launches and GPUs, so blocks will need to map to descriptors. Go ahead and build it". Answers
 0260 §4's open question (the block table's form on a device). Follows 0737 (references, not addresses, in a program's
 records), 0487 (one ledger owns a block's memory).
