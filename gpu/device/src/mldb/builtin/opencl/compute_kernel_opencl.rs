@@ -10,7 +10,7 @@
 //! - **The driver** is the system's OpenCL library, loaded when the device is first asked for (macOS's framework,
 //!   else `libOpenCL.so.1`): no link dependency, and without it no OpenCL device.
 //! - **The device** is the first GPU of the first platform that has one (`RERAIL_OPENCL_DEVICE=k`: the k-th GPU
-//!   over all platforms). A buffer is host memory the device reads in place (`CL_MEM_USE_HOST_PTR`). A driver
+//!   over all platforms). Apple's is refused (decision 0752): Apple's GPUs run on Metal. A buffer is host memory the device reads in place (`CL_MEM_USE_HOST_PTR`). A driver
 //!   that holds its own image of it (a discrete device's memory, or NVIDIA's on a GB10) is made current at each
 //!   submission's edges by a map and unmap (`DeviceInner::synced`): the device's memory holding what it reads
 //!   while it computes is not a copy (decision 0353).
@@ -48,6 +48,7 @@ type Ptr = *mut c_void;
 const CL_SUCCESS: ClInt = 0;
 const CL_DEVICE_TYPE_GPU: u64 = 1 << 2;
 const CL_DEVICE_NAME: ClUint = 0x102B;
+const CL_DEVICE_VENDOR: ClUint = 0x102C;
 const CL_DEVICE_VERSION: ClUint = 0x102F;
 const CL_DEVICE_MAX_WORK_GROUP_SIZE: ClUint = 0x1004;
 const CL_DEVICE_MAX_COMPUTE_UNITS: ClUint = 0x1002;
@@ -573,6 +574,12 @@ impl ClDevice {
         }
         let k: usize = std::env::var("RERAIL_OPENCL_DEVICE").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         let (platform, device) = *gpus.get(k).ok_or_else(|| format!("no OpenCL GPU {k} ({} found)", gpus.len()))?;
+        // Apple's OpenCL is not supported (decision 0752): its emulated sub-groups see no other group's writes in a
+        // dispatch, and its compiler miswalks the tape on the M1. Apple's GPUs run on Metal.
+        let vendor = device_info_string(a, device, CL_DEVICE_VENDOR);
+        if vendor.starts_with("Apple") {
+            return Err(format!("{} ({vendor}): Apple's OpenCL is not supported (decision 0752): run on Metal", device_info_string(a, device, CL_DEVICE_NAME)));
+        }
         let name = format!("{} ({})", device_info_string(a, device, CL_DEVICE_NAME), device_info_string(a, device, CL_DEVICE_VERSION));
         let unified = device_info_bytes(a, device, CL_DEVICE_HOST_UNIFIED_MEMORY);
         let unified = unified.len() >= 4 && u32::from_ne_bytes(unified[..4].try_into().unwrap()) != 0;
