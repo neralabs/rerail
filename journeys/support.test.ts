@@ -10,7 +10,7 @@ import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } 
 import { candidateSetHash, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
 import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghCalls, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
-import { stateFolder, takePortBlock } from "./support/port-blocks.js";
+import { removeStale, stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
 import { changedFiles, fileHashes } from "./support/file-hashes.js";
 import { watchProgram, type TimedLine } from "./support/process.js";
@@ -708,6 +708,19 @@ describe("the port block state", () => {
     await block.release();
     expect(Date.now() - started).toBeLessThan(2000);
     expect(existsSync(join(folder, "lock"))).toBe(false);
+  });
+
+  // Two workers can both judge a lock stale; by the time the second removes it, the first may have taken a fresh one.
+  it("removes a lock judged stale only if it still is, leaving a live worker's lock as it was", () => {
+    const folder = mkdtempSync(join(temporary, "lock-"));
+    const lock = join(folder, "lock");
+    writeFileSync(lock, String(process.pid));
+    removeStale(lock);
+    expect(readFileSync(lock, "utf8")).toBe(String(process.pid));
+    writeFileSync(lock, "2147483646");
+    removeStale(lock);
+    expect(existsSync(lock)).toBe(false);
+    expect(readdirSync(folder)).toEqual([]);
   });
 
   it("refuses a state folder that is a symlink", async () => {

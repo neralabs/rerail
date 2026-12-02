@@ -5,8 +5,10 @@ name: Release journeys
 # version, or `next`) and each pack main publishes at the version `rerail update --channel next` installs with it
 # (scripts/release/candidates/candidate-set.mjs, which reads main's packs/ from origin, whatever the checkout, and leaves
 # out a pack not on npm yet). The checkout at `ref` (the caller's commit when empty) supplies only
-# the journeys and their expectations; a run given a `ref` other than its own commit tests those journeys but records no
-# pass, since a pass vouches for the journeys of the workflow's own ref (main, or a release tag).
+# the journeys and their expectations; a run given a `ref` other than its own commit runs the scripted tier of those
+# journeys but records no pass, since a pass vouches for the journeys of the workflow's own ref (main, or a release tag).
+# Nor does it run the agent tier: those jobs hold the provider keys, and `ref` can name any commit GitHub serves for this
+# repository, a fork's pull request head among them.
 #
 # The run is the gate before promotion (docs/release.md, "Before promoting"). release.yml calls it once core's publish
 # to `next` is read back, and release-packs.yml's promotion run calls it before its promote job; each promote job then
@@ -36,7 +38,7 @@ on:
         default: next
         type: string
       ref:
-        description: The commit whose journeys and expectations run; empty for the caller's. A run given another commit records no pass
+        description: The commit whose journeys and expectations run; empty for the caller's. A run given another commit runs no agent journeys and records no pass
         required: false
         default: ""
         type: string
@@ -55,7 +57,7 @@ on:
         default: next
         type: string
       ref:
-        description: The commit whose journeys and expectations run; empty for the branch this runs on. A run given another commit records no pass
+        description: The commit whose journeys and expectations run; empty for the branch this runs on. A run given another commit runs no agent journeys and records no pass
         required: false
         default: ""
         type: string
@@ -193,10 +195,12 @@ jobs:
 
   # The agent tier: Claude Code runs the skills and slash commands (A1 to A4), and Claude Code, Codex, Cursor, OMP and Pi
   # each run a real session that Rerail steers (S5). The CLIs are the versions provider-smoke and real-sessions pin. A1
-  # installs the Claude Code plugin from the candidate's own tag, so the checkout has every tag.
+  # installs the Claude Code plugin from the candidate's own tag, so the checkout has every tag. It runs only the run's
+  # own commit, the one its workflow file names: it holds the provider keys, which another `ref`'s code would get.
   agent:
     name: Agent journeys (Linux x64)
     needs: plan
+    if: needs.plan.outputs.commit == github.sha
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -291,10 +295,12 @@ jobs:
           retention-days: 14
 
   # S5's Claude Code job on Windows x64: the hooks Claude Code registers there run through Git Bash and PowerShell,
-  # which no other job reaches with a real agent. The journey runs Claude Code alone on Windows.
+  # which no other job reaches with a real agent. The journey runs Claude Code alone on Windows. Like `agent`, only on
+  # the run's own commit.
   agent-windows:
     name: Agent journeys (Windows x64)
     needs: plan
+    if: needs.plan.outputs.commit == github.sha
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -432,11 +438,13 @@ jobs:
           retention-days: 90
           overwrite: true
 
-  # Failures only and the passed count, whatever the jobs' outcome (journeys-record.mjs summary). The summary never fails:
-  # a run must conclude successfully for its pass to count, so a summary that failed would block the promotion.
+  # Failures only and the passed count, whatever the jobs' outcome (journeys-record.mjs summary), and whether `record`
+  # recorded a pass: green jobs whose pass was refused (the set moved, or another `ref`) must not read as a pass. The
+  # summary never fails: a run must conclude successfully for its pass to count, so a summary that failed would block
+  # the promotion.
   summary:
     name: Run summary
-    needs: [plan, scripted, agent, agent-windows]
+    needs: [plan, scripted, agent, agent-windows, record]
     if: always()
     # Its install and download steps can fail too; record needs nothing of it, and no failure here may fail the run.
     continue-on-error: true
@@ -475,8 +483,10 @@ jobs:
       - name: Write the run summary
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RECORDED: ${{ needs.record.result }}
         run: |
           set=()
           if [ -f "$RUNNER_TEMP/set/candidate-set.json" ]; then set=(--set "$RUNNER_TEMP/set/candidate-set.json"); fi
           node scripts/release/candidates/journeys-record.mjs summary --results "$RUNNER_TEMP/results" \
-            --jobs scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows "${set[@]}" --run-url "$RUN_URL" >> "$GITHUB_STEP_SUMMARY"
+            --jobs scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows "${set[@]}" --run-url "$RUN_URL" \
+            --recorded "$RECORDED" >> "$GITHUB_STEP_SUMMARY"

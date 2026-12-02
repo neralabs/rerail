@@ -14,19 +14,22 @@
 //     dispatch run of this repository's code, of journeys.yml, release.yml or release-packs.yml, that succeeded (or is
 //     the run checking, whose promote job starts only once its journeys passed), on main or a release tag still at the
 //     run's commit, with that commit on main and no tag named main. Any run can upload an artifact of any name, so no
-//     other counts. With `--promote` (the packs' promote plan), it first refuses a pack promotion, other than a
-//     put-back, to a version the set does not hold, since no pass covers it. Exits 1 otherwise, naming the set, its hash, why each record does not count and the
-//     command that runs the journeys on it: a pass on another set is stale, since `next` moved after it ran. Exits 2
-//     when the GitHub API cannot be read.
-//   summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>]
+//     other counts. With `--promote` (the packs' promote plan), whether each promotion is a put-back is read from npm
+//     as this runs, not taken from the plan: a hold at or below the pack's `latest` now. A promotion of put-backs alone
+//     needs no pass, so exits 0; otherwise it first refuses a promotion, other than a put-back, to a version the set
+//     does not hold, since no pass covers it. The refusal is the whole promotion's: no pack moves. Exits 1 otherwise,
+//     naming the set, its hash, why each record does not count and the command that runs the journeys on it: a pass on
+//     another set is stale, since `next` moved after it ran. Exits 2 when the GitHub API cannot be read.
+//   summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>] [--recorded <result>]
 //     The run summary, in Markdown: the failures of each job (one folder `journeys-results-<job>` holding vitest's
 //     JSON report `results.json` and the run's log `journeys.log`), among them a journey whose set-up (`beforeAll`)
 //     failed, which vitest reports as skipped tests in a failed file, or whose teardown (`afterAll`) failed after its
 //     tests passed; a job that wrote no report; each known bug whose
 //     check found it fixed ("fixed: switch on"); each known bug still open, as its check found it; each agent journey
 //     that passed only on its retry (from the `Agent journey retried` annotations in the log); the packs the set left
-//     out, and why; and the passed count. Passing tests are not listed. It never fails: a report it cannot read is
-//     named in the summary.
+//     out, and why; and the passed count. Passing tests are not listed. `--recorded` is the record job's result: any
+//     but `success` says no pass was recorded, so jobs that all passed never read as a pass the promotion will find. It
+//     never fails: a report it cannot read is named in the summary.
 //   ran --report <results.json>
 //     Fails unless vitest's JSON report exists and says at least one journey ran (passed or failed): a job that ran
 //     nothing, every journey skipped, must not count as passed.
@@ -43,6 +46,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CORE_PACKAGE, candidateSetHash, npmView, resolveCandidateSet } from "./candidate-set.mjs";
+import { compareVersions } from "../dist-tags.mjs";
 
 /** The artifact a passing run uploads for the set whose hash is `hash`. */
 export function passArtifactName(hash) {
@@ -57,7 +61,7 @@ export function rerunCommand(core) {
 const USAGE = [
   "usage: node scripts/release/candidates/journeys-record.mjs resolve --core <version|next|latest> [--out <file>]",
   "       node scripts/release/candidates/journeys-record.mjs check --core <version|next|latest> [--promote <plan JSON>]",
-  "       node scripts/release/candidates/journeys-record.mjs summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>]",
+  "       node scripts/release/candidates/journeys-record.mjs summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>] [--recorded <result>]",
   "       node scripts/release/candidates/journeys-record.mjs redact --folder <folder> --variables <NAME,...>",
   "       node scripts/release/candidates/journeys-record.mjs ran --report <results.json>",
 ].join("\n");
@@ -212,17 +216,28 @@ function noPassMessage(hash, set, core, refusals) {
 const REPOSITORY_ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 /**
- * Each pack promotion in `promotions` (the packs' promote plan: `{ id, version, putBack }`) that moves `latest` to a
- * version the set does not hold: a pass vouches only for what it tested. A put-back needs no pass.
+ * The pack promotions in `promotions` (the packs' promote plan: `{ id, version, hold }`) that move `latest` forward,
+ * each with its npm name: all but the put-backs, a hold at or below the pack's `latest` as npm holds it now. The plan's
+ * own `putBack` is not trusted: `latest` can move between the plan and the approval, and a hold above it then moves
+ * `latest` forward like any promotion.
  */
-function untestedPromotions(promotions, set, root) {
-  const untested = [];
-  for (const { id, version, putBack } of promotions) {
-    if (putBack === true) continue;
+async function forwardPromotions(promotions, io) {
+  const root = io.root ?? REPOSITORY_ROOT;
+  const forward = [];
+  for (const { id, version, hold } of promotions) {
     const name = JSON.parse(readFileSync(join(root, "packs", id, "package.json"), "utf8")).name;
-    if (set.packs[name] !== version) untested.push(`${name} ${version}: the set holds ${set.packs[name] ?? "no version of it"}`);
+    if (hold === true) {
+      const latest = (await io.view(name))?.["dist-tags"]?.latest;
+      if (latest !== undefined && compareVersions(version, latest) <= 0) continue;
+    }
+    forward.push({ name, version });
   }
-  return untested;
+  return forward;
+}
+
+/** Each of `forward` that moves `latest` to a version the set does not hold: a pass vouches only for what it tested. */
+function untestedPromotions(forward, set) {
+  return forward.filter(({ name, version }) => set.packs[name] !== version).map(({ name, version }) => `${name} ${version}: the set holds ${set.packs[name] ?? "no version of it"}`);
 }
 
 /** Answers `promote` read as the plan's JSON list, throwing a usage error on anything else. */
@@ -237,34 +252,57 @@ function promotionsOption(promote) {
   throw new UsageError("--promote takes the promote plan's JSON list");
 }
 
+/** The pass record for `hash`, and why each other record does not count; undefined, once said, when the API cannot be read. */
+async function readPass(hash, io) {
+  const name = passArtifactName(hash);
+  try {
+    const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, io);
+    // Only the first 100 records are read; a pass beyond them fails closed, as a missing one.
+    return await findPass((listed.artifacts ?? []).filter((artifact) => artifact.name === name), io);
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    io.print(`::error::Reading the journeys' pass records failed: ${error.message}`);
+    return undefined;
+  }
+}
+
+/** Whether a promotion of `forward` moves a version the set does not hold, having said which; such a promotion moves nothing. */
+function refusedUntested(forward, set, hash, io) {
+  const untested = untestedPromotions(forward, set);
+  if (untested.length === 0) return false;
+  io.print([`::error::This promotion moves versions the candidate set npm holds now (${hash}) does not hold, so no journeys pass covers them, and no pack is promoted:`, ...untested.map((line) => `  ${line}`), describeSet(set)].join("\n"));
+  return true;
+}
+
+/** Whether every promotion is a put-back, having said so: a promotion of put-backs alone needs no pass. */
+function onlyPutBacks(promotions, forward, io) {
+  if (promotions.length === 0 || forward.length > 0) return false;
+  io.print("Every pack this promotes is put back to a version at or below its latest, so no journeys pass is needed.");
+  return true;
+}
+
+/** What a check that found `pass` prints: the set, and the run that recorded it. */
+function passMessage(hash, set, pass, env) {
+  const server = env.GITHUB_SERVER_URL || "https://github.com";
+  return `The release journeys passed on this candidate set (${hash}):\n${describeSet(set)}\nRecorded by ${server}/${githubApi(env).repository}/actions/runs/${pass.workflow_run.id}`;
+}
+
 async function checkCommand(argv, io) {
   const found = options(argv, ["core", "promote"]);
   const core = required(found, "core");
   const promotions = promotionsOption(found.promote);
+  const forward = await forwardPromotions(promotions, io);
+  if (onlyPutBacks(promotions, forward, io)) return 0;
   const set = await resolveCandidateSet({ core }, io.view, io.packNames);
   const hash = candidateSetHash(set);
-  const untested = untestedPromotions(promotions, set, io.root ?? REPOSITORY_ROOT);
-  if (untested.length > 0) {
-    io.print([`::error::This promotion moves versions the candidate set npm holds now (${hash}) does not hold, so no journeys pass covers them:`, ...untested.map((line) => `  ${line}`), describeSet(set)].join("\n"));
-    return 1;
-  }
-  const name = passArtifactName(hash);
-  let pass;
-  try {
-    const listed = await getJson(`actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`, io);
-    // Only the first 100 records are read; a pass beyond them fails closed, as a missing one.
-    pass = await findPass((listed.artifacts ?? []).filter((artifact) => artifact.name === name), io);
-  } catch (error) {
-    if (!(error instanceof ApiError)) throw error;
-    io.print(`::error::Reading the journeys' pass records failed: ${error.message}`);
-    return 2;
-  }
+  if (refusedUntested(forward, set, hash, io)) return 1;
+  const pass = await readPass(hash, io);
+  if (pass === undefined) return 2;
   if (pass.pass === undefined) {
     io.print(noPassMessage(hash, set, core, pass.refusals));
     return 1;
   }
-  const server = io.env.GITHUB_SERVER_URL || "https://github.com";
-  io.print(`The release journeys passed on this candidate set (${hash}):\n${describeSet(set)}\nRecorded by ${server}/${githubApi(io.env).repository}/actions/runs/${pass.pass.workflow_run.id}`);
+  io.print(passMessage(hash, set, pass.pass, io.env));
   return 0;
 }
 
@@ -465,7 +503,7 @@ function countsLine(passed, failed, unreported) {
 }
 
 /** The summary's Markdown from every job's part: the counts, then only what needs a person's attention. */
-function renderSummary(parts, runUrl, leftOut) {
+function renderSummary(parts, runUrl, leftOut, recorded) {
   const all = (key) => parts.flatMap((part) => part[key]);
   const failed = all("failures").length + all("fixed").length;
   const unreported = all("unreported").length;
@@ -476,6 +514,7 @@ function renderSummary(parts, runUrl, leftOut) {
     "## Release journeys",
     "",
     countsLine(parts.reduce((sum, part) => sum + part.passed, 0), failed, unreported),
+    ...(recorded === undefined || recorded === "success" ? [] : ["", `**No pass was recorded** (the record job: ${recorded}), so no promotion counts this run.`]),
     ...section("Failures", table),
     ...section("Known bugs fixed", all("fixed")),
     ...section("Known bugs still open", openBugLines(all("open"))),
@@ -499,11 +538,11 @@ function summarizeJobSafely(results, job) {
 // The summary never fails its job: the recording run must conclude successfully for its pass to count, so a summary
 // that threw would block a promotion whose journeys passed. Anything it cannot read is named in the summary instead.
 function summaryCommand(argv, io) {
-  const found = options(argv, ["results", "jobs", "set", "run-url"]);
+  const found = options(argv, ["results", "jobs", "set", "run-url", "recorded"]);
   const results = resolvePath(io.cwd, required(found, "results"));
   const jobs = required(found, "jobs").split(",").map((job) => job.trim()).filter((job) => job !== "");
   try {
-    io.print(renderSummary(jobs.map((job) => summarizeJobSafely(results, job)), found["run-url"], leftOutLines(found.set === undefined ? undefined : resolvePath(io.cwd, found.set))));
+    io.print(renderSummary(jobs.map((job) => summarizeJobSafely(results, job)), found["run-url"], leftOutLines(found.set === undefined ? undefined : resolvePath(io.cwd, found.set)), found.recorded));
   } catch (error) {
     io.print(`## Release journeys\n\nThe summary could not be written: ${error instanceof Error ? error.message : String(error)}. Each job's log and its \`journeys-results-*\` artifact hold the results.`);
   }

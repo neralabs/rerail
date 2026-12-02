@@ -60,18 +60,24 @@ interface RuleListed {
   approval?: { approved: boolean };
 }
 
-/** Whether the daemon lists a rule or a pack with an approval not given, in any repository it started. */
+/**
+ * Whether the daemon lists a rule or a pack with an approval not given, in the one repository the sandbox started. A
+ * daemon that lists none throws: it would answer "nothing waits" having read no repository's rules.
+ */
 async function listedAsWaiting(sandbox: Sandbox): Promise<boolean> {
   const api = daemonClient(sandbox);
   const checkout = realpathSync(sandbox.repo);
   const { repositories } = await api.get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
-  const lists: RuleListed[][] = [];
-  for (const { repositoryKey } of repositories) lists.push((await api.get<{ rules: RuleListed[] }>("/api/repository/rules", { repository: repositoryKey, checkout })).rules);
+  if (repositories.length !== 1) throw new Error(`the daemon lists ${repositories.length} repositories, not the one the sandbox started, so whether a rule waits for approval cannot be read`);
+  const lists: RuleListed[][] = [(await api.get<{ rules: RuleListed[] }>("/api/repository/rules", { repository: repositories[0]!.repositoryKey, checkout })).rules];
   lists.push((await api.get<{ packs: RuleListed[] }>("/api/rule-packs", { checkout })).packs);
   return lists.some((list) => list.some((entry) => entry.approval !== undefined && !entry.approval.approved));
 }
 
-/** Whether the session's HUD counts rules awaiting approval, as the status line reads it. */
+/**
+ * Whether the session's HUD counts rules awaiting approval, as the status line reads it. A session the daemon does not
+ * present throws: a HUD that was never read must not read as one counting none.
+ */
 async function hudCountsWaiting(sandbox: Sandbox, sessionId: string): Promise<boolean> {
   const presented = await daemonClient(sandbox).get<{ context?: { session: { hud: { awaitingApproval?: number | null } } | null } }>("/api/presentation", {
     repository: realpathSync(sandbox.repo),
@@ -79,7 +85,9 @@ async function hudCountsWaiting(sandbox: Sandbox, sessionId: string): Promise<bo
     sessionId,
     onDemand: "true",
   });
-  return (presented.context?.session?.hud.awaitingApproval ?? 0) > 0;
+  const session = presented.context?.session;
+  if (session === undefined || session === null) throw new Error(`the daemon presents no Claude Code session ${sessionId}, so its HUD cannot be read`);
+  return (session.hud.awaitingApproval ?? 0) > 0;
 }
 
 /** Whether the Overview shows an approval banner or box, or any page of it an Approve button. */

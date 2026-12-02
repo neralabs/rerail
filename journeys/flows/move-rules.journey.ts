@@ -51,17 +51,27 @@ describe("rules moved to another machine", () => {
     return which;
   };
 
-  /** A sandbox whose repository has the shared remote, with the candidate set up. */
+  /**
+   * A sandbox whose repository has the shared remote, with the candidate set up. One whose set-up throws is closed
+   * here and kept, its daemon stopped: it is never assigned, so `afterAll` cannot reach it.
+   */
   async function setUpMachine(name: string): Promise<Machine> {
     const candidate = await journeyCandidate();
     const sandbox = await createSandbox({ name });
-    sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
-    const remote = spawnSync("git", ["remote", "add", "origin", REMOTE], { cwd: sandbox.repo, encoding: "utf8" });
-    if (remote.status !== 0) throw new Error(`git remote add failed: ${remote.stderr}`);
-    await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
-    const { repositories } = await daemonClient(sandbox).get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
-    expect(repositories).toHaveLength(1);
-    return { sandbox, repositoryKey: repositories[0]!.repositoryKey };
+    try {
+      sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+      const remote = spawnSync("git", ["remote", "add", "origin", REMOTE], { cwd: sandbox.repo, encoding: "utf8" });
+      if (remote.status !== 0) throw new Error(`git remote add failed: ${remote.stderr}`);
+      await setUpRerail(sandbox, { version: candidate.core, agents: ["claude-code"] });
+      const { repositories } = await daemonClient(sandbox).get<{ repositories: Array<{ repositoryKey: string }> }>("/api/repositories");
+      expect(repositories).toHaveLength(1);
+      return { sandbox, repositoryKey: repositories[0]!.repositoryKey };
+    } catch (error) {
+      console.error(`move-rules failed; a sandbox is kept at ${sandbox.root}`);
+      await sandbox.rerail(["daemon", "stop"]).catch(() => undefined);
+      await sandbox.close({ keepFiles: true });
+      throw error;
+    }
   }
 
   const rulesOf = async ({ sandbox, repositoryKey }: Machine): Promise<EffectiveRule[]> =>

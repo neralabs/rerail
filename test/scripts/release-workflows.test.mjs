@@ -148,7 +148,8 @@ describe("release.yml", () => {
     expect(journeys.needs).toEqual(["metadata", "publish", "dist-tags"]);
     expect(journeys.if).toBe("needs.metadata.outputs.promotable == 'true'");
     expect(journeys.with).toEqual({ core: "${{ needs.metadata.outputs.version }}" });
-    expect(journeys.secrets).toBe("inherit");
+    // The provider keys by name: the agent jobs run coding agents, which get nothing else of the release's.
+    expect(journeys.secrets).toEqual({ AZURE_OPENAI_API_KEY: "${{ secrets.AZURE_OPENAI_API_KEY }}", CURSOR_API_KEY: "${{ secrets.CURSOR_API_KEY }}" });
     expect(journeys.environment).toBeUndefined();
   });
 
@@ -231,7 +232,8 @@ describe("release-packs.yml", () => {
   it("runs the release journeys on core's latest and the packs' next before a promotion, and on nothing for a put-back", () => {
     const { journeys, promote } = jobs;
     // The plan's `journeys` output (promotionOutputs in packs.mjs) is false only when every promotion is a put-back;
-    // anything else, an empty value included, runs the journeys and the check.
+    // anything else, an empty value included, runs the journeys. The check runs whatever the plan said: whether a hold
+    // is a put-back is read again once approved, since `latest` can move while the approval waits.
     const promoting = "needs.promote-plan.outputs.journeys != 'false'";
     expect(jobs["promote-plan"].outputs.journeys).toBe("${{ steps.plan.outputs.journeys }}");
     expect(journeys.uses).toBe("./.github/workflows/journeys.yml");
@@ -247,7 +249,8 @@ describe("release-packs.yml", () => {
     // The plan goes to the check too, which refuses a promotion to a version the passing set does not hold.
     expect(promote.steps[check].run).toBe('node scripts/release/candidates/journeys-record.mjs check --core latest --promote "$PROMOTE"');
     expect(promote.steps[check].env.PROMOTE).toBe("${{ needs.promote-plan.outputs.promote }}");
-    expect(promote.steps[check].if).toBe(promoting);
+    expect(promote.steps[check].if).toBeUndefined();
+    expect(promote.steps[runs(promote.steps, "npm ci --ignore-scripts")].if).toBeUndefined();
     expect(check).toBeLessThan(runs(promote.steps, "packs-promote.mjs"));
     expect(promote.permissions.actions).toBe("read");
   });
@@ -329,14 +332,23 @@ describe("journeys.yml", () => {
     expect(record.steps[upload].with).toMatchObject({ name: "journeys-pass-${{ needs.plan.outputs.hash }}", "retention-days": 90, overwrite: true, "if-no-files-found": "error" });
   });
 
-  it("writes the run summary whatever the jobs' outcome, from every job", () => {
+  it("writes the run summary whatever the jobs' outcome, from every job, saying when no pass was recorded", () => {
     const { summary } = jobs;
-    expect(summary.needs).toEqual(["plan", ...testJobs]);
+    expect(summary.needs).toEqual(["plan", ...testJobs, "record"]);
     expect(summary.if).toBe("always()");
     // Its own install or download failing must not fail the run, whose success a pass needs; record needs none of it.
     expect(summary["continue-on-error"]).toBe(true);
     expect(jobs.record.needs).not.toContain("summary");
     expect(summary.steps.at(-1).run).toContain("--jobs scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows");
+    expect(summary.steps.at(-1).run).toContain('--recorded "$RECORDED"');
+    expect(summary.steps.at(-1).env.RECORDED).toBe("${{ needs.record.result }}");
+  });
+
+  // `ref` can name any commit GitHub serves for this repository, a fork's pull request head among them, and the agent
+  // jobs hold the provider keys.
+  it("runs the agent tier, which holds the provider keys, only on the run's own commit", () => {
+    for (const job of ["agent", "agent-windows"]) expect(jobs[job].if, job).toBe("needs.plan.outputs.commit == github.sha");
+    expect(jobs.scripted.if).toBeUndefined();
   });
 
   it("runs no job in the release environment, and hands the provider keys only to the steps that run the agents or blank them", () => {

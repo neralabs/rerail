@@ -175,22 +175,25 @@ tested. Approve core's first, then the packs':
 2. **Packs:** the **Release packs** run the release's publish started, job **Promote to latest**. Its first job lists
    the pack versions it will move: exactly those the release published, whatever `main` holds by then, less any pack
    held where it was put back, which it reads again once approved ([pack-format.md](pack-format.md#release)). It makes each one's GitHub Release a full
-   release. Its journeys test the packs with core at `latest`, the core a promoted pack meets, so a pack that needs a
-   core still only on `next` is left out of the tested set and its promotion is refused. Once core's promotion is
-   approved, start the packs' promotion again by hand (the `released` input, below).
+   release. Its journeys test the packs with core at `latest` as it is then, the core a promoted pack meets. Approve it
+   once core's **Release** run has finished successfully: the check it makes once approved resolves `latest` to the
+   core just promoted, and core's own release journeys passed on exactly that set, core at that version and each pack
+   at its `next`. Approved before core's, a pack that needs a core still only on `next` is outside the set its own
+   journeys tested, so the promotion is refused: approve core's, let its run finish, then re-run the packs' failed job.
 
 Each promotion is checked once approved, so a wait of days is safe:
 
 - A promotion the release journeys never passed on the candidate set npm holds then is refused, naming the set and the
   command that runs the journeys on it ([Before promoting](#before-promoting)). So is a pack promotion to a version that
-  set does not hold. A put-back needs no pass: core's, to a version older than `latest`, and a pack's, to a version at or
-  below its `latest`. Nor does core's promotion run again for the version `latest` already names, to finish one that
-  stopped between two packages.
+  set does not hold, and that refusal is the whole promotion's: no pack moves, not even those the set holds. To promote
+  those alone, run the packs' promotion by hand with `released` naming only them (below). A put-back needs no pass:
+  core's, to a version older than `latest`, and a pack's, to a version at or below its `latest` once approved. Nor does
+  core's promotion run again for the version `latest` already names, to finish one that stopped between two packages.
 
 - A release a newer one has already promoted is refused, so approving an older release's promotion last never moves
   `latest` back. It stays on `next`; reject its approval instead.
 - A pack whose core range leaves out the core on `latest` is refused, naming it: Rerail leaves such a pack out, so the
-  people on stable would lose it. Approve core's promotion, then re-run the packs' failed job.
+  people on stable would lose it. Approve core's promotion, let its run finish, then re-run the packs' failed job.
 - The tested bytes are what `latest` gets: promoting moves the dist-tag and rebuilds nothing.
 - Several releases can wait at once: each promotion is a run of its own, so the wait holds back no later release.
 - **Approve one promotion or put-back at a time, and let it finish before the next.** Each reads `latest` and then

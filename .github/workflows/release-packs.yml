@@ -527,7 +527,9 @@ jobs:
 
   # Once approved, it first refuses unless the journeys recorded a pass on the candidate set npm holds now, and that set
   # holds each version it moves (scripts/release/candidates/journeys-record.mjs check): this run's journeys job, or a
-  # later run of journeys.yml on the same set. A put-back at or below `latest` needs none.
+  # later run of journeys.yml on the same set, or core's release run once core's promotion moved `latest` to its version.
+  # A put-back at or below `latest` needs none; the check decides that from npm once approved, not from the plan, since
+  # `latest` can move while the approval waits.
   promote:
     name: Promote to latest
     needs: [promote-plan, journeys]
@@ -566,13 +568,11 @@ jobs:
       # journeys-record.mjs resolves the candidate set with candidate-set.mjs, which needs semver. No install script runs
       # in this job, which can move dist-tags.
       - name: Install the release scripts' dependencies
-        if: needs.promote-plan.outputs.journeys != 'false'
         run: npm ci --ignore-scripts
 
       # Also refuses a pack promotion, other than a put-back, to a version the passing set does not hold: an earlier
       # release's promotion approved after a later release moved that pack's `next`, or a hold above `latest`.
       - name: Require the release journeys' pass on the candidate set
-        if: needs.promote-plan.outputs.journeys != 'false'
         env:
           GH_TOKEN: ${{ github.token }}
           PROMOTE: ${{ needs.promote-plan.outputs.promote }}

@@ -1,7 +1,7 @@
 /**
  * F4 and F6, rule creation (`.design-release-journeys.md`, "5. Hand-written flows"). In a new React and TypeScript
- * repository with the candidate set up, a rule is created in each format `rerail rules add` names in its usage line
- * (a JSON draft and a `.rerail` file), once by a person and once by a coding agent. Each is tested, added, shown, and
+ * repository with the candidate set up, a rule is created in each format `rerail rules add` takes (a JSON draft, and
+ * from FIRST_CORE_ADDING_RERAIL_RULES a `.rerail` file), once by a person and once by a coding agent. Each is tested, added, shown, and
  * listed on the dashboard's Created by you page, and a scripted Claude Code session that breaks it is steered at once and
  * not by its fix. Nothing asks for an approval at any point: the API, the CLI, the steer and the dashboard say none.
  *
@@ -15,6 +15,7 @@ import { expect as expectPage } from "@playwright/test";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { auditSettled } from "../support/audit.js";
+import { FIRST_CORE_ADDING_RERAIL_RULES, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { openDashboard } from "../support/dashboard.js";
@@ -29,17 +30,16 @@ const SETUP_TIMEOUT_MS = 1_200_000;
 type Format = "json" | "rerail";
 type Who = "person" | "agent";
 
-/** The formats a rule can be written in, by the file extension `rules add`'s usage line names its argument with. */
+/** The formats a rule can be written in, by its file's extension. */
 const FORMATS: Format[] = ["json", "rerail"];
 
-/** The formats the installed candidate's usage line names for `rules add`, as in `rerail rules add <draft.json | rule.rerail>`. */
-async function formatsNamedByUsage(sandbox: Sandbox): Promise<Format[]> {
-  const usage = await sandbox.rerail(["help"]);
-  expect(usage.status, `${usage.stdout}\n${usage.stderr}`).toBe(0);
-  const named = /^\s*rerail rules add (.+?)(?: \[|$)/mu.exec(usage.stdout)?.[1] ?? "";
-  const formats = FORMATS.filter((format) => new RegExp(`\\.${format}\\b`, "u").test(named));
-  expect(formats, `the formats in rules add's usage line: ${named}`).toContain("json");
-  return formats;
+/**
+ * Why the candidate's `rules add` takes no rule in `format`, or undefined when it does. Decided by its version, never
+ * by what it prints: a candidate that drops a format it shipped fails rather than skips.
+ */
+async function formatNotTaken(format: Format): Promise<string | undefined> {
+  if (format !== "rerail" || !predatesRelease((await journeyCandidate()).core, FIRST_CORE_ADDING_RERAIL_RULES)) return undefined;
+  return `rules add takes a .rerail rule from core ${FIRST_CORE_ADDING_RERAIL_RULES}`;
 }
 const WHO: Who[] = ["person", "agent"];
 
@@ -132,7 +132,8 @@ describe("rule creation on the candidate", () => {
   const cases = FORMATS.flatMap((format) => WHO.map((who) => ({ format, who })));
   for (const { format, who } of cases) it(`a ${format} rule created by ${who === "person" ? "a person" : "an agent"} steers at once, is shown and is listed, and nothing asks for an approval`, async (context) => {
     const rerail = installed();
-    if (!(await formatsNamedByUsage(rerail)).includes(format)) context.skip(`the candidate's rules add usage line does not name ${format}`);
+    const notTaken = await formatNotTaken(format);
+    if (notTaken !== undefined) context.skip(notTaken);
     const { id, marker, file, text } = ruleOf(format, who);
     const sessionId = `rule-creation-${format}-${who}`;
     const actor: Actor = who === "person" ? "person" : { agent: "claude-code", sessionId };

@@ -66,6 +66,10 @@ export const FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS = "0.2.3";
  */
 export const FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT = "0.2.3";
 
+// TODO(PR 1232): set to the first core release that contains cee2bdc297 (PR 1232) once one is tagged.
+/** The first core release whose `rerail rules add` takes a `.rerail` rule; an older one takes a draft's JSON alone. */
+export const FIRST_CORE_ADDING_RERAIL_RULES = "0.2.3";
+
 // TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
 /** The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. */
 export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";

@@ -193,9 +193,14 @@ export async function rerailState(sandbox: Sandbox): Promise<string> {
   return printed.stdout.trim();
 }
 
-/** `git status --porcelain` in the sandbox's repository. */
+/**
+ * `git status --porcelain` in the sandbox's repository, as the person runs it (the sandbox's Git configuration, not the
+ * machine's). A Git that fails throws: its empty output would read as a clean tree on both sides of a comparison.
+ */
 export function gitPorcelain(sandbox: Sandbox): string {
-  return spawnSync("git", ["status", "--porcelain"], { cwd: sandbox.repo, encoding: "utf8" }).stdout;
+  const status = spawnSync("git", ["status", "--porcelain"], { cwd: sandbox.repo, env: sandbox.env("person"), encoding: "utf8" });
+  if (status.status !== 0) throw new Error(`git status --porcelain in ${sandbox.repo} exited ${status.status}:\n${status.stderr}`);
+  return status.stdout;
 }
 
 /** `/rerail` and `/rerail-help` print every other command of `names` (the candidate's) with the host's sigil, and `rerail status`. */

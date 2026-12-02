@@ -194,18 +194,42 @@ describe("journeys-record check", () => {
     });
   }
 
-  it("refuses a pack promotion, other than a put-back, to a version the passing set does not hold", async () => {
+  // docs/release.md, "Promoting": core's promotion is approved first, so the packs' check then resolves core's
+  // `latest` to the version core's own release run tested, and that run's pass covers the packs' promotion.
+  it("counts core's release run pass for the packs' promotion once core's latest is that version", async () => {
+    const promoted = { ...PACKUMENTS, "@neralabs/rerail": { "dist-tags": { latest: "0.2.3", next: "0.2.3" }, versions: { "0.2.2": {}, "0.2.3": {} } } };
+    const release = artifact(`journeys-pass-${HASH}`, { run: { event: "push", path: ".github/workflows/release.yml", head_branch: "v0.2.3" } });
+    const promote = JSON.stringify([{ id: "react", version: "0.1.13", hold: false, putBack: false }]);
+    const { code, output } = await run(["check", "--core", "latest", "--promote", promote], { fetch: github([release]).fetch, npm: async (name) => promoted[name] });
+    assert.equal(code, 0, output);
+  });
+
+  it("refuses a pack promotion, other than a put-back, to a version the passing set does not hold, promoting none", async () => {
     const pass = github([artifact(`journeys-pass-${HASH}`)]);
     const promote = (entries) => run(["check", "--core", "next", "--promote", JSON.stringify(entries)], { fetch: pass.fetch });
     const tested = await promote([{ id: "react", version: "0.1.13", hold: false, putBack: false }]);
     assert.equal(tested.code, 0, tested.output);
-    // A hold that is not a put-back moves latest forward, so it too must be the version the passing set tested.
-    const untested = await promote([{ id: "react", version: "0.1.12", hold: true, putBack: false }, { id: "python", version: "0.3.1", hold: false, putBack: false }]);
+    // A hold above latest moves latest forward, so it too must be the version the passing set tested.
+    const untested = await promote([{ id: "react", version: "0.1.14", hold: true, putBack: false }, { id: "python", version: "0.3.1", hold: false, putBack: false }]);
     assert.equal(untested.code, 1, untested.output);
-    assert.match(untested.output, /@neralabs\/rerail-pack-react 0\.1\.12: the set holds 0\.1\.13/u);
+    assert.match(untested.output, /no pack is promoted/u);
+    assert.match(untested.output, /@neralabs\/rerail-pack-react 0\.1\.14: the set holds 0\.1\.13/u);
     assert.doesNotMatch(untested.output, /rerail-pack-python 0\.3\.1:/u);
-    const putBack = await promote([{ id: "react", version: "0.1.10", hold: true, putBack: true }]);
-    assert.equal(putBack.code, 0, putBack.output);
+  });
+
+  it("needs no pass for put-backs alone, read from npm's latest as it runs, not from the plan", async () => {
+    const promote = (entries, options) => run(["check", "--core", "next", "--promote", JSON.stringify(entries)], options);
+    // No pass recorded at all: a hold at or below latest moves latest back or nowhere.
+    for (const version of ["0.1.10", "0.1.12"]) {
+      const putBack = await promote([{ id: "react", version, hold: true, putBack: true }], { fetch: github([]).fetch });
+      assert.equal(putBack.code, 0, putBack.output);
+      assert.match(putBack.output, /no journeys pass is needed/u);
+    }
+    // The plan called it a put-back, but latest fell below the hold before the approval: it now moves latest forward.
+    const fallen = { ...PACKUMENTS, "@neralabs/rerail-pack-react": { ...PACKUMENTS["@neralabs/rerail-pack-react"], "dist-tags": { latest: "0.1.9", next: "0.1.13" } } };
+    const moved = await promote([{ id: "react", version: "0.1.10", hold: true, putBack: true }], { fetch: github([artifact(`journeys-pass-${HASH}`)]).fetch, npm: async (name) => fallen[name] });
+    assert.equal(moved.code, 1, moved.output);
+    assert.match(moved.output, /@neralabs\/rerail-pack-react 0\.1\.10: the set holds 0\.1\.13/u);
   });
 
   it("fails with exit code 2 when a run's provenance cannot be read, rather than count or refuse its pass", async () => {
@@ -303,6 +327,20 @@ describe("journeys-record summary", () => {
     assert.equal(code, 0, output);
     assert.match(output, /\*\*1 passed\*\*, none failed/u);
     assert.doesNotMatch(output, /Failures|fixed: switch on|retry/u);
+    const recorded = await run(["summary", "--results", results, "--jobs", "scripted-linux", "--recorded", "success"]);
+    assert.doesNotMatch(recorded.output, /No pass was recorded/u);
+  });
+
+  // Every job passed, but `record` refused: the set moved during the run, or the run tested another `ref`.
+  it("says no pass was recorded when the record job did not succeed, however many journeys passed", async () => {
+    const results = mkdtempSync(join(scratch, "results-"));
+    job(results, "scripted-linux", report("journeys/flows/upgrade.journey.ts", [test("upgrade keeps the created rule", "passed")]));
+    for (const result of ["failure", "skipped"]) {
+      const { code, output } = await run(["summary", "--results", results, "--jobs", "scripted-linux", "--recorded", result]);
+      assert.equal(code, 0, output);
+      assert.match(output, /\*\*1 passed\*\*, none failed/u);
+      assert.match(output, new RegExp(`\\*\\*No pass was recorded\\*\\* \\(the record job: ${result}\\)`, "u"));
+    }
   });
 });
 

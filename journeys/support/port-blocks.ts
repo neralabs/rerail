@@ -6,7 +6,7 @@
  * holds the path. A block whose owner process is gone is free again, so a crashed run does not leak ports.
  */
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 
@@ -75,6 +75,28 @@ function stale(lock: string): boolean {
   }
 }
 
+/**
+ * Removes `lock` if it is still a dead holder's. Two workers can both judge it stale, and one can remove it and take the
+ * lock before the other acts, so it is first moved aside under a name of this worker's own and judged again there: a
+ * live worker's lock moved by mistake is put back (a link, which never replaces a lock taken meanwhile).
+ */
+export function removeStale(lock: string): void {
+  const aside = `${lock}.${process.pid}.${randomUUID()}`;
+  try {
+    renameSync(lock, aside);
+  } catch {
+    return; // Another worker moved or removed it first.
+  }
+  if (!stale(aside)) {
+    try {
+      linkSync(aside, lock);
+    } catch {
+      // A third worker took the lock meanwhile; the one moved aside is its holder's to lose.
+    }
+  }
+  rmSync(aside, { force: true });
+}
+
 /** Takes the lock, or false when a live process holds it; a dead holder's lock is removed first. */
 function tryLock(lock: string): boolean {
   try {
@@ -82,7 +104,7 @@ function tryLock(lock: string): boolean {
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    if (stale(lock)) rmSync(lock, { force: true });
+    if (stale(lock)) removeStale(lock);
     return false;
   }
 }
