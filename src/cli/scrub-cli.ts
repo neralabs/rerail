@@ -46,7 +46,7 @@ interface DatabaseReport {
   /** Each audit or result page whose stored findings list does not read (`UnreadList`), with the list and why. */
   unreadAudits: UnreadAudit[];
   errors: number;
-  /** Work links whose URL it rewrote. */
+  /** Work links whose URL it rewrote (`scrubWorkLinks`). */
   workLinks: number;
   /** The reasons of `rerail feedback` notes it rewrote. */
   feedbackNotes: number;
@@ -279,20 +279,16 @@ function rewriteRows<Row extends Record<string, unknown>>(
 }
 
 /**
- * Rewrites one text column of a table through `scrubSecrets`, as `rewriteRows` does, in its key's order
- * (`[table, key, column]`; `lowest` is a value below every key, the SQL `''` for a text key or `-1` for a row id); how
- * many rows it changed. A row whose text is null is passed over. The column is read as text, so a value a damaged file
- * or a hand edit left as a BLOB is scrubbed as its text and never reaches the scrubber as bytes.
+ * Rewrites one text column of a table through `scrubSecrets`, as `rewriteRows` does, ordered by a text key
+ * (`[table, key, column]`); how many rows it changed. A row whose text is null is passed over. The column is read as
+ * text, as `scrubWorkLinks` reads a URL, so a value a damaged file or a hand edit left as a BLOB is scrubbed as its text
+ * and never reaches the scrubber as bytes.
  */
-function scrubTextColumn(
-  database: RerailDatabase,
-  [table, key, column]: readonly [string, string, string],
-  lowest: "''" | "-1" = "''",
-): number {
-  return rewriteRows<{ id: string | number; text: string }>(database, {
+function scrubTextColumn(database: RerailDatabase, [table, key, column]: readonly [string, string, string]): number {
+  return rewriteRows<{ id: string; text: string }>(database, {
     columns: [table, key, column],
     select: `SELECT ${key} AS id, CAST(${column} AS TEXT) AS text FROM ${table} `
-      + `WHERE ${column} IS NOT NULL AND ${key} > coalesce(?, ${lowest}) ORDER BY ${key} LIMIT ?`,
+      + `WHERE ${column} IS NOT NULL AND ${key} > coalesce(?, '') ORDER BY ${key} LIMIT ?`,
     update: `UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`,
     start: [null],
   }, row => [row.id], row => {
@@ -324,8 +320,7 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
   for (const [table, key] of [["repository_audits", "workspace_root"], ["audit_requests", "id"]] as const) {
     errors += scrubTextColumn(database, [table, key, "error"]);
   }
-  // A work link's URL, as `linkWork` now stores it.
-  const workLinks = scrubTextColumn(database, ["work_links", "link_id", "url"], "-1");
+  const workLinks = scrubWorkLinks(database);
   const feedbackNotes = scrubTextColumn(database, ["steer_feedback", "id", "reason"]);
   let eraseFailure: string | undefined;
   let erased = false;
@@ -338,6 +333,24 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
     events, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes, erased,
     ...(eraseFailure === undefined ? {} : { eraseFailure }),
   };
+}
+
+/**
+ * Rewrites each work link's URL as `linkWork` now stores it (`scrubSecrets`); the number rewritten. The URL is read as
+ * text, so one a damaged file or a hand edit left as a BLOB is scrubbed as its text and never reaches the scrubber as
+ * bytes.
+ */
+function scrubWorkLinks(database: RerailDatabase): number {
+  return rewriteRows<{ linkId: number; url: string }>(database, {
+    columns: ["work_links", "link_id", "url"],
+    select: "SELECT link_id AS linkId, CAST(url AS TEXT) AS url FROM work_links "
+      + "WHERE url IS NOT NULL AND link_id > coalesce(?, -1) ORDER BY link_id LIMIT ?",
+    update: "UPDATE work_links SET url = ? WHERE link_id = ?",
+    start: [null],
+  }, row => [row.linkId], row => {
+    const url = scrubSecrets(row.url);
+    return url === row.url ? undefined : [url];
+  }).scrubbed;
 }
 
 /**
