@@ -109,7 +109,7 @@ const FIRST_REPOSITORIES: Array<{ kind: RepositoryKind; covered: boolean; langua
 describe.each(FIRST_REPOSITORIES)("fresh install of the candidate in a $kind repository", ({ kind, covered, language, lintTurnsOn }) => {
   let sandbox: Sandbox | undefined;
   let candidate: CandidateSet;
-  let screens: SetupScreens = { questions: {}, summary: "" };
+  let screens: SetupScreens = { questions: {}, summary: "", firstRunStderr: [], firstRunEndedAt: 0 };
   let failed = false;
 
   /** The sandbox, once set-up has finished in it. */

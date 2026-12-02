@@ -5,19 +5,49 @@
  * journey sees npm as it will be after a promotion (or as it is today) without publishing anything.
  *
  * Engine packages are not rewritten: core pins each at its own exact version, so no tag selects them.
+ *
+ * A journey can make it misbehave as npm sees a registry misbehave ({@link RegistryFault}), and reads the requests it
+ * received, with when each came and when its answer ended.
  */
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 
+/**
+ * How the registry misbehaves, for every request it receives from then on:
+ * - `offline`: it takes the connection and the request and never answers, as a network that accepts packets but leads
+ *   nowhere does (airplane Wi-Fi before you pay, #633);
+ * - `error`: it drops the connection as each request arrives, so npm reads `ECONNRESET` (#557);
+ * - `slow`: it answers as usual, each answer `delayMs` late (2 s unless set).
+ */
+export type RegistryFault = "offline" | "error" | "slow";
+
+/** A request the registry received: when it came, and when its answer ended, or none while it has had none. */
+export interface RegistryRequest {
+  method: string;
+  path: string;
+  receivedAt: number;
+  answeredAt?: number;
+}
+
 export interface CandidateRegistry {
   /** Where npm reaches it, with no trailing slash. */
   url: string;
   /** Sets `dist-tags.latest` of each named package (by npm name, `@neralabs/rerail`), replacing any earlier setting. */
   setLatest(versions: Record<string, string>): void;
+  /**
+   * Makes every later request meet `kind` ({@link RegistryFault}); `undefined` ends the fault. A request held `offline`
+   * stays unanswered until the registry closes.
+   */
+  fault(kind: RegistryFault | undefined, options?: { delayMs?: number }): void;
+  /** Every request received so far, in the order they came (`Date.now()` times). */
+  requests(): readonly RegistryRequest[];
   close(): Promise<void>;
 }
+
+/** How late a `slow` registry answers, unless the fault says. */
+const SLOW_DELAY_MS = 2_000;
 
 const NPMJS = "https://registry.npmjs.org";
 
@@ -72,6 +102,8 @@ export async function startCandidateRegistry(options: { upstream?: string } = {}
   const send = upstream.protocol === "https:" ? httpsRequest : httpRequest;
   const latest = new Map<string, string>();
   const sockets = new Set<import("node:net").Socket>();
+  const received: RegistryRequest[] = [];
+  let fault: { kind: RegistryFault; delayMs: number } | undefined;
 
   function fail(response: ServerResponse, error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
@@ -134,7 +166,7 @@ export async function startCandidateRegistry(options: { upstream?: string } = {}
     incoming.pipe(upstreamRequest);
   }
 
-  const server: Server = createServer((incoming, response) => {
+  function answer(incoming: IncomingMessage, response: ServerResponse): void {
     try {
       const name = packumentName(incoming.method, incoming.url ?? "/");
       const version = name === undefined ? undefined : latest.get(name);
@@ -143,6 +175,19 @@ export async function startCandidateRegistry(options: { upstream?: string } = {}
     } catch (error) {
       fail(response, error);
     }
+  }
+
+  const server: Server = createServer((incoming, response) => {
+    const request: RegistryRequest = { method: incoming.method ?? "GET", path: incoming.url ?? "/", receivedAt: Date.now() };
+    received.push(request);
+    response.on("finish", () => {
+      request.answeredAt = Date.now();
+    });
+    const now = fault;
+    if (now?.kind === "offline") return;
+    if (now?.kind === "error") return void incoming.socket.destroy();
+    if (now?.kind === "slow") return void setTimeout(() => answer(incoming, response), now.delayMs);
+    answer(incoming, response);
   });
   server.on("connection", (socket) => {
     sockets.add(socket);
@@ -159,6 +204,10 @@ export async function startCandidateRegistry(options: { upstream?: string } = {}
       latest.clear();
       for (const [name, version] of Object.entries(versions)) latest.set(name, version);
     },
+    fault(kind, options = {}) {
+      fault = kind === undefined ? undefined : { kind, delayMs: options.delayMs ?? SLOW_DELAY_MS };
+    },
+    requests: () => received,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());

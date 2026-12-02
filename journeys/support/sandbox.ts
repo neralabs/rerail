@@ -4,7 +4,7 @@
  * daemon, browser or GitHub account. `env(actor)` is the environment a step runs in, as a person (every coding-agent
  * variable cleared) or as a coding agent (its variables set).
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -14,6 +14,7 @@ import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
 import { startCandidateRegistry, type CandidateRegistry } from "./candidate-registry.js";
 import { takePortBlock } from "./port-blocks.js";
 import { listenerPids, listeningPorts } from "./port-listeners.js";
+import { watchProgram, type WatchedRun } from "./process.js";
 
 /** How long a daemon that listens may take to write its `daemon.json`, when a sandbox closes. */
 const DAEMON_FILE_WITHIN_MS = 20_000;
@@ -42,9 +43,10 @@ export interface Sandbox {
   env(actor: Actor): NodeJS.ProcessEnv;
   /**
    * Runs the installed launcher's CLI (`<rerailHome>/current/dist/cli/cli.js`); before Rerail is installed it fails.
-   * `env` is laid over the actor's environment for this run alone; a variable set to undefined is removed.
+   * `env` is laid over the actor's environment for this run alone; a variable set to undefined is removed. A run still
+   * going at `killAfterMs` is ended, with every process it started, and answers `killed`.
    */
-  rerail(args: string[], options?: { actor?: Actor; cwd?: string; input?: string; env?: NodeJS.ProcessEnv }): Promise<{ stdout: string; stderr: string; status: number }>;
+  rerail(args: string[], options?: { actor?: Actor; cwd?: string; input?: string; env?: NodeJS.ProcessEnv; killAfterMs?: number }): Promise<WatchedRun>;
   /**
    * Stops the registry, makes sure nothing listens on the port block any more, and frees it; removes the sandbox's files
    * unless `keepFiles`, as after a failed journey. A daemon still on the block is stopped with `rerail daemon stop`,
@@ -146,10 +148,14 @@ function windowsFolders(home: string): NodeJS.ProcessEnv {
 
 /**
  * `rerailHome: "default"` puts the Rerail home where a person who sets no `RERAIL_HOME` has it, `<home>/.rerail`; by
- * default it is its own folder in the sandbox, which no other file of the sandbox's home can share. `cloneOf` names a
- * repository the sandbox's repository is a clone of, as a teammate clones it, in place of one built of `repo`'s kind.
+ * default it is its own folder in the sandbox, which no other file of the sandbox's home can share. `contentStore:
+ * "default"` leaves the content store where a person who sets no `RERAIL_CONTENT_STORE_PATH` has it, a file in the
+ * sandbox's home named for its release's store format (docs/how-setup-works.md, "The content store"), so a release
+ * after an update starts its own store as on a person's computer; by default it is one file in the sandbox, whatever
+ * the release. `cloneOf` names a repository the sandbox's repository is a clone of, as a teammate clones it, in place of
+ * one built of `repo`'s kind.
  */
-export async function createSandbox(options: { name: string; repo?: RepositoryKind; cloneOf?: string; rerailHome?: "default" | "separate" }): Promise<Sandbox> {
+export async function createSandbox(options: { name: string; repo?: RepositoryKind; cloneOf?: string; rerailHome?: "default" | "separate"; contentStore?: "default" | "separate" }): Promise<Sandbox> {
   const root = mkdtempSync(join(tmpdir(), `rerail-journey-${options.name.replace(/[^A-Za-z0-9-]/gu, "-").slice(0, 24)}-`));
   const home = join(root, "home");
   const rerailHome = options.rerailHome === "default" ? join(home, ".rerail") : join(root, "rerail-home");
@@ -181,7 +187,7 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     RERAIL_MODIFY_PATH: "0",
     RERAIL_DEVICE_SECRET_STORE: "file",
     RERAIL_HOME: rerailHome,
-    RERAIL_CONTENT_STORE_PATH: join(root, "content-store"),
+    ...(options.contentStore === "default" ? {} : { RERAIL_CONTENT_STORE_PATH: join(root, "content-store") }),
     npm_config_registry: `${candidateRegistry.url}/`,
     npm_config_cache: join(root, "npm-cache"),
     npm_config_userconfig: join(root, "npmrc"),
@@ -204,19 +210,10 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     ...(actor === "person" ? {} : agentVariables(actor)),
   });
 
-  const rerail: Sandbox["rerail"] = (args, runOptions = {}) =>
-    new Promise((resolve, reject) => {
-      const runEnv = Object.fromEntries(Object.entries({ ...env(runOptions.actor ?? "person"), ...runOptions.env }).filter(([, value]) => value !== undefined));
-      const child = spawn(process.execPath, [join(rerailHome, "current", ENTRY_POINTS.cli), ...args], { cwd: runOptions.cwd ?? repo, env: runEnv, stdio: ["pipe", "pipe", "pipe"] });
-      const stdout: Buffer[] = [];
-      const stderr: Buffer[] = [];
-      child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-      child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-      child.on("error", reject);
-      child.on("close", (status) => resolve({ stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), status: status ?? 1 }));
-      child.stdin.on("error", () => undefined);
-      child.stdin.end(runOptions.input ?? "");
-    });
+  const rerail: Sandbox["rerail"] = (args, runOptions = {}) => {
+    const runEnv = Object.fromEntries(Object.entries({ ...env(runOptions.actor ?? "person"), ...runOptions.env }).filter(([, value]) => value !== undefined));
+    return watchProgram(process.execPath, [join(rerailHome, "current", ENTRY_POINTS.cli), ...args], { cwd: runOptions.cwd ?? repo, env: runEnv, input: runOptions.input, killAfterMs: runOptions.killAfterMs });
+  };
 
   const listening = (): Promise<number[]> => listeningPorts(block.first, block.count);
   /**

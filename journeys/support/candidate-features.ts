@@ -18,3 +18,20 @@ export async function candidateCoreVersion(sandbox: Pick<Sandbox, "rerail">): Pr
   if (printed.status !== 0 || version === undefined) throw new Error(`rerail version printed ${JSON.stringify(printed.stdout.trim())} (exit ${printed.status})\n${printed.stderr}`);
   return version;
 }
+
+/**
+ * The first core release whose engine ships in its own npm packages, one per system and processor, which core pins as
+ * optional dependencies (PR #1009, 9574674c5f; v0.2.0 lacks it, and 0.2.0 never reached npm). An older core bundles
+ * every system's engine in its own `native/` folder.
+ */
+export const FIRST_CORE_WITH_ENGINE_PACKAGES = "0.2.1";
+
+/** The first core release whose rule draft takes a `title` (PR #879, 1ec0f0b01e, first tagged in v0.2.0); an older one rejects the key. */
+export const FIRST_CORE_WITH_RULE_TITLE = "0.2.0";
+
+// TODO(PR 1174): set to the first core release that contains 6b2fc78906 (PR #1174, #1157) once one is tagged.
+/**
+ * The first core release whose upgrade of a database from 0.1.4 or earlier survives one damaged scan request or audit:
+ * it leaves the damaged row out and names it, where an older release stops every open of the database.
+ */
+export const FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS = "0.2.3";

@@ -6,11 +6,14 @@ import { delimiter, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { startCandidateRegistry } from "./support/candidate-registry.js";
+import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/candidate-registry.js";
 import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
+import { changedFiles, fileHashes } from "./support/file-hashes.js";
+import { watchProgram, type TimedLine } from "./support/process.js";
+import { npmStepsPrintedLate } from "./support/step-lines.js";
 import { buildRepository, createSandbox, type RepositoryKind } from "./support/sandbox.js";
 import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand } from "./support/scripted-agent.js";
 
@@ -222,6 +225,54 @@ describe("the candidate registry", () => {
       expect(((await (await fetch(`${url}/@neralabs%2frerail`)).json()) as typeof full)["dist-tags"].latest).toBe("0.2.0");
     });
   });
+
+  /** A registry in front of the stub upstream with `fault` on, given to `use`, and closed after. */
+  async function withFault<T>(fault: Parameters<CandidateRegistry["fault"]>, use: (registry: CandidateRegistry) => Promise<T>): Promise<T> {
+    const registry = await startCandidateRegistry({ upstream: upstreamUrl });
+    registry.fault(...fault);
+    try {
+      return await use(registry);
+    } finally {
+      await registry.close();
+    }
+  }
+
+  it("offline: takes a request and never answers it, nor asks upstream", async () => {
+    await withFault(["offline"], async (registry) => {
+      seen.length = 0;
+      await expect(fetch(`${registry.url}/left-pad`, { signal: AbortSignal.timeout(1_000) })).rejects.toThrow(/timeout|aborted/iu);
+      expect(registry.requests()).toEqual([{ method: "GET", path: "/left-pad", receivedAt: expect.any(Number) }]);
+      expect(seen).toEqual([]);
+    });
+  });
+
+  it("error: drops the connection as a request arrives, and asks upstream nothing", async () => {
+    await withFault(["error"], async (registry) => {
+      seen.length = 0;
+      const failure = await fetch(`${registry.url}/left-pad`).then(() => undefined, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(TypeError);
+      expect(String((failure as TypeError).cause)).toMatch(/other side closed|ECONNRESET|socket hang up/iu);
+      expect(registry.requests().map((request) => request.answeredAt)).toEqual([undefined]);
+      expect(seen).toEqual([]);
+    });
+  });
+
+  it("slow: answers as upstream does, the delay late, and logs when the answer ended", async () => {
+    await withFault(["slow", { delayMs: 400 }], async (registry) => {
+      const response = await fetch(`${registry.url}/left-pad`);
+      expect(await response.json()).toEqual(other);
+      const [request] = registry.requests();
+      expect(request!.answeredAt! - request!.receivedAt).toBeGreaterThanOrEqual(400);
+    });
+  });
+
+  it("answers at once again once the fault ends", async () => {
+    await withFault(["error"], async (registry) => {
+      registry.fault(undefined);
+      expect(await (await fetch(`${registry.url}/left-pad`)).json()).toEqual(other);
+      expect(registry.requests()).toEqual([{ method: "GET", path: "/left-pad", receivedAt: expect.any(Number), answeredAt: expect.any(Number) }]);
+    });
+  });
 });
 
 describe("the sandbox", () => {
@@ -275,6 +326,16 @@ describe("the sandbox", () => {
       for (const variable of ["RERAIL_CONTENT_STORE_PATH", "npm_config_cache"]) expect(env[variable]?.startsWith(sandbox.root)).toBe(true);
       expect(env.npm_config_registry).toBe(`${sandbox.registry.url}/`);
       expect(env.BROWSER).toBe("none");
+    } finally {
+      await sandbox.close();
+    }
+  });
+
+  it("leaves the content store where a person has it, in the sandbox's home, with contentStore: default", async () => {
+    const sandbox = await createSandbox({ name: "store", repo: "empty", contentStore: "default" });
+    try {
+      for (const actor of ["person", { agent: "claude-code", sessionId: "s" }] as const) expect(sandbox.env(actor)).not.toHaveProperty("RERAIL_CONTENT_STORE_PATH");
+      expect(sandbox.env("person").HOME).toBe(sandbox.home);
     } finally {
       await sandbox.close();
     }
@@ -603,6 +664,98 @@ describe("a coding agent's shell command that writes a file", () => {
       expect(inFolderCommand(host, "C:\\repo", "x", "win32")).toBe("Set-Location -LiteralPath 'C:\\repo'; x");
     }
   });
+});
+
+describe("whether a command printed its steps as they started", () => {
+  const download = "Downloading @neralabs/rerail@1.0.0 from npm…";
+  const signatures = "Checking the registry signatures of @neralabs/rerail@1.0.0…";
+  const lines = (at: number[]): TimedLine[] => [{ text: download, at: at[0]! }, { text: "Downloading… still running after 30 s", at: at[1]! }, { text: signatures, at: at[2]! }, { text: "Checking that Rerail 1.0.0 starts…", at: at[3]! }];
+  const requests: RegistryRequest[] = [
+    { method: "GET", path: "/@neralabs%2frerail", receivedAt: 110, answeredAt: 1_110 },
+    { method: "GET", path: "/-/npm/v1/keys", receivedAt: 2_010, answeredAt: 3_010 },
+    // A later command's request, after the run ended (set-up's next step installing packs).
+    { method: "GET", path: "/@neralabs%2frerail-pack-react", receivedAt: 6_000, answeredAt: 7_000 },
+  ];
+
+  it("finds none late when each step's npm work comes after its line", () => {
+    expect(npmStepsPrintedLate(lines([100, 1_050, 2_000, 4_000]), requests, 5_000)).toEqual({ steps: [download, signatures], late: [] });
+  });
+
+  it("finds every step late when the lines arrive only at the end", () => {
+    expect(npmStepsPrintedLate(lines([5_000, 5_000, 5_000, 5_000]), requests, 5_000).late).toEqual([download, signatures]);
+  });
+
+  it("finds a step late when its line arrives once its npm work has ended", () => {
+    expect(npmStepsPrintedLate(lines([100, 1_050, 3_500, 4_000]), requests, 5_000).late).toEqual([signatures]);
+  });
+
+  it("bounds the last step at the run's end", () => {
+    expect(npmStepsPrintedLate([{ text: signatures, at: 2_000 }], requests, 2_500).late).toEqual([signatures]);
+  });
+});
+
+describe("what a folder holds", () => {
+  it("names each file added, removed or changed, and a link whose target moved, but not a file left as it was", () => {
+    const root = mkdtempSync(join(tmpdir(), "rerail-hashes-"));
+    try {
+      mkdirSync(join(root, "a", "deep"), { recursive: true });
+      writeFileSync(join(root, "a", "kept.txt"), "same");
+      writeFileSync(join(root, "a", "deep", "changed.txt"), "before");
+      writeFileSync(join(root, "a", "removed.txt"), "gone soon");
+      symlinkSync("kept.txt", join(root, "a", "link"));
+      const before = fileHashes([join(root, "a"), join(root, "missing")]);
+      writeFileSync(join(root, "a", "deep", "changed.txt"), "after");
+      rmSync(join(root, "a", "removed.txt"));
+      writeFileSync(join(root, "a", "added.txt"), "new");
+      rmSync(join(root, "a", "link"));
+      symlinkSync("deep", join(root, "a", "link"));
+      const after = fileHashes([join(root, "a"), join(root, "missing")]);
+      expect(changedFiles(before, after)).toEqual(["added.txt", "deep/changed.txt", "link", "removed.txt"].map((path) => join(root, "a", path)));
+      expect(changedFiles(before, fileHashes([join(root, "a")]))).not.toContain(join(root, "a", "kept.txt"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a watched program", () => {
+  it("times each line it prints on stderr as it arrives", async () => {
+    const run = await watchProgram(process.execPath, ["-e", "process.stderr.write('one\\n'); setTimeout(() => process.stderr.write('two\\nthree'), 400);"], { cwd: tmpdir(), env: process.env });
+    expect(run).toMatchObject({ status: 0, killed: false });
+    expect(run.stderrLines.map((line) => line.text)).toEqual(["one", "two", "three"]);
+    expect(run.stderrLines[1]!.at - run.stderrLines[0]!.at).toBeGreaterThanOrEqual(300);
+  });
+
+  it.skipIf(process.platform === "win32")("ends a run still going at its bound, and what it started", async () => {
+    const child = join(mkdtempSync(join(tmpdir(), "rerail-watched-")), "child.pid");
+    const script = `const { spawn } = require("node:child_process"); const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" }); require("node:fs").writeFileSync(${JSON.stringify(child)}, String(c.pid)); setTimeout(() => {}, 60000);`;
+    const run = await watchProgram(process.execPath, ["-e", script], { cwd: tmpdir(), env: process.env, killAfterMs: 1_000 });
+    expect(run.killed).toBe(true);
+    expect(run.elapsedMs).toBeLessThan(10_000);
+    const pid = Number(readFileSync(child, "utf8"));
+    await expect.poll(() => {
+      try {
+        process.kill(pid, 0);
+        return "running";
+      } catch {
+        return "ended";
+      }
+    }).toBe("ended");
+  });
+});
+
+describe("a watched program ended at its bound", () => {
+  it.skipIf(process.platform === "win32")("answers even when a process it started outside its group keeps its output open", async () => {
+    const child = join(mkdtempSync(join(tmpdir(), "rerail-watched-")), "child.pid");
+    const script = `const { spawn } = require("node:child_process"); const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "inherit", detached: true }); require("node:fs").writeFileSync(${JSON.stringify(child)}, String(c.pid)); setTimeout(() => {}, 60000);`;
+    try {
+      const run = await watchProgram(process.execPath, ["-e", script], { cwd: tmpdir(), env: process.env, killAfterMs: 1_000 });
+      expect(run).toMatchObject({ killed: true });
+      expect(run.elapsedMs).toBeLessThan(10_000);
+    } finally {
+      process.kill(Number(readFileSync(child, "utf8")), "SIGKILL");
+    }
+  }, 30_000);
 });
 
 describe("the dashboard's access link", () => {
