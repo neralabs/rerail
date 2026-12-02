@@ -2844,7 +2844,7 @@ fn a_binds_fact_takes_the_table_ws_graph_built_for_its_file() {
         format!(
             "{}.decl bare(w: node, x: symbol)\nbare(w, x) :- ast(d, w, {{\"language\": \"python\", \"rule\": {{\"all\": [{{\"kind\": \"identifier\"}}, {{\"not\": {{\"binds\": {{\"form\": [\"parameter\"]}}}}}}]}}}}){}, text(w, x).\n.output bare\n",
             if w { STAGED_W.replace(".output site\n", "") } else { ".language python\n.scope include \"**/*.py\"\n".to_owned() },
-            if w { ", called(x)" } else { "" },
+            if w { ", called(_, x)" } else { "" },
         )
     };
     let before = crate::code_rule_dsl::matcher::resolve::BuiltTables::taken();
