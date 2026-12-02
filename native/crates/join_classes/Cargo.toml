@@ -7,7 +7,7 @@ description = "Join shapes' classes (the join lab's design, §4): a shape's join
 
 [features]
 # The tests' variant of the blocks it reads (one compile of each workspace crate: `check_dev_features`).
-test-hooks = ["rerail-blocks/test-hooks", "rerail-accel?/test-hooks", "rerail-accel-gpu?/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-accel?/test-hooks", "rerail-accel-gpu?/test-hooks", "rerail-ukl-rust/test-hooks"]
 # The classes on the device (`device`, decision 0724 step 4): a chain's kernel, launched over the blocks in place.
 device = ["dep:rerail-accel", "dep:rerail-accel-gpu", "dep:rerail-device"]
 

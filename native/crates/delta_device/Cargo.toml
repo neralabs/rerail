@@ -7,7 +7,7 @@ description = "The delta executor's device (decision 0736, E3): its UKL versions
 
 [features]
 default = []
-test-hooks = ["rerail-blocks/test-hooks", "rerail-delta-exec/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-delta-exec/test-hooks", "rerail-ukl-rust/test-hooks"]
 
 [dependencies]
 # The blocks a launch pins, their device descriptor tables (E2) and their copies in a device's memory.
