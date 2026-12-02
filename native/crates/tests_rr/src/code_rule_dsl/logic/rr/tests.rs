@@ -5738,6 +5738,41 @@ fn a_recursions_nearest_is_read_from_its_near_end() {
     assert!(rules.iter().filter(|x| x.starts_with("top(") || x.starts_with("up(")).all(|x| !x.contains("rr_near")), "{rules:#?}");
 }
 
+/// The same recursion keyed by its document (decision 0729 rule 2, `doc_key::DocKey`, which runs first as a program
+/// is prepared): the recursion and `def` both read `rr_dk`, which binds one file and nothing the recursion makes, so
+/// the part is still a helper, keyed by its document (`rr_near0_rr_dk(rr_dk, …)`, `front::document_column`'s), and the
+/// recursion reads it by the document and the far end. Before, the shared `rr_dk` kept every helper from being made,
+/// and `rf_qn` read `nearest` by its far end (2.2 M rows on `all`, against 1 K).
+#[test]
+fn a_doc_keyed_recursions_nearest_is_read_from_its_near_end() {
+    let src = concat!(
+        "#include \"python/compare.rerail\"\n",
+        ".decl dk(k: symbol)\ndk(\"function_definition\"). dk(\"class_definition\").\n",
+        ".decl def(f: node, x: symbol)\n.decl qn(f: node, q: symbol)\n",
+        ".output qn\n",
+        "def(f, x) :- kind(f, k), dk(k), field(f, \"name\", n), text(n, x).\n",
+        "qn(f, x) :- def(f, x), !nearest(f, _, dk).\n",
+        "qn(f, q) :- def(f, x), nearest(f, s, dk), kind(s, \"class_definition\"), qn(s, p), q = @concat(p, \".\", x).\n",
+        "qn(f, q) :- def(f, x), nearest(f, s, dk), kind(s, \"function_definition\"), qn(s, p), q = @concat(p, \"/\", x).\n",
+    );
+    let files = super::read_text(src).unwrap().files().expect("a modular text");
+    let library = super::lower_library(&files, None).unwrap();
+    let scoped = library.scoped(&files);
+    let lowered = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
+    let mut p = crate::code_rule_dsl::logic::program_image::manager::Pipeline::new("near ends, doc keyed", lowered);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::DocKey);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::lowering_tail::NearEnds);
+    let (v, _) = p.finish().unwrap();
+    let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
+    assert!(rules.iter().any(|x| x.starts_with("qn_rr_dk(") && x.contains("qn_rr_dk($rr_dk, $s")), "DocKey keyed the recursion: {rules:#?}");
+    let helpers: Vec<&String> = rules.iter().filter(|x| x.starts_with("rr_near")).collect();
+    assert_eq!(helpers.len(), 1, "one helper for qn's two rules: {rules:#?}");
+    assert!(helpers[0].starts_with("rr_near0_rr_dk($rr_dk,") && helpers[0].contains("def_rr_dk($rr_dk") && helpers[0].contains("nearest"), "the part, keyed by its document: {}", helpers[0]);
+    let recursive: Vec<&String> = rules.iter().filter(|x| x.starts_with("qn_rr_dk(") && x.contains("qn_rr_dk($rr_dk, $s")).collect();
+    assert_eq!(recursive.len(), 2, "{rules:#?}");
+    assert!(recursive.iter().all(|x| x.contains("rr_near0_rr_dk($rr_dk,") && !x.contains("nearest") && !x.contains("def_rr_dk(")), "the recursion reads the helper: {recursive:#?}");
+}
+
 /// `whole()`'s last passes before `front::finish_checks_on` run on a modular text's version (decision 0281's path, step 7b): a
 /// nullary relation is a set of the unit (a column, a `1` in its atoms), the `.scope` settings set the globs, and a
 /// reader of `value` asks for it, as the tree's `lower::whole_back` makes them; a debug build checks the image against the tree's (`link_seeded_version`).

@@ -811,6 +811,8 @@ impl ProgramPass for NearEnds {
         let mut by_key: BTreeMap<String, usize> = BTreeMap::new();
         // The helpers made, each the rule and part that writes it.
         let mut writers: Vec<(RuleId, usize)> = Vec::new();
+        // Each helper's: whether it is keyed by its document (its first column a doc-keyed relation's, `_rr_dk`).
+        let mut keyed: Vec<bool> = Vec::new();
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());
             let lits: Vec<_> = r.body().collect();
@@ -846,6 +848,32 @@ impl ProgramPass for NearEnds {
             for l in lits.iter().filter(|l| recursive.contains(&l.node())) {
                 rec_vars.extend(&lit_vars(*l));
             }
+            // An atom's variable at its relation's document column (`front::document_column`: a doc-keyed relation's
+            // `rr_dk`, decision 0729 rule 2).
+            let doc_var = |l: &crate::code_rule_dsl::logic::program_image::LitRef<'_>| -> Option<Slot> {
+                let a = positive_atom(l)?;
+                let at = crate::code_rule_dsl::logic::front::document_column(v.rel_name(a.rel()))?;
+                match a.args().nth(at)? {
+                    TermRef::Var(x) => Some(x),
+                    _ => None,
+                }
+            };
+            // The document the recursion binds, and nothing else of it: one file's rows, which a binder keyed by the
+            // same document reads as the recursion does (the doc key does not make it read what the recursion
+            // makes). The part then carries the document as its first column, a doc-keyed helper.
+            let rec_docs = VarSet::of(lits.iter().filter(|l| recursive.contains(&l.node())).filter_map(|l| doc_var(l)));
+            // The recursion's variables at a column other than a document's.
+            let rec_only = {
+                let mut keep = VarSet::new();
+                for l in lits.iter().filter(|l| recursive.contains(&l.node())) {
+                    let mut others = lit_vars(*l);
+                    if let Some(d) = doc_var(l) {
+                        others.remove(d);
+                    }
+                    keep.extend(&others);
+                }
+                keep
+            };
             let mut taken: BTreeSet<u32> = BTreeSet::new();
             let mut rule_parts = Vec::new();
             for l in &lits {
@@ -853,13 +881,17 @@ impl ProgramPass for NearEnds {
                 if !rec_vars.contains(far) || rec_vars.contains(n) || taken.contains(&l.node()) {
                     continue;
                 }
-                // The atoms that bind the near end and read nothing the recursion binds.
+                // The atoms that bind the near end and read nothing the recursion binds but its document, at their own
+                // document column.
                 let binders: Vec<u32> = lits
                     .iter()
                     .filter(|o| o.node() != l.node() && !taken.contains(&o.node()) && !recursive.contains(&o.node()))
                     .filter(|o| positive_atom(o).is_some_and(|b| !is_transduced(v.rel_name(b.rel()))))
                     .filter(|o| {
-                        let vs = lit_vars(**o);
+                        let mut vs = lit_vars(**o);
+                        if let Some(d) = doc_var(o).filter(|&d| rec_docs.contains(d) && !rec_only.contains(d)) {
+                            vs.remove(d);
+                        }
                         vs.contains(n) && vs.is_disjoint(&rec_vars)
                     })
                     .map(|o| o.node())
@@ -877,7 +909,13 @@ impl ProgramPass for NearEnds {
                 for o in lits.iter().filter(|o| !part.contains(&o.node())) {
                     outside.extend(&lit_vars(*o));
                 }
-                let mut cols: Vec<Slot> = Vec::new();
+                // A document the part shares with the recursion leads them: the helper is keyed by it (`R_rr_dk`).
+                let mut cols: Vec<Slot> = part
+                    .iter()
+                    .filter_map(|&p| lits.iter().find(|o| o.node() == p).and_then(|o| doc_var(o)))
+                    .filter(|&d| rec_docs.contains(d) && !rec_only.contains(d))
+                    .take(1)
+                    .collect();
                 for o in lits.iter().filter(|o| part.contains(&o.node())) {
                     for s in lit_vars(*o).iter() {
                         if outside.contains(s) && !cols.contains(&s) {
@@ -885,6 +923,7 @@ impl ProgramPass for NearEnds {
                         }
                     }
                 }
+                let doc_keyed = !cols.is_empty() && rec_docs.contains(cols[0]) && !rec_only.contains(cols[0]);
                 taken.extend(part.iter().copied());
                 let key = {
                     let mut seen: Vec<Slot> = Vec::new();
@@ -913,10 +952,11 @@ impl ProgramPass for NearEnds {
                         }
                     }
                     let cols: Vec<usize> = cols.iter().map(|&s| num(s)).collect();
-                    format!("{key}-> {cols:?}")
+                    format!("{key}-> {cols:?} {doc_keyed}")
                 };
                 let k = *by_key.entry(key).or_insert_with(|| {
                     writers.push((r.id(), rule_parts.len()));
+                    keyed.push(doc_keyed);
                     made += 1;
                     made - 1
                 });
@@ -929,7 +969,8 @@ impl ProgramPass for NearEnds {
         if parts.is_empty() {
             return Ok(());
         }
-        let name = |k: usize| format!("rr_near{k}");
+        // A helper keyed by its document is named as one (`front::document_column`'s `_rr_dk`: column 0).
+        let name = |k: usize| if keyed[k] { format!("rr_near{k}_rr_dk") } else { format!("rr_near{k}") };
         let input = std::sync::Arc::clone(w.input());
         // Each helper's columns, typed by the first column of a part's atom each variable fills.
         let mut declared: Vec<(String, Vec<(String, String)>)> = Vec::new();

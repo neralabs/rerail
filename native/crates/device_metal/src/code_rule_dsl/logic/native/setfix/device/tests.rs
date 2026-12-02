@@ -3606,7 +3606,7 @@ head v0 v2");
     #[test]
     fn a_has_axis_on_the_device_is_walked_on_the_tape() {
         if crate::code_rule_dsl::transducer::packed::metal_join::available() {
-            walked_on_the_tape(false);
+            walked_on_the_tape(false, &[true, false]);
         }
     }
 
@@ -3616,13 +3616,22 @@ head v0 v2");
     #[test]
     fn containment_by_its_columns_is_walked_as_a_has_axis() {
         if crate::code_rule_dsl::transducer::packed::metal_join::available() {
-            walked_on_the_tape(true);
+            walked_on_the_tape(true, &[true, false]);
         }
     }
 
+    /// The CPU's classes over every axis (`has`, `inside`, `nearest`, containment), probed by its node, its ancestor or
+    /// both: the walk's rows, and no axis solved, by its plan (naming its parts asks without making,
+    /// `setfix::device_viewed`) or its run (its probes look the keys' nodes up). No device.
+    #[test]
+    fn a_class_run_by_keys_solves_no_axis() {
+        walked_on_the_tape(false, &[false]);
+        walked_on_the_tape(true, &[false]);
+    }
+
     /// A `has` axis's (or with `within`, containment's) rows by its node, its ancestor, both and none, on the CPU and
-    /// the device, against the host's lookups.
-    fn walked_on_the_tape(within: bool) {
+    /// the device (each of `runs`: `true` the device's), against the host's lookups.
+    fn walked_on_the_tape(within: bool, runs: &[bool]) {
         use crate::code_rule_dsl::facts::core::{self, Built};
         use crate::code_rule_dsl::facts::nearest::Binding;
         use crate::code_rule_dsl::facts::vtab::Source as _;
@@ -3688,7 +3697,7 @@ head v0 v2");
             assert!(want.len() > 20, "{mode:?} by column {col:?}: {} rows", want.len());
             let solved_before = axis.is_solved();
             let mut got = Vec::new();
-            for device in [true, false] {
+            for &device in runs {
                 db.execute_batch("DROP TABLE IF EXISTS temp.h0; CREATE TEMP TABLE h0 (c0, c1);").unwrap();
                 let mut spec = vec!["name has_test".to_owned()];
                 if device {
@@ -3715,15 +3724,16 @@ head v0 v2");
                 // Walked, containment needs no solve of the batch (`resident`, before its rows in a block).
                 // Neither run solves it: the device walks it on the tape, the CPU's classes look its nodes up (the
                 // axis's `in_block` is the solve only once a read made it).
-                if within && col.is_some() && !solved_before {
-                    assert!(!axis.is_solved(), "by column {col:?}: containment walked, not solved (after the device's run: {device})");
+                if col.is_some() && !solved_before {
+                    assert!(!axis.is_solved(), "{mode:?} by column {col:?}: walked, not solved (after the device's run: {device})");
                 }
                 let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
                 rows.sort_unstable();
                 got.push(rows);
             }
-            assert_eq!(got[1], want, "{mode:?} by column {col:?}: the CPU's rows are the host's lookups");
-            assert_eq!(got[0], want, "{mode:?} by column {col:?}: the device's rows are the CPU's");
+            for (rows, &device) in got.iter().zip(runs) {
+                assert_eq!(*rows, want, "{mode:?} by column {col:?}: the rows of the run (the device's: {device}) are the host's lookups");
+            }
         }
         }
     }
