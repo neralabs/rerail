@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-celery",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Rerail rule pack: Rerail's own Celery rules, from the Celery docs and maintainers' review advice, for idempotent, serializable tasks dispatched after commit.",
   "keywords": [
     "rerail",

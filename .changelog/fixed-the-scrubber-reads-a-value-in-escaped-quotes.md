@@ -1,1 +1,0 @@
-A password or token in escaped quotes after a secret-like key (`PGPASSWORD=\"...\"` in JSON text) is now redacted, as is a secret in quoted text kept for a placeholder such as `changeme`; before, the session ledger, stored events and `daemon.log` kept them, also after `rerail scrub`. An escaped quote after a redacted value or cut-off private key stays whole.

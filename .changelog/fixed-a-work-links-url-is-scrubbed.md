@@ -1,1 +1,0 @@
-A work link's URL is stored with its secrets redacted, so a password in it becomes `[redacted:url-password:<6 hex>]`, as in a prompt. `rerail scrub` now redacts the work-link URLs earlier versions stored and counts them in its summary.
