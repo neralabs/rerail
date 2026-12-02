@@ -1130,6 +1130,37 @@ Part 2b at 200 MB:
 Part 1's phases on the GB10 at 200 MB (ordinary, short strings): its walk 9.85 and 6.25 ms, its sum (Part 2a's walk,
 counting) 9.52 and 7.38 ms.
 
+### 34. Part 2b's cells gathered a SIMD group at a time; what is left is the walk's latency (2026-12-01)
+
+Part 2b at 200 MB on the GB10 (spark2, a big core pinned), ablations of §33's walk: the walk without the writer 5.2 ms
+(ordinary); its setup alone 2.4; the writer with every store sent to lane-adjacent addresses 5.1; as written 24.0. A
+lane writes its own run's rows, far from its neighbours', so each cell stored was a memory transaction of its own.
+
+Part 2b is now its own kernel (`p2w`, a SIMD group a threadgroup): each lane puts its cells in the group's write image
+in threadgroup memory (1024 rows), and the group stores the image after, a row a lane (`ukl_wmid_img_flush`). A row
+outside the image is stored where it lies, out of line. Arrays 0 and 2 of a row may be a later group's (a node still
+open, the link into the last row): the flush stores them only where not 0, as every such cell written is nonzero and
+a block's room is zeroed when made.
+
+Part 2b, ms, one session each (variants alternated):
+
+| variant | ordinary | short strings |
+|---|---|---|
+| stores where they lie (§33) | 20.9 | 15.1 |
+| the write image | 14.3 | 8.8 |
+| the image, its stores dropped | 13.3 | 7.4 |
+| the walk, no writer | 7.5 | 6.4 |
+
+Image rows: 768 15.7, 1024 14.2, 1280 15.7, 1536 17.3, 2048 22.3 ms (ordinary): past 1024 the threadgroup memory
+takes the core's share. A group makes about 460 nodes in ordinary JSON. Tried, no gain: the image's bytes swizzled
+across banks (14.6 to 15.0); the out-of-image path out of line (the kernel's code 12,232 to 6,112 instructions, the
+same time); the innermost frame held in registers (15.6); registers capped at 64 or 48 (spills: 22.9, 28.8).
+
+The rest is the walk's latency. Nsight Compute on the V100 (5 MB ordinary): 120 registers, occupancy 25%, 25 cycles
+an instruction (11 waiting on loads, 8 on instruction fetch); the most waited-on loads are the frame stack's in local
+memory (14% of samples: the top frame at each node, the node at each close) and each record's place entry, token word
+and mask words (16%).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
