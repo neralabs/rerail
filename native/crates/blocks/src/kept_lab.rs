@@ -67,6 +67,26 @@ fn cpu() -> u64 {
     t(u.ru_utime) + t(u.ru_stime)
 }
 
+/// The process's instructions and cycles so far (every thread's; `proc_pid_rusage`'s `rusage_info_v4`), zeros
+/// where the host has no such count.
+fn proc_counts() -> [u64; 2] {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+        }
+        // `rusage_info_v4`: a 16-byte uuid, then 35 counts; instructions and cycles are the 30th and 31st.
+        let mut b = [0u64; 2 + 35];
+        // SAFETY: flavor 4 fills a `rusage_info_v4`, 296 bytes, within the buffer.
+        unsafe { proc_pid_rusage(std::process::id() as i32, 4, b.as_mut_ptr()) };
+        [b[2 + 29], b[2 + 30]]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        [0, 0]
+    }
+}
+
 fn xorshift(z: &mut u64) -> u64 {
     *z ^= *z << 13;
     *z ^= *z >> 7;
@@ -95,7 +115,7 @@ fn shape_once(name: &str, puts: usize, order: Order, make: &dyn Fn(usize) -> Col
     let mut w = KeptW::create(&dir.join("k.blk"), 1, 2 * bytes + (64 << 20)).unwrap();
     let ident = [7u8; 32];
     let types = vec![b'i'; inputs[0].a];
-    let (mut parts, t0, cpu0) = ([0u64; 5], ticks(), cpu());
+    let (mut parts, t0, cpu0, pc0) = ([0u64; 5], ticks(), cpu(), proc_counts());
     let mut packed = 0;
     for (k, c) in inputs.iter().enumerate() {
         let meta = Meta { key: FactKey { rel: "lab", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
@@ -105,13 +125,15 @@ fn shape_once(name: &str, puts: usize, order: Order, make: &dyn Fn(usize) -> Col
         }
         packed += put.bytes;
     }
-    let (whole, cpu_ns) = (ticks() - t0, cpu() - cpu0);
+    let (whole, cpu_ns, pc1) = (ticks() - t0, cpu() - cpu0, proc_counts());
     let ns = 1e9 / rate();
     let per = |t: u64| t as f64 * ns / rows as f64;
     eprintln!(
-        "kept_lab {name:>14}: {puts:>5} puts {rows:>9} rows {:>6.2} B/row | ns a row: decode {:.1} range {:.1} distinct {:.1} plan {:.1} place {:.1} whole {:.1} | {:.0} ns a put | cpu {:.1} ns a row",
+        "kept_lab {name:>14}: {puts:>5} puts {rows:>9} rows {:>6.2} B/row | ns a row: decode {:.1} range {:.1} distinct {:.1} plan {:.1} place {:.1} whole {:.1} | {:.0} ns a put | cpu {:.1} ns, {:.1} cycles, {:.1} instructions a row",
         packed as f64 / rows as f64, per(parts[0]), per(parts[1]), per(parts[2]), per(parts[3]), per(parts[4]), per(whole), whole as f64 * ns / puts as f64,
-        cpu_ns as f64 / rows as f64
+        cpu_ns as f64 / rows as f64,
+        (pc1[1] - pc0[1]) as f64 / rows as f64,
+        (pc1[0] - pc0[0]) as f64 / rows as f64
     );
     drop(w);
     let _ = std::fs::remove_dir_all(&dir);
@@ -121,7 +143,7 @@ fn shape_once(name: &str, puts: usize, order: Order, make: &dyn Fn(usize) -> Col
 #[ignore]
 fn kept_lab() {
     // Many puts of a few rows: two columns.
-    shape("small", 6000, Order::Column, &|k| {
+    shape("small", 6000, Order::Set, &|k| {
         let mut z = 0x1234_5678 ^ k as u64;
         let n = 1 + k % 8;
         let raw = (0..2 * n).map(|_| (xorshift(&mut z) % 100_000) as i64).collect();
@@ -139,7 +161,7 @@ fn kept_lab() {
     });
     // A derived relation of 600,000 edges, sorted on its source, and not.
     for sorted in [true, false] {
-        shape(if sorted { "big sorted" } else { "big unsorted" }, 6, Order::Column, &|k| {
+        shape(if sorted { "big sorted" } else { "big unsorted" }, 6, Order::Set, &|k| {
             let mut z = 0x5151_7777 ^ k as u64;
             let n = 600_000usize;
             let mut raw = Vec::with_capacity(2 * n);
@@ -195,6 +217,48 @@ fn kept_lab_stats() {
             }
             let t1 = ticks();
             eprintln!("kept_lab_stats {name}: {:.2} ns a value ({:?})", (t1 - t0) as f64 * ns / n as f64, s.range());
+        }
+    }
+}
+
+/// A column's encoding chosen (`col::choose_serial`) and written (`col::write_serial`) alone, by shape.
+#[test]
+#[ignore]
+fn kept_lab_write() {
+    let n: usize = std::env::var("KEPT_LAB_N").ok().and_then(|v| v.parse().ok()).unwrap_or(600_000);
+    let mut z = 0x5151_7777u64;
+    let cols: [(&str, Vec<i64>); 4] = [
+        ("runs of 3", (0..n).map(|i| (i / 3) as i64).collect()),
+        ("random 2^18", (0..n).map(|_| (xorshift(&mut z) % 200_000) as i64).collect()),
+        ("random 8", (0..n).map(|_| (xorshift(&mut z) % 8) as i64 * 1000).collect()),
+        ("ascending ids", (0..n).map(|i| (5i64 << 32) | (i as i64 * 7 + (xorshift(&mut z) % 5) as i64)).collect()),
+    ];
+    let ns = 1e9 / rate();
+    for (name, xs) in &cols {
+        for _ in 0..2 {
+            let t0 = ticks();
+            let c = crate::col::choose_serial(&xs[..]);
+            let t1 = ticks();
+            let (mut data, mut runs) = (vec![0u64; c.data_words], vec![0u64; c.runs_words]);
+            let dict: Vec<i64> = if c.tag == rerail_delta_core::col::DICT {
+                let mut d = xs.clone();
+                d.sort_unstable();
+                d.dedup();
+                d
+            } else {
+                Vec::new()
+            };
+            let t2 = ticks();
+            crate::col::write_serial(&c, &xs[..], &mut data, &mut runs, &dict);
+            let t3 = ticks();
+            // Again into the same words (cleared): their pages faulted in already.
+            data.fill(0);
+            runs.fill(0);
+            let t4 = ticks();
+            crate::col::write_serial(&c, &xs[..], &mut data, &mut runs, &dict);
+            let t5 = ticks();
+            let per = |a: u64, b: u64| (b - a) as f64 * ns / n as f64;
+            eprintln!("kept_lab_write {name:>14}: tag {} bits {:2}: choose {:.2} ns, write {:.2} ns a value, again {:.2}", c.tag, c.bits, per(t0, t1), per(t2, t3), per(t4, t5));
         }
     }
 }

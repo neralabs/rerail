@@ -209,15 +209,37 @@ pub fn pack_piece<V: Vals + ?Sized>(out: &mut [u64], v: &V, r: Range<usize>, lin
 /// 64 values of `B` bits make `B` whole words, so a group of 64 is packed by a loop whose shifts and word
 /// boundaries are constants once unrolled; the tail goes value by value.
 #[inline(never)]
+/// 64 values of `B` bits (each under `2^B`) packed into the `B` words they fill: each value's place a constant
+/// (`put_at`, one a value, unrolled), its words built in registers and stored once. Written as a loop, the
+/// places were reckoned a value at a time (some 19 instructions a value where this takes 3).
+#[inline(never)]
+fn pack_group<const B: usize>(out: &mut [u64; B], rs: &[u64; 64]) {
+    #[inline(always)]
+    fn put_at<const B: usize, const J: usize>(w: &mut [u64; B], x: u64) {
+        let bit = J * B;
+        let (k, sh) = (bit / 64, bit % 64);
+        w[k] |= x << sh;
+        if sh + B > 64 {
+            w[k + 1] |= x >> (64 - sh);
+        }
+    }
+    let mut w = [0u64; B];
+    macro_rules! each {
+        ($($j:literal)*) => { $( put_at::<B, $j>(&mut w, rs[$j]); )* };
+    }
+    each!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63);
+    *out = w;
+}
+
 fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], v: &V, r: Range<usize>, line: Line) {
     let from = r.start;
-    // The line at the next value, `(from + j) * slope`, kept as a sum (the values go in order).
-    let mut acc = from as i128 * line.slope as i128;
-    let mut res = |x: i64| -> u64 {
+    // The line at position `i`, `i * slope / 2^16`, in 64 bits where the last position's fits there (each before
+    // it is smaller); else in 128.
+    let narrow = !L || (r.end as i128 * line.slope as i128).abs() < 1 << 62;
+    let res = |i: usize, x: i64| -> u64 {
         let x = x.wrapping_sub(line.base);
         if L {
-            let t = (acc >> 16) as i64;
-            acc += line.slope as i128;
+            let t = if narrow { (i as i64 * line.slope) >> 16 } else { ((i as i128 * line.slope as i128) >> 16) as i64 };
             x.wrapping_sub(t).wrapping_sub(line.rmin) as u64
         } else {
             x as u64
@@ -226,23 +248,27 @@ fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], 
     let n = r.len();
     let groups = n / 64;
     let mut buf = [0i64; 64];
+    let mut rs = [0u64; 64];
     for g in 0..groups {
-        let o: &mut [u64] = &mut out[g * B..g * B + B];
-        v.read(from + g * 64, &mut buf);
-        for (j, &x) in buf.iter().enumerate() {
-            let x = res(x);
-            let bit = j * B;
-            let (w, sh) = (bit / 64, bit % 64);
-            o[w] |= x << sh;
-            if sh + B > 64 {
-                o[w + 1] |= x >> (64 - sh);
+        let at = from + g * 64;
+        v.read(at, &mut buf);
+        // The group's residuals in one pass (vectorized where the line is 64-bit), then its `B` words built in
+        // registers and stored once: a group of 64 values fills its words exactly, none shared.
+        if narrow {
+            for (j, (o, &x)) in rs.iter_mut().zip(buf.iter()).enumerate() {
+                *o = if L { x.wrapping_sub(line.base).wrapping_sub(((at + j) as i64 * line.slope) >> 16).wrapping_sub(line.rmin) as u64 } else { x.wrapping_sub(line.base) as u64 };
+            }
+        } else {
+            for (j, (o, &x)) in rs.iter_mut().zip(buf.iter()).enumerate() {
+                *o = res(at + j, x);
             }
         }
+        pack_group::<B>((&mut out[g * B..g * B + B]).try_into().expect("a group's words"), &rs);
     }
     let tail = &mut buf[..n - groups * 64];
     v.read(from + groups * 64, tail);
     for (i, &x) in (groups * 64..n).zip(tail.iter()) {
-        let x = res(x);
+        let x = res(from + i, x);
         let bit = i * B;
         let (w, sh) = (bit / 64, bit % 64);
         out[w] |= x << sh;
