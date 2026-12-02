@@ -5760,54 +5760,9 @@ impl Em<'_> {
             if pm.is_agg() || matches!(a, V::Ref(..) | V::Arr(..) | V::None) {
                 return Ok(None);
             }
-            let t = match pm {
-                M::B => None,
-                M::PTR => Some("usize"),
-                m => Some(scalar(m)?),
-            };
-            args.push(match (a, t) {
-                (V::S(x, am), None) => format!("{ul}::C::<{ul}::U, {n}>({})", truth(x, *am)),
-                (V::S(x, am), Some(t)) if pm == M::PTR => format!("{ul}::V::<{t}, {ul}::U, {n}>(({}) as usize)", conv(x, *am, pm)),
-                (V::S(x, am), Some(t)) => format!("{ul}::V::<{t}, {ul}::U, {n}>({})", conv(x, *am, pm)),
-                (a, None) => {
-                    lanes |= 1 << j;
-                    let k = self.mask(a)?;
-                    format!("{ul}::of_mask::<{n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({k}))")
-                }
-                // What rs knows of an argument's lanes, as the library's shapes of known lanes: consecutive lanes
-                // (`Seq`: the thread's id, `Iota`), a stride (`Lin`), each lane's address of an index (`At`, its
-                // index's shape and scale; `OWN` where it is each thread's own element and every lane's is valid).
-                (V::Iota(f, _), Some(t)) if pm.bytes() == 4 && !pm.float() => {
-                    lanes |= 1 << j;
-                    format!("{ul}::seq::<{t}, {n}>(({f}) as {t})")
-                }
-                (V::Lin(f, st), Some(t)) if pm.bytes() == 4 && !pm.float() => {
-                    lanes |= 1 << j;
-                    format!("{ul}::lin::<{t}, {n}>(({f}) as {t}, ({st}) as {t})")
-                }
-                (V::At { base, idx, scale }, Some(_)) if pm == M::PTR && !base.is_empty() => {
-                    lanes |= 1 << j;
-                    let own = matches!(Sh::of(a), Sh::At(_, Ix::Gid, Some(r)) if self.is_valid(r));
-                    let (shape, ix) = match &**idx {
-                        V::Iota(f, _) => ("Seq", format!("{ul}::seq::<u32, {n}>(({f}) as u32)")),
-                        V::Lin(f, st) => ("Lin", format!("{ul}::lin::<u32, {n}>(({f}) as u32, ({st}) as u32)")),
-                        i => {
-                            let l = self.lanes(i, M::U32)?;
-                            ("L", format!("{ul}::of32::<u32, {n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({l}))"))
-                        }
-                    };
-                    format!("{ul}::addr::<{ul}::{shape}, {scale}, {own}, {n}>(({base}) as usize, {ix})")
-                }
-                (a, Some(t)) => {
-                    lanes |= 1 << j;
-                    let l = self.lanes(a, pm)?;
-                    if wide(pm) {
-                        format!("{ul}::of64::<{t}, {n}>(core::mem::transmute::<[uint32x4_t; {}], [[u32; {n}]; 2]>({l}))", 2 * p)
-                    } else {
-                        format!("{ul}::of32::<{t}, {n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({l}))")
-                    }
-                }
-            });
+            let (x, l) = self.lib_arg(a, pm)?;
+            lanes |= (l as u64) << j;
+            args.push(x);
         }
         let call = format!("{}::{}", e.module, e.callee.call(&args, &n.to_string()));
         // Where every lane runs, a parameter of each lane's own element its body reads first: every lane's is valid
@@ -5825,8 +5780,71 @@ impl Em<'_> {
         }
         // Its result each lane's where the library's is of a parameter given each lane's (or of the lanes).
         let each = e.ret & crate::lib_rs::LANES != 0 || e.ret & lanes != 0;
+        Ok(Some(self.lib_result(&call, ret, each)))
+    }
+
+    /// A library function's argument of type `pm` (`rerail_ukl_lanes`'s), and whether it is each lane's.
+    fn lib_arg(&mut self, a: &V, pm: M) -> R<(String, bool)> {
+        let (n, p) = (self.w, self.p);
+        let ul = "::rerail_ukl_lanes";
+        let t = match pm {
+            M::B => None,
+            M::PTR => Some("usize"),
+            m => Some(scalar(m)?),
+        };
+        let mut each = false;
+        let x = match (a, t) {
+            (V::S(x, am), None) => format!("{ul}::C::<{ul}::U, {n}>({})", truth(x, *am)),
+            (V::S(x, am), Some(t)) if pm == M::PTR => format!("{ul}::V::<{t}, {ul}::U, {n}>(({}) as usize)", conv(x, *am, pm)),
+            (V::S(x, am), Some(t)) => format!("{ul}::V::<{t}, {ul}::U, {n}>({})", conv(x, *am, pm)),
+            (a, None) => {
+                each = true;
+                let k = self.mask(a)?;
+                format!("{ul}::of_mask::<{n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({k}))")
+            }
+            // What rs knows of an argument's lanes, as the library's shapes of known lanes: consecutive lanes
+            // (`Seq`: the thread's id, `Iota`), a stride (`Lin`), each lane's address of an index (`At`, its
+            // index's shape and scale; `OWN` where it is each thread's own element and every lane's is valid).
+            (V::Iota(f, _), Some(t)) if pm.bytes() == 4 && !pm.float() => {
+                each = true;
+                format!("{ul}::seq::<{t}, {n}>(({f}) as {t})")
+            }
+            (V::Lin(f, st), Some(t)) if pm.bytes() == 4 && !pm.float() => {
+                each = true;
+                format!("{ul}::lin::<{t}, {n}>(({f}) as {t}, ({st}) as {t})")
+            }
+            (V::At { base, idx, scale }, Some(_)) if pm == M::PTR && !base.is_empty() => {
+                each = true;
+                let own = matches!(Sh::of(a), Sh::At(_, Ix::Gid, Some(r)) if self.is_valid(r));
+                let (shape, ix) = match &**idx {
+                    V::Iota(f, _) => ("Seq", format!("{ul}::seq::<u32, {n}>(({f}) as u32)")),
+                    V::Lin(f, st) => ("Lin", format!("{ul}::lin::<u32, {n}>(({f}) as u32, ({st}) as u32)")),
+                    i => {
+                        let l = self.lanes(i, M::U32)?;
+                        ("L", format!("{ul}::of32::<u32, {n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({l}))"))
+                    }
+                };
+                format!("{ul}::addr::<{ul}::{shape}, {scale}, {own}, {n}>(({base}) as usize, {ix})")
+            }
+            (a, Some(t)) => {
+                each = true;
+                let l = self.lanes(a, pm)?;
+                if wide(pm) {
+                    format!("{ul}::of64::<{t}, {n}>(core::mem::transmute::<[uint32x4_t; {}], [[u32; {n}]; 2]>({l}))", 2 * p)
+                } else {
+                    format!("{ul}::of32::<{t}, {n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({l}))")
+                }
+            }
+        };
+        Ok((x, each))
+    }
+
+    /// The value of a library function's call `call`, of type `ret`, each lane's where `each`.
+    fn lib_result(&mut self, call: &str, ret: M, each: bool) -> V {
+        let (n, p) = (self.w, self.p);
+        let ul = "::rerail_ukl_lanes";
         let t = self.tmp();
-        Ok(Some(match ret {
+        match ret {
             M::VOID => {
                 self.line(format!("{call};"));
                 V::None
@@ -5851,7 +5869,7 @@ impl Em<'_> {
                 self.line(format!("let {t} = {call}.0;"));
                 V::S(t, m)
             }
-        }))
+        }
     }
 
     fn call(&mut self, id: u32, vals: Vec<V>, cx: &Cx) -> R<V> {
@@ -7510,24 +7528,8 @@ impl Em<'_> {
         if k.is_some() || !base.is_some_and(|b| self.own_memory(b)) {
             self.writes.push((k, own));
         }
-        // Every lane's own element, each valid, of a buffer whose every write is a thread's own element: a lane
-        // that does not run writes back what is there (no other thread writes it), the registers stored whole.
-        if !cx.full
-            && let Some(k) = self.own(a, m)
-            && self.is_valid(k)
-            && self.disjoint.contains(&k)
-            && let V::At { base, idx, .. } = a
-            && let V::Iota(first, _) = &**idx
-        {
-            let l = self.lanes(x, m)?;
-            let cur = cx.cur.clone();
-            let q = self.tmp();
-            self.line(format!("let {q} = ({base} as *mut u32).add(({first}) as usize);"));
-            for r in 0..self.p {
-                self.line(format!("vst1q_u32({q}.add({o}), vbslq_u32({cur}[{r}], {l}[{r}], vld1q_u32({q}.add({o}))));", o = self.l * r));
-            }
-            return Ok(());
-        }
+        // A lane that does not run writes nothing, not even what is there: another thread may read its element, and
+        // a store the program did not make races that read.
         let r = self.store_at(m, a, x, cx);
         self.accessed(a, m, cx);
         r
@@ -8091,10 +8093,33 @@ impl Em<'_> {
                 self.line("core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);");
                 V::None
             }
-            Builtin::AtomicLoad => self.load(m, &args[0], cx)?,
-            Builtin::AtomicStore => {
-                self.store(m, &args[0], &args[1], cx)?;
-                V::None
+            // Each running lane's own atomic, never a plain access: other threads may access the same elements, and
+            // a plain load or store there is a data race the compiler may hoist, merge, tear or reorder.
+            Builtin::AtomicLoad | Builtin::AtomicStore => {
+                let ul = "::rerail_ukl_lanes";
+                let (n, p) = (self.w, self.p);
+                let t = scalar(m)?;
+                let mask = if cx.full { format!("{ul}::every::<{n}>()") } else { format!("{ul}::of_mask::<{n}>(core::mem::transmute::<[uint32x4_t; {p}], [u32; {n}]>({}))", cx.cur) };
+                let (at, _) = self.lib_arg(&args[0], M::PTR)?;
+                let (op, x) = if b == Builtin::AtomicLoad {
+                    ("Load", format!("{ul}::u::<{t}, {n}>(Default::default())"))
+                } else {
+                    let (x, _) = self.lib_arg(&args[1], m)?;
+                    let v = self.tmp();
+                    self.line(format!("let {v} = {x};"));
+                    ("Store", v)
+                };
+                let call = format!("{ul}::atomic::<{t}, _, _, _, _, {n}>({mask}, {ul}::Rmw::{op}, {at}, {x}, {x})");
+                if b == Builtin::AtomicStore {
+                    let k = match &args[0] {
+                        V::S(s, _) => root_of(s),
+                        V::At { base, .. } => root_of(base),
+                        _ => None,
+                    };
+                    self.writes.push((k, false));
+                }
+                self.accessed(&args[0], m, cx);
+                if b == Builtin::AtomicLoad { self.lib_result(&call, m, true) } else { self.lib_result(&call, M::VOID, false) }
             }
             Builtin::AtomicAdd | Builtin::AtomicMax | Builtin::AtomicMin | Builtin::AtomicOr | Builtin::AtomicAnd
                 if m.bytes() == 4

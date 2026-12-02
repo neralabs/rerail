@@ -1385,9 +1385,9 @@ fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
             i += 1;
         }
     }
-    // `nearest_jump`'s own: its accesses are the library's. `state[cell]`, of the thread's id, is passed as an address
-    // of consecutive lanes (`At<Seq, ..>`: one load of them all), and owned where it is written (`OWN`: a lane that does
-    // not run writes back its own); its maximum, at one address, is of all lanes (one atomic of the lanes' largest).
+    // `nearest_jump`'s own: its accesses are the library's, each lane's atomic. `state[cell]`, of the thread's id, is
+    // passed as an address of consecutive lanes (`At<Seq, ..>`), owned once every lane read its own (`OWN`); its
+    // maximum, at one address, is of all lanes (one atomic of the lanes' largest).
     assert!(full == 1, "{full} functions of all lanes:\n{rust}");
     assert!(rust.contains("lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::every::<8>(), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 8>("), "the load of the thread's own cell not of consecutive lanes:\n{rust}");
     assert!(rust.contains("::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, true, 8>("), "the store of the thread's own cell not owned:\n{rust}");
@@ -1405,10 +1405,10 @@ fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
     let selected: Vec<&&str> = lines.iter().filter(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = R([vbslq_u32(") }).collect();
     assert!(selected.is_empty(), "variables set by a select: {selected:?}\n{rust}");
     assert!(lines.iter().any(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = R([vsubq_u32(x") }), "`steps` not counted by its mask:\n{rust}");
-    // (5) In the loop, after every lane read its own cell of `state` (its address valid in each): the store of
-    // `state[cell]`, whose every write is a thread's own cell (no other thread writes a lane's), is the library's of
-    // an owned address (`OWN`: a load, a select and one store of the lanes, `rerail_ukl_lanes::store`); before it, and
-    // where a lane may not have read its own, not owned. The gather is each lane's address, with no reduction.
+    // (5) In the loop, after every lane read its own cell of `state` (its address valid in each): the atomic store of
+    // `state[cell]` is the library's of an owned address (`OWN`), each running lane's own atomic store, and no lane that
+    // does not run writes; before it, and where a lane may not have read its own, not owned. The gather is each lane's
+    // address, with no reduction.
     let ul = "::rerail_ukl_lanes";
     let owned = format!("{ul}::addr::<{ul}::Seq, 4, true, 8>(");
     assert!(lines.iter().any(|l| l.contains("lib_ukl::ukl_atomic_store(") && l.contains(&owned)), "the store after every lane read its own cell not owned:\n{rust}");

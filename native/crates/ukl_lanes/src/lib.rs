@@ -193,7 +193,7 @@ pub trait Shape: Copy + Default + 'static {
     fn first<const N: usize>(_x: Self::R<u32, N>) -> Option<u32> {
         None
     }
-    /// Whether each lane's address may be read and written whether or not the lane runs (an [`At`]'s `OWN`: the
+    /// Whether each lane's address may be read whether or not the lane runs (an [`At`]'s `OWN`: the
     /// address of each thread's own element, which every thread reads).
     const OWN: bool = false;
 }
@@ -596,7 +596,7 @@ impl Shape for Lin {
 /// Each lane's address `base + index * SC`: one base and a 32-bit index of each lane of shape `I` ([`L`], [`Seq`] or
 /// [`Lin`]). Held as `(base, index)`. An index of consecutive lanes of an element's size is one load or store of
 /// them all; with `OWN` (each thread's own element, which every thread reads), a lane that does not run may read its
-/// own: a load of all the lanes and a choice, and a store of some a load, a choice and a store of all.
+/// own: a load of all the lanes and a choice. A store writes only the lanes that run, and an atomic is each lane's own.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct At<I: Shape, const SC: usize, const OWN: bool>(core::marker::PhantomData<I>);
 
@@ -978,22 +978,14 @@ pub unsafe fn store<T: El, K: Shape, A: Shape, X: Shape, const N: usize>(k: C<K,
         return;
     }
     let (m, v) = (K::mask(k.0), X::lanes(x.0));
-    // Consecutive elements: one store of them all where every lane runs; with `OWN`, of what is there where a lane
-    // does not.
-    if let Some(at) = A::run::<N>(a.0, core::mem::size_of::<T>()) {
-        if k.all() {
-            // SAFETY: the caller's.
-            unsafe { (at as *mut [T; N]).write_unaligned(v) };
-            return;
-        }
-        if A::OWN {
-            // SAFETY: each lane's (`OWN`): no other thread writes a lane's element.
-            unsafe {
-                let old = (at as *const [T; N]).read_unaligned();
-                (at as *mut [T; N]).write_unaligned(L::sel(m, v, old));
-            }
-            return;
-        }
+    // Consecutive elements where every lane runs: one store of them all. A lane that does not run writes nothing,
+    // not even what is there: another thread may read its element, and a write the program did not make races it.
+    if let Some(at) = A::run::<N>(a.0, core::mem::size_of::<T>())
+        && k.all()
+    {
+        // SAFETY: the caller's.
+        unsafe { (at as *mut [T; N]).write_unaligned(v) };
+        return;
     }
     let p = A::lanes(a.0);
     for i in 0..N {
@@ -1015,18 +1007,6 @@ pub unsafe fn store<T: El, K: Shape, A: Shape, X: Shape, const N: usize>(k: C<K,
 /// Each running lane's address is an aligned `T` accessed only atomically.
 #[inline(always)]
 pub unsafe fn atomic<T: El, K: Shape, A: Shape, X: Shape, W: Shape, const N: usize>(k: C<K, N>, op: Rmw, a: V<usize, A, N>, x: V<T, X, N>, w: V<T, W, N>) -> V<T, L, N> {
-    // A load or a store of consecutive elements: the lanes' one vector load or store ([`load`], [`store`]), each
-    // element's access as single-copy atomic as its own (an aligned element of a vector access, on the CPUs a kernel
-    // runs on), as a relaxed atomic's.
-    if matches!(op, Rmw::Load | Rmw::Store) && A::run::<N>(a.0, core::mem::size_of::<T>()).is_some() {
-        if op == Rmw::Load {
-            // SAFETY: the caller's.
-            return V(L::of(unsafe { load::<T, K, A, N>(k, a) }.lanes()));
-        }
-        // SAFETY: the caller's.
-        unsafe { store(k, a, x) };
-        return V(X::lanes(x.0));
-    }
     let (m, p, v, w) = (K::mask(k.0), A::lanes(a.0), X::lanes(x.0), W::lanes(w.0));
     let mut o: [T; N] = core::array::from_fn(|_| T::default());
     if !A::LANES && matches!(op, Rmw::Add | Rmw::Sub | Rmw::And | Rmw::Or | Rmw::Min | Rmw::Max) {

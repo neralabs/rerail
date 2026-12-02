@@ -211,7 +211,7 @@ fn shapes_of_known_lanes_are_their_lanes_and_keep_them_by_one_value() {
 }
 
 /// Loads and stores at an address of consecutive elements are one of them all where every lane runs; with `OWN`, a
-/// lane that does not run reads its own and writes back what is there; others are each lane's.
+/// lane that does not run reads its own (a store writes only the lanes that run); others are each lane's.
 #[test]
 fn consecutive_and_own_addresses_read_and_write_as_each_lane() {
     let mut w = [1u32, 2, 3, 4, 5, 6, 7, 8];
