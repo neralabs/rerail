@@ -1773,7 +1773,7 @@ impl NearestChild {
             let a = (self.axis.batch.nodes().at(doc) + local as usize) as u32;
             self.below_member(a, field, &mut |n| {
                 let row = LOOKED_UP + n as usize;
-                if rest.iter().all(|&(c, x)| self.made_value(row, c, &mut crate::code_rule_dsl::facts::vtab::NO_MEMO) == x) {
+                if rest.iter().all(|&(c, x)| self.made_value(row, c, &mut memo) == x) {
                     out.push(row);
                 }
             });
@@ -1948,7 +1948,8 @@ impl Source for NearestChild {
     }
     fn value(&self, row: usize, column: usize) -> i64 {
         if row >= LOOKED_UP {
-            return self.made_value(row, column, &mut crate::code_rule_dsl::facts::vtab::NO_MEMO);
+            let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+            return self.made_value(row, column, &mut memo);
         }
         self.solved().rows.get(row as u32, column)
     }

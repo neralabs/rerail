@@ -483,6 +483,67 @@ impl Interner {
     }
 }
 
+/// The splits of text `w` a split step (`Step::Split`) makes, each its parts' values given to `f` in the order `cat`
+/// would make them: at `""` and at each "." with a part before it, or (`last`) only at the last "." (`""` where it
+/// has none). `has`: whether the step binds its first and second part; `k`, the values a part it does not bind is
+/// tested against (its text that part's, else no split). A part bound is 0 where unread (`UNREAD_A`, `UNREAD_B`), its
+/// atom where only looked up (`PROBE_A`, `PROBE_B`: none, no split), else interned. The walk's step and a class's
+/// split part (`class_site`'s `Kind::Split`) both split by it; `syms` reads the interner from the state `cx` holds
+/// between splits, as `f` uses it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn split_each<C>(cx: &mut C, syms: impl Fn(&mut C) -> &mut Interner, probe: u8, has: [bool; 2], last: bool, w: i64, k: [i64; 2], mut f: impl FnMut(&mut C, [i64; 2])) {
+    // The whole's text, and each part's atom where the part is only looked up (`PROBE_A`, `PROBE_B`), read under one
+    // read of the arena. `Err`: not known in memory, looked up after (`held`). A part not in memory where a miss is
+    // final has no atom (`Atoms::misses_are_final`).
+    type Part = Result<Option<i64>, ()>;
+    let at = |w: &str| -> Vec<Option<usize>> {
+        if last {
+            return match w.rfind('.') {
+                None => vec![None],
+                Some(0) => Vec::new(),
+                Some(p) => vec![Some(p)],
+            };
+        }
+        std::iter::once(None).chain(w.match_indices('.').filter(|(p, _)| *p > 0).map(|(p, _)| Some(p))).collect()
+    };
+    let (pa, pb) = (has[0] && probe & PROBE_A != 0 && probe & UNREAD_A == 0, has[1] && probe & PROBE_B != 0 && probe & UNREAD_B == 0);
+    let s = syms(cx);
+    let fin = s.atoms.misses_are_final();
+    let read = crate::content_store::atoms::Sym::try_from(w).ok().and_then(|id| s.atoms.in_memory(|m| {
+        let w = m.str(id)?;
+        let look = |t: &str| -> Part { match m.get(t) { Some(v) => Ok(Some(i64::from(v))), None if fin => Ok(None), None => Err(()) } };
+        let parts: Vec<(Option<usize>, Part, Part)> = at(w).into_iter().map(|p| {
+            let (x, y) = p.map_or(("", w), |p| (&w[..p], &w[p + 1..]));
+            (p, if pa { look(x) } else { Err(()) }, if pb { look(y) } else { Err(()) })
+        }).collect();
+        Some((w.to_owned(), parts))
+    }));
+    let (w, parts) = read.unwrap_or_else(|| {
+        let w = s.name(w);
+        let parts = at(&w).into_iter().map(|p| (p, Err(()), Err(()))).collect();
+        (w, parts)
+    });
+    let held = |s: &mut Interner, part: Part, t: &str| match part { Ok(v) => v, Err(()) => s.before_walk(s.held(t)) };
+    let value = |s: &mut Interner, has: bool, unread: u8, probed: u8, part: Part, t: &str, k: i64| -> Option<i64> {
+        if !has {
+            return s.with_name(k, |x| x == t).then_some(0);
+        }
+        if probe & unread != 0 {
+            Some(0)
+        } else if probe & probed != 0 {
+            held(s, part, t)
+        } else {
+            Some(s.id(t))
+        }
+    };
+    for (p, ax, by) in parts {
+        let (x, y) = p.map_or(("", w.as_str()), |p| (&w[..p], &w[p + 1..]));
+        let Some(va) = value(syms(cx), has[0], UNREAD_A, PROBE_A, ax, x, k[0]) else { continue };
+        let Some(vb) = value(syms(cx), has[1], UNREAD_B, PROBE_B, by, y, k[1]) else { continue };
+        f(cx, [va, vb]);
+    }
+}
+
 /// The shared object's symbols of each database (decision 0442), kept from run to run with their arena: a run need not read a large
 /// store's atoms again. They hold no file open: the store's last handle closes them (`ContentStore`'s drop).
 /// `RERAIL_LEVELS_ON_CYCLES`: a leveled component keeps levels only on its relations on a cycle (`open`).
@@ -13533,55 +13594,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             }
             Step::Split { whole, a, b, ka, kb, last } => {
                 // As `cat` makes it: `"" . w`, or at each "." with a part before it; with `last`, only the split whose
-                // second part holds no ".".
-                let probe = j.probes[i];
-                // The whole's text, and each part's atom where the part is only looked up (`PROBE_A`, `PROBE_B`), read
-                // under one read of the arena. `Err`: not known in memory, looked up after (`held`). A part not in
-                // memory where a miss is final has no atom (`Atoms::misses_are_final`).
-                type Part = Result<Option<i64>, ()>;
-                let at = |w: &str| -> Vec<Option<usize>> {
-                    if *last {
-                        return match w.rfind('.') {
-                            None => vec![None],
-                            Some(0) => Vec::new(),
-                            Some(p) => vec![Some(p)],
-                        };
-                    }
-                    std::iter::once(None).chain(w.match_indices('.').filter(|(p, _)| *p > 0).map(|(p, _)| Some(p))).collect()
-                };
-                let (pa, pb) = (a.is_some() && probe & PROBE_A != 0 && probe & UNREAD_A == 0, b.is_some() && probe & PROBE_B != 0 && probe & UNREAD_B == 0);
-                let fin = cx.syms.atoms.misses_are_final();
-                let read = crate::content_store::atoms::Sym::try_from(val(slots, *whole)).ok().and_then(|id| cx.syms.atoms.in_memory(|m| {
-                    let w = m.str(id)?;
-                    let look = |t: &str| -> Part { match m.get(t) { Some(v) => Ok(Some(i64::from(v))), None if fin => Ok(None), None => Err(()) } };
-                    let parts: Vec<(Option<usize>, Part, Part)> = at(w).into_iter().map(|p| {
-                        let (x, y) = p.map_or(("", w), |p| (&w[..p], &w[p + 1..]));
-                        (p, if pa { look(x) } else { Err(()) }, if pb { look(y) } else { Err(()) })
-                    }).collect();
-                    Some((w.to_owned(), parts))
-                }));
-                let (w, parts) = read.unwrap_or_else(|| {
-                    let w = cx.syms.name(val(slots, *whole));
-                    let parts = at(&w).into_iter().map(|p| (p, Err(()), Err(()))).collect();
-                    (w, parts)
-                });
-                for (p, ax, by) in parts {
-                    let (x, y) = p.map_or(("", w.as_str()), |p| (&w[..p], &w[p + 1..]));
-                    let held = |cx: &mut Ctx<'_, '_>, part: Part, t: &str| match part { Ok(v) => v, Err(()) => cx.syms.before_walk(cx.syms.held(t)) };
-                    match a {
-                        Some(s) if probe & UNREAD_A != 0 => slots[*s] = 0,
-                        Some(s) if probe & PROBE_A != 0 => match held(cx, ax, x) { Some(v) => slots[*s] = v, None => continue },
-                        Some(s) => slots[*s] = cx.syms.id(x),
-                        None => if !cx.syms.with_name(val(slots, *ka), |t| t == x) { continue },
-                    }
-                    match b {
-                        Some(s) if probe & UNREAD_B != 0 => slots[*s] = 0,
-                        Some(s) if probe & PROBE_B != 0 => match held(cx, by, y) { Some(v) => slots[*s] = v, None => continue },
-                        Some(s) => slots[*s] = cx.syms.id(y),
-                        None => if !cx.syms.with_name(val(slots, *kb), |t| t == y) { continue },
-                    }
+                // second part holds no "." (`split_each`, a class's split part's too).
+                fn syms_of<'x>(cx: &'x mut Ctx<'_, '_>) -> &'x mut Interner { cx.syms }
+                let (w, k) = (val(slots, *whole), [val(slots, *ka), val(slots, *kb)]);
+                split_each(cx, syms_of, j.probes[i], [a.is_some(), b.is_some()], *last, w, k, |cx, [va, vb]| {
+                    if let Some(s) = a { slots[*s] = va; }
+                    if let Some(s) = b { slots[*s] = vb; }
                     go(cx, i + 1, slots);
-                }
+                });
             }
             Step::Eq { a, b } => if val(slots, *a) == val(slots, *b) { go(cx, i + 1, slots) },
             Step::Ne { a, b } => if val(slots, *a) != val(slots, *b) { go(cx, i + 1, slots) },

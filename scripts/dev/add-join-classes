@@ -34,7 +34,8 @@ tmp=$(mktemp -d /tmp/add-join-classes.XXXXXX)
 # The shape catalogue: none (the classes come from the chains kept and the reports' alone).
 : > $tmp/shapes-none.yaml
 unfit=(); for r in $reports; do unfit+=(--unfit $r); done
-nice -n 19 cargo build -q -p rerail-join-lab --bin join-lab
+# With the tests' features, as the worktree's every build (AGENTS.md): no second variant of the crates below it.
+nice -n 19 cargo build -q -p rerail-join-lab --bin join-lab --features test-hooks
 lab=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')/debug/join-lab
 out=$tmp/classes.rs; (( dry )) || out=$src/classes.rs
 # Its list: each chain counted, with its runs and ms, and whether it is taken.

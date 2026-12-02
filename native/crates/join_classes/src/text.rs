@@ -830,3 +830,78 @@ impl<const S: usize> Step<S> for Func {
         next(c);
     }
 }
+
+/// A split of each live row's text into two parts (setfix's `Step::Split`: the texts whose dotted cat is it), as its
+/// site splits it (`SplitCall`): each split a row out, its row's slots `carry` and the parts it binds (`binds`, each
+/// `(part, slot)`, part 0 the first), given on a full chunk at a time. The values its site reads of a row are those of
+/// `reads` (the whole, and the texts the parts it does not bind are tested against). Rows of the same values as the
+/// row before share its splits.
+pub struct Split;
+
+/// The site's split of a row's values (`SplitSetup::reads`'), each split's parts' values pushed.
+pub type SplitCall<'a> = Box<dyn Fn(&[i64; 3], &mut Vec<[i64; 2]>) + 'a>;
+
+pub struct SplitSetup<'a, const S: usize> {
+    reads: [Val; 3],
+    binds: Vec<(usize, usize)>,
+    pub carry: Vec<usize>,
+    call: SplitCall<'a>,
+    prog: crate::rowprog::RowProg,
+    /// A chunk's splits, each its parts' values, and each its row's place and its split's place (`give`'s pairs).
+    flat: core::cell::RefCell<Vec<[i64; 2]>>,
+    pairs: core::cell::RefCell<Vec<(u16, u32)>>,
+    /// Its rows not yet given on.
+    out: core::cell::RefCell<Box<Chunk<S>>>,
+}
+
+impl<'a, const S: usize> SplitSetup<'a, S> {
+    /// A split of the values `reads` by `call`, its parts bound by `binds`, a row's slots `carry` carried.
+    pub fn new(reads: [Val; 3], binds: Vec<(usize, usize)>, carry: Vec<usize>, call: SplitCall<'a>) -> Self {
+        let mut out = Chunk::<S>::boxed();
+        out.n = 0;
+        SplitSetup { reads, binds, carry, call, prog: Default::default(), flat: Default::default(), pairs: Default::default(), out: core::cell::RefCell::new(out) }
+    }
+}
+
+impl<const S: usize> Step<S> for Split {
+    type Setup<'a> = SplitSetup<'a, S>;
+    #[inline(never)]
+    fn run(s: &SplitSetup<'_, S>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+        let mut at = [0u16; CHUNK];
+        let n = c.live_rows(&mut at);
+        let mut flat = s.flat.borrow_mut();
+        let mut pairs = s.pairs.borrow_mut();
+        flat.clear();
+        pairs.clear();
+        // The splits of the row before (its values, and its splits' places in `flat`).
+        let mut last: Option<([i64; 3], usize, usize)> = None;
+        for &r in &at[..n] {
+            let ri = r as usize;
+            let vals = [val(s.reads[0], c, ri), val(s.reads[1], c, ri), val(s.reads[2], c, ri)];
+            let (from, to) = match last {
+                Some((v, from, to)) if v == vals => (from, to),
+                _ => {
+                    let from = flat.len();
+                    (s.call)(&vals, &mut flat);
+                    last = Some((vals, from, flat.len()));
+                    (from, flat.len())
+                }
+            };
+            pairs.extend((from..to).map(|p| (r, p as u32)));
+        }
+        let mut out = s.out.borrow_mut();
+        let x = crate::parts::Flat { t: flat.as_flattened(), w: 2 };
+        crate::parts::give(&s.carry, Some(&s.binds), &s.prog, &x, c, &pairs, &mut out, next);
+    }
+
+    fn end(s: &SplitSetup<'_, S>, next: &mut Next<'_, S>) {
+        let mut held = s.out.borrow_mut();
+        let o: &mut Chunk<S> = &mut held;
+        if o.n > 0 {
+            let n = o.n;
+            o.set_all_live(n);
+            next(o);
+            o.n = 0;
+        }
+    }
+}

@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rerail_join_classes::class::{Part, SLOTS};
-use rerail_join_classes::text::{Book, FuncCall, FuncInto, FuncOut, FuncSetup, MadeTextSetup, Make, Opnd, TextIsSetup, TextOpSetup, Texts};
+use rerail_join_classes::text::{Book, FuncCall, FuncInto, FuncOut, FuncSetup, MadeTextSetup, Make, Opnd, SplitSetup, TextIsSetup, TextOpSetup, Texts};
 use rerail_join_classes::view::{NodeBytes, NodeTextSetup, ViewSetup, WKey, WitnessSetup};
 use rerail_join_classes::parts::{AggSetup, At, EmitSetup, FilterSetup, MapSetup, ProbeSetup, Probed, RelRows, STEPS_MOST, ScanSetup, Sink, Site, Val};
 use rerail_join_classes::rowprog::{Bind, Read, RowProg, Src as Col};
@@ -1285,8 +1285,11 @@ struct MadeHead<'a> {
     /// The atoms of `order`'s first texts, interned so far.
     atoms: Vec<i64>,
     held: Vec<i64>,
-    syms: &'a mut Interner,
+    syms: &'a SharedSyms<'a>,
 }
+
+/// The walk's interner, shared by a class's parts that intern (`Kind::Split`) and its head's made texts (`MadeHead`).
+type SharedSyms<'a> = RefCell<&'a mut Interner>;
 
 impl MadeHead<'_> {
     /// The index of book place `at`, the first read of it taking the next.
@@ -1309,16 +1312,17 @@ impl MadeHead<'_> {
         let book = self.book.borrow();
         // SAFETY: the book's texts are its own (setfix's book holds every text it makes).
         let texts: Vec<&str> = new.iter().map(|&at| std::str::from_utf8(unsafe { book.get(at as i64) }.unwrap_or(&[])).expect("a made text of texts")).collect();
-        if self.syms.deferred.is_some() {
+        let mut syms = self.syms.borrow_mut();
+        if syms.deferred.is_some() {
             for t in texts {
-                self.atoms.push(self.syms.id(t));
+                self.atoms.push(syms.id(t));
             }
             return;
         }
-        match self.syms.atoms.intern_all(&texts) {
+        match syms.atoms.intern_all(&texts) {
             Ok(a) => self.atoms.extend(a.iter().map(|&a| i64::from(a))),
             Err(e) => {
-                self.syms.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| e.to_string());
+                syms.failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| e.to_string());
                 self.atoms.resize(self.order.len(), -1);
             }
         }
@@ -1460,6 +1464,9 @@ enum Kind {
     /// Any other function of the row's values (`TextPart::Func`), computed as the walk computes it
     /// (`strings::functions::eval`): its number bound or compared, its text made or found.
     Func,
+    /// A text split into the parts whose dotted cat it is (`Step::Split`): each split a row, split as the walk splits
+    /// it (`split_each`).
+    Split,
 }
 
 impl Kind {
@@ -1483,6 +1490,7 @@ impl Kind {
             Kind::TextOp => "TextOp",
             Kind::NodeText => "NodeText",
             Kind::Func => "Func",
+            Kind::Split => "Split",
         }
     }
 }
@@ -1570,6 +1578,7 @@ fn binds_of(step: &Step) -> Vec<usize> {
         Step::Atom { binds, .. } => binds.iter().map(|&(_, s)| s).collect(),
         Step::Let { a, .. } => vec![*a],
         Step::DocOf { out, bind: true, .. } | Step::Func { out, bind: true, .. } | Step::Scalar { out, bind: true, .. } | Step::Cat { out, bind: true, .. } => vec![*out],
+        Step::Split { a, b, .. } => a.iter().chain(b.iter()).copied().collect(),
         _ => Vec::new(),
     }
 }
@@ -1795,6 +1804,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
                 // A lookup (`JoinRule::lookups`: its key measured to name at most one row) makes at most a row a binding.
                 Kind::Probe if span == 1 && j.lookups.get(i).copied().unwrap_or(false) => {}
                 Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin => one = false,
+                Kind::Split if !matches!(steps[i], Step::Split { last: true, .. }) => one = false,
                 _ => {}
             }
         }
@@ -2362,6 +2372,14 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                 (Kind::Filter, 1, None)
             }
             Step::Unused { .. } if i > 0 => (Kind::Pass, 1, None),
+            // A split (`split_each`): its whole bound, and the parts it does not bind (tested) bound or constants.
+            Step::Split { whole, a, b, ka, kb, .. } if i > 0 => {
+                let unbound = |k: &Key| matches!(k, Key::Slot(x) if !bound.contains(x));
+                if unbound(whole) || (a.is_none() && unbound(ka)) || (b.is_none() && unbound(kb)) {
+                    return Err("a split of an unbound slot");
+                }
+                (Kind::Split, 1, None)
+            }
             Step::Let { .. } | Step::DocOf { bind: true, .. } if i > 0 => {
                 // Consecutive binds of slots: one map, as many as a record binds.
                 let n = steps[i..stop].iter().take(RECORD_MOST).take_while(|s| matches!(s, Step::Let { .. } | Step::DocOf { bind: true, .. })).count();
@@ -3023,6 +3041,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // slot past the parts' (`OWNER`), carried to the head as its last term, its rows put back in their bindings'
     // order after (`by_owner`).
     let owner_slot = (matches!(drive, Drive::Bindings(..)) && !ys.is_empty() && kinds[0] == Kind::Scan && plan.slots < SLOTS).then_some(plan.slots);
+    // Shared by the parts that intern (a split's) and the head's made texts, declared before both.
+    let syms: &SharedSyms<'_> = &RefCell::new(syms);
+    // The head, which reads the interner too: declared before the parts, so dropped after them.
+    let heads;
     let mut parts: Vec<Part<'_, SetfixSite>> = Vec::with_capacity(kinds.len());
     let side = |k: Key| match val(k) {
         Val::Slot(s) => Ok(s),
@@ -3135,7 +3157,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Kind::Func if let Some(TextPart::StrJoin { to, test }) = plan.texts[q + shift] => {
                 let Step::StrJoin { keys, .. } = step else { unreachable!("a string join's part is of a string join") };
                 let book = book.clone().expect("a text part's book");
-                let call = strjoin_call(j, store, step, Arc::clone(&syms.atoms));
+                let call = strjoin_call(j, store, step, Arc::clone(&syms.borrow().atoms));
                 let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
                 let p = FuncSetup::new(keys.iter().map(|&(_, k)| val(k)).collect(), call, into, book);
                 parts.push(Part::Func(if test { p.found(atoms, atom_hash) } else { p }));
@@ -3145,7 +3167,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Kind::Func if let Some(TextPart::Test { made }) = plan.texts[q + shift] => {
                 let Step::Test { s: subj, p, .. } = step else { unreachable!("a test's part is of a test") };
                 let book = book.clone().expect("a text part's book");
-                let call = test_call(j, step, made, Arc::clone(&syms.atoms), book.clone());
+                let call = test_call(j, step, made, Arc::clone(&syms.borrow().atoms), book.clone());
                 parts.push(Part::Func(FuncSetup::new(vec![val(*subj), val(*p)], call, FuncInto::Keep, book)));
                 super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 continue;
@@ -3174,11 +3196,23 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }
                 // A text kept for its symbol (decision 0478 step 2e), as the walk's `func_value` keeps it.
                 let kept = kept.filter(|_| !matches!(args.first(), Some(Key::Const(_))));
-                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, Arc::clone(&syms.atoms), book.clone(), kept);
+                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, Arc::clone(&syms.borrow().atoms), book.clone(), kept);
                 let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
                 let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
                 parts.push(Part::Func(if found { p.found(atoms, atom_hash) } else { p }));
                 super::run_counts().class_funcs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
+            Kind::Split => {
+                let Step::Split { whole, a, b, ka, kb, last } = step else { unreachable!("a split's part is of a split") };
+                let (probe, last, has) = (j.probes[i], *last, [a.is_some(), b.is_some()]);
+                let binds = a.iter().map(|&s| (0, s)).chain(b.iter().map(|&s| (1, s))).collect();
+                let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).chain(owner_slot).collect();
+                fn me<'x>(s: &'x mut &mut Interner) -> &'x mut Interner { s }
+                let call = Box::new(move |v: &[i64; 3], out: &mut Vec<[i64; 2]>| {
+                    super::split_each(&mut *syms.borrow_mut(), me, probe, has, last, v[0], [v[1], v[2]], |_, p| out.push(p));
+                });
+                parts.push(Part::Split(SplitSetup::new([val(*whole), val(*ka), val(*kb)], binds, carry, call)));
                 continue;
             }
             Kind::MadeText | Kind::TextIs | Kind::TextOp => {
@@ -3415,7 +3449,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
     let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
     let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), pend: Vec::new(), collect, aside: aside.then(Vec::new) };
-    let heads = Heads { st: RefCell::new(st) };
+    heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
     // Decision 0206: the work is what the class did (`class_work`): its lookups and rows, as the walk's is the steps

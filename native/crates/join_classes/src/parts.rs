@@ -1869,6 +1869,25 @@ mod tests {
         assert_eq!(*filter.passed.borrow(), vec![n as u64, eq, want.len() as u64 / 2]);
     }
 
+    /// `Scan`, `Split` and `Emit` over more than a chunk: each row's splits a row each (none, one or two a row here),
+    /// its slots carried and its parts bound, in its rows' order, the last chunk's given at the end.
+    #[test]
+    fn a_split_gives_each_split_a_row() {
+        let block = Block::anon(kind::FACTS, 16 << 20);
+        let n = 5_000;
+        let r = rel(&block, n);
+        let out = Out::new(3, 16);
+        let scan = ScanSetup::binding(r, &[(0, 0), (1, 1), (2, 2)]);
+        // Row `i`'s splits: `i % 3` of them, the `k`th `(k, 10 i + k)`, its second part tested nowhere.
+        let call = Box::new(|v: &[i64; 3], out: &mut Vec<[i64; 2]>| out.extend((0..v[0] % 3).map(|k| [k, 10 * v[0] + k])));
+        let split = crate::text::SplitSetup::<4>::new([Val::Slot(0), Val::Slot(1), Val::Const(0)], vec![(0, 3), (1, 1)], vec![0, 2], call);
+        let emit = EmitSetup { slots: vec![0, 1, 3], out: &out };
+        Join::<(Scan, crate::text::Split, Emit)>::run::<4>(&scan, &split, &emit);
+        drop(emit);
+        let want: Vec<i64> = (0..n).flat_map(|i| (0..i % 3).flat_map(move |k| [i, 10 * i + k, k])).collect();
+        assert_eq!(rows(&out), want);
+    }
+
     /// A relation of `rows`, its hashed index on its column 0 built (`node_keyed`'s tests').
     fn indexed<'b>(block: &'b Block, rows: &[[i64; 2]]) -> &'b Relation {
         let spec = Spec { widths: vec![8; 2], sort: None, indexes: Vec::new(), min_log: 4 };

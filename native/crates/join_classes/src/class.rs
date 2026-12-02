@@ -81,7 +81,7 @@ pub enum Form {
 /// Every part's name (`Part::name`): the names a chain of parts is written in.
 pub const PART_NAMES: &[&str] = &[
     "Scan", "TextLen", "Probe", "Anti", "Semi", "Filter", "Map", "Pass", "Agg", "SubText", "TextIs", "ViewScan", "ViewJoin", "ViewSemi", "ViewAnti",
-    "NodeText", "MadeText", "TextCmp", "TextTest", "TextOp", "Witness", "Func",
+    "NodeText", "MadeText", "TextCmp", "TextTest", "TextOp", "Witness", "Func", "Split",
 ];
 
 /// A part set up.
@@ -108,6 +108,8 @@ pub enum Part<'a, D: Site = Program> {
     TextOp(TextOpSetup),
     Witness(WitnessSetup<'a, D>),
     Func(crate::text::FuncSetup<'a>),
+    /// A row's text split into its parts (setfix's alone: no device kernel has one, `DEVICE_PARTS`).
+    Split(crate::text::SplitSetup<'a, SLOTS>),
 }
 
 impl<D: Site> Part<'_, D> {
@@ -135,6 +137,7 @@ impl<D: Site> Part<'_, D> {
             Part::TextOp(_) => "TextOp",
             Part::Witness(_) => "Witness",
             Part::Func(_) => "Func",
+            Part::Split(_) => "Split",
         }
     }
 
