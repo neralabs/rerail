@@ -39,9 +39,14 @@ The stage's run holds a listed relation (`calls::SharedInner::held`) where all o
   its number, whatever the projection, but a match's or a place's span takes a slot among the spans its run's
   projection makes, so a relation with such a column is not held.
 
-The program's run takes a held relation that its own split puts per file, with the same columns as in the stage's
-prepared file-local part. The stage's preparation drops a column that no stage rule reads (`raw_parameter`'s `name`,
-"columns no reader reads", 0098) and keeps the relation's name. Such a relation is the program's own.
+The program's run takes a held relation that its own split puts per file, with its columns among the stage's:
+each reader takes its own columns of the stage's rows (`corpus::projection_of`). A relation the stage holds for the
+programs after it is read whole by the stage's preparation (`STAGE_KEEPS`), so "columns no reader reads" (0098) drops
+none of its columns there. Kept instead to the columns the program's rules name, the stage dropped `csa_owner`'s class
+column, which every reader writes `_`, while the program's preparation kept it (CONN300 reads the relation inside a
+count, which keeps it whole). The program then refused the stage's rows and derived `p9_csa_owner` again. What another
+program's preparation keeps is not guessed. Every held relation is the reader's to take: the run's assert (below)
+exempts none.
 
 ### 2. When the program takes them
 
@@ -59,11 +64,16 @@ old entries in that space beside the new one. The decoded rows are the load from
 (`calls::Parts` over `calls::Flat`), read where they were decoded. The program's file-local part is cut at them
 (`wanted_cone_keeping`): they are its inputs, and an output among them stays an output.
 
-A stage's run that made guests (a tape value admitted in its fixpoint, or a hit whose file asked one) holds no
-relation with a node column: a guest takes the next base of its host's unit (0724 §9), and the program's chunk binds
-the stage's rows before its own fixpoint has made it. Decided by what the run made, not by the stage's requests: held
-back for any stage with a guest request, the Python program's names were derived again and a moved definition cost
-3.6 times its edit in place. A span a node column holds (a line `docof` answers) keeps its document's key, as the
+A stage's run holds no relation a guest's rows reach: a guest (a tape value admitted in a fixpoint, 0431 §8) takes
+the next base of its host's unit (0724 §9), and the program's chunk binds the stage's rows before its own fixpoint has
+made it. Decided per relation by the rows of each entry the stage's chunks make (`guest_rows`): a row of a document
+not the entry's (a value document's, put in each file that asked for it: `ann_word_at`), or naming in a node column a
+node of one (`ann_tree`: a file's annotation read as its code). Each entry notes the relations it found so (the `own:`
+key `memo::GUESTS`, by each relation's name), and a memo hit, whose other rows the stage's run does not decode,
+drops those relations as the evaluated file's run did. Before, any run that made a guest dropped every node relation
+(150 of the data layer's first stage's 184, which its run computed whole all the same). Decided by the stage's
+requests instead, the Python program's names were derived again and a moved definition cost 3.6 times its edit in place.
+A span a node column holds (a line `docof` answers) keeps its document's key, as the
 chunk's own rows name it, and is bound as it is. The program's demand keeps the held relations whole
 (`demand::kept_whole`): cut to the stage's own readers' keys, `troot` held 8 rows and the program's `xprim`, reading it
 whole, found no `&str` parameter (`rust_calls_program_agrees_with_rust_analyzer`).
@@ -83,8 +93,23 @@ made. With nothing taken, the program's matchers are left as they were.
   stage's entries, cold and after an edit, with the same rows.
 - `a_maintained_strata_pieces_run_as_one_component`: after an edit, the program reads the entry of the file's new
   content (§3), not its old one.
-- `python_names_through_the_phase_are_the_cross_file_rules_answers`: a relation that the stage narrowed is not
-  taken (§1).
+- `a_stage_holds_a_relation_for_the_program_with_every_column`: a count in the program keeps a relation whole that
+  the stage's own rules read in part. The stage holds it whole and the program takes it; held as its rules read it,
+  the program refused it.
+- `a_hit_s_guest_rows_are_not_held_for_the_program`: a second program over the same store, every file's stage entry a
+  hit, takes the 65 relations the first took; without the hits' notes, 72 (the 7 a guest's rows reach).
+- The strict 50-file data layer (exit 0, 48 violation rows, csv identical to v47's), same-time pairs:
+  - the first stage keeping its entries and dropping only the guests' relations (0150db81f9): 442.12 G against
+    487.56 G and 440.50 G against 485.52 G (−9.3%); the program takes 85 relations from it, against 20 before. That
+    commit's message says "three things" and lists four: `cpl_runtime_hash` cross-file again, a later stage reading a
+    taken relation by its bound source, the guest rule by rows, and the `p9_csa_owner` exemption (since removed);
+  - the hits' guest notes (50086e3df1): 450.35 G against 452.20 G;
+  - held relations read whole by the stage (825906a823): 443.25 G against 443.52 G. Unlike `BY_NAME` (refused below),
+    this keeps only the columns, not the relation's rules apart. The dead-code program on `all` has not been measured
+    with it.
+- `python_names_through_the_phase_are_the_cross_file_rules_answers`: the program's names, the stage's relations
+  taken, are the cross-file rules' answers. It caught a narrowed relation taken as the program's, before each reader
+  took its own columns (§1).
 - The dead-code program on `all` (m3), with the same findings as W:
   - before this decision: 1431 G instructions, 130.4 s CPU;
   - with §1–§3 alone (14 relations taken, load 11–12): 1408 G, 127.8 s;
