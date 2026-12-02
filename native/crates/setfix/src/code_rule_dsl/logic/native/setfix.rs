@@ -6693,6 +6693,71 @@ impl View {
         }
         self.each_one(cols[lead], key[lead], each)
     }
+    /// `each_keyed`'s rows of `n` keys at once (key `d`'s `q`th value at `kv[q * CHUNK + d]`), each `(d, row)` into
+    /// `out`, key by key in `d`'s order and each key's in `each_keyed`'s: one lookup of the source by the keys' lead
+    /// values together (`Source::lookup_each`, the walk's lookup of one value given them all), each row given to
+    /// every key whose lead value it holds (read back, `Source::value`). Where a key keeps the lookup to its document
+    /// (`lookup_in`), its document's keys' values together. `false` (nothing written) where the view's lookup is not
+    /// one of its lead column's values (constants of its own, several columns looked up together): its keys are then
+    /// looked up one at a time (`each_keyed`).
+    pub(super) fn keyed_batch(&self, cols: &[usize], kv: &[i64], n: usize, lead: usize, out: &mut Vec<(u16, u32)>, scratch: &mut Vec<(i64, i64, u16)>) -> bool {
+        const CHUNK: usize = rerail_join_classes::chunk::CHUNK;
+        if !self.eqs.is_empty() || (cols.len() >= 2 && self.src.looks_up_columns()) {
+            return false;
+        }
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let lc = self.cols[cols[lead]];
+        // A document-kept lookup (`each_keyed`'s first branch): its keys by document, each document's values at once.
+        let kept = self.src.doc_column().and_then(|dc| {
+            let j = cols.iter().position(|&k| self.cols[k] == dc)?;
+            let i = cols.iter().position(|&k| self.src.kept_to_doc(self.cols[k]))?;
+            Some((j, i))
+        });
+        let base = out.len();
+        // (document or 0, lead value, key): sorted, so a document's and a value's keys lie together.
+        scratch.clear();
+        let by = kept.map_or(lead, |(_, i)| i);
+        scratch.extend((0..n).map(|d| (kept.map_or(0, |(j, _)| kv[j * CHUNK + d]), kv[by * CHUNK + d], d as u16)));
+        scratch.sort_unstable();
+        let col = kept.map_or(lc, |(_, i)| self.cols[cols[i]]);
+        let mut values: Vec<i64> = Vec::new();
+        let mut at = 0;
+        while at < scratch.len() {
+            let doc = scratch[at].0;
+            let end = at + scratch[at..].partition_point(|x| x.0 == doc);
+            values.clear();
+            values.extend(scratch[at..end].iter().map(|x| x.1));
+            values.dedup();
+            let group = &scratch[at..end];
+            let mut give = |r: usize| {
+                let v = self.src.value(r, col);
+                let lo = group.partition_point(|x| x.1 < v);
+                for x in group[lo..].iter().take_while(|x| x.1 == v) {
+                    out.push((x.2, r as u32));
+                }
+            };
+            match kept {
+                Some(_) => match self.src.lookup_in(col, &values, doc) {
+                    Some(rows) => rows.iter().for_each(|&r| give(r)),
+                    // Its lookup by document refused: the walk's other branches, by its key's lead alone.
+                    None => {
+                        out.truncate(base);
+                        return false;
+                    }
+                },
+                None => {
+                    if !self.src.lookup_each(col, &values, &mut give) {
+                        out.truncate(base);
+                        return false;
+                    }
+                }
+            }
+            at = end;
+        }
+        // Key by key, each key's rows in the source's order.
+        out[base..].sort_by_key(|x| x.0);
+        true
+    }
     /// The rows of a probe binding several key columns, where the source keeps it to the rows they name together
     /// (`Source::lookup_columns`: a made relation's documents every column routes to, none made for the others).
     fn find_columns(&self, cols: &[usize], key: &[i64]) -> Option<Vector<u32>> {
