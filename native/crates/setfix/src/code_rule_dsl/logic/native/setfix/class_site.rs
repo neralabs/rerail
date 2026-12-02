@@ -1537,7 +1537,9 @@ impl Kind {
 
 /// A rule's class, chosen from its steps once (`plan`): each step's part, and the slots bound before it. A walk
 /// that offers its rows takes one witness past the tail (`cut`: its last step a semi-join there); one that collects
-/// takes every row (`all`). Either is `None` where its chain of parts is not built.
+/// takes every row (`all`). Either is `None` where its chain of parts is not built. A walk that offers, with no cut
+/// (an atom past its tail that binds), takes every row too: its head's rows the same, those past the first a binding
+/// made again and dropped by the head's dedup (`kinds`).
 pub(super) struct Plan {
     cut: Option<Vec<Kind>>,
     all: Option<Vec<Kind>>,
@@ -2482,13 +2484,14 @@ impl Plan {
         let named: Vec<String> = all.iter().zip(&self.steps).map(|(k, &(i, n))| format!("{}@{i}+{n}", k.name())).collect();
         format!("{}; cut {}", named.join(","), self.cut.as_deref().map_or("none".to_owned(), |c| c.iter().map(|k| k.name()).collect::<Vec<_>>().join(",")))
     }
-    /// Its parts for a walk that collects (`collect`) or offers.
+    /// Its parts for a walk that collects (`collect`) or offers: one that offers with no cut takes every row (a
+    /// joined head, made of every row's slots, aside).
     fn kinds(&self, collect: bool) -> Option<&[Kind]> {
-        if collect { self.all.as_deref() } else { self.cut.as_deref() }
+        if collect { self.all.as_deref() } else { self.cut.as_deref().or(self.all.as_deref().filter(|_| self.cat_head.is_empty())) }
     }
     /// Its parts from a level's pairs, for a walk that collects (`collect`) or offers.
     fn paired_kinds(&self, collect: bool) -> Option<&[Kind]> {
-        if collect { self.pall.as_deref() } else { self.pcut.as_deref() }
+        if collect { self.pall.as_deref() } else { self.pcut.as_deref().or(self.pall.as_deref().filter(|_| self.cat_head.is_empty())) }
     }
 }
 
