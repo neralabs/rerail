@@ -61,6 +61,7 @@ import { fileURLToPath } from "node:url";
 import { applyEdits, editPath, runDigest } from "./edits.mjs";
 import { headCommits, mergedSince, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
 import { carriedEntriesMark, planKind, prepPathRefusal, readDigest, readPullMark, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
+import { releasePrepTask } from "./task-file.mjs";
 import { BEFORE_MERGING } from "./before-merging.mjs";
 import { capped, commitList, copyGroups, entryList, firstParentCommits, overlapContext, prContext, shippingLines } from "./context.mjs";
 
@@ -194,14 +195,14 @@ function workTreeRefusal(path, lstat) {
 
 /**
  * The previous run's `edits` split into those the plan applies (`kept`, in order) and those it drops (`refused`, one `{
- * path, reason }` per path): an edit of a path release prep does not edit, or one the work tree, which `lstat` reads,
+ * path, reason }` per path): an edit of a path the task file `task` does not let release prep edit, or one the work tree, which `lstat` reads,
  * cannot take (`workTreeRefusal`). It drops them rather than stopping, so a previous set never blocks a run, a full
  * pass included. An edit of no known shape is kept: applyEdits finds it stale.
  */
-export function previousRefusals(edits, lstat) {
+export function previousRefusals(edits, lstat, task = releasePrepTask()) {
   const reasons = new Map();
   for (const path of new Set(edits.map(editPath))) {
-    const reason = path === undefined ? null : (prepPathRefusal(path) ?? workTreeRefusal(path, lstat));
+    const reason = path === undefined ? null : (prepPathRefusal(path, task) ?? workTreeRefusal(path, lstat));
     if (reason !== null) reasons.set(path, reason);
   }
   return { kept: edits.filter((edit) => !reasons.has(editPath(edit))), refused: [...reasons].map(([path, reason]) => ({ path, reason })) };

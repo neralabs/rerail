@@ -67,14 +67,14 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyEdits, editPath, runDigest } from "./edits.mjs";
+import { editPath, readEditSet, runDigest } from "./edits.mjs";
 import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
 import {
   agentCommitSubject,
   HAND_EDIT_NOTE,
-  packageJsonRefusal,
-  prepPathRefusal,
   carriedEntriesMark,
+  editSetRefusals,
+  withoutRefused,
   readDigest,
   readEntriesMark,
   readPullMark,
@@ -91,6 +91,11 @@ import {
   withWatermark,
 } from "./rules.mjs";
 
+import { releasePrepTask } from "./task-file.mjs";
+
+/** `editSetRefusals` under release prep's task file, as this checkout holds it. */
+const pushEdits = (args) => editSetRefusals({ ...args, task: releasePrepTask() });
+
 /** The one ref the push step writes: the Release branch, set to the agent's commit. */
 export const PUSH_REFSPEC = `HEAD:refs/heads/${RELEASE_BRANCH}`;
 
@@ -98,131 +103,6 @@ export const PUSH_REFSPEC = `HEAD:refs/heads/${RELEASE_BRANCH}`;
 export function leaseFlag(head) {
   if (!/^[0-9a-f]{40}$/u.test(head)) throw new Error(`the lease needs the full sha of the head the push step read, not ${JSON.stringify(head)}`);
   return `--force-with-lease=${RELEASE_BRANCH}:${head}`;
-}
-
-/**
- * The checks of each edit shape, by its keys in order: `{ lead, was }`, `{ path, old, new }`, `{ path, create }` and
- * `{ path, delete: true }`; and `{ lead }`, an older set's lead or the lead agent's (apply.mjs gives it the work tree's
- * lead as its `was`), which a stored set applies as stale (edits.mjs).
- */
-const SHAPES = new Map([
-  ["lead", (edit) => typeof edit.lead === "string"],
-  ["lead,was", (edit) => typeof edit.lead === "string" && typeof edit.was === "string"],
-  ["new,old,path", (edit) => typeof edit.old === "string" && edit.old !== "" && typeof edit.new === "string"],
-  ["create,path", (edit) => typeof edit.create === "string"],
-  ["delete,path", (edit) => edit.delete === true],
-]);
-
-const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const hasPath = (edit) => !Object.hasOwn(edit, "path") || (typeof edit.path === "string" && edit.path !== "");
-
-/** Whether `edit` is of one of the edit set's shapes, with nothing else in it. */
-export function knownEdit(edit) {
-  const check = isRecord(edit) ? SHAPES.get(Object.keys(edit).sort().join(",")) : undefined;
-  return check !== undefined && hasPath(edit) && check(edit);
-}
-
-/** The value of JSON `text`, or undefined when it is not JSON. */
-function parsed(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-/** The "Needs you" line naming the malformed edits, 1-based `numbers`, of a set of `total` edits. */
-function malformedLine(numbers, total) {
-  const named = numbers.slice(0, 10).join(", ");
-  const rest = numbers.length > 10 ? ` and ${numbers.length - 10} more` : "";
-  const [verb, noun] = numbers.length === 1 ? ["has", "was"] : ["have", "were"];
-  return `- The agent's edit set was malformed: ${numbers.length} of its ${total} edits ${verb} no known shape and ${noun} dropped (edit${numbers.length === 1 ? "" : "s"} ${named}${rest})`;
-}
-
-const NOT_AN_ARRAY = "- The agent's edit set was malformed: it is not a JSON array, so none of it was applied";
-
-/**
- * The agent job's edit set from the `text` of its edits.json: `edits`, each of a known shape, and `malformed`, the
- * "Needs you" lines naming what was dropped: the whole set when it is not a JSON array, else each edit of no known shape.
- */
-export function readEditSet(text) {
-  const value = parsed(text);
-  if (!Array.isArray(value)) return { edits: [], malformed: [NOT_AN_ARRAY] };
-  const bad = value.flatMap((edit, index) => (knownEdit(edit) ? [] : [index + 1]));
-  return { edits: value.filter(knownEdit), malformed: bad.length === 0 ? [] : [malformedLine(bad, value.length)] };
-}
-
-/** Why release prep may not change the package.json at `path` from `before` to `after` (null when absent), or null; null for any other file. */
-function packageJsonChangeRefusal(path, before, after) {
-  if (!/(?:^|\/)package\.json$/u.test(path)) return null;
-  if (before === null) return `\`${shown(path)}\` is new: release prep edits only the keywords and repository of an existing package.json`;
-  if (after === null) return `\`${shown(path)}\` was deleted: release prep edits only the keywords and repository of a package.json`;
-  try {
-    return packageJsonRefusal(before, after);
-  } catch (error) {
-    return `\`${shown(path)}\` is not JSON release prep can check: ${error.message}`;
-  }
-}
-
-/** The proper ancestors of `path`, shortest first: `a` and `a/b` for `a/b/c.md`. */
-const ancestors = (path) => path.split("/").slice(0, -1).map((_, index, segments) => segments.slice(0, index + 1).join("/"));
-
-/**
- * Why `path` cannot be a regular file in the Release commit's tree, from `typeAt` (the type of the object at a path
- * there: "blob", "tree" or "commit", null where there is none), or null: an ancestor that is a file, link or submodule
- * stands in the way, or the path is a directory or submodule itself.
- */
-function treeRefusal(path, typeAt) {
-  const blocked = ancestors(path).find((ancestor) => ![null, "tree"].includes(typeAt(ancestor)));
-  if (blocked !== undefined) return `\`${shown(path)}\` is under \`${shown(blocked)}\`, which is not a directory in the Release commit`;
-  const type = typeAt(path);
-  return type === null || type === "blob" ? null : `\`${shown(path)}\` is a ${type} in the Release commit, not a file`;
-}
-
-/**
- * Adds to `refused` each path of `files` (path to text, null: deleted) that is not refused already and would be both a
- * file and a directory: a file the edit set writes that is a proper ancestor of another file it writes, and that other
- * file. Git cannot hold both, so neither is staged.
- */
-function refuseFileAndDirectory(files, refused) {
-  const written = new Set([...files].filter(([path, content]) => content !== null && !refused.has(path)).map(([path]) => path));
-  for (const path of written) {
-    const parent = ancestors(path).find((ancestor) => written.has(ancestor));
-    if (parent === undefined) continue;
-    if (!refused.has(parent)) refused.set(parent, `\`${shown(parent)}\` is written as a file while the edit set also writes \`${shown(path)}\` under it`);
-    // `parent` is `path`'s shortest written ancestor, so `path` was never one itself: no reason is set for it yet.
-    refused.set(path, `\`${shown(path)}\` is under \`${shown(parent)}\`, which the edit set also writes as a file`);
-  }
-}
-
-/** `result` less every file, applied edit and stale edit at a path in its `refused`. */
-function withoutRefused({ files, applied, stale, refused }) {
-  const kept = (edit) => !refused.has(editPath(edit));
-  return { files: new Map([...files].filter(([path]) => !refused.has(path))), applied: applied.filter(kept), stale: stale.filter(kept), refused };
-}
-
-/**
- * What the push step makes of the agent's `edits` (each of a known shape) on the Release commit, whose files `read`
- * gives (null where absent) and whose object types `typeAt` gives. A path release prep does not edit, or that cannot be
- * a regular file there, is refused before anything is read; the rest are applied with `applyEdits`; then a package.json
- * changed beyond its keywords and repository is refused, and so is each pair of paths it would write as a file and as a
- * directory at once (`refuseFileAndDirectory`). Every edit to a refused path is dropped. Returns the `files`
- * the commit changes (null: deleted), the edits `applied` to them (the edit set that makes the commit again), the
- * `stale` edits of kept paths, and `refused`, each path with its reason. A `{ lead }` is an edit to CHANGELOG.md.
- */
-export function pushEdits({ edits, read, typeAt }) {
-  const refused = new Map();
-  for (const path of new Set(edits.map(editPath))) {
-    const reason = prepPathRefusal(path) ?? treeRefusal(path, typeAt);
-    if (reason !== null) refused.set(path, reason);
-  }
-  const { files, applied, stale } = applyEdits(read, edits.filter((edit) => !refused.has(editPath(edit))));
-  for (const [path, content] of files) {
-    const reason = packageJsonChangeRefusal(path, read(path), content);
-    if (reason !== null) refused.set(path, reason);
-  }
-  refuseFileAndDirectory(files, refused);
-  return withoutRefused({ files, applied, stale, refused });
 }
 
 /** The mode of a regular file, the only kind release prep writes; "000000" is a path that is absent. */

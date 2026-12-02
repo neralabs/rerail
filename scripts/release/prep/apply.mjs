@@ -3,8 +3,9 @@
 // only through it, one subagent's edit set at a time. It reads <edits.json>, a subagent's `{ "edits": [...] }` file,
 // applies the edits to the files in the current directory (the Release commit's tree with the run's edits so far) and
 // prints `{ applied, stale, refused }` as JSON. The set applies whole or not at all: an edit of no known shape, a path
-// release prep does not edit or that is not a regular file, a package.json change beyond its keywords and repository
-// (rules.mjs, as push.mjs refuses them), or one stale edit (edits.mjs) and nothing is written. It exits 0 either way;
+// the task file (.github/release-prep.md, read from this script's own checkout, the trusted copy) does not let release
+// prep edit or that is not a regular file, a package.json change beyond the keys it lists (rules.mjs, as Reviewer's
+// push job refuses them), or one stale edit (edits.mjs) and nothing is written. It exits 0 either way;
 // the skill sends a refused set back to the subagent that made it. It stages nothing: export.mjs diffs the work tree.
 // With <undo.json>, a set that applied also leaves there the edit set that turns its files back (deriveEdits), which
 // this CLI applies like any other: the skill reverts a set whose text keeps failing its checks, without undoing the
@@ -15,9 +16,12 @@
 import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deriveEdits, leadOf } from "./edits.mjs";
-import { knownEdit, pushEdits } from "./push.mjs";
-import { within } from "./tool-guard.mjs";
+import { deriveEdits, knownEdit, leadOf } from "./edits.mjs";
+import { editSetRefusals } from "./rules.mjs";
+import { releasePrepTask } from "./task-file.mjs";
+
+/** Whether `path` is `root` or under it. */
+const within = (path, root) => path === root || path.startsWith(`${root}/`);
 
 /** The value of JSON `text`, or undefined when it is not JSON. */
 function parsed(text) {
@@ -58,10 +62,10 @@ function readSet(text) {
  * work tree holds now (withCurrentLead). `undo` is the edit set that turns the files written back into what `read`
  * gives, empty when nothing is written.
  */
-export function applySet({ text, read, typeAt }) {
+export function applySet({ text, read, typeAt, task = releasePrepTask() }) {
   const { edits, refused: unread } = readSet(text);
   if (unread !== undefined) return { files: new Map(), applied: 0, stale: [], refused: unread, undo: [] };
-  const result = pushEdits({ edits: withCurrentLead(edits, read), read, typeAt });
+  const result = editSetRefusals({ edits: withCurrentLead(edits, read), read, typeAt, task });
   const refused = [...result.refused].map(([path, reason]) => ({ path, reason }));
   if (result.stale.length > 0 || refused.length > 0) return { files: new Map(), applied: 0, stale: result.stale, refused, undo: [] };
   const written = (path) => (result.files.has(path) ? result.files.get(path) : read(path));

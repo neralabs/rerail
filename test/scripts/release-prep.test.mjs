@@ -13,15 +13,18 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
-import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
+import { applyEdits, deriveEdits, readEditSet, runDigest } from "../../scripts/release/prep/edits.mjs";
+import { editablePath, readTaskFile, releasePrepTask } from "../../scripts/release/prep/task-file.mjs";
+import { SHIPPED_FROM_NOT_SHIPPED } from "../../scripts/release/core-paths.mjs";
 import { entriesBehind, linkOnTheWay, localSince, npmViewResult, planRun, previousRefusals, previousRun, runStart } from "../../scripts/release/prep/plan.mjs";
 import { prsComplete } from "../../scripts/release/prep/export.mjs";
-import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, checkDueReason, entriesChecked, plannedPullRefusal, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, recordedWatermark, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, checkDueReason, entriesChecked, plannedPullRefusal, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushStable, readPushLines, recordedWatermark, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
   agentCommitSubject,
   COMMITS_FORMAT,
+  editSetRefusals,
   HAND_EDIT_NOTE,
   mergedPullRequests,
   packageJsonRefusal,
@@ -50,6 +53,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** The push step's first line when no run has checked every entry since the stable release. */
 const NO_ENTRY_CHECK = "- No run has checked every entry since the stable release; run `gh workflow run release-prep.yml -f entries=true` before merging.";
 const pushSource = () => readFileSync(join(here, "../../scripts/release/prep/push.mjs"), "utf8");
+
+/** Release prep's task file, .github/release-prep.md, as Reviewer's task workflow reads it. */
+const TASK = releasePrepTask();
 
 describe("watermark", () => {
   it("reads and rewrites the marker", () => {
@@ -348,30 +354,80 @@ describe("planKind", () => {
   });
 });
 
+describe("task file", () => {
+  it("is one reviewer-task block holding the keys Reviewer's task workflow reads", () => {
+    expect(Object.keys(TASK).sort()).toEqual(["commands", "comment", "commit", "editablePaths", "env", "packageJsonKeys", "skill", "target", "writable"]);
+    expect(TASK.skill).toBe("release-prep");
+    expect(TASK.target).toEqual({ branch: RELEASE_BRANCH, baseAuthor: RELEASE_BOT });
+    expect(TASK.comment).toEqual({ marker: "release-prep", state: ["through", "stable", "entries-checked", "pr"] });
+    expect(agentCommitSubject("0123456789abcdef")).toBe(TASK.commit.subject.replace("{through:10}", "0123456789"));
+  });
+
+  it("names scripts that exist, run with node, and env names Reviewer accepts", () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+    for (const command of [TASK.commands.plan, TASK.commands.export]) expect(command).toMatch(/^node scripts\/release\/prep\/[a-z-]+\.mjs$/u);
+    for (const path of [TASK.commands.plan, TASK.commands.export].map((command) => command.slice("node ".length)).concat(TASK.commands.model.map(({ run }) => run))) {
+      expect(() => readFileSync(join(root, path)), path).not.toThrow();
+    }
+    for (const name of Object.values(TASK.env)) expect(name).toMatch(/^RELEASE_PREP_[A-Z_]+$/u);
+  });
+
+  it("refuses a file with no block, or two", () => {
+    expect(() => readTaskFile("# Release prep\n")).toThrow(/one ```json reviewer-task block/u);
+    const block = "```json reviewer-task\n{}\n```\n";
+    expect(() => readTaskFile(block + block)).toThrow(/one ```json reviewer-task block/u);
+    expect(() => readTaskFile("```json reviewer-task\n{\n```\n")).toThrow(/JSON/u);
+  });
+
+  it.each([
+    ["package.json", "**/package.json", true],
+    ["packs/a/package.json", "**/package.json", true],
+    ["docs/a.md", "docs/**/*.md", true],
+    ["docs/x/y/a.md", "docs/**/*.md", true],
+    ["docs/.hidden/a.md", "docs/**/*.md", false],
+    ["packs/a/b/CHANGELOG.md", "packs/*/CHANGELOG.md", false],
+    ["docs/rule-syntax/lib/a.md", "docs/rule-syntax/lib/**", true],
+  ])("editablePath matches the contract's glob table: %s with %s is %s", (path, pattern, match) => expect(editablePath(path, [pattern])).toBe(match));
+
+  it("negates every docs path core ships from, so release prep never edits what core ships", () => {
+    for (const shipped of SHIPPED_FROM_NOT_SHIPPED) {
+      expect(TASK.editablePaths).toContain(`!${shipped}**`);
+      expect(prepPathRefusal(`${shipped}a.md`, TASK)).toMatch(/release prep/u);
+    }
+  });
+
+  it("keeps the package.json limits: 20 keywords of 1 to 50 characters, and this repository", () => {
+    expect(TASK.packageJsonKeys).toEqual({
+      keywords: { type: "string-list", maxItems: 20, itemLength: [1, 50] },
+      repository: { type: "repository", repo: "neralabs/rerail" },
+    });
+  });
+});
+
 describe("prepPathRefusal", () => {
   it.each(["CHANGELOG.md", "packs/php/CHANGELOG.md", "README.md",
     "docs/release.md", "context7.json", "packs/php/README.md", "skills/rerail-create/SKILL.md",
-    "plugins/claude/skills/install/SKILL.md", "package.json", "packs/php/package.json", "docs/a/b.md", "skills/a/b/c.md", "plugins/x/skills/y.md"])("allows %s", (path) => expect(prepPathRefusal(path)).toBeNull());
+    "plugins/claude/skills/install/SKILL.md", "package.json", "packs/php/package.json", "docs/a/b.md", "skills/a/b/c.md", "plugins/x/skills/y.md"])("allows %s", (path) => expect(prepPathRefusal(path, TASK)).toBeNull());
   it.each(["src/cli/cli.ts", "src/harness/rerail-commands.ts", ".github/workflows/ci.yml", "skills/x/script.mjs",
     "test/a.test.ts", "package-lock.json", "packs/php/rules/README.md", "packs/php/x/CHANGELOG.md", "plugins/claude/commands/x.md",
     "docs/rule-syntax/lib/core.rerail", "docs/images/x.png", ".changelog/fixed-x.md", ".changeset/fixed-y.md", ".changelog/README.md", ".changeset/config.json", ".changelog/a/b.md", "docs/../src/cli/cli.ts", "skills/../.github/x.md", "/docs/a.md",
     "docs/./a.md", "docs//a.md", "docs/a\u0000b.md", "docs/a\tb.md", "docs/a.md/", "docs/.git/x.md", "docs/.GIT/x.md", "docs/.Git./x.md", "skills/x/.git /a.md",
-    "docs\\a.md", "docs/a\\b.md", "docs/c:a.md", "docs/a.md:stream", "docs/GIT~1/x.md", "docs/RELEAS~1.MD"])("refuses %j", (path) => expect(prepPathRefusal(path)).toMatch(/release prep/));
-  it("refuses a Markdown file under what core ships from docs/", () => expect(prepPathRefusal("docs/rule-syntax/lib/notes.md")).toMatch(/release prep/));
+    "docs\\a.md", "docs/a\\b.md", "docs/c:a.md", "docs/a.md:stream", "docs/GIT~1/x.md", "docs/RELEAS~1.MD"])("refuses %j", (path) => expect(prepPathRefusal(path, TASK)).toMatch(/release prep/));
+  it("refuses a Markdown file under what core ships from docs/", () => expect(prepPathRefusal("docs/rule-syntax/lib/notes.md", TASK)).toMatch(/release prep/));
   it("names the path and where the rule is written", () => {
-    expect(prepPathRefusal("src/a.ts")).toBe("`src/a.ts` is not a path release prep edits (docs/release.md, \"Release pull request\")");
+    expect(prepPathRefusal("src/a.ts", TASK)).toBe("`src/a.ts` is not a path release prep edits (docs/release.md, \"Release pull request\")");
   });
 });
 
 describe("packageJsonRefusal", () => {
   const base = JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"] }, null, 2);
   it("allows keywords and repository only", () => {
-    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a", "b"], repository: "github:neralabs/rerail" }, null, 2))).toBeNull();
-    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.1", keywords: ["a"] }, null, 2))).toMatch(/version/);
+    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a", "b"], repository: "github:neralabs/rerail" }, null, 2), TASK)).toBeNull();
+    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.1", keywords: ["a"] }, null, 2), TASK)).toMatch(/version/);
   });
   it("names the first other key that differs, including one added or removed", () => {
-    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"], scripts: {} }))).toMatch(/scripts/);
-    expect(packageJsonRefusal(base, JSON.stringify({ version: "1.0.0", keywords: ["a"] }))).toMatch(/name/);
+    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"], scripts: {} }), TASK)).toMatch(/scripts/);
+    expect(packageJsonRefusal(base, JSON.stringify({ version: "1.0.0", keywords: ["a"] }), TASK)).toMatch(/name/);
   });
 
   const withKey = (key, value) => JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"], [key]: value });
@@ -381,9 +437,9 @@ describe("packageJsonRefusal", () => {
   it("lets repository change only to this repository, in each form npm reads, with a plain relative directory", () => {
     const urls = ["git+https://github.com/neralabs/rerail.git", "https://github.com/neralabs/rerail", "github:neralabs/rerail"];
     for (const url of urls) {
-      expect(packageJsonRefusal(base, withKey("repository", url))).toBeNull();
-      expect(packageJsonRefusal(base, withKey("repository", { type: "git", url }))).toBeNull();
-      expect(packageJsonRefusal(base, withKey("repository", { type: "git", url, directory: "packs/php" }))).toBeNull();
+      expect(packageJsonRefusal(base, withKey("repository", url), TASK)).toBeNull();
+      expect(packageJsonRefusal(base, withKey("repository", { type: "git", url }), TASK)).toBeNull();
+      expect(packageJsonRefusal(base, withKey("repository", { type: "git", url, directory: "packs/php" }), TASK)).toBeNull();
     }
   });
 
@@ -407,31 +463,31 @@ describe("packageJsonRefusal", () => {
       null,
       7,
     ];
-    for (const value of refused) expect(packageJsonRefusal(base, withKey("repository", value)), JSON.stringify(value)).toBe(REPOSITORY);
+    for (const value of refused) expect(packageJsonRefusal(base, withKey("repository", value), TASK), JSON.stringify(value)).toBe(REPOSITORY);
     const held = withKey("repository", "github:neralabs/rerail");
-    expect(packageJsonRefusal(held, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"] }))).toBe(REPOSITORY);
+    expect(packageJsonRefusal(held, JSON.stringify({ name: "p", version: "1.0.0", keywords: ["a"] }), TASK)).toBe(REPOSITORY);
   });
 
   it("compares own keys only: a `__proto__` key added or removed is a change", () => {
     const added = '{"name":"p","version":"1.0.0","keywords":["a"],"__proto__":{}}';
-    expect(packageJsonRefusal(base, added)).toBe('package.json `__proto__` is not a key release prep edits (docs/release.md, "Release pull request")');
-    expect(packageJsonRefusal(added, base)).toMatch(/`__proto__`/u);
-    expect(packageJsonRefusal(added, added)).toBeNull();
+    expect(packageJsonRefusal(base, added, TASK)).toBe('package.json `__proto__` is not a key release prep edits (docs/release.md, "Release pull request")');
+    expect(packageJsonRefusal(added, base, TASK)).toMatch(/`__proto__`/u);
+    expect(packageJsonRefusal(added, added, TASK)).toBeNull();
   });
 
   it("leaves a repository it did not change alone, whatever it holds", () => {
     const odd = withKey("repository", "https://example.com/elsewhere");
-    expect(packageJsonRefusal(odd, odd.replace('["a"]', '["a","b"]'))).toBeNull();
+    expect(packageJsonRefusal(odd, odd.replace('["a"]', '["a","b"]'), TASK)).toBeNull();
   });
 
   it("lets keywords be at most 20 strings of 1 to 50 characters, and refuses any other change, a removal included", () => {
-    expect(packageJsonRefusal(base, withKey("keywords", Array.from({ length: 20 }, (_, index) => `k${index}`)))).toBeNull();
-    expect(packageJsonRefusal(base, withKey("keywords", ["x".repeat(50), "y"]))).toBeNull();
-    expect(packageJsonRefusal(base, withKey("keywords", []))).toBeNull();
+    expect(packageJsonRefusal(base, withKey("keywords", Array.from({ length: 20 }, (_, index) => `k${index}`)), TASK)).toBeNull();
+    expect(packageJsonRefusal(base, withKey("keywords", ["x".repeat(50), "y"]), TASK)).toBeNull();
+    expect(packageJsonRefusal(base, withKey("keywords", []), TASK)).toBeNull();
     for (const value of [Array.from({ length: 21 }, (_, index) => `k${index}`), ["x".repeat(51)], [""], ["a", 1], "a", { a: 1 }, null]) {
-      expect(packageJsonRefusal(base, withKey("keywords", value)), JSON.stringify(value)).toBe(KEYWORDS);
+      expect(packageJsonRefusal(base, withKey("keywords", value), TASK), JSON.stringify(value)).toBe(KEYWORDS);
     }
-    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0" }))).toBe(KEYWORDS);
+    expect(packageJsonRefusal(base, JSON.stringify({ name: "p", version: "1.0.0" }), TASK)).toBe(KEYWORDS);
   });
 });
 
@@ -598,12 +654,12 @@ describe("readEditSet", () => {
   });
 });
 
-describe("pushEdits", () => {
+describe("editSetRefusals", () => {
   const tree = { "CHANGELOG.md": "# Changelog\n\n## 0.2.3 (2026-12-01)\n\n### Fixed\n\n- x\n", "docs/a.md": "one\n", "package.json": '{"name":"p","version":"1.0.0","keywords":[]}\n', "docs/link": "../src" };
   const read = (path) => tree[path] ?? null;
   const types = { docs: "tree", "docs/a.md": "blob", "docs/link": "blob", "CHANGELOG.md": "blob", "package.json": "blob", "docs/sub": "commit" };
   const typeAt = (path) => types[path] ?? null;
-  const pushed = (edits) => pushEdits({ edits, read, typeAt });
+  const pushed = (edits) => editSetRefusals({ edits, read, typeAt, task: TASK });
 
   it("applies the edits release prep may make", () => {
     const edits = [{ lead: "The lead.", was: "" }, { path: "docs/a.md", old: "one", new: "two" }, { path: "docs/new.md", create: "made\n" }];
@@ -620,7 +676,7 @@ describe("pushEdits", () => {
       return read(path);
     };
     const edits = [{ path: "src/x.ts", create: "x" }, { path: "docs/a.md", old: "one", new: "two" }, { path: "src/x.ts", old: "x", new: "y" }];
-    const { files, applied, refused } = pushEdits({ edits, read: unread, typeAt });
+    const { files, applied, refused } = editSetRefusals({ edits, read: unread, typeAt, task: TASK });
     expect([...files.keys()]).toEqual(["docs/a.md"]);
     expect(applied).toEqual([edits[1]]);
     expect([...refused]).toEqual([["src/x.ts", "`src/x.ts` is not a path release prep edits (docs/release.md, \"Release pull request\")"]]);
@@ -648,7 +704,7 @@ describe("pushEdits", () => {
     expect(refused.get("docs/sub/x.md")).toMatch(/under `docs\/sub`/u);
     expect(refused.has("docs.md")).toBe(true);
     const types2 = { docs: "tree", "docs/dir.md": "tree" };
-    expect(pushEdits({ edits: [{ path: "docs/dir.md", create: "x" }], read, typeAt: (path) => types2[path] ?? null }).refused.get("docs/dir.md")).toBe("`docs/dir.md` is a tree in the Release commit, not a file");
+    expect(editSetRefusals({ edits: [{ path: "docs/dir.md", create: "x" }], read, typeAt: (path) => types2[path] ?? null, task: TASK }).refused.get("docs/dir.md")).toBe("`docs/dir.md` is a tree in the Release commit, not a file");
   });
 
   it("drops both paths when the edit set writes one as a file and another under it, before anything is staged", () => {
