@@ -340,8 +340,11 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
             listing.push(ctx.compiled_code().and_then(|c| c.vcode.clone()).unwrap_or_default());
         }
         kept = kept.and_then(|kp| kp.add(&ctx));
-        if map.is_some() && !full && let Some(cc) = ctx.compiled_code() {
-            spans.push((k, cc.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.end, l.loc.bits())).collect::<Vec<_>>()));
+        if map.is_some() && let Some(cc) = ctx.compiled_code() {
+            let mut ls: SrcSpans = cc.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.end, l.loc.bits())).collect();
+            // The whole function, after its instructions' (an address in none of them is its own code's).
+            ls.push((0, cc.code_buffer().len() as u32, u32::MAX));
+            spans.push((k | usize::from(full) << 31, ls));
         }
         module.clear_context(&mut ctx);
     }
@@ -367,14 +370,38 @@ fn compile_with(ssa: &Ssa, name: &str, w: u32, places: &Places, listed: bool) ->
     if let Some(path) = &map {
         use std::fmt::Write as _;
         let mut out = String::new();
-        for (k, ls) in &spans {
-            let base = module.get_finalized_function(ids[*k]) as u64;
-            let f = &ssa.funcs[*k];
+        for (kf, ls) in &spans {
+            let (k, full) = (kf & !(1 << 31), kf >> 31 == 1);
+            let base = module.get_finalized_function(if full { full_id } else { ids[k] }) as u64;
+            let f = if full { &ssa.full } else { &ssa.funcs[k] };
+            let fname = if full { format!("{}.full", f.name) } else { f.name.clone() };
             for &(a, b, v) in ls {
-                let op = if (v as usize) < f.insts.len() { format!("{:?}/{}", f.insts[v as usize].op, f.insts[v as usize].sub) } else { "-".into() };
-                let _ = writeln!(out, "{:x} {:x} {name} {} {v} {op}", base + u64::from(a), base + u64::from(b), f.name);
+                let op = if v == u32::MAX {
+                    "fn".to_string()
+                } else if (v as usize) < f.insts.len() {
+                    // A memory operation's address from a frame variable (a lane's at its stride): `@frame`.
+                    let i = &f.insts[v as usize];
+                    let from_frame = |mut x: u32| {
+                        for _ in 0..4 {
+                            let Some(d) = f.insts.get(x as usize) else { return false };
+                            match d.op {
+                                O::FrameAddr => return true,
+                                O::Bin | O::Cast => x = d.a,
+                                _ => return false,
+                            }
+                        }
+                        false
+                    };
+                    let frame = matches!(i.op, O::Load | O::Store | O::Copy | O::Zero) && (from_frame(i.a) || (i.op == O::Copy && from_frame(i.b)));
+                    format!("{:?}/{}{}", i.op, i.sub, if frame { "@frame" } else { "" })
+                } else {
+                    "-".into()
+                };
+                let _ = writeln!(out, "{:x} {:x} {name} {fname} {v} {op}", base + u64::from(a), base + u64::from(b));
             }
         }
+        let base = module.get_finalized_function(eid) as u64;
+        let _ = writeln!(out, "{base:x} {:x} {name} entry 0 fn", base + 4096);
         if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
             use std::io::Write as _;
             let _ = fh.write_all(out.as_bytes());

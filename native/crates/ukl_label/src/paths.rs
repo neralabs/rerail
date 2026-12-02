@@ -66,12 +66,85 @@ fn ran(p: &rerail_ukl_vec::lower::Program, k: &rerail_ukl_vec::vector::Kernel, b
     }).collect()
 }
 
+/// A development profile (`RERAIL_PATHS_PROFILE=FILE`, Linux on x86-64): the program counters a `SIGPROF` timer
+/// interrupts, appended to FILE as `label pc` lines, with the process's maps after them.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod sampler {
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    const N: usize = 1 << 20;
+    static PCS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+    static AT: AtomicUsize = AtomicUsize::new(0);
+    #[repr(C)]
+    struct SigAction {
+        handler: usize,
+        mask: [u64; 16],
+        flags: i32,
+        restorer: usize,
+    }
+    #[repr(C)]
+    struct Timer {
+        interval: [i64; 2],
+        value: [i64; 2],
+    }
+    unsafe extern "C" {
+        fn sigaction(sig: i32, act: *const SigAction, old: *mut SigAction) -> i32;
+        fn setitimer(which: i32, new: *const Timer, old: *mut Timer) -> i32;
+        fn getrusage(who: i32, usage: *mut [i64; 18]) -> i32;
+    }
+    /// The thread's user and system seconds, and its minor and major page faults.
+    fn usage() -> (f64, f64, i64, i64) {
+        let mut u = [0i64; 18];
+        unsafe { getrusage(1, &mut u) };
+        (u[0] as f64 + u[1] as f64 * 1e-6, u[2] as f64 + u[3] as f64 * 1e-6, u[8], u[9])
+    }
+    extern "C" fn on_prof(_: i32, _: *mut u8, uc: *mut u8) {
+        // `ucontext_t`'s `uc_mcontext.gregs[REG_RIP]`: 40 bytes in, the 17th register.
+        let pc = unsafe { *(uc.add(40 + 16 * 8) as *const u64) };
+        // `REG_RSP`: the word at the stack's top (a return address at a function's first instruction).
+        let top = unsafe { *(*(uc.add(40 + 15 * 8) as *const *const u64)) };
+        let at = AT.fetch_add(2, Ordering::Relaxed);
+        if at + 1 < N {
+            PCS[at].store(pc, Ordering::Relaxed);
+            PCS[at + 1].store(top, Ordering::Relaxed);
+        }
+    }
+    /// `f`'s samples, every 50 us of the process's CPU, under `label`.
+    pub fn profile(file: &str, label: &str, f: impl FnOnce()) {
+        let a = SigAction { handler: on_prof as usize, mask: [0; 16], flags: 4 | 0x1000_0000, restorer: 0 };
+        unsafe { sigaction(27, &a, std::ptr::null_mut()) };
+        AT.store(0, Ordering::Relaxed);
+        let t = Timer { interval: [0, 50], value: [0, 50] };
+        unsafe { setitimer(2, &t, std::ptr::null_mut()) };
+        let u0 = usage();
+        f();
+        let u1 = usage();
+        eprintln!("USAGE {label}: user {:.3} s, system {:.3} s, minor faults {}, major {}", u1.0 - u0.0, u1.1 - u0.1, u1.2 - u0.2, u1.3 - u0.3);
+        let off = Timer { interval: [0, 0], value: [0, 0] };
+        unsafe { setitimer(2, &off, std::ptr::null_mut()) };
+        let n = AT.load(Ordering::Relaxed).min(N);
+        let mut out = String::new();
+        for pc in PCS[..n].chunks(2) {
+            out.push_str(&format!("{label} {:x} {:x}\n", pc[0].load(Ordering::Relaxed), pc[1].load(Ordering::Relaxed)));
+        }
+        for l in std::fs::read_to_string("/proc/self/maps").unwrap_or_default().lines() {
+            out.push_str(&format!("MAP {l}\n"));
+        }
+        use std::io::Write;
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut fh| fh.write_all(out.as_bytes()));
+    }
+}
+
 #[test]
 #[ignore = "a measurement, not a gate"]
 fn the_label_parents_on_each_cpu_path() {
     let lang = crate::parent::json_lang();
     let (p, k) = program();
-    let ssa = rerail_ukl_vec::ssa::build(&k.tape, &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).unwrap_or_else(|e| panic!("{e}"));
+    // `RERAIL_PATHS_INLINE`: every call inlined (`noinline` too), as the AOT's Rust inlines each.
+    // `RERAIL_PATHS_INLINE=NAMES`: the functions it names (comma-separated) inlined, `noinline` or not.
+    let inline = std::env::var("RERAIL_PATHS_INLINE").unwrap_or_default();
+    let inlined = |id: u32| inline.split(',').any(|n| n == p.funcs[id as usize].name);
+    let ssa = rerail_ukl_vec::ssa::build(&k.tape, &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| !inlined(id) && p.funcs[id as usize].called).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("the SSA's functions: {}", ssa.funcs.iter().map(|f| format!("{} ({} values)", f.name, f.insts.len())).collect::<Vec<_>>().join(", "));
     let (ps, files) = (rerail_ukl_vec::pressure::of(&ssa), rerail_ukl_vec::pressure::Files::host());
     let chosen = rerail_ukl_vec::pressure::width(&ps, files);
     let model: Vec<String> = rerail_ukl_vec::pressure::WIDTHS.iter().enumerate().map(|(j, w)| format!("w{w} {:.1}", rerail_ukl_vec::pressure::lane_cost(&ps, j, files))).collect();
@@ -127,6 +200,14 @@ fn the_label_parents_on_each_cpu_path() {
                 })
                 .fold(f64::MAX, f64::min);
             row.push_str(&format!(" | AOT {name} {} ({:.1} ns a node)", per(c), t * 1e9 / n));
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if let Ok(f) = std::env::var("RERAIL_PATHS_PROFILE") {
+                sampler::profile(&f, &format!("aot_{name}_{kind}").replace(' ', "-"), || {
+                    for _ in 0..600 {
+                        drop(std::hint::black_box(unsafe { crate::label::run_parents(k, &b) }));
+                    }
+                });
+            }
         }
         for (w, kk) in &widths {
             eprintln!("{kind}: the JIT at w{w} ...");
@@ -142,6 +223,14 @@ fn the_label_parents_on_each_cpu_path() {
                 .fold(f64::MAX, f64::min);
             row.push_str(&format!(" | JIT w{w}{} {} ({:.1} ns a node)", if *w == chosen { "*" } else { "" }, per(c), t * 1e9 / n));
             eprintln!("PARTS label_{kind} {w} {:.3} {}", t * 1e9 / n, rerail_ukl_vec::pressure::parts_json(&ps, *w, files));
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            if let Ok(f) = std::env::var("RERAIL_PATHS_PROFILE") {
+                sampler::profile(&f, &format!("jit{w}_{kind}"), || {
+                    for _ in 0..200 {
+                        drop(std::hint::black_box(jit_parents(&p, kk, &b)));
+                    }
+                });
+            }
         }
         eprintln!("{row}");
     }
