@@ -2914,25 +2914,23 @@ fn file_local_reads(v: &Version, f: &Fields<'_>, by_head: &BTreeMap<&str, Vec<Ru
     })
 }
 
-/// A stage's setting (`phases::stage`, decision 0734): `rel col…`, the columns of a relation the stage holds for the
-/// program that the program reads. The stage's projection keeps them as if a rule of its own read them, so the rows
-/// it holds are ones the program's run takes; a relation of no such setting is projected as before.
+/// A stage's setting (`phases::stage`, decision 0734): `rel`, a relation the stage holds for the programs after it. The
+/// stage's projection reads it whole, so the rows it holds have every column a reader's own preparation may keep, and
+/// each reader takes its columns of them (`corpus::projection_of`). Kept to the columns the program's rules read
+/// instead, the stage dropped `csa_owner`'s class column, which every reader writes `_` but the program's preparation
+/// kept, so the program derived `p9_csa_owner` again.
 pub const STAGE_KEEPS: &str = "stage_keeps";
 
 /// The columns each relation's readers read (`project_unread_columns`' first step): `None` where something reads it
-/// whole. A stage's held relation reads the columns the program reads too (`STAGE_KEEPS`), under its name or its keyed
-/// one (decision 0729 rule 2, `doc_key`), found by their names.
+/// whole, a stage's held relation among them (`STAGE_KEEPS`), under its name or its keyed one (decision 0729 rule 2,
+/// `doc_key`).
 fn columns_read(v: &Version) -> HashMap<String, Option<BTreeSet<usize>>> {
     let mut read: HashMap<String, Option<BTreeSet<usize>>> = HashMap::new();
     for line in crate::code_rule_dsl::logic::program_image::fields::ProgramFields::setting_values(v, STAGE_KEEPS) {
-        let mut words = line.split_whitespace();
-        let Some(rel) = words.next() else { continue };
-        let names: BTreeSet<&str> = words.collect();
+        let Some(rel) = line.split_whitespace().next() else { continue };
         for name in [rel.to_owned(), super::doc_key::keyed_name(rel)] {
-            let Some(cols) = v.columns_of(&name) else { continue };
-            let e = read.entry(name).or_insert_with(|| Some(BTreeSet::new()));
-            if let Some(read) = e {
-                read.extend(cols.iter().enumerate().filter(|(_, (n, _))| names.contains(n.as_str())).map(|(c, _)| c));
+            if v.columns_of(&name).is_some() {
+                read.insert(name, None);
             }
         }
     }

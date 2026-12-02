@@ -3372,9 +3372,7 @@ fn run_observed_within(
         let mut left: Vec<String> = Vec::new();
         for sh in &read_shared {
             let inner = sh.inner.lock();
-            // One the stage's preparation narrowed below this run's columns (`p9_csa_owner`, its class column read by
-            // the program alone) is another relation here, derived by this run.
-            left.extend(inner.held.iter().filter(|(r, cols)| !shared_taken.contains(*r) && derives(r) && !(per_file(r) && same_ids(r) && projection_of(cols.as_deref(), local_v.columns_of(r).as_deref()).is_none())).map(|(r, cols)| {
+            left.extend(inner.held.iter().filter(|(r, _)| !shared_taken.contains(*r) && derives(r)).map(|(r, cols)| {
                 let why = if !split.file_local.contains(r) { "not file-local here".to_owned() } else if !per_file(r) { "no location here".to_owned() } else if !same_ids(r) { "ids of its run".to_owned() } else if projection_of(cols.as_deref(), local_v.columns_of(r).as_deref()).is_none() { format!("columns not the stage's: the stage's {cols:?}, here {:?}", local_v.columns_of(r)) } else { format!("the stage's run left files without their entries: {}", inner.why.iter().cloned().collect::<Vec<_>>().join("; ")) };
                 format!("{r} ({}: {why})", sh.stage)
             }));

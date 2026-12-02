@@ -1502,34 +1502,12 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         let apart: Vec<&str> = both.iter().copied().filter(|r| !shared.contains(*r)).collect();
         format!("{name}: {} shared ({}); {} derived by both, not shared ({})", shared.len(), shared.iter().map(String::as_str).collect::<Vec<_>>().join(", "), apart.len(), apart.join(", "))
     });
-    // The columns of each the program reads, which the stage's preparation keeps though no rule of the stage reads them
-    // (`preparation::simplify::STAGE_KEEPS`): the stage's rows are then the program's, whose run takes them. Only where
-    // the stage would drop one: a relation it reads whole, or whose columns it reads, is as before. Before, the stage
-    // narrowed `import_alias` to the columns its own rules read, the program read one more, and its run refused the
-    // stage's rows, so it would derive them again (decision 0734). An output is read whole.
-    // The columns each relation is read at (not `_`), over the program's rules once: asked per shared relation, every
-    // rule was scanned for each.
-    let mut read_cols: HashMap<&str, BTreeSet<usize>> = HashMap::new();
-    for q in left.rules() {
-        for a in q.reads() {
-            let at = read_cols.entry(left.rel_name(a.rel())).or_default();
-            at.extend(a.args().enumerate().filter(|(_, t)| !matches!(t, crate::code_rule_dsl::logic::program_image::TermRef::Wild)).map(|(c, _)| c));
-        }
-    }
-    let keeps: Vec<String> = shared
-        .iter()
-        .filter_map(|r| {
-            let cols = left.columns_of(r)?;
-            let read: BTreeSet<&str> = if outputs.contains(r.as_str()) {
-                cols.iter().map(|(c, _)| c.as_str()).collect()
-            } else {
-                read_cols.get(r.as_str()).into_iter().flatten()
-                    .filter_map(|&c| cols.get(c).map(|(n, _)| n.as_str()))
-                    .collect()
-            };
-            (!read.is_empty()).then(|| format!("{r} {}", read.into_iter().collect::<Vec<_>>().join(" ")))
-        })
-        .collect();
+    // Each relation the stage holds for the programs after it, read whole by the stage's preparation
+    // (`preparation::simplify::STAGE_KEEPS`): its rows then hold every column a reader's own preparation keeps, and each
+    // reader takes its columns of them (decision 0734). Before, the stage narrowed `import_alias` to the columns its own
+    // rules read, the program read one more, and its run refused the stage's rows; kept to the columns the program's
+    // rules read, `csa_owner`'s class column, which every reader writes `_`, went, while the program's preparation kept it.
+    let keeps: Vec<String> = shared.iter().filter(|r| left.columns_of(r).is_some()).cloned().collect();
     let stage = match stage {
         Some(st) if !keeps.is_empty() => {
             let mut b = Builder::on(&st);
