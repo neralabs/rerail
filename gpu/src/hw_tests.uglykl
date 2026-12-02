@@ -1,0 +1,144 @@
+// Microbenchmarks of the access patterns Part 2b and the sort on level depend on (decision 0726 §41), the same kernels
+// on every device: what each device does well or badly, measured, where its GPU's counters can't be read.
+
+#include <ukl/group.h>
+
+typedef struct HwArgs {
+    uint32_t n;
+    uint32_t w;
+} HwArgs;
+UKL_REFLECT_STRUCT(HwArgs, n, w)
+
+#define HW_CLOSE 0xffffffffu
+
+// Coalesced: a word read, a word written, neighbouring threads neighbouring words.
+DEFINE_KERNEL2(hw, hw_copy,
+               ARGS,     HwArgs,   args, ,
+               ROBUFFER, uint32_t, in,   "[n]",
+               RWBUFFER, uint32_t, out,  "[n]",
+               GID0,     uint32_t, i,    )
+{
+    if (i < args.n)
+        out[i] = in[i];
+}
+
+// A word read at a random place (`idx` a permutation), written in order.
+DEFINE_KERNEL2(hw, hw_gather,
+               ARGS,     HwArgs,   args, ,
+               ROBUFFER, uint32_t, in,   "[n]",
+               ROBUFFER, uint32_t, idx,  "[n]",
+               RWBUFFER, uint32_t, out,  "[n]",
+               GID0,     uint32_t, i,    )
+{
+    if (i < args.n)
+        out[i] = in[idx[i]];
+}
+
+// A 16-byte record written at a random place (`idx` a permutation of `n`).
+DEFINE_KERNEL2(hw, hw_scatter16,
+               ARGS,     HwArgs,   args, ,
+               ROBUFFER, uint32_t, idx,  "[n]",
+               RWBUFFER, uint32_t, rec,  "[4 * n]",
+               GID0,     uint32_t, i,    )
+{
+    if (i >= args.n)
+        return;
+    uint32_t r = idx[i];
+    rec[4u * r] = i;
+    rec[4u * r + 1u] = i + 1u;
+    rec[4u * r + 2u] = i + 2u;
+}
+
+// A byte stored, neighbouring threads neighbouring bytes.
+DEFINE_KERNEL2(hw, hw_bytes,
+               ARGS,     HwArgs,   args, ,
+               RWBUFFER, uint8_t,  out,  "[n]",
+               GID0,     uint32_t, i,    )
+{
+    if (i < args.n)
+        out[i] = (uint8_t)(i * 7u);
+}
+
+// An atomic add on one word a thread, and 16 bytes written at the place it gives (a side entry's).
+DEFINE_KERNEL2(hw, hw_atomic,
+               ARGS,     HwArgs,   args,  ,
+               RWBUFFER, uint32_t, count, "[1]",
+               RWBUFFER, uint32_t, rec,   "[4 * n]",
+               GID0,     uint32_t, i,     )
+{
+    if (i >= args.n)
+        return;
+    uint32_t at = ukl_atomic_add(count, 1u);
+    rec[4u * at] = i;
+    rec[4u * at + 1u] = 1u;
+    rec[4u * at + 2u] = 2u;
+    rec[4u * at + 3u] = 3u;
+}
+
+// Part 2b's shape: a lane walks its own run of `w` tokens in order (+1, -1, 0, and each's start), a frame of 5 words
+// pushed at an open and popped at a close in a stack of `CAP` frames in the lane's own memory, indexed by its depth;
+// a byte stored a token at the token's place. Closes at depth 0 are the run's anti-opens: counted, not popped.
+#define HW_WALK(NAME, CAP, AT, STORE)                                                                                            \
+DEFINE_KERNEL2(hw, NAME,                                                                                              \
+               ARGS,     HwArgs,   args,  ,                                                                           \
+               ROBUFFER, uint32_t, delta, "[n * w]",                                                                  \
+               ROBUFFER, uint32_t, start, "[n * w]",                                                                  \
+               RWBUFFER, uint8_t,  out,   "[n * w]",                                                                  \
+               RWBUFFER, uint32_t, sum,   "[n]",                                                                      \
+               GID0,     uint32_t, lane,  )                                                                           \
+{                                                                                                                     \
+    if (lane >= args.n)                                                                                               \
+        return;                                                                                                       \
+    uint32_t f[5u * (CAP)];                                                                                           \
+    uint32_t depth = 0u, anti = 0u, acc = 0u;                                                                         \
+    uint32_t k0 = lane * args.w;                                                                                      \
+    for (uint32_t j = 0u; j < args.w; j++) {                                                                          \
+        uint32_t k = AT, d = delta[k], s = start[k];                                                              \
+        uint8_t b;                                                                                                    \
+        if (d == 1u) {                                                                                                \
+            uint32_t at = 5u * (depth % (CAP));                                                                       \
+            if (depth > 0u) {                                                                                         \
+                uint32_t up = 5u * ((depth - 1u) % (CAP));                                                            \
+                f[up + 1u] += 1u;                                                                                     \
+                f[up + 2u] = k;                                                                                       \
+            }                                                                                                         \
+            f[at] = k;                                                                                                \
+            f[at + 1u] = 0u;                                                                                          \
+            f[at + 2u] = HW_CLOSE;                                                                                    \
+            f[at + 3u] = s;                                                                                           \
+            f[at + 4u] = 0u;                                                                                          \
+            depth++;                                                                                                  \
+            b = 1u;                                                                                                   \
+        } else if (d == HW_CLOSE) {                                                                                   \
+            if (depth == 0u) {                                                                                        \
+                anti++;                                                                                               \
+                b = 3u;                                                                                               \
+            } else {                                                                                                  \
+                depth--;                                                                                              \
+                uint32_t at = 5u * (depth % (CAP));                                                                   \
+                acc += s - f[at + 3u] + f[at + 1u];                                                                   \
+                b = (uint8_t)(k - f[at]);                                                                             \
+            }                                                                                                         \
+        } else {                                                                                                      \
+            if (depth > 0u) {                                                                                         \
+                uint32_t up = 5u * ((depth - 1u) % (CAP));                                                            \
+                b = (uint8_t)(f[up + 1u] % 8u == 0u ? k - f[up] : k - f[up + 2u]);                                    \
+                f[up + 1u] += 1u;                                                                                     \
+                f[up + 2u] = k;                                                                                       \
+            } else {                                                                                                  \
+                b = 2u;                                                                                               \
+            }                                                                                                         \
+        }                                                                                                             \
+        if (STORE)                                                                                                    \
+            out[k] = b;                                                                                               \
+        else                                                                                                          \
+            acc += b;                                                                                                 \
+    }                                                                                                                 \
+    sum[lane] = acc + anti + depth;                                                                                   \
+}
+// A lane's run `k0..k0 + w` (each lane's 1 KB from its neighbour's at 256 tokens, as Part 2b's runs of records); or
+// interleaved, token `j` of every lane neighbouring (`j * n + lane`): the same walk, coalesced loads.
+HW_WALK(hw_walk129, 129u, k0 + j, true)
+HW_WALK(hw_walk8, 8u, k0 + j, true)
+HW_WALK(hw_walk8_nostore, 8u, k0 + j, false)
+HW_WALK(hw_walk8_inter, 8u, j * args.n + lane, true)

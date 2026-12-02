@@ -345,3 +345,97 @@ fn tree_by_a_sort_on_level() {
         shared.device.name(),
     );
 }
+
+const HW: &str = include_str!("hw_tests.uglykl");
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct HwArgs {
+    n: u32,
+    w: u32,
+}
+unsafe impl Pod for HwArgs {}
+
+/// The access patterns Part 2b and the sort on level depend on, each a kernel, the same on every device (decision 0726
+/// §41): device ms (the median of 9 runs) and its rate. The walk's runs are the spike's token stream, `RERAIL_WALK_W`
+/// tokens a lane (256: Part 2b's runs are of about that many records).
+#[test]
+#[ignore = "a measurement: run by name with --nocapture"]
+fn hardware_patterns() {
+    let Some(shared) = crate::shared::get() else {
+        eprintln!("no device: the hardware patterns did not run");
+        return;
+    };
+    let p = program("hw_tests.uglykl", HW).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
+    let mut q = ComputeQueue::new(&shared.queue);
+    let n: u32 = 64 << 20;
+    let m: u32 = 16 << 20;
+    let mut rng = Rng(5);
+    let perm = |len: u32, rng: &mut Rng| {
+        let mut v: Vec<u32> = (0..len).collect();
+        for i in (1..v.len()).rev() {
+            v.swap(i, rng.below(i as u64 + 1) as usize);
+        }
+        v
+    };
+    let (idx, idx16) = (buffer_of(&perm(n, &mut rng)).unwrap(), buffer_of(&perm(m, &mut rng)).unwrap());
+    let ones = buffer_of(&vec![1u32; n as usize]).unwrap();
+    // `RERAIL_HW_TOUCH`: the outputs written by the host first (every page faulted in), not fresh.
+    let touch = std::env::var_os("RERAIL_HW_TOUCH").is_some();
+    let fresh = |words: usize| if touch { buffer_of(&vec![0u32; words]).unwrap() } else { alloc::<u32>(words).unwrap() };
+    let out = fresh(n as usize);
+    let rec = fresh(4 * n as usize);
+    let count = buffer_of(&[0u32]).unwrap();
+    let (t, start, _) = tokens(n as usize);
+    let w = std::env::var("RERAIL_WALK_W").ok().and_then(|v| v.parse().ok()).unwrap_or(256u32);
+    let lanes = t.len() as u32 / w;
+    let (delta, starts) = (buffer_of(&t).unwrap(), buffer_of(&start).unwrap());
+    let walked = if touch { buffer_of(&vec![0u8; t.len()]).unwrap() } else { alloc::<u8>(t.len()).unwrap() };
+    let sums = fresh(lanes as usize);
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let time = |q: &mut ComputeQueue, f: &dyn Fn(&ComputeQueue)| -> f64 {
+        let mut ms = Vec::new();
+        for i in 0..10 {
+            f(q);
+            let e = q.flush();
+            e.await_().unwrap();
+            if i > 0 {
+                ms.push(e.gpu_seconds() * 1e3);
+            }
+        }
+        median(ms)
+    };
+    let g = |k: u32| k.div_ceil(256) as u64;
+    let copy = time(&mut q, &|q| launch(q, p.function("hw_copy").unwrap()).value("args", &HwArgs { n, w: 0 }).buffer("in", &ones).buffer("out", &out).run(&[g(n)], &[256]).unwrap());
+    let gather = time(&mut q, &|q| launch(q, p.function("hw_gather").unwrap()).value("args", &HwArgs { n, w: 0 }).buffer("in", &ones).buffer("idx", &idx).buffer("out", &out).run(&[g(n)], &[256]).unwrap());
+    let scatter = time(&mut q, &|q| launch(q, p.function("hw_scatter16").unwrap()).value("args", &HwArgs { n: m, w: 0 }).buffer("idx", &idx16).buffer("rec", &rec).run(&[g(m)], &[256]).unwrap());
+    let bytes = time(&mut q, &|q| launch(q, p.function("hw_bytes").unwrap()).value("args", &HwArgs { n, w: 0 }).buffer("out", &walked).run(&[g(n)], &[256]).unwrap());
+    let atomic = time(&mut q, &|q| {
+        q.enqueue_copy_between_device_regions(&ones, &count, 0, 0, 4);
+        launch(q, p.function("hw_atomic").unwrap()).value("args", &HwArgs { n: 5 << 20, w: 0 }).buffer("count", &count).buffer("rec", &rec).run(&[g(5 << 20)], &[256]).unwrap();
+    });
+    let mut walk = |name: &str| {
+        let f = p.function(name).unwrap();
+        time(&mut q, &|q| launch(q, f).value("args", &HwArgs { n: lanes, w }).buffer("delta", &delta).buffer("start", &starts).buffer("out", &walked).buffer("sum", &sums).run(&[g(lanes)], &[256]).unwrap())
+    };
+    let (w129, w8) = (walk("hw_walk129"), walk("hw_walk8"));
+    let (w8n, w8i) = (walk("hw_walk8_nostore"), walk("hw_walk8_inter"));
+    let gbs = |bytes: f64, ms: f64| bytes / ms / 1e6;
+    let tokens = (lanes * w) as f64;
+    println!(
+        "HW {} ({}) | copy {copy:.2} ms ({:.0} GB/s) | gather 4 B random {gather:.2} ms ({:.2} G/s) | scatter 16 B random {scatter:.2} ms ({:.2} G/s) | bytes {bytes:.2} ms ({:.0} GB/s) | atomic one word 5M {atomic:.2} ms ({:.2} G/s) | walk {lanes} lanes x {w}: stack 129 {w129:.2} ms ({:.2} Gtok/s), stack 8 {w8:.2} ms ({:.2} Gtok/s), stack 8 without stores {w8n:.2} ms, stack 8 interleaved {w8i:.2} ms ({:.2} Gtok/s)",
+        crate::device::backend(),
+        shared.device.name(),
+        gbs(8.0 * n as f64, copy),
+        n as f64 / gather / 1e6,
+        m as f64 / scatter / 1e6,
+        gbs(n as f64, bytes),
+        (5u32 << 20) as f64 / atomic / 1e6,
+        tokens / w129 / 1e6,
+        tokens / w8 / 1e6,
+        tokens / w8i / 1e6,
+    );
+}

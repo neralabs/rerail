@@ -1452,6 +1452,85 @@ Against Part 2b:
 The structural form uses neither Part 1's walk nor Part 2a's frames. The spike's stream, though, carries neither the
 grammar's codes nor its checks. Its codes are the token's kind, and it refuses nothing.
 
+### 41. Part 2b and the structural form, profiled: what each device does well (2026-12-02)
+
+**The counters available.**
+- **The GB10s:** Nsight Compute is refused on both ("a driver resource was unavailable"). NVIDIA's DGX Dashboard and
+  telemetry services were running on each.
+- **The M3 Max and the M5 Max:** Instruments' GPU counters are refused, as §35 found.
+- **The M1 Max** gives Instruments' counters.
+- **The V100** gives Nsight Compute's.
+
+**The patterns, the same kernels on every device** (`hw_tests.uglykl`, `tree_sort_tests.rs`'s `hardware_patterns`):
+- a copy;
+- a word gathered at random (64M);
+- a 16-byte record scattered at random (16M);
+- a byte stored a thread;
+- an atomic add on one word (5M);
+- Part 2b's shape: a lane walks its own run of 256 tokens of §39's stream (1 KB from its neighbour's), with a stack of
+  5-word frames in its own memory indexed by its depth, and stores a byte a token. It is also run without the stores,
+  and with the runs interleaved (token `j` of every lane neighbouring).
+
+Device ms, the median of 9:
+
+| | GB10 | V100 | M3 Max | M5 Max |
+|---|---|---|---|---|
+| copy, 256 MB each way | 3.3 (161 GB/s) | 0.68 (787) | 2.7 to 3.0 (182 to 199) | 1.1 to 1.2 (442 to 470) |
+| gather a random word, 64M | 36.7 (1.8 G/s) | 12.1 (5.6) | 12.8 to 13.1 (5.1 to 5.3) | 10.6 (6.3) |
+| scatter a random 16 bytes, 16M | 15.3 (1.1 G/s) | 23.9 (0.7) | 4.2 to 4.3 (3.9 to 4.0) | 4.0 to 4.1 (4.1 to 4.2) |
+| a byte a thread, 64M | 0.59 | 0.37 | 2.1 | 0.59 |
+| an atomic add on one word, 5M | 0.63 to 0.79 | 0.33 | 0.22 to 0.24 | 0.19 |
+| the walk, lanes 1 KB apart, stack of 129 | 79 to 82 | 52 | 4.2 to 4.6 | 1.65 to 1.67 |
+| the same, stack of 8 | 78 to 81 | 52 | 4.3 to 5.2 | 1.6 |
+| stack of 8, no stores | 27.4 | 38.8 | 3.1 | 1.3 |
+| stack of 8, runs interleaved | 13.0 | 33.2 | 2.05 | 1.35 |
+
+**GB10 variations.**
+- **Pinned buffers** (`RERAIL_CUDA_PINNED`, `cuMemHostAlloc`) change neither the gather (37.8) nor the walk (68). They
+  slow the atomic add 100 times (82 ms), as 0580 found.
+- **Outputs the host touched first** changed nothing.
+- **In one session the scatter took 5.0 s.** No later session reproduced it.
+
+**On the V100** (Nsight Compute), the walk with lanes 1 KB apart:
+- 32 sectors a request for loads and for stores, an L1 hit rate of 22%;
+- 13.8 GB read from DRAM for 537 MB of tokens;
+- its warps stalled mostly on the load/store queue (`lg_throttle`).
+
+**On the M1 Max** (Instruments' counters, a launch an encoder):
+
+| kernel | compute occupancy |
+|---|---|
+| the walks | 76 to 86% |
+| the gather and the scatter | 87 to 94% |
+| the structural form's kernels | 53 to 93% |
+| Part 2b's walk (`p2w`), with its write image (5.2 KB of threadgroup memory a SIMD group) | 8.3% |
+| `p2w` without its image (`RERAIL_P2_IMG_ROWS=0`) | 12.4% |
+
+Part 2b's walk, with and without its write image, ms (ordinary / short strings), alternated twice:
+
+| | with | without |
+|---|---|---|
+| M5 Max | 17.0 to 17.3 / 9.9 to 10.0 | 23.7 to 23.8 / 10.2 to 10.3 |
+| M3 Max | 33.8 / 19.8 to 22.2 | 37.0 to 37.6 / 18.5 to 21.3 |
+
+The structural form (§40) against Part 2b, the 200 MB ordinary file:
+
+| | GB10 | V100 | M3 Max | M5 Max |
+|---|---|---|---|---|
+| the structural form | 24.0 | 10.2 | 14.9 to 15.0 | 8.7 to 9.1 |
+| Part 2b | 17.5 to 17.9 (§38) | 34.5 (one run) | 33.8 | 17.0 to 17.3 |
+
+On the M5 the two were alternated three times at load 4 to 10. §40's 24.1 to 25.5 for Part 2b on the M5 was not
+reproduced.
+
+**What each device shows.**
+- **The GB10** is the slowest of the four at random words (a third of the others' rate) and at random 16-byte records
+  (a quarter of the Apple GPUs'). The structural form's cells and records are those accesses.
+- **Both NVIDIA GPUs** pay 6 times (GB10) and 1.6 times (V100) for lanes reading and writing 1 KB apart rather than
+  interleaved. The Apple GPUs pay 2 times (M3 Max) and 1.2 times (M5 Max).
+- **On the M1 Max, Part 2b's walk runs at 8.3% occupancy.** A walk with the same memory pattern and frame stack runs at
+  76 to 86%.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

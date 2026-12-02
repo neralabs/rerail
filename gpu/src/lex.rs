@@ -92,7 +92,8 @@ impl Options {
     /// lanes), `RERAIL_T1_RC` (those recomputed), `RERAIL_T1_WG_WRITE=0` (its stores off), `RERAIL_T1_BALLOT` (the
     /// classes a byte a lane, by ballots), `RERAIL_T1_STAGE=0` (its stores each lane's in place); and tier 2's
     /// `RERAIL_P2D_KW` and `RERAIL_P2D_ROOM` (Part 2b's deferred cells' words of children's bits, and words used: fewer
-    /// walks runs again, the tests' way to reach the re-walk).
+    /// walks runs again, the tests' way to reach the re-walk), `RERAIL_P2_IMG_ROWS` (the walk's write image's rows: 0
+    /// stores each cell where it lies).
     pub fn from_env() -> Options {
         let var = |v: &str| std::env::var(v).ok();
         let num = |v: &str| var(v).and_then(|x| x.parse().ok());
@@ -108,7 +109,7 @@ impl Options {
             _ => "write",
         };
         o.by_type = var("RERAIL_T2_BY_TYPE").is_none_or(|v| v != "0");
-        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE"), ("RERAIL_P1_PROBE", "UKL_P1_PROBE"), ("RERAIL_P2D_KW", "UKL_P2D_KW"), ("RERAIL_P2D_ROOM", "UKL_P2D_ROOM")] {
+        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE"), ("RERAIL_P1_PROBE", "UKL_P1_PROBE"), ("RERAIL_P2D_KW", "UKL_P2D_KW"), ("RERAIL_P2D_ROOM", "UKL_P2D_ROOM"), ("RERAIL_P2_IMG_ROWS", "UKL_P2_IMG_ROWS")] {
             if let Some(v) = var(env) {
                 o.defines.push((define, v));
             }
