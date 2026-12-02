@@ -431,8 +431,13 @@ describe("the installed-pack catalog", () => {
 
       rmSync(record);
       expect(reasons()).toEqual([{ path: sql, reason: `${record} is missing, so Rerail cannot tell which packs you installed; \`rerail packs add @acme/rerail-pack-sql\` installs it as yours` }]);
-      writeFileSync(record, "{ not json");
-      expect(reasons()).toEqual([{ path: sql, reason: expect.stringMatching(/^.* cannot be read: .*, so Rerail cannot tell which packs you installed; /u) as string }]);
+      // The quote that opens the pack's spec damaged: the parser's message would quote the characters around it.
+      writeFileSync(record, '{"dependencies":{"@acme/rerail-pack-sql":#file:../../work/acme-pack"}}');
+      expect(reasons()).toEqual([{ path: sql, reason: `${record} cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; \`rerail packs add @acme/rerail-pack-sql\` installs it as yours` }]);
+      // A list that cannot be read keeps its error's message, which quotes none of the list.
+      rmSync(record);
+      mkdirSync(record);
+      expect(reasons()).toEqual([{ path: sql, reason: expect.stringMatching(/^.* cannot be read: EISDIR.*, so Rerail cannot tell which packs you installed; /u) as string }]);
     });
 
     it("keeps a pack id for Rerail's own pack while it is installed but left out, so no other pack runs in its place", async () => {
