@@ -1207,6 +1207,55 @@ to 0.351 ms, about 405 (490); 106 registers (122). What short strings' warps wai
 (12% of samples), a side entry's atomic and the room behind it (11%), a block's token masks (7%), the masks of the empty
 blocks inside a token (6%).
 
+### 36. One walk: Part 2b writes the rows, a fix-up the cells on frames open at a run's start (2026-12-02)
+
+SUM no longer walks: WALK stores each run's rows (`ukl_p1_row_stored`), SUM reads them, and Part 2b's walk pushes the
+frames each run leaves open (Part 2a's, at SUM's count). The walk writes every cell but those on the frames open at its
+run's start, which it cannot know (their nodes, their children so far, their starts). Those it keeps as the run's
+deferred cells, in its `UKL_P2D_W` (31) words of SUM's slots' rows: its children's nodes a bit each, its closes, its rare
+tokens' entries. The fix-up (`UKL_P2_PH_FIX`, a thread a run) writes them from the frame walk's frames. A SIMD group
+with a run past its words is listed, and the walk's kernel walks those groups again (`UKL_P2W_PH_FIX`). At 8 words, 3 in
+10 runs of ordinary JSON ran past them. At 31 none did, in the 14 cases at 2 MB or at 200 MB (0 of 122,882 groups
+listed). The tests reach the re-walk with `RERAIL_P2D_KW=1 RERAIL_P2D_ROOM=4` (589 of 1,230 groups at 2 MB, ordinary).
+
+On the GB10, CUDA 13.0 compiled `aux + row[1]` (the file's scratch, `kept`) in the walk's kernel to its low 32 bits
+alone: `ULEA UR14, UR14, UR26, 0x2` after `UMOV UR15, URZ`, with no `ULEA.HI.X` into UR15 (cuda-gdb, at the fault).
+Every kept entry's atomic and read then faulted (error 700). Which code broke varied with unrelated edits, and adding a
+use of the pointer's high half hid it. `ukl_p2_kept` passes the pointer through an empty `asm` that takes it in a 64-bit
+register pair.
+
+The fix-up costs the same whatever was tried (GB10, 200 MB, ms, best of 5 launches; ordinary, then short strings):
+
+| | ordinary | short strings |
+|---|---|---|
+| in the walk's kernel (128 registers, 16 SIMD groups an SM) | 3.71 | 3.58 |
+| a phase of the small kernel (80 registers, 24 an SM) | 3.44 | 3.61 |
+| that, its frames found by the SIMD group together (one tree walk a group, ballots and sums for the runs before) | 3.81 | 3.62 |
+
+On the M3 Max (load 11 to 45): 3.87, then 2.31, then 2.41 for ordinary; 3.74 to 3.95, then 3.67, then 3.58 to 3.72
+for short strings. Its own phase is kept: the re-walk is then 0.01 ms with no run listed, against all of the walk's
+groups walked again to find none. The group's frames are not. Cutting the fix-up short in the walk's kernel gave 1.05 ms
+to the frames' search, 2.07 / 1.78 with it, and 2.70 to 3.30 / 2.28 without its stores. But finding the frames together
+did not lower it, so those cuts do not say where its time goes. Nsight Compute could not count on either GB10 ("a driver
+resource was unavailable").
+
+The rows' three passes, WALK + SUM + Part 2b, ms, 200 MB, against 2bc26f28b9 (SUM's walk), alternated, 3 rounds:
+
+| | | WALK | SUM | Part 2b | sum |
+|---|---|---|---|---|---|
+| GB10 (load 1 to 2), ordinary | before | 9.89 to 10.54 | 9.50 to 9.65 | 11.59 to 11.61 | 31.06 to 31.63 |
+| | one walk | 10.79 to 11.06 | 1.65 to 1.67 | 18.94 to 19.34 | 31.41 to 31.78 |
+| short strings | before | 6.24 to 6.37 | 7.36 to 7.38 | 8.19 to 8.25 | 21.82 to 21.98 |
+| | one walk | 8.43 to 8.46 | 1.87 to 1.88 | 13.67 to 14.05 | 24.01 to 24.35 |
+| M3 Max (load 36 to 38), ordinary | before | 13.73 to 13.74 | 11.98 | 21.53 to 27.09 | 47.24 to 52.80 |
+| | one walk | 14.21 to 14.24 | 0.89 to 0.94 | 33.66 to 34.75 | 48.80 to 49.93 |
+| short strings | before | 7.79 to 7.83 | 7.52 to 7.55 | 16.18 to 18.05 | 31.50 to 33.40 |
+| | one walk | 8.46 to 8.47 | 0.98 to 1.03 | 20.60 to 22.22 | 30.06 to 31.72 |
+
+SUM's walk is gone (8 to 11 ms), but Part 2b gains 5 to 13 ms and WALK up to 2 ms for storing its rows. The sum is
+the same for ordinary JSON on both. Short strings are 2.2 ms slower on the GB10 and about 1.5 ms faster on the M3 Max
+(loaded).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
