@@ -8538,6 +8538,53 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
     }
     fn sorted_rows(&self, c: usize, v: i64) -> Option<&[u32]> { (c < self.0.k && self.0.held_source().is_none()).then(|| self.rows_of(c, v)) }
     fn value(&self, row: usize, column: usize) -> i64 { self.0.at(self.2.as_ref().map_or(row, |l| l[row] as usize)).at(column) }
+    /// A range of its rows, every one live: rows held flat read a column chunk at a time where they lie
+    /// (`Rows::read_range`), and a view of every row of its source handed to the source's own walk, its columns
+    /// mapped; else a row at a time, as `value` reads. A row read a value at a time paid the row's place and the
+    /// column's reader again each value (the kept writer's decode of a file's input, `RowsIn::columns_into`).
+    fn for_rows_in(&self, range: std::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        const K: usize = 256;
+        const W: usize = 16;
+        match &self.0.view {
+            _ if self.2.is_some() => {}
+            None if columns.len() <= W => {
+                let w = columns.len();
+                let (mut buf, mut row) = ([[0i64; K]; W], [0i64; W]);
+                let mut r = range.start;
+                while r < range.end {
+                    let k = (range.end - r).min(K);
+                    for (b, &c) in buf.iter_mut().zip(columns) {
+                        self.0.rows.read_range(c, r as u32, &mut b[..k]);
+                    }
+                    for i in 0..k {
+                        for (v, b) in row[..w].iter_mut().zip(&buf) {
+                            *v = b[i];
+                        }
+                        if !each(r + i, &row[..w]) {
+                            return;
+                        }
+                    }
+                    r += k;
+                }
+                return;
+            }
+            Some(v) if v.ids().is_none() => {
+                let cols: Vec<usize> = columns.iter().map(|&c| v.cols[c]).collect();
+                v.src.for_rows_in(range, &cols, each);
+                return;
+            }
+            _ => {}
+        }
+        let mut row = vec![0i64; columns.len()];
+        for r in range {
+            for (v, &c) in row.iter_mut().zip(columns) {
+                *v = self.value(r, c);
+            }
+            if !each(r, &row) {
+                return;
+            }
+        }
+    }
     fn value_counts(&self, wanted: &[(usize, i64)]) -> Option<Vector<i64>> {
         // The held index counts dead rows too: with dead rows, the live ones are counted here.
         if self.2.is_none() && let Some(src) = self.0.held_source() { return src.value_counts(wanted); }
