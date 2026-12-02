@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { z } from "zod/v4";
 import {
   ADAPTER_CAPABILITIES,
@@ -9,25 +9,29 @@ import {
   type AdapterEvent,
   type AdapterSample,
   type AdapterSession,
+  type CallEffect,
+  type EventHandover,
   type HeldSession,
   type RerailEventLoop,
   type RerailHost,
   type SessionNoteRules,
   type SteerStrategy,
+  UNKNOWN_EFFECT,
+  writtenFiles,
 } from "../engine/adapter-contract.js";
 import { RerailHostRuntime, type HostRuntimePort, type HostRuntimeSessionState } from "./host-runtime.js";
 import { autostartDaemon } from "./daemon-control.js";
-import { InactiveSessionError } from "./event-protocol.js";
+import { CallEffectSchema, InactiveSessionError } from "./event-protocol.js";
 import {
   changedFiles, fileDigest, LedgerDeliverySchema, owedFinding, owedForDisk, OwedEntrySchema, restoredFinding,
   type FileDigests, type OwedEntry, type OwedSteer,
 } from "./owed-ledger.js";
 import {
-  CodeRuleBridge, generatedEditPaths, ledgerPreimage, UNSEEN_START, type HeldCall, type Preimage, type RewoundEdit,
+  BOUNDARY_DISCOVERY_WAIT_MS, CodeRuleBridge, ledgerPreimage, UNSEEN_START, type HeldCall, type Preimage, type RewoundEdit,
   type SessionWalkResume, checkAtResult, type SourceObservationCache,
 } from "../engine/code-rule/code-rule-bridge.js";
+import type { SessionOwner, UnheldSteer } from "../engine/code-rule/attribution/checkout-reader.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
-import { claudeCodeReportedPreimage } from "../engine/code-rule/tool-result/reported-preimage.js";
 import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { GitIgnoreMatchers } from "../engine/native/git-ignore-matchers.js";
 import {
@@ -42,7 +46,7 @@ import { SqliteAuditControlStore, type PolicyOwnerClaim } from "../engine/audit/
 import { DEFAULT_AUDIT_SETTINGS } from "../engine/audit/audit-control-schema.js";
 import { CheckoutCatalogs, configurationSignatureOf, startingCheckout } from "../engine/code-rule/code-rule-dsl-catalog.js";
 import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
-import { checkoutRealpath } from "../engine/catalog/checkout-control.js";
+import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
 import { CheckoutCodeRuleRouter } from "../engine/code-rule/checkout-code-rule-router.js";
 import { defaultRerailDatabasePath, failWhileWriteLocked } from "../engine/storage/database.js";
 import { makeLedgerFolder, openLedgerFile, readLedgerFile, readLedgerLines, writeLedgerFile } from "../engine/storage/ledger-paths.js";
@@ -51,8 +55,7 @@ import { openRecordWriter, type RecordWriter } from "../engine/storage/record-wr
 import { callNamesSecretPath, WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
 import { mergeAssistEnabled, recordCheckout } from "../engine/catalog/repository-registry.js";
-import { placeCheckout, placeWorktrees } from "../engine/catalog/checkouts/checkout-placement.js";
-import type { WorktreeRegistry } from "../engine/catalog/repository-identity.js";
+import { placeCheckout, placeReached } from "../engine/catalog/checkouts/checkout-placement.js";
 import { GitReads } from "../engine/git.js";
 import type { CheckoutContext } from "../engine/catalog/repository-model.js";
 import type { PendingNote } from "./merge-assist/notes.js";
@@ -191,7 +194,7 @@ const REOPENED_RULES_WAIT_MS = 20_000;
  * result, go on at once, as every boundary does while a session's first index runs.
  */
 function needsRules(event: AdapterEvent, pending: readonly PendingCodeRuleCall[]): boolean {
-  if (event.kind === "call") return checkAtResult(event.toolName, generatedEditPaths(event.toolName, event.input)) !== undefined;
+  if (event.kind === "call") return checkAtResult(event.effect ?? UNKNOWN_EFFECT) !== undefined;
   if (event.kind === "result") return pending.some(call => call.id === event.toolCallId && call.checked);
   return event.kind === "turn-end";
 }
@@ -332,7 +335,7 @@ function ledgerEntryOf(value: unknown): LedgerEntry | undefined {
 /** A session's ledger as it was read back, and where its next line goes. */
 export interface ReadLedger {
   readonly entries: readonly LedgerEntry[];
-  /** How many lines held a value, entries or not. */
+  /** How many lines held a value, entries or not, or were whole lines that hold no JSON. */
   readonly lines: number;
   readonly appendState: JsonlAppendState;
 }
@@ -345,12 +348,12 @@ export interface ReadLedger {
 export async function readSessionLedger(path: string, keep: { readonly sampleText: boolean }): Promise<ReadLedger> {
   const kept = new KeptLedger(keep.sampleText);
   let lines = 0;
-  const appendState = await readLines(path, value => {
+  const { appendState, unread } = await readLines(path, value => {
     lines += 1;
     const entry = ledgerEntryOf(value);
     if (entry !== undefined) kept.add(entry);
   });
-  return { entries: kept.entries, lines, appendState };
+  return { entries: kept.entries, lines: lines + unread, appendState };
 }
 
 /**
@@ -462,14 +465,13 @@ const MERGE_ASSIST_WAIT_MS = 1_000;
 /** A code-rule call waiting for its result. */
 interface PendingCodeRuleCall {
   id: string;
-  toolName: string;
   /**
    * Whether its result is checked (`checkAtResult`), and so needs a reopened session's rules (`needsRules`): such a
    * result waits for them when its call was held in the ledger across a restart, and is counted among the boundaries
    * they were not yet running at once a tool call waited them out; any other result does neither.
    */
   checked: boolean;
-  /** The subagent that made it (Claude Code's `agent_id`), absent for the session's own agent. */
+  /** The subagent that made it, where its coding agent sends a subagent's calls under the session; absent for the session's own agent. */
   agentId?: string | undefined;
   /** Still waiting after a yield of the session's agent, which a subagent's call may outlive. */
   outlivedYield?: boolean;
@@ -477,12 +479,12 @@ interface PendingCodeRuleCall {
 
 /**
  * Takes from `pending` the calls whose result will not come, which `#settleUnresolvedCalls` finishes. When the agent
- * yields: its own calls, and a subagent's already pending at its previous yield. Claude Code runs a subagent in the
- * background and sends its hooks under the parent's session, so a subagent's call in flight at the parent's stop gets
- * its result later and is checked then; one still waiting at the next stop was refused, or its result lost. At the
- * session's end (`sessionEnds`), every call: no result comes after it, for any agent, and a session can end with no
- * stop (Claude Code interrupted at a permission prompt), which left the agent's own call to be begun again at a reopen.
- * Each call kept is marked as having outlived this yield.
+ * yields: its own calls, and a subagent's already pending at its previous yield. A coding agent that sends a
+ * subagent's calls under its parent's session (`ProvenanceCapabilities.agents`: `per-call`) runs it in the background,
+ * so a subagent's call in flight at the parent's stop gets its result later and is checked then; one still waiting at
+ * the next stop was refused, or its result lost. At the session's end (`sessionEnds`), every call: no result comes
+ * after it, for any agent, and a session can end with no stop (an agent interrupted at a permission prompt), which left
+ * the agent's own call to be begun again at a reopen. Each call kept is marked as having outlived this yield.
  */
 function takeUnanswered(pending: PendingCodeRuleCall[], sessionEnds: boolean): PendingCodeRuleCall[] {
   const due = sessionEnds ? [...pending] : pending.filter(call => call.agentId === undefined || call.outlivedYield === true);
@@ -492,14 +494,45 @@ function takeUnanswered(pending: PendingCodeRuleCall[], sessionEnds: boolean): P
   return due;
 }
 
-/** Code-rule calls recorded without a matching result, in ledger order. */
-function unresolvedCodeRuleCalls(ledger: readonly LedgerEntry[]): Extract<LedgerEntry, { type: "policy-call" }>[] {
+/**
+ * The agent an event's answer reaches, whose deliveries alone ride it: a call's own, a result's call's (read before the
+ * result takes the call from `pending`), a stopping subagent; the session's own (undefined) for every other event.
+ */
+function answeringAgent(pending: readonly PendingCodeRuleCall[], event: AdapterEvent): string | undefined {
+  if (event.kind === "call" || event.kind === "agent-stop") return event.agentId;
+  if (event.kind === "result") return pending.find(call => call.id === event.toolCallId)?.agentId;
+  return undefined;
+}
+
+/**
+ * Code-rule calls recorded without a matching result, in ledger order, each with its preimages keyed as the code-rule
+ * bridge names files (`withCheckoutPreimages`).
+ */
+function unresolvedCodeRuleCalls(ledger: readonly LedgerEntry[], checkout: StartingCheckout): Extract<LedgerEntry, { type: "policy-call" }>[] {
   const pending = new Map<string, Extract<LedgerEntry, { type: "policy-call" }>>();
   for (const entry of ledger) {
     if (entry.type === "policy-call") pending.set(entry.toolCallId, entry);
     else if (entry.type === "policy-result") pending.delete(entry.toolCallId);
   }
-  return [...pending.values()];
+  const folder = folderBelowCheckout(checkout);
+  return [...pending.values()].map(call => withCheckoutPreimages(call, folder));
+}
+
+/** The session's folder below the top of its checkout (`/`-separated); empty at the top, or outside it. */
+function folderBelowCheckout(checkout: StartingCheckout): string {
+  const inside = relative(checkout.root, checkout.cwd);
+  return inside.startsWith("..") || isAbsolute(inside) ? "" : inside.split(sep).join("/");
+}
+
+/**
+ * `call` with its preimages keyed relative to the top of the session's checkout, as the code-rule bridge names files
+ * since sessions inside a checkout read it through its one reader (`preimagesFrom: "checkout"`). A ledger written before
+ * keys them relative to the session's folder, `folder` below that top.
+ */
+function withCheckoutPreimages(call: Extract<LedgerEntry, { type: "policy-call" }>, folder: string): Extract<LedgerEntry, { type: "policy-call" }> {
+  if (call.preimagesFrom === "checkout" || call.preimages === undefined || folder === "") return call;
+  const preimages = Object.entries(call.preimages).map(([path, preimage]) => [posix.normalize(posix.join(folder, path)), preimage] as const);
+  return { ...call, preimages: Object.fromEntries(preimages), preimagesFrom: "checkout" };
 }
 
 /**
@@ -539,19 +572,28 @@ function restoredOwed(ledger: readonly LedgerEntry[]): OwedState {
 /**
  * How many of the steers and held findings the session's ledger gave back it can still give its agent while it stays
  * open. Its findings join its evaluator's, so none once the evaluator could not open: they stay in its ledger for its
- * next open, whose evaluator may.
+ * next open, whose evaluator may. A subagent's steers are not counted: one that stopped may never call again, and they
+ * wait in the ledger for it.
  */
 function owedNow(state: RuntimeSessionState): number {
-  return state.owed.steers.length + (state.codeRuleOffReason === undefined ? state.owed.findings.length : 0);
+  return state.owed.steers.filter(steer => steer.delivery.agentId === undefined).length
+    + (state.codeRuleOffReason === undefined ? state.owed.findings.length : 0);
 }
 
 /**
- * The steers of `steers` the session owes its agent itself: not a Merge Assist note (`mergeAssistNote`), which records
- * itself as given once a delivery takes it and which Merge Assist hands the session's next open again until one does.
+ * The steers of `steers` the session owes its agent itself: not a note (`PendingSteer.note`). A Merge Assist note
+ * records itself as given once a delivery takes it, and Merge Assist hands the session's next open again until one does;
+ * a changed-file note is said once, and the dashboard holds the change.
  */
 function ownSteers(steers: readonly PendingSteer[]): PendingSteer[] {
-  return steers.filter(steer => steer.mergeAssistNote !== true);
+  return steers.filter(steer => steer.note === undefined);
 }
+
+/**
+ * The events whose answer a changed-file note may ride: none of them starts a turn (docs/attribution-registry.md,
+ * "Deliveries"), as a turn's end or a subagent's stop would, and the host shows it with the agent's own call or prompt.
+ */
+const NOTE_POINTS: Partial<Record<AdapterEvent["kind"], true>> = { call: true, result: true, "user-prompt": true };
 
 /** Whether `item` is the steer of an edit Rerail rolled back: the agent's only word that its edit is gone. */
 function rollsBack(item: PendingSteer | MissedFinding): boolean {
@@ -608,10 +650,15 @@ const LedgerEntrySchema = z.union([
       readError: z.string().optional(),
       withheld: z.object({ sha256: z.string(), bytes: z.number().int().nonnegative() }).optional(),
     })).optional(),
+    // The folder the preimages' paths are relative to: the top of the session's checkout. Absent in a ledger written
+    // before, where they are relative to the session's folder (`withCheckoutPreimages`).
+    preimagesFrom: z.literal("checkout").optional(),
     // Absent for the session's own agent, and in a ledger written before calls recorded their subagent.
     agentId: z.string().optional(),
     // The folder the call ran in, where its host said; absent too in a ledger written before calls recorded it.
     cwd: z.string().optional(),
+    // What the call did; absent in a ledger written before calls recorded it (`restoredEffect`).
+    effect: CallEffectSchema.optional(),
   }),
   z.object({ type: z.literal("policy-result"), toolCallId: z.string() }),
   z.object({ type: z.literal("secret-call"), toolCallId: z.string() }),
@@ -627,7 +674,10 @@ type LedgerEntry =
   | { type: "delivery"; delivery: AdapterDelivery }
   | { type: "rule-mutation"; mutation: RuleMutation }
   | { type: "rule-match"; ruleId: string; turn: number }
-  | { type: "policy-call"; toolCallId: string; toolName: string; paths: string[]; preimages?: Readonly<Record<string, Preimage>>; agentId?: string; cwd?: string }
+  | {
+    type: "policy-call"; toolCallId: string; toolName: string; paths: string[]; preimages?: Readonly<Record<string, Preimage>>;
+    preimagesFrom?: "checkout"; agentId?: string; cwd?: string; effect?: CallEffect;
+  }
   | { type: "policy-result"; toolCallId: string }
   | { type: "secret-call"; toolCallId: string }
   | { type: "secret-result"; toolCallId: string; eventId: string }
@@ -639,10 +689,10 @@ export function compactValidated<T>(value: unknown): T {
 }
 
 /**
- * A ledger entry as it is written to disk: a sample's text and a delivery's content are scrubbed of secrets
- * (`scrubSecrets`), and a code-rule call's preimages take their ledger form (`ledgerPreimage`). The session keeps the
- * original in memory, so matching and steers see it. Other entries are written as they are; `entry` itself when
- * nothing changed.
+ * A ledger entry as it is written to disk: a sample's text, a delivery's content and a code-rule call's command are
+ * scrubbed of secrets (`scrubSecrets`), and a code-rule call's preimages take their ledger form (`ledgerPreimage`). The
+ * session keeps the original in memory, so matching and steers see it. Other entries are written as they are; `entry`
+ * itself when nothing changed.
  */
 function ledgerEntryForDisk(entry: LedgerEntry): LedgerEntry {
   if (entry.type === "sample") {
@@ -653,12 +703,24 @@ function ledgerEntryForDisk(entry: LedgerEntry): LedgerEntry {
     const content = scrubSecrets(entry.delivery.content);
     return content === entry.delivery.content ? entry : { ...entry, delivery: { ...entry.delivery, content } };
   }
-  if (entry.type === "policy-call" && entry.preimages !== undefined) {
-    const { preimages } = entry;
-    const stored = Object.entries(preimages).map(([path, preimage]) => [path, ledgerPreimage(preimage)] as const);
-    return stored.every(([path, preimage]) => preimage === preimages[path]) ? entry : { ...entry, preimages: Object.fromEntries(stored) };
-  }
+  if (entry.type === "policy-call") return withLedgerPreimages(withScrubbedCommand(entry));
   return entry;
+}
+
+/** A code-rule call with its command scrubbed of secrets (`scrubSecrets`); `entry` itself when that changed nothing. */
+function withScrubbedCommand(entry: RestoredCall): RestoredCall {
+  const { effect } = entry;
+  if (effect?.kind !== "command") return entry;
+  const command = scrubSecrets(effect.command);
+  return command === effect.command ? entry : { ...entry, effect: { ...effect, command } };
+}
+
+/** A code-rule call with its preimages in their ledger form (`ledgerPreimage`); `entry` itself when that changed nothing. */
+function withLedgerPreimages(entry: RestoredCall): RestoredCall {
+  const { preimages } = entry;
+  if (preimages === undefined) return entry;
+  const stored = Object.entries(preimages).map(([path, preimage]) => [path, ledgerPreimage(preimage)] as const);
+  return stored.every(([path, preimage]) => preimage === preimages[path]) ? entry : { ...entry, preimages: Object.fromEntries(stored) };
 }
 
 /** A ledger entry as it is written to disk: `ledgerEntryForDisk`, or what a closed session owes in `owedForDisk`'s form. */
@@ -737,7 +799,7 @@ class JsonlWatermarkStore implements WatermarkStore {
   static async open(path: string): Promise<JsonlWatermarkStore> {
     // Each line holds every assignment as of its revision, so only the last one that parses is kept.
     const read: { latest?: { revision: number; assignments: WatermarkAssignment[] } } = {};
-    const appendState = await readLines(path, value => {
+    const { appendState } = await readLines(path, value => {
       const parsed = WatermarkSnapshotSchema.safeParse(value);
       if (parsed.success) read.latest = compactValidated<{ revision: number; assignments: WatermarkAssignment[] }>(parsed.data);
     });
@@ -788,8 +850,12 @@ interface PendingSteer {
   scope: string[];
   /** Called once the steer leaves the queue, with whether a delivery took it (a Merge Assist note records itself then). */
   settled?: (delivered: boolean) => void;
-  /** A Merge Assist note: the conflict store keeps it until a delivery takes it, so closing the session loses nothing. */
-  mergeAssistNote?: true;
+  /**
+   * A note, naming no rule. `merge-assist`: the conflict store keeps it until a delivery takes it, so closing the session
+   * loses nothing. `changed-file`: a file the agent wrote was changed by no agent's call (`#queueChangedFileNote`); it
+   * rides only an answer of `NOTE_POINTS`, never a background send.
+   */
+  note?: "merge-assist" | "changed-file";
   /** Its delivery is in the ledger already: an answer no client heard took it (`returnUndelivered`). */
   recorded?: true;
 }
@@ -801,6 +867,8 @@ interface PendingSteer {
  */
 interface ResultWindow {
   readonly toolCallId: string;
+  /** The subagent that made the call; absent for the session's own agent. Only that agent's steer rides the result. */
+  readonly agentId?: string | undefined;
   readonly steers: Promise<void>[];
 }
 
@@ -851,6 +919,14 @@ interface OwedState {
 /** A tool call the ledger held open as the session opened: its call was recorded, its result not yet. */
 type RestoredCall = Extract<LedgerEntry, { type: "policy-call" }>;
 
+/**
+ * What a call the ledger holds does: the effect it recorded, or, in a ledger written before calls recorded one (still
+ * on disk), an edit of the files it named, else a call that may write anything.
+ */
+function restoredEffect(call: RestoredCall): CallEffect {
+  return call.effect ?? (call.paths.length > 0 ? { kind: "edit", files: call.paths } : UNKNOWN_EFFECT);
+}
+
 /** The checkout a session started in (physical root), the session folder relative to it, and that folder resolved once. */
 interface StartingCheckout {
   root: string;
@@ -870,6 +946,8 @@ interface RuntimeSessionState {
   selections: Map<string, Selection>;
   projections: Map<string, SemanticProjection>;
   ledgerPath: string;
+  /** Gives the session a steer for its agents while no reader holds it (`CheckoutReaders.own`), while it is open here. */
+  steerOwner?: SessionOwner;
   ledgerAppendState: JsonlAppendState;
   sampleSequence: number;
   registry?: ConversationRuleRegistry;
@@ -917,6 +995,11 @@ interface RuntimeSessionState {
   mergeAssistNotesInFlight: Set<string>;
   /** The session's tool calls that edit files, until their results: each result finds the checkout's conflicts again. */
   mergeAssistEdits: Set<string>;
+  /**
+   * Whether one of the session's calls, its ledger's too, was an edit: its hooks show its edit tool, so a coding agent
+   * whose older versions do not (`ProvenanceCapabilities.editsHooked`: `detect`) needs no turn window (`#noteTurnWindow`).
+   */
+  editToolHooked: boolean;
   repositoryAudit: Promise<void> | undefined;
   /** Set while `repositoryAudit` runs: the idle close lets it finish (`#owesScan`). */
   repositoryAuditRunning?: true;
@@ -977,6 +1060,8 @@ export interface SessionSuspension {
   readonly walk: SessionWalkResume | undefined;
   /** The database that records the session, whose record `endSuspendedSessions` ends if it never opens again. */
   readonly databasePath: string;
+  /** The session's ledger, where a steer found for its agents while it is suspended waits for its next event. */
+  readonly ledgerPath: string;
   /**
    * When the idle close let the session go. A record no runtime opens again ends at this time when its daemon stops
    * (`endSuspendedSessions`), not at the stop, which can come days after the session went quiet.
@@ -988,6 +1073,11 @@ export interface SessionSuspension {
    * or Rerail records no checkout for it.
    */
   readonly startGate: CheckoutContext | undefined;
+  /**
+   * Who keeps in the session's ledger the steers audits of other sessions' evaluators find for its agents while it is
+   * suspended (`CheckoutReaders.own`). The engine service disowns it when it ends the session without opening it again.
+   */
+  readonly steerOwner: SessionOwner;
 }
 
 /**
@@ -1028,6 +1118,78 @@ function recordsCoverage(state: RuntimeSessionState | undefined): state is Runti
 /** The bridge option that resumes the session's walks where `suspension` left them; none for a fresh open. */
 function walkResumeOption(suspension: SessionSuspension | undefined): { resume?: SessionWalkResume } {
   return suspension?.walk === undefined ? {} : { resume: suspension.walk };
+}
+
+/** The SQLite database at `path` and the journal files beside it, which change with every write. */
+function databaseFiles(path: string): string[] {
+  return [path, `${path}-wal`, `${path}-shm`, `${path}-journal`];
+}
+
+/** `files` (absolute) as the session `descriptor` names them, relative to its folder. */
+async function sessionScope(descriptor: AdapterSession, files: readonly string[]): Promise<string[]> {
+  const folder = physicalPath(descriptor.cwd);
+  return files.map(file => relative(folder, file).split(sep).join("/"));
+}
+
+/** The deliveries of `steer` to each of its agents of the session `descriptor`. */
+function unheldDeliveries(descriptor: AdapterSession, steer: UnheldSteer): AdapterDelivery[] {
+  return steer.agents.map(agentId => ({
+    sessionId: descriptor.sessionId, ...(agentId === undefined ? {} : { agentId }), requested: "steer",
+    mechanism: ADAPTER_CAPABILITIES[descriptor.host].delivery.steer, content: steer.content,
+    ruleIds: steer.metadata.ruleIds ?? [], rules: steer.metadata.rules ?? [], strategy: "message",
+  }));
+}
+
+/**
+ * The ledger writes of steers kept for suspended sessions (`oweInLedger`) still running, by ledger path: one waits for
+ * the one before it, so two do not both read the same `owed` entry and each drop the other's steer, and a session that
+ * opens again reads its ledger once they are done (`RerailRuntime.#restoredState`).
+ */
+const ledgerWrites = new Map<string, Promise<void>>();
+
+/**
+ * Keeps `steer` for the session `suspension` holds in its ledger's `owed` entry, beside what it owed already, which its
+ * next event takes back while the files still hold what they hold now (`#takeOwed`). Runs after the ledger's earlier
+ * writes (`ledgerWrites`). A failure is reported, never raised: the audit that found the steer is recorded either way.
+ */
+function oweInLedger(suspension: SessionSuspension, steer: UnheldSteer): Promise<void> {
+  const { ledgerPath } = suspension;
+  const written = (ledgerWrites.get(ledgerPath) ?? Promise.resolve()).then(async () => await writeOwed(suspension, steer));
+  ledgerWrites.set(ledgerPath, written);
+  void written.then(() => {
+    if (ledgerWrites.get(ledgerPath) === written) ledgerWrites.delete(ledgerPath);
+  });
+  return written;
+}
+
+/** `oweInLedger`'s write. */
+async function writeOwed(suspension: SessionSuspension, steer: UnheldSteer): Promise<void> {
+  const { descriptor, ledgerPath } = suspension;
+  try {
+    const scope = await sessionScope(descriptor, steer.files);
+    const digests: FileDigests = Object.fromEntries(await Promise.all(steer.files.map(async (file, index) => [scope[index]!, await fileDigest(file)] as const)));
+    const { entries, appendState } = await readSessionLedger(ledgerPath, { sampleText: false });
+    const owed = entries.findLast((entry): entry is OwedEntry => entry.type === "owed");
+    const kept = owed?.steers ?? [];
+    const added = unheldDeliveries(descriptor, steer)
+      .map((delivery): OwedSteer => ({ delivery, scope, digests }))
+      .filter(added => !kept.some(other => JSON.stringify([other.delivery, other.scope]) === JSON.stringify([added.delivery, added.scope])));
+    if (added.length === 0) return;
+    await appendJsonLine(ledgerPath, owedForDisk({ type: "owed", steers: [...kept, ...added], findings: owed?.findings ?? [] }), appendState);
+  } catch (error) {
+    process.stderr.write(`rerail: could not keep a steer for session ${descriptor.sessionId}: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
+/** The steers a session opening holds for itself (`RerailRuntime.#holdSteers`) until its state can take them. */
+interface HeldSteers {
+  /** Gives the session's steers to `owner` from now on, and returns those held until now. */
+  handTo(owner: SessionOwner): UnheldSteer[];
+  /**
+   * Gives the session back to the owner it had before it opened, with the steers held meanwhile: its open failed. Its
+   * suspension, which the open had not taken yet, keeps them in its ledger again.
+   */
+  giveBack(): void;
 }
 
 /**
@@ -1126,28 +1288,60 @@ interface SessionStart {
   readonly steerStrategy: SteerStrategy;
 }
 
+/** The JSON value `line` holds, or undefined when it is no JSON. */
+function lineValue(line: string): { value: unknown } | undefined {
+  try {
+    return { value: JSON.parse(line) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What `daemon.log` says of the whole lines of the record file at `path` that are no JSON: how many, and the first
+ * one's number. Never their text, which may hold a secret the scrubber does not know.
+ */
+function unreadLinesNote(path: string, { count, first }: { count: number; first: number }): string {
+  const lines = count === 1 ? `line ${first} of ${path} is` : `${count} lines of ${path} are, the first line ${first},`;
+  return `rerail: ${lines} no JSON: Rerail read the file's other lines and left the file as it is\n`;
+}
+
 /**
  * Hands `take` the value of each line of a JSON-lines record file, read a line at a time (`readLedgerLines`), and says
- * where its next line goes. A line that is no JSON fails the read, except the last when no newline ends it: a write cut
- * short, which the next append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline first
- * (`prefix`).
+ * where its next line goes and how many whole lines it passed over (`unread`). A whole line that is no JSON (a write cut
+ * short that the next entry ended, or a hand edit) is passed over, so the session still opens with every other entry,
+ * and `daemon.log` names the file and the first such line once for each read (`unreadLinesNote`). The entry that line
+ * held is lost: when it was the newest `owed` entry or watermark snapshot, the one before it stands, so a steer the lost
+ * entry no longer listed can go out again, and the watermarks open at the revision before it, whose number the next
+ * change takes again. The last line, when no newline ends it and it is no JSON, is a write cut short, which the next
+ * append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline first (`prefix`).
  */
-async function readLines(path: string, take: (value: unknown) => void): Promise<JsonlAppendState> {
+async function readLines(path: string, take: (value: unknown) => void): Promise<{ appendState: JsonlAppendState; unread: number }> {
+  const unread = { count: 0, first: 0 };
+  let number = 0;
   const last = await readLedgerLines(path, dirname(path), line => {
-    if (line !== "") take(JSON.parse(line));
+    number += 1;
+    if (line === "") return;
+    const read = lineValue(line);
+    if (read !== undefined) {
+      take(read.value);
+      return;
+    }
+    unread.count += 1;
+    if (unread.count === 1) unread.first = number;
   });
+  if (unread.count > 0) process.stderr.write(unreadLinesNote(path, unread));
   const appendState: JsonlAppendState = { prefix: "", truncateTo: null };
-  if (last === undefined || last.text === "") return appendState;
-  let value: unknown;
-  try {
-    value = JSON.parse(last.text);
-  } catch {
+  const result = { appendState, unread: unread.count };
+  if (last === undefined || last.text === "") return result;
+  const read = lineValue(last.text);
+  if (read === undefined) {
     appendState.truncateTo = last.start;
-    return appendState;
+    return result;
   }
   appendState.prefix = "\n";
-  take(value);
-  return appendState;
+  take(read.value);
+  return result;
 }
 
 /**
@@ -1348,11 +1542,11 @@ function publicProjection(projection: SemanticProjection): unknown {
   };
 }
 
-/** A Merge Assist note as the steer that carries it to `session`: a message naming no rule, with its conflict's line for the person. */
-function mergeAssistDelivery({ sessionId, host }: AdapterSession, note: PendingNote): AdapterDelivery {
+/** A note as the steer that carries it to `session`'s agent `agentId` (its own when undefined): a message naming no rule. */
+function noteDelivery({ sessionId, host }: AdapterSession, content: string, agentId?: string): AdapterDelivery {
   return {
-    sessionId, requested: "steer", mechanism: ADAPTER_CAPABILITIES[host].delivery.steer, content: note.content, ruleIds: [], rules: [], strategy: "message",
-    ...(note.conflict === undefined ? {} : { conflict: note.conflict }),
+    sessionId, ...(agentId === undefined ? {} : { agentId }), requested: "steer", mechanism: ADAPTER_CAPABILITIES[host].delivery.steer, content,
+    ruleIds: [], rules: [], strategy: "message",
   };
 }
 
@@ -1435,8 +1629,11 @@ export interface RerailRuntimeOptions {
   mergeAssistWaitMs?: number;
 }
 
-/** How an event's answer is waited for (`RerailRuntime.ingest`). */
-export interface IngestOptions {
+/**
+ * How an event's answer is waited for (`RerailRuntime.ingest`). The runtime writes no request, so it never calls
+ * `written`.
+ */
+export interface IngestOptions extends EventHandover {
   /**
    * Aborts once whoever waits for the answer stops waiting: the engine service's hook request closed before its answer
    * was written (the hook gave up at its 30 s, or its process ended). Such an event stops waiting for edit checks and
@@ -1469,11 +1666,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #evaluatorOpens = new Set<Promise<CodeRuleBridge | undefined>>();
   /** Every checkout this runtime's sessions touch, with its eligibility and compiled rules. */
   readonly #catalogs: CheckoutCatalogs;
-  /** Every session's owner look-ups, which find a watched worktree's place on disk in the daemon's places. */
+  /** Every session's owner look-ups, which find a registered checkout's place on disk in the daemon's places. */
   readonly #owners: CheckoutOwners;
   /**
-   * The Git reads that place a session's checkout, then the other worktrees Git lists for it (`placeCheckout`,
-   * `placeWorktrees`): a disposed runtime ends them, and returns once each Git they started has exited, so none is left
+   * The Git reads that place a session's checkout, and each checkout its calls reach (`placeCheckout`, `placeReached`):
+   * a disposed runtime ends them, and returns once each Git they started has exited, so none is left
    * running in a checkout (Windows refuses to remove a folder a process holds). A read another runtime started and
    * shares with them goes on, and is not waited for (`sharedRead`).
    */
@@ -1662,7 +1859,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     try {
       return await this.#ingest(event, options);
     } catch (error) {
-      if (event.kind === "session-end" && !this.#sessions.has(event.sessionId)) await this.#dropLedgerOwed(event.sessionId);
+      if (event.kind === "session-end" && !this.#sessions.has(event.sessionId)) {
+        // An ended session is owed nothing from now on.
+        this.#worktreeWalks.readers.disown(event.sessionId);
+        await this.#dropLedgerOwed(event.sessionId);
+      }
       throw error;
     }
   }
@@ -1679,6 +1880,36 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     }
   }
 
+  /**
+   * Gives `state`'s session, held open here while no reader holds it (its evaluator still opening), a steer an audit of
+   * another session's evaluator found for its agents (`SessionOwner`): queued now, at the session's revision, on its
+   * lane, for its next answer.
+   */
+  async #oweOpen(state: RuntimeSessionState, steer: UnheldSteer): Promise<void> {
+    await this.#ingestLanes.run(state.descriptor.sessionId, async () => await this.#placeUnheld(state, steer));
+  }
+
+  /** `#oweOpen`'s step in the session's lane. */
+  async #placeUnheld(state: RuntimeSessionState, steer: UnheldSteer): Promise<void> {
+    if (state.closed || this.#sessions.get(state.descriptor.sessionId) !== state) return;
+    const scope = await sessionScope(state.descriptor, steer.files);
+    const metadata = { ...steer.metadata, revision: state.codeRuleRevision, scope };
+    for (const delivery of unheldDeliveries(state.descriptor, steer))
+      await this.#placeSteer(state, { delivery, revision: state.codeRuleRevision, scope }, steer.content, metadata, () => state.closed);
+  }
+
+  /**
+   * Places a steer held for `state`'s session while it opened (`#holdSteers`), from its open, in its lane. A failure is
+   * reported, never raised: the session is open by then.
+   */
+  async #placeHeld(state: RuntimeSessionState, steer: UnheldSteer): Promise<void> {
+    try {
+      await this.#placeUnheld(state, steer);
+    } catch (error) {
+      process.stderr.write(`rerail: could not keep a steer for session ${state.descriptor.sessionId}: ${error instanceof Error ? error.message : String(error)}\n`);
+    }
+  }
+
   /** Branch navigation restores repeat/turn state without retiring the live stream or code-rule owner. */
   restoreNativeTurn(sessionId: string, turn: number): void {
     this.#session(sessionId).turn = turn;
@@ -1691,6 +1922,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const { active, descriptor } = this.#resolveEventSession(event);
     if (active === undefined) await this.#asOf(descriptor.sessionId, observedAt, () => this.#router(descriptor.host).start(descriptor));
     const state = this.#session(event.sessionId);
+    const agentId = answeringAgent(state.pendingCodeRuleCalls, event);
     // A hook host's stop hook is the end of the agent's run; OMP and Pi end a turn at every model call, and yield later.
     const yields = event.kind === "turn-end" && ADAPTER_CAPABILITIES[descriptor.host].toolSurface !== "native";
     // The event's records, a boundary it met before the code rules opened included, and the run of its tool call, at the
@@ -1702,7 +1934,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       state.observedAt = undefined;
     }
     if (event.kind === "session-end") return [];
-    return this.#boundaryDeliveries(state, event.eventId, yields, signal);
+    const deliveries = await this.#boundaryDeliveries(state, event.eventId, yields, signal, agentId, NOTE_POINTS[event.kind] === true);
+    // Once this answer is out, a reader looks again where a changed-file note waits for its file to be quiet: the note
+    // rides a later answer, as a person still editing the file changes it meanwhile.
+    if (state.codeRuleReady && (event.kind === "result" || event.kind === "user-prompt")) state.codeRuleBridge?.lookAgainForQuietFiles();
+    return deliveries;
   }
 
   /** The work of `event` in its open session, before what its answer delivers. */
@@ -1758,11 +1994,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   async #ingestEventWork(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: AdapterEvent, yields: boolean, signal: AbortSignal | undefined): Promise<void> {
     if (event.kind === "call") await this.#recordCall(state, bridge, event, signal);
+    if (event.kind === "agent-start" && state.codeRuleReady) await state.codeRuleBridge?.agentStarted(event.agentId, event.cwd);
+    if (event.kind === "background-ended" && state.codeRuleReady) await state.codeRuleBridge?.backgroundEnded(event.toolCallId);
     if (event.kind === "session-end") await this.#settleUnresolvedCalls(state, true);
     await this.#router(state.descriptor.host).ingest(event);
     noteCallsAwaitingResult(state.callsAwaitingResult, event);
     if (event.kind === "result") await this.#ingestResult(state, bridge, event);
     if (event.kind === "turn-end") await this.#ingestTurnEnd(state, bridge, yields, signal);
+    if (event.kind === "agent-stop") await this.#ingestAgentStop(state, signal);
   }
 
   /**
@@ -1790,21 +2029,50 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * What a boundary answers: what the session holds for its agent (`#heldForAgent`), and the deliveries held for the
-   * event itself. An event no one waits for any more (`signal` aborted) takes nothing the session holds: no one reads its
-   * answer, so its notes and steers wait for the session's next event, unmarked and unrecorded.
+   * A subagent's stop, a boundary of that agent alone: it waits for the walks as a turn end does, within the same limit,
+   * so what the subagent's shell wrote is found, then for the session's edit checks while its answer is waited for. It
+   * ends no call and no turn: the session's own agent and its other subagents go on.
    */
-  async #boundaryDeliveries(state: RuntimeSessionState, eventId: string, yields: boolean, signal: AbortSignal | undefined): Promise<AdapterDelivery[]> {
-    const deliveries = signal?.aborted === true ? [] : await this.#heldForAgent(state, yields);
+  async #ingestAgentStop(state: RuntimeSessionState, signal: AbortSignal | undefined): Promise<void> {
+    const bridge = state.codeRuleReady ? state.codeRuleBridge : undefined;
+    if (bridge === undefined) return;
+    await this.#waitingForEditChecks(state, true, async () => {
+      await this.#walksWithin(bridge);
+      await this.#settleWhileAnswerWaited(state, bridge, signal);
+    });
+  }
+
+  /** The bridge's walks (`awaitWalks`), waited for as long as a turn end waits for its walk; past that they carry on. */
+  async #walksWithin(bridge: CodeRuleBridge): Promise<void> {
+    const walks = bridge.awaitWalks();
+    const ms = this.#discoveryWaitMs ?? BOUNDARY_DISCOVERY_WAIT_MS;
+    // `discoveryWaitMs: Infinity` waits for them however long they take, which no timer does.
+    if (Number.isFinite(ms)) await settledWithin(walks, ms);
+    else await walks.catch(() => undefined);
+  }
+
+  /**
+   * What a boundary answers: what the session holds for the agent it answers (`answeringAgent`; `#heldForAgent`), and the
+   * deliveries held for the event itself. An event no one waits for any more (`signal` aborted) takes nothing the
+   * session holds: no one reads its answer, so its notes and steers wait for the session's next event, unmarked and
+   * unrecorded. `notes`: the answer starts no turn, so a changed-file note may ride it.
+   */
+  async #boundaryDeliveries(
+    state: RuntimeSessionState, eventId: string, yields: boolean, signal: AbortSignal | undefined, agentId: string | undefined, notes: boolean,
+  ): Promise<AdapterDelivery[]> {
+    const deliveries = signal?.aborted === true ? [] : await this.#heldForAgent(state, yields, agentId, notes);
     deliveries.push(...(state.eventDeliveries.get(eventId) ?? []));
     state.eventDeliveries.delete(eventId);
     return deliveries;
   }
 
-  /** The Merge Assist notes and steers pending for the session, and the missed digest where the agent `yields`. */
-  async #heldForAgent(state: RuntimeSessionState, yields: boolean): Promise<AdapterDelivery[]> {
+  /**
+   * The Merge Assist notes and steers pending for `agentId`'s agent, its changed-file notes with `notes`, and the missed
+   * digest where the agent `yields`.
+   */
+  async #heldForAgent(state: RuntimeSessionState, yields: boolean, agentId: string | undefined, notes: boolean): Promise<AdapterDelivery[]> {
     this.#offerMergeAssistNotes(state);
-    const deliveries = await this.#collectPendingSteers(state);
+    const deliveries = await this.#collectPendingSteers(state, agentId, notes);
     if (yields) {
       const digest = await this.#takeMissedDigest(state);
       if (digest !== undefined) deliveries.push(digest);
@@ -1823,7 +2091,9 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       const [call] = state.pendingCodeRuleCalls.splice(index, 1);
       // While the result is ingested, a steer from the call's edit check rides it, and a `rewind` one may roll the edit
       // back (`#rewind`).
-      const window: ResultWindow | undefined = bridge === undefined ? undefined : { toolCallId: call!.id, steers: [] };
+      const window: ResultWindow | undefined = bridge === undefined
+        ? undefined
+        : { toolCallId: call!.id, steers: [], ...(call!.agentId === undefined ? {} : { agentId: call!.agentId }) };
       state.resultWindow = window;
       try {
         // From the finish on, which may check the edit before it returns, to the end of the wait.
@@ -1934,7 +2204,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Begins a tool call on the open evaluator. One answered while the evaluator opens is never begun, but what it writes
-   * is the session's own, so it opens only its window, which names the files its tool names (`CodeRuleBridge.unwatchedCall`).
+   * is the session's own, so it opens only its window, which names the files its effect writes (`CodeRuleBridge.unwatchedCall`).
    * One no one waited for as it began (`signal` aborted: its hook gave up, or left it while the daemon did not read) may
    * have run already, so what its files hold now is no "before": it captures none, and its edit is read against the text
    * it was made on where its own text edits make that certain, else whole (`UNSEEN_START`).
@@ -1943,59 +2213,71 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state: RuntimeSessionState,
     bridge: CodeRuleBridge | undefined,
     event: Extract<AdapterEvent, { kind: "call" }>,
+    effect: CallEffect,
     signal: AbortSignal | undefined,
   ): Promise<Readonly<Record<string, Preimage>> | undefined> {
     const unseen = signal?.aborted === true ? UNSEEN_START : undefined;
-    if (bridge !== undefined) return await bridge.begin(event.toolCallId, event.toolName, event.input, unseen, event.cwd);
-    await state.codeRuleBridge?.unwatchedCall(event.toolCallId, { toolName: event.toolName, input: event.input, cwd: event.cwd });
+    if (bridge !== undefined) return await bridge.begin(event.toolCallId, effect, event.input, unseen, event.cwd, event.agentId);
+    await state.codeRuleBridge?.unwatchedCall(event.toolCallId, { effect, input: event.input, cwd: event.cwd, agentId: event.agentId });
     return undefined;
   }
 
   /**
    * Begins a tool call and records it in the ledger and among the session's pending calls, with the subagent that made
    * it: a subagent's call outlives the main agent's stop, after a daemon restart too, which settled it at the first stop.
-   * An edit is marked for Merge Assist's detection at its result.
+   * An edit is marked for Merge Assist's detection at its result. A call from an adapter that gave no effect may write
+   * anything (`UNKNOWN_EFFECT`). The ledger keeps the files it writes as `paths` too, for a daemon that reads no effect.
    */
   async #recordCall(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, event: Extract<AdapterEvent, { kind: "call" }>, signal: AbortSignal | undefined): Promise<void> {
     const id = event.toolCallId;
     const agent = event.agentId === undefined ? {} : { agentId: event.agentId };
-    const preimages = await this.#beginCall(state, bridge, event, signal);
-    const paths = generatedEditPaths(event.toolName, event.input);
+    const effect = event.effect ?? UNKNOWN_EFFECT;
+    const preimages = await this.#beginCall(state, bridge, event, effect, signal);
+    const paths = [...writtenFiles(effect)];
     await this.#append(state, {
-      type: "policy-call", toolCallId: id, toolName: event.toolName, paths,
-      ...(preimages === undefined ? {} : { preimages }), ...agent, ...(event.cwd === undefined ? {} : { cwd: event.cwd }),
+      type: "policy-call", toolCallId: id, toolName: event.toolName, paths, effect,
+      // Keyed from the checkout's top, which a session opened at its top shares with ledgers written before it was.
+      ...(preimages === undefined ? {} : { preimages, ...(folderBelowCheckout(state.checkout) === "" ? {} : { preimagesFrom: "checkout" as const }) }),
+      ...agent, ...(event.cwd === undefined ? {} : { cwd: event.cwd }),
     });
-    const checked = checkAtResult(event.toolName, paths) !== undefined;
-    state.pendingCodeRuleCalls.push({ id, toolName: event.toolName, checked, ...agent });
+    const checked = checkAtResult(effect) !== undefined;
+    state.pendingCodeRuleCalls.push({ id, checked, ...agent });
     if (paths.length > 0) state.mergeAssistEdits.add(id);
   }
 
   /**
-   * A host whose own edit tool no hook shows (`observedFileWrite: "shell"`: Codex's `apply_patch`) writes outside every
-   * call's window, so its turn, from the prompt to the turn's end, is one: what is stamped then is the session's own.
-   * A call opens it too, as a turn has one only at its prompt, which a daemon restart in the middle of the turn loses;
-   * a window already open keeps its start. Two of its sessions' turns in one folder at once both take a change made
-   * then, as overlapping calls do. It runs in the folder the hook names (Codex's `cwd`), as the turn's calls do.
+   * A coding agent whose older versions run its own edit tool with no hook (`ProvenanceCapabilities.editsHooked`:
+   * `detect`) may write outside every call's window, so until the session's hooks show it, its turn, from the prompt to
+   * the turn's end, is one: what is stamped then is the session's own. A call opens it too, as a turn has one only at its
+   * prompt, which a daemon restart in the middle of the turn loses; a window already open keeps its start. Two of its
+   * sessions' turns in one folder at once both take a change made then, as overlapping calls do. It runs in the folder
+   * the session's adapter names, as the turn's calls do. The first call that is an edit proves this version's hooks show
+   * its edits, each in its own call's window: the turn's window ends there, keeping what it held, and no later turn
+   * opens one, so a change no call made is another writer's, as in every other coding agent.
    */
   async #noteTurnWindow(state: RuntimeSessionState, event: AdapterEvent): Promise<void> {
-    if (ADAPTER_CAPABILITIES[state.descriptor.host].observedFileWrite !== "shell") return;
-    if (event.kind === "user-prompt" || event.kind === "call") await state.codeRuleBridge?.unwatchedCall(TURN_WINDOW_ID, { cwd: event.session?.cwd });
-    else if (event.kind === "turn-end") await state.codeRuleBridge?.unwatchedResult(TURN_WINDOW_ID);
+    if (ADAPTER_CAPABILITIES[state.descriptor.host].provenance.editsHooked !== "detect" || state.editToolHooked) return;
+    if (event.kind === "call" && event.effect?.kind === "edit") {
+      state.editToolHooked = true;
+      await state.codeRuleBridge?.unwatchedResult(TURN_WINDOW_ID);
+    } else if (event.kind === "user-prompt" || event.kind === "call") {
+      await state.codeRuleBridge?.unwatchedCall(TURN_WINDOW_ID, { cwd: event.session?.cwd });
+    } else if (event.kind === "turn-end") {
+      await state.codeRuleBridge?.unwatchedResult(TURN_WINDOW_ID);
+    }
   }
 
   /**
-   * Finishes a tool call on the open evaluator, with what the tool's result says the file it wrote held: only Claude
-   * Code's Write and Edit results say it, so no other agent's result is read as theirs. One answered while the evaluator
-   * opened ends its window (`unwatchedResult`), and is checked once it is open when the ledger held it open
-   * (`#checkWhenOpen`).
+   * Finishes a tool call on the open evaluator, with what the tool's result says the files it wrote held, where its
+   * adapter read that from the result (`ProvenanceCapabilities.editReport`). One answered while the evaluator opened
+   * ends its window (`unwatchedResult`), and is checked once it is open when the ledger held it open (`#checkWhenOpen`).
    */
   async #finishCall(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, result: Extract<AdapterEvent, { kind: "result" }>): Promise<void> {
     if (bridge === undefined) {
       await this.#finishUnwatched(state, result.toolCallId, result.failed === true);
       return;
     }
-    const reported = state.descriptor.host === "claude-code" ? claudeCodeReportedPreimage(result.output) : undefined;
-    await bridge.finish(result.toolCallId, result.failed === true, { rewindable: true, reported });
+    await bridge.finish(result.toolCallId, result.failed === true, { rewindable: true, reported: result.reported });
   }
 
   async #finishUnwatched(state: RuntimeSessionState, toolCallId: string, failed: boolean): Promise<void> {
@@ -2023,7 +2305,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   async #checkRestoredCall(state: RuntimeSessionState, bridge: CodeRuleBridge, call: RestoredCall, failed: boolean): Promise<void> {
     try {
-      await bridge.begin(call.toolCallId, call.toolName, { paths: call.paths }, call.preimages ?? {}, call.cwd);
+      await bridge.begin(call.toolCallId, restoredEffect(call), undefined, call.preimages ?? {}, call.cwd, call.agentId);
       await bridge.finish(call.toolCallId, failed);
     } catch (error) {
       // A session closed meanwhile closed its evaluator too.
@@ -2108,12 +2390,17 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     });
   }
 
-  async #collectPendingSteers(state: RuntimeSessionState): Promise<AdapterDelivery[]> {
-    const deliveries = await this.#takeOwed(state);
+  /**
+   * The steers pending for `agentId`'s agent, the session's own when absent; every other agent's stay queued for that
+   * agent's own next call or stop, never handed to another. A changed-file note goes only with `notes` (`NOTE_POINTS`).
+   */
+  async #collectPendingSteers(state: RuntimeSessionState, agentId?: string, notes = false): Promise<AdapterDelivery[]> {
+    const deliveries = await this.#takeOwed(state, agentId);
     // An evaluator still opening may yet fail, and what it observed with it.
     if (!state.codeRuleReady) return deliveries;
     // Delivery removes entries from the list, so iterate a snapshot.
     for (const pending of state.pendingSteers.slice()) {
+      if (pending.delivery.agentId !== agentId || (pending.note === "changed-file" && !notes)) continue;
       const delivery = await this.#deliverSteer(state, pending, false);
       if (delivery === undefined) continue;
       deliveries.push(delivery);
@@ -2182,13 +2469,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * The steers the session owed its agent when it last closed, recorded as delivered, for the answer collecting them;
-   * one that no longer speaks for its files is dropped (`#stillOwed`). Its held findings join the evaluator's once it is
-   * open, checked the same way. The ledger's entry is written again with what is still owed. They are taken only once
-   * checked: a close meanwhile, as the runtime's own, finds them still owed and keeps them for the session's next open.
+   * The steers for `agentId`'s agent the session owed when it last closed, recorded as delivered, for the answer
+   * collecting them; one that no longer speaks for its files is dropped (`#stillOwed`). Its held findings join the
+   * evaluator's once it is open, checked the same way. The ledger's entry is written again with what is still owed,
+   * other agents' steers among it. They are taken only once checked: a close meanwhile, as the runtime's own, finds them
+   * still owed and keeps them for the session's next open.
    */
-  async #takeOwed(state: RuntimeSessionState): Promise<AdapterDelivery[]> {
-    const steers = [...state.owed.steers];
+  async #takeOwed(state: RuntimeSessionState, agentId: string | undefined): Promise<AdapterDelivery[]> {
+    const steers = state.owed.steers.filter(steer => steer.delivery.agentId === agentId);
     const findings = state.codeRuleReady ? [...state.owed.findings] : [];
     if (steers.length + findings.length === 0) return [];
     const [heldSteers, heldFindings] = await Promise.all([this.#stillOwedOf(state, steers), this.#stillOwedOf(state, findings)]);
@@ -2196,7 +2484,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state.owed.steers = state.owed.steers.filter(steer => !steers.includes(steer));
     state.owed.findings = state.owed.findings.filter(finding => !findings.includes(finding));
     state.missedFindings.unshift(...heldFindings);
-    await this.#recordOwed(state, this.#owedEntry(state, [], state.owed.findings));
+    await this.#recordOwed(state, this.#owedEntry(state, state.owed.steers, state.owed.findings));
     const deliveries: AdapterDelivery[] = [];
     for (const steer of heldSteers) {
       // One an answer no client heard took before the session closed is in the ledger already.
@@ -2636,42 +2924,56 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const recordedStart = this.#recordedStart(session.sessionId);
     // Read before the wait below, which can last as long as Git's reads of the checkout.
     const startTime = this.#startTime(session.sessionId);
-    // What the checkout's first events ask Git is learnt here without blocking the daemon (`placeCheckout`), so the
-    // steps below find it kept: every other session's events are answered meanwhile, and this session's wait in order.
-    const ledger = await this.#ledgerWhilePlaced(session, recordedStart === undefined);
-    // A session whose row is gone (a power cut took it with its first commits, or `rerail reset` took an ended one's)
-    // started when its ledger's first dated event came, not now.
-    const startedAt = recordedStart ?? firstDatedEvent(ledger.entries) ?? startTime;
-    const checkout = this.#startingCheckout(session);
-    const restored = await this.#restoreRegistry(session, ledger.entries, checkout);
-    const watermarks = await JsonlWatermarkStore.open(join(ledger.directory, "watermarks.jsonl"));
-    // Saved settings win over the runtime's defaults; `#scheduleAuditRequests` keeps the strategy current.
-    const auditSettings = this.#controls.getWorkspaceSettings(checkout.cwd);
-    const steerStrategy = effectiveSteerStrategy(auditSettings ?? this.#auditSettings);
-    const opened = this.#initialSessionState({ session, checkout, startedAt, ledger, restored, watermarks, steerStrategy });
+    // From here the steers found for the session's agents wait for its state, which takes them once it holds what its
+    // ledger, read below, owes: kept in the ledger meanwhile, they would be read too late, or not at all.
+    const held = this.#holdSteers(session.sessionId);
+    const { ledger, startedAt, checkout, auditSettings, opened } = await this.#restoredState(session, suspension, recordedStart, startTime)
+      .catch((error: unknown) => {
+        held.giveBack();
+        throw error;
+      });
     // Set when the evaluator failed to open: what it observed while opening belongs to no live evaluator.
     let retired = false;
     const steerDelivery: RuleSteerDelivery = {
       requestSteer: async (sessionId, requested, content, metadata) => {
         const activeState = this.#sessions.get(sessionId);
         if (activeState !== opened || activeState.closed || retired) return "discarded";
-        const pending: PendingSteer = {
-          delivery: {
-            sessionId,
-            requested,
-            mechanism: ADAPTER_CAPABILITIES[activeState.descriptor.host].delivery[requested],
-            content,
-            ruleIds: metadata?.ruleIds ?? [],
-            rules: metadata?.rules ?? [],
-            strategy: "message",
-          },
-          revision: metadata?.revision ?? activeState.codeRuleRevision,
-          scope: metadata?.scope ?? [],
-        };
-        const placed = await this.#placeSteer(activeState, pending, content, metadata, () => retired);
-        if (typeof placed === "string") return placed;
-        if (placed.boundaryDelivery !== undefined) await placed.boundaryDelivery;
-        return "queued";
+        // The steer goes to each agent whose change its audits checked, as its own; to the session's own when the audits
+        // name no agent, nor another session's (an audit of a change only an unheld session claims steers this one not).
+        const bridge = activeState.codeRuleBridge;
+        const agents = bridge?.agentsOf(metadata?.scope ?? []) ?? [];
+        const others = bridge !== undefined && metadata !== undefined ? bridge.tiedWith(metadata.scope) : [];
+        let queued = false;
+        for (const agentId of agents.length === 0 && others.length === 0 ? [undefined] : agents) {
+          const pending: PendingSteer = {
+            delivery: {
+              sessionId,
+              ...(agentId === undefined ? {} : { agentId }),
+              requested,
+              mechanism: ADAPTER_CAPABILITIES[activeState.descriptor.host].delivery[requested],
+              content,
+              ruleIds: metadata?.ruleIds ?? [],
+              rules: metadata?.rules ?? [],
+              strategy: "message",
+            },
+            revision: metadata?.revision ?? activeState.codeRuleRevision,
+            scope: [...(metadata?.scope ?? [])],
+          };
+          const placed = await this.#placeSteer(activeState, pending, content, metadata, () => retired);
+          if (placed === "discarded") continue;
+          queued = true;
+          if (typeof placed !== "string" && placed.boundaryDelivery !== undefined) await placed.boundaryDelivery;
+        }
+        // An audit for other claimants steers each of them: a session a reader holds takes the steer at its own revision,
+        // and one no reader holds gets it from whoever holds it in the daemon (`CheckoutReaders.ownerOf`): its runtime
+        // while its evaluator opens, its ledger while it is suspended.
+        if (bridge !== undefined && metadata !== undefined) {
+          for (const tied of others) {
+            const unheld = await bridge.steerTied(tied, content, metadata);
+            if (unheld !== undefined) await this.#worktreeWalks.readers.ownerOf(tied)?.({ ...unheld, content, metadata });
+          }
+        }
+        return queued ? "queued" : "discarded";
       },
       revised: (sessionId, revision, paths) => {
         const current = this.#sessions.get(sessionId);
@@ -2704,6 +3006,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     let auditor: CodeRuleAuditor | undefined;
     let bridge: CodeRuleBridge | undefined;
     this.#sessions.set(session.sessionId, opened);
+    // The session works in the checkout it starts in from now until it closes, before its evaluator opens.
+    this.#worktreeWalks.registrations.register(session.sessionId, checkout.root);
     this.#pollControlsWhileSessionsOpen();
     try {
       const followsGitignore = this.#catalogs.followsGitignore(checkout.root);
@@ -2718,7 +3022,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         steerShell: steerShell(session.host),
         editCheckWaitMs: editCheckWaitMs(session.host),
       });
-      bridge = this.#codeRuleBridge({ session, checkout, auditor, opened, followsGitignore, suspension });
+      bridge = this.#codeRuleBridge({ session, checkout, auditor, opened, followsGitignore, suspension, steerDelivery });
       opened.codeRuleBridge = bridge;
       await this.#beforeSessionPublish?.(session);
       this.#failWhileWriteLockedForScan(session.sessionId);
@@ -2730,8 +3034,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       opened.ownerClaim = this.#registerOwner(session.sessionId);
     } catch (error) {
       await this.#abandonSession(session.sessionId, opened, auditor);
+      held.giveBack();
       throw error;
     }
+    // Whichever runtime or engine service of the daemon runs an audit for the session's agents reaches it through this
+    // from now on, and the steers held while it opened are its own.
+    opened.steerOwner = async steer => await this.#oweOpen(opened, steer);
+    const arrived = held.handTo(opened.steerOwner);
     const settings = { ...this.#auditSettings, ...auditSettings };
     opened.codeRuleOpening = true;
     opened.rulesWait = rulesWaitOnReopen(recordedStart !== undefined, session.host);
@@ -2745,8 +3054,9 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       opened.codeRuleReady = true;
       this.#announceDeliveries(opened);
       if (this.#deliverBackground !== undefined) {
-        // Delivery removes entries from the list, so iterate a snapshot.
-        const pendingSteerSnapshot = [...opened.pendingSteers];
+        // Delivery removes entries from the list, so iterate a snapshot. A subagent's steer waits for that agent's own
+        // boundary: the host's background send reaches the session's own agent. A changed-file note is never sent so.
+        const pendingSteerSnapshot = opened.pendingSteers.filter(pending => pending.delivery.agentId === undefined && pending.note !== "changed-file");
         for (const pending of pendingSteerSnapshot) {
           void this.#deliverSteer(opened, pending, true);
         }
@@ -2772,7 +3082,61 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // A suspended session's first event is answered once the text of the files its agent edited is read back, which
     // waits for no rule to compile: the agent's next command may rewrite one, and is measured from that text.
     await bridge.heldTextsRead();
+    // Placed last, as a steer that reaches the open session's owner is (`#oweOpen`, in the session's lane).
+    for (const steer of arrived) await this.#placeHeld(opened, steer);
     return { processedEventIds: [...opened.processed] };
+  }
+
+  /**
+   * The session's state as its ledger restores it, read once the steers its suspension was writing to the ledger are
+   * there (`ledgerWrites`), with what it was restored from.
+   */
+  async #restoredState(session: AdapterSession, suspension: SessionSuspension | undefined, recordedStart: number | undefined, startTime: number) {
+    if (suspension !== undefined) await ledgerWrites.get(suspension.ledgerPath);
+    // What the checkout's first events ask Git is learnt here without blocking the daemon (`placeCheckout`), so the
+    // steps below find it kept: every other session's events are answered meanwhile, and this session's wait in order.
+    const ledger = await this.#ledgerWhilePlaced(session, recordedStart === undefined);
+    // A session whose row is gone (a power cut took it with its first commits, or `rerail reset` took an ended one's)
+    // started when its ledger's first dated event came, not now.
+    const startedAt = recordedStart ?? firstDatedEvent(ledger.entries) ?? startTime;
+    const checkout = this.#startingCheckout(session);
+    const restored = await this.#restoreRegistry(session, ledger.entries, checkout);
+    const watermarks = await JsonlWatermarkStore.open(join(ledger.directory, "watermarks.jsonl"));
+    // Saved settings win over the runtime's defaults; `#scheduleAuditRequests` keeps the strategy current.
+    const auditSettings = this.#controls.getWorkspaceSettings(checkout.cwd);
+    const steerStrategy = effectiveSteerStrategy(auditSettings ?? this.#auditSettings);
+    const opened = this.#initialSessionState({ session, checkout, startedAt, ledger, restored, watermarks, steerStrategy });
+    return { ledger, startedAt, checkout, auditSettings, opened };
+  }
+
+  /**
+   * Holds the steers audits of other sessions' evaluators find for `sessionId`'s agents while it opens (`HeldSteers`),
+   * in place of the owner it had: its suspension's, which writes them to the ledger the open reads.
+   */
+  #holdSteers(sessionId: string): HeldSteers {
+    const { readers } = this.#worktreeWalks;
+    const before = readers.ownerOf(sessionId);
+    const held: UnheldSteer[] = [];
+    const holder: SessionOwner = async steer => {
+      held.push(steer);
+    };
+    readers.own(sessionId, holder);
+    return {
+      handTo: owner => {
+        readers.own(sessionId, owner);
+        return held.splice(0);
+      },
+      giveBack: () => {
+        readers.disown(sessionId, holder);
+        if (before === undefined) return;
+        if (readers.ownerOf(sessionId) === undefined) readers.own(sessionId, before);
+        for (const steer of held.splice(0)) {
+          void before(steer).catch((error: unknown) => {
+            process.stderr.write(`rerail: could not keep a steer for session ${sessionId}: ${error instanceof Error ? error.message : String(error)}\n`);
+          });
+        }
+      },
+    };
   }
 
   /**
@@ -2780,11 +3144,16 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * from where `suspension` left the session's walks, when the engine service suspended it. What its walks and its tool
    * edits leave unchecked goes on the session's record; a revision drops what it makes stale.
    */
-  #codeRuleBridge({ session, checkout, auditor, opened, followsGitignore, suspension }: {
+  #codeRuleBridge({ session, checkout, auditor, opened, followsGitignore, suspension, steerDelivery }: {
     session: AdapterSession; checkout: StartingCheckout; auditor: CodeRuleAuditor; opened: RuntimeSessionState;
-    followsGitignore: boolean; suspension: SessionSuspension | undefined;
+    followsGitignore: boolean; suspension: SessionSuspension | undefined; steerDelivery: RuleSteerDelivery;
   }): CodeRuleBridge {
+    // The agent that started the session: as its host told it, else as a launcher recorded it (`provenance_dispatch`),
+    // which a session open before the record takes when it opens again.
+    const dispatchedBy = session.dispatchedBy ?? this.#sessionStore.storedLineage(session.sessionId);
     return new CodeRuleBridge(checkout.cwd, auditor, {
+      // Every session of the checkout reads it through one reader, whichever of its folders the session opened in.
+      readerRoot: checkout.root,
       observations: this.#sourceObservations,
       // A call checked after it ran (`IngestOptions.observedAt`) ran when its hooks met it.
       eventTime: () => opened.observedAt,
@@ -2793,6 +3162,39 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       // Every checkout of a clone has its clone id; a checkout the catalog does not know walks on its own. The walk is
       // looked up at the session's first walk, as one dropped when its last session left is no longer the repository's.
       worktreeWalks: () => this.#worktreeWalks.of(this.#catalogs.checkout(checkout.root)?.cloneId ?? checkout.root),
+      // Shared by every session of the repository, so a change goes to the agent every agent's calls give it to.
+      claims: () => this.#worktreeWalks.claimsOf(this.#catalogs.checkout(checkout.root)?.cloneId ?? checkout.root),
+      // A call that reaches a checkout of another known repository is recorded in that repository's claims too.
+      claimsOfCheckout: root => {
+        const cloneId = this.#catalogs.checkout(root)?.cloneId;
+        return cloneId === undefined || cloneId === null ? undefined : this.#worktreeWalks.claimsOf(cloneId);
+      },
+      ...(dispatchedBy === undefined ? {} : { dispatchedBy }),
+      // Files programs declared an agent of the checkout's repository wrote (`rerail provenance claim`) count it among their claimants.
+      declaredWriters: (path, stamp) => this.#sessionStore.declaredWriters(path, stamp, this.#repositoryKey(checkout)),
+      // The session reads its folder through the reader the daemon's sessions there share, and is handed the changes
+      // any reader attributes to it.
+      readers: this.#worktreeWalks.readers,
+      // A tie another session's evaluator audited steers this session too, as its own audit's steer would.
+      onTiedSteer: async (content, metadata) => await steerDelivery.requestSteer(session.sessionId, "steer", content, metadata),
+      // A change no agent made to a file the session's agent wrote reaches it as a note once the file is quiet.
+      onChangedFile: (path, agentId) => this.#queueChangedFileNote(opened, path, agentId),
+      // Rerail's own records and database, wherever they are kept: no reader takes a change of them in.
+      rerailState: [this.#storageRoot, ...databaseFiles(this.#sessionStore.path)],
+      // The checkouts the session works in: its calls register each one they reach while it is open, and its walks
+      // read them. Its close lets go of them all (`closeSession`).
+      checkouts: {
+        register: root => {
+          if (!opened.closed) this.#worktreeWalks.registrations.register(session.sessionId, root);
+        },
+        registered: () => this.#worktreeWalks.registrations.of(session.sessionId),
+      },
+      // A folder a call reaches outside them is placed before its checkout is looked up, with no Git the daemon waits on;
+      // once the runtime stops, the placement is refused, and so is the look-up.
+      placeReached: async folder => {
+        await this.#placing.run(signal => placeReached(folder, { signal }));
+        if (this.#placing.stopped) throw new Error(`the session ${session.sessionId} reached ${folder} while Rerail was stopping`);
+      },
       ...(this.#discoveryWaitMs === undefined ? {} : { discoveryWaitMs: this.#discoveryWaitMs }),
       // A boundary that answered before its shell-write check finished leaves its session's history marked partial.
       onDiscoveryPending: boundary => this.#recordSessionFact(
@@ -2901,27 +3303,20 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * The session's ledger ({@link #openLedger}), read while its checkout is placed ({@link #placeCheckout}): both settle
-   * before it answers or fails, so an open that fails leaves no Git of its placement running in the checkout. Once both
-   * stand, the other worktrees Git lists are placed ({@link placeWorktrees}) under the same reads, and the open does not
-   * wait for them: its first hook waits for its own checkout only, and a dispose ends that pass and waits for its Git.
+   * before it answers or fails, so an open that fails leaves no Git of its placement running in the checkout. The other
+   * checkouts are placed as the session's calls first reach them (`placeReached`).
    */
   async #ledgerWhilePlaced(session: AdapterSession, unrecorded: boolean): Promise<OpenedLedger> {
     const [ledger, placed] = await Promise.allSettled([this.#openLedger(session, unrecorded), this.#placeCheckout(session)]);
     if (ledger.status === "rejected") throw ledger.reason;
     if (placed.status === "rejected") throw placed.reason;
-    const registry = placed.value;
-    if (registry !== undefined) void this.#placing.run(signal => placeWorktrees(registry, { signal }));
     return ledger.value;
   }
 
-  /**
-   * {@link placeCheckout} for the session's folder, with the registry Git listed for it; a runtime disposed meanwhile
-   * fails the open before any Git finds the checkout.
-   */
-  async #placeCheckout(session: AdapterSession): Promise<WorktreeRegistry | undefined> {
-    const registry = await this.#placing.run(signal => placeCheckout(session.cwd, { signal }));
+  /** {@link placeCheckout} for the session's folder; a runtime disposed meanwhile fails the open before any Git finds the checkout. */
+  async #placeCheckout(session: AdapterSession): Promise<void> {
+    await this.#placing.run(signal => placeCheckout(session.cwd, { signal }));
     if (this.#placing.stopped) throw new Error(`the session ${session.sessionId} opened while Rerail was stopping`);
-    return registry;
   }
 
   /** Makes the session's ledger folder, reads its ledger back and marks where history tracking began. */
@@ -2950,7 +3345,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     const items = ledger.entries.flatMap((entry) => (entry.type === "sample" ? [entry.item] : []));
     const source = new MutableContentSource(items, keepsSamples(session.host));
     const secrets = secretCallsOf(ledger.entries);
-    const openCalls = unresolvedCodeRuleCalls(ledger.entries);
+    const openCalls = unresolvedCodeRuleCalls(ledger.entries, checkout);
     return {
       descriptor: session,
       checkout,
@@ -2983,10 +3378,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       auditRequestWork: undefined,
       mergeAssistNotesInFlight: new Set(),
       mergeAssistEdits: new Set(),
+      editToolHooked: ledger.entries.some(entry => entry.type === "policy-call" && restoredEffect(entry).kind === "edit"),
       repositoryAudit: undefined,
       // Restored whether or not the evaluator opens, so their results still close them in the ledger.
       pendingCodeRuleCalls: openCalls.map(call => ({
-        id: call.toolCallId, toolName: call.toolName, checked: checkAtResult(call.toolName, call.paths) !== undefined,
+        id: call.toolCallId, checked: checkAtResult(restoredEffect(call)) !== undefined,
         ...(call.agentId === undefined ? {} : { agentId: call.agentId }),
       })),
       callsAwaitingResult: new Set(),
@@ -3023,12 +3419,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       await bridge.openWorkspace(sessionId);
       this.#timingLog?.(`rerail: code-rule evaluator of session ${sessionId} opened in ${Math.round(performance.now() - openStartedAt)} ms\n`);
       opened = true;
-      for (const call of unresolvedCodeRuleCalls(ledger)) {
+      for (const call of unresolvedCodeRuleCalls(ledger, state.checkout)) {
         if (state.closed) break;
         // A result that arrived while the evaluator opened went on without code rules: its call is not begun late, or
         // the bridge would hold it pending, and skip its paths in every later shell-write walk, for the session's life.
         if (!state.pendingCodeRuleCalls.some(pending => pending.id === call.toolCallId)) continue;
-        await bridge.begin(call.toolCallId, call.toolName, { paths: call.paths }, call.preimages ?? {}, call.cwd);
+        await bridge.begin(call.toolCallId, restoredEffect(call), undefined, call.preimages ?? {}, call.cwd, call.agentId);
       }
     } catch (error) {
       delete state.codeRuleBridge;
@@ -3077,10 +3473,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /** Failed attachment releases the evaluator, which never opened, and unpublishes whatever was published. */
   async #abandonSession(sessionId: string, opened: RuntimeSessionState, auditor: CodeRuleAuditor | undefined): Promise<void> {
     opened.closed = true;
+    this.#worktreeWalks.readers.disown(sessionId, opened.steerOwner);
     opened.pendingSteers = [];
     opened.missedFindings = [];
     this.#sessions.delete(sessionId);
     this.#pollControlsWhileSessionsOpen();
+    this.#worktreeWalks.registrations.release(sessionId);
     if (opened.ownerClaim !== undefined) {
       this.#controls.interruptRepositoryAudit(sessionId);
       this.#controls.endOwnership(sessionId, opened.ownerClaim);
@@ -3143,6 +3541,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state.suspending = true;
     state.keepsOwed = true;
     this.#suspendedSessions?.keep(suspension);
+    // Suspended, the session keeps in its ledger what audits of other sessions' evaluators find for its agents.
+    if (this.#suspendedSessions !== undefined) this.#worktreeWalks.readers.own(state.descriptor.sessionId, suspension.steerOwner);
     await this.#router(state.descriptor.host).stop(state.descriptor.sessionId);
   }
 
@@ -3152,10 +3552,18 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    */
   async #suspension(state: RuntimeSessionState, suspendedAt: number): Promise<SessionSuspension> {
     const walk = state.codeRuleReady ? await state.codeRuleBridge?.walkResume() : undefined;
-    return {
-      descriptor: state.descriptor, ownerClaim: state.ownerClaim, walk, databasePath: this.#sessionStore.path, suspendedAt,
+    const { sessionId } = state.descriptor;
+    // Not the runtime itself, which a suspended session outlives.
+    const suspended = this.#suspendedSessions;
+    const suspension: SessionSuspension = {
+      descriptor: state.descriptor, ownerClaim: state.ownerClaim, walk, databasePath: this.#sessionStore.path, ledgerPath: state.ledgerPath, suspendedAt,
       startGate: this.#startWatch?.checkout(),
+      // Only while the session is still suspended: once a runtime took it back, or its service ended it, it is not.
+      steerOwner: async steer => {
+        if (suspended?.get(sessionId) === suspension) await oweInLedger(suspension, steer);
+      },
     };
+    return suspension;
   }
 
   /**
@@ -3190,16 +3598,18 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /**
    * Whether the session still owes its agent something that would reach it later, or not at all, were it suspended and
    * opened again: a tool call of its turn waiting for its result (the result of a session opened again comes while its
-   * evaluator opens, so the call's edit is not checked at it), an edit check still running, a steer of its own not yet
-   * delivered (`ownSteers`) or a finding held for the yield's digest, among them those its ledger gave back as it opened
-   * again (`owedNow`: a scan opens a suspended session with no event to take them), or a scan (`#owesScan`). A steer
-   * would reach the agent with the next event all the same, but the session that event opened again would hold the
-   * agent's next edit or command while its rules compile again (`REOPENED_RULES_WAIT_MS`), or check its edit only at
-   * the turn end in a host that does not wait: a session left in memory checks it at once.
+   * evaluator opens, so the call's edit is not checked at it), an edit check still running, a steer of its own agent
+   * not yet delivered (`ownSteers`) or a finding held for the yield's digest, among them those its ledger gave back as
+   * it opened again (`owedNow`: a scan opens a suspended session with no event to take them), or a scan (`#owesScan`).
+   * A steer would reach the agent with the next event all the same, but the session that event opened again would hold
+   * the agent's next edit or command while its rules compile again (`REOPENED_RULES_WAIT_MS`), or check its edit only
+   * at the turn end in a host that does not wait: a session left in memory checks it at once. A subagent's steer keeps
+   * no session open: one that stopped may never call again, and the ledger keeps the steer for it.
    */
   #owesAgent(state: RuntimeSessionState): boolean {
+    const ownAgentSteers = ownSteers(state.pendingSteers).filter(steer => steer.delivery.agentId === undefined);
     return state.callsAwaitingResult.size > 0 || anyOverdue(state.overdueEditChecks)
-      || ownSteers(state.pendingSteers).length > 0 || state.missedFindings.length > 0 || owedNow(state) > 0 || this.#owesScan(state);
+      || ownAgentSteers.length > 0 || state.missedFindings.length > 0 || owedNow(state) > 0 || this.#owesScan(state);
   }
 
   /**
@@ -3221,6 +3631,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       // Taken first: closing empties what the session holds, and the close keeps what it owes before its evaluator goes.
       const owed = this.#owedAtClose(state);
       endedAt = this.#markClosed(sessionId, state);
+      // Its checkouts go at once, the evaluator still opening or not: the last to let go of one stops its watch.
+      this.#worktreeWalks.registrations.release(sessionId);
       await this.#keepOwed(state, owed);
     }
     let bridge: CodeRuleBridge | undefined;
@@ -3265,6 +3677,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // A map keeps insertion order, and a session that opens again leaves it: the first key closed longest ago.
     if (this.#closedSessions.size > CLOSED_SESSIONS_KEPT) this.#closedSessions.delete(this.#closedSessions.keys().next().value!);
     this.#endOwnership(sessionId, state);
+    this.#worktreeWalks.readers.disown(sessionId, state.steerOwner);
     return endedAt;
   }
 
@@ -3621,11 +4034,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     for (const note of service.pendingNotes(sessionId, checkoutPath, state.mergeAssistNotesInFlight, host)) {
       for (const mark of note.marks) state.mergeAssistNotesInFlight.add(mark);
       const pending: PendingSteer = {
-        delivery: mergeAssistDelivery(state.descriptor, note),
+        // With its conflict's line for the person.
+        delivery: { ...noteDelivery(state.descriptor, note.content), ...(note.conflict === undefined ? {} : { conflict: note.conflict }) },
         // A note speaks for no source: no edit makes it stale.
         revision: Number.POSITIVE_INFINITY,
         scope: [],
-        mergeAssistNote: true,
+        note: "merge-assist",
         settled: delivered => {
           for (const mark of note.marks) state.mergeAssistNotesInFlight.delete(mark);
           if (!delivered) return;
@@ -3645,6 +4059,17 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   #queueMergeAssistNotesNow(state: RuntimeSessionState, service: MergeAssistRuntime): void {
     this.#queueMergeAssistNotes(state, service);
     this.#announceDeliveries(state);
+  }
+
+  /**
+   * A note to the session's agent `agentId` (its own when undefined) that `path`, a file it wrote, was changed by no
+   * agent's call, once the file is quiet (docs/attribution-registry.md, C18): queued as a Merge Assist note is, naming
+   * no rule and speaking for no source, for the agent's next answer of `NOTE_POINTS`.
+   */
+  #queueChangedFileNote(state: RuntimeSessionState, path: string, agentId: string | undefined): void {
+    if (state.closed || this.#stopped() || this.#sessions.get(state.descriptor.sessionId) !== state) return;
+    const content = `Rerail: ${path}, a file you wrote, was changed since by no agent's call (a person or another program). Work from what it holds now.`;
+    state.pendingSteers.push({ delivery: noteDelivery(state.descriptor, content, agentId), revision: Number.POSITIVE_INFINITY, scope: [], note: "changed-file" });
   }
 
   /**
@@ -3699,7 +4124,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       return "discarded";
     }
     this.#applySubagentStrategy(state, pending, content);
-    const window = this.#ownResultWindow(state, metadata);
+    const window = this.#ownResultWindow(state, pending, metadata);
     // The steer rides that result: its delivery names the result's tool call.
     if (window !== undefined) pending.delivery = { ...pending.delivery, toolCallId: window.toolCallId };
     if (state.steerStrategy === "rewind" && window !== undefined) return await this.#rewindSteer(state, window, pending, metadata!, isRetired);
@@ -3717,10 +4142,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     return { boundaryDelivery: this.#deliverInBackground(state, pending, metadata) };
   }
 
-  /** The open result window, when the steer is the check of the very edit whose result is being ingested: the host can put the steer into that result. */
-  #ownResultWindow(state: RuntimeSessionState, metadata: SteerMetadata | undefined): ResultWindow | undefined {
+  /**
+   * The open result window, when the steer is the check of the very edit whose result is being ingested and is for the
+   * agent that made the call: the host can put the steer into that result.
+   */
+  #ownResultWindow(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): ResultWindow | undefined {
     const window = state.resultWindow;
-    const own = window !== undefined && metadata?.generatedEdit !== undefined
+    const own = window !== undefined && metadata?.generatedEdit !== undefined && window.agentId === pending.delivery.agentId
       && state.codeRuleBridge?.checks(window.toolCallId, metadata.revision, metadata.scope) === true;
     return own ? window : undefined;
   }
@@ -3760,11 +4188,12 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Experimental (off unless enabled): the boundary that waited for this edit has answered, so a steer now would reach
-   * the agent at some later, unrelated step; its findings wait for the digest at the end of the agent's run.
+   * the agent at some later, unrelated step; its findings wait for the digest at the end of the agent's run. The digest
+   * goes to the session's own agent, so a subagent's steer waits for that agent's next call or stop instead.
    */
   #holdForDigest(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): boolean {
     const findings = metadata?.generatedEdit;
-    if (findings === undefined || !this.#boundaryPassed(state) || !missedSteerDigestEnabled()) return false;
+    if (findings === undefined || pending.delivery.agentId !== undefined || !this.#boundaryPassed(state) || !missedSteerDigestEnabled()) return false;
     this.#holdFindings(state, pending, findings);
     return true;
   }
@@ -3779,9 +4208,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     }
   }
 
-  /** Starts the steer's background delivery, where it has one; returns it when the native boundary waits for it. */
+  /**
+   * Starts the steer's background delivery, where it has one; returns it when the native boundary waits for it. The
+   * host's background send reaches the session's own agent, so a subagent's steer has none.
+   */
   #deliverInBackground(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): Promise<unknown> | undefined {
     if (!state.codeRuleReady || metadata?.background !== true || this.#deliverBackground === undefined) return undefined;
+    if (pending.delivery.agentId !== undefined) return undefined;
     const inFlight = this.#deliverSteer(state, pending, true);
     const waitsForNativeBoundary = metadata.generatedEdit !== undefined
       && ADAPTER_CAPABILITIES[state.descriptor.host].toolSurface === "native";

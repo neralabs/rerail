@@ -1647,6 +1647,17 @@ export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): 
   return tips === undefined || tips === "" ? [] : [...new Set(tips.split("\n"))];
 }
 
+/**
+ * The commits of the stash entry `ref` (`stash@{0}`): its own, whose tree is the worktree's tracked files as stashed, and
+ * that of its untracked files (`^3`) where it has one; empty when Git cannot name it.
+ */
+export async function gitStashCommits(cwd: string, ref: string, options: GitReadOptions = {}): Promise<string[]> {
+  const own = await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], options.signal);
+  if (own === undefined || own === "") return [];
+  const untracked = await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${own}^3`], options.signal);
+  return untracked === undefined || untracked === "" ? [own] : [own, untracked];
+}
+
 /** The commits reachable from `to` but not from `from` (`git rev-list from..to`); empty when Git cannot say. */
 export async function gitCommitsBetween(cwd: string, from: string, to: string, options: GitReadOptions = {}): Promise<string[]> {
   const commits = await gitOutput(cwd, ["rev-list", `${from}..${to}`], options.signal);

@@ -56,7 +56,7 @@ async function secondEditBeforeDelivery(timing: "superseded" | "dropped", second
   const ingest = async (input: { kind: "call" | "result"; toolCallId: string } | { kind: "turn-end" | "user-prompt" }) => {
     const base = { eventId: `event-${++event}`, sessionId };
     delivered.push(...await runtime.ingest(input.kind === "call"
-      ? { ...base, kind: "call", toolCallId: input.toolCallId, toolName: "write", input: { path: "edited.py" } }
+      ? { ...base, kind: "call", toolCallId: input.toolCallId, toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] } }
       : input.kind === "result"
         ? { ...base, kind: "result", toolCallId: input.toolCallId, toolName: "write", output: "written" }
         : input.kind === "turn-end" ? { ...base, kind: "turn-end", text: "done" } : { ...base, kind: "user-prompt", text: "continue" }));

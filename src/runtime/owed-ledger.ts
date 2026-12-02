@@ -29,6 +29,8 @@ const FileDigestsSchema = z.record(z.string(), z.string().nullable());
 /** A delivery as a session ledger records it. */
 export const LedgerDeliverySchema = z.object({
   sessionId: z.string(),
+  // The subagent it is for; absent for the session's own agent, and in a ledger written before deliveries named one.
+  agentId: z.string().optional(),
   requested: z.enum(RULE_MODES),
   mechanism: z.enum(["observe", "native-queue", "additional-context", "deferred-context"]),
   content: z.string(),

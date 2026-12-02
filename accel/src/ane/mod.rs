@@ -197,10 +197,13 @@ struct Model {
     outputs: Vec<String>,
 }
 
+/// A constant's template and model key, or why it has none.
+type Plan = Result<(Template, [u8; 32]), String>;
+
 #[derive(Default)]
 struct State {
-    /// Per constant digest: its template and model key, or why it has none.
-    plans: HashMap<[u8; 32], Result<(Template, [u8; 32]), String>>,
+    /// Per constant digest: its plan.
+    plans: HashMap<[u8; 32], Plan>,
     loaded: HashMap<[u8; 32], Arc<Model>>,
     order: VecDeque<[u8; 32]>,
     refused: HashMap<[u8; 32], String>,
@@ -275,7 +278,7 @@ impl Ane {
     }
 
     /// The template and key for `b`.
-    fn plan(&self, st: &mut State, b: &Bits) -> Result<(Template, [u8; 32]), String> {
+    fn plan(&self, st: &mut State, b: &Bits) -> Plan {
         let digest = b.fixed.expect("a fixed constant");
         st.plans
             .entry(digest)
@@ -324,11 +327,11 @@ impl Ane {
         match r {
             Ok(m) => {
                 let m = Arc::new(m);
-                if st.order.len() >= MAX_LOADED {
-                    if let Some(old) = st.order.pop_front() {
-                        st.loaded.remove(&old);
-                        let _ = std::fs::remove_dir_all(self.dir.join(format!("{}.mlmodelc", hex(&old))));
-                    }
+                if st.order.len() >= MAX_LOADED
+                    && let Some(old) = st.order.pop_front()
+                {
+                    st.loaded.remove(&old);
+                    let _ = std::fs::remove_dir_all(self.dir.join(format!("{}.mlmodelc", hex(&old))));
                 }
                 st.loaded.insert(key, m.clone());
                 st.order.push_back(key);

@@ -377,6 +377,70 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
+  it("redacts a password in the work-link URLs earlier builds stored, one stored as a BLOB too, counts them, and a second run changes nothing", async () => {
+    const { home, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      const password = randomUUID().replaceAll("-", "").slice(0, 18);
+      const marker = `[redacted:url-password:${createHash("sha256").update(password).digest("hex").slice(0, 6)}]`;
+      const link = live.$client.prepare("INSERT INTO work_links (session_id, kind, reference, url, created_at) VALUES ('s1', ?, ?, ?, 1)");
+      link.run("github-pr", "acme/app#7", `https://deploy:${password}@git.example.com/acme/app/pull/7`);
+      link.run("linear-issue", "ABC-1", "https://linear.app/example/issue/ABC-1");
+      link.run("git-branch", "feature/x", null);
+      // A damaged file or a hand edit leaves a URL as a BLOB.
+      link.run("git-branch", "deploy", Buffer.from(`https://ci:${password}@git.example.com/acme/app/tree/deploy`));
+      const scrubbed = [
+        `https://deploy:${marker}@git.example.com/acme/app/pull/7`,
+        "https://linear.app/example/issue/ABC-1",
+        null,
+        `https://ci:${marker}@git.example.com/acme/app/tree/deploy`,
+      ];
+      const urls = () => live.$client.prepare("SELECT url FROM work_links ORDER BY link_id").pluck().all();
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(urls()).toEqual(scrubbed);
+      expect(databaseBytes(path)).not.toContain(password);
+      expect(printed()).toMatch(/^Scrubbed .+, 2 work-link URLs[.,]/mu);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(urls()).toEqual(scrubbed);
+      expect(printed()).toMatch(/^Scrubbed .+, 0 work-link URLs[.,]/mu);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("redacts a key in the audit error messages stored as BLOBs, counts them, exits 0, and a second run changes nothing", async () => {
+    const { home, token, live, printed } = await scrubFixture();
+    try {
+      // A damaged file or a hand edit leaves an error as a BLOB.
+      const error = Buffer.from(`git fetch failed: GITHUB_TOKEN=${token} was refused`);
+      live.$client.prepare("INSERT INTO repository_audits (workspace_root, session_id, status, started_at, error) VALUES ('/w1', 's1', 'failed', 1, ?)")
+        .run(error);
+      live.$client.prepare(
+        "INSERT INTO audit_requests (id, session_id, workspace_root, scope, mode, paths_json, status, created_at, audit_ids_json, error) "
+          + "VALUES ('q1', 's1', '/w1', 'repository', 'log', '[]', 'failed', 1, '[]', ?)",
+      ).run(error);
+      const errors = () => [
+        live.$client.prepare("SELECT error FROM repository_audits WHERE workspace_root = '/w1'").pluck().get(),
+        live.$client.prepare("SELECT error FROM audit_requests WHERE id = 'q1'").pluck().get(),
+      ];
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const scrubbed = errors();
+      const redacted = expect.stringMatching(/^git fetch failed: GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\] was refused$/u);
+      expect(scrubbed).toEqual([redacted, redacted]);
+      expect(databaseBytes(join(home, "rerail.sqlite"))).not.toContain(token);
+      expect(printed()).toContain(", 2 error messages, ");
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(errors()).toEqual(scrubbed);
+      expect(printed()).toContain(", 0 error messages, ");
+    } finally {
+      live.$client.close();
+    }
+  });
+
   it("scrubs the audits around one whose stored violations are no JSON, names it with the delete that finishes, erases the old text and exits 1 until it is deleted", async () => {
     const { root, home, token, live, printed } = await scrubFixture();
     try {
@@ -784,6 +848,35 @@ describe("rerail scrub alongside running sessions", () => {
 
       const held = JSON.parse(readFileSync(file, "utf8")) as Array<{ content: string }>;
       expect(held.map(delivery => delivery.content)).toEqual([expect.stringMatching(/^use \[redacted:github-token:[0-9a-f]{6}\]$/u), "a later steer"]);
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  // `rerail feedback` notes an earlier build stored as the coding agent wrote them.
+  it("redacts a key in the feedback notes' reasons, one stored as a BLOB too, erases its old text from the file, counts the notes, and a second run changes nothing", async () => {
+    const { home, token, live, printed } = await scrubFixture();
+    try {
+      const note = live.$client.prepare(
+        "INSERT INTO steer_feedback (id, rule_id, repository_id, reason, rerail_version, recorded_at) VALUES (?, 'acme:no-log', 'r1', ?, '0.2.2', 1)",
+      );
+      note.run("n1", `Kept the log: the user runs GITHUB_TOKEN=${token} npm run deploy`);
+      // A damaged file or a hand edit leaves a reason as a BLOB.
+      note.run("n2", Buffer.from(`Kept the log: CI sets GITHUB_TOKEN=${token}`));
+      const reasons = live.$client.prepare("SELECT reason FROM steer_feedback ORDER BY id").pluck();
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const scrubbed = reasons.all();
+      expect(scrubbed).toEqual([
+        expect.stringMatching(/^Kept the log: the user runs GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\] npm run deploy$/u),
+        expect.stringMatching(/^Kept the log: CI sets GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\]$/u),
+      ]);
+      expect(databaseBytes(join(home, "rerail.sqlite"))).not.toContain(token);
+      expect(printed()).toContain(", 2 feedback notes.\n");
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(reasons.all()).toEqual(scrubbed);
+      expect(printed()).toContain(", 0 feedback notes.\n");
     } finally {
       live.$client.close();
     }

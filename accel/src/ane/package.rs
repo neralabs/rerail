@@ -256,6 +256,12 @@ impl Blob {
     }
 }
 
+impl Default for Blob {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Piece `p`'s constant as 1-bit indices, row-major over `[k, n]`, least significant bit first.
 pub fn piece_bits(t: &Template, p: usize, words: usize, data: &[u64]) -> Vec<u8> {
     let (w0, w1) = t.pieces[p];

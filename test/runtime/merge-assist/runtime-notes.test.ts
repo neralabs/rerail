@@ -97,7 +97,10 @@ describe("Merge Assist in a session", { timeout: 60_000 }, () => {
       await scanEnded();
       expect((await service.status(ws.repo)).lastScan).not.toBeNull();
       expect((await service.status(ws.repo)).conflicts).toEqual([]);
-      await runtime.ingest({ kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write", input: { file_path: file, content: text(12, "  cloned 12") } });
+      await runtime.ingest({
+        kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write", input: { file_path: file, content: text(12, "  cloned 12") },
+        effect: { kind: "edit", files: [file] },
+      });
       writeFiles(ws.repo, { "src/api/model.ts": text(12, "  cloned 12") });
       const deliveries = [...await runtime.ingest({ kind: "result", eventId: "edited", sessionId, toolCallId: "1", toolName: "Write", output: "ok" })];
       await noted.promise;
@@ -250,7 +253,10 @@ describe("Merge Assist in a session", { timeout: 60_000 }, () => {
     try {
       await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "claude-code", sessionId, cwd: ws.repo } });
       await vi.waitFor(async () => expect((await service.status(ws.repo)).lastScan).not.toBeNull(), { timeout: 10_000 });
-      await runtime.ingest({ kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write", input: { file_path: file, content: "export const a = 1;\n" } });
+      await runtime.ingest({
+        kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write", input: { file_path: file, content: "export const a = 1;\n" },
+        effect: { kind: "edit", files: [file] },
+      });
       // The person refused the write: the turn ends with no result, which settles the call.
       await runtime.ingest({ kind: "turn-end", eventId: "stop", sessionId, text: "" });
       await runtime.ingest({ kind: "result", eventId: "late", sessionId, toolCallId: "1", toolName: "Write", output: "ok" });
@@ -295,7 +301,10 @@ describe("Merge Assist in a session", { timeout: 60_000 }, () => {
         await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "claude-code", sessionId, cwd: ws.repo } });
         await scanEnded();
         expect((await service.status(ws.repo)).lastScan).not.toBeNull();
-        await runtime.ingest({ kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write", input: { file_path: file, content: text(12, "  cloned 12") } });
+        await runtime.ingest({
+          kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write", input: { file_path: file, content: text(12, "  cloned 12") },
+          effect: { kind: "edit", files: [file] },
+        });
         writeFiles(ws.repo, { "src/api/model.ts": text(12, "  cloned 12") });
         await expect(runtime.ingest({ kind: "result", eventId: "edited", sessionId, toolCallId: "1", toolName: "Write", output: "ok" })).resolves.toEqual([]);
         expect(await Promise.all(detections)).toEqual([true]);
