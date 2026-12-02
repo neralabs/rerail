@@ -2785,6 +2785,21 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }
             }
         }
+        // A view's part's scan first, read through any other form: a key's rows in its probe's order where it has one
+        // (`probed_arrives`, as `ordered_as` reads them), one run.
+        (Drive::Once, Some(Part::ViewScan(_)), Step::Atom { .. }) if shift == 0 && rel.is_some() && limit.is_none_or(|l| l.only.is_none()) => {
+            match super::probed_arrives(j, store, true, spans[0].0, &[]) {
+                Ok(a) => {
+                    // Leading with none of the head's first order: the writer writes the run sorted.
+                    let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
+                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)], starts: None })
+                }
+                Err(why) => {
+                    super::why_unplanned(why);
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None })
+                }
+            }
+        }
         (Drive::Once, _, _) => { super::why_unplanned(if shift == 1 { "class: a level's pairs" } else { "class: its first part a view's" }); None }
         _ => { super::why_unplanned("class: for each value"); None }
     };

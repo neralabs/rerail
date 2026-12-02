@@ -151,6 +151,12 @@ unplanned path, `Arrives::none`, and `members`.
   plan carried, they were offered to the wave in none; its writer now writes them a run of their own, sorted as
   planned (item 2). Measured: rows sorted in no planned run 43 (171), the writers' planned sorts 12,538,510, every
   site 40,908,799; findings identical, no row out of its plan's order.
+- **A class's keyed first scan read through an index's runs plans from its probe's order** (`probed_arrives`, as the
+  class reads it), one run. **A view's range is read by its recorded order** (`cands::scan_within` asked `sorted`,
+  empty for a view, where `InRel::orders` holds a view's laid runs): a range that lies in its column's order is two
+  searches and the rows as they lie, not its source's lookup in no order known. Measured: rows sorted in no planned
+  run 0, rows offered in no planned run 0; the writers' planned sorts 12,699,735, every site 40,842,541; findings
+  identical, no row out of its plan's order.
 
 ## Tests
 

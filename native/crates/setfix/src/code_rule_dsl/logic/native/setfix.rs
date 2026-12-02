@@ -12876,7 +12876,8 @@ pub(super) fn ranged_as_lies<'a>(j: &'a JoinRule, store: &Store, i: usize) -> Op
         Src::Delta(r) | Src::Full(r) => !store.rels[*r].idx.iter().any(|ix| ix.cols.first() == Some(&c)),
         Src::In(r, _) => {
             let rel = j.bound(r);
-            !rel.view.as_ref().is_some_and(|v| v.ids.is_none() && v.eqs.is_empty() && v.src.range_indexed(v.cols[c]))
+            let n = rel.len() as u32;
+            rel.orders().within(&[c], 0, n) == [(0, n)] || !rel.view.as_ref().is_some_and(|v| v.ids.is_none() && v.eqs.is_empty() && v.src.range_indexed(v.cols[c]))
         }
         Src::FullMulti(..) => false,
     };
@@ -14078,7 +14079,11 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 }
                 if (!handed || handed_range) && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
                     cx.order_entered = true;
-                    if !matches!(cands, Cands::Range(..)) && screened.is_none() && left_in_place.is_none() && !ranged_lies { why_unplanned(scan_why); }
+                    if !matches!(cands, Cands::Range(..)) && screened.is_none() && left_in_place.is_none() && !ranged_lies {
+                        // Its candidates' kind where no branch named another reason (the profile's).
+                        const KINDS: [&str; 8] = ["walk: its scan's candidates a range", "walk: its scan's candidates a slice", "walk: its scan's candidates a list", "walk: its scan's candidates shared", "walk: its scan's candidates an order's runs", "walk: its scan's candidates pending", "walk: its scan's candidates a view's read", "walk: its scan's candidates streamed"];
+                        why_unplanned(if scan_why == "walk: its scan reordered or screened" && cx.screen.is_none() { KINDS[cands_kind(&cands)] } else { scan_why });
+                    }
                     if ranged_lies {
                         cx.order_check = early.take().flatten();
                         if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
