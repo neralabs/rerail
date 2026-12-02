@@ -349,6 +349,22 @@ impl<'a> RunsW<'a> {
             }
         }
         word(h.slot_at as usize + 4 * i as usize).store(s as u32, Relaxed);
+        // Its row's bounds, a row added: each word's min or max taken only when it moves it.
+        if diff > 0 {
+            for (c, &v) in row.iter().enumerate() {
+                let (lo, hi) = rerail_delta_core::runs::bound_words(v, h.shape.width(c));
+                let at = rerail_delta_core::runs::BOUNDS_AT + 16 * c;
+                for (j, x, min) in [(0, lo, true), (1, lo, false), (2, hi, true), (3, hi, false)] {
+                    let w = word(at + 4 * j);
+                    let cur = w.load(Relaxed);
+                    if min && x < cur {
+                        w.fetch_min(x, Relaxed);
+                    } else if !min && x > cur {
+                        w.fetch_max(x, Relaxed);
+                    }
+                }
+            }
+        }
         let was = word(h.nets_at as usize + 4 * s).fetch_add(diff as u32, Relaxed) as i32;
         word(rerail_delta_core::runs::CHANGED_AT).fetch_add(rerail_delta_core::runs::changed_by(was, diff) as u32, Relaxed);
         let g = rerail_delta_core::runs::pair_digest(d, diff);

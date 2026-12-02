@@ -910,6 +910,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("RUNS_DIGEST_HI_AT", BODY_AT + offset_of!(RunsHead, digest_hi)),
         ("RUNS_CHANGED_AT", BODY_AT + offset_of!(RunsHead, changed)),
         ("RUNS_KIX_AT", BODY_AT + offset_of!(RunsHead, kix_at)),
+        ("RUNS_BOUNDS_AT", BODY_AT + offset_of!(RunsHead, bounds)),
         ("SHAPE_INDEX_NCOLS_AT", offset_of!(rerail_blocks::layer::IndexW, ncols)),
         ("SHAPE_INDEX_COLS_AT", offset_of!(rerail_blocks::layer::IndexW, cols)),
         ("LAYER_ROWS_AT", BODY_AT + offset_of!(LayerHead, rows)),

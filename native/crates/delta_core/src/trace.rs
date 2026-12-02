@@ -653,12 +653,11 @@ impl<'a> State<'a> {
                     }
                     top = top.or(Some(l));
                 }
-                // A delta's pairs' bounds: a scan of its pairs (the planner's estimate; no bounds kept as it is written).
+                // A delta's: the bounds its writers kept of the rows it added (`RunsHead::bounds`).
                 Member::Delta(d) => {
-                    for id in d.start..d.end() {
-                        let v = d.get(id, c.get());
-                        min = min.min(v);
-                        max = max.max(v);
+                    if let Some((lo, hi)) = d.runs.bounds(c.get()) {
+                        min = min.min(lo);
+                        max = max.max(hi);
                     }
                 }
             }

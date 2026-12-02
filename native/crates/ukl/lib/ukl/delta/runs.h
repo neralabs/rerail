@@ -97,6 +97,19 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
             uint32_t old = ukl_atomic_exchange((UKL_GLOBAL uint32_t*)(r + kix) + delta_key_slot(runs_get(r, k, c), mask), k + 1u);
             U32(r, delta_key_next_at(kix, mask) + 4u * k) = old;
         }
+    // Its row's bounds, a row added (`RunsHead::bounds`): each word's min or max taken only when it moves it.
+    if (d > 0)
+        for (uint32_t c = 0u, n = runs_arity(r); c < n; c++) {
+            int64_t v = runs_get(r, k, c);
+            bool wide = r[RUNS_TYPES_AT + c] == 1u;
+            uint64_t key = (uint64_t)v ^ 0x8000000000000000ull;
+            uint32_t lo = wide ? (uint32_t)key : ((uint32_t)(int32_t)v ^ 0x80000000u), hi = wide ? (uint32_t)(key >> 32) : 0u;
+            UKL_GLOBAL uint32_t* b = (UKL_GLOBAL uint32_t*)(r + RUNS_BOUNDS_AT + 16u * c);
+            if (lo < ukl_atomic_load(b)) ukl_atomic_min(b, lo);
+            if (lo > ukl_atomic_load(b + 1)) ukl_atomic_max(b + 1, lo);
+            if (hi < ukl_atomic_load(b + 2)) ukl_atomic_min(b + 2, hi);
+            if (hi > ukl_atomic_load(b + 3)) ukl_atomic_max(b + 3, hi);
+        }
     int32_t was = (int32_t)ukl_atomic_add(runs_nets(r) + s, (uint32_t)d);
     // The count of values changed: one more when the net leaves 0, one less when it comes back (`changed_by`).
     int32_t moved = (was == 0 && d != 0 ? 1 : 0) - (was != 0 && was + d == 0 ? 1 : 0);

@@ -1358,3 +1358,41 @@ fn a_fold_never_reaches_below_a_held_state() {
     let table = l.table();
     assert_eq!(rows_of(&t.state(&table, t.head()).unwrap()), set);
 }
+
+/// AD-004: a delta's bounds, kept by its writers (`RunsHead::bounds`): the planner's bounds of a chain of deltas are
+/// read from their headers, never by a scan. A 32-bit column's are its added rows' exact bounds; a 64-bit column's
+/// hold them, exact where the values share a high word. Rows a delta takes away move no bound.
+#[test]
+fn a_deltas_bounds_are_its_writers() {
+    let s = Shape::run(vec![ColType::I32, ColType::I64], vec![0, 1], None);
+    let (reg, mut dir, t) = setup_of(&s);
+    let mut r = rng(31);
+    let wide = [-(1i64 << 40) - 7, -3, 0, 5, (1 << 33) + 2, i64::MAX - 1, i64::MIN + 9];
+    let first: Vec<(Vec<i64>, i32)> = (0..300).map(|i| (vec![(r() % 2001) as i64 - 1000, wide[i % wide.len()]], 1)).collect();
+    let first: Vec<(Vec<i64>, i32)> = first.into_iter().collect::<std::collections::BTreeMap<_, _>>().into_iter().collect();
+    let base = delta(&reg, &mut dir, &t, None, &first);
+    // Over it: its smallest row gone (no bound moves), and a narrow row come.
+    let second = vec![(first[0].0.clone(), -1), (vec![-1500, 7], 1)];
+    let head = delta(&reg, &mut dir, &t, Some(base), &second);
+    let added: Vec<&Vec<i64>> = first.iter().chain(&second).filter(|(_, d)| *d > 0).map(|(r, _)| r).collect();
+    let l = t.read(&dir, &[Some(head)]).unwrap();
+    let table = l.table();
+    let st = t.state(&table, Some(head)).unwrap();
+    for c in 0..2 {
+        let (lo, hi) = (added.iter().map(|r| r[c]).min().unwrap(), added.iter().map(|r| r[c]).max().unwrap());
+        let got = st.state().stats(ColumnIndex::new(c as u16)).expect("a state's bounds");
+        assert!(got.min <= lo && got.max >= hi, "column {c}: bounds ({}, {}) hold ({lo}, {hi})", got.min, got.max);
+        if c == 0 {
+            assert_eq!((got.min, got.max), (lo, hi), "a 32-bit column's bounds are exact");
+        }
+    }
+    // A 64-bit column whose values share a high word: exact.
+    let s2 = Shape::run(vec![ColType::I64], vec![0], None);
+    let (reg2, mut dir2, t2) = setup_of(&s2);
+    let rows: Vec<(Vec<i64>, i32)> = [17i64, 3, 4_000_000_000, 99].iter().map(|&v| (vec![v], 1)).collect();
+    let h = delta(&reg2, &mut dir2, &t2, None, &rows);
+    let l = t2.read(&dir2, &[Some(h)]).unwrap();
+    let table = l.table();
+    let got = t2.state(&table, Some(h)).unwrap().state().stats(ColumnIndex::new(0)).unwrap();
+    assert_eq!((got.min, got.max), (3, 4_000_000_000));
+}

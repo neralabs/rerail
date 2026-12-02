@@ -240,3 +240,30 @@ These were `_held` block handles. Those kept the blocks alive, but not their pla
 - The UKL code regenerated: `every_ukl_version_checks_against_its_twin` on the CPU, and delta_device's library on
   Metal (19 tests, the replicas among them).
 - delta_core, the twins, and blocks' layer, bistate and relation tests.
+
+## Step 5: a delta keeps its bounds, 2026-12-01
+
+The planner's bounds of a state's column (`State::stats`) read a layer's stats from its header, but scanned a
+delta's pairs. That cost a delta's size for each column asked, every time it was asked.
+
+Its writers now keep each delta's bounds as they write it. `RunsHead::bounds` holds four words per column,
+`[lo_min, lo_max, hi_min, hi_max]`, over the value's order words (`runs::bound_words`: the value with its sign bit
+flipped, unsigned). Each word is kept by a 32-bit atomic min or max: every backend has those, and not 64-bit ones.
+- A 32-bit column's value is one word (`lo`), so its bounds are exact.
+- A 64-bit column keeps its high word's min and max exactly, and its low words' min and max over all its values. Those
+  are bounds still: the true minimum's high word is `hi_min`, and its low word is at least `lo_min`. They are exact
+  wherever the values share a high word, as ids and small numbers do.
+- Only a pair of positive diff moves the bounds. A row a delta takes away was a row below it, already in that member's
+  bounds, as a layer's stats count the rows it added.
+- A writer loads a word first, and takes the atomic only when its value moves it, so most writes are loads.
+
+All three writers keep them: `runs_set_in`, `RunsW::index` and the UKL's `runs_index`. `delta_begin_runs` and
+`init_runs` begin every min at the most and every max at the least (`NO_BOUNDS`), and `runs::bounds_of` reads them
+back (`None`: nothing added). `State::stats` reads a delta's bounds there and scans nothing.
+
+**Checked.** `a_deltas_bounds_are_its_writers`: two columns, 32 and 64 bits, with negative values, values past 32
+bits and a row taken away. The 32-bit column's bounds are exact, the 64-bit column's hold, and a 64-bit column whose
+values share a high word is exact. Run under Relax with `a_probe_of_a_delta_reads_its_keys_bucket` and the layout
+header test. `every_ukl_version_checks_against_its_twin` passes on the CPU under cargo; under Relax it fails in the
+twin's trace, the known Relax miscompile of the generated delta Rust. The neon code is regenerated. The avx2 and
+avx512 code is not yet: it follows with the generator's speed-up.

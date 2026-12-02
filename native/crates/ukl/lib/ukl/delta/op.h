@@ -404,6 +404,13 @@ UKL_INLINE void delta_begin_runs(Blk r, uint64_t len) {
         if (k) at = delta_r64(delta_r64(at + 4u * slots) + 4u * (uint64_t)cap);
     }
     U32(r, RUNS_MASK_AT) = (uint32_t)(slots - 1u);
+    // Its bounds empty: every min the most, every max the least (the twins' `NO_BOUNDS`).
+    for (uint32_t c = 0u; c < MAX_COLS; c++) {
+        U32(r, RUNS_BOUNDS_AT + 16u * c) = 0xFFFFFFFFu;
+        U32(r, RUNS_BOUNDS_AT + 16u * c + 4u) = 0u;
+        U32(r, RUNS_BOUNDS_AT + 16u * c + 8u) = 0xFFFFFFFFu;
+        U32(r, RUNS_BOUNDS_AT + 16u * c + 12u) = 0u;
+    }
     U32(r, RUNS_DIGEST_LO_AT) = 0u;
     U32(r, RUNS_DIGEST_HI_AT) = 0u;
     U32(r, RUNS_CHANGED_AT) = 0u;

@@ -142,6 +142,11 @@ pub struct RunsHead {
     /// next in its bucket (`key_next_at`). A value is linked once, by the writer whose place its slot took first
     /// (`runs_set_in`, `RunsW::index`, the UKL's `runs_index`): an exchange of the bucket's head.
     pub kix_at: [u64; MAX_COLS],
+    /// Its added rows' bounds, column by column (`bounds`: the planner's, as a layer's stats give them), each value as
+    /// its order's words (`bound_words`): `[lo_min, lo_max, hi_min, hi_max]`, each kept by a 32-bit atomic min or max
+    /// as each pair of positive diff is written (`note_bounds`). A 32-bit column's are exact; a 64-bit column's high
+    /// words are, and its low words' are of all its values (bounds still, exact where they share a high word).
+    pub bounds: [[u32; 4]; MAX_COLS],
 }
 
 // SAFETY: integers and `ShapeW`, laid out with no padding.
@@ -162,6 +167,37 @@ pub const DIGEST_HI_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest
 /// Where its count of values changed lies: the word many writers add to at once.
 pub const CHANGED_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, changed);
 const _: () = assert!(core::mem::offset_of!(RunsHead, kix_at) == core::mem::offset_of!(RunsHead, changed) + 4);
+
+/// Where its bounds lie: the words many writers take the min or max into at once.
+pub const BOUNDS_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, bounds);
+
+/// Value `v` of a column `width` bytes wide as its order's words, `(lo, hi)`: unsigned, compared as the values are (a
+/// 32-bit value's in `lo`).
+pub fn bound_words(v: i64, width: usize) -> (u32, u32) {
+    if width == 8 {
+        let k = (v as u64) ^ (1 << 63);
+        (k as u32, (k >> 32) as u32)
+    } else {
+        ((v as i32 as u32) ^ 0x8000_0000, 0)
+    }
+}
+
+/// The bounds `[lo_min, lo_max, hi_min, hi_max]` keep, as values: `None` when no row was added.
+pub fn bounds_of(w: [u32; 4], width: usize) -> Option<(i64, i64)> {
+    if w[0] > w[1] {
+        return None;
+    }
+    Some(if width == 8 {
+        let v = |lo: u32, hi: u32| ((u64::from(hi) << 32 | u64::from(lo)) ^ (1 << 63)) as i64;
+        (v(w[0], w[2]), v(w[1], w[3]))
+    } else {
+        let v = |lo: u32| i64::from((lo ^ 0x8000_0000) as i32);
+        (v(w[0]), v(w[1]))
+    })
+}
+
+/// The empty bounds a runs block begins with: every min the most, every max the least.
+pub const NO_BOUNDS: [u32; 4] = [u32::MAX, 0, u32::MAX, 0];
 
 /// The columns a runs block of `shape` indexes by key (its `kix_at`): those a layer's probe answers by an index, the
 /// canonical order's first and each declared index's first.
@@ -291,6 +327,7 @@ pub fn init_runs(bytes: &mut [u8], shape: &ShapeW, cap: usize) {
         digest_hi: 0,
         changed: 0,
         kix_at: l.kix_at,
+        bounds: [NO_BOUNDS; MAX_COLS],
     };
     set_word(bytes, BODY_AT, h);
 }
@@ -363,6 +400,16 @@ pub fn runs_set_in(bytes: &mut [u8], i: u32, row: &[i64], diff: i32) {
         }
     }
     set_word::<u32>(bytes, h.slot_at as usize + 4 * i as usize, s as u32);
+    // Its row's bounds, a row added.
+    if diff > 0 {
+        for (c, &v) in row.iter().enumerate() {
+            let (lo, hi) = bound_words(v, h.shape.width(c));
+            let at = BOUNDS_AT + 16 * c;
+            let w: [u32; 4] = core::array::from_fn(|j| word::<u32>(bytes, at + 4 * j));
+            let n = [w[0].min(lo), w[1].max(lo), w[2].min(hi), w[3].max(hi)];
+            (0..4).for_each(|j| set_word::<u32>(bytes, at + 4 * j, n[j]));
+        }
+    }
     let net = h.nets_at as usize + 4 * s;
     let was = word::<i32>(bytes, net);
     set_word::<i32>(bytes, net, was + diff);
@@ -466,6 +513,12 @@ impl<'a> Runs<'a> {
     /// The place after place `i` in its bucket on column `c` plus one (0: none).
     pub fn key_next(&self, c: usize, i: u32) -> u32 {
         word::<u32>(self.bytes, key_next_at(self.head.kix_at[c], self.head.mask) as usize + 4 * i as usize)
+    }
+
+    /// Its added rows' bounds on column `c` (`RunsHead::bounds`): `None` when it added none.
+    pub fn bounds(&self, c: usize) -> Option<(i64, i64)> {
+        let at = BOUNDS_AT + 16 * c;
+        bounds_of(core::array::from_fn(|j| word::<u32>(self.bytes, at + 4 * j)), self.head.shape.width(c))
     }
 
     /// Its pairs' move of the state digest.
