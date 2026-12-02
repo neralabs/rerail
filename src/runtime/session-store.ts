@@ -139,8 +139,10 @@ export interface SessionDeclines {
  * When a steer of the rule of the `steer_feedback` row aliased `note` last reached the coding agent of the note's
  * session at or before the note: the latest receipt (`steering-delivered`) there that names the rule, as `rerail
  * feedback` reads receipts to find the note's session. A hook records its receipt once its answer is written, before
- * the agent reads it. Null when no receipt names the rule, as an older Rerail's receipts named none. A receipt whose
- * text is no JSON names no rule, nor does an item of a `ruleIds` that is no list, which `json_each` gives no index.
+ * the agent reads it, save one a daemon kept on disk and ended before recording (`keptReceipts`): the next daemon's
+ * start records it, at that start's time, so a note written in between is bounded by the receipt before it. Null when
+ * no receipt names the rule, as an older Rerail's receipts named none. A receipt whose text is no JSON names no rule,
+ * nor does an item of a `ruleIds` that is no list, which `json_each` gives no index.
  */
 const LAST_STEER_SENT = sql`(
   SELECT max(receipt.observed_at) FROM ${events} receipt,
