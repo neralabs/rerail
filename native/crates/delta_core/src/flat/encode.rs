@@ -289,20 +289,23 @@ fn pack_fixed<const B: usize, const L: bool, V: Vals + ?Sized>(out: &mut [u64], 
     }
 }
 
-/// Appends values of `bits` bits to zeroed words from a bit position, a word stored once it is full. Words are
-/// ORed in atomically, so writers starting at other positions in the same words (a parallel pass's pieces, whose
-/// first and last words they may share) never lose bits.
+/// Appends values of `bits` bits to zeroed words from a bit position, a word stored once it is full. The words a
+/// writer may share with another (a parallel pass's pieces, a group's writer and the next: its first word where it
+/// starts inside one, and its last, which `flush` writes) are ORed in atomically, so neither loses bits; every word
+/// between is its own and stored (an atomic OR a word cost more than the values it held, m3).
 pub struct BitW<'a> {
     out: &'a [AtomicU64],
     w: usize,
     fill: u32,
     acc: u64,
     bits: u32,
+    /// Whether the word being filled holds another writer's bits: the first, where it starts inside a word.
+    shared: bool,
 }
 
 impl BitW<'_> {
     pub fn new(out: &[AtomicU64], bit: usize, bits: u32) -> BitW<'_> {
-        BitW { out, w: bit / 64, fill: (bit % 64) as u32, acc: 0, bits }
+        BitW { out, w: bit / 64, fill: (bit % 64) as u32, acc: 0, bits, shared: bit % 64 != 0 }
     }
 
     #[inline]
@@ -310,7 +313,12 @@ impl BitW<'_> {
         self.acc |= x << self.fill;
         let end = self.fill + self.bits;
         if end >= 64 {
-            self.out[self.w].fetch_or(self.acc, Relaxed);
+            if self.shared {
+                self.out[self.w].fetch_or(self.acc, Relaxed);
+                self.shared = false;
+            } else {
+                self.out[self.w].store(self.acc, Relaxed);
+            }
             self.w += 1;
             self.acc = if self.fill == 0 { 0 } else { x >> (64 - self.fill) };
             self.fill = end - 64;
