@@ -250,6 +250,9 @@ pub(super) struct Scanned<'a> {
     lo: u32,
     hi: u32,
     ids: Option<Vec<u32>>,
+    /// Whether `ids` are its view's source's rows (a first step's probe's, `First::ids`: `Form::Source`, as the walk's
+    /// `Rows::Source`), read as they are; else a view's places, read through its rows (`View::ids`).
+    of_source: bool,
     from: Cell<u32>,
     to: Cell<u32>,
     dead: Dead<'a>,
@@ -296,7 +299,8 @@ impl Scanned<'_> {
         let n = (self.to.get() - at).min(CHUNK as u32) as usize;
         let src: Vec<usize> = self.cols.iter().filter(|&&c| c < BIND).map(|&c| v.cols[c]).collect();
         buf.resize(self.cols.len() * CHUNK, 0);
-        let row_of = |id: u32| v.ids().map_or(id, |ids| ids[id as usize]) as usize;
+        let of = if self.of_source { None } else { v.ids() };
+        let row_of = |id: u32| of.map_or(id, |ids| ids[id as usize]) as usize;
         if self.ids.is_none() && v.whole() {
             let first = (self.lo + at) as usize;
             v.src.for_rows_in(first..first + n, &src, &mut |row, got| {
@@ -351,7 +355,7 @@ impl RelRows for Scanned<'_> {
             (Data::Block(v, b), None) if v.whole() && !b.relation().continues() => b.relation().rows.read_range(v.cols[c], self.lo + at, out),
             // A view's rows by their places (a filtered view's, its source's rows `View::ids`), each read where it lies.
             (Data::Block(v, _) | Data::Tape(v, _) | Data::Rel(v, ..) | Data::Held(v, _) | Data::Through(v, ..) | Data::Stored(v, _), _) => {
-                let of = v.ids();
+                let of = if self.of_source { None } else { v.ids() };
                 for (k, o) in out.iter_mut().enumerate() {
                     let id = self.id(at + k as u32);
                     *o = self.data.get(of.map_or(id, |of| of[id as usize]), c);
@@ -440,6 +444,11 @@ enum Form<'a> {
     Keyed(&'a InRel, usize),
     /// A hashed index in the rows' block relation (`Csr::block`): the key's bucket.
     Group(&'a rerail_blocks::relation::Relation, usize),
+    /// A filtered view's index of its own in a block (`InRel::view_index`): the key's bucket holds the view's places,
+    /// read as its source's rows through the view's (`View::ids`), as the walk's probe reads them (`InRel::at`). The
+    /// view's source may answer no lookup of the key's column: `main.rr_near_child_ks6 WHERE f = …` by its second, on
+    /// the data layer's rules over 50 files, found none of the walk's 1,239 rows by the source.
+    Places(&'a rerail_blocks::relation::Relation, usize, &'a View),
     /// A view's source's rows of the key by its index of the key's `lead`th column, those that pass the view's
     /// filters (`View::find_keyed_into`); the step checks every key. The last key's rows are kept with the key (its
     /// `nkeys` values, none before the first probe), and a probe of the same key reads them again: the walk's memo
@@ -648,6 +657,16 @@ impl Probed for Ordered<'_> {
                 }
             }
             &Form::Group(rel, i) => self.groups(rel, i, nkeys, kv, n, spans),
+            &Form::Places(rel, i, v) => {
+                let from = spans.len();
+                self.groups(rel, i, nkeys, kv, n, spans);
+                if let Some(ids) = v.ids() {
+                    for s in &mut spans[from..] {
+                        let r = ids[s.1 as usize];
+                        *s = (s.0, r, r + 1);
+                    }
+                }
+            }
             Form::Source(v, cols, lead, buf, grows) => {
                 if let Some((ib, i)) = grows.block(n) {
                     return self.groups(ib.relation(), *i, nkeys, kv, n, spans);
@@ -1150,6 +1169,13 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     if steps.is_empty() || j.nslots > SLOTS || steps.len() + 1 > STEPS_MOST {
         return Err("its size");
     }
+    // A class reads a node's document as its value's top half (`rowprog::Read::doc`, `Range::ends`). Where the chunk's
+    // nodes are cells (`JoinRule::cells`), a based cell's document is the cells' (`JoinRule::document`): the top half
+    // is 0 for every one, so a same-document test held every pair (the data layer's rules over 50 files). Such a rule
+    // that reads a document is walked.
+    if j.cells.is_some() && (steps.iter().any(|s| matches!(s, Step::Doc { .. } | Step::DocOf { .. })) || j.ranges.iter().flatten().any(|r| r.doc)) {
+        return Err("a document of the chunk's node cells");
+    }
     let cut = tail(j);
     let (mut kinds, mut before, mut spans, mut fuseds, mut texts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut bound: Vec<usize> = Vec::new();
@@ -1226,7 +1252,11 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
     let mut made_head: Vec<usize> = ts.made.iter().copied().filter(|&x| j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x))).collect();
     made_head.extend(cat_head.iter().map(|&(_, s)| s));
     let c = if let Some((p, w)) = witness {
-        // Its part's slots bound before it, its first step (the rest its probes), no program.
+        // Its part's slots bound before it, its first step (the rest its probes), no program. A part between the
+        // tail and it that makes more than a row a binding (an atom that binds) makes the same head row again for
+        // each: the walk's one witness starts at the tail. Such a class offers no rows (`cut` none), as below: the data
+        // layer's `demand_p50_rr_h_cover`, a probe of `p50_reset` past its tail, made 1,810 rows for the walk's 844.
+        let more = spans[..p].iter().zip(&kinds[..p]).any(|(&(i, _), k)| i >= cut && matches!(k, Kind::Scan | Kind::Probe | Kind::ViewScan | Kind::ViewJoin));
         let cut = [&kinds[..p], &[Kind::Witness][..]].concat();
         if !whole {
             before.truncate(p + 1);
@@ -1237,7 +1267,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
             fuseds.push(None);
             texts.push(None);
         }
-        Chain { kinds: whole.then_some(kinds), cut: Some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
+        Chain { kinds: whole.then_some(kinds), cut: (!more).then_some(cut), before, steps: spans, fused: fuseds, texts, made_head, cat_head, anti: ts.anti }
     } else {
         // Past the tail one witness: its parts each make at most one row a binding (a filter, a map, a semi- or
         // anti-join, an aggregate), so the walk's first row made ends nothing they would make; a last step there that
@@ -1947,6 +1977,8 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
             match &ix.block {
                 // A whole view's rows are its source's: an index of them in a block holds the source's rows.
                 Some((ib, i)) if v.whole() => Form::Group(ib.relation(), *i),
+                // A filtered view's index of its places (`InRel::view_index`): the walk's probe of it.
+                Some((ib, i)) => Form::Places(ib.relation(), *i, v),
                 // The walk's branch (`cands::candidates`): a view's index read by its source, no sorted or composite read.
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
                 _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
@@ -2157,7 +2189,7 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
     }
     let n = lids.len() as u32;
     let rows = Scanned {
-        data: Data::Rows(left), cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: n, ids: None, from: Cell::new(0), to: Cell::new(0),
+        data: Data::Rows(left), cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: n, ids: None, of_source: false, from: Cell::new(0), to: Cell::new(0),
         dead: Dead::None, some_dead: false, bind: Vec::new(), pairs: Some(PairRows { right: Data::Rows(right), lids, rids }),
     };
     (ScanSetup::over(rows, cols, prog), p.lids.len() as u64)
@@ -2487,7 +2519,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
             }
             let rows = Scanned {
-                data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo, hi, ids, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
+                data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo, hi, ids, of_source: false, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
                 bind: vec![0; ys.len()], pairs: None,
             };
             parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
@@ -2588,10 +2620,15 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             match &mut parts[0] {
                 Part::Scan(scan) => {
                     scan.rel.bind.copy_from_slice(&vals);
+                    // A binding's rows are its own: a view's read of the last binding's (`read`, kept by its place)
+                    // is not these rows'.
+                    scan.rel.read.borrow_mut().1.clear();
                     if let Some(f) = &first {
                         scan.rel.ids = Some(f.ids(ys, &vals));
+                        scan.rel.of_source = true;
                     } else if let Some(f) = &ranged_first {
                         scan.rel.ids = Some(f.ids(ys, &vals));
+                        scan.rel.of_source = false;
                     }
                     total = scan.rel.total();
                 }
