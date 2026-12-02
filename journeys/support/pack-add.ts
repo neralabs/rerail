@@ -6,12 +6,9 @@
  */
 import { realpathSync } from "node:fs";
 import { expect, vi } from "vitest";
-import { candidateCoreVersion, predatesRelease } from "./candidate-features.js";
+import { candidateCoreVersion, FIRST_CORE_ATTACHING_ON_ADD, predatesRelease } from "./candidate-features.js";
 import { daemonClient } from "./daemon-client.js";
 import type { Sandbox } from "./sandbox.js";
-
-// TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
-export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";
 
 /** Whether core `version` is a release whose `packs add` adds the pack to the repository. */
 export function attachesOnAdd(version: string): boolean {

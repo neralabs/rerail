@@ -1,14 +1,23 @@
 /**
  * What a candidate does by its core version. A journey decides which behaviour to expect from the version alone, never
  * by probing for the behaviour, so a release that loses it fails instead of being skipped. Each feature names the first
- * core release that has it; a prerelease of that release is older.
+ * core release that has it; a prerelease of that release counts as that release, since it is cut from main once the
+ * feature is there (0.2.3-next.1 is 0.2.3 here).
+ *
+ * A hand-written journey of a feature that main has and no release yet does gates its checks on a `FIRST_CORE_*`
+ * constant here (journeys/README.md, "A journey for a feature not released yet").
  */
-import { lt } from "semver";
+import { lt, parse } from "semver";
 import type { Sandbox } from "./sandbox.js";
 
-/** Whether core `version` is older than `first`; a prerelease of `first` is older. */
+/**
+ * Whether core `version` is older than `first`, comparing only the release (major.minor.patch): a prerelease of `first`
+ * is not older, and a prerelease of an earlier release is.
+ */
 export function predatesRelease(version: string, first: string): boolean {
-  return lt(version, first);
+  const parsed = parse(version);
+  if (parsed === null) throw new Error(`${version} is not a core version`);
+  return lt(`${parsed.major}.${parsed.minor}.${parsed.patch}`, first);
 }
 
 /** The core version of the candidate installed in the sandbox (`rerail version` prints `rerail <version>`). */
@@ -39,3 +48,11 @@ export const FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS = "0.2.3";
 // TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 (PR #1045) once one is tagged.
 /** The first core release with `GET /api/rule-packs/published`, the packs Add rule packs offers; an older core answers 404. */
 export const FIRST_CORE_WITH_PUBLISHED_PACKS = "0.2.3";
+
+// TODO(PR 1298): set to the first core release that contains c7a6039437 (PR 1298, the approval guard's removal) once one is tagged.
+/** The first core release without the approval guard: nothing asks for an approval, and every rule and pack runs as set. */
+export const FIRST_CORE_WITHOUT_APPROVAL_GUARD = "0.2.3";
+
+// TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
+/** The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. */
+export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";

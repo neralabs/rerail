@@ -6,18 +6,15 @@
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { expect } from "vitest";
-import { candidateCoreVersion, predatesRelease } from "./candidate-features.js";
+import { candidateCoreVersion, FIRST_CORE_WITHOUT_APPROVAL_GUARD, predatesRelease } from "./candidate-features.js";
 import { daemonClient } from "./daemon-client.js";
 import { openDashboard } from "./dashboard.js";
 import type { Sandbox } from "./sandbox.js";
 import { lastSteerPath } from "./scripted-agent.js";
 
-// TODO(PR 1298): set to the first core release that contains c7a6039437 (PR 1298, the approval guard's removal) once one is tagged.
-export const FIRST_CORE_WITHOUT_APPROVAL_GUARD = "0.2.3";
-
 export const APPROVAL_GUARD_SKIP_REASON = "the candidate predates the approval guard's removal";
 
-/** Whether core `version` is older than the first release without the approval guard; a prerelease of that release is older. */
+/** Whether core `version` is older than the first release without the approval guard; a prerelease of that release is not. */
 export function predatesApprovalRemoval(version: string): boolean {
   return predatesRelease(version, FIRST_CORE_WITHOUT_APPROVAL_GUARD);
 }

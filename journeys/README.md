@@ -16,10 +16,31 @@ There are two tiers:
 
 1. Write `journeys/<area>/<name>.journey.ts`.
 2. Add an entry to `JOURNEYS` in `manifest.ts` with its `id`, `file`, `tier` and `covers`: the CLI commands, skills,
-   slash commands, API routes and hosts it exercises, named as `support/inventories.ts` lists them.
+   slash commands, API routes, hosts and situations it exercises, named as `support/inventories.ts` and
+   `support/situations.ts` list them.
 
 The coverage check compares those inventories with every journey's `covers`. It fails an item no journey covers and no
 exemption names, and a journey or exemption that names something that no longer exists.
+
+## A journey for a feature not released yet
+
+Journeys run from `main` against a candidate that may be older than `main`: the packs' promotion and a rerun by hand
+test the core on `next`. A journey of a feature that `main` has and no release has yet would fail there, so it is
+gated on the candidate's version, never on probing for the feature (a probe would skip the check that catches a
+release losing it):
+
+1. Add `FIRST_CORE_<FEATURE>` to `support/candidate-features.ts`: the first core release that will have it, with a
+   `TODO` naming the pull request, to correct once that release is tagged.
+2. In the journey, `if (predatesRelease(candidate.core, FIRST_CORE_<FEATURE>)) context.skip("<why>")`. A prerelease of
+   that release counts as the release.
+
+## A check of a bug still open
+
+`knownBug(<issue>, "<what>", async (bug) => …)` (`support/known-bugs.ts`) checks what the product documents for a bug
+that is open: it passes while the bug holds, and fails, asking to be switched on as a plain test, once the bug is
+fixed. Its preconditions run before `bug.expectFixed(…)`, so an unrelated failure fails it instead of reading as the
+bug. `unfiledBug("<what>", …)` is the same for a bug no issue records yet. The issue goes in `KNOWN_BUGS`. The run
+summary lists each one still open.
 
 ## Exempting an item
 
