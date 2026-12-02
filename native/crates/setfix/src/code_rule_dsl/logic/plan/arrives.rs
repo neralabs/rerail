@@ -16,12 +16,15 @@ pub enum Runs {
 }
 
 /// The order rows arrive in: on `cols` in turn (ascending, ties allowed), in `runs`. `fixed`: columns one value in
-/// every row (a head's constant, a slot bound before the walk), in order wherever they stand in an order.
+/// every row (a head's constant, a slot bound before the walk), in order wherever they stand in an order. `deps`:
+/// columns each a function of others (an aggregate's value of its group, a call's of its arguments, a column
+/// repeating another), one value among rows equal on those, so in order wherever they stand after them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Arrives {
     pub cols: Vec<usize>,
     pub runs: Runs,
     pub fixed: Vec<usize>,
+    pub deps: Vec<(usize, Vec<usize>)>,
 }
 
 impl Arrives {
@@ -30,26 +33,36 @@ impl Arrives {
     /// from the order's leading columns, up to the first that is not; a writer's rows from one read row are
     /// contiguous, so ties keep the read rows' order. The runs are the read rows'.
     pub fn carried(&self, to: impl Fn(usize) -> Option<usize>) -> Arrives {
-        Arrives { cols: carried(&self.cols, &to), runs: self.runs, fixed: self.fixed.iter().filter_map(|&c| to(c)).collect() }
+        let deps = self.deps.iter().filter_map(|(c, on)| Some((to(*c)?, on.iter().map(|&d| to(d)).collect::<Option<Vec<_>>>()?))).collect();
+        Arrives { cols: carried(&self.cols, &to), runs: self.runs, fixed: self.fixed.iter().filter_map(|&c| to(c)).collect(), deps }
     }
 
     /// In order on `cols` alone, one run.
     pub fn on(cols: &[usize]) -> Arrives {
-        Arrives { cols: cols.to_vec(), runs: Runs::One, fixed: Vec::new() }
+        Arrives { cols: cols.to_vec(), runs: Runs::One, fixed: Vec::new(), deps: Vec::new() }
     }
 
-    /// Whether each run's rows lie in order on `want` (its columns in turn): `want`'s columns not fixed are the
-    /// order's leading ones.
+    /// No order known.
+    pub fn none() -> Arrives {
+        Arrives::on(&[])
+    }
+
+    /// Whether each run's rows lie in order on `want` (its columns in turn): `want`'s columns are the order's leading
+    /// ones, each fixed column anywhere, and each column a function of others (`deps`) anywhere after those.
     pub fn holds(&self, want: &[usize]) -> bool {
         let mut at = 0;
-        for c in want {
+        for (i, c) in want.iter().enumerate() {
             if self.fixed.contains(c) {
                 continue;
             }
-            if self.cols.get(at) != Some(c) {
-                return false;
+            if self.cols.get(at) == Some(c) {
+                at += 1;
+                continue;
             }
-            at += 1;
+            match self.deps.iter().find(|(d, _)| d == c) {
+                Some((_, on)) if on.iter().all(|x| want[..i].contains(x)) => {}
+                _ => return false,
+            }
         }
         true
     }
@@ -89,6 +102,8 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
         s
     };
     let mut order: Vec<usize> = Vec::new();
+    // A slot made from others, one value a binding (an aggregate's of its group, a call's of its arguments): those.
+    let mut made: HashMap<usize, Vec<usize>> = HashMap::new();
     // The slots atoms bound (not made from others): bindings equal on the order are one binding while each is in it.
     let mut free: HashSet<usize> = HashSet::new();
     let mut runs: Option<Runs> = None;
@@ -145,7 +160,16 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
             // A slot made from bound ones, one value a binding: an aggregate's, a call's, a copy's.
             JoinItem::Count { out, .. } | JoinItem::Extreme { out, .. } | JoinItem::StrJoin { out, .. } | JoinItem::Cat { out, .. }
             | JoinItem::Func { out, .. } | JoinItem::DocOf { out, .. } => {
-                if let Some(s) = slot_of(out) {
+                let toks: Vec<&Tok> = match item {
+                    JoinItem::Count { args, .. } | JoinItem::StrJoin { args, .. } => args.iter().filter_map(|a| match a { Arg::Tok(t) => Some(t), _ => None }).collect(),
+                    JoinItem::Extreme { args, bound: b, .. } => args.iter().filter_map(|a| match a { Arg::Tok(t) => Some(t), _ => None }).chain(b.as_ref().map(|(t, _)| t)).collect(),
+                    JoinItem::Cat { a, b, .. } => vec![a, b],
+                    JoinItem::Func { args, .. } => args.iter().collect(),
+                    JoinItem::DocOf { n, .. } => vec![n],
+                    _ => Vec::new(),
+                };
+                if let Some(s) = slot_of(out) && !bound.contains(&s) {
+                    made.insert(s, toks.iter().filter_map(|t| slot_of(t)).map(|x| root(&same, x)).collect());
                     bound.insert(s);
                 }
             }
@@ -175,21 +199,63 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
             _ => {}
         }
     }
-    let Some(head) = head else { return Arrives { cols: Vec::new(), runs: Runs::One, fixed: Vec::new() } };
+    let Some(head) = head else { return Arrives::none() };
     let at_head = |s: usize| head.iter().position(|t| matches!(t, HeadTok::Tok(Tok::Slot(x)) if root(&same, *x) == s));
     let fixed: Vec<usize> = head.iter().enumerate().filter(|(_, t)| match t {
         HeadTok::Tok(Tok::Int(_) | Tok::Sym(_)) => true,
         HeadTok::Tok(Tok::Slot(s)) => fixed_slots.contains(&root(&same, *s)),
         _ => false,
     }).map(|(p, _)| p).collect();
-    Arrives { cols: carried(&order, at_head), runs: runs.unwrap_or(Runs::One), fixed }
+    // A made slot's slots it is made of, down to those no item made (a fixed one is one value: none).
+    fn base(s: usize, made: &HashMap<usize, Vec<usize>>, fixed: &HashSet<usize>, out: &mut Vec<usize>, depth: usize) -> bool {
+        if fixed.contains(&s) {
+            return true;
+        }
+        match made.get(&s) {
+            Some(on) if depth < 16 => on.iter().all(|&x| base(x, made, fixed, out, depth + 1)),
+            Some(_) => false,
+            None => {
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+                true
+            }
+        }
+    }
+    let mut deps: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (p, t) in head.iter().enumerate() {
+        if fixed.contains(&p) {
+            continue;
+        }
+        let slots: Vec<usize> = match t {
+            HeadTok::Tok(Tok::Slot(s)) => {
+                let r = root(&same, *s);
+                // A column repeating an earlier one.
+                if let Some(q) = at_head(r) && q != p {
+                    deps.push((p, vec![q]));
+                    continue;
+                }
+                if !made.contains_key(&r) {
+                    continue;
+                }
+                vec![r]
+            }
+            HeadTok::Cat(a, b) => vec![root(&same, *a), root(&same, *b)],
+            _ => continue,
+        };
+        let mut on = Vec::new();
+        if slots.iter().all(|&x| base(x, &made, &fixed_slots, &mut on, 0)) && let Some(at) = on.iter().map(|&x| at_head(x)).collect::<Option<Vec<usize>>>() {
+            deps.push((p, at));
+        }
+    }
+    Arrives { cols: carried(&order, at_head), runs: runs.unwrap_or(Runs::One), fixed, deps }
 }
 
 /// The order a relation's rows arrive in from all its writers (its rules, a recursion's seed and its waves): each
 /// writer's rows a run of their own, so in runs (`Many`, or one writer's own), on the longest of a writer's order's
 /// leading columns every writer's rows hold (`Arrives::holds`), fixed where every writer's are.
 pub fn together(writers: &[Arrives]) -> Arrives {
-    let Some(first) = writers.first() else { return Arrives { cols: Vec::new(), runs: Runs::One, fixed: Vec::new() } };
+    let Some(first) = writers.first() else { return Arrives::none() };
     if writers.len() == 1 {
         return first.clone();
     }
@@ -204,7 +270,8 @@ pub fn together(writers: &[Arrives]) -> Arrives {
         }
     }
     let fixed = first.fixed.iter().copied().filter(|c| writers.iter().all(|w| w.fixed.contains(c))).collect();
-    Arrives { cols, runs: Runs::Many, fixed }
+    let deps = first.deps.iter().filter(|d| writers.iter().all(|w| w.deps.contains(d))).cloned().collect();
+    Arrives { cols, runs: Runs::Many, fixed, deps }
 }
 
 /// `Arrives::carried` of bare columns: `order`'s leading columns as `to` carries them, up to the first it does not
@@ -241,8 +308,8 @@ mod tests {
         assert_eq!(carried(&[0, 1], |c| Some(1 - c)), vec![1, 0]);
         // A head that keeps `b` alone: in order on nothing (its rows in `a`'s order, not `b`'s).
         assert_eq!(carried(&[0, 1], |c| (c == 1).then_some(0)), Vec::<usize>::new());
-        let a = Arrives { cols: vec![0, 1, 2], runs: Runs::PerWave, fixed: vec![2] };
-        assert_eq!(a.carried(|c| (c != 1).then_some(c)), Arrives { cols: vec![0], runs: Runs::PerWave, fixed: vec![2] });
+        let a = Arrives { cols: vec![0, 1, 2], runs: Runs::PerWave, fixed: vec![2], deps: Vec::new() };
+        assert_eq!(a.carried(|c| (c != 1).then_some(c)), Arrives { cols: vec![0], runs: Runs::PerWave, fixed: vec![2], deps: Vec::new() });
     }
 
     /// A join's head order, each atom's rows in the order `orders` gives by its item (`None`: in no order).
@@ -294,7 +361,7 @@ mod tests {
     #[test]
     fn the_runs_are_the_first_atoms_and_bound_slots_are_fixed() {
         let spec = JoinSpec::parse("pos d0 v0 v1\npos c1 v1 v2\nhead v0 v1 v2").expect("a join's text");
-        let a = of_join(&spec, &[], None, &mut |at, _, _| Some(Arrives { cols: if at == 0 { vec![0, 1] } else { vec![1] }, runs: Runs::PerWave, fixed: Vec::new() }), &mut |_| None);
+        let a = of_join(&spec, &[], None, &mut |at, _, _| Some(Arrives { cols: if at == 0 { vec![0, 1] } else { vec![1] }, runs: Runs::PerWave, fixed: Vec::new(), deps: Vec::new() }), &mut |_| None);
         assert_eq!((a.cols, a.runs), (vec![0, 1, 2], Runs::PerWave));
         // A driver's atom skipped, its slots bound before: the probe's rows of one key, in its order.
         let mut keys = Vec::new();
@@ -309,7 +376,7 @@ mod tests {
     fn a_recursions_waves_and_two_rules_give_their_relations_order() {
         let step = JoinSpec::parse("pos d0 v0 v1\npos c1 v1 v2\nhead v0 v1 v2").expect("a join's text");
         let wave = of_join(&step, &[], None, &mut |at, _, _| match at {
-            0 => Some(Arrives { cols: vec![0, 1, 2], runs: Runs::PerWave, fixed: Vec::new() }),
+            0 => Some(Arrives { cols: vec![0, 1, 2], runs: Runs::PerWave, fixed: Vec::new(), deps: Vec::new() }),
             _ => Some(Arrives::on(&[1])),
         }, &mut |_| None);
         assert_eq!((wave.cols.clone(), wave.runs), (vec![0, 1, 2], Runs::PerWave));
@@ -322,6 +389,25 @@ mod tests {
         // Two rules, one in order on `[1, 0]`: the relation's runs on nothing they share.
         let other = Arrives::on(&[1, 0]);
         assert_eq!(together(&[seed, other]).cols, Vec::<usize>::new());
+    }
+
+    /// An aggregate's value, a call's, a repeated column: each a function of columns before it in the head, so the
+    /// head's order holds with it there (AD-012).
+    #[test]
+    fn a_value_made_of_ordered_columns_is_in_order_after_them() {
+        let count = derived("pos d0 v0 v1 v2 _\ncount d0 v0 v1 v2 _ v3\nhead v0 v1 v2 v3", &[Some(&[0, 1, 2, 3])]);
+        assert_eq!(count.cols, vec![0, 1, 2]);
+        assert!(count.holds(&[0, 1, 2, 3]) && !count.holds(&[0, 1, 3, 2]));
+        let min = derived("pos d0 v0 v1 _\nmin d0 v0 v1 _ 2 v2\nhead v0 v1 v2", &[Some(&[0, 1, 2])]);
+        assert!(min.holds(&[0, 1, 2]));
+        // A count of its group's first column: in order right after it.
+        let by_first = derived("pos d0 v0 v1\ncount d0 v0 _ v2\nhead v0 v2 v1", &[Some(&[0, 1])]);
+        assert!(by_first.holds(&[0, 1, 2]) && by_first.holds(&[0, 2]));
+        assert!(!by_first.holds(&[1, 0]));
+        let repeat = derived("pos d0 v0 v1 v2\nhead v0 v1 v2 v1", &[Some(&[0, 1, 2])]);
+        assert!(repeat.holds(&[0, 1, 2, 3]) && repeat.holds(&[0, 1, 3, 2]));
+        let call = derived("pos d0 v0 v1\nfunc strlen v2 v1\nhead v0 v1 v2", &[Some(&[0, 1])]);
+        assert!(call.holds(&[0, 1, 2]) && !call.holds(&[0, 2, 1]));
     }
 
     /// A keyed batch (the walk's, E5) puts its bindings in order on its key's slot, their ties in the order they

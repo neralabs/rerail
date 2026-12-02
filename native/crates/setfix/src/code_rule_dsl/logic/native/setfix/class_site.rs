@@ -837,9 +837,12 @@ impl HeadState<'_> {
             return;
         }
         self.fresh[self.head].emitted += 1;
-        if cfg!(debug_assertions) && let Some(o) = &mut self.order {
+        if (cfg!(debug_assertions) || super::order_verify()) && let Some(o) = &mut self.order {
             if let Some(last) = &o.last {
-                debug_assert!(runs::cmp_vals(&o.cols, last, &self.row).is_le(), "{}: a class's head row out of the order its plan derives ({:?}): {:?} after {:?}", rel.table, o.cols, self.row, last);
+                let on: &[usize] = if o.runs { &rel.idx[0].cols } else { &o.cols };
+                if runs::cmp_vals(on, last, &self.row).is_gt() {
+                    super::order_violated(&rel.table, on, last, &self.row, "a class's");
+                }
             }
             o.last = Some(self.row.clone());
             #[cfg(any(test, feature = "test-hooks"))]
@@ -2573,9 +2576,34 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
                 Src::In(r, _) => { let r = j.bound(r); if r.view.is_some() { Vec::new() } else { r.sorted.ranges(lo, hi) } }
             };
-            super::planned_arrives(j, spans[0].0, &ranges, lo, hi, &[]).map(|a| HeadOrder { runs: a.holds(&store.rels[head].idx[0].cols), cols: a.cols, last: None })
+            match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[]) {
+                Ok(a) => {
+                    let runs = a.holds(&store.rels[head].idx[0].cols);
+                    if !runs {
+                        super::why_unplanned("its plan's order not the head's first order");
+                        if crate::code_rule_dsl::prof::on() {
+                            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), (hi - lo) as usize);
+                        }
+                    }
+                    Some(HeadOrder { runs, cols: a.cols, last: None })
+                }
+                Err(why) => {
+                    super::why_unplanned(why);
+                    if crate::code_rule_dsl::prof::on() {
+                        let (what, name) = match src {
+                            Src::Delta(r) => ("class, a delta", store.rels[*r].table.to_string()),
+                            Src::Full(r) | Src::FullMulti(r, _) => ("class, a component's whole", store.rels[*r].table.to_string()),
+                            Src::In(r, _) => { let r = j.bound(r); (if r.view.is_some() { "class, a view" } else { "class, a held relation" }, r.name.get().map_or("?".to_string(), |n| n.to_string())) }
+                        };
+                        crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: {why}: {what} {name}"), (hi - lo) as usize);
+                    }
+                    None
+                }
+            }
         }
-        _ => None,
+        (Drive::Once, Some(Part::Scan(_)), _) if shift == 0 => { super::why_unplanned("class: its first scan probed, ranged or cut"); None }
+        (Drive::Once, _, _) => { super::why_unplanned(if shift == 1 { "class: a level's pairs" } else { "class: its first part a view's" }); None }
+        _ => { super::why_unplanned("class: for each value"); None }
     };
     if order.as_ref().is_some_and(|o| o.runs) {
         fresh[head].plan_run();

@@ -332,3 +332,28 @@ fn a_planned_heads_waves_are_settled_with_no_row_put_in_order() {
         }
     }) }
 }
+
+/// A keyed batch of a step that an earlier step's row program takes in (`Fused::steps`: a lookup and a test after a
+/// probe, its spanning form's) never runs: the bindings reach the head in the earlier batch's order, not that step's
+/// key's. The walk's plan models no regroup there. Found on the corpus (`reach_edges`, RERAIL_ORDER_VERIFY): the plan
+/// said the head came in order on the lookup's key, and the rows of one batch did not.
+#[test]
+fn a_keyed_batch_a_row_program_takes_in_puts_no_binding_in_order() {
+    with_join_classes(false, || {
+        let db = connection();
+        let a: Vector<i64> = (0..600i64).collect();
+        adopt(&db, "absorbed_a", InRel::from_flat_in_order(a, 600, b"i".to_vec(), &[0]));
+        let b: Vector<i64> = (0..4000i64).flat_map(|i| [(i * 7919) % 4000 + 10_000, (i * 31) % 600]).collect();
+        adopt(&db, "absorbed_b", InRel::from_flat(b, 4000, b"ii".to_vec()));
+        let c: Vector<i64> = (0..4000i64).flat_map(|i| [(i * 7919) % 4000 + 10_000, 0, 0, (i * 13) % 97, if i % 3 == 0 { 936 } else { 1 }, 0, 0]).collect();
+        adopt(&db, "absorbed_c", InRel::from_flat(c, 4000, b"iiiiiii".to_vec()));
+        let body = format!("pos r:{a} v0\npos r:{b} v1 v0\npos r:{c} v1 _ _ v2 _ _ _\npos r:{c} v3 _ _ v2 i:936 _ _\npos r:{b} v3 v4\nne v4 v0\nhead v1 v3",
+            a = hex("absorbed_a"), b = hex("absorbed_b"), c = hex("absorbed_c"));
+        // Debug builds check each head row against the order the plan derives: a regroup the walk never makes fails.
+        open(&db, &format!("name absorbed_head\nrel absorbed_head ii empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
+        run(&db, "absorbed_head", 0).unwrap();
+        close(&db, "absorbed_head").unwrap();
+        let rel = held(&db, "absorbed_head").expect("the head");
+        assert!(rel.len() > 256, "more rows than a batch: {}", rel.len());
+    });
+}

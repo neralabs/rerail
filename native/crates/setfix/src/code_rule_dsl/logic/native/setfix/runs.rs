@@ -455,9 +455,16 @@ pub(super) fn ordered_here() -> u64 {
     ORDERED_HERE.with(std::cell::Cell::get)
 }
 
-/// `n` rows put in an order on this thread (`ordered_here`).
+/// `n` rows put in an order on this thread (`ordered_here`). Profiled, by the site that put them in order (its file
+/// and line): where a plan's sorts are, the settle's and the orders' builds alike, so a sort moved is seen moved.
+#[track_caller]
 pub(super) fn note_ordered(n: u64) {
     ORDERED_HERE.with(|c| c.set(c.get() + n));
+    if crate::code_rule_dsl::prof::on() {
+        let at = std::panic::Location::caller();
+        crate::code_rule_dsl::prof::count("rows put in order, every site", n as usize);
+        crate::code_rule_dsl::prof::count_named_args(format_args!("rows put in order at {}:{}", at.file().rsplit('/').next().unwrap_or(""), at.line()), n as usize);
+    }
 }
 
 /// `BUILT`'s counts, since the last take, which zeroes them.
@@ -1830,6 +1837,14 @@ impl Index {
     /// Runs held.
     pub(super) fn runs(&self) -> usize {
         self.runs.len()
+    }
+    /// Runs held (`runs`), under its accessor's name for readers outside the index.
+    pub(super) fn runs_held(&self) -> usize {
+        self.runs.len()
+    }
+    /// The runs a probe reads (`find_at`): those of wave `delta`, or all.
+    pub(super) fn runs_of(&self, delta: Option<u32>) -> usize {
+        self.runs.iter().filter(|(_, w)| delta.is_none_or(|d| d == *w)).count()
     }
 
     /// Calls `f` on each group of ids equal on the first `m` columns, over every run, in order (the runs merged for
