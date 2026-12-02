@@ -135,6 +135,15 @@ impl rerail_join_classes::view::ViewRead for Viewed<'_> {
     unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, f: impl FnMut(usize, u32) -> bool) {
         self.rows_of_keys(kvs, nk, nd, f);
     }
+    /// A chunk's keys tested in one probe, as `each_keys` reads them: a witness's negations (`rf_local_rr_dk`'s three)
+    /// asked a match at a time cost a probe's per-call checks each.
+    unsafe fn exists_keys(&self, kvs: &[i64], nk: usize, n: usize, held: &mut [bool]) {
+        held[..n].fill(false);
+        self.rows_of_keys(kvs, nk, n, |j, _| {
+            held[j] = true;
+            false
+        });
+    }
     #[inline(always)]
     unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
         let mut found = false;
