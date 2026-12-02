@@ -1,6 +1,6 @@
 /**
  * Overview (`#overview`, the default; `#rules` before v8): the banner the repository's first-open state calls for
- * (`first-open.js`), a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations logged and the newest sessions,
+ * (`first-open.js`), what changed in the rules created by you, a newer Rerail once the daemon reports one, the range's four tiles, then the rules with the most violations logged and the newest sessions,
  * or the empty block that says what to do next.
  */
 import { h, setText, setAttr, setClass, setContent, syncChildren, icon } from "../dom.js";
@@ -13,6 +13,7 @@ import { invalidate } from "../shell.js";
 import { AGENT_UPDATE_COMMAND, updateCopyButton, updateDetailsLink } from "../render/command.js";
 import { rangeControl, syncRange } from "../render/range.js";
 import { loggedTip } from "../render/rules.js";
+import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render/rule-changes.js";
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
 import { bannerFor, firstOpenState, liveState, overviewBody, rulesOnSource, steeredTally, topRules } from "../first-open.js";
 
@@ -136,6 +137,15 @@ function renderLeftOut(root) {
     h("b", null, `${fmt(n)} ${plural(n, "file")} in this worktree's .rerail/rules ${n === 1 ? "was" : "were"} left out, so ${n === 1 ? "its rule does" : "their rules do"} not run.`),
     ...leftOut.map(({ file, reason }) => h("p", null, h("span.mono", null, file), `: ${reason}`)),
     h("p", null, "Fix the file and this updates on its own. ", h("span.mono", null, "rerail packs list"), " in the worktree says the same.")))));
+}
+
+/**
+ * What changed in the rules created by you since this notice was last dismissed. A rule added or edited from a coding
+ * agent's session or a terminal runs as it is set at once, with nothing asked, and this says so. It has the ✕ of a
+ * notice that asks for nothing.
+ */
+function renderChanges(root) {
+  setContent(root, ruleChangesKey(), ruleChangesNotice);
 }
 
 /* ---------- tiles ---------- */
@@ -295,6 +305,7 @@ let page = null;
 function build() {
   const banner = h("div.banners");
   const leftOut = h("div.banners");
+  const changes = h("div.banners");
   const update = h("div.banners");
   const range = rangeControl();
   const tiles = TILES.map(tile);
@@ -313,10 +324,10 @@ function build() {
     h("div.colhead.srhead", { "aria-hidden": "true" }, h("span", null, "Session"), h("span", null, "Violations")),
     recentList);
   const lists = h("div.ovlists", null, top, recent);
-  const root = h("div.ov", null, banner, leftOut, update,
+  const root = h("div.ov", null, banner, leftOut, changes, update,
     h("div.rollup", null, h("div.rollhead", null, h("h2", null, "Overview"), range), h("div.tiles", null, tiles)),
     empty, lists);
-  page = { root, banner, leftOut, update, range, tiles, empty, lists, topList, topNote, recent, recentNote, recentAll, recentList };
+  page = { root, banner, leftOut, changes, update, range, tiles, empty, lists, topList, topNote, recent, recentNote, recentAll, recentList };
 }
 
 function renderLists(top, repo) {
@@ -341,6 +352,7 @@ export function render(root) {
   const repo = repoName();
   renderBanner(page.banner, state);
   renderLeftOut(page.leftOut);
+  renderChanges(page.changes);
   renderUpdate(page.update);
   syncRange(page.range);
   renderTiles(page.tiles, sources, ruleCount, sessionsEver);
@@ -363,4 +375,5 @@ function renderBody({ ruleCount, sessionsEver }, sources, repo) {
 export const actions = {
   dismisswelcome: () => { dismissWelcome(); invalidate(); },
   dismissupdate: () => { dismissUpdate(); invalidate(); },
+  dismissrulechanges: () => { dismissRuleChanges(); invalidate(); },
 };

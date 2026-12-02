@@ -30,6 +30,13 @@ daemon's `/api` operations and `/healthz` (`api.js`).
   is quiet, with Dismiss (not a conflict) as the one action, then the dismissed ones folded with who dismissed each
   and when. It renders other people's titles, summaries, hunks, names and links as text nodes only, and links a pull
   request only when `safePeerUrl` accepts it.
+- `render/rule-changes.js` says what changed in the rules created by you, after the fact: a rule added or edited
+  from a coding agent's session or a terminal runs as it is set at once, with nothing asked. Overview's notice counts
+  such rules added and edited since it was last dismissed (a week back for a
+  browser that never dismissed it; kept per repository in the browser's storage); a pack's page names its rules that
+  are off while their edited copy runs in their place, and those rows read "Edited"; a rule's Source shows Last edited,
+  what an edited copy was edited from and what changed, and on the original a link to its edited copy. A worktree's
+  own rule files and other publishers' packs are not counted.
 - `render/` holds what several views or the sheet share: a pack page's rule table (Rule · Enforcement · Violations ·
   On/off, as Overview's Most violations logged) and its controls (`rules.js`, `rule-controls.js`), the range control, the repository choices (`repos.js`), the rule sheet (`panel.js`, its
   state and clicks in `rule-sheet-actions.js`, its pure text and prompts in `rule-sheet-model.js`), a rule pack in the
