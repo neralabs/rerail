@@ -218,7 +218,8 @@ such as macOS's `/tmp`; the guard compares real paths), none inside another but 
    them. A local run has no previous edit set, so pick what it checks: `RELEASE_PREP_FULL=true` for a full pass, or
    `RELEASE_PREP_SINCE=<commit>` (a full sha on `main`, such as the watermark a previous pass checked through) for an
    incremental pass over the pull requests merged after it. With `RELEASE_PREP_SINCE` the plan step reads no status
-   comment and starts from the Release commit alone. Actions refuses it.
+   comment and starts from the Release commit alone. It is for local runs only: the task file passes Reviewer's task
+   workflow no such variable, and the plan step refuses it on Actions when a Release pull request is open.
 4. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/plan.mjs" "$OUT"`.
 5. In `$CLONE`, run `claude -p "/release-prep $OUT"` with the same flags and settings as the workflow's model step:
    `--model` (an Opus model), `--max-turns 800`, `--permission-mode dontAsk`, `--tools`, `--add-dir "$OUT"`,
