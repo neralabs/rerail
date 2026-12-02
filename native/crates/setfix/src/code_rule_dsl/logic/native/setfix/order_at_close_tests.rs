@@ -227,3 +227,38 @@ fn a_closure_of_two_walks_writes_its_rows_in_the_read_rows_order() {
     let known: u32 = walk.sorted.within(&[0, 1], 0, w).iter().map(|(a, b)| b - a).sum();
     assert_eq!(known, w, "every walk row recorded in order on `(a, c)` ({known} of {w})");
 }
+
+/// AD-008: an answer's rows (decision 0065 §2a) come with the order its answerer read them in (`Given`'s runs), kept
+/// through the answers' merging (`append`) and a request's share of them (`filtered`); `add` notes each run as its
+/// rows land, a row held already left out. Two answers, each in order on `(a, b)`, the second's new rows past the
+/// first's: the produced relation's rows are recorded in order on `(a, b)`, one range.
+#[test]
+fn an_answers_rows_are_recorded_in_the_order_its_answerer_gave_them() {
+    let db = connection();
+    db.execute_batch("CREATE TEMP TABLE want(c0); INSERT INTO want VALUES (1); CREATE TEMP TABLE req(c0); CREATE TEMP TABLE got(c0, c1);").unwrap();
+    let spec = "name ans\nrel want i\nrel req i empty\nrel got ii empty\nnowrite\nrequest 1\nproduced 2\n\
+                rule 1 0 - - key ; ecols ; pat v0 ; head v0";
+    open(&db, spec).unwrap();
+    assert_eq!(run(&db, "ans", 0).unwrap().rsplit(' ').next(), Some("2"), "paused for its request");
+    let pending_rows = pending(&db, "ans").unwrap();
+    assert_eq!(pending_rows.len(), 1);
+    let run_of = |lo: i64| -> Vec<Vector<i64>> { (0..500i64).map(|i| rerail_blocks::vector![lo + i / 7, i % 7]).collect() };
+    let mut given = Given::in_order(run_of(0), vec![0, 1]);
+    given.append(Given::in_order(run_of(10), vec![0, 1]));
+    // A request's share: every third row, its runs' orders kept.
+    let share = given.filtered(|r| r[1] % 3 != 2);
+    let kept = run_of(0).iter().filter(|r| r[1] % 3 != 2).count();
+    assert_eq!(share.runs().map(|(a, b, c)| (b - a, c.to_vec())).collect::<Vec<_>>(), vec![(kept, vec![0, 1]), (kept, vec![0, 1])]);
+    let distinct = share.iter().collect::<std::collections::BTreeSet<_>>().len();
+    assert!(distinct < share.len(), "the runs overlap");
+    assert_eq!(add(&db, "ans", "got", &share).unwrap(), distinct, "the rows new to it");
+    let comp = component(&db, "ans").unwrap();
+    let comp = comp.lock().unwrap();
+    let store = comp.store.read().unwrap();
+    let got = &store.rels[2];
+    let n = got.n as u32;
+    let runs: Vec<(u32, u32)> = got.sorted.within(&[0, 1], 0, n);
+    assert_eq!(runs.iter().map(|(a, b)| b - a).sum::<u32>(), n, "every row recorded in order on `(a, b)`: {runs:?}");
+    // The second run's rows new to it all follow the first's in order: the two land as one range.
+    assert_eq!(runs, vec![(0, n)], "one range: {runs:?}");
+}

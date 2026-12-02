@@ -185,7 +185,7 @@ impl Calls {
     }
 
     /// The answer to one batch of request `request`'s rows (`answer_all` of it alone).
-    pub fn answer(&mut self, request: &str, rows: &Asked, state: &dyn FileState) -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+    pub fn answer(&mut self, request: &str, rows: &Asked, state: &dyn FileState) -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
         Ok(self.answer_all(&[(request, rows)], state)?.pop().unwrap_or_default())
     }
 
@@ -196,7 +196,7 @@ impl Calls {
     /// ([`FileState`]) and every request's rows of its files, and runs the callees' one program on a connection of
     /// its own. A request binds its file, so the callee reads only its rows, wherever the holder keeps other files'.
     /// Each batch's answer is R's rows for its own requests, values only.
-    pub fn answer_all(&mut self, asks: &[(&str, &Asked)], state: &dyn FileState) -> Result<Vec<Vec<(String, Vec<Vector<i64>>)>>> {
+    pub fn answer_all(&mut self, asks: &[(&str, &Asked)], state: &dyn FileState) -> Result<Vec<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>> {
         let t0 = std::time::Instant::now();
         if let Some((request, _)) = asks.iter().find(|(r, _)| !self.by_request.contains_key(*r)) {
             return Err(Error::Plan(format!("{request}: not a callable's request")));
@@ -208,7 +208,7 @@ impl Calls {
         let mut wanted: Vec<BTreeSet<Vector<i64>>> = vec![BTreeSet::new(); asks.len()];
         let mut files: BTreeSet<i64> = BTreeSet::new();
         // Each callable's rows made, over every holder entered, and those the last run's answers give (`keep`).
-        let mut made: BTreeMap<String, Vec<Vector<i64>>> = BTreeMap::new();
+        let mut made: BTreeMap<String, component::Given> = BTreeMap::new();
         for (i, &(request, rows)) in asks.iter().enumerate() {
             let at = self.by_request[request].bound_at();
             let mut seen: BTreeSet<Vector<i64>> = BTreeSet::new();
@@ -243,12 +243,14 @@ impl Calls {
                         given.insert(b);
                     }
                 }
-                let out = made.entry(p.rel.clone()).or_default();
+                // The last run's answers, by their bound values: in no order known.
+                let mut out: Vec<Vector<i64>> = Vec::new();
                 for b in &given {
                     for &j in k.answers_of.get(b).into_iter().flatten() {
                         out.push((0..p.width).map(|c| k.answers.value(j as usize, c)).collect());
                     }
                 }
+                made.entry(p.rel.clone()).or_default().append(component::Given::new(out));
             }
             for row in fresh {
                 if given.contains(&row[at..].iter().copied().collect::<Vector<i64>>()) {
@@ -292,17 +294,30 @@ impl Calls {
             for rel in &outputs {
                 let width = self.by_request.values().find(|p| &p.rel == rel).map_or(0, |p| p.width);
                 let held = component::derived(&self.db, rel).ok_or_else(|| Error::Plan(format!("{rel}: the call's answer is not held")))?;
-                made.entry(rel.clone()).or_default().extend((0..held.len()).map(|i| (0..width).map(|c| held.value(i, c)).collect::<Vector<i64>>()));
+                // Its rows in row order, each range it recorded in an order a run of it on the columns given (AD-008).
+                let row = |i: u32| (0..width).map(|c| held.value(i as usize, c)).collect::<Vector<i64>>();
+                let into = made.entry(rel.clone()).or_default();
+                let mut at = 0u32;
+                for (a, b, cols) in component::derived_runs(&self.db, rel, width) {
+                    if at < a {
+                        into.append(component::Given::new((at..a).map(row).collect()));
+                    }
+                    into.append(component::Given::in_order((a..b).map(row).collect(), cols));
+                    at = b;
+                }
+                if (at as usize) < held.len() {
+                    into.append(component::Given::new((at..held.len() as u32).map(row).collect()));
+                }
             }
             component::release(&self.db, &outputs.into_iter().collect::<Vec<_>>());
         }
         // Each batch its own requests' answers: R's rows whose bound columns are one of its requests'.
-        let out: Vec<Vec<(String, Vec<Vector<i64>>)>> = asks
+        let out: Vec<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> = asks
             .iter()
             .zip(&wanted)
             .map(|(&(request, _), wanted)| {
                 let p = &self.by_request[request];
-                let rows: Vec<Vector<i64>> = made.get(&p.rel).into_iter().flatten().filter(|r| wanted.contains(&p.bound.iter().map(|&c| r[c]).collect::<Vector<i64>>())).cloned().collect();
+                let rows = made.get(&p.rel).map(|m| m.filtered(|r| wanted.contains(&p.bound.iter().map(|&c| r[c]).collect::<Vector<i64>>()))).unwrap_or_default();
                 vec![(p.rel.clone(), rows)]
             })
             .collect();

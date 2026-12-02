@@ -4976,6 +4976,97 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
 /// answered, read through a handle on its rows (`Rows::clone` shares them; a row the engine killed is skipped), then
 /// the rows held back from an earlier answer (`defer`), or an answer's held-back rows asked again (`Asked::rows`),
 /// which are rows the answers made.
+/// An answer's rows of one relation (decision 0114), with the order they arrive in (AD-008): its runs, each ending
+/// at a row and in order on its columns (none: no order known), as the answerer read them where they lay. They read as
+/// the rows (`Deref`); nothing reorders them in place, so the runs stay true. `add` notes them as the rows land.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Given {
+    rows: Vec<Vector<i64>>,
+    runs: Vec<(usize, Vec<usize>)>,
+}
+
+impl Given {
+    /// Rows in no order known.
+    pub fn new(rows: Vec<Vector<i64>>) -> Given {
+        let n = rows.len();
+        Given { rows, runs: if n == 0 { Vec::new() } else { vec![(n, Vec::new())] } }
+    }
+    /// Rows in order on `cols`, as their maker made or read them (debug builds check it).
+    pub fn in_order(rows: Vec<Vector<i64>>, cols: Vec<usize>) -> Given {
+        debug_assert!(rows.windows(2).all(|w| cols.iter().map(|&c| w[0][c]).le(cols.iter().map(|&c| w[1][c]))), "rows said in order on {cols:?} are not");
+        let n = rows.len();
+        Given { rows, runs: if n == 0 { Vec::new() } else { vec![(n, cols)] } }
+    }
+    /// `other`'s rows after these, its runs after these.
+    pub fn append(&mut self, other: Given) {
+        let at = self.rows.len();
+        self.rows.extend(other.rows);
+        self.runs.extend(other.runs.into_iter().map(|(e, c)| (e + at, c)));
+    }
+    /// A copy of the rows `keep` holds, in their order: each run keeps its order over the rows it keeps.
+    pub fn filtered(&self, mut keep: impl FnMut(&Vector<i64>) -> bool) -> Given {
+        let (mut rows, mut runs) = (Vec::new(), Vec::new());
+        let mut from = 0;
+        for (end, cols) in &self.runs {
+            // copy: derived: an answer's rows of one request, out of the rows its callee made for every request.
+            rows.extend(self.rows[from..*end].iter().filter(|r| keep(r)).cloned());
+            from = *end;
+            if runs.last().is_none_or(|r: &(usize, Vec<usize>)| r.0 < rows.len()) {
+                runs.push((rows.len(), cols.clone()));
+            }
+        }
+        Given { rows, runs }
+    }
+    /// Its runs: each `(lo, hi, cols)`, the rows `lo..hi` in order on `cols` (empty: none known).
+    pub fn runs(&self) -> impl Iterator<Item = (usize, usize, &[usize])> + '_ {
+        let mut lo = 0;
+        self.runs.iter().map(move |(e, c)| {
+            let r = (lo, *e, c.as_slice());
+            lo = *e;
+            r
+        })
+    }
+    /// The rows, their order dropped.
+    pub fn into_rows(self) -> Vec<Vector<i64>> {
+        self.rows
+    }
+}
+
+impl std::ops::Deref for Given {
+    type Target = Vec<Vector<i64>>;
+    fn deref(&self) -> &Vec<Vector<i64>> {
+        &self.rows
+    }
+}
+
+impl From<Vec<Vector<i64>>> for Given {
+    fn from(rows: Vec<Vector<i64>>) -> Given {
+        Given::new(rows)
+    }
+}
+
+impl FromIterator<Vector<i64>> for Given {
+    fn from_iter<I: IntoIterator<Item = Vector<i64>>>(it: I) -> Given {
+        Given::new(it.into_iter().collect())
+    }
+}
+
+impl IntoIterator for Given {
+    type Item = Vector<i64>;
+    type IntoIter = std::vec::IntoIter<Vector<i64>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Given {
+    type Item = &'a Vector<i64>;
+    type IntoIter = std::slice::Iter<'a, Vector<i64>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.iter()
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Asked {
     data: Option<(Rows, usize, AskedIds)>,
@@ -5105,7 +5196,7 @@ pub fn defer(conn: impl Scoped, name: &str, table: &str, rows: Vec<Vector<i64>>)
 
 /// Adds an answer's rows to a produced relation (by table), as its delta for the next wave: once per relation per
 /// pause. Returns how many were new.
-pub fn add(conn: &Connection, name: &str, table: &str, rows: &[Vector<i64>]) -> Result<usize> {
+pub fn add(conn: &Connection, name: &str, table: &str, rows: &Given) -> Result<usize> {
     let comp = component(conn, name)?;
     let comp = comp.lock().unwrap();
     let mut store = comp.store.write().unwrap();
@@ -5115,7 +5206,18 @@ pub fn add(conn: &Connection, name: &str, table: &str, rows: &[Vector<i64>]) -> 
     if rel.lo != rel.hi { return Err(err(format!("{name}: {table} was added to twice in one pause"))); }
     let lo = rel.n;
     rel.reserve(rows.len());
-    let new = rows.iter().filter(|row| rel.push(row)).count();
+    // Each run of the answer's rows lands in its order, noted as it lands (AD-008): the rows it keeps (a row held
+    // already is not pushed) keep it.
+    let mut new = 0;
+    for (a, b, cols) in rows.runs() {
+        let from = rel.n as u32;
+        new += rows[a..b].iter().filter(|row| rel.push(row)).count();
+        let to = rel.n as u32;
+        if !cols.is_empty() && from < to {
+            let cols: Vector<usize> = cols.iter().copied().collect();
+            rel.sorted.note(&rel.data, rel.k, &cols, from, to);
+        }
+    }
     let hi = rel.n;
     rel.set_delta(lo, hi);
     Ok(new)
@@ -7780,6 +7882,11 @@ impl Drop for InRel {
 }
 
 impl InRel {
+    /// The ranges of its rows known in an order, each `(lo, hi, cols)`, in row order (`Sorted::ranges`): what a reader
+    /// taking its rows in row order carries to what it makes of them (AD-008).
+    pub fn runs(&self) -> Vec<(u32, u32, Vec<usize>)> {
+        self.sorted.ranges(0, self.len() as u32)
+    }
     /// Column `c`'s least and greatest value over its rows (dead ones too), each column's read once when first asked
     /// (`[MAX, MIN]` with no rows); a view's from its source, where its source knows them (`Source::col_bounds`).
     pub fn col_range(&self, c: usize) -> Option<[i64; 2]> {
@@ -7859,6 +7966,14 @@ impl InRel {
     }
     /// A relation of `n` rows, flat (`types.len()` values each), as a stored frame gives them (t33 K4): read as a
     /// relation the run derived.
+    /// `from_flat`, its rows recorded in order on `cols` (debug builds check it): a test's relation made in an order.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn from_flat_in_order(rows: Vector<i64>, n: usize, types: Vec<u8>, cols: &[usize]) -> Arc<InRel> {
+        let mut rel = Arc::try_unwrap(Self::from_flat(rows, n, types)).ok().expect("a new relation");
+        let cols: Vector<usize> = cols.iter().copied().collect();
+        rel.sorted.note(&rel.rows, rel.k, &cols, 0, n as u32);
+        Arc::new(rel)
+    }
     pub fn from_flat(rows: Vector<i64>, n: usize, types: Vec<u8>) -> Arc<InRel> {
         let k = types.len();
         Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
@@ -8460,6 +8575,22 @@ pub fn derived(conn: impl Scoped, table: &str) -> Option<Arc<dyn crate::code_rul
     let conn = conn.db();
     let rel = on(conn).derived.lock().get(table).cloned()?;
     Some(Derived::source(rel, None))
+}
+/// A derived relation's ranges of rows known in an order, each `(lo, hi, cols)` in row order, the order carried to
+/// the first `width` columns (`arrives::carried`; a range with none left is not given): what a reader taking those
+/// columns of its rows in row order gives with them (AD-008).
+pub fn derived_runs(conn: impl Scoped, table: &str, width: usize) -> Vec<(u32, u32, Vec<usize>)> {
+    let conn = conn.db();
+    let Some(rel) = on(conn).derived.lock().get(table).cloned() else { return Vec::new() };
+    rel.runs().into_iter().filter_map(|(a, b, c)| {
+        let cols = crate::code_rule_dsl::logic::plan::arrives::carried(&c, |x| (x < width).then_some(x));
+        (!cols.is_empty()).then_some((a, b, cols))
+    }).collect()
+}
+/// A derived relation's source's ranges of rows known in an order (`InRel::runs`; none for another source or a
+/// view): a reader taking its rows where they lie (an export's segment) keeps them with it (AD-008).
+pub fn held_runs(src: &dyn crate::code_rule_dsl::facts::vtab::Source) -> Vec<(u32, u32, Vec<usize>)> {
+    src.as_any().and_then(|a| a.downcast_ref::<Derived>()).filter(|d| d.0.view.is_none()).map_or_else(Vec::new, |d| d.0.runs())
 }
 /// A derived relation's rows where they lie (a `Derived` source, not a view): its rows, how many, its dead bits
 /// (empty when none) and its columns' types. For a reader that keeps them rather than copying them (an export).

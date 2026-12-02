@@ -6480,7 +6480,7 @@ fn run_observed_within(
             }
             admit_values(made, docs, grower, values, &admitted)?;
         }
-        let mut parse_answer = |req: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+        let mut parse_answer = |req: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
             let (Some((made, docs)), Some(values), Some(grower)) = (kept_guests.as_mut(), values.as_ref(), grower.as_mut()) else {
                 return Err(Error::Plan(format!("{req}: a request, and no one to answer it")));
             };
@@ -6547,7 +6547,7 @@ fn run_observed_within(
                 let width = p.columns().len();
                 given_rows.entry(name.clone()).or_default().extend((0..p.len()).map(|r| (0..width).map(|c| p.value(r, c)).collect()));
             }
-            Ok(std::mem::take(&mut given_rows).into_iter().collect())
+            Ok(std::mem::take(&mut given_rows).into_iter().map(|(r, rows)| (r, rows.into())).collect())
         };
         let answering = values.is_some();
         let got = match hand {
@@ -7738,7 +7738,7 @@ fn run_observed_within(
         let lowered_load = part_of(load.clone());
         let load_stats = t_stats.clone();
         let (ask_tx, ask_rx) = std::sync::mpsc::channel::<(u64, String, crate::code_rule_dsl::logic::native::component::Asked)>();
-        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<(u64, std::result::Result<Vec<(String, Vec<Vector<i64>>)>, String>)>();
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel::<(u64, std::result::Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>, String>)>();
         let per_file_in: Vec<(String, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>)> =
             per_file.iter().map(|r| (r.clone(), exports.borrow().snapshot(r, pf.width(r)))).collect();
         // The constants of the run the cone reads (the observer's facts, an earlier phase's exports), bound in its own
@@ -7886,7 +7886,7 @@ fn run_observed_within(
             // Requests go to the main thread with a ticket, and their answers come back with it (decision 0114 §3).
             let asks = std::cell::RefCell::new(Asks { tx: ask_tx, rx: reply_rx, next: 0, early: BTreeMap::new(), posted: HashMap::new(), recorded: None, unsaid: false });
             // A request answered in place (the rounds, a stratum needed at once): it waits for its own ticket.
-            let mut answer = |all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<Vec<(String, Vec<Vector<i64>>)>>> { asks.borrow_mut().ask_all(all) };
+            let mut answer = |all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>> { asks.borrow_mut().ask_all(all) };
             // The rounds from the last run's final round, kept in the store.
             let rounds_space = rounds_key.as_ref().map(&rounds_space_of).unwrap_or_default();
             let rounds_in = cone_rounds::Inputs { per_file: &corpus_rows, corpus: &corpus_docs, constants: &constants_at, ledger: &load_ledger_in };
@@ -8029,7 +8029,7 @@ fn run_observed_within(
             }
             // The gated fixpoint, its answers recorded for a closing round.
             asks.borrow_mut().recorded = Some(cone_rounds::Answers::default());
-            let mut recording = |rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, Vec<Vector<i64>>)>> { asks.borrow_mut().ask(rel, rows) };
+            let mut recording = |rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> { asks.borrow_mut().ask(rel, rows) };
             let mut posting = Posting(&asks);
             let mut fixpoint_keeps = kept_in.clone();
             if let Some(r) = &round {
@@ -8070,7 +8070,7 @@ fn run_observed_within(
                 for ask in r.asks() {
                     asks.insert(ask.clone(), held_rows(&db2, &got, ask, widths[ask.as_str()])?);
                 }
-                let mut refuse = |all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<Vec<(String, Vec<Vector<i64>>)>>> { Err(Error::Plan(format!("the closing round asked {}", all.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>().join(", ")))) };
+                let mut refuse = |all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>> { Err(Error::Plan(format!("the closing round asked {}", all.iter().map(|(r, _)| r.as_str()).collect::<Vec<_>>().join(", ")))) };
                 match r.run(on, &rounds_in, cone_rounds::Start::Closing(asks), recorded, &mut refuse) {
                     Ok(done) => {
                         crate::code_rule_dsl::logic::profile::decision("the cone's rounds (decision 0145)", || format!("closing round over the fixpoint's answers kept ({} of {} strata; {} rows written back)", done.strata.0, done.strata.1, done.written));
@@ -8098,7 +8098,7 @@ fn run_observed_within(
         let times = std::cell::RefCell::new(AnswerTimes::default());
         let active_inventory = std::cell::OnceCell::new();
         let mut payloads = git_content::Reader::default();
-        let mut answer_one = |rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked, process: &mut dyn FnMut(Step) -> Result<Option<(Task, Ctx)>>| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+        let mut answer_one = |rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked, process: &mut dyn FnMut(Step) -> Result<Option<(Task, Ctx)>>| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
             pauses += 1;
             let t_call = std::time::Instant::now();
             let _counted = Finally(|| {
@@ -8117,7 +8117,7 @@ fn run_observed_within(
                     let values = atoms(&[&a.kind, &a.handle, &a.bytes, a.status, &a.storage])?;
                     out.push(rerail_blocks::vector![*r, *id, *offset, *length, values[0], values[1], a.size, values[2], values[3], values[4]]);
                 }
-                return Ok(vec![(git_content::ANSWER.to_owned(), out)]);
+                return Ok(vec![(git_content::ANSWER.to_owned(), out.into())]);
             }
             // A language's answer (`answerers`): the relations of it the program reads, each row led by the request's key.
             if let Some(answerer) = crate::code_rule_dsl::language::answerer(rel) {
@@ -8144,7 +8144,7 @@ fn run_observed_within(
                     let row = rows.row(*k).iter().copied().chain(c.iter().map(|c| match c { Cell::Int(i) => *i, Cell::Text(_) => atoms.next().expect("an atom a text") })).collect();
                     out.entry(r).or_default().push(row);
                 }
-                return Ok(out.into_iter().map(|(r, rows)| (r.to_owned(), rows)).collect());
+                return Ok(out.into_iter().map(|(r, rows)| (r.to_owned(), rows.into())).collect());
             }
             if matches!(rel, git::REVISION | git::REPO_REVISION | git::OBJECT) {
                 let mut out = Vec::new();
@@ -8164,7 +8164,7 @@ fn run_observed_within(
                     }
                 }
                 let answer = match rel { git::REVISION => "git_view_revision_of", git::REPO_REVISION => "git_revision_of", _ => "git_object_of" };
-                return Ok(vec![(answer.to_owned(), out)]);
+                return Ok(vec![(answer.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::INTERFACE_REQUEST {
                 let mut out = Vec::new();
@@ -8173,7 +8173,7 @@ fn run_observed_within(
                         out.push(rerail_blocks::vector![row[0], atoms(&[d.as_str()])?[0]]);
                     }
                 }
-                return Ok(vec![(crate::code_rule_dsl::logic::rr::INTERFACE.to_owned(), out)]);
+                return Ok(vec![(crate::code_rule_dsl::logic::rr::INTERFACE.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::TAIL_REQUEST {
                 // Each module's tail asked, in rank order: its scope's tails, which rank below it, are made first
@@ -8197,7 +8197,7 @@ fn run_observed_within(
                     world.consulted_lookup(rel, &tail_text, "", "held".to_owned());
                     out.push(rerail_blocks::vector![*tail, atoms(&[image.as_str()])?[0]]);
                 }
-                return Ok(vec![(crate::code_rule_dsl::logic::rr::TAILED.to_owned(), out)]);
+                return Ok(vec![(crate::code_rule_dsl::logic::rr::TAILED.to_owned(), out.into())]);
             }
             if rel == crate::code_rule_dsl::logic::rr::LOWER_REQUEST {
                 // Each module asked, in rank order: its scope's images, which rank below it, are made first
@@ -8221,7 +8221,7 @@ fn run_observed_within(
                     world.consulted_lookup(rel, &key_text, "", "held".to_owned());
                     out.push(rerail_blocks::vector![*key, atoms(&[image.as_str()])?[0]]);
                 }
-                return Ok(vec![(crate::code_rule_dsl::logic::rr::LOWERED.to_owned(), out)]);
+                return Ok(vec![(crate::code_rule_dsl::logic::rr::LOWERED.to_owned(), out.into())]);
             }
             if rel == analysis_history::REQUEST {
                 let mut out = Vec::new();
@@ -8234,7 +8234,7 @@ fn run_observed_within(
                         out.push(atoms(&record.each_ref().map(String::as_str))?);
                     }
                 }
-                return Ok(vec![(analysis_history::ANSWER.to_owned(), out)]);
+                return Ok(vec![(analysis_history::ANSWER.to_owned(), out.into())]);
             }
             if rel == git::INVENTORY_CHILD {
                 let mut out = Vec::new();
@@ -8252,7 +8252,7 @@ fn run_observed_within(
                         out.push(found);
                     }
                 }
-                return Ok(vec![("git_inventory_child_of".to_owned(), out)]);
+                return Ok(vec![("git_inventory_child_of".to_owned(), out.into())]);
             }
             if let Some((produced, _)) = WORLD.iter().find(|(_, req)| *req == rel) {
                 let _s = crate::code_rule_dsl::logic::profile::span(|| format!("answer {rel}"));
@@ -8277,7 +8277,7 @@ fn run_observed_within(
                         }
                     }
                 }
-                return Ok(vec![((*produced).to_owned(), out)]);
+                return Ok(vec![((*produced).to_owned(), out.into())]);
             }
             if rel != world::LOAD {
                 return Err(Error::Plan(format!("{rel}: a request this run does not answer")));
@@ -8375,9 +8375,9 @@ fn run_observed_within(
                     fresh.push(doc);
                 }
             }
-            let mut out = vec![(world::LOADED.to_owned(), loaded_rows)];
+            let mut out = vec![(world::LOADED.to_owned(), crate::code_rule_dsl::logic::native::component::Given::from(loaded_rows))];
             if fresh.is_empty() && again.is_empty() {
-                out.extend(per_file.iter().map(|r| (r.clone(), Vec::new())));
+                out.extend(per_file.iter().map(|r| (r.clone(), crate::code_rule_dsl::logic::native::component::Given::default())));
                 break 'load out;
             }
             if fresh.is_empty() {
@@ -8436,7 +8436,7 @@ fn run_observed_within(
                 load_ledger.lock().unwrap_or_else(|e| e.into_inner()).bound = true;
             }
             if !hold.is_empty() {
-                out.push((format!("{}{rel}", crate::code_rule_dsl::logic::answers::HELD_BACK), hold));
+                out.push((format!("{}{rel}", crate::code_rule_dsl::logic::answers::HELD_BACK), hold.into()));
             }
             Ok(out)
         };
@@ -8460,7 +8460,7 @@ fn run_observed_within(
             }
             // Callables' requests are held until the cone waits, then answered together (`Calls::answer_all`): one
             // entry of each holder for every callable's requests of its files.
-            let replies: Vec<(u64, std::result::Result<Vec<(String, Vec<Vector<i64>>)>, String>)> = if rel == CONE_WAITS {
+            let replies: Vec<(u64, std::result::Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>, String>)> = if rel == CONE_WAITS {
                 if held_calls.is_empty() {
                     continue;
                 }
@@ -9841,7 +9841,7 @@ fn run_observed_within(
             Some(std::cell::RefCell::new(calls::Calls::new(&callees, program, lowered.ops, dialect, conn, modes)?))
         }
     };
-    let mut answer_calls = |req: &str, asked: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+    let mut answer_calls = |req: &str, asked: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
         let calls = part_calls.as_ref().filter(|c| c.borrow().answers(req)).ok_or_else(|| Error::Plan(format!("{req}: a request, and no callable answers it")))?;
         let state = call_held.borrow();
         if let Some(at) = state.unheld_of(asked) {
@@ -9851,7 +9851,7 @@ fn run_observed_within(
         calls.borrow_mut().answer(req, asked, &*state)
     };
     // Every callable's requests ready when the run reaches a stratum of their answers, answered in one call.
-    let mut answer_calls_together = |asks: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+    let mut answer_calls_together = |asks: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
         let calls = part_calls.as_ref().ok_or_else(|| Error::Plan("requests, and no callable answers them".to_owned()))?;
         if let Some((req, _)) = asks.iter().find(|(r, _)| !calls.borrow().answers(r)) {
             return Err(Error::Plan(format!("{req}: a request, and no callable answers it")));
@@ -13108,10 +13108,10 @@ impl<F: FnMut()> Drop for Finally<F> {
 /// are recorded for a closing round (`recorded`).
 struct Asks {
     tx: std::sync::mpsc::Sender<(u64, String, crate::code_rule_dsl::logic::native::component::Asked)>,
-    rx: std::sync::mpsc::Receiver<(u64, std::result::Result<Vec<(String, Vec<Vector<i64>>)>, String>)>,
+    rx: std::sync::mpsc::Receiver<(u64, std::result::Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>, String>)>,
     next: u64,
     /// Answers come before they were taken.
-    early: BTreeMap<u64, Vec<(String, Vec<Vector<i64>>)>>,
+    early: BTreeMap<u64, Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>,
     /// Each ticket's request, until its answer comes.
     posted: HashMap<u64, (String, crate::code_rule_dsl::logic::native::component::Asked)>,
     recorded: Option<cone_rounds::Answers>,
@@ -13143,7 +13143,7 @@ impl Asks {
     }
 
     /// An answer come: recorded, and kept until taken.
-    fn came(&mut self, ticket: u64, reply: std::result::Result<Vec<(String, Vec<Vector<i64>>)>, String>) -> Result<()> {
+    fn came(&mut self, ticket: u64, reply: std::result::Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>, String>) -> Result<()> {
         let given = reply.map_err(Error::Plan)?;
         if let (Some(rec), Some((rel, rows))) = (self.recorded.as_mut(), self.posted.remove(&ticket)) {
             rec.record(&rel, &rows, &given);
@@ -13175,20 +13175,20 @@ impl Asks {
     }
 
     /// A request answered in place: posted, then its own answer waited for (the others come are kept).
-    fn ask(&mut self, rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked) -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+    fn ask(&mut self, rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked) -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
         let ticket = self.post(rel, rows)?;
         self.taken(ticket)
     }
 
     /// Requests answered in place together: every one posted, then the cone waits once (`waits`), so the answering
     /// thread answers the callables' among them in one call; their answers in their order.
-    fn ask_all(&mut self, all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]) -> Result<Vec<Vec<(String, Vec<Vector<i64>>)>>> {
+    fn ask_all(&mut self, all: &[(String, crate::code_rule_dsl::logic::native::component::Asked)]) -> Result<Vec<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>> {
         let tickets: Vec<u64> = all.iter().map(|(rel, rows)| self.post(rel, rows)).collect::<Result<_>>()?;
         tickets.into_iter().map(|t| self.taken(t)).collect()
     }
 
     /// Ticket `ticket`'s answer, waited for (the others come are kept).
-    fn taken(&mut self, ticket: u64) -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+    fn taken(&mut self, ticket: u64) -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
         self.waits()?;
         loop {
             if let Some(given) = self.early.remove(&ticket) {
@@ -13212,7 +13212,7 @@ impl super::Asking for Posting<'_> {
     fn post(&mut self, rel: &str, rows: &crate::code_rule_dsl::logic::native::component::Asked) -> Result<u64> {
         self.0.borrow_mut().post(rel, rows)
     }
-    fn arrived(&mut self, wait: std::time::Duration) -> Result<Vec<(u64, Vec<(String, Vec<Vector<i64>>)>)>> {
+    fn arrived(&mut self, wait: std::time::Duration) -> Result<Vec<(u64, Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>)>> {
         let mut a = self.0.borrow_mut();
         a.poll(wait)?;
         Ok(std::mem::take(&mut a.early).into_iter().collect())

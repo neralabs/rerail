@@ -18,7 +18,7 @@
             let _store = crate::content_store::ContentStore::open(&path).unwrap();
             let db = Connection::open(&path).unwrap();
             let mut batches = Vec::new();
-            let mut answer = |rel: &str, keys: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+            let mut answer = |rel: &str, keys: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
                 assert_eq!(rel, "req");
                 let keys = &keys.to_vec()[..];
                 batches.push(keys.to_vec());
