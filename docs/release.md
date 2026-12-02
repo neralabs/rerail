@@ -180,8 +180,12 @@ hit is named by location only.
 - **Variable `RELEASE_PREP_GUARD`:** `on` turns the merge guard on. Turn it on after the first green run, a full pass
   by hand. Turn it off when the model cannot run at all, such as when Bedrock is down: the ruleset has no bypass.
 - **Variable `REVIEWER_APP_CLIENT_ID` and secret `REVIEWER_APP_PRIVATE_KEY`:** the `neralabs-reviewer` app, which
-  pushes the release-prep commit and writes the status comment. It needs `contents: write` here, and a ruleset limits
-  it to `changeset-release/main`.
+  pushes the release-prep commit and writes the status comment. Reviewer's push job mints its token with
+  `contents: write` and `pull-requests: write`, so the app needs both permissions; it already has the second for its
+  reviews. A ruleset only restricts the refs it targets, and an app token with `contents: write` can push to any of
+  this repository's refs. So three rulesets named for the app cover every other branch, `changeset-release/main`
+  (no creation or deletion) and the tags. They must be active, with no bypass for the app, before it gets
+  `contents: write`.
 - `release-prep.yml` pins Reviewer's task workflow to a commit, with `reviewer_ref` the same commit; move both
   together.
 
@@ -246,7 +250,8 @@ real paths), none inside another but the stable tree, inside `$OUT`.
 6. Set, for the model step only, `TASK_WORK="$CLONE"`, `TASK_OUT="$OUT"`, `TASK_TRUSTED="$TRUSTED"` and
    `TASK_CONFIG="$TRUSTED/.github/release-prep.md"`: the guard and the model's scripts read them. In `$CLONE`, run
    `claude -p "/release-prep $OUT"` with the flags `scripts/run-task.sh` in `$REVIEWER` passes: `--model` (an Opus
-   model), `--max-turns 800`, `--permission-mode dontAsk`, `--tools`, `--disallowedTools`, `--add-dir "$OUT"`,
+   model), `--max-turns` set to `$OUT/task.json`'s `maxTurns` (200 for an incremental run, 800 for an entries run or a
+   full pass), `--permission-mode dontAsk`, `--tools`, `--disallowedTools`, `--add-dir "$OUT"`,
    `--add-dir "$TRUSTED"`, and `--allowedTools` set to what `node "$REVIEWER/poster/src/cli.ts" task-allowed` prints
    with those variables set. Add `--settings <file>`, a file outside those folders holding `run-task.sh`'s settings:
    its deny rules and the PreToolUse hook `node "$REVIEWER/poster/src/cli.ts" task-guard || exit 2` with

@@ -86,8 +86,9 @@ jobs:
       pull-requests: read
       actions: read
       id-token: write
-    # neralabs/reviewer#22's head until its release: both refs move to the release tag's commit before this workflow
-    # merges, and stay equal (docs/task.md, "Pin a release").
+    # neralabs/reviewer#22's head until its release: both refs move to the release tag's commit, with a `# vX.Y.Z`
+    # comment, before this workflow merges. They stay equal (docs/task.md, "Pin a release"): npm run check:pins checks
+    # it, and npm run deps:sync brings reviewer_ref along after Dependabot moves `uses:` (scripts/deps/sync-pins.mjs).
     uses: neralabs/reviewer/.github/workflows/task.yml@dae6f3bf66ecc79ded0f1e24b5b61273eb2fc7a4
     with:
       reviewer_ref: dae6f3bf66ecc79ded0f1e24b5b61273eb2fc7a4

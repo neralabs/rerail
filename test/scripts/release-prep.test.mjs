@@ -647,7 +647,11 @@ describe("taskPlan", () => {
       for (const entries of [true, false]) expect(planKind({ full: false, entries, previous, ...work })).not.toBe("full");
       expect(planKind({ full: false, entries: false, previous, ...work })).not.toBe("entries");
     }
-    for (const kind of ["incremental", "reproduce", "needs-full"]) expect(planned(kind, kind === "needs-full" ? "no-previous" : "").maxTurns ?? 200).toBe(200);
+    expect(planned("incremental")).toMatchObject({ run: "model", maxTurns: 200 });
+    // Neither runs the model, so neither has a turn cap to raise.
+    expect(planned("reproduce")).toMatchObject({ run: "apply" });
+    expect(planned("needs-full", "no-previous")).toMatchObject({ run: "none" });
+    for (const kind of ["reproduce", "needs-full"]) expect(planned(kind, kind === "needs-full" ? "no-previous" : "")).not.toHaveProperty("maxTurns");
   });
 });
 

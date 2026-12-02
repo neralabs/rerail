@@ -401,18 +401,18 @@ const downloaded = (path) => (path === null ? null : readable(path));
 const workTreeStat = (path) => lstatSync(path, { throwIfNoEntry: false }) ?? null;
 
 /**
+ * runOrigin's answer for a run by hand from RELEASE_PREP_SINCE `since` (localSince): no status comment, a fresh start
+ * from an empty edit set, and the stable release taken as unmoved.
+ */
+export const localOrigin = (since) => ({ body: "", bodyPull: null, since, start: { previous: [], status: null, fresh: true }, lastStable: (stable) => stable });
+
+/**
  * What a run with an open Release pull request `pull` whose commits are `commits` starts from: the status comment's
  * `body` ("" with none) and the pull request it is on (`bodyPull`, null: none), the watermark `since` (null: none
  * usable), the previous run (`start`, runStart, from the files `previous` names) and `lastStable(stable)`, the stable
  * release the last run saw. A run by hand from RELEASE_PREP_SINCE (`local`, localSince) reads no status comment: it
  * starts fresh from `local`, and takes the stable release as unmoved.
  */
-/**
- * runOrigin's answer for a run by hand from RELEASE_PREP_SINCE `since` (localSince): no status comment, a fresh start
- * from an empty edit set, and the stable release taken as unmoved.
- */
-export const localOrigin = (since) => ({ body: "", bodyPull: null, since, start: { previous: [], status: null, fresh: true }, lastStable: (stable) => stable });
-
 function runOrigin(pull, commits, { full, local, previous }) {
   if (local !== null) return localOrigin(local);
   const { markers, markersPull } = statusComments(gh, pull);
