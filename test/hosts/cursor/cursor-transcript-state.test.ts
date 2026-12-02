@@ -52,7 +52,7 @@ describe("a Cursor transcript state that does not parse", () => {
     };
   }
 
-  /** A transcript-mode session (no beforeSubmitPrompt) in a Rerail home of its own, its transcript holding `text`. */
+  /** A session in a Rerail home of its own, its transcript holding `text`. */
   async function session(text: string): Promise<{ home: string; storage: string; state: string; transcript: string; common: Record<string, unknown> }> {
     const root = await mkdtemp(join(tmpdir(), "rerail-cursor-state-"));
     roots.push(root);
@@ -105,5 +105,21 @@ describe("a Cursor transcript state that does not parse", () => {
     expect(loop.events.map(event => event.kind)).toEqual(["call", "result"]);
     expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `${state}${where}is not what Rerail writes there${readAgain}` })]);
     expect(JSON.parse(await readFile(state, "utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: false });
+  });
+
+  it("keeps a session that sends its own text from recording it again, where the damaged state still says so", async () => {
+    const { storage, state, transcript, common } = await session(`${prompt("prompt one")}\n${line("assistant", "answer one")}\n`);
+    const hook = { ...common, transcript_path: transcript };
+    const loop = recordingLoop();
+    await handleCursorEvent({ ...hook, hook_event_name: "beforeSubmitPrompt", prompt: "prompt one" }, loop, storage);
+    await handleCursorEvent({ ...hook, hook_event_name: "afterAgentResponse", text: "answer one" }, loop, storage);
+    const sent = loop.events.length;
+    // The state no longer parses, but still reads "nativeTextMode":true.
+    await writeFile(state, (await readFile(state, "utf8")).replace('"latestAssistantText":"', '"latestAssistantText":#'));
+    await handleCursorEvent({ ...hook, ...tool("t1"), hook_event_name: "preToolUse" }, loop, storage);
+
+    // Before, the reset dropped that mark, and this hook read the transcript's prompt and reply again under new ids.
+    expect(loop.events.slice(sent).map(event => event.kind)).toEqual(["call"]);
+    expect(JSON.parse(await readFile(state, "utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
   });
 });

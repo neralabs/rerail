@@ -58,10 +58,13 @@ function transcriptStatePath(storageRoot: string, sessionId: string): string {
  * The session's sidecar at `path`, or the transcript's start where there is none. A sidecar that does not parse, as a
  * hand edit or a system crash right after its write can leave it, holds no offset the reader can trust, so the reader
  * starts again from the transcript's first line, as for a session with no sidecar: each line keeps its event id
- * (`recordEventId`), so the daemon drops the lines it recorded before and checks the ones it never had. The sidecar is
- * named once in the hook failure log, which `rerail status` prints, for the hook `event`, by a fixed reason and never
- * its text (the parser's message quotes the characters around the damage, the agent's last reply among them), and
- * replaced by the start, so no later hook meets it. The caller holds the session's lock.
+ * (`recordEventId`), so the daemon drops the lines it recorded before and checks the ones it never had. A session that
+ * sends its own text (`sendsOwnText`) reads no transcript, and stays so where the text still reads
+ * `"nativeTextMode":true`, the one thing read from it; where it does not, the session reads its transcript until its
+ * next prompt, and the prompts and replies its hooks sent are recorded once more under the transcript's ids. The
+ * sidecar is named once in the hook failure log, which `rerail status` prints, for the hook `event`, by a fixed reason
+ * and never its text (the parser's message quotes the characters around the damage, the agent's last reply among them),
+ * and replaced by the start, so no later hook meets it. The caller holds the session's lock.
  */
 async function readState(path: string, event: string): Promise<CursorTranscriptState> {
   let text: string;
@@ -74,8 +77,9 @@ async function readState(path: string, event: string): Promise<CursorTranscriptS
   const state = parsedState(text);
   if (typeof state !== "string") return state;
   recordHookFailure({ host: "cursor", event, reason: `${path}, where Rerail keeps how far it read this Cursor session's transcript, ${state}: Rerail starts it again from the transcript's first line` });
-  await writeState(path, INITIAL_STATE);
-  return { ...INITIAL_STATE };
+  const start = { ...INITIAL_STATE, nativeTextMode: /"nativeTextMode"\s*:\s*true/.test(text) };
+  await writeState(path, start);
+  return start;
 }
 
 /** The sidecar `text` holds, or why it holds none, in fixed words. */

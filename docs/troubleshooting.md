@@ -682,7 +682,10 @@ Where Rerail reads a Cursor session's prompts and replies from Cursor's transcri
 file of its own beside the session's held steers. When a hand edit or a system crash just after Rerail wrote that file
 leaves it unreadable, the reason is `<path>, where Rerail keeps how far it read this Cursor session's transcript, is no
 JSON` (or `is not what Rerail writes there`). The hook still records its event: Rerail starts that file again from the
-transcript's first line, and the daemon records only the lines it did not have. The line is written once.
+transcript's first line, and the daemon records only the lines it did not have. The line is written once. That file
+also says whether the session sends its own prompts and replies, as the Cursor IDE and cloud agents do: where the
+damaged file still says so, the session goes on as before; where it does not, its prompts and replies are recorded a
+second time until its next prompt.
 
 A daemon that runs but does not answer costs only the hooks that start in its first 12 s their wait: each leaves its
 event in `untaken-events` in the Rerail home and answers, and while such an event waits there each later hook leaves
