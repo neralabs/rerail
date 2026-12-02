@@ -347,7 +347,8 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    descriptor overwritten while its index was built (Q265). The V100's OpenCL buffers are `synced`: the driver's image
    of each block the work names is written back whole into the host's pages at the submission's end, over a word of a
    descriptor the host wrote meanwhile (decision 0731's fault, which the GB10 left by its kernels following the host's
-   addresses). A discrete device's OpenCL has no such way out, so this stays open there.
+   addresses). A discrete device's OpenCL has no such way out, so this stays open there. (Closed by decision 0751: a
+   submission writes back only what its work declared; both pass on the V100's OpenCL since, 2026-12-02.)
    After these (2026-12-01), the step's set (the join program's, the node texts', the views read in place, the slab
    batches', the fused joins', the levels', the pools', the device layer's and OpenCL's own, and the join program's
    digest; 46) passes on each: the GB10's OpenCL and its CUDA, the CPU device, the M3's Metal, and Apple's OpenCL on
