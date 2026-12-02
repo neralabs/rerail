@@ -352,6 +352,19 @@ fn form_of(form: Form, x: i64, b: i64) -> i64 {
     }
 }
 
+/// What `plan_col` gathered, in test builds (the kept lab's `kept_lab_replay` prints them): columns, their values,
+/// values of the whole form's pass, values of columns under the split (whole alone), the sample's values by form, the
+/// exact candidate's values by form, candidates gathered exactly (split, less column 0's, both), and whole kept on the
+/// sample.
+#[cfg(test)]
+pub(crate) static PLAN_COUNTS: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+#[cfg(test)]
+fn plan_count(k: usize, d: usize) {
+    PLAN_COUNTS[k].fetch_add(d as u64, std::sync::atomic::Ordering::Relaxed);
+}
+#[cfg(not(test))]
+fn plan_count(_: usize, _: usize) {}
+
 std::thread_local! {
     /// `plan_col`'s chunk buffers for a pass's piece (the column's values, column 0's, a form's), a thread's own.
     static CHUNK_BUFS: std::cell::RefCell<[[i64; crate::col::CHUNK]; 3]> = const { std::cell::RefCell::new([[0; crate::col::CHUNK]; 3]) };
@@ -468,24 +481,31 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         if par { crate::col::Par.fold(n, p, join) } else { Serial.fold(n, p, join) }
     };
     // The whole form's statistics first: they hold the column's range, and one under `2^ID_SPLIT` is kept whole.
+    plan_count(0, 1);
+    plan_count(1, n);
+    plan_count(2, n);
     let (stats, _) = fold(0..1);
     let (lo, hi) = stats[0].range();
     let max = Some(hi);
     let whole = ColPlan { split: 0, rel: false, parts: Parts::one((x, stats[0].choice(n))), max };
     if n < 2 || (hi as i128 - lo as i128) < 1 << ID_SPLIT {
+        plan_count(3, n);
         return whole;
     }
     // Past it, the other forms (split; and, where `rel`, less column 0's, whole and split) are judged on a sample
-    // of the rows, `SAMPLE` of each `STRIDE` (each sample's start a group's), and only the one judged smallest, if
+    // of the rows, `SAMPLE` of each `stride` (each sample's start a group's), and only the one judged smallest, if
     // smaller than whole there, is gathered whole and taken if smaller still: a value's pass of one or two forms,
-    // not five. A column of at most `SAMPLE` rows is its own sample.
+    // not five. A column of at most `SAMPLE` rows is its own sample. The stride is a quarter of the column, from
+    // 2,048 rows to 8,192: a column of up to 32K rows has four samples or more, a longer one a 32nd of its rows (an
+    // eighth was a third of a run's statistics' work, kept_lab_replay, for 0.04% of its bytes).
     const SAMPLE: usize = 256;
-    const STRIDE: usize = 2048;
+    let stride = (n / 4).clamp(2048, 8192) & !(rerail_delta_core::col::GROUP - 1);
     let s = ID_SPLIT;
     let nf = if rel { 6 } else { 3 };
-    let starts = (0..n).step_by(STRIDE);
+    let starts = (0..n).step_by(stride);
     let (sample, swraps) = starts.clone().map(|a| piece(0..nf, a..(a + SAMPLE).min(n))).reduce(join).expect("a column of rows has a sample");
     let m: usize = starts.map(|a| (a + SAMPLE).min(n) - a).sum();
+    plan_count(4, m * nf);
     // Each candidate: its forms, its split, whether less column 0's.
     let cands = [(1..3, s, false), (3..4, 0, true), (4..6, s, true)];
     // A searched column keeps its order less a constant only where no difference wraps; the split parts' never do
@@ -503,8 +523,15 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
             (least, pick) = (e, Some(j));
         }
     }
-    let Some(j) = pick else { return whole };
+    let Some(j) = pick else {
+        plan_count(9, 1);
+        return whole;
+    };
     let (fs, split, r) = cands[j].clone();
+    if m != n {
+        plan_count(5, n * fs.len());
+    }
+    plan_count(6 + j, 1);
     let (exact, wraps) = if m == n { (sample, swraps) } else { fold(fs.clone()) };
     if j == 1 && wrapped(wraps) {
         return whole;

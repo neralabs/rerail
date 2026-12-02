@@ -375,6 +375,7 @@ fn kept_lab_replay() {
     let mut parts = [0u64; 5];
     let mut by_rel: std::collections::BTreeMap<String, (usize, usize, [u64; 5])> = Default::default();
     let mut by_size = [(0usize, 0usize, 0u64); 6];
+    let mut packed = 0usize;
     // `KEPT_REPLAY_PUTS=n`: the puts made n times over (a sampler's run), each time into a new file; the last timed.
     for _ in 1..std::env::var("KEPT_REPLAY_PUTS").ok().and_then(|r| r.parse().ok()).unwrap_or(1usize) {
         let mut again = KeptW::create(&dir.join("again.blk"), 2, 2 * bytes + (256 << 20)).unwrap();
@@ -384,11 +385,15 @@ fn kept_lab_replay() {
             again.put_cols(meta, raw, *n, *a, None, *order).unwrap();
         }
     }
+    for c in &crate::packed::PLAN_COUNTS {
+        c.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     let (t0, c0) = (ticks(), thread_counts());
     for (k, (raw, n, a, order, rel)) in puts.iter().enumerate() {
         let types = vec![b'i'; *a];
         let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
         let put = w.put_cols(meta, raw, *n, *a, None, *order).unwrap();
+        packed += put.bytes;
         let e = by_rel.entry(rel.clone()).or_default();
         (e.0, e.1) = (e.0 + 1, e.1 + n);
         for (j, t) in put.ticks.iter().enumerate() {
@@ -401,10 +406,12 @@ fn kept_lab_replay() {
     let (whole, c1) = (ticks() - t0, thread_counts());
     let per = |t: u64, r: usize| t as f64 * ns / r.max(1) as f64;
     eprintln!(
-        "kept_lab_replay: {} files, {} puts, {rows} rows | ns a row: range {:.2} distinct {:.2} plan {:.2} place {:.2} whole {:.2} | {:.1} instructions {:.1} cycles a row",
+        "kept_lab_replay: {} files, {} puts, {rows} rows | ns a row: range {:.2} distinct {:.2} plan {:.2} place {:.2} whole {:.2} | {:.1} instructions {:.1} cycles a row | {packed} bytes",
         files.len(), puts.len(), per(parts[1], rows), per(parts[2], rows), per(parts[3], rows), per(parts[4], rows), per(whole, rows),
         (c1[0] - c0[0]) as f64 / rows as f64, (c1[1] - c0[1]) as f64 / rows as f64
     );
+    let pc: Vec<u64> = crate::packed::PLAN_COUNTS.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect();
+    eprintln!("  plan_col: {} columns, {} values; whole pushes {}, under the split {}, sample pushes {}, exact candidate pushes {}; taken split {}, less col 0 {}, less col 0 split {}, whole kept {}", pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7], pc[8], pc[9]);
     for (name, (p, r, t)) in ["<16", "16-255", "256-4K", "4K-64K", "64K-1M", ">=1M"].iter().zip(by_size) {
         eprintln!("  puts of {name:>7} rows: {p:>6} puts {r:>9} rows {:>7.1} ns a row", per(t, r));
     }
