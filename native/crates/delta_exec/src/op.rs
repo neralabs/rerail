@@ -1355,11 +1355,11 @@ fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: 
                     let mut ctx = Ctx { slots: &mut slot_views, blocks: &blocks[k * ns..(k + 1) * ns], table: &table, params, meter: &mut meter };
                     // The header phase first (AD-003 A4): the references the operation declares, the runs it begins.
                     if sig.has_header() {
-                        charge_header(sig, dir)?;
+                        charge_header(sig, dir, reran == 0)?;
                         twin_header(sig, &mut ctx);
                     }
                     let mut runs = TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name };
-                    let drove = drive(sig, v, tiling, dir, slots, &mut runs)?;
+                    let drove = drive(sig, v, tiling, dir, slots, &mut runs, reran == 0)?;
                     // Each written slot's used body bytes, as the operation said them (AD-003 A4: `Ctx::seal`).
                     let sealed = runs.ctx.meter.sealed;
                     for ((spec, &id), &used) in sig.slots.iter().zip(slots).zip(&sealed) {
@@ -1374,7 +1374,7 @@ fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: 
             }
             // Bound to the device and handed to its fence, the launch is the device's: it ends with the work.
             Impl::Ukl { source, entry } => {
-                let drove = on_device(sig, v, dir, &run, device, launch, source, entry);
+                let drove = on_device(sig, v, dir, &run, device, launch, source, entry, reran == 0);
                 // The launch's state reads, every phase's (a kernel counts into one word), in the ledger beside its
                 // phases' items and turns.
                 if let Some(w) = work {
@@ -1412,9 +1412,10 @@ fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: 
 }
 
 /// A UKL version's launch on `device` over the instances `wide`: bound there, handed to its fence, its phases driven:
-/// for each instance, done, or to run again at the capacities its slots need (`execute` grows them).
+/// for each instance, done, or to run again at the capacities its slots need (`execute` grows them). `first`: the
+/// launch's first run (`settle_launch`).
 #[allow(clippy::too_many_arguments)]
-fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, device: Option<&dyn Kernels>, launch: Launch, source: &'static str, entry: &'static str) -> Result<Vec<Drove>, String> {
+fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, device: Option<&dyn Kernels>, launch: Launch, source: &'static str, entry: &'static str, first: bool) -> Result<Vec<Drove>, String> {
     let d = device.ok_or_else(|| format!("{}: {} is a UKL version, and no device was given to run it on", sig.name, v.name))?;
     if !v.devices.has(d.devices()) {
         return Err(format!("{}: {} runs on {:?}, not on the device's {:?}", sig.name, v.name, v.devices, d.devices()));
@@ -1449,7 +1450,7 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
         return done(Err(b.1));
     }
     let mut bound = bound;
-    let r = program(sig, v, dir, &mut *bound, source, entry, &mut rooms);
+    let r = program(sig, v, dir, &mut *bound, source, entry, &mut rooms, first);
     // The device's buffers over the launch's blocks (the table's, the blocks it reaches) go before the fence lets
     // the blocks go: a wrap held past its block's memory keeps that memory's registration (CUDA's runs, shared by
     // address), and a block made at the same address then took it over, the device reading the old pages (the
@@ -1637,7 +1638,7 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
                 None
             } else {
                 let phases = device_phases(sig, &q.what.v);
-                Some(q.bound.read_back(q.what.entry, &phases, &mut q.rooms).and_then(|(turns, items)| settle_launch(sig, &q.what.v, dir, &turns, &items, &mut q.rooms)))
+                Some(q.bound.read_back(q.what.entry, &phases, &mut q.rooms).and_then(|(turns, items)| settle_launch(sig, &q.what.v, dir, &turns, &items, &mut q.rooms, q.what.reran == 0)))
             };
             // The device's buffers go before the fence lets the blocks go (`on_device`).
             drop(q.bound);
@@ -1717,19 +1718,21 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
 
 /// A launch's phases charged (each turn, 0601), and each instance's end: done, or to run again at what its slots need
 /// (a phase that bounds its capacity by growing or by running again; else refused). `program`'s, after its command.
-fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], items: &[u64], rooms: &mut [Meter]) -> Result<Vec<Drove>, String> {
+/// A run again for room (`first` false) is the same launch: its phases' turns are charged, none counted a launch, as
+/// a twin's phase grown and run again within the launch is not.
+fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], items: &[u64], rooms: &mut [Meter], first: bool) -> Result<Vec<Drove>, String> {
     // The header phase, the runner's, first where the operation has one (`device_phases`).
     let (turns, items) = if !sig.has_header() {
         (turns, items)
     } else {
-        charge_header(sig, dir)?;
+        charge_header(sig, dir, first)?;
         (&turns[1..], &items[1..])
     };
     for ((p, &n), &m) in v.shape.iter().zip(turns).zip(items) {
         for t in 0..n.max(1) {
             dir.charge(sig.name, p.name)?;
             if dir.validating() {
-                dir.account(sig.name, p.name, t == 0, if t == 0 { m } else { 0 }, 0);
+                dir.account(sig.name, p.name, first && t == 0, if t == 0 { m } else { 0 }, 0);
             }
         }
     }
@@ -1762,10 +1765,11 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
 /// A UKL version's phases run on its device as one command (`OnDevice::program`), each phase's turns charged: done,
 /// or, where a slot was found too small, to run again at the capacities its slots need (`execute` grows them and binds
 /// the launch again: a phase that bounds its capacity by growing or by running again; else refused).
-fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevice, source: &'static str, entry: &'static str, rooms: &mut [Meter]) -> Result<Vec<Drove>, String> {
+#[allow(clippy::too_many_arguments)]
+fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevice, source: &'static str, entry: &'static str, rooms: &mut [Meter], first: bool) -> Result<Vec<Drove>, String> {
     let phases = device_phases(sig, v);
     let (turns, items) = bound.program(source, entry, &phases, rooms)?;
-    settle_launch(sig, v, dir, &turns, &items, rooms)
+    settle_launch(sig, v, dir, &turns, &items, rooms, first)
 }
 
 /// A version's phases as a device queues them: the header phase the runner adds where the operation declares
@@ -1778,11 +1782,12 @@ fn device_phases(sig: &Signature, v: &Version) -> Vec<DevicePhase> {
 /// The header phase's name: its kernels are `<name>_header` and `<name>_header_items` (`ukl::header_kernels`).
 pub const HEADER: &str = "header";
 
-/// The header phase charged as any phase's turn, and counted in the validation mode (one item).
-fn charge_header(sig: &Signature, dir: &Directory) -> Result<(), String> {
+/// The header phase charged as any phase's turn, and counted in the validation mode (one item; a launch on its first
+/// run, `first`).
+fn charge_header(sig: &Signature, dir: &Directory, first: bool) -> Result<(), String> {
     dir.charge(sig.name, HEADER)?;
     if dir.validating() {
-        dir.account(sig.name, HEADER, true, 1, 0);
+        dir.account(sig.name, HEADER, first, 1, 0);
     }
     Ok(())
 }
@@ -1891,7 +1896,7 @@ enum Drove {
 ///   depth or a sample fails the launch, as does a report of one its phase does not bound; a slot found too small is
 ///   refused, grown within its reservation and the phase run again, or the launch run again, as its capacity bound
 ///   says; a phase that runs again stops at its bound on turns, past which the launch fails.
-fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &[BlockId], r: &mut dyn Runs) -> Result<Drove, String> {
+fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &[BlockId], r: &mut dyn Runs, first: bool) -> Result<Drove, String> {
     let mut fixed = Vec::with_capacity(v.shape.len());
     for (k, p) in v.shape.iter().enumerate() {
         fixed.push(if p.found == Found::Fixed { Some(r.items(k)?) } else { None });
@@ -1933,7 +1938,7 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             }
             if dir.validating() {
                 let reads = dir.state_reads().load(std::sync::atomic::Ordering::Relaxed) - read0;
-                dir.account(sig.name, phase.name, turn == 1 && grown == 0, n as u64, reads);
+                dir.account(sig.name, phase.name, first && turn == 1 && grown == 0, n as u64, reads);
             }
             if let Some(m) = r.meter()
                 && !m.no_needs()

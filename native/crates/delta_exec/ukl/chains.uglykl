@@ -576,15 +576,57 @@ UKL_INLINE bool ch_projects(CBlk ch, uint32_t o) {
     return false;
 }
 
-// Whether rule item `i`'s head relation is counted: a rule not refused, of the same head, projects (marked in its
-// item's third word).
+// Whether rule item `i`'s head relation is counted: a rule not refused, of the same head, projects, and none of them is
+// recursive (marked in their items' third words: CH_ITEM_PROJECTS, CH_ITEM_RECURSIVE).
 UKL_INLINE bool ch_item_live(CBlk ch, uint32_t j) { return U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 12u) == 0u && U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 4u) > 0u; }
 UKL_INLINE uint32_t ch_item_head(CBlk ch, uint32_t dir, uint32_t j) { return U32(ch, U32(ch, dir + 4u * U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j)) + 8u); }
+UKL_INLINE uint32_t ch_item_flags(CBlk ch, uint32_t j) { return U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u); }
 UKL_INLINE bool ch_counted(CBlk ch, uint32_t rules, uint32_t dir, uint32_t i) {
     if (!ch_item_live(ch, i)) return false;
-    for (uint32_t j = 0u; j < rules; j++)
-        if (ch_item_live(ch, j) && U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) != 0u && ch_item_head(ch, dir, j) == ch_item_head(ch, dir, i)) return true;
+    bool projects = false;
+    for (uint32_t j = 0u; j < rules; j++) {
+        if (!ch_item_live(ch, j) || ch_item_head(ch, dir, j) != ch_item_head(ch, dir, i)) continue;
+        if ((ch_item_flags(ch, j) & CH_ITEM_RECURSIVE) != 0u) return false;
+        if ((ch_item_flags(ch, j) & CH_ITEM_PROJECTS) != 0u) projects = true;
+    }
+    return projects;
+}
+
+// Whether rule item `j`'s body reads relation `rel` (a trace step of its first chain).
+UKL_INLINE bool ch_item_reads(CBlk ch, uint32_t dir, uint32_t j, uint32_t rel) {
+    uint32_t o = U32(ch, dir + 4u * U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j)), s = o + 4u * CH_CHAIN_WORDS;
+    for (uint32_t q = 0u, steps = U32(ch, o + 24u); q < steps; q++) {
+        if (U32(ch, s + 4u) == rel && (U32(ch, s + 12u) & 0xFFu) == CH_WHERE_TRACE) return true;
+        s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
+    }
     return false;
+}
+
+// Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it. The items whose
+// heads are reached are marked (CH_ITEM_MARK), a pass over the rules at a time until none is new (the program's size,
+// no data's), and the marks cleared again.
+UKL_INLINE bool ch_recursive(Blk ch, uint32_t rules, uint32_t dir, uint32_t i) {
+    uint32_t h = ch_item_head(ch, dir, i);
+    for (uint32_t j = 0u; j < rules; j++) U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) = ch_item_flags(ch, j) & ~CH_ITEM_MARK;
+    for (bool fresh = true; fresh;) {
+        fresh = false;
+        for (uint32_t j = 0u; j < rules; j++) {
+            if (!ch_item_live(ch, j) || (ch_item_flags(ch, j) & CH_ITEM_MARK) != 0u) continue;
+            uint32_t hj = ch_item_head(ch, dir, j);
+            for (uint32_t k = 0u; k < rules; k++) {
+                if (!ch_item_live(ch, k) || (ch_item_head(ch, dir, k) != h && (ch_item_flags(ch, k) & CH_ITEM_MARK) == 0u) || !ch_item_reads(ch, dir, k, hj)) continue;
+                U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) = ch_item_flags(ch, j) | CH_ITEM_MARK;
+                fresh = true;
+                break;
+            }
+        }
+    }
+    bool rec = false;
+    for (uint32_t j = 0u; j < rules; j++) {
+        if ((ch_item_flags(ch, j) & CH_ITEM_MARK) != 0u && ch_item_head(ch, dir, j) == h) rec = true;
+        U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * j + 8u) = ch_item_flags(ch, j) & ~CH_ITEM_MARK;
+    }
+    return rec;
 }
 
 // The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.
@@ -636,7 +678,12 @@ DELTA_ONE(chains_finish)
             uint32_t o = U32(ch, dir + 4u * chain);
             projects = U32(ch, o + 20u) != CH_WAVE_SINGLE && ch_projects(ch, o);
         }
-        U32(ch, at + 8u) = projects ? 1u : 0u;
+        U32(ch, at + 8u) = projects ? CH_ITEM_PROJECTS : 0u;
+    }
+    // A projecting rule's head that is recursive is levelled, never counted (0364): marked in its item.
+    for (uint32_t i = 0u; i < rules; i++) {
+        uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i;
+        if ((U32(ch, at + 8u) & CH_ITEM_PROJECTS) != 0u && ch_recursive(ch, rules, dir, i)) U32(ch, at + 8u) = U32(ch, at + 8u) | CH_ITEM_RECURSIVE;
     }
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u);

@@ -350,7 +350,13 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
     for s in 0..stages {
         let made: BTreeSet<u64> = works[0][1..].iter().map(|w| w[s].1).filter(|&l| l > 0).collect();
         if made.len() > 1 {
-            return Err(broken("C11", format!("stage {s}'s edits made different numbers of launches: {made:?}")));
+            // The phases whose launches differ between the first edit of the fewest and the first of the most.
+            let edit = |n: u64| works[0][1..].iter().position(|w| w[s].1 == n).map_or(0, |k| k + 1);
+            let (lo, hi) = (edit(*made.first().expect("two")), edit(*made.last().expect("two")));
+            let launches = |k: usize| works[0][k][s].2.iter().map(|p| (p.0.clone(), p.1)).collect::<std::collections::BTreeMap<_, _>>();
+            let (a, b) = (launches(lo), launches(hi));
+            let diff: Vec<String> = a.keys().chain(b.keys()).collect::<BTreeSet<_>>().into_iter().filter(|p| a.get(*p) != b.get(*p)).map(|p| format!("{p} {:?} at edit {lo}, {:?} at edit {hi}", a.get(p), b.get(p))).collect();
+            return Err(broken("C11", format!("stage {s}'s edits made different numbers of launches: {made:?}; {}", diff.join("; "))));
         }
     }
     let summed: Vec<StepWork> = works[0].iter().map(|w| w.iter().fold((0, 0, 0, 0), |a, s| (a.0 + s.0.rows_read, a.1 + s.0.probes, a.2 + s.0.rows_written, a.3 + s.1))).collect();
@@ -360,6 +366,9 @@ pub fn strata_laws(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chai
     }
     Ok((compared, k))
 }
+
+/// R8's program: a closure (`reach(x, z) :- reach(x, y), edge(y, z)`, in the schema's names).
+pub const R8_PROGRAM: &str = "q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), e(y, z).\n";
 
 /// R0's programs: J3's four rules and J4's two negations, in the schema's names.
 pub const R0_PROGRAMS: [&str; 2] = [
@@ -375,8 +384,10 @@ pub const R6_PROGRAM: &str = "q(x, y) :- e(x, y).\nr(x, x) :- q(x, x).\ns(x, x, 
 pub fn program_case(bench: &mut Bench, atoms: Atoms, text: &str, seed: u64) -> Result<(), String> {
     let prog = super::spec::parse(text)?;
     let mut rng = Rng::new(seed);
-    let (chain, kinds) = super::draw::chain(&mut rng, 8);
-    let (edits, _) = super::draw::chain(&mut rng, 5);
+    // A recursion's edits only add (R8: Δfix's adds).
+    let draw = if has_recursion(&prog) { super::draw::adding } else { super::draw::chain };
+    let (chain, kinds) = draw(&mut rng, 8);
+    let (edits, _) = draw(&mut rng, 5);
     let fail = |b: Broken| format!("seed {seed}: {} broken: {}\nprogram:\n{prog}kinds: {kinds:?}\nchain: {chain:?}", b.id, b.what);
     let compared = if super::spec::reads_heads(&prog) {
         strata_laws(bench, atoms, &prog, &chain, &edits).map_err(fail)?.0

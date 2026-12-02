@@ -1215,6 +1215,10 @@ fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
         if t[T_TAG] >> TAG_SHIFT != K {
             continue;
         }
+        // A refused tuple (`count`'s, WHY_FIX_TWICE) has no outputs.
+        if step_of(chb, t[T_CHAIN], p).is_some_and(|st| wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE && !is_end(&st) && st.op != ch::OP_FILTER && reads_own_past_source(&env, &st)) {
+            continue;
+        }
         let dest: &mut [u8] = if ends_here(chb, fin, i, p) { &mut *endf } else { &mut *out };
         let mut at = (t[T_TAG] & TAG_MASK) as usize;
         outputs(&env, cands, &t, p, K, &mut |cols, sign| {

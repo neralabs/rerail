@@ -232,8 +232,7 @@ fn r7_grid() {
     grid(7, 16);
 }
 
-/// R8's program: a closure (`reach(x, z) :- reach(x, y), edge(y, z)`, in the schema's names).
-const CLOSURE: &str = "q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), e(y, z).\n";
+use super::check::R8_PROGRAM as CLOSURE;
 
 /// A chain over `e` alone: each step's rows added.
 fn e_adds(steps: &[Vec<(i64, i64)>]) -> crate::contract::Chain {

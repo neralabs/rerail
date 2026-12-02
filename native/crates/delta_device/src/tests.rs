@@ -680,13 +680,13 @@ fn the_cpu_programs_rust_is_the_checked_in_one() {
     }
 }
 
-/// The delta join ladder (*Delta Join Ladder*) on the tests' device and on mixed runners: R0's and R6's programs and
+/// The delta join ladder (*Delta Join Ladder*) on the tests' device and on mixed runners: R0's, R6's and R8's programs and
 /// a case of each grid reached, every checker against the oracle (C9, C10: the UKL versions give the twins' rows,
 /// work and launches wherever each launch runs).
 #[test]
 fn the_ladder_holds_on_the_device_or_mixed() {
     use rerail_delta_exec::contract::Bench;
-    use rerail_delta_exec::ladder::check::{R0_PROGRAMS, R6_PROGRAM, grid_case, program_case};
+    use rerail_delta_exec::ladder::check::{R0_PROGRAMS, R6_PROGRAM, R8_PROGRAM, grid_case, program_case};
     use rerail_delta_exec::sym::Atoms;
     device();
     // One bench a placement, every case on it: a runner on the device loads its kernels once.
@@ -696,10 +696,10 @@ fn the_ladder_holds_on_the_device_or_mixed() {
     ];
     for (name, mut bench) in benches {
         let atoms = Atoms::new(&mut bench.dir);
-        for text in R0_PROGRAMS.into_iter().chain([R6_PROGRAM]) {
+        for text in R0_PROGRAMS.into_iter().chain([R6_PROGRAM, R8_PROGRAM]) {
             program_case(&mut bench, atoms, text, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
-        for rung in [1, 2, 3, 4, 5, 6, 7] {
+        for rung in [1, 2, 3, 4, 5, 6, 7, 8] {
             grid_case(&mut bench, atoms, rung, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }

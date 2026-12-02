@@ -1014,7 +1014,7 @@ fn counted(ch: &[u8], rules: usize, dir: usize, i: usize) -> bool {
 /// mark of `recursive`'s walk.
 pub const ITEM_PROJECTS: u32 = 1;
 pub const ITEM_RECURSIVE: u32 = 2;
-const ITEM_MARK: u32 = 4;
+pub const ITEM_MARK: u32 = 4;
 
 /// Rule item `j`'s head relation.
 fn item_head(ch: &[u8], dir: usize, j: usize) -> u32 {
@@ -1041,7 +1041,7 @@ fn item_reads(ch: &[u8], dir: usize, j: usize, rel: u32) -> bool {
 
 /// Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it. The items
 /// whose heads are reached are marked (`ITEM_MARK`), a pass over the rules at a time until none is new: the
-/// program's size, no data's.
+/// program's size, no data's. The marks are cleared again.
 fn recursive(ch: &mut [u8], rules: usize, dir: usize, i: usize) -> bool {
     let h = item_head(ch, dir, i);
     let flag = |ch: &[u8], j: usize| word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8);
@@ -1064,7 +1064,12 @@ fn recursive(ch: &mut [u8], rules: usize, dir: usize, i: usize) -> bool {
             break;
         }
     }
-    (0..rules).any(|j| flag(ch, j) & ITEM_MARK != 0 && item_head(ch, dir, j) == h)
+    let mut rec = false;
+    for j in 0..rules {
+        rec |= flag(ch, j) & ITEM_MARK != 0 && item_head(ch, dir, j) == h;
+        set_word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8, flag(ch, j) & !ITEM_MARK);
+    }
+    rec
 }
 
 /// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.
