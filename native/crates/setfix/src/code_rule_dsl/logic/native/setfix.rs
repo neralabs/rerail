@@ -12439,6 +12439,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}{parts}", steps.join(" , ")), 1);
             // And by its shape (`shape_key`), whatever its plan.
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks, by shape: {why}: {}", shape_key(j)), 1);
+            // And by the join as the step profile names it (`StepClock::end`'s key), so a walk's reason weighs by its
+            // CPU there; with its plan's parts, which `no class of its parts built` names the chain of.
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks, by join: {why} => {parts} @@ {}", shape_key(j)), 1);
         }
     }
     struct Ctx<'a, 'c> { j: &'a JoinRule, head: usize, store: &'a Store, syms: &'a mut Interner, fresh: &'a mut [Fresh], n: u64,
