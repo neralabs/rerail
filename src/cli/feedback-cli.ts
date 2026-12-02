@@ -5,6 +5,7 @@ import type { RerailHost } from "../engine/adapter-contract.js";
 import { listRepositories, lookupCheckout, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
 import { gitExecutable } from "../engine/git.js";
 import { activeCoreVersion, installedPackDirectories, readRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { scrubSecrets } from "../engine/secret-scrub.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { events, libraryRules, rules, sessions, steerFeedback } from "../engine/storage/schema.js";
@@ -57,13 +58,17 @@ const write = (context: FeedbackContext, text: string): void => {
   (context.stdout ?? process.stdout).write(`${text}\n`);
 };
 
-/** The one line the agent gave the person, as one line, with nothing a terminal would act on. */
+/**
+ * The one line the agent gave the person, as one line, with nothing a terminal would act on, and scrubbed of secrets
+ * (`scrubSecrets`) as the writes the threat model's T6 lists are: the agent may quote a key it read or a command it was
+ * told to keep.
+ */
 function oneLine(words: readonly string[]): string {
   const reason = words.join(" ").replace(/\s+/gu, " ").trim();
   if (reason === "") throw new Error("rerail feedback needs your reason: the one line you gave the user");
   if (CONTROL.test(reason)) throw new Error("The reason holds control or invisible characters; give the plain line you gave the user");
   if (reason.length > REASON_MAX) throw new Error(`Keep the reason to one line of at most ${REASON_MAX} characters (this one has ${reason.length})`);
-  return reason;
+  return scrubSecrets(reason);
 }
 
 /**
