@@ -122,6 +122,12 @@ unplanned path, `Arrives::none`, and `members`.
   order. A class over a level's pairs reads its left rows' runs from the first step (its parts' steps start at the
   second). Measured: rows sorted in no planned run 32,885 (rf_sym_rr_dk's 45,256 gone); findings identical, no row
   out of its plan's order.
+- **A first scan narrowed by a range plans its head's runs** (`ranged_order`, `ranged_as_lies`): read through the
+  component's order that leads with the range's column (one run over every row), a binding's rows lie in that order,
+  a planned run each, in the walk and in the class; read from the range as it lies (no such order), they lie in the
+  range's recorded runs, each run's first place found among the binding's ids. Pass 1 takes the ranged scan's order as
+  its writer's. Measured: rows sorted in no planned run 5,046 (32,885), the writers' planned sorts 12,653,524, every
+  site 40,659,034; findings identical, no row out of its plan's order.
 
 ## Tests
 

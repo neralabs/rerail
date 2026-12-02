@@ -770,6 +770,9 @@ struct HeadOrder {
     /// Each recorded run of its scan: its first place in the scan, the head's order from it, and its leading columns
     /// (`led`). The scan is read a window a run, each window's head rows a planned run of their own.
     parts: Vec<(u32, Vec<usize>, Option<usize>)>,
+    /// Where its scan's rows are a binding's ids of a range read as it lies (`RangedFirst`): each part's first row id,
+    /// its place among each binding's ids found when they are (`parts`).
+    starts: Option<Vec<u32>>,
 }
 
 /// A head's made texts, as the walk's morsels defer theirs (`Deferred`, `settle_deferred`): each row held with its
@@ -2601,7 +2604,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         (place(at), a.cols, led.unwrap_or(Some(0)))
                     }).collect();
                     let (_, cols, led) = parts[0].clone();
-                    Some(HeadOrder { runs: true, led, cols, last: None, parts })
+                    Some(HeadOrder { runs: true, led, cols, last: None, parts, starts: None })
                 }
                 Err(why) => {
                     super::why_unplanned(why);
@@ -2617,7 +2620,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         }
                     }
                     // Its plan derives no order of the head: the writer writes the run sorted.
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))] })
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None })
                 }
             }
         }
@@ -2632,7 +2635,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     }
                     // Leading with none of the head's first order: the writer writes each run sorted.
                     let led = led.unwrap_or(Some(0));
-                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)] })
+                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)], starts: None })
                 }
                 Err(why) => {
                     super::why_unplanned(why);
@@ -2640,7 +2643,49 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: class, probed first: {why} :: {} | {}", super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0)), 1);
                     }
                     // Its plan derives no order of the head: the writer writes each run sorted.
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))] })
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None })
+                }
+            }
+        }
+        // Its first scan narrowed by a range (`RangedFirst`): each binding's rows in the order the range is read in
+        // (`ranged_arrives`), the head's rows of each a planned run.
+        (Drive::Once | Drive::Bindings(..), Some(Part::Scan(_)), Step::Atom { .. }) if shift == 0 && ranged_first.is_some() && rel.is_some() && limit.is_none_or(|l| l.only.is_none()) => {
+            let as_lies = super::ranged_as_lies(j, store, spans[0].0);
+            match super::ranged_arrives(j, store, true, spans[0].0, &[]) {
+                Ok(a) => {
+                    // Leading with none of the head's first order: the writer writes each run sorted.
+                    let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
+                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)], starts: None })
+                }
+                // The range read as it lies, its rows those of it the range holds (`cands::scan_within`'s range): in
+                // its recorded runs, each binding's ids ascending.
+                Err(_) if let Some((src, true)) = as_lies => {
+                    let (_, _, lo, hi, _, _, _) = rows_of(j, store, src);
+                    let ranges = match src {
+                        Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
+                        Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
+                    };
+                    match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None) {
+                        Ok(parts) => {
+                            let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
+                                // Leading with none of the head's first order: the writer writes that run sorted.
+                                let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
+                                (at, a.cols, led)
+                            }).collect();
+                            let starts = parts.iter().map(|p| p.0).collect();
+                            let (_, cols, led) = parts[0].clone();
+                            Some(HeadOrder { runs: true, led, cols, last: None, parts, starts: Some(starts) })
+                        }
+                        Err(why) => {
+                            super::why_unplanned(why);
+                            (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None })
+                        }
+                    }
+                }
+                Err(why) => {
+                    super::why_unplanned(why);
+                    // Its plan derives no order of the head: the writer writes each run sorted.
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None })
                 }
             }
         }
@@ -2678,11 +2723,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         (lids.partition_point(|&l| l < at) as u32, a.cols, led)
                     }).collect();
                     let (_, cols, led) = parts[0].clone();
-                    Some(HeadOrder { runs: true, led, cols, last: None, parts })
+                    Some(HeadOrder { runs: true, led, cols, last: None, parts, starts: None })
                 }
                 Err(why) => {
                     super::why_unplanned(why);
-                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))] })
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None })
                 }
             }
         }
@@ -2751,7 +2796,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let st = &mut *heads.st.borrow_mut();
                 if let Some(o) = st.order.as_mut() {
                     o.last = None;
-                    if o.runs {
+                    // A scan of several parts: its window at the binding's first row starts the run (below).
+                    if o.runs && o.parts.len() <= 1 {
                         let led = o.led;
                         st.fresh[st.head].plan_run_led(led);
                     }
@@ -2764,7 +2810,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     if let Some(f) = &first {
                         scan.rel.set_ids(f.ids(ys, &vals));
                     } else if let Some(f) = &ranged_first {
-                        scan.rel.set_ids(f.ids(ys, &vals));
+                        let ids = f.ids(ys, &vals);
+                        // Each part's first place among the binding's ids.
+                        if let Some(o) = heads.st.borrow_mut().order.as_mut() && let Some(starts) = &o.starts {
+                            for (p, &at) in o.parts.iter_mut().zip(starts) {
+                                p.0 = ids.partition_point(|&id| id < at) as u32;
+                            }
+                        }
+                        scan.rel.set_ids(ids);
                     }
                     total = scan.rel.total();
                 }
@@ -2808,7 +2861,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             end = end.min(next.0);
                         }
                         let (start, cols, led) = &o.parts[k - 1];
-                        if *start == at && at > 0 {
+                        if *start == at && (at > 0 || runs > 1) {
                             o.cols.clone_from(cols);
                             o.led = *led;
                             o.last = None;

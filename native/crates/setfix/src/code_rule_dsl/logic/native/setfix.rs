@@ -12620,12 +12620,16 @@ pub(super) fn natural_arrives(j: &JoinRule, store: &Store, class: bool) -> Optio
         return None;
     }
     let Step::Atom { src, keys, .. } = &j.steps[i] else { return None };
+    // A component's scan narrowed by a range reads its rows through its order that leads with the range's column
+    // (`ranged_order`, `Rel::scan_within`).
+    let ranged = |r: usize| j.ranges.get(i).copied().flatten().and_then(|g| store.rels[r].idx.iter().find(|ix| ix.cols.first() == Some(&g.col))).map_or(&store.rels[r].idx[0].cols, |ix| &ix.cols);
     let first: Arrives = if !keys.is_empty() {
         Arrives::on(&probe_order(j, store, class, &j.steps[i])?)?
     } else {
         match src {
-            Src::Delta(r) => Arrives { runs: Runs::PerWave, ..Arrives::on(&store.rels[*r].idx[0].cols)? },
-            Src::Full(r) | Src::FullMulti(r, _) => Arrives { runs: Runs::Many, ..Arrives::on(&store.rels[*r].idx[0].cols)? },
+            Src::Delta(r) => Arrives { runs: Runs::PerWave, ..Arrives::on(ranged(*r))? },
+            Src::Full(r) => Arrives { runs: Runs::Many, ..Arrives::on(ranged(*r))? },
+            Src::FullMulti(r, _) => Arrives { runs: Runs::Many, ..Arrives::on(&store.rels[*r].idx[0].cols)? },
             Src::In(r, _) => {
                 let rel = j.bound(r);
                 let runs = rel.runs();
@@ -12817,6 +12821,66 @@ pub(super) fn probe_order(j: &JoinRule, store: &Store, class: bool, step: &Step)
             Some(index.cols[m..].to_vec())
         }
     }
+}
+
+/// The order a first scan (step `i`, no key) narrowed by a later comparison's range (`j.ranges`, `Ranged`) reads its
+/// rows in, as `cands::candidates` reads them under the range (`within`): a component relation's through its order
+/// that leads with the range's column (`Rel::scan_within`), in that order where it is one run over every row; an
+/// input's as they lie where every row lies in one recorded run that leads with it (`cands::scan_within`, two
+/// searches). `None`: none known (an order of several runs, rows not yet in it, a view's source's range lookup).
+pub(super) fn ranged_order(j: &JoinRule, store: &Store, i: usize) -> Option<Vec<usize>> {
+    let Step::Atom { src, keys, neg: false, .. } = &j.steps[i] else { return None };
+    let c = j.ranges.get(i).copied().flatten()?.col;
+    if !keys.is_empty() {
+        return None;
+    }
+    match src {
+        Src::Delta(r) | Src::Full(r) => {
+            let rel = &store.rels[*r];
+            let delta = matches!(src, Src::Delta(_));
+            let ix = rel.idx.iter().find(|ix| ix.cols.first() == Some(&c))?;
+            if !delta && rel.indexed < rel.n {
+                return None;
+            }
+            (ix.runs_of(delta.then_some(rel.wave)) == 1).then(|| ix.cols.to_vec())
+        }
+        Src::In(r, _) => {
+            let rel = j.bound(r);
+            match rel.runs().as_slice() {
+                [(0, n, cols)] if *n as usize == rel.len() && cols.first() == Some(&c) => Some(cols.clone()),
+                _ => None,
+            }
+        }
+        Src::FullMulti(..) => None,
+    }
+}
+
+/// A first scan (step `i`, no key) narrowed by a range whose rows `cands::candidates` reads from its range as they lie
+/// (`Cands::Range`, the rows the range holds among them): a component's with no order that leads with the range's
+/// column (`Rel::scan_within`'s none), an input's but a view's whose source reads the range itself
+/// (`cands::scan_within`'s `range_lookup`). Its source, and whether it is.
+pub(super) fn ranged_as_lies<'a>(j: &'a JoinRule, store: &Store, i: usize) -> Option<(&'a Src, bool)> {
+    let Step::Atom { src, keys, neg: false, .. } = &j.steps[i] else { return None };
+    let c = j.ranges.get(i).copied().flatten()?.col;
+    if !keys.is_empty() {
+        return None;
+    }
+    let lies = match src {
+        Src::Delta(r) | Src::Full(r) => !store.rels[*r].idx.iter().any(|ix| ix.cols.first() == Some(&c)),
+        Src::In(r, _) => {
+            let rel = j.bound(r);
+            !rel.view.as_ref().is_some_and(|v| v.ids.is_none() && v.eqs.is_empty() && v.src.range_indexed(v.cols[c]))
+        }
+        Src::FullMulti(..) => false,
+    };
+    Some((src, lies))
+}
+
+/// The order a join's head rows arrive in by its plan where its first scan (step `i`) is narrowed by a range
+/// (`ranged_order`): each binding's rows in that order, one run.
+pub(super) fn ranged_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, regroups: &[Option<usize>]) -> std::result::Result<crate::code_rule_dsl::logic::plan::arrives::Arrives, &'static str> {
+    let first = ranged_order(j, store, i).ok_or("its first scan's range in no order known")?;
+    arrives_from(j, store, class, i, &first, regroups)
 }
 
 /// The head rows a walk made with its plan's order checked (`OrderCheck`, debug builds): its tests read that the check
@@ -13911,6 +13975,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 {
                     early = Some(order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None));
                 }
+                // A component's scan narrowed by a range, read through its order that leads with the range's column
+                // (`Cands::Runs`, one run): its rows in that order (`ranged_order`), planned from it.
+                if keys.is_empty() && !handed && only.is_none() && !cx.order_entered && cx.collect.is_none() && j.ranges.get(i).copied().flatten().is_some()
+                    && matches!(cands, Cands::Runs(_)) && ranged_order(j, store, i).is_some()
+                {
+                    early = Some(first_check(j, store, i, ranged_arrives(j, store, false, i, &regroups_of(cx, j)), "ranged scan", &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols));
+                }
+                let ranged_lies = matches!(cands, Cands::Runs(_)) && early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs && !c.sorted));
                 let as_lies = early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs && !c.sorted));
                 // The columns the scan was put in order on (`scan_order`), if it was; the range a screen chose its rows
                 // from as they lie, if one did.
@@ -13980,7 +14052,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 }
                 if (!handed || handed_range) && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
                     cx.order_entered = true;
-                    if !matches!(cands, Cands::Range(..)) && screened.is_none() && left_in_place.is_none() { why_unplanned(scan_why); }
+                    if !matches!(cands, Cands::Range(..)) && screened.is_none() && left_in_place.is_none() && !ranged_lies { why_unplanned(scan_why); }
+                    if ranged_lies {
+                        cx.order_check = early.take().flatten();
+                        if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                            cx.fresh[cx.head].plan_run_led(c.led);
+                        }
+                    }
                     if let Some((lo, hi)) = screened.or(left_in_place) {
                         cx.order_check = match early.take() {
                             Some(c) => c,
@@ -14015,6 +14093,17 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     }
                 } else if !handed && !keys.is_empty() && cx.order_entered && i == cx.first_atom {
                     // Probed again (the next binding before the walk): its rows a planned run of their own.
+                    if let Some(c) = cx.order_check.as_mut() {
+                        c.last = None;
+                        if c.runs {
+                            let led = c.led;
+                            cx.fresh[cx.head].plan_run_led(led);
+                        }
+                    }
+                } else if cx.order_entered && keys.is_empty() && !handed && i == cx.first_atom && cx.order_check.is_some()
+                    && only.is_none() && matches!(cands, Cands::Runs(_)) && ranged_order(j, store, i).is_some()
+                {
+                    // A ranged scan entered again (the next binding's range): its rows a planned run of their own.
                     if let Some(c) = cx.order_check.as_mut() {
                         c.last = None;
                         if c.runs {
