@@ -3,14 +3,15 @@
  * set-up's machine-readable lane as `scripts/host/azure/guest.sh` (run_setup) answers it, and then a check that what
  * runs is the candidate's installed bytes, never the repository checkout's.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FIRST_CORE_WITH_ENGINE_PACKAGES, predatesRelease } from "./candidate-features.js";
 import { CORE_PACKAGE } from "./candidate-set.js";
+import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
 import { readDaemonFile } from "./daemon-client.js";
 import { runProgram, type ProgramResult, type TimedLine, type WatchedRun } from "./process.js";
-import type { Sandbox } from "./sandbox.js";
+import { pollUntil, type Sandbox } from "./sandbox.js";
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -195,8 +196,44 @@ function assertDaemonIsCandidate(sandbox: Sandbox, version: string, versionRoot:
 }
 
 /**
+ * How long the daemon set-up started may take to write its `daemon.json` once set-up has returned. Set-up waits 15 s for
+ * the daemon, then reports success even when it did not start (#537), so on a loaded machine the file can come late.
+ */
+const DAEMON_FILE_WITHIN_MS = 20_000;
+
+/** The last set-up step kept under `<root>/artifacts` (`readStep`): its screen, and what it printed on stderr. */
+export function lastSetupScreen(root: string): string {
+  const artifacts = join(root, "artifacts");
+  const steps = existsSync(artifacts) ? readdirSync(artifacts).filter((name) => /^(?:setup|start-.+)-\d+\.json$/u.test(name)) : [];
+  // The newest step written; within one set-up, the highest step number.
+  const stepNumber = (name: string): number => Number(/-(\d+)\.json$/u.exec(name)?.[1] ?? 0);
+  const last = steps.map((name) => ({ name, at: statSync(join(artifacts, name)).mtimeMs })).sort((one, other) => one.at - other.at || stepNumber(one.name) - stepNumber(other.name)).at(-1)?.name;
+  if (last === undefined) return `no set-up step was kept in ${artifacts}`;
+  const text = readFileSync(join(artifacts, last), "utf8");
+  let screen = text;
+  try {
+    screen = (JSON.parse(text) as Partial<SetupStep>).screen ?? text;
+  } catch {
+    // Kept as printed.
+  }
+  const stderrPath = join(artifacts, last.replace(/\.json$/u, ".stderr.txt"));
+  const stderr = existsSync(stderrPath) ? readFileSync(stderrPath, "utf8").trim() : "";
+  return `${last}:\n${screen}${stderr === "" ? "" : `\nstderr:\n${stderr}`}`;
+}
+
+/**
+ * Waits up to {@link DAEMON_FILE_WITHIN_MS} for the daemon's `daemon.json`; when it never comes, fails with set-up's last
+ * screen, which names "The dashboard did not start: …" when that is why.
+ */
+async function awaitDaemonFile(sandbox: Pick<Sandbox, "root" | "rerailHome">): Promise<void> {
+  if (await pollUntil(() => existsSync(join(sandbox.rerailHome, DAEMON_STATE_FILE)), DAEMON_FILE_WITHIN_MS)) return;
+  throw new Error(`the daemon wrote no ${DAEMON_STATE_FILE} in ${sandbox.rerailHome} within ${DAEMON_FILE_WITHIN_MS / 1000} s of set-up ending. Set-up reports success when its daemon could not start (#537); its last step was ${lastSetupScreen(sandbox.root)}`);
+}
+
+/**
  * The candidate's own bytes are what runs: `rerail version` prints `rerail <version>`; the running daemon is that
- * version, serves the bundled dashboard, and was started from `<rerailHome>/versions/<version>`; that version holds this
+ * version (its `daemon.json` waited for, as set-up may return before the daemon writes it), serves the bundled
+ * dashboard, and was started from `<rerailHome>/versions/<version>`; that version holds this
  * machine's engine package at the same version, and no other (or, before {@link FIRST_CORE_WITH_ENGINE_PACKAGES}, core's
  * bundled engine for this machine); and nothing in `daemon.json` points into the repository checkout.
  * `otherEnginePackages: "checked apart"` leaves out "no other", for a journey that checks it on its own.
@@ -205,6 +242,7 @@ export async function assertCandidateInstalled(sandbox: Sandbox, version: string
   const printed = await sandbox.rerail(["version"]);
   if (printed.status !== 0 || printed.stdout.trim() !== `rerail ${version}`) throw new Error(`rerail version printed ${JSON.stringify(printed.stdout.trim())} (exit ${printed.status}), not "rerail ${version}"\n${printed.stderr}`);
   const versionRoot = join(sandbox.rerailHome, "versions", version);
+  await awaitDaemonFile(sandbox);
   assertDaemonIsCandidate(sandbox, version, versionRoot);
   if (predatesRelease(version, FIRST_CORE_WITH_ENGINE_PACKAGES)) assertBundledEngine(versionRoot);
   else assertEnginePackage(sandbox, version, options.otherEnginePackages === "checked apart");

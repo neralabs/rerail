@@ -15,7 +15,8 @@ import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
 import { changedFiles, fileHashes } from "./support/file-hashes.js";
 import { watchProgram, type TimedLine } from "./support/process.js";
 import { npmStepsPrintedLate } from "./support/step-lines.js";
-import { buildRepository, createSandbox, type RepositoryKind } from "./support/sandbox.js";
+import { assertCandidateInstalled, lastSetupScreen } from "./support/install.js";
+import { buildRepository, createSandbox, type RepositoryKind, type Sandbox } from "./support/sandbox.js";
 import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand } from "./support/scripted-agent.js";
 
 const CORE = "@neralabs/rerail";
@@ -1165,5 +1166,36 @@ describe("the core references a plugin pins", () => {
   it("takes a version up to its last letter or digit, so a sentence's full stop is not part of it", () => {
     expect(coreReferences("Run npx @neralabs/rerail@0.2.3. Then answer.")).toEqual(["0.2.3"]);
     expect(coreReferences("npx @neralabs/rerail@0.2.3-next.1 setup, or @neralabs/rerail alone; not @neralabs/rerail-pack-react@1.0.0")).toEqual(["0.2.3-next.1", undefined]);
+  });
+});
+
+describe("the installed candidate's daemon file", () => {
+  it("names set-up's last step, its screen and stderr, and #537 when the daemon writes no daemon.json in time", async () => {
+    const root = mkdtempSync(join(tmpdir(), "rerail-journey-daemon-file-"));
+    try {
+      mkdirSync(join(root, "artifacts"));
+      mkdirSync(join(root, "rerail-home"));
+      writeFileSync(join(root, "artifacts", "setup-1.json"), JSON.stringify({ step: "sessions", screen: "Allow sessions?", question: null }));
+      writeFileSync(join(root, "artifacts", "setup-3.json"), JSON.stringify({ step: "done", screen: "Rerail is on.\nThe dashboard did not start: the daemon may still be starting.", question: null }));
+      writeFileSync(join(root, "artifacts", "setup-3.stderr.txt"), "daemon start timed out\n");
+      expect(lastSetupScreen(root)).toBe("setup-3.json:\nRerail is on.\nThe dashboard did not start: the daemon may still be starting.\nstderr:\ndaemon start timed out");
+
+      const sandbox = { root, rerailHome: join(root, "rerail-home"), rerail: async () => ({ status: 0, stdout: "rerail 0.2.2\n", stderr: "" }) } as unknown as Sandbox;
+      vi.useFakeTimers();
+      try {
+        const checked = assertCandidateInstalled(sandbox, "0.2.2");
+        const failed = expect(checked).rejects.toThrow(/no daemon\.json .* within 20 s of set-up ending\. Set-up reports success when its daemon could not start \(#537\); its last step was setup-3\.json:\nRerail is on\.\nThe dashboard did not start/su);
+        await vi.advanceTimersByTimeAsync(21_000);
+        await failed;
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("says when no set-up step was kept", () => {
+    expect(lastSetupScreen(join(tmpdir(), "rerail-journey-no-such-root"))).toMatch(/^no set-up step was kept in /u);
   });
 });

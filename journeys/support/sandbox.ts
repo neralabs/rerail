@@ -22,7 +22,7 @@ const DAEMON_FILE_WITHIN_MS = 20_000;
 const PORTS_FREE_WITHIN_MS = 20_000;
 
 /** Polls `done` every 200 ms until it holds or `withinMs` passes; answers whether it held. */
-async function pollUntil(done: () => Promise<boolean> | boolean, withinMs: number): Promise<boolean> {
+export async function pollUntil(done: () => Promise<boolean> | boolean, withinMs: number): Promise<boolean> {
   const deadline = Date.now() + withinMs;
   for (;;) {
     if (await done()) return true;

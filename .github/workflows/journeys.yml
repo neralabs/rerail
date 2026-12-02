@@ -172,7 +172,9 @@ jobs:
           TMP: ${{ runner.temp }}/journeys/sandboxes
         run: |
           set -eo pipefail
-          npm run journeys -- --core "$CORE" --exclude 'journeys/agent/**' \
+          # Two journeys at a time: each runs npx installs and a daemon, and more at once starve the runner, so a daemon
+          # comes up after set-up stopped waiting for it (#537).
+          npm run journeys -- --core "$CORE" --exclude 'journeys/agent/**' --maxWorkers=2 \
             --reporter=default --reporter=json --outputFile.json="$RESULTS/results.json" 2>&1 | tee "$RESULTS/journeys.log"
           # A job that ran no journey (no report, or every journey skipped) must not count as passed.
           node scripts/release/candidates/journeys-record.mjs ran --report "$RESULTS/results.json"
