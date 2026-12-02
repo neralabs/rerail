@@ -622,6 +622,11 @@ impl Ordered<'_> {
             Form::ByValue(..) => "by value",
             Form::Ranged(..) => "ranged",
             Form::Hashed(..) => "sorted hash",
+            Form::Holds(..) => "holds (a set's test)",
+            Form::Own { .. } => "own (a node read)",
+            Form::Listed(..) => "listed (a view's places)",
+            Form::Places(..) => "places (a block's)",
+            Form::Whole { .. } => "whole (a set's row)",
             Form::None => "none",
         }
     }

@@ -768,7 +768,7 @@ fn declare_placed(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_
 /// bind the near end (a node has one nearest ancestor of a set). The conjunction is the same, so no row changes.
 ///
 /// A rule keyed by its document (decision 0729 rule 2, `doc_key`, run before) reads every keyed atom at one document
-/// variable (at `front::document_column`), the recursive atom's too: that shared column is no read of the recursion's, and the
+/// variable (`doc_key::DOC`), the recursive atom's too: that shared column is no read of the recursion's, and the
 /// helper is keyed itself (`rr_near<k>_rr_dk(rr_dk, ...)`, its rows each one document's), led by it. Taken as one,
 /// it made every binder read what the recursion binds, and no helper was made: `rf_qn` probed `nearest` by its far
 /// end, 2,222,918 rows out of 23,586, where the helper read 3.5 rows a binding.
@@ -947,6 +947,16 @@ impl ProgramPass for NearEnds {
             return Ok(());
         }
         let input = std::sync::Arc::clone(w.input());
+        // A helper led by a keyed rule's document is keyed itself (`front::document_column` reads its column 0).
+        let names: Vec<String> = writers
+            .iter()
+            .enumerate()
+            .map(|(k, &(id, i))| {
+                let r = input.rule(id).expect("a rule of the input");
+                let keyed = parts[&id][i].1.first().is_some_and(|&s| input.text(r.var(s)) == super::doc_key::DOC);
+                if keyed { super::doc_key::keyed_name(&format!("rr_near{k}")) } else { format!("rr_near{k}") }
+            })
+            .collect();
         // Each helper's columns, typed by the first column of a part's atom each variable fills.
         let mut declared: Vec<(String, Vec<(String, String)>)> = Vec::new();
         for &(id, i) in &writers {
@@ -969,10 +979,10 @@ impl ProgramPass for NearEnds {
                         (format!("c{i}"), ty.unwrap_or_else(|| "int".to_owned()))
                     })
                     .collect();
-                declared.push((name(*k), decl));
+                declared.push((names[*k].clone(), decl));
             }
         }
-        let names: Vec<String> = (0..made).map(name).collect();
+        debug_assert_eq!(names.len(), made, "a name a helper");
         let b = w.derive()?;
         for (rel, decl) in &declared {
             let pairs: Vec<(&str, &str)> = decl.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
