@@ -99,6 +99,7 @@ pub const CLASS_SHIFT: u32 = 19;
 /// A node's key (`Writer`'s): its kind and field, and its flags (`CODE_EXTRA`, …). A kind past
 /// `KIND_BITS` or a field past the 6 bits above it would spill into the next: a grammar's ids
 /// stay inside them.
+#[inline]
 pub const fn key(kind: u16, field: u16, flags: u8) -> u32 {
     debug_assert!((kind as u32) < 1 << KIND_BITS && (field as u32) < 1 << (16 - KIND_BITS), "a kind or field past its bits");
     (kind as u32 | (field as u32) << KIND_BITS) | (flags as u32) << 16
@@ -938,12 +939,33 @@ impl<L: Layout> Writer<L> {
     fn pass_window17(&self, s: &mut Passing, from: usize, to: usize) {
         let a = self.cell(from);
         let (mut sizes, mut ends) = (std::mem::take(&mut s.sizes), std::mem::take(&mut s.ends));
-        sizes.clear();
-        ends.clear();
-        for i in from..to {
-            let size = self.size_here(i);
-            sizes.push(size);
-            ends.push(if size == 0 { 0 } else { self.end_here(i) });
+        let n = to - from;
+        sizes.resize(n, 0);
+        ends.resize(n, 0);
+        let w = self.layout.widths();
+        let mut k = 0;
+        if w.size == 2 && w.tail == 2 && !w.from_start {
+            // Eight nodes at once: their sizes and tails widened from their cells, and each closed node's end its last
+            // descendant's start (a gather) and its tail.
+            use rerail_simd::prelude::*;
+            let (zero, one) = (u32x8::splat(0), u32x8::splat(1));
+            let cell16 = |col: &[u8], c: usize| u32x8::from_array(std::array::from_fn(|q| u32::from(u16::from_le_bytes([col[2 * (c + q)], col[2 * (c + q) + 1]]))));
+            while k + 8 <= n {
+                let c = a + k;
+                let size = cell16(&self.size, c);
+                let open = size.simd_eq(zero);
+                let at = u32x8::from_array(std::array::from_fn(|q| (c + q) as u32));
+                let last = open.select(at, at + size - one).cast::<usize>();
+                let end = u32x8::gather_or(&self.starts, last, zero) + cell16(&self.tail, c);
+                size.copy_to_slice(&mut sizes[k..k + 8]);
+                open.select(zero, end).copy_to_slice(&mut ends[k..k + 8]);
+                k += 8;
+            }
+        }
+        for q in k..n {
+            let size = self.size_here(from + q);
+            sizes[q] = size;
+            ends[q] = if size == 0 { 0 } else { self.end_here(from + q) };
         }
         let mut at = from;
         loop {
@@ -1063,8 +1085,18 @@ impl<L: Layout> Writer<L> {
         self.n == 0
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn key(&self, node: usize) -> u32 {
+        if node == self.chain_at || node < self.base {
+            return self.key_apart(node);
+        }
+        self.keys[self.cell(node)]
+    }
+
+    /// `key` of a chain's node (its wrap's, held) or of a node passed on.
+    #[cold]
+    #[inline(never)]
+    fn key_apart(&self, node: usize) -> u32 {
         if node == self.chain_at && let Some(h) = self.held_last() {
             return h.key;
         }
@@ -1403,8 +1435,20 @@ impl<L: Layout> Writer<L> {
     }
 
     /// `node`'s key changed (a field set after it was made, a kind found later).
-    #[inline]
+    #[inline(always)]
     pub fn set_key(&mut self, node: usize, key: u32) {
+        if node == self.chain_at || node < self.base {
+            return self.set_key_apart(node, key);
+        }
+        self.uncode_from(node);
+        let c = self.cell(node);
+        self.keys[c] = key;
+    }
+
+    /// `set_key` of a chain's node (its wrap's, held) or of a node passed on.
+    #[cold]
+    #[inline(never)]
+    fn set_key_apart(&mut self, node: usize, key: u32) {
         if node == self.chain_at && let Some(h) = self.held_last_mut() {
             h.key = key;
             return;

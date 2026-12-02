@@ -348,6 +348,7 @@ pub fn code(kind: u16, field: u16, extra: bool) -> u32 {
 }
 
 /// A key's kind and field (`code`).
+#[inline]
 pub fn kind_field(key: u32) -> (u16, u16) {
     if key >> 16 & u32::from(rerail_tape_format::CODE_ERROR) != 0 { (ERROR, 0) } else { ((key & 0x3ff) as u16, (key >> 10 & 0x3f) as u16) }
 }
