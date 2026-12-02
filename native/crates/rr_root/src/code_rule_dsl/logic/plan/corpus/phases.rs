@@ -2494,9 +2494,13 @@ fn read_exports(name: &str, program: &(impl ProgramFields + ?Sized), declared: &
 }
 
 /// The rows of the exports `reads` names, as the reader's relations' values.
+/// Each read's relation is the export's rows, in place of any it held: a phase's own run starts from the facts its
+/// run handed down (`facts`), which hold a stage's rows already where that run read the stage too, and the stage's
+/// rows again (`StageMemo`'s) were added to them: every staged relation the nested run read held each row twice
+/// (`staged_…__rf_named_fn` 138,214 rows of the stage's 69,107; `rf_method`'s probes of it gave 719,561 rows of 359,788).
 fn hand_on(reads: &[(String, String)], rows: &BTreeMap<String, Vec<Vec<Value>>>, facts: &mut Facts) {
     for (rel, export) in reads {
-        facts.entry(rel.clone()).or_default().extend(rows.get(export).into_iter().flatten().cloned());
+        facts.insert(rel.clone(), rows.get(export).cloned().unwrap_or_default());
     }
 }
 
