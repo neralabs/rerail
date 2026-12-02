@@ -1,8 +1,8 @@
 // The Release pull request as the plan and push steps of a release-prep run read it (docs/release.md, "Release pull
-// request"): the open one on this repository's Release branch, the commits on its head, the status comment the app's
+// request"): the open one on this repository's Release branch, the commits on its head, the status comment Reviewer's
 // bot keeps on it, and the stable core version. Each function takes the step's own runners, so the push step reads
 // with its hardened git: `git(args)` returns trimmed output, `gitOk(args)` whether git exits 0, `gh(args)` parsed JSON.
-import { COMMITS_FORMAT, mergedPullRequests, RELEASE_BOT, RELEASE_BRANCH, releaseCommits, statusComment } from "./rules.mjs";
+import { COMMITS_FORMAT, mergedPullRequests, PREP_BOT, RELEASE_BOT, RELEASE_BRANCH, releaseCommits, statusComment } from "./rules.mjs";
 
 /* v8 ignore start: reads GitHub, npm and git, exercised by running plan.mjs and push.mjs against a throwaway repository. */
 /** The first of `pulls` from this repository's own branch, or null: a fork's pull request is never the Release one. */
@@ -30,21 +30,22 @@ function comments(gh, number) {
  * on main: plan.mjs's runStart reads it so.
  */
 export function statusComments(gh, pull) {
-  const open = statusComment(comments(gh, pull.number), RELEASE_BOT);
+  const open = statusComment(comments(gh, pull.number), PREP_BOT);
   if (open !== null) return { open, markers: open, markersPull: pull.number };
   const merged = ownPull(releasePulls(gh, "merged"));
-  const markers = merged === null ? null : statusComment(comments(gh, merged.number), RELEASE_BOT);
+  const markers = merged === null ? null : statusComment(comments(gh, merged.number), PREP_BOT);
   return { open: null, markers, markersPull: markers === null ? null : merged.number };
 }
 
 /**
- * The Release pull request's commits (`releaseCommits`) from its `head`, which `fetch(head)` fetches when the checkout
- * lacks it. Throws unless the watermark is on origin/main: the Release commit is release-pr.yml's, built on main.
+ * The Release pull request's commits (`releaseCommits`: the Release commit neralabs-ci's bot's, the prep commit
+ * Reviewer's) from its `head`, which `fetch(head)` fetches when the checkout lacks it. Throws unless the watermark is
+ * on origin/main: the Release commit is release-pr.yml's, built on main.
  */
 export function headCommits({ git, gitOk, fetch }, head) {
   if (!/^[0-9a-f]{40}$/u.test(head)) throw new Error(`the Release pull request's head is not a commit: ${head}`);
   if (!gitOk(["cat-file", "-e", `${head}^{commit}`])) fetch(head);
-  const commits = releaseCommits(git(["log", "--first-parent", "-2", `--format=${COMMITS_FORMAT}`, head]), RELEASE_BOT);
+  const commits = releaseCommits(git(["log", "--first-parent", "-2", `--format=${COMMITS_FORMAT}`, head]), RELEASE_BOT, PREP_BOT);
   if (commits.kind === "release" && !gitOk(["merge-base", "--is-ancestor", commits.watermark, "refs/remotes/origin/main"])) {
     throw new Error(`the Release commit ${commits.release} is not built on origin/main (its parent ${commits.watermark} is not on it)`);
   }

@@ -10,8 +10,17 @@ import { editablePath } from "./task-file.mjs";
 /** The branch the Release pull request is kept on (release-pr.yml). */
 export const RELEASE_BRANCH = "changeset-release/main";
 
-/** The git author name and GitHub login of the neralabs-ci app's bot, which writes the Release commit, the agent's commit and the status comment. */
+/** The git author name and GitHub login of the neralabs-ci app's bot, which writes the Release commit (release-pr.yml). */
 export const RELEASE_BOT = "neralabs-ci[bot]";
+
+/**
+ * The git author name and GitHub login of the neralabs-reviewer app's bot, which Reviewer's task workflow writes the
+ * prep commit and the status comment as.
+ */
+export const PREP_BOT = "neralabs-reviewer[bot]";
+
+/** The status comment's first line as Reviewer's task workflow writes it: the task file's `comment.marker` as a header. */
+export const STATUS_HEADER = "<!-- release-prep -->";
 
 /** The status comment's first line (docs/release.md, "Release pull request"). */
 export const HAND_EDIT_NOTE = "Edits made by hand on this pull request are replaced at the next rebuild; make lasting changes through a pull request to `main`.";
@@ -93,13 +102,16 @@ export const readPushLinesMark = PUSH_LINES.read;
 /** `body` with its push-lines marker set to `encoded`. */
 export const withPushLinesMark = PUSH_LINES.write;
 
-/** Whether `body` is a status comment's: it holds a watermark marker, or opens with the hand-edit note (a run that pushed nothing, with no markers to carry). */
-const isStatus = (body) => readWatermark(body) !== null || body.startsWith(HAND_EDIT_NOTE);
+/**
+ * Whether `body` is a status comment's: its first line is the header Reviewer's task workflow writes, it holds a
+ * watermark marker, or it opens with the hand-edit note (a run that pushed nothing, with no markers to carry).
+ */
+const isStatus = (body) => body.split("\n", 1)[0].trimEnd() === STATUS_HEADER || readWatermark(body) !== null || body.startsWith(HAND_EDIT_NOTE);
 
 /**
  * The status comment among a pull request's `comments` (`{ id, author, body, createdAt }`, as the REST API's issue
- * comments give them): the newest one `bot` wrote that holds a watermark marker or opens with the hand-edit note, or
- * null. The note alone counts, so a run that pushed nothing before any marker existed (a full pass is due) edits its
+ * comments give them): the newest one `bot` wrote that opens with the header, holds a watermark marker or opens with
+ * the hand-edit note (`isStatus`), or null. The note alone counts, so a run that pushed nothing before any marker existed (a full pass is due) edits its
  * comment rather than adding one at every rebuild. A comment anyone else wrote is never one, whatever it holds.
  */
 export function statusComment(comments, bot) {
@@ -130,23 +142,27 @@ const isRelease = (commit, bot) => commit !== undefined && byBot(commit, bot) &&
 /** Whether `head` is `bot`'s agent commit with `parent` as its one parent. */
 const isAgentOn = (head, parent, bot) => byBot(head, bot) && AGENT_SUBJECT.test(head.subject) && head.parents.length === 1 && head.parents[0] === parent?.sha;
 
-/** The Release commit of a branch whose tip is `head` over `parent`: the head itself, the parent under the agent's commit, or null. */
-function releaseOf(head, parent, bot) {
-  if (isRelease(head, bot)) return head;
-  return isAgentOn(head, parent, bot) && isRelease(parent, bot) ? parent : null;
+/**
+ * The Release commit of a branch whose tip is `head` over `parent`: the head itself, the parent under the agent's
+ * commit, or null. `releaseBot` writes the Release commit and `prepBot` the agent's.
+ */
+function releaseOf(head, parent, releaseBot, prepBot) {
+  if (isRelease(head, releaseBot)) return head;
+  return isAgentOn(head, parent, prepBot) && isRelease(parent, releaseBot) ? parent : null;
 }
 
 /**
  * Which commits the Release pull request's head is, from `git log --first-parent -2 --format=COMMITS_FORMAT <head>`:
- * `{ kind: "release", head, release, watermark }` when the head is `bot`'s Release commit, or `bot`'s agent commit
- * right on top of it (then `release` is the head's parent), each written and committed by `bot`; the watermark is the
+ * `{ kind: "release", head, release, watermark }` when the head is `releaseBot`'s Release commit, or `prepBot`'s agent
+ * commit right on top of it (then `release` is the head's parent), each written and committed by its bot (`prepBot`
+ * is `releaseBot` unless named: the merge guard reads one bot until it moves to Reviewer's); the watermark is the
  * Release commit's parent, main's tip when release-pr.yml rebuilt the branch. Anything else on top, a person's commit
  * or a bot commit a person amended included, is `{ kind: "foreign", head }`.
  */
-export function releaseCommits(log, bot) {
+export function releaseCommits(log, releaseBot, prepBot = releaseBot) {
   const [head, parent] = log.split("\n").filter((line) => line !== "").map(commitLine);
   if (head === undefined) throw new Error("the Release pull request's head is not in git log's output");
-  const release = releaseOf(head, parent, bot);
+  const release = releaseOf(head, parent, releaseBot, prepBot);
   return release === null ? { kind: "foreign", head: head.sha } : { kind: "release", head: head.sha, release: release.sha, watermark: release.parents[0] };
 }
 

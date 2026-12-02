@@ -16,7 +16,7 @@ import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, readEditSet, runDigest } from "../../scripts/release/prep/edits.mjs";
 import { editablePath, readTaskFile, releasePrepTask } from "../../scripts/release/prep/task-file.mjs";
 import { SHIPPED_FROM_NOT_SHIPPED } from "../../scripts/release/core-paths.mjs";
-import { entriesBehind, linkOnTheWay, localSince, npmViewResult, planRun, previousRefusals, previousRun, runStart } from "../../scripts/release/prep/plan.mjs";
+import { entriesBehind, linkOnTheWay, localSince, npmViewResult, planRun, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
 import { prsComplete } from "../../scripts/release/prep/export.mjs";
 import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, checkDueReason, entriesChecked, plannedPullRefusal, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushStable, readPushLines, recordedWatermark, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
@@ -29,6 +29,7 @@ import {
   mergedPullRequests,
   packageJsonRefusal,
   planKind,
+  PREP_BOT,
   prepPathRefusal,
   readDigest,
   readEntriesMark,
@@ -40,6 +41,7 @@ import {
   releaseCommits,
   relevantPath,
   relevantPullRequests,
+  STATUS_HEADER,
   statusComment,
   withDigest,
   withEntriesMark,
@@ -155,6 +157,22 @@ describe("statusComment", () => {
     expect(statusComment(comments.slice(1), RELEASE_BOT)).toBeNull();
     expect(statusComment([], RELEASE_BOT)).toBeNull();
   });
+
+  it("is the comment by Reviewer's bot that opens with the task workflow's header", () => {
+    expect(STATUS_HEADER).toBe("<!-- release-prep -->");
+    const comments = [comment(1, PREP_BOT, `${STATUS_HEADER}\n\nThe status`, "2026-11-30T10:00:00Z"), comment(2, PREP_BOT, "a bot comment without markers", "2026-11-30T11:00:00Z")];
+    expect(statusComment(comments, PREP_BOT)?.id).toBe(1);
+  });
+
+  it("is never a comment by neralabs-ci's bot or a person, header or not", () => {
+    const header = `${STATUS_HEADER}\n\n${marked}`;
+    expect(statusComment([comment(1, RELEASE_BOT, header, "2026-11-30T10:00:00Z"), comment(2, "someone", header, "2026-11-30T11:00:00Z")], PREP_BOT)).toBeNull();
+  });
+
+  it("still finds a comment by Reviewer's bot holding only a watermark marker, and not one with the header below its first line", () => {
+    expect(statusComment([comment(1, PREP_BOT, marked, "2026-11-30T10:00:00Z")], PREP_BOT)?.id).toBe(1);
+    for (const body of [`The status\n${STATUS_HEADER}`, "<!-- release-prep-run: 12 -->", ` ${STATUS_HEADER}`]) expect(statusComment([comment(1, PREP_BOT, body, "2026-11-30T10:00:00Z")], PREP_BOT)).toBeNull();
+  });
 });
 
 describe("releaseCommits", () => {
@@ -186,6 +204,18 @@ describe("releaseCommits", () => {
     expect(foreign(`${line(h, `${r} ${x}`, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).toBe("foreign");
     expect(foreign(`${line(h, x, RELEASE_BOT, agentCommitSubject(m))}\n${release}`)).toBe("foreign");
     expect(foreign(`${agent}\n${line(r, m, RELEASE_BOT, agentCommitSubject(m))}`)).toBe("foreign");
+  });
+
+  it("reads the prep commit by Reviewer's bot on a Release commit by neralabs-ci's", () => {
+    const prep = line(h, r, PREP_BOT, agentCommitSubject(m));
+    expect(releaseCommits(`${prep}\n${release}`, RELEASE_BOT, PREP_BOT)).toEqual({ kind: "release", head: h, release: r, watermark: m });
+  });
+
+  it("is foreign when the prep commit is not Reviewer's bot's, or the Release commit is", () => {
+    expect(releaseCommits(`${agent}\n${release}`, RELEASE_BOT, PREP_BOT)).toEqual({ kind: "foreign", head: h });
+    expect(releaseCommits(`${line(h, r, PREP_BOT, agentCommitSubject(m), RELEASE_BOT)}\n${release}`, RELEASE_BOT, PREP_BOT).kind).toBe("foreign");
+    expect(releaseCommits(line(r, m, PREP_BOT, "Release"), RELEASE_BOT, PREP_BOT).kind).toBe("foreign");
+    expect(releaseCommits(`${line(h, r, PREP_BOT, agentCommitSubject(m))}\n${line(r, m, PREP_BOT, "Release")}`, RELEASE_BOT, PREP_BOT).kind).toBe("foreign");
   });
 
   it("keeps a subject with a tab in it whole", () => {
@@ -561,6 +591,106 @@ describe("localSince", () => {
     const commits = { kind: "release", head: "1".repeat(40), release: "2".repeat(40), watermark };
     const plan = planRun({ commits, since, lastStable: "0.2.1", stable: "0.2.1", full: false, previous: [], previousDigest: "", merged: [], stale: [], fresh: true });
     expect(plan).toMatchObject({ kind: "incremental", since, stableMoved: false, previousDigest: "" });
+  });
+});
+
+describe("taskPlan", () => {
+  const [watermark, checked, previous] = ["a", "b", "c"].map((digit) => digit.repeat(40));
+  const previousBody = withPullMark(withEntriesMark(withStableMark(withWatermark(`${STATUS_HEADER}\n\nstatus`, previous), "0.2.2"), checked), 1180);
+  const planned = (kind, reason = "", body = previousBody, bodyPull = 1200) => taskPlan({ kind, reason, watermark, stable: "0.2.3", pull: 1200, checked, previousBody: body, bodyPull });
+  const ran = { through: watermark, stable: "0.2.3", "entries-checked": checked, pr: "1200" };
+
+  it("runs the model on an incremental run, an entries run and a full pass, with the turn cap of each", () => {
+    expect(planned("incremental")).toEqual({ run: "model", note: "", state: ran, maxTurns: 200 });
+    for (const kind of ["entries", "full"]) expect(planned(kind)).toEqual({ run: "model", note: "", state: ran, maxTurns: 800 });
+  });
+
+  it("exports the previous edit set without the model on a reproduce run", () => {
+    expect(planned("reproduce")).toEqual({ run: "apply", note: "", state: ran });
+  });
+
+  it("does nothing, with no note, when no Release pull request is open", () => {
+    expect(taskPlan({ kind: "skip", reason: "" })).toEqual({ run: "none", note: "", state: {} });
+  });
+
+  it("writes one line of note, of at most 500 characters, on a foreign head and on a full pass due", () => {
+    const notes = [planned("foreign").note, planned("needs-full", "no-previous").note, planned("needs-full", "no-watermark").note];
+    expect(notes[0]).toBe("A commit by someone else is on top of the Release commit, so release prep pushed nothing; it runs again at the next rebuild.");
+    expect(notes[1]).toBe("A full pass is due (no stored edit set matches this comment), so release prep pushed nothing. Run `gh workflow run release-prep.yml -f full=true`.");
+    expect(notes[2]).toContain("this comment records no commit on `main` the last run checked through");
+    for (const note of notes) expect(note.length <= 500 && !note.includes("\n")).toBe(true);
+    for (const kind of ["foreign", "needs-full"]) expect(planned(kind, kind === "needs-full" ? "no-previous" : "")).toMatchObject({ run: "none" });
+  });
+
+  it("carries every marker of the comment it read on a run that pushes nothing, so the comment keeps its watermark", () => {
+    const kept = { through: previous, stable: "0.2.2", "entries-checked": checked, pr: "1180" };
+    expect(planned("needs-full", "no-previous").state).toEqual(kept);
+    expect(planned("foreign").state).toEqual(kept);
+  });
+
+  it("names the pull request the comment it read is on when that holds no pr marker, never the open one, and removes a marker the comment lacks", () => {
+    expect(planned("needs-full", "no-previous", withWatermark("status", previous), 1180).state).toEqual({ through: previous, stable: "", "entries-checked": "", pr: "1180" });
+    expect(planned("foreign", "", null, null).state).toEqual({ through: "", stable: "", "entries-checked": "", pr: "" });
+  });
+
+  it("removes the entries-checked marker on a run that has none to carry", () => {
+    expect(taskPlan({ kind: "incremental", reason: "", watermark, stable: "0.2.3", pull: 1200, checked: null, previousBody, bodyPull: 1200 }).state["entries-checked"]).toBe("");
+  });
+
+  it("never plans a full pass or an entries run the dispatch did not ask for: either would advance the entries-checked marker", () => {
+    const work = { stableMoved: true, prs: [1], stale: [], fresh: false, promote: "" };
+    for (const previous of [true, false]) {
+      for (const entries of [true, false]) expect(planKind({ full: false, entries, previous, ...work })).not.toBe("full");
+      expect(planKind({ full: false, entries: false, previous, ...work })).not.toBe("entries");
+    }
+    for (const kind of ["incremental", "reproduce", "needs-full"]) expect(planned(kind, kind === "needs-full" ? "no-previous" : "").maxTurns ?? 200).toBe(200);
+  });
+});
+
+describe("releasePull", () => {
+  const head = "d".repeat(40);
+  const unasked = () => {
+    throw new Error("openReleasePull was called");
+  };
+
+  it("on the task workflow, is the pull request and head the agent job read, without asking GitHub", () => {
+    expect(releasePull({ TASK_OUT: "/run", TASK_PULL: "1200", TASK_HEAD: head }, unasked)).toEqual({ number: 1200, headRefOid: head });
+  });
+
+  it("on the task workflow, refuses a pull request or head that is not one", () => {
+    for (const TASK_PULL of ["", "0", "12a", "1200\n"]) expect(() => releasePull({ TASK_OUT: "/run", TASK_PULL, TASK_HEAD: head }, unasked)).toThrow(/TASK_PULL/u);
+    for (const TASK_HEAD of ["", "main", "D".repeat(40)]) expect(() => releasePull({ TASK_OUT: "/run", TASK_PULL: "1200", TASK_HEAD }, unasked)).toThrow(/TASK_HEAD/u);
+  });
+
+  it("in a local run, reads the open Release pull request", () => {
+    expect(releasePull({}, () => ({ number: 7, headRefOid: head }))).toEqual({ number: 7, headRefOid: head });
+    expect(releasePull({}, () => null)).toBeNull();
+  });
+});
+
+describe("runFolders", () => {
+  it("on the task workflow, takes every folder from the contract's variables", () => {
+    const env = { TASK_OUT: "/run/out", TASK_EXPORT: "/run/export", TASK_PREVIOUS: "/run/previous", TASK_TRUSTED: "/run/trusted", RELEASE_PREP_STABLE_TREE: "/elsewhere", RELEASE_PREP_PREVIOUS: "/elsewhere/edits.json" };
+    expect(runFolders(env, undefined, "/work")).toEqual({
+      out: "/run/out",
+      export: "/run/export",
+      previous: { edits: "/run/previous/edits.json", status: "/run/previous/status.md" },
+      stable: "/run/out/stable",
+      trusted: "/run/trusted",
+    });
+    expect(runFolders({ ...env, TASK_PREVIOUS: "" }, undefined, "/work").previous).toEqual({ edits: null, status: null });
+  });
+
+  it("in a local run, takes the out folder from its argument and the rest from today's names", () => {
+    expect(runFolders({ RELEASE_PREP_PREVIOUS: "/p/edits.json", RELEASE_PREP_PREVIOUS_STATUS: "/p/status.md", RELEASE_PREP_STABLE_TREE: "/s", RELEASE_PREP_TRUSTED: "/t" }, "/o", "/work")).toEqual({
+      out: "/o",
+      export: "/o/export",
+      previous: { edits: "/p/edits.json", status: "/p/status.md" },
+      stable: "/s",
+      trusted: "/t",
+    });
+    expect(runFolders({}, "/o", "/work")).toMatchObject({ previous: { edits: null, status: null }, stable: "", trusted: "/work" });
+    expect(() => runFolders({}, undefined, "/work")).toThrow(/usage/u);
   });
 });
 

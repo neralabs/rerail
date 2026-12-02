@@ -1,66 +1,78 @@
 #!/usr/bin/env node
-// The plan step of a release-prep run (docs/release.md, "Release pull request"), in the agent job, which holds no write
-// token. It reads the open Release pull request, the status comment the app's bot keeps on it, the previous run's edit
-// set and the stable release, decides what kind of run this is, and checks the Release commit out detached with the
-// previous edit set applied to the work tree, so the model starts from the agent's last commit made again. It writes
-// <out-dir>/plan.json, which the model step reads, and the GitHub outputs `kind`, `pull` (the Release pull request's
-// number, which the push step checks is still the open one), `head`, `release`, `stable`, `watermark`, `reason` (why a
-// full pass is due: `no-previous` or `no-watermark`) and `entries-behind` (on a run that keeps an edit set, the
-// relevant pull requests merged since the status comment's entries-checked marker, which the push step shows),
-// `entries-total` (on a model run, how many entries since the stable release the work tree holds, entriesTotal, which
-// the export step checks the findings against) and `prs` (plan.json's `prs`, the relevant pull requests merged since
-// the watermark, comma-separated, which the export step checks the findings against), each empty when there is none.
-// plan.json's `stableMoved` says the stable release moved since the last run, so the model checks the lead again. For a
-// model run ("incremental", "entries" or "full") it also writes what the model would otherwise fetch, since the model
-// runs no git, gh or npm (context.mjs): <out-dir>/context/ holds commits.md (every commit on main since the stable
-// release), shipping-prs.md, diffs/<sha>.diff for each of those commits, prs/<n>.json for the pull requests the run
-// checks (every one since stable on a full pass or an entries run), overlap/<n>.md for each pull request in `prs`,
-// found by its commit on main's first parent (the entries since stable whose pull requests changed a file it changed
-// later, no Markdown or lockfile, docs and tests only when they ship, which it may have made false) and unmatched.md
-// (the bullets since stable tied to no pull request), entries.md (the entries since stable, numbered: entryList, which
-// the baseline copies), copies.json (the entries with copies, which the notes check holds the same: copyGroups),
-// checklist.md, npm.json (core's and each pack's dist-tags, keywords, repository and readme; null for a package npm
-// says it does not have, while any other npm failure stops the step, npmViewResult) and release-changes.md; and, when
-// RELEASE_PREP_STABLE_TREE names a folder, it checks the stable release's tag out there (a detached worktree).
-// plan.json's `paths` name the work tree, the run's folder, the stable tree and the trusted copy the model runs scripts
-// from (RELEASE_PREP_TRUSTED; the work tree when it is unset). The push job never reads this plan: push.mjs reads the
-// Release pull request itself, pushes nothing when its head is not this plan's `head` (it then keeps the edit set for
-// the next run), records this plan's `stable` (RELEASE_PREP_AGENT_STABLE), so a promotion during the run is still seen
-// as one at the next run, and checks this plan's `kind`, `reason` and `watermark` (RELEASE_PREP_AGENT_KIND, _REASON and
-// _WATERMARK) against what it read.
+// The plan step of a release-prep run (docs/release.md, "Release pull request"): neralabs/reviewer's task workflow
+// runs it as the task file's plan command (.github/release-prep.md; Reviewer's docs/task.md, "The contract"), in the
+// agent job, which holds no write token. It reads the Release pull request, the status comment Reviewer's bot keeps on
+// it, the previous run's kept edit set and the stable release, decides what kind of run this is, and checks the Release
+// commit out detached with the previous edit set applied to the work tree, so the model starts from the last prep
+// commit made again. It writes:
+//   - <out>/task.json (taskPlan), which Reviewer turns into step outputs before the model starts: `run` ("model",
+//     "apply" or "none"), the `note` a run that pushes nothing shows, the `state` the status comment records as
+//     markers, and the model's `maxTurns`;
+//   - <out>/plan.json, which the model reads;
+//   - <export>/plan.json, the same plan with `previousBody` (the status comment it read, null: none) and `asks` (the
+//     full and entries passes the dispatch asked for), which only export.mjs reads: the model cannot write <export>.
+// plan.json holds `kind`, `pull`, `head`, `release`, `stable`, `watermark`, `reason` (why a full pass is due:
+// `no-previous` or `no-watermark`), `entriesChecked` (the status comment's entries-checked marker while it still counts,
+// carriedEntriesMark, null: none), `entriesBehind` (on a run that keeps an edit set, the relevant pull requests merged
+// since that marker), `entriesTotal` (on a model run, how many entries since the stable release the work tree holds,
+// entriesTotal, which the export step checks the findings against) and `prs` (the relevant pull requests merged since
+// the watermark, which the export step checks the findings against). plan.json's `stableMoved` says the stable release
+// moved since the last run, so the model checks the lead again. For a model run ("incremental", "entries" or "full") it
+// also writes what the model would otherwise fetch, since the model runs no git, gh or npm (context.mjs): <out>/context/
+// holds commits.md (every commit on main since the stable release), shipping-prs.md, diffs/<sha>.diff for each of
+// those commits, prs/<n>.json for the pull requests the run checks (every one since stable on a full pass or an
+// entries run), overlap/<n>.md for each pull request in `prs`, found by its commit on main's first parent (the entries
+// since stable whose pull requests changed a file it changed later, no Markdown or lockfile, docs and tests only when
+// they ship, which it may have made false) and unmatched.md (the bullets since stable tied to no pull request),
+// entries.md (the entries since stable, numbered: entryList, which the baseline copies), copies.json (the entries with
+// copies, which the notes check holds the same: copyGroups), checklist.md, npm.json (core's and each pack's
+// dist-tags, keywords, repository and readme; null for a package npm says it does not have, while any other npm
+// failure stops the step, npmViewResult) and release-changes.md; and it checks the stable release's tag out in the
+// stable tree (a detached worktree). plan.json's `paths` name the work tree, the run's folder, the stable tree and the
+// trusted copy the model runs scripts from.
 //
-// Kinds (rules.mjs, planKind): "skip" (no open Release pull request); "foreign" (a commit by someone else is on top of
-// the Release commit; the push step says so in the status comment); "needs-full" (a full pass is due, with no previous
-// edit set or watermark to start from, and was not asked for: the push step pushes nothing and the status comment names
-// the command); "reproduce" (nothing relevant merged since the last run, no previous edit stale, the stable release
-// unchanged, no fresh start after a merge and no version to promote: the previous edit set is the output, without a
-// model call); "incremental" (otherwise); "entries" (workflow_dispatch's `entries`, with a previous edit set: an
-// incremental run that also checks every entry since the stable release, before the Release pull request is merged);
-// and "full" (workflow_dispatch's `full`, which wins over `entries`: a full pass runs only by hand).
+// Kinds (rules.mjs, planKind): "skip" (no open Release pull request: a local run only, since Reviewer runs no plan
+// without one); "foreign" (a commit by someone else is on top of the Release commit); "needs-full" (a full pass is
+// due, with no previous edit set or watermark to start from, and was not asked for: nothing is pushed and the status
+// comment names the command); "reproduce" (nothing relevant merged since the last run, no previous edit stale, the
+// stable release unchanged, no fresh start after a merge and no version to promote: the previous edit set is the
+// output, without a model call); "incremental" (otherwise); "entries" (workflow_dispatch's `entries`, with a previous
+// edit set: an incremental run that also checks every entry since the stable release, before the Release pull request
+// is merged); and "full" (workflow_dispatch's `full`, which wins over `entries`: a full pass runs only by hand). A
+// "foreign" or "needs-full" run is `run: none`, with a one-line note and the status comment's markers carried as they
+// were, so the next run finds what this one did.
 //
-// RELEASE_PREP_PREVIOUS and RELEASE_PREP_PREVIOUS_STATUS name the previous run's edit set and status.md as the workflow
-// downloaded them (absent or unreadable: none). Neither is used unless the digest of both is the status comment's: then
-// the edit set is applied and the status is copied to <out-dir>/previous-status.md, which the model and export.mjs
-// read. Nor is either used when the status comment's set was made for another Release pull request, one that merged
-// (runStart): the run then starts afresh from an empty set, already on main, and the model writes the new lead. An edit
-// of a path release prep does not edit, or one the work tree cannot take (a symbolic link on the way, an ancestor that
-// is not a directory), is dropped rather than stopping the run, and plan.json's `refusedPrevious` names each, for the
-// status to report. A full pass (RELEASE_PREP_FULL) reads no previous edit set or status at all. RELEASE_PREP_FULL=true
-// asks for a full pass (workflow_dispatch's `full`), RELEASE_PREP_ENTRIES=true for an entries run (workflow_dispatch's
+// Folders (runFolders). On Reviewer's task workflow (TASK_OUT set): the run's folder is TASK_OUT, the export folder
+// TASK_EXPORT, the stable tree $TASK_OUT/stable, the trusted copy TASK_TRUSTED, the previous run's edit set and
+// status.md $TASK_PREVIOUS/edits.json and status.md (none when TASK_PREVIOUS is empty), and the Release pull request
+// TASK_PULL at TASK_HEAD, as the agent job read them (releasePull). In a local run: the run's folder is the argument,
+// the export folder <out>/export, RELEASE_PREP_PREVIOUS and RELEASE_PREP_PREVIOUS_STATUS name the previous files,
+// RELEASE_PREP_STABLE_TREE the stable tree (none when unset), RELEASE_PREP_TRUSTED the trusted copy (the work tree when
+// unset), and the open Release pull request is read from GitHub.
+//
+// The previous edit set and status are not used unless the digest of both is the status comment's: then the edit set
+// is applied and the status is copied to <out>/previous-status.md, which the model reads. Nor is either used when the
+// status comment's set was made for another Release pull request, one that merged (runStart): the run then starts
+// afresh from an empty set, already on main, and the model writes the new lead. An edit of a path the task file does
+// not let release prep edit, or one the work tree cannot take (a symbolic link on the way, an ancestor that is not a
+// directory), is dropped rather than stopping the run, and plan.json's `refusedPrevious` names each, for the status to
+// report. A full pass (RELEASE_PREP_FULL) reads no previous edit set or status at all. RELEASE_PREP_FULL=true asks for
+// a full pass (workflow_dispatch's `full`), RELEASE_PREP_ENTRIES=true for an entries run (workflow_dispatch's
 // `entries`), and RELEASE_PREP_PROMOTE names a version being promoted whose lead the model checks too
-// (workflow_dispatch's `promote`; plan.json's `promote`). RELEASE_PREP_SINCE, a commit sha on main, is for a run by
-// hand only (refused on Actions, and with RELEASE_PREP_FULL): the run reads no status comment, takes it as the
-// watermark of the last run and the stable release as unmoved, and starts fresh from an empty edit set (localSince). It needs the history of main back to the last watermark (no
-// shallow clone), origin/main and the core tags fetched, and gh and npm.
+// (workflow_dispatch's `promote`; plan.json's `promote`): the task file's `env` gives these the same names on Actions.
+// RELEASE_PREP_SINCE, a commit sha on main, is for a run by hand only (refused on Actions, and with
+// RELEASE_PREP_FULL): the run reads no status comment, takes it as the watermark of the last run and the stable
+// release as unmoved, and starts fresh from an empty edit set (localSince). It needs the history of main back to the
+// last watermark (no shallow clone), origin/main and the core tags fetched, and gh and npm.
 //
 //   node scripts/release/prep/plan.mjs <out-dir>
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits, editPath, runDigest } from "./edits.mjs";
 import { headCommits, mergedSince, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
-import { carriedEntriesMark, planKind, prepPathRefusal, readDigest, readPullMark, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
+import { carriedEntriesMark, planKind, prepPathRefusal, readDigest, readEntriesMark, readPullMark, readStableMark, readWatermark, relevantPullRequests, shown } from "./rules.mjs";
 import { releasePrepTask } from "./task-file.mjs";
 import { BEFORE_MERGING } from "./before-merging.mjs";
 import { capped, commitList, copyGroups, entryList, firstParentCommits, overlapContext, prContext, shippingLines } from "./context.mjs";
@@ -169,6 +181,88 @@ export function entriesBehind({ kind, checked, count, warn }) {
     warn(`release prep: could not count the pull requests merged since the last check of every entry (${error.message}), so the status comment names no count`);
     return "";
   }
+}
+
+/** How many turns the model may take on a run of each kind that starts it (task.json's `maxTurns`). */
+const MAX_TURNS = { incremental: 200, entries: 800, full: 800 };
+
+/** Why a full pass is due, by the plan's reason: no stored edit set the digest names, or no usable watermark. */
+const DUE = {
+  "no-previous": "no stored edit set matches this comment",
+  "no-watermark": "this comment records no commit on `main` the last run checked through that is on the way to this Release commit",
+};
+
+/** The one line a run of `kind` that pushes nothing shows in the status comment, by the plan's `reason` on a full pass due. */
+const NOTES = {
+  foreign: () => "A commit by someone else is on top of the Release commit, so release prep pushed nothing; it runs again at the next rebuild.",
+  "needs-full": (reason) => `A full pass is due (${DUE[reason]}), so release prep pushed nothing. Run \`gh workflow run release-prep.yml -f full=true\`.`,
+};
+
+/**
+ * The markers of the status comment `body` (null: none) as task.json's `state`, each "" where `body` has none, which
+ * removes it. `pr` is the comment's pull request marker or, with none, `bodyPull`, the pull request the comment is on,
+ * never the open one when that is another: after a Release pull request merged, the next run then starts afresh.
+ */
+function carriedState(body, bodyPull) {
+  const text = body ?? "";
+  return { through: readWatermark(text) ?? "", stable: readStableMark(text) ?? "", "entries-checked": readEntriesMark(text) ?? "", pr: String(readPullMark(text) ?? bodyPull ?? "") };
+}
+
+/**
+ * task.json for a run of `kind` (Reviewer's docs/task.md, "Plan command"): `{ run, note, state, maxTurns }`.
+ * - "incremental", "entries" and "full" run the model (`maxTurns`: MAX_TURNS) and "reproduce" exports the previous
+ *   edit set without it. Their `state` is what this run checked through: the `watermark`, npm's `stable`, the
+ *   entries-checked marker `checked` (null: none) and the open pull request `pull`. export.mjs's result.json replaces
+ *   `through` and `entries-checked` with what the run recorded.
+ * - "skip" does nothing and says nothing.
+ * - "foreign" and "needs-full" push nothing and show one line (NOTES, by `reason`), carrying every marker of the status
+ *   comment the plan read (`previousBody`, on pull request `bodyPull`: carriedState) as it was, so the next run finds
+ *   what this one did.
+ */
+export function taskPlan({ kind, reason, watermark, stable, pull, checked, previousBody = null, bodyPull = null }) {
+  if (kind === "skip") return { run: "none", note: "", state: {} };
+  if (kind in NOTES) return { run: "none", note: NOTES[kind](reason), state: carriedState(previousBody, bodyPull) };
+  const state = { through: watermark, stable, "entries-checked": checked ?? "", pr: String(pull) };
+  return kind === "reproduce" ? { run: "apply", note: "", state } : { run: "model", note: "", state, maxTurns: MAX_TURNS[kind] };
+}
+
+/**
+ * The Release pull request a run plans for (`{ number, headRefOid }`, or null with none open). On Reviewer's task
+ * workflow (`env.TASK_OUT` set) it is TASK_PULL at TASK_HEAD, as the agent job read them, which the push job checks
+ * again; a value that is not one throws. In a local run it is `open()`'s, the open one GitHub lists.
+ */
+export function releasePull(env, open) {
+  if (!env.TASK_OUT) return open();
+  if (!/^[1-9]\d{0,8}$/u.test(env.TASK_PULL ?? "")) throw new Error(`TASK_PULL is not a pull request number: ${JSON.stringify(env.TASK_PULL)}`);
+  if (!/^[0-9a-f]{40}$/u.test(env.TASK_HEAD ?? "")) throw new Error(`TASK_HEAD is not a full commit sha: ${JSON.stringify(env.TASK_HEAD)}`);
+  return { number: Number(env.TASK_PULL), headRefOid: env.TASK_HEAD };
+}
+
+/** The value of the variable `name` in `env`, which Reviewer's task workflow always sets; throws when it is empty. */
+function contractValue(env, name) {
+  if (!env[name]) throw new Error(`${name} is not set: the task workflow sets it for the plan command`);
+  return env[name];
+}
+
+/** The previous run's files in folder `folder` ("" or undefined: none), as Reviewer's task-kept holds them. */
+const previousIn = (folder) => (folder ? { edits: join(folder, "edits.json"), status: join(folder, "status.md") } : { edits: null, status: null });
+
+/** `value` resolved, or `fallback` when it is empty or unset. */
+const resolvedOr = (value, fallback) => (value ? resolve(value) : fallback);
+
+/**
+ * The folders a run reads and writes (plan.mjs's header, "Folders"): `{ out, export, previous: { edits, status },
+ * stable, trusted }`, from `env`, the `outArg` a local run is given and the work tree `cwd`.
+ */
+export function runFolders(env, outArg, cwd) {
+  if (env.TASK_OUT) {
+    const out = env.TASK_OUT;
+    return { out, export: contractValue(env, "TASK_EXPORT"), previous: previousIn(env.TASK_PREVIOUS), stable: join(out, "stable"), trusted: contractValue(env, "TASK_TRUSTED") };
+  }
+  if (outArg === undefined) throw new Error("usage: node scripts/release/prep/plan.mjs <out-dir>");
+  const out = resolve(outArg);
+  const previous = { edits: env.RELEASE_PREP_PREVIOUS || null, status: env.RELEASE_PREP_PREVIOUS_STATUS || null };
+  return { out, export: join(out, "export"), previous, stable: resolvedOr(env.RELEASE_PREP_STABLE_TREE, ""), trusted: resolvedOr(env.RELEASE_PREP_TRUSTED, cwd) };
 }
 
 /** `path`'s leading paths, shortest first, `path` itself last: `a`, `a/b` and `a/b/c.md` for `a/b/c.md`. */
@@ -299,24 +393,25 @@ function memoized(gh) {
   };
 }
 
-/** The text of the downloaded file the environment variable `name` names, or null with none. */
-const downloaded = (name) => (process.env[name] ? readable(process.env[name]) : null);
+/** The text of the previous run's file at `path`, or null with none. */
+const downloaded = (path) => (path === null ? null : readable(path));
 
 /** `lstat` of a path in the work tree, null where nothing is. */
 const workTreeStat = (path) => lstatSync(path, { throwIfNoEntry: false }) ?? null;
 
 /**
  * What a run with an open Release pull request `pull` whose commits are `commits` starts from: the status comment's
- * `body` ("" with none), the watermark `since` (null: none usable), the previous run (`start`, runStart) and
- * `lastStable(stable)`, the stable release the last run saw. A run by hand from RELEASE_PREP_SINCE (`local`, localSince)
- * reads no status comment: it starts fresh from `local`, and takes the stable release as unmoved.
+ * `body` ("" with none) and the pull request it is on (`bodyPull`, null: none), the watermark `since` (null: none
+ * usable), the previous run (`start`, runStart, from the files `previous` names) and `lastStable(stable)`, the stable
+ * release the last run saw. A run by hand from RELEASE_PREP_SINCE (`local`, localSince) reads no status comment: it
+ * starts fresh from `local`, and takes the stable release as unmoved.
  */
-function runOrigin(pull, commits, full, local) {
-  if (local !== null) return { body: "", since: local, start: { previous: [], status: null, fresh: true }, lastStable: (stable) => stable };
+function runOrigin(pull, commits, { full, local, previous }) {
+  if (local !== null) return { body: "", bodyPull: null, since: local, start: { previous: [], status: null, fresh: true }, lastStable: (stable) => stable };
   const { markers, markersPull } = statusComments(gh, pull);
   const body = markers?.body ?? "";
-  const start = runStart({ body: markers?.body ?? null, bodyPull: markersPull, openPull: pull.number, edits: downloaded("RELEASE_PREP_PREVIOUS"), status: downloaded("RELEASE_PREP_PREVIOUS_STATUS"), full });
-  return { body, since: usableSince(readWatermark(body), commits.watermark), start, lastStable: () => readStableMark(body) };
+  const start = runStart({ body: markers?.body ?? null, bodyPull: markersPull, openPull: pull.number, edits: downloaded(previous.edits), status: downloaded(previous.status), full });
+  return { body, bodyPull: markersPull, since: usableSince(readWatermark(body), commits.watermark), start, lastStable: () => readStableMark(body) };
 }
 
 /**
@@ -324,17 +419,17 @@ function runOrigin(pull, commits, full, local) {
  * asks to `promote` ("" for none); checks the Release commit out with the previous edit set applied (runStart: an
  * empty one after a Release pull request merged), less the edits `previousRefusals` drops (plan.json's
  * `refusedPrevious`), and leaves the previous run's status in <out-dir>/previous-status.md when it was verified with
- * that edit set. A full pass starts from the Release commit alone: it reads no previous edit set or status.
+ * that edit set (`folders`: runFolders). A full pass starts from the Release commit alone: it reads no previous edit set
+ * or status. Returns the plan with the status comment it read (`previousBody`, null: none) and the pull request that
+ * comment is on (`bodyPull`), which taskPlan carries on a run that pushes nothing.
  */
-function releasePlan(outDir, pull, commits, promote) {
-  const full = process.env.RELEASE_PREP_FULL === "true";
-  const entries = process.env.RELEASE_PREP_ENTRIES === "true";
+function releasePlan(folders, pull, commits, { full, entries, promote }) {
   const isAncestor = (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]);
   const local = localSince({ since: process.env.RELEASE_PREP_SINCE ?? "", actions: process.env.GITHUB_ACTIONS === "true", full, watermark: commits.watermark, isAncestor });
-  const { body, since, start, lastStable } = runOrigin(pull, commits, full, local);
+  const { body, bodyPull, since, start, lastStable } = runOrigin(pull, commits, { full, local, previous: folders.previous });
   const { previous, fresh } = start;
   const previousDigest = fresh ? "" : readDigest(body);
-  if (start.status !== null) writeFileSync(join(outDir, "previous-status.md"), start.status);
+  if (start.status !== null) writeFileSync(join(folders.out, "previous-status.md"), start.status);
   git(["checkout", "--quiet", "--detach", commits.release]);
   const { kept, refused } = previousRefusals(previous ?? [], workTreeStat);
   const { files, stale } = applyEdits(textIn(commits.release), kept);
@@ -348,7 +443,18 @@ function releasePlan(outDir, pull, commits, promote) {
   const checked = carriedEntriesMark(body, { stable, watermark: commits.watermark, isAncestor });
   const count = () => relevantPullRequests(mergedSince({ git, gh: viewed }, checked, commits.watermark)).length;
   const warn = (message) => console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
-  return { ...planned, entriesBehind: entriesBehind({ kind: planned.kind, checked, count, warn }), refusedPrevious: refused, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
+  const comment = { previousBody: body === "" ? null : body, bodyPull };
+  return { ...planned, ...comment, entriesChecked: checked, entriesBehind: entriesBehind({ kind: planned.kind, checked, count, warn }), refusedPrevious: refused, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };
+}
+
+/**
+ * The plan of a run on no Release commit: "skip" with no open Release pull request `pull`, else "foreign", with the
+ * status comment it carries (statusComments: the open one's, else the last merged one's).
+ */
+function otherPlan(pull, commits) {
+  if (pull === null) return planRun({ commits });
+  const { markers, markersPull } = statusComments(gh, pull);
+  return { ...planRun({ commits }), previousBody: markers?.body ?? null, bodyPull: markersPull };
 }
 
 /** The most characters one commit's diff in context/diffs/ keeps. */
@@ -465,25 +571,11 @@ const MODEL_RUNS = new Set(["incremental", "entries", "full"]);
 /** The kinds of run whose entry agents check every entry since the stable release, with every pull request's context. */
 const ENTRY_PASSES = new Set(["entries", "full"]);
 
-/** A folder an environment variable names, resolved, or `fallback` when it names none. */
-const namedFolder = (name, fallback) => (process.env[name] ? resolve(process.env[name]) : fallback);
+/** plan.json's `paths` for a run of `kind` in `folders` (runFolders): the stable tree is checked out only for a model run. */
+const planPaths = (kind, folders) => ({ workspace: process.cwd(), out: folders.out, stable: MODEL_RUNS.has(kind) ? folders.stable : "", trusted: folders.trusted });
 
-/** plan.json's `paths` for a run of `kind`: the stable tree is checked out only for a model run. */
-const planPaths = (kind, outDir) => ({
-  workspace: process.cwd(),
-  out: outDir,
-  stable: MODEL_RUNS.has(kind) ? namedFolder("RELEASE_PREP_STABLE_TREE", "") : "",
-  trusted: namedFolder("RELEASE_PREP_TRUSTED", process.cwd()),
-});
-
-/** Writes `plan`'s outputs: to GITHUB_OUTPUT on Actions, else to stdout; a list, `prs`, comma-separated. */
-function writeOutputs(plan) {
-  const names = { kind: "kind", pull: "pull", head: "head", release: "release", stable: "stable", watermark: "watermark", reason: "reason", "entries-behind": "entriesBehind", "entries-total": "entriesTotal", prs: "prs" };
-  const asOutput = (value) => (Array.isArray(value) ? value.join(",") : (value ?? ""));
-  const outputs = Object.entries(names).map(([name, key]) => `${name}=${asOutput(plan[key])}\n`).join("");
-  if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(outputs);
-  else appendFileSync(process.env.GITHUB_OUTPUT, outputs);
-}
+/** Writes `value` as JSON to `path`. */
+const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 
 /** The version RELEASE_PREP_PROMOTE names, or "" with none; anything but a version stops the run. */
 function promoted() {
@@ -492,22 +584,25 @@ function promoted() {
   return version;
 }
 
-function main(outDir) {
+/** The commits of Release pull request `pull` (headCommits), or null with none open. */
+const pullCommits = (pull) => (pull === null ? null : headCommits({ git, gitOk, fetch: (head) => git(["fetch", "--quiet", "--no-tags", "origin", head]) }, pull.headRefOid));
+
+function main(outArg) {
   process.chdir(git(["rev-parse", "--show-toplevel"]));
-  const pull = openReleasePull(gh);
-  const commits = pull === null ? null : headCommits({ git, gitOk, fetch: (head) => git(["fetch", "--quiet", "--no-tags", "origin", head]) }, pull.headRefOid);
-  mkdirSync(outDir, { recursive: true });
-  const promote = promoted();
-  const planned = commits?.kind === "release" ? releasePlan(outDir, pull, commits, promote) : planRun({ commits });
-  const plan = { ...planned, pull: pull?.number ?? "", promote, paths: planPaths(planned.kind, outDir) };
-  if (MODEL_RUNS.has(plan.kind)) plan.entriesTotal = writeContext(outDir, plan, plan.paths.stable);
-  writeFileSync(join(outDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
-  writeOutputs(plan);
+  const folders = runFolders(process.env, outArg, process.cwd());
+  const pull = releasePull(process.env, () => openReleasePull(gh));
+  const commits = pullCommits(pull);
+  for (const folder of [folders.out, folders.export]) mkdirSync(folder, { recursive: true });
+  const asks = { full: process.env.RELEASE_PREP_FULL === "true", entries: process.env.RELEASE_PREP_ENTRIES === "true", promote: promoted() };
+  const { previousBody = null, bodyPull = null, ...planned } = commits?.kind === "release" ? releasePlan(folders, pull, commits, asks) : otherPlan(pull, commits);
+  const plan = { ...planned, pull: pull?.number ?? "", promote: asks.promote, paths: planPaths(planned.kind, folders) };
+  if (MODEL_RUNS.has(plan.kind)) plan.entriesTotal = writeContext(folders.out, plan, plan.paths.stable);
+  writeJson(join(folders.out, "plan.json"), plan);
+  writeJson(join(folders.export, "plan.json"), { ...plan, previousBody, asks });
+  const task = taskPlan({ ...plan, checked: plan.entriesChecked, previousBody, bodyPull });
+  writeJson(join(folders.out, "task.json"), task);
+  process.stdout.write(`${JSON.stringify(task)}\n`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const outDir = process.argv[2];
-  if (outDir === undefined) throw new Error("usage: node scripts/release/prep/plan.mjs <out-dir>");
-  main(resolve(outDir));
-}
+if (process.argv[1] === fileURLToPath(import.meta.url)) main(process.argv[2]);
 /* v8 ignore stop */
