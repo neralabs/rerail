@@ -218,6 +218,20 @@ fn every_ukl_version_checks_against_its_twin() {
     Runner::on(Box::new(gpu)).unwrap_or_else(|e| panic!("{e}"));
 }
 
+/// A repro of one operation's UKL version (`RERAIL_UKL_OP`, `order` by default) on the tests' device: each case at
+/// each tiling checked apart against its twin, every verdict printed, failing if any differs.
+#[test]
+fn one_ukl_version_checks_against_its_twin() {
+    device();
+    let gpu = Gpu::new().expect("the tests' device");
+    let op = std::env::var("RERAIL_UKL_OP").unwrap_or_else(|_| "order".into());
+    let got = rerail_delta_exec::ukl::check_alone(&gpu, &op);
+    for (case, t, r) in &got {
+        eprintln!("{op} case {case} at {t:?}: {}", r.as_ref().map_or_else(|e| e.chars().take(300).collect::<String>(), |_| "same".into()));
+    }
+    assert!(got.iter().all(|(_, _, r)| r.is_ok()), "{op}: a UKL run differs from its twin");
+}
+
 /// l0's cold boot run on the tests' device, and on runners that pick the device or the CPU for each launch by a seed:
 /// each one's K-form is the CPU run's, by meaning.
 #[test]

@@ -241,6 +241,27 @@ pub(crate) fn register_on(reg: &mut Registry, device: &dyn Kernels) -> Result<()
     Ok(())
 }
 
+/// Operation `op`'s UKL version checked alone on `device` against its twin, each case at each tiling apart: each
+/// (case, tiling) and its verdict (a repro of one kernel, without the rest of the registry's checks).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn check_alone(device: &dyn Kernels, op: &str) -> Vec<(usize, Tiling, Result<(), String>)> {
+    let cpu = Runner::new().expect("the CPU's runner");
+    let reg = cpu.registry();
+    let u = VERSIONS.iter().find(|u| u.sig.name == op).unwrap_or_else(|| panic!("{op}: no UKL version"));
+    let text = MODULES.iter().find(|(m, _)| *m == u.module).expect("its module").1;
+    let source: &'static str = Box::leak(module_source(u.module, text).into_boxed_str());
+    let id = reg.find(u.sig).expect("declared");
+    let twin = reg.reference(id).expect("a twin");
+    let v = crate::op::Version { name: "ukl", imp: Impl::Ukl { source, entry: u.sig.name }, devices: EVERY_BACKEND, status: Status::Default, shape: u.shape.unwrap_or(twin.shape), ..*twin };
+    let mut out = Vec::new();
+    for (k, case) in u.cases.iter().enumerate() {
+        for &t in TILINGS.iter() {
+            out.push((k, t, reg.check_on(&v, device, case, &[t]).map(|_| ())));
+        }
+    }
+    out
+}
+
 /// A block that refers to three others, at their bodies and past them, between two that refer to nothing (`NONE`).
 fn refs_case(dir: &mut Directory) -> Case {
     let to: Vec<u32> = (0..3).map(|_| dir.make(kind::FACTS, 8).0).collect();
