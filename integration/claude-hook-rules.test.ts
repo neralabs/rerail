@@ -8,8 +8,8 @@
  * The repository runs the complexity pack from this checkout, so a Python function above the cyclomatic
  * ceiling breaks `complexity-cyclomatic-python`. Each session edits such a function in the session's checkout, through
  * a subagent (whose tool calls Claude Code sends under the parent's session id) and in a linked worktree outside the
- * checkout, and the test reads back what a person reads: the steer in the hook's answer, the session's rule count from
- * `rerail session`, and the logged violation from `rerail support-bundle`.
+ * checkout, and the test reads back what a person reads: the steer in the hook's answers up to the turn's end, the
+ * session's rule count from `rerail session`, and the logged violation from `rerail support-bundle`.
  *
  * Two cases go red on causes that left a person's sessions with "rules unavailable" or edits unchecked: a session opened
  * from VS Code, which spells the drive letter `c:` (Windows), and subagents whose hooks run at once while the daemon is
@@ -201,10 +201,15 @@ async function startSession(session: Session): Promise<void> {
   });
 }
 
-/** The turn's end: `Stop`'s answer. */
-async function endTurn(session: Session): Promise<HookAnswer> {
+/** The end of the turn of prompt `promptId`: `Stop`'s answer. */
+async function endTurn(session: Session, promptId = "prompt-1"): Promise<HookAnswer> {
   const common = { session_id: session.id, cwd: session.projectDir };
-  return await hook({ ...common, hook_event_name: "Stop", prompt_id: "prompt-1", last_assistant_message: "Done." }, session.projectDir, session.env);
+  return await hook({ ...common, hook_event_name: "Stop", prompt_id: promptId, last_assistant_message: "Done." }, session.projectDir, session.env);
+}
+
+/** The next prompt of `session`, as Claude Code sends it before the agent's next turn. */
+async function nextPrompt(session: Session, promptId: string): Promise<void> {
+  await hook({ session_id: session.id, cwd: session.projectDir, hook_event_name: "UserPromptSubmit", prompt_id: promptId, prompt: "Go on." }, session.projectDir);
 }
 
 /** A Bash command of the session: PreToolUse, what it does (`run`), PostToolUse; both hooks' answers. */
@@ -289,21 +294,36 @@ async function holdFromReads(file: string, content: string): Promise<() => Promi
   return release;
 }
 
-/** The steer reached the coding agent in the hook's answer: it names the rule and the file. */
-function expectSteered(answer: HookAnswer, file: string): void {
-  expect(answer.stderr).toBe("");
-  expect(contextOf(answer)).toContain(`[${RULE}]`);
-  expect(contextOf(answer)).toContain(basename(file));
-}
-
-/** The steer reached the coding agent in one of a command's hook answers, and each hook answered without an error. */
+/**
+ * The steer reached the coding agent in one of the hook answers given, naming the rule and the file, and each hook
+ * answered without an error.
+ */
 function expectSteeredInOne(answers: readonly HookAnswer[], file: string): void {
   for (const answer of answers) expect(answer.stderr).toBe("");
   expect(answers.map(contextOf).filter(context => context.includes(`[${RULE}]`)).join("\n")).toContain(basename(file));
 }
 
+/**
+ * Each file's steer reached the coding agent at its edit's answer or a later one, up to the Stop's: `answers` holds the
+ * edits' answers in the order of `files`, then the Stop's. An edit's result waits at most a second for its check, and
+ * while a check runs past that the results behind it answer at once, so a slow check's steer rides a later answer. The
+ * Stop waits for every check of the turn (within `HOOK_TURN_END_WAIT_MS`), so its answer is the last a steer needs.
+ */
+function expectSteeredByStop(answers: readonly HookAnswer[], files: readonly string[]): void {
+  files.forEach((file, index) => expectSteeredInOne(answers.slice(index), file));
+}
+
+/** No steer of the rule reached the coding agent in `answers`, and each hook answered without an error. */
+function expectNoSteer(answers: readonly HookAnswer[]): void {
+  for (const answer of answers) {
+    expect(answer.stderr).toBe("");
+    expect(contextOf(answer)).not.toContain(`[${RULE}]`);
+  }
+}
+
 interface SupportBundle {
   session: {
+    gaps: { codeRulesPendingBoundaries: number };
     audits: Array<{ violations: Array<{ ruleId: string; path: string }>; failures: Array<{ path: string | null }> }>;
   };
 }
@@ -316,6 +336,11 @@ async function supportBundle(session: Session): Promise<SupportBundle> {
   const bundleFile = join(root, `${session.id}-${bundles}.json`);
   await rerail(["support-bundle", "--session", session.id, "--output", bundleFile]);
   return JSON.parse(await readFile(bundleFile, "utf8")) as SupportBundle;
+}
+
+/** How many of the session's boundaries its record counts as answered before its code rules ran. */
+async function codeRulesPending(session: Session): Promise<number> {
+  return (await supportBundle(session)).session.gaps.codeRulesPendingBoundaries;
 }
 
 /** Waits until the session's record holds a failure to read `file`: a check of the session met the held file. */
@@ -362,10 +387,8 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const session: Session = { id: "rules-fire-session", projectDir: repo };
     const files = [join(repo, "src", "app", "main_edit.py"), join(repo, "src", "app", "subagent_edit.py"), join(worktree, "src", "app", "worktree_edit.py")];
     await startSession(session);
-    expectSteered(await writeTooComplex(session, files[0]!), files[0]!);
-    expectSteered(await writeTooComplex(session, files[1]!, "agent-1"), files[1]!);
-    expectSteered(await writeTooComplex(session, files[2]!), files[2]!);
-    await endTurn(session);
+    const edits = [await writeTooComplex(session, files[0]!), await writeTooComplex(session, files[1]!, "agent-1"), await writeTooComplex(session, files[2]!)];
+    expectSteeredByStop([...edits, await endTurn(session)], files);
     await expectRulesFired(session, files);
   }, 120_000);
 
@@ -385,8 +408,7 @@ describe("the Claude Code hook against a daemon of this build", () => {
     }
     // Checked after the holder let go, so a failure above is the one reported.
     expect(ended).toEqual({ code: 0, said: expect.stringContaining("released\n") });
-    expectSteeredInOne(await runCommand(session, "toolu_after_held_write", async () => undefined), file);
-    await endTurn(session);
+    expectSteeredInOne([...await runCommand(session, "toolu_after_held_write", async () => undefined), await endTurn(session)], file);
     await expectRulesFired(session, [file]);
   }, 120_000);
 
@@ -395,9 +417,8 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const session: Session = { id: "vscode-spelling-session", projectDir };
     const files = [join(projectDir, "src", "app", "vscode_edit.py"), join(projectDir, "src", "app", "vscode_subagent_edit.py")];
     await startSession(session);
-    expectSteered(await writeTooComplex(session, files[0]!), files[0]!);
-    expectSteered(await writeTooComplex(session, files[1]!, "agent-1"), files[1]!);
-    await endTurn(session);
+    const edits = [await writeTooComplex(session, files[0]!), await writeTooComplex(session, files[1]!, "agent-1")];
+    expectSteeredByStop([...edits, await endTurn(session)], files);
     await expectRulesFired(session, files);
   }, 120_000);
 
@@ -406,9 +427,11 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const session: Session = { id: "parallel-subagents-session", projectDir: repo, env: { RERAIL_ENGINE_SOCKET: slowEnginePath } };
     const files = Array.from({ length: 8 }, (_, agent) => join(repo, "src", "app", `parallel_edit_${agent}.py`));
     await startSession(session);
-    const answers = await Promise.all(files.map((file, agent) => writeTooComplex(session, file, `agent-${agent}`)));
-    answers.forEach((answer, index) => expectSteered(answer, files[index]!));
-    await endTurn(session);
+    const edits = await Promise.all(files.map((file, agent) => writeTooComplex(session, file, `agent-${agent}`)));
+    // The eight results reach the daemon in any order, so each file's steer may ride any of their answers or the Stop's,
+    // the last a steer needs (`expectSteeredByStop`).
+    const answers = [...edits, await endTurn(session)];
+    for (const file of files) expectSteeredInOne(answers, file);
     await expectRulesFired(session, files);
   }, 180_000);
 
@@ -505,39 +528,30 @@ describe("the Claude Code hook against a daemon of this build", () => {
       return { app, replace };
     }
 
-    /** The next prompt of `session`, as Claude Code sends it before the agent's next turn. */
-    async function nextPrompt(session: Session, promptId: string): Promise<void> {
-      await hook({ session_id: session.id, cwd: session.projectDir, hook_event_name: "UserPromptSubmit", prompt_id: promptId, prompt: "Go on." }, session.projectDir);
-    }
-
+    // Each turn ends with its Stop, as Claude Code sends it before the next prompt, so what each edit is steered on, or
+    // not, is read up to its turn's Stop (`expectSteeredByStop`).
     it("checks the next edit with no rule of the removed clone's when the clone there has none", async () => {
       const { app, replace } = await twoClones("replaced-by-none", { packs: ["complexity"] }, {});
       const session: Session = { id: "replaced-by-none-session", projectDir: app };
       await startSession(session);
       const before = join(app, "src", "a", "before_replace.py");
-      expectSteered(await writeTooComplex(session, before), before);
+      expectSteeredByStop([await writeTooComplex(session, before), await endTurn(session)], [before]);
 
       await replace();
       await nextPrompt(session, "prompt-2");
-      const after = await writeTooComplex(session, join(app, "src", "b", "after_replace.py"));
-
-      expect(after.stderr).toBe("");
-      expect(contextOf(after)).not.toContain(`[${RULE}]`);
+      expectNoSteer([await writeTooComplex(session, join(app, "src", "b", "after_replace.py")), await endTurn(session, "prompt-2")]);
     }, 120_000);
 
     it("checks the next edit with the rules of the clone there, which the removed clone did not have", async () => {
       const { app, replace } = await twoClones("replaced-by-rules", {}, { packs: ["complexity"] });
       const session: Session = { id: "replaced-by-rules-session", projectDir: app };
       await startSession(session);
-      const before = join(app, "src", "a", "before_replace.py");
-      const unchecked = await writeTooComplex(session, before);
-      expect(unchecked.stderr).toBe("");
-      expect(contextOf(unchecked)).not.toContain(`[${RULE}]`);
+      expectNoSteer([await writeTooComplex(session, join(app, "src", "a", "before_replace.py")), await endTurn(session)]);
 
       await replace();
       await nextPrompt(session, "prompt-2");
       const after = join(app, "src", "b", "after_replace.py");
-      expectSteered(await writeTooComplex(session, after), after);
+      expectSteeredByStop([await writeTooComplex(session, after), await endTurn(session, "prompt-2")], [after]);
     }, 120_000);
   });
 
@@ -545,12 +559,17 @@ describe("the Claude Code hook against a daemon of this build", () => {
     const session: Session = { id: "daemon-restart-session", projectDir: repo };
     const files = [join(repo, "src", "app", "before_restart.py"), join(repo, "src", "app", "after_restart.py")];
     await startSession(session);
-    expectSteered(await writeTooComplex(session, files[0]!), files[0]!);
+    expectSteeredByStop([await writeTooComplex(session, files[0]!), await endTurn(session)], [files[0]!]);
+    await nextPrompt(session, "prompt-2");
     await stopDaemon();
     await startDaemon();
     // The edit's own PreToolUse reopens the session on the new daemon. Its call waits for the session's rules to open
-    // (`REOPENED_RULES_WAIT_MS`), so the edit is checked and steered at its own PostToolUse, as before the restart.
-    expectSteered(await writeTooComplex(session, files[1]!, "agent-1"), files[1]!);
+    // (`REOPENED_RULES_WAIT_MS`), so the edit is checked at its own result, as before the restart: the session's record
+    // counts none of its boundaries as answered before the rules ran.
+    const pending = await codeRulesPending(session);
+    const after = await writeTooComplex(session, files[1]!, "agent-1");
+    expect(await codeRulesPending(session)).toBe(pending);
+    expectSteeredByStop([after, await endTurn(session, "prompt-2")], [files[1]!]);
     await expectRulesFired(session, files);
   }, 120_000);
 });

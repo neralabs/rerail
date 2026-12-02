@@ -44,7 +44,16 @@ Packs that port a linter are [linter-equivalent](#linter-equivalent) to it.
 | Node.js | framework | eslint-plugin-n 18.4.1 | 37 (11) | a Node.js server framework (`express`, `koa`, `fastify`, `@nestjs/core` and others) or `electron` dependency, or `*.cjs`/`*.mjs`/`*.cts`/`*.mts` files outside tests, scripts, fixtures and configuration |
 | Vue | framework | eslint-plugin-vue 10.11.1 | 23 (21) | `*.vue` files |
 | React | framework | eslint-plugin-react 7.37.5, eslint-plugin-react-hooks 7.1.1 | 51 (32) | a `react` dependency, or `*.jsx` files |
-| Django | framework | none: Rerail's own rules | 27 (25) | a `django` dependency in `requirements*.txt` or `pyproject.toml`, or a `manage.py` |
+| Django | framework | none: Rerail's own rules | 22 (22) | a `django` dependency in `requirements*.txt` or `pyproject.toml`, or a `manage.py` |
+| Django REST framework | framework | none: Rerail's own rules | 6 (6) | a `djangorestframework` dependency |
+| FastAPI | framework | none: Rerail's own rules | 8 (8) | a `fastapi` dependency |
+| Pydantic | framework | none: Rerail's own rules | 7 (7) | a `pydantic` dependency |
+| SQLAlchemy | framework | none: Rerail's own rules | 3 (3) | a `sqlalchemy`, `sqlmodel` or `flask-sqlalchemy` dependency |
+| Alembic | framework | none: Rerail's own rules | 4 (4) | an `alembic` dependency, or an `alembic.ini` |
+| Celery | framework | none: Rerail's own rules | 6 (6) | a `celery` dependency |
+| pytest | framework | none: Rerail's own rules | 2 (2) | a `pytest` dependency, or a `conftest.py` |
+| Python practice | language | none: Rerail's own rules | 1 (1) | `*.py` files |
+| Python security | language | none: Rerail's own rules | 2 (2) | `*.py` files |
 | TanStack Query | framework | none: Rerail's own rules | 3 (3) | a `@tanstack/react-query`, `@tanstack/query-core` or other `@tanstack/*-query` dependency |
 | Prisma | framework | none: Rerail's own rules | 3 (3) | an `@prisma/client` or `prisma` dependency, or a `schema.prisma` |
 | Postgres migrations | framework | none: Rerail's own rules | 4 (4) | SQL migration files: `**/migrations/**/*.sql`, `**/drizzle/**/*.sql` |
@@ -62,7 +71,7 @@ A project's own pack holds rule documents in `rules/` and a `pack.json` whose ma
 Starting values also apply to rules a later upgrade adds.
 
 - **Mode:** the rule document's (`steer`), unless `pack.json` sets one. A port of a rule upstream only warns about is listed with `"mode": "log"` ([pack format](pack-format.md#packjson)).
-- **On:** a ported rule starts on, unless no approved upstream configuration turns it on or upstream deprecates it. Such a rule is experimental, listed with `"on": false`. A reviewer also holds a rule off when its steer would do harm where no matcher change can tell the cases apart: `"on": false` with `heldOff`, one line saying why (Python's B009 and B010; the pack's README says more). Set-up then turns rules on or off to match the repository's own lint config ([rule scoping](rule-scoping.md#the-repositorys-own-lint-config)), except that it never turns a held-off rule on ([pack format](pack-format.md#packjson)). A rule of Rerail's own, with no upstream, starts on only when at least 90% of its read matches on the pack's corpus were real; below that it ships with `"on": false` (Django's get-handler-writes and host-header-without-get-host).
+- **On:** a ported rule starts on, unless no approved upstream configuration turns it on or upstream deprecates it. Such a rule is experimental, listed with `"on": false`. A reviewer also holds a rule off when its steer would do harm where no matcher change can tell the cases apart: `"on": false` with `heldOff`, one line saying why (Python's B009 and B010; the pack's README says more). Set-up then turns rules on or off to match the repository's own lint config ([rule scoping](rule-scoping.md#the-repositorys-own-lint-config)), except that it never turns a held-off rule on ([pack format](pack-format.md#packjson)). A rule of Rerail's own, with no upstream, ships, on, only when more than 90% of its judged matches on apps it was not tuned or fixed on are real, with at least 5 such matches in at least 2 apps, or, under that floor, when no false match of it is known; below the bar it stays a candidate in the pack's `candidates/`, and none ships off.
 - **Suppressions:** a rule honours its linter's suppression comments only if its document says so (`suppress`) and the repository's `suppressions` setting for it is `honour` ([rule scoping](rule-scoping.md#rules-attachments-and-settings)). The pack's `honourSuppressionComments` is the starting value.
 
 </details>
@@ -171,7 +180,7 @@ A pack must pass:
 <details>
 <summary>Which packs are read, exact checks and left-out reasons</summary>
 
-The catalog reads only packs the packs folder's `package.json` lists as its own dependencies. A pack npm installed only as another package's dependency is never read. It is reported as left out, saying it is not in that `package.json`, with `rerail packs add <package>` as the fix. If that `package.json` is missing or unreadable, every pack on disk is reported that way, with why, not as no packs.
+The catalog reads only packs the packs folder's `package.json` lists as its own dependencies. A pack npm installed only as another package's dependency is never read. It is reported as left out, saying it is not in that `package.json`, with `rerail packs add <package>` as the fix. If that `package.json` is missing or unreadable, every pack on disk is reported that way, with why (a list that does not parse as `<file> cannot be read: it is no JSON`, never with its text), not as no packs.
 
 1. **Package.** `package.json` matches `rulePackPackageSchema`, named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`. So `@neralabs/rerail-pack-foo` in a `rerail-pack-foo` folder is left out (`it is installed as rerail-pack-foo, but its package.json names @neralabs/rerail-pack-foo`): no package borrows Rerail's publisher.
 2. **`pack.json`.** Valid (`rulePackFileSchema`, `match` included); every listed document carries the listed id. A rule document the schema refuses is named with its first issue (`Rule pack complexity: rules/<rule>.json clauses.0.forbid.ast.language Invalid option: …`). Core asks the engine to read each `.rerail` document, with every file it includes, in a short-lived process that runs nothing; one it refuses leaves the pack out with the engine's words (`Rule pack django lists <rule>, whose document rules/<rule>.rerail the engine refuses: …`), as does one on Block, which a pack's `.rerail` rule may not be on yet. The engine's reading of each file is kept beside the compile verdicts, by the bytes of the file and of every file it includes, so an unchanged pack starts no process.
@@ -235,9 +244,9 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 - **Edits.** Adding, removing or changing a file applies at the running session's next event; nothing else needs touching.
 - **Checks.** Each file is checked on its own; a failing one is left out, with why. A file must:
   - be a regular file of at most 1 MiB (symbolic links are never followed, nor a symlinked `.rerail` or `rules` folder);
-  - hold valid JSON without duplicate keys, and a valid rule document;
+  - hold valid JSON without duplicate keys and a valid rule document, or, written in `.rerail`, a rule the engine reads and checks;
   - have an id unique in the folder (the first by file name keeps it) and absent from installed packs (the pack's rule wins);
-  - compile, for a code rule, unless refused only as `language-not-supported`.
+  - compile, for a JSON code rule, unless refused only as `language-not-supported`.
 
   A library rule with the same id wins, as over any pack rule. An installed pack with id `worktree` loads instead of the folder.
 

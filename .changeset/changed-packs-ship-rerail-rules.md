@@ -13,4 +13,4 @@
 "@neralabs/rerail-pack-vue": minor
 ---
 
-Requires Rerail 0.2.3 or newer. The rules are now written in `.rerail`, Rerail's rule language, in place of JSON rule documents. Each is checked against its JSON rule: the same findings apart from the differences the pack records with evidence, and its options and linter suppression comments.
+Requires Rerail 0.2.3 or newer: the rules are now written in `.rerail`, Rerail's rule language, in place of JSON rule documents. Each is checked against its JSON rule, with the same findings apart from the differences the pack records with evidence, and its options and linter suppression comments.

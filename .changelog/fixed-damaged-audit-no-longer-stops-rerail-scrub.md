@@ -1,0 +1,1 @@
+`rerail scrub` no longer stops at an audit whose stored findings are damaged: it scrubs the other audits, scrubs a failures list or result page's list it cannot read, and erases the replaced text. An audit's own violations list it cannot read is left: the command names the audit and its delete, and exits 1 until then.
