@@ -262,3 +262,57 @@ fn kept_lab_write() {
         }
     }
 }
+
+/// A few rows' put by its steps alone, instructions and cycles a put: prepared (`packed::prepare`, `Order::Set`),
+/// placed in a block (`place_in`).
+#[test]
+#[ignore]
+fn kept_lab_small() {
+    use crate::packed::prepare;
+    use crate::relation::Spec;
+    let spec = Spec { widths: vec![8; 2], sort: Some(0), indexes: Vec::new(), min_log: 0 };
+    let block = crate::block::Block::anon(crate::block::kind::KEPT, 256 << 20);
+    let mut z = 0x1234_5678u64;
+    let puts: Vec<Vec<i64>> = (0..6000).map(|k| (0..2 * (1 + k % 8)).map(|_| (xorshift(&mut z) % 100_000) as i64).collect()).collect();
+    // `KEPT_LAB_REPEAT=n`: n rounds (a sampler's run).
+    let rounds = std::env::var("KEPT_LAB_REPEAT").ok().and_then(|v| v.parse().ok()).unwrap_or(3);
+    for _ in 0..rounds {
+        let (mut prep, mut place) = ([0u64; 2], [0u64; 2]);
+        for raw in &puts {
+            crate::scratch::with(|s| {
+                let n = raw.len() / 2;
+                let c = s.take::<i64>(2 * n);
+                c.copy_from_slice(raw);
+                let a = thread_counts();
+                let p = prepare(s, c, n, 2, &spec, None, Order::Set);
+                let b = thread_counts();
+                let _ = p.place_in(&block);
+                let d = thread_counts();
+                for k in 0..2 {
+                    prep[k] += b[k] - a[k];
+                    place[k] += d[k] - b[k];
+                }
+            });
+        }
+        let per = |x: u64| x as f64 / puts.len() as f64;
+        eprintln!("kept_lab_small: a put: prepare {:.0} instructions {:.0} cycles, place {:.0} instructions {:.0} cycles", per(prep[0]), per(prep[1]), per(place[0]), per(place[1]));
+    }
+}
+
+/// This thread's instructions and cycles so far (zeros off macOS).
+fn thread_counts() -> [u64; 2] {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn thread_selfcounts(kind: i32, buf: *mut u64, nbytes: usize) -> i32;
+        }
+        let mut b = [0u64; 2];
+        // SAFETY: kind 1 fills two u64s, this thread's instructions and cycles.
+        unsafe { thread_selfcounts(1, b.as_mut_ptr(), 16) };
+        b
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        [0, 0]
+    }
+}

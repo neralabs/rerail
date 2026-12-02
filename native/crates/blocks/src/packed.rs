@@ -349,6 +349,15 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         let pick = if par { choose(&x) } else { crate::col::choose_serial(&x) };
         return ColPlan { split: 0, rel: false, parts: Parts::one((x, pick)), max: None };
     }
+    // A few rows: kept whole, their encoding chosen directly (`choose_serial`). Their bytes are their descriptors',
+    // nearly all; the forms' statistics cost more than any form saves.
+    const FEW: usize = 16;
+    if n <= FEW {
+        let mut v = [0i64; FEW];
+        src.read_in(c, order, 0, &mut v[..n]);
+        let max = v[..n].iter().copied().max();
+        return ColPlan { split: 0, rel: false, parts: Parts::one((x, crate::col::choose_serial(&v[..n]))), max };
+    }
     // Column 0 read beside it only where a relative form's statistics are gathered.
     let b = Part { src, order, n, c: 0, form: Form::Whole };
     let read = |i: usize| (x.at(i), if rel { b.at(i) } else { 0 });
@@ -356,21 +365,22 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
     let ends = FORMS.map(|f| (form_of(f, x0, b0), form_of(f, x1, b1)));
     // Each piece: the statistics of forms `fs` (each a chunk at a time, `Stats::push_chunk`), and whether a
     // difference from column 0 wraps where a relative form is among them; the pieces joined in order.
-    let piece = |fs: std::ops::Range<usize>, r: std::ops::Range<usize>| {
+    // `piece` with its chunk buffers (`xs`, `bs`, `fx`: the column's, column 0's and a form's values), each as
+    // long as a chunk it reads: a few values' piece clears a few, not three of `CHUNK`.
+    let piece_in = |fs: std::ops::Range<usize>, r: std::ops::Range<usize>, xs: &mut [i64], bs: &mut [i64], fx: &mut [i64]| {
         let before = (r.start > 0).then(|| read(r.start - 1));
-        let mut k = 0;
-        let mut st = FORMS.map(|f| {
-            let (first, last) = ends[k];
-            k += 1;
-            Stats::piece(first, last, n, before.map(|(x, b)| form_of(f, x, b)))
-        });
+        // The statistics of the forms gathered (`fs`); the others' stay empty (one value's line, no division).
+        let mut st = [Stats::piece(0, 0, 1, None); 6];
+        for j in fs.clone() {
+            let (first, last) = ends[j];
+            st[j] = Stats::piece(first, last, n, before.map(|(x, b)| form_of(FORMS[j], x, b)));
+        }
         let rel_read = fs.end > 3;
         let mut wraps = false;
         // A chunk of the column, and of column 0 beside it where a relative form is tried, read where they lie.
-        let (mut xs, mut bs, mut fx) = ([0i64; crate::col::CHUNK], [0i64; crate::col::CHUNK], [0i64; crate::col::CHUNK]);
         let mut i = r.start;
         while i < r.end {
-            let k = (r.end - i).min(crate::col::CHUNK);
+            let k = (r.end - i).min(xs.len());
             src.read_in(c, order, i, &mut xs[..k]);
             if rel_read {
                 src.read_in(0, order, i, &mut bs[..k]);
@@ -394,6 +404,18 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
             i += k;
         }
         (st, wraps)
+    };
+    let piece = |fs: std::ops::Range<usize>, r: std::ops::Range<usize>| {
+        const FEW: usize = 32;
+        if r.len() <= FEW {
+            let mut b = [[0i64; FEW]; 3];
+            let [xs, bs, fx] = &mut b;
+            piece_in(fs, r, xs, bs, fx)
+        } else {
+            let mut b = [[0i64; crate::col::CHUNK]; 3];
+            let [xs, bs, fx] = &mut b;
+            piece_in(fs, r, xs, bs, fx)
+        }
     };
     let join = |(a, wa): ([Stats; 6], bool), (b, wb): ([Stats; 6], bool)| {
         let mut k = 0;

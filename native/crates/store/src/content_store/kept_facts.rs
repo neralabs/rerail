@@ -495,6 +495,19 @@ impl RowsIn for PutRows<'_> {
         match self {
             PutRows::Rel { rel, ids, .. } if !rel.continues() => match (ids, at) {
                 (None, At::From(r)) => rel.rows.read_range(c, r as u32, out),
+                // Live rows by id (the dead ones skipped): each run of consecutive ids a range of the column.
+                (Some(ids), At::From(r)) => {
+                    let ids = &ids[r..r + out.len()];
+                    let mut j = 0;
+                    while j < ids.len() {
+                        let mut e = j + 1;
+                        while e < ids.len() && ids[e] == ids[j] + (e - j) as u32 {
+                            e += 1;
+                        }
+                        rel.rows.read_range(c, ids[j], &mut out[j..e]);
+                        j = e;
+                    }
+                }
                 (ids, at) => {
                     let col = rel.rows.reader(c);
                     let id = |r: usize| ids.as_ref().map_or(r as u32, |ids| ids[r]);

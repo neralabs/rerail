@@ -74,6 +74,17 @@ pub const CHUNK: usize = 256;
 /// `v`'s values at `r`, in order, read a chunk at a time (`Vals::read`): `f(i, value)` each.
 #[inline]
 pub fn each_in<V: Vals + ?Sized>(v: &V, r: Range<usize>, mut f: impl FnMut(usize, i64)) {
+    // A few values read through a buffer of a few: each call clears its buffer, and a chunk's is 2 KB.
+    const FEW: usize = 32;
+    if r.len() <= FEW {
+        let mut buf = [0i64; FEW];
+        let b = &mut buf[..r.len()];
+        v.read(r.start, b);
+        for (j, &x) in b.iter().enumerate() {
+            f(r.start + j, x);
+        }
+        return;
+    }
     let mut buf = [0i64; CHUNK];
     let mut i = r.start;
     while i < r.end {
@@ -739,7 +750,13 @@ impl Stats {
     /// The statistics of a piece from position `start` of a column of `n` values whose first and last are `first`
     /// and `last`; `before`: the value at `start - 1` (none at 0).
     pub fn piece(first: i64, last: i64, n: usize, before: Option<i64>) -> Stats {
-        let slope = if n > 1 { (((last as i128 - first as i128) << 16) / (n as i128 - 1)) as i64 } else { 0 };
+        // In 64 bits where the rise fits there shifted (a 128-bit division is a call, a few dozen cycles).
+        let rise = last as i128 - first as i128;
+        let slope = match n {
+            0 | 1 => 0,
+            _ if rise.abs() < 1 << 46 => ((rise as i64) << 16) / (n as i64 - 1),
+            _ => ((rise << 16) / (n as i128 - 1)) as i64,
+        };
         Stats { first, slope, lo: i64::MAX, hi: i64::MIN, runs: 0, prev: before, gbits: 0, ghi: i64::MIN, glo: i64::MAX, gmax: i64::MIN, gn: 0, rlo: i128::MAX, rhi: i128::MIN }
     }
 
