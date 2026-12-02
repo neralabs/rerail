@@ -24,6 +24,7 @@ import {
   type PublishedRulePacks,
   type RulePack,
 } from "../../../src/engine/catalog/rule-packs.js";
+import { installedPacksPrefix } from "../../../src/engine/catalog/rule-catalog.js";
 import { readRuleDocument } from "../../../src/engine/catalog/rule-documents.js";
 import { openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { recordCheckout } from "../../../src/engine/catalog/repository-registry.js";
@@ -694,6 +695,35 @@ describe("rule pack API", () => {
       stores.close();
     }
   }, 120_000);
+
+  it("names each pack left out by a list of installed packs that is no JSON with a fixed reason, to the dashboard's API and to an agent's rule_packs_list", async () => {
+    const root = realpathSync(await temporaryDirectory("rerail-rule-pack-api-list-"));
+    const databasePath = join(root, "rerail.sqlite");
+    const stores = new DatabaseApiStores(databasePath, {
+      health: () => ({ pid: process.pid, database: { path: databasePath, exists: true }, native: { ok: true } }),
+      origin: () => "http://127.0.0.1:4737",
+    });
+    try {
+      installPack("complexity");
+      const record = join(installedPacksPrefix(), "package.json");
+      // The quote that opens the pack's spec damaged: the parser's message would quote the characters around it.
+      writeFileSync(record, readFileSync(record, "utf8").replace('"@neralabs/rerail-pack-complexity": "', '"@neralabs/rerail-pack-complexity": #'));
+      const reason = `${record} cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; \`rerail packs add @neralabs/rerail-pack-complexity\` installs it as yours`;
+
+      const listed = rulePackListSchema.parse(await (await createRerailApi(stores, operations, { version: "0.0.0-test" }).request("/api/rule-packs")).json());
+      expect(listed.skipped.map(skipped => skipped.reason)).toEqual([reason]);
+      const mcp = createRerailMcpHandler(stores, operations, { version: "0.0.0-test" });
+      const response = await mcp(new Request("http://localhost:4737/mcp", {
+        method: "POST",
+        headers: { host: "localhost:4737", "content-type": "application/json", accept: "application/json, text/event-stream", [CALLER_CWD_HEADER]: encodeURIComponent(root) },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "rule_packs_list", arguments: {} } }),
+      }));
+      expect(((await response.json()) as { result: { structuredContent: unknown } }).result.structuredContent).toMatchObject({ skipped: [{ reason }] });
+    } finally {
+      removeInstalledPacks();
+      stores.close();
+    }
+  });
 
   it("answers 503 for the published packs where the daemon reads no npm", async () => {
     const root = realpathSync(await temporaryDirectory("rerail-published-packs-none-"));
