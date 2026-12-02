@@ -234,9 +234,11 @@ jobs:
         name: Read the napi CLI version
         run: echo "version=$(node -p "require('./package.json').devDependencies['@napi-rs/cli']")" >> "$GITHUB_OUTPUT"
 
+      # Restored and saved as separate steps: the built engine is saved as soon as it is built, so a run that then
+      # fails or times out in the validation (a cold build takes about 22 minutes of the 45) leaves it for the re-run.
       - id: native-cache
         name: Restore the release native engine
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             native/*.node
@@ -267,6 +269,16 @@ jobs:
       - name: Build the native engine
         if: steps.native-cache.outputs.cache-hit != 'true'
         run: npm run build:native
+
+      - name: Save the release native engine
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            native/*.node
+            native/index.js
+            native/index.d.ts
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
 
       - name: Validate and pack ${{ needs.plan.outputs.publish }}
         env:
