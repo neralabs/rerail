@@ -75,18 +75,33 @@ const ACCESS = "test-access-capability";
 const ACCESS_HEADER = "x-rerail-access";
 
 /**
- * The SDK client's own check of each tool's answer against the output schema `tools/list` declared, compiled at the
- * tool's first answer. The SDK's client compiles one for every listed tool as it lists them, and those of the tools a
- * case never calls were most of the case's time.
+ * The SDK client's own check of each tool's answer against the output schema `tools/list` declared, taken at the
+ * tool's first answer from {@link answerCheck}. The SDK's client compiles one for every listed tool as it lists them,
+ * and those of the tools a case never calls were most of the case's time.
  */
 function checksCompiledAtFirstAnswer(): jsonSchemaValidator {
-  const ajv = new AjvJsonSchemaValidator();
   return {
     getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
       let check: JsonSchemaValidator<T> | undefined;
-      return input => (check ??= ajv.getValidator<T>(schema))(input);
+      return input => (check ??= answerCheck<T>(schema))(input);
     },
   };
+}
+
+/** The answer checks compiled in this file, by their schema's JSON text: each client parses its own copy of a schema. */
+const answerChecks = new Map<string, JsonSchemaValidator<unknown>>();
+const answerCheckCompiler = new AjvJsonSchemaValidator();
+
+/** The check of an answer against `schema`, compiled at the first call for that schema's text in this file. */
+function answerCheck<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
+  const text = JSON.stringify(schema);
+  let check = answerChecks.get(text);
+  if (check === undefined) {
+    check = answerCheckCompiler.getValidator<unknown>(schema);
+    answerChecks.set(text, check);
+  }
+  // A check gives back the input it was given; T is its caller's claim, as in the SDK's own provider.
+  return check as JsonSchemaValidator<T>;
 }
 
 describe("Rerail daemon", () => {
@@ -1352,14 +1367,39 @@ describe("Rerail daemon", () => {
     return ((await answer.json()) as { result: { tools: Tool[] } }).result.tools;
   }
 
-  // The first tools/list in a process writes every tool's schemas as JSON Schema: about a quarter of a second at rest,
-  // over 3 s on a fifth of one core. The file lists the tools once before its cases, so each case's listing is a later
-  // one whichever of them runs first, and a case's limit holds only what that case checks.
+  /** An SDK MCP client on `daemon`'s `/mcp`, checking each answer as {@link checksCompiledAtFirstAnswer} says. */
+  async function mcpClient(daemon: RerailDaemon): Promise<Client> {
+    const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer() });
+    const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS } } });
+    await client.connect(transport as Parameters<Client["connect"]>[0]);
+    return client;
+  }
+
+  /**
+   * The tools whose answers the MCP case's client checks against their output schemas. Its call of `library_rules_get`
+   * answers an error, which the client checks against no schema.
+   */
+  const MCP_CASE_CHECKED_TOOLS = { upsert: "library_rules_upsert", list: "library_rules_list" } as const;
+
+  // Set-up, not what a case checks: the first tools/list in a process writes every tool's schemas as JSON Schema, about
+  // a quarter of a second at rest and over 3 s on a fifth of one core, and an SDK client compiles a check of each
+  // answer against its tool's output schema, over 3 s more there for the two tools the MCP case checks, whose answers
+  // hold the rule document. The file lists the tools once before its cases, through an SDK client that compiles those
+  // two checks, so each case's listing is a later one whichever of them runs first, the MCP case's client finds the
+  // checks by their schema's text, and a case's limit holds only what that case checks.
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     try {
-      const daemon = await start();
-      await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+      const client = await mcpClient(await start());
+      try {
+        const checked = new Set<string>(Object.values(MCP_CASE_CHECKED_TOOLS));
+        for (const tool of (await client.listTools()).tools) {
+          // A listed output schema is the JSON Schema the client hands its checks; the SDK types it more loosely.
+          if (checked.has(tool.name)) answerCheck(tool.outputSchema as JsonSchemaType);
+        }
+      } finally {
+        await client.close();
+      }
     } finally {
       await stopDaemons();
     }
@@ -1389,22 +1429,20 @@ describe("Rerail daemon", () => {
   it("exposes the same operations as MCP tools over Streamable HTTP", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
-    const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer() });
-    const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS } } });
-    await client.connect(transport as Parameters<Client["connect"]>[0]);
+    const client = await mcpClient(daemon);
     try {
       const tools = await client.listTools();
       expect(tools.tools.map(tool => tool.name).sort()).toEqual(operations.map(operation => operation.id).sort());
-      const upsert = tools.tools.find(tool => tool.name === "library_rules_upsert")!;
+      const upsert = tools.tools.find(tool => tool.name === MCP_CASE_CHECKED_TOOLS.upsert)!;
       expect(Object.keys(upsert.inputSchema.properties ?? {}).sort())
         .toEqual(["attach", "checkout", "folder", "id", "kind", "repository", "revision", "rule"]);
       expect(upsert.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
 
       const conversationRule = MOCK_CONVERSATION_RULES[1]!;
-      const created = await client.callTool({ name: "library_rules_upsert", arguments: { id: conversationRule.id, kind: "conversation", rule: conversationRule } });
+      const created = await client.callTool({ name: MCP_CASE_CHECKED_TOOLS.upsert, arguments: { id: conversationRule.id, kind: "conversation", rule: conversationRule } });
       expect(created.isError).toBeFalsy();
       expect(created.structuredContent).toMatchObject({ rule: { kind: "conversation", revision: 1, rule: conversationRule }, attached: null });
-      const listed = await client.callTool({ name: "library_rules_list", arguments: {} });
+      const listed = await client.callTool({ name: MCP_CASE_CHECKED_TOOLS.list, arguments: {} });
       expect(listed.structuredContent).toMatchObject({ rules: [{ rule: { id: conversationRule.id } }] });
       const missing = await client.callTool({ name: "library_rules_get", arguments: { id: "nope" } });
       expect(missing.isError).toBe(true);
