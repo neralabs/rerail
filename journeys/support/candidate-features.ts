@@ -57,6 +57,14 @@ export const FIRST_CORE_WITHOUT_APPROVAL_GUARD = "0.2.3";
 /** The first core release whose `--delete-data` also deletes the coding agents' recovery records in `~/.rerail` when `RERAIL_HOME` is elsewhere. */
 export const FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS = "0.2.3";
 
+// TODO(PR 1295): set to the first core release that contains 348c37acfc (PR 1295) once one is tagged.
+/**
+ * The first core release that reads each change once and gives it to the agent that made it: a write in another
+ * worktree, by a Cursor session running there (#1325) or a `cd <worktree> && …` command (#1030), is its writer's; a
+ * write during another session's shell call is not that session's too (#1028); and `git stash pop` steers no one (#1326).
+ */
+export const FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT = "0.2.3";
+
 // TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
 /** The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. */
 export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";

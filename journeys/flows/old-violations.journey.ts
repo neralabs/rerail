@@ -7,8 +7,8 @@
  * - a one-line edit of such a file, by the edit tool and by a shell command, reports only the changed line, also in a
  *   file the person had already changed and not staged (#473);
  * - `git checkout`, `git rebase` and `git stash pop`, run by the first session as shell commands, rewrite the file with
- *   more lines that break the rule, and steer neither session (#411). `git stash pop` does steer the session that ran
- *   it, known bug #1326.
+ *   more lines that break the rule, and steer neither session (#411; `git stash pop` from
+ *   `FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT`, #1326).
  *
  * Each "steers no one" is read after a write that does break the rule, in the same session: its finding is recorded,
  * so the audits after the Git command have run when the session's findings are read. Only the session's own (ongoing)
@@ -18,13 +18,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditSettled, type RecordedFinding } from "../support/audit.js";
+import { FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
-import { knownBug } from "../support/known-bugs.js";
 import { scriptedSession, type ScriptedSession, type ShellResult, type TurnResult } from "../support/scripted-agent.js";
 import { commitFiles, currentBranch, gitAsPerson, useGitIdentity } from "../support/situations.js";
 
@@ -192,12 +192,11 @@ describe("old violations in a repository", () => {
     await expectRewriteSteersNoOne(`git rebase -q ${main}`);
   }, STEP_TIMEOUT_MS);
 
-  // `git stash pop` writes the stashed lines back, and Rerail takes them for the session's own write: PR 420 (#411)
-  // leaves out a file Git rewrote only when it then holds its `HEAD` blob, and a popped file does not. Git rewrites run
-  // as shell calls steer no one, `git stash pop` included.
-  knownBug(1326, "`git stash pop` over the file steers the session that ran it, for lines it did not write", async (bug) => {
+  it("steers no one when `git stash pop` rewrites the file (#411)", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT)) context.skip(`the candidate (${core}) predates \`git stash pop\` steering no one (first in ${FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT}, #1326)`);
     const popped = await rewrite("git stash pop -q");
-    bug.expectFixed(() => expectSteeredNoOne("git stash pop -q", popped));
+    expectSteeredNoOne("git stash pop -q", popped);
   }, STEP_TIMEOUT_MS);
 
   it("steers the other open session for none of it", async () => {

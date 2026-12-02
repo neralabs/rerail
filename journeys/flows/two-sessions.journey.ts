@@ -7,8 +7,9 @@
  *   writes, and `/api/violations` records each finding for the session that wrote it;
  * - a change one session makes in the other worktree is stored once, on that session, though the other session's
  *   calls read the worktree too (#534);
- * - known bug #1028: when one session writes a file with its edit tool while the other's shell call is running, the
- *   other session takes the file as its own write too, and is steered for it.
+ * - when one session writes a file with its edit tool while the other's shell call is running, the file is the first
+ *   session's alone, and the other session is not steered for it (#1028; checked from
+ *   `FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT`).
  *
  * Only each session's own (ongoing) findings count: a scan runs in Log and never steers. Each "only its own" is read
  * after a write of the other session's that does break the rule and is recorded, so the other session's audits have run.
@@ -17,11 +18,11 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
+import { FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
-import { knownBug } from "../support/known-bugs.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { scriptedSession, type HookRun, type ScriptedSession, type ShellResult, type TurnResult } from "../support/scripted-agent.js";
@@ -151,7 +152,9 @@ describe("two sessions open in one checkout", () => {
     expect(writtenThere.steered || next.steered, `${RULE.id} steers the first session for its write in the other worktree:\n${writtenThere.output}\n${next.output}`).toBe(true);
   }, STEP_TIMEOUT_MS);
 
-  knownBug(1028, "a file one session writes with its edit tool while the other session's shell call runs is taken by both", async (bug) => {
+  it("gives a file one session writes with its edit tool while the other session's shell call runs to the first session alone", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT)) context.skip(`the candidate (${core}) predates a write during another session's shell call being only its writer's (first in ${FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT}, #1028)`);
     const file = "src/overlap.ts";
     const longCall = `sleep ${LONG_CALL_SECONDS}`;
     const before = session(SECOND).hookRuns().length;
@@ -164,8 +167,8 @@ describe("two sessions open in one checkout", () => {
     const longTurn = await running;
     const longRuns = session(SECOND).hookRuns().slice(before);
 
-    // The bug's preconditions: the write fell inside the second session's call, from the end of its pre-call hook to
-    // the start of its post-call hook; the first session was steered for it, and its finding is the first session's.
+    // The write fell inside the second session's call, from the end of its pre-call hook to the start of its post-call
+    // hook; the first session was steered for it, and its finding is the first session's.
     expect(longTurn.status, `${longCall}:\n${longTurn.stdout}\n${longTurn.stderr}`).toBe(0);
     const post = longRuns.find((run) => run.event === "PostToolUse");
     expect({ preEnded: callStarted <= writeStarted, postStarted: post !== undefined && post.startedAt >= writeEnded }, "the write ran inside the second session's call").toEqual({ preEnded: true, postStarted: true });
@@ -176,10 +179,8 @@ describe("two sessions open in one checkout", () => {
     await sentinel(SECOND);
     const taken = (await ownIn(SECOND, "overlap.ts")).map(owner);
 
-    bug.expectFixed(() => {
-      expect(taken, `findings of ${file}, which the first session wrote, recorded for the second session`).toEqual([]);
-      expect(longTurn.steered, `the second session is steered for ${file}, which it did not write:\n${longTurn.output}`).toBe(false);
-    });
+    expect(taken, `findings of ${file}, which the first session wrote, recorded for the second session`).toEqual([]);
+    expect(longTurn.steered, `the second session is steered for ${file}, which it did not write:\n${longTurn.output}`).toBe(false);
   }, STEP_TIMEOUT_MS);
 
   /** Waits for the pre-call hook of `sessionId`'s running call (among `runs`) to end, and answers when it ended. */

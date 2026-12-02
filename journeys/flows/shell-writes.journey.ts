@@ -7,9 +7,11 @@
  * - a file in the other worktree, by a command that runs there (the hook names that folder), is recorded as the
  *   session's and steers it: the walk of the repository's worktrees finds it after the hook answers, so the steer
  *   comes with the session's next call;
- * - known bug #1325: for Cursor, that write is recorded as no session's, in Log, and Cursor is not steered;
- * - known bug #1030: a command that runs in the checkout and starts with `cd <other worktree> &&` writes a file there,
- *   and Rerail records it as no session's, in Log, so its writer is not steered.
+ * - for Cursor too, whose hook names each call's folder by its `cwd` (#1325);
+ * - a command that runs in the checkout and starts with `cd <other worktree> &&` writes a file there, and Rerail records
+ *   it for the session that ran it, in Steer (#1030).
+ *
+ * The last two are checked from the first core release with that fix (`FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT`).
  *
  * Only the session's own (ongoing) findings count: a scan runs in Log and never steers.
  */
@@ -17,11 +19,11 @@ import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
+import { FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { addCreatedRule, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
-import { knownBug } from "../support/known-bugs.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type Sandbox } from "../support/sandbox.js";
 import { inFolderCommand, scriptedSession, shellWriteCommand, type Host, type ScriptedSession } from "../support/scripted-agent.js";
@@ -123,18 +125,17 @@ describe("files a coding agent writes with a shell command", () => {
     expect(steered, `${RULE.id} steers claude-code for its write in the other worktree:\n${output}`).toBe(true);
   }, STEP_TIMEOUT_MS);
 
-  // Cursor's hook names the session's folder by each event's `cwd` (`cursorSession()` in
-  // src/hosts/cursor/cursor-hook-adapter.ts), so a call in another worktree moves the session's own folder there, and
-  // the write is recorded as no session's, in Log. Claude Code keeps its folder by `CLAUDE_PROJECT_DIR`.
-  knownBug(1325, "cursor: a file a shell command writes in another worktree, running there, is recorded as no session's, so Cursor is not steered", async (bug) => {
+  it("cursor: a file a shell command writes in another worktree, running there, is the session's and steers it", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT)) context.skip(`the candidate (${core}) predates a Cursor session's write in another worktree being its own (first in ${FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT}, #1325)`);
     const { sessionId, owners, steered, output } = await writeInOtherWorktree("cursor");
-    bug.expectFixed(() => {
-      expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
-      expect(steered, `${RULE.id} steers cursor for its write in the other worktree:\n${output}`).toBe(true);
-    });
+    expect(owners, "who the finding is recorded for").toEqual([{ sessionId, logged: false }]);
+    expect(steered, `${RULE.id} steers cursor for its write in the other worktree:\n${output}`).toBe(true);
   }, STEP_TIMEOUT_MS);
 
-  knownBug(1030, "a `cd <other worktree> && …` shell write is recorded as no session's, so its writer is not steered", async (bug) => {
+  it("records a `cd <other worktree> && …` shell write for the session that ran it, in Steer", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT)) context.skip(`the candidate (${core}) predates a \`cd <other worktree> && …\` write being its writer's (first in ${FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT}, #1030)`);
     const sessionId = "shell-writes-cd";
     const since = Date.now();
     const file = join(other(), "src", "cdWrite.ts");
@@ -144,9 +145,8 @@ describe("files a coding agent writes with a shell command", () => {
       const ran = await session.shell(inFolderCommand("claude-code", other(), shellWriteCommand("claude-code", join("src", "cdWrite.ts"), BREAKS)));
       expect(ran.status, `${ran.stdout}\n${ran.stderr}`).toBe(0);
       expect(existsSync(file), `the command wrote ${file}`).toBe(true);
-      // The bug's precondition: the write is checked and recorded, for whoever Rerail takes it to be.
       found = await awaitFindings(api(), { ruleId: RULE.id, since }, "cdWrite.ts");
     });
-    bug.expectFixed(() => expect(found.map(owner), `who ${file}'s finding is recorded for`).toEqual([{ sessionId, logged: false }]));
+    expect(found.map(owner), `who ${file}'s finding is recorded for`).toEqual([{ sessionId, logged: false }]);
   }, STEP_TIMEOUT_MS);
 });
