@@ -894,6 +894,12 @@ UKL_INLINE void ukl_p2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t
         return;
     UKL_GLOBAL const uint8_t* t = wt + row[0];
     UKL_GLOBAL uint32_t* kept = aux + row[1];
+#if defined(UKL_CUDA)
+    // CUDA 13.0's back end for the GB10 (sm_121) computed `aux + row[1]` here as its low 32 bits alone (a `ULEA`, no
+    // `ULEA.HI.X`: the high half 0), every kept entry's read and atomic then an illegal address (the walk's rare
+    // tokens, the fix-up's). The pointer through an `asm` that takes it in a 64-bit register pair is computed whole.
+    asm("" : "+l"(kept));
+#endif
     uint32_t j = c * UKL_SIMD_WIDTH + lane;
     bool on = j < b.chunks * UKL_SIMD_WIDTH;
     uint32_t first = on ? ukl_p2_first_node(&b, j) : UKL_P1_NONE;
