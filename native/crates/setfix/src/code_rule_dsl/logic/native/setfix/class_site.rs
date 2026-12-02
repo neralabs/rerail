@@ -43,9 +43,6 @@ pub(super) struct Viewed<'a> {
     spans: RefCell<Vec<(u16, u32, u32)>>,
     /// The candidates its probe gave (a profile's), each checked against the keys and tests.
     walked: Cell<u64>,
-    /// A first step's: the source's rows a scan lists (`Source::scan_len`), past which a tape value's lie, found by its
-    /// index as by a lookup and listed by no scan (decision 0431 §8). `u32::MAX` for a later step.
-    below: u32,
 }
 
 impl Viewed<'_> {
@@ -62,7 +59,7 @@ impl Viewed<'_> {
         }
         for &(_, lo, hi) in spans.iter() {
             self.walked.set(self.walked.get() + u64::from(hi - lo));
-            for id in lo..hi.min(self.below.max(lo)) {
+            for id in lo..hi {
                 let hit = (0..self.nkeys).all(|q| self.probed.at(id, q) == kv[q]) && self.tests.iter().all(|&(a, b)| self.probed.at(id, a) == self.probed.at(id, b));
                 if hit && !f(id) {
                     return;
@@ -105,7 +102,7 @@ impl Viewed<'_> {
                 continue;
             }
             self.walked.set(self.walked.get() + u64::from(hi - lo));
-            for id in lo..hi.min(self.below.max(lo)) {
+            for id in lo..hi {
                 let hit = (0..nk).all(|q| self.probed.at(id, q) == kvs[q * CHUNK + j]) && self.tests.iter().all(|&(a, b)| self.probed.at(id, a) == self.probed.at(id, b));
                 if hit && !f(j, id) {
                     done = j;
@@ -1676,13 +1673,6 @@ fn record_prog(f: &rowcode::Fused, col: &mut dyn FnMut(usize) -> Col, par: &mut 
 /// parts built (`classes::BUILT`). `None`: it walks.
 pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
     let Chain { kinds, cut, before, steps: spans, fused, texts, made_head, cat_head, anti } = chain(j)?;
-    // A document read of a node cell (decision 0724 §9: below `1 << 32`, its document its base's) is the chunk's
-    // cells' (`rowcode::Program::program`, `Cells::document`); a class reads a document as a located id's high word
-    // (`rowprog::read`), which of a cell is 0: hiding's bound `@doc(x) < key` passed a parsed string's nodes to every
-    // rule (`parsed_strings_are_reached_through_parsed`). Such a rule walks.
-    if j.cells.is_some() && fused.iter().flatten().any(reads_doc) {
-        return Err("a document read of a node cell");
-    }
     let steps = &j.steps;
     let built = |kinds: Vec<Kind>| {
         let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
@@ -1726,26 +1716,17 @@ struct Chain {
     anti: Vec<(usize, usize)>,
 }
 
-/// Whether a part's fused program reads a document (`rowcode::Word::Doc`, or a document parameter).
-fn reads_doc(f: &rowcode::Fused) -> bool {
-    f.columns.iter().any(|w| matches!(w, rowcode::Word::Doc(_))) || f.params.iter().any(|p| p.doc)
-}
-
 std::thread_local! {
     /// The step `chain` last refused at, where a step's part refused (`refused_at`).
     static REFUSED_AT: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-/// The step at which `j`'s chain of parts refuses (`chain`'s, or `plan`'s at a document read of a node cell): `None`
-/// where its chain is made and reads no node cell's document, or a refusal is of the whole (its size) or of its head,
-/// not of a step (`walked`'s dump).
+/// The step at which `j`'s chain of parts refuses (`chain`'s): `None` where its chain is made, or a refusal is of the
+/// whole (its size) or of its head, not of a step (`walked`'s dump).
 pub(super) fn refused_at(j: &JoinRule) -> Option<usize> {
     REFUSED_AT.set(None);
-    match chain(j) {
-        // `plan`'s refusal of a document read of a node cell: the first step of the first part that reads one.
-        Ok(c) if j.cells.is_some() => c.fused.iter().position(|f| f.as_ref().is_some_and(reads_doc)).map(|k| c.steps[k].0),
-        _ => REFUSED_AT.take(),
-    }
+    let _ = chain(j);
+    REFUSED_AT.take()
 }
 
 /// The parts of `j`'s steps, built or not, as the device's plan of them stages them (the shape's one form): an atom
@@ -1911,7 +1892,7 @@ fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(
     let (cols, mut prog) = prog_of(keys, &[], tests);
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
     let tests = std::mem::take(&mut prog.tests);
-    Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), below: u32::MAX }
+    Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0) }
 }
 
 /// The texts a chain's steps so far hold (`text_step`): the held cats (a slot's two parts and whether dotted, read
@@ -2589,10 +2570,11 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, count: bool) -> 
                 // Not counted where read by keys: a keyed form reads the rows its keys find, never `lo..hi`, and a
                 // filtered view's count is its list of ids (`View::ids`), every source row tested (`kind` by one kind:
                 // 0.5 s of `all`'s classes, `rf_unparen_in` 0.65 s against the walk's 0.11 s), as is a scan reading more
-                // than the rows it gives. A whole view's scan lists its source's own rows (`Source::scan_len`, 0431
-                // §8): a tape value's lie past them.
+                // than the rows it gives. A whole view's scan lists every row the walk's does (`cands::candidates`),
+                // a chunk's tape values too: hiding's document bound keeps them from a rule that does not reach them
+                // (decision 0431 §8), each cell's document read through the chunk's cells (`docs_of`).
                 Some(v) => {
-                    let n = if !count { 0 } else if v.whole() { v.src.scan_len().min(rel.len()) } else { rel.len() };
+                    let n = if count { rel.len() } else { 0 };
                     (Data::of_view(v), rel.k, 0, n as u32, Dead::None, None, None)
                 }
                 None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
@@ -3332,11 +3314,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             };
             let ends = if first { ends.iter().map(|&e| konst(e)).collect() } else { Vec::new() };
             let probed = ordered(j, store, src, &kcols, cols.clone(), if first { range } else { None });
-            let below = match src {
-                Src::In(r, _) if first => j.bound(r).view.as_ref().map_or(u32::MAX, |v| u32::try_from(v.src.scan_len()).unwrap_or(u32::MAX)),
-                _ => u32::MAX,
-            };
-            let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), below };
+            let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0) };
             let carry = if first { Vec::new() } else { before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect() };
             let v = ViewSetup::over(reader, keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), cols, prog, carry);
             parts.push(match kind {

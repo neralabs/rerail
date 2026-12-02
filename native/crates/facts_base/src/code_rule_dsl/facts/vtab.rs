@@ -426,12 +426,6 @@ pub trait Source: Send + Sync {
     fn as_any(&self) -> Option<&dyn std::any::Any> { None }
     fn columns(&self) -> Vec<String>;
     fn len(&self) -> usize;
-    /// The rows a scan of it lists (decision 0431 §8: no scan lists a value): `len`, but a source whose rows past its
-    /// own are reached only by lookup (a chunk's tape values admitted in the fixpoint, `values::Layered`) lists its
-    /// own alone, the rows it held when bound.
-    fn scan_len(&self) -> usize {
-        self.len()
-    }
     /// Whether it has no row: `len() == 0` by default; a source that counts its rows by a walk (an axis) stops at the
     /// first.
     fn holds_none(&self) -> bool {
