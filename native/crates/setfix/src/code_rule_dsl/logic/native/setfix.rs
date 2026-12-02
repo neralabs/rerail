@@ -12070,7 +12070,7 @@ fn run_join_batch(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize]
         return Ok(0);
     }
     let plan = (ny > 0 && class_site::mode() == class_site::Mode::On && class_site::takes(None))
-        .then(|| j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| class_site::fits_batch(p, true, false, false)))
+        .then(|| j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| class_site::fits(p, true, false, false)))
         .flatten();
     let screen = plan.map(|_| class_site::screen_of(j, store, true)).filter(|s| s.1);
     let (Some(plan), Some((screen, _))) = (plan, screen) else {
@@ -12462,7 +12462,6 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     } else if mode != class_site::Mode::Off && (crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on() || walked::on()) {
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
-            Ok(p) if p.lead > 0 => "leading filters, run over a batch's bindings alone",
             Ok(_) if !screen_fits => "a screen asked a binding at a time",
             Ok(_) if each.is_some() && paired.is_some() => "a walk for each value of a level's pairs",
             Ok(_) if paired.is_some() && !class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), true, true) => "a walk of a level's pairs",

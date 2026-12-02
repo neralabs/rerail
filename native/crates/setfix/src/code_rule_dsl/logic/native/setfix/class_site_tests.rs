@@ -568,8 +568,8 @@ fn a_join_that_walks_with_classes_on_is_dumped_with_its_reason_and_feedback() {
 }
 
 /// A keyed closure's rests leading with a filter of the row's slots (as hiding's `@doc(x) < key` leads `look_rr_dk`'s)
-/// run by their class over the batch of rows (`run_join_batch`): the filters over the bindings, as the walk tests them
-/// (`lead_of`, `run`), the chain from the first atom by the bindings that pass. Its rows and its steps' counts are the
+/// run by their class over the batch of rows (`run_join_batch`): a scan of the bindings whose program is the filters
+/// (`Kind::Bindings`), then the first atom's probe by the slots it bound. Its rows and its steps' counts are the
 /// walk's.
 #[test]
 fn a_rest_leading_with_filters_of_its_rows_runs_by_its_class_over_the_batch() {
