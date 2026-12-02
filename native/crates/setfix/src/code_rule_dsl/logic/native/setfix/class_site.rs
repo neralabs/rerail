@@ -2316,10 +2316,13 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, count: bool) -> 
         Src::In(rel, _) => {
             let rel = j.bound(rel);
             match &rel.view {
-                // Not counted where read by keys, of a source whose scan reads more than the rows it gives; a whole view's
-                // scan lists its source's own rows (`Source::scan_len`, 0431 §8): a tape value's lie past them.
+                // Not counted where read by keys: a keyed form reads the rows its keys find, never `lo..hi`, and a
+                // filtered view's count is its list of ids (`View::ids`), every source row tested (`kind` by one kind:
+                // 0.5 s of `all`'s classes, `rf_unparen_in` 0.65 s against the walk's 0.11 s), as is a scan reading more
+                // than the rows it gives. A whole view's scan lists its source's own rows (`Source::scan_len`, 0431
+                // §8): a tape value's lie past them.
                 Some(v) => {
-                    let n = if !count && v.src.scan_cost() > 1.0 { 0 } else if v.whole() { v.src.scan_len().min(rel.len()) } else { rel.len() };
+                    let n = if !count { 0 } else if v.whole() { v.src.scan_len().min(rel.len()) } else { rel.len() };
                     (Data::of_view(v), rel.k, 0, n as u32, Dead::None, None, None)
                 }
                 None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
