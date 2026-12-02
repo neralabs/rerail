@@ -745,7 +745,7 @@ impl Ordered<'_> {
             Form::All(..) => "all rows",
             Form::Keyed(..) => "keyed column",
             Form::Group(..) => "group (block hashed index)",
-            Form::Source(..) => "source (a call a key)",
+            Form::Source(..) => "source (a chunk's keys at once)",
             Form::Tested(..) => "tested (a view's test)",
             Form::ByValue(..) => "by value",
             Form::Ranged(..) => "ranged",
