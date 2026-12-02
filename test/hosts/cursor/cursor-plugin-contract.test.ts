@@ -557,14 +557,15 @@ describe("a Cursor transcript line that holds no record", () => {
   it("checks a turn's end with no reply after a passed-over prompt or last reply, never with an earlier reply", async () => {
     const ended = JSON.stringify({ type: "turn_ended", status: "success" });
     const damaged = (record: string) => record.replace('"text":"', '"text":#');
-    const turns = [prompt("prompt one"), line("assistant", "answer one"), ended, damaged(prompt("prompt two")), ended];
+    // A blank line holds nothing and is no damage: the reply before it stays the turn's.
+    const turns = [prompt("prompt one"), line("assistant", "answer one"), "", ended, damaged(prompt("prompt two")), ended];
     turns.push(prompt("prompt three"), line("assistant", "first part"), damaged(line("assistant", "last part")), ended);
     const { home, storage, transcript, common } = await session(`${turns.join("\n")}\n`);
     const loop = scriptedLoop({});
     await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "preToolUse" }, loop, storage);
 
     expect(loop.events.flatMap(event => (event.kind === "turn-end" ? [event.text] : []))).toEqual(["answer one", "", ""]);
-    expect((await failures(home)).map(entry => (entry as { reason: string }).reason)).toEqual([4, 8].map(number => `line ${number} of the Cursor transcript ${transcript} is no JSON${passedOver}`));
+    expect((await failures(home)).map(entry => (entry as { reason: string }).reason)).toEqual([5, 9].map(number => `line ${number} of the Cursor transcript ${transcript} is no JSON${passedOver}`));
   });
 
   it.each([
