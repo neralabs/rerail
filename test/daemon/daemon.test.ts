@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv-provider.js";
+import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
 import {
@@ -67,6 +69,21 @@ describe("daemon bind host", () => {
 /** The capability every test daemon requires; the helpers below send it unless a test names another. */
 const ACCESS = "test-access-capability";
 const ACCESS_HEADER = "x-rerail-access";
+
+/**
+ * The SDK client's own check of each tool's answer against the output schema `tools/list` declared, compiled at the
+ * tool's first answer. The SDK's client compiles one for every listed tool as it lists them, and those of the tools a
+ * case never calls were most of the case's time.
+ */
+function checksCompiledAtFirstAnswer(): jsonSchemaValidator {
+  const ajv = new AjvJsonSchemaValidator();
+  return {
+    getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
+      let check: JsonSchemaValidator<T> | undefined;
+      return input => (check ??= ajv.getValidator<T>(schema))(input);
+    },
+  };
+}
 
 describe("Rerail daemon", () => {
   let root: string;
@@ -1317,7 +1334,7 @@ describe("Rerail daemon", () => {
   it("exposes the same operations as MCP tools over Streamable HTTP", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
-    const client = new Client({ name: "rerail-test", version: "0.0.0" });
+    const client = new Client({ name: "rerail-test", version: "0.0.0" }, { jsonSchemaValidator: checksCompiledAtFirstAnswer() });
     const transport = new StreamableHTTPClientTransport(new URL("/mcp", daemon.url), { requestInit: { headers: { [ACCESS_HEADER]: ACCESS } } });
     await client.connect(transport as Parameters<Client["connect"]>[0]);
     try {
