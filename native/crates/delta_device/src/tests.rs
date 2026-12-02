@@ -117,6 +117,26 @@ fn a_ukl_version_checked_in(gpu: &Gpu) {
     assert_eq!(got, vec![want], "run_on ran the device's version");
 }
 
+/// Each delta operation's header (`ukl/delta/`), after what every version's source starts with (`program_text`: the
+/// descriptor table's reads, `PRELUDE`) and `<ukl/delta/op.h>`, is OpenCL C 1.2: the library's OpenCL gate (decision
+/// 0440 §3.5, `rerail-ukl`'s `every_library_header_is_opencl_c_1_2`) for the headers whose includer is this crate's.
+#[test]
+fn the_delta_headers_are_opencl_c_1_2() {
+    use rerail_ukl::{Backend, Preprocess};
+    for width in ["32u", "8u", "1u"] {
+        for (name, _) in rerail_ukl::LIBRARY.iter().filter(|(n, _)| n.starts_with("ukl/delta/")) {
+            let main = "/mem/delta.cl";
+            let text = super::program_text(&format!("#include <ukl/delta/op.h>\n#include <{name}>\n"), super::GROUP);
+            let src = Preprocess::new(Backend::OpenCl).define("UKL_SIMD_WIDTH", Some(width)).file(main, text).run(main).unwrap_or_else(|e| panic!("{e}"));
+            let Some(checked) = rerail_ukl::opencl_c_1_2(&format!("{name} at width {width}"), &src) else {
+                eprintln!("no clang here: the delta headers preprocessed for OpenCL, not compiled");
+                return;
+            };
+            checked.unwrap_or_else(|e| panic!("not OpenCL C 1.2: {e}"));
+        }
+    }
+}
+
 #[test]
 fn a_ukl_version_is_checked_against_its_twin_on_the_device() {
     device();
