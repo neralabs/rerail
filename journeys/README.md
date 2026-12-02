@@ -62,7 +62,8 @@ npm run journeys -- --core <published version | next> [--agent] [<vitest argumen
 - Everything else goes to vitest: `npm run journeys -- --core next journeys/flows/upgrade.journey.ts -t "packs"`.
 
 A failed journey keeps its sandbox, and says where: set-up's steps and the dashboard's trace are in its `artifacts`
-folder.
+folder, and the daemon's, the hooks' and npm's logs in `artifacts/logs`, with the dashboard's access token blanked.
+Only `artifacts/` leaves CI's runner, so nothing else of the sandbox (its database, its device secrets) is uploaded.
 
 The agent tier (`agent/`) runs real coding agents, so it is skipped unless `RERAIL_JOURNEY_AGENT=1`, and then needs
 the provider variables CI's `provider-smoke` and `real-sessions` jobs set; a journey missing one fails, naming it. No

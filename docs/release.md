@@ -135,7 +135,8 @@ promotion is refused unless the release journeys passed on what it would promote
   **Where to read a failure:** the run's summary lists only failures (lane, journey, test, error) and the passed count,
   a known bug whose check found it fixed (the check to switch on as a plain test), and any agent journey that passed
   only on its retry. Each lane uploads `journeys-results-<lane>`: vitest's report, the run's log, and the `artifacts`
-  folder of every sandbox a failed journey kept (set-up's steps, the agents' transcripts, the dashboard's traces).
+  folder of every sandbox a failed journey kept (set-up's steps, the agents' transcripts, the dashboard's traces, and
+  the daemon's, the hooks' and npm's logs, with the dashboard's access token blanked; never the database).
 
   **To run them again on the set as it stands,** after a failure is fixed and released, or after `next` moved:
 

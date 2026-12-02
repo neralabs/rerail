@@ -5,7 +5,7 @@
  * variable cleared) or as a coding agent (its variables set).
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { AGENT_SESSION_VARIABLES } from "../../src/cli/index.js";
@@ -28,6 +28,61 @@ export async function pollUntil(done: () => Promise<boolean> | boolean, withinMs
     if (await done()) return true;
     if (Date.now() >= deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}
+
+/**
+ * The text logs a kept sandbox's `artifacts/logs` gets, the only files of it CI uploads besides `artifacts/`: from the
+ * Rerail home, `daemon.log` and any other `*.log`, and the hooks' failure log (`hook-failures.jsonl` and the part moved
+ * aside); npm's debug logs. An allowlist: never the database, the device-secret store, the access token or a file
+ * that holds it. `daemon.json` is copied with its access token blanked, and the token's value is blanked wherever a
+ * copied log has it.
+ */
+export function keepLogs(sandbox: Pick<Sandbox, "root" | "rerailHome">): void {
+  const logs = join(sandbox.root, "artifacts", "logs");
+  const token = accessTokenOf(sandbox.rerailHome);
+  const blank = (text: string): string => (token === undefined ? text : text.replaceAll(token, "***"));
+  const copy = (folder: string, keep: (name: string) => boolean, into: string): void => {
+    const names = existsSync(folder) ? readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isFile() && keep(entry.name)).map((entry) => entry.name) : [];
+    for (const name of names) {
+      try {
+        mkdirSync(join(logs, into), { recursive: true });
+        writeFileSync(join(logs, into, name), blank(readFileSync(join(folder, name), "utf8")));
+      } catch (error) {
+        console.error(`could not keep ${join(folder, name)}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  };
+  copy(sandbox.rerailHome, (name) => name.endsWith(".log") || /^hook-failures\.jsonl(?:\.1)?$/u.test(name), "rerail-home");
+  copy(join(sandbox.root, "npm-cache", "_logs"), (name) => name.endsWith(".log"), "npm");
+  const daemonFile = join(sandbox.rerailHome, DAEMON_STATE_FILE);
+  try {
+    if (existsSync(daemonFile)) {
+      const state = JSON.parse(readFileSync(daemonFile, "utf8")) as Record<string, unknown>;
+      mkdirSync(join(logs, "rerail-home"), { recursive: true });
+      writeFileSync(join(logs, "rerail-home", DAEMON_STATE_FILE), blank(`${JSON.stringify({ ...state, ...("accessToken" in state ? { accessToken: "***" } : {}) }, null, 2)}\n`));
+    }
+  } catch (error) {
+    console.error(`could not keep ${daemonFile} without its token: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** The dashboard's access token, from the Rerail home's `access-token` or its `daemon.json`; undefined when neither has one. */
+function accessTokenOf(rerailHome: string): string | undefined {
+  const read = (path: string): string | undefined => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return undefined;
+    }
+  };
+  const stored = read(join(rerailHome, "access-token"))?.trim();
+  if (stored !== undefined && stored !== "") return stored;
+  try {
+    const token = (JSON.parse(read(join(rerailHome, DAEMON_STATE_FILE)) ?? "{}") as { accessToken?: unknown }).accessToken;
+    return typeof token === "string" && token !== "" ? token : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -58,7 +113,8 @@ export interface Sandbox {
    * Stops the registry, makes sure nothing listens on the port block any more, and frees it; removes the sandbox's files
    * unless `keepFiles`, as after a failed journey. A daemon still on the block is stopped with `rerail daemon stop`,
    * once its `daemon.json` is there (a daemon writes it after it listens). Anything still listening then fails the close,
-   * naming each port and process; the block stays taken and the files are kept. No process is killed.
+   * naming each port and process; the block stays taken and the files are kept. No process is killed. Kept files get
+   * the text logs under `artifacts/logs` ({@link keepLogs}), since only `artifacts/` leaves CI's runner.
    */
   close(options?: { keepFiles?: boolean }): Promise<void>;
 }
@@ -267,6 +323,7 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     close: async ({ keepFiles = false } = {}) => {
       await candidateRegistry.close();
       const left = await stopDaemonOnBlock();
+      if (keepFiles || left !== undefined) keepLogs({ root, rerailHome });
       if (left !== undefined) {
         const held = left.ports.map((port) => `port ${port} (pid ${listenerPids(port).join(", ") || "unknown"})`).join(", ");
         throw new Error(`the sandbox's port block is still in use: ${held}. ${left.stop}. The block stays taken, and the sandbox's files are kept at ${root}.`);

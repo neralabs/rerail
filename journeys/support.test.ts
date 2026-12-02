@@ -1,8 +1,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -16,7 +16,7 @@ import { changedFiles, fileHashes } from "./support/file-hashes.js";
 import { watchProgram, type TimedLine } from "./support/process.js";
 import { npmStepsPrintedLate } from "./support/step-lines.js";
 import { assertCandidateInstalled, lastSetupScreen } from "./support/install.js";
-import { buildRepository, createSandbox, type RepositoryKind, type Sandbox } from "./support/sandbox.js";
+import { buildRepository, createSandbox, keepLogs, type RepositoryKind, type Sandbox } from "./support/sandbox.js";
 import { hookSpawn, inFolderCommand, shellSpawn, shellWriteCommand } from "./support/scripted-agent.js";
 
 const CORE = "@neralabs/rerail";
@@ -1197,5 +1197,38 @@ describe("the installed candidate's daemon file", () => {
 
   it("says when no set-up step was kept", () => {
     expect(lastSetupScreen(join(tmpdir(), "rerail-journey-no-such-root"))).toMatch(/^no set-up step was kept in /u);
+  });
+});
+
+describe("the logs a kept sandbox keeps", () => {
+  it("copies the text logs, blanks the access token, and leaves the database and the device secrets behind", () => {
+    const root = mkdtempSync(join(tmpdir(), "rerail-journey-keep-logs-"));
+    try {
+      const rerailHome = join(root, "rerail-home");
+      const token = "tok-9f8e7d6c5b4a";
+      mkdirSync(join(rerailHome, "device-secrets"), { recursive: true });
+      mkdirSync(join(root, "npm-cache", "_logs"), { recursive: true });
+      writeFileSync(join(rerailHome, "access-token"), `${token}\n`);
+      writeFileSync(join(rerailHome, "daemon.log"), `started\nGET /?rerail-access=${token}\n`);
+      writeFileSync(join(rerailHome, "hook-failures.jsonl"), '{"event":"PreToolUse","error":"timeout"}\n');
+      writeFileSync(join(rerailHome, "daemon.json"), JSON.stringify({ url: "http://127.0.0.1:20000/", port: 20000, accessToken: token }));
+      writeFileSync(join(rerailHome, "rerail.sqlite"), "SQLite format 3\u0000");
+      writeFileSync(join(rerailHome, "device-secrets", "device.key"), "secret-key-material");
+      writeFileSync(join(rerailHome, "consent.json"), "{}");
+      writeFileSync(join(root, "npm-cache", "_logs", "2026-12-02T00_00_00_000Z-debug-0.log"), "verbose cli npx\n");
+
+      keepLogs({ root, rerailHome });
+
+      const logs = join(root, "artifacts", "logs");
+      expect(readFileSync(join(logs, "rerail-home", "daemon.log"), "utf8")).toBe("started\nGET /?rerail-access=***\n");
+      expect(readFileSync(join(logs, "rerail-home", "hook-failures.jsonl"), "utf8")).toContain("timeout");
+      expect(JSON.parse(readFileSync(join(logs, "rerail-home", "daemon.json"), "utf8"))).toEqual({ url: "http://127.0.0.1:20000/", port: 20000, accessToken: "***" });
+      expect(readFileSync(join(logs, "npm", "2026-12-02T00_00_00_000Z-debug-0.log"), "utf8")).toBe("verbose cli npx\n");
+      const kept = readdirSync(join(root, "artifacts"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => relative(logs, join(entry.parentPath, entry.name)).replaceAll("\\", "/")).sort();
+      expect(kept).toEqual(["npm/2026-12-02T00_00_00_000Z-debug-0.log", "rerail-home/daemon.json", "rerail-home/daemon.log", "rerail-home/hook-failures.jsonl"]);
+      for (const path of kept) expect(readFileSync(join(logs, path), "utf8"), path).not.toContain(token);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
