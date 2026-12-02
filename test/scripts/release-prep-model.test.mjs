@@ -12,7 +12,7 @@ import { parse } from "yaml";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits } from "../../scripts/release/prep/edits.mjs";
-import { entriesComplete, exportFolders, exportInputs, listedEntries, overlapBullets, prsComplete, readExportPlan, staleLines, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
+import { entriesComplete, exportFolders, exportInputs, listedEntries, modelFileText, overlapBullets, prsComplete, readExportPlan, staleLines, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
 import { capped, changelogBullets, commitList, copyGroups, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
@@ -847,6 +847,23 @@ describe("the export's plan", () => {
     const decided = main.indexOf("runResult(");
     expect(decided).toBeGreaterThan(-1);
     for (const name of ["push.json", "kept.json", "status.md", "result.json"]) expect(main.indexOf(`"${name}"`)).toBeGreaterThan(decided);
+  });
+});
+
+describe("modelFileText", () => {
+  it("reads a regular file the run folder holds, none where it holds nothing, and refuses a link or a folder: the status reaches a public comment", () => {
+    const root = mkdtempSync(join(tmpdir(), "release-prep-status-"));
+    try {
+      writeFileSync(join(root, "status.md"), "## Checklist status\n");
+      writeFileSync(join(root, "secret"), "a secret\n");
+      symlinkSync(join(root, "secret"), join(root, "linked.md"));
+      mkdirSync(join(root, "folder.md"));
+      expect(modelFileText(join(root, "status.md"))).toBe("## Checklist status\n");
+      expect(modelFileText(join(root, "missing.md"))).toBeNull();
+      for (const name of ["linked.md", "folder.md"]) expect(() => modelFileText(join(root, name))).toThrow(/not a regular file/u);
+    } finally {
+      removeFolderSync(root);
+    }
   });
 });
 

@@ -234,6 +234,17 @@ export function withNeedsYouLines(status, lines) {
 export const withDroppedPrevious = (status, refused) =>
   withNeedsYouLines(status, refused.filter((entry) => typeof entry?.reason === "string").map(({ reason }) => `- The previous run's edit was dropped: ${reason}`));
 
+/**
+ * The text of the file at `path` in the run folder, which the model writes, or null where nothing is; throws for a link,
+ * a folder or anything but a regular file, so the status the comment shows never comes from a file elsewhere.
+ */
+export function modelFileText(path) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined) return null;
+  if (!stat.isFile()) throw new Error(`${path} is not a regular file: release prep reads the run's status only from one`);
+  return readFileSync(path, "utf8");
+}
+
 /* v8 ignore start: the CLI shell over deriveEdits, exercised by running it against a throwaway repository. */
 /** The most a file read from git may hold, in bytes. */
 const READ_LIMIT = 256 * 1024 * 1024;
@@ -280,10 +291,10 @@ function readable(path) {
  * previous run's status or REPRODUCED_STATUS, with the previous edits plan.mjs dropped (`refused`).
  */
 function runStatus(outDir, kind, refused) {
-  const status = readable(join(outDir, "status.md"));
+  const status = modelFileText(join(outDir, "status.md"));
   if (status !== null) return status;
   if (kind !== "reproduce") throw new Error(`the model step wrote no ${join(outDir, "status.md")}`);
-  return withDroppedPrevious(readable(join(outDir, "previous-status.md")) ?? REPRODUCED_STATUS, Array.isArray(refused) ? refused : []);
+  return withDroppedPrevious(modelFileText(join(outDir, "previous-status.md")) ?? REPRODUCED_STATUS, Array.isArray(refused) ? refused : []);
 }
 
 /** The findings files in <out-dir>/findings/, as `entriesComplete` reads them; none when the folder is missing. */
