@@ -766,6 +766,12 @@ fn declare_placed(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_
 /// first (`rr_near<k>(s, f, x) :- rf_def(f, x), rr_nearest_rf_dc(f, s)`), and the recursion reads the helper by the
 /// far end. Its columns are the part's variables the rest of the rule reads; it holds a row a row of the atoms that
 /// bind the near end (a node has one nearest ancestor of a set). The conjunction is the same, so no row changes.
+///
+/// A rule keyed by its document (decision 0729 rule 2, `doc_key`, run before) reads every keyed atom at one document
+/// variable (at `front::document_column`), the recursive atom's too: that shared column is no read of the recursion's, and the
+/// helper is keyed itself (`rr_near<k>_rr_dk(rr_dk, ...)`, its rows each one document's), led by it. Taken as one,
+/// it made every binder read what the recursion binds, and no helper was made: `rf_qn` probed `nearest` by its far
+/// end, 2,222,918 rows out of 23,586, where the helper read 3.5 rows a binding.
 pub struct NearEnds;
 
 impl ProgramPass for NearEnds {
