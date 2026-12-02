@@ -1208,6 +1208,34 @@ pub(super) unsafe fn iffdeca2bfcf7834a(l: &Launch, lid0: u32, k: R<1>, x0: *cons
 	return res;
 }
 
+/// `clif_f16_end_stated`.
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn iffdf703ca1662bd8(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: *const u8, x2: *const u8, x3: u32) -> R<1> {
+	let mut live = k;
+	let mut res = Z1;
+	let t0 = i6ca7dd0fc115e9dd(l, lid0, live, x0, x1, x2, x3);
+	let t1 = ia09802e6cbc1d576(l, lid0, live, x0, x1, x2, x3);
+	res = R([vaddq_u32(t0[0], t1[0])]);
+	return res;
+}
+
+/// `clif_f16_end`.
+#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn iffed7118840c767b(l: &Launch, lid0: u32, k: R<1>, x0: *const u8, x1: *const u8, x2: *const u8, x3: u32) -> R<1> {
+	let mut x4 = Z1;
+	let mut live = k;
+	let mut res = Z1;
+	if !any(&live) { return res; }
+	x4 = ibe5c24d1961b9d0e(l, lid0, live, x0, x1, x2, x3);
+	let t0 = iffdf703ca1662bd8(l, lid0, live, x0, x1, x2, x3);
+	let t1 = i1ffe33dbef75b232(l, lid0, live, t0, x4);
+	let t2: u32 = (x1.wrapping_add((92u32.checked_div(4u32).unwrap_or(0) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let t3 = splat(t2);
+	res = idac1e0f63776b4cc(l, lid0, live, t1, t3);
+	return res;
+}
+
 /// `runs_len`.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn ifffd04008e69d207(l: &Launch, lid0: u32, k: R<1>, x0: R<2>) -> R<1> {

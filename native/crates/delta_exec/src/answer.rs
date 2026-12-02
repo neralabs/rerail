@@ -308,9 +308,7 @@ fn parse_one(c: &mut Ctx<'_, '_, '_>, at: usize, len: usize) -> (i64, i64, i64) 
     let pin = c.pin_mut(P_TAPES);
     let slab = pin.block().clone();
     let Ok(src) = std::str::from_utf8(&pin.bytes()[at..at + len]) else { return (0, 0, NOT_UTF8) };
-    // Format 16 by name: the delta kernels' reads of a format 17 tape (`<ukl/delta/rr.h>` through `clif_tape_*`, the
-    // UKL C of the CLIF reads) give other facts than the twins' Rust reads (AD-011, "Not yet"), on Metal and the CPU.
-    let Ok((tape, deepest)) = rerail_rr_syntax::tape_in_deep(src, rerail_rr_syntax::tape_format::Format::F16, Arc::new(InBlock(slab.clone()))) else { return (0, 0, REFUSED) };
+    let Ok((tape, deepest)) = rerail_rr_syntax::tape_in_deep(src, rerail_rr_syntax::tape_format::Format::from_env(), Arc::new(InBlock(slab.clone()))) else { return (0, 0, REFUSED) };
     if !c.depth(deepest) {
         return (0, 0, REFUSED);
     }

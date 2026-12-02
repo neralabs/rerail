@@ -1,7 +1,6 @@
 # AD-011: One writer, parameterized by format, writes format 17 in place in one pass
 
-Status: built (2026-12-01) for every producer, but the `.rerail` tape the delta operations place in a slab, which is
-format 16 by name until their device reads of format 17 are right (below, "Not yet").
+Status: built (2026-12-01) for every producer and every reader, the delta operations' device reads included.
 
 ## Intro
 
@@ -69,7 +68,10 @@ the C preprocessor's tape (`rerail_c_pp::tape::image`) and the directive grammar
 interpreter's `stream::image16` too, which now takes a format), uglycl's, and the `.rerail` parser's own
 (`rr_syntax::tape`, `tape::image`, `rr_parser`'s). Their readers take any format: `Written::reader` (`AnyTape`),
 `AnyTape::in_place` and `f16::view_in_place` over bytes where they lie (format 17's `g17::read_in_place` and
-`view_of`, its header checked without a home), `AnyTape::line`; `Written` compares by format and bytes. The Metal
+`view_of`, its header checked without a home), `AnyTape::line`; `Written` compares by format and bytes. The delta
+operations' `.rerail` tape, written into a room of their slab (`rr_syntax::tape_in_deep`), is the run's format too,
+and their kernels read it by the reads that take its format from its view (`<ukl/delta/rr.h>` and `k0.uglykl` call
+`clif_tape_*`, never `clif_f16_*`). The Metal
 preprocessor's placement (`pp_eval::placement`, parked behind `device-pp`) makes its view in the tape's format.
 
 `TapeImage::written_16` holds each tape as its writer wrote it. `g17_with`, `g17_of` and `g17::lay` are the tests' and
@@ -106,15 +108,21 @@ AD-010's record-then-lay writer took 75.2, 133.2 and 81.6 (17p, 17, 17b) at a lo
 - `rerail-c-pp`'s tests, `rerail-c-directives`' grammar against the lean writer, uglycl's parser against its grammar,
   `rr_syntax`'s lean tape against the engine's and `rr_parser`'s executors against the lean parser: in 17p.
 
-## Not yet
+## The fault found on the way
 
-The delta operations' `parse` (`delta_exec::answer`) writes each `.rerail` tape into a room of its slab
-(`rr_syntax::tape_in_deep`, which takes a format) as format 16, by name. Their kernels read it on the device through
-`<ukl/delta/rr.h>`, which calls format 16's reads (`clif_f16_*`). With those calls made the format's own
-(`clif_tape_*`) and the delta Rust generated again (`ukl-delta-rust`, 86 files), a 17p, 17 or 17b tape gave
-`k0_pass` other facts than its twin's Rust reads (13 where the twin had 60), the same on Metal and on the CPU, and the
-CPU's run at times faulted in a source window's load (`ukl_ld_window`); in format 16 the same kernels passed. The
-CLIF reads of format 17 agree with the Rust reads under the JIT (the tape crate's tests), so the fault is in the UKL C
-emitted from them or in what the delta kernels hand it, a layer no test held to the Rust reads before. Until a test
-holds the UKL reads of every format to the Rust reads and they pass, the header and the generated Rust stay as they
-were. The host's reads of the tape (`delta_twins::tape::Reads`, `intern`'s view) already take any format.
+With `rr.h`'s reads made the format's own, a 17p, 17 or 17b tape gave `k0_pass` other facts than its twin (13 where
+the twin had 60) on Metal and the CPU, and the CPU's run faulted in a source window's 2-byte load (`ukl_ld_window`).
+The backtrace named the caller: `k0_is_statement` (`delta_exec/ukl/k0.uglykl`) called format 16's parent read
+(`clif_f16_parent`) by name, which on a format 17 tape read slots that are not there and walked past the tape's bytes.
+The format 17 reads themselves were right. The call is `clif_tape_parent` now, and a test holds every delta source
+and header to the format-taking reads.
+
+## Tests of the device reads
+
+- `rerail-ukl-vec`'s `the_tapes_ukl_reads_are_its_rust_reads_in_every_format`: the UKL reads (`clif_tape_*`: number,
+  size, start, end, end of, first child, parent) of a tape of escaped sizes and wide families, in 16, 17p, 17, 17l and
+  17b, read as `AnyTape`'s, interpreted and compiled, the tape at a cache line and 8 and 24 bytes past one.
+- `rerail-delta-device`'s `the_delta_programs_read_tapes_in_any_format`: no delta source or header reads a tape by one
+  format's name.
+- `every_ukl_version_checks_against_its_twin` in 17p, 17, 17b and 16 on the CPU (the generated Rust) and in 17p on
+  Metal.
