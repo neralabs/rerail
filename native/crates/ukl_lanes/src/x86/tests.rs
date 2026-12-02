@@ -2,6 +2,8 @@
 //! values that cross every edge (0, 1, the top bit, all ones, counts past 31 and negative ones); at each width the
 //! processor has.
 
+extern crate std;
+
 /// The tests of one module (`$m`) of `$l` lanes.
 macro_rules! vocabulary {
     ($name:ident, $m:ident, $l:literal, $has:path) => {
@@ -9,7 +11,7 @@ macro_rules! vocabulary {
         fn $name() {
             use super::$m::*;
             if !$has() {
-                eprintln!("{}: the processor has not its features; not run", stringify!($m));
+                std::eprintln!("{}: the processor has not its features; not run", stringify!($m));
                 return;
             }
             const V: [u32; 12] = [0, 1, 2, 31, 32, 0x7fff_ffff, 0x8000_0000, 0x8000_0001, 0xffff_fffe, 0xffff_ffff, 0x1234_5678, 0xdead_beef];

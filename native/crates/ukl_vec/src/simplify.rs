@@ -10,6 +10,11 @@
 //!   ends it; a block with one predecessor that jumps to it is that predecessor's; unreachable blocks go.
 //! - **Values**: a block parameter every jump passes the same value is that value; a value with no effect that nothing
 //!   reads goes; a value in lanes whose operands are all uniform is uniform.
+//! - **Numbering**: an operation of each lane's own (no load, no cross-lane one) the same as one in a block that
+//!   dominates its own, or before it in its own, of the same operands, is that one (`number`).
+//! - **Shuffles**: a shuffle of a uniform value the entry block makes (the same in every chunk of the group: of the
+//!   arguments and constants) is that value. Not one a branch makes: the back ends may run the group in chunks, and a
+//!   chunk's shuffle then reads a lane of another, whose value that chunk has not.
 //! - **Versions** (`version`, the kernel's all-lanes instance only): the first varying branch on a lane's condition,
 //!   outside every loop, is tested for the whole chunk; where every lane (or none) takes it, the rest of the function
 //!   runs as a copy with that condition a constant.
@@ -19,7 +24,7 @@
 
 use std::collections::HashMap;
 
-use crate::k::{M, Op};
+use crate::k::{Builtin, M, Op};
 use crate::ssa::{Block, Func, Inst, NONE, O, Shape, V};
 
 /// The most values (parameters and instructions) a version of a function's rest may copy.
@@ -33,9 +38,10 @@ pub fn simplify(f: &mut Func) {
     for _ in 0..ROUNDS {
         let mut s = S::new(f);
         let folded = s.fold();
+        let numbered = s.number();
         let threaded = s.thread();
         *f = s.compact();
-        if !(folded || threaded) {
+        if !(folded || numbered || threaded) {
             break;
         }
     }
@@ -87,6 +93,7 @@ fn pure(op: O) -> bool {
             | O::GroupInfo
             | O::LaneOp
             | O::Load
+            | O::Shuffle
     )
 }
 
@@ -187,6 +194,54 @@ impl<'a> S<'a> {
             stack.extend(self.f.succs(b).into_iter().map(|s| s as usize));
         }
         reach
+    }
+
+    /// Value numbering: each operation of each lane's own that is the same as one before it (in a block that dominates
+    /// its own, or earlier in its own), its operands resolved, is that one. Not a load (a store may be between), a
+    /// cross-lane operation (of the lanes running it), nor `First` (any lane's).
+    fn number(&mut self) -> bool {
+        let reach = self.live_blocks();
+        let idom = crate::ssa::idoms(self.f);
+        let dominates = |a: usize, mut b: usize| loop {
+            if a == b {
+                return true;
+            }
+            let p = idom[b];
+            if p == b || p == usize::MAX {
+                return false;
+            }
+            b = p;
+        };
+        let mut seen: HashMap<Inst, Vec<(V, usize)>> = HashMap::new();
+        let mut changed = false;
+        for b in crate::ssa::rpo(self.f).into_iter().filter(|&b| reach[b]) {
+            for k in 0..self.f.blocks[b].insts.len() {
+                let x = self.f.blocks[b].insts[k];
+                if self.repl[x as usize] != x {
+                    continue;
+                }
+                let mut i = self.f.insts[x as usize];
+                let numbered = matches!(
+                    i.op,
+                    O::Bin | O::Un | O::Cast | O::Select | O::MaskOf | O::MAnd | O::MOr | O::MAndNot | O::Any | O::Lane | O::Gid | O::Lid | O::GroupInfo | O::Global | O::Shared | O::FrameAddr | O::LaneOp
+                );
+                if !numbered {
+                    continue;
+                }
+                for u in i.uses_mut() {
+                    *u = self.resolve(*u);
+                }
+                let same = seen.entry(i).or_default();
+                match same.iter().find(|&&(_, at)| dominates(at, b)) {
+                    Some(&(y, _)) => {
+                        self.repl[x as usize] = y;
+                        changed = true;
+                    }
+                    None => same.push((x, b)),
+                }
+            }
+        }
+        changed
     }
 
     /// The folding rules, once over every value: whether one applied.
@@ -312,6 +367,8 @@ impl<'a> S<'a> {
             O::Select if all(self, i.a) || i.b == i.c || self.is(i.c, O::Undef) => Some(i.b),
             O::Select if none(self, i.a) => Some(i.c),
             O::First if self.inst(i.a).shape == Shape::Uniform => Some(i.a),
+            // A shuffle of a uniform value of the entry block (every chunk's the same): the value.
+            O::Shuffle if i.sub == Builtin::SubGroupShuffle as u8 && self.inst(i.a).shape == Shape::Uniform && self.f.blocks[0].insts.contains(&self.resolve(i.a)) => Some(i.a),
             O::Br => match self.known(i.a) {
                 Some(v) => {
                     let at = self.f.extra.len() as u32;

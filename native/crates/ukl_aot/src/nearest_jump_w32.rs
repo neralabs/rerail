@@ -8,12 +8,23 @@ use core::arch::aarch64::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use rerail_ukl_lanes::neon::w32::*;
 
+/// `NearestArgs`, as C lays it out.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NearestArgs {
+	pub nodes: u32,
+	pub cells: u32,
+	pub pad0: u32,
+	pub pad1: u32,
+}
+const _: () = assert!(size_of::<NearestArgs>() == 16 && core::mem::offset_of!(NearestArgs, nodes) == 0 && core::mem::offset_of!(NearestArgs, cells) == 4 && core::mem::offset_of!(NearestArgs, pad0) == 8 && core::mem::offset_of!(NearestArgs, pad1) == 12);
+
 /// `nearest_jump_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *const u8, x2: *const u8) {
+unsafe fn b0_r0r1r2g_p(l: &Launch, lid0: u32, k: R<8>, state: *mut u32, stats: *mut u32, args: &NearestArgs) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
-    let a0: u32 = (x2.wrapping_add(4usize) as *const u32).read_unaligned();
-    let a1: u32 = (x2 as *const u32).read_unaligned();
+    let a0: u32 = args.cells;
+    let a1: u32 = args.nodes;
 	let [mut x4, mut x5, mut x6, mut x7] = [Z8; 4];
 	let mut live = k;
 	if !any(&live) { return; }
@@ -25,7 +36,7 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 		live = live & !t3;
 	}
 	if any(&live) {
-		x4 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(live)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(arg0 as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)))));
+		x4 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(live)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(state as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)))));
 		let t4 = splat(a1);
 		let mut t5x = [0u32; 32];
 		let mut t5y = [0u32; 32];
@@ -46,26 +57,26 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 			t8 = t8 & t13;
 			if !any(&t8) { break; }
 			let t14 = x5 + x4;
-			x7 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(t8)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::L, 4, false, 32>(arg0 as usize, ::rerail_ukl_lanes::of32::<u32, 32>(words8(t14))))));
+			x7 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(t8)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::L, 4, false, 32>(state as usize, ::rerail_ukl_lanes::of32::<u32, 32>(words8(t14))))));
 			x4 = x7;
 			let t15 = x6;
 			x6 = x6 - t8;
-			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<32>(words8(t8)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(arg0 as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x4)));
+			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<32>(words8(t8)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(state as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x4)));
 		}
-		let t16 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_max(::rerail_ukl_lanes::of_mask::<32>(words8(live)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 32>(arg1.wrapping_add(0u64.wrapping_mul(4u64) as usize) as usize), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x6)))));
+		let t16 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_max(::rerail_ukl_lanes::of_mask::<32>(words8(live)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 32>((stats as *const u8).wrapping_add(0u64.wrapping_mul(4u64) as usize) as usize), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x6)))));
 	}
 }
 
 /// `nearest_jump_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x2: *const u8) {
+unsafe fn b0_r0r1r2g_f(l: &Launch, lid0: u32, state: *mut u32, stats: *mut u32, args: &NearestArgs) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
-    let a0: u32 = (x2.wrapping_add(4usize) as *const u32).read_unaligned();
-    let a1: u32 = (x2 as *const u32).read_unaligned();
+    let a0: u32 = args.cells;
+    let a1: u32 = args.nodes;
 	let [mut x4, mut x5, mut x6, mut x7] = [Z8; 4];
 	let mut live = splat(u32::MAX);
 	if ((gid0) as u64 + 31) < ((a0) as u64) {
-		x4 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::every::<32>(), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(arg0 as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)))));
+		x4 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::every::<32>(), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(state as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)))));
 		let t0 = iota(gid0);
 		let t1 = splat(a1);
 		let mut t2x = [0u32; 32];
@@ -87,13 +98,13 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 			t5 = t5 & t10;
 			if !any(&t5) { break; }
 			let t11 = x5 + x4;
-			x7 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(t5)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::L, 4, false, 32>(arg0 as usize, ::rerail_ukl_lanes::of32::<u32, 32>(words8(t11))))));
+			x7 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(t5)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::L, 4, false, 32>(state as usize, ::rerail_ukl_lanes::of32::<u32, 32>(words8(t11))))));
 			x4 = x7;
 			let t12 = x6;
 			x6 = x6 - t5;
-			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<32>(words8(t5)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, true, 32>(arg0 as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x4)));
+			::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<32>(words8(t5)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, true, 32>(state as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x4)));
 		}
-		let t13 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_max(::rerail_ukl_lanes::every::<32>(), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 32>(arg1.wrapping_add(0u64.wrapping_mul(4u64) as usize) as usize), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x6)))));
+		let t13 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_max(::rerail_ukl_lanes::every::<32>(), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 32>((stats as *const u8).wrapping_add(0u64.wrapping_mul(4u64) as usize) as usize), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x6)))));
 	} else if (((gid0) as u64 + 31) <= u32::MAX as u64 && ((gid0) as u64) >= ((a0) as u64)) {
 		return;
 	} else {
@@ -106,7 +117,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 			live = live & !t17;
 		}
 		if any(&live) {
-			x4 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(live)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(arg0 as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)))));
+			x4 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(live)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(state as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)))));
 			let t18 = splat(a1);
 			let mut t19x = [0u32; 32];
 			let mut t19y = [0u32; 32];
@@ -127,13 +138,13 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 				t22 = t22 & t27;
 				if !any(&t22) { break; }
 				let t28 = x5 + x4;
-				x7 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(t22)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::L, 4, false, 32>(arg0 as usize, ::rerail_ukl_lanes::of32::<u32, 32>(words8(t28))))));
+				x7 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::of_mask::<32>(words8(t22)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::L, 4, false, 32>(state as usize, ::rerail_ukl_lanes::of32::<u32, 32>(words8(t28))))));
 				x4 = x7;
 				let t29 = x6;
 				x6 = x6 - t22;
-				::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<32>(words8(t22)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(arg0 as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x4)));
+				::rerail_ukl_lanes::lib_ukl::ukl_atomic_store(::rerail_ukl_lanes::of_mask::<32>(words8(t22)), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 32>(state as usize, ::rerail_ukl_lanes::seq::<u32, 32>(gid0 as u32)), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x4)));
 			}
-			let t30 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_max(::rerail_ukl_lanes::of_mask::<32>(words8(live)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 32>(arg1.wrapping_add(0u64.wrapping_mul(4u64) as usize) as usize), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x6)))));
+			let t30 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_max(::rerail_ukl_lanes::of_mask::<32>(words8(live)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 32>((stats as *const u8).wrapping_add(0u64.wrapping_mul(4u64) as usize) as usize), ::rerail_ukl_lanes::of32::<u32, 32>(words8(x6)))));
 		}
 	}
 }
@@ -146,20 +157,20 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 pub unsafe fn nearest_jump_w32(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
-	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
-	let x2: *const u8 = *argv.add(2);
-	let arg3: *const u8 = (*argv.add(3) as *const *const u8).read_unaligned();
-	let x4: u32 = (*argv.add(4) as *const u32).read_unaligned();
-	let mut t87: bool = !arg3.is_null();
+	let state: *mut u32 = (*argv.add(0) as *const *mut u32).read_unaligned();
+	let stats: *mut u32 = (*argv.add(1) as *const *mut u32).read_unaligned();
+	let args: &NearestArgs = &(*argv.add(2) as *const NearestArgs).read_unaligned();
+	let __ukl_groups: *const u32 = (*argv.add(3) as *const *const u32).read_unaligned();
+	let __ukl_groups_at: u32 = (*argv.add(4) as *const u32).read_unaligned();
+	let mut t87: bool = !__ukl_groups.is_null();
 	if t87 {
-		let mut t88: bool = l.group[0] >= (arg3.wrapping_add((x4 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t88: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		if !t88 {
-			t88 = l.group[1] >= (arg3.wrapping_add((x4.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+			t88 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
 		let mut t89: bool = t88;
 		if !t89 {
-			t89 = l.group[2] >= (arg3.wrapping_add((x4.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+			t89 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
 		t87 = t89;
 	}
@@ -171,7 +182,7 @@ pub unsafe fn nearest_jump_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0] + lid0;
 		'chunk: {
-			b0_r0r1sg_f(l, lid0, arg0, arg1, x2);
+			b0_r0r1r2g_f(l, lid0, state, stats, args);
 		}
 		lid0 += 32;
 	}
@@ -181,7 +192,7 @@ pub unsafe fn nearest_jump_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = t90;
 		let gid0 = l.group[0] * l.block[0] + lid0;
 		'chunk: {
-			b0_r0r1sg_p(l, lid0, live, arg0, arg1, x2);
+			b0_r0r1r2g_p(l, lid0, live, state, stats, args);
 		}
 	}
 }

@@ -28,6 +28,9 @@ pub struct Func {
     pub cold: bool,
     /// Its parameters' names (a kernel's, for its launch).
     pub names: Vec<String>,
+    /// Each parameter whose pointer is to `const` (a kernel's read-only buffer): its definition's, for the Rust that
+    /// types its kernels' parameters (`rs`).
+    pub ro: Vec<bool>,
     /// The file its body is written in (a macro's, the file of its use): what tells the UglyKL library's functions
     /// (`ukl/`), the engine's reads and a kernel's own apart.
     pub file: String,
@@ -525,6 +528,23 @@ impl L<'_> {
         Ok(out)
     }
 
+    /// Each of a function declarator's parameters (as `params` gives them): whether it points to `const` (`const T *p`,
+    /// whose qualifier is the declaration's; `T *const p`'s is the pointer's own).
+    fn params_ro(&self, f: usize) -> Vec<bool> {
+        let Some(list) = self.c.child(f, "parameters") else { return Vec::new() };
+        let mut out = Vec::new();
+        for p in self.named(list) {
+            let void = self.c.child(p, "declarator").is_none() && self.c.child(p, "type").is_some_and(|t| self.c.text(t) == "void");
+            if void {
+                continue;
+            }
+            let pointer = self.c.child(p, "declarator").is_some_and(|d| matches!(self.c.kind(d), "pointer_declarator" | "abstract_pointer_declarator"));
+            let konst = self.c.children(p).into_iter().any(|c| self.c.kind(c) == "type_qualifier" && self.c.text(c) == "const");
+            out.push(pointer && konst);
+        }
+        out
+    }
+
     // The file's scope.
 
     fn top(&mut self, d: usize) -> R<()> {
@@ -594,7 +614,7 @@ impl L<'_> {
             f.names = params.into_iter().map(|p| p.0).collect();
             return id;
         }
-        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, cold: false, names: params.into_iter().map(|p| p.0).collect(), file: String::new() });
+        self.funcs.push(Func { name: name.to_string(), ret, params: types, node: None, kernel, called: false, cold: false, names: params.into_iter().map(|p| p.0).collect(), ro: Vec::new(), file: String::new() });
         let id = (self.funcs.len() - 1) as u32;
         self.fnames.entry(name.to_string()).or_default().push(id);
         id
@@ -859,6 +879,7 @@ impl L<'_> {
         let params = self.params(f)?;
         let kernel = self.has_attr(d, "ukl_kernel");
         let id = self.declare(&name, ret.clone(), params.clone(), kernel);
+        self.funcs[id as usize].ro = self.params_ro(f);
         self.funcs[id as usize].called |= self.has_attr(d, "noinline");
         self.funcs[id as usize].cold |= self.has_attr(d, "cold");
         let place = self.src.place(self.c.start(d) as u32);

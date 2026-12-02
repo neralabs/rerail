@@ -92,6 +92,21 @@ x86-64 had none.
 - Two lints that failed only on x86-64 were fixed on the way: an unused `mut` in rerail-vector's `probe::site`, and
   the x86 `fiber::switch`'s missing `# Safety` docs.
 
+## The preludes in the library (the user's, 2026-12-02)
+
+"The AVX-512 and AVX2 code doesn't seem to have incorporated the same improvements as the Neon code": NEON's kernels
+read their prelude from rerail-ukl-lanes (`neon::w{w}`), each x86 kernel wrote its own (45 KB of a 50 KB module). Now:
+
+- the x86 operations (`avx2`, `avx512`) are rerail-ukl-lanes' `x86` (rerail-ukl-rust re-exports it), and the preludes
+  `x86::avx2_w{8,16,32}` and `x86::avx512_w{16,32}` are written by `rs::prelude` and checked in, as NEON's;
+- a kernel's module at those widths reads them (`use rerail_ukl_lanes::x86::avx2_w32::*`);
+- the calls at 8 lanes of a shared kernel are NEON's two registers only: an x86 module at 32 lanes defined `R<4>`'s
+  operators twice (its 32-bit lanes' and 8 lanes' 64-bit ones), and did not compile.
+
+On the farm's x86-64 Linux host: rerail-ukl-lanes' 20 tests passed (the vocabulary's and the preludes'), and the
+explorer's 18 x86 kernels compiled against them. A branch with x86 kernels checked in (rerail-delta-device's) writes
+them again when it merges.
+
 ## Prior work
 
 No index in `prior-work/` covers vector code generation. Decision 0567 (UKL as Rust) is the generator's record, and

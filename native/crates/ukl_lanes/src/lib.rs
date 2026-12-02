@@ -1377,6 +1377,10 @@ pub mod vector;
 pub mod lib_ukl;
 #[cfg(target_arch = "aarch64")]
 pub mod neon;
+/// x86-64's operations of the kernels' Rust, NEON's names at AVX2's 8 lanes and AVX-512's 16 (decision 0747), and the
+/// kernels' preludes at each width there (`avx2_w{w}`, `avx512_w{w}`), as `neon`'s.
+#[cfg(target_arch = "x86_64")]
+pub mod x86;
 
 #[cfg(test)]
 mod tests;

@@ -50,8 +50,35 @@ impl Target {
     fn arch(self) -> &'static str {
         match self {
             Target::Neon => "core::arch::aarch64::*",
-            Target::Avx2 => "crate::x86::avx2::*",
-            Target::Avx512 => "crate::x86::avx512::*",
+            Target::Avx2 => "rerail_ukl_lanes::x86::avx2::*",
+            Target::Avx512 => "rerail_ukl_lanes::x86::avx512::*",
+        }
+    }
+    /// The widths whose prelude is the library's (`prelude`): each a whole number of registers.
+    pub fn widths(self) -> &'static [u32] {
+        match self {
+            Target::Neon => &NEON_WIDTHS,
+            Target::Avx2 => &[8, 16, 32],
+            Target::Avx512 => &[16, 32],
+        }
+    }
+    /// The library's module of the prelude at `w` lanes (`prelude`), which a kernel's module reads, if it has one.
+    pub fn prelude_module(self, w: u32) -> Option<String> {
+        if !self.widths().contains(&w) {
+            return None;
+        }
+        Some(match self {
+            Target::Neon => format!("rerail_ukl_lanes::neon::w{w}"),
+            Target::Avx2 => format!("rerail_ukl_lanes::x86::avx2_w{w}"),
+            Target::Avx512 => format!("rerail_ukl_lanes::x86::avx512_w{w}"),
+        })
+    }
+    /// The module's name in rerail-ukl-lanes (`neon`, `x86::avx2`) and its file's path there.
+    pub fn prelude_file(self, w: u32) -> String {
+        match self {
+            Target::Neon => format!("neon/w{w}.rs"),
+            Target::Avx2 => format!("x86/avx2_w{w}.rs"),
+            Target::Avx512 => format!("x86/avx512_w{w}.rs"),
         }
     }
     /// The features a function not always inlined is compiled with (`#[target_feature]`): the always-inlined ones,
@@ -241,7 +268,8 @@ impl Sh {
 
     fn of(x: &V) -> Sh {
         match x {
-            V::S(s, M::PTR) if root(s).is_some() => Sh::Arg(root(s).unwrap()),
+            // A buffer, or a structure argument (its address: an aggregate's value).
+            V::S(s, m) if (*m == M::PTR || m.is_agg()) && root(s).is_some() => Sh::Arg(root(s).unwrap()),
             V::S(s, M::PTR | M::U64) if root_of(s).is_some() => Sh::In(root_of(s).unwrap()),
             V::S(..) | V::None => Sh::S,
             V::Iota(f, _) if f == GID => Sh::Gid,
@@ -694,7 +722,10 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Targ
     if let Some(p) = e.pending.take() {
         return err(p);
     }
-    let out = merge_instances(&tidy(&typed(&fold(&std::mem::take(&mut e.out)), e.p, e.sharing && e.w == 32)));
+    // The calls at `NARROW` lanes are NEON's two registers (`Em::narrow`): another target's module has none.
+    let out = merge_instances(&tidy(&typed(&fold(&std::mem::take(&mut e.out)), e.p, e.sharing && e.w == 32 && e.t == Target::Neon)));
+    // Its arguments named and typed as its source declares them (`sig`).
+    let out = crate::sig::apply(&out, prog, &k.name);
     let mut joins = Joins::default();
     for ((id, one), j) in &e.joined {
         if let Some(name) = tape_names.get(id) {
@@ -753,8 +784,15 @@ pub const NEON_WIDTHS: [u32; 4] = [4, 8, 16, 32];
 /// the calls of a shared kernel's functions of no cross-lane operation use. Its text is what `Em::module` wrote in each
 /// kernel's module, by the same passes, each item public.
 pub fn neon_prelude(w: u32) -> String {
-    let (t, p) = (Target::Neon, w / Target::Neon.lanes());
-    let narrow = w == 32;
+    prelude(Target::Neon, w)
+}
+
+/// The prelude of every kernel's Rust at `w` lanes of target `t` (`Target::widths`), as rerail-ukl-lanes'
+/// `Target::prelude_module`: NEON's as `neon_prelude` says; another target's the same items, of its registers, each
+/// function not always inlined compiled with its features (`for_target`).
+pub fn prelude(t: Target, w: u32) -> String {
+    let p = w / t.lanes();
+    let narrow = w == 32 && t == Target::Neon;
     let mut text = format!("{}
 
 {}
@@ -773,11 +811,16 @@ pub fn neon_prelude(w: u32) -> String {
             if ["unsafe fn ", "const ", "static ", "fn "].iter().any(|f| l.starts_with(f)) { format!("pub {l}") } else { l }
         })
         .collect();
+    let (name, ops, public) = match t {
+        Target::Neon => ("NEON", "core::arch::aarch64::*", public),
+        Target::Avx2 => ("AVX2", "crate::x86::avx2::*", for_target(&public, t)),
+        Target::Avx512 => ("AVX-512", "crate::x86::avx512::*", for_target(&public, t)),
+    };
     format!(
-        "//! The prelude of every kernel's Rust at {w} lanes on NEON ({p} registers a value), written by rerail-ukl-vec's Rust\n\
-         //! (`rs::neon_prelude`): do not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _checked_in_one` writes it again.\n\n\
+        "//! The prelude of every kernel's Rust at {w} lanes on {name} ({p} registers a value), written by rerail-ukl-vec's Rust\n\
+         //! (`rs::prelude`): do not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _checked_in_one` writes it again.\n\n\
          #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]\n\n\
-         use core::arch::aarch64::*;\n\n{public}"
+         use {ops};\n\n{public}"
     )
 }
 
@@ -2178,11 +2221,12 @@ impl Em<'_> {
         self.line("use crate::Launch;");
         self.line(format!("use {};", t.arch()));
         self.line("use core::sync::atomic::{AtomicU32, Ordering::Relaxed};");
-        // NEON's prelude at the kernel's width is the library's (`neon_prelude`); another's, the module's own.
-        let library = t == Target::Neon && NEON_WIDTHS.contains(&w);
-        if library {
-            self.line(format!("use rerail_ukl_lanes::neon::w{w}::*;"));
+        // The prelude at the kernel's width is the library's (`prelude`) where it has one; else the module's own.
+        let library = t.prelude_module(w);
+        if let Some(m) = &library {
+            self.line(format!("use {m}::*;"));
         }
+        let library = library.is_some();
         if !library {
             self.line("");
             self.line(lane_const(self.l, p));
@@ -2568,6 +2612,11 @@ impl Em<'_> {
                 // lane's index): those addresses, its fields read at each.
                 ps.push(format!("{name}: [uint32x4_t; {}]", 2 * self.p));
                 Var { name: name.clone(), m: M::PTR, lanes: false, iota: false, fixed: Some(V::L(name, M::PTR)) }
+            } else if m.is_agg() && let Some(&Sh::Arg(r)) = shapes.get(k) {
+                // The kernel's structure argument `r`: its name, as a buffer's.
+                let name = format!("arg{r}");
+                ps.push(format!("{name}: *const u8"));
+                Var { name, m: M::PTR, lanes: false, iota: false, fixed: None }
             } else if m.is_agg() && !matches!(shapes.get(k), Some(Sh::At(..))) {
                 ps.push(format!("{name}: *const u8"));
                 Var { name, m: M::PTR, lanes: false, iota: false, fixed: None }
@@ -3468,8 +3517,9 @@ impl Em<'_> {
                 let np = v.w(n, 4) as usize;
                 let ps: Vec<(u32, M)> = (0..np).map(|k| (k as u32, M(v.w(n, 6 + 2 * k)))).collect();
                 for (k, (off, m)) in ps.into_iter().enumerate() {
-                    // A buffer: `arg{k}`, as every function that is passed it names it.
-                    let name = if m == M::PTR { format!("arg{k}") } else { format!("x{off}") };
+                    // A buffer or a structure: `arg{k}`, as every function that is passed it names it (`sig` names it
+                    // as its source does once the module is written).
+                    let name = if m == M::PTR || m.is_agg() { format!("arg{k}") } else { format!("x{off}") };
                     let val = if m.is_agg() { format!("*argv.add({k})") } else if m == M::PTR { format!("(*argv.add({k}) as *const *const u8).read_unaligned()") } else { format!("(*argv.add({k}) as *const {}).read_unaligned()", scalar(m)?) };
                     self.line(format!("let {name}: {} = {val};", self.ty(if m.is_agg() { M::PTR } else { m }, false)?));
                     self.vars.insert((u32::MAX, off), Var { name, m: if m.is_agg() { M::PTR } else { m }, lanes: false, iota: false, fixed: None });
@@ -5891,7 +5941,11 @@ impl Em<'_> {
             .enumerate()
             .map(|(k, a)| match a {
                 V::L(_, am) if M(self.v.w(b, 8 + 2 * k)).is_agg() && wide(*am) => Sh::L,
-                a if M(self.v.w(b, 8 + 2 * k)).is_agg() && !matches!(a, V::At { .. }) => Sh::S,
+                // The kernel's structure argument: by its name, as a buffer is (`Sh::Arg`); another one value.
+                a if M(self.v.w(b, 8 + 2 * k)).is_agg() && !matches!(a, V::At { .. }) => match Sh::of(a) {
+                    Sh::Arg(r) => Sh::Arg(r),
+                    _ => Sh::S,
+                },
                 a => Sh::of(a),
             })
             .collect();

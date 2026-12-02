@@ -8,12 +8,23 @@ use core::arch::aarch64::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use rerail_ukl_lanes::neon::w32::*;
 
+/// `MixArgs`, as C lays it out.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MixArgs {
+	pub n: u32,
+	pub rounds: u32,
+	pub pad1: u32,
+	pub pad2: u32,
+}
+const _: () = assert!(size_of::<MixArgs>() == 16 && core::mem::offset_of!(MixArgs, n) == 0 && core::mem::offset_of!(MixArgs, rounds) == 4 && core::mem::offset_of!(MixArgs, pad1) == 8 && core::mem::offset_of!(MixArgs, pad2) == 12);
+
 /// `mix_lanes_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *const u8, x2: *const u8) {
+unsafe fn b0_r0r1r2g_p(l: &Launch, lid0: u32, k: R<8>, in_: *mut u32, out: *mut u32, args: &MixArgs) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
-    let a0: u32 = (x2 as *const u32).read_unaligned();
-    let a1: u32 = (x2.wrapping_add(4usize) as *const u32).read_unaligned();
+    let a0: u32 = args.n;
+    let a1: u32 = args.rounds;
 	let mut x7: u32 = 0;
 	let mut x8: u32 = 0;
 	let [mut x4, mut x5, mut x6] = [Z8; 3];
@@ -29,11 +40,11 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 	if any(&live) {
 		let mut t4: R<8>;
 		if all(&live) {
-			let t5 = (arg0 as *const u32).add(gid0 as usize);
+			let t5 = in_.add(gid0 as usize);
 			t4 = R([vld1q_u32(t5.add(0)), vld1q_u32(t5.add(4)), vld1q_u32(t5.add(8)), vld1q_u32(t5.add(12)), vld1q_u32(t5.add(16)), vld1q_u32(t5.add(20)), vld1q_u32(t5.add(24)), vld1q_u32(t5.add(28))]);
 		} else {
 			let t6 = ix_on(live, t0);
-			let t7 = arg0 as *const u32;
+			let t7 = in_ as *const u32;
 			let mut t8 = Z8;
 			let t9 = words8(t6);
 			t8 = ldj_u32(|j| t7.add(t9[j] as usize) as *const u8);
@@ -131,7 +142,7 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 			x7 = x7.wrapping_add(1u32);
 		}
 		let t51 = x5 + x6;
-		let t52 = (arg1 as *mut u32).add(gid0 as usize);
+		let t52 = out.add(gid0 as usize);
 		if all(&live) {
 			vst1q_u32(t52.add(0), t51[0]);
 			vst1q_u32(t52.add(4), t51[1]);
@@ -149,16 +160,16 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 
 /// `mix_lanes_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x2: *const u8) {
+unsafe fn b0_r0r1r2g_f(l: &Launch, lid0: u32, in_: *mut u32, out: *mut u32, args: &MixArgs) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
-    let a0: u32 = (x2 as *const u32).read_unaligned();
-    let a1: u32 = (x2.wrapping_add(4usize) as *const u32).read_unaligned();
+    let a0: u32 = args.n;
+    let a1: u32 = args.rounds;
 	let mut x7: u32 = 0;
 	let mut x8: u32 = 0;
 	let [mut x4, mut x5, mut x6] = [Z8; 3];
 	let mut live = splat(u32::MAX);
 	if ((gid0) as u64 + 31) < ((a0) as u64) {
-		let t0 = (arg0 as *const u32).add(gid0 as usize);
+		let t0 = in_.add(gid0 as usize);
 		x4 = R([vld1q_u32(t0.add(0)), vld1q_u32(t0.add(4)), vld1q_u32(t0.add(8)), vld1q_u32(t0.add(12)), vld1q_u32(t0.add(16)), vld1q_u32(t0.add(20)), vld1q_u32(t0.add(24)), vld1q_u32(t0.add(28))]);
 		let t1 = splat(1u32);
 		let t2 = x4 & t1;
@@ -274,7 +285,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 			x7 = x7.wrapping_add(1u32);
 		}
 		let t49 = x5 + x6;
-		let t50 = (arg1 as *mut u32).add(gid0 as usize);
+		let t50 = out.add(gid0 as usize);
 		vst1q_u32(t50.add(0), t49[0]);
 		vst1q_u32(t50.add(4), t49[1]);
 		vst1q_u32(t50.add(8), t49[2]);
@@ -297,11 +308,11 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 		if any(&live) {
 			let mut t55: R<8>;
 			if all(&live) {
-				let t56 = (arg0 as *const u32).add(gid0 as usize);
+				let t56 = in_.add(gid0 as usize);
 				t55 = R([vld1q_u32(t56.add(0)), vld1q_u32(t56.add(4)), vld1q_u32(t56.add(8)), vld1q_u32(t56.add(12)), vld1q_u32(t56.add(16)), vld1q_u32(t56.add(20)), vld1q_u32(t56.add(24)), vld1q_u32(t56.add(28))]);
 			} else {
 				let t57 = ix_on(live, t51);
-				let t58 = arg0 as *const u32;
+				let t58 = in_ as *const u32;
 				let mut t59 = Z8;
 				let t60 = words8(t57);
 				t59 = ldj_u32(|j| t58.add(t60[j] as usize) as *const u8);
@@ -399,7 +410,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 				x7 = x7.wrapping_add(1u32);
 			}
 			let t102 = x5 + x6;
-			let t103 = (arg1 as *mut u32).add(gid0 as usize);
+			let t103 = out.add(gid0 as usize);
 			if all(&live) {
 				vst1q_u32(t103.add(0), t102[0]);
 				vst1q_u32(t103.add(4), t102[1]);
@@ -424,20 +435,20 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 pub unsafe fn mix_lanes_w32(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
-	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
-	let x2: *const u8 = *argv.add(2);
-	let arg3: *const u8 = (*argv.add(3) as *const *const u8).read_unaligned();
-	let x4: u32 = (*argv.add(4) as *const u32).read_unaligned();
-	let mut t183: bool = !arg3.is_null();
+	let in_: *mut u32 = (*argv.add(0) as *const *mut u32).read_unaligned();
+	let out: *mut u32 = (*argv.add(1) as *const *mut u32).read_unaligned();
+	let args: &MixArgs = &(*argv.add(2) as *const MixArgs).read_unaligned();
+	let __ukl_groups: *const u32 = (*argv.add(3) as *const *const u32).read_unaligned();
+	let __ukl_groups_at: u32 = (*argv.add(4) as *const u32).read_unaligned();
+	let mut t183: bool = !__ukl_groups.is_null();
 	if t183 {
-		let mut t184: bool = l.group[0] >= (arg3.wrapping_add((x4 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t184: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		if !t184 {
-			t184 = l.group[1] >= (arg3.wrapping_add((x4.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+			t184 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
 		let mut t185: bool = t184;
 		if !t185 {
-			t185 = l.group[2] >= (arg3.wrapping_add((x4.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+			t185 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
 		t183 = t185;
 	}
@@ -449,7 +460,7 @@ pub unsafe fn mix_lanes_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0] + lid0;
 		'chunk: {
-			b0_r0r1sg_f(l, lid0, arg0, arg1, x2);
+			b0_r0r1r2g_f(l, lid0, in_, out, args);
 		}
 		lid0 += 32;
 	}
@@ -459,7 +470,7 @@ pub unsafe fn mix_lanes_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = t186;
 		let gid0 = l.group[0] * l.block[0] + lid0;
 		'chunk: {
-			b0_r0r1sg_p(l, lid0, live, arg0, arg1, x2);
+			b0_r0r1r2g_p(l, lid0, live, in_, out, args);
 		}
 	}
 }

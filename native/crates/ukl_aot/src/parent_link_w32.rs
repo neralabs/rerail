@@ -8,16 +8,27 @@ use core::arch::aarch64::*;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use rerail_ukl_lanes::neon::w32::*;
 
+/// `ParentArgs`, as C lays it out.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ParentArgs {
+	pub nodes: u32,
+	pub pad0: u32,
+	pub pad1: u32,
+	pub pad2: u32,
+}
+const _: () = assert!(size_of::<ParentArgs>() == 16 && core::mem::offset_of!(ParentArgs, nodes) == 0 && core::mem::offset_of!(ParentArgs, pad0) == 4 && core::mem::offset_of!(ParentArgs, pad1) == 8 && core::mem::offset_of!(ParentArgs, pad2) == 12);
+
 /// `parent_link_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *const u8, x2: *const u8) {
+unsafe fn b0_r0r1r2g_p(l: &Launch, lid0: u32, k: R<8>, steps: *const u32, out: *mut u32, args: &ParentArgs) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
 	let mut x5: u32 = 0;
 	let [mut x4, mut x6] = [Z8; 2];
 	let mut live = k;
 	if !any(&live) { return; }
 	let t0 = iota(gid0);
-	let t1 = splat((x2 as *const u32).read_unaligned());
+	let t1 = splat(args.nodes);
 	let t2 = cge_r(t0, t1);
 	let t3 = live & t2;
 	{
@@ -26,11 +37,11 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 	if any(&live) {
 		let mut t4: R<8>;
 		if all(&live) {
-			let t5 = (arg0 as *const u32).add(gid0 as usize);
+			let t5 = steps.add(gid0 as usize);
 			t4 = R([vld1q_u32(t5.add(0)), vld1q_u32(t5.add(4)), vld1q_u32(t5.add(8)), vld1q_u32(t5.add(12)), vld1q_u32(t5.add(16)), vld1q_u32(t5.add(20)), vld1q_u32(t5.add(24)), vld1q_u32(t5.add(28))]);
 		} else {
 			let t6 = ix_on(live, t0);
-			let t7 = arg0 as *const u32;
+			let t7 = steps as *const u32;
 			let mut t8 = Z8;
 			let t9 = words8(t6);
 			t8 = ldj_u32(|j| t7.add(t9[j] as usize) as *const u8);
@@ -70,7 +81,7 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 							t23 = (x4_j & 2147483648u32) != 0u32;
 						}
 						if !t23 { break; }
-						x4_j = (arg0.wrapping_add(((x4_j & 2147483647u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+						x4_j = ((steps as *const u8).wrapping_add(((x4_j & 2147483647u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 						let t24 = x5_j;
 						x5_j = x5_j.wrapping_add(1u32);
 					}
@@ -83,7 +94,7 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 			let t26 = splat(2147483647u32);
 			let t27 = x4 & t26;
 			let t28 = ix_on(t10, t27);
-			let t29 = arg0 as *const u32;
+			let t29 = steps as *const u32;
 			let mut t30 = Z8;
 			let t31 = words8(t28);
 			t30 = ldj_u32(|j| t29.add(t31[j] as usize) as *const u8);
@@ -108,7 +119,7 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 		{
 			t40 = bsl_r(t42, x4, t40);
 		}
-		let t43 = (arg1 as *mut u32).add(gid0 as usize);
+		let t43 = out.add(gid0 as usize);
 		if all(&live) {
 			vst1q_u32(t43.add(0), t40[0]);
 			vst1q_u32(t43.add(4), t40[1]);
@@ -127,7 +138,7 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 			let t46 = bits(&t44);
 			if t46 != 0 {
 			    let j = 31 - t46.leading_zeros() as usize;
-			    (arg1.wrapping_add(((x2 as *const u32).read_unaligned() as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned(words8(t45)[j]);
+			    ((out as *const u8).wrapping_add((args.nodes as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned(words8(t45)[j]);
 			}
 		}
 	}
@@ -135,13 +146,13 @@ unsafe fn b0_r0r1sg_p(l: &Launch, lid0: u32, k: R<8>, arg0: *const u8, arg1: *co
 
 /// `parent_link_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x2: *const u8) {
+unsafe fn b0_r0r1r2g_f(l: &Launch, lid0: u32, steps: *const u32, out: *mut u32, args: &ParentArgs) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
 	let mut x5: u32 = 0;
 	let [mut x4, mut x6] = [Z8; 2];
 	let mut live = splat(u32::MAX);
-	if ((gid0) as u64 + 31) < (((x2 as *const u32).read_unaligned()) as u64) {
-		let t0 = (arg0 as *const u32).add(gid0 as usize);
+	if ((gid0) as u64 + 31) < ((args.nodes) as u64) {
+		let t0 = steps.add(gid0 as usize);
 		x4 = R([vld1q_u32(t0.add(0)), vld1q_u32(t0.add(4)), vld1q_u32(t0.add(8)), vld1q_u32(t0.add(12)), vld1q_u32(t0.add(16)), vld1q_u32(t0.add(20)), vld1q_u32(t0.add(24)), vld1q_u32(t0.add(28))]);
 		x5 = 0u32;
 		let mut t1 = live;
@@ -176,7 +187,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 							t14 = (x4_j & 2147483648u32) != 0u32;
 						}
 						if !t14 { break; }
-						x4_j = (arg0.wrapping_add(((x4_j & 2147483647u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+						x4_j = ((steps as *const u8).wrapping_add(((x4_j & 2147483647u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 						let t15 = x5_j;
 						x5_j = x5_j.wrapping_add(1u32);
 					}
@@ -190,7 +201,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 			let t18 = x4 & t17;
 			let t19 = iota(gid0);
 			let t20 = bsl_r(t1, t18, t19);
-			let t21 = arg0 as *const u32;
+			let t21 = steps as *const u32;
 			let mut t22 = Z8;
 			let t23 = words8(t20);
 			t22 = ldj_u32(|j| t21.add(t23[j] as usize) as *const u8);
@@ -214,7 +225,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 		{
 			t32 = bsl_r(t33, x4, t32);
 		}
-		let t34 = (arg1 as *mut u32).add(gid0 as usize);
+		let t34 = out.add(gid0 as usize);
 		vst1q_u32(t34.add(0), t32[0]);
 		vst1q_u32(t34.add(4), t32[1]);
 		vst1q_u32(t34.add(8), t32[2]);
@@ -228,15 +239,15 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 			let t36 = bits(&x6);
 			if t36 != 0 {
 			    let j = 31 - t36.leading_zeros() as usize;
-			    (arg1.wrapping_add(((x2 as *const u32).read_unaligned() as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned(words8(t35)[j]);
+			    ((out as *const u8).wrapping_add((args.nodes as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned(words8(t35)[j]);
 			}
 		}
-	} else if (((gid0) as u64 + 31) <= u32::MAX as u64 && ((gid0) as u64) >= (((x2 as *const u32).read_unaligned()) as u64)) {
+	} else if (((gid0) as u64 + 31) <= u32::MAX as u64 && ((gid0) as u64) >= ((args.nodes) as u64)) {
 		return;
 	} else {
 		// Lanes part: the chunk's lanes on both sides of the bound.
 		let t37 = iota(gid0);
-		let t38 = splat((x2 as *const u32).read_unaligned());
+		let t38 = splat(args.nodes);
 		let t39 = cge_r(t37, t38);
 		let t40 = live & t39;
 		{
@@ -245,11 +256,11 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 		if any(&live) {
 			let mut t41: R<8>;
 			if all(&live) {
-				let t42 = (arg0 as *const u32).add(gid0 as usize);
+				let t42 = steps.add(gid0 as usize);
 				t41 = R([vld1q_u32(t42.add(0)), vld1q_u32(t42.add(4)), vld1q_u32(t42.add(8)), vld1q_u32(t42.add(12)), vld1q_u32(t42.add(16)), vld1q_u32(t42.add(20)), vld1q_u32(t42.add(24)), vld1q_u32(t42.add(28))]);
 			} else {
 				let t43 = ix_on(live, t37);
-				let t44 = arg0 as *const u32;
+				let t44 = steps as *const u32;
 				let mut t45 = Z8;
 				let t46 = words8(t43);
 				t45 = ldj_u32(|j| t44.add(t46[j] as usize) as *const u8);
@@ -289,7 +300,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 								t60 = (x4_j & 2147483648u32) != 0u32;
 							}
 							if !t60 { break; }
-							x4_j = (arg0.wrapping_add(((x4_j & 2147483647u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+							x4_j = ((steps as *const u8).wrapping_add(((x4_j & 2147483647u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 							let t61 = x5_j;
 							x5_j = x5_j.wrapping_add(1u32);
 						}
@@ -302,7 +313,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 				let t63 = splat(2147483647u32);
 				let t64 = x4 & t63;
 				let t65 = ix_on(t47, t64);
-				let t66 = arg0 as *const u32;
+				let t66 = steps as *const u32;
 				let mut t67 = Z8;
 				let t68 = words8(t65);
 				t67 = ldj_u32(|j| t66.add(t68[j] as usize) as *const u8);
@@ -327,7 +338,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 			{
 				t77 = bsl_r(t79, x4, t77);
 			}
-			let t80 = (arg1 as *mut u32).add(gid0 as usize);
+			let t80 = out.add(gid0 as usize);
 			if all(&live) {
 				vst1q_u32(t80.add(0), t77[0]);
 				vst1q_u32(t80.add(4), t77[1]);
@@ -346,7 +357,7 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 				let t83 = bits(&t81);
 				if t83 != 0 {
 				    let j = 31 - t83.leading_zeros() as usize;
-				    (arg1.wrapping_add(((x2 as *const u32).read_unaligned() as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned(words8(t82)[j]);
+				    ((out as *const u8).wrapping_add((args.nodes as u64).wrapping_mul(4u64) as usize) as *mut u32).write_unaligned(words8(t82)[j]);
 				}
 			}
 		}
@@ -361,20 +372,20 @@ unsafe fn b0_r0r1sg_f(l: &Launch, lid0: u32, arg0: *const u8, arg1: *const u8, x
 /// `argv` holds the kernel's arguments, its buffers as large as it reads and writes; `l` is a 1-D group's launch.
 pub unsafe fn parent_link_w32(argv: *const *const u8, l: &Launch) {
 	let n = l.block[0] * l.block[1] * l.block[2];
-	let arg0: *const u8 = (*argv.add(0) as *const *const u8).read_unaligned();
-	let arg1: *const u8 = (*argv.add(1) as *const *const u8).read_unaligned();
-	let x2: *const u8 = *argv.add(2);
-	let arg3: *const u8 = (*argv.add(3) as *const *const u8).read_unaligned();
-	let x4: u32 = (*argv.add(4) as *const u32).read_unaligned();
-	let mut t181: bool = !arg3.is_null();
+	let steps: *const u32 = (*argv.add(0) as *const *const u32).read_unaligned();
+	let out: *mut u32 = (*argv.add(1) as *const *mut u32).read_unaligned();
+	let args: &ParentArgs = &(*argv.add(2) as *const ParentArgs).read_unaligned();
+	let __ukl_groups: *const u32 = (*argv.add(3) as *const *const u32).read_unaligned();
+	let __ukl_groups_at: u32 = (*argv.add(4) as *const u32).read_unaligned();
+	let mut t181: bool = !__ukl_groups.is_null();
 	if t181 {
-		let mut t182: bool = l.group[0] >= (arg3.wrapping_add((x4 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t182: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		if !t182 {
-			t182 = l.group[1] >= (arg3.wrapping_add((x4.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+			t182 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
 		let mut t183: bool = t182;
 		if !t183 {
-			t183 = l.group[2] >= (arg3.wrapping_add((x4.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+			t183 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
 		t181 = t183;
 	}
@@ -386,7 +397,7 @@ pub unsafe fn parent_link_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0] + lid0;
 		'chunk: {
-			b0_r0r1sg_f(l, lid0, arg0, arg1, x2);
+			b0_r0r1r2g_f(l, lid0, steps, out, args);
 		}
 		lid0 += 32;
 	}
@@ -396,7 +407,7 @@ pub unsafe fn parent_link_w32(argv: *const *const u8, l: &Launch) {
 		let mut live = t184;
 		let gid0 = l.group[0] * l.block[0] + lid0;
 		'chunk: {
-			b0_r0r1sg_p(l, lid0, live, arg0, arg1, x2);
+			b0_r0r1r2g_p(l, lid0, live, steps, out, args);
 		}
 	}
 }

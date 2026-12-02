@@ -1,5 +1,5 @@
 //! The prelude of every kernel's Rust at 4 lanes on NEON (1 registers a value), written by rerail-ukl-vec's Rust
-//! (`rs::neon_prelude`): do not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _checked_in_one` writes it again.
+//! (`rs::prelude`): do not edit; `UKL_RS_WRITE=1 cargo test -p rerail-ukl-vec _checked_in_one` writes it again.
 
 #![allow(unused, unused_mut, unused_parens, unused_unsafe, unreachable_code, non_snake_case, clippy::all, unsafe_op_in_unsafe_fn)]
 

@@ -2069,13 +2069,15 @@ fn the_libraries_write_structures_by_value_and_constant_memory() {
     assert!(doc.split('{').next().unwrap_or_default().contains("r: V<usize, R, N>"), "doc_of's result through `r`:\n{doc}");
 }
 
-/// The prelude of kernels' Rust on NEON at each width, checked in as rerail-ukl-lanes' `neon::w{w}`, which each
-/// kernel's module reads; each is the text a kernel's module wrote before it read the library's.
+/// The prelude of kernels' Rust at each target and width, checked in as rerail-ukl-lanes' `neon::w{w}` and
+/// `x86::avx2_w{w}`/`avx512_w{w}`, which each kernel's module reads; each is the text a kernel's module wrote before it read
+/// the library's.
 #[test]
-fn the_neon_preludes_are_the_checked_in_ones() {
-    for w in super::rs::NEON_WIDTHS {
-        let text = super::rs::neon_prelude(w);
-        let at = format!("{}/../ukl_lanes/src/neon/w{w}.rs", env!("CARGO_MANIFEST_DIR"));
+fn the_preludes_are_the_checked_in_ones() {
+    use super::rs::Target;
+    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
+        let text = super::rs::prelude(t, w);
+        let at = format!("{}/../ukl_lanes/src/{}", env!("CARGO_MANIFEST_DIR"), t.prelude_file(w));
         if std::env::var_os("UKL_RS_WRITE").is_some() {
             std::fs::write(&at, &text).unwrap();
         }

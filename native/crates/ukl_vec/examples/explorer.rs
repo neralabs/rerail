@@ -135,9 +135,10 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
                 let group = |t: rs::Target| rs::kernel_group_joined(&p, &vk, 32, t, &rs::Joins::default(), &mut None).map(|(text, _, _)| rs::for_target(&text, t));
                 for (key, r) in [("rs8", rs::kernel(&p, &vk, 8)), ("rsgroup", group(rs::Target::Neon)), ("avx2", group(rs::Target::Avx2)), ("avx512", group(rs::Target::Avx512))] {
                     let w = match key {
-                        "rs8" => Some(8),
-                        "rsgroup" => Some(32),
-                        _ => None,
+                        "rs8" => Some((rs::Target::Neon, 8)),
+                        "rsgroup" => Some((rs::Target::Neon, 32)),
+                        "avx2" => Some((rs::Target::Avx2, 32)),
+                        _ => Some((rs::Target::Avx512, 32)),
                     };
                     let t = match r {
                         Ok(t) => {
@@ -165,7 +166,7 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
 /// (`rerail_ukl_lanes::neon::w{w}`); the library functions it calls (`rerail_ukl_lanes::lib_ukl`,
 /// `rerail_reads::lanes`) and those they call, in the libraries' order; and, where it calls one, the vocabulary they
 /// are written in (`rerail_ukl_lanes`).
-fn whole_rust(text: &str, neon: Option<u32>) -> String {
+fn whole_rust(text: &str, prelude: Option<(rs::Target, u32)>) -> String {
     let libs = rerail_ukl_vec::lib_rs::libraries();
     let mut fns: Vec<(&'static str, String, String)> = Vec::new();
     for (module, lib) in [("rerail_ukl_lanes::lib_ukl", &libs.ukl), ("rerail_reads::lanes", &libs.reads)] {
@@ -198,9 +199,11 @@ fn whole_rust(text: &str, neon: Option<u32>) -> String {
         }
     }
     let mut o = text.trim_end().to_string();
-    if let Some(w) = neon {
-        o.push_str(&format!("\n\n// ---- rerail_ukl_lanes::neon::w{w}: the prelude it reads ----\n\n"));
-        o.push_str(&rs::neon_prelude(w));
+    if let Some((t, w)) = prelude
+        && let Some(m) = t.prelude_module(w)
+    {
+        o.push_str(&format!("\n\n// ---- {m}: the prelude it reads ----\n\n"));
+        o.push_str(&rs::prelude(t, w));
     }
     if reached.iter().any(|r| *r) {
         o.push_str("\n\n// ---- the library functions it calls, and theirs ----\n");
