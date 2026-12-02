@@ -1,4 +1,4 @@
-.policy "react-jsx-no-constructed-context-values" revision 2
+.policy "react-jsx-no-constructed-context-values" revision 3
 .description "Memoize the value passed to a React context provider; an object, array or function created during render gives every consumer a new value and rerenders it."
 .language typescript
 .mode steer
@@ -11,6 +11,7 @@
 //   const v = { user }; return <Ctx.Provider value={v}>      reported at the object, on v's line
 // A provider is any <X.Provider>, or a <X> whose X is declared `= createContext(…)` or React.createContext(…),
 // destructured too: `const [P, useP] = createContext(…)`.
+// Not in a package that uses the React Compiler (`compiled`, tsx/react), which memoizes the value itself.
 #include "tsx/react-class.rerail"
 //   parent_component(n, c)   n is inside component c: a class, a spec, or a function component
 
@@ -20,7 +21,7 @@
     suppress eslint "react/jsx-no-constructed-context-values"
     suppress oxlint "jsx-no-constructed-context-values"
 context_value(at) :- jsx_prop(o, "value", a), provider(o), child(a, j, 1), kind(j, "jsx_expression"), child(j, e, 0),
-    deparen(e, v), constructed(o, v, at), parent_component(o, _), docof(o, d), react_doc(d).
+    deparen(e, v), constructed(o, v, at), parent_component(o, _), docof(o, d), react_doc(d), !compiled(d).
 
 .decl provider(o: node)
 provider(o) :- jsx_open(_, o), field(o, "name", n), kind(n, "member_expression"), field(n, "property", p),
@@ -68,3 +69,44 @@ value_of(o, w) :- value_of(o, v), (child(v, e, _) ; kind(v, "identifier"), text(
 .decl own_decl(o: node, x: symbol, s: node)  // x is declared (var, let, const, function) in o's innermost scope
 own_decl(o, x, s) :- value_of(o, v), kind(v, "identifier"), text(v, x), ref_site(v, s), decl_site(sc, x, s, f, _),
     (f = "var" ; f = "let" ; f = "function"), nearest(o, h, escope_node), (sc = h ; field(h, "body", sc)).
+
+// A package that uses the React Compiler (it depends on babel-plugin-react-compiler or react-compiler-runtime, in any
+// kind of dependency) has its context values memoized by the compiler: react_doc's files there are not reported
+// (compiled, tsx/react). The same provider in a package with React and no compiler is.
+.test a_package_with_the_react_compiler_is_not_reported exactly
+    .fixture "compiled/package.json" ```
+        { "name": "compiled", "private": true, "dependencies": { "react": "^19.0.0" },
+          "devDependencies": { "babel-plugin-react-compiler": "^1.0.0" } }
+        ```
+    .fixture "compiled/src/theme.tsx" ```
+        import { createContext, useState } from "react";
+        const ThemeContext = createContext(null);
+        export function ThemeProvider({ children }: { children: React.ReactNode }) {
+          const [dark, setDark] = useState(false);
+          return <ThemeContext.Provider value={{ dark, setDark }}>{children}</ThemeContext.Provider>;
+        }
+        ```
+    .fixture "runtime/package.json" ```
+        { "name": "runtime", "private": true, "dependencies": { "react": "^18.3.0", "react-compiler-runtime": "^1.0.0" } }
+        ```
+    .fixture "runtime/src/theme.tsx" ```
+        import { createContext, useState } from "react";
+        const ThemeContext = createContext(null);
+        export function ThemeProvider({ children }: { children: React.ReactNode }) {
+          const [dark, setDark] = useState(false);
+          return <ThemeContext.Provider value={{ dark, setDark }}>{children}</ThemeContext.Provider>;
+        }
+        ```
+    .fixture "plain/package.json" ```
+        { "name": "plain", "private": true, "dependencies": { "react": "^19.0.0" } }
+        ```
+    .fixture "plain/src/theme.tsx" ```
+        import { createContext, useState } from "react";
+        const ThemeContext = createContext(null);
+        export function ThemeProvider({ children }: { children: React.ReactNode }) {
+          const [dark, setDark] = useState(false);
+          return <ThemeContext.Provider value={{ dark, setDark }}>{children}</ThemeContext.Provider>;
+        }
+        ```
+    .expect "react/jsx-no-constructed-context-values" at "plain/src/theme.tsx":5:40
+.end

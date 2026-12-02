@@ -7,6 +7,7 @@
 //   files
 //     react_doc(d)            document d's JSX is React's, or of no known library (the JSON's file.jsxRuntime gate)
 //     pragma(d, p)            the name React is read under in d: "React", or the first `@jsx X.y` comment's X
+//     compiled(d)             d's package uses the React Compiler, which memoizes components itself
 //   JSX
 //     jsx_open(e, o)          o holds element e's name and props: the open tag, or e itself when self-closing
 //     react_open(e, o)        the same, in a react_doc file: where the React ports look
@@ -85,7 +86,8 @@ factory_import(d) :- kind(p, "program"), docof(p, d), child(p, i, _), kind(i, "i
 .decl factory_source(m: symbol)
 factory_source("@stencil/core"). factory_source("preact"). factory_source("vue"). factory_source("solid-js").
 factory_source("solid-js/h"). factory_source("hyperapp"). factory_source("mithril").
-// deps_on(dir, r): the package.json in dir lists a package of runtime r among any kind of dependency.
+// deps_on(dir, r): the package.json in dir lists a package of runtime r ("react", "other", or "compiler": the React
+// Compiler) among any kind of dependency.
 .decl deps_on(dir: symbol, r: symbol)
 deps_on(dir, r) :- package_dep(dir, _, m), dep_package(m, r).
 .decl package_dep(dir: symbol, l: symbol, m: symbol)  // "dependencies/react": a key of the list l
@@ -98,6 +100,15 @@ dep_package("next", "react").
 dep_package("vue", "other"). dep_package("@stencil/core", "other"). dep_package("preact", "other").
 dep_package("solid-js", "other"). dep_package("@builder.io/qwik", "other"). dep_package("inferno", "other").
 dep_package("mithril", "other").
+dep_package("babel-plugin-react-compiler", "compiler"). dep_package("react-compiler-runtime", "compiler").
+
+// compiled(d): d's package.json lists babel-plugin-react-compiler or react-compiler-runtime among any kind of
+// dependency, so the React Compiler memoizes d's components and hooks, and a rule asking for useMemo or useCallback
+// asks for code the project leaves out. The dependency stands in for the compiler being on: it does not see
+// `compilationMode: "annotation"` (only components marked "use memo" are compiled) or a component marked
+// "use no memo". eslint-plugin-react does not look for the compiler (divergences.json).
+.decl compiled(d: number)
+compiled(d) :- doc(d, p, _), package_for(p, dir), deps_on(dir, "compiler").
 
 // pragma(d, p): eslint-plugin-react's getFromContext. The first comment with `@jsx X.y` gives X.
 .decl pragma(d: number, p: symbol)

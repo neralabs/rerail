@@ -1,0 +1,10 @@
+{
+  "name": "compiler-app",
+  "private": true,
+  "dependencies": {
+    "react": "19.2.0"
+  },
+  "devDependencies": {
+    "babel-plugin-react-compiler": "1.0.0"
+  }
+}
