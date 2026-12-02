@@ -918,6 +918,17 @@ impl Instance {
 /// compare with the plain function's. Tests and the law harness only: no product build has it.
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn oracle_rows(dir: &Directory, t: &Trace, head: Option<BlockId>) -> Result<BTreeSet<Vec<i64>>, String> {
+    // A recursive relation's rows by their keys: its level (0364) is the run's own, a derivation from below, which a
+    // delta and a cold run may give differently. `levelled_rows` reads them whole.
+    let key = t.shape().arity() - usize::from(t.shape().level_col().is_some());
+    Ok(levelled_rows(dir, t, head)?.into_iter().map(|mut r| {
+        r.truncate(key);
+        r
+    }).collect())
+}
+
+/// A trace's live rows at `head`, every column read, a recursive relation's level among them.
+pub fn levelled_rows(dir: &Directory, t: &Trace, head: Option<BlockId>) -> Result<BTreeSet<Vec<i64>>, String> {
     t.reading(dir, head, |s| s.live_ids().map(|id| ColumnIndex::all(Read::arity(s)).map(|c| Read::get(s, id, c)).collect()).collect())
 }
 
@@ -930,8 +941,23 @@ pub struct Change {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
-/// The plain function's output on the inputs' states `heads`: `run` into fresh output traces, pushed, read.
+/// The plain function's output on the inputs' states `heads`: `run` into fresh output traces, pushed, read (a
+/// recursive relation's by key: `oracle_rows`).
 pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
+    apply_read(op, cx, ins, globals, oracle_rows)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// `apply`, its outputs read whole (`levelled_rows`: a recursive relation's levels among its columns).
+pub fn apply_whole<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
+    apply_read(op, cx, ins, globals, levelled_rows)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+type ReadRows = fn(&Directory, &Trace, Option<BlockId>) -> Result<BTreeSet<Vec<i64>>, String>;
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn apply_read<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global], read: ReadRows) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
     let ports = ports_of::<O>()?;
     let mut outs: Vec<Trace> = ports.outs.iter().map(|p| Trace::new(&p.shape).map(|t| t.with_roll_up(RollUp::Never))).collect::<Result<_, _>>()?;
     let mut cap = vec![FIRST_RUNS; outs.len()];
@@ -962,7 +988,7 @@ pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId
         let mut rows = Vec::with_capacity(outs.len());
         for (t, &r) in outs.iter_mut().zip(&out.runs) {
             let head = t.push(cx.ops, cx.dir, r, Tiling::WHOLE)?;
-            rows.push(oracle_rows(cx.dir, t, head)?);
+            rows.push(read(cx.dir, t, head)?);
         }
         return Ok(rows);
     }
@@ -1062,7 +1088,7 @@ pub trait Stage {
     fn step(&mut self, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn]) -> Result<Work, String>;
     fn instance(&self) -> &Instance;
     fn instance_mut(&mut self) -> &mut Instance;
-    /// The plain function on its inputs' states and its globals'.
+    /// The plain function on its inputs' states and its globals', its outputs read whole (`apply_whole`).
     fn apply(&self, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String>;
 }
 
@@ -1099,7 +1125,7 @@ impl<O: DeltaOp> Stage for Staged<'_, O> {
     }
 
     fn apply(&self, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId>)], globals: &[Global]) -> Result<Vec<BTreeSet<Vec<i64>>>, String> {
-        apply(self.op, cx, ins, globals)
+        apply_whole(self.op, cx, ins, globals)
     }
 }
 
@@ -1121,7 +1147,7 @@ pub struct Piped {
 /// only, no launch, its output where it was. The first breach is returned.
 #[allow(clippy::too_many_arguments)]
 pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], stages: &mut [Box<dyn Stage + '_>], wires: &[Vec<Wire>], gwires: &[Vec<usize>]) -> Result<Piped, Broken> {
-    pipeline_laws_with(bench, ins, heads, globals, stages, wires, gwires, &mut |_, _, _| Ok(()))
+    pipeline_laws_with(bench, ins, heads, globals, stages, wires, gwires, &mut |_, _, _, _| Ok(()))
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -1129,8 +1155,9 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
 pub type StageStep = (Work, u64, Vec<crate::dir::PhaseWork>);
 
 #[cfg(any(test, feature = "test-hooks"))]
-/// A pipeline's check at each state (`pipeline_laws_with`): the state, each stage's composed outputs, each stage's step.
-pub type StateCheck<'c> = dyn FnMut(usize, &[Vec<BTreeSet<Vec<i64>>>], &[StageStep]) -> Result<(), Broken> + 'c;
+/// A pipeline's check at each state (`pipeline_laws_with`): the state, each stage's composed outputs, each stage's step,
+/// and each stage's outputs as the threaded pipeline holds them, read whole (`levelled_rows`: their levels too).
+pub type StateCheck<'c> = dyn FnMut(usize, &[Vec<BTreeSet<Vec<i64>>>], &[StageStep], &[Vec<BTreeSet<Vec<i64>>>]) -> Result<(), Broken> + 'c;
 
 #[cfg(any(test, feature = "test-hooks"))]
 /// `pipeline_laws`, and at each state `check` given the state, each stage's composed outputs (the cold reference) and
@@ -1198,7 +1225,14 @@ pub fn pipeline_laws_with(
                 at.push(if pairs.is_empty() { None } else { Some(push_layer(cx.ops, cx.dir, &mut t, &pairs).map_err(|e| fail("reference", k, e))?) });
                 traces.push(t);
             }
-            composed.push(rows);
+            // Compared by key: a recursive relation's level is the run's own (`oracle_rows`).
+            composed.push(rows.into_iter().zip(&ports[s].outs).map(|(r, p)| {
+                let key = p.shape.columns.len() - usize::from(p.shape.levels);
+                r.into_iter().map(|mut r| {
+                    r.truncate(key);
+                    r
+                }).collect()
+            }).collect());
             built.push((traces, at));
         }
         // The threaded pipeline: each stage stepped over its sources' change, its sources' befores held (`Trace::hold`:
@@ -1238,7 +1272,8 @@ pub fn pipeline_laws_with(
                 return Err(fail("L6", k, format!("stage {s}'s output is not the composed function's: {got:?}, want {:?}", composed[s])));
             }
         }
-        check(k, &composed, &steps)?;
+        let whole: Vec<Vec<BTreeSet<Vec<i64>>>> = stages.iter().map(|st| st.instance().outs.iter().map(|t| levelled_rows(cx.dir, t, t.head())).collect::<Result<_, _>>()).collect::<Result<_, _>>().map_err(|e| fail("L6", k, e))?;
+        check(k, &composed, &steps, &whole)?;
         // The run's end: the befores let go, and the outputs read as chains folded as due, their readers done.
         for (st, b) in stages.iter_mut().zip(&befores) {
             st.instance_mut().outs.iter_mut().zip(b).for_each(|(t, b)| t.let_go(*b));
@@ -1538,7 +1573,7 @@ fn inputs_where(cx: &mut Cx<'_>, ports: &Ports, ins: &[Trace], heads: &[Option<B
     let mut traces = Vec::with_capacity(ins.len());
     let mut at = Vec::with_capacity(ins.len());
     for (p, t) in ins.iter().enumerate() {
-        let rows: Vec<(Vec<i64>, i32)> = oracle_rows(cx.dir, t, heads[p])?.into_iter().filter(|r| keep(p, r)).map(|r| (r, 1)).collect();
+        let rows: Vec<(Vec<i64>, i32)> = levelled_rows(cx.dir, t, heads[p])?.into_iter().filter(|r| keep(p, r)).map(|r| (r, 1)).collect();
         let mut n = Trace::new(&ports.ins[p].shape)?.with_roll_up(RollUp::Never);
         at.push(if rows.is_empty() { None } else { Some(push_layer(cx.ops, cx.dir, &mut n, &rows)?) });
         traces.push(n);

@@ -232,3 +232,89 @@ fn r7_grid() {
     grid(7, 16);
 }
 
+/// R8's program: a closure (`reach(x, z) :- reach(x, y), edge(y, z)`, in the schema's names).
+const CLOSURE: &str = "q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), e(y, z).\n";
+
+/// A chain over `e` alone: each step's rows added.
+fn e_adds(steps: &[Vec<(i64, i64)>]) -> crate::contract::Chain {
+    steps.iter().map(|rows| {
+        let mut step = vec![Vec::new(); super::INPUTS.len()];
+        step[0] = rows.iter().map(|&(a, b)| (vec![a, b], 1)).collect();
+        step
+    }).collect()
+}
+
+/// R8: a closure over a 40-edge path, from ∅: 40 rounds, past one batch of 32 (the host reads one word after each), its
+/// levels the oracle's cold levels (C13), every row's level a derivation from below; then an edge more.
+#[test]
+fn r8_a_closure_over_a_40_edge_chain() {
+    let prog = parse(CLOSURE).unwrap();
+    let chain = e_adds(&[(0..40).map(|i| (i, i + 1)).collect(), vec![(40, 41)]]);
+    let (mut bench, atoms) = bench();
+    let steps = super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+    assert_eq!(steps.len(), 2);
+    // C11: the same launches whatever the rounds left (a batch's), and one word read back after each batch of 32 rounds:
+    // the first edit's 40 rounds two batches, the second's 2 rounds one.
+    let st = super::staged::<true>(&mut bench, atoms, &prog).unwrap();
+    let wide: crate::contract::Chain = chain.iter().map(|s| s.iter().cloned().chain(std::iter::repeat_n(Vec::new(), super::OUTPUTS.len())).collect()).collect();
+    let (ins, heads) = crate::contract::inputs_of(&mut bench, &super::staged_shapes::<true>(), &wide).unwrap();
+    let mut inst = crate::contract::Instance::new(&st.waves[0], &mut bench.dir).unwrap();
+    let mut reads = Vec::new();
+    for k in 0..chain.len() {
+        let ports: Vec<crate::contract::InPort<'_>> = st.wires[0].iter().map(|w| match *w {
+            crate::contract::Wire::Input(p) => (&ins[p], heads[k][p], heads[k + 1][p]),
+            _ => unreachable!("one stratum"),
+        }).collect();
+        let before = bench.dir.range_reads();
+        inst.step(&st.waves[0], &mut bench.cx(), &ports, &[], None).unwrap();
+        let after = bench.dir.range_reads();
+        reads.push(after.iter().map(|&(op, n)| (op, n - before.iter().find(|b| b.0 == op).map_or(0, |b| b.1))).filter(|r| r.1 > 0).collect::<Vec<_>>());
+    }
+    // An attempt reads its runs' counters once (AD-004's room check); one that stops for room (Δfix's FIX_STOP) runs
+    // again. The first edit's last attempt takes two batches, any before it one; the second edit's, one.
+    let of = |k: usize, op: &str| reads[k].iter().find(|r| r.0 == op).map_or(0, |r| r.1);
+    let attempts = |k: usize| of(k, "a runs block's counters") / of(1, "a runs block's counters");
+    assert_eq!(attempts(1), 1, "{reads:?}");
+    assert_eq!(of(1, "a wave's candidates"), 1, "one batch, one word: {reads:?}");
+    assert_eq!(of(0, "a wave's candidates"), attempts(0) + 1, "a word a batch, an attempt's: {reads:?}");
+}
+
+/// R8: an edge that joins two closed parts: every row from the first part's nodes to the second's comes at once, each
+/// levelled by the derivation that made it (C13: a witness from below).
+#[test]
+fn r8_an_edge_joining_two_closed_parts() {
+    let prog = parse(CLOSURE).unwrap();
+    let chain = e_adds(&[(0..5).map(|i| (i, i + 1)).chain((10..15).map(|i| (i, i + 1))).collect(), vec![(5, 10)], vec![(15, 0)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R8: the closure over random chains that only add, every checker.
+#[test]
+fn r8_a_closure_keeps_every_invariant() {
+    for seed in 0..4 {
+        let prog = parse(CLOSURE).unwrap();
+        let mut rng = Rng::new(seed);
+        let (chain, kinds) = super::draw::adding(&mut rng, 8);
+        let (edits, _) = super::draw::adding(&mut rng, 5);
+        let (mut bench, atoms) = bench();
+        super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
+    }
+}
+
+/// R8: what the rounds cannot run yet is refused by name at lowering: a rule that reads its recursive part twice (R10),
+/// one that negates it (not stratified).
+#[test]
+fn r8_refusals_are_named() {
+    for (text, why) in [("q(x, z) :- q(x, y), q(y, z).\nq(x, y) :- e(x, y).", "twice"), ("q(x, y) :- e(x, y), !q(y, x).", "negates")] {
+        let (mut bench, atoms) = bench();
+        let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
+        assert!(e.contains("refused") && e.contains(why), "{text}: {e}");
+    }
+}
+
+/// R8's grid: a linear recursion, its edits only adding.
+#[test]
+fn r8_grid() {
+    grid(8, 16);
+}

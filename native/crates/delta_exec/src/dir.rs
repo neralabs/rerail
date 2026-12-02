@@ -168,6 +168,8 @@ pub struct Directory {
     moves_by: RefCell<Vec<(&'static str, u64, u64)>>,
     /// The blocks made in a device's memory (`made_in_memory`).
     in_memory: Cell<u64>,
+    /// The host's range reads of blocks so far, by what read them (`range_reads`).
+    range_reads: std::cell::RefCell<Vec<(&'static str, u64)>>,
 }
 
 /// An open batch (AD-001): its device, the launches queued (in order) and every block they pin, and the checks of
@@ -1028,11 +1030,24 @@ impl Directory {
         self.in_memory.get()
     }
 
+    /// The host's range reads of blocks so far (`read_range`), by what read them: the words a run reads back to
+    /// decide (C11).
+    pub fn range_reads(&self) -> Vec<(&'static str, u64)> {
+        self.range_reads.borrow().clone()
+    }
+
     /// Bytes `at..at + len` of block `id`, read on the host: only that range comes from a device that holds the
     /// block's latest version (a result code: the user, 2026-11-30, "It needs to be possible to read back only a part
     /// of a block to the host"). The rest of the block stays where it lies.
     pub fn read_range(&self, op: &'static str, id: BlockId, at: usize, len: usize) -> Result<rerail_blocks::region::RangePin, String> {
         self.flush_for(op, &[id])?;
+        {
+            let mut r = self.range_reads.borrow_mut();
+            match r.iter_mut().find(|e| e.0 == op) {
+                Some(e) => e.1 += 1,
+                None => r.push((op, 1)),
+            }
+        }
         let b = self.block(id).ok_or_else(|| format!("{op}: {id} is held by nothing"))?;
         if b.is_host_stale() {
             let n = rerail_blocks::region::whole(&b).region().sync_host_range(at, len);

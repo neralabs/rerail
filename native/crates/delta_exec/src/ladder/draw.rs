@@ -53,30 +53,41 @@ pub struct Features {
     pub neg: bool,
     /// Bodies that read lower heads (R6): a rule of output `h` may read outputs before it.
     pub strata: bool,
+    /// A linear recursion (R8): a head with a rule that reads it once.
+    pub recursion: bool,
 }
 
 impl Features {
     /// The features of every rung up to `rung`.
     pub fn of(rung: u32) -> Features {
-        Features { atoms: match rung { 0 | 1 => 1, 2 | 3 => 2, _ => 4 }, self_join: rung >= 4, filters: rung >= 3, unions: rung >= 5, neg: rung >= 7, strata: rung >= 6 }
+        // R8's recursion only adds (its edits add rows): no negation, whose rows added take derivations away.
+        Features { atoms: match rung { 0 | 1 => 1, 2 | 3 => 2, _ => 4 }, self_join: rung >= 4, filters: rung >= 3, unions: rung >= 5, neg: rung == 7 || rung >= 9, strata: rung >= 6, recursion: rung >= 8 }
     }
 }
 
-/// A program of one to three rules over the schema, drawn from `f`.
+/// A program of one to three rules over the schema, drawn from `f`; with recursion, one head's base rule and its
+/// recursive rule besides.
 pub fn program(rng: &mut Rng, f: Features) -> Program {
     let n = 1 + rng.below(3);
     let mut rules = Vec::new();
     let mut heads = BTreeSet::new();
+    if f.recursion {
+        let h = rng.below(OUTPUTS.len());
+        heads.insert(h);
+        rules.push(rule(rng, f, h, false));
+        rules.push(rule(rng, f, h, true));
+    }
     for _ in 0..n {
         let free: Vec<usize> = (0..OUTPUTS.len()).filter(|h| f.unions || !heads.contains(h)).collect();
-        let h = free[rng.below(free.len())];
+        let Some(&h) = free.get(rng.below(free.len())) else { break };
         heads.insert(h);
-        rules.push(rule(rng, f, h));
+        rules.push(rule(rng, f, h, false));
     }
     Program { rules }
 }
 
-fn rule(rng: &mut Rng, f: Features, head: usize) -> Rule {
+/// A rule of output `head`; `own`, a recursive one: its first atom its head's relation (read once: a linear recursion).
+fn rule(rng: &mut Rng, f: Features, head: usize, own: bool) -> Rule {
     let mut bound: Vec<String> = Vec::new();
     let mut body = Vec::new();
     let atoms = 1 + rng.below(f.atoms);
@@ -85,11 +96,12 @@ fn rule(rng: &mut Rng, f: Features, head: usize) -> Rule {
     let rels: Vec<(&str, usize)> = INPUTS.iter().copied().chain(OUTPUTS[..if f.strata { head } else { 0 }].iter().copied()).collect();
     for i in 0..atoms {
         let choices: Vec<usize> = (0..rels.len()).filter(|r| f.self_join || !used.contains(r)).collect();
-        let r = choices[rng.below(choices.len())];
+        let r = if own && i == 0 { usize::MAX } else { choices[rng.below(choices.len())] };
         used.insert(r);
+        let (name, arity) = if r == usize::MAX { OUTPUTS[head] } else { rels[r] };
         let mut args = Vec::new();
         let mut here: Vec<String> = Vec::new();
-        for _ in 0..rels[r].1 {
+        for _ in 0..arity {
             let t = if i > 0 && !bound.is_empty() && rng.odds(50) {
                 Term::Var(bound[rng.below(bound.len())].clone())
             } else if !here.is_empty() && rng.odds(10) {
@@ -107,7 +119,7 @@ fn rule(rng: &mut Rng, f: Features, head: usize) -> Rule {
             args.push(t);
         }
         bound.extend(here);
-        body.push(Lit::Atom { rel: rels[r].0.into(), args, neg: false });
+        body.push(Lit::Atom { rel: name.into(), args, neg: false });
     }
     let pick = |rng: &mut Rng, bound: &[String]| -> Term {
         if !bound.is_empty() && rng.odds(80) { Term::Var(bound[rng.below(bound.len())].clone()) } else { Term::Num(rng.value()) }
@@ -155,13 +167,22 @@ pub enum Kind {
 /// A chain of `steps` edits of the schema's inputs, the first from ∅, each step's kind drawn from the rest; each a set
 /// change of the live rows.
 pub fn chain(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
+    chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo])
+}
+
+/// A chain whose edits only add (R8: Δfix's adds), the first from ∅.
+pub fn adding(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
+    chain_of(rng, steps, &[Kind::Add, Kind::Identity])
+}
+
+/// A chain whose steps after the first are of the kinds `draw`.
+pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>) {
     let mut live: Vec<BTreeSet<Vec<i64>>> = vec![BTreeSet::new(); INPUTS.len()];
     let mut chain: Chain = Vec::new();
     let mut kinds = Vec::new();
     let row = |rng: &mut Rng, p: usize| -> Vec<i64> { (0..INPUTS[p].1).map(|_| rng.value()).collect() };
     for s in 0..steps {
-        const DRAW: [Kind; 7] = [Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo];
-        let kind = if s == 0 { Kind::FromEmpty } else { DRAW[rng.below(DRAW.len())] };
+        let kind = if s == 0 { Kind::FromEmpty } else { draw[rng.below(draw.len())] };
         let mut step: Vec<Vec<(Vec<i64>, i32)>> = vec![Vec::new(); INPUTS.len()];
         let add = |rng: &mut Rng, live: &mut Vec<BTreeSet<Vec<i64>>>, step: &mut Vec<Vec<(Vec<i64>, i32)>>, p: usize, n: usize| {
             for _ in 0..n {

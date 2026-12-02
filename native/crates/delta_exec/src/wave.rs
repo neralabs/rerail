@@ -50,6 +50,8 @@ static HEAD_PHASES: [Phase; 6] = [
 ];
 /// `retract`: `scan` (one item: each output's candidates no recheck derived, placed in its runs), `write`.
 static RETRACT_PHASES: [Phase; 2] = [ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[]), ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[])];
+/// `gate`: one item, a round's finisher (Δfix's adds): the component's words moved on, the rounds ended.
+static GATE_PHASES: [Phase; 1] = [ph("gate", Found::Fixed, Across::Ordered, Output::InPlace, &[])];
 
 const ALONG: Independence = Independence::Along("tuples: a tuple's outputs are its own");
 
@@ -59,6 +61,7 @@ pub static JOIN: Signature = Signature::of(&crate::op::interfaces::WAVE_JOIN, Pa
 pub static SEMI: Signature = Signature::of(&crate::op::interfaces::WAVE_SEMI, ParamsLayout::of::<WaveP>(), &FRAME_PHASES, ALONG, frame_facts);
 pub static FILTER: Signature = Signature::of(&crate::op::interfaces::WAVE_FILTER, ParamsLayout::of::<WaveP>(), &FRAME_PHASES, ALONG, frame_facts);
 pub static HEAD: Signature = Signature::of(&crate::op::interfaces::WAVE_HEAD, ParamsLayout::of::<WaveP>(), &HEAD_PHASES, ALONG, head_facts);
+pub static GATE: Signature = Signature::of(&crate::op::interfaces::WAVE_GATE, ParamsLayout::of::<WaveP>(), &GATE_PHASES, Independence::Along("rounds: one item"), gate_facts);
 pub static RETRACT: Signature = Signature::of(&crate::op::interfaces::WAVE_RETRACT, ParamsLayout::of::<WaveP>(), &RETRACT_PHASES, Independence::Along("candidates: a candidate's row is its own"), retract_facts);
 
 /// A frame's facts: its tuples and stride, then each tuple's words (`sorted`: as a set, the order a tuple's matches
@@ -74,10 +77,14 @@ fn frame_rows(bytes: &[u8], tags: bool, sorted: bool) -> Vec<Vec<i64>> {
     out
 }
 
-/// A candidates block's header: its count and refusal, and the run's work so far.
+/// A candidates block's header: its count and refusal, the run's work so far, and its rounds' words (the round, their
+/// end, the map's entries, each output's source).
 fn cands_head(bytes: &[u8]) -> Vec<i64> {
     let [read, probes, written] = twin::work_of(bytes);
-    vec![twin::cands_len(bytes) as i64, i64::from(word::<u32>(bytes, twin::CD_WHY_AT)), read as i64, probes as i64, written as i64]
+    let mut h = vec![twin::cands_len(bytes) as i64, i64::from(word::<u32>(bytes, twin::CD_WHY_AT)), read as i64, probes as i64, written as i64];
+    h.extend([twin::CD_ROUND_AT, twin::CD_DONE_AT, twin::CD_MAPCAP_AT].map(|at| i64::from(word::<u32>(bytes, at))));
+    h.extend((0..2 * OUTS).map(|k| i64::from(word::<u32>(bytes, twin::CD_FIX_AT + 4 * k))));
+    h
 }
 
 /// A candidates block's facts: its header, then its entries as a set (`places`: with their places).
@@ -122,10 +129,15 @@ pub fn frame_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -
 pub fn head_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
         twin::H_IN => frame_rows(bytes, false, false),
-        twin::H_SET => Vec::new(),
+        twin::H_SET | twin::H_MAP => Vec::new(),
         twin::H_CANDS => cands_rows(bytes, false),
         _ => runs_rows(bytes),
     }
+}
+
+/// `gate`'s: the candidates' header (the rounds' words).
+pub fn gate_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
+    vec![cands_head(bytes)]
 }
 
 /// `retract`'s: the candidates with their places, and each output's pairs as a set.
@@ -146,6 +158,7 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
         (&FILTER, "wave_filter twin", twin::FILTER_PHASES, &FRAME_PHASES[..]),
         (&HEAD, "wave_head twin", twin::HEAD_PHASES, &HEAD_PHASES[..]),
         (&RETRACT, "wave_retract twin", twin::RETRACT_PHASES, &RETRACT_PHASES[..]),
+        (&GATE, "wave_gate twin", twin::GATE_PHASES, &GATE_PHASES[..]),
     ] {
         let op = reg.declare(sig)?;
         reg.register_reference(Version::twin(op, name, phases, own))?;
@@ -174,8 +187,8 @@ pub struct Launch {
 }
 
 /// The blocks a wave runs over: the chain block, the docs block (the cross-file wave's: one of none), the language's
-/// table, its two frames and its ends frame, the head's set, the relations bound, the candidates, and the outputs' δ
-/// runs (`OUTS` a group).
+/// table, its two frames and its ends frame, the head's set, the relations bound, the candidates, the outputs' δ
+/// runs (`OUTS` a group), and the recursive component's map.
 pub struct Blocks {
     pub chains: BlockId,
     pub docs: BlockId,
@@ -186,6 +199,7 @@ pub struct Blocks {
     pub rels: BlockId,
     pub cands: BlockId,
     pub runs: Vec<BlockId>,
+    pub map: BlockId,
 }
 
 impl Blocks {
@@ -199,13 +213,31 @@ impl Blocks {
     }
 }
 
+/// How a seed starts its pass: the run's first (`First`, its rounds' too when `Some` the component's group), or a
+/// later pass of the run (a round past the first, the rechecks).
+#[derive(Clone, Copy)]
+enum Pass {
+    First(Option<u32>),
+    Later,
+}
+
 /// A seed of `mode`, then for each position before the longest chain's end each frame operator once (`source` opening
 /// the next frame), the frames swapped after each position; at that end `filter` once more (the last chains' ends into
-/// the ends frame); then `head` once a group of outputs over the ends frame.
-fn positions(on: &Blocks, longest: u32, mode: u32, l: &mut Vec<Launch>) {
-    l.push(Launch { sig: &SEED, slots: vec![on.chains, on.docs, on.frames[0], on.cands, on.ends], params: params_of(0, true, mode, 0) });
+/// the ends frame); then `head` once a group of outputs over the ends frame. The frame operators read the runs of the
+/// component's group `fix` (a round's rows; group 0's when the run has no rounds).
+fn positions(on: &Blocks, longest: u32, mode: u32, pass: Pass, fix: Option<u32>, l: &mut Vec<Launch>) {
+    let (open, group) = match pass {
+        Pass::First(g) => (true, g.map_or(0, |g| g + 1)),
+        Pass::Later => (false, 0),
+    };
+    l.push(Launch { sig: &SEED, slots: vec![on.chains, on.docs, on.frames[0], on.cands, on.ends], params: params_of(0, open, mode, group) });
     let (mut fin, mut fout) = (on.frames[0], on.frames[1]);
-    let frame = |sig, fin, fout, p, open| Launch { sig, slots: vec![on.chains, fin, on.docs, on.lang, fout, on.rels, on.cands, on.ends], params: params_of(p, open, mode, 0) };
+    let g = fix.unwrap_or(0);
+    let frame = |sig, fin, fout, p, open| Launch {
+        sig,
+        slots: [on.chains, fin, on.docs, on.lang, fout, on.rels, on.cands, on.ends].into_iter().chain(on.group(g as usize)).collect(),
+        params: params_of(p, open, mode, g),
+    };
     for p in 0..longest {
         for (k, sig) in [&SOURCE, &JOIN, &SEMI, &FILTER].into_iter().enumerate() {
             l.push(frame(sig, fin, fout, p, k == 0));
@@ -215,42 +247,81 @@ fn positions(on: &Blocks, longest: u32, mode: u32, l: &mut Vec<Launch>) {
     // At the longest chain's end every tuple left is an end.
     l.push(frame(&FILTER, fin, fout, longest, true));
     for g in 0..on.groups() {
-        let slots = [on.chains, on.ends, on.docs, on.lang, on.set].into_iter().chain(on.group(g)).chain([on.rels, on.cands]).collect();
+        let slots = [on.chains, on.ends, on.docs, on.lang, on.set].into_iter().chain(on.group(g)).chain([on.rels, on.cands, on.map]).collect();
         l.push(Launch { sig: &HEAD, slots, params: params_of(longest, false, mode, g as u32) });
     }
+}
+
+/// A round's finisher over the component's group `g` (`gate`).
+fn gate(on: &Blocks, g: u32, l: &mut Vec<Launch>) {
+    let slots = [on.rels, on.cands].into_iter().chain(on.group(g as usize)).collect();
+    l.push(Launch { sig: &GATE, slots, params: params_of(0, false, 0, g) });
 }
 
 /// The single-file wave's launches, in order, for a program whose longest chain has `longest` steps.
 pub fn launches(on: &Blocks, longest: u32) -> Vec<Launch> {
     let mut l = Vec::new();
-    positions(on, longest, twin::MODE_SINGLE, &mut l);
+    positions(on, longest, twin::MODE_SINGLE, Pass::First(None), None, &mut l);
     l
 }
 
-/// The cross-file wave's launches: a cold run's (its cold chains), or a delta's (its terms; then its candidates'
-/// recheck chains, and `retract` once a group of outputs).
-pub fn cross_launches(on: &Blocks, longest: u32, cold: bool) -> Vec<Launch> {
+/// The rounds a batch queues (Δfix's adds, the *Δfix by Levels* page's revision 3: the siblings' 32 rounds a launch):
+/// the host reads one word after each batch, only to queue the next.
+pub const ROUNDS: u32 = 32;
+/// The batches a run may take: its rounds past them are refused.
+pub const BATCHES: u32 = 64;
+
+/// The cross-file wave's launches: a cold run's (its cold chains), or a delta's (its terms, then its candidates'
+/// recheck chains, and `retract` once a group of outputs). With a recursive component (`fix`, its group) they are its
+/// first round, then its gate and the rest of the batch's rounds (each its terms over the round's rows, and its gate).
+pub fn cross_launches(on: &Blocks, longest: u32, cold: bool, fix: Option<u32>) -> Vec<Launch> {
     let mut l = Vec::new();
-    if cold {
-        positions(on, longest, twin::MODE_COLD, &mut l);
-        return l;
+    positions(on, longest, if cold { twin::MODE_COLD } else { twin::MODE_TERMS }, Pass::First(fix), fix, &mut l);
+    if !cold {
+        rechecks(on, longest, fix, &mut l);
     }
-    positions(on, longest, twin::MODE_TERMS, &mut l);
-    positions(on, longest, twin::MODE_RECHECK, &mut l);
+    if let Some(g) = fix {
+        gate(on, g, &mut l);
+        for _ in 1..ROUNDS {
+            round(on, longest, g, &mut l);
+        }
+    }
+    l
+}
+
+/// One round past the first: its terms (each over the component's rows the last round wrote), and its gate.
+fn round(on: &Blocks, longest: u32, g: u32, l: &mut Vec<Launch>) {
+    positions(on, longest, twin::MODE_TERMS, Pass::Later, Some(g), l);
+    gate(on, g, l);
+}
+
+/// A batch of rounds more (the last batch ended with rounds still to run).
+pub fn more_rounds(on: &Blocks, longest: u32, g: u32) -> Vec<Launch> {
+    let mut l = Vec::new();
+    for _ in 0..ROUNDS {
+        round(on, longest, g, &mut l);
+    }
+    l
+}
+
+/// A delta's candidates' recheck chains, and `retract` once a group of outputs: after its first round's terms, which
+/// make its candidates.
+fn rechecks(on: &Blocks, longest: u32, fix: Option<u32>, l: &mut Vec<Launch>) {
+    positions(on, longest, twin::MODE_RECHECK, Pass::Later, fix, l);
     for g in 0..on.groups() {
         let slots = [on.rels, on.cands].into_iter().chain(on.group(g)).collect();
         l.push(Launch { sig: &RETRACT, slots, params: params_of(0, false, twin::MODE_RECHECK, g as u32) });
     }
-    l
 }
 
-/// A wave's scratch blocks, made empty within their reservations: its two frames, its ends frame, the head's set and
-/// the candidates.
+/// A wave's scratch blocks, made empty within their reservations: its two frames, its ends frame, the head's set, the
+/// candidates and the recursive component's map.
 pub struct Scratch {
     pub frames: [BlockId; 2],
     pub ends: BlockId,
     pub set: BlockId,
     pub cands: BlockId,
+    pub map: BlockId,
 }
 
 impl Scratch {
@@ -258,11 +329,12 @@ impl Scratch {
         let [a, b, ends] = [frame_room(); 3].map(|room| dir.make_capped(kind::CONTROL, room, 0, FRAME_RESERVE));
         let set = dir.make_capped(kind::CONTROL, twin::SET_TABLE_AT - BODY_AT + (16 << 10), 0, SET_RESERVE);
         let cands = dir.make_capped(kind::CONTROL, twin::CD_AT - BODY_AT + (16 << 10), 0, CANDS_RESERVE);
-        Self { frames: [a, b], ends, set, cands }
+        let map = dir.make_capped(kind::CONTROL, 64, 0, SET_RESERVE);
+        Self { frames: [a, b], ends, set, cands, map }
     }
 
     fn release(self, dir: &mut Directory) {
-        for b in self.frames.into_iter().chain([self.ends, self.set, self.cands]) {
+        for b in self.frames.into_iter().chain([self.ends, self.set, self.cands, self.map]) {
             dir.release(b);
         }
     }
@@ -336,7 +408,7 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
     let shapes: Vec<ShapeW> = (0..RELATIONS.len()).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
     let rels = rels_block(dir, &[], &shapes, None)?;
     let s = Scratch::new(dir);
-    let on = Blocks { chains: chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels, cands: s.cands, runs: runs.to_vec() };
+    let on = Blocks { chains: chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels, cands: s.cands, runs: runs.to_vec(), map: s.map };
     let ran = launches(&on, chains.answer.longest).into_iter().try_for_each(|l| ops.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE));
     s.release(dir);
     dir.release(rels);
@@ -357,10 +429,32 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     // Each group's outputs: the run's, then a facts block of none's for the slots past them.
     let groups = shapes.len().div_ceil(OUTS).max(1);
     let spare: Vec<BlockId> = (runs.len()..OUTS * groups).map(|_| dir.make(kind::FACTS, 8)).collect();
-    let on = Blocks { chains: chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels: rels_id, cands, runs: runs.iter().copied().chain(spare.iter().copied()).collect() };
-    let ran = cross_launches(&on, chains.answer.longest, cold).into_iter().try_for_each(|l| ops.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE));
-    // The candidates' header: their count and refusal, then the run's work.
-    let head = dir.words::<4>("a wave's candidates", cands, twin::CD_N_AT);
+    let on = Blocks { chains: chains.block, docs, lang, frames: s.frames, ends: s.ends, set: s.set, rels: rels_id, cands, runs: runs.iter().copied().chain(spare.iter().copied()).collect(), map: s.map };
+    let longest = chains.answer.longest;
+    let queue = |dir: &mut Directory, l: Vec<Launch>| l.into_iter().try_for_each(|l| ops.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE));
+    // The candidates' header, the host's one read after a batch of launches: their count and refusal, the run's work,
+    // and its rounds' end. A recursive component's rounds (Δfix's adds) run in batches, the next queued only while
+    // rounds are left.
+    let mut head = Err(String::new());
+    let ran = (|| {
+        let fix = fix_group(shapes)?;
+        queue(dir, cross_launches(&on, longest, cold, fix))?;
+        let mut batches = 1;
+        loop {
+            head = dir.words::<5>("a wave's candidates", cands, twin::CD_N_AT);
+            let done = head.as_ref().map_or(true, |w| (w[4] >> 32) as u32 != 0);
+            let Some(g) = fix.filter(|_| !done) else { return Ok(()) };
+            if batches == BATCHES {
+                return Err(format!("Δfix's rounds ran past {} (a batch's {ROUNDS} rounds, {BATCHES} batches)", ROUNDS * BATCHES));
+            }
+            queue(dir, more_rounds(&on, longest, g))?;
+            batches += 1;
+        }
+    })();
+    if ran.is_err() {
+        // A launch that refused: the header says why.
+        head = dir.words::<5>("a wave's candidates", cands, twin::CD_N_AT);
+    }
     s.release(dir);
     for b in [rels_id, docs].into_iter().chain(spare) {
         dir.release(b);
@@ -368,8 +462,19 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     match (ran, head) {
         (Err(_), Ok([w, ..])) if w >> 32 != 0 => Err(format!("the cross-file wave refused: {}", twin::WHY[(w >> 32) as usize])),
         (Err(e), _) => Err(e),
-        (Ok(()), Ok([_, read, probes, written])) => Ok(crate::contract::Work { rows_read: read, probes, rows_written: written, excess: Vec::new() }),
+        (Ok(()), Ok([_, read, probes, written, _])) => Ok(crate::contract::Work { rows_read: read, probes, rows_written: written, excess: Vec::new() }),
         (Ok(()), Err(e)) => Err(e),
+    }
+}
+
+/// The group of a run's recursive component: the group of its outputs whose shapes keep a level column (0364), all in
+/// one (a round's frame operators read one group's runs); `None` when it has none.
+fn fix_group(shapes: &[ShapeW]) -> Result<Option<u32>, String> {
+    let groups: std::collections::BTreeSet<usize> = shapes.iter().enumerate().filter(|(_, s)| s.level_col().is_some()).map(|(k, _)| k / OUTS).collect();
+    match groups.len() {
+        0 => Ok(None),
+        1 => Ok(groups.first().map(|&g| g as u32)),
+        _ => Err(format!("a recursive component's outputs in {} groups of {OUTS}: its rounds read one group's runs", groups.len())),
     }
 }
 

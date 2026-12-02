@@ -26,6 +26,18 @@ pub fn cols(n: usize) -> Shape {
     Shape::run(vec![ColType::I64; n], (0..n as u16).collect(), None)
 }
 
+/// A recursive relation's shape (0364): `cols(n)`, then its level, 32 bits, its last column.
+pub fn levelled(n: usize) -> Shape {
+    let mut s = Shape::run([vec![ColType::I64; n], vec![ColType::I32]].concat(), (0..=n as u16).collect(), None);
+    s.levels = true;
+    s
+}
+
+/// Output `n`'s shape: levelled (`LV`, a program with recursion: every head's) or not.
+fn out_shape<const LV: bool>(n: usize) -> Shape {
+    if LV { levelled(n) } else { cols(n) }
+}
+
 /// The ladder's ports: `INPUTS` in; `OUTPUTS`, then their counts, out (eight: one group of the wave's outputs).
 pub struct Schema;
 
@@ -94,25 +106,30 @@ pub fn op(bench: &mut Bench, atoms: Atoms, prog: &spec::Program) -> Result<Cross
     Ok(Cross { chains, ins, outs, docs: None, counts, stratum: None, ports: core::marker::PhantomData })
 }
 
-/// A stratum's ports: `INPUTS`, then `OUTPUTS` (the lower strata's heads), in; `Schema`'s outputs out.
-pub struct Layered;
+/// A stratum's ports: `INPUTS`, then `OUTPUTS` (the lower strata's heads), in; `Schema`'s outputs out. With `LV` (a
+/// program with recursion), every head is levelled (0364): a recursive one's level is its rows' own, any other's 1.
+pub struct Layered<const LV: bool = false>;
 
-impl PortSet for Layered {
+impl<const LV: bool> PortSet for Layered<LV> {
     const INS: usize = INPUTS.len() + OUTPUTS.len();
     const GLOBALS: usize = 0;
     const OUTS: usize = Schema::OUTS;
 
     fn ports() -> Ports {
         let mut ins: Vec<Port> = INPUTS.iter().map(|&(name, n)| Port { name, shape: cols(n) }).collect();
-        ins.extend(OUTPUTS.iter().map(|&(name, n)| Port { name, shape: cols(n) }));
-        Ports { ins, globals: Vec::new(), outs: Schema::ports().outs }
+        ins.extend(OUTPUTS.iter().map(|&(name, n)| Port { name, shape: out_shape::<LV>(n) }));
+        let mut outs = Schema::ports().outs;
+        for (o, &(_, n)) in outs.iter_mut().zip(&OUTPUTS) {
+            o.shape = out_shape::<LV>(n);
+        }
+        Ports { ins, globals: Vec::new(), outs }
     }
 }
 
 /// A program staged by strata (Δphase): each stratum's wave over the one lowering, in `k_order`, its ports wired to
 /// the pipeline's inputs and the lower strata's outputs.
-pub struct Strata {
-    pub waves: Vec<Cross<Layered>>,
+pub struct Strata<const LV: bool = false> {
+    pub waves: Vec<Cross<Layered<LV>>>,
     /// Each stage's wires (`contract::Wire`): the pipeline's inputs are `INPUTS`, then an empty trace of each port's
     /// shape (`Layered`'s inputs, in order), read for a port the stage does not read.
     pub wires: Vec<Vec<crate::contract::Wire>>,
@@ -121,22 +138,33 @@ pub struct Strata {
 }
 
 /// The pipeline's input shapes: `INPUTS`, then an empty input of each of `Layered`'s input shapes.
-pub fn staged_shapes() -> Vec<Shape> {
-    input_shapes().into_iter().chain(Layered::ports().ins.into_iter().map(|p| p.shape)).collect()
+pub fn staged_shapes<const LV: bool>() -> Vec<Shape> {
+    input_shapes().into_iter().chain(Layered::<LV>::ports().ins.into_iter().map(|p| p.shape)).collect()
 }
 
-/// `prog` staged by strata on `bench`: a head's stratum one past the highest of the heads its rules read (0: inputs
-/// alone), each stratum a document of its rules with that stratum in `k_order`, lowered once, a wave each.
-pub fn staged(bench: &mut Bench, atoms: Atoms, prog: &spec::Program) -> Result<Strata, String> {
+/// `prog` staged by strata on `bench`: a head's stratum one past the highest of the heads its rules read outside its
+/// own recursive part (0: inputs alone), a part's heads one stratum (Δfix's rounds run it), each stratum a document of
+/// its rules with that stratum in `k_order`, lowered once, a wave each. A recursive rule that reads its part twice is
+/// refused (the rounds' in-run indexes, R10), and so is a part that negates itself (not stratified).
+pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Program) -> Result<Strata<LV>, String> {
     let heads: Vec<&str> = OUTPUTS.iter().map(|o| o.0).collect();
     let mut level: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for part in prog.strata() {
-        let h = part.iter().next().expect("a part").clone();
-        if part.len() > 1 || prog.recursive(&h) {
-            return Err(format!("{h}: recursive, Δfix's (R8)"));
+        let rules = || prog.rules.iter().filter(|r| part.contains(&r.head));
+        for r in rules() {
+            let text = || spec::Program { rules: vec![r.clone()] }.to_string().trim_end().to_string();
+            let own = r.body.iter().filter(|l| matches!(l, spec::Lit::Atom { rel, .. } if part.contains(rel))).count();
+            if own > 1 {
+                return Err(format!("refused: rule {} reads its recursive part twice (the rounds' in-run indexes, R10)", text()));
+            }
+            if r.body.iter().any(|l| matches!(l, spec::Lit::Atom { rel, neg: true, .. } if part.contains(rel))) {
+                return Err(format!("refused: rule {} negates its own recursive part (not stratified)", text()));
+            }
         }
-        let reads = prog.rules.iter().filter(|r| r.head == h).flat_map(|r| &r.body).filter_map(|l| if let spec::Lit::Atom { rel, .. } = l { level.get(rel).map(|l| l + 1) } else { None }).max().unwrap_or(0);
-        level.insert(h, reads);
+        let reads = rules().flat_map(|r| &r.body).filter_map(|l| if let spec::Lit::Atom { rel, .. } = l { level.get(rel).map(|l| l + 1) } else { None }).max().unwrap_or(0);
+        for h in part.iter() {
+            level.insert(h.clone(), reads);
+        }
     }
     let n = level.values().max().map_or(0, |m| m + 1);
     let docs: Vec<(String, Option<i64>)> = (0..n)
@@ -167,7 +195,7 @@ pub fn staged(bench: &mut Bench, atoms: Atoms, prog: &spec::Program) -> Result<S
             w.push(from.map_or(Wire::Input(INPUTS.len() + p), |t| Wire::Stage(t, j)));
         }
         let mine = |j: usize| producer[j] == Some(k);
-        let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| if mine(j) { sym(name).unwrap_or(UNNAMED) } else { unnamed(Layered::INS + j) }).collect();
+        let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| if mine(j) { sym(name).unwrap_or(UNNAMED) } else { unnamed(Layered::<LV>::INS + j) }).collect();
         outs.extend([UNNAMED; 4]);
         let counts = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| (mine(j) && prog.counted(name)).then_some(OUTPUTS.len() + j)).collect();
         waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });

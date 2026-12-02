@@ -888,6 +888,13 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             };
             set_word::<u32>(ch, at + 8, u32::from(projects));
         }
+        // A projecting rule's head that is recursive is levelled, never counted (0364): marked in its item.
+        for i in 0..rules {
+            let at = CH_ITEMS_AT + ITEM_BYTES * i;
+            if word::<u32>(ch, at + 8) & ITEM_PROJECTS != 0 && recursive(ch, rules, dir, i) {
+                set_word::<u32>(ch, at + 8, word::<u32>(ch, at + 8) | ITEM_RECURSIVE);
+            }
+        }
         // Each list's room, back to back in the single-file list's: its chains counted first.
         let mut counts = [0u32; 4];
         for i in 0..rules {
@@ -998,9 +1005,66 @@ fn projects(ch: &[u8], o: usize) -> bool {
 /// Whether rule item `i`'s head relation is counted: a rule not refused, of the same head, projects (`finish` marks
 /// each in its item's third word).
 fn counted(ch: &[u8], rules: usize, dir: usize, i: usize) -> bool {
-    let head = |j: usize| word::<u32>(ch, word::<u32>(ch, dir + 4 * word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j) as usize) as usize + 8);
-    let live = |j: usize| word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 12) == 0 && word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 4) > 0;
-    live(i) && (0..rules).any(|j| live(j) && word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8) != 0 && head(j) == head(i))
+    let flags = |j: usize| word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8);
+    let same = |j: usize| live(ch, j) && item_head(ch, dir, j) == item_head(ch, dir, i);
+    live(ch, i) && (0..rules).any(|j| same(j) && flags(j) & ITEM_PROJECTS != 0) && !(0..rules).any(|j| same(j) && flags(j) & ITEM_RECURSIVE != 0)
+}
+
+/// An item's flags word (its third): its rule projects a body variable away; its head is recursive (`recursive`); a
+/// mark of `recursive`'s walk.
+pub const ITEM_PROJECTS: u32 = 1;
+pub const ITEM_RECURSIVE: u32 = 2;
+const ITEM_MARK: u32 = 4;
+
+/// Rule item `j`'s head relation.
+fn item_head(ch: &[u8], dir: usize, j: usize) -> u32 {
+    word::<u32>(ch, word::<u32>(ch, dir + 4 * word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j) as usize) as usize + 8)
+}
+
+/// Whether rule item `j` is lowered (not refused) into chains.
+fn live(ch: &[u8], j: usize) -> bool {
+    word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 12) == 0 && word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 4) > 0
+}
+
+/// Whether rule item `j`'s body reads relation `rel` (a trace step of its first chain).
+fn item_reads(ch: &[u8], dir: usize, j: usize, rel: u32) -> bool {
+    let o = word::<u32>(ch, dir + 4 * word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j) as usize) as usize;
+    let mut s = o + 4 * CHAIN_WORDS;
+    for _ in 0..word::<u32>(ch, o + 24) {
+        if word::<u32>(ch, s + 4) == rel && word::<u32>(ch, s + 12) & 0xFF == WHERE_TRACE {
+            return true;
+        }
+        s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
+    }
+    false
+}
+
+/// Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it. The items
+/// whose heads are reached are marked (`ITEM_MARK`), a pass over the rules at a time until none is new: the
+/// program's size, no data's.
+fn recursive(ch: &mut [u8], rules: usize, dir: usize, i: usize) -> bool {
+    let h = item_head(ch, dir, i);
+    let flag = |ch: &[u8], j: usize| word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8);
+    for j in 0..rules {
+        set_word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8, flag(ch, j) & !ITEM_MARK);
+    }
+    loop {
+        let mut new = false;
+        for j in 0..rules {
+            if !live(ch, j) || flag(ch, j) & ITEM_MARK != 0 {
+                continue;
+            }
+            let hj = item_head(ch, dir, j);
+            if (0..rules).any(|k| live(ch, k) && (item_head(ch, dir, k) == h || flag(ch, k) & ITEM_MARK != 0) && item_reads(ch, dir, k, hj)) {
+                set_word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * j + 8, flag(ch, j) | ITEM_MARK);
+                new = true;
+            }
+        }
+        if !new {
+            break;
+        }
+    }
+    (0..rules).any(|j| flag(ch, j) & ITEM_MARK != 0 && item_head(ch, dir, j) == h)
 }
 
 /// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.

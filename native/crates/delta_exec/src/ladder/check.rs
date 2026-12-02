@@ -208,10 +208,13 @@ pub fn k_of(prog: &Program, chain: &Chain, works: &[StepWork]) -> Result<f64, St
 /// case.
 pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Result<(bool, f64, usize), String> {
     let mut rng = Rng::new(seed ^ (u64::from(rung) << 32));
-    let prog = super::draw::program(&mut rng, super::draw::Features::of(rung));
+    let f = super::draw::Features::of(rung);
+    let prog = super::draw::program(&mut rng, f);
     let steps = 4 + rng.below(4);
-    let (chain, kinds) = super::draw::chain(&mut rng, steps);
-    let (edits, _) = super::draw::chain(&mut rng, 5);
+    // A recursion without negation is drawn edits that only add (R8: Δfix's adds; its removal is R9's).
+    let draw = if f.recursion && !f.neg { super::draw::adding } else { super::draw::chain };
+    let (chain, kinds) = draw(&mut rng, steps);
+    let (edits, _) = draw(&mut rng, 5);
     let drop_at = 1 + rng.below(steps);
     let fail = |b: Broken| format!("R{rung} seed {seed}: {} broken: {}\nprogram:\n{prog}kinds: {kinds:?}\nchain: {chain:?}", b.id, b.what);
     // A program whose bodies read its own heads runs as strata (R6), staged; one that reads inputs alone, as one wave.
@@ -231,20 +234,54 @@ pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Resul
 
 /// `chain` over the staged pipeline's inputs: the schema's, then the empty inputs (`super::staged_shapes`).
 fn staged_chain(chain: &Chain) -> Chain {
-    let empties = super::staged_shapes().len() - INPUTS.len();
+    let empties = super::staged_shapes::<false>().len() - INPUTS.len();
     chain.iter().map(|step| step.iter().cloned().chain(std::iter::repeat_n(Vec::new(), empties)).collect()).collect()
 }
 
 /// Each edit of a staged run: each stage's work, its wave's launches (`own_phases`), and its phases.
 pub type StagedWork = Vec<Vec<(crate::contract::Work, u64, Vec<(String, u64, u64)>)>>;
 
+/// Whether `prog` has a recursive head: it runs over levelled outputs (`super::Layered<true>`), Δfix's rounds.
+pub fn has_recursion(prog: &Program) -> bool {
+    prog.heads().iter().any(|h| prog.recursive(h))
+}
+
 /// `prog` staged by strata (Δphase) over `chain` on `bench`: L6 (each stratum's output the composed function's at
-/// every state, and a stratum whose every input is the identity cut off: no work, no launch), and C1 (the composed
-/// outputs the oracle's). With each step's stages, by the chain's steps.
+/// every state, and a stratum whose every input is the identity cut off: no work, no launch), C1 (the composed
+/// outputs the oracle's) and, for a program with recursion, C13. With each step's stages, by the chain's steps.
 pub fn strata_run(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain) -> Result<StagedWork, Broken> {
-    let st = super::staged(bench, atoms, prog).map_err(|e| broken("lowering", e))?;
+    if has_recursion(prog) { strata_run_as::<true>(bench, atoms, prog, chain) } else { strata_run_as::<false>(bench, atoms, prog, chain) }
+}
+
+/// C13 at state `k` (0364): each recursive row's level, as the threaded pipeline holds it, has a witness from below
+/// (a derivation whose rows of its own part are all of lower levels); after the first edit (from ∅) each is the
+/// oracle's cold level.
+fn levels_hold(prog: &Program, k: usize, live: &[Rows], whole: &[Vec<Rows>], producer: &[Option<usize>]) -> Result<(), Broken> {
+    let db = INPUTS.iter().zip(live).map(|(&(n, _), rows)| (n.to_string(), rows.clone())).collect();
+    let e = prog.eval(&db).map_err(|e| broken("oracle", e))?;
+    let mut levels: std::collections::BTreeMap<String, std::collections::BTreeMap<Vec<i64>, u32>> = Default::default();
+    for (j, &(name, n)) in OUTPUTS.iter().enumerate() {
+        if let (Some(t), true) = (producer[j], prog.recursive(name)) {
+            levels.insert(name.into(), whole[t][j].iter().map(|r| (r[..n].to_vec(), r[n] as u32)).collect());
+        }
+    }
+    for (name, rows) in &levels {
+        if k == 1 && e.levels.get(name).is_some_and(|cold| cold != rows) {
+            return Err(broken("C13", format!("{name}'s levels after the first edit (from ∅): {rows:?}, want the cold levels {:?}", e.levels[name])));
+        }
+        for (row, &l) in rows {
+            if l == 0 || prog.witness(name, row, l, &e.rows, &levels).is_none() {
+                return Err(broken("C13", format!("state {k}: {name}{row:?} at level {l} has no derivation from rows below it ({rows:?})")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn strata_run_as<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain) -> Result<StagedWork, Broken> {
+    let st = super::staged::<LV>(bench, atoms, prog).map_err(|e| broken("lowering", e))?;
     let wide = staged_chain(chain);
-    let (ins, heads) = inputs_of(bench, &super::staged_shapes(), &wide).map_err(|e| broken("setup", e))?;
+    let (ins, heads) = inputs_of(bench, &super::staged_shapes::<LV>(), &wide).map_err(|e| broken("setup", e))?;
     let mut stages: Vec<Box<dyn crate::contract::Stage + '_>> = Vec::new();
     for w in &st.waves {
         stages.push(Box::new(crate::contract::Staged::new(w, &mut bench.dir).map_err(|e| broken("setup", e))?));
@@ -253,7 +290,7 @@ pub fn strata_run(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain
     let n = st.waves.len();
     let mut steps: StagedWork = Vec::new();
     bench.dir.validate(true);
-    let mut check = |k: usize, composed: &[Vec<Rows>], at: &[crate::contract::StageStep]| -> Result<(), crate::contract::Broken> {
+    let mut check = |k: usize, composed: &[Vec<Rows>], at: &[crate::contract::StageStep], whole: &[Vec<Rows>]| -> Result<(), crate::contract::Broken> {
         let law = |b: Broken| crate::contract::Broken { law: b.id, step: k, what: b.what };
         let mut got: Vec<Rows> = vec![Rows::new(); 2 * OUTPUTS.len()];
         for (j, p) in st.producer.iter().enumerate() {
@@ -265,6 +302,9 @@ pub fn strata_run(bench: &mut Bench, atoms: Atoms, prog: &Program, chain: &Chain
         let want = expected(prog, &live[k]).map_err(|e| law(broken("oracle", e)))?;
         if got != want {
             return Err(law(broken("C1", format!("state {k}: the composed strata's rows\n  {}\nwant the oracle's\n  {}", show(&got), show(&want)))));
+        }
+        if LV {
+            levels_hold(prog, k, &live[k], whole, &st.producer).map_err(law)?;
         }
         // The steps by the chain's: state 0 is ∅, before its first.
         if k == 0 {
