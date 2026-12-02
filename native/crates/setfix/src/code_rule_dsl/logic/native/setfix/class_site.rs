@@ -1899,9 +1899,17 @@ fn witness_at(j: &JoinRule, i: usize, bound: &[usize]) -> bool {
 }
 
 /// A witness's reader of an atom's rows (`Kind::Witness`): setfix's probe of `src` by `keys`, checked against them
-/// and the atom's `tests` (`Viewed`); a row's columns read by the relation's.
-fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)]) -> Viewed<'a> {
-    let (cols, mut prog) = prog_of(keys, &[], tests);
+/// and the atom's `tests` (`Viewed`); a row's columns read by the relation's, columns `reads` (its probes' keys) read
+/// with them.
+fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)], reads: &[usize]) -> Viewed<'a> {
+    let (mut cols, mut prog) = prog_of(keys, &[], tests);
+    // The columns its probes are keyed by (`WKey::Col`), read with its keys': a form that reads only the columns it
+    // is given (`Form::Read`'s batch) left them 0, and `rel_base`'s `!child(c, _, 1)` asked of node 0 for every `c`.
+    for &c in reads {
+        if !cols.contains(&c) {
+            cols.push(c);
+        }
+    }
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
     let tests = std::mem::take(&mut prog.tests);
     Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0) }
@@ -2145,6 +2153,25 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
             ts.last = Some(*out);
             parts.push((Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found, none: false })));
             Some(Ok(parts))
+        }
+        // A node's text compared with a bound slot's symbol: read into a slot of the class's own, then compared
+        // (`TextIs`), as a made text compared is.
+        Step::Func { name, args, out, bind: false, texts, .. } if name.as_str() == "rr_node_text_any" && texts.is_some() => {
+            let [Key::Slot(from)] = args[..] else { return Some(Err("a node's text of a constant")) };
+            if !bound.contains(&from) || ts.texty(from) {
+                return Some(Err("a node's text of an unbound slot or a text"));
+            }
+            if ts.texty(*out) {
+                return Some(Err("a node's text compared with a text no symbol is"));
+            }
+            let to = ts.extra;
+            ts.extra += 1;
+            ts.made.push(to);
+            ts.last = None;
+            Some(Ok(vec![
+                (Kind::NodeText, 0, Some(TextPart::Node { from, to, found: false, none: false })),
+                (Kind::TextIs, 1, Some(TextPart::Is { range: to, y: Key::Slot(*out), keep: true })),
+            ]))
         }
         Step::Func { name, kinds, args, out, bind, .. } if made_fn(name).is_some() => {
             use crate::code_rule_dsl::logic::strings::functions::Kind as Of;
@@ -2841,6 +2868,9 @@ pub(super) struct Made {
     pub repeats: u64,
     /// Whether a sum passed 64 bits (`AggSetup::over`): its binding's rows not made, the walk's to make.
     pub over: bool,
+    /// Whether it ran every row for a walk that offers with no cut (`Plan::kinds`): a head row made more times than
+    /// the walk's first witness makes it, its steps past the tail counting more.
+    pub uncut: bool,
 }
 
 /// The rule's class run over the walk's arguments, as the walk runs (`run_join_in_each_unframed`): its head rows
@@ -3074,6 +3104,7 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
 
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
     let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
+    let uncut = !collecting && if paired.is_some() { plan.pcut.is_none() } else { plan.cut.is_none() };
     let repeated0 = REPEATED.with(Cell::get);
     // Whether a repeat of a binding makes nothing new (`Ordered::repeat`): the head a set, nothing collected, no step
     // that folds or counts the rows it reads (an aggregate's, a string join's), not from a level's pairs.
@@ -3323,7 +3354,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     .iter()
                     .map(|st| {
                         let Step::Atom { src: ps, neg, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
-                        let wk = pk
+                        let wk: Vec<WKey> = pk
                             .iter()
                             .map(|&(_, k)| match k {
                                 Key::Slot(x) if !before.contains(&x) => WKey::Col(binds.iter().find(|&&(_, b)| b == x).expect("a probe's key the first atom's column (`witness_at`)").0 as u32),
@@ -3333,10 +3364,15 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                                 },
                             })
                             .collect();
-                        (witness_reader(j, store, ps, pk, pt), wk, *neg)
+                        (witness_reader(j, store, ps, pk, pt, &[]), wk, *neg)
                     })
-                    .collect();
-                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
+                    .collect::<Vec<_>>();
+                // The first atom's columns its probes are keyed by, read with its match.
+                let reads: Vec<usize> = probes.iter().flat_map(|(_, wk, _)| wk.iter().filter_map(|k| match *k {
+                    WKey::Col(c) => Some(c as usize),
+                    _ => None,
+                })).collect();
+                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests, &reads), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
                 continue;
             }
             Kind::Agg => {
@@ -3763,7 +3799,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())) }),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())), uncut }),
     }
 }
 
@@ -4099,9 +4135,10 @@ impl Check {
     pub(super) fn compare(self, j: &JoinRule, n: u64, counts: &[[u64; 2]], work: u64) {
         let class = self.class.expect("a checked walk's class run");
         let w = j.out.len().max(1);
-        // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times: its distinct rows the
-        // walk's, its counts past them fewer.
-        let repeats = class.repeats > 0;
+        // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times, and one that ran
+        // every row of an offering walk with no cut (`Made::uncut`) more: its distinct rows the walk's, its counts
+        // otherwise.
+        let repeats = class.repeats > 0 || class.uncut;
         let sorted = |v: &[i64]| {
             let mut rows: Vec<&[i64]> = v.chunks(w).collect();
             rows.sort_unstable();
@@ -4111,7 +4148,14 @@ impl Check {
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
-        assert!(repeats || class.n == n, "a class made other rows than the walk ({shape}): {} against {n}\n{}", class.n, super::rule_detail(j));
+        assert!(
+            repeats || class.n == n,
+            "a class made other rows than the walk ({shape}): {} against {n}; its steps' counts {:?} against {counts:?}, {}\n{}",
+            class.n,
+            class.counts,
+            if self.each.is_some() { "for each value" } else { "once" },
+            super::rule_detail(j)
+        );
         let rows = class.aside.as_deref().unwrap_or(&[]);
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
