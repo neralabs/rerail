@@ -204,3 +204,40 @@ fn a_scan_for_each_binding_reads_each_bindings_rows() {
     let read = super::class_site::scan_reads_each_binding(v, &[vec![3], vec![7], vec![2, 9]]);
     assert_eq!(read, vec![vec![30], vec![70], vec![20, 90]], "each binding's rows");
 }
+
+/// A class's probe of a source made on lookup (a tree axis) by a key at a time grows no index in a block, however
+/// many keys it asks: the index is of every row, which the axis makes by solving its whole batch, and its length is
+/// not asked (13.7 s of the class-reads workload's 100 s of joins were axes solved for a class).
+#[test]
+fn a_probe_of_a_source_made_on_lookup_grows_no_index() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Axis;
+    impl Source for Axis {
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into(), "a".into()]
+        }
+        fn len(&self) -> usize {
+            panic!("a probe asked a source made on lookup its length")
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, _row: usize, _column: usize) -> i64 {
+            0
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+        fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+            panic!("a probe asked a source made on lookup for its block")
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
+    assert!(!super::class_site::grows_a_block(&rel, 64), "no index grown");
+}

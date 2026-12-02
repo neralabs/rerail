@@ -135,6 +135,15 @@ pub(super) fn reads_through_source(v: &View) -> bool {
     matches!(Data::of_view(v), Data::View(_))
 }
 
+/// Whether a probe of input `rel` by column 0, a source's per key (`Form::Source`), grows an index in a block after
+/// `chunks` chunks of keys (a test's).
+#[cfg(test)]
+pub(super) fn grows_a_block(rel: &InRel, chunks: usize) -> bool {
+    let ix = rel.index(&[0]);
+    let g = Grows::new(rel, &ix);
+    (0..chunks).any(|_| g.block(CHUNK).is_some())
+}
+
 /// A first step's scan of view `v` (column 0) read for each of `bindings`' rows (`First::ids`, its source's rows) in
 /// turn, as a walk for each value runs it: each binding's values (a test's).
 #[cfg(test)]
@@ -537,6 +546,12 @@ impl<'a> Grows<'a> {
     fn block(&self, n: usize) -> Option<&'a (crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         if let Some(b) = self.ix.grouped.get() {
             return b.as_ref();
+        }
+        // Only a whole view of a source with its rows made has one (`view_block`): a view filtered by constants is not
+        // asked its length (its rows found to answer it), nor a source made on lookup (an axis, solved whole to
+        // answer it: 13.7 s of the class-reads workload's 100 s of joins, the walk's 0.4 s).
+        if !self.rel.view.as_ref().is_some_and(|v| v.whole() && v.eqs.is_empty() && !v.src.made_on_lookup()) {
+            return None;
         }
         let asked = self.asked.get() + n as u64;
         self.asked.set(asked);
@@ -1984,7 +1999,7 @@ pub(super) fn fits(plan: &Plan, collect: bool, paired: bool, once: bool) -> bool
 }
 
 /// The rows source `src` reads, a delta's or all, with their dead rows.
-fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (Data<'a>, usize, u32, u32, Dead<'a>, Option<u32>, Option<&'a Rel>) {
+fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, whole: bool) -> (Data<'a>, usize, u32, u32, Dead<'a>, Option<u32>, Option<&'a Rel>) {
     match src {
         Src::Delta(r) => {
             let rel = &store.rels[*r];
@@ -1997,7 +2012,9 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src) -> (Data<'a>, us
         Src::In(rel, _) => {
             let rel = j.bound(rel);
             match &rel.view {
-                Some(v) => (Data::of_view(v), rel.k, 0, rel.len() as u32, Dead::None, None, None),
+                // A view's length where its every row is read alone (`whole`): a source made on lookup solves its
+                // axis to answer it, a view filtered by constants finds its rows. A probe reads its rows by key.
+                Some(v) => (Data::of_view(v), rel.k, 0, if whole { rel.len() as u32 } else { 0 }, Dead::None, None, None),
                 None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
             }
         }
@@ -2019,7 +2036,7 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
 /// else): a view's membership test (`Form::Tested`) where the walk's probe takes it.
 #[allow(clippy::too_many_arguments)]
 fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool) -> Ordered<'a> {
-    let (data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src);
+    let (data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src, kcols.is_empty() && range.is_none());
     let some_dead = dead.any();
     let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
     let form = match (src, comp) {
@@ -2545,10 +2562,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let bound = |s: usize| ys.iter().position(|&y| y == s).map(|k| BIND + k);
                 fuse_into(&mut cols, &mut prog, f, &|c| c, &val, Some(&bound));
             }
-            let (data, _, lo, hi, dead, _, _) = rows_of(j, store, src);
+            // Its rows each binding's where it has a key or a range (`First`, `RangedFirst`): its length not asked.
+            let ranged = j.ranges.first().copied().flatten().filter(|_| keys.is_empty());
+            let (data, _, lo, hi, dead, _, _) = rows_of(j, store, src, keys.is_empty() && ranged.is_none());
             // A run going on from a cut reads the rows it left (decision 0206), in their order where it has one.
             let only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && o.1.of == RowsOf::of(j, src)).map(|o| &o.1);
-            let ranged = j.ranges.first().copied().flatten().filter(|_| keys.is_empty());
             let ids = if let Some(ranged) = ranged {
                 // Its rows those the walk's first step reads under the range, a binding's at a time.
                 ranged_first = Some(RangedFirst { j, store, src, ranged, preset, only });
