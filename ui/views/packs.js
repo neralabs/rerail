@@ -144,12 +144,12 @@ const groupHead = (title, n, line, action = null) => h("div.ghead.grp", null, h(
 /**
  * "Add all 5", on the suggested packs: those installed and not added yet, in one click. From two packs: one has its
  * own Add pack. Once some are added it reads "Add the other 3". A pack only published on npm is installed first, so
- * it is not counted.
+ * it is not counted, and it does not make the label "the other" while none is added.
  */
 function addSuggested(suggested) {
   const toAdd = suggested.filter(pack => !pack.published && !isAttached(pack));
   if (toAdd.length < 2) return null;
-  const label = toAdd.length === suggested.length ? `Add all ${fmt(toAdd.length)}` : `Add the other ${fmt(toAdd.length)}`;
+  const label = suggested.some(isAttached) ? `Add the other ${fmt(toAdd.length)}` : `Add all ${fmt(toAdd.length)}`;
   return h("button.btn.sm.solid", { "data-act": "addsuggested", "data-i": toAdd.map(pack => pack.id).join(","), title: `Add ${andList(toAdd.map(pack => pack.name))}` }, icon("plus"), label);
 }
 
