@@ -370,7 +370,7 @@ impl El for Seen {
 }
 
 /// Each running lane's atomic is its element's atomic operation at its address, in lane order, and a lane that does
-/// not run makes none: of every operation, at every shape of address, with every lane running, some, and none. At
+/// not run makes none on the program's memory: of every operation, at every shape of address, with every lane running, some, and none. At
 /// one address, an operation the lanes combine (an add, subtract, `and`, `or`, least or largest) is one operation.
 #[test]
 fn each_running_lanes_atomic_is_its_elements_atomic_at_its_address() {
@@ -380,11 +380,13 @@ fn each_running_lanes_atomic_is_its_elements_atomic_at_its_address() {
     let some = [true, false, true, true, false, true, false, true];
     for op in ALL {
         for run in [[true; N], some, [false; N]] {
-            // The operations made, the mask unknown to the compiler (as a kernel's).
+            // The operations made on the program's memory (`cells`: a lane that does not run may make its own on an
+            // element of its call's own), the mask unknown to the compiler (as a kernel's).
             let made = |f: &dyn Fn(C<L, N>)| {
                 OPS.with(|o| o.borrow_mut().clear());
                 f(C(black_box(run)));
-                OPS.with(|o| o.borrow().clone())
+                let program = base..base + 4 * cells.len();
+                OPS.with(|o| o.borrow().iter().copied().filter(|(at, _)| program.contains(at)).collect::<Vec<_>>())
             };
             for ix in [core::array::from_fn(|j| j as u32), [3, 0, 3, 9, 1, 2, 15, 4]] {
                 each_address!(base, ix, |a| {

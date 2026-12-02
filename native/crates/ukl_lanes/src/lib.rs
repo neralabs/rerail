@@ -1038,11 +1038,16 @@ pub unsafe fn atomic<T: El, K: Shape, A: Shape, X: Shape, W: Shape, const N: usi
         }
         return V(o);
     }
+    // Each lane's atomic, with no branch: a lane that does not run makes its own on its own element of `spare`, a
+    // value of this call's alone (no other thread's memory, and no lane's but its own), and its old value is that
+    // element's zero. A branch a lane, on lanes that part, is mispredicted as often as not.
+    let mut spare: [T; N] = core::array::from_fn(|_| T::default());
+    let s = spare.as_mut_ptr() as usize;
     for i in 0..N {
-        if m[i] {
-            // SAFETY: the caller's.
-            o[i] = unsafe { T::rmw(p[i] as *mut T, op, v[i], w[i]) };
-        }
+        let k = (m[i] as usize).wrapping_neg();
+        let at = (p[i] & k) | ((s + i * core::mem::size_of::<T>()) & !k);
+        // SAFETY: the caller's, for each running lane; `spare`'s element for the others.
+        o[i] = unsafe { T::rmw(at as *mut T, op, v[i], w[i]) };
     }
     V(o)
 }
