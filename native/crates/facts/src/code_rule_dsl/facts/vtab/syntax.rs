@@ -1924,7 +1924,7 @@ pub struct Projected {
     tape: bool,
     /// Under tape ids, the granules node paths are read by (`path_table`, decision 0722): numbered when a path is first
     /// asked for, never the ids'.
-    path_granules: OnceLock<granules::Table>,
+    path_granules: OnceLock<(granules::Table, Vec<String>)>,
     /// Its nodes' cells' base in its growth plus one (decision 0724 §9: a node's or a token's cell is its document's
     /// base and its tape position, `global`), set where its batch's cells are based (`set_cells`); 0: its ids keyed.
     cells: std::sync::atomic::AtomicU32,
@@ -2675,7 +2675,11 @@ impl Projected {
     /// The granules node paths are read by (decision 0722): numbered the first time a path is asked for (a derived
     /// fact, written once in the projection). `None` under preorder ids.
     pub fn path_table(&self, dialect: &Dialect) -> Option<&granules::Table> {
-        self.tape.then(|| self.path_granules.get_or_init(|| granules::number(self, dialect, &[], None)))
+        self.path_keyed(dialect).map(|t| &t.0)
+    }
+    /// `path_table`, with its granules' keys (`Table::keys`), made of the one cut.
+    pub fn path_keyed(&self, dialect: &Dialect) -> Option<&(granules::Table, Vec<String>)> {
+        self.tape.then(|| self.path_granules.get_or_init(|| granules::number_keyed(self, dialect)))
     }
     /// The ids' low bits (nodes, then tokens) and the order keys as arrays, numbered again: the reference the table is
     /// checked and measured against, not a reader's path.
