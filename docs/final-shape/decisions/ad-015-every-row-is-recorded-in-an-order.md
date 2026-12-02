@@ -102,6 +102,9 @@ unplanned path, `Arrives::none`, and `members`.
   `scan_by`), and the walk going on from it reads them so and plans its head's runs by that order, where it sorted
   them again into its probe's key order, or kept them in the cut's order unplanned. Measured: rows sorted in no
   planned run 274,464 (545,817); findings identical, no row out of its plan's order.
+- **A writer planned again (`Reprobe`) has its write planned as at open** (`plan_write`, pass 1's, for each writer):
+  its new rule wrote in no planned run where its plan derived no order. Measured: rows sorted in no planned run
+  240,800 (274,464); findings identical, no row out of its plan's order.
 
 ## Tests
 

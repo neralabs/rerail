@@ -6384,6 +6384,7 @@ pub fn reprobe_spec(conn: impl Scoped, name: &str, i: usize, new: &Reprobe) -> R
 fn reprobe_into(conn: impl Scoped, comp: &mut Component, i: usize, new: &Reprobe) -> Result<()> {
     let conn = conn.db();
     let n = comp.probes.len();
+    let head = comp.probes.get(i).map(|p| p.head);
     let joined = |comp: &Component, spec: &ArchivedJoinSpec| -> Result<JoinRule> {
         let symbols = Arc::clone(&comp.store.read().unwrap().syms);
         let mut syms = Interner::for_loading(&symbols);
@@ -6391,6 +6392,10 @@ fn reprobe_into(conn: impl Scoped, comp: &mut Component, i: usize, new: &Reprobe
         syms.check()?;
         let mut store = comp.store.write().unwrap();
         for m in j.multi.iter() { store.rels[m.rel].want(&m.cols); }
+        // Its write planned as every writer's is (pass 1).
+        if let Some(h) = head {
+            plan_write(&j, &store, h);
+        }
         Ok(j)
     };
     let body = match new {
@@ -12705,13 +12710,23 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule]) {
             continue;
         }
         for j in writers_of(r) {
-            let a = natural_arrives(j, store, j.class_runs.get() > 0);
-            let sorted = a.as_ref().and_then(|a| led_by(a, &rel.idx[0].cols)).is_none();
-            j.write_sorted.store(sorted, std::sync::atomic::Ordering::Relaxed);
-            if sorted && crate::code_rule_dsl::logic::profile::on() {
-                crate::code_rule_dsl::logic::profile::decision("writers that write their rows sorted (Planned Row Orders, step 4, pass 1)", || format!("{}: {:.0} rows, its order {:?} :: {}", rel.table, rows(j), a.as_ref().map(|a| &a.cols), spec_line(j, store)));
-            }
+            plan_write(j, store, r);
         }
+    }
+}
+
+/// Pass 1's plan of writer `j`'s write into relation `head` (the design "Planned Row Orders", step 4): where its rows
+/// lead with none of the relation's first order (`natural_arrives`, `led_by`), it writes them sorted
+/// (`JoinRule::write_sorted`). Made for each writer at its component's open (`plan_orders`), and again for a writer
+/// planned again (`Reprobe`).
+fn plan_write(j: &JoinRule, store: &Store, head: usize) {
+    let Some(rel) = store.rels.get(head).filter(|r| r.k > 0) else { return };
+    let a = natural_arrives(j, store, j.class_runs.get() > 0);
+    let sorted = a.as_ref().and_then(|a| led_by(a, &rel.idx[0].cols)).is_none();
+    j.write_sorted.store(sorted, std::sync::atomic::Ordering::Relaxed);
+    if sorted && crate::code_rule_dsl::logic::profile::on() {
+        let rows = j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
+        crate::code_rule_dsl::logic::profile::decision("writers that write their rows sorted (Planned Row Orders, step 4, pass 1)", || format!("{}: {rows:.0} rows, its order {:?} :: {}", rel.table, a.as_ref().map(|a| &a.cols), spec_line(j, store)));
     }
 }
 
