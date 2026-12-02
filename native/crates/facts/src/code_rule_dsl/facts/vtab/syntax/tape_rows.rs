@@ -565,6 +565,35 @@ pub(super) fn served(shape: Shape) -> impl Iterator<Item = &'static str> {
     [DOC, NAMED, VISIT].into_iter().chain(TOKENS.into_iter().chain(STRUCTURAL).chain([DIGEST]).filter(move |_| shape == Shape::Core))
 }
 
+/// Relation `name`'s columns that hold a node's or a token's cell (`syntax::node_columns`), where `served` serves it:
+/// those its kind says are nodes, and of those of no kind said, its own and its parent's, and a token relation's token.
+/// `None` for a relation it does not serve.
+pub(super) fn node_columns(name: &str) -> Option<Vec<usize>> {
+    fn of(rows: &impl TapeRows) -> Vec<usize> {
+        (0..rows.columns().len())
+            .filter(|&c| match rows.col_kind(c) {
+                Some(ColKind::Node | ColKind::NodeOrNone) => true,
+                Some(_) => false,
+                None => c == rows.own() || Some(c) == rows.parent(),
+            })
+            .collect()
+    }
+    let rels = [TokRel::First, TokRel::Last, TokRel::Before, TokRel::After];
+    Some(match name {
+        DOC => of(&DocRow),
+        NAMED => of(&NamedChild),
+        VISIT => of(&VisitIndex),
+        DIGEST => of(&TreeDigest),
+        _ => match (rels.into_iter().find(|&r| TOKENS[r as usize] == name), STRUCTURAL.iter().position(|t| *t == name)) {
+            // A node and its token, whose id is a cell as a node's is (decision 0724 §9).
+            (Some(rel), _) => (0..TokenNeighbour(rel).columns().len()).collect(),
+            (_, Some(0)) => of(&Gap(Side::Before)),
+            (_, Some(_)) => of(&Gap(Side::After)),
+            _ => return None,
+        },
+    })
+}
+
 /// The views `served` names over `batch`.
 pub(super) fn views(batch: &Arc<Batch>) -> Vec<(&'static str, Arc<dyn Source>)> {
     let mut out: Vec<(&'static str, Arc<dyn Source>)> = vec![

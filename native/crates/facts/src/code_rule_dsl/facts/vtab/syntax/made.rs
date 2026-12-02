@@ -1394,7 +1394,7 @@ pub(super) enum ByDocument {
 }
 
 impl ByDocument {
-    fn of(name: &str, columns: &[String]) -> Self {
+    pub(super) fn of(name: &str, columns: &[String]) -> Self {
         if super::guests::HOST_ROUTED.contains(&name) {
             return Self::Host(0);
         }

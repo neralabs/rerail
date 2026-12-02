@@ -870,13 +870,47 @@ fn as_source(name: &str, rows: Arc<dyn Source>, batch: &Arc<Batch>) -> Arc<dyn S
 
 /// The batch's relations, each over its groups (`made::MadeRows`, decision 0494), but those of the batch's own the
 /// program derives (`Projection::derived`): each name, whether it is one of the batch's own, and its source.
-/// Relation `name`'s columns that hold a node of the row's document (`MadeRows::col_kind`): a node's cell follows its
-/// batch's making order (decision 0724 §9), so rows of two batches compare located (`Cells::located`), as they leave
-/// the chunk. None for a relation the batch does not make.
+/// Relation `name`'s columns that hold a node of the row's document (`MadeRows::col_kind`, a view's `Viewed::col_kind`,
+/// a tape rows view's): a node's cell follows its batch's making order (decision 0724 §9), so rows of two batches
+/// compare located (`Cells::located`), as they leave the chunk. None for a relation the batch neither makes nor views.
 pub fn node_columns(batch: &Arc<Batch>, name: &str) -> Vec<usize> {
-    let Some(rel) = batch.rows.names.iter().position(|n| n == name) else { return Vec::new() };
+    let Some(rel) = batch.rows.names.iter().position(|n| n == name) else {
+        // A view's (`Viewed::col_kind`): a node, or a node or none (-1), as its cell, and those of no kind said that
+        // are nodes or -1: its parent (`tape`'s, -1 at its root) and `def_unit`'s unit. Not `node_order`'s order key,
+        // which is its document's key above its tape position already (`Projected::local_of_order`).
+        let Some((_, view)) = named_views(batch.projection.shape).into_iter().find(|(n, _)| *n == name) else {
+            return tape_rows::node_columns(name).unwrap_or_default();
+        };
+        return (0..Viewed::columns(view).len())
+            .filter(|&c| {
+                !(matches!(view, View::Order) && c == 1)
+                    && (Viewed::parent_of(view) == Some(c)
+                        || matches!(view, View::Unit) && c == 1
+                        || matches!(Viewed::kind_of(view, c), Some(made::ColKind::Node | made::ColKind::NodeOrNone)))
+            })
+            .collect();
+    };
     let made = made::MadeRows { batch: Arc::clone(batch), rel, sampled: OnceLock::new() };
     (0..batch.rows.template[rel].columns().len()).filter(|&c| matches!(made.col_kind(c), Some(made::ColKind::Node))).collect()
+}
+
+/// Source `source`'s columns of relation `name` that hold a node's or a token's cell, of the row's document: a token
+/// read's tokens (`core::TYPED_READS`: a token's id is a cell as a node's is, a line's and a match's are numbers in
+/// their document), its batch's (`node_columns`), else the column a batch routes such a relation's rows by
+/// (`made::ByDocument::of`: a first column `n`).
+pub fn source_node_columns(name: &str, source: &dyn Source) -> Vec<usize> {
+    if let Some((crate::code_rule_dsl::facts::core::PlaceType::Token, counterpart)) = crate::code_rule_dsl::facts::core::typed(name) {
+        // `token_previous(t, p)`, `token_next(t, n)`: two tokens, as their counterparts' node and token.
+        return if matches!(counterpart, "token_before" | "token_after") { vec![0, 1] } else { vec![0] };
+    }
+    let made = source.python_batch().map(|b| node_columns(&b, name)).unwrap_or_default();
+    if !made.is_empty() {
+        return made;
+    }
+    match made::ByDocument::of(name, &source.columns()) {
+        made::ByDocument::Id(c) => vec![c],
+        _ => Vec::new(),
+    }
 }
 
 pub fn made_sources(batch: &Arc<Batch>) -> Vec<(&str, Option<&'static str>, Arc<dyn Source>)> {
@@ -5857,8 +5891,12 @@ impl Viewed {
     /// position is a `u32` offset in a text of at most `u32::MAX` bytes, so a column is at most `u32::MAX - 1`). Not
     /// known: `tape`'s parent (its root's is `-1`).
     pub(super) fn col_kind(&self, column: usize) -> Option<made::ColKind> {
+        Self::kind_of(self.view, column)
+    }
+    /// `col_kind` of view `view`'s column `column`.
+    fn kind_of(view: View, column: usize) -> Option<made::ColKind> {
         use made::ColKind;
-        match (self.view, *Self::columns(self.view).get(column)?) {
+        match (view, *Self::columns(view).get(column)?) {
             (View::Tape, "par") => None,
             (View::Node | View::Core | View::Loc(Place::Docof | Place::TokenDocof), "d") => Some(ColKind::Key),
             (View::Loc(Place::Col | Place::TokenCol), "c") => Some(ColKind::U32),
@@ -5891,7 +5929,11 @@ impl Viewed {
     }
     /// The column holding the row's parent, looked up through the children lists.
     fn parent(&self) -> Option<usize> {
-        match self.view {
+        Self::parent_of(self.view)
+    }
+    /// `parent` of view `view`.
+    fn parent_of(view: View) -> Option<usize> {
+        match view {
             View::Child | View::Field => Some(0),
             View::Tape => Some(1),
             View::Node | View::Line | View::Core | View::Depth | View::Order | View::Sibling | View::Unit | View::Op | View::End | View::Spread | View::Loc(_) | View::Text => None,
