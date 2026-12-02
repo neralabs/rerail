@@ -1707,16 +1707,6 @@ function damageStoredCopy(path: string, auditId: string, text: string): number {
   }
 }
 
-/** The message `JSON.parse` fails with on `text`, as this Node writes it. */
-function parseFailure(text: string): string {
-  try {
-    JSON.parse(text);
-    return "parsed";
-  } catch (error) {
-    return (error as Error).message;
-  }
-}
-
 describe("an audit whose rule provenance does not read", () => {
   it("lists every audit of each page that holds one whose provenance in its row does not parse, that one with no provenance and a failure that says so", async () => {
     const path = await temporaryDatabase();
@@ -1812,7 +1802,7 @@ describe("an audit whose rule provenance does not read", () => {
       `rerail: ${path}: audit ${auditIds[1]} reads with no rule provenance, and a failure that says so: rule_provenance_json `
       + `of audit_rule_provenances row ${copy}, which every audit naming it reads, is not a JSON array of objects (it parses to another JSON value).\n`
       + `rerail: ${path}: audit ${auditIds[4]} reads with no rule provenance, and a failure that says so: the rule_provenance_json `
-      + `of its own row is not a JSON array of objects (${parseFailure(text)}).\n`,
+      + "of its own row is not a JSON array of objects (it is no JSON).\n",
     );
   });
 });
@@ -1996,7 +1986,7 @@ describe("an audit whose other stored lists do not read", () => {
     expect(logged.split("\n").sort()).toEqual([
       "",
       `rerail: ${path}: audit ${auditIds[0]} reads with no paths, and a failure that says so: the paths_json of its own row is `
-      + `not a JSON array of strings (${parseFailure(text)}).`,
+      + "not a JSON array of strings (it is no JSON).",
       `rerail: ${path}: audit ${auditIds[0]} reads with no failures, and a failure that says so: the failures_json of its `
       + "own row is not a JSON array of objects (it parses to another JSON value).",
       `rerail: ${path}: audit ${auditIds[1]} reads with no violations, and a failure that says so: the violations_json of its `
@@ -2004,6 +1994,26 @@ describe("an audit whose other stored lists do not read", () => {
       `rerail: ${path}: audit ${auditIds[2]} reads with no failures, and a failure that says so: the failures_json of its `
       + "own row is not a JSON array of objects (an item of it is another JSON value).",
     ].sort());
+  });
+
+  it("names a list that is no JSON by a fixed reason, never the characters stored beside the damage", async () => {
+    const path = await temporaryDatabase();
+    const [auditId] = threeAudits(path);
+    // The quote before a value the violations hold changed to `#`, as one damaged byte leaves it: the parser's message
+    // quotes the characters on each side of it.
+    damageList(path, auditId!, "violations", '[{"captures":{"literal":#a-value-stored-beside-the-damage"}}]');
+    const stderr = spyOnStderr();
+    const store = new SqliteAuditStore(path);
+    let logged = "";
+    try {
+      store.list({ limit: 200 });
+    } finally {
+      logged = stderr.logged();
+      store.close();
+      stderr.restore();
+    }
+    expect(logged).toBe(`rerail: ${path}: audit ${auditId} reads with no violations, and a failure that says so: the violations_json of `
+      + "its own row is not a JSON array of objects (it is no JSON).\n");
   });
 
   it("tests each stored list of the session's latest audit once for its summary, in one statement", async () => {

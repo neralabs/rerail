@@ -441,7 +441,10 @@ describe("listRepositoryRules", () => {
 });
 
 describe("a library rule or a setting whose stored text is no JSON", () => {
-  /** The first character of one stored JSON text changed to `to`, as a damaged file leaves it. */
+  /**
+   * The first character of one stored JSON text changed to `to`, as a damaged file leaves it: the parser's message for
+   * it quotes the stored text that follows, which the line naming the row gives as a fixed reason instead.
+   */
   function damage(db: RerailDatabase, table: "library_rules" | "rule_settings", column: string, where: string, to: string): void {
     const text = db.$client.prepare(`SELECT ${column} FROM ${table} WHERE ${where}`).pluck().get() as string;
     db.$client.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${where}`).run(`${to}${text.slice(1)}`);
@@ -476,7 +479,7 @@ describe("a library rule or a setting whose stored text is no JSON", () => {
     expect(listRepositoryRules(db, ruleCatalog, REPOSITORY).rules.map(rule => rule.document.rule.id)).toEqual(["mine", "no-console", "no-var"]);
     expect(rules.signature.startsWith(`${ruleConfigurationSignature(db, ruleCatalog, REPOSITORY, [OTHER_CHECKOUT])}:`)).toBe(true);
     expect(lines).toEqual([expect.stringMatching(
-      /^rerail: .+rerail\.sqlite: library rule broken is quarantined and runs nowhere: the document_json of its row is no JSON object \(.+\), which only a damaged file or a hand edit leaves\.\n$/u,
+      /^rerail: .+rerail\.sqlite: library rule broken is quarantined and runs nowhere: the document_json of its row is no JSON object \(it is no JSON\), which only a damaged file or a hand edit leaves\.\n$/u,
     )]);
   });
 
@@ -496,13 +499,13 @@ describe("a library rule or a setting whose stored text is no JSON", () => {
     const byId = new Map(rules.rulesFor("a.ts").map(rule => [rule.document.rule.id, rule]));
     expect(byId.get("configurable")).toMatchObject({
       on: true, mode: "steer", config: null,
-      configError: expect.stringMatching(/^the options a setting gives it in the database are no JSON object \(.+\), which only a damaged file or a hand edit leaves; set them again to run it$/u),
+      configError: expect.stringMatching(/^the options a setting gives it in the database are no JSON object \(it is no JSON\), which only a damaged file or a hand edit leaves; set them again to run it$/u),
     });
     expect([...byId.values()].filter(rule => rule.document.rule.id !== "configurable").map(rule => [rule.document.rule.id, rule.on, rule.mode, rule.configError === null]))
       .toEqual(before.filter(([id]) => id !== "configurable"));
     expect(rules.signature.startsWith(`${ruleConfigurationSignature(db, configurableBundle, REPOSITORY, [OTHER_CHECKOUT])}:`)).toBe(true);
     expect(lines).toEqual([expect.stringMatching(
-      /^rerail: .+rerail\.sqlite: the rule setting of configurable by repository .+ at folder "" reads with no options, .+: the config_json of its row is no JSON object \(.+\), which only a damaged file or a hand edit leaves\.\n$/u,
+      /^rerail: .+rerail\.sqlite: the rule setting of configurable by repository .+ at folder "" reads with no options, .+: the config_json of its row is no JSON object \(it is no JSON\), which only a damaged file or a hand edit leaves\.\n$/u,
     )]);
 
     setRuleSetting(db, repositorySetting("", "rule", "configurable", { on: null, mode: "steer", config: { word: "debug" } }));

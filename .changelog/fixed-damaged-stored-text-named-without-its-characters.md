@@ -1,0 +1,1 @@
+A stored list, saved scan settings, library rule or rule setting that a damaged file or a hand edit left unreadable is now named with a fixed reason, `it is no JSON`, in `daemon.log` and `rerail support-bundle`'s output, instead of the parser's message, which copied the stored characters around the damage there, a secret among them.

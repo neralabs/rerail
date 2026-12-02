@@ -147,12 +147,12 @@ const VIOLATIONS = { store: storedViolations, missing: violationMissingText };
 const FAILURES = { store: storedFailures, missing: failureMissingText };
 
 /**
- * The items of the findings list `text` holds, or why it does not read (`UnreadList`): for a text that is no JSON, a
- * fixed reason, since the parser's message quotes the text around where it stopped, which may be the secret scrubbed.
+ * The items of the findings list `text` holds, or why it does not read (`UnreadList`): `storedList`'s reason, a fixed
+ * one for a text that is no JSON, or the text an item lacks.
  */
 function findingsItems(text: string, missing: MissingText): unknown[] | string {
   const items = storedList(text, "object");
-  if (typeof items === "string") return jsonValue(text) === undefined ? "it is no JSON" : items;
+  if (typeof items === "string") return items;
   // Objects, as `storedList` checked.
   return items.map(item => missing(item as Readonly<Record<string, unknown>>)).find(why => why !== null) ?? items;
 }

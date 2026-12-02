@@ -28,11 +28,13 @@ describe("rerail support-bundle with a repository whose stored aliases do not re
     process.env.RERAIL_HOME = home;
     const repo = join(root, "repo");
     const repositoryKey = startTestRepository(repo);
-    // A hand edit past the CHECK on `repositories`.
+    // A damaged byte past the CHECK on `repositories`: the quote before an alias changed to `#`, where the parser's
+    // message quotes the characters on each side of it.
     const database = openRerailDatabase(defaultRerailDatabasePath());
     try {
       database.$client.pragma("ignore_check_constraints = ON");
-      database.$client.prepare("UPDATE repositories SET aliases_json = ? WHERE repository_key = ?").run('{"x":', repositoryKey);
+      database.$client.prepare("UPDATE repositories SET aliases_json = ? WHERE repository_key = ?")
+        .run('["clone:git:api",#a-value-stored-beside-the-damage"]', repositoryKey);
     } finally {
       database.$client.close();
     }
@@ -48,6 +50,5 @@ describe("rerail support-bundle with a repository whose stored aliases do not re
     expect(bundle.problems.filter(problem => problem.startsWith("repositories:"))).toEqual([]);
     // The whole line, so it fails when the line loses the repository, what it reads or the reason.
     expect(stderr.split("\n")).toContain(`rerail: ${defaultRerailDatabasePath()}: repository ${repositoryKey} reads with no aliases: `
-      + "the aliases_json of its row is not a JSON array (Unexpected end of JSON input), which only a damaged file or a hand edit leaves.");
-  });
+      + "the aliases_json of its row is not a JSON array (it is no JSON), which only a damaged file or a hand edit leaves.");  });
 });
