@@ -5020,7 +5020,8 @@ unsafe fn seg_groups(g: *const Seg, cap: u32) -> u32 {
     if per == 0 {
         return g.items;
     }
-    let need = (*g.count.c() as u64 + g.plus as u64).div_ceil(per as u64);
+    // The count another group may have claimed (a finisher sizing the next phase): an atomic load, as the source's.
+    let need = (at(g.count.c() as *mut u32).load(Ordering::Relaxed) as u64 + g.plus as u64).div_ceil(per as u64);
     need.min(cap as u64) as u32
 }
 
