@@ -2045,6 +2045,30 @@ fn the_librarys_generic_rust_is_the_checked_in_one() {
     }
 }
 
+/// The libraries take and return structures by value, and read their constant memory (the design "Structs and a Lean
+/// SSA", part 1): the tape's reads of a document's view, a document of a batch, and the UglyKL blocks are written
+/// generic, and the f16 view reads its constant memory.
+#[test]
+fn the_libraries_write_structures_by_value_and_constant_memory() {
+    let libs = super::lib_rs::libraries();
+    let written = |lib: &super::lib_rs::Library, name: &str| lib.text.contains(&format!("pub unsafe fn {name}<"));
+    for name in ["tape_parent", "tape_next_in", "tape_doc", "doc_of", "tape_batch"] {
+        assert!(written(&libs.reads, name), "{name} written: {:?}", libs.reads.refused.iter().find(|(n, _)| n == name));
+    }
+    assert!(written(&libs.ukl, "ukl_blocks8"), "ukl_blocks8 written: {:?}", libs.ukl.refused.iter().find(|(n, _)| n == "ukl_blocks8"));
+    assert!(written(&libs.reads, "clif_f16_view"), "clif_f16_view written: {:?}", libs.reads.refused.iter().find(|(n, _)| n == "clif_f16_view"));
+    // Constant memory read at a fixed place is its value; any other read, the library's own `static`.
+    for lib in [&libs.ukl, &libs.reads] {
+        assert!(lib.refused.iter().all(|(_, why)| !why.contains("constant memory") && !why.contains("zeroed or copied")), "{:?}", lib.refused);
+    }
+    // A rare call (a `?:`'s arm), as the kernels' Rust makes it: each running lane's call of one value where few run.
+    let get = libs.reads.text.split("pub unsafe fn clif_f16_get<").nth(1).unwrap_or_default();
+    assert!(get.split("\n}\n").next().unwrap_or_default().contains("few("), "clif_f16_get's side call, once a lane where few run:\n{get}");
+    // A structure's result is copied to the place its caller passes (`r`), last.
+    let doc = libs.reads.text.split("pub unsafe fn doc_of<").nth(1).unwrap_or_default();
+    assert!(doc.split('{').next().unwrap_or_default().contains("r: V<usize, R, N>"), "doc_of's result through `r`:\n{doc}");
+}
+
 /// The prelude of kernels' Rust on NEON at each width, checked in as rerail-ukl-lanes' `neon::w{w}`, which each
 /// kernel's module reads; each is the text a kernel's module wrote before it read the library's.
 #[test]

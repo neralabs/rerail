@@ -19,12 +19,18 @@
 //! conditions lanes leave it from. So a test of one value (a width, a flag) stays a branch of one value however its
 //! function's other tests vary; where every shape is one value, every condition is a `bool`: the scalar C.
 //!
-//! A function this does not yet write (a variable by address or in parts, threadgroup or constant memory, a barrier,
-//! a thread's id, a float) is refused with why, and so is every function that calls it: those stay each kernel's own.
+//! Memory is as C's (the design "Structs and a Lean SSA", part 1): a variable that is an aggregate, or whose address is
+//! taken, or that is read in parts, is a place in the function's frame (`faddr`), one for the call where what it holds
+//! is one value, else each lane's own; an aggregate's value is its address. An aggregate parameter is the address of
+//! its caller's copy, read there, and copied into the frame where the function writes it; an aggregate result is
+//! copied to the place its caller passes last (`r`). Constant memory is the library's own (`static G*`).
+//!
+//! A function this does not yet write (threadgroup memory, a switch, a barrier, a thread's id, a float) is refused with
+//! why, and so is every function that calls it: those stay each kernel's own.
 
 use crate::k::{Builtin, Kind, M, Op, View};
 use crate::lower::Program;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 /// Where a function comes from, by the file its body is written in.
@@ -143,15 +149,35 @@ pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str, below: Optio
     let mut sums: HashMap<u32, Summary> = below.map_or_else(HashMap::new, |b| b.sums.clone());
     let mut callees: HashMap<u32, Callee> = below.map_or_else(HashMap::new, |b| b.callees.clone());
     let (mut written, mut refused) = (Vec::new(), Vec::new());
+    let mut globals: BTreeSet<u32> = BTreeSet::new();
     for fam in fam_order {
         // Each member's Rust, its name left to fill.
         let mut texts: Vec<(u32, Vec<String>)> = Vec::new();
         for &id in &members[&fam] {
-            let r = Fun::new(p, &v, id, &sums, &callees).and_then(|mut e| e.write().map(|t| (t, e.summary())));
+            let r = Fun::new(p, &v, id, &sums, &callees).and_then(|mut e| e.write().map(|t| (t, e.summary(), std::mem::take(&mut e.globals))));
             match r {
-                Ok((text, sum)) => {
+                Ok((text, mut sum, gs)) => {
+                    // Its lines inlined: its own, and at each call of an inlined callee, that callee's.
+                    let mut lines = text.lines().count();
+                    let body = p.funcs[id as usize].node.expect("a written function's body");
+                    let mut seen = HashSet::new();
+                    for i in body..body + v.size(body) {
+                        if v.kind(i) != Kind::Call || !seen.insert(v.w(i, 0)) {
+                            continue;
+                        }
+                        let c = v.w(i, 0);
+                        if let (Some(cs), Some(ce)) = (sums.get(&c), callees.get(&c))
+                            && cs.always
+                        {
+                            let sites = text.matches(&format!("{}(", ce.name)).count() + text.matches(&format!("{}::<", ce.name)).count();
+                            lines += sites * cs.inlined;
+                        }
+                    }
+                    sum.inlined = lines;
+                    sum.always = lines <= INLINED_LINES;
                     sums.insert(id, sum);
                     texts.push((id, tokens(&text)));
+                    globals.extend(gs);
                 }
                 Err(why) => refused.push((fam.clone(), why)),
             }
@@ -196,6 +222,9 @@ pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str, below: Optio
             let mut files: Vec<&str> = g.iter().map(|&m| { let f = &p.funcs[texts[m].0 as usize].file; f.rsplit("/lib/").next().unwrap_or(f) }).collect();
             files.dedup();
             text = text.replacen("(FILES)", &format!("({})", files.join(", ")), 1);
+            if g.iter().all(|&m| sums[&texts[m].0].always) {
+                text = text.replacen("#[inline]\n", "#[inline(always)]\n", 1);
+            }
             text = text.replacen("pub unsafe fn NAME<", &format!("pub unsafe fn {name}<{gens}"), 1);
             for (j, &m) in g.iter().enumerate() {
                 let id = texts[m].0;
@@ -205,6 +234,15 @@ pub fn library(p: &Program, take: impl Fn(u32) -> bool, head: &str, below: Optio
             }
             out.push('\n');
             out.push_str(&unmark(&text));
+        }
+    }
+    // The constant memory its functions read: each variable of static storage, or string, the library's own.
+    if !globals.is_empty() {
+        out.push_str("\n// Constant memory.\n");
+        for &off in &globals {
+            let bytes = global_bytes(p, off);
+            let list: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
+            let _ = writeln!(out, "static G{off}: Bytes<{}> = Bytes([{}]);", bytes.len(), list.join(", "));
         }
     }
     if !refused.is_empty() {
@@ -289,11 +327,20 @@ fn unmark(text: &str) -> String {
 pub type Set = u64;
 pub const LANES: Set = 1 << 63;
 
-/// A function's shapes as its callers see them: its result's, over its parameters'.
+/// A function's shapes as its callers see them: its result's, over its parameters'; and its Rust's lines with its
+/// inlined callees' (`inlined`), and whether its callers inline it (`always`).
 #[derive(Clone, Copy)]
 pub struct Summary {
     pub ret: Set,
+    pub inlined: usize,
+    pub always: bool,
 }
+
+/// The lines (a function's own, and at each of its calls its callee's, where that is inlined) past which a library
+/// function is the compiler's to inline or call (`#[inline]`), as a group kernel's instance is (`rs`'s
+/// `GROUP_INLINED_LINES`, in the kernels' longer Rust); within them it is inlined, as each kernel's own instance was,
+/// its lanes kept in registers through it. Everything inlined everywhere took `rerail-ukl-aot` past 15 minutes to build.
+pub const INLINED_LINES: usize = 600;
 
 /// The shape a set is: `U`, `L`, a parameter's, or their joins.
 fn shape(s: Set) -> String {
@@ -310,8 +357,11 @@ fn shape(s: Set) -> String {
     }
 }
 
-/// Parameter `i`'s type, of its own shape `P{i}`.
+/// Parameter `i`'s type, of its own shape `P{i}` (an aggregate's, its address).
 fn param_ty(m: M, i: usize) -> Result<String, String> {
+    if m.is_agg() {
+        return Ok(format!("V<usize, P{i}, N>"));
+    }
     Ok(match el(m)? {
         Some(t) => format!("V<{t}, P{i}, N>"),
         None => format!("C<P{i}, N>"),
@@ -371,6 +421,16 @@ struct Fun<'a> {
     reassigned: std::collections::HashSet<u32>,
     /// The shape of its result.
     ret_set: Set,
+    /// The variables in the frame (an aggregate, one whose address is taken, one read in parts; an aggregate
+    /// parameter the function writes, copied there): each one's bytes and the shape of what it holds (`LANES` where its
+    /// address goes elsewhere than a read, a write, a copy or a call's aggregate argument).
+    frame: BTreeMap<u32, (u32, Set)>,
+    /// The aggregate parameters copied into the frame (written, or their address taken further).
+    copied: HashSet<u32>,
+    /// The frame's places for calls (an aggregate argument's copy, an aggregate result), by name: bytes and shape.
+    temps: BTreeMap<String, (u32, Set)>,
+    /// The constant memory it reads: offsets into the program's.
+    globals: BTreeSet<u32>,
     out: String,
     ind: usize,
     tmp: u32,
@@ -395,17 +455,201 @@ impl<'a> Fun<'a> {
         let params: Vec<M> = (0..np).map(|i| M(v.w(node, 6 + 2 * i))).collect();
         let ret = M(v.w(node, 3));
         let mut vars = BTreeMap::new();
-        for (i, &m) in params.iter().enumerate() {
+        for (i, &m) in params.iter().enumerate().filter(|(_, m)| !m.is_agg()) {
             vars.insert(i as u32, (m, 1u64 << i));
         }
         if np > 62 {
             return Err("more than 62 parameters".into());
         }
-        Ok(Fun { p, v, id, node, sums, callees, params, ret, vars, msets: HashMap::new(), reassigned: Default::default(), ret_set: 0, out: String::new(), ind: 0, tmp: 0, stack: Vec::new(), dry: true })
+        let mut f = Fun {
+            p,
+            v,
+            id,
+            node,
+            sums,
+            callees,
+            params,
+            ret,
+            vars,
+            msets: HashMap::new(),
+            reassigned: Default::default(),
+            ret_set: 0,
+            frame: BTreeMap::new(),
+            copied: HashSet::new(),
+            temps: BTreeMap::new(),
+            globals: BTreeSet::new(),
+            out: String::new(),
+            ind: 0,
+            tmp: 0,
+            stack: Vec::new(),
+            dry: true,
+        };
+        f.places();
+        Ok(f)
+    }
+
+    /// Whether variable `var` is an aggregate parameter.
+    fn agg_param(&self, var: u32) -> bool {
+        self.params.get(var as usize).is_some_and(|m| m.is_agg())
+    }
+
+    /// Whether variable `var` is a value (read and written whole, never by address): not the frame's.
+    fn plain(&self, var: u32) -> bool {
+        !self.frame.contains_key(&var) && !self.agg_param(var)
+    }
+
+    /// The variables the frame holds (`frame`, `copied`): each variable read or written other than whole, by how its
+    /// address is used. A use of the address (through constant offsets, a field's) as a read's, a write's, a copy's or
+    /// a call's aggregate argument (which the call copies) keeps the variable's shape what is written to it; any other
+    /// (a pointer passed on, stored, compared) gives it a place each lane.
+    fn places(&mut self) {
+        let (v, n) = (self.v, self.node);
+        let mut parent: HashMap<usize, usize> = HashMap::new();
+        for q in n..n + v.size(n) {
+            for c in v.children(q) {
+                parent.insert(c, q);
+            }
+        }
+        for i in n + 1..n + v.size(n) {
+            if v.kind(i) != Kind::Local {
+                continue;
+            }
+            let (size, inner, var) = (v.w(i, 1), v.w(i, 2), v.w(i, 3));
+            let agg = self.agg_param(var);
+            let q = parent[&i];
+            let whole = !agg
+                && inner == 0
+                && v.child(q, 0) == i
+                && match v.kind(q) {
+                    Kind::Load | Kind::Store => !M(v.w(q, 0)).is_agg() && M(v.w(q, 0)).bytes() == size,
+                    Kind::Update => M(v.w(q, 1)).bytes() == size,
+                    _ => false,
+                };
+            if whole {
+                continue;
+            }
+            // The address's use, past its constant offsets.
+            let mut t = i;
+            while let Some(&q) = parent.get(&t)
+                && v.kind(q) == Kind::Bin
+                && Op::of(v.w(q, 0)) == Op::Add
+                && v.child(q, 0) == t
+                && v.kind(v.child(q, 1)) == Kind::Const
+            {
+                t = q;
+            }
+            let q = parent[&t];
+            let pos = v.children(q).position(|c| c == t).unwrap_or(usize::MAX);
+            let (written, escapes) = match v.kind(q) {
+                Kind::Load => (false, pos != 0),
+                Kind::Store | Kind::Update | Kind::Zero => (pos == 0, pos != 0),
+                Kind::Copy => (pos == 0, pos > 1),
+                Kind::Call => {
+                    let callee = self.p.funcs[v.w(q, 0) as usize].node.expect("a callee's body");
+                    let agg_arg = pos < v.w(callee, 4) as usize && M(v.w(callee, 6 + 2 * pos)).is_agg();
+                    (false, !agg_arg)
+                }
+                Kind::Return => (false, !self.ret.is_agg()),
+                _ => (false, true),
+            };
+            if agg && (written || escapes) {
+                self.copied.insert(var);
+            }
+            if !agg || written || escapes {
+                let bytes = if agg { self.params[var as usize].bytes() } else { size };
+                let e = self.frame.entry(var).or_insert((bytes, if agg { 1 << var } else { 0 }));
+                if escapes {
+                    e.1 |= LANES;
+                }
+            }
+        }
+    }
+
+    /// Whether node `n` is an arm of a `?:`.
+    fn arm(&self, n: usize) -> bool {
+        let v = self.v;
+        (self.node..n).rev().find(|&q| q + v.size(q) > n && v.children(q).any(|c| c == n)).is_some_and(|q| v.kind(q) == Kind::Cond && v.child(q, 0) != n)
+    }
+
+    /// Whether function `c` is written once for its calls in the kernels' Rust (`rs`'s `joins`): one the source
+    /// declares a call, or one of more than `JOIN_NODES` nodes.
+    fn joins(&self, c: u32) -> bool {
+        let f = &self.p.funcs[c as usize];
+        f.called || f.node.is_some_and(|b| self.v.size(b) > crate::vector::JOIN_NODES)
+    }
+
+    /// Whether function `c` (and every function it calls) reads no lane's id, no SIMD group's lanes, meets no barrier
+    /// and makes no atomic read-modify-write: a lane's call of it at one value is that lane's answer and its effects
+    /// (`rs`'s `lane_free`).
+    fn lane_free(&self, c: u32, seen: &mut Vec<u32>) -> bool {
+        if seen.contains(&c) {
+            return true;
+        }
+        seen.push(c);
+        let v = self.v;
+        let Some(b) = self.p.funcs[c as usize].node else { return false };
+        (b..b + v.size(b)).all(|i| match v.kind(i) {
+            Kind::Builtin => !matches!(
+                Builtin::of(v.w(i, 0)),
+                Builtin::LocalId
+                    | Builtin::GlobalId
+                    | Builtin::SubGroupLocalId
+                    | Builtin::Barrier
+                    | Builtin::Yield
+                    | Builtin::SubGroupBarrier
+                    | Builtin::SubGroupBallot
+                    | Builtin::SubGroupShuffle
+                    | Builtin::SubGroupShuffleUp
+                    | Builtin::SubGroupShuffleDown
+                    | Builtin::SubGroupShuffleXor
+                    | Builtin::SubGroupReduceAdd
+                    | Builtin::SubGroupReduceMin
+                    | Builtin::SubGroupReduceMax
+                    | Builtin::AtomicAdd
+                    | Builtin::AtomicSub
+                    | Builtin::AtomicAnd
+                    | Builtin::AtomicOr
+                    | Builtin::AtomicXor
+                    | Builtin::AtomicXchg
+                    | Builtin::AtomicMin
+                    | Builtin::AtomicMax
+                    | Builtin::AtomicCmpxchg
+                    | Builtin::AtomicInc
+                    | Builtin::AtomicDec
+            ),
+            Kind::Call => self.lane_free(v.w(i, 0), seen),
+            _ => true,
+        })
+    }
+
+    /// The frame's variable a write's address (`n`, through constant offsets) is in, if any.
+    fn frame_var(&self, mut n: usize) -> Option<u32> {
+        let v = self.v;
+        while v.kind(n) == Kind::Bin && Op::of(v.w(n, 0)) == Op::Add && v.kind(v.child(n, 1)) == Kind::Const {
+            n = v.child(n, 0);
+        }
+        (v.kind(n) == Kind::Local && self.frame.contains_key(&v.w(n, 3))).then(|| v.w(n, 3))
+    }
+
+    /// The frame's variable `var` written with a value of shape `s` under the lanes running here.
+    fn assigned_frame(&mut self, var: u32, s: Set) {
+        let under = self.mset(&self.cur());
+        if let Some(e) = self.frame.get_mut(&var) {
+            e.1 |= s | under;
+        }
+    }
+
+    /// The frame's place `name` for a call, of `bytes`, holding a value of shape `s` (with the lanes running here):
+    /// its address's Rust.
+    fn temp(&mut self, name: String, bytes: u32, s: Set) -> String {
+        let under = self.mset(&self.cur());
+        let e = self.temps.entry(name.clone()).or_insert((bytes, 0));
+        e.1 |= s | under;
+        format!("x{name}")
     }
 
     fn summary(&self) -> Summary {
-        Summary { ret: self.ret_set }
+        Summary { ret: self.ret_set, inlined: 0, always: false }
     }
 
     fn line(&mut self, s: impl AsRef<str>) {
@@ -433,34 +677,52 @@ impl<'a> Fun<'a> {
         self.check()?;
         let body = self.v.child(self.node, 0);
         for _ in 0..64 {
-            let before = (self.vars.clone(), self.msets.clone(), self.ret_set);
+            let before = (self.vars.clone(), self.msets.clone(), self.ret_set, self.frame.clone(), self.temps.clone());
             self.dry = true;
             self.tmp = 0;
             self.stack = vec![("mf".into(), Scope::Function)];
             self.stmt(body, false)?;
-            if (self.vars.clone(), self.msets.clone(), self.ret_set) == before {
+            if (self.vars.clone(), self.msets.clone(), self.ret_set, self.frame.clone(), self.temps.clone()) == before {
                 break;
             }
         }
         self.dry = false;
         self.tmp = 0;
         let f = &self.p.funcs[self.id as usize];
-        let gens: Vec<String> = (0..self.params.len()).map(|i| format!("P{i}: Shape")).collect();
+        let mut gens: Vec<String> = (0..self.params.len()).map(|i| format!("P{i}: Shape")).collect();
         let mut args = vec!["k: C<K, N>".to_string()];
         for (i, &m) in self.params.clone().iter().enumerate() {
-            let pn = f.names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or(format!("a{i}"));
-            let _ = pn;
             args.push(format!("a{i}: {}", param_ty(m, i)?));
         }
-        let ret = if self.ret == M::VOID { String::new() } else { format!(" -> {}", ty(self.ret, self.ret_set)?) };
+        // An aggregate's result: copied to the place its caller passes, last.
+        if self.ret.is_agg() {
+            gens.push("R: Shape".into());
+            args.push("r: V<usize, R, N>".into());
+        }
+        let ret = if self.ret == M::VOID || self.ret.is_agg() { String::new() } else { format!(" -> {}", ty(self.ret, self.ret_set)?) };
         let _ = writeln!(self.out, "/// `{}` (FILES).", f.name);
         let _ = writeln!(self.out, "#[inline]");
         let generics = if gens.is_empty() { String::new() } else { format!("{}, ", gens.join(", ")) };
         let _ = writeln!(self.out, "pub unsafe fn NAME<K: Shape, {generics}const N: usize>({}){ret} {{", args.join(", "));
         self.ind = 1;
         self.line(format!("let mut mf: C<{}, N> = every::<N>().at();", shape(self.mset("mf"))));
-        if self.ret != M::VOID {
+        if self.ret != M::VOID && !self.ret.is_agg() {
             self.line(format!("let mut res: {} = {};", ty(self.ret, self.ret_set)?, zero(self.ret, self.ret_set)?));
+        }
+        // The frame: each variable's place (`[[u64; W]; N]`, one place used where what it holds is one value), an
+        // aggregate parameter the function writes copied there, one it only reads read where its caller's copy is.
+        let places: Vec<(String, u32, Set)> = self.frame.iter().map(|(&n, &(b, s))| (n.to_string(), b, s)).chain(self.temps.iter().map(|(n, &(b, s))| (n.clone(), b, s))).collect();
+        for (n, bytes, s) in places {
+            let w = bytes.div_ceil(8).max(1);
+            self.line(format!("let mut fr{n} = [[0u64; {w}]; N];"));
+            self.line(format!("let x{n}: V<usize, {sh}, N> = faddr::<{sh}, N>(fr{n}.as_mut_ptr() as usize, {});", 8 * w, sh = shape(s)));
+        }
+        for i in 0..self.params.len() as u32 {
+            if self.copied.contains(&i) {
+                self.line(format!("copy::<{}, _, _, _, N>(k, x{i}, a{i});", self.params[i as usize].bytes()));
+            } else if self.agg_param(i) {
+                self.line(format!("let x{i} = a{i};"));
+            }
         }
         for (&n, &(m, s)) in &self.vars.clone() {
             if (n as usize) < self.params.len() && !self.reassigned.contains(&n) {
@@ -474,7 +736,7 @@ impl<'a> Fun<'a> {
         }
         self.stack = vec![("mf".into(), Scope::Function)];
         self.stmt(body, false)?;
-        if self.ret != M::VOID {
+        if self.ret != M::VOID && !self.ret.is_agg() {
             self.line("res");
         }
         self.ind = 0;
@@ -485,26 +747,21 @@ impl<'a> Fun<'a> {
     /// What this writer refuses, found before writing anything.
     fn check(&self) -> Result<(), String> {
         let (v, n) = (self.v, self.node);
-        if self.ret != M::VOID {
+        if self.ret != M::VOID && !self.ret.is_agg() {
             el(self.ret)?;
         }
-        for &m in &self.params {
+        for &m in self.params.iter().filter(|m| !m.is_agg()) {
             el(m)?;
         }
         for i in n + 1..n + v.size(n) {
             match v.kind(i) {
-                Kind::Global => return Err("constant memory".into()),
                 Kind::Shared => return Err("threadgroup memory".into()),
-                Kind::Zero | Kind::Copy => return Err("bytes zeroed or copied".into()),
                 Kind::Switch | Kind::Case => return Err("a switch".into()),
                 Kind::Inline | Kind::Code | Kind::Body => return Err("a vector tape's node".into()),
                 Kind::Call => {
                     let c = v.w(i, 0);
                     if !self.callees.contains_key(&c) {
                         return Err(format!("a call of `{}`, not written generic", self.p.funcs[c as usize].name));
-                    }
-                    if M(v.w(i, 1)).is_agg() {
-                        return Err("an aggregate's result".into());
                     }
                 }
                 Kind::Builtin => {
@@ -517,18 +774,6 @@ impl<'a> Fun<'a> {
                     }
                     if matches!(b, Builtin::Fma | Builtin::AtomicInc | Builtin::AtomicDec | Builtin::SubGroupShuffleUp | Builtin::SubGroupShuffleDown) {
                         return Err(format!("{b:?}"));
-                    }
-                }
-                Kind::Local => {
-                    // A variable is read and written whole, by its address alone: a `Load` or `Store`'s, or an
-                    // `Update`'s.
-                    let parent = (n..i).rev().find(|&q| q + v.size(q) > i && v.children(q).any(|c| c == i));
-                    let whole = parent.is_some_and(|q| matches!(v.kind(q), Kind::Load | Kind::Store | Kind::Update) && v.child(q, 0) == i);
-                    if !whole {
-                        return Err("a variable by address".into());
-                    }
-                    if v.w(i, 2) != 0 {
-                        return Err("a variable in parts".into());
                     }
                 }
                 _ => {}
@@ -681,7 +926,13 @@ impl<'a> Fun<'a> {
                     let under = self.mset(&self.cur());
                     self.ret_set |= e.set | under;
                     let cur = self.cur();
-                    self.line(format!("res = res.set({cur}, {});", e.code));
+                    if self.ret.is_agg() {
+                        // An aggregate's: its bytes to the caller's place.
+                        let run = self.run();
+                        self.line(format!("copy::<{}, _, _, _, N>({run}, r, {});", self.ret.bytes(), e.code));
+                    } else {
+                        self.line(format!("res = res.set({cur}, {});", e.code));
+                    }
                 }
                 let b = self.t();
                 let cur = self.cur();
@@ -739,14 +990,63 @@ impl<'a> Fun<'a> {
                     Some(t) => Ex { code: format!("c::<{t}, N>({})", lit(t, x)), set: 0, m },
                 }
             }
+            Kind::Local => {
+                // A variable's address: its place in the frame, or where its caller's copy is (an aggregate parameter
+                // the function only reads), at byte `inner`.
+                let (inner, var) = (v.w(n, 2), v.w(n, 3));
+                let set = match self.frame.get(&var) {
+                    Some(&(_, s)) => s,
+                    None if self.agg_param(var) => 1 << var,
+                    None => return Err("a variable by address".into()),
+                };
+                let code = if inner == 0 { format!("x{var}") } else { format!("(x{var} + u::<usize, N>({inner}))") };
+                Ex { code, set, m: M::PTR }
+            }
+            Kind::Global => {
+                let at = v.w(n, 0);
+                self.globals.insert(at);
+                Ex { code: format!("u::<usize, N>(G{at}.0.as_ptr() as usize)"), set: 0, m: M::PTR }
+            }
+            Kind::Copy => {
+                // A structure's assignment: its bytes, each running lane's; the value its destination's address.
+                let bytes = v.w(n, 0);
+                let to = self.expr(kids[0], run)?;
+                let from = self.expr(kids[1], run)?;
+                if let Some(var) = self.frame_var(kids[0]) {
+                    self.assigned_frame(var, from.set);
+                }
+                let t = self.t();
+                self.line(format!("let {t} = {};", to.code));
+                self.line(format!("copy::<{bytes}, _, _, _, N>({run}, {t}, {});", from.code));
+                Ex { code: t, set: to.set, m: M::PTR }
+            }
+            Kind::Zero => {
+                let bytes = v.w(n, 1);
+                let to = self.expr(kids[0], run)?;
+                if let Some(var) = self.frame_var(kids[0]) {
+                    self.assigned_frame(var, 0);
+                }
+                self.line(format!("zero::<{bytes}, _, _, N>({run}, {});", to.code));
+                Ex { code: String::new(), set: 0, m: M::VOID }
+            }
             Kind::Load => {
                 let m = M(v.w(n, 0));
                 let a = kids[0];
-                if v.kind(a) == Kind::Local {
+                if v.kind(a) == Kind::Local && self.plain(v.w(a, 3)) {
                     let var = v.w(a, 3);
                     let s = self.vars.get(&var).map_or(0, |x| x.1);
                     self.vars.entry(var).or_insert((m, 0));
                     return Ok(Ex { code: format!("v{var}"), set: s, m });
+                }
+                // A scalar of constant memory, which nothing writes: its value (as the kernels' Rust reads it).
+                if v.kind(a) == Kind::Global
+                    && !m.float()
+                    && m != M::PTR
+                    && let Some(t) = el(m)?
+                    && let Some(b) = self.p.data().get(v.w(a, 0) as usize..).and_then(|d| d.get(..m.bytes() as usize))
+                {
+                    let x = b.iter().rev().fold(0u64, |x, &y| x << 8 | u64::from(y));
+                    return Ok(Ex { code: format!("c::<{t}, N>({})", lit(t, x)), set: 0, m });
                 }
                 let at = self.expr(a, run)?;
                 match el(m)? {
@@ -759,7 +1059,7 @@ impl<'a> Fun<'a> {
                 let (a, x) = (kids[0], kids[1]);
                 let val = self.expr(x, run)?;
                 let val = self.as_m(val, m)?;
-                if v.kind(a) == Kind::Local {
+                if v.kind(a) == Kind::Local && self.plain(v.w(a, 3)) {
                     let var = v.w(a, 3);
                     self.assigned(var, m, val.set);
                     let cur = self.cur();
@@ -768,6 +1068,9 @@ impl<'a> Fun<'a> {
                     self.line(format!("v{var} = v{var}.set({cur}, {t});"));
                     let s = self.vars[&var].1;
                     return Ok(Ex { code: t, set: s | val.set, m });
+                }
+                if let Some(var) = self.frame_var(a) {
+                    self.assigned_frame(var, val.set);
                 }
                 let at = self.expr(a, run)?;
                 let t = self.t();
@@ -780,8 +1083,26 @@ impl<'a> Fun<'a> {
                 // `a op= b` (or `++`, `--`: `Op::None`, `+= 1`): the new value, or the old (`post`).
                 let (op, lm, om, post) = (Op::of(v.w(n, 0)), M(v.w(n, 1)), M(v.w(n, 2)), v.w(n, 3) != 0);
                 let a = kids[0];
-                if v.kind(a) != Kind::Local {
-                    return Err("an assignment through memory".into());
+                if !(v.kind(a) == Kind::Local && self.plain(v.w(a, 3))) {
+                    // Through memory: its element read, the operation, written back, by the running lanes.
+                    let at = self.expr(a, run)?;
+                    let b = self.expr(kids[1], run)?;
+                    let b = self.as_m(b, om)?;
+                    let (lt, ot) = (el(lm)?.ok_or("a condition's update")?, el(om)?.ok_or("a condition's update")?);
+                    let o = match op {
+                        Op::None => "+",
+                        op => binop(op).ok_or("an update's operator")?,
+                    };
+                    if let Some(var) = self.frame_var(a) {
+                        self.assigned_frame(var, at.set | b.set);
+                    }
+                    let (an, old, new) = (self.t(), self.t(), self.t());
+                    self.line(format!("let {an} = {};", at.code));
+                    self.line(format!("let {old} = load::<{lt}, _, _, N>({run}, {an});"));
+                    let value = if lt == ot { format!("({old} {o} {})", b.code) } else { format!("({old}.cast::<{ot}>() {o} {}).cast::<{lt}>()", b.code) };
+                    self.line(format!("let {new} = {value};"));
+                    self.line(format!("store({run}, {an}, {new});"));
+                    return Ok(Ex { code: if post { old } else { new }, set: at.set | b.set, m: lm });
                 }
                 let var = v.w(a, 3);
                 let old = self.vars.get(&var).map_or(0, |x| x.1);
@@ -896,6 +1217,14 @@ impl<'a> Fun<'a> {
                 for (j, &kid) in kids.iter().take(np).enumerate() {
                     let pm = M(v.w(callee, 6 + 2 * j));
                     let a = self.expr(kid, run)?;
+                    if pm.is_agg() {
+                        // An aggregate's: a copy of its bytes in the frame, the callee's own, its address passed.
+                        let at = self.temp(format!("c{n}_{j}"), pm.bytes(), a.set);
+                        self.line(format!("copy::<{}, _, _, _, N>({run}, {at}, {});", pm.bytes(), a.code));
+                        sets.push(self.temps[&format!("c{n}_{j}")].1);
+                        args.push(at);
+                        continue;
+                    }
                     let a = self.as_m(a, pm)?;
                     sets.push(a.set);
                     args.push(a.code);
@@ -907,7 +1236,73 @@ impl<'a> Fun<'a> {
                         set |= s;
                     }
                 }
+                if m.is_agg() {
+                    // An aggregate's result: copied to a place of the frame, passed last; the value its address.
+                    let at = self.temp(format!("c{n}"), m.bytes(), set);
+                    args.push(at.clone());
+                    let call = self.callees[&c].call(&args, "N");
+                    self.line(format!("{call};"));
+                    let set = self.temps[&format!("c{n}")].1;
+                    return Ok(Ex { code: at, set, m: M::PTR });
+                }
                 let call = self.callees[&c].call(&args, "N");
+                // A rare call (as the kernels' Rust makes it, `FEW`): of a `?:`'s arm, or of a function written as a
+                // call under a branch or loop of this function's (where its lanes may part, `rs`'s `divergent`); where
+                // at most 2 of the lanes run and they are each lane's, each one's call of one value in turn; where none
+                // runs, none.
+                let el_ret = if m == M::VOID { Some("") } else if m == M::B { None } else { el(m)? };
+                if let Some(t) = el_ret
+                    && (self.arm(n) || (self.joins(c) && self.stack.len() > 1))
+                    && !sets.is_empty()
+                    && (0..np).all(|j| !M(v.w(callee, 6 + 2 * j)).is_agg())
+                    && self.lane_free(c, &mut Vec::new())
+                {
+                    let mut one = vec!["every::<N>()".to_string()];
+                    one.extend(args[1..].iter().map(|a| format!("({a}).lane(j)")));
+                    let one = self.callees[&c].call(&one, "N");
+                    let (b, left) = (self.t(), self.t());
+                    let r = self.t();
+                    let ty_r = if m == M::VOID { String::new() } else { ty(m, set)? };
+                    if m != M::VOID {
+                        self.line(format!("let {r}: {ty_r};"));
+                    }
+                    // No lane: no call, and none of `few`'s count (the common case of a rare call, as `rs`'s).
+                    self.line(format!("if !({run}).any() {{"));
+                    if m != M::VOID {
+                        self.line(format!("    {r} = V::<{t}, U, N>(Default::default()).at();"));
+                    }
+                    self.line(format!("}} else if let Some({b}) = few({run}, 2) {{"));
+                    self.ind += 1;
+                    if m != M::VOID {
+                        self.line(format!("let (mut rr, mut first) = ([<{t} as Default>::default(); N], true);"));
+                    }
+                    self.line(format!("let mut {left} = {b};"));
+                    self.line(format!("while {left} != 0 {{"));
+                    self.ind += 1;
+                    self.line(format!("let j = {left}.trailing_zeros() as usize;"));
+                    self.line(format!("{left} &= {left} - 1;"));
+                    if m == M::VOID {
+                        self.line(format!("{one};"));
+                    } else {
+                        self.line(format!("put(&mut rr, &mut first, j, ({one}).lanes()[0]);"));
+                    }
+                    self.ind -= 1;
+                    self.line("}");
+                    if m != M::VOID {
+                        self.line(format!("{r} = V::<{t}, L, N>(rr).at();"));
+                    }
+                    self.ind -= 1;
+                    self.line("} else {");
+                    self.ind += 1;
+                    if m == M::VOID {
+                        self.line(format!("{call};"));
+                    } else {
+                        self.line(format!("{r} = ({call}).at();"));
+                    }
+                    self.ind -= 1;
+                    self.line("}");
+                    return Ok(if m == M::VOID { Ex { code: String::new(), set: 0, m } } else { Ex { code: r, set, m } });
+                }
                 if m == M::VOID {
                     self.line(format!("{call};"));
                     Ex { code: String::new(), set: 0, m }
@@ -1012,6 +1407,18 @@ impl<'a> Fun<'a> {
             b => return Err(format!("{b:?}")),
         })
     }
+}
+
+/// The bytes of program `p`'s constant memory at `off`: its variable of static storage there, or its string (to its
+/// end, the 0 with it).
+fn global_bytes(p: &Program, off: u32) -> Vec<u8> {
+    let data = p.data();
+    if let Some((ty, _)) = p.globals.values().find(|(_, at)| *at == off) {
+        let (size, _) = ty.layout(&p.structs);
+        return data[off as usize..][..size as usize].to_vec();
+    }
+    let s = &data[off as usize..];
+    s[..s.iter().position(|&b| b == 0).map_or(s.len(), |e| e + 1)].to_vec()
 }
 
 /// A binary operator's Rust.
@@ -1131,8 +1538,9 @@ pub fn matches(p: &Program) -> Vec<Option<Entry>> {
     digests(p).into_iter().map(|d| libs.by_digest.get(&d).cloned()).collect()
 }
 
-/// Each function's digest: its name, its signature and its body's nodes, every callee by its own digest; the places
-/// in the source (sites) left out, so the same function of two programs has one.
+/// Each function's digest: its name, its signature and its body's nodes, every callee by its own digest and every
+/// constant memory by its bytes; the places in the source (sites) and in the program's constant memory left out, so
+/// the same function of two programs has one.
 fn digests(p: &Program) -> Vec<u64> {
     let v = View::new(&p.tape);
     let mut memo: Vec<Option<u64>> = vec![None; p.funcs.len()];
@@ -1166,6 +1574,8 @@ fn digest(p: &Program, v: &View, id: u32, memo: &mut Vec<Option<u64>>) -> u64 {
                     0
                 } else if k == Kind::Call && j == 0 {
                     digest(p, v, w, memo)
+                } else if k == Kind::Global && j == 0 {
+                    fnv(&global_bytes(p, w), 0xcbf2_9ce4_8422_2325)
                 } else {
                     w as u64
                 };

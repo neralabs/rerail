@@ -54,7 +54,7 @@ fn a_loop_runs_each_lanes_own_rounds() {
     assert_eq!(one, 8);
     // Called under running lanes: those give their own counts (a lane that does not run may compute anything;
     // nothing reads it).
-    let k = C::<L, 8>([true, false, true, false, true, false, true, false]);
+    let k = cond::<L, 8>([true, false, true, false, true, false, true, false]);
     let n = bits_by_rounds(k, V::<u32, L, 8>(x)).lanes();
     for i in (0..8).step_by(2) {
         assert_eq!(n[i], x[i].count_ones());
@@ -77,7 +77,7 @@ fn memory_is_read_and_written_by_the_running_lanes_alone() {
     let mut w = [10u32, 20, 30, 40];
     let base = w.as_mut_ptr() as usize;
     let at = V::<usize, L, 4>([base, base + 4, base + 8, base + 12]);
-    let k = C::<L, 4>([true, false, true, true]);
+    let k = cond::<L, 4>([true, false, true, true]);
     // SAFETY: each running lane's address is one of `w`'s words.
     unsafe {
         assert_eq!(load::<u32, L, L, 4>(k, at).lanes(), [10, 0, 30, 40]);
@@ -91,7 +91,7 @@ fn memory_is_read_and_written_by_the_running_lanes_alone() {
         assert_eq!((old[0], old[2], old[3], w[0]), (21, 19, 17, 15));
         let old = atomic(k, Rmw::Max, u::<usize, 4>(base), u(18u32), u(0u32)).lanes();
         assert_eq!((old[0], old[2], old[3], w[0]), (15, 18, 18, 18));
-        let old = atomic(C::<L, 4>([false; 4]), Rmw::Add, u::<usize, 4>(base), u(9u32), u(0u32)).lanes();
+        let old = atomic(cond::<L, 4>([false; 4]), Rmw::Add, u::<usize, 4>(base), u(9u32), u(0u32)).lanes();
         assert_eq!((old, w[0]), ([0; 4], 18));
         // Each lane's value at one address: their sum or largest, once.
         let old = atomic(k, Rmw::Add, u::<usize, 4>(base), V::<u32, L, 4>([1, 100, 2, 3]), u(0u32)).lanes();
@@ -216,7 +216,7 @@ fn shapes_of_known_lanes_are_their_lanes_and_keep_them_by_one_value() {
 fn consecutive_and_own_addresses_read_and_write_as_each_lane() {
     let mut w = [1u32, 2, 3, 4, 5, 6, 7, 8];
     let base = w.as_mut_ptr() as usize;
-    let some = C::<L, 4>([true, false, true, false]);
+    let some = cond::<L, 4>([true, false, true, false]);
     // SAFETY: every address is one of `w`'s words.
     unsafe {
         let a = addr::<Seq, 4, false, 4>(base, seq(2));
@@ -235,4 +235,118 @@ fn consecutive_and_own_addresses_read_and_write_as_each_lane() {
         assert_eq!(w, [70, 2, 9, 9, 9, 9, 7, 70]);
         assert_eq!(load::<u32, U, _, 4>(every(), addr::<L, 4, true, 4>(base, V::<u32, L, 4>([7, 6, 0, 1]))).lanes(), [70, 7, 70, 2]);
     }
+}
+
+/// A frame variable's address is one place where what it holds is one value, else each lane's own; a structure's copy
+/// and clear write each running lane's bytes, one value's once.
+#[test]
+fn frame_variables_copies_and_clears_are_each_lanes() {
+    let mut fr = [[0u64; 2]; 4];
+    let base = fr.as_mut_ptr() as usize;
+    assert_eq!(faddr::<U, 4>(base, 16).lanes(), [base; 4]);
+    assert_eq!(faddr::<L, 4>(base, 16).lanes(), [base, base + 16, base + 32, base + 48]);
+    let src = [[1u64, 2], [3, 4], [5, 6], [7, 8]];
+    let from = V::<usize, L, 4>(core::array::from_fn(|i| src.as_ptr() as usize + 16 * i));
+    let some = cond::<L, 4>([true, false, true, true]);
+    // SAFETY: every address is one of `fr`'s or `src`'s lanes, 16 bytes each.
+    unsafe {
+        copy::<16, L, L, L, 4>(some, faddr::<L, 4>(base, 16), from);
+        assert_eq!(fr, [[1, 2], [0, 0], [5, 6], [7, 8]]);
+        // One value to one place: lane 0's.
+        copy::<16, L, U, U, 4>(some, faddr::<U, 4>(base, 16), u(src.as_ptr() as usize + 16));
+        assert_eq!(fr[0], [3, 4]);
+        zero::<8, L, L, 4>(some, faddr::<L, 4>(base, 16));
+        assert_eq!(fr, [[0, 4], [0, 0], [0, 6], [0, 8]]);
+    }
+    let g = Bytes([1u8, 2, 3]);
+    assert_eq!((&g as *const Bytes<3> as usize) % 16, 0, "constant memory at 16 bytes");
+}
+
+/// A call few lanes make: the running lanes where they are each lane's and at most `most` run, none where the lanes
+/// are one value; each lane's value as one value; a result of one value every lane's.
+#[test]
+fn few_lanes_calls_are_each_running_lanes_alone() {
+    assert_eq!(few(cond::<L, 4>([false, true, false, true]), 2), Some(0b1010));
+    assert_eq!(few(cond::<L, 4>([true, true, false, true]), 2), None);
+    assert_eq!(few(cond::<L, 4>([false; 4]), 2), Some(0));
+    assert_eq!(few(every::<4>(), 8), None, "one value's lanes: the call of the lanes");
+    assert_eq!(V::<u32, L, 4>([5, 6, 7, 8]).lane(2).lanes(), [7; 4]);
+    assert_eq!(cond::<L, 4>([false, true, false, false]).lane(1).mask(), [true; 4]);
+    let (mut r, mut first) = ([0u32; 4], true);
+    put(&mut r, &mut first, 1, 9);
+    assert_eq!(r, [9; 4]);
+    put(&mut r, &mut first, 3, 4);
+    assert_eq!(r, [9, 9, 9, 4]);
+}
+
+/// A load at an address of an index that every running lane shares is one load of that row; the others read zeros.
+#[test]
+fn a_row_every_running_lane_shares_is_read_once() {
+    let w = [[1u32, 2], [3, 4], [5, 6]];
+    let base = w.as_ptr() as usize;
+    let some = cond::<L, 4>([true, false, true, true]);
+    // SAFETY: every running lane's address is one of `w`'s words.
+    unsafe {
+        let a = addr::<L, 8, false, 4>(base, V::<u32, L, 4>([2, 0, 2, 2])) + u::<usize, 4>(4);
+        assert_eq!(load::<u32, L, _, 4>(some, a).lanes(), [6, 0, 6, 6]);
+        let a = addr::<L, 8, false, 4>(base, V::<u32, L, 4>([2, 0, 1, 2]));
+        assert_eq!(load::<u32, L, _, 4>(some, a).lanes(), [5, 0, 3, 5]);
+    }
+}
+
+/// Each operation's vector form ([`vector`]) is its scalar form's at every lane: each element of 32 and 64 bits,
+/// signed and not, at values of every sign, shifts past the element's bits, and wrapping products and sums.
+#[test]
+fn vector_forms_are_the_scalar_ones() {
+    fn check<T: El + core::fmt::Debug>(vals: [T; 8], ws: [T; 8]) {
+        let ops: [(Op2, fn(T, T) -> T); 10] = [
+            (Op2::Add, T::add),
+            (Op2::Sub, T::sub),
+            (Op2::Mul, T::mul),
+            (Op2::And, T::and),
+            (Op2::Or, T::or),
+            (Op2::Xor, T::xor),
+            (Op2::Shl, T::shl),
+            (Op2::Shr, T::shr),
+            (Op2::Min, T::lmin),
+            (Op2::Max, T::lmax),
+        ];
+        for (op, f) in ops {
+            let want: [T; 8] = core::array::from_fn(|i| f(vals[i], ws[i]));
+            if let Some(got) = vector::bin(op, vals, ws) {
+                assert_eq!(got, want, "{op:?} of {}", core::any::type_name::<T>());
+            }
+        }
+        let cmps: [(Cmp, fn(&T, &T) -> bool); 6] = [(Cmp::Eq, T::eq), (Cmp::Ne, T::ne), (Cmp::Lt, T::lt), (Cmp::Le, T::le), (Cmp::Gt, T::gt), (Cmp::Ge, T::ge)];
+        for (op, f) in cmps {
+            let want: [u32; 8] = core::array::from_fn(|i| (f(&vals[i], &ws[i]) as u32).wrapping_neg());
+            assert_eq!(vector::cmp(op, vals, ws).unwrap_or(want), want, "{op:?} of {}", core::any::type_name::<T>());
+        }
+        let m: [u32; 8] = core::array::from_fn(|i| if i % 3 == 0 { u32::MAX } else { 0 });
+        let want: [T; 8] = core::array::from_fn(|i| if m[i] != 0 { vals[i] } else { ws[i] });
+        assert_eq!(vector::sel(m, vals, ws).unwrap_or(want), want, "select of {}", core::any::type_name::<T>());
+        fn cast_to<T: El + core::fmt::Debug, W: El + core::fmt::Debug>(vals: [T; 8]) {
+            let want: [W; 8] = core::array::from_fn(|i| W::from_i128(vals[i].to_i128()));
+            assert_eq!(vector::cast::<T, W, 8>(vals).unwrap_or(want), want, "{} as {}", core::any::type_name::<T>(), core::any::type_name::<W>());
+        }
+        cast_to::<T, u32>(vals);
+        cast_to::<T, i32>(vals);
+        cast_to::<T, u64>(vals);
+        cast_to::<T, i64>(vals);
+        cast_to::<T, usize>(vals);
+    }
+    let a: [i64; 8] = [0, 1, -1, 7, i64::MIN, i64::MAX, -123_456_789_012, 0x1234_5678_9abc];
+    let b: [i64; 8] = [3, 31, 32, 33, 63, 64, -5, 1 << 40];
+    check::<u32>(a.map(|x| x as u32), b.map(|x| x as u32));
+    check::<i32>(a.map(|x| x as i32), b.map(|x| x as i32));
+    check::<u64>(a.map(|x| x as u64), b.map(|x| x as u64));
+    check::<i64>(a, b);
+    check::<usize>(a.map(|x| x as usize), b.map(|x| x as usize));
+    // Each operation through the shapes, of lanes and one value, as written.
+    let x = V::<i32, L, 8>(a.map(|x| x as i32));
+    assert_eq!((x >> u(3i32)).lanes(), a.map(|x| (x as i32) >> 3));
+    assert_eq!((-x).lanes(), a.map(|x| (x as i32).wrapping_neg()));
+    assert_eq!((!x).lanes(), a.map(|x| !(x as i32)));
+    assert_eq!(x.lt(u(0i32)).mask(), a.map(|x| (x as i32) < 0));
+    assert_eq!(x.nz().mask(), a.map(|x| x as i32 != 0));
 }

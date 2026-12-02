@@ -143,7 +143,7 @@ fn no_lane_that_does_not_run_writes() {
     let g = page::Guard::new();
     let base = g.edge() - 16;
     // Masks the compiler does not know, as a kernel's: a known lane that does not run could fold its write away.
-    let k = C::<L, N>(black_box([true, true, true, true, false, false, false, false]));
+    let k = cond::<L, N>(black_box([true, true, true, true, false, false, false, false]));
     let x = V::<u32, L, N>([5, 6, 7, 8, 9, 10, 11, 12]);
     let w = V::<u32, L, N>([50, 60, 70, 80, 90, 100, 110, 120]);
     let at = |j: usize| base + 4 * j;
@@ -160,7 +160,7 @@ fn no_lane_that_does_not_run_writes() {
         });
         // Lanes that alternate, the ones that do not run on the read-only page.
         let ix: [u32; N] = core::array::from_fn(|j| if j % 2 == 0 { (j / 2) as u32 } else { 4 + j as u32 });
-        let k2 = C::<L, N>(black_box(core::array::from_fn(|j| j % 2 == 0)));
+        let k2 = cond::<L, N>(black_box(core::array::from_fn(|j| j % 2 == 0)));
         each_address!(base, ix, |a| {
             g.clear(4);
             // SAFETY: as above.
@@ -171,7 +171,7 @@ fn no_lane_that_does_not_run_writes() {
         });
         // One address, on the read-only page, and no lane running.
         // SAFETY: no lane runs.
-        unsafe { atomic::<u32, L, _, L, L, N>(C([false; N]), op, u(g.edge()), x, w) };
+        unsafe { atomic::<u32, L, _, L, L, N>(cond::<L, N>([false; N]), op, u(g.edge()), x, w) };
     }
     each_address!(base, core::array::from_fn(|j| j as u32), |a| {
         g.clear(4);
@@ -182,7 +182,36 @@ fn no_lane_that_does_not_run_writes() {
         }
     });
     // SAFETY: no lane runs.
-    unsafe { store(C::<L, N>([false; N]), u(g.edge()), x) };
+    unsafe { store(cond::<L, N>([false; N]), u(g.edge()), x) };
+}
+
+/// A structure's copy and clear (`copy`, `zero`) write each running lane's bytes and none of a lane that does not run:
+/// those lanes' destinations are on the read-only page.
+#[test]
+fn copies_and_clears_write_no_lane_that_does_not_run() {
+    let g = page::Guard::new();
+    let base = g.edge() - 16;
+    let k = cond::<L, N>(black_box([true, true, true, true, false, false, false, false]));
+    let to = V::<usize, L, N>(core::array::from_fn(|j| if j < 4 { base + 4 * j } else { g.edge() + 4 * (j - 4) }));
+    let src: [u32; N] = core::array::from_fn(|j| 100 + j as u32);
+    let from = V::<usize, L, N>(core::array::from_fn(|j| src.as_ptr() as usize + 4 * j));
+    g.clear(4);
+    // SAFETY: the running lanes' destinations are the writable page's, their sources `src`'s.
+    unsafe { copy::<4, L, L, L, N>(k, to, from) };
+    for j in 0..4 {
+        assert_eq!(g.word(base + 4 * j), 100 + j as u32, "lane {j}'s copy");
+    }
+    // SAFETY: as above.
+    unsafe { zero::<4, L, L, N>(k, to) };
+    for j in 0..4 {
+        assert_eq!(g.word(base + 4 * j), 0, "lane {j}'s clear");
+    }
+    // One address on the read-only page, no lane running.
+    // SAFETY: no lane runs.
+    unsafe {
+        copy::<4, L, U, U, N>(cond::<L, N>([false; N]), u(g.edge()), u(src.as_ptr() as usize));
+        zero::<4, L, U, N>(cond::<L, N>([false; N]), u(g.edge()));
+    }
 }
 
 /// Threads' operations on shared elements through `a`, each running lane's value `val(thread, round, lane)`: each
@@ -202,7 +231,7 @@ where
                     for r in 0..ROUNDS {
                         let x: [u32; N] = core::array::from_fn(|j| val(t, r, j));
                         // SAFETY: the test's elements, accessed only atomically.
-                        let old = unsafe { atomic::<u32, L, A, L, U, N>(C(black_box(k)), op, a, V(x), u(0)) }.lanes();
+                        let old = unsafe { atomic::<u32, L, A, L, U, N>(cond::<L, N>(black_box(k)), op, a, V(x), u(0)) }.lanes();
                         out.extend((0..N).filter(|&j| k[j]).map(|j| (cell[j], x[j], old[j])));
                     }
                     out
@@ -301,9 +330,9 @@ fn compare_exchange_increments_count_every_lane() {
                         while todo.iter().any(|&t| t) {
                             // SAFETY: the test's elements, accessed only atomically.
                             unsafe {
-                                let old = atomic::<u32, L, _, U, U, N>(C(todo), Rmw::Load, a, u(0), u(0));
+                                let old = atomic::<u32, L, _, U, U, N>(cond::<L, N>(todo), Rmw::Load, a, u(0), u(0));
                                 let new = old + u(1u32);
-                                let got = atomic::<u32, L, _, L, L, N>(C(todo), Rmw::Cas, a, old, new).lanes();
+                                let got = atomic::<u32, L, _, L, L, N>(cond::<L, N>(todo), Rmw::Cas, a, old, new).lanes();
                                 for j in 0..N {
                                     todo[j] &= got[j] != old.lanes()[j];
                                 }
@@ -337,6 +366,7 @@ macro_rules! seen_ops {
 }
 impl El for Seen {
     const BITS: u32 = 32;
+    const SIGNED: bool = false;
     seen_ops! { add sub mul div rem shl shr and or xor lmin lmax mul_hi }
     fn neg(self) -> Self {
         Seen(El::neg(self.0))
@@ -384,7 +414,7 @@ fn each_running_lanes_atomic_is_its_elements_atomic_at_its_address() {
             // element of its call's own), the mask unknown to the compiler (as a kernel's).
             let made = |f: &dyn Fn(C<L, N>)| {
                 OPS.with(|o| o.borrow_mut().clear());
-                f(C(black_box(run)));
+                f(cond::<L, N>(black_box(run)));
                 let program = base..base + 4 * cells.len();
                 OPS.with(|o| o.borrow().iter().copied().filter(|(at, _)| program.contains(at)).collect::<Vec<_>>())
             };
