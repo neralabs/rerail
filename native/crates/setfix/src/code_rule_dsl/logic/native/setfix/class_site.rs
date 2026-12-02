@@ -72,6 +72,50 @@ impl Viewed<'_> {
     }
 }
 
+impl Viewed<'_> {
+    /// `rows`, of a chunk's `nd` keys (`kvs`: key column by key column, `CHUNK` a column) in one probe: each key's rows,
+    /// the keys in order, while `f` returns true for that key.
+    fn rows_of_keys(&self, kvs: &[i64], nk: usize, nd: usize, mut f: impl FnMut(usize, u32) -> bool) {
+        debug_assert_eq!(nk, self.nkeys, "a view part's keys are its reader's");
+        let mut spans = self.spans.borrow_mut();
+        spans.clear();
+        if self.probed.empty() || nd == 0 {
+            return;
+        }
+        if self.ends.is_empty() {
+            self.probed.spans(nk, kvs, nd, &mut spans);
+        } else {
+            // A range's ends after the keys: constants, one value for every key.
+            let mut buf = self.kv.borrow_mut();
+            buf.resize((nk + self.ends.len()) * CHUNK, 0);
+            for q in 0..nk {
+                buf[q * CHUNK..q * CHUNK + nd].copy_from_slice(&kvs[q * CHUNK..q * CHUNK + nd]);
+            }
+            for (e, &v) in self.ends.iter().enumerate() {
+                buf[(nk + e) * CHUNK..(nk + e) * CHUNK + nd].fill(v);
+            }
+            self.probed.spans(nk, &buf, nd, &mut spans);
+        }
+        // Every form gives a chunk's spans in its keys' order (`Ordered::found`); a key's rows end where `f` says.
+        debug_assert!(spans.windows(2).all(|w| w[0].0 <= w[1].0), "a probe's spans in its keys' order");
+        let mut done = usize::MAX;
+        for &(j, lo, hi) in spans.iter() {
+            let j = j as usize;
+            if j == done {
+                continue;
+            }
+            self.walked.set(self.walked.get() + u64::from(hi - lo));
+            for id in lo..hi.min(self.below.max(lo)) {
+                let hit = (0..nk).all(|q| self.probed.at(id, q) == kvs[q * CHUNK + j]) && self.tests.iter().all(|&(a, b)| self.probed.at(id, a) == self.probed.at(id, b));
+                if hit && !f(j, id) {
+                    done = j;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 impl rerail_join_classes::view::ViewRead for Viewed<'_> {
     #[inline(always)]
     unsafe fn each(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
@@ -84,6 +128,12 @@ impl rerail_join_classes::view::ViewRead for Viewed<'_> {
     #[inline(always)]
     unsafe fn get(&self, r: u32, col: u32) -> i64 {
         self.probed.data.get(r, col as usize)
+    }
+    /// A chunk's keys in one probe (`Ordered::spans` of `nd` keys), not a probe a key: a view's join over a recursive
+    /// relation's delta (`rf_in_annot`'s `child` by its parent) probed 1 M keys one a call on `all`, the probe's per-call
+    /// checks each time.
+    unsafe fn each_keys(&self, kvs: &[i64], nk: usize, nd: usize, f: impl FnMut(usize, u32) -> bool) {
+        self.rows_of_keys(kvs, nk, nd, f);
     }
     #[inline(always)]
     unsafe fn exists(&self, kv: &[i64; 8]) -> bool {
@@ -441,6 +491,8 @@ pub(super) struct Ordered<'a> {
     /// A chunk's per-key buffers, kept between its probes and sized to each one's keys: arrays of a whole chunk
     /// (`[0; CHUNK]`), zeroed a probe, were 0.55 s of `all`'s classes (a probe often holds a few keys).
     bufs: RefCell<ChunkBufs>,
+    /// Under `RERAIL_PROFILE_PROBES=1`: the relation probed and its key columns, which its probe's span names.
+    label: Option<String>,
     /// The range a later comparison sets on a column its order holds after the key's (`Ranged`, `Rel::probe_at`):
     /// each key's candidates narrowed to it (`Found::within`), as the walk's probe narrows them. A `Runs` form's alone.
     range: Option<Range>,
@@ -568,6 +620,9 @@ pub(super) struct Grows<'a> {
     ix: &'a Csr,
     /// The keys looked up a key at a time so far.
     asked: Cell<u64>,
+    /// Whether it is never grown (a source made on lookup, one whose scan reads more than its rows, a key the source
+    /// reads by its own ids), decided at its first chunk: asked again each call, `reads_own` a call of the source.
+    never: Cell<Option<bool>>,
 }
 
 /// A view's keys looked up one at a time, against its rows, past which its index in a block is made: a key's lookup
@@ -576,7 +631,7 @@ const GROW_AT: u64 = 8;
 
 impl<'a> Grows<'a> {
     fn new(rel: &'a InRel, ix: &'a Csr) -> Self {
-        Grows { rel, ix, asked: Cell::new(0) }
+        Grows { rel, ix, asked: Cell::new(0), never: Cell::new(None) }
     }
     /// The view's index in a block for a chunk of `n` keys: made where its keys looked up so far, these too, are many
     /// against its rows; `None` while they are few, or where it has none.
@@ -589,19 +644,29 @@ impl<'a> Grows<'a> {
         // probe, where the device walks the tree).
         // So is a source whose scan reads more than the rows it gives (a text test, `Source::scan_cost`): counting its
         // rows, as an index of them would read them, tests every string of the batch, every document made.
-        if self.rel.view.as_ref().is_some_and(|v| v.src.made_on_lookup() || v.src.scan_cost() > 1.0) {
-            return None;
-        }
         // A key on a column the source reads its rows by their own id in (a node's facts by the node, `reads_own`) is
         // read by the walk a node at a time or in batches (`kinds::OwnRead`), never an index of every row: grown, it
         // hashed the rows a whole read gives, which a lookup's key need not match (a Vue file's guest documents' nodes:
         // `no-mutating-props` and `no-unused-refs` found nothing where the walk finds their rows).
-        if self.rel.view.as_ref().is_some_and(|v| self.ix.cols.iter().any(|&c| super::reads_own(v, c))) {
+        // All three are the view's and its key's: decided once.
+        let never = self.never.get().unwrap_or_else(|| {
+            let never = self.rel.view.as_ref().is_some_and(|v| v.src.made_on_lookup() || v.src.scan_cost() > 1.0 || self.ix.cols.iter().any(|&c| super::reads_own(v, c)));
+            self.never.set(Some(never));
+            never
+        });
+        if never {
             return None;
         }
         let asked = self.asked.get() + n as u64;
         self.asked.set(asked);
-        if asked * GROW_AT < self.rel.len() as u64 {
+        // Its rows bounded without making them: a filtered view's count is its list of ids (`View::ids`, every source
+        // row tested), made a chunk for this test alone (`impmod`'s `child WHERE idx = 1`: 0.8 ms a key on `all`); its
+        // source's rows bound it until a read made them.
+        let rows = match &self.rel.view {
+            Some(v) => v.ids.as_ref().and_then(std::sync::OnceLock::get).map_or_else(|| v.src.len(), |ids| ids.len()),
+            None => self.rel.len(),
+        };
+        if asked * GROW_AT < rows as u64 {
             return None;
         }
         let b = self.rel.view_block(self.ix);
@@ -786,8 +851,9 @@ impl Ordered<'_> {
         // `RERAIL_PROFILE_PROBES=1`, profiled: each chunk's probe under its form's name, so a stratum's probe time splits
         // by what it reads. A measurement aid alone: a span a chunk (7.5 M on `all`, a span's names made, its CPU clock
         // read twice) put 7.9 s on the classes' profiled strata CPU against the walk's.
-        let by_form = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE_PROBES").is_some_and(|v| v == "1"));
-        let _form = by_form.then(|| crate::code_rule_dsl::logic::profile::span(|| format!("class probe: {}", self.form_name())));
+        // Named by the relation and its keys, and the keys a call (1, under 16, under 256, more): a probe a key reads
+        // otherwise than one a chunk.
+        let _form = self.label.as_ref().map(|l| crate::code_rule_dsl::logic::profile::span(|| format!("class probe: {} {l} n{}", self.form_name(), match n { 0..=1 => "1", 2..16 => "<16", 16..256 => "<256", _ => "256+" })));
         match &self.form {
             Form::Runs { order, perm, wave, pending } => {
                 // The chunk's keys searched in the order's order: each run searched forward from where the key before
@@ -2339,6 +2405,19 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, count: bool) -> 
     }
 }
 
+/// `Ordered::label`: under `RERAIL_PROFILE_PROBES=1`, the relation `src` reads and its key columns.
+fn probe_label(j: &JoinRule, store: &Store, src: &Src, kcols: &[usize]) -> Option<String> {
+    if !crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_PROFILE_PROBES").is_some_and(|v| v == "1")) {
+        return None;
+    }
+    let name = match src {
+        Src::In(r, x) => j.src_in(r, x).0.name.get().cloned().unwrap_or_else(|| "?input".into()),
+        &Src::Delta(r) => format!("{} (delta)", store.rels[r].table),
+        &Src::Full(r) | &Src::FullMulti(r, _) => store.rels[r].table.clone(),
+    };
+    Some(format!("{name}({})", kcols.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",")))
+}
+
 /// A chunk's per-key buffers of a probe (`Ordered::bufs`): the keys' merge order and each key's spans (`Runs`), a
 /// node read's nodes and what it found of each (`Own`).
 #[derive(Default)]
@@ -2439,7 +2518,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Own { v, rows: Some(rows), .. } => Data::Batch(rows.clone(), v.cols.len()),
         _ => data,
     };
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
+    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
 }
 
 /// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
