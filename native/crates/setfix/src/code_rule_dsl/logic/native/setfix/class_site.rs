@@ -3090,6 +3090,34 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
     (ScanSetup::over(rows, cols, prog), p.lids.len() as u64)
 }
 
+/// A directory of the arena's runs (`AtomsDir`) and their blocks, held while a run reads its atoms' texts.
+type MadeTextsDir = Rc<(rerail_blocks::atoms::AtomsDir, Vec<(rerail_blocks::atoms::Run, Arc<rerail_blocks::block::Block>)>)>;
+
+thread_local! {
+    /// The thread's last directory of an arena's runs, by the arena (weakly: its address no other's while kept, the
+    /// arena not kept alive) and its count of atoms then: read again while no atom has been added since.
+    static MADE_TEXTS_DIR: RefCell<Option<(std::sync::Weak<crate::content_store::atoms::Atoms>, usize, MadeTextsDir)>> = const { RefCell::new(None) };
+}
+
+/// The directory of `atoms`' runs as they are now, for a run's made texts: the thread's last where no atom has been
+/// added since it was made. Made a run, a block of four pages and more mapped and each run's block and descriptor
+/// found: `imported_module`'s 12 runs spent 33 ms outside every step, its walk 34 ms in all.
+fn made_texts_dir(atoms: &Arc<crate::content_store::atoms::Atoms>) -> MadeTextsDir {
+    let n = atoms.len();
+    if let Some(d) = MADE_TEXTS_DIR.with(|c| c.borrow().as_ref().filter(|(a, m, _)| std::ptr::eq(a.as_ptr(), Arc::as_ptr(atoms)) && *m == n).map(|(_, _, d)| Rc::clone(d))) {
+        return d;
+    }
+    let _dir = crate::code_rule_dsl::logic::profile::span(|| "class: made texts' directory".to_owned());
+    let runs = atoms.runs();
+    if crate::code_rule_dsl::prof::on() {
+        crate::code_rule_dsl::prof::count_named_args(format_args!("class: made texts' directory runs"), runs.len());
+    }
+    let dir = rerail_blocks::atoms::AtomsDir::new(&runs.iter().map(|(r, _)| *r).collect::<Vec<_>>());
+    let d = Rc::new((dir, runs));
+    MADE_TEXTS_DIR.with(|c| *c.borrow_mut() = Some((Arc::downgrade(atoms), n, Rc::clone(&d))));
+    d
+}
+
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
     let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
     // Profiled: its parts made, before its first binding.
@@ -3104,18 +3132,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let book: Option<Texts> = plan.texts.iter().any(Option::is_some).then(Book::of_ids);
     // Read on the host through the directory (`atoms::str_in`: its runs named by reference, decision 0740, resolved
     // through the host's table), the runs' blocks held beside it while the run reads them.
-    let dir = match book {
-        Some(_) => {
-            let _dir = crate::code_rule_dsl::logic::profile::span(|| "class: made texts' directory".to_owned());
-            let runs = syms.atoms.runs();
-            if crate::code_rule_dsl::prof::on() {
-                crate::code_rule_dsl::prof::count_named_args(format_args!("class: made texts' directory runs"), runs.len());
-            }
-            let dir = rerail_blocks::atoms::AtomsDir::new(&runs.iter().map(|(r, _)| *r).collect::<Vec<_>>());
-            Some((dir, runs))
-        }
-        None => None,
-    };
+    let dir = book.as_ref().map(|_| made_texts_dir(&syms.atoms));
     let atoms = dir.as_ref().map_or(std::ptr::null(), |d| d.0.root());
     // From a level's pairs, the class's source stands for the first two steps.
     let shift = usize::from(paired.is_some());
