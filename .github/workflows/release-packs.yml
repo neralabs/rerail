@@ -26,7 +26,7 @@ name: Release packs
 # promotes those versions. By hand with no inputs, every pack whose released version is not `latest` yet, less any held. Naming a pack and an older version puts it back and holds it there
 # (`held`), and naming the pack alone, at its package.json version, promotes it again and releases the hold.
 # The promote-plan job lists them in the run summary, and the release journeys (journeys.yml) run on the candidate set
-# with core's `next`, before the promote job. That job needs the `release` environment's approval and the journeys'
+# with core's `latest`, the core a promoted pack meets, before the promote job. That job needs the `release` environment's approval and the journeys'
 # pass on the set npm then holds, which must hold the versions it moves (a put-back at or below `latest` needs neither). It
 # moves them all, moves each one's `next` up to it unless `next` is at a newer version, and then fails if a promoted
 # pack's `latest` is not the version or its `next` is older (docs/pack-format.md, "Release"). Once approved,
@@ -507,8 +507,10 @@ jobs:
           RELEASED: ${{ inputs.released }}
         run: node scripts/release/packs-promote-plan.mjs "$PACK" "$VERSION"
 
-  # The release journeys (journeys.yml) on the candidate set as it stands: core's `next` and each published pack at its
-  # `next`, installed from npm. The promote job needs their pass on the set npm holds once it is approved
+  # The release journeys (journeys.yml) on the candidate set as it stands: core's `latest`, the core a pack promoted to
+  # `latest` meets, and each published pack at its `next` that runs on it, installed from npm. A pack whose core is
+  # still only on `next` is left out, so its promotion is refused until core's is approved (docs/release.md,
+  # "Promoting"). Core's own gate (release.yml) tests core's candidate with the packs' `next`. The promote job needs their pass on the set npm holds once it is approved
   # (docs/release.md, "Before promoting"). It runs outside the `release` environment, so it starts without an approval.
   # A put-back (every pack in the plan held at or below its `latest`: the plan's `journeys` output is false)
   # runs none. Any other value, an empty one included, runs them.
@@ -518,7 +520,7 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.promote-plan.outputs.promote != '' && needs.promote-plan.outputs.journeys != 'false' }}
     uses: ./.github/workflows/journeys.yml
     with:
-      core: next
+      core: latest
     secrets:
       AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
       CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
@@ -574,7 +576,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PROMOTE: ${{ needs.promote-plan.outputs.promote }}
-        run: node scripts/release/candidates/journeys-record.mjs check --core next --promote "$PROMOTE"
+        run: node scripts/release/candidates/journeys-record.mjs check --core latest --promote "$PROMOTE"
 
       # PROMOTE is the plan's JSON list of `{ id, version, hold, release }`.
       - id: promote

@@ -13,7 +13,7 @@ name: Release journeys
 # refuses unless a run recorded a pass on exactly the set npm holds once the promotion is approved
 # (`journeys-record.mjs check`). Run it by hand to pass the set as it stands after a failure is fixed or `next` moved:
 #
-#   gh workflow run journeys.yml --ref main -f core=<version|next>
+#   gh workflow run journeys.yml --ref main -f core=<version|next|latest>
 #
 # Jobs: `plan` resolves the set once, so every job tests the same core version. The scripted tier runs on Linux x64,
 # macOS arm64 and Windows x64. The agent tier runs real coding agents on Linux x64, with Claude Code's real-session
@@ -31,7 +31,7 @@ on:
   workflow_call:
     inputs:
       core:
-        description: Core's published version whose candidate set the journeys test, or next for core's next
+        description: Core's published version whose candidate set the journeys test, next for core's next, or latest for core's latest
         required: false
         default: next
         type: string
@@ -50,7 +50,7 @@ on:
   workflow_dispatch:
     inputs:
       core:
-        description: Core's published version whose candidate set the journeys test, or next for core's next
+        description: Core's published version whose candidate set the journeys test, next for core's next, or latest for core's latest
         required: false
         default: next
         type: string

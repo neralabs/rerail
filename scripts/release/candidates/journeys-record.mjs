@@ -3,12 +3,12 @@
 // and each published pack at the version `rerail update --channel next` installs with it) and, when every journey
 // passes, uploads that set as the artifact `journeys-pass-<hash>`. Both promotions read it back once approved:
 //
-//   resolve --core <version|next> [--out <file>]
+//   resolve --core <version|next|latest> [--out <file>]
 //     Resolves the candidate set now, writes it with its hash to <file> (candidate-set.json), prints the hash, and,
-//     in a workflow, sets the step outputs `hash` and `core` (core's version, `next` resolved). The packs are those
+//     in a workflow, sets the step outputs `hash` and `core` (core's version, a dist-tag resolved). The packs are those
 //     main publishes as origin holds it then, whichever checkout runs this, so every job and every rerun on main names
 //     the same set for the same npm; a pack not on npm yet is left out, with that reason.
-//   check --core <version|next>
+//   check --core <version|next|latest>
 //     Resolves the set now and looks up `journeys-pass-<hash>` (GET /repos/{owner}/{repo}/actions/artifacts), then
 //     each record's run (GET .../actions/runs/{id}). Exits 0 when a record has not expired and its run is a push or
 //     dispatch run of this repository's code, of journeys.yml, release.yml or release-packs.yml, that succeeded (or is
@@ -55,8 +55,8 @@ export function rerunCommand(core) {
 }
 
 const USAGE = [
-  "usage: node scripts/release/candidates/journeys-record.mjs resolve --core <version|next> [--out <file>]",
-  "       node scripts/release/candidates/journeys-record.mjs check --core <version|next> [--promote <plan JSON>]",
+  "usage: node scripts/release/candidates/journeys-record.mjs resolve --core <version|next|latest> [--out <file>]",
+  "       node scripts/release/candidates/journeys-record.mjs check --core <version|next|latest> [--promote <plan JSON>]",
   "       node scripts/release/candidates/journeys-record.mjs summary --results <folder> --jobs <job,...> [--set <candidate-set.json>] [--run-url <url>]",
   "       node scripts/release/candidates/journeys-record.mjs redact --folder <folder> --variables <NAME,...>",
   "       node scripts/release/candidates/journeys-record.mjs ran --report <results.json>",

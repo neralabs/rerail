@@ -114,8 +114,8 @@ promotion is refused unless the release journeys passed on what it would promote
 
 - **Release journeys: the gate.** Once core's publish is read back from npm, the **Release** run starts the journeys
   (`.github/workflows/journeys.yml`, [journeys/README.md](../journeys/README.md)), and the **Release packs** promotion
-  run starts them before its promote job. They test a candidate set: core at the released version (or at `next`, for
-  the packs) and each published pack at the version `rerail update --channel next` installs with it, all installed from
+  run starts them before its promote job. They test a candidate set: core at the released version (or at `latest`, for
+  the packs: the core a pack promoted to `latest` meets) and each published pack at the version `rerail update --channel next` installs with it, all installed from
   npm, never built from the checkout. The packs are those `main` publishes when the set is resolved, read from GitHub
   whichever commit resolves it, so a release tag's run, a run on `main` and the promotion name the same set; a pack that
   merged before its first publish is left out as "not on npm yet". They cover:
@@ -142,7 +142,7 @@ promotion is refused unless the release journeys passed on what it would promote
 
   ```bash
   gh workflow run journeys.yml --ref main -f core=<version>   # core's promotion: the version it promotes
-  gh workflow run journeys.yml --ref main -f core=next        # the packs' promotion
+  gh workflow run journeys.yml --ref main -f core=latest      # the packs' promotion
   ```
 
   A refused promotion prints the set, its hash and this command. Once that run passes, re-run the refused promote job.
@@ -175,7 +175,9 @@ tested. Approve core's first, then the packs':
 2. **Packs:** the **Release packs** run the release's publish started, job **Promote to latest**. Its first job lists
    the pack versions it will move: exactly those the release published, whatever `main` holds by then, less any pack
    held where it was put back, which it reads again once approved ([pack-format.md](pack-format.md#release)). It makes each one's GitHub Release a full
-   release.
+   release. Its journeys test the packs with core at `latest`, the core a promoted pack meets, so a pack that needs a
+   core still only on `next` is left out of the tested set and its promotion is refused. Once core's promotion is
+   approved, start the packs' promotion again by hand (the `released` input, below).
 
 Each promotion is checked once approved, so a wait of days is safe:
 

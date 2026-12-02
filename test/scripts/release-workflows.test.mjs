@@ -228,7 +228,7 @@ describe("release-packs.yml", () => {
     for (const step of jobs.promote.steps.filter((one) => String(one.run ?? "").includes("npm ci"))) expect(step.run).toBe("npm ci --ignore-scripts");
   });
 
-  it("runs the release journeys on core's next and the packs' next before a promotion, and on nothing for a put-back", () => {
+  it("runs the release journeys on core's latest and the packs' next before a promotion, and on nothing for a put-back", () => {
     const { journeys, promote } = jobs;
     // The plan's `journeys` output (promotionOutputs in packs.mjs) is false only when every promotion is a put-back;
     // anything else, an empty value included, runs the journeys and the check.
@@ -237,7 +237,7 @@ describe("release-packs.yml", () => {
     expect(journeys.uses).toBe("./.github/workflows/journeys.yml");
     expect(journeys.needs).toBe("promote-plan");
     expect(journeys.if).toContain(promoting);
-    expect(journeys.with).toEqual({ core: "next" });
+    expect(journeys.with).toEqual({ core: "latest" });
     // The provider keys by name: the packs' promotion has no reason to hand the journeys anything else.
     expect(journeys.secrets).toEqual({ AZURE_OPENAI_API_KEY: "${{ secrets.AZURE_OPENAI_API_KEY }}", CURSOR_API_KEY: "${{ secrets.CURSOR_API_KEY }}" });
     expect(journeys.environment).toBeUndefined();
@@ -245,7 +245,7 @@ describe("release-packs.yml", () => {
     expect(promote.if).toContain("needs.journeys.result == 'success' || needs.promote-plan.outputs.journeys == 'false'");
     const check = runs(promote.steps, "journeys-record.mjs check");
     // The plan goes to the check too, which refuses a promotion to a version the passing set does not hold.
-    expect(promote.steps[check].run).toBe('node scripts/release/candidates/journeys-record.mjs check --core next --promote "$PROMOTE"');
+    expect(promote.steps[check].run).toBe('node scripts/release/candidates/journeys-record.mjs check --core latest --promote "$PROMOTE"');
     expect(promote.steps[check].env.PROMOTE).toBe("${{ needs.promote-plan.outputs.promote }}");
     expect(promote.steps[check].if).toBe(promoting);
     expect(check).toBeLessThan(runs(promote.steps, "packs-promote.mjs"));

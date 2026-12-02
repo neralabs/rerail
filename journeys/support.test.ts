@@ -75,6 +75,18 @@ describe("resolving the candidate set", () => {
     expect(set.leftOut["@neralabs/rerail-pack-react"]).toContain(">=9.0.0");
   });
 
+  it("takes core's latest for the packs' promotion, leaving out a pack on next that needs a newer core", async () => {
+    const view = stubView({
+      [CORE]: { tags: { latest: "0.2.2", next: "0.2.3" } },
+      "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0", next: "1.1.0" }, peers: { "1.1.0": ">=0.2.0" } },
+      "@neralabs/rerail-pack-django": { tags: { next: "1.0.0" }, peers: { "1.0.0": ">=0.2.3" } },
+    });
+    const set = await resolveCandidateSet({ core: "latest" }, view, packs("react", "django"));
+    expect(set.core).toBe("0.2.2");
+    expect(set.packs).toEqual({ "@neralabs/rerail-pack-react": "1.1.0" });
+    expect(set.leftOut["@neralabs/rerail-pack-django"]).toContain(">=0.2.3");
+  });
+
   it("accepts a prerelease core that a pack's range names", async () => {
     const view = stubView({ [CORE]: { tags: { next: "0.3.0-next.1" } }, "@neralabs/rerail-pack-react": { tags: { latest: "1.0.0" }, peers: { "1.0.0": ">=0.1.0-0" } } });
     expect((await resolveCandidateSet({ core: "next" }, view, packs("react"))).packs).toEqual({ "@neralabs/rerail-pack-react": "1.0.0" });

@@ -1,5 +1,6 @@
 // The candidate set of a release: the versions `rerail update --channel next` installs (core at `next`, each published
-// pack at its newest `next` that fits that core), and the set a user has today (everything at `latest`). The release
+// pack at its newest `next` that fits that core), the packs' promotion's set (core at `latest`, each pack likewise),
+// and the set a user has today (everything at `latest`). The release
 // journeys (journeys/) test one such set and record it; the release workflows read it to know what a pass names.
 // Plain ESM with JSDoc types so a workflow calls it without tsx; journeys/support/candidate-set.ts types it for the
 // journeys. It needs the repository's packages for semver, and the network only through the default `NpmView` and the
@@ -209,7 +210,8 @@ async function resolvePacks(core, pick, view, packNames) {
 }
 
 /**
- * The candidate set: `input.core` (a version, or "next" for core's `next`) and each published pack at its `next` when
+ * The candidate set: `input.core` (a version, or a dist-tag: "next" for core's release, "latest" for the packs'
+ * promotion, which meets the core on `latest`) and each published pack at its `next` when
  * that is newer than its `latest`, else at its `latest`. A pack whose peer range on core excludes `input.core` is left
  * out, with the reason in `leftOut`, as is one npm has not published yet. The packs are main's (`mainPackNames`).
  * @param {{ core: string }} input
@@ -218,8 +220,9 @@ async function resolvePacks(core, pick, view, packNames) {
  * @returns {Promise<CandidateSet>}
  */
 export async function resolveCandidateSet(input, view = npmView, packNames = memoizedMainPackNames) {
-  const core = input.core === "next" ? (await corePackument(view))["dist-tags"].next : input.core;
-  if (core === undefined) throw new Error(`${CORE_PACKAGE} has no next dist-tag`);
+  const tag = input.core === "next" || input.core === "latest" ? input.core : undefined;
+  const core = tag === undefined ? input.core : (await corePackument(view))["dist-tags"][tag];
+  if (core === undefined) throw new Error(`${CORE_PACKAGE} has no ${tag} dist-tag`);
   return resolvePacks(
     core,
     (packument) => {
