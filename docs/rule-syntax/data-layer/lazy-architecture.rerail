@@ -110,6 +110,8 @@ la_sink(f, c, cat("lazy.", a)) :- la_call(f, c), la_recv(c, o, a), (a = "resolve
 la_ask_pl(c, o) :- la_call(_, c), la_recv(c, o, a), (a = "execute" ; a = "execute_async" ;
     la_set("QUERY_BUILDER_RESULT_ATTRS", a)).
 la_ask_lz(c, o) :- la_call(_, c), la_recv(c, o, a), (a = "resolve" ; a = "resolve_async").
+la_vq(c, o) :- la_call(_, c), la_recv(c, o, a), (a = "execute" ; a = "execute_async" ;
+    la_set("QUERY_BUILDER_RESULT_ATTRS", a) ; a = "resolve" ; a = "resolve_async").
 
 // la_item(F, what, n): one entry of one of the script's lists for F; n is the node whose line it records.
 .decl la_item(f: node, what: symbol, n: node)
@@ -132,10 +134,12 @@ la_item(f, "ctx", f) :- la_exec_ctx(f).
 la_item(f, "internal_read", c) :- la_call(f, c), la_sarg(c, 1, k), la_internal_attr(k), la_callee(c, s), la_getattr(s),
     la_arg(c, 0, a), la_lz(c, a).
 la_ask_lz(c, a) :- la_call(_, c), la_sarg(c, 1, k), la_internal_attr(k), la_arg(c, 0, a).
+la_vq(c, a) :- la_call(_, c), la_sarg(c, 1, k), la_internal_attr(k), la_arg(c, 0, a).
 // setattr(o, "_branch_id", v) of planner state, with v read from LazyResult internals.
 la_item(f, "state_write", c) :- la_call(f, c), la_callee(c, s), la_setattr(s), la_sarg(c, 1, k),
     la_set("PLANNER_STATE_ATTRS", k), la_arg(c, 2, v), la_ri(c, v).
 la_ask_ri(c, v) :- la_call(_, c), la_sarg(c, 1, k), la_set("PLANNER_STATE_ATTRS", k), la_arg(c, 2, v).
+la_vq(c, v) :- la_call(_, c), la_sarg(c, 1, k), la_set("PLANNER_STATE_ATTRS", k), la_arg(c, 2, v).
 // getattr(o, "_conn"), vars(o), vars(o).get("_conn").
 la_item(f, "reach", c) :- la_call(f, c), la_callee(c, s), (s = "getattr" ; s = "builtins.getattr"),
     la_sarg(c, 1, "_conn").
@@ -201,6 +205,7 @@ la_leaf_target(t, l) :- (kind(t, "pattern_list") ; kind(t, "tuple_pattern") ; ki
 // tested with callable() or called.
 la_item(f, "payload", c) :- la_call(f, c), la_payload(c, p), la_cb(c, p).
 la_ask_cb(c, p) :- la_payload(c, p).
+la_vq(c, p) :- la_call(_, c), (la_arg(c, 0, p) ; la_kwv(c, p)).   // la_payload's, its callee tests dropped
 .decl la_payload(c: node, p: node)
 la_payload(c, p) :- la_call(_, c), la_kw(c, "closed_post_op", p).
 la_payload(c, p) :- la_call(_, c), !la_kw(c, "closed_post_op", _), la_callee(c, s),
@@ -217,6 +222,7 @@ la_item(f, "dispatch", c) :- la_call(f, c), la_fact(f, _, _, _, x), prefix("mate
     kind(g, "identifier"), la_dyn(c, g).
 la_ask_dyn(c, a) :- la_call(_, c), la_callee(c, s), (s = "callable" ; s = "builtins.callable"), la_arg(c, 0, a).
 la_ask_dyn(c, g) :- la_call(_, c), la_func(c, g), kind(g, "identifier").
+la_vq(c, a) :- la_call(_, c), la_arg(c, 0, a).   // la_ask_dyn's, its callee test dropped; la_func's g: la_vq's own
 // defer_lazy_result(sync_resolve=…, async_resolve=…): the delegates, as call-graph symbols.
 .decl la_deferred(f: node, c: node, s: symbol)
 la_deferred(f, c, s) :- la_call(f, c), la_callee(c, cs), (cs = "defer_lazy_result" ; suffix(".defer_lazy_result", cs)),
