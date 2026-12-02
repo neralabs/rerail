@@ -21,11 +21,13 @@ import {
   languageFor,
 } from "../../src/engine/index.js";
 import { claudeHookEvents } from "../../src/hosts/claude/index.js";
+import { claudeCodeReportedPreimage } from "../../src/hosts/claude/index.js";
 import { RerailRuntime } from "../../src/runtime/runtime.js";
 import { SqliteSessionReader, SqliteSessionStore } from "../../src/runtime/session-store.js";
 import { testEmbedder } from "../support/hook-events.js";
 import { setUpTestRepository, testCodeRuleCatalog } from "../support/repository-rules.js";
 import { startTestRepository } from "../support/started-repository.js";
+import { effectOf } from "../support/engine/tool-effects.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { steerLatitude } from "../support/steers.js";
 import { withExperiments } from "../support/environment/experiments.js";
@@ -207,7 +209,10 @@ describe("Rerail session startup", () => {
         close: async () => undefined,
       }),
     });
-    const call = { kind: "call" as const, eventId: "call", sessionId: session.sessionId, toolCallId: "write", toolName: "write", input: { path: "a.py" } };
+    const call = {
+      kind: "call" as const, eventId: "call", sessionId: session.sessionId, toolCallId: "write", toolName: "write", input: { path: "a.py" },
+      effect: { kind: "edit" as const, files: ["a.py"] },
+    };
     try {
       const first = runtime(true);
       await first.ingest({ kind: "session-start", eventId: "start-1", session });
@@ -423,7 +428,8 @@ describe("A scan of a session's checkout", () => {
       expect(counts()).toMatchObject({ violationCount: 0, steeredViolations: 0 });
 
       // The session's own edit still counts, and only it.
-      await runtime.ingest({ kind: "call", eventId: "write-call", sessionId, toolCallId: "write", toolName: "Write", input: { file_path: join(root, "new.py"), content: "NEEDLE\n" } });
+      const input = { file_path: join(root, "new.py"), content: "NEEDLE\n" };
+      await runtime.ingest({ kind: "call", eventId: "write-call", sessionId, toolCallId: "write", toolName: "Write", input, effect: effectOf("Write", input) });
       await writeFile(join(root, "new.py"), "NEEDLE\n");
       await runtime.ingest({ kind: "result", eventId: "write-result", sessionId, toolCallId: "write", toolName: "Write", output: "" });
       await vi.waitFor(() => expect(audits.listViolationHistory({ since: 0, sessionId }).violations.map(entry => entry.violation.path)).toEqual(["new.py"]), { timeout: 10_000 });
@@ -528,7 +534,8 @@ describe("Rerail tool results waiting for their edit's check", () => {
     await runtime.codeRulesOpened(session.sessionId);
     /** Writes `text` into `a.ts` with the Write tool; `answering` is the tool result's answer. */
     const edit = async (id: string, text: string) => {
-      await runtime.ingest({ kind: "call", eventId: `call-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: "Write", input: { file_path: join(root, "a.ts"), content: text } });
+      const input = { file_path: join(root, "a.ts"), content: text };
+      await runtime.ingest({ kind: "call", eventId: `call-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: "Write", input, effect: effectOf("Write", input) });
       await writeFile(join(root, "a.ts"), text);
       return { answering: runtime.ingest({ kind: "result", eventId: `result-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: "Write", output: "ok" }) };
     };
@@ -539,8 +546,17 @@ describe("Rerail tool results waiting for their edit's check", () => {
     const lateEdit = async (id: string, file: string, text: string, output: (path: string) => unknown, tool: "Write" | "Edit" = "Write") => {
       const path = join(root, file);
       await writeFile(path, text);
-      await runtime.ingest({ kind: "call", eventId: `call-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: tool, input: { file_path: path, content: text } });
-      return { answering: runtime.ingest({ kind: "result", eventId: `result-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: tool, output: output(path) }) };
+      const input = { file_path: path, content: text };
+      await runtime.ingest({ kind: "call", eventId: `call-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: tool, input, effect: effectOf(tool, input) });
+      // Claude Code's adapter reads what its result says the file held before; no other agent's result says it.
+      const result = output(path);
+      const reported = host === "claude-code" ? claudeCodeReportedPreimage(result) : undefined;
+      return {
+        answering: runtime.ingest({
+          kind: "result", eventId: `result-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: tool, output: result,
+          ...(reported === undefined ? {} : { reported: [reported] }),
+        }),
+      };
     };
     const turnEnd = (eventId: string) => runtime.ingest({ kind: "turn-end", eventId, sessionId: session.sessionId, session, text: "" });
     /** A walk's `log` batch of `b.ts`, queued ahead of whatever the session edits next. */
@@ -923,7 +939,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
       check.resolve();
       const call = (id: string) => runtime.ingest({
         kind: "call", eventId: `call-${id}`, sessionId: session.sessionId, session, toolCallId: id, toolName: "Write",
-        input: { file_path: join(root, "a.ts"), content: BAD },
+        input: { file_path: join(root, "a.ts"), content: BAD }, effect: { kind: "edit", files: [join(root, "a.ts")] },
       });
       await call("t1");
       // The agent waits for the user to allow the write, or for a long tool, and sends nothing meanwhile.
@@ -1209,6 +1225,7 @@ describe("Rerail session restore", () => {
       await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "claude-code", sessionId: "tool", cwd: root } });
       const deliveries = await runtime.ingest({
         kind: "call", eventId: "push", sessionId: "tool", toolCallId: "push", toolName: "Bash", input: { command: "git push --force origin main" },
+        effect: { kind: "command", command: "git push --force origin main", shell: "posix", background: false },
       });
       expect(deliveries).toEqual([expect.objectContaining({
         requested: "steer",
@@ -1260,6 +1277,7 @@ describe("Rerail session restore", () => {
       await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "claude-code", sessionId: "tool", cwd: root } });
       expect(await runtime.ingest({
         kind: "call", eventId: "push", sessionId: "tool", toolCallId: "push", toolName: "Bash", input: { command: "git push --force origin main" },
+        effect: { kind: "command", command: "git push --force origin main", shell: "posix", background: false },
       })).toEqual([]);
       await expect(runtime.manageRules("tool", { action: "list" })).rejects.toThrow("RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1");
     } finally {
@@ -1301,7 +1319,10 @@ describe("Rerail session restore", () => {
     });
     try {
       await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "claude-code", sessionId: "keys", cwd: root } });
-      await runtime.ingest({ kind: "call", eventId: "cat", sessionId: "keys", toolCallId: "cat", toolName: "Bash", input: { command: "cat config.py" } });
+      await runtime.ingest({
+        kind: "call", eventId: "cat", sessionId: "keys", toolCallId: "cat", toolName: "Bash", input: { command: "cat config.py" },
+        effect: { kind: "command", command: "cat config.py", shell: "posix", background: false },
+      });
       const deliveries = await runtime.ingest({
         kind: "result", eventId: "cat-out", sessionId: "keys", toolCallId: "cat", toolName: "Bash", output: `API_KEY = "${key}"\n`,
       });

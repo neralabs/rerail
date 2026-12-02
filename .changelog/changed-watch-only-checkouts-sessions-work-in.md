@@ -1,0 +1,1 @@
+Rerail now watches and reads only the checkouts a live session works in: the one it started in, each one a call ran in, and each one an edit tool wrote to. A worktree no session works in is no longer read, and changes there are no longer recorded. A session's end or suspension lets its checkouts go.

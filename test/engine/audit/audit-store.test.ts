@@ -136,6 +136,24 @@ describe("SQLite audit persistence", () => {
     }
   });
 
+  it("leaves running the writer audit another session runs for a session that opens again, and interrupts it at its runner's open", async () => {
+    const store = new SqliteAuditStore(await temporaryDatabase());
+    // Session b's evaluator audits a change session a's agent wrote: the audit is a's, run by b.
+    const writer = { ...input, sessionId: "session-b", attribution: "writer" as const, claimants: [{ sessionId: "session-a" }] };
+    const ranForA = store.start(writer);
+    expect(store.get(ranForA)).toMatchObject({ sessionId: "session-a", recordedBy: "session-b", status: "running" });
+
+    store.interrupt("session-a");
+    const violation = { id: "violation-1", ruleId: "code-rule-a", clauseId: "clause-a", code: "forbidden-call", mode: "steer" as const, message: "forbidden call", path: "src/a.ts", captures: {}, variables: {} };
+    store.finish(ranForA, { status: "completed", violations: [violation], failures: [] });
+    expect(store.get(ranForA)).toMatchObject({ status: "completed", violations: [expect.objectContaining({ id: "violation-1" })] });
+
+    const again = store.start(writer);
+    store.interrupt("session-b");
+    expect(store.get(again)?.status).toBe("interrupted");
+    store.close();
+  });
+
   // Every evaluator's open interrupts its session's earlier runs. Before, it updated with nothing to match and waited up
   // to 5 s on the daemon's thread for another process's write lock.
   it("interrupts a session with nothing running without waiting for another process's write lock", async () => {

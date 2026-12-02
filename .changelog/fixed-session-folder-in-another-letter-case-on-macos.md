@@ -1,0 +1,1 @@
+On macOS, a session opened at its repository's folder typed in another letter case (`~/code/app` for `~/Code/App`) now runs that checkout's rules; before, no checkout owned its files and nothing was checked.

@@ -26,6 +26,7 @@ import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schem
 import type { CodeRuleAuditor, CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -71,7 +72,7 @@ async function committedCheckout(root: string, count: number, folders: number): 
 
 /** The session's shell command, which `write` stands for: its result's walk finds and audits what it wrote. */
 async function shellCommand(bridge: CodeRuleBridge, write: () => Promise<void>): Promise<void> {
-  await bridge.begin("shell-1", "shell", { command: "./write.sh" });
+  await bridge.begin("shell-1", effectOf("shell", { command: "./write.sh" }), { command: "./write.sh" });
   await write();
   await bridge.finish("shell-1");
 }
