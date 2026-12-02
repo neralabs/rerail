@@ -73,6 +73,10 @@ unplanned path, `Arrives::none`, and `members`.
   where the made texts' atoms replace their deferred values, `map_rows`), and a morsel's range plans its head's runs
   as the walk's range does. Measured: rows sorted in no planned run 2,586,103 (3,682,495), the writers' planned sorts
   11,547,456 (9,429,172), every site 41,381,961 (40,358,517); findings identical, no row out of its plan's order.
+- **A class going on from a cut plans its runs from the rows the cut left in place** (decision 0206: those it left
+  in the order they lie, a subset of the range's recorded runs); each run starts at its first row's place among them.
+  Measured: rows sorted in no planned run 1,606,223 (2,586,103), the writers' planned sorts 12,222,884, every site
+  41,218,560; findings identical, no row out of its plan's order.
 
 ## Tests
 

@@ -2571,12 +2571,21 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }).collect();
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
     let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
-    // The plan's order of the rows (AD-010): run once over a first scan of its whole range as it lies, rows offered.
+    // The rows a first scan going on from a cut reads (decision 0206), where they are those it left in place (in
+    // the order they lie): the recorded runs hold them as they hold the range's.
+    let left_in_place = match parts.first() {
+        Some(Part::Scan(s)) => s.rel.ids.as_ref().map_or(Some(None), |v| v.is_sorted().then_some(Some(v))),
+        _ => None,
+    };
+    // The plan's order of the rows (AD-010): run once over a first scan of its whole range as it lies, or of the rows
+    // a cut left in it, rows offered.
     let order = match (&drive, parts.first(), &j.steps[spans[0].0]) {
         (Drive::Once, Some(Part::Scan(_)), Step::Atom { src, keys, .. }) if shift == 0 && keys.is_empty() && first.is_none() && ranged_first.is_none() && rel.is_some()
-            && limit.is_none_or(|l| l.only.is_none()) =>
+            && left_in_place.is_some() =>
         {
             let (_, _, lo, hi, _, _, _) = rows_of(j, store, src);
+            // A run's first row's place among the scan's rows.
+            let place = |at: u32| left_in_place.flatten().map_or(at - lo, |v| v.partition_point(|&id| id < at) as u32);
             let ranges = match src {
                 Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
                 Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
@@ -2590,7 +2599,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), (hi - lo) as usize);
                         }
                         runs &= led.is_some();
-                        (at - lo, a.cols, led.flatten())
+                        (place(at), a.cols, led.flatten())
                     }).collect();
                     if !runs {
                         super::why_unplanned("its plan's order leads with none of the head's first order");
@@ -2637,6 +2646,20 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     None
                 }
             }
+        }
+        (Drive::Once, Some(Part::Scan(_)), Step::Atom { keys, .. }) if shift == 0 => {
+            super::why_unplanned(if rel.is_none() {
+                "class: its rows put aside"
+            } else if limit.is_some_and(|l| l.only.is_some()) {
+                "class: its first scan going on from a cut"
+            } else if ranged_first.is_some() {
+                "class: its first scan ranged"
+            } else if !keys.is_empty() {
+                "class: its first scan probed, no binding's probe"
+            } else {
+                "class: its first scan probed, ranged or cut"
+            });
+            None
         }
         (Drive::Once, Some(Part::Scan(_)), _) if shift == 0 => { super::why_unplanned("class: its first scan probed, ranged or cut"); None }
         (Drive::Once, _, _) => { super::why_unplanned(if shift == 1 { "class: a level's pairs" } else { "class: its first part a view's" }); None }
