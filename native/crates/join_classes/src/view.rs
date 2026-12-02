@@ -5,7 +5,7 @@
 //! at a time (`parts::kept`, `parts::give`).
 
 use crate::chunk::{CHUNK, Chunk, WORDS};
-use crate::parts::{Distinct, Flat, Lookups, Next, Program, Site, Source, Step, Val, give, kept};
+use crate::parts::{Distinct, Flat, Lookups, Program, Rest, Site, Source, Step, Val, give, kept};
 use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
 use crate::text::Texts;
 
@@ -255,7 +255,7 @@ pub struct ViewJoin<D: Site = Program>(core::marker::PhantomData<D>);
 impl<const S: usize, D: Site> Step<S> for ViewJoin<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         let (mut pairs, mut table) = (s.pairs.borrow_mut(), s.table.borrow_mut());
         pairs.clear();
         table.clear();
@@ -268,13 +268,13 @@ impl<const S: usize, D: Site> Step<S> for ViewJoin<D> {
         give(&s.carry, s.plain.as_deref(), &s.prog, &Flat { t: &table, w: s.width() }, c, &pairs, &mut s.out.borrow_mut(), next);
     }
 
-    fn end(s: &ViewSetup<'_, S, D>, next: &mut Next<'_, S>) {
+    fn end<N: Rest<S>>(s: &ViewSetup<'_, S, D>, next: &mut N) {
         let mut held = s.out.borrow_mut();
         let o: &mut Chunk<S> = &mut held;
         if o.n > 0 {
             let n = o.n;
             o.set_all_live(n);
-            next(o);
+            next.take(o);
             o.n = 0;
         }
     }
@@ -286,9 +286,9 @@ pub struct ViewSemi<D: Site = Program>(core::marker::PhantomData<D>);
 impl<const S: usize, D: Site> Step<S> for ViewSemi<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, false);
-        next(c);
+        next.take(c);
     }
 }
 
@@ -298,9 +298,9 @@ pub struct ViewAnti<D: Site = Program>(core::marker::PhantomData<D>);
 impl<const S: usize, D: Site> Step<S> for ViewAnti<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
     #[inline(never)]
-    fn run(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, true);
-        next(c);
+        next.take(c);
     }
 }
 
@@ -310,7 +310,7 @@ pub struct ViewScan<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
-    fn each(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn each<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         let kv = s.kv(c, 0);
         let w = s.width();
         // A chunk's rows: their columns, a row a match (`table`), then the program over them.
@@ -367,7 +367,7 @@ impl<const S: usize, D: Site> Source<S> for ViewScan<D> {
         if o.n > 0 {
             let n = o.n;
             o.set_all_live(n);
-            next(o);
+            next.take(o);
             o.n = 0;
         }
     }
@@ -493,7 +493,7 @@ impl<'a> NodeTextSetup<'a> {
 impl<const S: usize> Step<S> for NodeText {
     type Setup<'a> = NodeTextSetup<'a>;
     #[inline(never)]
-    fn run(s: &NodeTextSetup<'_>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &NodeTextSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         if let (Some(ahead), None) = (&s.ahead, s.node) {
@@ -516,7 +516,7 @@ impl<const S: usize> Step<S> for NodeText {
                 None => c.live[r / 64] &= !(1 << (r % 64)),
             }
         }
-        next(c);
+        next.take(c);
     }
 }
 
@@ -570,11 +570,11 @@ impl<'a, D: Site> WitnessSetup<'a, D> {
 
 impl<const S: usize, D: Site> Step<S> for Witness<D> {
     type Setup<'a> = WitnessSetup<'a, D>;
-    fn run(s: &WitnessSetup<'_, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &WitnessSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         if n == 0 {
-            next(c);
+            next.take(c);
             return;
         }
         // Each row's values of the slots the answer reads; the answer once for each distinct one, its counts added for
@@ -706,6 +706,6 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
                 c.live[r / 64] &= !(1 << (r % 64));
             }
         }
-        next(c);
+        next.take(c);
     }
 }
