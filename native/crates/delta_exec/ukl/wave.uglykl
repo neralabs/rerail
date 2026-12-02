@@ -286,10 +286,13 @@ UKL_INLINE uint32_t wv_adder(CBlk ch, uint32_t x, uint32_t f) {
 }
 
 // The value at location `l` for the tuple: the cell of the row its frame column holds, in the state the step that
-// added the column read (a change's by the tuple's sign).
+// added the column read (a change's by the tuple's sign; a negation's change, whose sign is its key's flip, the
+// other).
 UKL_INLINE int64_t wv_xvalue(Xt x, uint32_t l) {
     uint32_t f = l & 0xFFu, c = l >> 16u & 0xFFu, s = wv_adder(x.ch, FT(x.fin, x.i, T_CHAIN), f);
-    uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), head = rl_head(x.rels, e, st_side(x.ch, s), (int32_t)FT(x.fin, x.i, T_SIGN));
+    int32_t sign = (int32_t)FT(x.fin, x.i, T_SIGN);
+    if (st_side(x.ch, s) == CH_SIDE_CHANGE && st_neg(x.ch, s)) sign = -sign;
+    uint32_t e = rl_find(x.rels, st_rel(x.ch, s)), head = rl_head(x.rels, e, st_side(x.ch, s), sign);
     return rl_cell(x.t, x.rels, e, head, FT(x.fin, x.i, T_COLS + f), c);
 }
 UKL_INLINE int64_t wv_xval(Xt x, uint32_t e) { return U32(x.ch, e) == CH_TAG_READ ? wv_xvalue(x, U32(x.ch, e + 4u)) : col_val(x.ch, e); }
@@ -328,6 +331,49 @@ UKL_INLINE Probe wv_xprobe(Xt x, uint32_t s, uint32_t e, uint32_t h) {
     return p;
 }
 
+// The lowest row of relation `e`'s state at `h` that agrees with row `id` of its state at `mine` on negated step `s`'s
+// variables, and fits its constants and repeats (NONE: none, or the empty state): a probe by its first two variables
+// that lie in its trace.
+UKL_INLINE uint32_t wv_key_lowest(Xt x, uint32_t s, uint32_t e, uint32_t mine, uint32_t id, uint32_t h) {
+    if (h == NONE) return NONE;
+    uint32_t n = 0u, c0 = 0u, c1 = 0u;
+    int64_t v0 = 0, v1 = 0;
+    for (uint32_t c = 0u; c < st_arity(x.ch, s) && n < 2u; c++) {
+        uint32_t tc = rl_col(x.rels, e, c);
+        if (tc == NONE || U32(x.ch, st_col(s, c)) != CH_TAG_BIND) continue;
+        if (n == 0u) { c0 = tc; v0 = rl_cell(x.t, x.rels, e, mine, id, c); }
+        else { c1 = tc; v1 = rl_cell(x.t, x.rels, e, mine, id, c); }
+        n++;
+    }
+    Probe p = probe_none(x.t, h);
+    p.n = n;
+    p.cols = (uint64_t)c0 | (uint64_t)c1 << 4u;
+    p.v = v0;
+    p.v1 = v1;
+    uint32_t low = NONE;
+    for (uint32_t r = probe_next(&p); r != NONE; r = probe_next(&p)) {
+        if (r >= low) continue;
+        bool fits = true;
+        for (uint32_t c = 0u; c < st_arity(x.ch, s) && fits; c++) {
+            uint32_t en = st_col(s, c), tag = U32(x.ch, en);
+            if (tag == CH_TAG_SAME) fits = rl_cell(x.t, x.rels, e, h, r, c) == rl_cell(x.t, x.rels, e, h, r, U32(x.ch, en + 4u) >> 16u & 0xFFu);
+            else if (tag == CH_TAG_SYM || tag == CH_TAG_NUM) fits = rl_cell(x.t, x.rels, e, h, r, c) == col_val(x.ch, en);
+            else if (tag == CH_TAG_BIND) fits = rl_cell(x.t, x.rels, e, h, r, c) == rl_cell(x.t, x.rels, e, mine, id, c);
+        }
+        if (fits) low = r;
+    }
+    return low;
+}
+
+// Whether row `id` of step `s`'s change (added, `sign` > 0, in the after state; gone, in the before) is a match: any
+// row of a positive step's, and of a negation's (D3) the one that stands for its key's flip: its key's match came
+// (none before it) or went (none after it), and it is the key's lowest row in its own state, so each key flips once.
+UKL_INLINE bool wv_flips(Xt x, uint32_t s, uint32_t e, uint32_t id, int32_t sign) {
+    if (!st_neg(x.ch, s)) return true;
+    uint32_t mine = rl(x.rels, e, sign > 0 ? RL_AFTER : RL_BEFORE), other = rl(x.rels, e, sign > 0 ? RL_BEFORE : RL_AFTER);
+    return wv_key_lowest(x, s, e, mine, id, other) == NONE && wv_key_lowest(x, s, e, mine, id, mine) == id;
+}
+
 // A match: counted, or (`out` not 0) written as a tuple at place `at + n` of `out`, its sign the tuple's times
 // `sign`. The count after it.
 UKL_INLINE uint32_t wv_xemit(Xt x, uint32_t s, uint32_t id, int32_t sign, Blk out, uint32_t at, uint32_t n) {
@@ -359,20 +405,22 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         }
         return n;
     }
+    // A negation's change: a key whose match went is +1 ("none after" minus "none before"), one whose match came −1.
     uint32_t b = rl(x.rels, e, RL_BEFORE), a = rl(x.rels, e, RL_AFTER), bend = state_end(x.t, b);
+    int32_t up = st_neg(x.ch, s) ? -1 : 1;
     if (a == NONE) {
         if (b == NONE) return 0u;
         Probe p = probe_none(x.t, b);
         for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
-            if (!wv_xfits(x, s, e, b, id)) continue;
-            n = wv_xemit(x, s, id, -1, out, at, n);
+            if (!wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
+            n = wv_xemit(x, s, id, -up, out, at, n);
             if (first) return n;
         }
         return n;
     }
     for (uint32_t id = bend, end = state_end(x.t, a); id < end; id++) {
-        if (!state_live(x.t, a, id) || !wv_xfits(x, s, e, a, id)) continue;
-        n = wv_xemit(x, s, id, 1, out, at, n);
+        if (!state_live(x.t, a, id) || !wv_xfits(x, s, e, a, id) || !wv_flips(x, s, e, id, 1)) continue;
+        n = wv_xemit(x, s, id, up, out, at, n);
         if (first) return n;
     }
     if (b == NONE) return n;
@@ -383,8 +431,8 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
             Layer l = layer_of(x.t, k);
             for (uint32_t j = 0u, nk = member_kills_n(l); j < nk; j++) {
                 uint32_t id = member_kill(x.t, l, j);
-                if (id == NONE || id >= bend || !state_live(x.t, l.below, id) || !wv_xfits(x, s, e, b, id)) continue;
-                n = wv_xemit(x, s, id, -1, out, at, n);
+                if (id == NONE || id >= bend || !state_live(x.t, l.below, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
+                n = wv_xemit(x, s, id, -up, out, at, n);
                 if (first) return n;
             }
             k = l.below;
@@ -392,11 +440,23 @@ UKL_INLINE uint32_t wv_xwalk(Xt x, uint32_t s, bool first, Blk out, uint32_t at)
         return n;
     }
     for (uint32_t id = 0u; id < bend; id++) {
-        if (!state_live(x.t, b, id) || state_live(x.t, a, id) || !wv_xfits(x, s, e, b, id)) continue;
-        n = wv_xemit(x, s, id, -1, out, at, n);
+        if (!state_live(x.t, b, id) || state_live(x.t, a, id) || !wv_xfits(x, s, e, b, id) || !wv_flips(x, s, e, id, -1)) continue;
+        n = wv_xemit(x, s, id, -up, out, at, n);
         if (first) return n;
     }
     return n;
+}
+
+// Whether a row of trace step `s`'s relation on side `side` matches the tuple.
+UKL_INLINE bool wv_xany(Xt x, uint32_t s, uint32_t side) {
+    uint32_t e = rl_find(x.rels, st_rel(x.ch, s));
+    if (e == NONE) return false;
+    uint32_t h = rl_head(x.rels, e, side, (int32_t)FT(x.fin, x.i, T_SIGN));
+    if (h == NONE) return false;
+    Probe p = wv_xprobe(x, s, e, h);
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p))
+        if (wv_xfits(x, s, e, h, id)) return true;
+    return false;
 }
 
 // A recheck chain's given step: the candidate's row (frame column 0, a row id of the head's before state), when the
@@ -430,6 +490,8 @@ UKL_INLINE uint32_t wv_xoutputs(Xt x, CBlk cands, uint32_t s, Blk out, uint32_t 
     uint32_t op = st_op(x.ch, s), n;
     if (op == CH_OP_SOURCE || op == CH_OP_JOIN) return wv_xwalk(x, s, false, out, at);
     if (op == CH_OP_GIVEN) n = wv_given(x, cands, s) ? 1u : 0u;
+    // A `not` on the kept side holds where no match is in either state.
+    else if (op == CH_OP_ANTI && st_side(x.ch, s) == CH_SIDE_KEPT) n = !wv_xany(x, s, CH_SIDE_AFTER) && !wv_xany(x, s, CH_SIDE_BEFORE) ? 1u : 0u;
     else if (op == CH_OP_SEMI || op == CH_OP_ANTI) n = (wv_xwalk(x, s, true, 0, 0u) > 0u) != st_neg(x.ch, s) ? 1u : 0u;
     else n = wv_compare(st_view(x.ch, s), wv_xval(x, st_col(s, 0u)), wv_xval(x, st_col(s, 1u))) ? 1u : 0u;
     if (n == 1u && out != 0) wv_put(x.fin, x.i, out, at, 1, NONE, 0u);
@@ -543,8 +605,7 @@ DELTA_LANES(wave_seed_seed)
 // Whether tuple `i` reaches its chain's end at position `p` (`filter` moves it into the ends frame).
 UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return wv_is_end(st_op(ch, wv_step(ch, FT(fin, i, T_CHAIN), p))); }
 
-// A frame operator `name` of kernel `K`: `count` (a lane a tuple: its outputs, its tag; a term whose source is a
-// negation refused), `scan` (one item: each owned tuple's place, a chain's end in the ends frame and any other in the
+// A frame operator `name` of kernel `K`: `count` (a lane a tuple: its outputs, its tag), `scan` (one item: each owned tuple's place, a chain's end in the ends frame and any other in the
 // next frame, both grown to them; the run's work: the rows its steps read, a probe a tuple a step that probes), `write`
 // (a lane a tuple: its outputs at its place).
 #define WV_FRAME_OP(name, K)                                                                                          \
@@ -556,10 +617,6 @@ UKL_INLINE bool wv_ends_here(CBlk ch, CBlk fin, uint32_t i, uint32_t p) { return
         Blk fin = SLOT(F_IN);                                                                                         \
         uint32_t s = wv_ours(ch, fin, i, PARAMS(WaveP).p, K);                                                         \
         if (s == NONE) return;                                                                                        \
-        if (st_op(ch, s) == CH_OP_SOURCE && st_neg(ch, s) && wv_wave(ch, FT(fin, i, T_CHAIN)) != CH_WAVE_SINGLE) {     \
-            FAULT(DELTA_REFUSED | WHY_NEG_TERM);                                                                      \
-            return;                                                                                                   \
-        }                                                                                                             \
         uint32_t n = wv_outputs(t, ch, SLOT(F_DOCS), SLOT(F_LANG), SLOT(F_RELS), SLOT(F_CANDS), fin, i, s, K, 0, 0u);  \
         FT(fin, i, T_TAG) = (K) << TAG_SHIFT | n;                                                                     \
     }                                                                                                                 \

@@ -88,12 +88,12 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
     Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order], shape: None },
-    Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order], shape: None },
+    Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg], shape: None },
     Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order], shape: None },
-    Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two], shape: None },
+    Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five, wave_semi_two, wave_semi_neg], shape: None },
     Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five, wave_filter_two, wave_filter_order], shape: None },
-    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order], shape: None },
-    Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two], shape: None },
+    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five, wave_head_two, wave_head_order, wave_head_neg], shape: None },
+    Ukl { sig: &crate::wave::RETRACT, module: "wave", cases: &[wave_retract_two, wave_retract_neg], shape: None },
 ];
 
 /// Module `module`'s source (`text`, its kernels): its operations' params' declarations, then its kernels.
@@ -1048,6 +1048,36 @@ fn two_rules(dir: &mut Directory) -> Cross {
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs }
 }
 
+/// Two rules with negations over an edit of `edge` and `label` whose negations' matches come and go: a key's labels
+/// all gone (`2`), a key labelled anew (`3`), a reverse edge come (`(2, 1)`) and gone (`(2, 2)` against itself).
+fn neg_rules(dir: &mut Directory) -> Cross {
+    let p = kform_of(dir, &[("neg.rerail", "lone(x, y) :- edge(x, y), !label(y, _).\nbare(x) :- edge(x, y), !label(y, 3), !edge(y, x).\n")]);
+    let cpu = Runner::new().expect("the CPU's runner");
+    let chains = crate::chains::chains(&cpu, dir, &p.heads, p.atoms).expect("the rules' chains");
+    let sym = |dir: &Directory, s: &str| crate::sym::Atoms(p.atoms).find(dir, s).expect("a relation's name") as u32;
+    let edge: Vec<Vec<i64>> = [[0, 1], [1, 2], [1, 3], [3, 2], [2, 2]].iter().map(|r| r.to_vec()).collect();
+    let label: Vec<Vec<i64>> = [[1, 4], [2, 3], [2, 5]].iter().map(|r| r.to_vec()).collect();
+    let lone: Vec<Vec<i64>> = edge.iter().filter(|a| !label.iter().any(|l| l[0] == a[1])).cloned().collect();
+    let bare_n = counts_of(edge.iter().filter(|a| !label.contains(&vec![a[1], 3]) && !edge.contains(&vec![a[1], a[0]])).map(|a| vec![a[0]]));
+    let bare: Vec<Vec<i64>> = bare_n.iter().map(|r| vec![r[0]]).collect();
+    let e = two_states(dir, &pair_shape(), &edge, &[(vec![2, 2], -1), (vec![2, 1], 1)]);
+    let l = two_states(dir, &pair_shape(), &label, &[(vec![2, 3], -1), (vec![2, 5], -1), (vec![3, 1], 1)]);
+    let (lone_b, _) = two_states(dir, &pair_shape(), &lone, &[] as &[(Vec<i64>, i32)]);
+    let (bare_b, _) = two_states(dir, &cols_shape(1), &bare, &[] as &[(Vec<i64>, i32)]);
+    let (bare_nb, _) = two_states(dir, &pair_shape(), &bare_n, &[] as &[(Vec<i64>, i32)]);
+    let out = |sym: u32, arity: usize, before, k: usize, counts: Option<usize>| crate::wave::Bind { sym, arity, before, after: None, out: Some(k), docs: None, counts };
+    let binds = vec![
+        crate::wave::Bind { sym: sym(dir, "edge"), arity: 2, before: e.0, after: e.1, out: None, docs: None, counts: None },
+        crate::wave::Bind { sym: sym(dir, "label"), arity: 2, before: l.0, after: l.1, out: None, docs: None, counts: None },
+        out(sym(dir, "lone"), 2, lone_b, 0, None),
+        out(sym(dir, "bare"), 1, bare_b, 1, Some(4)),
+        out(u32::MAX - 1, 2, bare_nb, 2, None),
+    ];
+    let shapes: Vec<Shape> = vec![pair_shape(), cols_shape(1), pair_shape()];
+    let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
+    Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs }
+}
+
 /// l0's `k_order(d, k) :- boot(p, k), doc(d, p, _)` over an edit of `boot` and of the document set (three files, one
 /// edited, one gone): the document set's rows read through the blobs' rows.
 fn order_rules(dir: &mut Directory) -> Cross {
@@ -1140,6 +1170,10 @@ cross_cases! {
     wave_head_two, two_rules, crate::wave::HEAD;
     wave_head_order, order_rules, crate::wave::HEAD;
     wave_retract_two, two_rules, crate::wave::RETRACT;
+    wave_source_neg, neg_rules, crate::wave::SOURCE;
+    wave_semi_neg, neg_rules, crate::wave::SEMI;
+    wave_head_neg, neg_rules, crate::wave::HEAD;
+    wave_retract_neg, neg_rules, crate::wave::RETRACT;
 }
 
 /// A five-line `.rerail` file: facts, a rule, a negation, a comparison and a string.

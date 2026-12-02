@@ -243,6 +243,54 @@ fn two_rules_over_a_few_facts_keep_the_laws() {
     }
 }
 
+/// Two rules with negations (J4: the Rebuild Plan's §10, step 2, an anti-join whose matches come and go): a set head
+/// whose negation has a `_`, and a counted head whose negations have a constant and read `edge` against itself (so a
+/// term's steps read a negation on the kept side).
+const NEG_RULES: &str = "lone(x, y) :- edge(x, y), !label(y, _).\nbare(x) :- edge(x, y), !label(y, 3), !edge(y, x).\n";
+
+/// `NEG_RULES`' ports: `edge` and `label` in; `lone`, `bare` and `bare`'s counts out.
+struct NegRules;
+
+impl crate::contract::PortSet for NegRules {
+    const INS: usize = 2;
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 3;
+
+    fn ports() -> crate::contract::Ports {
+        use crate::contract::{Port, Ports};
+        let outs = vec![Port { name: "lone", shape: pair() }, Port { name: "bare", shape: cols(1) }, Port { name: "bare#counts", shape: pair() }];
+        Ports { ins: vec![Port { name: "edge", shape: pair() }, Port { name: "label", shape: pair() }], globals: Vec::new(), outs }
+    }
+}
+
+/// J4's check of negation: `NEG_RULES` as a delta operator over chains of fact edits (labels and reverse edges come and
+/// go, so the negations' matches do), every law kept, its cold rows the rules'.
+#[test]
+fn negations_whose_matches_come_and_go_keep_the_laws() {
+    let mut fx = Fx::new();
+    let ch = lowered(&mut fx, &[("neg.rerail", NEG_RULES)]);
+    assert_eq!((ch.answer.single, ch.answer.refused), (0, 0), "both rules cross-file");
+    let outs = vec![fx.s("lone") as u32, fx.s("bare") as u32, COUNTS];
+    let op: Cross<NegRules> = Cross { chains: ch, ins: vec![fx.s("edge") as u32, fx.s("label") as u32], outs, docs: None, counts: vec![None, Some(2)], ports: core::marker::PhantomData };
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    for seed in 0..4 {
+        let chain = fact_chain(seed, 2, 10);
+        for drop_at in [1, 3] {
+            let (mut ins, heads) = crate::contract::inputs_of(&mut bench, &[pair(), pair()], &chain).unwrap();
+            cold_rows_are(&op, &mut bench, &ins, &heads, &chain, |live| {
+                let (edge, label) = (&live[0], &live[1]);
+                let lone = edge.iter().filter(|a| !label.iter().any(|l| l[0] == a[1])).cloned().collect();
+                let (bare, bare_n) = counted(edge.iter().filter(|a| !label.contains(&vec![a[1], 3]) && !edge.contains(&vec![a[1], a[0]])).map(|a| vec![a[0]]));
+                vec![lone, bare, bare_n]
+            });
+            let globals = vec![Vec::new(); heads.len()];
+            if let Err(b) = crate::contract::harness_on(&op, &mut bench, &mut ins, &heads, &globals, drop_at, None) {
+                panic!("seed {seed}, cache dropped at {drop_at}: {b:?}");
+            }
+        }
+    }
+}
+
 /// Each port's live rows at each state of `chain` (the first, ∅).
 fn live_states(chain: &crate::contract::Chain) -> Vec<Vec<BTreeSet<Vec<i64>>>> {
     let ports = chain.first().map_or(0, Vec::len);

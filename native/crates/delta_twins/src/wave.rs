@@ -168,8 +168,8 @@ pub const fn cands_bytes(n: usize) -> usize {
     CD_AT + 4 * CD_WORDS * n
 }
 
-/// Why a wave refuses: a cross-file head whose relation the run binds no output; a term whose source is a negation
-/// (its change is J4's).
+/// Why a wave refuses: a cross-file head whose relation the run binds no output; (2, J3's refusal of a negation's
+/// term, retired: J4 runs it); a count below none; counts bound outside their head's group.
 pub const WHY_HEAD_UNBOUND: u32 = 1;
 pub const WHY_NEG_TERM: u32 = 2;
 pub const WHY_COUNT_BELOW: u32 = 3;
@@ -483,12 +483,14 @@ fn known(chb: &[u8], d: &Doc<'_>, cols: &[u32], st: &Step, i: usize) -> Option<i
 }
 
 /// The value at location `l` for cross-file tuple `t`: the cell of the row its frame column holds, in the state the
-/// step that added the column read (a change's by the tuple's sign).
+/// step that added the column read (a change's by the tuple's sign; a negation's change, whose sign is its key's
+/// flip, the other).
 pub fn xvalue_at(env: &Env<'_>, t: &[u32], l: u32) -> i64 {
     let (f, c) = (ch::loc_fcol(l), ch::loc_col(l) as usize);
     let st = adder(env.chb, t[T_CHAIN], f);
     let e = rel_find(env.rels, st.rel).expect("a relation the run binds");
-    let s = env.state(e, env.head(e, st.side(), t[T_SIGN] as i32)).expect("a row's state");
+    let sign = if st.side() == ch::SIDE_CHANGE && st.neg() { -(t[T_SIGN] as i32) } else { t[T_SIGN] as i32 };
+    let s = env.state(e, env.head(e, st.side(), sign)).expect("a row's state");
     env.cell(e, &s, RowId::new(t[T_COLS + f as usize]), c)
 }
 
@@ -552,6 +554,21 @@ pub fn each_match(chb: &[u8], d: &Doc<'_>, cols: &[u32], st: &Step, f: &mut dyn 
 /// columns tested against its own row, with its sign, until `f` says stop: on its side, a probe of the state by the
 /// known columns a trace column holds; on its change, each row added (+1) then each gone (−1).
 pub fn each_xmatch(env: &Env<'_>, t: &[u32], st: &Step, f: &mut dyn FnMut(u32, i32) -> bool) {
+    each_xmatch_on(env, t, st, st.side(), f);
+}
+
+/// Whether a row of `st`'s relation on side `side` matches tuple `t`.
+fn xexists(env: &Env<'_>, t: &[u32], st: &Step, side: u32) -> bool {
+    let mut found = false;
+    each_xmatch_on(env, t, st, side, &mut |_, _| {
+        found = true;
+        false
+    });
+    found
+}
+
+/// `each_xmatch` on side `side`.
+fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn FnMut(u32, i32) -> bool) {
     let Some(e) = rel_find(env.rels, st.rel) else { return };
     let mut kv = [None; ch::MAX_ARITY];
     let (mut pc, mut pv, mut n) = ([ColumnIndex::new(0); ch::MAX_ARITY], [0i64; ch::MAX_ARITY], 0usize);
@@ -568,10 +585,10 @@ pub fn each_xmatch(env: &Env<'_>, t: &[u32], st: &Step, f: &mut dyn FnMut(u32, i
             _ => kv[i].is_none_or(|k| env.cell(e, s, id, i) == k),
         })
     };
-    if st.side() != ch::SIDE_CHANGE {
-        let Some(s) = env.state(e, env.head(e, st.side(), t[T_SIGN] as i32)) else { return };
+    if side != ch::SIDE_CHANGE {
+        let Some(s) = env.state(e, env.head(e, side, t[T_SIGN] as i32)) else { return };
         // The kept rows: the after state's, live in the before state too.
-        let before = if st.side() == ch::SIDE_KEPT { Some(env.state(e, rel(env.rels, e, RL_BEFORE))) } else { None };
+        let before = if side == ch::SIDE_KEPT { Some(env.state(e, rel(env.rels, e, RL_BEFORE))) } else { None };
         let kept = |id: RowId| match &before {
             None => true,
             Some(None) => false,
@@ -612,6 +629,40 @@ pub fn each_xmatch(env: &Env<'_>, t: &[u32], st: &Step, f: &mut dyn FnMut(u32, i
             }
         }
     }
+}
+
+/// The lowest row of relation `e`'s state at `head` that agrees with row `id` of its state at `mine` on negated step
+/// `st`'s variables, and fits its constants and repeats (`None`: none, or the empty state).
+fn key_lowest(env: &Env<'_>, st: &Step, e: usize, mine: &View<'_>, id: RowId, head: u32) -> Option<RowId> {
+    let s = env.state(e, head)?;
+    let (mut pc, mut pv, mut n) = ([ColumnIndex::new(0); ch::MAX_ARITY], [0i64; ch::MAX_ARITY], 0usize);
+    let mut vars = [false; ch::MAX_ARITY];
+    for (i, var) in vars.iter_mut().enumerate().take(st.arity) {
+        *var = st.col(env.chb, i).0 == ch::TAG_BIND;
+        if let (true, Some(tc)) = (*var, env.probe_col(e, i)) {
+            (pc[n], pv[n]) = (ColumnIndex::new(tc as u16), env.cell(e, mine, id, i));
+            n += 1;
+        }
+    }
+    let fits = |r: RowId| {
+        (0..st.arity).all(|i| match st.col(env.chb, i) {
+            (ch::TAG_SAME, l, _) => env.cell(e, &s, r, i) == env.cell(e, &s, r, ch::loc_col(l) as usize),
+            (ch::TAG_SYM | ch::TAG_NUM, _, v) => env.cell(e, &s, r, i) == v,
+            _ => !vars[i] || env.cell(e, &s, r, i) == env.cell(e, mine, id, i),
+        })
+    };
+    Read::matching(&s, &pc[..n], &pv[..n]).filter(|&r| fits(r)).min()
+}
+
+/// Whether row `id` of a negated step's change (added, `sign` > 0, in the after state; gone, in the before) stands for
+/// its key's flip (D3): its key's match came (none before it) or went (none after it), and it is the key's lowest row
+/// in its own state, so each key flips once.
+fn flips(env: &Env<'_>, st: &Step, id: u32, sign: i32) -> bool {
+    let e = rel_find(env.rels, st.rel).expect("a relation the run binds");
+    let (mine, other) = if sign > 0 { (RL_AFTER, RL_BEFORE) } else { (RL_BEFORE, RL_AFTER) };
+    let m = env.state(e, rel(env.rels, e, mine)).expect("a changed row's state");
+    let id = RowId::new(id);
+    key_lowest(env, st, e, &m, id, rel(env.rels, e, other)).is_none() && key_lowest(env, st, e, &m, id, rel(env.rels, e, mine)) == Some(id)
 }
 
 fn compare(code: u32, a: i64, b: i64) -> bool {
@@ -902,19 +953,26 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: 
         ch::OP_SOURCE | ch::OP_JOIN => {
             let mut out = [0u32; MAX_STRIDE - T_COLS];
             out[..cols.len()].copy_from_slice(cols);
+            // A negation's change (D3): a key whose match went is +1 ("none after" minus "none before"), one whose
+            // match came −1.
+            let neg = st.neg();
             each_xmatch(env, t, st, &mut |id, sign| {
+                if neg && !flips(env, st, id, sign) {
+                    return true;
+                }
                 if st.adds != NONE32 {
                     out[st.adds as usize] = id;
                 }
-                f(&out[..cols.len()], sign)
+                f(&out[..cols.len()], if neg { -sign } else { sign })
             });
         }
         ch::OP_SEMI | ch::OP_ANTI => {
-            let mut found = false;
-            each_xmatch(env, t, st, &mut |_, _| {
-                found = true;
-                false
-            });
+            // A `not` on the kept side holds where no match is in either state.
+            let found = if st.neg() && st.side() == ch::SIDE_KEPT {
+                xexists(env, t, st, ch::SIDE_AFTER) || xexists(env, t, st, ch::SIDE_BEFORE)
+            } else {
+                xexists(env, t, st, st.side())
+            };
             if found != st.neg() {
                 f(cols, 1);
             }
@@ -928,32 +986,23 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: 
     }
 }
 
-/// `count`: a lane a tuple of the frame: the tuple's outputs under kernel `k`, its tag. A term whose source is a
-/// negation is refused (its change is J4's).
+/// `count`: a lane a tuple of the frame: the tuple's outputs under kernel `k`, its tag.
 fn op_count<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let p = wave_p(c).p;
     let table = c.table;
-    let mut refused = false;
-    {
-        let ([chb, docs, rels, cands], [fin]) = c.views([F_CHAIN, F_DOCS, F_RELS, F_CANDS], [F_IN]);
-        let env = Env { chb, table, docs, rels };
-        for i in tile.items() {
-            let t = tuple(fin, i);
-            let Some(st) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K && K != K_HEAD) else { continue };
-            if st.op == ch::OP_SOURCE && st.neg() && wave_of(chb, t[T_CHAIN]) != ch::WAVE_SINGLE {
-                refused = true;
-                continue;
-            }
-            let mut n = 0u32;
-            outputs(&env, cands, &t, p, K, &mut |_, _| {
-                n += 1;
-                true
-            });
-            set_tuple_word(fin, i, T_TAG, K << TAG_SHIFT | n);
+    let ([chb, docs, rels, cands], [fin]) = c.views([F_CHAIN, F_DOCS, F_RELS, F_CANDS], [F_IN]);
+    let env = Env { chb, table, docs, rels };
+    for i in tile.items() {
+        let t = tuple(fin, i);
+        if step_of(chb, t[T_CHAIN], p).is_none_or(|st| owner(&st) != K || K == K_HEAD) {
+            continue;
         }
-    }
-    if refused {
-        c.meter.fault.get_or_insert(crate::Fault::Refused(WHY_NEG_TERM));
+        let mut n = 0u32;
+        outputs(&env, cands, &t, p, K, &mut |_, _| {
+            n += 1;
+            true
+        });
+        set_tuple_word(fin, i, T_TAG, K << TAG_SHIFT | n);
     }
 }
 
