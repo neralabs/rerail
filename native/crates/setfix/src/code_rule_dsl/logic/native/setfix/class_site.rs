@@ -607,8 +607,9 @@ enum Form<'a> {
     /// to chunk. A read that binds (`rows`, decision 0706 E1: `field(p, f, n)` by `n`, the walk's lookup a chunk at
     /// once) reads every column of the view, and each row that holds its keys is a row of `rows` (the view's columns,
     /// its node's at its own), its place there (the probe's `Data::Batch`); a node left to a probe gives its key's rows
-    /// so too.
-    Own { v: &'a View, cols: &'a [usize], lead: usize, own: usize, col: usize, reads: Vec<usize>, checks: Vec<(usize, usize)>, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, out: RefCell<Vec<i64>>, rows: Option<Rc<RefCell<Vec<i64>>>> },
+    /// so too. A view chosen by constants (`View::read_by_own`, as the walk's) reads their columns too, after the
+    /// others, each checked against its constant (`consts`: its place among the reads and its value).
+    Own { v: &'a View, cols: &'a [usize], lead: usize, own: usize, col: usize, reads: Vec<usize>, checks: Vec<(usize, usize)>, consts: Vec<(usize, i64)>, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, out: RefCell<Vec<i64>>, rows: Option<Rc<RefCell<Vec<i64>>>> },
     /// An input's rows of its keyed column's value (`InRel::keyed_rows`), the key's `lead`th.
     Keyed(&'a InRel, usize),
     /// A hashed index in the rows' block relation (`Csr::block`): the key's bucket.
@@ -1095,7 +1096,7 @@ impl Ordered<'_> {
                     }
                 }
             }
-            Form::Own { v, cols, lead, own, col, reads, checks, cursor, out, rows } => {
+            Form::Own { v, cols, lead, own, col, reads, checks, consts, cursor, out, rows } => {
                 let mut bufs = self.bufs.borrow_mut();
                 let ChunkBufs { nodes, found, .. } = &mut *bufs;
                 nodes.clear();
@@ -1120,7 +1121,7 @@ impl Ordered<'_> {
                         match found[j] {
                             0 => {}
                             1 => {
-                                if checks.iter().all(|&(q, at)| out[j * k + at] == kv[q * CHUNK + j]) {
+                                if checks.iter().all(|&(q, at)| out[j * k + at] == kv[q * CHUNK + j]) && consts.iter().all(|&(at, x)| out[j * k + at] == x) {
                                     let at = (rows.len() / w) as u32;
                                     // `reads` are the view's columns but its own, in order (`own_form`).
                                     let mut r = 0;
@@ -1159,7 +1160,7 @@ impl Ordered<'_> {
                 for j in 0..n {
                     let held = match found[j] {
                         0 => false,
-                        1 => checks.iter().all(|&(q, at)| out[j * k + at] == kv[q * CHUNK + j]),
+                        1 => checks.iter().all(|&(q, at)| out[j * k + at] == kv[q * CHUNK + j]) && consts.iter().all(|&(at, x)| out[j * k + at] == x),
                         _ => {
                             for (q, x) in key[..nkeys].iter_mut().enumerate() {
                                 *x = kv[q * CHUNK + j];
@@ -2680,7 +2681,10 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
 /// every column of the view but the node's is read, in order, and its rows are a batch's (`Form::Own`'s `rows`).
 fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize, binds: bool) -> Option<Form<'a>> {
     use crate::code_rule_dsl::facts::vtab::ProbeCursor;
-    if v.ids.is_some() || !v.eqs().is_empty() {
+    // A filtered view's rows are those its constants choose, checked on the row read (`View::read_by_own`, the
+    // walk's `kinds::own_read`): refused, `rf_in_rr_dk`'s `rr_near_child_fdef WHERE f = 65542` was read by ids and
+    // each value alone (`Form::Source`), 0.39 s against the walk's node read inside its 0.14 s step.
+    if !v.read_by_own() {
         return None;
     }
     let src = v.src.as_ref();
@@ -2706,7 +2710,15 @@ fn own_form<'a>(v: &'a View, cols: &'a [usize], lead: usize, binds: bool) -> Opt
         checks = cols.iter().enumerate().filter(|&(q, _)| q != own).map(|(q, &c)| (q, c - usize::from(c > own_col))).collect();
         Rc::new(RefCell::new(Vec::new()))
     });
-    Some(Form::Own { v, cols, lead, own, col, reads, checks, cursor: RefCell::default(), out: RefCell::default(), rows })
+    // The constants' columns, after every other read (a binding read's view columns keep their places).
+    let consts = v.eqs().iter().map(|&(c, x)| {
+        let at = reads.iter().position(|&r| r == c).unwrap_or_else(|| {
+            reads.push(c);
+            reads.len() - 1
+        });
+        (at, x)
+    }).collect();
+    Some(Form::Own { v, cols, lead, own, col, reads, checks, consts, cursor: RefCell::default(), out: RefCell::default(), rows })
 }
 
 /// Whether a lookup of view `v` by `cols` (its index `ix`'s) reads each key's rows as its source finds them
