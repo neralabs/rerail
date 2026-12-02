@@ -71,16 +71,18 @@ function entriesNote({ watermark, entriesBehind }, through, checked) {
 
 /**
  * result.json of a run that keeps an edit set (Reviewer's docs/task.md, "Export command"), from the export folder's
- * `plan` (plan.mjs: `kind`, `watermark`, `stable`, `pull`, `previousBody`, the status comment it read, and
+ * `plan` (plan.mjs: `kind`, `watermark`, `stable`, `pull`, `since`, `previousBody`, the status comment it read, and
  * `entriesBehind`), whether the run checked every entry (`entriesComplete`) and every pull request (`prsComplete`:
  * "true", "false", or "" on a run that checks none). `state` records the watermark `recordedWatermark` keeps, npm's
  * stable release, the entries-checked marker (`entriesChecked`; "" with none, which removes it) and the open pull
- * request; `notes`, which hold for this run only, are the entries line and `recordedWatermark`'s notes. Throws with
- * `recordedWatermark`'s reason when it records none, so nothing reaches the push job.
+ * request; `notes`, which hold for this run only, are the entries line and `recordedWatermark`'s notes. The previous
+ * watermark is the plan's `since` ("": none), the comment's watermark when it is on the way and a local run's
+ * RELEASE_PREP_SINCE, which reads no comment; else the comment's, which `recordedWatermark` finds off the way. Throws
+ * with `recordedWatermark`'s reason when it records none, so nothing reaches the push job.
  */
 export function runResult({ plan, entriesComplete, prsComplete, isAncestor }) {
-  const { kind, watermark, stable, pull, previousBody = null } = plan;
-  const recorded = recordedWatermark({ watermark, previous: readWatermark(previousBody ?? ""), prsComplete, isAncestor });
+  const { kind, watermark, stable, pull, since = "", previousBody = null } = plan;
+  const recorded = recordedWatermark({ watermark, previous: since || readWatermark(previousBody ?? ""), prsComplete, isAncestor });
   if (recorded.none !== undefined) throw new Error(`release prep: ${recorded.none}; nothing was exported`);
   const checked = entriesChecked({ kind, watermark: recorded.watermark, agentWatermark: watermark, previous: previousBody, stable, isAncestor, complete: entriesComplete });
   return { state: { through: recorded.watermark, stable, "entries-checked": checked ?? "", pr: String(pull) }, notes: [entriesNote(plan, recorded.watermark, checked), ...recorded.notes] };

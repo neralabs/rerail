@@ -963,6 +963,12 @@ describe("runResult", () => {
     expect(kept.notes).toEqual(["- Every entry was last checked through 1111111111; run `gh workflow run release-prep.yml -f entries=true` before merging.", "- Some pull requests merged since 2222222222 were not fully checked; the next run checks them again."]);
   });
 
+  it("keeps a local run's RELEASE_PREP_SINCE watermark (plan.json's since) when a pull request was not fully checked and no comment was read", () => {
+    const local = result({ previousBody: null, since: p }, { prsComplete: "false" });
+    expect(local.state.through).toBe(p);
+    expect(local.notes).toContain("- Some pull requests merged since 2222222222 were not fully checked; the next run checks them again.");
+  });
+
   it("stops with recordedWatermark's reason when a pull request was not fully checked and the comment records no watermark on the way", () => {
     for (const body of [null, withWatermark("status", o)]) {
       expect(() => result({ previousBody: body }, { prsComplete: "false" })).toThrow(/the status comment records no watermark on the way to this one/u);

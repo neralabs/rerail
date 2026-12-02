@@ -423,6 +423,54 @@ describe("outsideRunFolder", () => {
   });
 });
 
+describe("the model commands under the task workflow", () => {
+  // Reviewer's docs/task.md: model commands get every path as an argument or a TASK_* variable and never rely on their
+  // working directory. Each runs here from an unrelated folder, with TASK_WORK and TASK_OUT naming the real ones.
+  const prep = join(dirname(fileURLToPath(import.meta.url)), "../../scripts/release/prep");
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "a", GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: "a", GIT_COMMITTER_EMAIL: "a@example.com" } });
+  const scene = (body) => {
+    const root = mkdtempSync(join(tmpdir(), "release-prep-model-commands-"));
+    try {
+      const folders = { work: join(root, "work"), out: join(root, "out"), elsewhere: join(root, "elsewhere") };
+      for (const folder of Object.values(folders)) mkdirSync(folder);
+      body({ ...folders, root, env: { ...process.env, TASK_WORK: folders.work, TASK_OUT: folders.out, RELEASE_PREP_OUT: "" } });
+    } finally {
+      removeFolderSync(root);
+    }
+  };
+
+  it("apply.mjs applies an edit set to TASK_WORK's files, not the working directory's", () => {
+    scene(({ work, out, elsewhere, env }) => {
+      writeFileSync(join(work, "CHANGELOG.md"), "# Changelog\n\nOld lead.\n");
+      writeFileSync(join(out, "edits.json"), JSON.stringify({ edits: [{ path: "CHANGELOG.md", old: "Old lead.", new: "New lead." }] }));
+      const printed = JSON.parse(execFileSync("node", [join(prep, "apply.mjs"), join(out, "edits.json")], { cwd: elsewhere, env, encoding: "utf8" }));
+      expect(printed.applied).toBe(1);
+      expect(readFileSync(join(work, "CHANGELOG.md"), "utf8")).toBe("# Changelog\n\nNew lead.\n");
+    });
+  });
+
+  it("apply.mjs refuses an edit or undo file outside TASK_OUT, the run's folder", () => {
+    scene(({ root, elsewhere, env }) => {
+      writeFileSync(join(root, "edits.json"), JSON.stringify({ edits: [] }));
+      expect(() => execFileSync("node", [join(prep, "apply.mjs"), join(root, "edits.json")], { cwd: elsewhere, env, stdio: "pipe" })).toThrow(/not in the run's folder/u);
+    });
+  });
+
+  it("notes-check.mjs runs git in, and reads, TASK_WORK", () => {
+    scene(({ work, out, elsewhere, env }) => {
+      git(work, "init", "-q");
+      writeFileSync(join(work, "CHANGELOG.md"), "# Changelog\n\n## 0.3.0 (2026-12-01)\n\nThe lead.\n");
+      git(work, "add", "CHANGELOG.md");
+      git(work, "commit", "-q", "-m", "Release");
+      const release = git(work, "rev-parse", "HEAD").trim();
+      mkdirSync(join(out, "context"));
+      writeFileSync(join(out, "context", "copies.json"), "[]");
+      const printed = JSON.parse(execFileSync("node", [join(prep, "notes-check.mjs"), release, out], { cwd: elsewhere, env, encoding: "utf8" }));
+      expect(printed).toMatchObject({ ok: true, refusals: [], changed: [] });
+    });
+  });
+});
+
 describe("entriesTotal", () => {
   it("counts the work tree's bullets since stable in each changelog, as the baseline numbers them", () => {
     const core = "# Changelog\n\n## 0.3.0 (2026-12-01)\n\nThe lead.\n\n- Under no heading.\n\n### Fixed\n\n- One.\n  Two.\n\n## 0.3.0-next.1 (2026-11-20)\n\n### Added\n\n- RC.\n\n## 0.2.1 (2026-11-01)\n\n- Old.\n";

@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // The applier of the release-prep skill (.claude/skills/release-prep/SKILL.md): the orchestrator writes the work tree
 // only through it, one subagent's edit set at a time. It reads <edits.json>, a subagent's `{ "edits": [...] }` file,
-// applies the edits to the files in the current directory (the Release commit's tree with the run's edits so far) and
-// prints `{ applied, stale, refused }` as JSON. The set applies whole or not at all: an edit of no known shape, a path
+// applies the edits to the files in the work tree, TASK_WORK (the current directory in a local run: the Release
+// commit's tree with the run's edits so far), and prints `{ applied, stale, refused }` as JSON. The set applies whole
+// or not at all: an edit of no known shape, a path
 // the task file (.github/release-prep.md, read from this script's own checkout, the trusted copy) does not let release
 // prep edit or that is not a regular file, a package.json change beyond the keys it lists (rules.mjs, as Reviewer's
 // push job refuses them), or one stale edit (edits.mjs) and nothing is written. It exits 0 either way;
 // the skill sends a refused set back to the subagent that made it. It stages nothing: export.mjs diffs the work tree.
 // With <undo.json>, a set that applied also leaves there the edit set that turns its files back (deriveEdits), which
 // this CLI applies like any other: the skill reverts a set whose text keeps failing its checks, without undoing the
-// sets applied after it to other parts of the same files. When RELEASE_PREP_OUT is set, as in the release-prep job, both
-// files must be in that folder (outsideRunFolder): the undo file is written, and only the run's own files may be.
+// sets applied after it to other parts of the same files. Relative file arguments are read against the work tree too.
+// With a run folder, TASK_OUT under Reviewer's task workflow or RELEASE_PREP_OUT in a local run, both files must be in
+// it (outsideRunFolder): the undo file is written, and only the run's own files may be.
 //
 //   node scripts/release/prep/apply.mjs <edits.json> [<undo.json>]
 import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -78,34 +80,43 @@ export function applySet({ text, read, typeAt, task = releasePrepTask() }) {
  */
 export const outsideRunFolder = (paths, out) => (out === undefined || out === "" ? undefined : paths.find((path) => !within(posix.resolve(path), posix.resolve(out))));
 
-/* v8 ignore start: the CLI shell over applySet, exercised by a scratch run on a copy of CHANGELOG.md. */
+/* v8 ignore start: the CLI shell over applySet, run from another folder by "the model commands under the task workflow". */
+/**
+ * The work tree, TASK_WORK under Reviewer's task workflow, whose model commands never rely on their working directory
+ * (Reviewer's docs/task.md); the current directory in a local run.
+ */
+const work = process.env.TASK_WORK || process.cwd();
+
+/** `path`, relative to the work tree, as an absolute path. */
+const at = (path) => resolve(work, path);
+
 /** The type of what is at `path` in the work tree, named as git names objects: "blob", "tree", or null where there is nothing. */
 function typeAt(path) {
-  const stat = lstatSync(path, { throwIfNoEntry: false });
+  const stat = lstatSync(at(path), { throwIfNoEntry: false });
   if (stat === undefined) return null;
   if (stat.isFile()) return "blob";
   if (stat.isDirectory()) return "tree";
   return stat.isSymbolicLink() ? "link" : "special file";
 }
 
-const read = (path) => (typeAt(path) === "blob" ? readFileSync(path, "utf8") : null);
+const read = (path) => (typeAt(path) === "blob" ? readFileSync(at(path), "utf8") : null);
 
 /** Writes `files` (path to text, null: deleted) to the work tree. */
 function write(files) {
   for (const [path, content] of files) {
-    if (content === null) rmSync(path);
+    if (content === null) rmSync(at(path));
     else {
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, content);
+      mkdirSync(dirname(at(path)), { recursive: true });
+      writeFileSync(at(path), content);
     }
   }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [file, undoFile] = process.argv.slice(2);
+  const [file, undoFile] = process.argv.slice(2).map(at);
   if (file === undefined) throw new Error("usage: node scripts/release/prep/apply.mjs <edits.json> [<undo.json>]");
-  const outside = outsideRunFolder([file, undoFile].filter((path) => path !== undefined), process.env.RELEASE_PREP_OUT);
-  if (outside !== undefined) throw new Error(`${outside} is not in the run's folder, RELEASE_PREP_OUT`);
+  const outside = outsideRunFolder([file, undoFile].filter((path) => path !== undefined), process.env.TASK_OUT || process.env.RELEASE_PREP_OUT);
+  if (outside !== undefined) throw new Error(`${outside} is not in the run's folder, TASK_OUT (RELEASE_PREP_OUT in a local run)`);
   const text = typeAt(file) === "blob" ? readFileSync(file, "utf8") : "";
   const { files, undo, ...result } = applySet({ text, read, typeAt });
   if (undoFile !== undefined && files.size > 0) writeFileSync(undoFile, `${JSON.stringify({ edits: undo }, null, 2)}\n`);

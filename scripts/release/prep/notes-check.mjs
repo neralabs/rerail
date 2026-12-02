@@ -6,13 +6,13 @@
 // (context7Refusals), names the versions whose sections of CHANGELOG.md below the first the run changed, notes a
 // release candidate already published (publishedChanged), refuses a run that left the copies of one entry reading
 // differently (copiesRefusals, from the plan step's context/copies.json in the run's folder), and lists the files the
-// work tree differs from the Release commit in, for the status's "Changes this run". It reads the work tree in the
-// current directory and prints JSON; it exits 0 either way, as apply.mjs does.
+// work tree differs from the Release commit in, for the status's "Changes this run". It reads the work tree, TASK_WORK
+// (the current directory in a local run), and prints JSON; it exits 0 either way, as apply.mjs does.
 //
 //   node scripts/release/prep/notes-check.mjs <release-sha> <out-dir>
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { changelogBullets, pairedBullets } from "./context.mjs";
 import { context7Refusals } from "./context7.mjs";
@@ -128,19 +128,23 @@ export function notesCheck({ diff, changelog, released = changelog, changed, con
   return { ok: refusals.length === 0, refusals, lead: { words, limit: LEAD_WORDS }, published: publishedChanged(diff, changelog, released), changed };
 }
 
-/* v8 ignore start: the CLI shell over notesCheck, run by the model in the release-prep job. */
+/* v8 ignore start: the CLI shell over notesCheck, run from another folder by "the model commands under the task workflow". */
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [release, out] = process.argv.slice(2);
-  if (!/^[0-9a-f]{40}$/u.test(release ?? "") || out === undefined) throw new Error("usage: node scripts/release/prep/notes-check.mjs <release-sha> <out-dir>, the Release commit's full sha and the run's folder");
-  const git = (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 1 << 28 });
+  const [release, outArg] = process.argv.slice(2);
+  if (!/^[0-9a-f]{40}$/u.test(release ?? "") || outArg === undefined) throw new Error("usage: node scripts/release/prep/notes-check.mjs <release-sha> <out-dir>, the Release commit's full sha and the run's folder");
+  // The work tree, TASK_WORK under Reviewer's task workflow, whose model commands never rely on their working
+  // directory (Reviewer's docs/task.md); the current directory in a local run.
+  const work = process.env.TASK_WORK || process.cwd();
+  const at = (path) => resolve(work, path);
+  const out = at(outArg);
+  const git = (args) => execFileSync("git", args, { cwd: work, encoding: "utf8", maxBuffer: 1 << 28 });
   const listed = (args) => git(args).split("\0").filter((path) => path !== "");
   const changed = [...listed(["diff", "--name-only", "-z", "--no-renames", release, "--"]), ...listed(["ls-files", "--others", "--exclude-standard", "-z"])].sort();
   const diff = git(["diff", "-U0", "--no-renames", release, "--", "CHANGELOG.md", "packs/*/CHANGELOG.md"]);
-  const context7 = existsSync("context7.json") ? readFileSync("context7.json", "utf8") : null;
+  const read = (path) => (existsSync(at(path)) ? readFileSync(at(path), "utf8") : null);
   const groups = join(out, "context", "copies.json");
-  const read = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
   const copies = existsSync(groups) ? copiesRefusals(JSON.parse(readFileSync(groups, "utf8")), read) : ["context/copies.json: missing, so the copies of each entry were not checked"];
   const released = git(["show", `${release}:CHANGELOG.md`]);
-  console.log(JSON.stringify(notesCheck({ diff, changelog: readFileSync("CHANGELOG.md", "utf8"), released, changed, context7, copies }), null, 2));
+  console.log(JSON.stringify(notesCheck({ diff, changelog: read("CHANGELOG.md") ?? "", released, changed, context7: read("context7.json"), copies }), null, 2));
 }
 /* v8 ignore stop */
