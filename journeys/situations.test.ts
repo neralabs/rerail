@@ -7,7 +7,7 @@ describe("the situations a session can be in", () => {
   it("names where the session writes, what it writes with, and what came before", () => {
     expect(situations()).toEqual(expect.arrayContaining([
       "where:main-checkout", "where:linked-worktree", "where:other-worktree",
-      "write:claude-code:edit-tool", "write:claude-code:shell", "write:cursor:edit-tool", "write:cursor:shell", "write:codex:shell", "write:git-command",
+      "write:claude-code:edit-tool", "write:claude-code:shell", "write:cursor:edit-tool", "write:cursor:shell", "write:codex:edit-tool", "write:codex:shell", "write:git-command",
       "before:new", "before:clean", "before:old-violations",
       "sessions:one", "sessions:two",
       "install:fresh", "install:day-two", "install:upgraded-from-latest", "install:upgraded-from-0.1.4",

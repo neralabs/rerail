@@ -1,6 +1,6 @@
 /**
  * C3, shell writes (`.plan-release-journeys.md`, Task 12). In a React and TypeScript repository with the candidate set
- * up in Claude Code and Cursor, a person creates a rule and adds a worktree of the repository beside the checkout. Each
+ * up in Claude Code, Cursor and Codex, a person creates a rule and adds a worktree of the repository beside the checkout. Each
  * coding agent's session, started in the main checkout, writes files with a command in its shell:
  *
  * - a file in the checkout is checked at the command's result, and the steer comes in the answer to that result (#865);
@@ -12,6 +12,9 @@
  *   it for the session that ran it, in Steer (#1030).
  *
  * The last two are checked from the first core release with that fix (`FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT`).
+ *
+ * Codex's edit tool, `apply_patch`, writes a file in the checkout: it is checked at the patch's result and steers the
+ * session (from `FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT`).
  *
  * Only the session's own (ongoing) findings count: a scan runs in Log and never steers.
  */
@@ -69,7 +72,7 @@ describe("files a coding agent writes with a shell command", () => {
     const candidate = await journeyCandidate();
     sandbox = await createSandbox({ name: "shell-writes" });
     sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
-    await setUpRerail(sandbox, { version: candidate.core, agents: HOSTS });
+    await setUpRerail(sandbox, { version: candidate.core, agents: [...HOSTS, "codex"] });
     await addCreatedRule(sandbox, RULE);
     useGitIdentity(sandbox);
     gitAsPerson(sandbox, ["worktree", "add", "-q", "--detach", join(sandbox.root, "other"), "HEAD"]);
@@ -100,6 +103,21 @@ describe("files a coding agent writes with a shell command", () => {
       expect(own.map((each) => ({ path: each.path, logged: each.logged })), "the session's own findings of the rule").toEqual([{ path: expect.stringMatching(new RegExp(`shell-${host}\\.ts$`, "u")), logged: false }]);
     }, STEP_TIMEOUT_MS);
   }
+
+  // Codex writes through its shell on every version (each journey's Codex session does); its edit tool, `apply_patch`,
+  // reaches its hooks from Codex 0.124.0, and Rerail reads that call's files from the patch.
+  it("codex: a file its edit tool (apply_patch) writes is checked at the patch's result, and steers the session", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT)) context.skip(`the candidate (${core}) predates reading Codex's apply_patch calls (first in ${FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT})`);
+    const sessionId = "shell-writes-codex-patch";
+    await inSession("codex", sessionId, async (session) => {
+      const written = await session.write("src/patch-codex.ts", BREAKS, { via: "edit-tool" });
+      expect(written.steeredAtResult, `${RULE.id} steers codex in the answer to the patch's result:\n${written.output}`).toBe(true);
+      await auditSettled(api(), sessionId);
+    });
+    const own = await violations({ sessionId });
+    expect(own.map((each) => ({ path: each.path, logged: each.logged })), "the session's own findings of the rule").toEqual([{ path: expect.stringMatching(/patch-codex\.ts$/u), logged: false }]);
+  }, STEP_TIMEOUT_MS);
 
   /**
    * The session writes a file that breaks the rule in the other worktree, by a shell call that runs there, and makes one

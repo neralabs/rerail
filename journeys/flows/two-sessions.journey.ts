@@ -9,12 +9,14 @@
  *   calls read the worktree too (#534);
  * - when one session writes a file with its edit tool while the other's shell call is running, the file is the first
  *   session's alone, and the other session is not steered for it (#1028; checked from
- *   `FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT`).
+ *   `FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT`);
+ * - a program's write to a file claimed for the first session with `rerail provenance claim` is recorded for it, and
+ *   `rerail provenance dispatch` records the first session as the one that started the second (both from that release).
  *
  * Only each session's own (ongoing) findings count: a scan runs in Log and never steers. Each "only its own" is read
  * after a write of the other session's that does break the rule and is recorded, so the other session's audits have run.
  */
-import { realpathSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditSettled, awaitFindings, type RecordedFinding } from "../support/audit.js";
@@ -181,6 +183,33 @@ describe("two sessions open in one checkout", () => {
 
     expect(taken, `findings of ${file}, which the first session wrote, recorded for the second session`).toEqual([]);
     expect(longTurn.steered, `the second session is steered for ${file}, which it did not write:\n${longTurn.output}`).toBe(false);
+  }, STEP_TIMEOUT_MS);
+
+  it("records a program's write to a file claimed with `rerail provenance claim` for the session the claim names", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT)) context.skip(`the candidate (${core}) predates \`rerail provenance claim\` (first in ${FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT})`);
+    const since = Date.now();
+    const file = join(installed().repo, "src", "generated.ts");
+    const claimed = await installed().rerail(["provenance", "claim", "--session", FIRST, file]);
+    expect(claimed.status, `rerail provenance claim:\n${claimed.stdout}\n${claimed.stderr}`).toBe(0);
+    expect(claimed.stdout).toContain("Recorded 1 file.");
+    // A program writes the file, as a code generator does: no call of either session names it.
+    writeFileSync(file, BREAKS);
+    const next = await session(FIRST).shell("git status --short");
+    expect(next.status, `git status:\n${next.stdout}\n${next.stderr}`).toBe(0);
+    const found = await awaitFindings(api(), { ruleId: RULE.id, since }, "generated.ts");
+    expect(found.map(owner), `who ${file}'s finding is recorded for`).toEqual([{ sessionId: FIRST, logged: false }]);
+  }, STEP_TIMEOUT_MS);
+
+  // Last: a session's lineage applies from its next start or reopen, so no other step meets it.
+  it("records the session that started another with `rerail provenance dispatch`", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT)) context.skip(`the candidate (${core}) predates \`rerail provenance dispatch\` (first in ${FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT})`);
+    const dispatched = await installed().rerail(["provenance", "dispatch", "--session", SECOND, "--by", FIRST]);
+    expect(dispatched.status, `rerail provenance dispatch:\n${dispatched.stdout}\n${dispatched.stderr}`).toBe(0);
+    expect(dispatched.stdout).toContain(`Recorded who started ${SECOND}.`);
+    const { session: recorded } = await api().get<{ session: { dispatchedBy: unknown } }>(`/api/sessions/${SECOND}`);
+    expect(recorded.dispatchedBy, `${SECOND}'s lineage`).toEqual({ sessionId: FIRST });
   }, STEP_TIMEOUT_MS);
 
   /** Waits for the pre-call hook of `sessionId`'s running call (among `runs`) to end, and answers when it ended. */

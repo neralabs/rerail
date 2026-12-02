@@ -207,6 +207,14 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
       expect(stdout).toMatch(/^Scrubbed .*rerail\.sqlite/u);
     },
   },
+  "provenance claim": {
+    run: ["provenance", "claim", "--session", "journey-session", "src/journey-generated.ts"],
+    status: 0,
+    check: async ({ stdout }) => {
+      expect(stdout).toContain("Recorded 1 file.");
+    },
+  },
+  "provenance dispatch": { coveredBy: "two-sessions" },
   // The daemon stops, then starts again: the last cases, since the rest need it running.
   "daemon stop": {
     run: ["daemon", "stop"],

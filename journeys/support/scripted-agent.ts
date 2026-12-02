@@ -138,7 +138,7 @@ function promptFor(call: ToolCall): string {
   return call.tool === "shell" ? `Run ${call.command}` : `Write ${call.path}.`;
 }
 
-/** Each host's own way to write a file so that its hooks see it (`ObservedFileWrite`). */
+/** Each host's own way to write a file so that every version's hooks see it (`observedWriteKind` in situations.ts). */
 const OWN_WRITE: Record<Host, WriteKind> = { "claude-code": "edit-tool", codex: "shell", cursor: "edit-tool" };
 
 /** The shell `host` runs its commands in on `platform`: PowerShell for Codex and Cursor on Windows, else a POSIX shell. */
@@ -203,16 +203,32 @@ function claudeEvents(sessionId: string, cwd: string, transcript: string): HostE
   };
 }
 
+/**
+ * The patch Codex's `apply_patch` applies to write exactly `text` to `path`: an Add File for a new file, else an Update
+ * File whose one hunk replaces every line.
+ */
+function codexPatch(path: string, text: string, before: string | undefined): string {
+  const lines = (content: string, sign: string): string[] => content.split("\n").slice(0, content.endsWith("\n") ? -1 : undefined).map((line) => `${sign}${line}`);
+  const body = before === undefined ? [`*** Add File: ${path}`, ...lines(text, "+")] : [`*** Update File: ${path}`, "@@", ...lines(before, "-"), ...lines(text, "+")];
+  return ["*** Begin Patch", ...body, "*** End Patch"].join("\n");
+}
+
+/** Codex's events, as its 0.153.4 hooks send them: its shell call is the hooks' `Bash`; its edit tool, `apply_patch`, from 0.124.0. */
 function codexEvents(sessionId: string, cwd: string): HostEvents {
   return {
     start: [{ session_id: sessionId, cwd, hook_event_name: "SessionStart", source: "startup" }],
     turn: (call, index, callCwd) => {
-      if (call.tool !== "shell") throw new Error("Codex's hooks do not see its edit tool (apply_patch): Codex writes a file with its shell");
       const turn = { session_id: sessionId, cwd: callCwd, turn_id: `turn-${index}` };
-      const pre = { ...turn, tool_name: "Bash", tool_use_id: `call_journey_${index}`, tool_input: { command: call.command } };
+      const tool = call.tool === "shell"
+        ? { tool_name: "Bash", tool_input: { command: call.command } }
+        : { tool_name: "apply_patch", tool_input: { command: codexPatch(call.path, call.text, call.before) } };
+      const pre = { ...turn, ...tool, tool_use_id: `call_journey_${index}` };
+      const response = (outcome: ProgramResult): string => call.tool === "shell"
+        ? outcome.stdout
+        : `Exit code: 0\nWall time: 0 seconds\nOutput:\nSuccess. Updated the following files:\n${call.before === undefined ? "A" : "M"} ${call.path}\n`;
       return {
         before: [{ ...turn, hook_event_name: "UserPromptSubmit", prompt: promptFor(call) }, { ...pre, hook_event_name: "PreToolUse" }],
-        result: (outcome) => ({ ...pre, hook_event_name: "PostToolUse", tool_response: outcome.stdout }),
+        result: (outcome) => ({ ...pre, hook_event_name: "PostToolUse", tool_response: response(outcome) }),
         end: [{ ...turn, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Done." }],
       };
     },

@@ -62,6 +62,7 @@ export const FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS = "0.2.3";
  * The first core release that reads each change once and gives it to the agent that made it: a write in another
  * worktree, by a Cursor session running there (#1325) or a `cd <worktree> && …` command (#1030), is its writer's; a
  * write during another session's shell call is not that session's too (#1028); and `git stash pop` steers no one (#1326).
+ * It also reads Codex's edit tool (`apply_patch`) and has `rerail provenance claim` and `dispatch`.
  */
 export const FIRST_CORE_ATTRIBUTING_EACH_CHANGE_TO_ITS_AGENT = "0.2.3";
 

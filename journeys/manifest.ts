@@ -182,8 +182,8 @@ export const JOURNEYS: JourneyDeclaration[] = [
     tier: "scripted",
     covers: {
       routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
-      hosts: ["claude-code", "cursor"],
-      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:shell", "write:cursor:shell", "before:clean", "sessions:one", "install:fresh", "network:online"],
+      hosts: ["claude-code", "codex", "cursor"],
+      situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:shell", "write:codex:edit-tool", "write:cursor:shell", "before:clean", "sessions:one", "install:fresh", "network:online"],
     },
   },
   {
@@ -201,7 +201,8 @@ export const JOURNEYS: JourneyDeclaration[] = [
     file: "flows/two-sessions.journey.ts",
     tier: "scripted",
     covers: {
-      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}"],
+      commands: ["provenance claim", "provenance dispatch"],
+      routes: ["GET /api/violations", "GET /api/sessions/{sessionId}", "PUT /api/provenance/claims", "PUT /api/provenance/dispatch"],
       hosts: ["claude-code"],
       situations: ["where:main-checkout", "where:other-worktree", "write:claude-code:edit-tool", "write:claude-code:shell", "before:clean", "sessions:two", "install:fresh", "network:online"],
     },

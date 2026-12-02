@@ -8,7 +8,8 @@
  *   `linked-worktree`, a worktree nested in it (`.claude/worktrees/<name>`, where Claude Code puts its own);
  *   `other-worktree`, a worktree of the repository outside the checkout.
  * - `write:<host>:<kind>`: how a coding agent writes a file: its edit tool, or a command in its shell. Each coding
- *   agent's own kind (the one its hooks see on every version, `observedWriteKind`), and both for Claude Code and Cursor.
+ *   agent's own kind (the one its hooks see on every version, `observedWriteKind`), and both for Claude Code, Codex and
+ *   Cursor.
  * - `write:git-command`: a Git command the session runs rewrites files (checkout, stash pop, rebase, worktree add).
  * - `before:<state>`: the repository before the session: `new`, no source files yet; `clean`, source files that break
  *   no rule; `old-violations`, committed files that already break a rule the session runs.
@@ -28,8 +29,8 @@ export function observedWriteKind(profile: { provenance: { editsHooked: "always"
   return profile.provenance.editsHooked === "always" ? "edit-tool" : "shell";
 }
 
-/** The coding agents a person can write a file with either way, by their edit tool or in their shell. */
-const BOTH_WRITE_KINDS = ["claude-code", "cursor"] as const;
+/** The coding agents a person can write a file with either way, by their edit tool or in their shell (Codex's edit tool from 0.124.0). */
+const BOTH_WRITE_KINDS = ["claude-code", "codex", "cursor"] as const;
 
 /** Every situation key, each once. */
 export function situations(): string[] {
