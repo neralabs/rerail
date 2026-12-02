@@ -18,7 +18,10 @@ use rerail_blocks::region::pin_block;
 use crate::trace::{CONSOLIDATE, MERGE, RollUp, Trace};
 use core::mem::offset_of;
 use rerail_blocks::gens::{BODY_AT, set_word};
+use rerail_blocks::col::IntCol;
 use rerail_blocks::layer::{ColType, LayerHead, MAX_LAYERS, NONE, RunsHead, Shape, ShapeW};
+use rerail_blocks::packed::{PCol, PIndex, Packed};
+use rerail_blocks::ranged::{Columns, RangedCol};
 use rerail_blocks::relation::{ADDED_INDEXES, CONTINUES, DELTA, FAR_BASE, FROZEN, Index, MARK_REACH, Relation};
 use rerail_blocks::rows::{ColDir, Rows};
 use rerail_blocks::sketch::kept_form;
@@ -66,7 +69,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &CACHE_COMMIT, module: "cache", cases: &[cache_commit_case], shape: None },
     Ukl { sig: &ORDER, module: "cache", cases: &[order_case, order_large_case], shape: Some(&crate::cache::ORDER_UKL) },
     Ukl { sig: &DROP_PARTS, module: "drop", cases: &[drop_parts_case, drop_parts_large_case, drop_parts_deltas_case], shape: None },
-    Ukl { sig: &SEMI_CHANGE, module: "semi", cases: &[semi_change_case, semi_change_large_case, semi_change_deltas_case, semi_change_orders_case], shape: None },
+    Ukl { sig: &SEMI_CHANGE, module: "semi", cases: &[semi_change_case, semi_change_large_case, semi_change_deltas_case, semi_change_orders_case, semi_change_packed_case, semi_change_ranged_case, semi_change_dict_case], shape: None },
     Ukl { sig: &CHANGE_ROWS, module: "semi", cases: &[change_rows_case, change_rows_large_case, change_rows_deltas_case], shape: None },
     Ukl { sig: &REPLACE_ROWS, module: "semi", cases: &[replace_rows_case, replace_rows_large_case], shape: None },
     Ukl { sig: &crate::semi::ANTI_ROWS, module: "semi", cases: &[replace_anti_case], shape: None },
@@ -456,6 +459,11 @@ fn replace_anti_case(dir: &mut Directory) -> Case {
 
 /// `semi_change`'s params: `A` and `B` each from their first layer's state to their last's.
 fn semi_p(ah: &[crate::dir::BlockId], bh: Option<&[crate::dir::BlockId]>) -> Vec<u8> {
+    semi_p_of(ah, bh, 2, 0)
+}
+
+/// `semi_p` of an `A` of `a_arity` columns, keyed by its column `a_col`.
+fn semi_p_of(ah: &[crate::dir::BlockId], bh: Option<&[crate::dir::BlockId]>, a_arity: u32, a_col: u32) -> Vec<u8> {
     let h = |b: crate::dir::BlockId| u64::from(b.0);
     let none = rerail_delta_twins::semi::NONE;
     params(SemiP {
@@ -463,9 +471,9 @@ fn semi_p(ah: &[crate::dir::BlockId], bh: Option<&[crate::dir::BlockId]>) -> Vec
         a_after: h(ah[2]),
         b_before: bh.map_or(none, |b| h(b[0])),
         b_after: bh.map_or(none, |b| h(b[2])),
-        a_arity: 2,
+        a_arity,
         b_arity: bh.map_or(0, |_| 2),
-        a_col: 0,
+        a_col,
         b_col: bh.map_or(0, |_| 1),
         neg: 0,
         parts_sign: -1,
@@ -512,6 +520,57 @@ fn semi_change_orders_case(dir: &mut Directory) -> Case {
     let asks = Trace::new(&crate::contract::asks_shape()).expect("a trace");
     let (rows, parts, keys) = (a.open(dir, 512), Parts::open(dir, 256).expect("a parts block"), asks.open(dir, 256));
     Case { slots: vec![ah[2], bh[2], rows, parts, keys], params: semi_p(&ah, Some(&bh)) }
+}
+
+/// `A ⋉ B` over encoded layers (AD-005 step 4), each over three layers: `A`'s rows, written out whole, read from its
+/// encoded form, its columns shaped for the forms a packed column takes: node ids (`doc << 32 | slot << 18 | index`,
+/// documents out of order: split, their high parts runs in the order), the key, a few values spread wide (a
+/// dictionary's), and ids next to the first column's (relative to it), unpartitioned (a partition holds 32 bits); `B` probed by its second column through a
+/// permutation index (Packed, Dict) or its rows (Ranged), some of `A`'s keys in no layer of `B`.
+fn semi_change_encoded(dir: &mut Directory, encoding: rerail_blocks::layer::Encoding) -> Case {
+    use rerail_blocks::layer::{Encoding, IndexSpec};
+    let cpu = Runner::new().expect("the CPU's runner");
+    let id = |d: i64| (d * 7 % 2) << 32 | (d % 7) << 18 | (d * 13 % 101);
+    let row = |d: i64, v: i64| vec![v, d, (d % 4) * 1_000_000_007_000, v + d % 3];
+    let mut as_ = Shape::run(vec![ColType::I64, ColType::I32, ColType::I64, ColType::I64], vec![0, 1, 2, 3], None);
+    as_.encoding = encoding;
+    let mut a = Trace::new(&as_).expect("a trace").with_roll_up(RollUp::Never);
+    let mut bs = Shape::run(vec![ColType::I32, ColType::I32], vec![0, 1], Some(0));
+    bs.encoding = encoding;
+    if encoding != Encoding::Ranged {
+        bs.indexes = vec![IndexSpec::Perm(vec![1])];
+    }
+    let mut b = Trace::new(&bs).expect("a trace").with_roll_up(RollUp::Never);
+    let al: [Vec<(Vec<i64>, i32)>; 3] = [
+        (0..300).map(|d| (row(d, id(d)), 1)).collect(),
+        (0..20).map(|d| (row(d * 5, id(d * 5)), -1)).chain((300..330).map(|d| (row(d, id(d)), 1))).collect(),
+        (121..126).map(|d| (row(d, id(d)), -1)).chain((31..35).map(|d| (row(d, id(d) + 1), 1))).chain((400..700).map(|d| (row(d, id(d)), 1))).collect(),
+    ];
+    let bl: [Vec<(Vec<i64>, i32)>; 3] = [
+        (0..450).map(|i| (vec![i / 150, i % 150], 1)).collect(),
+        (0..40).map(|k| (vec![0, k], -1)).chain((150..200).map(|k| (vec![k % 3, k], 1))).collect(),
+        (60..90).map(|k| (vec![1, k], -1)).chain((200..210).map(|k| (vec![1, k], 1))).collect(),
+    ];
+    let (mut ah, mut bh) = (vec![], vec![]);
+    for (x, y) in al.iter().zip(&bl) {
+        ah.push(push_layer(&cpu, dir, &mut a, x).expect("a layer"));
+        bh.push(push_layer(&cpu, dir, &mut b, y).expect("a layer"));
+    }
+    let asks = Trace::new(&crate::contract::asks_shape()).expect("a trace");
+    let (rows, parts, keys) = (a.open(dir, 512), Parts::open(dir, 256).expect("a parts block"), asks.open(dir, 256));
+    Case { slots: vec![ah[2], bh[2], rows, parts, keys], params: semi_p_of(&ah, Some(&bh), 4, 1) }
+}
+
+fn semi_change_packed_case(dir: &mut Directory) -> Case {
+    semi_change_encoded(dir, rerail_blocks::layer::Encoding::Packed)
+}
+
+fn semi_change_ranged_case(dir: &mut Directory) -> Case {
+    semi_change_encoded(dir, rerail_blocks::layer::Encoding::Ranged)
+}
+
+fn semi_change_dict_case(dir: &mut Directory) -> Case {
+    semi_change_encoded(dir, rerail_blocks::layer::Encoding::Dict)
 }
 
 /// `A`'s change alone between its first and last states.
@@ -1156,6 +1215,59 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("LAYER_OPEN", rerail_blocks::layer::OPEN as usize),
         ("LAYER_COMMITTED", rerail_blocks::layer::COMMITTED as usize),
         ("ENC_OPEN", rerail_blocks::layer::ENC_OPEN as usize),
+        // A layer's encoded rows (AD-005 step 4): its form at `LayerHead::enc` of its block (`OwnRows::of`), a packed
+        // one (`rerail_delta_core::packed`, Packed and Dict) or ranged (`::ranged`), its columns' `IntCol`s (`::col`).
+        ("ENC_PACKED", rerail_blocks::layer::ENC_PACKED as usize),
+        ("ENC_RANGED", rerail_blocks::layer::ENC_RANGED as usize),
+        ("ENC_DICT", rerail_blocks::layer::ENC_DICT as usize),
+        ("LAYER_ENC_AT", BODY_AT + offset_of!(LayerHead, enc)),
+        ("IX_PERM", rerail_blocks::layer::IX_PERM as usize),
+        ("COL_CONST", rerail_blocks::col::CONST as usize),
+        ("COL_PACK", rerail_blocks::col::PACK as usize),
+        ("COL_RUNS", rerail_blocks::col::RUNS as usize),
+        ("COL_LINE", rerail_blocks::col::LINE as usize),
+        ("COL_GROUPS", rerail_blocks::col::GROUPS as usize),
+        ("COL_DICT", rerail_blocks::col::DICT as usize),
+        ("COL_GROUP_LOG", rerail_blocks::col::GROUP_LOG as usize),
+        ("COL_WIDTH_BITS", rerail_blocks::col::WIDTH_BITS as usize),
+        ("IC_TAG_AT", offset_of!(IntCol, tag)),
+        ("IC_BITS_AT", offset_of!(IntCol, bits)),
+        ("IC_N_AT", offset_of!(IntCol, n)),
+        ("IC_RBITS_AT", offset_of!(IntCol, rbits)),
+        ("IC_NRUNS_AT", offset_of!(IntCol, nruns)),
+        ("IC_BASE_AT", offset_of!(IntCol, base)),
+        ("IC_SLOPE_AT", offset_of!(IntCol, slope)),
+        ("IC_RMIN_AT", offset_of!(IntCol, rmin)),
+        ("IC_DATA_AT", offset_of!(IntCol, data)),
+        ("IC_RUNS_AT", offset_of!(IntCol, runs)),
+        ("IC_BYTES", size_of::<IntCol>()),
+        // A span's unit is its item's alignment (`flat::Rel`): a span of `IntCol`s, `PCol`s, `PIndex`es counts in
+        // 8 bytes, of `RangedCol`s in 4.
+        ("IC_ALIGN", align_of::<IntCol>()),
+        ("PCOL_ALIGN", align_of::<PCol>()),
+        ("PIX_ALIGN", align_of::<PIndex>()),
+        ("RCOL_ALIGN", align_of::<RangedCol>()),
+        ("PCOL_SPLIT_AT", offset_of!(PCol, split)),
+        ("PCOL_REL_AT", offset_of!(PCol, rel)),
+        ("PCOL_HI_AT", offset_of!(PCol, hi)),
+        ("PCOL_LO_AT", offset_of!(PCol, lo)),
+        ("PCOL_BYTES", size_of::<PCol>()),
+        ("PACKED_N_AT", offset_of!(Packed, n)),
+        ("PACKED_NINDEX_AT", offset_of!(Packed, nindex)),
+        ("PACKED_COLS_AT", offset_of!(Packed, cols)),
+        ("PACKED_INDEXES_AT", offset_of!(Packed, indexes)),
+        ("PIX_COL_AT", offset_of!(PIndex, col)),
+        ("PIX_KEYS_AT", offset_of!(PIndex, keys)),
+        ("PIX_STARTS_AT", offset_of!(PIndex, starts)),
+        ("PIX_PERM_AT", offset_of!(PIndex, perm)),
+        ("PIX_BYTES", size_of::<PIndex>()),
+        ("RANGED_N_AT", offset_of!(Columns, n)),
+        ("RANGED_COLS_AT", offset_of!(Columns, cols)),
+        ("RCOL_SPLIT_AT", offset_of!(RangedCol, split)),
+        ("RCOL_PARTS_AT", offset_of!(RangedCol, parts)),
+        ("RCOL_RANGES_AT", offset_of!(RangedCol, ranges)),
+        ("RCOL_BYTES", size_of::<RangedCol>()),
+        ("RANGE_BITS", rerail_blocks::ranged::RANGE_BITS as usize),
         ("SHAPE_BYTES", size_of::<ShapeW>()),
         ("SHAPE_LEVELS_AT", offset_of!(ShapeW, levels)),
         ("SHAPE_ENCODING_AT", offset_of!(ShapeW, encoding)),

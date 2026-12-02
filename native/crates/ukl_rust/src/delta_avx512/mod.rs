@@ -29,6 +29,7 @@ mod shared_20;
 mod shared_21;
 mod shared_22;
 mod shared_23;
+mod shared_24;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;

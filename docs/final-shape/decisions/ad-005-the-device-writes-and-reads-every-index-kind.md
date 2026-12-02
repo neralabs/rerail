@@ -82,6 +82,20 @@ miscompiled private arrays the same way.
   does (`Drove::Refused`), and `execute` errs on a refusal on either side: a device launch outside a batch that
   refused had answered `Ok`.
 
+## Step 4, reads: built, 2026-12-01
+
+- `<ukl/delta/packed.h>`: the floor's reads of a layer's encoded rows, in place: an `IntCol`'s value by its tag
+  (`CONST`, `PACK`, `RUNS` by a search of its runs' starts, `LINE` with the 128-bit line from 64-bit products,
+  `GROUPS`, `DICT`), a packed column whole, split or relative to column 0 (`ColDec::get`), a ranged column by its
+  range, and a permutation index's span of positions (`Layer::perm_range`). A span counts in its item's alignment
+  (`flat::Rel`): 4 bytes for `RangedCol`s, 8 for the rest (`*_ALIGN` in `layout.h`).
+- `Layer` holds its encoded form (`LayerHead::enc`, as `OwnRows::of`); `layer_get` reads an encoded layer's rows
+  there; `layer_end` takes an encoded layer's count from its form (its relation may hold none), for `layer_of` and
+  `delta_start`.
+- The probe reads a packed layer's `Perm` index on the key's one column after an `Order` and before a `Hash`, as
+  `ProbeIter` (`PROBE_PERM`: positions in its `perm`, each an own row).
+- Writing the encodings stays refused (`src_written`): step 4's write half.
+
 ## Tests
 
 - `delta_device::tests::every_ukl_version_checks_against_its_twin`, on the M5's Metal and the CPU device (cargo):
@@ -95,6 +109,11 @@ miscompiled private arrays the same way.
   taken; `consolidate_levels_refused_case` (a second level of a live key, two levels of a new key in one run, among
   rewrites) refused with the twin's code. `trace::tests::levels_are_a_column_one_live_a_key` (Relax): commit's
   refusal still names "two levels".
+- Step 4's reads, the same check: `semi_change_{packed,ranged,dict}_case`: `A` and `B` in the encoding, `A`'s rows
+  written out whole (four columns, keyed by its second), its columns shaped so the floor's writer takes every form: a
+  node id column split (its high part `RUNS`, its low `PACK`), one relative to it, `LINE`, `CONST`, `DICT` and
+  `GROUPS` (Dict's whole columns); `B` probed through its `Perm` index (Packed, Dict; its keys, starts and positions
+  `LINE`s) or its rows (Ranged).
 - `order::tests::an_orders_search_finds_a_scans_span`: with no fences, by fences alone, and printed.
 - `trace::tests::every_index_kind_answers_its_probes` and `ukl::tests::the_layout_header_is_the_twins` (Relax).
 

@@ -24,7 +24,7 @@
 //! heap; this module is its parallel driver (`Par`, the engine's cores) and the writers that place a column in a block.
 use crate::block::Block;
 // The format and its reads: the floor's one definition (`rerail_delta_core::col`).
-pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES};
+pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUP_LOG, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES, WIDTH_BITS};
 // The encoder: the floor's (*Flat Views and Lifecycles* step 4).
 pub use rerail_delta_core::flat::encode::{CHUNK, Choice, Line, RUNS_FOR_READS, Stats, Vals, each_in};
 use rerail_delta_core::flat::encode::{self as enc, Pieces, Serial};
