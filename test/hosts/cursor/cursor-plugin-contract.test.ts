@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -498,5 +498,91 @@ describe("a Cursor hook while the daemon is not reading", () => {
     await prompt;
 
     expect(await noted()).toBe(true);
+  });
+});
+
+describe("a Cursor transcript line that holds no record", () => {
+  const line = (role: string, text: string) => JSON.stringify({ role, message: { content: [{ type: "text", text }] } });
+  const prompt = (text: string) => line("user", `<timestamp>t</timestamp>\n<user_query>\n${text}\n</user_query>`);
+  const tool = (id: string) => ({ tool_use_id: id, tool_name: "Shell", tool_input: { command: "ls" } });
+  /** What Rerail writes after the line's number and reason. */
+  const passedOver = ": Rerail recorded the lines after it, not this one";
+
+  /** A transcript-mode session (no beforeSubmitPrompt) in a Rerail home of its own, its transcript holding `text`. */
+  async function session(text: string): Promise<{ home: string; storage: string; transcript: string; common: Record<string, unknown> }> {
+    const root = await temporaryDirectory();
+    const home = join(root, "home");
+    vi.stubEnv("RERAIL_HOME", home);
+    const transcript = join(root, "transcript.jsonl");
+    await writeFile(transcript, text);
+    return { home, storage: join(root, "sessions"), transcript, common: { conversation_id: "cursor-session", generation_id: "g1", cwd: root, transcript_path: transcript } };
+  }
+
+  /** The lines of the hook failure log in `home`, which `rerail status` reads. */
+  async function failures(home: string): Promise<unknown[]> {
+    return (await readFile(join(home, "hook-failures.jsonl"), "utf8")).trim().split("\n").map(entry => JSON.parse(entry) as unknown);
+  }
+
+  it("costs only itself: the hook's event and every later line are recorded, and the line is named by its number, never its text", async () => {
+    const { home, storage, transcript, common } = await session(`${prompt("prompt one")}\n`);
+    const loop = scriptedLoop({});
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "preToolUse" }, loop, storage);
+    // The quote that opens the reply's text damaged, as a write cut short or a damaged byte leaves it, then the next
+    // prompt's line half written: it has no newline yet, so it is read once Cursor ends it, never passed over.
+    const reply = line("assistant", "Qm7Lx2Vb9Rk4 is the build tag.").replace('"text":"Qm7', '"text":#Qm7');
+    const next = prompt("prompt two");
+    await writeFile(transcript, `${reply}\n${next.slice(0, 20)}`, { flag: "a" });
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "postToolUse", tool_output: "a" }, loop, storage);
+    await writeFile(transcript, `${next.slice(20)}\n${line("assistant", "answer two")}\n`, { flag: "a" });
+    await handleCursorEvent({ ...common, ...tool("t2"), hook_event_name: "preToolUse" }, loop, storage);
+
+    // Before, every hook from the result on failed on the line, and none of these events after the first call was recorded.
+    expect(loop.events.map(event => event.kind)).toEqual(["user-prompt", "call", "result", "user-prompt", "assistant-message", "call"]);
+    expect(loop.events.flatMap(event => (event.kind === "user-prompt" ? [event.text] : []))).toEqual(["prompt one", "prompt two"]);
+    const logged = await failures(home);
+    expect(logged).toEqual([expect.objectContaining({ host: "cursor", event: "postToolUse", reason: `line 2 of the Cursor transcript ${transcript} is no JSON${passedOver}` })]);
+    expect(JSON.stringify(logged)).not.toContain("Qm7Lx2");
+  });
+
+  it("passes over a line that is JSON but no transcript record the same way", async () => {
+    const other = JSON.stringify({ role: "assistant", message: { content: "answer one" } });
+    const { home, storage, transcript, common } = await session(`${other}\n${line("assistant", "answer two")}\n`);
+    const loop = scriptedLoop({});
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "preToolUse" }, loop, storage);
+
+    expect(loop.events.map(event => event.kind)).toEqual(["assistant-message", "call"]);
+    expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `line 1 of the Cursor transcript ${transcript} is not a transcript record${passedOver}` })]);
+  });
+
+  it("checks a turn's end with no reply after a passed-over prompt or last reply, never with an earlier reply", async () => {
+    const ended = JSON.stringify({ type: "turn_ended", status: "success" });
+    const damaged = (record: string) => record.replace('"text":"', '"text":#');
+    // A blank line holds nothing and is no damage: the reply before it stays the turn's.
+    const turns = [prompt("prompt one"), line("assistant", "answer one"), "", ended, damaged(prompt("prompt two")), ended];
+    turns.push(prompt("prompt three"), line("assistant", "first part"), damaged(line("assistant", "last part")), ended);
+    const { home, storage, transcript, common } = await session(`${turns.join("\n")}\n`);
+    const loop = scriptedLoop({});
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "preToolUse" }, loop, storage);
+
+    expect(loop.events.flatMap(event => (event.kind === "turn-end" ? [event.text] : []))).toEqual(["answer one", "", ""]);
+    expect((await failures(home)).map(entry => (entry as { reason: string }).reason)).toEqual([5, 9].map(number => `line ${number} of the Cursor transcript ${transcript} is no JSON${passedOver}`));
+  });
+
+  it.each([
+    ["removed", (path: string) => rm(path)],
+    ["cut short", (path: string) => writeFile(path, "")],
+  ])("names the line by its byte offset, and records the hook's event, when the transcript is %s before its lines are counted", async (_, change) => {
+    const { home, storage, transcript, common } = await session(`${prompt("prompt one")}\n#\n${line("assistant", "answer one")}\n`);
+    const loop = scriptedLoop({});
+    // The reply's event comes after the first read and before the count.
+    const changing: typeof loop = { ...loop, async ingest(event) {
+      if (event.kind === "assistant-message") await change(transcript);
+      return await loop.ingest(event);
+    } };
+    await handleCursorEvent({ ...common, ...tool("t1"), hook_event_name: "preToolUse" }, changing, storage);
+
+    expect(loop.events.map(event => event.kind)).toEqual(["user-prompt", "assistant-message", "call"]);
+    const offset = Buffer.byteLength(`${prompt("prompt one")}\n`);
+    expect(await failures(home)).toEqual([expect.objectContaining({ event: "preToolUse", reason: `the line at byte ${offset} of the Cursor transcript ${transcript} is no JSON${passedOver}` })]);
   });
 });
