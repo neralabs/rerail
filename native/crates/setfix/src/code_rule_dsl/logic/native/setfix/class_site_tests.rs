@@ -128,7 +128,6 @@ fn ran_in(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64,
         "SELECT DISTINCT p.c0, (SELECT count(*) FROM edge a WHERE a.c0 = p.c1) FROM p0 p ORDER BY 1, 2",
         "SELECT DISTINCT p.c1, (SELECT max(a.c1) FROM edge a WHERE a.c0 = p.c1) FROM p0 p WHERE EXISTS (SELECT 1 FROM edge a WHERE a.c0 = p.c1) ORDER BY 1, 2",
         "SELECT DISTINCT p.c0, (SELECT coalesce(sum(a.c1), 0) FROM edge a WHERE a.c0 = p.c1) FROM p0 p ORDER BY 1, 2",
-        "SELECT DISTINCT p.c0, p.c1 FROM p0 p WHERE EXISTS (SELECT 1 FROM edge a WHERE a.c0 = p.c1 AND a.c1 < p.c0) ORDER BY 1, 2",
     ];
     // Rules 1 to 9, and 11: rule 10 (`back`) reads `path`'s delta against `reach` whole, its rows as the waves meet
     // them, no SQL closure; they are held to the walk's.
@@ -139,6 +138,9 @@ fn ran_in(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64,
         let (got, all): (std::collections::BTreeSet<_>, std::collections::BTreeSet<_>) = (rows[rule].iter().copied().collect(), want.iter().copied().collect());
         assert!(got == all, "mode {mode}: rule {rule} against SQL: {} rows, SQL's {}; only made {:?}; only SQL's {:?}", got.len(), all.len(), got.difference(&all).take(5).collect::<Vec<_>>(), all.difference(&got).take(5).collect::<Vec<_>>());
     }
+    // Rule 11 (`wit`), a semi-join past the tail whose match passes a comparison, against SQL.
+    let want = oracle("WITH p0(c0, c1) AS (SELECT c0, c1 FROM path UNION SELECT c0, c1 FROM edge WHERE c0 < 40) SELECT DISTINCT p.c0, p.c1 FROM p0 p WHERE EXISTS (SELECT 1 FROM edge a WHERE a.c0 = p.c1 AND a.c1 < p.c0) ORDER BY 1, 2");
+    assert!(rows[11] == want, "mode {mode}: rule 11 against SQL: {} rows, SQL's {}", rows[11].len(), want.len());
     (rows, counts, classes)
 }
 
@@ -185,7 +187,7 @@ fn a_rules_class_counts_the_walks_repeats() {
     assert!(by_class.iter().flatten().any(|s| s[8] > 0), "a chunk shared a key");
 }
 
-/// Every rule's chain is one a class is built of: each runs by its class, none walked (rule 10 a semi-join past the
+/// Every rule's chain is one a class is built of: each runs by its class, none walked (rule 11 a semi-join past the
 /// tail, its comparison fused; rule 9 a sum, run once offering: `Plan::sums`).
 #[test]
 fn each_rule_of_the_component_has_a_class() {

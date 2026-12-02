@@ -1438,6 +1438,8 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
     /// A bounded least or most (decision 0511): the bound's value, and whether it is strict. Only the values on its
     /// side are folded (below it for the most, above it for the least), as the walk's bounded step folds them.
     pub bound: Option<(Val, bool)>,
+    /// A chunk's distinct keys' folds (`Agg::run`'s), each key's value and whether it has one: kept, grown not cleared.
+    pub folds: core::cell::RefCell<Vec<(i64, bool)>>,
 }
 
 impl<const S: usize, D: Site> Step<S> for Agg<D> {
@@ -1445,6 +1447,16 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
     #[inline(never)]
     fn run(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
         let p = &s.probe;
+        // No test of a match against its row: each distinct key's matches folded once (`holding`, a key the chunk's
+        // rows share read once), each row given its key's fold, as the walk's summary of a key (`Summary`, its bag)
+        // is made once. A row a pair each match and a fold each row read a key's group again for every row holding
+        // it: `import_last`'s max over its own key, 1.13 s against the walk's 0.05 s on `all`. Not a bounded least or
+        // most (`bound`): its bound is each row's, and only the values on its side are folded.
+        if p.prog.tests.is_empty() && s.bound.is_none() {
+            Self::by_key(s, c);
+            next(c);
+            return;
+        }
         let mut pairs = p.pairs.borrow_mut();
         pairs.clear();
         p.find(c, false, &mut pairs);
@@ -1517,6 +1529,71 @@ impl<const S: usize, D: Site> Step<S> for Agg<D> {
             }
         }
         next(c);
+    }
+}
+
+impl<D: Site> Agg<D> {
+    /// `run`'s fold of a chunk whose matches pass no test against their rows: the chunk's distinct keys' matches
+    /// (`ProbeSetup::spans`, `holding`), each key's folded once, then each live row its key's value.
+    #[inline(never)]
+    fn by_key<const S: usize>(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>) {
+        let p = &s.probe;
+        // The chunk's places, the thread's (`with_probe_rows`).
+        with_probe_rows(|rows| {
+            let ProbeRows { at, of, from } = rows;
+            let mut kv = p.kv.borrow_mut();
+            let mut spans = p.spans.borrow_mut();
+            let (m, nd) = p.spans(c, at, of, &mut kv, &mut spans);
+            // No candidates (`spans`: an empty probed): every live row's group is empty.
+            let n = if m == 0 { c.live_rows(at) } else { m };
+            let mut folds = s.folds.borrow_mut();
+            if folds.len() < nd {
+                folds.resize(nd, (0, false));
+            }
+            if m > 0 {
+                let mut held = p.held.borrow_mut();
+                let tried = p.holding(&spans, &kv, nd, false, &mut held, from);
+                for (d, f) in folds[..nd].iter_mut().enumerate() {
+                    let group = &held[from[d] as usize..from[d + 1] as usize];
+                    *f = match (s.kind, s.col) {
+                        (0, _) => (group.len() as i64, true),
+                        (_, None) => (0, false),
+                        (1, Some(col)) => {
+                            let (mut sum, mut over) = (0i64, false);
+                            for &q in group {
+                                let (y, o) = sum.overflowing_add(p.probed.at(q, col));
+                                over |= o;
+                                sum = y;
+                            }
+                            if over {
+                                s.over.set(true);
+                            }
+                            (sum, !over)
+                        }
+                        (2, Some(col)) => group.iter().map(|&q| p.probed.at(q, col)).min().map_or((0, false), |v| (v, true)),
+                        (_, Some(col)) => group.iter().map(|&q| p.probed.at(q, col)).max().map_or((0, false), |v| (v, true)),
+                    };
+                }
+                let matches: u64 = of[..n].iter().map(|&d| u64::from(from[d as usize + 1] - from[d as usize])).sum();
+                p.lookups.add(nd as u64, tried, matches);
+                p.lookups.keys_of(&kv, p.keys.len() + p.ends.len(), nd);
+                p.lookups.note_chunk(&kv, p.keys.len() + p.ends.len(), m, nd, &spans);
+            }
+            for (&r, &d) in at[..n].iter().zip(&of[..n]) {
+                let (v, has) = if m == 0 { (0, s.kind == 0) } else { folds[d as usize] };
+                let r = r as usize;
+                let keep = has
+                    && if s.bind {
+                        c.cols[s.slot][r] = v;
+                        true
+                    } else {
+                        c.cols[s.slot][r] == v
+                    };
+                if !keep {
+                    c.live[r / 64] &= !(1 << (r % 64));
+                }
+            }
+        });
     }
 }
 
@@ -1875,6 +1952,53 @@ mod tests {
         assert!(want.len() > 2 * CHUNK, "matches past a chunk");
         assert_eq!((out.len(), out[..8.min(out.len())].to_vec()), (want.len(), want[..8].to_vec()));
         assert!(out == want);
+    }
+
+    /// `Scan, Agg` over more than a chunk, each key held by many rows (`rel`'s `i % 7`) and key 0 by no match: each
+    /// fold (a count, a sum, the least, the most) bound, and a count tested, as each row's own group gives it; each
+    /// chunk's distinct keys looked up once (`Agg::by_key`), not a row at a time, and every row's matches counted.
+    #[test]
+    fn an_aggregate_folds_each_distinct_key_once_and_gives_each_row_its_keys_fold() {
+        let block = Block::anon(kind::FACTS, 16 << 20);
+        let n = 5_000;
+        let a = rel(&block, n);
+        // Key k holds k rows, `(k, 10 k + r)`: key 0 none.
+        let group: Vec<[i64; 2]> = (0..7).flat_map(|k| (0..k).map(move |r| [k, 10 * k + r])).collect();
+        let bb = Block::anon(kind::FACTS, 16 << 20);
+        let b = indexed(&bb, &group);
+        let fold = |kind: u32, k: i64| -> Option<i64> {
+            let vs: Vec<i64> = group.iter().filter(|g| g[0] == k).map(|g| g[1]).collect();
+            match kind {
+                0 => Some(vs.len() as i64),
+                1 => Some(vs.iter().sum()),
+                2 => vs.iter().copied().min(),
+                _ => vs.iter().copied().max(),
+            }
+        };
+        for (kind, bind) in [(0, true), (1, true), (2, true), (3, true), (0, false)] {
+            let out = Out::new(2, 16);
+            let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
+            // Bound into slot 3; tested against slot 2 (`i % 5`).
+            let slot = if bind { 3 } else { 2 };
+            let probe = ProbeSetup::<4>::new(b, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default());
+            probe.lookups.counting();
+            let agg = AggSetup { probe, kind, col: (kind != 0).then_some(1), bind, slot, over: Default::default(), bound: None, folds: Default::default() };
+            let emit = EmitSetup { slots: vec![0, slot], out: &out };
+            Join::<(Scan, Agg, Emit)>::run::<4>(&scan, &agg, &emit);
+            drop(emit);
+            let want: Vec<i64> = (0..n)
+                .filter_map(|i| {
+                    let v = fold(kind, i % 7)?;
+                    (bind || v == i % 5).then_some([i, v])
+                })
+                .flatten()
+                .collect();
+            assert!(rows(&out) == want, "fold {kind}, bind {bind}: {} values against {}", rows(&out).len(), want.len());
+            let chunks = (n as usize).div_ceil(CHUNK) as u64;
+            assert_eq!(agg.probe.lookups.asks.get(), 7 * chunks, "fold {kind}: a chunk's seven keys looked up once each");
+            let matches: u64 = (0..n).map(|i| (i % 7) as u64).sum();
+            assert_eq!(agg.probe.lookups.found.get(), matches, "fold {kind}: every row's matches counted");
+        }
     }
 
     /// A document read (`Read::doc`) reads the site's documents (`Docs`), in a map and in a filter: a node cell's

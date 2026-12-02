@@ -435,6 +435,10 @@ pub(crate) struct Par;
 
 impl Pieces for Par {
     fn fold<T: Send>(&self, n: usize, f: impl Fn(std::ops::Range<usize>) -> T + Sync, join: impl Fn(T, T) -> T) -> T {
+        // One piece: run here, nothing collected.
+        if n <= PIECE {
+            return f(0..n);
+        }
         over_pieces(true, n, f).into_iter().reduce(join).expect("a pass has a piece")
     }
 

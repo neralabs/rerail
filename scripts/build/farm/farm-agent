@@ -608,6 +608,7 @@ CARGO_BIN = os.path.join(FARM, "bin")
 SCCACHE_BIN = os.path.join(CARGO_BIN, "sccache")
 SCCACHE_CACHE = os.path.join(FARM, "sccache-cache")
 SCCACHE_DIRS = os.path.join(FARM, "sccache.basedirs")
+SCCACHE_ENV = os.path.join(FARM, "sccache.env")
 
 
 def host_cache(job, env):
@@ -628,7 +629,10 @@ def host_cache(job, env):
             f.write(job["host_tool"])
         os.chmod(tmp, 0o755)
         os.replace(tmp, tool)
-    port = str(job.get("cache_port", "4229"))
+    import hashlib
+    # A Linux host's server listens on the next port: Lima forwards a guest's listening ports to its
+    # Mac's localhost, and a Mac mini's compiles had gone to its Linux guest's server (farm 69).
+    port = str(int(job.get("cache_port", "4229")) + (0 if sys.platform == "darwin" else 1))
     # At most a tenth of the host's disk (a Mac mini's is 228 GB, a small guest's 20): sccache removes
     # its least recently used entries past it.
     st = os.statvfs(FARM)
@@ -637,7 +641,14 @@ def host_cache(job, env):
              "SCCACHE_SERVER_PORT": port, "SCCACHE_BASEDIRS_REMAP_PATHS": "1",
              "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS": job.get("verbatim", ""), "SCCACHE_CACHE_LINKED": "1",
              "SCCACHE_IGNORE_SERVER_IO_ERROR": "1", "SCCACHE_CONF": os.path.join(FARM, "sccache.toml")}
-    want = {ROOT + os.path.normpath(d) for d in job.get("basedirs", []) if d.startswith("/")}
+    # Each worktree's copy and its target directory here (`TARGETS/<key of the checkout>`, test-remote's
+    # `target`): outside every copy, it is in a build script's own remaps and in OUT_DIR, which serde's
+    # and many crates' compiles read, so with the copies alone those keyed apart in each checkout, and
+    # every crate above them with them (farm 69).
+    checkouts = [os.path.normpath(d) for d in job.get("basedirs", []) if d.startswith("/")]
+    want = {ROOT + d for d in checkouts} | {os.path.join(TARGETS, hashlib.sha1(d.encode()).hexdigest()[:16]) for d in checkouts}
+    if job.get("target"):
+        want.add(os.path.join(TARGETS, job["target"]))
     import fcntl
     with open(SCCACHE_DIRS + ".lock", "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -662,6 +673,14 @@ def host_cache(job, env):
     # message). Started already, it says so and is kept.
     subprocess.run([SCCACHE_BIN, "--start-server"], env=dict(os.environ, **cache), stdin=subprocess.DEVNULL,
                    capture_output=True, start_new_session=True, timeout=60)
+    # The dashboard's sampler reads the server's statistics with this (sampler, `CacheWatch`): a
+    # server its query started, should this one have just stopped, is then this one.
+    try:
+        with open(SCCACHE_ENV + f".{os.getpid()}", "w") as f:
+            json.dump(cache, f)
+        os.replace(SCCACHE_ENV + f".{os.getpid()}", SCCACHE_ENV)
+    except OSError:
+        pass
     env.update(cache, RUSTC_WRAPPER=tool, RERAIL_FARM_HOST_DIR=FARM)
 CARGO_SHIM = r'''#!/usr/bin/python3
 """farm-agent's `cargo` for a command it runs (farm-agent, CARGO_SHIM)."""

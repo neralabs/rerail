@@ -11,6 +11,8 @@
 /// Bits a digit takes: 2,048 buckets a pass, so a pass's counts stay in L1.
 const DIGIT: u32 = 11;
 const BUCKETS: usize = 1 << DIGIT;
+/// Keys at most sorted by insertion.
+const INSERTION: usize = 64;
 /// Keys a sort takes before it runs in parallel.
 const PAR_MIN: usize = 1 << 18;
 /// Keys a piece of the parallel split reads.
@@ -30,9 +32,30 @@ pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64],
     if n < 2 || passes == 0 {
         return;
     }
-    // Every pass's counts in one read of the keys (on the stack: 48 KB at most).
-    let mut all = [[0u32; BUCKETS]; 64usize.div_ceil(DIGIT as usize)];
-    let counts = &mut all[..passes];
+    // A few keys: a stable insertion sort, where a radix pass's counts (2,048 a digit, set and summed) cost more than
+    // the keys.
+    if n <= INSERTION {
+        let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        for i in 1..n {
+            let (k, id) = (keys[i], ids[i]);
+            let mut j = i;
+            while j > 0 && keys[j - 1] & mask > k & mask {
+                keys[j] = keys[j - 1];
+                ids[j] = ids[j - 1];
+                j -= 1;
+            }
+            keys[j] = k;
+            ids[j] = id;
+        }
+        return;
+    }
+    // Every pass's counts in one read of the keys (on the stack: 48 KB at most), only the passes' own set.
+    let mut all = [const { core::mem::MaybeUninit::<[u32; BUCKETS]>::uninit() }; 64usize.div_ceil(DIGIT as usize)];
+    for c in &mut all[..passes] {
+        c.write([0u32; BUCKETS]);
+    }
+    // SAFETY: the first `passes` arrays were written just now.
+    let counts = unsafe { &mut *(core::ptr::from_mut(&mut all[..passes]) as *mut [[u32; BUCKETS]]) };
     for &k in keys.iter() {
         for (p, c) in counts.iter_mut().enumerate() {
             c[((k >> (p as u32 * DIGIT)) as usize) & (BUCKETS - 1)] += 1;
@@ -155,7 +178,7 @@ mod tests {
     #[test]
     fn radix_sorts_as_a_stable_sort_does() {
         let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
-        let cases = [(1u32, 5_000), (7, 5_000), (11, 5_000), (12, 5_000), (33, 5_000), (49, 5_000), (64, 5_000), (40, 300_000), (13, 300_000), (64, 300_000)];
+        let cases = [(3u32, 2), (17, 5), (12, 64), (12, 65), (64, 40), (1u32, 5_000), (7, 5_000), (11, 5_000), (12, 5_000), (33, 5_000), (49, 5_000), (64, 5_000), (40, 300_000), (13, 300_000), (64, 300_000)];
         for (bits, n) in cases {
             let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
             let mut keys: Vec<u64> = (0..n)

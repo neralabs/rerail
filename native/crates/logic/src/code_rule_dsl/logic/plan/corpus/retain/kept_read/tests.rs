@@ -63,6 +63,17 @@ fn a_kept_inputs_granules_are_one_view_where_they_lie() {
     let src = rel.source(vec!["a".into(), "b".into()]);
     let rows: Vector<[i64; 2]> = (0..src.len()).map(|r| [src.value(r, 0), src.value(r, 1)]).collect();
     assert_eq!(rows, [[9, 1], [8, 1], [7, 2], [9, 2], [6, 2]], "each granule's rows in the order put, the granules in theirs");
+    // The same rows as columns across the granules (`Source::columns_in`, at a stride and offset), and a chunk at a
+    // time (`for_rows_in`), columns reordered.
+    let mut cols = [0i64; 2 * 6];
+    src.columns_in(1..5, &[1, 0], &mut cols, 6, 1);
+    assert_eq!(cols, [0, 1, 2, 2, 2, 0, 0, 8, 7, 9, 6, 0]);
+    let mut walked = Vec::new();
+    src.for_rows_in(0..5, &[1, 0], &mut |r, row| {
+        walked.push((r, row.to_vec()));
+        true
+    });
+    assert_eq!(walked, (0..5).map(|r| (r, vec![rows[r][1], rows[r][0]])).collect::<Vec<_>>());
     let mut found = src.lookup(0, &[9]).unwrap();
     found.sort_unstable();
     assert_eq!(found, [0, 3], "a probe across the granules");

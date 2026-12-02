@@ -1355,6 +1355,83 @@ fn the_kind_set_axes_hold_exactly_their_pairs() {
     }
 }
 
+/// `nearest(n, a, set, c)` looked up by `n` makes each node's row by climbing from it (`NearestChild::climbed`), as the
+/// CPU join program read it, with no solve of the batch: every node's row is the solve's, in each tape format.
+#[test]
+fn a_nearest_child_looked_up_by_its_node_is_the_solves_row() {
+    use crate::code_rule_dsl::tape::formats::{Format, as_run};
+    for format in Format::ALL {
+        as_run(format, || nearest_child_lookups_in(format));
+    }
+}
+
+/// `a_nearest_child_looked_up_by_its_node_is_the_solves_row` over documents whose tapes are made in `format`.
+fn nearest_child_lookups_in(format: crate::code_rule_dsl::tape::formats::Format) {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    let store = ContentStore::open(&temp(&format!("near-child{}", format.name()))).unwrap();
+    let docs: Vec<Document> = documents().into_iter().take(4).collect();
+    let (batch, _, _, _) = Batch::build(&store, docs, &Projection::default(), &[], &[], false).unwrap();
+    let nodes = batch.nodes().total();
+    let id = |r: usize| batch.id(r, &mut { crate::code_rule_dsl::facts::vtab::NO_MEMO });
+    let kind = |r: usize| {
+        let (p, local) = batch.locate(View::Node, r, &mut { crate::code_rule_dsl::facts::vtab::NO_MEMO });
+        let code = core::kind_code(p.f().kind(p.node(local as u32)));
+        i64::from(core::kind_atom(p.tag(), batch.dialects[p.tag()].canonical.get(usize::from(code)).copied().unwrap_or(code)))
+    };
+    // Nested kinds: the root's and two from inside the documents.
+    let mut set: Vec<i64> = [0, nodes / 3, nodes / 2].map(kind).to_vec();
+    set.sort_unstable();
+    set.dedup();
+    let binding = crate::code_rule_dsl::facts::nearest::Binding::Cpu;
+    let looked = within::NearestChild::new(Arc::clone(&batch), &set, binding);
+    let solved = within::NearestChild::new(Arc::clone(&batch), &set, binding);
+    assert!(solved.complete_rows(), "a reader of every row chooses the solve");
+    let all = [0, 1, 2, 3];
+    let row = |s: &within::NearestChild, n: usize| {
+        s.lookup(0, &[id(n)]).unwrap().iter().map(|&r| {
+            let mut out = [0i64; 4];
+            s.row_at(r, &all, &mut out);
+            assert_eq!(all.map(|c| s.value(r, c)), out, "{format:?}: node row {n}: a row read by column is read whole");
+            out
+        }).collect::<Vec<_>>()
+    };
+    let mut rows = 0;
+    let mut all_rows: Vec<[i64; 4]> = Vec::new();
+    for n in 0..nodes {
+        let want = row(&solved, n);
+        assert_eq!(row(&looked, n), want, "{format:?}: node row {n}");
+        rows += want.len();
+        all_rows.extend(want);
+    }
+    assert!(rows > nodes / 4 && rows < nodes, "{format:?}: most nodes have a row, not all ({rows} of {nodes})");
+    // By `a`, the descent from it (`below_member`), and by `a` with the child's field given (`lookup_eq`): the
+    // solve's rows of that `a`, each once, on a source that never solved and on one whose `n` side was looked up.
+    let read = |s: &within::NearestChild, rs: Vector<usize>| {
+        let mut out: Vec<[i64; 4]> = rs.iter().map(|&r| all.map(|c| s.value(r, c))).collect();
+        out.sort_unstable();
+        out
+    };
+    let by_a = within::NearestChild::new(Arc::clone(&batch), &set, binding);
+    let mut members = 0;
+    for a in 0..nodes {
+        let mut want: Vec<[i64; 4]> = all_rows.iter().filter(|r| r[1] == id(a)).copied().collect();
+        want.sort_unstable();
+        members += usize::from(!want.is_empty());
+        for s in [&by_a, &looked] {
+            assert_eq!(read(s, s.lookup(1, &[id(a)]).unwrap()), want, "{format:?}: the rows below node row {a}");
+        }
+        for f in want.iter().map(|r| r[3]).collect::<BTreeSet<_>>() {
+            let of_f: Vec<[i64; 4]> = want.iter().filter(|r| r[3] == f).copied().collect();
+            assert_eq!(read(&by_a, by_a.lookup_eq(1, id(a), &[(3, f)]).unwrap()), of_f, "{format:?}: node row {a}'s rows by field {f}");
+        }
+    }
+    assert!(members > 1, "{format:?}: several members have rows ({members})");
+    assert!(!by_a.is_solved(), "{format:?}: looked up by a with no solve");
+    assert!(!looked.is_solved(), "{format:?}: looked up with no solve");
+    assert!(solved.is_solved(), "{format:?}: the other read the solve");
+    assert_eq!(solved.len(), rows, "{format:?}: the solve holds the rows looked up");
+}
+
 /// `the_kind_set_axes_hold_exactly_their_pairs` over documents whose tapes are made in `format`.
 fn axes_pairs_in(format: crate::code_rule_dsl::tape::formats::Format) {
     use crate::code_rule_dsl::facts::core::kind_atom;
@@ -2670,10 +2747,12 @@ fn a_solved_axis_by_its_outer_node_is_the_scans_rows_of_it() {
     }
 }
 
-/// The join classes plan (and, where its shape fits, run) a rule over a kind-set axis or containment probed by a few
-/// keys without the batch's solve: no planner expected many lookups, so a lookup each is the read, and neither the class's plan (which asks how
-/// the device would read each atom: `device_readable`, `device_viewed`) nor its run makes the solve or chooses it
-/// (`complete_rows`). Its rows are the axis's lookups, by the node, by the outer node, and by both.
+/// The join classes plan and run a rule over a kind-set axis or containment probed by a few keys without the batch's
+/// solve: no planner expected many lookups, so a lookup each is the read, as the walk reads it, and neither the class's
+/// plan (which asks how the device would read each atom: `device_readable`, `device_viewed`) nor its run makes the
+/// solve or chooses it (`complete_rows`). Its rows are the axis's lookups, by the node, by the outer node, and by both.
+/// The contract of a class probe of an axis: it never solves the whole axis where the walk would read it a node at a
+/// time.
 #[test]
 fn a_class_over_an_axis_probed_by_few_keys_makes_no_solve() {
     use crate::code_rule_dsl::facts::core::kind_atom;
@@ -2739,8 +2818,10 @@ fn a_class_over_an_axis_probed_by_few_keys_makes_no_solve() {
             let rule = format!("{}\npos {h} v0 v1\nhead v0 v1", read.replace("{q}", &q));
             setfix::open(&db, &format!("name axis_class\nrel h0 ii empty\nseed 0 {}", hex(&rule))).unwrap();
             setfix::run(&db, "axis_class", 0).unwrap();
-            // Its class is planned at its first run whether or not its shape then runs by it (`j.class`).
+            // Its class is planned at its first run, and its shape (a scan of the keys, a probe of the axis) runs by
+            // it: the probe is the class's, which reads the axis as the walk does, a lookup a key.
             let by_class = setfix::class_runs(&db, "axis_class").unwrap().iter().sum::<u64>();
+            assert!(by_class > 0, "{name} by {by}: the rule ran by its class");
             setfix::close(&db, "axis_class").unwrap();
             let mut rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
             rows.sort_unstable();

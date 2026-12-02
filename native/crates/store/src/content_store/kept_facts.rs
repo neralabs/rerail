@@ -433,11 +433,14 @@ fn stage_space(store: &Path, space: &[u8; 32], puts: &[KeptPut], flush: rerail_b
     held.lock_shared().map_err(io)?;
     let reserve = puts.iter().map(|p| room_of(&p.what)).sum::<usize>() + (64 << 20);
     let mut w = KeptW::create(&path, tag, reserve).map_err(io)?;
-    for p in puts {
-        let reads: Vec<(&str, u64)> = p.reads.iter().map(|(r, d)| (r.as_str(), *d)).collect();
-        let meta = Meta { key: p.key(), digest: p.digest, reads: &reads, types: &p.types };
-        put_rows(&mut w, meta, p, None)?;
-    }
+    // The puts' scratch pages kept from one put to the next (`scratch::holding`), given back once after the last.
+    rerail_blocks::scratch::holding(|| {
+        puts.iter().try_for_each(|p| {
+            let reads: Vec<(&str, u64)> = p.reads.iter().map(|(r, d)| (r.as_str(), *d)).collect();
+            let meta = Meta { key: p.key(), digest: p.digest, reads: &reads, types: &p.types };
+            put_rows(&mut w, meta, p, None)
+        })
+    })?;
     w.finish(flush).map_err(io)?;
     sync_dir(&dir, flush).map_err(io)?;
     let bytes = super::segments::file_bytes(&path);
@@ -492,6 +495,19 @@ impl RowsIn for PutRows<'_> {
         match self {
             PutRows::Rel { rel, ids, .. } if !rel.continues() => match (ids, at) {
                 (None, At::From(r)) => rel.rows.read_range(c, r as u32, out),
+                // Live rows by id (the dead ones skipped): each run of consecutive ids a range of the column.
+                (Some(ids), At::From(r)) => {
+                    let ids = &ids[r..r + out.len()];
+                    let mut j = 0;
+                    while j < ids.len() {
+                        let mut e = j + 1;
+                        while e < ids.len() && ids[e] == ids[j] + (e - j) as u32 {
+                            e += 1;
+                        }
+                        rel.rows.read_range(c, ids[j], &mut out[j..e]);
+                        j = e;
+                    }
+                }
                 (ids, at) => {
                     let col = rel.rows.reader(c);
                     let id = |r: usize| ids.as_ref().map_or(r as u32, |ids| ids[r]);
@@ -530,6 +546,26 @@ impl RowsIn for PutRows<'_> {
             PutRows::Picked(rows) => rows.read(c, at, out),
         }
     }
+    /// A relation's rows decoded once a column (`read`: a range of its sealed chunks decoded a pass, or by id), where
+    /// each of the packer's passes read a value through its column's reader (`IntCol::get_coded`) again. A
+    /// continuation's are read down its chain, row by row, where they lie.
+    fn decodes_whole(&self) -> bool {
+        match self {
+            PutRows::Rel { rel, .. } => !rel.continues(),
+            PutRows::Picked(rows) => rows.decodes_whole(),
+        }
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        match self {
+            PutRows::Picked(rows) => rows.columns_into(out),
+            PutRows::Rel { .. } => {
+                let n = self.n();
+                for c in 0..self.arity() {
+                    self.read(c, rerail_blocks::packed::At::From(0), &mut out[c * n..(c + 1) * n]);
+                }
+            }
+        }
+    }
 }
 
 /// `rows` with each atom column's ids mapped (a forked process's to the store's, `map`): each column's distinct ids
@@ -560,6 +596,20 @@ impl RowsIn for Mapped<'_> {
         if let Some(t) = &self.tables[c] {
             for v in out.iter_mut() {
                 *v = t[v];
+            }
+        }
+    }
+    fn decodes_whole(&self) -> bool {
+        self.rows.decodes_whole()
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        self.rows.columns_into(out);
+        let n = self.rows.n();
+        for (c, t) in self.tables.iter().enumerate() {
+            if let Some(t) = t {
+                for v in &mut out[c * n..(c + 1) * n] {
+                    *v = t[v];
+                }
             }
         }
     }
@@ -601,7 +651,21 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
             let live = |id: usize| view.live(id as u32) && dead.get(id / 64).is_none_or(|w| w >> (id % 64) & 1 == 0);
             let levels = r.levels();
             let levels = (levels.len() == total && total > 0).then_some(levels);
-            if (0..total).all(live) {
+            // A relation of its own (no base): a row is live where neither its dead bits nor the run's say otherwise,
+            // read a word (64 rows) at a time.
+            let words = total.div_ceil(64);
+            let own = if rel.continues() { None } else { Some(rel.dead.as_slice()) };
+            let dead_word = |w: usize| own.map_or(0, |o| o.get(w).copied().unwrap_or(0)) | dead.get(w).copied().unwrap_or(0);
+            let all_live = match own {
+                Some(_) => (0..words).all(|w| {
+                    let x = dead_word(w);
+                    // Bits past the last row are not rows.
+                    let x = if w + 1 == words && !total.is_multiple_of(64) { x & ((1u64 << (total % 64)) - 1) } else { x };
+                    x == 0
+                }),
+                None => (0..total).all(live),
+            };
+            if all_live {
                 (PutRows::Rel { rel, ids: None, n: total }, levels.map(Cow::Borrowed))
             } else {
                 let ids: Vec<u32> = (0..total).filter(|&id| live(id)).map(|id| id as u32).collect();
@@ -626,16 +690,39 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
 fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> StoreResult<()> {
     // A relation's rows sorted on column 0 alone (decision 0678 step 8: one sort column, and nothing sorted that
     // lies in its order); picked rows in their own order (`KeptPicked::order`).
+    // A relation of its own's live rows are a set (its dead bits cover the duplicates it dropped): none compared to
+    // drop one (`Order::Set`). A continuation's, its base's with its own, are made distinct as they are packed.
     let given = match &p.what {
         KeptWhat::Picked(k) => k.order(),
+        KeptWhat::Rows(r) if !r.relation().continues() => rerail_blocks::packed::Order::Set,
         _ => rerail_blocks::packed::Order::Column,
     };
+    // The profile's record of the put (`rerail_prof::kept_writes`) from here: the rows found (`rows_of`) included.
+    let recorded = rerail_prof::kept_writes::on();
+    let clock = recorded && rerail_prof::kept_writes::thread_clock();
+    let (k0, c0) = (if recorded { rerail_prof::kept_writes::ticks() } else { 0 }, if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] });
     let (rows, levels) = rows_of(&p.what);
     let mapped = map.map(|m| Mapped::of(&rows, &p.types, m)).transpose()?;
     let rows: &dyn RowsIn = match &mapped { Some(m) => m, None => &rows };
     // `RERAIL_KEPT_PUT_TRACE`: each put's relation, its values and the time its rows took to pack and write.
     let traced = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEPT_PUT_TRACE").is_some()).then(std::time::Instant::now);
-    w.put_rows(meta, rows, levels.as_deref(), given).map_err(StoreError::Io)?;
+    let (rows_in, arity) = (rows.n() as u64, rows.arity() as u32);
+    let put = w.put_rows(meta, rows, levels.as_deref(), given).map_err(StoreError::Io)?;
+    if recorded {
+        let whole = rerail_prof::kept_writes::ticks() - k0;
+        let c1 = if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] };
+        let [dec, r, d, pl, place] = put.ticks;
+        rerail_prof::kept_writes::add(rerail_prof::kept_writes::Write {
+            rel: p.rel.clone(),
+            arity,
+            rows_in,
+            rows: put.rows as u64,
+            bytes: put.bytes as u64,
+            ticks: [dec, r, d, pl, place, whole],
+            counts: [c1[0] - c0[0], c1[1] - c0[1]],
+            digest: p.digest,
+        });
+    }
     if let Some(t0) = traced {
         eprintln!("RERAIL_KEPT_PUT {} values {} arity {} us {}", p.rel, expected_bytes(&p.what) / 3, p.types.len(), t0.elapsed().as_micros());
     }
@@ -829,6 +916,8 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
     }
     drop(carrying);
     let putting = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: the puts written".into());
+    // The puts' scratch pages kept from one put to the next (`scratch::holding`), given back once after the last.
+    rerail_blocks::scratch::holding(|| -> StoreResult<()> {
     for p in &puts {
         let reads: Vec<(&str, u64)> = p.reads.iter().map(|(r, d)| (r.as_str(), *d)).collect();
         let meta = Meta { key: p.key(), digest: p.digest, reads: &reads, types: &p.types };
@@ -853,6 +942,8 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
             }
         }
     }
+    Ok(())
+    })?;
     drop(putting);
     let finishing = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: the block finished and synced".into());
     // Written back as the store's flush mode says (decision 0481): by default the OS writes it at its own pace.

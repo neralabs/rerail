@@ -370,6 +370,28 @@ pub enum OneRow {
     Rows,
 }
 
+/// `Source::columns_in` by `for_rows_in`: each row's values put in their columns.
+pub fn columns_by_rows<S: Source + ?Sized>(src: &S, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+    let (start, len) = (range.start, range.len());
+    let mut seen = 0;
+    src.for_rows_in(range, columns, &mut |r, row| {
+        for (k, &v) in row.iter().enumerate() {
+            out[k * stride + at + (r - start)] = v;
+        }
+        seen += 1;
+        true
+    });
+    assert_eq!(seen, len, "each row of the range read");
+}
+
+/// `Source::columns_in` from rows that lie as columns: each column's range read where it lies.
+pub fn columns_by_ranges(rows: &crate::code_rule_dsl::facts::rows::Rows, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+    let len = range.len();
+    for (k, &c) in columns.iter().enumerate() {
+        rows.read_range(c, range.start as u32, &mut out[k * stride + at..k * stride + at + len]);
+    }
+}
+
 pub trait Source: Send + Sync {
     /// The syntax batch it reads (the syntax table's `Batch`, rerail-facts'), which its readers take as their own
     /// type (`syntax::PythonBatch`).
@@ -472,6 +494,12 @@ pub trait Source: Send + Sync {
     /// cursor is the caller's, kept from batch to batch (the source's hints, node memo and plan of the reads).
     /// `false` where the source has no such read of `column` (nothing written); asked with no values, whether it has
     /// one.
+    /// Whether `read_own_batch` gives a node's row whether or not a lookup made it before (made on lookup, its rows
+    /// read by their own id agree with any it scanned or filtered before): a view its constants filter may read it
+    /// so (`View::read_by_own`). `within::NearestChild`: a node's one row, its solve's or its climb's.
+    fn reads_own_whenever(&self) -> bool {
+        !self.made_on_lookup()
+    }
     fn read_own_batch(&self, _column: usize, _values: &[i64], _reads: &[usize], _out: &mut [i64], _found: &mut [u8], _cursor: &mut ProbeCursor) -> bool {
         false
     }
@@ -512,6 +540,13 @@ pub trait Source: Send + Sync {
                 return;
             }
         }
+    }
+    /// Rows `range`'s values of `columns` laid out as columns: column `k`'s (of `columns`) at
+    /// `out[k * stride + at..][..range.len()]`. By default `for_rows_in`'s rows, each value put in its column (a view
+    /// of documents walks them once for every column); a source whose rows lie as columns reads each column's range
+    /// where it lies (`Rows::read_range`), no row handed on (the kept writer's decode of a granule's rows).
+    fn columns_in(&self, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        columns_by_rows(self, range, columns, out, stride, at);
     }
     /// The rows whose `column` holds one of `keys`, each with its values of `columns`, in row order, until `each`
     /// returns false; `false` (nothing given) where the source has no such read. A view of a batch's documents walks
@@ -2775,6 +2810,14 @@ impl Source for Relation {
     }
     fn value(&self, row: usize, column: usize) -> i64 {
         self.cells().get(row as u32, column)
+    }
+    /// Its cells read a column chunk at a time (`Rows::for_rows_in`), the cells found once.
+    fn for_rows_in(&self, range: Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        self.cells().for_rows_in(range, columns, each)
+    }
+    /// Each column's range read where it lies (`columns_by_ranges`).
+    fn columns_in(&self, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        columns_by_ranges(self.cells(), range, columns, out, stride, at)
     }
 }
 

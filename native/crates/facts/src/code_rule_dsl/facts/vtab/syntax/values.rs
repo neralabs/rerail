@@ -1211,6 +1211,11 @@ impl Source for Layered {
     fn made_on_lookup(&self) -> bool {
         self.base.made_on_lookup()
     }
+    /// The base's: a node the base has no row of, while the chunk has admitted parts, is read as one to probe
+    /// (`read_own_batch`).
+    fn reads_own_whenever(&self) -> bool {
+        self.base.reads_own_whenever()
+    }
     fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
         self.base.text_matcher()
     }
@@ -1735,8 +1740,8 @@ impl Source for Layered {
         if !self.has_parts() {
             return self.base.in_block();
         }
-        // A made layering's solve where it is made: asking makes none (a class's plan asks of every view it reads,
-        // `setfix::made_whole_by`; the solve is `in_block_whole`'s to make).
+        // A made layering's solve where it is made: asking makes none (a class's plan asks of every view it reads;
+        // the solve is `in_block_whole`'s to make).
         if self.made.is_some() {
             return self.made_in_block();
         }

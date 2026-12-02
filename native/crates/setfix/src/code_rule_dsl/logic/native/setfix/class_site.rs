@@ -641,6 +641,8 @@ pub(super) struct Ordered<'a> {
     repeat: Vec<usize>,
     /// The pass's (`pass_repeats`): a chunk's candidates, their values of a column, and their keys' places.
     passed: RefCell<(Vec<u32>, Vec<i64>, Vec<u16>)>,
+    /// A view's chunk of keys looked up at once (`View::keyed_batch`): each key's rows, and its sorted keys.
+    batch: RefCell<(Vec<(u16, u32)>, Vec<(i64, i64, u16)>)>,
 }
 
 /// Candidates passed over as repeats on the columns their rules read (`Ordered::repeat`), every run's.
@@ -1131,7 +1133,12 @@ impl Ordered<'_> {
                     }
                     let from = tmp.len() as u32;
                     let mut found = order.find_at(data, self.k, &key[..m], *wave, &mut hints);
-                    if let Some(r) = &self.range {
+                    // Narrowed to the range where the walk narrows it (`cands::candidates`): an order of every key whose
+                    // next column is the range's, its key's rows in that column's order (`Part::within` searches them).
+                    if let Some(r) = &self.range
+                        && m == nkeys
+                        && order.cols.get(m) == Some(&r.col)
+                    {
                         let (lo, hi) = r.ends(nkeys, kv, j, self.cells);
                         found = found.within(data, self.k, r.col, lo, hi);
                     }
@@ -1189,6 +1196,22 @@ impl Ordered<'_> {
                 if let Some((ib, i)) = grows.block(n) {
                     return self.groups(ib.relation(), *i, nkeys, kv, n, spans);
                 }
+                // The chunk's keys looked up together: one lookup of the source by their lead values.
+                {
+                    let (rows, sorted) = &mut *self.batch.borrow_mut();
+                    rows.clear();
+                    if v.keyed_batch(cols, kv, n, *lead, rows, sorted) {
+                        for &(j, r) in rows.iter() {
+                            if !(self.some_dead && self.dead.of(r)) {
+                                spans.push((j, r, r + 1));
+                            }
+                        }
+                        return;
+                    }
+                }
+                // A view whose lookup is not by its lead's values (constants of its own, columns looked up together):
+                // a key at a time, counted.
+                crate::code_rule_dsl::prof::count("setfix class: view keys looked up one at a time", n);
                 let (buf, last) = &mut *buf.borrow_mut();
                 let mut key = [0i64; MAX_KEY];
                 for j in 0..n {
@@ -1387,6 +1410,26 @@ impl Ordered<'_> {
             &Form::Ranged(jr, store, src) => {
                 let r = self.range.as_ref().expect("a ranged probe's range");
                 let mut hints = self.hints.borrow_mut();
+                // An input whose order leads with the range's column (the walk's `index_then`): each key's range of
+                // it found in place, two searches a run, the chunk's keys one after another from where the last ended.
+                if let Src::In(ri, xi) = src
+                    && let (rel, ix) = jr.src_in(ri, xi)
+                    && ix.then == Some(r.col)
+                    && let Some(index) = ix.runs(rel)
+                {
+                    for j in 0..n {
+                        let (lo, hi) = r.ends(nkeys, kv, j, self.cells);
+                        let found = index.find_at(&rel.rows, rel.k, &[], None, &mut hints).within(&rel.rows, rel.k, r.col, lo, hi);
+                        for part in found.parts() {
+                            match part {
+                                runs::Part::Rows(a, b) => self.push_range(j as u16, a, b, spans),
+                                runs::Part::Ids(ids) => self.push_ids(j as u16, ids, spans),
+                            }
+                        }
+                    }
+                    return;
+                }
+                crate::code_rule_dsl::prof::count("setfix class: ranged keys read by the walk's candidates", n);
                 let mut ids = Vec::new();
                 for j in 0..n {
                     let (lo, hi) = r.ends(nkeys, kv, j, self.cells);
@@ -2698,13 +2741,6 @@ fn probed_by(j: &JoinRule, src: &Src, keys: &[(usize, Key)]) -> Result<(), &'sta
             if rel.view.is_some() && rel.ndead > 0 {
                 return Err("a view with dead rows");
             }
-            // A whole view made on lookup that no read has made yet: the walk looks its keys up, making those rows
-            // alone; the class reads its block (`source`, `device_placed`), whose whole read makes every row first (a
-            // text test's every string, a batch's whole solve), several times the rule's own work.
-            let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-            if !keys.is_empty() && super::made_whole_by(rel, &kcols) {
-                return Err("a probe of a view made on lookup, its rows not made");
-            }
             if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
                 return Err("an input's probe by another index");
             }
@@ -3027,7 +3063,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Own { v, rows: Some(rows), .. } | Form::Read { v, rows, .. } => Data::Batch(rows.clone(), v.cols.len()),
         _ => data,
     };
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
+    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default(), batch: RefCell::default() }
 }
 
 /// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
@@ -3682,7 +3718,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     _ => unreachable!("a planned aggregate's fold (`chain`)"),
                 };
                 let bound = limit.map(|(k, strict)| (val(anti_key(&plan.anti, k)), strict));
-                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), bound }));
+                parts.push(Part::Agg(AggSetup { probe, kind, col, bind, slot: out, over: Default::default(), bound, folds: Default::default() }));
                 continue;
             }
             Kind::Bindings => {
@@ -4797,7 +4833,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
     use rerail_join_classes::device::ClassPart;
     // The device's classes read a node's document as its top half: a based cell's (a chunk's node, decision 0724 §9)
     // is its page's, which the join program reads through the cells' node view (`Cells::node_view`).
-    if j.cells.is_some() && j.steps.iter().any(|s| matches!(s, Step::Doc { .. } | Step::DocOf { .. })) {
+    if j.cells.is_some() && (j.steps.iter().any(|s| matches!(s, Step::Doc { .. } | Step::DocOf { .. })) || plan.fused.iter().flatten().any(|f| f.columns.iter().any(|w| matches!(w, rowcode::Word::Doc(_))) || f.params.iter().any(|p| p.doc))) {
         return Err("a node's document where its chunk has cells (the classes read no node view of cells)");
     }
     let kinds = plan.kinds(true).ok_or("no class of the form that collects")?;
@@ -5122,7 +5158,10 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 use crate::code_rule_dsl::logic::device::caps::{self, DeviceFn, Names, TextFn as F};
                 use rerail_join_classes::device::{NumFn, TextFn};
                 use rerail_join_classes::text::Opnd;
-                let Step::Func { name, args, .. } = step else { return Err("a function's part of no function") };
+                let Step::Func { name, args, texts, .. } = step else { return Err("a function's part of no function") };
+                if texts.is_some() {
+                    return Err("a node's read (the device's classes read no node source)");
+                }
                 let text = |k: usize| -> Result<Opnd, &'static str> {
                     let a = *args.get(k).ok_or("a function of fewer arguments than its form")?;
                     Ok(match a {

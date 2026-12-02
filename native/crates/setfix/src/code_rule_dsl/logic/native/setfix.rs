@@ -7462,10 +7462,11 @@ impl View {
     }
     /// Whether a node's row may be read by its own id (`Source::read_own_batch`), its filters (`eqs`) checked on the row
     /// read: a whole view, or one its constants filter of a source whose rows are all there while it is read (not made
-    /// on lookup, so none the first scan's `ids` left out appears later: decision 0706 step 2's record).
+    /// on lookup, so none the first scan's `ids` left out appears later: decision 0706 step 2's record), or whose own
+    /// reads give a node's row whenever it is made (`Source::reads_own_whenever`: `NearestChild`, made on lookup).
     /// `rr_near_child_fdef WHERE f = body`, `rf_in`'s read of a site's function, walked 1,168 sites a step of its own.
     fn read_by_own(&self) -> bool {
-        self.ids.is_none() || (self.by_constants() && !self.src.made_on_lookup())
+        self.ids.is_none() || (self.by_constants() && self.src.reads_own_whenever())
     }
     /// Whether constants chose its rows (a statement's `WHERE c = v`), not a version's or a pick's ids.
     pub fn by_constants(&self) -> bool {
@@ -7523,6 +7524,71 @@ impl View {
             return;
         }
         self.each_one(cols[lead], key[lead], each)
+    }
+    /// `each_keyed`'s rows of `n` keys at once (key `d`'s `q`th value at `kv[q * CHUNK + d]`), each `(d, row)` into
+    /// `out`, key by key in `d`'s order and each key's in `each_keyed`'s: one lookup of the source by the keys' lead
+    /// values together (`Source::lookup_each`, the walk's lookup of one value given them all), each row given to
+    /// every key whose lead value it holds (read back, `Source::value`). Where a key keeps the lookup to its document
+    /// (`lookup_in`), its document's keys' values together. `false` (nothing written) where the view's lookup is not
+    /// one of its lead column's values (constants of its own, several columns looked up together): its keys are then
+    /// looked up one at a time (`each_keyed`).
+    pub(super) fn keyed_batch(&self, cols: &[usize], kv: &[i64], n: usize, lead: usize, out: &mut Vec<(u16, u32)>, scratch: &mut Vec<(i64, i64, u16)>) -> bool {
+        const CHUNK: usize = rerail_join_classes::chunk::CHUNK;
+        if !self.eqs.is_empty() || (cols.len() >= 2 && self.src.looks_up_columns()) {
+            return false;
+        }
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let lc = self.cols[cols[lead]];
+        // A document-kept lookup (`each_keyed`'s first branch): its keys by document, each document's values at once.
+        let kept = self.src.doc_column().and_then(|dc| {
+            let j = cols.iter().position(|&k| self.cols[k] == dc)?;
+            let i = cols.iter().position(|&k| self.src.kept_to_doc(self.cols[k]))?;
+            Some((j, i))
+        });
+        let base = out.len();
+        // (document or 0, lead value, key): sorted, so a document's and a value's keys lie together.
+        scratch.clear();
+        let by = kept.map_or(lead, |(_, i)| i);
+        scratch.extend((0..n).map(|d| (kept.map_or(0, |(j, _)| kv[j * CHUNK + d]), kv[by * CHUNK + d], d as u16)));
+        scratch.sort_unstable();
+        let col = kept.map_or(lc, |(_, i)| self.cols[cols[i]]);
+        let mut values: Vec<i64> = Vec::new();
+        let mut at = 0;
+        while at < scratch.len() {
+            let doc = scratch[at].0;
+            let end = at + scratch[at..].partition_point(|x| x.0 == doc);
+            values.clear();
+            values.extend(scratch[at..end].iter().map(|x| x.1));
+            values.dedup();
+            let group = &scratch[at..end];
+            let mut give = |r: usize| {
+                let v = self.src.value(r, col);
+                let lo = group.partition_point(|x| x.1 < v);
+                for x in group[lo..].iter().take_while(|x| x.1 == v) {
+                    out.push((x.2, r as u32));
+                }
+            };
+            match kept {
+                Some(_) => match self.src.lookup_in(col, &values, doc) {
+                    Some(rows) => rows.iter().for_each(|&r| give(r)),
+                    // Its lookup by document refused: the walk's other branches, by its key's lead alone.
+                    None => {
+                        out.truncate(base);
+                        return false;
+                    }
+                },
+                None => {
+                    if !self.src.lookup_each(col, &values, &mut give) {
+                        out.truncate(base);
+                        return false;
+                    }
+                }
+            }
+            at = end;
+        }
+        // Key by key, each key's rows in the source's order.
+        out[base..].sort_by_key(|x| x.0);
+        true
     }
     /// The rows of a probe binding several key columns, where the source keeps it to the rows they name together
     /// (`Source::lookup_columns`: a made relation's documents every column routes to, none made for the others).
@@ -9520,6 +9586,48 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
     }
     fn sorted_rows(&self, c: usize, v: i64) -> Option<&[u32]> { (c < self.0.k && self.0.held_source().is_none()).then(|| self.rows_of(c, v)) }
     fn value(&self, row: usize, column: usize) -> i64 { self.0.at(self.2.as_ref().map_or(row, |l| l[row] as usize)).at(column) }
+    /// A range of its rows, every one live: rows held flat read a column chunk at a time where they lie
+    /// (`Rows::read_range`), and a view of every row of its source handed to the source's own walk, its columns
+    /// mapped; else a row at a time, as `value` reads. A row read a value at a time paid the row's place and the
+    /// column's reader again each value (the kept writer's decode of a file's input, `RowsIn::columns_into`).
+    fn for_rows_in(&self, range: std::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        match &self.0.view {
+            _ if self.2.is_some() => {}
+            None => {
+                self.0.rows.for_rows_in(range, columns, each);
+                return;
+            }
+            Some(v) if v.ids().is_none() => {
+                let cols: Vec<usize> = columns.iter().map(|&c| v.cols[c]).collect();
+                v.src.for_rows_in(range, &cols, each);
+                return;
+            }
+            _ => {}
+        }
+        let mut row = vec![0i64; columns.len()];
+        for r in range {
+            for (v, &c) in row.iter_mut().zip(columns) {
+                *v = self.value(r, c);
+            }
+            if !each(r, &row) {
+                return;
+            }
+        }
+    }
+    /// Its own rows (no view, nothing held): each column's range read where it lies; else `for_rows_in`'s rows.
+    fn columns_in(&self, range: std::ops::Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        match &self.0.view {
+            _ if self.2.is_some() => {}
+            None => return crate::code_rule_dsl::facts::vtab::columns_by_ranges(&self.0.rows, range, columns, out, stride, at),
+            // A view of every row of its source: the source's own columns read, its columns mapped.
+            Some(v) if v.ids().is_none() => {
+                let cols: Vec<usize> = columns.iter().map(|&c| v.cols[c]).collect();
+                return v.src.columns_in(range, &cols, out, stride, at);
+            }
+            _ => {}
+        }
+        crate::code_rule_dsl::facts::vtab::columns_by_rows(self, range, columns, out, stride, at)
+    }
     fn value_counts(&self, wanted: &[(usize, i64)]) -> Option<Vector<i64>> {
         // The held index counts dead rows too: with dead rows, the live ones are counted here.
         if self.2.is_none() && let Some(src) = self.0.held_source() { return src.value_counts(wanted); }
@@ -11391,6 +11499,10 @@ pub struct JoinRule {
     pub walk_why: std::sync::Mutex<Option<&'static str>>,
     /// `RERAIL_CLASS_DUMP`: what its walks with classes on came to, written at its component's close (`walked`).
     walked: std::sync::Mutex<Option<walked::Walked>>,
+    /// Profiled: the stage its walks' CPU is added to where it walks for want of a class of its chain (`class::UNFIT`,
+    /// `class::UNBUILT`, the chain's parts): what `join-lab gen-classes --unfit` reads, each chain with its runs and
+    /// their CPU. Set at its first such run.
+    pub unbuilt: OnceLock<String>,
     /// Profiled: its id in the CPU sampler's words (`rerail_prof::work::join`), its steps named as `shape_key` names
     /// them; made at its first profiled walk.
     pub work_id: OnceLock<u16>,
@@ -11453,6 +11565,7 @@ impl JoinRule {
             class_parts: Default::default(),
             walk_why: Default::default(),
             walked: Default::default(),
+            unbuilt: OnceLock::new(),
             work_id: OnceLock::new(),
             est: Vector::new(),
             on_device: Count::default(),
@@ -11799,6 +11912,11 @@ pub fn device_viewed(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) 
     if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
         return false;
     }
+    // A source whose scan reads more than the rows it gives, read by keys: not viewed, and its rows not counted, which
+    // would make them (`device_read`'s answer, f3cadf5679: a text test's `len` makes every document of the batch).
+    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
+        return false;
+    }
     if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= max_keys)
         && keyed
     {
@@ -11823,15 +11941,6 @@ pub fn owner_col(rel: &InRel, c: usize) -> usize {
 /// (`Source::has_walk`).
 pub fn device_walked(rel: &InRel, cols: &[usize]) -> bool {
     rel.ndead == 0 && matches!(cols.iter().map(|&c| owner_col(rel, c)).collect::<Vec<_>>()[..], [0] | [1] | [0, 1] | [1, 0])
-}
-
-/// Whether reading `rel` in place for a stage keyed by `cols` would make rows no read has made: a whole view whose
-/// source is made on lookup (`Source::made_on_lookup`) and not made yet (`in_block` answers none), which
-/// `device_placed` makes whole (`in_block_whole`). A walked axis is read off the tape (`device_read`), making nothing.
-pub fn made_whole_by(rel: &InRel, cols: &[usize]) -> bool {
-    let Some(view) = rel.view.as_ref() else { return false };
-    let axis = device_walked(rel, cols) && view.src.has_walk().is_some();
-    !axis && view.whole() && rel.ndead == 0 && view.src.made_on_lookup() && view.src.in_block().is_none()
 }
 
 /// Where the device reads `rel` for a stage keyed by its columns `cols`, one that checks keys (`keyed`: a join, a
@@ -11860,7 +11969,9 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
         if view.src.device_view().is_some() {
             return DeviceRead::FilteredView;
         }
-        if view.src.in_block().is_some_and(|b| b.rows as usize == view.src.len()) {
+        // A source made on lookup (an axis) is not asked for its block: asking solves the whole batch (and a layered
+        // one's every value), where the walk reads it a node at a time.
+        if !view.src.made_on_lookup() && view.src.in_block().is_some_and(|b| b.rows as usize == view.src.len()) {
             return DeviceRead::FilteredBlock;
         }
     }
@@ -12170,6 +12281,12 @@ impl StepClock {
         for k in 0..self.ticks.len() {
             let what = if k < steps { format!("{k} {}", names.get(k).copied().unwrap_or("?")) } else if k == steps { "head".into() } else { "outside".into() };
             rerail_prof::add_time(format!("join step ({by}): [{key}] {what}"), std::time::Duration::from_nanos((self.own(k) * ns) as u64));
+        }
+        // A walk for want of a class of its chain: its CPU, every place's, under the chain's count of runs (its morsels'
+        // too, each ending its own clock).
+        if by == "walk" && let Some(stage) = j.unbuilt.get() {
+            let all: f64 = (0..self.ticks.len()).map(|k| self.own(k)).sum();
+            rerail_prof::add_time_only(stage.clone(), std::time::Duration::from_nanos((all * ns) as u64));
         }
     }
 }
@@ -13665,7 +13782,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             && !rerail_join_classes::class::built(&names)
         {
             use rerail_join_classes::class::{UNBUILT, UNFIT};
-            crate::code_rule_dsl::prof::count_named_args(format_args!("{UNFIT}{UNBUILT}{}", names.join(",")), 1);
+            // Its runs here, and its walk's CPU where the step clock ends it (`StepClock::end`).
+            let stage = j.unbuilt.get_or_init(|| format!("{UNFIT}{UNBUILT}{}", names.join(",")));
+            crate::code_rule_dsl::prof::count_named_args(format_args!("{stage}"), 1);
         }
         // Profiled, on or checked: why a shape walks, and the steps of one with no class.
         if crate::code_rule_dsl::prof::on() {
@@ -14953,12 +15072,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             }.iter().copied().collect();
                         // The chunk's filter work is charged after its rows run (below): charged first, a chunk
                         // whose filters alone spend the budget cut before its first row, every run (no progress).
+                        let mut stopped = false;
                         'rows: for (w, &word) in words.iter().enumerate() {
                             let mut m = word;
                             while m != 0 {
                                 // Cut (decision 0206): the rows from here on are left, so the row the cut stopped at
                                 // (`at0`) is the last one run, not one of these never run.
-                                if cx.stop { break 'rows; }
+                                if cx.stop { stopped = true; break 'rows; }
                                 let r = 64 * w + m.trailing_zeros() as usize;
                                 m &= m - 1;
                                 for &(slot, b) in &f.binds {
@@ -14970,8 +15090,16 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                     c[if next >= j.steps.len() { 24 } else if j.lookups.get(next).copied().unwrap_or(false) { 25 } else { 26 }].add(1);
                                 }
                                 go(cx, i + 1 + f.steps, slots);
-                                if cut.is_some_and(|made| cx.n > made) { break 'rows; }
+                                if cut.is_some_and(|made| cx.n > made) { stopped = true; break 'rows; }
                             }
+                        }
+                        // Every row of the chunk run, those its tests failed included: a cut from here on leaves the
+                        // rows after its last (that row included, a set's). Set by passing rows alone, a run whose
+                        // chunks passed nothing until its budget was spent left every row, and each run after it read
+                        // the same chunks and was cut there again (UP034's `attempt`: 153,543 runs, none done).
+                        if i == 0 && !stopped && let Some(&last) = s.ids.last() {
+                            cx.at0 = last;
+                            cx.seen0 = true;
                         }
                         cx.texts.truncate(mark);
                         cx.work += added.get();
