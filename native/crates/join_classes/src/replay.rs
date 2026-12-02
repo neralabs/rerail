@@ -414,10 +414,13 @@ pub enum Cell {
 
 /// The walk's rows and the replay's, each as the head's columns, sorted: equal where the class made the walk's rows.
 /// A made text is compared by its bytes: the walk's an atom (`atoms`' text of it), the replay's a place in its book.
-pub fn rows_of(c: &Capture, r: &Ran, atoms: *const u8) -> Result<(Vec<Vec<Cell>>, Vec<Vec<Cell>>), String> {
+///
+/// # Safety
+/// `atoms` is an atoms directory (`rerail_blocks::atoms::str_in`'s), its blocks mapped while the call runs.
+pub unsafe fn rows_of(c: &Capture, r: &Ran, atoms: *const u8) -> Result<(Vec<Vec<Cell>>, Vec<Vec<Cell>>), String> {
     let w = c.head.len().max(1);
     let atom = |v: i64| -> Cell {
-        // SAFETY: the capture's atoms' directory, its blocks mapped while the capture lives.
+        // SAFETY: the caller's atoms directory (`rows_of`'s contract).
         Cell::Text(unsafe { rerail_blocks::atoms::str_in(atoms, v as u32) }.map(<[u8]>::to_vec).unwrap_or_default())
     };
     let walked: Vec<Vec<Cell>> = c.walked.chunks(w).map(|row| row.iter().zip(&c.head).map(|(&v, h)| match h {

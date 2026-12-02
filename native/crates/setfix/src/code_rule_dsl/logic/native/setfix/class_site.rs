@@ -775,8 +775,8 @@ impl Probed for Ordered<'_> {
             }
             &Form::ByValue(rel, ix) => {
                 let mut hints = self.hints.borrow_mut();
-                for j in 0..n {
-                    if let Some(ids) = ix.by_value(rel, kv[j], &mut hints[0]) {
+                for (j, &key) in kv[..n].iter().enumerate() {
+                    if let Some(ids) = ix.by_value(rel, key, &mut hints[0]) {
                         self.push_ids(j as u16, ids, spans);
                     }
                 }
@@ -814,9 +814,9 @@ impl Probed for Ordered<'_> {
                     }
                     let live = if m == 64 { u64::MAX } else { (1u64 << m) - 1 };
                     hashed.candidates_word(&hs, live, &mut out);
-                    for t in 0..m {
+                    for (t, &found) in out[..m].iter().enumerate() {
                         let j = w + t;
-                        let held = hashed.ids(out[t]).iter().any(|&id| {
+                        let held = hashed.ids(found).iter().any(|&id| {
                             !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j])
                         });
                         if held {
@@ -2449,9 +2449,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
             Kind::Func => {
                 let Some(TextPart::Func { to, found, test, made }) = plan.texts[q + shift] else { unreachable!("a function's part (`text_step`)") };
-                let Step::Func { name, kinds, args, .. } = step else { unreachable!("a function's part is of a function") };
+                let Step::Func { name, kinds, args, kept, .. } = step else { unreachable!("a function's part is of a function") };
                 let book = book.clone().expect("a text part's book");
-                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, Arc::clone(&syms.atoms), book.clone());
+                // Its text kept by its symbol argument's (`func_call`), as the walk's: not of a constant or a made text.
+                let kept = kept.filter(|_| made & 1 == 0 && matches!(args.first().map(|&a| val(a)), Some(Val::Slot(_))));
+                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, kept, Arc::clone(&syms.atoms), book.clone());
                 let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
                 let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
                 parts.push(Part::Func(if found { p.found(atoms, atom_hash) } else { p }));
@@ -2644,7 +2646,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // it entered (`arrive_at`). Under a budget the scan's rows go a chunk at a time, and the
     // run stops at the first chunk that took it past the budget; the rows after are left.
     let budget = limit.map_or(u64::MAX, |l| l.budget);
-    let work = |counts: &[Cell<u64>; STEPS_MOST], parts: &[Part<'_, SetfixSite>], runs: u64| class_work(&step_outs(parts, &kinds, &spans, counts, steps, runs, shift, lefts), parts, &spans);
+    let work = |counts: &[Cell<u64>; STEPS_MOST], parts: &[Part<'_, SetfixSite>], runs: u64| class_work(&step_outs(parts, kinds, &spans, counts, steps, runs, shift, lefts), parts, &spans);
     // Profiled, each part's own time to its step's place (`StepClock`, as the walk's: the source and each part a
     // step, the sink the head's rows made), added to the join's `step_ns`; not for a run aside (the check's walk
     // adds its own).
@@ -2781,7 +2783,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids)));
         Spent { work: work(&counts, &parts, runs), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
-    let out = step_outs(&parts, &kinds, &spans, &counts, steps, runs, shift, lefts);
+    let out = step_outs(&parts, kinds, &spans, &counts, steps, runs, shift, lefts);
     let work = class_work(&out, &parts, &spans);
     let st = &mut *heads.st.borrow_mut();
     if st.error.is_none() {
@@ -2890,11 +2892,20 @@ fn strjoin_call<'a>(j: &'a JoinRule, store: &'a Store, step: &'a Step, atoms: Ar
 /// A function's call as the walk's `Step::Func` makes it (`strings::functions::eval`): each text argument a symbol's
 /// text (`Interner::with_name`'s: no text for a value no atom is) or, its bit in `made`, a made text's from the
 /// book; each number argument its value. A number for a function of a number, a text for one of a text; else none.
-fn func_call<'a>(name: &'a str, kinds: Vec<crate::code_rule_dsl::logic::strings::functions::Kind>, made: u8, atoms: Arc<crate::content_store::atoms::Atoms>, book: Texts) -> FuncCall<'a> {
+/// `kept`: the id its text is kept by for its first argument's symbol in the store's rolling cache (decision 0478 step
+/// 2e, the walk's `func_value`): a text kept there is the value, not the function's, and a text made is kept.
+fn func_call<'a>(name: &'a str, kinds: Vec<crate::code_rule_dsl::logic::strings::functions::Kind>, made: u8, kept: Option<u32>, atoms: Arc<crate::content_store::atoms::Atoms>, book: Texts) -> FuncCall<'a> {
     use crate::code_rule_dsl::logic::strings::functions::{eval, signature, Kind as Of};
     use rusqlite::types::Value;
     let text = signature(name).is_some_and(|(_, _, k)| k == Of::Text);
     Box::new(move |vals: &[i64], out: &mut Vec<u8>| {
+        let keep = kept.filter(|_| text).and_then(|f| u32::try_from(vals[0]).ok().map(|s| (f, s)));
+        if let Some((f, s)) = keep
+            && let Some(t) = atoms.kept().text(f, s)
+        {
+            out.extend_from_slice(t.as_bytes());
+            return FuncOut::Text;
+        }
         const ARGS: usize = 8;
         let mut buf = String::new();
         let (mut ends, mut numbers) = ([0usize; ARGS], [0i64; ARGS]);
@@ -2921,6 +2932,9 @@ fn func_call<'a>(name: &'a str, kinds: Vec<crate::code_rule_dsl::logic::strings:
         match eval(name, &strs[..nt], &numbers[..nn]) {
             Value::Integer(n) if !text => FuncOut::Num(n),
             Value::Text(t) if text => {
+                if let Some((f, s)) = keep {
+                    atoms.kept().keep_text(f, s, &t);
+                }
                 out.extend_from_slice(t.as_bytes());
                 FuncOut::Text
             }
