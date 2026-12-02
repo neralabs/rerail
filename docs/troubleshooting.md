@@ -678,6 +678,12 @@ was: `since <time>, as far back as the log goes`; when another program keeps `ho
 it counts from when `hook-failures.jsonl` began. When every failure it still holds came after the last recorded
 event, hooks may have failed before the time it leads with, and the line says `as far back as the log goes` too.
 
+Where Rerail reads a Cursor session's prompts and replies from Cursor's transcript, it keeps how far it has read in a
+file of its own beside the session's held steers. When a hand edit or a system crash just after Rerail wrote that file
+leaves it unreadable, the reason is `<path>, where Rerail keeps how far it read this Cursor session's transcript, is no
+JSON` (or `is not what Rerail writes there`). The hook still records its event: Rerail starts that file again from the
+transcript's first line, and the daemon records only the lines it did not have. The line is written once.
+
 A daemon that runs but does not answer costs only the hooks that start in its first 12 s their wait: each leaves its
 event in `untaken-events` in the Rerail home and answers, and while such an event waits there each later hook leaves
 its own behind it at once without asking the daemon. A session's start still waits. As soon as the daemon reads again
