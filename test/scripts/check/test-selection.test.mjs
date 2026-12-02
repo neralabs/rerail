@@ -15,9 +15,11 @@ import { UNIT_TEST_TIMES } from "../../support/shards/unit-test-times.generated.
 
 const ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 // On this repository: its tracked files and engine sources, vitest's list and every test file's import closure, which
-// take seconds here, and on CI's Windows runners 78 s for the prose case on main, past 110 s once the four
-// packs-rerail files (each importing the pack validation for vitest's list) joined packs.test.ts.
-const ON_THE_REPOSITORY = { timeout: 240_000 };
+// take seconds here and grow with the repository and the runner's load: on CI's Windows runners 78 s for the prose
+// case on main, past 110 s once the four packs-rerail files (each importing the pack validation for vitest's list)
+// joined packs.test.ts, and past 230 s for the script under plain Node on a busy runner. So each such case waits for
+// its answer with no limit of its own (vitest's 0): the answer decides, and CI's job limit ends a read that never ends.
+const ON_THE_REPOSITORY = { timeout: 0 };
 
 const literals = (text) => stringLiterals(ts, "x.ts", text);
 const named = (file, text, top = ["packs", "native", "src", "test", ".rerail"]) => namedPaths(file, literals(text), new Set(top));
@@ -187,20 +189,21 @@ describe("shards and outputs", () => {
 
   // CI's select-tests job starts the script with plain Node, which strips the types of the .ts files it imports but,
   // unlike vitest, finds no .ts file for a .js import: an import it cannot find fails the script, and the job's fallback
-  // runs every shard. spawnSync holds the worker's event loop, where vitest's limit runs, so the script gets its own
-  // limit, 10 s inside the case's: a script that hangs is ended and the case says so.
+  // runs every shard. The case waits for the script's exit, as the job does: its exit status and output decide. The
+  // script also falls back to every shard itself when it fails, with exit 0 and its error on stderr, so each check
+  // prints the exit, stderr and stdout.
   it("come from the script under plain Node as CI starts it, for a change of prose alone", ON_THE_REPOSITORY, () => {
     const dir = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
     onTestFinished(() => removeFolderSync(dir));
     const list = join(dir, "changed.txt");
     writeFileSync(list, "CHANGELOG.md\n");
-    const options = { cwd: ROOT, encoding: "utf8", timeout: ON_THE_REPOSITORY.timeout - 10_000 };
+    const options = { cwd: ROOT, encoding: "utf8" };
     const run = spawnSync(process.execPath, ["scripts/check/ci/test-selection.mjs", list, "--github"], options);
-    const said = `exit status ${run.status}, signal ${run.signal}, spawn error ${run.error?.message ?? "none"}, stderr:\n${run.stderr}`;
+    const said = `exit status ${run.status}, signal ${run.signal}, spawn error ${run.error?.message ?? "none"}, stderr:\n${run.stderr}\nstdout:\n${run.stdout}`;
     expect(run.status, said).toBe(0);
     const lines = run.stdout.split(/\r?\n/u);
-    expect(lines.filter((line) => /^unit-shards=\[[\d,]*\]$/u.test(line)), run.stdout).toHaveLength(1);
-    expect(lines, run.stdout).toContain("windows-shards=[]");
+    expect(lines.filter((line) => /^unit-shards=\[[\d,]*\]$/u.test(line)), said).toHaveLength(1);
+    expect(lines, said).toContain("windows-shards=[]");
     expect(run.stderr.split(/\r?\n/u).filter((line) => line !== "" && !line.startsWith("test-selection: ")), said).toEqual([]);
   });
 });
