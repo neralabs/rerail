@@ -305,7 +305,7 @@ pub struct BitW<'a> {
 
 impl BitW<'_> {
     pub fn new(out: &[AtomicU64], bit: usize, bits: u32) -> BitW<'_> {
-        BitW { out, w: bit / 64, fill: (bit % 64) as u32, acc: 0, bits, shared: bit % 64 != 0 }
+        BitW { out, w: bit / 64, fill: (bit % 64) as u32, acc: 0, bits, shared: !bit.is_multiple_of(64) }
     }
 
     #[inline]
