@@ -677,8 +677,11 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
 fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> StoreResult<()> {
     // A relation's rows sorted on column 0 alone (decision 0678 step 8: one sort column, and nothing sorted that
     // lies in its order); picked rows in their own order (`KeptPicked::order`).
+    // A relation of its own's live rows are a set (its dead bits cover the duplicates it dropped): none compared to
+    // drop one (`Order::Set`). A continuation's, its base's with its own, are made distinct as they are packed.
     let given = match &p.what {
         KeptWhat::Picked(k) => k.order(),
+        KeptWhat::Rows(r) if !r.relation().continues() => rerail_blocks::packed::Order::Set,
         _ => rerail_blocks::packed::Order::Column,
     };
     // The profile's record of the put (`rerail_prof::kept_writes`) from here: the rows found (`rows_of`) included.

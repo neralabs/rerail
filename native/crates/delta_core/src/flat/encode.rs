@@ -610,15 +610,17 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
             // A piece's runs start at the runs before it.
             p.scan(n, |r| runs_in(v, r), |r, k| {
                 let (mut wv, mut ws) = (BitW::new(d, k * c.bits as usize, c.bits), BitW::new(s, k * c.rbits as usize, c.rbits));
+                // The values read a chunk at a time (`each_in`), each compared with the one before it.
                 let mut m = 0;
-                for i in r {
-                    let x = v.at(i);
-                    if i == 0 || x != v.at(i - 1) {
+                let mut before = if r.start == 0 { None } else { Some(v.at(r.start - 1)) };
+                each_in(v, r, |i, x| {
+                    if before != Some(x) {
                         wv.push(x.wrapping_sub(c.base) as u64);
                         ws.push(i as u64);
                         m += 1;
                     }
-                }
+                    before = Some(x);
+                });
                 wv.flush();
                 ws.flush();
                 m
@@ -638,16 +640,21 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
                 let k0 = r.start >> GROUP_LOG;
                 let (mut mins, mut ents) = (BitW::new(s, k0 * c.bits as usize, c.bits), BitW::new(s, entries + k0 * c.rbits as usize, c.rbits));
                 let mut at = from;
+                // Each group's values read once (`Vals::read`), its range and residuals from them.
+                let mut buf = [0i64; GROUP];
                 for g in groups_of(r) {
-                    let (gmin, w) = width(g.clone());
+                    let xs = &mut buf[..g.len()];
+                    v.read(g.start, xs);
+                    let (gmin, gmax) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+                    let w = bits_for((gmax as i128 - gmin as i128) as u64);
                     if c.bits > 0 {
                         mins.push(gmin.wrapping_sub(c.base) as u64);
                     }
                     ents.push((at as u64) << WIDTH_BITS | w as u64);
                     if w > 0 {
                         let mut out = BitW::new(d, at, w);
-                        for i in g.clone() {
-                            out.push(v.at(i).wrapping_sub(gmin) as u64);
+                        for &x in xs.iter() {
+                            out.push(x.wrapping_sub(gmin) as u64);
                         }
                         out.flush();
                     }

@@ -54,7 +54,7 @@ pub(crate) fn canonical(spec: &Spec, a: usize) -> Vec<usize> {
 fn recorded(spec: &Spec, a: usize, kind: Order) -> Vec<u16> {
     match (kind, spec.sort) {
         (Order::AsGiven, _) | (_, None) => Vec::new(),
-        (Order::Column | Order::Declared, Some(c)) => vec![c],
+        (Order::Column | Order::Set | Order::Declared, Some(c)) => vec![c],
         (Order::Rows, Some(_)) => canonical(spec, a).into_iter().take(crate::relation::MAX_KEY).map(|c| c as u16).collect(),
     }
 }
@@ -771,6 +771,9 @@ pub enum Order {
     /// column already; duplicates dropped by hashing the rows. The order recorded is the column they lie sorted on.
     /// A relation's (decision 0678 step 8).
     Column,
+    /// `Column` for rows that are a set already (no row equal to another: a relation's own live rows, its dead bits
+    /// covering the duplicates it dropped), so none is compared or hashed to drop one.
+    Set,
     /// Sorted on the spec's sort column whatever order the rows came in (unless they lie in it already); duplicates
     /// dropped by hashing. For an entry whose reader searches that column (a documents' entry, by its document).
     Declared,
@@ -802,8 +805,8 @@ pub fn prepare_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, level
 
 fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order) -> Prepared<'s> {
     assert!(levels.is_none_or(|l| l.len() == n), "a level a row");
-    if matches!(given, Order::Column | Order::Declared) {
-        return prepare_column(s, src, n, a, spec, levels, given == Order::Column);
+    if matches!(given, Order::Column | Order::Set | Order::Declared) {
+        return prepare_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set);
     }
     let t0 = ticks();
     let key = canonical(spec, a);
@@ -867,7 +870,9 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
 /// another column's, already (that column is then the one recorded), and distinct by a table of their hashes
 /// (`relation::distinct_sorted`), never sorted on every column.
 /// `others`: whether another column's order is kept (`Order::Column`; `Order::Declared` keeps only the spec's).
-fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool) -> Prepared<'s> {
+/// `set`: the rows are distinct already (`Order::Set`).
+#[allow(clippy::too_many_arguments)]
+fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool) -> Prepared<'s> {
     let t0 = ticks();
     let sort = spec.sort.map(|c| c as usize).filter(|&c| c < a);
     let range = sort.map(|c| {
@@ -884,7 +889,7 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
     // table of every row's hash, read where they lie.
     let (m, on, cols) = match range {
         Some(_) => {
-            let (m, on, cols) = sorted_columns(s, src, a, range, others, ids);
+            let (m, on, cols) = sorted_columns(s, src, a, range, others, set, ids);
             (m, on, Some(cols))
         }
         None => {
@@ -921,8 +926,9 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
 /// of one row is distinct as it is, a short run's rows are compared with each other, a long run's found in a table
 /// of its own (in cache), never a table of every row (millions of slots, a cache miss a row). The rows kept, and
 /// their order, are `distinct_sorted`'s: the first of each set of equal rows, in the sorted order. Returns the rows
-/// kept (`ids[..m]`), the column they lie sorted on, and their columns (column-major, `m` a column).
-fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option<(usize, i64, i64)>, others: bool, ids: &mut [u32]) -> (usize, Option<usize>, &'s [i64]) {
+/// kept (`ids[..m]`), the column they lie sorted on, and their columns (column-major, `m` a column). `set`: the rows
+/// are distinct already, none dropped (checked where debug assertions are on).
+fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option<(usize, i64, i64)>, others: bool, set: bool, ids: &mut [u32]) -> (usize, Option<usize>, &'s [i64]) {
     let n = ids.len();
     let (c, lo, hi) = want.expect("a sort column");
     let varies = |c: usize| n > 0 && src.get(0, c) != src.get(n - 1, c);
@@ -957,6 +963,10 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
     // The columns in the rows' order: the source's own where they lie as columns and nothing moved.
     let cols: &'s mut [i64] = match src {
         Src::Cols { raw, .. } if !moved => {
+            if set {
+                debug_assert!(dedupe_runs(scratch, a, key, raw, n, ids).is_none(), "a set's rows are distinct");
+                return (n, on.or(Some(c)), raw);
+            }
             // Read-only from here unless a row is dropped (then copied first, below).
             return dedupe_runs(scratch, a, key, raw, n, ids).map_or((n, on.or(Some(c)), raw), |(m, cols)| (m, on.or(Some(c)), cols));
         }
@@ -982,6 +992,10 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
             out
         }
     };
+    if set {
+        debug_assert!(dedupe_runs(scratch, a, key, cols, n, ids).is_none(), "a set's rows are distinct");
+        return (n, on.or(Some(c)), cols);
+    }
     match dedupe_runs(scratch, a, key, cols, n, ids) {
         Some((m, kept)) => (m, on.or(Some(c)), kept),
         None => (n, on.or(Some(c)), cols),
@@ -998,6 +1012,9 @@ fn dedupe_runs<'s>(scratch: &'s Scratch, a: usize, key: usize, cols: &[i64], n: 
     let same = |i: usize, j: usize| (0..a).all(|k| k == key || cols[k * n + i] == cols[k * n + j]);
     let mut drop: Option<&'s mut [u8]> = None;
     let mut table: Vec<(u64, u32)> = Vec::new();
+    // A run's rows' hashes (of the columns but the key), each row's read once: rows are compared whole only where
+    // their hashes are equal.
+    let mut hs: Vec<u64> = Vec::new();
     let mut st = 0;
     while st < n {
         // The run's end: the next row whose key differs (a run of one, the common case, is one compare).
@@ -1014,9 +1031,12 @@ fn dedupe_runs<'s>(scratch: &'s Scratch, a: usize, key: usize, cols: &[i64], n: 
                 });
                 d[i] = 1;
             };
+            hs.clear();
+            hs.extend((st..e).map(|i| (0..a).filter(|&k| k != key).fold(crate::SEED, |h, k| crate::mix(h, cols[k * n + i]))));
             if e - st <= PAIRWISE {
                 for i in st + 1..e {
-                    if (st..i).any(|j| drop.as_ref().is_none_or(|d| d[j] == 0) && same(i, j)) {
+                    let h = hs[i - st];
+                    if (st..i).any(|j| hs[j - st] == h && drop.as_ref().is_none_or(|d| d[j] == 0) && same(i, j)) {
                         dropped(i, &mut drop);
                     }
                 }
@@ -1025,7 +1045,7 @@ fn dedupe_runs<'s>(scratch: &'s Scratch, a: usize, key: usize, cols: &[i64], n: 
                 table.clear();
                 table.resize(cap, (0, u32::MAX));
                 for i in st..e {
-                    let h = (0..a).filter(|&k| k != key).fold(crate::SEED, |h, k| crate::mix(h, cols[k * n + i]));
+                    let h = hs[i - st];
                     let mut at = h as usize & (cap - 1);
                     loop {
                         match table[at] {
@@ -1396,7 +1416,7 @@ mod tests {
                     // `sorted_columns`: the same rows kept, in the same order, laid out as columns.
                     let ids: &mut [u32] = s.take(n);
                     ids.iter_mut().enumerate().for_each(|(i, id)| *id = i as u32);
-                    let (m, on, cols) = sorted_columns(s, src, 2, want, others, ids);
+                    let (m, on, cols) = sorted_columns(s, src, 2, want, others, false, ids);
                     assert_eq!((m, on, &ids[..m]), (was.0, was.1, &was_ids[..]), "columns: case {k}, others {others}");
                     for (j, &id) in was_ids.iter().enumerate() {
                         assert_eq!([cols[j], cols[m + j]], [raw[id as usize], raw[n + id as usize]], "case {k}, row {j}");
@@ -1437,6 +1457,30 @@ mod tests {
         });
         assert_eq!(a, sorted);
         assert_eq!(b, sorted);
+    }
+
+    /// A set's rows (`Order::Set`: distinct already) are laid out as `Order::Column` lays them out, sorted where they
+    /// are not in order, none dropped.
+    #[test]
+    fn a_sets_rows_are_laid_out_as_a_columns() {
+        let sorted: Vec<[i64; 2]> = (0..5000).map(|i| [(i / 50 + 3) << 32 | i % 97, i % 7 + (i << 8)]).collect();
+        let mut shuffled = sorted.clone();
+        shuffled.reverse();
+        shuffled.rotate_left(1234);
+        let block = Block::anon(kind::KEPT, 16 << 20);
+        for rows in [&sorted, &shuffled] {
+            let (a, b) = crate::scratch::with(|s| {
+                let ca = s.take::<i64>(10_000);
+                ca.copy_from_slice(&columns(rows));
+                let pa = prepare(s, ca, 5000, 2, &spec(2), None, Order::Column);
+                let cb = s.take::<i64>(10_000);
+                cb.copy_from_slice(&columns(rows));
+                let pb = prepare(s, cb, 5000, 2, &spec(2), None, Order::Set);
+                assert_eq!((pa.len(), pb.len(), pa.in_order), (5000, 5000, pb.in_order));
+                (read(pa.place_in(&block).0), read(pb.place_in(&block).0))
+            });
+            assert_eq!(a, b);
+        }
     }
 
     /// Rows that come in order on a column other than the spec's (a join's output, in its probe side's order) are
