@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-tanstack-query",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Rerail rule pack: TanStack Query practice rules for cached state, failed responses and Server Action query functions.",
   "keywords": [
     "rerail",

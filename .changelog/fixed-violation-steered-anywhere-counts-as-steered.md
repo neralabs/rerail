@@ -1,1 +1,0 @@
-A rule's figures count a violation an agent was steered for as steered, though another audit logged the same line. Changes no agent made are listed apart as unattributed, outside the rule's Steer and Log-only figures; those recorded before this release become unattributed, but a session's Log-only audit of another writer's change still counts.

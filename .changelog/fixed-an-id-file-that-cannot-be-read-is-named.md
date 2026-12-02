@@ -1,1 +1,0 @@
-`rerail status` and the dashboard name a clone's id file (`.git/rerail-repository-id`) that Rerail cannot read, why, and the id the checkout was recorded with, and the clone's rules stay checked; `rerail start` says why before asking, and the package's `lookupCheckout` and `createCheckoutResolver` give that recorded checkout where they gave none.

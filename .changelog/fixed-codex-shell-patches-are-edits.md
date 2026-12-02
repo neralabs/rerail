@@ -1,1 +1,0 @@
-When Codex's model has no `apply_patch` tool and writes a patch as a shell heredoc (`apply_patch <<'EOF'`), Rerail records it as an edit of the files the patch names. Codex sends no result for it, so Rerail checks it at the session's next tool call, and its steer arrives there rather than after the turn.
