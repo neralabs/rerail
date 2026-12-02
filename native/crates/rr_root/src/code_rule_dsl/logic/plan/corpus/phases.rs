@@ -559,6 +559,21 @@ pub(super) fn wanted_in(prog: &(impl ProgramFields + ?Sized), shape: &super::sha
             out.entry(phase.to_owned()).or_default().push((rel.to_owned(), export.to_owned()));
         }
     }
+    // A stage's typing relations (`typing::HELD`, exported by `stage`): the typing outputs read them by name after the
+    // run, as no rule does, so each stage the program reads hands them on too. Only for a program whose typing outputs
+    // are written (it declares `declared_ret`), and at their widths: a library's own `returns` (`python/typing.rerail`,
+    // two columns) is not the typing's, and handed on as one it was a read no rule of the program makes.
+    if prog.declares("declared_ret") {
+        for (phase, reads) in out.iter_mut() {
+            let Some(stage) = staged(phase) else { continue };
+            let outputs = stage.output_names();
+            for (rel, width) in rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::typing::HELD {
+                if outputs.iter().any(|o| o == rel) && stage.columns_of(rel).is_some_and(|c| c.len() == width) && !reads.iter().any(|(_, e)| e == rel) {
+                    reads.push((format!("{phase}{SEP}{rel}"), (*rel).to_owned()));
+                }
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -972,7 +987,18 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
         let d: [u8; 32] = h.finalize().into();
         format!("{STAGE}{}", d[..6].iter().map(|b| format!("{b:02x}")).collect::<String>())
     };
-    let exports: Vec<String> = staging.staged.iter().cloned().collect();
+    let mut exports: Vec<String> = staging.staged.iter().cloned().collect();
+    // The relations the typing outputs read by name after the run (`typing::HELD`: `returns`, `functions`) that the
+    // stage derives at their widths: handed on as its exports are, so the run reads them where the stage made them.
+    // Left in the stage alone, the program held none, and the summaries and conflicts were of no function.
+    let held: Vec<String> = rerail_corpus_memo::code_rule_dsl::logic::plan::corpus::typing::HELD
+        .iter()
+        .filter(|(rel, width)| v.declares("declared_ret") && below.contains(*rel) && derived(rel) && v.columns_of(rel).is_some_and(|c| c.len() == *width) && !exports.iter().any(|e| e == rel))
+        .map(|(rel, _)| (*rel).to_owned())
+        .collect();
+    if !exports.is_empty() {
+        exports.extend(held);
+    }
     let stage = (!exports.is_empty()).then(|| {
         let mut b = Builder::on(v);
         b.retain(|r| below.contains(v.rel_name(r.head().rel())));
@@ -1469,7 +1495,7 @@ pub fn stage(v: &std::sync::Arc<Version>, options: &serde_json::Value, again: bo
 }
 
 /// The prefix of an existence read's relation (`existence_reads`).
-pub const ANY: &str = "rr_any_";
+pub const ANY: &str = crate::code_rule_dsl::typing::file_local::ANY;
 
 /// `v` with each read of a located relation that leaves every placing column open (`class_def(_, c)`: is `c` a class
 /// in any file) read from a relation of the columns it fixes, `rr_any_<relation>_<columns>(c) :- class_def(_, c)`
