@@ -13,8 +13,10 @@
 typedef struct TreeArgs {
     uint32_t n;
     uint32_t tiles;
+    // 1: the cells without their escapes' entries (a measurement of the atomics' cost, §43).
+    uint32_t flags;
 } TreeArgs;
-UKL_REFLECT_STRUCT(TreeArgs, n, tiles)
+UKL_REFLECT_STRUCT(TreeArgs, n, tiles, flags)
 
 #define T3_ITEMS 16u
 #define T3_THREADS 256u
@@ -403,7 +405,7 @@ DEFINE_KERNEL2(tree, t3_cells,
     }
     // The escapes' entries, an atomic add each, as Part 2b's (`ukl_wmid_entry_at`). One add a SIMD group, by its
     // sum of them, measured no faster (9.5 and 9.7 ms on the GB10).
-    for (uint32_t e = 0u; e < x.count; e++) {
+    for (uint32_t e = 0u; e < (args.flags & 1u ? 0u : x.count); e++) {
         uint32_t at = ukl_atomic_add(kept, 1u);
         uint32_t n = x.n[e], q = x.q[e], b = n / T3_Z, j = n % T3_Z;
         ukl_atomic_or(kept + T3_K_HEAD + (b * 4u + q) * 32u + j / 32u, 1u << (j % 32u));

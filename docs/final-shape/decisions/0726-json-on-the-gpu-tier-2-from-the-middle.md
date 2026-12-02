@@ -1585,6 +1585,20 @@ request.
   - fewer than half its lanes active;
   - 11 times the file in local-memory traffic.
 
+### 43. What the structural form's atomics cost (2026-12-02)
+
+`t3_cells` takes each escape's entry by an atomic add on one count and marks its bit in its list's mask by an atomic or,
+as Part 2b does (`ukl_wmid_entry_at`). `TreeArgs::flags` 1 leaves the entries out, everything else the same. The 64M
+tokens have 4,986,423 side entries. Device ms, the median of 9, two runs each:
+
+| | the cells | without the entries | the structural form, all at once |
+|---|---|---|---|
+| GB10 | 9.18, 8.80 | 8.10, 7.85 | 23.0, 22.6 |
+| M5 Max (load 76 to 84) | 3.43, 3.42 | 3.12, 3.14 | 9.29, 9.20 |
+
+The entries, their atomics and their stores, are 1.0 ms of the GB10's 23 (12% of the cells) and 0.3 ms of the M5's 9.2
+(9%).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

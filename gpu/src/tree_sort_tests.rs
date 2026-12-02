@@ -30,6 +30,7 @@ const HEAD: usize = 4;
 struct TreeArgs {
     n: u32,
     tiles: u32,
+    flags: u32,
 }
 unsafe impl Pod for TreeArgs {}
 
@@ -154,7 +155,7 @@ struct Sizes {
 }
 
 fn bits(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
-    launch(q, p.function("t3_bits").unwrap()).value("args", &TreeArgs { n: s.n, tiles: s.words }).buffer("delta", &b.delta).buffer("obits", &b.obits).buffer("sbits", &b.sbits).run(&[s.n.div_ceil(256) as u64], &[256]).unwrap();
+    launch(q, p.function("t3_bits").unwrap()).value("args", &TreeArgs { n: s.n, tiles: s.words, flags: 0 }).buffer("delta", &b.delta).buffer("obits", &b.obits).buffer("sbits", &b.sbits).run(&[s.n.div_ceil(256) as u64], &[256]).unwrap();
 }
 
 fn ranks(q: &ComputeQueue, b: &Bufs, s: &Sizes) {
@@ -164,7 +165,7 @@ fn ranks(q: &ComputeQueue, b: &Bufs, s: &Sizes) {
 
 fn compact(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
     launch(q, p.function("t3_compact").unwrap())
-        .value("args", &TreeArgs { n: s.m, tiles: s.words })
+        .value("args", &TreeArgs { n: s.m, tiles: s.words, flags: 0 })
         .buffer("obits", &b.obits)
         .buffer("sbits", &b.sbits)
         .buffer("orank", &b.orank)
@@ -173,7 +174,7 @@ fn compact(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
         .buffer("keys", &b.keys)
         .run(&[s.words.div_ceil(256) as u64], &[256])
         .unwrap();
-    launch(q, p.function("t3_rows").unwrap()).value("args", &TreeArgs { n: s.m, tiles: 0 }).buffer("sidx", &b.sidx).buffer("keys", &b.keys).buffer("rows", &b.rows).run(&[s.m.div_ceil(256) as u64], &[256]).unwrap();
+    launch(q, p.function("t3_rows").unwrap()).value("args", &TreeArgs { n: s.m, tiles: 0, flags: 0 }).buffer("sidx", &b.sidx).buffer("keys", &b.keys).buffer("rows", &b.rows).run(&[s.m.div_ceil(256) as u64], &[256]).unwrap();
 }
 
 fn sort(q: &ComputeQueue, b: &Bufs, s: &Sizes) -> Sorted {
@@ -181,7 +182,7 @@ fn sort(q: &ComputeQueue, b: &Bufs, s: &Sizes) -> Sorted {
 }
 
 fn scan(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes, sorted: Sorted) {
-    let a = TreeArgs { n: s.m, tiles: s.m.div_ceil(TILE) };
+    let a = TreeArgs { n: s.m, tiles: s.m.div_ceil(TILE), flags: 0 };
     let (sk, sr) = match sorted {
         Sorted::InPlace => (&b.keys, &b.rows),
         Sorted::InTemp => (&b.tk, &b.tv),
@@ -201,9 +202,13 @@ fn scan(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes, sorted: Sorted) {
 }
 
 fn cells(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
+    cells_with(p, q, b, s, 0)
+}
+
+fn cells_with(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes, flags: u32) {
     q.enqueue_copy_between_device_regions(&b.zero, &b.kept, 0, 0, 4);
     launch(q, p.function("t3_cells").unwrap())
-        .value("args", &TreeArgs { n: s.n, tiles: s.blocks })
+        .value("args", &TreeArgs { n: s.n, tiles: s.blocks, flags })
         .buffer("obits", &b.obits)
         .buffer("sbits", &b.sbits)
         .buffer("orank", &b.orank)
@@ -336,11 +341,13 @@ fn tree_by_a_sort_on_level() {
     });
     let tm = time(&mut q, &|q| scan(p, q, &b, &s, sorted));
     let tw = time(&mut q, &|q| cells(p, q, &b, &s));
+    // The cells without their escapes' entries: what the atomics and the entries' stores cost.
+    let tx = time(&mut q, &|q| cells_with(p, q, &b, &s, 1));
     let ta = time(&mut q, &|q| all(p, q, &b, &s));
     // Checked again after the timed runs: every run writes the same cells.
     check(&b, &s, &want);
     println!(
-        "TREE {} ({}) | {n} tokens, {m} structural, {nodes} nodes, {escapes} side entries | device ms: bitsets {tb:.2}, ranks {tr:.2}, compaction and rows {tc:.2}, sort by level {ts:.2}, the scan and records {tm:.2}, the cells {tw:.2}, all at once {ta:.2}",
+        "TREE {} ({}) | {n} tokens, {m} structural, {nodes} nodes, {escapes} side entries | device ms: bitsets {tb:.2}, ranks {tr:.2}, compaction and rows {tc:.2}, sort by level {ts:.2}, the scan and records {tm:.2}, the cells {tw:.2} (without the escapes' entries {tx:.2}), all at once {ta:.2}",
         crate::device::backend(),
         shared.device.name(),
     );
