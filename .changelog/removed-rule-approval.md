@@ -1,1 +1,0 @@
-Rule approval is removed. Rules you or a coding agent add, `/rerail-create`'s suggestions included, worktree rules, and packs from third parties or folders run as set at once; `rules approve` and `rules import --approve` are gone. After the upgrade, rules and packs that waited run as set, and a copy that waited turns its original off.

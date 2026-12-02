@@ -1,1 +1,0 @@
-Every rule pack now writes its rules in `.rerail`, as the Django pack does, and needs this release; findings match the JSON rules apart from each pack's recorded differences. A check that ends within the agent's wait steers at the edit, and a longer one, such as the Python pack's, steers at the turn's end or the next step.

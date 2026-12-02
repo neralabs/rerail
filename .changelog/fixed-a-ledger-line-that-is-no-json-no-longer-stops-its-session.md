@@ -1,1 +1,0 @@
-After the daemon restarts, a session whose ledger (`.rerail/sessions/<session>/events.jsonl`) holds a whole line that is no JSON, as a write cut short or a hand edit leaves, opens again and is checked: Rerail reads the other lines, and `daemon.log` names the ledger and the line's number. Before, every later hook of that session failed and nothing of it was recorded.
