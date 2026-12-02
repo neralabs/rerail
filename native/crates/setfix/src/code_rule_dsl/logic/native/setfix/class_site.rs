@@ -1712,8 +1712,9 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         if witness.is_none() && i > 0 && witness_at(j, i, &bound) {
             witness = Some((kinds.len(), i));
         }
-        // A text step's parts (`text_step`, the device's staging of it), else the step's part.
-        let made = match text_step(j, i, &bound, &mut ts) {
+        // A text step's parts (`text_step`, the device's staging of it), a negated first step's (`neg_first`), else
+        // the step's part.
+        let made = match if i == 0 { neg_first(j) } else { None }.or_else(|| text_step(j, i, &bound, &mut ts)) {
             Some(r) => r.map(|ps| ps.into_iter().map(|(k, n, t)| (k, n, None, t)).collect::<Vec<_>>()),
             None => part_at(j, i, &bound, &ts).map(|(k, n, f)| vec![(k, n, f, None)]),
         };
@@ -2130,6 +2131,24 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
             parts.push((Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found, none: false, read })));
             Some(Ok(parts))
         }
+        // A node's text whole compared with bound slot `out` (the walk's test of its atom, no row where it has none):
+        // read into a slot of the class's own, then compared with the symbol (`TextIs`) or the text (`TextOp`) there.
+        Step::Func { name, args, out, bind: false, texts, kept, .. } if texts.is_some() && let Some(read) = node_text_read(name.as_str()).filter(|&r| r == "rr_node_text_any" || kept.is_none()) => {
+            let [Key::Slot(from)] = args[..] else { return Some(Err("a node's text of a constant")) };
+            if !bound.contains(&from) || ts.texty(from) {
+                return Some(Err("a node's text of an unbound slot or a text"));
+            }
+            let cmp = if ts.texty(*out) {
+                (Kind::TextOp, 1, Some(TextPart::Op { x: TOp::Made(ts.extra), y: ts.op(Key::Slot(*out)), op: 0, keep: true, split: false }))
+            } else {
+                (Kind::TextIs, 1, Some(TextPart::Is { range: ts.extra, y: Key::Slot(*out), keep: true }))
+            };
+            let to = ts.extra;
+            ts.extra += 1;
+            ts.made.push(to);
+            ts.last = None;
+            Some(Ok(vec![(Kind::NodeText, 0, Some(TextPart::Node { from, to, found: false, none: false, read })), cmp]))
+        }
         Step::Func { name, kinds, args, out, bind, .. } if made_fn(name).is_some() => {
             use crate::code_rule_dsl::logic::strings::functions::Kind as Of;
             let (nt, nn) = made_fn(name).expect("a made text's function");
@@ -2274,6 +2293,23 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         }
         _ => None,
     }
+}
+
+/// A negated first step's parts, where step 0 is one (the walk's: the rest runs once a binding where no row of its
+/// relation holds its key): a source of one row a binding (`Kind::Scan` of no step, its slots the binding's: no row
+/// of a relation read), then the atom's anti-join (`Kind::Anti`, `Kind::ViewAnti`), keyed by the binding's slots and
+/// constants. None where step 0 is no negated atom.
+fn neg_first(j: &JoinRule) -> Option<Result<Vec<(Kind, usize, Option<TextPart>)>, &'static str>> {
+    let Step::Atom { src, neg: true, keys, .. } = &j.steps[0] else { return None };
+    if let Err(e) = probed_by(j, src, keys) {
+        return Some(Err(e));
+    }
+    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+    let viewed = match src {
+        Src::In(rel, ix) => super::device_viewed(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS),
+        _ => false,
+    };
+    Some(Ok(vec![(Kind::Scan, 0, None), (if viewed { Kind::ViewAnti } else { Kind::Anti }, 1, None)]))
 }
 
 /// Step `i`'s part, `bound` the slots bound before it: its kind, how many steps it spans, and its fused program;
@@ -3058,6 +3094,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Val::Const(v) => Err(v),
     };
     let mut first: Option<First<'_, '_>> = None;
+    // Whether the first part is a negated first step's source of one row a binding (`neg_first`).
+    let mut unit = false;
     // Whether the first step binds nothing (a test, `part_at`): its first row found stands for the rest.
     let mut first_tests = false;
     let mut ranged_first: Option<RangedFirst<'_, '_>> = None;
@@ -3349,6 +3387,28 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             });
             continue;
         }
+        if kind == Kind::Scan && matches!(step, Step::Atom { neg: true, .. }) {
+            // A negated first step's source (`neg_first`): one row a binding, its slots the binding's values (`BIND + k`)
+            // and its place among them (`OWNER`), no column of the relation read; the anti-join after it probes it.
+            let (data, _, _, _, dead, _, _) = rows_of(j, store, src, false);
+            let mut cols = Vec::new();
+            let mut prog = RowProg { docs: docs.clone(), ..RowProg::default() };
+            for (k, &y) in ys.iter().enumerate() {
+                cols.push(BIND + k);
+                prog.binds.push((Bind::Read(Read { src: Col::Col(k), doc: false }), y));
+            }
+            if let Some(o) = owner_slot {
+                cols.push(OWNER);
+                prog.binds.push((Bind::Read(Read { src: Col::Col(cols.len() - 1), doc: false }), o));
+            }
+            unit = true;
+            let rows = Scanned {
+                data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: 1, ids: Some(vec![0]), ids_source: true, from: Cell::new(0), to: Cell::new(0), dead, some_dead: false,
+                bind: vec![0; ys.len()], owned: Owned::default(), pairs: None,
+            };
+            parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
+            continue;
+        }
         if kind == Kind::Scan {
             if let Some(f) = fused {
                 // A slot a scan's program reads is a binding's (`BIND + k`).
@@ -3485,7 +3545,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let mut vals = vec![0i64; ys.len()];
     let mut ends = Vec::new();
     // Every binding in one run where its first step's rows are a probe's (`First::ids_all`).
-    let batched = owner_slot.is_some() && first.is_some();
+    let batched = owner_slot.is_some() && (first.is_some() || unit);
     {
         let emit = EmitSetup::<SetfixSite> { slots: Vec::new(), out: &heads };
         // A run a binding: the walk's once, for each value `next` gives, or for each a walk took.
@@ -3508,11 +3568,19 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             match &mut parts[0] {
                 Part::Scan(scan) if batched => {
                     // Every binding's rows at once, each place's binding beside it (`Owned`).
-                    let Drive::Bindings(_, all, _) = &drive else { unreachable!("a run of every binding at once") };
-                    let f = first.as_ref().expect("a first step's probe");
+                    let Drive::Bindings(_, all, n) = &drive else { unreachable!("a run of every binding at once") };
                     let mut ids = scan.rel.ids.take().unwrap_or_default();
                     let own = &mut scan.rel.owned;
-                    f.ids_all(ys, all, first_tests, &mut ids, &mut own.owner);
+                    if unit {
+                        // A negated first step's: a row a binding, its place 0 (no row of a relation read).
+                        ids.clear();
+                        ids.resize(*n as usize, 0);
+                        own.owner.clear();
+                        own.owner.extend(0..*n as u32);
+                    } else {
+                        let f = first.as_ref().expect("a first step's probe");
+                        f.ids_all(ys, all, first_tests, &mut ids, &mut own.owner);
+                    }
                     own.all.clear();
                     own.all.extend_from_slice(all);
                     scan.rel.bind_rows(ids, true);
@@ -3556,7 +3624,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }
                 _ => total = 1,
             }
-            let window = if budget == u64::MAX || !matches!(parts[0], Part::Scan(_) | Part::ViewScan(_)) || (matches!(parts[0], Part::ViewScan(_)) && !windowed) { total.max(1) } else { CHUNK as u32 };
+            // A negated first step's rows, its bindings', whole: the walk's budget is of rows a first step reads.
+            let window = if unit || budget == u64::MAX || !matches!(parts[0], Part::Scan(_) | Part::ViewScan(_)) || (matches!(parts[0], Part::ViewScan(_)) && !windowed) { total.max(1) } else { CHUNK as u32 };
             at = 0;
             loop {
                 let end = (at + window).min(total);
