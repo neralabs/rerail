@@ -2693,6 +2693,9 @@ impl Source for MadeRows {
     fn complete_rows(&self) -> bool {
         true
     }
+    fn can_complete_rows(&self) -> bool {
+        true
+    }
     fn expect_lookups(&self, _column: usize, _keys: f64) {
         if let Some(t) = self.done() {
             t.expect_lookups(_column, _keys)

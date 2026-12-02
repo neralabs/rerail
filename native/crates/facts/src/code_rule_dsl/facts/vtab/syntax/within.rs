@@ -1207,6 +1207,9 @@ impl Source for Within {
     /// A kind-set axis or containment read whole (the device's keyed read, decision 0277): the batch's solve
     /// (decision 0143), one pass over the nodes, chosen from here on, so its `n` lookups read the same rows. Spans
     /// have no such solve.
+    fn can_complete_rows(&self) -> bool {
+        self.solvable()
+    }
     fn complete_rows(&self) -> bool {
         if !self.solvable() {
             return false;
