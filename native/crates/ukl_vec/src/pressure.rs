@@ -96,6 +96,12 @@ pub struct FuncPressure {
     pub headers: Vec<usize>,
 }
 
+/// The 32-bit lanes a vector register holds at width `w`: 8 where `cl` uses 256-bit registers (x86-64 with AVX2, 8
+/// lanes or more, decision 0755), else 4.
+pub fn register_lanes(w: u32) -> u32 {
+    if crate::cl::wide_registers(w) { 8 } else { 4 }
+}
+
 /// The registers value `x` of `f` takes at width `w`: vector, integer, float.
 fn cost(f: &Func, x: V, w: u32) -> (u32, u32, u32) {
     let i = f.inst(x);
@@ -104,10 +110,10 @@ fn cost(f: &Func, x: V, w: u32) -> (u32, u32, u32) {
         Shape::None => (0, 0, 0),
         Shape::Uniform => scalar(i.m),
         Shape::Mask if w == 1 => (0, 1, 0),
-        Shape::Mask => (w.div_ceil(4), 0, 0),
+        Shape::Mask => (w.div_ceil(register_lanes(w)), 0, 0),
         Shape::Lanes if w == 1 => scalar(i.m),
         Shape::Lanes => {
-            let per = if i.m.bytes() == 8 && !i.m.is_agg() { 2 } else { 4 };
+            let per = if i.m.bytes() == 8 && !i.m.is_agg() { register_lanes(w) / 2 } else { register_lanes(w) };
             (w.div_ceil(per), 0, 0)
         }
     }
@@ -673,7 +679,7 @@ pub fn block_bound(ps: &[FuncPressure], files: Files) -> (f64, f64) {
                     let w = f64::from(WIDTHS[k]);
                     let over = |at: Pressure| if w == 1.0 { past(at.int, files.int) + past(at.float, files.vec) } else { past(at.vec + at.float, files.vec) + past(at.int, files.int) };
                     let wide = w >= 2.0;
-                    let lanes = if wide { (wk[0] + 2.0 * wk[2]) / w.min(4.0) * wt.lanes + wk[1] * (wt.each + wt.moves) } else { wk[0] * wt.int + (wk[1] + wk[2]) * wt.each };
+                    let lanes = if wide { (wk[0] + 2.0 * wk[2]) / w.min(f64::from(register_lanes(w as u32))) * wt.lanes + wk[1] * (wt.each + wt.moves) } else { wk[0] * wt.int + (wk[1] + wk[2]) * wt.each };
                     let uniform = (wk[3] * wt.other + wk[4] * wt.values + wk[5] * wt.loads + wk[6] * wt.control + wk[7] * wt.lanes_on) / w;
                     let carried = p.headers.iter().position(|&h| h == b).map_or(0.0, |j| p.carried[j].0 * over(p.carried[j].1[k]) * wt.spilled_carried);
                     lanes + uniform + (fr * over(at[k]) * wt.spilled + carried) / w
@@ -742,7 +748,7 @@ pub fn lane_parts(ps: &[FuncPressure], k: usize, files: Files) -> Vec<LaneCost> 
             let w = f64::from(w);
             LaneCost {
                 // At more than one lane a byte access some bytes apart is a window's load and its shuffle: two.
-                lanes: if wide { (p.lanes + 2.0 * p.bytes) / w.min(4.0) } else { 0.0 },
+                lanes: if wide { (p.lanes + 2.0 * p.bytes) / w.min(f64::from(register_lanes(w as u32))) } else { 0.0 },
                 int: if wide { 0.0 } else { p.lanes },
                 each: if wide { p.scalar } else { p.scalar + p.bytes },
                 moves: if wide { p.scalar } else { 0.0 },

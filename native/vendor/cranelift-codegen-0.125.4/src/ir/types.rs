@@ -355,6 +355,20 @@ impl Type {
         Some(Self(self.0 - constants::VECTOR_BASE))
     }
 
+    /// A vector of half the lanes, of the same lane type (rerail's patch: a 256-bit vector's halves).
+    pub fn half_vector(self) -> Option<Self> {
+        if self.is_vector() && !self.is_dynamic_vector() && self.lane_count() > 1 {
+            self.lane_type().by(self.lane_count() / 2)
+        } else {
+            None
+        }
+    }
+
+    /// A vector of twice the lanes, of the same lane type (rerail's patch).
+    pub fn double_vector(self) -> Option<Self> {
+        if self.is_vector() && !self.is_dynamic_vector() { self.by(2) } else { None }
+    }
+
     /// Split the lane width in half and double the number of lanes to maintain the same bit-width.
     ///
     /// If this is a scalar type of `n` bits, it produces a SIMD vector type of `(n/2)x2`.

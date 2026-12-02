@@ -56,3 +56,36 @@ On AArch64, NEON's registers are 128 bits, so this changes nothing there.
   - `a_function_of_256_bit_vectors_runs_as_its_lanes_do` (rerail-ukl-vec, x86-64 with AVX2) runs a function of
     them on the Zen 5. Between its add and the rest, it calls a function that writes all 16 `ymm` registers: its
     values are kept whole across the call.
+- **Pieces 3 to 6: the JIT in 256-bit registers (2026-12-02).**
+  - The CLIF has `vlow`, `vhigh` and `vconcat` (the halves of a vector and their pair; type functions
+    `half_vector` and `double_vector`).
+  - `legalizer/split_wide.rs` runs after the e-graph where `wide_vectors` is set. It makes each 256-bit operation
+    the x64 lowering has no 256-bit rule for into the same operation on its halves. Lane reads and writes pick a
+    half; `vall_true`, 16-bit `vhigh_bits` and the narrowings combine the halves' results. `whole` is the list of
+    the 256-bit rules.
+  - x64's `lower.isle` has 256-bit rules for subtraction, negation, 16- and 32-bit multiplication, `bnot`,
+    `band_not`, `bitselect`, minima and maxima of 8- to 32-bit lanes, every integer compare, shifts, float
+    arithmetic, 32-bit int-to-float conversion, widenings, `vhigh_bits` and `vany_true`. `vany_true` is a rule of
+    `is_vany_true`, so a fused branch on it tests all 256 bits.
+  - `vlow` is `vextracti128 $0` into a register of its own. Returning the 256-bit value's register as the 128-bit
+    value's corrupted `label_parents` at 32 lanes: a gathered index had bit 31 set, and the store faulted.
+  - `cl.rs` takes its register width from `Regs { w, bits }`: 256 bits at 8 lanes or more on x86-64 with AVX2
+    (`RERAIL_UKL_VEC_128` forces 128). `pressure::register_lanes` counts a 256-bit register as 8 lanes.
+  - Tests: `wide_tests.rs` (lanes of each half, compares, selects and widenings, a branch on a high-half lane,
+    every compare condition and their logic). rerail-ukl-vec: 78 of 78 on the Zen 5, 74 of 74 on the M3.
+- **Measured on the Zen 5 (profiling build, 2026-12-02), `label_parents`, ns a node (records / numbers / random):**
+
+  | width | 128-bit registers | 256-bit registers |
+  |---|---|---|
+  | 4 | 25.3 / 28.3 / 28.1 | 25.3 / 28.4 / 28.4 |
+  | 8 | 19.8 / 22.3 / 23.4 | 19.1 / 21.1 / 22.7 |
+  | 16 | 20.8 / 22.9 / 29.5 (chosen) | 18.9 / 19.9 / 23.8 |
+  | 32 | 22.8 / 23.5 / 37.5 | 18.7 / 18.9 / 31.5 (chosen) |
+
+  - The best width gains 5–11%: 18.7 / 18.9 against 19.8 / 22.3 on records and numbers. On random it is 22.7
+    against 23.4, at 8 lanes.
+  - AOT AVX2 at 8 lanes runs at 6.2 / 7.8 / 6.8: the JIT is still 3 times slower.
+  - On random the model chooses 32 lanes. 8 lanes measures faster there (22.7 against 31.5).
+  - `width_times`' many-values kernel: 547, 459, 370 and 393 us at 4, 8, 16 and 32 lanes, against 545, 431, 425
+    and 424 at 128 bits. The model chooses 8; at 128 bits it chooses 4, which is the slowest of the four there.
+    The split-float product is unchanged (12.2 us at 32 lanes, against 11.8).

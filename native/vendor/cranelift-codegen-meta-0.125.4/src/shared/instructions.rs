@@ -509,6 +509,41 @@ fn define_simd_lane_access(
         ])
         .operands_out(vec![Operand::new("a", &TxN.lane_of())]),
     );
+
+    // rerail's patch (decision 0755): a vector's halves, and a vector of two, so a 256-bit vector's operation
+    // without a 256-bit lowering runs on its 128-bit halves.
+    let VxN = &TypeVar::new(
+        "VxN",
+        "A SIMD vector type of 2 lanes or more",
+        TypeSetBuilder::new()
+            .ints(Interval::All)
+            .floats(Interval::All)
+            .simd_lanes(2..64)
+            .includes_scalars(false)
+            .build(),
+    );
+    let HxN = &TypeVar::new(
+        "HxN",
+        "A SIMD vector type of 32 lanes or fewer",
+        TypeSetBuilder::new()
+            .ints(Interval::All)
+            .floats(Interval::All)
+            .simd_lanes(2..32)
+            .includes_scalars(false)
+            .build(),
+    );
+    for (name, doc) in [("vlow", "The low half of `x`'s lanes."), ("vhigh", "The high half of `x`'s lanes.")] {
+        ig.push(
+            Inst::new(name, doc, &formats.unary)
+                .operands_in(vec![Operand::new("x", VxN)])
+                .operands_out(vec![Operand::new("a", &VxN.half_vector())]),
+        );
+    }
+    ig.push(
+        Inst::new("vconcat", "A vector of `x`'s lanes, then `y`'s.", &formats.binary)
+            .operands_in(vec![Operand::new("x", HxN), Operand::new("y", HxN)])
+            .operands_out(vec![Operand::new("a", &HxN.double_vector())]),
+    );
 }
 
 #[inline(never)]

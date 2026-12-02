@@ -102,3 +102,215 @@ fn a_function_of_256_bit_vectors_runs_as_its_lanes_do() {
     let want: [u32; 8] = std::array::from_fn(|i| ((a[i].wrapping_add(bb[i]) & 0x0f0f_0f0f) ^ (i as u32 * 0x1111)).wrapping_add(7));
     assert_eq!(out, want);
 }
+
+/// Function `f(a, b, out)` built by `body` (its block's three pointer parameters), compiled with 256-bit vector
+/// registers and run: `out`, 4 vectors of 8 lanes.
+fn run(a: &[u32; 8], bb: &[u32; 8], body: &dyn Fn(&mut FunctionBuilder, [cranelift_codegen::ir::Value; 3])) -> [u32; 32] {
+    let mut m = module();
+    let ptr = m.target_config().pointer_type();
+    let mut sig = Signature::new(m.isa().default_call_conv());
+    for _ in 0..3 {
+        sig.params.push(AbiParam::new(ptr));
+    }
+    let id = m.declare_function("f", Linkage::Local, &sig).unwrap();
+    let mut ctx = m.make_context();
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, 0);
+    let mut fc = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let p = [b.block_params(e)[0], b.block_params(e)[1], b.block_params(e)[2]];
+        body(&mut b, p);
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    m.define_function(id, &mut ctx).unwrap_or_else(|e| panic!("{e:?}"));
+    m.finalize_definitions().unwrap();
+    let f = m.get_finalized_function(id);
+    // SAFETY: the function's signature: three pointers, to 32, 32 and 128 bytes.
+    let f = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u32, *const u32, *mut u32)>(f) };
+    let mut out = [0u32; 32];
+    f(a.as_ptr(), bb.as_ptr(), out.as_mut_ptr());
+    out
+}
+
+fn inputs() -> ([u32; 8], [u32; 8]) {
+    (std::array::from_fn(|i| 0x8000_0000u32.wrapping_add(i as u32 * 0x1357_9bdf)), std::array::from_fn(|i| 0x9000_0000u32 ^ (i as u32 * 0x0f0f_0f0f)))
+}
+
+/// Lanes of each half read and written one at a time: `extractlane`, `insertlane`, at 2 and 6.
+#[test]
+fn single_lanes_of_either_half_are_read_and_written() {
+    if !avx2() {
+        return;
+    }
+    let (a, bb) = inputs();
+    let out = run(&a, &bb, &|b, [pa, _, po]| {
+        let fl = MemFlags::trusted();
+        let v = b.ins().load(I32X8, fl, pa, 0);
+        let x6 = b.ins().extractlane(v, 6);
+        let x2 = b.ins().extractlane(v, 2);
+        let v = b.ins().insertlane(v, x2, 6);
+        let v = b.ins().insertlane(v, x6, 2);
+        b.ins().store(fl, v, po, 0);
+    });
+    let mut want = a;
+    want.swap(2, 6);
+    assert_eq!(out[..8], want);
+}
+
+/// Unsigned comparisons and a select by their mask; each lane's high bit (`vhigh_bits`); a widening of the high
+/// half (`swiden_high`, `uwiden_high`).
+#[test]
+fn compares_selects_and_widenings_are_each_lanes() {
+    if !avx2() {
+        return;
+    }
+    let (a, bb) = inputs();
+    let out = run(&a, &bb, &|b, [pa, pb, po]| {
+        let fl = MemFlags::trusted();
+        let x = b.ins().load(I32X8, fl, pa, 0);
+        let y = b.ins().load(I32X8, fl, pb, 0);
+        let gt = b.ins().icmp(cranelift_codegen::ir::condcodes::IntCC::UnsignedGreaterThan, x, y);
+        let s = b.ins().bitselect(gt, x, y);
+        b.ins().store(fl, s, po, 0);
+        let bits = b.ins().vhigh_bits(I32, gt);
+        let bv = b.ins().splat(I32X8, bits);
+        b.ins().store(fl, bv, po, 32);
+        let hi = b.ins().swiden_high(x);
+        b.ins().store(fl, hi, po, 64);
+        let hu = b.ins().uwiden_high(y);
+        b.ins().store(fl, hu, po, 96);
+    });
+    let gt: [bool; 8] = std::array::from_fn(|i| a[i] > bb[i]);
+    let sel: [u32; 8] = std::array::from_fn(|i| if gt[i] { a[i] } else { bb[i] });
+    assert_eq!(out[..8], sel, "select by the unsigned compare");
+    let bits = (0..8).filter(|&i| gt[i]).fold(0u32, |k, i| k | 1 << i);
+    assert_eq!(out[8..16], [bits; 8], "the compare's high bits");
+    let hi: Vec<u32> = (4..8).flat_map(|i| { let v = i64::from(a[i] as i32) as u64; [v as u32, (v >> 32) as u32] }).collect();
+    assert_eq!(out[16..24], hi[..], "the high half widened, signed");
+    let hu: Vec<u32> = (4..8).flat_map(|i| [bb[i], 0]).collect();
+    assert_eq!(out[24..32], hu[..], "the high half widened, unsigned");
+}
+
+/// A branch on whether any lane is on (`vany_true`, extended, fused into the branch), the lane on in the high half
+/// alone: taken.
+#[test]
+fn a_branch_on_a_lane_of_the_high_half_is_taken() {
+    if !avx2() {
+        return;
+    }
+    let (a, bb) = inputs();
+    let out = run(&a, &bb, &|b, [pa, _, po]| {
+        let fl = MemFlags::trusted();
+        let x = b.ins().load(I32X8, fl, pa, 0);
+        let six = b.ins().extractlane(x, 6);
+        let s = b.ins().splat(I32X8, six);
+        let on = b.ins().icmp(cranelift_codegen::ir::condcodes::IntCC::Equal, x, s);
+        let any = b.ins().vany_true(on);
+        let any = b.ins().uextend(I64, any);
+        let (yes, no, end) = (b.create_block(), b.create_block(), b.create_block());
+        b.append_block_param(end, I32);
+        b.ins().brif(any, yes, &[], no, &[]);
+        b.switch_to_block(yes);
+        let one = b.ins().iconst(I32, 1);
+        b.ins().jump(end, &[one.into()]);
+        b.switch_to_block(no);
+        let zero = b.ins().iconst(I32, 0);
+        b.ins().jump(end, &[zero.into()]);
+        b.switch_to_block(end);
+        let r = b.block_params(end)[0];
+        b.ins().store(fl, r, po, 0);
+    });
+    assert_eq!(out[0], 1, "the branch on lane 6's test");
+}
+
+/// Each comparison of 32-bit lanes, and of 64-bit ones, under each condition; the logic of two comparisons' masks;
+/// minima and maxima: each lane as the lane alone gives, over values with and without the high bit.
+#[test]
+fn comparisons_and_their_logic_are_each_lanes() {
+    use cranelift_codegen::ir::condcodes::IntCC;
+    use cranelift_codegen::ir::types::I64X4;
+    if !avx2() {
+        return;
+    }
+    let conds = [
+        IntCC::Equal,
+        IntCC::NotEqual,
+        IntCC::SignedLessThan,
+        IntCC::SignedGreaterThanOrEqual,
+        IntCC::SignedGreaterThan,
+        IntCC::SignedLessThanOrEqual,
+        IntCC::UnsignedLessThan,
+        IntCC::UnsignedGreaterThanOrEqual,
+        IntCC::UnsignedGreaterThan,
+        IntCC::UnsignedLessThanOrEqual,
+    ];
+    let vals = [0u32, 1, 2, 0x7fff_ffff, 0x8000_0000, 0x8000_0ffe, 0xffff_fffe, 0xffff_ffff];
+    let a: [u32; 8] = vals;
+    let bb: [u32; 8] = [1, 1, 0x8000_0000, 0x7fff_ffff, 0x7fff_ffff, 0x8000_0ffe, 0xffff_ffff, 0];
+    let f32 = |c: IntCC, x: u32, y: u32| -> bool {
+        let (sx, sy) = (x as i32, y as i32);
+        match c {
+            IntCC::Equal => x == y,
+            IntCC::NotEqual => x != y,
+            IntCC::SignedLessThan => sx < sy,
+            IntCC::SignedGreaterThanOrEqual => sx >= sy,
+            IntCC::SignedGreaterThan => sx > sy,
+            IntCC::SignedLessThanOrEqual => sx <= sy,
+            IntCC::UnsignedLessThan => x < y,
+            IntCC::UnsignedGreaterThanOrEqual => x >= y,
+            IntCC::UnsignedGreaterThan => x > y,
+            _ => x <= y,
+        }
+    };
+    for &c in &conds {
+        for &c2 in &[IntCC::UnsignedLessThan, IntCC::Equal] {
+            let out = run(&a, &bb, &|b, [pa, pb, po]| {
+                let fl = MemFlags::trusted();
+                let x = b.ins().load(I32X8, fl, pa, 0);
+                let y = b.ins().load(I32X8, fl, pb, 0);
+                let k = b.ins().icmp(c, x, y);
+                b.ins().store(fl, k, po, 0);
+                let k2 = b.ins().icmp(c2, y, x);
+                let and = b.ins().band(k, k2);
+                b.ins().store(fl, and, po, 32);
+                let or = b.ins().bor(k, k2);
+                b.ins().store(fl, or, po, 64);
+                let x64 = b.ins().load(I64X4, fl, pa, 0);
+                let y64 = b.ins().load(I64X4, fl, pb, 0);
+                let k64 = b.ins().icmp(c, x64, y64);
+                b.ins().store(fl, k64, po, 96);
+            });
+            let m = |t: bool| if t { u32::MAX } else { 0 };
+            let want: [u32; 8] = std::array::from_fn(|i| m(f32(c, a[i], bb[i])));
+            assert_eq!(out[..8], want, "{c:?} of 32-bit lanes");
+            let want2: [u32; 8] = std::array::from_fn(|i| m(f32(c, a[i], bb[i]) && f32(c2, bb[i], a[i])));
+            assert_eq!(out[8..16], want2, "{c:?} and {c2:?}");
+            let want3: [u32; 8] = std::array::from_fn(|i| m(f32(c, a[i], bb[i]) || f32(c2, bb[i], a[i])));
+            assert_eq!(out[16..24], want3, "{c:?} or {c2:?}");
+            let q = |v: &[u32; 8], i: usize| u64::from(v[2 * i]) | u64::from(v[2 * i + 1]) << 32;
+            let f64c = |x: u64, y: u64| -> bool {
+                let (sx, sy) = (x as i64, y as i64);
+                match c {
+                    IntCC::Equal => x == y,
+                    IntCC::NotEqual => x != y,
+                    IntCC::SignedLessThan => sx < sy,
+                    IntCC::SignedGreaterThanOrEqual => sx >= sy,
+                    IntCC::SignedGreaterThan => sx > sy,
+                    IntCC::SignedLessThanOrEqual => sx <= sy,
+                    IntCC::UnsignedLessThan => x < y,
+                    IntCC::UnsignedGreaterThanOrEqual => x >= y,
+                    IntCC::UnsignedGreaterThan => x > y,
+                    _ => x <= y,
+                }
+            };
+            let want4: Vec<u32> = (0..4).flat_map(|i| { let t = m(f64c(q(&a, i), q(&bb, i))); [t, t] }).collect();
+            assert_eq!(out[24..32], want4[..], "{c:?} of 64-bit lanes");
+        }
+    }
+}

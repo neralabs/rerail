@@ -567,15 +567,23 @@ fn the_width_is_the_one_whose_registers_hold_the_values_live() {
     let (p2, k2) = kernel_of(&many_values_body());
     let many = super::pressure::of(&ssa_of(&p2, &k2));
     let w_many = super::pressure::width(&many, files);
-    // At width 8 each of the 20 lanes values is two vector registers: at least 40 live at the last.
+    // At width 8 each of the 20 lanes values is two 128-bit vector registers, or one 256-bit one (x86-64 with AVX2,
+    // `pressure::register_lanes`): at least 40, or 20, live at the last.
     let at8 = many.iter().map(|f| f.at[3].vec).max().unwrap();
-    assert!(at8 >= 40, "the 20 values at width 8: {at8} vector registers");
+    let least = 20 * 8 / super::pressure::register_lanes(8);
+    assert!(at8 >= least, "the 20 values at width 8: {at8} vector registers, under {least}");
     let ats = |ps: &[super::pressure::FuncPressure]| ps.iter().map(|f| (f.lanes, f.scalar, f.other, f.at[0], f.at[2], f.at[5])).collect::<Vec<_>>();
     assert!(w_few >= 8, "a kernel of few values runs wide: {w_few} ({:?})", ats(&few));
     // The widths their launches are fastest at (`width_times`, the profiling build, on the M3, 2026-12-02): the 20
     // accumulators at 4 lanes, where they fit the registers (238, 317, 302 and 282 us a launch at 4, 8, 16 and 32);
     // the split-float product at 32 (33.0, 18.6, 13.3 and 9.9 us).
-    assert_eq!(w_many, 4, "one of many values runs at 4 lanes ({:?})", ats(&many));
+    // In 256-bit registers (x86-64 with AVX2, the Zen 5, 2026-12-02): 547, 459, 370 and 393 us at 4, 8, 16 and 32
+    // lanes; 4 the slowest.
+    if super::pressure::register_lanes(8) == 4 {
+        assert_eq!(w_many, 4, "one of many values runs at 4 lanes ({:?})", ats(&many));
+    } else {
+        assert!(w_many >= 8, "one of many values runs at 8 lanes or more in 256-bit registers: {w_many} ({:?})", ats(&many));
+    }
     let (p3, k3) = split_floats();
     let split = super::pressure::of(&ssa_of(&p3, &k3));
     let w_split = super::pressure::width(&split, files);
