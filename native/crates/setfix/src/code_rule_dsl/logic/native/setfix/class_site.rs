@@ -2592,20 +2592,16 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             };
             match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None) {
                 Ok(parts) => {
-                    let mut runs = true;
                     let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
                         let led = super::led_by(&a, &store.rels[head].idx[0].cols);
                         if led != Some(None) && crate::code_rule_dsl::prof::on() {
                             crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), (hi - lo) as usize);
                         }
-                        runs &= led.is_some();
-                        (place(at), a.cols, led.flatten())
+                        // Leading with none of the head's first order: the writer writes that run sorted.
+                        (place(at), a.cols, led.unwrap_or(Some(0)))
                     }).collect();
-                    if !runs {
-                        super::why_unplanned("its plan's order leads with none of the head's first order");
-                    }
                     let (_, cols, led) = parts[0].clone();
-                    Some(HeadOrder { runs, led, cols, last: None, parts })
+                    Some(HeadOrder { runs: true, led, cols, last: None, parts })
                 }
                 Err(why) => {
                     super::why_unplanned(why);
@@ -2620,7 +2616,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: class {:?} :: {} | {}", ranges.first().map(|r| r.2.clone()), super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0)), (hi - lo) as usize);
                         }
                     }
-                    None
+                    // Its plan derives no order of the head: the writer writes the run sorted.
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))] })
                 }
             }
         }
@@ -2633,17 +2630,17 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     if led != Some(None) && crate::code_rule_dsl::prof::on() {
                         crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), 1);
                     }
-                    if led.is_none() {
-                        super::why_unplanned("its plan's order leads with none of the head's first order");
-                    }
-                    Some(HeadOrder { runs: led.is_some(), led: led.flatten(), cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led.flatten())] })
+                    // Leading with none of the head's first order: the writer writes each run sorted.
+                    let led = led.unwrap_or(Some(0));
+                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)] })
                 }
                 Err(why) => {
                     super::why_unplanned(why);
                     if crate::code_rule_dsl::prof::on() {
                         crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: class, probed first: {why} :: {} | {}", super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0)), 1);
                     }
-                    None
+                    // Its plan derives no order of the head: the writer writes each run sorted.
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))] })
                 }
             }
         }

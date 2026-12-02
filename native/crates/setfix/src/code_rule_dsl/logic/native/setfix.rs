@@ -12981,8 +12981,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     /// (`Fresh::plan_run`).
     /// `parts`: each recorded run of the scan, its first row, the head's order from it and its leading columns
     /// (`led`); `next`, the next one the scan reaches (`order_part`).
+    /// `sorted`: its plan derives no order of the head from this scan, or one that leads with none of the head's first
+    /// order: the writer writes its run sorted (the design "Planned Row Orders", step 4, item 2), and the scan is not
+    /// read as it lies for it (`as_lies`).
     struct OrderCheck { cols: Vec<usize>, last: Option<Vector<i64>>, batch: Option<usize>, runs: bool, led: Option<usize>, first: usize,
-                        parts: Vec<(u32, Vec<usize>, Option<usize>)>, next: usize }
+                        parts: Vec<(u32, Vec<usize>, Option<usize>)>, next: usize, sorted: bool }
+    /// A run its writer writes sorted, its plan deriving no order of its head from the scan from row `at` (`OrderCheck::sorted`).
+    fn sorted_check(i: usize, at: u32, cols: Vec<usize>) -> OrderCheck {
+        OrderCheck { cols: cols.clone(), last: None, batch: None, runs: true, led: Some(0), first: i, parts: vec![(at, cols, Some(0))], next: 1, sorted: true }
+    }
     /// The walk leaves its plan's order: its planned run, if any, ends.
     fn leave_order(cx: &mut Ctx<'_, '_>) {
         if cx.order_check.take().is_some_and(|c| c.runs) {
@@ -13015,6 +13022,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: walk {:?} :: {} | {}", ranges.first().map(|r| r.2.clone()), spec_line(j, store), plan_detail(j, store, false, i)), (hi - lo) as usize);
                     }
                 }
+                // Its plan derives no order of the head: the writer writes the run sorted.
+                if why == "its plan derives no order of its head" {
+                    return Some(sorted_check(i, lo, Vec::new()));
+                }
                 return None;
             }
         };
@@ -13027,13 +13038,11 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: walk order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &first_order[..], spec_line(j, store)), (hi - lo) as usize);
             }
             runs &= led.is_some();
-            parts.push((at, a.cols, led.flatten()));
-        }
-        if !runs {
-            why_unplanned("its plan's order leads with none of the head's first order");
+            // Leading with none of the head's first order: the writer writes that run sorted.
+            parts.push((at, a.cols, led.unwrap_or(Some(0))));
         }
         let (_, cols, led) = parts[0].clone();
-        Some(OrderCheck { cols, last: None, batch, runs, led, first: i, parts, next: 1 })
+        Some(OrderCheck { cols, last: None, batch, runs: true, led, first: i, parts, next: 1, sorted: !runs })
     }
     /// The step of `j`'s first atom, where no step before it reads rows.
     fn first_atom(j: &JoinRule) -> usize {
@@ -13059,6 +13068,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 if crate::code_rule_dsl::prof::on() {
                     crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: walk, {what}: {why} :: {} | {}", spec_line(j, store), plan_detail(j, store, false, i)), 1);
                 }
+                // Its plan derives no order of the head: the writer writes the run sorted.
+                if why == "its plan derives no order of its head" {
+                    return Some(sorted_check(i, 0, Vec::new()));
+                }
                 return None;
             }
         };
@@ -13066,11 +13079,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         if led != Some(None) && crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: walk order {:?} fixed {:?}, first {:?} :: {}", arrives.cols, arrives.fixed, first_order, spec_line(j, store)), 1);
         }
-        if led.is_none() {
-            why_unplanned("its plan's order leads with none of the head's first order");
-        }
         let batch = regroups.iter().rposition(Option::is_some);
-        Some(OrderCheck { cols: arrives.cols.clone(), last: None, batch, runs: led.is_some(), led: led.flatten(), first: i, parts: vec![(0, arrives.cols, led.flatten())], next: 1 })
+        // Leading with none of the head's first order: the writer writes the run sorted.
+        let (sorted, led) = (led.is_none(), led.unwrap_or(Some(0)));
+        Some(OrderCheck { cols: arrives.cols.clone(), last: None, batch, runs: true, led, first: i, parts: vec![(0, arrives.cols, led)], next: 1, sorted })
     }
     /// Whether row `id` of step `i` starts the next of its scan's recorded runs (`order_part`).
     #[inline]
@@ -13877,7 +13889,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 {
                     early = Some(order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None));
                 }
-                let as_lies = early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs));
+                let as_lies = early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs && !c.sorted));
                 // The columns the scan was put in order on (`scan_order`), if it was; the range a screen chose its rows
                 // from as they lie, if one did.
                 let mut screened: Option<(u32, u32)> = None;
@@ -14571,7 +14583,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // Read as they lie where its plan derives the head's runs from that order (`order_check`, as the walk asks it,
         // AD-015): no scan order made; the rows a cut left then those it left in place.
         let as_lies = cx.collect.is_none() && left.as_ref().is_none_or(|l| l.is_sorted())
-            && order_check(j, store, 0, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None).is_some_and(|c| c.runs);
+            && order_check(j, store, 0, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None).is_some_and(|c| c.runs && !c.sorted);
         let order = if as_lies {
             None
         } else {

@@ -105,6 +105,12 @@ unplanned path, `Arrives::none`, and `members`.
 - **A writer planned again (`Reprobe`) has its write planned as at open** (`plan_write`, pass 1's, for each writer):
   its new rule wrote in no planned run where its plan derived no order. Measured: rows sorted in no planned run
   240,800 (274,464); findings identical, no row out of its plan's order.
+- **A run whose plan derives no order of its head, or one that leads with none of its first order, is written
+  sorted by its writer** (the plan's item 2), each walk's and class's run as its own derivation finds it before any
+  row is written, where pass 1 found an order at open (the run's scan lies in other runs than it foresaw). Not taken
+  as the scan read as it lies (`OrderCheck::sorted`): the scan is still put in its probe's key order where that
+  derives one. Measured: rows sorted in no planned run 164,129 (240,800), the writers' planned sorts 11,877,770;
+  findings identical, no row out of its plan's order.
 
 ## Tests
 
