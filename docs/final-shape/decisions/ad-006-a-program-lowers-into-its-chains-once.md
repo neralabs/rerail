@@ -35,7 +35,9 @@ A chain is its own binding table: each column's entry is a tag (bound, read, the
 step's column holds reads through that column and adds none. No private array holds a step's columns.
 
 The host reads four words of the answer: the chains, the longest chain's steps (the positions the operators launch
-for), the patterns (the indexes the traces need), and the refusal, named.
+for), the patterns (the indexes the traces need), and the refusal, named. (AD-007 grows the block, with the
+language's symbols, the single-file chains' list, the widest chain and each chain's port, and the read to eight
+words.)
 
 The refusals: more than 64 steps; a step or head of more than 16 columns; a cross-file rule stepping on a node
 view; a `not`, a comparison or a head reading a variable nothing bound (or `_`); an operator or term the walk does

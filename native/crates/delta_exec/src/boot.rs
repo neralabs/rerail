@@ -554,7 +554,7 @@ impl Asked {
 /// moves nothing. `last`: `None` is cold (every bistate from ∅, L1's traces emptied first); refused when not where the
 /// last run left the traces. The run's pins, kept where the directory keeps what lasts; l0's answer; L1's work.
 #[allow(clippy::too_many_arguments)]
-pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms, docs: &mut DocSet, bench: &mut Bench, last: Option<&Pins>) -> Result<(Pins, Doc, Work), String> {
+pub fn run<R: crate::l1::Reader>(l1: &crate::l1::FileGrain<R>, inst: &mut Instance, l0: &str, module: &str, globals: Atoms, docs: &mut DocSet, bench: &mut Bench, last: Option<&Pins>) -> Result<(Pins, Doc, Work), String> {
     match last {
         Some(p) if p.tape != docs.tape.head() || p.outs != inst.heads() || p.want != inst.want.head() || p.asks != inst.ask_heads() || p.atoms.count != u64::from(globals.count(&bench.dir)) => {
             return Err(format!("pins of another state: {p:?} (a run starts where the last run left its traces)"));

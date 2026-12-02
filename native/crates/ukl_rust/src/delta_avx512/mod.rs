@@ -37,6 +37,9 @@ mod shared_28;
 mod shared_29;
 mod shared_30;
 mod shared_31;
+mod shared_32;
+mod shared_33;
+mod shared_34;
 mod cache_delta_batch_in;
 mod cache_delta_batch_out;
 mod cache_cache_open_open_items;
@@ -224,6 +227,48 @@ mod chains_chains_place_items;
 mod chains_chains_place;
 mod chains_chains_finish_items;
 mod chains_chains_finish;
+mod wave_delta_batch_in;
+mod wave_delta_batch_out;
+mod wave_wave_seed_open_items;
+mod wave_wave_seed_open;
+mod wave_wave_seed_seed_items;
+mod wave_wave_seed_seed;
+mod wave_wave_source_count_items;
+mod wave_wave_source_count;
+mod wave_wave_source_scan_items;
+mod wave_wave_source_scan;
+mod wave_wave_source_write_items;
+mod wave_wave_source_write;
+mod wave_wave_join_count_items;
+mod wave_wave_join_count;
+mod wave_wave_join_scan_items;
+mod wave_wave_join_scan;
+mod wave_wave_join_write_items;
+mod wave_wave_join_write;
+mod wave_wave_semi_count_items;
+mod wave_wave_semi_count;
+mod wave_wave_semi_scan_items;
+mod wave_wave_semi_scan;
+mod wave_wave_semi_write_items;
+mod wave_wave_semi_write;
+mod wave_wave_filter_count_items;
+mod wave_wave_filter_count;
+mod wave_wave_filter_scan_items;
+mod wave_wave_filter_scan;
+mod wave_wave_filter_write_items;
+mod wave_wave_filter_write;
+mod wave_wave_head_count_items;
+mod wave_wave_head_count;
+mod wave_wave_head_size_items;
+mod wave_wave_head_size;
+mod wave_wave_head_claim_items;
+mod wave_wave_head_claim;
+mod wave_wave_head_scan_items;
+mod wave_wave_head_scan;
+mod wave_wave_head_write_items;
+mod wave_wave_head_write;
+mod wave_wave_head_header_items;
+mod wave_wave_head_header;
 mod refs_delta_batch_in;
 mod refs_delta_batch_out;
 mod refs_refs_header_items;
@@ -238,7 +283,7 @@ mod cube_square_map_items;
 mod cube_square_map;
 
 /// Each program's digest (`crate::digest` of its text, no defines).
-pub const PROGRAMS: [u64; 11] = [
+pub const PROGRAMS: [u64; 12] = [
     0x3d2779048bf6b577, // cache
     0xe110486ac82db9d1, // drop
     0xba621adb70c9cf4b, // semi
@@ -246,7 +291,8 @@ pub const PROGRAMS: [u64; 11] = [
     0x977a1e5394c5fd88, // intern
     0x9f0b2f3c6f41ddec, // trace
     0x9f52891ef642906c, // house
-    0xf093e2b41d788584, // chains
+    0x7e030f43accb9aa2, // chains
+    0x45e3e7ec9e2b0f9e, // wave
     0xd934636f8bbbe1b1, // refs
     0x789ccb777571dcb3, // square
     0xa815dec1e4e9206f, // cube
@@ -444,7 +490,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("house_header_items", house_house_header_items::house_header_items_w16 as Kernel),
             ("house_header", house_house_header::house_header_w16 as Kernel),
         ],
-        0xf093e2b41d788584 => vec![
+        0x7e030f43accb9aa2 => vec![
             ("delta_batch_in", chains_delta_batch_in::delta_batch_in_w16 as Kernel),
             ("delta_batch_out", chains_delta_batch_out::delta_batch_out_w16 as Kernel),
             ("chains_names_items", chains_chains_names_items::chains_names_items_w16 as Kernel),
@@ -457,6 +503,50 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("chains_place", chains_chains_place::chains_place_w16 as Kernel),
             ("chains_finish_items", chains_chains_finish_items::chains_finish_items_w16 as Kernel),
             ("chains_finish", chains_chains_finish::chains_finish_w16 as Kernel),
+        ],
+        0x45e3e7ec9e2b0f9e => vec![
+            ("delta_batch_in", wave_delta_batch_in::delta_batch_in_w16 as Kernel),
+            ("delta_batch_out", wave_delta_batch_out::delta_batch_out_w16 as Kernel),
+            ("wave_seed_open_items", wave_wave_seed_open_items::wave_seed_open_items_w16 as Kernel),
+            ("wave_seed_open", wave_wave_seed_open::wave_seed_open_w16 as Kernel),
+            ("wave_seed_seed_items", wave_wave_seed_seed_items::wave_seed_seed_items_w16 as Kernel),
+            ("wave_seed_seed", wave_wave_seed_seed::wave_seed_seed_w16 as Kernel),
+            ("wave_source_count_items", wave_wave_source_count_items::wave_source_count_items_w16 as Kernel),
+            ("wave_source_count", wave_wave_source_count::wave_source_count_w16 as Kernel),
+            ("wave_source_scan_items", wave_wave_source_scan_items::wave_source_scan_items_w16 as Kernel),
+            ("wave_source_scan", wave_wave_source_scan::wave_source_scan_w16 as Kernel),
+            ("wave_source_write_items", wave_wave_source_write_items::wave_source_write_items_w16 as Kernel),
+            ("wave_source_write", wave_wave_source_write::wave_source_write_w16 as Kernel),
+            ("wave_join_count_items", wave_wave_join_count_items::wave_join_count_items_w16 as Kernel),
+            ("wave_join_count", wave_wave_join_count::wave_join_count_w16 as Kernel),
+            ("wave_join_scan_items", wave_wave_join_scan_items::wave_join_scan_items_w16 as Kernel),
+            ("wave_join_scan", wave_wave_join_scan::wave_join_scan_w16 as Kernel),
+            ("wave_join_write_items", wave_wave_join_write_items::wave_join_write_items_w16 as Kernel),
+            ("wave_join_write", wave_wave_join_write::wave_join_write_w16 as Kernel),
+            ("wave_semi_count_items", wave_wave_semi_count_items::wave_semi_count_items_w16 as Kernel),
+            ("wave_semi_count", wave_wave_semi_count::wave_semi_count_w16 as Kernel),
+            ("wave_semi_scan_items", wave_wave_semi_scan_items::wave_semi_scan_items_w16 as Kernel),
+            ("wave_semi_scan", wave_wave_semi_scan::wave_semi_scan_w16 as Kernel),
+            ("wave_semi_write_items", wave_wave_semi_write_items::wave_semi_write_items_w16 as Kernel),
+            ("wave_semi_write", wave_wave_semi_write::wave_semi_write_w16 as Kernel),
+            ("wave_filter_count_items", wave_wave_filter_count_items::wave_filter_count_items_w16 as Kernel),
+            ("wave_filter_count", wave_wave_filter_count::wave_filter_count_w16 as Kernel),
+            ("wave_filter_scan_items", wave_wave_filter_scan_items::wave_filter_scan_items_w16 as Kernel),
+            ("wave_filter_scan", wave_wave_filter_scan::wave_filter_scan_w16 as Kernel),
+            ("wave_filter_write_items", wave_wave_filter_write_items::wave_filter_write_items_w16 as Kernel),
+            ("wave_filter_write", wave_wave_filter_write::wave_filter_write_w16 as Kernel),
+            ("wave_head_count_items", wave_wave_head_count_items::wave_head_count_items_w16 as Kernel),
+            ("wave_head_count", wave_wave_head_count::wave_head_count_w16 as Kernel),
+            ("wave_head_size_items", wave_wave_head_size_items::wave_head_size_items_w16 as Kernel),
+            ("wave_head_size", wave_wave_head_size::wave_head_size_w16 as Kernel),
+            ("wave_head_claim_items", wave_wave_head_claim_items::wave_head_claim_items_w16 as Kernel),
+            ("wave_head_claim", wave_wave_head_claim::wave_head_claim_w16 as Kernel),
+            ("wave_head_scan_items", wave_wave_head_scan_items::wave_head_scan_items_w16 as Kernel),
+            ("wave_head_scan", wave_wave_head_scan::wave_head_scan_w16 as Kernel),
+            ("wave_head_write_items", wave_wave_head_write_items::wave_head_write_items_w16 as Kernel),
+            ("wave_head_write", wave_wave_head_write::wave_head_write_w16 as Kernel),
+            ("wave_head_header_items", wave_wave_head_header_items::wave_head_header_items_w16 as Kernel),
+            ("wave_head_header", wave_wave_head_header::wave_head_header_w16 as Kernel),
         ],
         0xd934636f8bbbe1b1 => vec![
             ("delta_batch_in", refs_delta_batch_in::delta_batch_in_w16 as Kernel),

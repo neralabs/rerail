@@ -49,6 +49,7 @@ pub mod semi;
 pub mod sort;
 pub mod tape;
 pub mod trace;
+pub mod wave;
 
 /// One slot's block as a twin sees it: pinned by the executor, to read or to write (`BlockPin`). A twin reads a
 /// block's structures through `Ctx::block` and its bytes through `pin.bytes()`, and writes only a `Write` slot's.

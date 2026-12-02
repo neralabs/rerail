@@ -134,7 +134,7 @@ fn l0s_chains_are_the_hand_written_ones() {
     assert_eq!(rendered(&fx, ch), want);
     let l = fx.dir.read("t", &[ch]).unwrap();
     let b = l.block(0);
-    assert_eq!(answer(b), Answer { chains: 16, longest: 7, patterns: 1, refused: 0, first: None });
+    assert_eq!(answer(b), Answer { chains: 16, longest: 7, patterns: 1, refused: 0, first: None, single: 13, unported: 0 });
     let boot = fx.s("boot") as u32;
     assert_eq!(patterns(b).collect::<Vec<_>>(), vec![(boot, 2, 0b01)], "boot by its path, from doc's term");
 }

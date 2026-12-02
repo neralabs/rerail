@@ -33,6 +33,7 @@ use rerail_delta_twins::k0::{self as k0_twin, DocsOfP, NamedP};
 use rerail_delta_twins::semi::{ReplaceP, SemiP};
 use rerail_delta_twins::intern as intern_twin;
 use rerail_delta_twins::chains as ch_twin;
+use rerail_delta_twins::wave as wave_twin;
 use rerail_blocks::atoms::AtomsRoot;
 use rerail_rr_syntax::tape::Kind;
 
@@ -61,6 +62,7 @@ const MODULES: &[(&str, &str)] = &[
     ("trace", include_str!("../ukl/trace.uglykl")),
     ("house", include_str!("../ukl/house.uglykl")),
     ("chains", include_str!("../ukl/chains.uglykl")),
+    ("wave", include_str!("../ukl/wave.uglykl")),
     // `refs`: no kernel but its header phase, generated (`header_kernels`) over `<ukl/delta/op.h>`.
     ("refs", "#include <ukl/delta/op.h>\n"),
 ];
@@ -85,6 +87,12 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
     Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case], shape: None },
+    Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five], shape: None },
+    Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five], shape: None },
+    Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five], shape: None },
+    Ukl { sig: &crate::wave::SEMI, module: "wave", cases: &[wave_semi_l0, wave_semi_five], shape: None },
+    Ukl { sig: &crate::wave::FILTER, module: "wave", cases: &[wave_filter_l0, wave_filter_five], shape: None },
+    Ukl { sig: &crate::wave::HEAD, module: "wave", cases: &[wave_head_l0, wave_head_five], shape: None },
 ];
 
 /// Module `module`'s source (`text`, its kernels): its operations' params' declarations, then its kernels.
@@ -780,13 +788,21 @@ fn k0_refused_large_case(dir: &mut Directory) -> Case {
     k0_launch(dir, &["e(1, 2).\n", &a, "m(c) :- c = count : { e(_, _) }.\n"])
 }
 
-/// `chains`' launch over the K-form of the documents `docs` (each `(path, source)` a module, numbered from 1): each
-/// interned into one atoms block and read by L1, its rows pushed as the eight relations' traces.
-fn chains_launch(dir: &mut Directory, docs: &[(&str, &str)]) -> Case {
+/// The K-form of the documents `docs` (each `(path, source)` a module, numbered from 1): each interned into one atoms
+/// block and read by L1, its rows pushed as the eight relations' traces; with each document as `k0_pass` reads it.
+struct Kform {
+    heads: [Option<crate::dir::BlockId>; 8],
+    atoms: crate::dir::BlockId,
+    lang: crate::dir::BlockId,
+    docs: Vec<crate::k0::K0Doc>,
+}
+
+fn kform_of(dir: &mut Directory, docs: &[(&str, &str)]) -> Kform {
     let cpu = Runner::new().expect("the CPU's runner");
     let mut blobs = crate::files::BlobRows::new();
     let atoms = crate::sym::Atoms::new(dir);
     let mut rows: [Vec<Vec<i64>>; 8] = Default::default();
+    let mut read = Vec::new();
     for (k, &(path, src)) in docs.iter().enumerate() {
         let ids = crate::files::doc_of(&cpu, dir, &mut blobs, src).expect("a document");
         let (s, t) = (blobs.place_now(dir, &ids.source).unwrap().expect("housed"), blobs.place_now(dir, &ids.tape).unwrap().expect("housed"));
@@ -794,6 +810,8 @@ fn chains_launch(dir: &mut Directory, docs: &[(&str, &str)]) -> Case {
         let syms = crate::intern::intern(&cpu, dir, &mut blobs, atoms, s, t, path, module).expect("interned");
         blobs.commit(&cpu, dir).expect("the symbols' blob committed");
         let d = k as i64 + 1;
+        let y = blobs.place_now(dir, &syms).unwrap().expect("housed");
+        read.push(crate::k0::K0Doc { module: d, src: s, tape: t, syms: y.block });
         let mut tape = Trace::new(&crate::l1::tape_shape()).expect("the tape's trace").with_roll_up(RollUp::Never);
         let head = push_layer(&cpu, dir, &mut tape, &[(crate::l1::tape_row(d, d, 0, &ids, &syms), 1)]).expect("the tape's row");
         let g = crate::contract::Global { block: atoms.0, count: u64::from(atoms.count(dir)) };
@@ -809,8 +827,14 @@ fn chains_launch(dir: &mut Directory, docs: &[(&str, &str)]) -> Case {
         heads[k] = Some(push_layer(&cpu, dir, &mut t, &pairs).expect("a K-form layer"));
     }
     let lang = crate::intern::language(&cpu, dir).expect("the language's table");
+    Kform { heads, atoms: atoms.0, lang, docs: read }
+}
+
+/// `chains`' launch over the K-form of the documents `docs`.
+fn chains_launch(dir: &mut Directory, docs: &[(&str, &str)]) -> Case {
+    let k = kform_of(dir, docs);
     let ch = dir.make_capped(kind::CONTROL, crate::chains::first_room(), 0, crate::chains::CHAINS_RESERVE);
-    let (slots, p, _) = crate::chains::launch_of(dir, &heads, atoms.0, lang, ch);
+    let (slots, p, _) = crate::chains::launch_of(dir, &k.heads, k.atoms, k.lang, ch);
     Case { slots, params: p.to_vec() }
 }
 
@@ -836,6 +860,67 @@ fn chains_real_case(dir: &mut Directory) -> Case {
         datalog(include_str!("../../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog/data-layer-forwardref.rerail")),
     );
     chains_launch(dir, &[("data-layer-classvar-check.rerail", &a), ("data-layer-forwardref.rerail", &b)])
+}
+
+/// Three rules over the views beside l0's, for the operators l0's rules leave idle: a filter, a negation, two semis.
+const PROBE: &str = "k_var(d, n, t) :- kind(d, n, \"variable\"), text(d, n, t), t != 0.\n\
+k_wild(d, n) :- kind(d, n, \"wildcard\"), !kind(d, n, \"string\").\n\
+k_num(d, p, i) :- child(d, p, i, n), kind(d, n, \"variable\"), kind(d, p, \"atom\").\n";
+
+/// A launch of the single-file wave's operation `sig` where it has work: P2 (the chains l0's K-form lowers into) and
+/// `PROBE`'s rules run over the documents `docs`, its launches before it run on the CPU; the first of `sig`'s launches
+/// whose input frame holds a tuple of its (the seed's: the first launch).
+fn wave_launch(dir: &mut Directory, sig: &'static Signature, docs: &[(&str, &str)]) -> Case {
+    use rerail_delta_twins::wave as wt;
+    let cpu = Runner::new().expect("the CPU's runner");
+    let p2 = kform_of(dir, &[("bootstrap-l0.rerail", crate::L0), ("probe.rerail", PROBE)]);
+    let ch = crate::chains::chains(&cpu, dir, &p2.heads, p2.atoms).expect("P2's chains");
+    let read = kform_of(dir, docs);
+    let d = crate::k0::DocsIn::of(&cpu, dir, &read.docs).expect("the docs block");
+    let (frames, set) = crate::wave::scratch(dir);
+    let runs = core::array::from_fn(|k| Trace::new(&crate::kform::shape(k)).expect("a K-form trace").open(dir, 4096));
+    let on = crate::wave::Blocks { chains: ch.block, docs: d.first, lang: read.lang, frames, set, runs };
+    let kernel = |s: &Signature| [(&crate::wave::SOURCE, wt::K_SOURCE), (&crate::wave::JOIN, wt::K_JOIN), (&crate::wave::SEMI, wt::K_SEMI), (&crate::wave::FILTER, wt::K_FILTER), (&crate::wave::HEAD, wt::K_HEAD)].into_iter().find(|(x, _)| core::ptr::eq(*x, s)).map(|(_, k)| k);
+    for l in crate::wave::launches(&on, ch.answer.longest) {
+        let ours = core::ptr::eq(l.sig, sig);
+        if ours {
+            let Some(k) = kernel(sig) else { return Case { slots: l.slots, params: l.params.to_vec() } };
+            let p = <wt::WaveP as rerail_delta_twins::Params>::read(&l.params).p;
+            let r = dir.read("a frame", &[ch.block, l.slots[1]]).expect("the frame");
+            let (chb, fin) = (r.block(0), r.block(1));
+            let has = (0..wt::frame_len(fin)).any(|i| wt::step_of(chb, wt::tuple(fin, i)[wt::T_CHAIN], p).is_some_and(|st| if k == wt::K_HEAD { st.op == k } else { st.op != wt::K_HEAD && wt::kernel_of(st.op) == k }));
+            drop(r);
+            if has {
+                return Case { slots: l.slots, params: l.params.to_vec() };
+            }
+        }
+        cpu.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE).expect("a launch before the case's");
+    }
+    panic!("{}: no launch of the wave has work for it", sig.name)
+}
+
+/// A five-line `.rerail` file: facts, a rule, a negation, a comparison and a string.
+const FIVE_LINES: &str = "e(1, 2).\ne(2, 3).\np(x, z) :- e(x, y), e(y, z).\nq(x) :- e(x, _), !p(x, _).\nr(x) :- e(x, y), x < y, s(\"a\").\n";
+
+macro_rules! wave_cases {
+    ($($l0:ident, $five:ident, $sig:path;)*) => {$(
+        /// The operation's launch with work, over l0's tape.
+        fn $l0(dir: &mut Directory) -> Case {
+            wave_launch(dir, &$sig, &[("bootstrap-l0.rerail", crate::L0)])
+        }
+        /// The operation's launch with work, over a five-line file.
+        fn $five(dir: &mut Directory) -> Case {
+            wave_launch(dir, &$sig, &[("five.rerail", FIVE_LINES)])
+        }
+    )*};
+}
+wave_cases! {
+    wave_seed_l0, wave_seed_five, crate::wave::SEED;
+    wave_source_l0, wave_source_five, crate::wave::SOURCE;
+    wave_join_l0, wave_join_five, crate::wave::JOIN;
+    wave_semi_l0, wave_semi_five, crate::wave::SEMI;
+    wave_filter_l0, wave_filter_five, crate::wave::FILTER;
+    wave_head_l0, wave_head_five, crate::wave::HEAD;
 }
 
 /// `consolidate`'s launch over the run of `pairs` on `t`, as `Trace::commit` makes it: the runs, the new layer's block
@@ -1223,6 +1308,10 @@ fn named_blocks_case(dir: &mut Directory) -> Case {
 /// The block layouts the kernels read, by name: the twins' own constants.
 pub fn layout() -> Vec<(&'static str, usize)> {
     use rerail_rr_syntax::tape_format::f16::head as f16_head;
+    use rerail_rr_syntax::tape::{FIELD_NAMES, KIND_NAMES};
+    // The chain block's language symbols are found by the language's names, kinds then fields, each list's code 0 (and
+    // only it) unnamed (`chains.uglykl`'s `names`).
+    assert!(KIND_NAMES[0].is_empty() && FIELD_NAMES[0].is_empty() && KIND_NAMES[1..].iter().chain(&FIELD_NAMES[1..]).all(|n| !n.is_empty()), "only code 0 unnamed");
     vec![
         ("BODY_AT", BODY_AT),
         ("REFS_AT", rerail_blocks::gens::REFS_AT),
@@ -1582,9 +1671,46 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_WHY_HEAD_UNBOUND", ch_twin::WHY_HEAD_UNBOUND as usize),
         ("CH_WHY_BAD_OP", ch_twin::WHY_BAD_OP as usize),
         ("CH_WHY_BAD_TERM", ch_twin::WHY_BAD_TERM as usize),
+        ("CH_WIDEST_AT", ch_twin::CH_WIDEST_AT),
+        ("CH_SINGLE_AT", ch_twin::CH_SINGLE_AT),
+        ("CH_SLIST_AT", ch_twin::CH_SLIST_AT),
+        ("CH_UNPORTED_AT", ch_twin::CH_UNPORTED_AT),
+        ("CH_LSYMS_AT", ch_twin::CH_LSYMS_AT),
+        ("CH_KINDS", ch_twin::KINDS),
+        ("CH_FIELDS", ch_twin::FIELDS),
+        ("CH_N_KFORM", ch_twin::N_KFORM),
+        ("CH_KFORM", ch_twin::KFORM),
         ("CH_SLOT_ATOMS", ch_twin::ATOMS),
         ("CH_SLOT_LANG", ch_twin::LANG),
         ("CH_SLOT_BLOCK", ch_twin::CHAIN_BLOCK),
+        // `rerail_delta_twins::wave`'s frames, tuples, set and slots.
+        ("FR_N_AT", wave_twin::FR_N_AT),
+        ("FR_STRIDE_AT", wave_twin::FR_STRIDE_AT),
+        ("FR_TUPLES_AT", wave_twin::FR_TUPLES_AT),
+        ("T_CHAIN", wave_twin::T_CHAIN),
+        ("T_DOC", wave_twin::T_DOC),
+        ("T_SIGN", wave_twin::T_SIGN),
+        ("T_TAG", wave_twin::T_TAG),
+        ("T_COLS", wave_twin::T_COLS),
+        ("TAG_SHIFT", wave_twin::TAG_SHIFT as usize),
+        ("TAG_MASK", wave_twin::TAG_MASK as usize),
+        ("UNPLACED", wave_twin::UNPLACED as usize),
+        ("SET_CAP_AT", wave_twin::SET_CAP_AT),
+        ("SET_TABLE_AT", wave_twin::SET_TABLE_AT),
+        ("S_CHAIN", wave_twin::S_CHAIN),
+        ("S_DOCS", wave_twin::S_DOCS),
+        ("S_OUT", wave_twin::S_OUT),
+        ("F_CHAIN", wave_twin::F_CHAIN),
+        ("F_IN", wave_twin::F_IN),
+        ("F_DOCS", wave_twin::F_DOCS),
+        ("F_LANG", wave_twin::F_LANG),
+        ("F_OUT", wave_twin::F_OUT),
+        ("H_CHAIN", wave_twin::H_CHAIN),
+        ("H_IN", wave_twin::H_IN),
+        ("H_DOCS", wave_twin::H_DOCS),
+        ("H_LANG", wave_twin::H_LANG),
+        ("H_SET", wave_twin::H_SET),
+        ("H_RUNS", wave_twin::H_RUNS),
         ("CACHE_DEAD", cache_twin::DEAD as usize),
     ]
 }

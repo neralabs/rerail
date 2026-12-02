@@ -60,6 +60,7 @@ pub mod sym;
 pub mod tape;
 pub mod trace;
 pub mod ukl;
+pub mod wave;
 
 #[cfg(test)]
 mod heap_watch;

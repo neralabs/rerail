@@ -74,13 +74,19 @@ const ORDER: usize = 7;
 pub const MAX_STEPS: usize = 64;
 pub const MAX_ARITY: usize = 16;
 
-/// The names it compares, in order: the views (`tape::View::ALL`'s), the comparisons' operators, K-form's step kinds
+/// The names it compares, in order: the views (`tape::View::ALL`'s), the comparisons' operators, the K-form's
+/// relations (`kform::RELATIONS`', the heads the single-file wave writes), K-form's step kinds
 /// (`intern::STEP_KINDS`). The first `CHAIN_NAMES` are the language's names before its step kinds
 /// (`intern::language_names`).
-pub const CHAIN_NAMES: [&str; 13] = ["node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">="];
-pub const NAMES: usize = 16;
-pub const N_NOT: usize = 14;
-pub const N_CMP: usize = 15;
+pub const CHAIN_NAMES: [&str; 21] = [
+    "node", "kind", "field", "child", "text", "value", "doc", "=", "!=", "<", "<=", ">", ">=", "k_rule", "k_step", "k_arg", "k_var", "k_str", "k_num", "k_wild", "k_order",
+];
+pub const NAMES: usize = CHAIN_NAMES.len() + 3;
+/// The K-form's relations' first name, and their count.
+pub const N_KFORM: usize = 13;
+pub const KFORM: usize = 8;
+pub const N_NOT: usize = CHAIN_NAMES.len() + 1;
+pub const N_CMP: usize = CHAIN_NAMES.len() + 2;
 /// The views: their arities, and the column holding the node a row is (`NONE32`: `doc`, a row the document).
 pub const VIEWS: usize = 7;
 pub const VIEW_DOC: u32 = 6;
@@ -90,30 +96,42 @@ pub const VIEW_NODE_COL: [u32; VIEWS] = [1, 1, 3, 2, 1, 1, NONE32];
 /// The chain block's words, at `BODY_AT` (u32s): the names' symbols (0: an atom the atoms lack); the rules (the
 /// `k_rule` rows counted), the chains, the longest chain's steps (P), the refused rules and the first refusal (why,
 /// module, rule), the patterns and their table's entries and place, the directory's place and the block's used end;
-/// then each rule's item.
+/// the widest frame (the columns a chain adds, the most), the single-file chains and their list's place, and the
+/// chains whose head is no K-form relation; the language's symbols (each kind's, then each field's, by code: what a
+/// view's `kind` and `field` columns hold); then each rule's item.
 pub const CH_NAMES_AT: usize = BODY_AT;
-pub const CH_RULES_AT: usize = BODY_AT + 64;
-pub const CH_CHAINS_AT: usize = BODY_AT + 68;
-pub const CH_LONGEST_AT: usize = BODY_AT + 72;
-pub const CH_REFUSED_AT: usize = BODY_AT + 76;
-pub const CH_WHY_AT: usize = BODY_AT + 80;
-pub const CH_MODULE_AT: usize = BODY_AT + 84;
-pub const CH_RULE_AT: usize = BODY_AT + 88;
-pub const CH_PATTERNS_AT: usize = BODY_AT + 92;
-pub const CH_PCAP_AT: usize = BODY_AT + 96;
-pub const CH_PTABLE_AT: usize = BODY_AT + 100;
-pub const CH_DIR_AT: usize = BODY_AT + 104;
-pub const CH_END_AT: usize = BODY_AT + 108;
+pub const CH_RULES_AT: usize = BODY_AT + 128;
+pub const CH_CHAINS_AT: usize = BODY_AT + 132;
+pub const CH_LONGEST_AT: usize = BODY_AT + 136;
+pub const CH_REFUSED_AT: usize = BODY_AT + 140;
+pub const CH_WHY_AT: usize = BODY_AT + 144;
+pub const CH_MODULE_AT: usize = BODY_AT + 148;
+pub const CH_RULE_AT: usize = BODY_AT + 152;
+pub const CH_PATTERNS_AT: usize = BODY_AT + 156;
+pub const CH_PCAP_AT: usize = BODY_AT + 160;
+pub const CH_PTABLE_AT: usize = BODY_AT + 164;
+pub const CH_DIR_AT: usize = BODY_AT + 168;
+pub const CH_END_AT: usize = BODY_AT + 172;
+pub const CH_WIDEST_AT: usize = BODY_AT + 176;
+pub const CH_SINGLE_AT: usize = BODY_AT + 180;
+pub const CH_SLIST_AT: usize = BODY_AT + 184;
+pub const CH_UNPORTED_AT: usize = BODY_AT + 188;
+/// The language's kinds and fields (`tape::KIND_NAMES`', `FIELD_NAMES`': code 0 named by none), and their symbols'
+/// place.
+pub const KINDS: usize = rerail_rr_syntax::tape::KIND_NAMES.len();
+pub const FIELDS: usize = rerail_rr_syntax::tape::FIELD_NAMES.len();
+pub const CH_LSYMS_AT: usize = BODY_AT + 192;
+const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT);
 /// Each rule's item, four words: `count` writes its chain's words, its chains, its steps and its trace steps (the low
 /// and high half), and why it is refused (0: not); `scan` its first chain's number in place of its words; `place`
 /// a refusal its walk found.
-pub const CH_ITEMS_AT: usize = BODY_AT + 128;
+pub const CH_ITEMS_AT: usize = (CH_LSYMS_AT + 4 * (KINDS + FIELDS)).next_multiple_of(16);
 pub const ITEM_BYTES: usize = 16;
 
 /// A chain's words (u32s): its module, rule and head; its stratum (`k_order`'s; `NONE32`: none); its term (the source
 /// step's place in key order; `NONE32`: the chain over every step); its wave (0 single-file, 1 cross-file); its steps;
 /// its frame's width (the columns its steps add); its head's arity; its rule's item; its place among its rule's
-/// chains. Then its steps, then its head, a step of its own.
+/// chains; its head's K-form relation (`NONE32`: none, `finish`'s). Then its steps, then its head, a step of its own.
 pub const CHAIN_WORDS: usize = 12;
 /// A step's words: its operator, its relation (a symbol: a view's name, a trace's, a comparison's operator, the
 /// head's), its arity, where it reads (a view, `WHERE_TRACE`, or a comparison's code; its side a byte up, `neg` two),
@@ -629,10 +647,14 @@ fn rule_items(c: &Ctx<'_, '_, '_>) -> u32 {
 fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let ([atoms], [ch]) = c.views([ATOMS], [CHAIN_BLOCK]);
     let kinds = crate::intern::STEP_KINDS;
+    let find = |n: &str| if n.is_empty() { 0 } else { find_in(atoms, n, hash_bytes(n.as_bytes())).unwrap_or(0) };
     for (k, n) in CHAIN_NAMES.iter().chain(kinds.iter()).enumerate() {
-        set_word::<u32>(ch, CH_NAMES_AT + 4 * k, find_in(atoms, n, hash_bytes(n.as_bytes())).unwrap_or(0));
+        set_word::<u32>(ch, CH_NAMES_AT + 4 * k, find(n));
     }
-    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT] {
+    for (k, n) in rerail_rr_syntax::tape::KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).enumerate() {
+        set_word::<u32>(ch, CH_LSYMS_AT + 4 * k, find(n));
+    }
+    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT] {
         set_word::<u32>(ch, at, 0);
     }
 }
@@ -657,12 +679,13 @@ fn count(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
 }
 
 /// The block's layout for `rules` items, `chains` chains of `words` words in all and a patterns' table of `pcap`
-/// entries: the table's place, the directory's, the chains', the end.
-pub fn layout(rules: usize, chains: usize, words: usize, pcap: usize) -> (usize, usize, usize, usize) {
+/// entries: the table's place, the directory's, the single-file chains' list's, the chains', the end.
+pub fn layout(rules: usize, chains: usize, words: usize, pcap: usize) -> (usize, usize, usize, usize, usize) {
     let ptable = (CH_ITEMS_AT + ITEM_BYTES * rules).next_multiple_of(8);
     let dir = ptable + 8 * pcap;
-    let first = (dir + 4 * chains).next_multiple_of(8);
-    (ptable, dir, first, first + 4 * words)
+    let slist = dir + 4 * chains;
+    let first = (slist + 4 * chains).next_multiple_of(8);
+    (ptable, dir, slist, first, first + 4 * words)
 }
 
 /// `scan`: one item. Each rule's first chain's number, the directory (each chain's place, a rule's chains back to
@@ -685,7 +708,7 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
     }
     let pcap = (2 * probes).max(16).next_power_of_two();
-    let (ptable, dir, first, end) = layout(rules, chains, words, pcap);
+    let (ptable, dir, slist, first, end) = layout(rules, chains, words, pcap);
     if !c.reach(CHAIN_BLOCK, end) {
         return;
     }
@@ -704,7 +727,7 @@ fn scan(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     for e in 0..2 * pcap {
         set_word::<u32>(ch, ptable + 4 * e, 0);
     }
-    for (at, v) in [(CH_RULES_AT, rules), (CH_CHAINS_AT, chains), (CH_LONGEST_AT, longest as usize), (CH_PCAP_AT, pcap), (CH_PTABLE_AT, ptable), (CH_DIR_AT, dir), (CH_END_AT, end)] {
+    for (at, v) in [(CH_RULES_AT, rules), (CH_CHAINS_AT, chains), (CH_LONGEST_AT, longest as usize), (CH_PCAP_AT, pcap), (CH_PTABLE_AT, ptable), (CH_DIR_AT, dir), (CH_SLIST_AT, slist), (CH_END_AT, end)] {
         set_word::<u32>(ch, at, v as u32);
     }
 }
@@ -755,15 +778,18 @@ fn pattern_insert(ch: &mut [u8], ptable: usize, pcap: usize, rel: u32, am: u32) 
 }
 
 /// `finish`: one item. Each rule not refused: its chains' trace steps' patterns (those that bind a column: one that binds
-/// none reads the whole side, by no index), each once; the refused rules counted,
-/// the first by module and rule named; a refusal raised when any is.
+/// none reads the whole side, by no index), each once; each chain's head's K-form relation (its port in the
+/// single-file wave), the widest frame and the single-file chains listed; the refused rules counted, the first by
+/// module and rule named; a refusal raised when any is.
 fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let rules = rule_items(c) as usize;
     let (p, table) = launch(c);
     let (refused, why) = {
         let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
         let (ptable, pcap, dir) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize, word::<u32>(ch, CH_DIR_AT) as usize);
+        let slist = word::<u32>(ch, CH_SLIST_AT) as usize;
         let (mut refused, mut patterns, mut first): (u32, u32, Option<(i32, u32, u32)>) = (0, 0, None);
+        let (mut widest, mut single, mut unported) = (0u32, 0u32, 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
@@ -777,6 +803,15 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             }
             for x in 0..n as usize {
                 let o = word::<u32>(ch, dir + 4 * (chain + x)) as usize;
+                let head = word::<u32>(ch, o + 8);
+                let port = (0..KFORM).find(|&k| word::<u32>(ch, CH_NAMES_AT + 4 * (N_KFORM + k)) == head && head != 0).map_or(NONE32, |k| k as u32);
+                set_word::<u32>(ch, o + 44, port);
+                unported += u32::from(port == NONE32);
+                widest = widest.max(word::<u32>(ch, o + 28));
+                if word::<u32>(ch, o + 20) == 0 {
+                    set_word::<u32>(ch, slist + 4 * single as usize, (chain + x) as u32);
+                    single += 1;
+                }
                 let steps = word::<u32>(ch, o + 24) as usize;
                 let mut s = o + 4 * CHAIN_WORDS;
                 for _ in 0..steps {
@@ -790,6 +825,9 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         }
         set_word::<u32>(ch, CH_PATTERNS_AT, patterns);
         set_word::<u32>(ch, CH_REFUSED_AT, refused);
+        set_word::<u32>(ch, CH_WIDEST_AT, widest);
+        set_word::<u32>(ch, CH_SINGLE_AT, single);
+        set_word::<u32>(ch, CH_UNPORTED_AT, unported);
         if let Some((m, r, why)) = first {
             set_word::<u32>(ch, CH_WHY_AT, why);
             set_word::<i32>(ch, CH_MODULE_AT, m);
@@ -828,6 +866,9 @@ pub struct Answer {
     pub patterns: u32,
     pub refused: u32,
     pub first: Option<(i64, i64, &'static str)>,
+    /// The single-file chains, and the chains whose head is no K-form relation.
+    pub single: u32,
+    pub unported: u32,
 }
 
 /// The answer a chain block holds.
@@ -839,6 +880,8 @@ pub fn answer(ch: &[u8]) -> Answer {
         patterns: word::<u32>(ch, CH_PATTERNS_AT),
         refused: word::<u32>(ch, CH_REFUSED_AT),
         first: (why != 0).then(|| (i64::from(word::<i32>(ch, CH_MODULE_AT)), i64::from(word::<u32>(ch, CH_RULE_AT)), WHY[why as usize])),
+        single: word::<u32>(ch, CH_SINGLE_AT),
+        unported: word::<u32>(ch, CH_UNPORTED_AT),
     }
 }
 
@@ -849,6 +892,12 @@ pub fn patterns(ch: &[u8]) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
         let (r, am) = (word::<u32>(ch, ptable + 8 * e), word::<u32>(ch, ptable + 8 * e + 4));
         (r != 0).then_some((r, am & 0xFFFF, am >> 16))
     })
+}
+
+/// The single-file chains, by number.
+pub fn singles(ch: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    let slist = word::<u32>(ch, CH_SLIST_AT) as usize;
+    (0..word::<u32>(ch, CH_SINGLE_AT) as usize).map(move |k| word::<u32>(ch, slist + 4 * k))
 }
 
 /// Chain `x`'s place in a chain block.

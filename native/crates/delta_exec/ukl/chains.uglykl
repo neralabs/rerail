@@ -405,6 +405,16 @@ DELTA_ONE(chains_names)
         uint32_t id = atoms_find(atoms, x, atom_hash(x));
         U32(ch, CH_NAMES_AT + 4u * j) = id == NONE ? 0u : id;
     }
+    // Each kind's and field's symbol by code (code 0 names none): the language's names, kinds then fields, each
+    // list's code 0 left out (`intern::language_names`).
+    for (uint32_t k = 0u; k < CH_KINDS + CH_FIELDS; k++) {
+        uint32_t id = NONE;
+        if (k != 0u && k != CH_KINDS) {
+            Text x = rr_lang_name(lang, k < CH_KINDS ? k - 1u : k - 2u);
+            id = atoms_find(atoms, x, atom_hash(x));
+        }
+        U32(ch, CH_LSYMS_AT + 4u * k) = id == NONE ? 0u : id;
+    }
     U32(ch, CH_CHAINS_AT) = 0u;
     U32(ch, CH_LONGEST_AT) = 0u;
     U32(ch, CH_REFUSED_AT) = 0u;
@@ -413,6 +423,9 @@ DELTA_ONE(chains_names)
     U32(ch, CH_RULE_AT) = 0u;
     U32(ch, CH_PATTERNS_AT) = 0u;
     U32(ch, CH_PCAP_AT) = 0u;
+    U32(ch, CH_WIDEST_AT) = 0u;
+    U32(ch, CH_SINGLE_AT) = 0u;
+    U32(ch, CH_UNPORTED_AT) = 0u;
 }
 
 // `count`: a lane a rule. Its chains' words, its chains, its steps and its trace steps, and why it is refused.
@@ -441,7 +454,7 @@ DELTA_ONE(chains_scan)
     uint32_t pcap = 16u;
     while (pcap < 2u * probes) pcap *= 2u;
     uint32_t ptable = (CH_ITEMS_AT + CH_ITEM_BYTES * rules + 7u) & ~7u;
-    uint32_t dir = ptable + 8u * pcap, first = (dir + 4u * chains + 7u) & ~7u, end = first + 4u * words;
+    uint32_t dir = ptable + 8u * pcap, slist = dir + 4u * chains, first = (slist + 4u * chains + 7u) & ~7u, end = first + 4u * words;
     if (!REACH(CH_SLOT_BLOCK, end)) return;
     uint32_t chain = 0u, place = first;
     for (uint32_t i = 0u; i < rules; i++) {
@@ -460,6 +473,7 @@ DELTA_ONE(chains_scan)
     U32(ch, CH_PCAP_AT) = pcap;
     U32(ch, CH_PTABLE_AT) = ptable;
     U32(ch, CH_DIR_AT) = dir;
+    U32(ch, CH_SLIST_AT) = slist;
     U32(ch, CH_END_AT) = end;
 }
 
@@ -500,14 +514,15 @@ UKL_INLINE bool ch_pattern_insert(Blk ch, uint32_t ptable, uint32_t pcap, uint32
 }
 
 // `finish`: one item. Each rule not refused: its chains' trace steps' patterns (those that bind a column), each once;
-// the refused rules counted, the first by module and rule named; a refusal raised when any is.
+// each chain's head's K-form relation (its port in the single-file wave), the widest frame and the single-file
+// chains listed; the refused rules counted, the first by module and rule named; a refusal raised when any is.
 DELTA_ONE(chains_finish)
 {
     DELTA_ITEM(one);
     Kf k = ch_kf(t, PARAMS(ChainsP));
     Blk ch = SLOT(CH_SLOT_BLOCK);
     uint32_t rules = ch_rules(t, PARAMS(ChainsP)), ptable = U32(ch, CH_PTABLE_AT), pcap = U32(ch, CH_PCAP_AT), dir = U32(ch, CH_DIR_AT);
-    uint32_t refused = 0u, patterns = 0u, fwhy = 0u, frule = 0u;
+    uint32_t slist = U32(ch, CH_SLIST_AT), refused = 0u, patterns = 0u, fwhy = 0u, frule = 0u, widest = 0u, single = 0u, unported = 0u;
     int32_t fm = 0;
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u), why = U32(ch, at + 12u);
@@ -520,6 +535,16 @@ DELTA_ONE(chains_finish)
         }
         for (uint32_t x = 0u; x < n; x++) {
             uint32_t o = U32(ch, dir + 4u * (chain + x)), steps = U32(ch, o + 24u), s = o + 4u * CH_CHAIN_WORDS;
+            uint32_t head = U32(ch, o + 8u), port = NONE;
+            for (uint32_t k = 0u; k < CH_KFORM && port == NONE; k++)
+                if (head != 0u && U32(ch, CH_NAMES_AT + 4u * (CH_N_KFORM + k)) == head) port = k;
+            U32(ch, o + 44u) = port;
+            if (port == NONE) unported++;
+            if (U32(ch, o + 28u) > widest) widest = U32(ch, o + 28u);
+            if (U32(ch, o + 20u) == 0u) {
+                U32(ch, slist + 4u * single) = chain + x;
+                single++;
+            }
             for (uint32_t q = 0u; q < steps; q++) {
                 uint32_t op = U32(ch, s), rel = U32(ch, s + 4u), arity = U32(ch, s + 8u), wh = U32(ch, s + 12u), mask = U32(ch, s + 28u);
                 if (op != CH_OP_FILTER && (wh & 0xFFu) == CH_WHERE_TRACE && mask != 0u && ch_pattern_insert(ch, ptable, pcap, rel, arity | mask << 16u)) patterns++;
@@ -529,6 +554,9 @@ DELTA_ONE(chains_finish)
     }
     U32(ch, CH_PATTERNS_AT) = patterns;
     U32(ch, CH_REFUSED_AT) = refused;
+    U32(ch, CH_WIDEST_AT) = widest;
+    U32(ch, CH_SINGLE_AT) = single;
+    U32(ch, CH_UNPORTED_AT) = unported;
     if (fwhy != 0u) {
         U32(ch, CH_WHY_AT) = fwhy;
         I32(ch, CH_MODULE_AT) = fm;

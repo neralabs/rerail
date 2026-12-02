@@ -188,3 +188,65 @@ DECLARE_KERNEL2(delta_exec, chains,
     ROBUFFER, ukl_control_block, lang, "[block]",
     RWBUFFER, ukl_control_block, chains, "[block]",
     ARGS, ChainsP, p, )
+// rerail_delta_exec::wave
+DECLARE_KERNEL2(delta_exec, wave_seed,
+    ROBUFFER, ukl_control_block, chain, "[block]",
+    ROBUFFER, ukl_control_block, docs, "[block]",
+    RWBUFFER, ukl_control_block, fout, "[block]",
+    ARGS, WaveP, p, )
+// rerail_delta_exec::wave
+DECLARE_KERNEL2(delta_exec, wave_source,
+    ROBUFFER, ukl_control_block, chain, "[block]",
+    RWBUFFER, ukl_control_block, fin, "[block]",
+    ROBUFFER, ukl_control_block, docs, "[block]",
+    ROBUFFER, ukl_control_block, lang, "[block]",
+    RWBUFFER, ukl_control_block, fout, "[block]",
+    ARGS, WaveP, p, )
+// rerail_delta_exec::wave
+DECLARE_KERNEL2(delta_exec, wave_join,
+    ROBUFFER, ukl_control_block, chain, "[block]",
+    RWBUFFER, ukl_control_block, fin, "[block]",
+    ROBUFFER, ukl_control_block, docs, "[block]",
+    ROBUFFER, ukl_control_block, lang, "[block]",
+    RWBUFFER, ukl_control_block, fout, "[block]",
+    ARGS, WaveP, p, )
+// rerail_delta_exec::wave
+DECLARE_KERNEL2(delta_exec, wave_semi,
+    ROBUFFER, ukl_control_block, chain, "[block]",
+    RWBUFFER, ukl_control_block, fin, "[block]",
+    ROBUFFER, ukl_control_block, docs, "[block]",
+    ROBUFFER, ukl_control_block, lang, "[block]",
+    RWBUFFER, ukl_control_block, fout, "[block]",
+    ARGS, WaveP, p, )
+// rerail_delta_exec::wave
+DECLARE_KERNEL2(delta_exec, wave_filter,
+    ROBUFFER, ukl_control_block, chain, "[block]",
+    RWBUFFER, ukl_control_block, fin, "[block]",
+    ROBUFFER, ukl_control_block, docs, "[block]",
+    ROBUFFER, ukl_control_block, lang, "[block]",
+    RWBUFFER, ukl_control_block, fout, "[block]",
+    ARGS, WaveP, p, )
+// rerail_delta_exec::wave
+DECLARE_KERNEL2(delta_exec, wave_head,
+    ROBUFFER, ukl_control_block, chain, "[block]",
+    RWBUFFER, ukl_control_block, fin, "[block]",
+    ROBUFFER, ukl_control_block, docs, "[block]",
+    ROBUFFER, ukl_control_block, lang, "[block]",
+    RWBUFFER, ukl_control_block, set, "[block]",
+    WOBUFFER, ukl_facts_block, k_rule, "[block]",
+    WOBUFFER, ukl_facts_block, k_step, "[block]",
+    WOBUFFER, ukl_facts_block, k_arg, "[block]",
+    WOBUFFER, ukl_facts_block, k_var, "[block]",
+    WOBUFFER, ukl_facts_block, k_str, "[block]",
+    WOBUFFER, ukl_facts_block, k_num, "[block]",
+    WOBUFFER, ukl_facts_block, k_wild, "[block]",
+    WOBUFFER, ukl_facts_block, k_order, "[block]",
+    RUNS, k_rule, shape, "kform 0",
+    RUNS, k_step, shape, "kform 1",
+    RUNS, k_arg, shape, "kform 2",
+    RUNS, k_var, shape, "kform 3",
+    RUNS, k_str, shape, "kform 4",
+    RUNS, k_num, shape, "kform 5",
+    RUNS, k_wild, shape, "kform 6",
+    RUNS, k_order, shape, "kform 7",
+    ARGS, WaveP, p, )

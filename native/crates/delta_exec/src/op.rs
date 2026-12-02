@@ -956,6 +956,7 @@ impl Runner {
         crate::house::register(&mut reg)?;
         crate::refs::register(&mut reg)?;
         crate::chains::register(&mut reg)?;
+        crate::wave::register(&mut reg)?;
         Ok(Runner { reg, device: None, mix: None, launched: 0.into(), costs: Default::default() })
     }
 
