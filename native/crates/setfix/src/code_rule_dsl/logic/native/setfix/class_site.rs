@@ -322,7 +322,9 @@ impl Scanned<'_> {
     fn rows_of_binding(&mut self, ids: Vec<u32>, rows: bool) {
         self.ids = Some(ids);
         self.ids_rows = rows;
-        self.read.get_mut().1.clear();
+        // The chunk held is another binding's: marked so (no place reads it), its buffer kept, not cleared and zeroed
+        // again (a chunk's columns, 8 KB each, for a binding of a few rows).
+        self.read.get_mut().0 = u32::MAX;
     }
     /// Its rows to read.
     fn total(&self) -> u32 {
@@ -345,7 +347,9 @@ impl Scanned<'_> {
     fn read_view(&self, v: &View, at: u32, buf: &mut Vec<i64>) {
         let n = (self.to.get() - at).min(CHUNK as u32) as usize;
         let src: Vec<usize> = self.cols.iter().filter(|&&c| c < BIND).map(|&c| v.cols[c]).collect();
-        buf.resize(self.cols.len() * CHUNK, 0);
+        if buf.len() < self.cols.len() * CHUNK {
+            buf.resize(self.cols.len() * CHUNK, 0);
+        }
         let row_of = |id: u32| if self.ids_rows { id as usize } else { v.ids().map_or(id, |ids| ids[id as usize]) as usize };
         if self.ids.is_none() && v.whole() {
             let first = (self.lo + at) as usize;
@@ -451,6 +455,8 @@ pub(super) struct Ordered<'a> {
     hints: RefCell<[u32; runs::HINTS]>,
     /// A chunk's spans as found in its keys' order (`Runs`'s merge), before they are put in the keys' places' order.
     scratch: RefCell<Vec<(u16, u32, u32)>>,
+    /// A chunk's keys' hashes (`groups`), held for the next chunk.
+    hashes: RefCell<Vec<u64>>,
     /// The range a later comparison sets on a column its order holds after the key's (`Ranged`, `Rel::probe_at`):
     /// each key's candidates narrowed to it (`Found::within`), as the walk's probe narrows them. A `Runs` form's alone.
     range: Option<Range>,
@@ -519,6 +525,11 @@ enum Form<'a> {
     /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
     /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
     Hashed(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize]),
+    /// The rows of a derived input's whole key by its sorted hash, as the walk's probe reads them
+    /// (`cands::ask_derived_chunk`): the chunk's keys hashed in the index's columns' order, their candidates found a
+    /// word of keys at once (`candidates_word`), each candidate's key checked in place and its row given. Read by its
+    /// runs (a search a key, its columns decoded), `rf_local`'s probe of `rf_bind` made twice the walk's instructions.
+    HashedRows(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize]),
     /// No index and no rows.
     None,
 }
@@ -566,21 +577,31 @@ impl<'a> Grows<'a> {
     }
 }
 
+/// The block index's hashes of `n` keys of `nkeys` columns (`kv`'s, a column a chunk), into `hs`: the first column's
+/// mixed into the seed, each other's into those.
+#[inline(always)]
+fn hashes_of(hs: &mut Vec<u64>, nkeys: usize, kv: &[i64], n: usize) {
+    hs.clear();
+    hs.extend(kv[..n].iter().map(|&x| rerail_blocks::mix(rerail_blocks::SEED, x)));
+    for q in 1..nkeys {
+        for (h, &x) in hs.iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
+            *h = rerail_blocks::mix(*h, x);
+        }
+    }
+}
+
 impl Ordered<'_> {
     /// Each of `n` keys' bucket of index `i` of `rel`: the keys' hashes made a column at a time over the chunk, then
     /// each bucket's rows of the key's tag (`Relation::group_of_tag`, decision 0671's marks), checked against the keys
     /// by the step.
     #[inline(never)]
     fn groups(&self, rel: &rerail_blocks::relation::Relation, i: usize, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let mut hs = [rerail_blocks::SEED; CHUNK];
-        for q in 0..nkeys {
-            for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
-                *h = rerail_blocks::mix(*h, x);
-            }
-        }
+        // The keys' hashes, `n` of them: a chunk's array made for each call zeroed 8 KB for a call of a key.
+        let mut hs = self.hashes.borrow_mut();
+        hashes_of(&mut hs, nkeys, kv, n);
         // The index's buckets resolved once for the keys (`Buckets`), not its fields loaded again a key.
         let buckets = rel.buckets_marked(i);
-        for (j, &h) in hs[..n].iter().enumerate() {
+        for (j, &h) in hs.iter().enumerate() {
             buckets.group_of_tag(h, |id| {
                 if !(self.some_dead && self.dead.of(id)) {
                     spans.push((j as u16, id, id + 1));
@@ -593,14 +614,10 @@ impl Ordered<'_> {
     /// membership test, `Form::Tested`): a key held one candidate, its answer.
     #[inline(never)]
     fn group_tests(&self, rel: &rerail_blocks::relation::Relation, i: usize, cols: &[usize], kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let mut hs = [rerail_blocks::SEED; CHUNK];
-        for q in 0..cols.len() {
-            for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
-                *h = rerail_blocks::mix(*h, x);
-            }
-        }
+        let mut hs = self.hashes.borrow_mut();
+        hashes_of(&mut hs, cols.len(), kv, n);
         let buckets = rel.buckets_marked(i);
-        for (j, &h) in hs[..n].iter().enumerate() {
+        for (j, &h) in hs.iter().enumerate() {
             let mut held = false;
             buckets.group_of_tag(h, |r| held = held || cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j]));
             if held {
@@ -794,6 +811,27 @@ impl Probed for Ordered<'_> {
                     }
                 }
             }
+            Form::HashedRows(hashed, at, cols) => {
+                counted(super::CLASS_HASHED);
+                let mut hs = [0u64; 64];
+                let mut out = [(0u32, 0u32); 64];
+                for w in (0..n).step_by(64) {
+                    let m = (n - w).min(64);
+                    for (t, h) in hs[..m].iter_mut().enumerate() {
+                        *h = super::sorted_hash::hash_key(at.iter().map(|&q| kv[q * CHUNK + w + t]));
+                    }
+                    let live = if m == 64 { u64::MAX } else { (1u64 << m) - 1 };
+                    hashed.candidates_word(&hs, live, &mut out);
+                    for t in 0..m {
+                        let j = w + t;
+                        for &id in hashed.ids(out[t]) {
+                            if !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j]) {
+                                spans.push((j as u16, id, id + 1));
+                            }
+                        }
+                    }
+                }
+            }
             Form::None => {}
         }
     }
@@ -819,6 +857,8 @@ struct HeadState<'a> {
     collect: Option<&'a mut Vector<i64>>,
     /// The check's (`Mode::Check`): the rows made, kept here, none offered.
     aside: Option<Vec<i64>>,
+    /// A chunk's rows, offered as one batch (`take`).
+    batch: Vec<i64>,
 }
 
 /// A head's made texts, as the walk's morsels defer theirs (`Deferred`, `settle_deferred`): each row held with its
@@ -929,6 +969,38 @@ impl Sink for Heads<'_> {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let st = &mut *self.st.borrow_mut();
+        // The chunk's rows offered as one batch (`Fresh::offer_batch`: hashes made and the dedup tables' slots asked of
+        // memory ahead of each offer), where every term is a slot or a constant and the rows go to the head: a row at a
+        // time, each offer waited on its slots' lines.
+        if st.error.is_none() && st.made.is_none() && st.aside.is_none() && st.collect.is_none() && let Some(rel) = st.rel {
+            let w = st.terms.len();
+            let mut rows = std::mem::take(&mut st.batch);
+            rows.clear();
+            rows.resize(n * w, 0);
+            for (q, t) in st.terms.iter().enumerate() {
+                match *t {
+                    Out::Slot(s) => {
+                        for (i, &r) in at[..n].iter().enumerate() {
+                            rows[i * w + q] = c.cols[s][r as usize & (CHUNK - 1)];
+                        }
+                    }
+                    Out::Const(v) => {
+                        for i in 0..n {
+                            rows[i * w + q] = v;
+                        }
+                    }
+                    Out::Made(_) => unreachable!("a made text's head holds its rows"),
+                }
+            }
+            st.n += n as u64;
+            let fresh = &mut st.fresh[st.head];
+            fresh.emitted += n as u64;
+            if !fresh.offer_batch(&rows, rel, st.cap) {
+                st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
+            }
+            st.batch = rows;
+            return;
+        }
         for &r in &at[..n] {
             if st.error.is_some() {
                 return;
@@ -2039,6 +2111,9 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
             if test && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
                 Form::Hashed(ix.hashed(rel), at, &ix.cols)
+            } else if range.is_none() && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
+                let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
+                Form::HashedRows(ix.hashed(rel), at, &ix.cols)
             } else if let Some(index) = ix.runs(rel) {
                 let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
                 Form::Runs { order: index, perm: perm(index, m), wave: None, pending: None }
@@ -2067,7 +2142,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Ranged(..) => true,
         _ => false,
     });
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range }
+    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), hashes: RefCell::default(), range }
 }
 
 /// A profiled walk's step clock as a class's (`Clock`): a part's place is its first step's (`.1`, a place a part and
@@ -2603,7 +2678,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }).collect();
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
     let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
-    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new) };
+    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), batch: Vec::new() };
     let heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
