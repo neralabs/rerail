@@ -2483,6 +2483,24 @@ mod tests {
     /// and one probing it through a map, every round's rows distinct, at its fixpoint the CPU's closure. A short path's
     /// rounds one launch; a long one's past a head's first room (a stopped launch, gone on from) and past a launch's
     /// rounds (another, with more).
+    /// Each chain's kernel (`classes.uglykl`, a chain of the device's parts alone) compiles, from `RERAIL_CLASS_COMPILE_FROM`'s place in `BUILT` on (0 by
+    /// default): what a regenerated catalogue's new chains are checked by. Slow, a compile a chain: run by name.
+    #[test]
+    #[ignore]
+    fn each_chains_kernel_compiles() {
+        if !gpu() {
+            return;
+        }
+        let from: usize = std::env::var("RERAIL_CLASS_COMPILE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        // A chain of the device's parts alone has a kernel (`join-lab gen-classes`' `DEVICE_PARTS`).
+        let has = |i: usize| include_str!("classes.uglykl").contains(&format!("#ifdef CLASS_{i}\n"));
+        let failed: Vec<String> = (from..crate::classes::BUILT.len())
+            .filter(|&i| has(i))
+            .filter_map(|i| class_pipe(i, None).err().map(|e| format!("class {i} {:?}: {e}", crate::classes::BUILT[i])))
+            .collect();
+        assert!(failed.is_empty(), "{} of {} kernels did not compile:\n{}", failed.len(), (from..crate::classes::BUILT.len()).filter(|&i| has(i)).count(), failed.join("\n"));
+    }
+
     #[test]
     fn a_closures_rounds_on_the_device_are_its_rows() {
         if !gpu() {
