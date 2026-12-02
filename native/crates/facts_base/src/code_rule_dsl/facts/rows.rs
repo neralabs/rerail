@@ -2590,13 +2590,13 @@ impl InBlock {
         part.held.keys_held.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(c, m)| *m == n && c.iter().all(|x| cols.contains(x)))
     }
 
-    /// The relation it binds, where it lies.
     /// The block its relation's chain reaches past its own (a far base, `Part::link`), which a reader binds beside
     /// `facts`' (the kernels' `far`): none when it reads only its block.
     pub fn far(&self) -> Option<Arc<Facts>> {
         self.part.as_ref().and_then(Part::far_facts)
     }
 
+    /// The relation it binds, where it lies.
     pub fn relation(&self) -> &Relation {
         // SAFETY: `at` is a relation's descriptor in `facts`' block, whose pages `own` keeps.
         unsafe { &*self.facts.block.ptr::<Relation>(self.at) }

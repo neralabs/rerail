@@ -1,1 +1,0 @@
-The content store's file is now `content-v10.sqlite`. Sources, syntax trees, check results, call summaries, names, strings and facts are kept uncompressed in files beside it and read in place. Running several policies over one repository keeps each one's work. Older `content-v*.sqlite` files (with their `-wal` and `-shm`) are no longer read and can be deleted.

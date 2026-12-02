@@ -1453,6 +1453,8 @@ pub struct ChunkView {
     /// A chunk's: its strata's views, and what was planned ahead for each (`Layer::Ahead`), by stratum, made as each
     /// is first asked for.
     strata: parking_lot::Mutex<std::collections::BTreeMap<(StratumAt, Layer), Arc<ChunkView>>>,
+    /// A chunk's lines as its strata ran them (decision 0742 §3, `lines_push`): its own, never a chunk's beside it.
+    lines: parking_lot::Mutex<Vec<joins::LineRun>>,
 }
 
 /// What a view begins from (Q88): the run's plans, observations, joins' memo, choices and filed records as filed.
@@ -1483,6 +1485,7 @@ impl ChunkView {
             begin,
             stratum,
             strata: Default::default(),
+            lines: Default::default(),
         }
     }
 
@@ -1619,7 +1622,10 @@ impl OrderedPlans {
     pub fn begin(window: usize) -> Option<Self> {
         let run = share_plans()?;
         let observed = keeps::share_observed();
-        let at = (run.kept.load_full(), keeps::observed_now(&observed), joins::snapshot(), choices::snapshot(), rerail_prof::code_rule_dsl::logic::profile::filed::snapshot());
+        // Decision 0742 §3: the run's plans as entries of the chunks' own, so that what the run learns of a plan in
+        // place outside every chunk (its price, the work its line did) is not read by a chunk at its threads' time.
+        let plans: Plans = run.kept.load().iter().map(|(k, e)| (*k, Entry::of(e.kept()))).collect();
+        let at = (Arc::new(plans), keeps::observed_now(&observed), joins::snapshot(), choices::snapshot(), rerail_prof::code_rule_dsl::logic::profile::filed::snapshot());
         let observed = at.1.is_some().then_some(observed);
         Some(OrderedPlans { run, observed, window: window.max(1), snapshots: [at].into(), first: 0, begun: 0, filed: 0 })
     }
@@ -1638,20 +1644,36 @@ impl OrderedPlans {
     }
 
     /// Files the next chunk's plans and observations into the run's, in the chunks' order: its own, then its
-    /// strata's layers in their order (decision 0742 §2).
+    /// strata's layers in their order (decision 0742 §2). Decision 0742 §3: what the chunks after it begin from is
+    /// what the chunk before it began from, with its writes filed over it: the run's as it was when the chunks began
+    /// and the filed chunks' writes, never what the run wrote outside every chunk meanwhile (a fixpoint beside the
+    /// chunks, a phase's own run), which lands at its threads' times.
     pub fn file(&mut self, made: ChunkPlans) {
-        let strata = self.file_layer(made);
+        let mut at = self.snapshots.back().expect("the last filed chunks' snapshot").clone();
+        let strata = self.file_layer(made, &mut at);
         for s in strata {
-            self.file_layer(s);
+            self.file_layer(s, &mut at);
         }
         self.filed += 1;
-        let at = (self.run.kept.load_full(), self.observed.as_ref().and_then(keeps::observed_now), joins::snapshot(), choices::snapshot(), rerail_prof::code_rule_dsl::logic::profile::filed::snapshot());
         self.snapshots.push_back(at);
     }
 
-    /// Files one layer of a chunk's writes: what its strata wrote, apart, handed back.
-    fn file_layer(&mut self, made: ChunkPlans) -> Vec<ChunkPlans> {
+    /// Files one layer of a chunk's writes, into the run's and over `at`: what its strata wrote, apart, handed back.
+    fn file_layer(&mut self, made: ChunkPlans, at: &mut Begin) -> Vec<ChunkPlans> {
         let ChunkPlans(plans, observed, ops, chosen, filed, strata) = made;
+        if !plans.is_empty() {
+            let mut p = Plans::clone(&at.0);
+            p.extend(plans.iter().map(|(k, v)| (*k, Entry::of(v.clone()))));
+            at.0 = Arc::new(p);
+        }
+        if let (Some(o), Some(made)) = (&at.1, &observed) {
+            at.1 = Some(keeps::observed_filed(o, made));
+        }
+        at.2 = joins::memo_filed(&at.2, &ops);
+        at.3 = choices::with_filed(&at.3, &chosen);
+        if let Some(f) = &filed {
+            at.4 = at.4.with(&[&**f]);
+        }
         self.run.publish(plans);
         if let (Some(run), Some(o)) = (&self.observed, observed) {
             keeps::file_observed(run, o);
@@ -2383,22 +2405,39 @@ pub fn line_log() -> Option<std::sync::Arc<parking_lot::Mutex<std::fs::File>>> {
     })
 }
 
+/// The chunk a view is of: a stratum's view's chunk, else the view itself.
+fn chunk_of(view: &Arc<ChunkView>) -> Arc<ChunkView> {
+    view.stratum.as_ref().and_then(|(_, c)| c.upgrade()).unwrap_or_else(|| Arc::clone(view))
+}
+
 /// Adds a stratum's lines as they ran to the run's (decision 0203 §4): sent to its log (decision 0301: a channel,
-/// whose sends take no lock, that only `lines_take` reads).
+/// whose sends take no lock, that only `lines_take` reads). Decision 0742 §3: in a chunk, to the chunk's own: one log
+/// for the run had a chunk's critical path take the lines of the chunks that ran beside it, by the threads' timing.
 pub fn lines_push(runs: Vec<joins::LineRun>) {
     if runs.is_empty() {
         return;
     }
     with_plans(|p| {
         if let Some(p) = p.as_ref() {
-            let _ = p.lines.0.send(runs);
+            match &p.view {
+                Some(v) => chunk_of(v).lines.lock().extend(runs),
+                None => {
+                    let _ = p.lines.0.send(runs);
+                }
+            }
         }
     });
 }
 
-/// The lines run since the last call.
+/// The lines run since the last call: in a chunk, the chunk's.
 pub fn lines_take() -> Vec<joins::LineRun> {
-    with_plans(|p| p.map(|p| p.lines.1.lock().try_iter().flatten().collect()).unwrap_or_default())
+    with_plans(|p| {
+        p.map(|p| match &p.view {
+            Some(v) => std::mem::take(&mut *chunk_of(v).lines.lock()),
+            None => p.lines.1.lock().try_iter().flatten().collect(),
+        })
+        .unwrap_or_default()
+    })
 }
 
 /// The plans the store kept for this thread's run, as read (the join memo's write, where no plan changed).
@@ -4679,9 +4718,12 @@ impl Model {
                     // value (rows / distinct). Between the two by how often the binding's column repeats a value
                     // (`dup`, its rows over its distinct values, the fewest of the atoms that bind `v`): `reach_edges`'s
                     // `class_id($mid, $c)` by the 750 protocols of `structural_protocol($c)`, one row each, was priced
-                    // at 24 classes a protocol by the common classes' rows, for 2.6.
+                    // at 24 classes a protocol by the common classes' rows, for 2.6. A binding drawn from this very
+                    // column (a self-join, `r(f, a), r(f, b)`) is drawn as it holds its rows: the fanout, exactly (its
+                    // rows over its distinct values says nothing of a skew: 100 values of one row and one of 300 were
+                    // priced at 169 a binding for 225).
                     let own = t.col(c, b, i, self);
-                    if own.ndv.is_some() {
+                    if own.ndv.is_some() && !by_cols.iter().any(|&(dr, dc)| dr == rel && dc == c) {
                         let dup = by_cols
                             .iter()
                             .filter_map(|&(dr, dc)| {

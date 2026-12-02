@@ -630,7 +630,7 @@ fn binds(d: &mut mj::Stage, f: &rowcode::Fused, filter: bool) {
 /// whole tests every string, every document made, where a lookup tests the keys alone). Read whole (no keys), the CPU
 /// makes them all too, and the device takes it.
 fn readable(rel: &InRel, keys: usize) -> Result<(), String> {
-    super::device_readable(rel, keys).map_err(String::from)
+    super::device_readable(rel, keys, true).map_err(String::from)
 }
 
 /// Step `i`'s range into stage `d`, where the CPU's read takes only its rows (`JoinRule::range_read`): a candidate
@@ -2104,6 +2104,19 @@ thread_local! {
     /// The set heads' dedups as their selector chose them (`choose`): each program's, and each class head's one
     /// choice for its rules: its head's and its type.
     static CHOSEN: std::cell::RefCell<Vec<(usize, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// The strata this thread ran apart from their wave, its budget spent (`headroom`, decision 0095).
+    static APART: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The strata this thread ran apart from their wave, the device's budget spent (in a test process, by other tests'
+/// leases too).
+#[cfg(feature = "test-hooks")]
+pub(in crate::code_rule_dsl) fn ran_apart() -> u32 {
+    APART.get()
 }
 
 /// The set heads' dedups this thread's runs chose (`choose`): each program's, each class head's.
@@ -3894,6 +3907,8 @@ fn submit_(rules: &[(&Plan, &JoinRule, usize)], store: &Store, names: &Interner)
     // count, `device_bytes_left`), this stratum runs in a submission of its own, whose buffers go back when it ends.
     if mj::device_bytes_left() < headroom() {
         crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "strata run apart: the wave's budget was spent", 1);
+        #[cfg(feature = "test-hooks")]
+        APART.set(APART.get() + 1);
         return Ok(None);
     }
     // As `run_here`: a rule over an empty input is not encoded; `resume` gives it no rows.
@@ -4015,6 +4030,8 @@ fn submit_classes(rules: &[(&Plan, &JoinRule, usize)], cs: Vec<(usize, super::De
     let _span = crate::code_rule_dsl::logic::profile::span(|| "device join classes (to the wave)".into());
     if mj::device_bytes_left() < headroom() {
         crate::code_rule_dsl::logic::lanes::prof::count("device join (decision 0095)", "strata run apart: the wave's budget was spent", 1);
+        #[cfg(feature = "test-hooks")]
+        APART.set(APART.get() + 1);
         return Ok(None);
     }
     let st = ClassStratum::new(rules, cs, store, names)?;
@@ -6634,7 +6651,7 @@ fn release_beside<T: Send + 'static>(what: T) {
     let what = std::sync::Mutex::new(Some(what));
     let what = std::sync::Arc::new(what);
     let theirs = what.clone();
-    if std::thread::Builder::new().name("rerail-release".into()).spawn(move || drop(theirs.lock().map(|mut w| w.take()))).is_err() {
+    if rerail_accel::exec::service("rerail-release", None, move || drop(theirs.lock().map(|mut w| w.take()))).is_err() {
         drop(what.lock().map(|mut w| w.take()));
     }
 }

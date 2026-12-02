@@ -96,7 +96,7 @@ sora_direct_at(d, fq, ct) :- sora_query(c, f, _), kind(c, "call"), pt_def(f, fq)
 // a class that inherits it.
 .decl sora_frame(f: symbol, k: symbol) staged
 sora_frame(fq, kq) :- sora_home(_, fq, kq).
-sora_frame(fq, kq) :- method_sym(_, bq, fx, fq), subclass(kq, bq), mro_method_sym(_, kq, fx, fq).
+sora_frame(fq, kq) :- method_sym(_, bq, fx, fq), subclass(_, kq, bq), mro_method_sym(_, kq, fx, fq).
 .decl sora_home(d: doc, f: symbol, k: symbol) staged
 sora_home(d, fq, kq) :- kind(f, "function_definition"), nearest(f, k, scope), class_def(k, kq), pt_def(f, fq), docof(f, d).
 sora_home(d, fq, fq) :- kind(f, "function_definition"), nearest(f, s, scope), !kind(s, "class_definition"), pt_def(f, fq), docof(f, d).
@@ -119,7 +119,7 @@ sora_self_site(x, c, m) :- kind(c, "call"), field(c, "function", fn), attr_of(fn
 .decl sora_self_call_at(d: doc, x: symbol, c: node_path, m: symbol) staged
 sora_self_call_at(d, xq, ct, m) :- sora_self_site(x, c, m), pt_def(x, xq), ct = @node_path(c), docof(c, d).
 .decl sora_own_method(k: symbol, x: symbol) staged
-sora_own_method(kq, xq) :- sora_frame(_, kq), method_sym(_, bq, _, xq), (bq = kq ; subclass(kq, bq)).
+sora_own_method(kq, xq) :- sora_frame(_, kq), method_sym(_, bq, _, xq), (bq = kq ; subclass(_, kq, bq)).
 .decl sora_self_bound(k: symbol, f: symbol, c: node_path) staged
 sora_self_bound(kq, xq, ct) :- sora_self_call_at(_, xq, ct, _), sora_own_method(kq, xq).
 .decl sora_direct(c: node)

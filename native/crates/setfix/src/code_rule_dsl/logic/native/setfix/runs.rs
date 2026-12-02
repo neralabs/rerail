@@ -373,6 +373,19 @@ impl Sorted {
         });
         by.into_iter().max_by_key(|(_, n)| *n).map(|(c, _)| c)
     }
+    /// The ranges of `lo..hi` known in an order, each with its columns, in row order: what a writer reading those
+    /// rows in order carries to its own (`arrives::carried`).
+    pub(super) fn ranges(&self, lo: u32, hi: u32) -> Vec<(u32, u32, Vec<usize>)> {
+        let mut out = Vec::new();
+        self.each(&mut |a, b, c| {
+            let (a, b) = (a.max(lo), b.min(hi));
+            if a < b {
+                out.push((a, b, c.to_vec()));
+            }
+        });
+        out.sort_unstable_by_key(|r| r.0);
+        out
+    }
     /// Rows known sorted, over every range.
     pub(super) fn rows(&self) -> u64 {
         let mut n = 0;
@@ -441,6 +454,23 @@ pub(super) fn cmp_ids<D: RowData + ?Sized>(data: &D, k: usize, cols: &[usize], a
 /// The rows the orders' runs were built of, every run of the process: [taken in place, known in the order; taken as
 /// they lay, sorted within the ties of a known leading part (`Index::run_led`); sorted whole]. One add a run.
 static BUILT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+thread_local! {
+    /// The rows this thread put in an order (`ordered_here`).
+    static ORDERED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The rows this thread has put in an order since it started: sorted (whole, or within the ties of a known leading
+/// part) or merged from runs into one. A relation's close and a reader's open read it around their work, which must
+/// put none in order (the classes order and dedup a head's rows as they make them).
+pub(super) fn ordered_here() -> u64 {
+    ORDERED_HERE.with(std::cell::Cell::get)
+}
+
+/// `n` rows put in an order on this thread (`ordered_here`).
+pub(super) fn note_ordered(n: u64) {
+    ORDERED_HERE.with(|c| c.set(c.get() + n));
+}
 
 /// `BUILT`'s counts, since the last take, which zeroes them.
 pub fn take_built() -> [u64; 3] {
@@ -732,6 +762,7 @@ impl Run {
             }
         }
         let (an, bn) = (a.ids.len(), b.ids.len());
+        note_ordered((an + bn) as u64);
         // A small run into a large one (a maintained relation's few new rows into its kept ones): each small id is
         // placed by a binary search, and the large run's stretches between are copied whole. The same order as the
         // merge below (both are total, ties by id), at m log n row comparisons, not n + m.
@@ -1414,6 +1445,7 @@ impl Index {
     /// read in turn), then placed as the ids sort.
     fn run_of<D: RowData + ?Sized>(&self, data: &D, k: usize, lo: u32, hi: u32) -> Run {
         BUILT[2].fetch_add(u64::from(hi - lo), AtomicOrdering::Relaxed);
+        note_ordered(u64::from(hi - lo));
         presorted::note(data, k, &self.cols, lo, hi, self.printed > 0);
         if self.printed == 0 {
             return Run::of(data, k, &self.cols, lo..hi);
@@ -1529,6 +1561,7 @@ impl Index {
     /// group of ties on those columns sorted on the rest (the whole order's sort, `cmp_rows`, within a group).
     fn run_led<D: RowData + ?Sized>(&self, data: &D, k: usize, lo: u32, hi: u32, m: usize) -> Run {
         BUILT[1].fetch_add(u64::from(hi - lo), AtomicOrdering::Relaxed);
+        note_ordered(u64::from(hi - lo));
         presorted::led(u64::from(hi - lo), self.printed > 0);
         let home = data.home();
         let mut ids = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), lo..hi);
@@ -1656,6 +1689,7 @@ impl Index {
         }
         let printed = joined.iter().all(|r| !r.prints.is_empty());
         let n: usize = joined.iter().map(|r| r.ids.len()).sum();
+        note_ordered(n as u64);
         let w = cols.len();
         // Each element (a run's place): its id, print and key, in the runs' order, each run a stretch.
         let mut id = Vec::with_capacity(n);

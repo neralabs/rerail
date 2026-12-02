@@ -2483,6 +2483,24 @@ mod tests {
     /// and one probing it through a map, every round's rows distinct, at its fixpoint the CPU's closure. A short path's
     /// rounds one launch; a long one's past a head's first room (a stopped launch, gone on from) and past a launch's
     /// rounds (another, with more).
+    /// Each chain's kernel (`classes.uglykl`, a chain of the device's parts alone) compiles, from `RERAIL_CLASS_COMPILE_FROM`'s place in `BUILT` on (0 by
+    /// default): what a regenerated catalogue's new chains are checked by. Slow, a compile a chain: run by name.
+    #[test]
+    #[ignore]
+    fn each_chains_kernel_compiles() {
+        if !gpu() {
+            return;
+        }
+        let from: usize = std::env::var("RERAIL_CLASS_COMPILE_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        // A chain of the device's parts alone has a kernel (`join-lab gen-classes`' `DEVICE_PARTS`).
+        let has = |i: usize| include_str!("classes.uglykl").contains(&format!("#ifdef CLASS_{i}\n"));
+        let failed: Vec<String> = (from..crate::classes::BUILT.len())
+            .filter(|&i| has(i))
+            .filter_map(|i| class_pipe(i, None).err().map(|e| format!("class {i} {:?}: {e}", crate::classes::BUILT[i])))
+            .collect();
+        assert!(failed.is_empty(), "{} of {} kernels did not compile:\n{}", failed.len(), (from..crate::classes::BUILT.len()).filter(|&i| has(i)).count(), failed.join("\n"));
+    }
+
     #[test]
     fn a_closures_rounds_on_the_device_are_its_rows() {
         if !gpu() {
@@ -2873,7 +2891,7 @@ mod tests {
         for (kind, bind, slot) in [(0, true, 3), (1, true, 3), (2, true, 3), (3, true, 3), (0, false, 2)] {
             let col = (kind != 0).then_some(1);
             let out = Out::new(2, 16);
-            let agg = crate::parts::AggSetup { probe: ProbeSetup::<4>::new(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default() };
+            let agg = crate::parts::AggSetup { probe: ProbeSetup::<4>::new(e, 0, vec![(Val::Slot(1), 0)], vec![1], RowProg::default()), kind, col, bind, slot, over: Default::default(), bound: None };
             Join::<(Scan, crate::parts::Agg, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &agg, &EmitSetup { slots: vec![0, slot], out: &out });
             let want = cpu_rows(&out);
             assert!(!want.is_empty(), "fold {kind}");
@@ -2904,7 +2922,7 @@ mod tests {
         let a = base(&ab, 5_000);
         let out = Out::new(2, 16);
         let read = |s| Read { src: Src::Slot(s), doc: false };
-        let map = crate::parts::MapSetup { binds: vec![(read(2), 3)] };
+        let map = crate::parts::MapSetup { binds: vec![(read(2), 3)], docs: None };
         Join::<(Scan, crate::Map, crate::Emit)>::run::<4>(&ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]), &map, &EmitSetup { slots: vec![1, 3], out: &out });
         assert_eq!(out.len(), 5_000);
         let held_rows = [0, 0, 1, 1, 2, 2, 6, 4, 9, 9];

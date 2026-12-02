@@ -426,6 +426,12 @@ pub trait Source: Send + Sync {
     fn as_any(&self) -> Option<&dyn std::any::Any> { None }
     fn columns(&self) -> Vec<String>;
     fn len(&self) -> usize;
+    /// The rows a scan of it lists (decision 0431 §8: no scan lists a value): `len`, but a source whose rows past its
+    /// own are reached only by lookup (a chunk's tape values admitted in the fixpoint, `values::Layered`) lists its
+    /// own alone, the rows it held when bound.
+    fn scan_len(&self) -> usize {
+        self.len()
+    }
     /// Whether it has no row: `len() == 0` by default; a source that counts its rows by a walk (an axis) stops at the
     /// first.
     fn holds_none(&self) -> bool {
@@ -725,6 +731,12 @@ pub trait Source: Send + Sync {
     /// source runs, rather than one lookup each. A source that answers so makes them (and its lookups then read
     /// them). Every source not made on lookup has them.
     fn complete_rows(&self) -> bool {
+        !self.made_on_lookup()
+    }
+    /// Whether `complete_rows` would answer true, asked without choosing anything: a plan that weighs where an atom
+    /// could be read (a join class's, `device_readable`) asks this, and only the reader that then reads the rows
+    /// whole calls `complete_rows`. Asking `complete_rows` chose the batch's solve for every later lookup.
+    fn can_complete_rows(&self) -> bool {
         !self.made_on_lookup()
     }
     /// The planner expects `keys` lookups on `column` (decision 0143): a source that can make every row at once for

@@ -2781,10 +2781,10 @@ const STAGED_W: &str = r##".language python
 #include "python/references.rerail"
 .decl call_of(c: node, d: doc, name: symbol)
 call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
-.decl called(name: symbol) cross_file staged
-called(x) :- call_of(_, _, x), w_reference_edge(_, _, _).
+.decl called(d: doc, name: symbol) cross_file staged  // by the call's document (RR326)
+called(d, x) :- call_of(_, d, x), w_reference_edge(_, _, _).
 .decl site(c: node, x: symbol)
-site(c, x) :- call_of(c, _, x), called(x).
+site(c, x) :- call_of(c, _, x), called(_, x).
 .output site
 "##;
 
@@ -2805,16 +2805,12 @@ fn staged_w_run_of(program: &str, output: &str, name: &str, env: &[(&str, &str)]
     let rule = dir.join("program.rerail");
     std::fs::write(&rule, program).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    for (k, v) in env {
-        unsafe { std::env::set_var(k, v) };
-    }
+    // The test's own switches (`switches::set`): set in the process, they reached the runs of every test beside it.
+    let switches = super::switches::set(env);
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let report = super::run(&program, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18);
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
-    for (k, _) in env {
-        unsafe { std::env::remove_var(k) };
-    }
+    drop(switches);
     let report = report.unwrap_or_else(|e| panic!("{e}"));
     let mut rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get(output).map(|r| r.shown()).unwrap_or_default();
     rows.sort();
@@ -3171,9 +3167,10 @@ pairs(x, y) :- defs(_, x), calls(_, y), both(x, y).
     let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
     let pairs = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("pairs").map(|r| r.shown()).unwrap_or_default().len();
     assert_eq!(pairs, names.len() * (names.len() - 1), "every def with every other call");
-    // The three per-file readers' probes, located by their calls and definitions; `pairs`' three reads, each of whose
-    // other reads are exports, are read whole.
-    assert!(staging.iter().any(|d| d.contains("3 staged") && d.contains("3 probes, 3 exports read whole")), "{staging:?}");
+    // The three per-file readers' probes, located by their calls and definitions. `pairs`, declared `cross_file`, is
+    // the cross part's: it is probed not at all (`phases::stage`, the `cross` readers), and reads the exports as its
+    // inputs, so none of its reads is a probe of the others' product.
+    assert!(staging.iter().any(|d| d.contains("3 staged") && d.contains("3 probes, 0 exports read whole")), "{staging:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3209,6 +3206,44 @@ hit(n, c) :- kind(n, "call"), sup(_, c), defs(_, c).
     assert_eq!(hits, names.len() * names.len(), "each file's call with every name some other defines");
     // `sup` is read by a per-file rule, so declared staged (decision 0729 rule 4): an export too, read whole as `defs` is.
     assert!(staging.iter().any(|d| d.contains("0 probes, 2 exports read whole")), "{staging:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A cross-file relation below a staged one that the program reads too is handed on by the stage (decision 0747):
+/// `reach` is under `deep`, and `pair` reads both. Derived by the stage alone, the program reads the stage's `reach`
+/// instead of deriving it again, as each of the typing program's five stages and the program derived points-to's solver.
+#[test]
+fn a_cross_file_relation_the_program_reads_below_a_staged_one_is_handed_on() {
+    const PROGRAM: &str = r#"
+.decl defs(d: doc, x: symbol)
+defs(d, x) :- kind(n, "function_definition"), field(n, "name", i), text(i, x), docof(n, d).
+.decl calls_in(d: doc, y: symbol)
+calls_in(d, y) :- kind(n, "call"), field(n, "function", i), text(i, y), docof(n, d).
+.decl reach(x: symbol, y: symbol) cross_file
+reach(x, y) :- defs(d, x), calls_in(d, y).
+reach(x, z) :- reach(x, y), defs(d, y), calls_in(d, z).
+.decl deep(x: symbol) staged
+deep(x) :- reach(x, y), reach(y, x).
+.decl pair(x: symbol, y: symbol) cross_file
+pair(x, y) :- reach(x, y), deep(x).
+.output pair
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("hand-cross");
+    let _ = std::fs::remove_dir_all(&dir);
+    let names = ["a", "b", "c", "d", "e"];
+    for (i, x) in names.iter().enumerate() {
+        let to = dir.join("ws").join(format!("m{i}.py"));
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, format!("def {x}():\n    pass\n\n{}()\n", names[(i + 1) % names.len()])).unwrap();
+    }
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let deciding = crate::code_rule_dsl::logic::profile::Deciding::open();
+    super::run(PROGRAM, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let staging: Vec<String> = deciding.close().into_iter().map(|d| format!("{d:?}")).filter(|d| d.contains("staging") && d.contains("probes")).collect();
+    let pairs = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("pair").map(|r| r.shown()).unwrap_or_default().len();
+    assert_eq!(pairs, names.len() * names.len(), "every name reaches every name on the cycle");
+    assert!(staging.iter().any(|d| d.contains("1 staged, 1 handed on (reach)")), "{staging:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5653,19 +5688,19 @@ fn counted_run_report(name: &str, files: &[(String, String)], program: &str, env
     }
     let frames = dir.with_extension("frames");
     let _ = std::fs::remove_file(&frames);
-    // SAFETY: nextest runs each test in a process of its own; nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("RERAIL_JOIN_FRAMES", &frames) };
-    for (k, v) in env {
-        unsafe { std::env::set_var(k, v) };
-    }
+    // The run's frames file and the test's switches, the test's own (`switches::set`): set in the process, another
+    // test's run wrote its frames here and ran with this one's switches (the dead-code budget counted 7895 rows of
+    // 7088 beside `a_staged_relation_adds_no_join_work`'s `RERAIL_STAGE_SHARED=off`).
+    let frames_path = frames.to_string_lossy().into_owned();
+    let mut vars: Vec<(&str, &str)> = vec![("RERAIL_JOIN_FRAMES", frames_path.as_str())];
+    vars.extend_from_slice(env);
+    let switches = super::switches::set(&vars);
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
     let out = dir.join("out");
     let ran = super::run_all(&[program], &dir, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 20);
     let got = shown.iter().map(|rel| crate::code_rule_dsl::logic::plan::output::shown(&out, rel).unwrap_or_default()).collect();
     super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
-    for (k, _) in env {
-        unsafe { std::env::remove_var(k) };
-    }
+    drop(switches);
     let rows = join_rows_of(&frames);
     // RERAIL_TEST_FRAMES_TOP=1: the run's largest join components, to find what a failed budget spent.
     if std::env::var_os("RERAIL_TEST_FRAMES_TOP").is_some() {
@@ -5733,10 +5768,10 @@ const STAGED_PROGRAM: &str = r##"
 fn_def(f, d, x) :- ast(d, f, {"language": "python", "rule": {"all": [{"kind": "function_definition"}, {"has": {"pattern": "$NAME", "field": "name"}}]}}, NAME: n), text(n, x).
 .decl call_of(c: node, d: doc, name: symbol)
 call_of(c, d, x) :- ast(d, c, {"language": "python", "rule": {"all": [{"kind": "call"}, {"has": {"pattern": "$FN", "field": "function"}}]}}, FN: n), text(n, x).
-.decl called(name: symbol) cross_file staged
-called(x) :- call_of(_, _, x).
+.decl called(d: doc, name: symbol) cross_file staged  // by the call's document (RR326)
+called(d, x) :- call_of(_, d, x).
 .decl unused(f: node)
-unused(f) :- fn_def(f, _, x), !called(x).
+unused(f) :- fn_def(f, _, x), !called(_, x).
 .output unused
 "##;
 

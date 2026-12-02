@@ -69,3 +69,22 @@ fn a_cpu_text_function_reads_and_keeps_its_text_in_the_stores_cache() {
     assert_eq!(got, [("".to_owned(), 3), ("KEPT".to_owned(), 1), ("x".to_owned(), 2)], "a/b/c by the text the cache held");
     assert_eq!(kept.text(dir, xy).as_deref(), Some("x"), "the text the run made, kept");
 }
+
+/// Decision 0742 §3: a plan's key writes a name constant by its text's hash (`name_text_hash`), read in the run's
+/// atoms: the same whatever id the run's threads interned the name as. Two names interned in either order hash as
+/// their texts, never as their ids.
+#[test]
+fn a_name_constant_is_keyed_by_its_texts_hash_not_its_id() {
+    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+    let store = crate::code_rule_dsl::fixtures::temp();
+    drop(crate::content_store::ContentStore::open(&store).unwrap());
+    let db = Connection::open(&store).unwrap();
+    crate::code_rule_dsl::logic::native::register(&db).unwrap();
+    crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+    let syms = symbols(&db).unwrap();
+    let sym = |s: &str| u32::try_from(syms.write().unwrap().id(s)).unwrap();
+    let (later, first) = (sym("typing.Protocol"), sym("abc.ABC"));
+    assert_ne!(later, first);
+    assert_eq!(name_text_hash(later), Some(crate::content_store::atoms::hash_str("typing.Protocol")), "by its text");
+    assert_eq!(name_text_hash(first), Some(crate::content_store::atoms::hash_str("abc.ABC")), "by its text");
+}

@@ -435,58 +435,25 @@ SELECT DISTINCT t1.c0 AS c0, sym_atom((t1.c0 || '')) AS c1, to_number(sym_text(t
 
 ## dup
 a0n0s0v0d-t0 a0n0s0v1d-t0 a0n0s1v0d-t0 a0n0s1v1d-t0 a0n1s0v0d-t0 a0n1s0v1d-t0 a0n1s1v0d-t0 a0n1s1v1d-t0 a1n0s0v0d-t0 a1n0s0v1d-t0 a1n0s1v0d-t0 a1n0s1v1d-t0 a1n1s0v0d-t0 a1n1s0v1d-t0 a1n1s1v0d-t0 a1n1s1v1d-t0
-SELECT DISTINCT t1.c0 AS c0 FROM docof t1 CROSS JOIN p t2 CROSS JOIN q t3 CROSS JOIN name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
+SELECT DISTINCT t1.c0 AS c0 FROM twice t1 CROSS JOIN p t2 CROSS JOIN q t3 CROSS JOIN name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
 
 a0n0s0v0d-t1 a0n0s0v1d-t1 a0n0s1v0d-t1 a0n0s1v1d-t1 a0n1s0v0d-t1 a0n1s0v1d-t1 a0n1s1v0d-t1 a0n1s1v1d-t1 a1n0s0v0d-t1 a1n0s0v1d-t1 a1n0s1v0d-t1 a1n0s1v1d-t1 a1n1s0v0d-t1 a1n1s0v1d-t1 a1n1s1v0d-t1 a1n1s1v1d-t1
-SELECT DISTINCT t1.c0 AS c0 FROM full_docof t1 CROSS JOIN full_p t2 CROSS JOIN full_q t3 CROSS JOIN full_name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
+SELECT DISTINCT t1.c0 AS c0 FROM full_twice t1 CROSS JOIN full_p t2 CROSS JOIN full_q t3 CROSS JOIN full_name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
 
 a0n0s0v0d0t0 a0n0s0v1d0t0 a0n0s1v0d0t0 a0n0s1v1d0t0 a0n1s0v0d0t0 a0n1s0v1d0t0 a0n1s1v0d0t0 a0n1s1v1d0t0 a1n0s0v0d0t0 a1n0s0v1d0t0 a1n0s1v0d0t0 a1n0s1v1d0t0 a1n1s0v0d0t0 a1n1s0v1d0t0 a1n1s1v0d0t0 a1n1s1v1d0t0
-SELECT DISTINCT t1.c0 AS c0 FROM delta_docof t1 CROSS JOIN p t2 CROSS JOIN q t3 CROSS JOIN name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
+SELECT DISTINCT t1.c0 AS c0 FROM delta_twice t1 CROSS JOIN p t2 CROSS JOIN q t3 CROSS JOIN name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
 
 a0n0s0v0d0t1 a0n0s0v1d0t1 a0n0s1v0d0t1 a0n0s1v1d0t1 a0n1s0v0d0t1 a0n1s0v1d0t1 a0n1s1v0d0t1 a0n1s1v1d0t1 a1n0s0v0d0t1 a1n0s0v1d0t1 a1n0s1v0d0t1 a1n0s1v1d0t1 a1n1s0v0d0t1 a1n1s0v1d0t1 a1n1s1v0d0t1 a1n1s1v1d0t1
-SELECT DISTINCT t1.c0 AS c0 FROM delta_docof t1 CROSS JOIN full_p t2 CROSS JOIN full_q t3 CROSS JOIN full_name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
+SELECT DISTINCT t1.c0 AS c0 FROM delta_twice t1 CROSS JOIN full_p t2 CROSS JOIN full_q t3 CROSS JOIN full_name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
 
 a0n0s0v0d1t0 a0n0s0v1d1t0 a0n0s1v0d1t0 a0n0s1v1d1t0 a0n1s0v0d1t0 a0n1s0v1d1t0 a0n1s1v0d1t0 a0n1s1v1d1t0 a1n0s0v0d1t0 a1n0s0v1d1t0 a1n0s1v0d1t0 a1n0s1v1d1t0 a1n1s0v0d1t0 a1n1s0v1d1t0 a1n1s1v0d1t0 a1n1s1v1d1t0
-SELECT DISTINCT t1.c0 AS c0 FROM docof t1 CROSS JOIN delta_p t2 CROSS JOIN q t3 CROSS JOIN name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
+SELECT DISTINCT t1.c0 AS c0 FROM twice t1 CROSS JOIN delta_p t2 CROSS JOIN q t3 CROSS JOIN name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
 
 a0n0s0v0d1t1 a0n0s0v1d1t1 a0n0s1v0d1t1 a0n0s1v1d1t1 a0n1s0v0d1t1 a0n1s0v1d1t1 a0n1s1v0d1t1 a0n1s1v1d1t1 a1n0s0v0d1t1 a1n0s0v1d1t1 a1n0s1v0d1t1 a1n0s1v1d1t1 a1n1s0v0d1t1 a1n1s0v1d1t1 a1n1s1v0d1t1 a1n1s1v1d1t1
-SELECT DISTINCT t1.c0 AS c0 FROM full_docof t1 CROSS JOIN delta_p t2 CROSS JOIN full_q t3 CROSS JOIN full_name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
+SELECT DISTINCT t1.c0 AS c0 FROM full_twice t1 CROSS JOIN delta_p t2 CROSS JOIN full_q t3 CROSS JOIN full_name t4 WHERE (t1.c1 = t1.c0) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
 
-a0n0s0v2d-t0 a0n0s0v3d-t0 a0n1s0v2d-t0 a0n1s0v3d-t0 a1n0s0v2d-t0 a1n0s0v3d-t0 a1n1s0v2d-t0 a1n1s0v3d-t0
-SELECT DISTINCT t1.c0 AS c0 FROM docof t1 CROSS JOIN f.stat_docrange t3 CROSS JOIN p t2 CROSS JOIN q t4 CROSS JOIN name t5 WHERE (t1.c1 = t1.c0) AND (t3.d = t1.c0) AND t2.c0 BETWEEN t3.lo AND t3.hi AND (t2.c0 = t1.c0) AND (t4.c0 = 3) AND (t5.c0 = 'a')
-
-a0n0s0v2d-t1 a0n0s0v3d-t1 a0n1s0v2d-t1 a0n1s0v3d-t1 a1n0s0v2d-t1 a1n0s0v3d-t1 a1n1s0v2d-t1 a1n1s0v3d-t1
-SELECT DISTINCT t1.c0 AS c0 FROM full_docof t1 CROSS JOIN f.stat_docrange t3 CROSS JOIN full_p t2 CROSS JOIN full_q t4 CROSS JOIN full_name t5 WHERE (t1.c1 = t1.c0) AND (t3.d = t1.c0) AND t2.c0 BETWEEN t3.lo AND t3.hi AND (t2.c0 = t1.c0) AND (t4.c0 = 3) AND (t5.c0 = 'a')
-
-a0n0s0v2d0t0 a0n0s0v3d0t0 a0n1s0v2d0t0 a0n1s0v3d0t0 a1n0s0v2d0t0 a1n0s0v3d0t0 a1n1s0v2d0t0 a1n1s0v3d0t0
-SELECT DISTINCT t1.c0 AS c0 FROM delta_docof t1 CROSS JOIN f.stat_docrange t3 CROSS JOIN p t2 CROSS JOIN q t4 CROSS JOIN name t5 WHERE (t1.c1 = t1.c0) AND (t3.d = t1.c0) AND t2.c0 BETWEEN t3.lo AND t3.hi AND (t2.c0 = t1.c0) AND (t4.c0 = 3) AND (t5.c0 = 'a')
-
-a0n0s0v2d0t1 a0n0s0v3d0t1 a0n1s0v2d0t1 a0n1s0v3d0t1 a1n0s0v2d0t1 a1n0s0v3d0t1 a1n1s0v2d0t1 a1n1s0v3d0t1
-SELECT DISTINCT t1.c0 AS c0 FROM delta_docof t1 CROSS JOIN f.stat_docrange t3 CROSS JOIN full_p t2 CROSS JOIN full_q t4 CROSS JOIN full_name t5 WHERE (t1.c1 = t1.c0) AND (t3.d = t1.c0) AND t2.c0 BETWEEN t3.lo AND t3.hi AND (t2.c0 = t1.c0) AND (t4.c0 = 3) AND (t5.c0 = 'a')
-
-a0n0s0v2d1t0 a0n0s0v3d1t0 a0n1s0v2d1t0 a0n1s0v3d1t0 a1n0s0v2d1t0 a1n0s0v3d1t0 a1n1s0v2d1t0 a1n1s0v3d1t0
-SELECT DISTINCT t1.c0 AS c0 FROM docof t1 CROSS JOIN f.stat_docrange t3 CROSS JOIN delta_p t2 CROSS JOIN q t4 CROSS JOIN name t5 WHERE (t1.c1 = t1.c0) AND (t3.d = t1.c0) AND t2.c0 BETWEEN t3.lo AND t3.hi AND (t2.c0 = t1.c0) AND (t4.c0 = 3) AND (t5.c0 = 'a')
-
-a0n0s0v2d1t1 a0n0s0v3d1t1 a0n1s0v2d1t1 a0n1s0v3d1t1 a1n0s0v2d1t1 a1n0s0v3d1t1 a1n1s0v2d1t1 a1n1s0v3d1t1
-SELECT DISTINCT t1.c0 AS c0 FROM full_docof t1 CROSS JOIN f.stat_docrange t3 CROSS JOIN delta_p t2 CROSS JOIN full_q t4 CROSS JOIN full_name t5 WHERE (t1.c1 = t1.c0) AND (t3.d = t1.c0) AND t2.c0 BETWEEN t3.lo AND t3.hi AND (t2.c0 = t1.c0) AND (t4.c0 = 3) AND (t5.c0 = 'a')
-
-a0n0s1v2d-t0 a0n0s1v3d-t0 a0n1s1v2d-t0 a0n1s1v3d-t0 a1n0s1v2d-t0 a1n0s1v3d-t0 a1n1s1v2d-t0 a1n1s1v3d-t0
-SELECT DISTINCT t1.c0 AS c0 FROM docof t1 CROSS JOIN p t2 CROSS JOIN q t3 CROSS JOIN name t4 WHERE (t1.c1 = t1.c0) AND t2.c0 BETWEEN (t1.c0 * 4294967296) AND ((t1.c0 * 4294967296) + 4294967295) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
-
-a0n0s1v2d-t1 a0n0s1v3d-t1 a0n1s1v2d-t1 a0n1s1v3d-t1 a1n0s1v2d-t1 a1n0s1v3d-t1 a1n1s1v2d-t1 a1n1s1v3d-t1
-SELECT DISTINCT t1.c0 AS c0 FROM full_docof t1 CROSS JOIN full_p t2 CROSS JOIN full_q t3 CROSS JOIN full_name t4 WHERE (t1.c1 = t1.c0) AND t2.c0 BETWEEN (t1.c0 * 4294967296) AND ((t1.c0 * 4294967296) + 4294967295) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
-
-a0n0s1v2d0t0 a0n0s1v3d0t0 a0n1s1v2d0t0 a0n1s1v3d0t0 a1n0s1v2d0t0 a1n0s1v3d0t0 a1n1s1v2d0t0 a1n1s1v3d0t0
-SELECT DISTINCT t1.c0 AS c0 FROM delta_docof t1 CROSS JOIN p t2 CROSS JOIN q t3 CROSS JOIN name t4 WHERE (t1.c1 = t1.c0) AND t2.c0 BETWEEN (t1.c0 * 4294967296) AND ((t1.c0 * 4294967296) + 4294967295) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
-
-a0n0s1v2d0t1 a0n0s1v3d0t1 a0n1s1v2d0t1 a0n1s1v3d0t1 a1n0s1v2d0t1 a1n0s1v3d0t1 a1n1s1v2d0t1 a1n1s1v3d0t1
-SELECT DISTINCT t1.c0 AS c0 FROM delta_docof t1 CROSS JOIN full_p t2 CROSS JOIN full_q t3 CROSS JOIN full_name t4 WHERE (t1.c1 = t1.c0) AND t2.c0 BETWEEN (t1.c0 * 4294967296) AND ((t1.c0 * 4294967296) + 4294967295) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
-
-a0n0s1v2d1t0 a0n0s1v3d1t0 a0n1s1v2d1t0 a0n1s1v3d1t0 a1n0s1v2d1t0 a1n0s1v3d1t0 a1n1s1v2d1t0 a1n1s1v3d1t0
-SELECT DISTINCT t1.c0 AS c0 FROM docof t1 CROSS JOIN delta_p t2 CROSS JOIN q t3 CROSS JOIN name t4 WHERE (t1.c1 = t1.c0) AND t2.c0 BETWEEN (t1.c0 * 4294967296) AND ((t1.c0 * 4294967296) + 4294967295) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
-
-a0n0s1v2d1t1 a0n0s1v3d1t1 a0n1s1v2d1t1 a0n1s1v3d1t1 a1n0s1v2d1t1 a1n0s1v3d1t1 a1n1s1v2d1t1 a1n1s1v3d1t1
-SELECT DISTINCT t1.c0 AS c0 FROM full_docof t1 CROSS JOIN delta_p t2 CROSS JOIN full_q t3 CROSS JOIN full_name t4 WHERE (t1.c1 = t1.c0) AND t2.c0 BETWEEN (t1.c0 * 4294967296) AND ((t1.c0 * 4294967296) + 4294967295) AND (t2.c0 = t1.c0) AND (t3.c0 = 3) AND (t4.c0 = 'a')
+a0n0s0v2d-t0 a0n0s0v2d-t1 a0n0s0v2d0t0 a0n0s0v2d0t1 a0n0s0v2d1t0 a0n0s0v2d1t1 a0n0s0v3d-t0 a0n0s0v3d-t1 a0n0s0v3d0t0 a0n0s0v3d0t1 a0n0s0v3d1t0 a0n0s0v3d1t1 a0n0s1v2d-t0 a0n0s1v2d-t1 a0n0s1v2d0t0 a0n0s1v2d0t1 a0n0s1v2d1t0 a0n0s1v2d1t1 a0n0s1v3d-t0 a0n0s1v3d-t1 a0n0s1v3d0t0 a0n0s1v3d0t1 a0n0s1v3d1t0 a0n0s1v3d1t1 a0n1s0v2d-t0 a0n1s0v2d-t1 a0n1s0v2d0t0 a0n1s0v2d0t1 a0n1s0v2d1t0 a0n1s0v2d1t1 a0n1s0v3d-t0 a0n1s0v3d-t1 a0n1s0v3d0t0 a0n1s0v3d0t1 a0n1s0v3d1t0 a0n1s0v3d1t1 a0n1s1v2d-t0 a0n1s1v2d-t1 a0n1s1v2d0t0 a0n1s1v2d0t1 a0n1s1v2d1t0 a0n1s1v2d1t1 a0n1s1v3d-t0 a0n1s1v3d-t1 a0n1s1v3d0t0 a0n1s1v3d0t1 a0n1s1v3d1t0 a0n1s1v3d1t1 a1n0s0v2d-t0 a1n0s0v2d-t1 a1n0s0v2d0t0 a1n0s0v2d0t1 a1n0s0v2d1t0 a1n0s0v2d1t1 a1n0s0v3d-t0 a1n0s0v3d-t1 a1n0s0v3d0t0 a1n0s0v3d0t1 a1n0s0v3d1t0 a1n0s0v3d1t1 a1n0s1v2d-t0 a1n0s1v2d-t1 a1n0s1v2d0t0 a1n0s1v2d0t1 a1n0s1v2d1t0 a1n0s1v2d1t1 a1n0s1v3d-t0 a1n0s1v3d-t1 a1n0s1v3d0t0 a1n0s1v3d0t1 a1n0s1v3d1t0 a1n0s1v3d1t1 a1n1s0v2d-t0 a1n1s0v2d-t1 a1n1s0v2d0t0 a1n1s0v2d0t1 a1n1s0v2d1t0 a1n1s0v2d1t1 a1n1s0v3d-t0 a1n1s0v3d-t1 a1n1s0v3d0t0 a1n1s0v3d0t1 a1n1s0v3d1t0 a1n1s0v3d1t1 a1n1s1v2d-t0 a1n1s1v2d-t1 a1n1s1v2d0t0 a1n1s1v2d0t1 a1n1s1v2d1t0 a1n1s1v2d1t1 a1n1s1v3d-t0 a1n1s1v3d-t1 a1n1s1v3d0t0 a1n1s1v3d0t1 a1n1s1v3d1t0 a1n1s1v3d1t1
+ERR Plan("no document for the range read of p($v)")
 
 ## rr_demand_agg_rr_h_agg_ca4d7ae7b49e7561d4d66f6359e3a1b9
 a0n0s0v0d-t0 a0n0s0v0d1t0 a0n0s0v1d-t0 a0n0s0v1d1t0 a0n0s0v2d-t0 a0n0s0v2d1t0 a0n0s0v3d-t0 a0n0s0v3d1t0 a0n0s1v0d-t0 a0n0s1v0d1t0 a0n0s1v1d-t0 a0n0s1v1d1t0 a0n0s1v2d-t0 a0n0s1v2d1t0 a0n0s1v3d-t0 a0n0s1v3d1t0 a0n1s0v0d-t0 a0n1s0v0d1t0 a0n1s0v1d-t0 a0n1s0v1d1t0 a0n1s0v2d-t0 a0n1s0v2d1t0 a0n1s0v3d-t0 a0n1s0v3d1t0 a0n1s1v0d-t0 a0n1s1v0d1t0 a0n1s1v1d-t0 a0n1s1v1d1t0 a0n1s1v2d-t0 a0n1s1v2d1t0 a0n1s1v3d-t0 a0n1s1v3d1t0 a1n0s0v0d-t0 a1n0s0v0d1t0 a1n0s0v1d-t0 a1n0s0v1d1t0 a1n0s0v2d-t0 a1n0s0v2d1t0 a1n0s0v3d-t0 a1n0s0v3d1t0 a1n0s1v0d-t0 a1n0s1v0d1t0 a1n0s1v1d-t0 a1n0s1v1d1t0 a1n0s1v2d-t0 a1n0s1v2d1t0 a1n0s1v3d-t0 a1n0s1v3d1t0 a1n1s0v0d-t0 a1n1s0v0d1t0 a1n1s0v1d-t0 a1n1s0v1d1t0 a1n1s0v2d-t0 a1n1s0v2d1t0 a1n1s0v3d-t0 a1n1s0v3d1t0 a1n1s1v0d-t0 a1n1s1v0d1t0 a1n1s1v1d-t0 a1n1s1v1d1t0 a1n1s1v2d-t0 a1n1s1v2d1t0 a1n1s1v3d-t0 a1n1s1v3d1t0

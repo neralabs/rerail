@@ -367,6 +367,15 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
             }
         }
     }
+    // The places the rule tests for ones `@place` made (`x < -1`: a path and a line, below `unset` and every id, as
+    // `findings`' lowering writes a finding's place read through a relation): of no document.
+    let made: BTreeSet<Slot> = r
+        .body()
+        .filter_map(|l| match l.view() {
+            L::Cmp { l: TermRef::Var(x), op: CmpOp::Lt, r: TermRef::Int(k) } if k <= -1 => Some(x),
+            _ => None,
+        })
+        .collect();
     for l in r.body() {
         match l.view() {
             L::Atom(a) if t.apart.contains(&a.node()) => {}
@@ -391,9 +400,11 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
                         t.equal.push(name(x));
                         tied.insert(x);
                     }
-                } else if document_facts(f, rel) || (f.derives(rel) && !places.is_empty()) {
+                } else if document_facts(f, rel) || (f.derives(rel) && places.iter().any(|x| !made.contains(x))) {
                     // A document's fact, or a per-file relation left unkeyed (one the requests read) holding a place:
-                    // its place is the rule's one document's too.
+                    // its place is the rule's one document's too. Not a place the rule tests for one `@place` made
+                    // (`made`): no document's, `docof` has no row of it.
+                    let places = if document_facts(f, rel) { places } else { places.into_iter().filter(|x| !made.contains(x)).collect() };
                     let doc = crate::code_rule_dsl::typing::file_local::document_column(rel).and_then(|c| a.args().nth(c).map(|x| (a.node(), c, x.var())));
                     let wild = a.args().enumerate().find(|(c, x)| matches!(x, TermRef::Wild) && types.get(*c).is_some_and(|t| is_place(t))).map(|(c, _)| (a.node(), c));
                     facts.push(Fact { doc, places, wild });

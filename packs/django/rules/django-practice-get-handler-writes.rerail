@@ -206,7 +206,7 @@ ghw_self_site(x, c, m) :- kind(c, "call"), field(c, "function", fn), attr_of(fn,
 ghw_self_call(d, xq, m) :- ghw_self_site(x, _, m), pt_def(x, xq), docof(x, d).
 // ghw_own_method(k, x): x is a method of view class k or of one of its bases.
 .decl ghw_own_method(k: symbol, x: symbol) staged
-ghw_own_method(kq, xq) :- ghw_handler(kq, _, _), method_sym(_, bq, _, xq), (bq = kq ; subclass(kq, bq)).
+ghw_own_method(kq, xq) :- ghw_handler(kq, _, _), method_sym(_, bq, _, xq), (bq = kq ; subclass(_, kq, bq)).
 
 // The cases, `cases/django-practice-get-handler-writes/`, read as one repository: each line ending in `# caught` is
 // reported, and no other line.

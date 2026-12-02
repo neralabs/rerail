@@ -99,3 +99,44 @@ fn a_first_order_nothing_read_is_not_built_at_close_and_a_reader_makes_its_own()
     got.sort_unstable();
     assert_eq!(got, vec![(2 * 7919) % 3001, 7919 % 3001].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vector<i64>>(), "the rows of `want` it holds");
 }
+
+/// Decision 0742 §3 item 9: a seed run from its level's pairs (`level::prefetch`) counts its steps as its walk of the
+/// same rows does: every lead row that passes its first atom out of it and into the second, whether a pair holds it
+/// or not. Counted by the rows pairs held, a seed's line did less work when the batch had sent it than when it walked,
+/// and whether it had was the threads' timing: the line's work, its fanouts and its chunk's critical path differed
+/// from run to run.
+#[test]
+fn a_seed_from_its_levels_pairs_counts_its_steps_as_its_walk_does() {
+    let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+    let r = |t: &str| format!("r:{}", hex(t));
+    // 6,000 lead rows (over the batch's least), a third of them meeting a key on the right, each key two rows there
+    // (a probe, not a lookup of one row, which would be fused into the scan).
+    let lead: Vec<Vec<i64>> = (0..6000).map(|i| vec![i, i % 3000]).collect();
+    let right: Vec<Vec<i64>> = (0..1000).map(|k| vec![(k % 500) * 2, k]).collect();
+    let body = format!("pos {} v0 v1\npos {} v1 v2\nhead v0 v2", r("lp_lead"), r("lp_right"));
+    let counts = |paired: bool| -> (Vec<(i64, i64)>, usize) {
+        let db = connection();
+        adopt(&db, "lp_lead", Arc::new(rel_of(&lead.iter().map(Vec::as_slice).collect::<Vec<_>>(), b"ii")));
+        adopt(&db, "lp_right", Arc::new(rel_of(&right.iter().map(Vec::as_slice).collect::<Vec<_>>(), b"ii")));
+        open(&db, &format!("name lp\nrel lp ii empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
+        // A seed walked on its own runs under its line's budget (decision 0206), as the planner gives every line it
+        // checks: a walk with none takes a Bloom screen of its probe, which counts only the lead rows it passes.
+        set_budgets(&db, "lp", &[(0, Some(1 << 40))]).unwrap();
+        if paired {
+            assert_eq!(prefetch_joins(&db, &[spec::JoinSpec::parse(&body).unwrap().encode()]).unwrap(), 1, "the batch sent");
+        }
+        let used = level_counts().1;
+        run(&db, "lp", 0).unwrap();
+        assert_eq!(level_counts().1 - used, u64::from(paired), "run from its pairs where they were sent");
+        let line = step_counts(&db, "lp").unwrap().into_iter().find(|l| l.iter().any(|&(a, b)| a != 0 || b != 0)).expect("the seed's counts");
+        close(&db, "lp").unwrap();
+        (line, held(&db, "lp").map_or(0, |h| (0..h.len()).filter(|&i| !is_dead(&h.dead, i as u32)).count()))
+    };
+    // The walk's, and the class's at the walk's site: each runs a seed from its pairs.
+    for mode in [class_site::Mode::Off, class_site::Mode::On] {
+        let (walked, paired) = class_site::with_mode(mode, || (counts(false), counts(true)));
+        assert_eq!(paired.1, walked.1, "{mode:?}: the same rows");
+        assert_eq!(walked.0[0], (1, 6000), "{mode:?}: every lead row out of the first step");
+        assert_eq!(paired.0, walked.0, "{mode:?}: the same counts");
+    }
+}

@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 /// How the rounds' requests are answered: a round's requests together, each request relation with its keys, and for
 /// each what it was given, by relation.
-pub(in crate::code_rule_dsl) type AnswerAll<'a> = dyn FnMut(&[(String, crate::code_rule_dsl::logic::native::component::Asked)]) -> Result<Vec<Vec<(String, Vec<Vector<i64>>)>>> + 'a;
+pub(in crate::code_rule_dsl) type AnswerAll<'a> = dyn FnMut(&[(String, crate::code_rule_dsl::logic::native::component::Asked)]) -> Result<Vec<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>>> + 'a;
 
 /// Rounds past this many go back to the gated fixpoint.
 const LIMIT: usize = 64;
@@ -457,7 +457,7 @@ impl Answers {
     }
 
     /// Records an answer: `rel`'s `keys` asked, and what was given.
-    pub(in crate::code_rule_dsl) fn record(&mut self, rel: &str, keys: &crate::code_rule_dsl::logic::native::component::Asked, given: &[(String, Vec<Vector<i64>>)]) {
+    pub(in crate::code_rule_dsl) fn record(&mut self, rel: &str, keys: &crate::code_rule_dsl::logic::native::component::Asked, given: &[(String, crate::code_rule_dsl::logic::native::component::Given)]) {
         // The keys answered so far, across rounds: a set the rounds test against (derived, not the request's rows).
         // Both live the run: made in the thread's long room (decision 0342, amended 2026-11-24).
         rerail_blocks::maps::long(|| {
@@ -788,7 +788,7 @@ impl RoundProgram {
                     return Err(Gave::Err(super::Error::Plan(format!("the rounds asked {} requests and were given {} answers", asked.len(), all_given.len()))));
                 }
                 for ((req, keys), given) in asked.into_iter().zip(all_given) {
-                    let given: Vec<(String, Vec<Vector<i64>>)> = given.into_iter().map(|(r, rows)| (self.kept_as(&r), rows)).collect();
+                    let given: Vec<(String, crate::code_rule_dsl::logic::native::component::Given)> = given.into_iter().map(|(r, rows)| (self.kept_as(&r), rows)).collect();
                     if inputs.ledger.lock().unwrap_or_else(|e| e.into_inner()).bound {
                         return Err(Gave::Up("a load past the budget: where it binds, the loads are taken level by level, in a fresh cone".into()));
                     }
