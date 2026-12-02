@@ -37,6 +37,13 @@ impl Summary {
             self.max = Some(self.max.map_or(v, |old| old.max(v)));
         }
     }
+    /// `other`'s rows' summary added to this one's.
+    fn merge(&mut self, other: Summary) {
+        self.count += other.count;
+        self.sum += other.sum;
+        self.min = match (self.min, other.min) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
+        self.max = match (self.max, other.max) { (Some(a), Some(b)) => Some(a.max(b)), (a, b) => a.or(b) };
+    }
     pub fn result(self, kind: Kind) -> Result<Option<i64>> {
         Ok(match kind {
             Kind::Count => Some(self.count),
@@ -97,6 +104,10 @@ impl Groups {
         })
     }
     fn insert(&mut self, key: &[i64], s: Summary) {
+        self.put(key, s, false);
+    }
+    /// `key`'s group set to `s`, or `s` merged into it (`merged`): one search, the table grown first if it is full.
+    fn put(&mut self, key: &[i64], mut s: Summary, merged: bool) {
         if self.len == 0 && self.words.is_empty() || self.width != key.len() {
             *self = Groups { width: key.len(), words: crate::code_rule_dsl::facts::rows::vector_in(None, 0), len: 0 };
             self.words.resize(16 * self.stride(), 0);
@@ -120,6 +131,16 @@ impl Groups {
         let w = &mut self.words[at..at + st];
         if w[0] == 0 {
             self.len += 1;
+        } else if merged {
+            let v = &w[1 + key.len()..];
+            let mut g = Summary {
+                count: v[0],
+                sum: i128::from(v[1] as u64) | i128::from(v[2]) << 64,
+                min: (v[5] & 1 != 0).then_some(v[3]),
+                max: (v[5] & 2 != 0).then_some(v[4]),
+            };
+            g.merge(s);
+            s = g;
         }
         w[0] = 1;
         w[1..1 + key.len()].copy_from_slice(key);
@@ -136,6 +157,17 @@ impl Groups {
         let mut g = self.get(key).unwrap_or_default();
         g.add(value);
         self.insert(key, g);
+    }
+    /// A table of `width`-column keys with room for `groups` of them, grown by none up to there.
+    fn sized(width: usize, groups: usize) -> Groups {
+        let mut g = Groups { width, words: crate::code_rule_dsl::facts::rows::vector_in(None, 0), len: 0 };
+        g.words.resize((2 * groups + 2).next_power_of_two().max(16) * g.stride(), 0);
+        g
+    }
+    /// A run of `key`'s rows, summarized (`s`), added to its group: one search of the table, a group made where there
+    /// is none.
+    fn fold(&mut self, key: &[i64], s: Summary) {
+        self.put(key, s, true);
     }
     fn clear(&mut self) {
         *self = Groups::default();
@@ -259,20 +291,43 @@ impl Pool {
 
     /// Decision 0706 E3: every group of `bag` over the rows `each` gives (each live row's values by column), folded
     /// in one pass into each shard's memo for `epoch`, marked whole. The bag read is the selected one (a count reads
-    /// its value bag's summaries, `register`).
-    fn build_whole(&self, bag: &Arc<Bag>, epoch: (usize, usize, usize, usize), each: impl FnOnce(&mut dyn FnMut(&dyn Fn(usize) -> i64))) -> usize {
+    /// its value bag's summaries, `register`). Of `rows` rows at most: a run of rows of one key (rows sorted by
+    /// the key's columns, or grouped) folded as it is read and added to its group once, into tables sized for a
+    /// quarter of the rows' groups. Each row added alone, a search to read its group and another to write it, into
+    /// tables grown from 16 slots, cost `public_best_len`'s 301,398 rows 598 M instructions, 2,000 a row.
+    fn build_whole(&self, bag: &Arc<Bag>, epoch: (usize, usize, usize, usize), rows: usize, each: impl FnOnce(&mut dyn FnMut(&dyn Fn(usize) -> i64))) -> usize {
         let selected = self.selected(bag);
-        let mut shards: Vec<Groups> = (0..SHARDS).map(|_| Groups::default()).collect();
-        let mut key = Vec::with_capacity(selected.columns.len());
+        let width = selected.columns.len();
+        // Sized for a quarter of the rows' groups: a table sized for a group a row held 75 MB for `public_best_len`'s 32
+        // shards, where few groups of many rows need far less.
+        let mut shards: Vec<Groups> = (0..SHARDS).map(|_| Groups::sized(width, rows / (4 * SHARDS))).collect();
+        // The run being read: its key and its rows' summary (none before the first row).
+        let (mut key, mut run_key, mut run) = (Vec::with_capacity(width), Vec::with_capacity(width), None::<Summary>);
+        let shard_of = |k: &[i64]| self.shard_of(k);
         each(&mut |at| {
             if !selected.tests.iter().all(|&(a, b)| at(a) == at(b)) {
                 return;
             }
             key.clear();
             key.extend(selected.columns.iter().map(|&c| at(c)));
-            let shard = self.shard_of(&key);
-            shards[shard].add(&key, selected.value.map(at));
+            let value = selected.value.map(at);
+            if let Some(s) = &mut run
+                && run_key == key
+            {
+                s.add(value);
+                return;
+            }
+            if let Some(s) = run.take() {
+                shards[shard_of(&run_key)].fold(&run_key, s);
+            }
+            std::mem::swap(&mut run_key, &mut key);
+            let mut s = Summary::default();
+            s.add(value);
+            run = Some(s);
         });
+        if let Some(s) = run {
+            shards[shard_of(&run_key)].fold(&run_key, s);
+        }
         let mut groups = 0;
         for (shard, built) in self.0.iter().zip(shards) {
             groups += built.len();
@@ -402,7 +457,7 @@ pub(super) fn build_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> (usi
         .map(|(rel, bag)| {
             let epoch = (rel.len(), 0, rel.len(), rel.ndead);
             let rows = super::cands::Rows::In(rel);
-            rel.summaries.build_whole(bag, epoch, |f| {
+            rel.summaries.build_whole(bag, epoch, rel.len(), |f| {
                 for id in 0..rel.len() as u32 {
                     if rows.dead(id) {
                         continue;
@@ -728,7 +783,7 @@ pub mod tests {
         // Rows (g0, g1, a, b, v): a group per (i % 50, i % 7); rows with a != b fail the test.
         let rows: Vec<[i64; 5]> = (0..2_000i64).map(|i| [i % 50, i % 7, i % 3, if i % 11 == 0 { 9 } else { i % 3 }, i * 13 % 101 - 40]).collect();
         let epoch = (rows.len(), 0, rows.len(), 0);
-        pool.build_whole(&bag, epoch, |f| for r in &rows { f(&|c| r[c]) });
+        pool.build_whole(&bag, epoch, rows.len(), |f| for r in &rows { f(&|c| r[c]) });
         assert!(pool.is_whole(&bag, epoch));
         let fold = |key: &[i64]| {
             let mut s = Summary::default();
@@ -751,6 +806,28 @@ pub mod tests {
         assert!(!pool.is_whole(&bag, next));
         pool.evaluate(&bag, &[0, 0], next, |_| { folds.set(folds.get() + 1); Summary::default() });
         assert_eq!(folds.get(), 1, "another version is not the whole one");
+    }
+
+    /// A whole summary of rows sorted by their key, read in runs (`build_whole`): each run folded and added once, the
+    /// tables grown past their size, a key's runs apart (the rows' end and start again) merged into one group.
+    #[test]
+    fn a_whole_summary_folds_each_run_of_a_key_once() {
+        let pool = Pool::default();
+        let bag = Arc::new(Bag { columns: rerail_blocks::vector![0], tests: vec![], value: Some(1) });
+        // 6,000 groups of 1 to 4 rows, in key order, then group 7's rows again at the end.
+        let mut rows: Vec<[i64; 2]> = (0..6_000i64).flat_map(|g| (0..1 + g % 4).map(move |i| [g, (g * 31 + i * 7) % 97 - 50])).collect();
+        rows.extend([[7, -90], [7, 120]]);
+        let epoch = (rows.len(), 0, rows.len(), 0);
+        // Sized for none: every table grows.
+        pool.build_whole(&bag, epoch, 0, |f| for r in &rows { f(&|c| r[c]) });
+        for g in [0, 1, 7, 3_333, 5_999, 6_000] {
+            let got = pool.evaluate(&bag, &[g], epoch, |_| panic!("a whole summary folds nothing"));
+            let mut want = Summary::default();
+            for r in rows.iter().filter(|r| r[0] == g) { want.add(Some(r[1])); }
+            for kind in [Kind::Count, Kind::Sum, Kind::Min, Kind::Max] {
+                assert_eq!(got.result(kind).unwrap(), want.result(kind).unwrap(), "{g} {kind:?}");
+            }
+        }
     }
 
     fn connection() -> Connection {

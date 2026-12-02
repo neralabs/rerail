@@ -145,6 +145,14 @@ std::thread_local! {
     /// The settle's way on this thread over the run's: rows kept as they came (1), sorted into the first order (2),
     /// the run's (0). A test's own thread: tests in one process do not set it for each other.
     static TEST_SETTLE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// A first order built on this thread whether or not a probe reads it (`first_order_built`): a test's.
+    static TEST_FIRST_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Builds every first order on this thread (`TEST_FIRST_ORDER`), as `RERAIL_FIRST_ORDER=built` does, or not.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn set_first_order_built(on: bool) {
+    TEST_FIRST_ORDER.set(on);
 }
 
 /// Sets the settle's way on this thread (`TEST_SETTLE`): sorted, as they came, or the run's (`None`).
@@ -167,7 +175,7 @@ fn settle_sorted() -> bool {
 /// Whether a relation's first order is built when nothing reads it (`RERAIL_FIRST_ORDER=built`), not left unbuilt
 /// until a probe binds it (`Rel::defer_first`).
 fn first_order_built() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_FIRST_ORDER").as_deref() == Ok("built"))
+    TEST_FIRST_ORDER.get() || rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_FIRST_ORDER").as_deref() == Ok("built"))
 }
 
 /// Rows settled as they came (`Fresh::settle_as_came`), over the process: what a test asserts reached that path.
@@ -2035,14 +2043,27 @@ impl Rel {
     /// The rows pushed since the last wave as runs of no wave's delta (a relation frozen, `InRel::moved`), then at
     /// most `FROZEN_RUNS` runs an order: its probes cannot merge them later.
     fn index_rest(&mut self) {
-        // Frozen: no probe binds it later to build it then (`want`).
-        self.build_first();
+        // A first order nothing read (`defer_first`) is not built for the relation frozen either: no probe of this run
+        // reads it, and a reader of the frozen relation makes the order its probes take (`Csr::runs`), a kept
+        // relation's run the whole order it starts from (`Rel::based`). Built here, it was 6.6 G of dead code's 511 G
+        // on `all`, on the closing thread (RERAIL_FIRST_ORDER=built builds it).
+        if first_order_built() {
+            self.build_first();
+        }
         let (from, n, k) = (self.indexed, self.n, self.k);
-        for ix in &mut self.idx {
-            ix.settle(&self.data, k, u32::MAX);
-            ix.add_run_known(&self.data, k, from, n, 0, &self.sorted);
+        for ix in self.idx.iter_mut().filter(|ix| !ix.deferred) {
+            {
+                let _span = crate::code_rule_dsl::logic::profile::span(|| "close: an order's runs settled".into());
+                ix.settle(&self.data, k, u32::MAX);
+            }
+            {
+                let _span = crate::code_rule_dsl::logic::profile::span(|| "close: an order's last rows added".into());
+                ix.add_run_known(&self.data, k, from, n, 0, &self.sorted);
+            }
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "close: an order's runs tiered".into());
             ix.tier(&self.data, k, FROZEN_RUNS);
         }
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "close: rows sketched and counted".into());
         self.indexed_to_n();
     }
     /// The rows whose columns `keys` hold the values `key` (in that order), in the delta only or in all:
@@ -3055,6 +3076,7 @@ impl Fresh {
             }
         }
         if !checked {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "settle: rows the relation holds dropped".into());
             for (d, &q) in drop.iter_mut().zip(&live) {
                 if *d {
                     continue;
@@ -3078,6 +3100,7 @@ impl Fresh {
             self.untagged = true;
         }
         if moved {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "settle: rows moved up".into());
             let levels = (!self.levels.is_empty()).then_some(&mut self.levels);
             rows::permute(&src, |q| data.row(q, k), |q, row| {
                 // SAFETY: its slots are this writer's, and it alone reads and writes them now.
@@ -3085,7 +3108,10 @@ impl Fresh {
             }, levels);
         }
         let n = src.len();
-        let found = lying_order(&data, k, settled as u32, n as u32, &rel.idx[0].cols);
+        let found = {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "settle: the order rows lie in (lying_order)".into());
+            lying_order(&data, k, settled as u32, n as u32, &rel.idx[0].cols)
+        };
         {
             let mut m = SETTLE_ORDERS.lock().unwrap_or_else(|e| e.into_inner());
             let m = m.get_or_insert_with(Default::default);
@@ -4240,9 +4266,9 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
     let mut reg = on.components.lock();
     let Some(comp) = reg.remove(name) else { return Ok(()) };
     drop(reg);
-    let comp = comp.lock().unwrap();
-    if comp.done {
-        let rels = std::mem::take(&mut comp.store.write().unwrap().rels);
+    let comp_guard = comp.lock().unwrap();
+    if comp_guard.done {
+        let rels = std::mem::take(&mut comp_guard.store.write().unwrap().rels);
         forgotten_on_close();
         let mut derived = on.derived.lock();
         for rel in rels {
@@ -4252,6 +4278,9 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
             derived.insert(table, Arc::new(moved));
         }
     }
+    drop(comp_guard);
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "close: the component dropped".into());
+    drop(comp);
     Ok(())
 }
 
@@ -8706,7 +8735,10 @@ impl InRel {
         out
     }
     fn moved_rows(mut rel: Rel) -> InRel {
-        rel.index_rest();
+        {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its rows' orders finished (index_rest)".into());
+            rel.index_rest();
+        }
         if let Some(o) = &mut rel.from {
             let killed = o.killed();
             killed.sort_unstable();
@@ -8716,10 +8748,32 @@ impl InRel {
         // unless its rows are numbered as the kept relation it started from numbers them (its versions are read by
         // id, decision 0364).
         if rel.ordered && rel.from.is_none() && rel.lat.is_none() && rel.k > 0 {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "close: laid out sorted on one column (sorted_on_one)".into());
             return InRel::sorted_on_one(rel);
         }
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "close: frozen into its block, its orders with it".into());
         let rows = rel.data.freeze(rel.n);
-        let chains = in_block_orders(rel.idx, &rows, rel.k, rel.n);
+        drop(_span);
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its orders into its block".into());
+        // Its orders built (a first order left unbuilt is no order: its readers make theirs), each with the sets
+        // it serves.
+        let (mut idx, mut serves) = (Vec::with_capacity(rel.idx.len()), Vec::with_capacity(rel.serves.len()));
+        let paired = rel.serves.len() == rel.idx.len();
+        let mut given = rel.serves.into_iter();
+        for ix in rel.idx {
+            let s = if paired { given.next() } else { None };
+            if !ix.deferred {
+                idx.push(ix);
+                serves.extend(s);
+            }
+        }
+        if !paired {
+            serves = given.collect();
+        }
+        rel.serves = serves;
+        let chains = in_block_orders(idx, &rows, rel.k, rel.n);
+        drop(_span);
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its sorted ranges and dead rows into its block".into());
         // Its known-sorted ranges in its block too (decision 0478 step 5c).
         let mut sorted = rel.sorted;
         if let Some(p) = rows.parts().last() {
