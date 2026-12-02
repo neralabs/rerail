@@ -579,40 +579,103 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
         let np = 1 + s.probes.len();
         let mut found = [0u64; WORDS];
         let mut counts = vec![0u64; nd * np];
-        for d in 0..nd {
-            let mut kv = [0i64; 8];
-            for (q, x) in kv[..s.keys.len()].iter_mut().enumerate() {
-                *x = kvs[q * CHUNK + d];
-            }
-            let tally = &mut counts[d * np..(d + 1) * np];
-            let mut any = false;
-            // SAFETY: the readers' relations are live (`new`); `row` is one the first atom's gave.
+        let nk = s.keys.len();
+        // Every distinct key's rows of the first atom, in one read (`each_keys`, a chunk's keys in one probe), each
+        // key's from `from[d]`. Asked a key at a time and its probes a row at a time, a witness was a probe a call:
+        // `rf_in_loop`'s 466,570 rows each a node read and a kind test of their own (0.29 s, the walk's 0.21).
+        let mut cands: Vec<u32> = Vec::new();
+        let mut from = vec![0u32; nd + 1];
+        {
+            let mut upto = 0usize;
+            // SAFETY: the readers' relations are live (`new`).
             unsafe {
-                s.lookups[0].add(1, 0, 0);
-                s.lookups[0].key(&kv[..s.keys.len()]);
-                s.main.each(&kv, |row| {
-                    tally[0] += 1;
-                    s.lookups[0].found.set(s.lookups[0].found.get() + 1);
-                    let all = s.probes.iter().zip(tally[1..].iter_mut()).zip(&s.lookups[1..]).all(|(((p, keys, anti), t), l)| {
-                        let mut pk = [0i64; 8];
-                        for (x, k) in pk.iter_mut().zip(keys) {
-                            *x = match *k {
-                                WKey::Slot(q) => slot(d, q),
-                                WKey::Col(col) => s.main.get(row, col),
-                                WKey::Const(v) => v,
-                            };
-                        }
-                        l.key(&pk[..keys.len()]);
-                        let held = p.exists(&pk) != *anti;
-                        l.add(1, 0, u64::from(held));
-                        *t += u64::from(held);
-                        held
-                    });
-                    any |= all;
-                    !all
+                s.main.each_keys(&kvs, nk, nd, |d, row| {
+                    while upto < d {
+                        upto += 1;
+                        from[upto] = cands.len() as u32;
+                    }
+                    cands.push(row);
+                    true
                 });
             }
-            found[d / 64] |= u64::from(any) << (d % 64);
+            while upto < nd {
+                upto += 1;
+                from[upto] = cands.len() as u32;
+            }
+        }
+        for d in 0..nd {
+            s.lookups[0].add(1, 0, 0);
+            let mut kv = [0i64; 8];
+            for (q, x) in kv[..nk].iter_mut().enumerate() {
+                *x = kvs[q * CHUNK + d];
+            }
+            s.lookups[0].key(&kv[..nk]);
+        }
+        // In rounds: each key not yet witnessed offers its next row, and each probe is asked for the round's rows at
+        // once (in order, a row that failed one asked no further), as the row-at-a-time walk of them: a key's rows
+        // past its first witness tried by none, and each probe's count its rows that held of those asked.
+        let mut next_at: Vec<u32> = from[..nd].to_vec();
+        let mut round: Vec<(u32, u32)> = Vec::with_capacity(nd);
+        let mut pks = vec![0i64; 8 * CHUNK];
+        let mut hit = vec![false; nd];
+        loop {
+            round.clear();
+            for d in 0..nd {
+                if found[d / 64] >> (d % 64) & 1 == 0 && next_at[d] < from[d + 1] {
+                    round.push((d as u32, cands[next_at[d] as usize]));
+                    next_at[d] += 1;
+                    counts[d * np] += 1;
+                }
+            }
+            if round.is_empty() {
+                break;
+            }
+            s.lookups[0].found.set(s.lookups[0].found.get() + round.len() as u64);
+            for (k, ((p, keys, anti), l)) in s.probes.iter().zip(&s.lookups[1..]).enumerate() {
+                let m = round.len();
+                let pk_n = keys.len();
+                for (i, &(d, row)) in round.iter().enumerate() {
+                    for (q, key) in keys.iter().enumerate() {
+                        pks[q * CHUNK + i] = match *key {
+                            WKey::Slot(x) => slot(d as usize, x),
+                            // SAFETY: the readers' relations are live (`new`); `row` is one the first atom's gave.
+                            WKey::Col(col) => unsafe { s.main.get(row, col) },
+                            WKey::Const(v) => v,
+                        };
+                    }
+                    if l.keys.borrow().is_some() {
+                        l.key(&(0..pk_n).map(|q| pks[q * CHUNK + i]).collect::<Vec<_>>());
+                    }
+                }
+                hit[..m].fill(false);
+                // SAFETY: as above.
+                unsafe {
+                    p.each_keys(&pks, pk_n, m, |i, _| {
+                        hit[i] = true;
+                        false
+                    });
+                }
+                let mut held_n = 0u64;
+                let mut kept = 0;
+                for i in 0..m {
+                    let held = hit[i] != *anti;
+                    if held {
+                        let (d, _) = round[i];
+                        counts[d as usize * np + 1 + k] += 1;
+                        round[kept] = round[i];
+                        kept += 1;
+                        held_n += 1;
+                    }
+                }
+                l.add(m as u64, 0, held_n);
+                round.truncate(kept);
+                if round.is_empty() {
+                    break;
+                }
+            }
+            for &(d, _) in &round {
+                found[d as usize / 64] |= 1u64 << (d % 64);
+            }
         }
         let mut passed = s.passed.borrow_mut();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
