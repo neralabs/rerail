@@ -1,23 +1,29 @@
-//! A spike of tree construction by a sort on level (decision 0726, against Part 2b): cuDF's `get_tree_representation`
-//! and cuJSON's pairing, on UKL's library. Over a token stream of opens, closes and leaves shaped as ordinary JSON's
-//! (records of fields, small arrays and objects), each token's parent and each container's close, from:
-//! 1. the depths, an exclusive scan of the tokens' +1/-1/0;
-//! 2. each token's level (`t3_keys`);
-//! 3. a stable radix sort of the tokens by level, one 8-bit pass;
-//! 4. an inclusive max-scan of the sorted tokens' marks (level over a first child's parent + 1), which carries each
-//!    first child's parent to its later siblings, and a close's open the token before it at its level.
+//! A spike of tree construction by a sort on level (decision 0726 §39, §40, against Part 2b): cuDF's
+//! `get_tree_representation` and cuJSON's pairing, on UKL's library, over the structural tokens alone, then format
+//! 16's cells written from it. Over a token stream shaped as ordinary JSON's (records of fields, small arrays and
+//! objects):
+//! 1. the bitsets of opens and of structural tokens, and their popcount scans;
+//! 2. each structural token's row, level and ordinal's increment;
+//! 3. a stable radix sort of them by level, one 8-bit pass (the key's high bits ride along);
+//! 4. an inclusive scan in level order of (the max of first children's marks, a segmented sum of the increments): each
+//!    open's parent and ordinal, each close's open, a record a rank;
+//! 5. each node's cells (`Cursor::node`, `close`): code, link, gap, length, size, checkpoints, side entries.
 //!
-//! Checked against a stack on the host, then timed stage by stage on the device.
+//! The cells are checked against `clif_w_open` and `clif_w_close`'s, written again on the host; then each stage is timed.
 
-use crate::device::ComputeQueue;
-use crate::kernels::{alloc, buffer_of, launch, program, Program};
-use crate::library::{radix_sort_pairs, scan_exclusive_popcount_u32, scan_exclusive_u32, Sorted};
+use crate::device::{Buffer, ComputeQueue};
+use crate::kernels::{alloc, buffer_of, launch, program, read, Program};
+use crate::library::{radix_sort_pairs, scan_exclusive_popcount_u32, Sorted};
 use crate::library_tests::Rng;
 use crate::Pod;
 
 const KERNELS: &str = include_str!("tree_sort_tests.uglykl");
 const TILE: u32 = 16 * 256;
 const CLOSE: u32 = u32::MAX;
+const Z: usize = 1024;
+const K: usize = 8;
+const ROOM: usize = 4 * Z + 8 * (Z / K);
+const HEAD: usize = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -27,9 +33,11 @@ struct TreeArgs {
 }
 unsafe impl Pod for TreeArgs {}
 
-/// Tokens of about `n`: a top array of records, each an object of 4-8 scalar fields, an array of 1-5 scalars and an
-/// object of 1-4 fields, some of whose values are empty objects. A key is a leaf, its value its next sibling.
-fn tokens(n: usize) -> Vec<u32> {
+/// Tokens of about `n` (+1 an open, -1 a close, 0 a leaf), each's start and a leaf's length: a top array of records,
+/// each an object of 4-8 scalar fields, an array of 1-5 scalars and an object of 1-4 fields, some of whose values are
+/// empty objects. A key is a leaf, its value its next sibling. A gap is 1 to 4 bytes, a leaf 1 to 12, and one in 64 of
+/// each 300 or more: escapes.
+fn tokens(n: usize) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
     let mut rng = Rng(91);
     let mut t = Vec::with_capacity(n + 64);
     t.push(1);
@@ -55,82 +63,211 @@ fn tokens(n: usize) -> Vec<u32> {
         t.push(CLOSE);
     }
     t.push(CLOSE);
-    t
-}
-
-/// Each token's parent (a close's: its open; the root's ~0) and each open's close, by a stack.
-fn reference(t: &[u32]) -> (Vec<u32>, Vec<u32>) {
-    let (mut up, mut end) = (vec![!0u32; t.len()], vec![0u32; t.len()]);
-    let mut stack: Vec<u32> = Vec::new();
+    let (mut start, mut len) = (vec![0u32; t.len()], vec![0u32; t.len()]);
+    let mut at = 0u32;
     for (i, &d) in t.iter().enumerate() {
-        if d == CLOSE {
-            let o = stack.pop().unwrap();
-            up[i] = o;
-            end[o as usize] = i as u32;
-            continue;
-        }
-        up[i] = stack.last().copied().unwrap_or(!0);
-        if d == 1 {
-            stack.push(i as u32);
+        at += if rng.below(64) == 0 { 300 } else { 1 + rng.below(4) as u32 };
+        start[i] = at;
+        if d == 0 {
+            len[i] = if rng.below(64) == 0 { 400 } else { 1 + rng.below(12) as u32 };
+            at += len[i];
+        } else {
+            at += 1;
         }
     }
-    (up, end)
+    (t, start, len)
 }
 
+/// Each node's code and arrays 0 to 2 (`None` where nothing writes them) and checkpoints, by `clif_w_open`'s and
+/// `clif_w_close`'s rules: a stack of frames (the node, its children so far, its last child, its start).
+struct Cells {
+    code: Vec<u8>,
+    arrays: [Vec<Option<u64>>; 3],
+    checkpoints: Vec<u32>,
+}
+
+fn reference(t: &[u32], start: &[u32], len: &[u32]) -> Cells {
+    let nodes = t.iter().filter(|&&d| d != CLOSE).count();
+    let mut c = Cells { code: vec![0; nodes], arrays: [vec![None; nodes], vec![None; nodes], vec![None; nodes]], checkpoints: vec![0; nodes.div_ceil(K)] };
+    let mut stack: Vec<(usize, usize, usize, u32)> = Vec::new();
+    let (mut n, mut prev) = (0usize, 0u32);
+    for (i, &d) in t.iter().enumerate() {
+        if d == CLOSE {
+            let (node, _, _, s) = stack.pop().unwrap();
+            c.arrays[2][node] = Some((start[i] + 1 - s) as u64);
+            if n - node > 1 {
+                c.arrays[0][node] = Some(((n - node) as u64) << 1);
+            }
+            continue;
+        }
+        if let Some(f) = stack.last_mut() {
+            let (p, idx, last) = (f.0, f.1, f.2);
+            f.1 += 1;
+            f.2 = n;
+            if n - 1 != p {
+                c.arrays[0][n - 1] = Some(if idx % K == 0 { ((n - p) as u64) << 2 | 3 } else { ((n - last) as u64) << 2 | 1 });
+            }
+        }
+        c.code[n] = if d == 1 { 1 } else { 2 };
+        c.arrays[1][n] = Some(if n == 0 { 0 } else { (start[i] - prev) as u64 });
+        if n % K == 0 {
+            c.checkpoints[n / K] = start[i];
+        }
+        prev = start[i];
+        if d == 1 {
+            stack.push((n, 0, usize::MAX, start[i]));
+        } else {
+            c.arrays[2][n] = Some(len[i] as u64);
+        }
+        n += 1;
+    }
+    c
+}
+
+/// The buffers: the input, the bitsets and their ranks, the structural rows, the sort's pairs, the tiles' sums, the
+/// ranks' records, the tape and the side entries.
 struct Bufs {
-    delta: crate::device::Buffer,
-    depth: crate::device::Buffer,
-    keys: crate::device::Buffer,
-    rows: crate::device::Buffer,
-    tk: crate::device::Buffer,
-    tv: crate::device::Buffer,
-    maxes: crate::device::Buffer,
-    up: crate::device::Buffer,
-    end: crate::device::Buffer,
+    delta: Buffer,
+    start: Buffer,
+    len: Buffer,
+    obits: Buffer,
+    sbits: Buffer,
+    orank: Buffer,
+    srank: Buffer,
+    sidx: Buffer,
+    keys: Buffer,
+    rows: Buffer,
+    tk: Buffer,
+    tv: Buffer,
+    sums: Buffer,
+    rec: Buffer,
+    tape: Buffer,
+    kept: Buffer,
+    zero: Buffer,
 }
 
-fn depths(q: &ComputeQueue, b: &Bufs, n: u32) {
-    scan_exclusive_u32(q, &b.delta, &b.depth, n).unwrap();
+struct Sizes {
+    n: u32,
+    words: u32,
+    m: u32,
+    blocks: u32,
 }
 
-fn keys(p: &Program, q: &ComputeQueue, b: &Bufs, n: u32) {
-    let a = TreeArgs { n, tiles: n.div_ceil(TILE) };
-    launch(q, p.function("t3_keys").unwrap()).value("args", &a).buffer("delta", &b.delta).buffer("depth", &b.depth).buffer("keys", &b.keys).buffer("rows", &b.rows).run(&[n.div_ceil(256) as u64], &[256]).unwrap();
+fn bits(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
+    launch(q, p.function("t3_bits").unwrap()).value("args", &TreeArgs { n: s.n, tiles: s.words }).buffer("delta", &b.delta).buffer("obits", &b.obits).buffer("sbits", &b.sbits).run(&[s.n.div_ceil(256) as u64], &[256]).unwrap();
 }
 
-fn sort(q: &ComputeQueue, b: &Bufs, n: u32, bits: u32) -> Sorted {
-    radix_sort_pairs::<u32>(q, &b.keys, &b.rows, &b.tk, &b.tv, n, bits).unwrap()
+fn ranks(q: &ComputeQueue, b: &Bufs, s: &Sizes) {
+    scan_exclusive_popcount_u32(q, &b.obits, &b.orank, s.words).unwrap();
+    scan_exclusive_popcount_u32(q, &b.sbits, &b.srank, s.words).unwrap();
 }
 
-fn marks(p: &Program, q: &ComputeQueue, b: &Bufs, n: u32, s: Sorted) {
-    marks_in(p, q, b, n, s, true);
+fn compact(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
+    launch(q, p.function("t3_compact").unwrap())
+        .value("args", &TreeArgs { n: s.m, tiles: s.words })
+        .buffer("obits", &b.obits)
+        .buffer("sbits", &b.sbits)
+        .buffer("orank", &b.orank)
+        .buffer("srank", &b.srank)
+        .buffer("sidx", &b.sidx)
+        .buffer("keys", &b.keys)
+        .run(&[s.words.div_ceil(256) as u64], &[256])
+        .unwrap();
+    launch(q, p.function("t3_rows").unwrap()).value("args", &TreeArgs { n: s.m, tiles: 0 }).buffer("sidx", &b.sidx).buffer("keys", &b.keys).buffer("rows", &b.rows).run(&[s.m.div_ceil(256) as u64], &[256]).unwrap();
 }
 
-/// The marks' max-scan: the tiles' maxes and their scan, then (`last`) the tiles from them and the scatter.
-fn marks_in(p: &Program, q: &ComputeQueue, b: &Bufs, n: u32, s: Sorted, last: bool) {
-    let a = TreeArgs { n, tiles: n.div_ceil(TILE) };
-    let (sk, sr) = match s {
+fn sort(q: &ComputeQueue, b: &Bufs, s: &Sizes) -> Sorted {
+    radix_sort_pairs::<u32>(q, &b.keys, &b.rows, &b.tk, &b.tv, s.m, 8).unwrap()
+}
+
+fn scan(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes, sorted: Sorted) {
+    let a = TreeArgs { n: s.m, tiles: s.m.div_ceil(TILE) };
+    let (sk, sr) = match sorted {
         Sorted::InPlace => (&b.keys, &b.rows),
         Sorted::InTemp => (&b.tk, &b.tv),
     };
-    launch(q, p.function("t3_tile_max").unwrap()).value("args", &a).buffer("skeys", sk).buffer("srows", sr).buffer("maxes", &b.maxes).run(&[a.tiles as u64], &[256]).unwrap();
-    launch(q, p.function("t3_scan_maxes").unwrap()).value("args", &a).buffer("maxes", &b.maxes).run(&[1], &[1024]).unwrap();
-    if !last {
-        return;
-    }
+    launch(q, p.function("t3_tile_sums").unwrap()).value("args", &a).buffer("skeys", sk).buffer("srows", sr).buffer("sums", &b.sums).run(&[a.tiles as u64], &[256]).unwrap();
+    launch(q, p.function("t3_scan_sums").unwrap()).value("args", &a).buffer("sums", &b.sums).run(&[1], &[1024]).unwrap();
     launch(q, p.function("t3_tiles").unwrap())
         .value("args", &a)
         .buffer("skeys", sk)
         .buffer("srows", sr)
-        .buffer("maxes", &b.maxes)
-        .buffer("up", &b.up)
-        .buffer("end", &b.end)
+        .buffer("sums", &b.sums)
+        .buffer("sbits", &b.sbits)
+        .buffer("srank", &b.srank)
+        .buffer("rec", &b.rec)
         .run(&[a.tiles as u64], &[256])
         .unwrap();
 }
 
-/// The tree by a sort on level equals the stack's, at `RERAIL_BENCH_N` tokens (64M: about 200 MB of ordinary JSON's),
-/// and each stage's device time, the median of 9 runs.
+fn cells(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
+    q.enqueue_copy_between_device_regions(&b.zero, &b.kept, 0, 0, 4);
+    launch(q, p.function("t3_cells").unwrap())
+        .value("args", &TreeArgs { n: s.n, tiles: s.blocks })
+        .buffer("obits", &b.obits)
+        .buffer("sbits", &b.sbits)
+        .buffer("orank", &b.orank)
+        .buffer("srank", &b.srank)
+        .buffer("sidx", &b.sidx)
+        .buffer("rec", &b.rec)
+        .buffer("start", &b.start)
+        .buffer("len", &b.len)
+        .buffer("tape", &b.tape)
+        .buffer("kept", &b.kept)
+        .run(&[s.n.div_ceil(256) as u64], &[256])
+        .unwrap();
+}
+
+fn all(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
+    bits(p, q, b, s);
+    ranks(q, b, s);
+    compact(p, q, b, s);
+    let sorted = sort(q, b, s);
+    scan(p, q, b, s, sorted);
+    cells(p, q, b, s);
+}
+
+/// The device's cells equal the host's, every node's: each byte, an escape's value from its side entry (and its
+/// mask's bit set), each checkpoint; and no side entry for a cell that fits.
+fn check(b: &Bufs, s: &Sizes, want: &Cells) {
+    let tape: Vec<u8> = read(&b.tape, s.blocks as usize * ROOM);
+    let count = read::<u32>(&b.kept, 1)[0] as usize;
+    let pool = HEAD + s.blocks as usize * 128;
+    let kept: Vec<u32> = read(&b.kept, pool + 4 * count);
+    let mut side = std::collections::HashMap::new();
+    for e in 0..count {
+        let x = &kept[pool + 4 * e..pool + 4 * e + 4];
+        assert!(side.insert((x[0] as usize, x[1] as usize), x[2] as u64 | (x[3] as u64) << 32).is_none(), "two side entries for node {} list {}", x[0], x[1]);
+    }
+    let nodes = want.code.len();
+    for n in 0..nodes {
+        let (bl, j) = (n / Z, n % Z);
+        let room = &tape[bl * ROOM..(bl + 1) * ROOM];
+        assert_eq!(room[j], want.code[n], "node {n}'s code");
+        for a in 0..3 {
+            let byte = room[(1 + a) * Z + j];
+            let got = if byte == 255 {
+                let mask = kept[HEAD + (bl * 4 + a + 1) * 32 + j / 32] >> (j % 32) & 1;
+                assert_eq!(mask, 1, "node {n} array {a}: an escape without its mask's bit");
+                Some(*side.get(&(n, a + 1)).unwrap_or_else(|| panic!("node {n} array {a}: an escape without an entry")))
+            } else if byte == 0 && want.arrays[a][n].is_none() {
+                None
+            } else {
+                Some(byte as u64)
+            };
+            assert_eq!(got, want.arrays[a][n], "node {n} array {a}");
+        }
+        if n % K == 0 {
+            let ck = u32::from_le_bytes(room[4 * Z + 8 * (j / K)..][..4].try_into().unwrap());
+            assert_eq!(ck, want.checkpoints[n / K], "node {n}'s checkpoint");
+        }
+    }
+    let escapes: usize = want.arrays.iter().map(|v| v.iter().filter(|x| x.is_some_and(|x| x >= 255)).count()).sum();
+    assert_eq!(count, escapes, "side entries");
+}
+
+/// The cells by a sort on level equal the writer's, at `RERAIL_BENCH_N` tokens (64M: about 200 MB of ordinary
+/// JSON's), and each stage's device time, the median of 9 runs.
 #[test]
 #[ignore = "a measurement: run by name with --nocapture"]
 fn tree_by_a_sort_on_level() {
@@ -140,33 +277,38 @@ fn tree_by_a_sort_on_level() {
     };
     let p = program("tree_sort_tests.uglykl", KERNELS).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let mut q = ComputeQueue::new(&shared.queue);
-    let want = std::env::var("RERAIL_BENCH_N").ok().and_then(|v| v.parse().ok()).unwrap_or(64usize << 20);
-    let t = tokens(want);
+    let want_n = std::env::var("RERAIL_BENCH_N").ok().and_then(|v| v.parse().ok()).unwrap_or(64usize << 20);
+    let (t, start, len) = tokens(want_n);
     let n = t.len() as u32;
-    let opens = t.iter().filter(|&&d| d == 1).count();
-    let leaves = t.iter().filter(|&&d| d == 0).count();
-    let (rup, rend) = reference(&t);
+    let m = t.iter().filter(|&&d| d != 0).count() as u32;
+    let nodes = t.iter().filter(|&&d| d != CLOSE).count();
+    let want = reference(&t, &start, &len);
+    let escapes: usize = want.arrays.iter().map(|v| v.iter().filter(|x| x.is_some_and(|x| x >= 255)).count()).sum();
+    let s = Sizes { n, words: n.div_ceil(32), m, blocks: nodes.div_ceil(Z) as u32 };
+    let w = s.words as usize + 1;
     let b = Bufs {
         delta: buffer_of(&t).unwrap(),
-        depth: alloc::<u32>(t.len() + 1).unwrap(),
-        keys: alloc::<u32>(t.len()).unwrap(),
-        rows: alloc::<u32>(t.len()).unwrap(),
-        tk: alloc::<u32>(t.len()).unwrap(),
-        tv: alloc::<u32>(t.len()).unwrap(),
-        maxes: alloc::<u32>(n.div_ceil(TILE) as usize).unwrap(),
-        up: alloc::<u32>(t.len()).unwrap(),
-        end: alloc::<u32>(t.len()).unwrap(),
+        start: buffer_of(&start).unwrap(),
+        len: buffer_of(&len).unwrap(),
+        obits: alloc::<u32>(w).unwrap(),
+        sbits: alloc::<u32>(w).unwrap(),
+        orank: alloc::<u32>(w).unwrap(),
+        srank: alloc::<u32>(w).unwrap(),
+        sidx: alloc::<u32>(m as usize).unwrap(),
+        keys: alloc::<u32>(m as usize).unwrap(),
+        rows: alloc::<u32>(m as usize).unwrap(),
+        tk: alloc::<u32>(m as usize).unwrap(),
+        tv: alloc::<u32>(m as usize).unwrap(),
+        sums: alloc::<u32>(3 * m.div_ceil(TILE) as usize + 3).unwrap(),
+        rec: alloc::<u32>(4 * m as usize).unwrap(),
+        // A block made is zeros, as `make_blocks`'.
+        tape: buffer_of(&vec![0u8; s.blocks as usize * ROOM]).unwrap(),
+        kept: buffer_of(&vec![0u32; HEAD + s.blocks as usize * 128 + 4 * escapes + 64]).unwrap(),
+        zero: buffer_of(&[0u32]).unwrap(),
     };
-    // Once, checked.
-    depths(&q, &b, n);
-    keys(p, &q, &b, n);
-    let s = sort(&q, &b, n, 8);
-    marks(p, &q, &b, n, s);
+    all(p, &q, &b, &s);
     q.flush().await_().unwrap();
-    let up: Vec<u32> = crate::kernels::read(&b.up, t.len());
-    let end: Vec<u32> = crate::kernels::read(&b.end, t.len());
-    let bad = (0..t.len()).find(|&i| up[i] != rup[i] || (t[i] == 1 && end[i] != rend[i]));
-    assert!(bad.is_none(), "token {} ({}): up {} want {}, end {} want {}", bad.unwrap(), t[bad.unwrap()] as i32, up[bad.unwrap()] as i32, rup[bad.unwrap()] as i32, end[bad.unwrap()], rend[bad.unwrap()]);
+    check(&b, &s, &want);
     let median = |mut v: Vec<f64>| {
         v.sort_by(f64::total_cmp);
         v[v.len() / 2]
@@ -183,140 +325,23 @@ fn tree_by_a_sort_on_level() {
         }
         median(ms)
     };
-    let fresh = buffer_of(&vec![0u32; 1]).unwrap();
-    let empty = time(&mut q, &|q| q.enqueue_copy_between_device_regions(&fresh, &b.maxes, 0, 0, 4));
-    let scan = time(&mut q, &|q| depths(q, &b, n));
-    let key = time(&mut q, &|q| keys(p, q, &b, n));
-    let sort8 = time(&mut q, &|q| {
-        sort(q, &b, n, 8);
-    });
-    let mark = time(&mut q, &|q| marks(p, q, &b, n, s));
-    let reduce = time(&mut q, &|q| marks_in(p, q, &b, n, s, false));
-    let all = time(&mut q, &|q| {
-        depths(q, &b, n);
-        keys(p, q, &b, n);
-        let s = sort(q, &b, n, 8);
-        marks(p, q, &b, n, s);
-    });
-    // The 32-bit sort for reference: its four passes sort the keys in place, so each run from a fresh copy of them.
-    let levels = alloc::<u32>(t.len()).unwrap();
-    q.enqueue_copy_between_device_regions(&b.keys, &levels, 0, 0, 4 * n as u64);
+    let sorted = sort(&q, &b, &s);
     q.flush().await_().unwrap();
-    let copy = time(&mut q, &|q| q.enqueue_copy_between_device_regions(&levels, &b.keys, 0, 0, 4 * n as u64));
-    let sort32 = time(&mut q, &|q| {
-        q.enqueue_copy_between_device_regions(&levels, &b.keys, 0, 0, 4 * n as u64);
-        sort(q, &b, n, 32);
-    }) - copy;
-    structural(p, &mut q, &b, &t, &rup, &rend, m_of(&t), &time);
+    let tb = time(&mut q, &|q| bits(p, q, &b, &s));
+    let tr = time(&mut q, &|q| ranks(q, &b, &s));
+    let tc = time(&mut q, &|q| compact(p, q, &b, &s));
+    // Each sort from the rows `t3_rows` wrote: the pass reads `keys` and `rows` and writes the others.
+    let ts = time(&mut q, &|q| {
+        sort(q, &b, &s);
+    });
+    let tm = time(&mut q, &|q| scan(p, q, &b, &s, sorted));
+    let tw = time(&mut q, &|q| cells(p, q, &b, &s));
+    let ta = time(&mut q, &|q| all(p, q, &b, &s));
+    // Checked again after the timed runs: every run writes the same cells.
+    check(&b, &s, &want);
     println!(
-        "TREE {} ({}) | {n} tokens ({opens} opens, {leaves} leaves) | device ms: depths scan {scan:.2}, levels {key:.2}, sort by level (8 bits) {sort8:.2}, marks max-scan and scatter {mark:.2} (the tiles' maxes {reduce:.2}), all at once {all:.2} | sort of 32 bits {sort32:.2} ({:.0} Mkeys/s), 8 bits {:.0} Mkeys/s | an empty flush {empty:.3}",
+        "TREE {} ({}) | {n} tokens, {m} structural, {nodes} nodes, {escapes} side entries | device ms: bitsets {tb:.2}, ranks {tr:.2}, compaction and rows {tc:.2}, sort by level {ts:.2}, the scan and records {tm:.2}, the cells {tw:.2}, all at once {ta:.2}",
         crate::device::backend(),
         shared.device.name(),
-        n as f64 / sort32 / 1e3,
-        n as f64 / sort8 / 1e3,
-    );
-}
-
-fn m_of(t: &[u32]) -> u32 {
-    t.iter().filter(|&&d| d != 0).count() as u32
-}
-
-/// The second form: the sort over the structural tokens alone (`m` of them), each leaf's parent the one after the
-/// structural token before it. Checked as the first, then timed stage by stage.
-fn structural(p: &Program, q: &mut ComputeQueue, b: &Bufs, t: &[u32], rup: &[u32], rend: &[u32], m: u32, time: &dyn Fn(&mut ComputeQueue, &dyn Fn(&ComputeQueue)) -> f64) {
-    let n = t.len() as u32;
-    let words = n.div_ceil(32);
-    let obits = alloc::<u32>(words as usize + 1).unwrap();
-    let sbits = alloc::<u32>(words as usize + 1).unwrap();
-    let orank = alloc::<u32>(words as usize + 1).unwrap();
-    let srank = alloc::<u32>(words as usize + 1).unwrap();
-    let sidx = alloc::<u32>(m as usize).unwrap();
-    let (sup, send, after) = (alloc::<u32>(m as usize).unwrap(), alloc::<u32>(m as usize).unwrap(), alloc::<u32>(m as usize).unwrap());
-    let bits = |q: &ComputeQueue| {
-        launch(q, p.function("t3b_bits").unwrap()).value("args", &TreeArgs { n, tiles: words }).buffer("delta", &b.delta).buffer("obits", &obits).buffer("sbits", &sbits).run(&[n.div_ceil(256) as u64], &[256]).unwrap();
-    };
-    let ranks = |q: &ComputeQueue| {
-        scan_exclusive_popcount_u32(q, &obits, &orank, words).unwrap();
-        scan_exclusive_popcount_u32(q, &sbits, &srank, words).unwrap();
-    };
-    let compact = |q: &ComputeQueue| {
-        launch(q, p.function("t3b_compact").unwrap())
-            .value("args", &TreeArgs { n: m, tiles: words })
-            .buffer("obits", &obits)
-            .buffer("sbits", &sbits)
-            .buffer("orank", &orank)
-            .buffer("srank", &srank)
-            .buffer("sidx", &sidx)
-            .buffer("keys", &b.keys)
-            .run(&[words.div_ceil(256) as u64], &[256])
-            .unwrap();
-        launch(q, p.function("t3b_rows").unwrap()).value("args", &TreeArgs { n: m, tiles: 0 }).buffer("sidx", &sidx).buffer("rows", &b.rows).run(&[m.div_ceil(256) as u64], &[256]).unwrap();
-    };
-    let sort = |q: &ComputeQueue| radix_sort_pairs::<u32>(q, &b.keys, &b.rows, &b.tk, &b.tv, m, 8).unwrap();
-    let marks = |q: &ComputeQueue, s: Sorted| {
-        let a = TreeArgs { n: m, tiles: m.div_ceil(TILE) };
-        let (sk, sr) = match s {
-            Sorted::InPlace => (&b.keys, &b.rows),
-            Sorted::InTemp => (&b.tk, &b.tv),
-        };
-        launch(q, p.function("t3_tile_max").unwrap()).value("args", &a).buffer("skeys", sk).buffer("srows", sr).buffer("maxes", &b.maxes).run(&[a.tiles as u64], &[256]).unwrap();
-        launch(q, p.function("t3_scan_maxes").unwrap()).value("args", &a).buffer("maxes", &b.maxes).run(&[1], &[1024]).unwrap();
-        launch(q, p.function("t3b_tiles").unwrap())
-            .value("args", &a)
-            .buffer("skeys", sk)
-            .buffer("srows", sr)
-            .buffer("maxes", &b.maxes)
-            .buffer("sup", &sup)
-            .buffer("send", &send)
-            .buffer("after", &after)
-            .run(&[a.tiles as u64], &[256])
-            .unwrap();
-    };
-    let spread = |q: &ComputeQueue| {
-        launch(q, p.function("t3b_spread").unwrap())
-            .value("args", &TreeArgs { n, tiles: words })
-            .buffer("sbits", &sbits)
-            .buffer("srank", &srank)
-            .buffer("sidx", &sidx)
-            .buffer("sup", &sup)
-            .buffer("send", &send)
-            .buffer("after", &after)
-            .buffer("up", &b.up)
-            .buffer("end", &b.end)
-            .run(&[n.div_ceil(256) as u64], &[256])
-            .unwrap();
-    };
-    let all = |q: &ComputeQueue| {
-        bits(q);
-        ranks(q);
-        compact(q);
-        let s = sort(q);
-        marks(q, s);
-        spread(q);
-    };
-    // Checked: the outputs cleared to a value no answer has first.
-    let ones = buffer_of(&vec![0x5a5a_5a5au32; t.len()]).unwrap();
-    q.enqueue_copy_between_device_regions(&ones, &b.up, 0, 0, 4 * n as u64);
-    q.enqueue_copy_between_device_regions(&ones, &b.end, 0, 0, 4 * n as u64);
-    all(q);
-    q.flush().await_().unwrap();
-    let up: Vec<u32> = crate::kernels::read(&b.up, t.len());
-    let end: Vec<u32> = crate::kernels::read(&b.end, t.len());
-    let bad = (0..t.len()).find(|&i| up[i] != rup[i] || (t[i] == 1 && end[i] != rend[i]));
-    assert!(bad.is_none(), "structural: token {} ({}): up {} want {}, end {} want {}", bad.unwrap(), t[bad.unwrap()] as i32, up[bad.unwrap()] as i32, rup[bad.unwrap()] as i32, end[bad.unwrap()], rend[bad.unwrap()]);
-    let s = sort(q);
-    let tb = time(q, &|q| bits(q));
-    let tr = time(q, &|q| ranks(q));
-    let tc = time(q, &|q| compact(q));
-    let ts = time(q, &|q| {
-        sort(q);
-    });
-    let tm = time(q, &|q| marks(q, s));
-    let tp = time(q, &|q| spread(q));
-    let ta = time(q, &|q| all(q));
-    println!(
-        "TREE-S {} | {n} tokens, {m} structural | device ms: bitsets {tb:.2}, their ranks {tr:.2}, compaction and rows {tc:.2}, sort by level (8 bits) {ts:.2}, marks max-scan {tm:.2}, the spread to every token {tp:.2}, all at once {ta:.2} (without the bitsets {:.2})",
-        crate::device::backend(),
-        ta - tb,
     );
 }

@@ -1392,6 +1392,66 @@ GB10 and 20 to 23 ms under it on the M3 Max.
 On every device, the sort is the smaller part of either form. The structural form's sort is 1.25 to 2.6 ms. Its max-scan and spread are 9 to 14 ms, and both are scatters. The max-scan writes each structural token's parent, close
 and next parent at its rank, from level order. The spread gathers through those for each of the 67M tokens.
 
+### 40. The structural form writing format 16's cells (2026-12-02)
+
+§39's structural form now writes Part 2b's cells (`tree_sort_tests.rs`, `tree_by_a_sort_on_level`):
+- each node's code;
+- array 0's link into the row before: the last sibling's distance, or the parent's at every 8th child;
+- array 1's gap from the node before's start;
+- array 2's length;
+- an inner node's size, in its array 0;
+- a checkpoint every 8 rows;
+- a side entry for each value of 255 or more, with its mask's bit set by an atomic or and its place taken by an atomic
+  add, as `ukl_wmid_entry_at` does.
+
+It is checked against `clif_w_open` and `clif_w_close`'s rules, written again on the host. Every node's bytes, every
+side entry and every checkpoint match, before and after the timed runs.
+
+Three changes from §39, whose two forms' code is at fd97e1f11b:
+- **The 8-bit sort key carries more than the level.** Its high 24 bits hold the increment of the node's ordinal among
+  its parent's children, and the value holds the token, a first child's flag and a close's.
+- **The scan carries a second sum.** Besides the max of first children's marks, it takes a sum, segmented at each
+  first child, of those increments. That gives each open its parent and its ordinal, which the 8th-child rule needs.
+  It reads only the sorted keys and values.
+- **Each rank has one record of 16 bytes**: an open's parent, close and ordinal, or a close's open, parent and that
+  open's ordinal. It replaces §39's three arrays.
+
+The cells' pass takes each leaf's parent, ordinal and last sibling from the structural token before it.
+
+The stream has 67,108,877 tokens, 15,703,062 of them structural, 59,257,346 nodes and 4,986,423 side entries. Device
+ms, the median of 9 runs, two runs each:
+
+| | GB10 (load 0.3 to 0.7) | M3 Max (load 11 to 20) | M5 Max (load 10 to 24) |
+|---|---|---|---|
+| bitsets | 1.77 to 1.78 | 2.63 to 2.68 | 1.56 to 1.57 |
+| ranks | 0.31 | 0.18 | 0.31 to 0.32 |
+| compaction and rows | 2.56 to 2.59 | 1.86 to 1.90 | 1.00 to 1.02 |
+| sort by level, 15.7M | 2.45 | 1.27 to 1.32 | 2.56 |
+| the scan and records | 6.32 to 6.34 | 3.28 to 3.40 | 3.20 to 3.51 |
+| the cells | 9.62 to 9.66 | 5.77 to 5.79 | 3.36 to 3.61 |
+| all, in one flush | 24.03 to 24.06 | 14.90 to 15.04 | 9.10 to 9.25 |
+| Part 2b, the 200 MB ordinary file (56,328,124 nodes) | 17.54 to 17.90 (§38) | 32.38 to 35.27 (§38) | 24.07 to 25.51 (load 12 to 22) |
+| WALK + SUM + Part 2b, the same | 30.00 to 30.46 (§38) | 47.51 to 50.37 (§38) | 33.18 to 34.61 |
+
+Three variants were measured on the GB10 and not kept:
+- **The scan blocked**, 16 neighbouring items a thread folded serially and then one group scan: 20.2 to 20.5 ms
+  instead of 6.3. A load of a SIMD group's touched 32 lines.
+- **A SIMD group's 512 items striped over its lanes**, each round scanned by shuffles, with one group scan of the SIMD
+  groups' totals: 7.1 to 7.2 ms.
+- **One atomic add a SIMD group for its escapes' places**, by their sum: the cells took 9.66 to 9.95 ms, against 9.46
+  to 9.59 with an add an entry.
+
+The striped scan's 32 barriers a tile are not its cost. Its two kernels together read 126 MB of sorted rows, and the
+second also scatters a 16-byte record a rank (7.8M of them twice) from level order.
+
+Against Part 2b:
+- **GB10:** 6.1 to 6.5 ms slower.
+- **M3 Max:** 17 to 20 ms faster.
+- **M5 Max:** 15 to 16 ms faster.
+
+The structural form uses neither Part 1's walk nor Part 2a's frames. The spike's stream, though, carries neither the
+grammar's codes nor its checks. Its codes are the token's kind, and it refuses nothing.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
