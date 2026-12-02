@@ -131,18 +131,32 @@ UKL_INLINE void ukl_p2_rare(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
     UKL_P2_PRIMITIVE(b->src, &recs, &d, &ip, n);
 }
 
-// Run `j`'s cells into the writer at `t` (its state at byte 0), its side entries and rare tokens kept in `kept`.
-UKL_INLINE void ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept)
+// The rows of a SIMD group's write image (`<ukl/writer_mid.h>`): a group's 32 runs make about 32 nodes each; rows
+// past it are stored where they lie.
+#ifndef UKL_P2_IMG_ROWS
+#define UKL_P2_IMG_ROWS 1024u
+#endif
+#define UKL_P2_SHARED ((UKL_WMID_IMG_BYTES(UKL_P2_IMG_ROWS) + 3u) / 4u)
+
+// Run `j`'s first node, or `UKL_P1_NONE` where it writes nothing (past the file's end, or refused).
+UKL_INLINE uint32_t ukl_p2_first_node(UKL_PRIVATE const UklB* b, uint32_t j)
+{
+    if (ukl_b_first(b, j) >= b->count || ukl_p1_span_place(b)[j] >= UKL_P1_PLACES)
+        return UKL_P1_NONE;
+    return (ukl_p1_runs(b) + UKL_P1_RUNW * j)[5];
+}
+
+// Run `j`'s cells into the writer at `t` (its state at byte 0), its side entries and rare tokens kept in `kept`; its
+// rows from `i0` in the group's image `img`. The node past its last.
+UKL_INLINE uint32_t ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept,
+                                UKL_LOCAL uint8_t* img, uint32_t i0)
 {
     UklB bv = *fb;
     UKL_PRIVATE const UklB* b = &bv;
     uint32_t count = b->count, a = ukl_b_first(b, j);
-    if (a >= count)
-        return;
+    if (ukl_p2_first_node(b, j) == UKL_P1_NONE)
+        return 0u;
     uint32_t stop = a + UKL_B_RUN < count ? a + UKL_B_RUN : count;
-    // Its place: a run past the file's end or its refusal writes nothing.
-    if (ukl_p1_span_place(b)[j] >= UKL_P1_PLACES)
-        return;
     uint32_t room = UKL_B_M(b)[UKL_LEX_ROOM];
     // Part 2a's: its first node, the start before it, its frames' depths.
     UklBWords rw = ukl_p1_runs(b) + UKL_P1_RUNW * j;
@@ -174,6 +188,9 @@ UKL_INLINE void ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
         }
     }
     UklWMid w = ukl_wmid_resume(t, 0u, n, prev, f, nf, kept);
+    w.img = img;
+    w.i0 = i0;
+    w.cap = UKL_P2_IMG_ROWS;
     UKL_GLOBAL const uint16_t* pb = (UKL_GLOBAL const uint16_t*)ukl_p1_rec_places(b);
     // The file's last run walks on past its last record: the file's end closes what is open.
     uint32_t until = stop == count ? count + 1u : stop;
@@ -259,4 +276,38 @@ UKL_INLINE void ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
             e = r.pos + 1u;
         bp = r.pos;
     }
+    return w.n;
+}
+
+// Part 2b's SIMD group `c` of the file whose tier 1 row is `at` (as `ukl_p2_thread`): its runs walked a lane each into
+// its write image `sh`, which it stores after (`ukl_wmid_img_flush`).
+UKL_INLINE void ukl_p2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint8_t* wt, UKL_GLOBAL uint32_t* aux,
+                             UKL_GLOBAL const uint32_t* row, uint32_t c, uint32_t lane, UKL_LOCAL uint32_t* sh __UKL_PARAMS)
+{
+    UklB b;
+    ukl_b_file(&b, blk, blk, at);
+    UklBWords m = UKL_B_M(&b);
+    if (m[UKL_LEX_REFUSED] != 0u || m[UKL_LEX_SHORT] != 0u || m[UKL_LEX_B_BAD] != UKL_B_NONE || ukl_p1_err(&b)[0] != UKL_P1_NONE)
+        return;
+    UKL_GLOBAL const uint8_t* t = wt + row[0];
+    UKL_GLOBAL uint32_t* kept = aux + row[1];
+    uint32_t j = c * UKL_SIMD_WIDTH + lane;
+    bool on = j < b.chunks * UKL_SIMD_WIDTH;
+    // The group's first node: its image's.
+    uint32_t i0 = ukl_sg_min(on ? ukl_p2_first_node(&b, j) : UKL_P1_NONE __UKL_ARGS);
+    if (i0 == UKL_P1_NONE)
+        return;
+    for (uint32_t k = lane; k < UKL_P2_SHARED; k += UKL_SIMD_WIDTH)
+        sh[k] = 0u;
+    ukl_sg_barrier();
+    UKL_LOCAL uint8_t* img = (UKL_LOCAL uint8_t*)sh;
+    uint32_t n1 = on ? ukl_p2_lane(&b, blk + at[4], j, t, kept, img, i0) : 0u;
+    n1 = ukl_sg_max(n1 __UKL_ARGS);
+    ukl_sg_barrier();
+    uint32_t f0[UKL_WMID_FRAME];
+    UklWMid w = ukl_wmid_resume(t, 0u, 0u, 0u, f0, 0u, kept);
+    w.img = img;
+    w.i0 = i0;
+    w.cap = UKL_P2_IMG_ROWS;
+    ukl_wmid_img_flush(&w, n1, lane);
 }

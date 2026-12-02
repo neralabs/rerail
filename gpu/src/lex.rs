@@ -153,7 +153,8 @@ impl Lexer {
         // `lex`'s tier 1 row alone, as a batch of one.
         let file = kept.get("Part 2's file", 24);
         words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
-        // Part 2b a thread a run (`<ukl/part2_walk.h>`: Part 2a's walk again, writing), then its rare tokens a thread
+        // Part 2b a thread a run, a SIMD group's cells gathered and stored together (`<ukl/part2_walk.h>`: Part 2a's walk
+        // again, writing), then its rare tokens a thread
         // an entry kept (`UKL_P2_PH_RARE`); Part 2c a thread a block, then a thread an entry.
         let launch = |q: &mut crate::device::ComputeQueue, kernel: &str, groups: usize, phase: u32| {
             crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_{kernel}", self.grammar.name)).unwrap())
@@ -169,7 +170,7 @@ impl Lexer {
         match phase {
             // The old rows, a lane a run, to measure against until they are removed (decision 0726, Part 2b v2's step 6).
             0 => {
-                launch(q, "p2", lex.rchunks, 0);
+                launch(q, "p2w", lex.rchunks, 0);
                 q.barrier();
                 launch(q, "p2", room.div_ceil(sw).max(1), PART2_RARE);
             }

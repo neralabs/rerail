@@ -6,9 +6,10 @@
 // entry, the grid the widest file's by the files; the writer's region (its blocks made: `writer16::State::make_blocks`) and the scratch
 // (`writer16::kept_init`'s) the file's own.
 //
-//   ROWS   Part 2b: each run's rows written once, by Part 2a's walk again (`<ukl/part2_walk.h>`) from its place, its
-//          first node and the start before it (Part 2a's), the frames open at its start it closes or writes into (the
-//          frame walk's); each side entry's row marked in its list's mask, the entry kept.
+//   ROWS   Part 2b, its own kernel (`ukl_p2_group`, a SIMD group 32 runs): each run's rows written once, by Part 2a's
+//          walk again (`<ukl/part2_walk.h>`) from its place, its first node and the start before it (Part 2a's), the
+//          frames open at its start it closes or writes into (the frame walk's), into its group's write image, stored
+//          after; each side entry's row marked in its list's mask, the entry kept.
 //   RARE   Part 2b's tokens of more than their node and content, walked by the grammar's primitive.
 //   SIZE   Part 2c: each block's side area made for its lists' rows, its counts set; the blocks Part 1's nodes'.
 //   PLACE  each kept entry at its rank among its list's rows, in its block's area.
@@ -135,11 +136,6 @@ UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
         return;
     UKL_GLOBAL const uint8_t* t = wt + row[0];
     UKL_GLOBAL uint32_t* kept = aux + row[1];
-    if (ph == UKL_P2_PH_ROWS) {
-        if (j < b.chunks * UKL_SIMD_WIDTH)
-            ukl_p2_lane(&b, blk + at[4], j, t, kept);
-        return;
-    }
     if (ph == UKL_P2_PH_RARE) {
         ukl_p2_rare(&b, blk + at[4], t, kept, j);
         return;

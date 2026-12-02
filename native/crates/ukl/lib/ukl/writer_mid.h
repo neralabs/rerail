@@ -51,6 +51,10 @@ typedef struct UklWMid {
     // width (the arrays' are constants, `UKL_WMID_W*`).
     uint64_t rooms, table;
     uint32_t cut, per, cw;
+    // The write image (`img`, its first node `i0`, `cap` rows; none where `cap` is 0): a SIMD group's nodes' cells
+    // gathered in its threadgroup memory, stored by `ukl_wmid_img_flush` a row a lane.
+    UKL_LOCAL uint8_t* img;
+    uint32_t i0, cap;
 } UklWMid;
 
 // `v`'s low `w` bytes at `a`: one store where `a` is aligned to a width of 1, 2, 4 or 8 (every column is: its rows `w`
@@ -115,6 +119,44 @@ UKL_INLINE void ukl_wmid_entry(UKL_PRIVATE UklWMid* d, uint32_t b, uint32_t q, u
 #define UKL_WMID_AT(r) (CLIF_W_Z * ((r) == 1u ? 1u : (r) == 2u ? 1u + UKL_WMID_WA(0u) : (r) == 3u ? 1u + UKL_WMID_WA(0u) + UKL_WMID_WA(1u) \
                                                     : 1u + UKL_WMID_WA(0u) + UKL_WMID_WA(1u) + UKL_WMID_WA(2u)))
 
+// The write image (decision 0726 §34). A lane's cells are its own rows, far from its neighbours': stored where they
+// lie, each cell was a memory transaction of its own (Part 2b's 24 ms of 5 at 200 MB on the GB10). A SIMD group's
+// lanes make one range of nodes, so each lane puts its cells there in the group's image (by node, from `i0`), and
+// the group stores it after, a row a lane: neighbouring lanes, neighbouring cells. The image, `cap` rows: the codes,
+// the three arrays, the checkpoints (8 bytes each). A cell of a row outside it is stored where it lies, as before.
+// Arrays 0 and 2 of a row may be a later group's (a node still open, the link into the last row): the group stores
+// them only where it wrote them, which is where they are not 0 (a link, a size past 1, a length past 0; a cell nobody
+// writes stays the 0 its block was made with).
+#define UKL_WMID_IMG_COL(a, cap) ((cap) * (1u + ((a) >= 1u ? UKL_WMID_WA(0u) : 0u) + ((a) >= 2u ? UKL_WMID_WA(1u) : 0u)))
+#define UKL_WMID_IMG_ROW (1u + UKL_WMID_WA(0u) + UKL_WMID_WA(1u) + UKL_WMID_WA(2u))
+#define UKL_WMID_IMG_CK(cap) ((cap) * UKL_WMID_IMG_ROW)
+#define UKL_WMID_IMG_BYTES(cap) ((cap) * UKL_WMID_IMG_ROW + ((cap) / CLIF_W_K + 2u) * 8u)
+
+// A cell outside the image, `w` bytes of `v` at `a`: stored where it lies. Rare (a row of a group before, or past the
+// image): a call, so each put inlined is the image's store alone.
+UKL_RARE void ukl_wmid_far(UKL_GLOBAL uint8_t* o, uint64_t a, uint32_t w, uint64_t v)
+{
+    for (uint32_t k = 0u; k < w; k++)
+        o[a + k] = (uint8_t)(v >> (8u * k));
+}
+
+// Row `j` of block `b`'s place in the image, or past its `cap`.
+UKL_INLINE uint32_t ukl_wmid_img_at(UKL_PRIVATE const UklWMid* d, uint32_t b, uint32_t j) { return b * CLIF_W_Z + j - d->i0; }
+
+// `w` bytes of `v` into the image at `at`; the image's `w` bytes at `at`.
+UKL_INLINE void ukl_wmid_img_put(UKL_LOCAL uint8_t* img, uint32_t at, uint32_t w, uint64_t v)
+{
+    for (uint32_t k = 0u; k < w; k++)
+        img[at + k] = (uint8_t)(v >> (8u * k));
+}
+UKL_INLINE uint64_t ukl_wmid_img_get(UKL_LOCAL const uint8_t* img, uint32_t at, uint32_t w)
+{
+    uint64_t v = 0u;
+    for (uint32_t k = 0u; k < w; k++)
+        v |= (uint64_t)img[at + k] << (8u * k);
+    return v;
+}
+
 // Row `j`'s value `v` in array `a` (a constant at each call) of block `b` at `room` (`State::mid_put_x`).
 UKL_INLINE void ukl_wmid_put_in(UKL_PRIVATE UklWMid* d, uint64_t room, uint32_t b, uint32_t a, uint32_t j, uint64_t v)
 {
@@ -125,6 +167,15 @@ UKL_INLINE void ukl_wmid_put_in(UKL_PRIVATE UklWMid* d, uint64_t room, uint32_t 
         ukl_wmid_entry(d, b, a + 1u, j, v);
         v = esc;
     }
+    uint32_t x = ukl_wmid_img_at(d, b, j);
+    if (x < d->cap) {
+        ukl_wmid_img_put(d->img, UKL_WMID_IMG_COL(a, d->cap) + x * w, w, v);
+        return;
+    }
+    if (d->cap != 0u) {
+        ukl_wmid_far(d->o, room + at + (uint64_t)j * w, w, v);
+        return;
+    }
     ukl_wmid_store(d->o, room + at + (uint64_t)j * w, w, v);
 }
 
@@ -134,21 +185,36 @@ UKL_INLINE void ukl_wmid_put(UKL_PRIVATE UklWMid* d, uint32_t a, uint32_t j, uin
 // Row `j`'s code `number` in the held block (`State::mid_code_at`).
 UKL_INLINE void ukl_wmid_code(UKL_PRIVATE UklWMid* d, uint32_t j, uint32_t number)
 {
-    uint32_t cut = d->cut;
-    if (number < cut) {
-        d->o[d->room + j] = (uint8_t)number;
-        return;
+    uint32_t cut = d->cut, x = ukl_wmid_img_at(d, d->hb, j);
+    uint8_t c = (uint8_t)number;
+    if (number >= cut) {
+        uint32_t past = number - cut;
+        c = (uint8_t)(cut + past / d->per);
+        ukl_wmid_entry(d, d->hb, 0u, j, past % d->per);
     }
-    uint32_t past = number - cut;
-    d->o[d->room + j] = (uint8_t)(cut + past / d->per);
-    ukl_wmid_entry(d, d->hb, 0u, j, past % d->per);
+    if (x < d->cap)
+        d->img[x] = c;
+    else if (d->cap != 0u)
+        ukl_wmid_far(d->o, d->room + j, 1u, c);
+    else
+        d->o[d->room + j] = c;
 }
 
 // Row `j`'s checkpoint `start` in the held block: at the checkpoints' width, the source's (the state's), a byte at a
 // time (a store a width at every place a checkpoint is written was each width's code there).
 UKL_INLINE void ukl_wmid_checkpoint(UKL_PRIVATE UklWMid* d, uint32_t j, uint64_t start)
 {
+    uint32_t x = ukl_wmid_img_at(d, d->hb, j);
+    if (x < d->cap) {
+        uint32_t row = d->hb * CLIF_W_Z + j;
+        ukl_wmid_img_put(d->img, UKL_WMID_IMG_CK(d->cap) + 8u * (row / CLIF_W_K - d->i0 / CLIF_W_K), d->cw, start);
+        return;
+    }
     uint64_t a = d->room + UKL_WMID_AT(4u) + (uint64_t)(j / CLIF_W_K) * d->cw;
+    if (d->cap != 0u) {
+        ukl_wmid_far(d->o, a, d->cw, start);
+        return;
+    }
     for (uint32_t k = 0u; k < d->cw; k++)
         d->o[a + k] = (uint8_t)(start >> (8u * k));
 }
@@ -184,8 +250,42 @@ UKL_INLINE UklWMid ukl_wmid_resume(UKL_W_T, uint64_t s, uint32_t n, uint64_t pre
     d.f = f;
     d.open_len = open_len;
     d.kept = kept;
+    d.img = (UKL_LOCAL uint8_t*)0;
+    d.i0 = 0u;
+    d.cap = 0u;
     ukl_wmid_hold(&d, n == 0u ? 0u : (n - 1u) / CLIF_W_Z);
     return d;
+}
+
+// The image's rows stored, `lane` of a SIMD group (the group's nodes `i0` to `n1`, at most its `cap`): each row's code,
+// array 1 and checkpoint; arrays 0 and 2 where not 0. A row a lane: neighbouring lanes' cells neighbour.
+UKL_INLINE void ukl_wmid_img_flush(UKL_PRIVATE UklWMid* d, uint32_t n1, uint32_t lane)
+{
+    uint32_t span = n1 > d->i0 ? n1 - d->i0 : 0u, cap = d->cap;
+    span = span < cap ? span : cap;
+    uint32_t hb = CLIF_W_NONE;
+    uint64_t room = 0u;
+    for (uint32_t x = lane; x < span; x += UKL_SIMD_WIDTH) {
+        uint32_t row = d->i0 + x, b = row / CLIF_W_Z, j = row % CLIF_W_Z;
+        if (b != hb) {
+            room = ukl_wmid_room(d, b);
+            hb = b;
+        }
+        d->o[room + j] = d->img[x];
+        uint64_t v0 = ukl_wmid_img_get(d->img, UKL_WMID_IMG_COL(0u, cap) + x * UKL_WMID_WA(0u), UKL_WMID_WA(0u));
+        uint64_t v2 = ukl_wmid_img_get(d->img, UKL_WMID_IMG_COL(2u, cap) + x * UKL_WMID_WA(2u), UKL_WMID_WA(2u));
+        if (v0 != 0u)
+            ukl_wmid_store(d->o, room + UKL_WMID_AT(1u) + (uint64_t)j * UKL_WMID_WA(0u), UKL_WMID_WA(0u), v0);
+        ukl_wmid_store(d->o, room + UKL_WMID_AT(2u) + (uint64_t)j * UKL_WMID_WA(1u), UKL_WMID_WA(1u), ukl_wmid_img_get(d->img, UKL_WMID_IMG_COL(1u, cap) + x * UKL_WMID_WA(1u), UKL_WMID_WA(1u)));
+        if (v2 != 0u)
+            ukl_wmid_store(d->o, room + UKL_WMID_AT(3u) + (uint64_t)j * UKL_WMID_WA(2u), UKL_WMID_WA(2u), v2);
+        if (j % CLIF_W_K == 0u) {
+            uint64_t a = room + UKL_WMID_AT(4u) + (uint64_t)(j / CLIF_W_K) * d->cw;
+            uint32_t at = UKL_WMID_IMG_CK(cap) + 8u * (row / CLIF_W_K - d->i0 / CLIF_W_K);
+            for (uint32_t k = 0u; k < d->cw; k++)
+                d->o[a + k] = d->img[at + k];
+        }
+    }
 }
 
 // The file's first node (`Cursor::first_from_middle`).
