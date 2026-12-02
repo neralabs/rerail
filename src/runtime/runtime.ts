@@ -4208,13 +4208,15 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
 
   /**
    * Whether the boundary that waited for this edit has already answered, so a steer now would reach the agent at some
-   * later step: a tool result waits for its own edit only, a yield for the edits since the session's own agent last
-   * yielded (`yieldRevision`); otherwise none waits, or the one that does skipped its wait behind an overdue `steering`
-   * wait (`waitsBehind`).
+   * later step: a tool result waits for its own edit only. The session's own agent's last yield waited for every edit up
+   * to `yieldRevision`, a subagent's too, so their steers are late at any later boundary, an OMP or Pi turn end at a
+   * model call too; a yield waits for the edits since. Otherwise none waits, or the one that does skipped its wait
+   * behind an overdue `steering` wait (`waitsBehind`).
    */
   #boundaryPassed(state: RuntimeSessionState, pending: PendingSteer, metadata: SteerMetadata | undefined): boolean {
     if (state.resultWindow !== undefined) return this.#ownResultWindow(state, pending, metadata) === undefined;
-    if (state.yieldWaits > 0) return pending.revision <= state.yieldRevision;
+    if (pending.revision <= state.yieldRevision) return true;
+    if (state.yieldWaits > 0) return false;
     return state.editCheckWaits === 0 || state.overdueEditChecks.steering !== undefined;
   }
 

@@ -461,10 +461,13 @@ describe("Rerail tool results waiting for their edit's check", () => {
    * waits for an edit's check, as for a `.rerail` check that cannot end within the host's wait: only a wait for the
    * checks no boundary waited for (`settleUnwaitedChecks`, which `unwaitedAsked` says was asked) does. With
    * `rulesWarming`, each wait for the run of rules a reload started (`settleRulesWarming`) waits for what it returns.
+   * With `checkEndsAtTurnEnd`, `check` opens as a turn end's source walk ends (the auditor's `turnEnded`), while that
+   * turn end still waits for the session's edit checks.
    */
   async function hookSession(
     host: "claude-code" | "codex" | "cursor" | "omp" | "pi" = "claude-code",
-    { steeringWaitsForLog = false, unwaited = false, rulesWarming }: { steeringWaitsForLog?: boolean; unwaited?: boolean; rulesWarming?: () => Promise<void> } = {},
+    { steeringWaitsForLog = false, unwaited = false, rulesWarming, checkEndsAtTurnEnd = false }:
+      { steeringWaitsForLog?: boolean; unwaited?: boolean; rulesWarming?: () => Promise<void>; checkEndsAtTurnEnd?: boolean } = {},
   ) {
     // The real path: macOS's temporary folder is reached through a symlink, which would name the file twice.
     const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-hook-check-")));
@@ -526,6 +529,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
           await Promise.all(unwaitedChecks);
         },
         ...(rulesWarming === undefined ? {} : { settleRulesWarming: rulesWarming }),
+        ...(checkEndsAtTurnEnd ? { turnEnded: () => check.resolve() } : {}),
         close: async () => undefined,
       }),
     });
@@ -1055,6 +1059,30 @@ describe("Rerail tool results waiting for their edit's check", () => {
       await vi.waitFor(() => expect(settles.filter(only => only === undefined)).toHaveLength(2), { timeout: 10_000 });
       check.resolve();
       expect((await ending).map(delivery => delivery.content)).toEqual([STEER]);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
+  // A check that outlasts the end of an OMP or Pi run can end at the next run's turn end, at a model call, which waits
+  // for the session's edit checks: the end of the run before already answered for that edit, so its steer is led late.
+  it.each(["omp", "pi"] as const)("leads late the steer of a check that outlasts the end of a %s run and ends at the next run's turn end", async host => {
+    const { runtime, root, session, check, checking, turnEnd } = await hookSession(host, { checkEndsAtTurnEnd: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      // A call whose result never came is checked as the run ends, and its check outlasts that wait.
+      const input = { file_path: join(root, "a.ts"), content: BAD };
+      await runtime.ingest({ kind: "call", eventId: "call-t1", sessionId: session.sessionId, toolCallId: "t1", toolName: "Write", input, effect: effectOf("Write", input) });
+      await writeFile(join(root, "a.ts"), BAD);
+      const ending = runtime.yieldDeliveries(session.sessionId);
+      await checking.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await ending).toEqual([]);
+      vi.useRealTimers();
+
+      expect((await turnEnd("next-run")).map(delivery => delivery.content)).toEqual([LATE]);
     } finally {
       vi.useRealTimers();
       check.resolve();
