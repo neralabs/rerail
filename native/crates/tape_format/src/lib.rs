@@ -998,14 +998,20 @@ impl<L: Layout> Writer<L> {
             // descendant's start (a gather) and its tail.
             use rerail_simd::prelude::*;
             let (zero, one) = (u32x8::splat(0), u32x8::splat(1));
-            let cell16 = |col: &[u8], c: usize| u32x8::from_array(std::array::from_fn(|q| u32::from(u16::from_le_bytes([col[2 * (c + q)], col[2 * (c + q) + 1]]))));
+            // Eight cells of a two-byte column, widened: one load.
+            // SAFETY: `c + 8 <= a + n <= cap`, and the column holds `cap` two-byte cells (`cells`).
+            let cell16 = |col: *mut u8, c: usize| unsafe { u16x8::from_array(std::ptr::read_unaligned(col.add(2 * c).cast::<[u16; 8]>())).cast::<u32>() };
+            let starts = self.cells.starts;
             while k + 8 <= n {
                 let c = a + k;
-                let size = cell16(&self.size, c);
+                let size = cell16(self.cells.size, c);
                 let open = size.simd_eq(zero);
                 let at = u32x8::from_array(std::array::from_fn(|q| (c + q) as u32));
-                let last = open.select(at, at + size - one).cast::<usize>();
-                let end = u32x8::gather_or(&self.starts, last, zero) + cell16(&self.tail, c);
+                let last = open.select(at, at + size - one);
+                // Each node's last descendant's start, a load a node: a closed node's subtree is the window's.
+                // SAFETY: each `last` is a cell of the window, below `cap` (`starts` holds `cap` cells).
+                let from = u32x8::from_array(std::array::from_fn(|q| unsafe { *starts.add(last[q] as usize) }));
+                let end = from + cell16(self.cells.tail, c);
                 sizes.extend_from_slice(&size.to_array());
                 ends.extend_from_slice(&open.select(zero, end).to_array());
                 k += 8;
