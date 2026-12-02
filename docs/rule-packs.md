@@ -244,9 +244,9 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 - **Edits.** Adding, removing or changing a file applies at the running session's next event; nothing else needs touching.
 - **Checks.** Each file is checked on its own; a failing one is left out, with why. A file must:
   - be a regular file of at most 1 MiB (symbolic links are never followed, nor a symlinked `.rerail` or `rules` folder);
-  - hold valid JSON without duplicate keys, and a valid rule document;
+  - hold valid JSON without duplicate keys and a valid rule document, or, written in `.rerail`, a rule the engine reads and checks;
   - have an id unique in the folder (the first by file name keeps it) and absent from installed packs (the pack's rule wins);
-  - compile, for a code rule, unless refused only as `language-not-supported`.
+  - compile, for a JSON code rule, unless refused only as `language-not-supported`.
 
   A library rule with the same id wins, as over any pack rule. An installed pack with id `worktree` loads instead of the folder.
 

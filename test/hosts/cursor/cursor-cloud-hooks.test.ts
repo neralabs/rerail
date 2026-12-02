@@ -386,11 +386,43 @@ describe("a simulated Cursor cloud run against a running daemon", () => {
     return { repository, options: { storageRoot: join(root, "sessions") } };
   }
 
+  /** The kind and sequence of each event the database records for session `sessionId`, in order. */
+  function sessionEvents(sessionId: string): Array<{ kind: string; sequence: number }> {
+    const database = new Database(defaultRerailDatabasePath(), { readonly: true });
+    try {
+      return database.prepare<[string], { kind: string; sequence: number }>("SELECT kind, sequence FROM events WHERE session_id = ? ORDER BY sequence").all(sessionId);
+    } finally {
+      database.close();
+    }
+  }
+
+  /**
+   * Waits until the daemon's code-rule evaluator for session `sessionId` has opened, and gives the sequence of the
+   * session's last event then. A session's first code-rule boundaries are answered while its evaluator opens (CC-8's cold
+   * start), and their edits are checked at a later boundary, which on a loaded machine can come after a run's last hook.
+   * Each probe is a `stop` of a turn of its own (its `generation_id`, or the daemon takes it for the same turn end again
+   * and records nothing) that edits nothing; the evaluator is open once a probe's turn end is recorded with no
+   * `code-rules-pending` event beside it.
+   */
+  async function awaitCodeRulesOpen(repository: string, sessionId: string, options: HookOptions): Promise<number> {
+    const count = (kind: string) => sessionEvents(sessionId).filter(event => event.kind === kind).length;
+    let probes = 0;
+    await expect.poll(async () => {
+      const before = { turnEnds: count("turn-end"), pending: count("code-rules-pending") };
+      const turn = { session_id: sessionId, cwd: repository, generation_id: `open-probe-${++probes}` };
+      await runCursorHook({ ...turn, hook_event_name: "stop", status: "completed", loop_count: 0 }, options);
+      return count("turn-end") > before.turnEnds && count("code-rules-pending") === before.pending;
+    }, { timeout: 30_000, interval: 20 }).toBe(true);
+    return sessionEvents(sessionId).at(-1)!.sequence;
+  }
+
   /**
    * Cursor's hooks for an edit that breaks the rule, the end of the agent's run and one more tool call, with no
-   * `sessionStart`: each answer, and the kinds the database records for the session, in order.
+   * `sessionStart`, sent once the session's code rules are open: each answer, and the kinds the database records for the
+   * session in order, the session's start and prompt and then the events of those hooks.
    */
   async function editRun(repository: string, sessionId: string, options: HookOptions): Promise<{ answers: HookOutput[]; kinds: string[] }> {
+    const opened = await awaitCodeRulesOpen(repository, sessionId, options);
     const common = { session_id: sessionId, cwd: repository };
     const file = join(repository, "app.py");
     const content = "print(1)\n";
@@ -404,15 +436,9 @@ describe("a simulated Cursor cloud run against a running daemon", () => {
       await run({ ...common, hook_event_name: "stop", status: "completed", loop_count: 0 }),
       await run({ ...read, hook_event_name: "postToolUse", tool_output: content }),
     ];
-    const database = new Database(defaultRerailDatabasePath(), { readonly: true });
-    try {
-      const rows = database.prepare<[string], { kind: string }>(
-        "SELECT kind FROM events WHERE session_id = ? AND kind IN ('session-start', 'user-prompt', 'call', 'result', 'turn-end') ORDER BY sequence",
-      ).all(sessionId);
-      return { answers, kinds: rows.map(row => row.kind) };
-    } finally {
-      database.close();
-    }
+    const recorded = sessionEvents(sessionId).filter(event =>
+      event.kind === "session-start" || event.kind === "user-prompt" || (event.sequence > opened && ["call", "result", "turn-end"].includes(event.kind)));
+    return { answers, kinds: recorded.map(event => event.kind) };
   }
 
   it("records every event under the agent's session id, steers the edit, and gives the note with the first postToolUse only", { timeout: 60_000 }, async () => {
@@ -449,20 +475,8 @@ describe("a simulated Cursor cloud run against a running daemon", () => {
     const run = (input: HookInput) => runCursorHook(input, options);
     const read = { ...common, tool_name: "Read", tool_input: { file_path: file } };
     const write = { ...common, tool_name: "Write", tool_input: { file_path: file, content: "print(1)\n" } };
-    const pendingAnswers = () => {
-      const database = new Database(defaultRerailDatabasePath(), { readonly: true });
-      try {
-        return database.prepare<[string], { n: number }>("SELECT count(*) AS n FROM events WHERE session_id = ? AND kind = 'code-rules-pending'").get(sessionId)!.n;
-      } finally {
-        database.close();
-      }
-    };
-    // A session's first boundaries are answered while its code rules open, and their edits are checked later by a walk
-    // (CC-8's cold start): the reused id is tested once the rules answer.
-    for (let before = -1; before !== pendingAnswers();) {
-      before = pendingAnswers();
-      await run({ session_id: sessionId, cwd: repository, hook_event_name: "stop", status: "completed", loop_count: 0 });
-    }
+    // The reused id is tested once the rules answer, not by the later walk a cold start leaves the edit to.
+    await awaitCodeRulesOpen(repository, sessionId, options);
 
     await run({ ...read, hook_event_name: "preToolUse" });
     await run({ ...read, hook_event_name: "postToolUseFailure", error_message: "File not found", failure_type: "error", is_interrupt: false });
