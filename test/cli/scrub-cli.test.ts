@@ -822,23 +822,29 @@ describe("rerail scrub alongside running sessions", () => {
     }
   });
 
-  // A `rerail feedback` note an earlier build stored as the coding agent wrote it.
-  it("redacts a key in a feedback note's reason, erases its old text from the file, counts the note, and a second run changes nothing", async () => {
+  // `rerail feedback` notes an earlier build stored as the coding agent wrote them.
+  it("redacts a key in the feedback notes' reasons, one stored as a BLOB too, erases its old text from the file, counts the notes, and a second run changes nothing", async () => {
     const { home, token, live, printed } = await scrubFixture();
     try {
-      live.$client.prepare(
-        "INSERT INTO steer_feedback (id, rule_id, repository_id, reason, rerail_version, recorded_at) VALUES ('n1', 'acme:no-log', 'r1', ?, '0.2.2', 1)",
-      ).run(`Kept the log: the user runs GITHUB_TOKEN=${token} npm run deploy`);
-      const reason = live.$client.prepare("SELECT reason FROM steer_feedback WHERE id = 'n1'").pluck();
+      const note = live.$client.prepare(
+        "INSERT INTO steer_feedback (id, rule_id, repository_id, reason, rerail_version, recorded_at) VALUES (?, 'acme:no-log', 'r1', ?, '0.2.2', 1)",
+      );
+      note.run("n1", `Kept the log: the user runs GITHUB_TOKEN=${token} npm run deploy`);
+      // A damaged file or a hand edit leaves a reason as a BLOB.
+      note.run("n2", Buffer.from(`Kept the log: CI sets GITHUB_TOKEN=${token}`));
+      const reasons = live.$client.prepare("SELECT reason FROM steer_feedback ORDER BY id").pluck();
 
       expect(await runScrubCommand([], () => "usage")).toBe(0);
 
-      const scrubbed = reason.get();
-      expect(scrubbed).toMatch(/^Kept the log: the user runs GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\] npm run deploy$/u);
+      const scrubbed = reasons.all();
+      expect(scrubbed).toEqual([
+        expect.stringMatching(/^Kept the log: the user runs GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\] npm run deploy$/u),
+        expect.stringMatching(/^Kept the log: CI sets GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\]$/u),
+      ]);
       expect(databaseBytes(join(home, "rerail.sqlite"))).not.toContain(token);
-      expect(printed()).toContain(", 1 feedback note.\n");
+      expect(printed()).toContain(", 2 feedback notes.\n");
       expect(await runScrubCommand([], () => "usage")).toBe(0);
-      expect(reason.get()).toBe(scrubbed);
+      expect(reasons.all()).toEqual(scrubbed);
       expect(printed()).toContain(", 0 feedback notes.\n");
     } finally {
       live.$client.close();

@@ -280,12 +280,15 @@ function rewriteRows<Row extends Record<string, unknown>>(
 
 /**
  * Rewrites one text column of a table through `scrubSecrets`, as `rewriteRows` does, ordered by a text key
- * (`[table, key, column]`); how many rows it changed. A row whose text is null is passed over.
+ * (`[table, key, column]`); how many rows it changed. A row whose text is null is passed over. The column is read as
+ * text, as `scrubWorkLinks` reads a URL, so a value a damaged file or a hand edit left as a BLOB is scrubbed as its text
+ * and never reaches the scrubber as bytes.
  */
 function scrubTextColumn(database: RerailDatabase, [table, key, column]: readonly [string, string, string]): number {
   return rewriteRows<{ id: string; text: string }>(database, {
     columns: [table, key, column],
-    select: `SELECT ${key} AS id, ${column} AS text FROM ${table} WHERE ${column} IS NOT NULL AND ${key} > coalesce(?, '') ORDER BY ${key} LIMIT ?`,
+    select: `SELECT ${key} AS id, CAST(${column} AS TEXT) AS text FROM ${table} `
+      + `WHERE ${column} IS NOT NULL AND ${key} > coalesce(?, '') ORDER BY ${key} LIMIT ?`,
     update: `UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`,
     start: [null],
   }, row => [row.id], row => {
