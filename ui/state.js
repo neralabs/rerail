@@ -124,7 +124,6 @@ export const RANGES = [[0, "Today"], [7, "7 days"], [30, "30 days"], [ALL_TIME, 
 export const ui = {
   /** Set by `setScope` before the first poll; `null` lists repositories. */
   scope: null,
-  settingUp: false,
   /** The open view (`routes.js`), and the pack the `pack` view shows. */
   view: "overview",
   pack: null,
@@ -144,8 +143,8 @@ export const ui = {
   histOutcome: "all",
   /** History: "unattributed" lists only the shown rule's violations no agent claimed (`?attribution=`); null lists them all. */
   histAttribution: null,
-  /** Rule packs page: list or cards, and the pack whose Remove waits for its second click. */
-  catView: "list",
+  /** Rule packs page: cards (as it opens) or list, and the pack whose Remove waits for its second click. */
+  catView: "cards",
   removeAsk: null,
   /** Packs removed from the catalog during this visit: their row reads Removed with Undo until the page is left. */
   removedPacks: new Set(),

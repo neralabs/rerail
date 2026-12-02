@@ -209,7 +209,7 @@ declare module "*/ui/state.js" {
   };
   export function setScope(scope: { repository?: string; checkout?: string } | null): void;
   export const ui: {
-    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string; settingUp: boolean;
+    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string;
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
@@ -225,9 +225,9 @@ declare module "*/ui/state.js" {
 declare module "*/ui/attachments.js" {
   /** The page's rule pack writes; `toast` and `invalidate` are the page's. */
   export function attachmentWrites(page: { toast: (message: string) => void; invalidate: () => void }): {
-    setUpRecommended(): Promise<void>;
     keepPack(id: string, keep: boolean, message: string, failed?: string): Promise<void> | undefined;
     addPacks(ids: readonly string[], message: string, failed?: string): Promise<void> | undefined;
+    removePack(id: string, message: string, failed?: string): Promise<void>;
   };
 }
 
