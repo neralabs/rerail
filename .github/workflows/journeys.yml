@@ -217,21 +217,16 @@ jobs:
 
       # Claude Code and Codex at provider-smoke's versions, Cursor's CLI at its build, and the standalone OMP host as
       # real-sessions provisions it; Pi is the repository's own dependency, on the PATH `npm run` gives the journeys.
-      # TODO: pin the SHA-256 of Cursor's Linux x64 package (provider-smoke pins only the macOS arm64 one).
       - name: Install the coding agents' CLIs
         run: |
           set -euo pipefail
           npm install --global --ignore-scripts @anthropic-ai/claude-code-linux-x64@2.1.266 @openai/codex@0.153.4
           echo "RERAIL_CLAUDE_BIN=$(npm root --global)/@anthropic-ai/claude-code-linux-x64/claude" >> "$GITHUB_ENV"
-          cursor_sha256=""
-          if [ -z "$cursor_sha256" ]; then
-            echo "::error::The SHA-256 of Cursor's Linux x64 agent package is not pinned in journeys.yml yet"
-            exit 1
-          fi
           curl --fail --location --proto '=https' --proto-redir '=https' --silent --show-error \
             https://downloads.cursor.com/lab/2026.09.08-6caf4ff/linux/x64/agent-cli-package.tar.gz \
             --output "$RUNNER_TEMP/cursor-agent.tar.gz"
-          echo "$cursor_sha256  $RUNNER_TEMP/cursor-agent.tar.gz" | sha256sum --check
+          echo "0d7a11dd01b652b8b92d05cc14f769fbc5a3442b786cd8b636041f189ab81f1e  $RUNNER_TEMP/cursor-agent.tar.gz" \
+            | sha256sum --check
           mkdir -p "$HOME/.local/share/cursor-agent"
           tar --strip-components=1 -xzf "$RUNNER_TEMP/cursor-agent.tar.gz" -C "$HOME/.local/share/cursor-agent"
           echo "RERAIL_CURSOR_AGENT_BIN=$HOME/.local/share/cursor-agent/cursor-agent" >> "$GITHUB_ENV"
