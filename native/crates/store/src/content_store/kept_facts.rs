@@ -700,7 +700,10 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     // The profile's record of the put (`rerail_prof::kept_writes`) from here: the rows found (`rows_of`) included.
     let recorded = rerail_prof::kept_writes::on();
     let clock = recorded && rerail_prof::kept_writes::thread_clock();
-    let (k0, c0) = (if recorded { rerail_prof::kept_writes::ticks() } else { 0 }, if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] });
+    // The put's work wherever it runs: its thread's and its parallel loops' jobs' (`rerail_prof::kept_writes::Account`).
+    let account = clock.then(|| std::sync::Arc::new(rerail_prof::kept_writes::Account::default()));
+    let span = account.clone().map(rerail_prof::kept_writes::open);
+    let k0 = if recorded { rerail_prof::kept_writes::ticks() } else { 0 };
     let (rows, levels) = rows_of(&p.what);
     let mapped = map.map(|m| Mapped::of(&rows, &p.types, m)).transpose()?;
     let rows: &dyn RowsIn = match &mapped { Some(m) => m, None => &rows };
@@ -710,7 +713,8 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     let put = w.put_rows(meta, rows, levels.as_deref(), given).map_err(StoreError::Io)?;
     if recorded {
         let whole = rerail_prof::kept_writes::ticks() - k0;
-        let c1 = if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] };
+        drop(span);
+        let (counts, pool) = account.map_or(([0; 2], [0; 2]), |a| (a.counts(), a.jobs()));
         let [dec, r, d, pl, place] = put.ticks;
         rerail_prof::kept_writes::add(rerail_prof::kept_writes::Write {
             rel: p.rel.clone(),
@@ -719,7 +723,8 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
             rows: put.rows as u64,
             bytes: put.bytes as u64,
             ticks: [dec, r, d, pl, place, whole],
-            counts: [c1[0] - c0[0], c1[1] - c0[1]],
+            counts,
+            pool,
             digest: p.digest,
         });
     }

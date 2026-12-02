@@ -393,6 +393,9 @@ pub fn stages() -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, BTreeMap<St
 pub mod kept_writes {
     use std::sync::Mutex;
 
+    /// A put's work account: its thread's work and its jobs' on other threads (`rerail_context::account`).
+    pub use rerail_context::account::{Account, open};
+
     /// One put's record.
     #[derive(Clone, Debug, Default)]
     pub struct Write {
@@ -406,8 +409,11 @@ pub mod kept_writes {
         /// rows sorted and made distinct, the packing planned, the rows placed; and the put's whole, its file's
         /// metadata and the rows' reads included.
         pub ticks: [u64; 6],
-        /// This thread's instructions and cycles over the put (`RERAIL_KEPT_CLOCK=thread`); zero otherwise.
+        /// The put's instructions and cycles (`RERAIL_KEPT_CLOCK=thread`): its thread's, less the jobs of others it
+        /// ran, and its jobs' on other threads (`rerail_context::account`); zero otherwise.
         pub counts: [u64; 2],
+        /// Of `counts`, its parallel loops' jobs' on other threads.
+        pub pool: [u64; 2],
         /// The rows' digest (the content's, whatever the relation's name).
         pub digest: u64,
     }
@@ -464,23 +470,10 @@ pub mod kept_writes {
         if dk == 0 { 1.0 } else { dk as f64 / dt }
     }
 
-    /// This thread's instructions and cycles retired so far: macOS's `thread_selfcounts`; elsewhere none. A system
+    /// This thread's instructions and cycles retired so far (`rerail_context::account::thread_counts`). A system
     /// call: read only where `thread_clock` asks.
     pub fn thread_counts() -> [u64; 2] {
-        #[cfg(target_os = "macos")]
-        {
-            unsafe extern "C" {
-                fn thread_selfcounts(kind: i32, buf: *mut u64, nbytes: usize) -> i32;
-            }
-            let mut b = [0u64; 2];
-            // SAFETY: kind 1 fills two u64s, this thread's instructions and cycles.
-            unsafe { thread_selfcounts(1, b.as_mut_ptr(), 16) };
-            b
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            [0, 0]
-        }
+        rerail_context::account::thread_counts()
     }
 }
 

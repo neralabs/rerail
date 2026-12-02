@@ -349,12 +349,14 @@ impl Itl {
 
     fn run_job(&self, job: Job) {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-        self.finished.fetch_add(1, Ordering::SeqCst);
+        // The panic recorded before the job counts as finished: `wait_for_all` returns once none runs, and read no
+        // panic where it looked between the two (a worker's panic lost to its caller).
         if let Err(panic) = ran
             && self.has_exc.fetch_add(1, Ordering::SeqCst) == 0
         {
             *self.exc.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(panic);
         }
+        self.finished.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Works for the pool until every job added has finished; the first panic of a job resumed (`waitForAll`).
