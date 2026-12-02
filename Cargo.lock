@@ -5025,6 +5025,7 @@ dependencies = [
  "rerail-context",
  "rerail-delta-exec",
  "rerail-delta-twins",
+ "rerail-device",
  "rerail-observe",
  "rerail-rr-syntax",
  "rerail-store",

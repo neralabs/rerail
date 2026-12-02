@@ -419,8 +419,17 @@ impl Head17 {
             if starts + 4 * (side_blocks + 1) != entries || entries > lines_at {
                 return Err(bad());
             }
-            let s: Vec<usize> = (0..=side_blocks).map(|k| u32_at(bytes, starts + 4 * k) as usize).collect();
-            if s[0] != 0 || s.windows(2).any(|w| w[0] > w[1]) || entries + 8 * s[side_blocks] > lines_at {
+            // Its blocks' starts, from 0 and never falling, the last within the tape: read in place, as a reader in a
+            // phase that takes nothing from the heap opens a tape (the delta twins' `heap_watch`).
+            let mut last = 0;
+            for k in 0..=side_blocks {
+                let x = u32_at(bytes, starts + 4 * k) as usize;
+                if (k == 0 && x != 0) || x < last {
+                    return Err(bad());
+                }
+                last = x;
+            }
+            if entries + 8 * last > lines_at {
                 return Err(bad());
             }
         }
