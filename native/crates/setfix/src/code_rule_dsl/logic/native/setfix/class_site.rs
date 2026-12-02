@@ -438,6 +438,9 @@ pub(super) struct Ordered<'a> {
     hints: RefCell<[u32; runs::HINTS]>,
     /// A chunk's spans as found in its keys' order (`Runs`'s merge), before they are put in the keys' places' order.
     scratch: RefCell<Vec<(u16, u32, u32)>>,
+    /// A chunk's per-key buffers, kept between its probes and sized to each one's keys: arrays of a whole chunk
+    /// (`[0; CHUNK]`), zeroed a probe, were 0.55 s of `all`'s classes (a probe often holds a few keys).
+    bufs: RefCell<ChunkBufs>,
     /// The range a later comparison sets on a column its order holds after the key's (`Ranged`, `Rel::probe_at`):
     /// each key's candidates narrowed to it (`Found::within`), as the walk's probe narrows them. A `Runs` form's alone.
     range: Option<Range>,
@@ -792,11 +795,12 @@ impl Ordered<'_> {
                 // spans are then put in the keys' places' order, as the step reads them.
                 let &Data::Rows(data) = &self.data else { unreachable!("an order of a relation's own rows") };
                 let mut hints = self.hints.borrow_mut();
-                let mut by = [0u16; CHUNK];
-                let by = &mut by[..n];
-                for (i, b) in by.iter_mut().enumerate() {
-                    *b = i as u16;
-                }
+                let mut bufs = self.bufs.borrow_mut();
+                let ChunkBufs { by, at: found_at, .. } = &mut *bufs;
+                by.clear();
+                by.extend(0..n as u16);
+                found_at.clear();
+                found_at.resize(n, (0, 0));
                 let m = perm.len();
                 if n > 1 {
                     counted(super::CLASS_MERGED);
@@ -805,7 +809,6 @@ impl Ordered<'_> {
                         (0..m).map(|t| kv[perm[t] * CHUNK + a].cmp(&kv[perm[t] * CHUNK + b])).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
                     });
                 }
-                let mut found_at = [(0u32, 0u32); CHUNK];
                 let mut tmp = self.scratch.borrow_mut();
                 tmp.clear();
                 let mut key = [0i64; MAX_KEY];
@@ -831,7 +834,7 @@ impl Ordered<'_> {
                     }
                     found_at[j] = (from, tmp.len() as u32);
                 }
-                for &(a, b) in &found_at[..n] {
+                for &(a, b) in found_at.iter() {
                     spans.extend_from_slice(&tmp[a as usize..b as usize]);
                 }
             }
@@ -923,16 +926,17 @@ impl Ordered<'_> {
                 }
             }
             Form::Own { v, cols, lead, own, col, reads, checks, cursor, out, rows } => {
-                let mut nodes = [0i64; CHUNK];
-                for (j, x) in nodes[..n].iter_mut().enumerate() {
-                    *x = kv[own * CHUNK + j];
-                }
+                let mut bufs = self.bufs.borrow_mut();
+                let ChunkBufs { nodes, found, .. } = &mut *bufs;
+                nodes.clear();
+                nodes.extend_from_slice(&kv[own * CHUNK..own * CHUNK + n]);
                 let k = reads.len();
                 let mut out = out.borrow_mut();
                 out.clear();
                 out.resize(n * k, 0);
-                let mut found = [0u8; CHUNK];
-                let read = v.src.read_own_batch(*col, &nodes[..n], reads, &mut out, &mut found[..n], &mut cursor.borrow_mut());
+                found.clear();
+                found.resize(n, 0);
+                let read = v.src.read_own_batch(*col, nodes, reads, &mut out, found, &mut cursor.borrow_mut());
                 debug_assert!(read, "a node read's source reads batches (checked when it was chosen)");
                 super::kinds::count_for_tests(n);
                 let mut key = [0i64; MAX_KEY];
@@ -2335,6 +2339,16 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, count: bool) -> 
     }
 }
 
+/// A chunk's per-key buffers of a probe (`Ordered::bufs`): the keys' merge order and each key's spans (`Runs`), a
+/// node read's nodes and what it found of each (`Own`).
+#[derive(Default)]
+struct ChunkBufs {
+    by: Vec<u16>,
+    at: Vec<(u32, u32)>,
+    nodes: Vec<i64>,
+    found: Vec<u8>,
+}
+
 /// The probe of step `src` by keys of the columns `kcols`, as the walk's probe takes them (`cands::candidates`):
 /// a component relation's best order and the rows no order holds (`Rel::probe_at`); an input's order or chain
 /// (`Csr::runs`), keyed column, or block index (`Csr::get`).
@@ -2425,7 +2439,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Own { v, rows: Some(rows), .. } => Data::Batch(rows.clone(), v.cols.len()),
         _ => data,
     };
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
+    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
 }
 
 /// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
