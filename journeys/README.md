@@ -31,6 +31,15 @@ Add it to the matching record in `exemptions.ts` with the reason. An exemption w
 published version or `next` (the default); the packs are the candidate set that version resolves to. A failed
 journey keeps its sandbox, and says where: set-up's steps and the dashboard's trace are in its `artifacts` folder.
 
+The agent tier (`agent/`) runs real coding agents, so it is skipped unless `RERAIL_JOURNEY_AGENT=1`, and then needs
+the provider variables CI's `provider-smoke` and `real-sessions` jobs set; a journey missing one fails, naming it. No
+agent reads a login or configuration of your own home, and each gets only the provider variables its job names. The
+agents run with full permissions (Claude Code's `bypassPermissions`, Codex's full access, Cursor's `--force`): the
+sandbox keeps them from your configuration, but not a command they run from the rest of the machine. So the tier
+starts only on a disposable machine: CI's runner (`CI=true`), or a VM or container you name as disposable with
+`RERAIL_JOURNEY_AGENT_LOCAL=1`. A1 reads the Claude Code plugin from the candidate's own tag (`v<version>`), so the
+checkout needs the release tags (`git fetch --tags`).
+
 `npm run test:journeys:unit` runs the unit tests in this folder, such as `inventories.test.ts`; CI's lint job runs them
 on every pull request.
 

@@ -217,6 +217,17 @@ export async function expectDemoSteeredOnce(sandbox: Sandbox, sessionId: string,
   expect(violations.filter((violation) => violation.ruleId === ruleId && !violation.logged), "the session's own steered violation of the demo rule").toHaveLength(1);
 }
 
+/**
+ * A real agent's `/rerail-show-me` session was steered by the demo rule `ruleId`: at least one steered finding (an agent
+ * may write the violating file more than once), and every steered finding of the session is the demo rule's.
+ */
+export async function expectDemoSteered(sandbox: Sandbox, sessionId: string, ruleId: string): Promise<void> {
+  const { violations } = await daemonClient(sandbox).get<{ violations: Array<{ ruleId: string; logged: boolean }> }>("/api/violations", { sessionId, since: "0", limit: "200" });
+  const steered = violations.filter((violation) => !violation.logged).map((violation) => violation.ruleId);
+  expect(steered.length, "the session's steered findings").toBeGreaterThan(0);
+  expect(steered.filter((each) => each !== ruleId), "the session's steered findings of rules other than the demo rule").toEqual([]);
+}
+
 /** `rerail update check` (`/rerail-update`'s check) says whether an update is available. */
 export function expectUpdateChecked(printed: string): void {
   expect(printed).toMatch(/^Update available: /mu);

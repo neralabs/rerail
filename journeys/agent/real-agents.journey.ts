@@ -13,7 +13,8 @@
  *
  * Providers as CI reaches them: Claude Code through Microsoft Foundry, Codex through Azure OpenAI, Cursor with its API
  * key (`provider-smoke`), OMP and Pi through Azure OpenAI (`real-sessions`). No host reads a login or configuration of
- * the real home. Linux runs every host; Windows runs Claude Code.
+ * the real home, and each runs with full permissions, so only on a disposable runner (`requireDisposableRunner`).
+ * Linux runs every host; Windows runs Claude Code.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -21,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { bounded, configureHostAuth, hostCli, hostCommand, run } from "../../scripts/host/host-harness.js";
 import { awaitFindings } from "../support/audit.js";
-import { AGENT_TIER, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, inFreshSandbox, requireProviderVariables, withoutProviderSettings, withRetry } from "../support/claude-code.js";
+import { AGENT_TIER, agentEnvironment, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, inFreshSandbox, requireDisposableRunner, requireProviderVariables, withRetry } from "../support/claude-code.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail } from "../support/install.js";
@@ -116,9 +117,9 @@ async function codexEnvironment(sandbox: Sandbox, env: NodeJS.ProcessEnv): Promi
 
 /** The command line and environment of `host`'s session in print mode, in the sandbox's repository. */
 async function hostSession(sandbox: Sandbox, host: Exclude<RealHost, "claude-code">, text: string): Promise<{ command: string; args: string[]; env: NodeJS.ProcessEnv }> {
-  // A person's environment, with autostart on as on a person's computer, and no provider setting of the shell that
-  // started the journeys: each host gets only the variables CI names for it.
-  const { RERAIL_AUTOSTART: _off, ...person } = withoutProviderSettings(sandbox.env("person"));
+  // A person's environment, with autostart on as on a person's computer, nothing inherited but what a program needs,
+  // and no provider setting of the shell that started the journeys: each host gets only the variables CI names for it.
+  const { RERAIL_AUTOSTART: _off, ...person } = agentEnvironment(sandbox.env("person"));
   const env: NodeJS.ProcessEnv = { ...person };
   const repo = sandbox.repo;
   switch (host) {
@@ -145,6 +146,8 @@ async function hostSession(sandbox: Sandbox, host: Exclude<RealHost, "claude-cod
 
 /** Runs `host`'s session with `text`, keeps its output under `<root>/artifacts`, and answers its exit code. */
 async function runSession(sandbox: Sandbox, host: RealHost, text: string): Promise<number> {
+  // Each host runs with every permission it has (`--force`, full access, `--auto-approve`): on a disposable runner only.
+  requireDisposableRunner();
   if (host === "claude-code") return (await claude(sandbox, text, { sessionId: crypto.randomUUID() })).exitCode;
   const { command, args, env } = await hostSession(sandbox, host, text);
   const result = await run(command, args, { cwd: sandbox.repo, env, timeout: SESSION_LIMIT_MS, outputLimit: 50_000_000 });
@@ -159,6 +162,7 @@ describe.runIf(AGENT_TIER)("S5: real coding agents are steered by the candidate"
   for (const { host, variables, acceptance, registration } of HOSTS) {
     it.runIf(process.platform !== "win32" || host === "claude-code")(`${host}: a session that breaks a rule is steered, and the steer is recorded`, async () => {
       requireProviderVariables(variables);
+      requireDisposableRunner();
       await withRetry(2, (attempt) => inFreshSandbox(`real-${host}-${attempt}`, "react-ts", async (sandbox, candidate) => {
         // OMP and Pi keep their configuration under `.omp/agent` and `.pi/agent`, which a person who uses them has.
         if (host === "omp" || host === "pi") mkdirSync(join(sandbox.home, `.${host}`, "agent"), { recursive: true });

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/candidate-registry.js";
 import { candidateSetHash, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
-import { launcherArgs, requireProviderVariables, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
+import { agentEnvironment, checkPluginPins, launcherArgs, requireDisposableRunner, requireProviderVariables, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
 import { changedFiles, fileHashes } from "./support/file-hashes.js";
@@ -871,6 +871,12 @@ describe("an agent's provider settings", () => {
     expect(kept).toEqual({ PATH: "/bin", HOME: "/sandbox/home" });
   });
 
+  it("passes on to an agent what the sandbox set and what a program needs, and nothing else inherited", () => {
+    const inherited = { PATH: "/bin", LANG: "C.UTF-8", HOME: "/real/home", AWS_SECRET_ACCESS_KEY: "s", GITHUB_TOKEN: "t", ANTHROPIC_API_KEY: "a", SOME_TOOL_SETTING: "x" };
+    const sandboxEnv = { ...inherited, PATH: "/sandbox/bin:/bin", HOME: "/sandbox/home", RERAIL_HOME: "/sandbox/rerail-home", BROWSER: "none" };
+    expect(agentEnvironment(sandboxEnv, inherited)).toEqual({ PATH: "/sandbox/bin:/bin", LANG: "C.UTF-8", HOME: "/sandbox/home", RERAIL_HOME: "/sandbox/rerail-home", BROWSER: "none" });
+  });
+
   it("names every variable a run needs that is not set, and passes when all are", () => {
     const saved = { ...process.env };
     try {
@@ -884,5 +890,46 @@ describe("an agent's provider settings", () => {
     } finally {
       process.env = saved;
     }
+  });
+});
+
+describe("the versions the Claude Code plugin pins", () => {
+  /** A plugin folder whose manifest pins `manifest` and whose install skill's npx lines pin `skill`. */
+  const plugin = (manifest: string | undefined, skill: string[]): string => {
+    const folder = mkdtempSync(join(tmpdir(), "rerail-plugin-pins-"));
+    mkdirSync(join(folder, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(folder, "skills", "install"), { recursive: true });
+    writeFileSync(join(folder, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "rerail", ...(manifest === undefined ? {} : { version: manifest }) }));
+    writeFileSync(join(folder, "skills", "install", "SKILL.md"), ["# Install Rerail", ...skill.map((version, index) => (index === 0 ? `run \`npx @neralabs/rerail@${version} setup\` in a terminal` : `npx --yes @neralabs/rerail@${version} setup --relay`))].join("\n\n"));
+    return folder;
+  };
+
+  it("passes a plugin whose manifest and every npx line of its install skill pin the candidate's version", () => {
+    expect(() => checkPluginPins(plugin("0.2.2", ["0.2.2", "0.2.2"]), "0.2.2")).not.toThrow();
+  });
+
+  it("fails naming both versions when the manifest pins another", () => {
+    expect(() => checkPluginPins(plugin("0.2.1", ["0.2.2", "0.2.2"]), "0.2.2")).toThrow(/0\.2\.1.*0\.2\.2/su);
+  });
+
+  it("fails naming both versions when an npx line of the install skill pins another", () => {
+    expect(() => checkPluginPins(plugin("0.2.2", ["0.2.2", "0.2.3-next.1"]), "0.2.2")).toThrow(/0\.2\.3-next\.1.*0\.2\.2/su);
+  });
+
+  it("fails when the manifest pins no version, or the install skill runs no npx line", () => {
+    expect(() => checkPluginPins(plugin(undefined, ["0.2.2"]), "0.2.2")).toThrow(/plugin\.json/u);
+    expect(() => checkPluginPins(plugin("0.2.2", []), "0.2.2")).toThrow(/SKILL\.md/u);
+  });
+});
+
+describe("where the agent tier may run", () => {
+  it("refuses a machine not named disposable, saying the agents run with full permissions", () => {
+    expect(() => requireDisposableRunner({})).toThrow(/full permissions.*disposable runner, VM or container/su);
+    expect(() => requireDisposableRunner({ CI: "false", RERAIL_JOURNEY_AGENT_LOCAL: "0" })).toThrow(/RERAIL_JOURNEY_AGENT_LOCAL=1/u);
+  });
+
+  it("runs on CI's runner, or on a machine named disposable with RERAIL_JOURNEY_AGENT_LOCAL=1", () => {
+    expect(() => requireDisposableRunner({ CI: "true" })).not.toThrow();
+    expect(() => requireDisposableRunner({ RERAIL_JOURNEY_AGENT_LOCAL: "1" })).not.toThrow();
   });
 });

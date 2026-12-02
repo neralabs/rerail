@@ -11,7 +11,7 @@
  * run left in state (the daemon's API, files, `rerail state`); a transcript is read only for what the product printed
  * in a tool call's result, never for what the model said.
  */
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { configureHostAuth, hostCli, run } from "../../scripts/host/host-harness.js";
 import { CORE_PACKAGE, type CandidateSet } from "./candidate-set.js";
@@ -42,12 +42,68 @@ export function withoutProviderSettings(env: NodeJS.ProcessEnv): NodeJS.ProcessE
   return Object.fromEntries(Object.entries(env).filter(([name]) => !PROVIDER_SETTING.test(name)));
 }
 
+/**
+ * What an agent's process inherits from the shell that started the journeys, beyond what the sandbox sets: where
+ * programs are, the locale and terminal, the time zone, temporary files, a proxy and its certificates, the user's name,
+ * and the variables Windows needs to start a program. Everything else inherited, a token or a cloud login among it, is
+ * left out.
+ */
+const AGENT_INHERITS = new Set([
+  "PATH", "Path", "PATHEXT", "SystemRoot", "SYSTEMROOT", "windir", "ComSpec", "TEMP", "TMP", "TMPDIR",
+  "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "USERNAME", "LOGNAME", "SHELL",
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+  "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+]);
+
+/**
+ * The environment an agent runs in, from the sandbox's `env` (the person's, or an agent's): each variable the sandbox
+ * set (its home, Rerail's settings, npm's and Git's configuration, the fake `gh`), and of what the shell that started the
+ * journeys passed on, only {@link AGENT_INHERITS}; never a provider setting. The provider variables a host needs are
+ * added to it by name.
+ */
+export function agentEnvironment(env: NodeJS.ProcessEnv, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const setBySandbox = (name: string, value: string | undefined): boolean => inherited[name] !== value;
+  return withoutProviderSettings(Object.fromEntries(Object.entries(env).filter(([name, value]) => AGENT_INHERITS.has(name) || setBySandbox(name, value))));
+}
+
+/**
+ * Throws unless this run is on a disposable machine: CI's (`CI=true`), or one a person named as such with
+ * `RERAIL_JOURNEY_AGENT_LOCAL=1`. The agent tier runs coding agents with every permission (Claude Code's
+ * `bypassPermissions`, Codex's full access, Cursor's `--force`): the sandbox's home keeps them from a person's
+ * configuration and logins, but nothing keeps a command they run from the rest of the machine.
+ */
+export function requireDisposableRunner(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.CI === "true" || env.RERAIL_JOURNEY_AGENT_LOCAL === "1") return;
+  throw new Error("the agent tier runs real coding agents with full permissions: a command they run can reach anything this machine can. It belongs on a disposable runner, VM or container: CI's runner (CI=true), or one you name as disposable with RERAIL_JOURNEY_AGENT_LOCAL=1.");
+}
+
 /** Throws, naming each, when a variable in `names` is not set: an agent journey asked for cannot run without them. */
 export function requireProviderVariables(names: readonly string[]): void {
   const missing = names.filter((name) => !process.env[name]);
   if (missing.length > 0) {
     throw new Error(`RERAIL_JOURNEY_AGENT=1 runs real coding agents, which need ${missing.join(", ")}: the provider variables CI's provider-smoke and real-sessions jobs set. They are not set here.`);
   }
+}
+
+/** The versions of Rerail the Claude Code plugin at `pluginDir` pins: its manifest's, and each its install skill's npx lines name. */
+export function pluginPins(pluginDir: string): { manifest: string | undefined; skill: string[] } {
+  const manifestPath = join(pluginDir, ".claude-plugin", "plugin.json");
+  const manifest = existsSync(manifestPath) ? (JSON.parse(readFileSync(manifestPath, "utf8")) as { version?: unknown }).version : undefined;
+  const skillPath = join(pluginDir, "skills", "install", "SKILL.md");
+  const skill = existsSync(skillPath) ? [...readFileSync(skillPath, "utf8").matchAll(/npx (?:--yes )?@neralabs\/rerail@(\S+?)`? setup\b/gu)].map((match) => match[1]!) : [];
+  return { manifest: typeof manifest === "string" ? manifest : undefined, skill };
+}
+
+/**
+ * Throws, naming both versions, unless the Claude Code plugin at `pluginDir` pins `version` everywhere: its manifest
+ * (`.claude-plugin/plugin.json`) and every npx line of its install skill (`skills/install/SKILL.md`), which must name one.
+ */
+export function checkPluginPins(pluginDir: string, version: string): void {
+  const { manifest, skill } = pluginPins(pluginDir);
+  if (manifest === undefined) throw new Error(`${join(pluginDir, ".claude-plugin", "plugin.json")} pins no version; the candidate is ${version}`);
+  if (skill.length === 0) throw new Error(`${join(pluginDir, "skills", "install", "SKILL.md")} runs no npx line of @neralabs/rerail; the candidate is ${version}`);
+  const other = [manifest, ...skill].filter((pinned) => pinned !== version);
+  if (other.length > 0) throw new Error(`the Claude Code plugin pins ${[...new Set(other)].join(", ")} (plugin.json ${manifest}, install skill ${skill.join(", ")}), not the candidate's ${version}`);
 }
 
 /**
@@ -174,14 +230,14 @@ export function launcherOutputs(transcriptPath: string, prefix: readonly string[
 }
 
 /**
- * The environment Claude Code runs in: the person's in the sandbox, with no provider setting of the shell that started
- * the journeys, and with autostart on, as on a person's computer, where nothing turns it off. The Foundry provider is
+ * The environment Claude Code runs in: the person's in the sandbox ({@link agentEnvironment}: nothing inherited but what
+ * a program needs, no provider setting of the shell that started the journeys), with autostart on, as on a person's computer, where nothing turns it off. The Foundry provider is
  * set as `provider-smoke` sets it (`configureHostAuth`), and a shell call may run as long as the run. `configureHostAuth`
  * also points `CLAUDE_CONFIG_DIR` at a folder of its own; it is removed, so Claude Code reads `<home>/.claude`, where
  * the candidate's set-up registered its hooks and commands.
  */
 async function claudeEnvironment(sandbox: Sandbox): Promise<NodeJS.ProcessEnv> {
-  const { RERAIL_AUTOSTART: _off, ...person } = withoutProviderSettings(sandbox.env("person"));
+  const { RERAIL_AUTOSTART: _off, ...person } = agentEnvironment(sandbox.env("person"));
   const env: NodeJS.ProcessEnv = { ...person };
   const providerFolder = join(sandbox.root, "claude-provider");
   mkdirSync(join(providerFolder, "tmp"), { recursive: true });
@@ -199,13 +255,15 @@ function keptTranscripts(artifacts: string, sessionId: string): string[] {
 }
 
 /**
- * Runs Claude Code once in the sandbox's repository with `prompt`, in print mode, as `options.sessionId`: a new session
+ * Runs Claude Code once in the sandbox's repository with `prompt`, in print mode, on a disposable runner only
+ * ({@link requireDisposableRunner}), as `options.sessionId`: a new session
  * by that id, or that session resumed when it ran before in this sandbox (a person's reply to what it asked). A
  * `pluginDir` is loaded as `--plugin-dir` loads a plugin a person installs. The run is ended at
  * {@link CLAUDE_RUN_LIMIT_MS}. Answers where its transcript is kept, its exit code, how many tool calls it made and how
  * long it took.
  */
 export async function claude(sandbox: Sandbox, prompt: string, options: { sessionId?: string; pluginDir?: string } = {}): Promise<{ transcriptPath: string; exitCode: number; toolCalls: number; durationMs: number }> {
+  requireDisposableRunner();
   requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
   const sessionId = options.sessionId ?? crypto.randomUUID();
   const artifacts = join(sandbox.root, "artifacts");
