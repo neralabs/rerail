@@ -1959,6 +1959,11 @@ fn made_fn(name: &str) -> Option<(usize, usize)> {
     }
 }
 
+/// Whether function `name` reads a node through its source (`text_step`'s node part): its text whole, or its path.
+fn node_fn(name: &str) -> bool {
+    matches!(name, "rr_node_text_any" | "node_path")
+}
+
 /// Whether `step` is a function the class computes as the walk does (`Kind::Func`): one of known signature
 /// (`strings::functions::signature`), at most 8 arguments, not a node's read (its `texts`), not one a filter
 /// computes (`arith_of`), a text part makes (`made_fn`), or a cat is (`joined`).
@@ -2077,11 +2082,18 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         return Some(r);
     }
     match step {
-        // A node's text whole, read through the walk's node source (`Step::Func`'s `texts`).
-        Step::Func { name, args, out, bind: true, texts, .. } if name.as_str() == "rr_node_text_any" && texts.is_some() => {
+        // A node's text whole, or its path (`node_path`), read through the walk's node source (`Step::Func`'s `texts`):
+        // the source's read of the node by the function's name (`Source::node_read_ref`), as the walk's `func_value`
+        // reads one no kept text holds. Refused, `@node_path`'s rules walked (838 runs on idc_tree_new).
+        Step::Func { name, args, out, bind: true, texts, kept, .. } if node_fn(name.as_str()) && texts.is_some() && (kept.is_none() || name.as_str() == "rr_node_text_any") => {
             let [Key::Slot(from)] = args[..] else { return Some(Err("a node's text of a constant")) };
             if !bound.contains(&from) || ts.texty(from) {
                 return Some(Err("a node's text of an unbound slot or a text"));
+            }
+            // A node's path is a value (its word, `Value::Integer`), no text: bound as it is.
+            if name.as_str() == "node_path" {
+                ts.last = None;
+                return Some(Ok(vec![(Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found: false, none: false }))]));
             }
             let found = finds(true);
             let mut parts = Vec::with_capacity(2);
@@ -2997,6 +3009,8 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
 
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
     let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
+    // Profiled: its parts made, before its first binding.
+    let setup = (!aside).then(|| crate::code_rule_dsl::logic::profile::span(|| "class: a run's parts made".to_owned()));
     let repeated0 = REPEATED.with(Cell::get);
     // Whether a repeat of a binding makes nothing new (`Ordered::repeat`): the head a set, nothing collected, no step
     // that folds or counts the rows it reads (an aggregate's, a string join's), not from a level's pairs.
@@ -3009,7 +3023,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // through the host's table), the runs' blocks held beside it while the run reads them.
     let dir = match book {
         Some(_) => {
+            let _dir = crate::code_rule_dsl::logic::profile::span(|| "class: made texts' directory".to_owned());
             let runs = syms.atoms.runs();
+            if crate::code_rule_dsl::prof::on() {
+                crate::code_rule_dsl::prof::count_named_args(format_args!("class: made texts' directory runs"), runs.len());
+            }
             let dir = rerail_blocks::atoms::AtomsDir::new(&runs.iter().map(|(r, _)| *r).collect::<Vec<_>>());
             Some((dir, runs))
         }
@@ -3033,7 +3051,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         .steps
         .iter()
         .map(|st| match st {
-            Step::Func { name, texts, .. } if name.as_str() == "rr_node_text_any" => match texts.as_ref().map(|h| &**j.bound(h)) {
+            Step::Func { name, texts, .. } if node_fn(name.as_str()) => match texts.as_ref().map(|h| &**j.bound(h)) {
                 Some(NodeTexts::Held(n)) => Some(Arc::clone(n)),
                 Some(NodeTexts::At(at)) => at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)),
                 None => None,
@@ -3130,16 +3148,25 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let Some(TextPart::Node { from, to, found, none }) = plan.texts[q + shift] else { unreachable!("a node text's part (`text_step`)") };
                 let book = book.clone().expect("a text part's book");
                 let src = node_srcs[i].as_deref();
+                let Step::Func { name, .. } = step else { unreachable!("a node text's part is of a function") };
+                let name = name.as_str();
                 // The walk's read (`node_read_ref`): a text lent from its tape, or one the source makes; none, no row.
                 let read = Box::new(move |n: i64| -> Option<NodeBytes<'_>> {
                     use crate::code_rule_dsl::facts::vtab::NodeRead;
-                    match src?.node_read_ref("rr_node_text_any", n, &[])? {
+                    match src?.node_read_ref(name, n, &[])? {
                         NodeRead::Text(t) => Some(NodeBytes::Lent(t.as_bytes())),
                         NodeRead::Value(rusqlite::types::Value::Text(t)) => Some(NodeBytes::Made(t.into_bytes())),
+                        // A node's path word (`node_path`), its value as the walk takes it (`func_value`).
+                        NodeRead::Value(rusqlite::types::Value::Integer(v)) => Some(NodeBytes::Value(v)),
                         _ => None,
                     }
                 });
                 let mut p = NodeTextSetup::reading(read, from, to, book);
+                // A chunk's nodes read ahead, as the walk's fused call reads them (`reads_ahead`: a path's granules
+                // made at once).
+                if let Some(src) = src.filter(|_| name == "node_path") {
+                    p = p.ahead(Box::new(move |ns: &[i64]| src.node_reads_ahead(name, ns)));
+                }
                 if let Some(v) = preset_of(from) {
                     p = p.of_node(v);
                 }
@@ -3447,6 +3474,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let mut ends = Vec::new();
     // A batch run whole: its first part a scan of a probe by the bindings (`First`), not a ranged one.
     let whole_batch = batched && first.is_some() && matches!(parts[0], Part::Scan(_));
+    drop(setup);
     {
         let emit = EmitSetup::<SetfixSite> { slots: Vec::new(), out: &heads };
         // A run a binding: the walk's once, for each value `next` gives, or for each a walk took.
@@ -4388,7 +4416,10 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                     // A node's text whole, read where its document's source lies through the long-text nodes' view in
                     // place (`Source::node_texts_in_place`), as the program's node-text `ROWTEXT` reads it.
                     TextPart::Node { from, to, found, none } => {
-                        let Step::Func { texts, .. } = step else { return Err("a node's text of no function") };
+                        let Step::Func { texts, name, .. } = step else { return Err("a node's text of no function") };
+                        if name.as_str() != "rr_node_text_any" {
+                            return Err("a node's path, which the device has no form of");
+                        }
                         let h = texts.as_ref().ok_or("a node's text of no long-text nodes bound")?;
                         let src = match &**j.bound(h) {
                             NodeTexts::Held(n) => Some(std::sync::Arc::clone(n)),
