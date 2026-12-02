@@ -67,6 +67,12 @@ unplanned path, `Arrives::none`, and `members`.
   `RERAIL_FIRST_ORDER` are gone). Measured: rows sorted in no planned run 3,682,495 (4,884,023), the writers'
   planned sorts 9,429,172 (8,512,595), every site 40,358,517 (40,453,202); findings identical, no row out of its
   plan's order.
+- **A writer's planned sort and its planned runs hold in every `Fresh` its walk writes**: a walk deferring its made
+  texts (`whole`) and each morsel write into a `Fresh` of their own, which took neither the writer's planned sort
+  nor any planned run: their rows were in none. Now the planned sort is carried into each (and kept, as one sorted run,
+  where the made texts' atoms replace their deferred values, `map_rows`), and a morsel's range plans its head's runs
+  as the walk's range does. Measured: rows sorted in no planned run 2,586,103 (3,682,495), the writers' planned sorts
+  11,547,456 (9,429,172), every site 41,381,961 (40,358,517); findings identical, no row out of its plan's order.
 
 ## Tests
 

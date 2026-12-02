@@ -2920,7 +2920,8 @@ impl Fresh {
             self.settle(rel);
         }
     }
-    /// Each row's values changed in place by `f` (a deferred text made its atom); then in no order known.
+    /// Each row's values changed in place by `f` (a deferred text made its atom); then in no order known, or, its
+    /// writer's plan writing its rows sorted (`plan_sorted`), one run it sorts.
     fn map_rows(&mut self, k: usize, mut f: impl FnMut(&mut [i64])) {
         let Some(slots) = self.slots() else { return };
         let mut row = vec![0i64; k];
@@ -2931,8 +2932,14 @@ impl Fresh {
             unsafe { slots.put(q, &row) };
         }
         self.settled = 0;
-        self.lost = true;
         self.breaks.clear();
+        self.led.clear();
+        if self.sorting {
+            self.led.push((0, 0));
+            self.planning = true;
+        } else {
+            self.lost = true;
+        }
         self.seen.stale = true;
         self.unchecked = true;
         self.untagged = true;
@@ -13786,7 +13793,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 let mut early: Option<Option<OrderCheck>> = None;
                 // A screened scan's rows are chosen from the range in its order (`Screening::select`): they lie in its
                 // runs still.
-                if keys.is_empty() && !handed && !cx.order_entered && cx.collect.is_none()
+                // A morsel's range (`morsels`) is the scan's rows as they lie too: its head rows a planned run each.
+                let handed_range = handed && matches!(cands, Cands::Range(..));
+                if keys.is_empty() && (!handed || handed_range) && !cx.order_entered && cx.collect.is_none()
                     && only.as_ref().is_none_or(|o| o.order.is_none())
                     && let Cands::Range(lo, hi) = cands
                 {
@@ -13832,9 +13841,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     }
                 }
                 if i == 0 || !cx.order_entered {
-                    if handed { why_unplanned("walk: a morsel's rows"); } else if !keys.is_empty() { why_unplanned("walk: its first atom probed by a key"); }
+                    if handed && !handed_range { why_unplanned("walk: a morsel's rows"); } else if !keys.is_empty() { why_unplanned("walk: its first atom probed by a key"); }
                 }
-                if !handed && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
+                if (!handed || handed_range) && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
                     cx.order_entered = true;
                     if !matches!(cands, Cands::Range(..)) && screened.is_none() { why_unplanned("walk: its scan reordered or screened"); }
                     if let Some((lo, hi)) = screened {
@@ -14485,6 +14494,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         struct Out { n: u64, fresh: Fresh, rows: Vector<i64>, counts: Vector<[u64; 2]>, skipped: u64, work: u64, failed: Option<String>, error: Option<Error>,
                      left: Option<Vector<u32>>, texts: Vec<String>, tally: [u64; 10] }
         let (head, collecting, cut_from, cap) = (cx.head, cx.collect.is_some(), cx.cut_from, cx.cap);
+        // Its writer's planned sort holds for each morsel's rows (`JoinRule::write_sorted`).
+        let sorting = !collecting && cx.fresh.get(head).is_some_and(|f| f.sorting);
         let screen = cx.screen;
         let atoms = Arc::clone(&cx.syms.atoms);
         let mut outs: Vec<Option<Out>> = (0..parts).map(|_| None).collect();
@@ -14494,6 +14505,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 jobs.spawn("a join's morsel", move |_| {
                     let mut syms = Interner { atoms, buf: String::new(), failed: Mutex::new(None), deferred: defer.then(Default::default) };
                     let mut fresh: Vec<Fresh> = if collecting { Vec::new() } else { vec![Fresh::default(); head + 1] };
+                    if sorting {
+                        fresh[head].plan_sorted(true);
+                    }
                     let mut rows = rerail_blocks::vector::Vector::new();
                     let factor = factored(j);
                     let failed = factor.iter().map(|_| Default::default()).collect();
@@ -14579,6 +14593,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let (head, collecting) = (cx.head, cx.collect.is_some());
         let from = cx.collect.as_ref().map_or(0, |c| c.len());
         let before = if collecting { None } else { Some(std::mem::take(&mut cx.fresh[head])) };
+        // Its writer's planned sort holds for the walk's own rows too.
+        if before.as_ref().is_some_and(|f| f.sorting) {
+            cx.fresh[head].plan_sorted(true);
+        }
         go(cx, 0, slots);
         flush_batches(cx);
         let mut texts = cx.syms.deferred.take().map_or_else(Vec::new, |d| d.texts);
