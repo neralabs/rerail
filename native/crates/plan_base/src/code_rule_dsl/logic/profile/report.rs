@@ -670,6 +670,29 @@ fn kept_writes(r: &mut String) {
         r.push_str("(none)\n");
         return;
     }
+    {
+        let per = |t: u64| t as f64 * ns / total.rows_in.max(1) as f64;
+        let _ = writeln!(r, "  parts, ns a row given: decode {:.1}, range {:.1}, distinct {:.1}, plan {:.1}, place {:.1}, rest {:.1}, whole {:.1}",
+            per(total.ticks[0]), per(total.ticks[1]), per(total.ticks[2]), per(total.ticks[3]), per(total.ticks[4]),
+            per(total.ticks[5].saturating_sub(total.ticks[..5].iter().sum())), per(total.ticks[5]));
+        // Puts by their rows: what a put costs whatever its rows, and what a row costs.
+        let mut b = [(0u64, 0u64, 0u64, [0u64; 2]); 6];
+        for w in &all {
+            let k = match w.rows_in { 0..=15 => 0, 16..=255 => 1, 256..=4095 => 2, 4096..=65535 => 3, 65536..=1048575 => 4, _ => 5 };
+            b[k].0 += 1;
+            b[k].1 += w.rows_in;
+            b[k].2 += w.ticks[5];
+            b[k].3[0] += w.counts[0];
+            b[k].3[1] += w.counts[1];
+        }
+        for (k, name) in ["<16", "16-255", "256-4K", "4K-64K", "64K-1M", ">=1M"].iter().enumerate() {
+            let (n, rows, t, c) = b[k];
+            if n > 0 {
+                let _ = writeln!(r, "  puts of {name:>7} rows: {n:>6} puts, {rows:>9} rows, {:>7.1} ms, {:>8.0} ns a put, {:>6.1} ns a row{}", t as f64 * ns / 1e6, t as f64 * ns / n as f64, t as f64 * ns / rows.max(1) as f64,
+                    if c[1] > 0 { format!(", {:.0} cycles a row, {:.0} a put", c[1] as f64 / rows.max(1) as f64, c[1] as f64 / n as f64) } else { String::new() });
+            }
+        }
+    }
     let _ = writeln!(r, "  ns a row given: decode = decoded whole (a tape view's rows), range = the order checked and ranges read, distinct = sorted and made distinct, plan = the packing planned, place = placed in the file, whole = the put{}",
         if clock { "; cyc/ins = cycles and instructions a row (RERAIL_KEPT_CLOCK=thread)" } else { " (RERAIL_KEPT_CLOCK=thread adds cycles and instructions a row)" });
     let _ = writeln!(r, "  {:>8} {:>5} {:>10} {:>10} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>8}{}  relation",

@@ -433,11 +433,14 @@ fn stage_space(store: &Path, space: &[u8; 32], puts: &[KeptPut], flush: rerail_b
     held.lock_shared().map_err(io)?;
     let reserve = puts.iter().map(|p| room_of(&p.what)).sum::<usize>() + (64 << 20);
     let mut w = KeptW::create(&path, tag, reserve).map_err(io)?;
-    for p in puts {
-        let reads: Vec<(&str, u64)> = p.reads.iter().map(|(r, d)| (r.as_str(), *d)).collect();
-        let meta = Meta { key: p.key(), digest: p.digest, reads: &reads, types: &p.types };
-        put_rows(&mut w, meta, p, None)?;
-    }
+    // The puts' scratch pages kept from one put to the next (`scratch::holding`), given back once after the last.
+    rerail_blocks::scratch::holding(|| {
+        puts.iter().try_for_each(|p| {
+            let reads: Vec<(&str, u64)> = p.reads.iter().map(|(r, d)| (r.as_str(), *d)).collect();
+            let meta = Meta { key: p.key(), digest: p.digest, reads: &reads, types: &p.types };
+            put_rows(&mut w, meta, p, None)
+        })
+    })?;
     w.finish(flush).map_err(io)?;
     sync_dir(&dir, flush).map_err(io)?;
     let bytes = super::segments::file_bytes(&path);
@@ -635,7 +638,21 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
             let live = |id: usize| view.live(id as u32) && dead.get(id / 64).is_none_or(|w| w >> (id % 64) & 1 == 0);
             let levels = r.levels();
             let levels = (levels.len() == total && total > 0).then_some(levels);
-            if (0..total).all(live) {
+            // A relation of its own (no base): a row is live where neither its dead bits nor the run's say otherwise,
+            // read a word (64 rows) at a time.
+            let words = total.div_ceil(64);
+            let own = if rel.continues() { None } else { Some(rel.dead.as_slice()) };
+            let dead_word = |w: usize| own.map_or(0, |o| o.get(w).copied().unwrap_or(0)) | dead.get(w).copied().unwrap_or(0);
+            let all_live = match own {
+                Some(_) => (0..words).all(|w| {
+                    let x = dead_word(w);
+                    // Bits past the last row are not rows.
+                    let x = if w + 1 == words && !total.is_multiple_of(64) { x & ((1u64 << (total % 64)) - 1) } else { x };
+                    x == 0
+                }),
+                None => (0..total).all(live),
+            };
+            if all_live {
                 (PutRows::Rel { rel, ids: None, n: total }, levels.map(Cow::Borrowed))
             } else {
                 let ids: Vec<u32> = (0..total).filter(|&id| live(id)).map(|id| id as u32).collect();
@@ -664,15 +681,15 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
         KeptWhat::Picked(k) => k.order(),
         _ => rerail_blocks::packed::Order::Column,
     };
+    // The profile's record of the put (`rerail_prof::kept_writes`) from here: the rows found (`rows_of`) included.
+    let recorded = rerail_prof::kept_writes::on();
+    let clock = recorded && rerail_prof::kept_writes::thread_clock();
+    let (k0, c0) = (if recorded { rerail_prof::kept_writes::ticks() } else { 0 }, if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] });
     let (rows, levels) = rows_of(&p.what);
     let mapped = map.map(|m| Mapped::of(&rows, &p.types, m)).transpose()?;
     let rows: &dyn RowsIn = match &mapped { Some(m) => m, None => &rows };
     // `RERAIL_KEPT_PUT_TRACE`: each put's relation, its values and the time its rows took to pack and write.
     let traced = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEPT_PUT_TRACE").is_some()).then(std::time::Instant::now);
-    // The profile's record of the put (`rerail_prof::kept_writes`): its rows, bytes and parts' ticks.
-    let recorded = rerail_prof::kept_writes::on();
-    let clock = recorded && rerail_prof::kept_writes::thread_clock();
-    let (k0, c0) = (if recorded { rerail_prof::kept_writes::ticks() } else { 0 }, if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] });
     let (rows_in, arity) = (rows.n() as u64, rows.arity() as u32);
     let put = w.put_rows(meta, rows, levels.as_deref(), given).map_err(StoreError::Io)?;
     if recorded {
@@ -883,6 +900,8 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
     }
     drop(carrying);
     let putting = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: the puts written".into());
+    // The puts' scratch pages kept from one put to the next (`scratch::holding`), given back once after the last.
+    rerail_blocks::scratch::holding(|| -> StoreResult<()> {
     for p in &puts {
         let reads: Vec<(&str, u64)> = p.reads.iter().map(|(r, d)| (r.as_str(), *d)).collect();
         let meta = Meta { key: p.key(), digest: p.digest, reads: &reads, types: &p.types };
@@ -907,6 +926,8 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
             }
         }
     }
+    Ok(())
+    })?;
     drop(putting);
     let finishing = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: the block finished and synced".into());
     // Written back as the store's flush mode says (decision 0481): by default the OS writes it at its own pace.
