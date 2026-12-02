@@ -1156,6 +1156,11 @@ impl Source for Layered {
     fn made_on_lookup(&self) -> bool {
         self.base.made_on_lookup()
     }
+    /// The base's: a node the base has no row of, while the chunk has admitted parts, is read as one to probe
+    /// (`read_own_batch`).
+    fn reads_own_whenever(&self) -> bool {
+        self.base.reads_own_whenever()
+    }
     fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
         self.base.text_matcher()
     }

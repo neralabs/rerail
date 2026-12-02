@@ -478,6 +478,12 @@ pub trait Source: Send + Sync {
     /// cursor is the caller's, kept from batch to batch (the source's hints, node memo and plan of the reads).
     /// `false` where the source has no such read of `column` (nothing written); asked with no values, whether it has
     /// one.
+    /// Whether `read_own_batch` gives a node's row whether or not a lookup made it before (made on lookup, its rows
+    /// read by their own id agree with any it scanned or filtered before): a view its constants filter may read it
+    /// so (`View::read_by_own`). `within::NearestChild`: a node's one row, its solve's or its climb's.
+    fn reads_own_whenever(&self) -> bool {
+        !self.made_on_lookup()
+    }
     fn read_own_batch(&self, _column: usize, _values: &[i64], _reads: &[usize], _out: &mut [i64], _found: &mut [u8], _cursor: &mut ProbeCursor) -> bool {
         false
     }

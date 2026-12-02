@@ -6630,10 +6630,11 @@ impl View {
     }
     /// Whether a node's row may be read by its own id (`Source::read_own_batch`), its filters (`eqs`) checked on the row
     /// read: a whole view, or one its constants filter of a source whose rows are all there while it is read (not made
-    /// on lookup, so none the first scan's `ids` left out appears later: decision 0706 step 2's record).
+    /// on lookup, so none the first scan's `ids` left out appears later: decision 0706 step 2's record), or whose own
+    /// reads give a node's row whenever it is made (`Source::reads_own_whenever`: `NearestChild`, made on lookup).
     /// `rr_near_child_fdef WHERE f = body`, `rf_in`'s read of a site's function, walked 1,168 sites a step of its own.
     fn read_by_own(&self) -> bool {
-        self.ids.is_none() || (self.by_constants() && !self.src.made_on_lookup())
+        self.ids.is_none() || (self.by_constants() && self.src.reads_own_whenever())
     }
     /// Whether constants chose its rows (a statement's `WHERE c = v`), not a version's or a pick's ids.
     pub fn by_constants(&self) -> bool {
