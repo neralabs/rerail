@@ -213,6 +213,21 @@ function recordedWaits(): { waits: number[]; sleep: (ms: number) => Promise<void
   } };
 }
 
+/** The waits a removal makes before it gives up: 100 ms, then each 100 ms longer than the last, 5.5 s in all. */
+const PROMISED_WAITS = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1_000];
+
+/**
+ * A wait that returns at once, recording how long it was asked to wait, and refuses a wait past
+ * {@link PROMISED_WAITS}: a removal that never gave up would fail the case there rather than try until its timeout.
+ */
+function promisedWaits(): { waits: number[]; sleep: (ms: number) => Promise<void> } {
+  const waits: number[] = [];
+  return { waits, sleep: async (ms) => {
+    if (waits.length === PROMISED_WAITS.length) throw new Error(`asked for a wait of ${ms} ms after the ${waits.length} a removal makes`);
+    waits.push(ms);
+  } };
+}
+
 /** One try with no retries of `rm`'s own, which would repeat the whole set at every level of the folder. */
 const ONE_TRY = { recursive: true, force: true };
 
@@ -235,7 +250,7 @@ describe("removeWithRetry", () => {
       cause: expect.objectContaining({ code: "EBUSY", path: held }),
     });
     expect(removal.tries).toEqual(Array.from({ length: FOLDER_REMOVAL_RETRIES.maxRetries + 1 }, () => ONE_TRY));
-    expect(waits).toEqual([100, 200, 300, 400, 500, 600, 700, 800, 900, 1_000]);
+    expect(waits).toEqual(PROMISED_WAITS);
     const unnamed = async (): Promise<void> => {
       throw Object.assign(new Error("EPERM: operation not permitted, rmdir"), { code: "EPERM" });
     };
@@ -265,21 +280,18 @@ describe("removeWithRetry", () => {
       return { folder, held, database };
     }
 
-    it("gives up within 6.5 s, the 5.5 s of waits and a second for the tries, naming the file", async () => {
+    it("gives up after its 10 retries and 5.5 s of waits, every try refused by the held file, naming it", async () => {
       const { folder, held, database } = await heldFolder();
-      const limit = 6_500;
-      const started = Date.now();
+      // Each try is the real rm against the real held file; each wait comes after a refused try and is recorded, not
+      // waited, so the count of waits decides the case and no clock does.
+      const { waits, sleep } = promisedWaits();
       try {
-        const outcome = await Promise.race([
-          removeWithRetry(folder).then(() => "removed", (error: unknown) => error),
-          delay(limit, `still trying after ${limit} ms`),
-        ]);
-        expect(outcome).toBeInstanceOf(Error);
-        expect(String(outcome)).toContain(`another program held ${held} open`);
+        await expect(removeWithRetry(folder, { sleep }))
+          .rejects.toThrow(`Windows refused for 5.5 s to remove ${folder}, as another program held ${held} open`);
       } finally {
         database.close();
       }
-      expect(Date.now() - started).toBeGreaterThanOrEqual(5_500);
+      expect(waits).toEqual(PROMISED_WAITS);
     });
 
     it("removes the folder once the file is let go of a second later", async () => {
