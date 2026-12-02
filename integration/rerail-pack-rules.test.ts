@@ -106,6 +106,8 @@ class Session {
   readonly id: string;
   readonly #checkout: string;
   readonly #known: string;
+  /** Every answer the session's hooks gave, in order: a PreToolUse's reaches the agent as a PostToolUse's does. */
+  readonly #answers: HookAnswer[] = [];
   #prompt = 0;
   #tool = 0;
 
@@ -115,24 +117,37 @@ class Session {
     this.#known = known;
   }
 
+  async #hook(input: Record<string, unknown>): Promise<HookAnswer> {
+    const answer = await hook(input, this.#checkout);
+    this.#answers.push(answer);
+    return answer;
+  }
+
+  /** The session's answers from `answer`, one of them, to its latest: all that reached the agent since. */
+  answersFrom(answer: HookAnswer): HookAnswer[] {
+    const from = this.#answers.indexOf(answer);
+    expect(from).toBeGreaterThanOrEqual(0);
+    return this.#answers.slice(from);
+  }
+
   async start(): Promise<void> {
-    await hook({ session_id: this.id, cwd: this.#checkout, hook_event_name: "SessionStart", source: "startup" }, this.#checkout);
+    await this.#hook({ session_id: this.id, cwd: this.#checkout, hook_event_name: "SessionStart", source: "startup" });
     await this.prompt();
   }
 
   async prompt(): Promise<void> {
     this.#prompt += 1;
-    await hook({ session_id: this.id, cwd: this.#checkout, hook_event_name: "UserPromptSubmit", prompt_id: `prompt-${this.#prompt}`, prompt: "Go on." }, this.#checkout);
+    await this.#hook({ session_id: this.id, cwd: this.#checkout, hook_event_name: "UserPromptSubmit", prompt_id: `prompt-${this.#prompt}`, prompt: "Go on." });
   }
 
   /** A Write of `content` to `path` (relative to the checkout): PreToolUse, the write, PostToolUse; the PostToolUse answer. */
   async write(path: string, content: string): Promise<HookAnswer> {
     const file = join(this.#checkout, path);
     const tool = { session_id: this.id, cwd: this.#checkout, tool_name: "Write", tool_use_id: `toolu_${this.id}_${(this.#tool += 1)}`, tool_input: { file_path: file, content } };
-    expect((await hook({ ...tool, hook_event_name: "PreToolUse" }, this.#checkout)).stderr).toBe("");
+    expect((await this.#hook({ ...tool, hook_event_name: "PreToolUse" })).stderr).toBe("");
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, content);
-    return await hook({ ...tool, hook_event_name: "PostToolUse", tool_response: { type: "create", filePath: file, content } }, this.#checkout);
+    return await this.#hook({ ...tool, hook_event_name: "PostToolUse", tool_response: { type: "create", filePath: file, content } });
   }
 
   /**
@@ -144,22 +159,22 @@ class Session {
   async awaitCodeRules(): Promise<void> {
     await awaitCodeRulesOpenThrough(this.id, async () => {
       const tool = { session_id: this.id, cwd: this.#checkout, tool_name: "Read", tool_use_id: `toolu_${this.id}_${(this.#tool += 1)}`, tool_input: { file_path: join(this.#checkout, this.#known) } };
-      await hook({ ...tool, hook_event_name: "PreToolUse" }, this.#checkout);
-      await hook({ ...tool, hook_event_name: "PostToolUse", tool_response: { type: "text" } }, this.#checkout);
+      await this.#hook({ ...tool, hook_event_name: "PreToolUse" });
+      await this.#hook({ ...tool, hook_event_name: "PostToolUse", tool_response: { type: "text" } });
     });
   }
 
   /** A Read of the session's known file, the session's next step: what both its hooks' answers told the agent. */
   async read(): Promise<string> {
     const tool = { session_id: this.id, cwd: this.#checkout, tool_name: "Read", tool_use_id: `toolu_${this.id}_${(this.#tool += 1)}`, tool_input: { file_path: join(this.#checkout, this.#known) } };
-    const pre = await hook({ ...tool, hook_event_name: "PreToolUse" }, this.#checkout);
-    const post = await hook({ ...tool, hook_event_name: "PostToolUse", tool_response: { type: "text" } }, this.#checkout);
+    const pre = await this.#hook({ ...tool, hook_event_name: "PreToolUse" });
+    const post = await this.#hook({ ...tool, hook_event_name: "PostToolUse", tool_response: { type: "text" } });
     return `${contextOf(pre)}${contextOf(post)}`;
   }
 
   /** The turn's end: `Stop`'s answer. */
   async endTurn(): Promise<HookAnswer> {
-    return await hook({ session_id: this.id, cwd: this.#checkout, hook_event_name: "Stop", prompt_id: `prompt-${this.#prompt}`, last_assistant_message: "Done." }, this.#checkout);
+    return await this.#hook({ session_id: this.id, cwd: this.#checkout, hook_event_name: "Stop", prompt_id: `prompt-${this.#prompt}`, last_assistant_message: "Done." });
   }
 }
 
@@ -191,10 +206,11 @@ async function rerailAuditOf(path: string, rule = "rr-sample-assert", sessionId?
 }
 
 /**
- * One of `answers`, an edit's answer and the later answers of its turn up to the Stop's, steered on `rule`, naming
+ * One of `answers`, an edit's answer and the session's later ones up to its turn's Stop's, steered on `rule`, naming
  * `file`, and each hook answered without an error. An edit's result waits at most a second for its check, and while a
- * check runs past that the results behind it answer at once, so a slow check's steer rides a later answer. The Stop
- * waits for every check of the turn (within `HOOK_TURN_END_WAIT_MS`), so its answer is the last a steer needs.
+ * check runs past that the results behind it answer at once, so a slow check's steer rides a later answer, a later
+ * edit's PreToolUse among them. The Stop waits for every check of the turn (within `HOOK_TURN_END_WAIT_MS`), so its
+ * answer is the last a steer needs.
  */
 function expectSteeredByStop(answers: readonly HookAnswer[], rule: string, file: string): void {
   for (const answer of answers) expect(answer.stderr).toBe("");
@@ -348,12 +364,12 @@ describe("rules written in .rerail, against a daemon of this build", () => {
     // Marking `new_total` deprecated breaks the rule in `app/summary.py`, which the edit did not write.
     const legacy = await session.write("app/legacy.py", LEGACY_NEXT);
     const slow = await session.write("app/slow.py", TOO_COMPLEX);
-    // Each edit's steer is read in its own answer and the turn's later ones, up to the Stop's (`expectSteeredByStop`).
-    const answers = [views, report, main, legacy, slow, await session.endTurn()];
-    expectSteeredByStop(answers, "rr-sample-assert", "views.py");
-    expectSteeredByStop(answers.slice(1), "rr-sample-deprecated-call", "report.py");
-    expectSteeredByStop(answers.slice(3), "rr-sample-deprecated-call", "summary.py");
-    expectSteeredByStop(answers.slice(4), COMPLEXITY_RULE, "slow.py");
+    await session.endTurn();
+    // Each edit's steer is read in its own answer and the session's later ones, up to the Stop's (`expectSteeredByStop`).
+    expectSteeredByStop(session.answersFrom(views), "rr-sample-assert", "views.py");
+    expectSteeredByStop(session.answersFrom(report), "rr-sample-deprecated-call", "report.py");
+    expectSteeredByStop(session.answersFrom(legacy), "rr-sample-deprecated-call", "summary.py");
+    expectSteeredByStop(session.answersFrom(slow), COMPLEXITY_RULE, "slow.py");
     const found = async (path: string) => (await rerailAuditOf(path)).violations.map(({ ruleId, path: at, mode, span }) => ({ ruleId, path: at, mode, line: span?.startLine }));
     expect(await found("app/views.py")).toEqual([{ ruleId: "rr-sample-assert", path: "app/views.py", mode: "steer", line: 1 }]);
     expect(await found("app/report.py")).toEqual([{ ruleId: "rr-sample-deprecated-call", path: "app/report.py", mode: "steer", line: 4 }]);
@@ -361,7 +377,7 @@ describe("rules written in .rerail, against a daemon of this build", () => {
     expect(await found("app/legacy.py")).toEqual([{ ruleId: "rr-sample-deprecated-call", path: "app/summary.py", mode: "steer", line: 4 }]);
     expect((await rerailAuditOf("app/views.py")).status).toBe("completed");
     // The person's line names each rule by the title its pack.json gives it, in the answer its steer rode.
-    const lines = answers.map(answer => answer.output.systemMessage ?? "").join("\n");
+    const lines = session.answersFrom(views).map(answer => answer.output.systemMessage ?? "").join("\n");
     expect(lines).toContain("No assert statements");
     expect(lines).toContain("No calls to deprecated functions");
   }, 240_000);
@@ -373,7 +389,9 @@ describe("rules written in .rerail, against a daemon of this build", () => {
     await awaitRerailWarm(session, "src/probe.js", "export const x = 1;\n", IMPORT_RULE);
     // `src/math.js` is a file of the checkout, `src/sum.js` none.
     expect(contextOf(await session.write("src/main.js", WEB_MAIN))).not.toContain(`[${IMPORT_RULE}]`);
-    expectSteeredByStop([await session.write("src/app.js", WEB_APP), await session.endTurn()], IMPORT_RULE, "app.js");
+    const app = await session.write("src/app.js", WEB_APP);
+    await session.endTurn();
+    expectSteeredByStop(session.answersFrom(app), IMPORT_RULE, "app.js");
   }, 240_000);
 
   it("does not report a rule turned off where the file was written", async () => {
