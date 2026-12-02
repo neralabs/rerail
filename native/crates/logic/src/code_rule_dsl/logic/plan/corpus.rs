@@ -2159,23 +2159,24 @@ fn run_observed_within(
     // program, run first with the phases, whose exports the program left reads as placeless inputs.
     // The keys its phases declare are bound first (decision 0705): the stage then probes no export read as a setting.
     let _reader_keys = crate::code_rule_dsl::logic::plan::phased::bind_keys(phases::reader_keys(&v, options));
-    // A stage's layers (decision 0729 rule 4): a staged relation over a per-file relation that reads another staged one
-    // is the next stage's, cut from the program the first left, which reads the first's exports as inputs.
-    let mut _stages = Layers(Vec::new());
-    while let Some((left, held)) = phases::stage(&v, options, !_stages.0.is_empty())? {
-        v = left;
-        shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
-        _stages.0.push(held);
+    // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`), read from the run's files
+    // (`declaration_files`), and the program combined again with them, before it is cut into its stages: a stage reads
+    // them (workload.rerail's `gives`, below the staged `gives_at`). Combined again after the cut, the run read the
+    // program whole, its staged relations made in its cross part.
+    let mut typed = TypingReport::default();
+    let mut declared = BTreeMap::new();
+    if v.declares("declared_ret") {
+        let files = declaration_files(&v, root, t_facts, typing, options, git_metadata_only)?;
+        let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
+        if !facts.is_empty() {
+            added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
+            (v, texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
+        }
+        declared = d;
     }
-    // The per-file relations a stage and the program it left both derive and read, derived in the stage's run alone
-    // (decision 0734): the stage's run holds them in its entries, and the chunks of each run reading its exports (the
-    // program, a later layer's stage) read them there. Every layer's: an earlier layer's, the program derived again
-    // (the data layer's `mf_def`, `pt_nameref`, `mf_up`, made in the first stage and again in the program).
-    let _shared = (std::env::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off")).then(|| {
-        let all: Vec<Arc<calls::Shared>> = _stages.0.iter().filter(|st| !st.shared.is_empty() && !st.exports.is_empty())
-            .map(|st| Arc::new(calls::Shared { stage: st.name.clone(), rels: st.shared.clone(), inner: calls::SharedInners::of(&st.name) })).collect();
-        (!all.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(calls::SharedBound(all)))
-    }).flatten();
+    // A stage's layers and the relations they share with the program (`cut_stages`).
+    let (_stages, _shared) = cut_stages(&mut v, options)?;
+    shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     // Earlier phases' exports it reads (`phases`, decision 0083 §1): each phase runs first, in its own fact space.
     // The constants' own run runs no phase: a constant reads no input (`constants::foldable`), and a phase export is
     // one. Run here, a phase took the constants' option for its own, and wrote none of its exports.
@@ -2299,7 +2300,7 @@ fn run_observed_within(
         }
     };
     phase("combine", 0);
-    let (mut folded, mut constants_plans) = fold_constants(&mut v, &added)?;
+    let (folded, constants_plans) = fold_constants(&mut v, &added)?;
     shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
     phase("constants", 0);
     let t = t_facts.map(|t_facts| Connection::open_with_flags(t_facts, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)).transpose()?;
@@ -2421,24 +2422,6 @@ fn run_observed_within(
     // The memo keys fold the folders in for a program that reads them only (`memo::with_unpackaged`).
     let reads_unpackaged = v.declares("unpackaged");
     given_modules.extend(renamed_modules.iter().map(|(p, m)| (p.clone(), Arc::from(m.as_str()))));
-    // Declarations and dependency summaries, as `declared_ret` facts (`corpus::typing`).
-    let mut typed = TypingReport::default();
-    let mut declared = BTreeMap::new();
-    if v.declares("declared_ret") {
-        let files: Vec<String> = docs.iter().map(|(_, p)| p.clone()).filter(|p| !text_document(root, p, label)).collect();
-        let (facts, d) = typing::facts(typing, root, &files, &mut typed)?;
-        if !facts.is_empty() {
-            added = added.with("declared_ret", facts.into_iter().map(|(q, t)| vec![front::Value::Str(q.into()), front::Value::Str(t.into())]));
-            (v, texts) = combine_version(programs, masked, &given.graphs, &added, read)?;
-            edit_fields(&mut v, |p| {
-                add_phased(p);
-                Ok(())
-            })?;
-            (folded, constants_plans) = fold_constants(&mut v, &added)?;
-            shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<shape::Shape>(&v).unwrap_or_else(|_| Arc::new(shape::Shape::of(&v)));
-        }
-        declared = d;
-    }
     consulted.extend(folded);
     // The plans of the runs nested in this one (`Report::plans`): its phases', its constants' and phase 0's.
     let nested_plans: Vector<[u8; 32]> = {
@@ -3071,8 +3054,12 @@ fn run_observed_within(
             prepared
         }
     };
-    // A preparation ahead (decision 0734) ends here: its phase's run takes the program (`Ahead::take`).
-    if phases::Ahead::only() {
+    // A preparation ahead (decision 0734) ends here: its phase's run takes the program (`Ahead::take`). Not the
+    // constants' run its preparation folds (`constants::derive`, under the preparation's binding): its rows are the
+    // facts the program is prepared with. Ended here too, it wrote none, and the stage was prepared, and its constants
+    // kept, with none: a stage reading `py_names`' exports (so prepared ahead) held `lscope` empty, no scope climbed
+    // from a class, and `subclass` was empty.
+    if phases::Ahead::only() && options.get(constants::OWN).is_none() {
         phases::Ahead::prepared(prepared_key, Arc::clone(&prepared), if reused { from } else { "prepared" });
         return Ok(Report::default());
     }
@@ -3327,8 +3314,6 @@ fn run_observed_within(
     // part asks of it (`DemandExports`, `FactorizeExports`).
     let tape_ids = crate::code_rule_dsl::facts::vtab::syntax::node_ids() == crate::code_rule_dsl::facts::vtab::syntax::NodeIds::Tape;
     let same_ids = |r: &str| tape_ids && local_v.columns_of(r).is_some_and(|c| c.iter().all(|(_, t)| !matches!(t.as_str(), "match" | "place")));
-    // The relations the program's chunks take: those the stage held that its own split puts per file, where the stage's
-    // run left every file's entry. None otherwise: the program derives them, as without a stage.
     // The stage names the relations below it as the rule files do, before preparation; this run's version may hold
     // one keyed by its document (`doc_key`: `def` is `def_rr_dk`), the name both runs then derive and read.
     let prepared_name = |r: &str| -> String {
@@ -3492,9 +3477,10 @@ fn run_observed_within(
     };
     // The file-local outputs, whose memo entries hold lines (recorded for a SQL session below).
     let local_outputs: Vec<String> = local_f.outputs().map(str::to_owned).collect();
-    // `declared_ret` rows come from outside the memo's key (`corpus::typing`): a program whose rules still read them
-    // after pruning is not memoised (a round of `world` does not read them).
-    let reads_declared = { let _s = crate::code_rule_dsl::logic::profile::span(|| "whether declared_ret is read".into()); source.rules().any(|r| r.body().filter_map(|l| l.atom()).any(|a| source.rel_name(a.rel()) == "declared_ret")) };
+    // `declared_ret` rows come from outside the memo's key (`corpus::typing`): a program whose file-local rules read
+    // them is not memoised (a round of `world` does not read them). Its cross part's are not in a file's entry: a stage
+    // whose cross part reads them (workload.rerail's `gives`) is memoised, as 0734 has the stage's held relations be.
+    let reads_declared = { let _s = crate::code_rule_dsl::logic::profile::span(|| "whether declared_ret is read".into()); local_v.rules().any(|r| r.body().filter_map(|l| l.atom()).any(|a| local_v.rel_name(a.rel()) == "declared_ret")) };
     // The memo: the tape cache's (decision 0052), a session's too.
     let memo = match &tapes {
         Some(cache) if t.is_none() => Some(memo::Memo::Stored(cache)),
@@ -4128,10 +4114,15 @@ fn run_observed_within(
         crate::code_rule_dsl::logic::native::component::release(db, rels);
     }
     let repository = repository;
+    // The phases' exports, measured with no constant counted: a constant missing from the memo is unknown, not absent
+    // (`Stats::estimated`). Read as counted, every constant read was absent, one row: a stage's export the program reads
+    // (`staged_…__pt_pv($o, "fn", _)`, 60 rows a value) led a recheck of `pt_vopen` once per candidate, 962 work where
+    // the bound read first did 12 (decision 0747).
     let repository_stats = |stats: &mut super::Stats| {
         for (rel, _, measured) in &repository {
             stats.measured(rel, measured.iter().map(|(c, rows, ndv, sq, sqd)| (c.clone(), [*rows, *ndv, *sq, *sqd])), []);
         }
+        stats.estimated = stats.estimated.with(repository.iter().map(|(rel, _, _)| rel.as_str()).filter(|rel| !stats.estimated.contains(rel)));
     };
     let mut base_rows: BTreeMap<String, (Vec<String>, Vec<Option<Vector<i64>>>)> = BTreeMap::new();
     // Decision 0458: the documents the cross part reads its base relations off, where it reads any: the evaluated
@@ -7178,7 +7169,8 @@ fn run_observed_within(
             });
             crate::code_rule_dsl::logic::profile::decision("probe paths", || {
                 let counts = crate::code_rule_dsl::logic::native::setfix::run_counts();
-                counts.index_paths.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed).to_string()).collect::<Vec<_>>().join(" ")
+                let ms = counts.index_path_ns.iter().map(|x| format!("{:.0}", x.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6)).collect::<Vec<_>>().join(" ");
+                format!("{}; ms: {ms}", counts.index_paths.iter().map(|x| x.load(std::sync::atomic::Ordering::Relaxed).to_string()).collect::<Vec<_>>().join(" "))
             });
             crate::code_rule_dsl::logic::profile::decision("frozen orders", || {
                 let counts = crate::code_rule_dsl::logic::native::setfix::run_counts();
@@ -11157,6 +11149,17 @@ fn run_observed_within(
         // `type_of`'s rows, its parts as the runs handed them.
         let type_of: Option<&[Arc<output::Rows>]> = outputs.get("type_of").map(|v| v.as_slice());
         typing::outputs(typing, db, store, root, type_of, &typing_held, &declared, &mut typed)?;
+        // A stage that holds the typing relations (`typing::HELD`: workload.rerail's `returns` and `functions`, below
+        // its `gives_at`) reports their conflicts and summaries in its own run: the run's are its stages' too.
+        for r in &phase_runs {
+            let t = &r.report.typing;
+            typed.summaries += t.summaries;
+            for c in &t.conflicts {
+                if !typed.conflicts.contains(c) {
+                    typed.conflicts.push(c.clone());
+                }
+            }
+        }
     }
     drop(writing);
     phase("write", statements.count());
@@ -13674,6 +13677,56 @@ fn gather_measured(measured: &mut BTreeMap<String, (usize, Vec<Vector<i64>>)>, r
 /// A run's stages, held in the order they were cut (each binds the run's stages with its own added) and let go in the
 /// reverse: a binding of the run's context drops after those bound inside it (decision 0442).
 struct Layers(Vec<phases::Staged>);
+
+/// `v`'s stage layers (decision 0729 rule 4), `v` left as the program they leave: a staged relation over a per-file
+/// relation that reads another staged one is the next stage's, cut from the program the first left, which reads the
+/// first's exports as inputs. With the per-file relations a stage and the program it left both derive and read,
+/// derived in the stage's run alone (decision 0734): the stage's run holds them in its entries, and the chunks of each
+/// run reading its exports (the program, a later layer's stage) read them there. Every layer's: an earlier layer's, the
+/// program derived again (the data layer's `mf_def`, `pt_nameref`, `mf_up`, made in the first stage and again in the
+/// program).
+fn cut_stages(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>, options: &serde_json::Value) -> Result<(Layers, Option<crate::code_rule_dsl::logic::profile::Bound>)> {
+    let mut stages = Layers(Vec::new());
+    while let Some((left, held)) = phases::stage(v, options, !stages.0.is_empty())? {
+        *v = left;
+        stages.0.push(held);
+    }
+    let shared = crate::code_rule_dsl::logic::profile::var("RERAIL_STAGE_SHARED").map_or(true, |v| v != "off").then(|| {
+        let all: Vec<Arc<calls::Shared>> = stages.0.iter().filter(|st| !st.shared.is_empty() && !st.exports.is_empty())
+            .map(|st| Arc::new(calls::Shared { stage: st.name.clone(), rels: st.shared.clone(), inner: calls::SharedInners::of(&st.name) })).collect();
+        (!all.is_empty()).then(|| crate::code_rule_dsl::logic::profile::bind(calls::SharedBound(all)))
+    }).flatten();
+    Ok((stages, shared))
+}
+
+/// The files a run's declarations read imports from (`typing::facts`), text documents left out: T's documents, the
+/// files given (`inputFiles`), or the tree's of the run's language. Read before phase 1, which loads the documents: no
+/// program that declares `declared_ret` reads phase 1's libraries (`sources__library`), and a file phase 1 makes no
+/// document of is the run's still.
+fn declaration_files(v: &crate::code_rule_dsl::logic::program_image::Version, root: &Path, t_facts: Option<&Path>, typing: &Typing, options: &serde_json::Value, git_metadata_only: bool) -> Result<Vec<String>> {
+    let language = v.setting_values("language").into_iter().next().map(|value| value.trim_matches('"').to_owned());
+    let (files, label): (Vec<String>, &str) = if let Some(t_facts) = t_facts {
+        let t = Connection::open_with_flags(t_facts, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let files: Vec<String> = t.prepare("SELECT path FROM doc ORDER BY d")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let label = if files.first().is_some_and(|p| p.ends_with(".rs")) { "rust" } else { "python" };
+        (files, label)
+    } else if git_metadata_only {
+        return Ok(Vec::new());
+    } else if let Some(supplied) = options.get("inputFiles").and_then(|s| s.as_array()) {
+        let files: Vec<String> = supplied.iter().filter_map(|value| value.as_str().map(str::to_owned)).collect();
+        let label = match language.as_deref().and_then(crate::code_rule_dsl::language::label_named) {
+            Some(label) => label,
+            None if files.iter().filter(|p| p.ends_with(".rs")).count() > files.len() / 2 => "rust",
+            None => "python",
+        };
+        (files, label)
+    } else {
+        let found = scoped(corpus_files(root)?, v, options);
+        let label = corpus_language(language.as_deref(), typing, &found);
+        (found.of(label), label)
+    };
+    Ok(files.into_iter().filter(|p| !text_document(root, p, label)).collect())
+}
 
 impl Drop for Layers {
     fn drop(&mut self) {

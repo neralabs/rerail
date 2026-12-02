@@ -347,8 +347,38 @@ impl Micro {
     /// Each text slot's bits on `tape` (bit `n` of slot `s`: node `n` passes text test `s`), by the
     /// program's own value programs; `None` where one fails (its work limit), so the program runs
     /// on the interpreter.
+    ///
+    /// The lowered slots the tape has no row for are decided together, by one pass over its text
+    /// (`text::scan::Batch`: every slot's literals in one searcher), where each made a pass of its own
+    /// (`scan`), and only at the nodes of their kinds where each names one; a slot the batch cannot
+    /// decide on the tape is scanned alone, as before.
+    /// `RERAIL_TEXTS_BATCH=off`: each its own pass.
     pub fn texts(&self, program: &Program, tape: &TapeDoc) -> Option<Vec<Vector<u64>>> {
-        (0..self.texts.len()).map(|slot| self.slot(program, slot, tape)).collect()
+        let mut out: Vec<Option<Vector<u64>>> = vec![None; self.texts.len()];
+        let scanned: Vec<(usize, std::sync::Arc<crate::code_rule_dsl::text::Lowered>)> = (0..self.texts.len())
+            .filter(|&slot| tape.transducer_text_row(&self.slot_key(program, slot)).is_none())
+            .filter_map(|slot| self.lowered(program, slot).map(|lowered| (slot, lowered)))
+            .collect();
+        if scanned.len() > 1 && !std::env::var("RERAIL_TEXTS_BATCH").is_ok_and(|v| v == "off") {
+            let batch = batch_of(scanned.iter().map(|(_, lowered)| std::sync::Arc::clone(lowered)).collect());
+            let len = tape.transducer_len();
+            // Only the nodes of the slots' kinds, where every slot names its kind: a walk reads a slot after its
+            // kind test, and these rows are the walk's own (no other reads them off the tape).
+            let kinds: Option<Vec<u16>> = scanned.iter().map(|&(slot, _)| self.texts[slot].1).collect();
+            let candidates = match kinds {
+                Some(kinds) => (0..len as u32).filter(|&node| kinds.contains(&tape.transducer_kind(node))).collect::<Vec<_>>(),
+                None => (0..len as u32).collect::<Vec<_>>(),
+            };
+            let span = |node: u32| tape.transducer_span(node);
+            let nodes = crate::code_rule_dsl::text::scan::Nodes { text: tape.transducer_source(), len, candidates: &candidates, span: &span };
+            for ((slot, _), bits) in scanned.iter().zip(batch.bits(&nodes)) {
+                out[*slot] = bits;
+            }
+            crate::code_rule_dsl::prof::count("texts.batched", scanned.len());
+            #[cfg(feature = "test-hooks")]
+            TEXTS_BATCHED.fetch_add(scanned.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        out.into_iter().enumerate().map(|(slot, bits)| bits.or_else(|| self.slot(program, slot, tape))).collect()
     }
 
     /// Slot `slot`'s bits on `tape` (`texts`): the term index's row where the tape has it
@@ -746,4 +776,18 @@ fn candidate(tape: &TapeDoc, resume: &mut Resume, enters: &dyn Fn(u32, (u16, u16
             None
         }
     }
+}
+
+/// Tests: the slots `Micro::texts` decided in a shared pass.
+#[cfg(feature = "test-hooks")]
+pub static TEXTS_BATCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The scan batch of `plans` (`Micro::texts`), made once per set of plans in the run.
+fn batch_of(plans: Vec<std::sync::Arc<crate::code_rule_dsl::text::Lowered>>) -> std::sync::Arc<crate::code_rule_dsl::text::scan::Batch> {
+    #[derive(Default)]
+    struct Batches(std::sync::Mutex<std::collections::HashMap<Vec<crate::code_rule_dsl::text::Key>, std::sync::Arc<crate::code_rule_dsl::text::scan::Batch>>>);
+    let key: Vec<crate::code_rule_dsl::text::Key> = plans.iter().map(|plan| plan.key.clone()).collect();
+    let held = crate::code_rule_dsl::logic::profile::shared::<Batches>();
+    let mut batches = held.0.lock().expect("scan batches");
+    std::sync::Arc::clone(batches.entry(key).or_insert_with(|| std::sync::Arc::new(crate::code_rule_dsl::text::scan::Batch::of(plans))))
 }

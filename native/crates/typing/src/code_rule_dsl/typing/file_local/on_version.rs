@@ -1287,23 +1287,36 @@ impl<'v> Program<'v> {
             })
             .collect();
         let reads_doc: Vec<bool> = run_only.iter().map(|x| !x).collect();
-        // An output or export whose rows read no document is the run's, one set of rows: per file, each part would hold
-        // its own and none a file's. It is declared `cross_file` (rule 3); one that is not is refused, never moved. An
-        // output of constants alone is derived in both parts, as every constant is, and the cross part writes it
-        // (`run_values`).
-        for r in derived() {
-            let (i, rel) = (r as usize, self.name(r));
-            if checked(r) && rels.output[i] && !reads_doc[i] && !rels.rules[i].is_empty() {
-                breaks.entry(rel.to_owned()).or_insert_with(|| format!("RR323: `{rel}`, a per-file output, reads no document: its rows are the run's, which lie in the cross part alone: declare `{rel}` `cross_file` (decision 0729 rule 3)"));
+        // The run placement (7c9d1b7418): an output whose rules read no document is the run's, one set of rows, made once
+        // in the cross part. Per file, each part would hold its own copy and a run of no files none (`select(x) :-
+        // values(x), !order(x, _)`, its facts shared with another relation's as a class, was empty). Nothing is declared
+        // for it. A text relation's rows are each file's whose text holds the string (`value_type(v, t)`, of no location
+        // column): a reader of one reads its documents. The run's relations of no location (a load's answers, a
+        // configuration's rows) are no document's. An output of constants alone is so too: the cross part derives and
+        // writes it (`run_values`).
+        let mut of_run: Vec<bool> = run_only.clone();
+        loop {
+            let leaving: Vec<usize> = (0..n)
+                .filter(|&r| of_run[r])
+                .filter(|&r| {
+                    let off = |x: u32| if rels.is_derived(x) { !of_run[x as usize] } else { rels.text[x as usize].is_some() };
+                    native_reads[r].as_ref().is_some_and(|x| x.iter().any(|&y| off(y)))
+                        || rels.rules[r].iter().any(|&k| forms.get(k).lits.iter().any(|l| matches!(l, Lit::Read { rel: x, .. } if off(*x))))
+                })
+                .collect();
+            if leaving.is_empty() {
+                break;
             }
+            leaving.into_iter().for_each(|r| of_run[r] = false);
         }
+        let run_output = |r: usize| rels.is_derived(r as u32) && rels.output[r] && of_run[r] && !rels.rules[r].is_empty();
         let mut local_now: Vec<bool> = (0..n)
             .map(|r| {
                 let rel = self.name(r as u32);
                 rels.is_derived(r as u32)
                     && match was(r) {
                         Some(p) => p.local.contains(rel),
-                        None => !cross_native(rel) && !declared(rel) && !lowered(rel) && !stated(r),
+                        None => !cross_native(rel) && !declared(rel) && !lowered(rel) && !stated(r) && !run_output(r),
                     }
             })
             .collect();
@@ -1318,6 +1331,7 @@ impl<'v> Program<'v> {
                     None if request(rel) => Some((rel.to_owned(), "a request, asked in the cross part's fixpoint (decision 0065 §2a)".to_owned())),
                     None if lowered(rel) => Some((rel.to_owned(), "made by the lowering of a relation declared `cross_file`".to_owned())),
                     None if stated(r as usize) => Some((rel.to_owned(), "its stated facts name no document".to_owned())),
+                    None if run_output(r as usize) => Some((rel.to_owned(), "an output that reads no document: the run's, made once".to_owned())),
                     None => None,
                 }
             })

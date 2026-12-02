@@ -75,7 +75,10 @@ impl Name {
         for level in &depths {
             let mut by_shard: Vec<Vec<&str>> = vec![Vec::new(); SHARDS];
             for &text in level {
-                by_shard[shard_index(family, text)].push(text);
+                match names.cached(family, text) {
+                    Some(name) => *wanted.get_mut(text).expect("a wanted name") = Some(name),
+                    None => by_shard[shard_index(family, text)].push(text),
+                }
             }
             // From a shard of this batch's own (its first name's), not shard 0: workers interning their files at
             // once each in shard order would meet at every shard in turn, one behind the other.
@@ -95,6 +98,10 @@ impl Name {
                             None => missing.push(text),
                         }
                     }
+                }
+                // Those another file made: names many files share (a package's, a common module's), looked up again.
+                for &text in group.iter().filter(|text| !missing.contains(text)) {
+                    names.cache(wanted[text].as_ref().expect("found"));
                 }
                 if missing.is_empty() {
                     continue;
@@ -129,7 +136,19 @@ impl Name {
 
     /// `text`'s name in `family`, if something interned it.
     pub fn get(family: Family, text: &str) -> Option<Self> {
-        crate::code_rule_dsl::logic::profile::with_shared::<Names, _>(|names| names.shard(family, text).read().get(family, text))
+        crate::code_rule_dsl::logic::profile::with_shared::<Names, _>(|names| {
+            names.cached(family, text).or_else(|| {
+                let name = names.shard(family, text).read().get(family, text)?;
+                names.cache(&name);
+                Some(name)
+            })
+        })
+    }
+
+    /// How many names this thread's cache holds (`CACHE`): tests.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn cached_here() -> usize {
+        CACHE.with(|cache| cache.borrow().2)
     }
 
     pub fn text(&self) -> &str {
@@ -246,11 +265,11 @@ const SHARDS: usize = 256;
 const SWEEP_AT: usize = (1 << 16) / SHARDS;
 
 /// The shared object's table (decision 0442): its names are its own, and equal only to its own.
-struct Names([RwLock<Table>; SHARDS]);
+struct Names([RwLock<Table>; SHARDS], Arc<()>);
 
 impl Default for Names {
     fn default() -> Self {
-        Names(std::array::from_fn(|_| RwLock::default()))
+        Names(std::array::from_fn(|_| RwLock::default()), Arc::new(()))
     }
 }
 
@@ -262,19 +281,61 @@ impl Names {
 
     /// `Name::new` in this table: `text` and its dotted prefixes.
     fn intern(&self, family: Family, text: &str) -> Name {
-        let shard = self.shard(family, text);
-        if let Some(name) = shard.read().get(family, text) {
+        if let Some(name) = self.cached(family, text) {
             return name;
         }
-        // The parent first, in its own shard, with no lock held here.
-        let parent = text.rfind('.').map(|dot| self.intern(family, &text[..dot]));
-        let mut table = shard.write();
-        let name = table.insert(family, text, parent);
-        if table.len() > 2 * table.swept.max(SWEEP_AT) {
-            table.sweep();
-        }
+        let shard = self.shard(family, text);
+        let found = shard.read().get(family, text);
+        let name = match found {
+            Some(name) => name,
+            None => {
+                // The parent first, in its own shard, with no lock held here.
+                let parent = text.rfind('.').map(|dot| self.intern(family, &text[..dot]));
+                let mut table = shard.write();
+                let name = table.insert(family, text, parent);
+                if table.len() > 2 * table.swept.max(SWEEP_AT) {
+                    table.sweep();
+                }
+                name
+            }
+        };
+        self.cache(&name);
         name
     }
+
+    /// `text`'s name in `family` as this thread last found it in this table (`CACHE`): no shard's lock taken.
+    fn cached(&self, family: Family, text: &str) -> Option<Name> {
+        CACHE.with(|cache| {
+            let cache = cache.borrow();
+            (std::ptr::eq(cache.0.as_ptr(), Arc::as_ptr(&self.1))).then(|| cache.1.get(&family)?.get(text).map(|Key(name)| name.clone())).flatten()
+        })
+    }
+
+    /// Keeps `name` in this thread's cache of this table, emptied when it holds `CACHED` names or another table's.
+    fn cache(&self, name: &Name) {
+        CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if !std::ptr::eq(cache.0.as_ptr(), Arc::as_ptr(&self.1)) || cache.2 >= CACHED {
+                *cache = (Arc::downgrade(&self.1), HashMap::default(), 0);
+            }
+            if cache.1.entry(name.family()).or_default().insert(Key(name.clone())) {
+                cache.2 += 1;
+            }
+        })
+    }
+}
+
+/// How many names a thread's cache holds before it is emptied.
+const CACHED: usize = 1 << 15;
+
+thread_local! {
+    /// Each thread's names it found or made, by the table they are of (its token: held weakly, so no later table has its
+    /// address), each family's by text, and how
+    /// many: a name many files and links ask for (a package's, a module's `<declared>` and `<imported>` names) is
+    /// answered without its shard's lock. The parse and link workers took the shards' read locks behind each other's
+    /// writes: 15 K of the dead-code program's samples were threads spinning in `lock_shared_slow` (a fifth of its
+    /// CPU on `all`). A cached name is held, so no sweep drops it while the cache names it: it is its text's one entry.
+    static CACHE: std::cell::RefCell<(std::sync::Weak<()>, HashMap<Family, HashSet<Key>>, usize)> = std::cell::RefCell::new((std::sync::Weak::new(), HashMap::default(), 0));
 }
 
 fn shard_index(family: Family, text: &str) -> usize {

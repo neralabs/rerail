@@ -84,19 +84,27 @@ pub fn bucket(h: u64) -> (usize, i32) {
     (((h >> 8) & 0xff) as usize, if h & 1 == 0 { 1 } else { -1 })
 }
 
-/// The hash a sketch's registers and rank counts place a value by, where it is not `hash` (decision 0742): a column
-/// of symbols counted by its texts' hashes, the same whatever ids the run interned them as. Its counters and few
-/// values are always by `hash`: a join's counts point-query one column's values on the other's counters. A sketch
-/// is given the same one at every add and removal, so a removed row leaves the cell its add counted.
+/// The hash a sketch's registers, rank counts and join counters place a value by, where it is not `hash` (decision
+/// 0742): a column of symbols counted by its texts' hashes, the same whatever ids the run interned them as. Its few
+/// values are by value; a join's counts point-query one column's values on the other's counters by that column's
+/// hash, and never multiply two columns' counters placed by different hashes. Such a column keeps no page of counts
+/// by id (`Dense`): whether its values fall in one page is how the run's threads interned them. A sketch is given the
+/// same one at every add and removal, so a removed row leaves the cells its add counted.
 pub type StatHash<'a> = Option<&'a dyn Fn(i64) -> u64>;
+
+/// Value `v`'s hash for its register, rank and counter: by `stat` where given, else its hash `h`.
+#[inline(always)]
+fn stat_of(v: i64, h: u64, stat: StatHash<'_>) -> u64 {
+    match stat {
+        Some(f) => f(v),
+        None => h,
+    }
+}
 
 /// Value `v`'s register and rank: by `stat` where given, else by its hash `h`.
 #[inline(always)]
 fn place_of(v: i64, h: u64, stat: StatHash<'_>) -> (usize, u8) {
-    place(match stat {
-        Some(f) => f(v),
-        None => h,
-    })
+    place(stat_of(v, h, stat))
 }
 
 /// A key's register and rank, from its hash.
@@ -609,8 +617,8 @@ impl Sketch {
         if n == 0 {
             return None;
         }
-        let h = hash(v);
-        let (r, rho) = place_of(v, h, stat);
+        let hs = stat_of(v, hash(v), stat);
+        let (r, rho) = place(hs);
         if rho > self.registers[r] {
             self.registers[r] = rho;
         }
@@ -618,7 +626,7 @@ impl Sketch {
             ranks[cell(r, rho)] += n as u32;
         }
         self.own_counts();
-        self.counts.count_n(h, n as i64);
+        self.counts.count_n(hs, n as i64);
         self.rows += n;
         if let Some(sparse) = &mut self.sparse {
             if !sparse.add_n(v, n) {
@@ -646,7 +654,7 @@ impl Sketch {
             // Bounded label domains keep exact counts past the few values, without linear searches; large
             // identity columns go on to the rank counts.
             let base = v & !((DENSE_WIDTH as i64) - 1);
-            if (0..LABEL_LIMIT).contains(&v) && small().all(|e| e[0] >= base && e[0] - base < DENSE_WIDTH as i64) {
+            if stat.is_none() && (0..LABEL_LIMIT).contains(&v) && small().all(|e| e[0] >= base && e[0] - base < DENSE_WIDTH as i64) {
                 let mut dense = Dense { base, counts: zeros(&self.room, DENSE_WIDTH), ndv: counts.few_live().unwrap_or(0), sq: 0 };
                 for [x, k] in small() {
                     dense.counts[(x - base) as usize] = k as u32;
@@ -691,10 +699,10 @@ impl Sketch {
         if n == 0 {
             return;
         }
-        let h = hash(v);
-        let (r, rho) = place_of(v, h, stat);
+        let hs = stat_of(v, hash(v), stat);
+        let (r, rho) = place(hs);
         self.own_counts();
-        self.counts.count_n(h, -(n as i64));
+        self.counts.count_n(hs, -(n as i64));
         self.rows -= n;
         if let Some(sparse) = &mut self.sparse {
             sparse.remove_n(v, n);
@@ -1542,8 +1550,9 @@ mod tests {
     }
 
     /// Decision 0742: a sketch placed by a statistic's hash (`StatHash`, a column of symbols by its texts') counts
-    /// its registers by it and its counters by `hash`; rows it adds and removes by it leave it as a sketch of the
-    /// rows left, in each form (its few values' registers made again by it, its rank counts' cells its adds').
+    /// its registers and its counters by it (never by `hash`, which follows the ids the run interned); rows it adds
+    /// and removes by it leave it as a sketch of the rows left, in each form (its few values' registers made again by
+    /// it, its rank counts' cells its adds').
     #[test]
     fn a_sketch_placed_by_a_statistics_hash_removes_by_it() {
         let by = |v: i64| hash(v.wrapping_mul(31).wrapping_add(7));
@@ -1564,8 +1573,9 @@ mod tests {
             if s.is_exact() {
                 assert_eq!(s.registers(), kept.registers(), "{what}: registers by the statistic's hash");
             }
-            let plain = of(keep.iter().copied());
-            assert_eq!(s.counts().counters().collect::<Vec<_>>(), plain.counts().counters().collect::<Vec<_>>(), "{what}: counters by `hash`");
+            let counters = |x: &Sketch| x.counts().counters().collect::<Vec<_>>();
+            assert_eq!(counters(&s), counters(&kept), "{what}: counters by the statistic's hash");
+            assert_ne!(counters(&s), counters(&of(keep.iter().copied())), "{what}: not by `hash`");
             assert!((s.ndv() as f64 - kept.ndv() as f64).abs() <= 0.02 * kept.ndv() as f64 + 1.0, "{what}: {} distinct, against {}", s.ndv(), kept.ndv());
         }
     }
