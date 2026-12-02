@@ -3177,7 +3177,7 @@ impl Fresh {
     /// comes before the last one in `rel`'s first order is noted (`breaks`): one comparison of two rows at hand.
     #[inline]
     fn offer(&mut self, row: &[i64], rel: &Rel) {
-        self.offer_hashed(row, Seen::hash(row.iter().copied()), rel);
+        self.offer_hashed(row, Seen::hash(row.iter().copied()), rel, runs::known_beyond_runs());
     }
     /// Its head's dedup as chosen from its facts (`rerail_join_classes::dedup::choose`): its rows offered so.
     pub fn set_dedup(&mut self, method: rerail_join_classes::dedup::DedupMethod) {
@@ -3198,6 +3198,7 @@ impl Fresh {
         // batch at a time, the batch's first rows were offered as their lines were asked for: the profile's hottest
         // instruction was the compare after `Seen`'s slot load.
         let n = rows.len().checked_div(k).unwrap_or(0);
+        let beyond = runs::known_beyond_runs();
         let mut h = [0u64; 2 * OFFER_BATCH];
         let row = |i: usize| &rows[i * k..i * k + k];
         for (i, x) in h.iter_mut().enumerate().take(n.min(OFFER_BATCH)) {
@@ -3215,13 +3216,15 @@ impl Fresh {
             if self.n + rel.n >= cap {
                 return false;
             }
-            self.offer_hashed(row(i), h[i % (2 * OFFER_BATCH)], rel);
+            self.offer_hashed(row(i), h[i % (2 * OFFER_BATCH)], rel, beyond);
         }
         true
     }
     /// `offer`, of `row`'s hash `h` (`Seen::hash`'s) made.
     #[inline(always)]
-    fn offer_hashed(&mut self, row: &[i64], h: u64, rel: &Rel) {
+    /// `beyond`: `runs::known_beyond_runs()`, read once by the caller (a setting's read a row was 5% of a head's
+    /// rows' CPU).
+    fn offer_hashed(&mut self, row: &[i64], h: u64, rel: &Rel, beyond: bool) {
         let k = rel.k;
         if self.n == 0 {
             self.order.clone_from(&rel.idx[0].cols);
@@ -3268,10 +3271,17 @@ impl Fresh {
             },
             None => self.unchecked = true,
         }
-        if !self.lost && self.n > self.settled && runs::known_beyond_runs() {
-            let cols = &rel.idx[0].cols;
-            let last = self.slots().expect("its rows").row(self.end as u32 - 1, k);
-            if runs::cmp_vals(cols, &last, row).is_gt() {
+        if !self.lost && self.n > self.settled && beyond {
+            // The last slot's values read where they lie, only the columns compared (no row made a row offered).
+            let p = self.end as u32 - 1;
+            let (s, o) = ((p / rows::WAVE_SPAN) as usize, p % rows::WAVE_SPAN);
+            let Fresh { room, spans, span_cols, .. } = &*self;
+            let last = |c: usize| match span_cols[s * k + c].at(o) {
+                // SAFETY: a written slot's value where it lies.
+                Some(x) => unsafe { *x },
+                None => Slots { room: room.as_deref().expect("its rows"), spans }.value(p, k, c),
+            };
+            if runs::cmp_with(&rel.idx[0].cols, last, |c| row[c]).is_gt() {
                 self.breaks.push(self.end as u32);
                 // Out of order throughout: sorted whole, the breaks no longer kept.
                 if self.breaks.len() * IN_ORDER > self.n - self.settled + IN_ORDER * IN_ORDER {
@@ -12514,7 +12524,7 @@ fn run_join_batch(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize]
         return Ok(0);
     }
     let plan = (ny > 0 && class_site::mode() == class_site::Mode::On && class_site::takes(None))
-        .then(|| j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| class_site::fits_batch(p, true, false, false)))
+        .then(|| j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| class_site::fits(p, true, false, false)))
         .flatten();
     let screen = plan.map(|_| class_site::screen_of(j, store, true)).filter(|s| s.1);
     let (Some(plan), Some((screen, _))) = (plan, screen) else {
@@ -12909,7 +12919,6 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     } else if mode != class_site::Mode::Off && (crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on() || walked::on()) {
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
-            Ok(p) if p.lead > 0 => "leading filters, run over a batch's bindings alone",
             Ok(_) if !screen_fits => "a screen asked a binding at a time",
             Ok(_) if each.is_some() && paired.is_some() => "a walk for each value of a level's pairs",
             Ok(_) if paired.is_some() && !class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), true, true) => "a walk of a level's pairs",

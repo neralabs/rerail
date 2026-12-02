@@ -1633,7 +1633,7 @@ macro_rules! run_chain {
 pub(crate) use run_chain;
 
 /// The most steps a class has (`Join::run_counted`'s counts).
-pub const STEPS_MOST: usize = 16;
+pub const STEPS_MOST: usize = 20;
 
 join!(A, B);
 join!(A, B, C);

@@ -8,7 +8,7 @@ use crate::text::{MadeTextSetup, SubTextSetup, TextCmpSetup, TextIsSetup, TextOp
 use crate::view::{NodeTextSetup, ViewSetup, WitnessSetup};
 
 /// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class.
-pub const SLOTS: usize = 12;
+pub const SLOTS: usize = 16;
 
 /// The device's stage modes the parts are of (its `Stage::mode`).
 const JOIN: u32 = 0;

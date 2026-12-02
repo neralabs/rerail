@@ -414,8 +414,8 @@ pub struct NodeTextSetup<'a> {
     found: Option<(*const u8, fn(&[u8]) -> u64)>,
     /// Found, `NO_ATOM` where no atom is, not no row (`or_none`).
     or_none: bool,
-    /// Each node's value once found (none: no row).
-    by_node: core::cell::RefCell<std::collections::HashMap<i64, Option<i64>>>,
+    /// Each node's value once found (none: no row), by a fast hash (SipHash's was a quarter of the step's CPU).
+    by_node: core::cell::RefCell<std::collections::HashMap<i64, Option<i64>, foldhash::fast::FixedState>>,
 }
 
 impl<'a> NodeTextSetup<'a> {
