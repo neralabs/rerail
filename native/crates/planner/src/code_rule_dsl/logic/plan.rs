@@ -10979,6 +10979,11 @@ impl WalkSnap {
             }
             walked.push((joins::steps(&o), est, price));
         }
+        // Each walker's probes by literal, those by a key probed before among them (its memo's), and the rows read: a
+        // literal probed again and again by the keys it had is repeated work to look for.
+        for w in walkers.values().filter(|w| w.probes() > 0) {
+            joins::log(|| format!("walks {}: {}", b.head_text(), w.spent()));
+        }
         // Without the order that ran walked, the walks have nothing to be compared with: priced, as before.
         let Some(ran_w) = ran_w.filter(|w| *w > 0.0) else {
             return joins::Searched { orders: walked.into_iter().filter(|w| w.2.is_finite()).map(|(o, _, p)| (o, p)).collect(), walked: None };
@@ -11073,6 +11078,19 @@ fn heavy_link(b: &Body<'_>, lead: usize, has: &dyn Fn(&str, usize) -> bool) -> O
 ///
 /// Each step adds the bindings it reads. Exact where the sample holds every binding. A binding is the rule's
 /// variables by their slots.
+/// A walk's probe as read (`Walker::memo`): its estimate of its matches, the rows it read, whether one matched, and
+/// an expansion's matches by its free columns' values.
+#[derive(Default)]
+struct Probed {
+    est: f64,
+    read: u64,
+    found: bool,
+    rows: Vec<Vector<i64>>,
+}
+
+/// The most rows a walker's memo holds.
+const WALK_MEMO_ROWS: usize = 1 << 16;
+
 pub struct Walker<'a, 'v> {
     b: &'a Body<'v>,
     lead: usize,
@@ -11086,8 +11104,19 @@ pub struct Walker<'a, 'v> {
     probes: std::cell::Cell<u64>,
     /// The sampler's state: each thinning draws from it, so walks are unbiased and repeatable.
     seed: std::cell::Cell<u64>,
-    /// Per body literal: its probes, the candidate rows they read, and their CPU seconds (the log's measure).
-    spent: std::cell::RefCell<HashMap<usize, (u64, u64, f64)>>,
+    /// Per body literal: its probes, the candidate rows they read, their CPU seconds (the log's measure), and the
+    /// probes its memo answered (`memo`).
+    spent: std::cell::RefCell<HashMap<usize, (u64, u64, f64, u64)>>,
+    /// A probe's outcome by its literal, its limit and its key, for one walk: a literal probed again by a key it was
+    /// probed by reads nothing. `reexport`'s `!declared_fq(fq)`, its key empty (`fq` a function's value), read the
+    /// same 80 K rows on each of 2,048 probes. A sampled outcome reused stays an unbiased estimate for each binding
+    /// that reads it; the next walk draws again (walks of one walker are averaged: kept across them, 2,000 walks of
+    /// the triangle were one draw's 0.84 of its work).
+    memo: std::cell::RefCell<HashMap<(usize, usize, Vector<i64>), Probed>>,
+    /// `probe_size` by literal and key, exact, for the walker's life (its relations are fixed).
+    sizes: std::cell::RefCell<HashMap<(usize, Vector<i64>), f64>>,
+    /// The rows `memo` holds: none is kept past `WALK_MEMO_ROWS`.
+    memo_rows: std::cell::Cell<usize>,
     /// Decision 0243: whether the last walk's sample ran out of bindings before its last step.
     emptied: std::cell::Cell<bool>,
 }
@@ -11105,7 +11134,7 @@ impl<'a, 'v> Walker<'a, 'v> {
                 _ => None,
             }).collect());
         }
-        Walker { b, lead, vars: b.rule.var_count(), rels, consts, width: width.max(1), probes: std::cell::Cell::new(0), seed: std::cell::Cell::new(0x0227_5eed ^ walk_salt("walker")), spent: Default::default(), emptied: std::cell::Cell::new(false) }
+        Walker { b, lead, vars: b.rule.var_count(), rels, consts, width: width.max(1), probes: std::cell::Cell::new(0), seed: std::cell::Cell::new(0x0227_5eed ^ walk_salt("walker")), spent: Default::default(), memo: Default::default(), sizes: Default::default(), memo_rows: std::cell::Cell::new(0), emptied: std::cell::Cell::new(false) }
     }
 
     /// Whether the last walk's sample ran out of bindings before its last step: where it was a sample, its zero is
@@ -11121,9 +11150,16 @@ impl<'a, 'v> Walker<'a, 'v> {
 
     /// Per body literal probed: its relation, probes and milliseconds.
     pub(super) fn spent(&self) -> String {
-        let mut v: Vec<_> = self.spent.borrow().iter().map(|(&d, &(n, r, t))| (d, n, r, t)).collect();
+        let mut v: Vec<_> = self.spent.borrow().iter().map(|(&d, &(n, r, t, h))| (d, n, r, t, h)).collect();
         v.sort_by_key(|x| x.0);
-        v.iter().map(|(d, n, r, t)| format!("{d} {}: {n} probes reading {r} rows in {:.1} ms CPU", match self.b.view(*d) { Lit::Atom(a) => self.b.rel(a).to_string(), _ => "?".into() }, t * 1e3)).collect::<Vec<_>>().join(", ")
+        v.iter().map(|(d, n, r, t, h)| format!("{d} {}: {n} probes ({h} by a key probed before) reading {r} rows in {:.1} ms CPU", match self.b.view(*d) { Lit::Atom(a) => self.b.rel(a).to_string(), _ => "?".into() }, t * 1e3)).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Per body literal: its probes and those its memo answered, by a key it was probed by before.
+    pub fn repeats(&self) -> Vec<(usize, u64, u64)> {
+        let mut v: Vec<_> = self.spent.borrow().iter().map(|(&d, &(n, _, _, h))| (d, n, h)).collect();
+        v.sort_by_key(|x| x.0);
+        v
     }
 
     /// Order `o`'s work per lead row, from the lead rows `starts` (each its values by the lead's columns).
@@ -11150,6 +11186,8 @@ impl<'a, 'v> Walker<'a, 'v> {
             sample.push((w0, bind));
         }
         let mut work = 0.0f64;
+        self.memo.borrow_mut().clear();
+        self.memo_rows.set(0);
         // A text constant no symbol has: no row holds it, an exact zero (not a sample run out).
         let mut none_hold = false;
         self.emptied.set(false);
@@ -11201,7 +11239,8 @@ impl<'a, 'v> Walker<'a, 'v> {
                 if sample.len() > width {
                     let sizes: Vector<f64> = sample.iter().map(|(w, bind)| {
                         let key: Vector<i64> = kfrom.iter().map(|k| match *k { Ok(v) => v, Err(i) => bind[i] }).collect();
-                        w * rel.probe_size(&kcols, &key)
+                        let size = *self.sizes.borrow_mut().entry((s.at, key)).or_insert_with_key(|(_, key)| rel.probe_size(&kcols, key));
+                        w * size
                     }).collect();
                     self.probes.set(self.probes.get() + sample.len() as u64);
                     sample = self.priority_sized(sample, &sizes, width);
@@ -11233,37 +11272,42 @@ impl<'a, 'v> Walker<'a, 'v> {
             let mut next: Vec<(f64, Vector<i64>)> = Vec::new();
             let t_step = super::native::component::thread_cpu();
             let n_step = sample.len() as u64;
-            let mut r_step = 0u64;
+            let (mut r_step, mut h_step) = (0u64, 0u64);
             for (wb, bind) in &sample {
                 let key: Vector<i64> = kfrom.iter().map(|k| match *k { Ok(v) => v, Err(i) => bind[i] }).collect();
-                let (mut found, mut read) = (false, 0u64);
-                let mut mine: Vec<Vector<i64>> = Vec::new();
                 self.probes.set(self.probes.get() + 1);
-                // Decision 0236: a probe with more candidates than the reservoir reads that many of them, drawn by
-                // position, and its matches are estimated from their share (an order probing `kind` by its
-                // constant alone read every call).
-                let est = rel.probe_sample(&kcols, &key, reservoir, &mut || self.draw(), &mut |row| {
-                    read += 1;
-                    let ok = repeat.iter().all(|&(c, i)| free.iter().find(|f| f.1 == i).is_some_and(|f| row(f.0) == row(c)));
-                    if !ok { return }
-                    found = true;
-                    if expands {
-                        let mut e = bind.clone();
-                        for &(c, i) in &free { e[i] = row(c); }
-                        mine.push(e);
+                let mk = (s.at, reservoir, key);
+                let mut memo = self.memo.borrow_mut();
+                if !memo.contains_key(&mk) {
+                    let mut p = Probed::default();
+                    // Decision 0236: a probe with more candidates than the reservoir reads that many of them, drawn by
+                    // position, and its matches are estimated from their share (an order probing `kind` by its
+                    // constant alone read every call).
+                    let est = rel.probe_sample(&kcols, &mk.2, reservoir, &mut || self.draw(), &mut |row| {
+                        p.read += 1;
+                        let ok = repeat.iter().all(|&(c, i)| free.iter().find(|f| f.1 == i).is_some_and(|f| row(f.0) == row(c)));
+                        if !ok { return }
+                        p.found = true;
+                        if expands {
+                            p.rows.push(free.iter().map(|&(c, _)| row(c)).collect());
+                        }
+                    });
+                    p.est = est;
+                    r_step += p.read;
+                    let kept = self.memo_rows.get() + p.rows.len();
+                    if kept > WALK_MEMO_ROWS {
+                        // Past the memo's bound: used once, not kept.
+                        self.push_probed(&p, wb, bind, expands, weighed, a.neg(), &free, &mut next);
+                        continue;
                     }
-                });
-                r_step += read;
-                if expands {
-                    let w = if read > 0 { wb * est / read as f64 } else { 0.0 };
-                    next.extend(mine.into_iter().map(|e| (w, e)));
-                } else if weighed {
-                    if est > 0.0 { next.push((wb * est, bind.clone())); }
-                } else if a.neg() != found {
-                    next.push((*wb, bind.clone()));
+                    self.memo_rows.set(kept);
+                    memo.insert(mk.clone(), p);
+                } else {
+                    h_step += 1;
                 }
+                self.push_probed(&memo[&mk], wb, bind, expands, weighed, a.neg(), &free, &mut next);
             }
-            { let mut sp = self.spent.borrow_mut(); let e = sp.entry(s.at).or_default(); e.0 += n_step; e.1 += r_step; e.2 += super::native::component::thread_cpu() - t_step; }
+            { let mut sp = self.spent.borrow_mut(); let e = sp.entry(s.at).or_default(); e.0 += n_step; e.1 += r_step; e.2 += super::native::component::thread_cpu() - t_step; e.3 += h_step; }
             if expands {
                 for &(_, i) in &free { bound[i] = true; }
                 // Carried at most `16 * width`: the next expansion thins them by its own size.
@@ -11280,6 +11324,25 @@ impl<'a, 'v> Walker<'a, 'v> {
 }
 
 impl Walker<'_, '_> {
+    /// The bindings a probe's outcome `p` carries on from binding `bind` of weight `wb`: an expansion's matches at
+    /// its share of the estimate, a check bound on every column at its estimate (`weighed`), another check by
+    /// whether one matched.
+    #[allow(clippy::too_many_arguments)]
+    fn push_probed(&self, p: &Probed, wb: &f64, bind: &Vector<i64>, expands: bool, weighed: bool, neg: bool, free: &[(usize, usize)], next: &mut Vec<(f64, Vector<i64>)>) {
+        if expands {
+            let w = if p.read > 0 { wb * p.est / p.read as f64 } else { 0.0 };
+            next.extend(p.rows.iter().map(|vals| {
+                let mut e = bind.clone();
+                for (&(_, i), &v) in free.iter().zip(vals.iter()) { e[i] = v; }
+                (w, e)
+            }));
+        } else if weighed {
+            if p.est > 0.0 { next.push((wb * p.est, bind.clone())); }
+        } else if neg != p.found {
+            next.push((*wb, bind.clone()));
+        }
+    }
+
     /// Decision 0247: priority sampling (Duffield, Lund and Thorup): `k` of `items`, each a weight and a binding,
     /// whose weights estimate any subset's sum without bias. Each item's priority is its weight over a uniform
     /// draw; the `k` highest are kept. An item heavier than the next priority is always among them, and keeps its

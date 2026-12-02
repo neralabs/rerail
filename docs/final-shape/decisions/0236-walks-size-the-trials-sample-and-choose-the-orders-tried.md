@@ -125,3 +125,21 @@ Now:
 - **A negation over a variable the walk does not bind** (a function's value: `fq = @dot(m, n)` before
   `!declared_fq(fq)`) has no key to read by, and is drawn at its limit as before. Read whole, `reexport`'s 2,048
   probes read 163 M rows on the data layer's idc_tree_new, 19 G instructions.
+
+## Amendment (2026-12-02): a walk's repeated probes, found and answered once
+
+A walk probes a literal once a binding, and bindings often share its key: `reexport`'s `!declared_fq(fq)` had an
+empty key (`fq` a function's value) and 2,048 probes; read whole, they read the same 80 K rows each time.
+
+- **Answered once:** a walk keeps each probe's outcome by its literal, its limit and its key (`Walker::memo`): its
+  estimate, the rows it read, whether one matched, and an expansion's matches by its free columns. A probe by a key
+  already probed reads nothing. A sampled outcome reused is still an unbiased estimate for each binding reading it.
+  The memo lasts one walk: a walker's walks are averaged, and kept across them, 2,000 walks of the triangle were one
+  draw's 0.84 of its work. It holds at most 65,536 rows. `probe_size` (exact) is kept for the walker's life.
+- **Found:** each literal's line in the joins log (`walks HEAD: …`, now in `Model::walk` too) counts its probes, those
+  by a key probed before, and the rows read. A literal whose probes are mostly repeats has a key that does not vary
+  with the binding: the walk's question about it does not depend on the binding.
+
+Test: `plan::joins::tests::a_walks_probe_by_a_key_probed_before_is_answered_by_its_memo` (100 bindings, one key: one
+probe reads, 99 answered; red before, `[(1, 100, 0)]`). idc_tree_new: `declared_fq: 2048 probes (2047 by a key probed
+before) reading 64 rows`; 514.5 G (519.5 G before), rows unchanged (e991216e).

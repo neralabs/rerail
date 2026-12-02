@@ -678,6 +678,31 @@ fn an_orders_work_by_a_walk_is_its_run_through_a_triangle() {
     assert!((est / w1 - 1.0).abs() < 0.05, "{est} against {w1}");
 }
 
+/// A walk's literal probed again by a key it was probed by reads nothing: `!d(7, _)` has one key for every binding
+/// (`reexport`'s `!declared_fq(fq)`, its key empty, read the same 80 K rows on each of 2,048 probes). 100 bindings
+/// probe it: one reads its 500 rows, 99 are answered by the walker's memo, and the work is the same: each binding
+/// reaches it, none passes it.
+#[test]
+fn a_walks_probe_by_a_key_probed_before_is_answered_by_its_memo() {
+    use crate::code_rule_dsl::logic::native::component::InRel;
+    use crate::code_rule_dsl::logic::plan::{Step, Walker};
+    use std::collections::HashMap;
+    let p = parse(".decl s(a: number)\n.decl d(x: number, y: number)\n.decl h(a: number)\nh(a) :- s(a), !d(7, _).\n.output h\n").unwrap();
+    let rb = body::nth(&p, 0);
+    let s_rows: Vec<i64> = (0..100).collect();
+    let d_rows: Vec<i64> = (0..500).flat_map(|y| [7, y]).chain((0..500).flat_map(|y| [8, y])).collect();
+    let rels: HashMap<&str, std::sync::Arc<InRel>> = [
+        ("s", InRel::from_flat(s_rows.iter().copied().collect(), 100, vec![b'i'])),
+        ("d", InRel::from_flat(d_rows.iter().copied().collect(), 1000, vec![b'i'; 2])),
+    ].into_iter().collect();
+    let order: Vec<Step> = [0, 1].into_iter().map(|at| Step { at, mode: None }).collect();
+    let walker = Walker::new(&rb, 0, 1 << 10, &|n| rels.get(n).cloned(), &|_| None);
+    let starts: Vec<Vector<i64>> = s_rows.iter().map(|&a| rerail_blocks::vector![a]).collect();
+    let work = walker.work(&order, &starts);
+    assert!((work - 1.0).abs() < 1e-9, "every binding reaches the negation, none passes it: {work}");
+    assert_eq!(walker.repeats(), vec![(1, 100, 99)], "one probe read d; the memo answered 99");
+}
+
 /// Decision 0236: a probe with more candidates than its limit reads that many, drawn by position, and estimates its
 /// matches from their share; with fewer, it reads them all and is exact.
 #[test]
