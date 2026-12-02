@@ -628,9 +628,7 @@ enum Form<'a> {
     /// once) reads every column of the view, and each row that holds its keys is a row of `rows` (the view's columns,
     /// its node's at its own), its place there (the probe's `Data::Batch`); a node left to a probe gives its key's rows
     /// so too.
-    /// A lookup that binds, read as found (`View::find_read`, the walk's `Probed::Read`): of a view never grown an index
-    /// (`read_as_found`: an axis, a source made on lookup), each key's rows checked against the values read; or of a
-    /// view chosen by constants (`field(p, #f, c)`) probed by one column, as the walk's probe reads it
+    /// A view chosen by constants (`field(p, #f, c)`) reads each constant's column with the others (`eqs`: its place
     /// among `reads` and its value), each row checked against it, as the walk's node read checks it (`lookups`).
     Own { v: &'a View, cols: &'a [usize], lead: usize, own: usize, col: usize, reads: Vec<usize>, checks: Vec<(usize, usize)>, eqs: Vec<(usize, i64)>, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, out: RefCell<Vec<i64>>, rows: Option<Rc<RefCell<Vec<i64>>>> },
     /// An input's rows of its keyed column's value (`InRel::keyed_rows`), the key's `lead`th.
@@ -681,9 +679,10 @@ enum Form<'a> {
     /// column's value the key's `at[c]`th, its delta's alone where `delta`; and rows the set does not hold yet
     /// (`pending`). With no order to search, flow0's seed probe of `b0t0` read every row a key, 1.67 billion rows.
     Whole { rel: &'a Rel, at: Vec<usize>, delta: bool, pending: Option<(u32, u32)> },
-    /// A view chosen by constants (`field(p, #f, c)`) probed by one column, as the walk's probe reads it
-    /// (`View::find_read`): each key's matches read by the source with the columns the probe reads (`need`, bit `c`:
-    /// column `c`), its constants given to the source (which may keep its matches to them) and checked as found; no
+    /// A lookup that binds, read as found (`View::find_read`, the walk's `Probed::Read`): of a view never grown an index
+    /// (`read_as_found`: an axis, a source made on lookup), or of a view chosen by constants (`field(p, #f, c)`) probed
+    /// by one column, as the walk's probe reads it: each key's matches read by the source with the columns the probe
+    /// reads and its key's (`need`, bit `c`: column `c`), each row checked against its key, its constants given to the source (which may keep its matches to them) and checked as found; no
     /// list of the matches made first, each then read a value a call (`Form::Source`'s, `rf_in`'s `near_child WHERE
     /// f = …`: twice the walk's CPU). Its rows are a batch of its own (`rows`, the probe's `Data::Batch`), a key's
     /// repeat in a chunk its span again; a key the source has no such read of is read by `find_keyed_into`.
