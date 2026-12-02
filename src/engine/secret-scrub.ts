@@ -78,8 +78,13 @@ const afterPrefix = (kind: string): Replacer => (match, prefix = "", secret = ""
 const MAX_PEM_CHARS = 20_000;
 const PEM_BEGIN = /-----BEGIN[A-Z0-9 ]{0,40} PRIVATE KEY-----/g;
 const PEM_END = /-----END[A-Z0-9 ]{0,40} PRIVATE KEY-----/y;
-/** What a PEM block cut off before its END line runs on with: base64, its headers, and escaped line breaks. */
-const PEM_BODY = /[A-Za-z0-9+/=\s\\:,.-]{0,20000}/y;
+/**
+ * What a PEM block cut off before its END line runs on with: base64, its headers, and escaped line breaks. A backslash
+ * goes with the character after it, unless that is a quote, or alone when it ends the text: in JSON text a block cut
+ * off right before a quote is followed by `\"`, whose backslash is the quote's, so the text stays JSON, while `\\"`
+ * is an escaped backslash of the block before its string's closing quote.
+ */
+const PEM_BODY = /(?:[A-Za-z0-9+/=\s:,.-]|\\(?:[^"]|$)){0,20000}/y;
 
 /**
  * Every PEM private key block, through its END line within {@link MAX_PEM_CHARS}, else (cut off) as far as its base64

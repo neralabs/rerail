@@ -240,6 +240,25 @@ describe("scrubSecrets", () => {
     expect(scrubbed).toMatch(/^\[redacted:private-key:[0-9a-f]{6}\]\(output truncated\)$/u);
   });
 
+  it("ends a cut-off private key before an escaped quote, so JSON text still parses, and takes a backslash of its own", () => {
+    // JSON text escapes each quote and backslash of a value: a block cut off right before a quote is followed by `\"`,
+    // whose backslash is the quote's; a block that ends in a backslash is followed by `\\"`, both backslashes its own.
+    const block = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0B\nZq8Lm2Vx9Rt4Kp7Wn1Xc5Ty3";
+    for (const [value, secret] of [
+      [{ command: `printf '%s\\n' "${block}" > key.pem`, description: "Write the key" }, block],
+      [{ content: `export const key = "${block.replaceAll("\n", "\\n")}";\n` }, block.replaceAll("\n", "\\n")],
+      [{ note: `${block}\\` }, `${block}\\`],
+    ] as const) {
+      const text = JSON.stringify(value);
+      const secretText = JSON.stringify(secret).slice(1, -1);
+      const scrubbed = scrubSecrets(text);
+      expect(scrubbed, text).toBe(text.replace(secretText, `[redacted:private-key:${hash(secretText)}]`));
+      expect(() => JSON.parse(scrubbed) as unknown, text).not.toThrow();
+    }
+    // A text cut off right after a backslash still ends in the block.
+    expect(scrubSecrets(`${block}\\`)).toBe(`[redacted:private-key:${hash(`${block}\\`)}]`);
+  });
+
   it("redacts a value assigned to a secret-like key without a hash, in every assignment form", () => {
     for (const [text, expected] of [
       ["DB_PASSWORD=Tr0ub4dor&3xyzQ", "DB_PASSWORD=[redacted:password]"],

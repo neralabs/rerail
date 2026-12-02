@@ -247,6 +247,29 @@ describe("rerail scrub", () => {
       live.$client.close();
     }
   });
+
+  it("keeps a tool call's text and a daemon.log line JSON when it redacts a private key cut off before a quote", async () => {
+    const { home, ledger, live } = await scrubFixture();
+    const keyLines = ["MIIEvQIBADANBgkqhkiG9w0B", "Zq8Lm2Vx9Rt4Kp7Wn1Xc5Ty3"];
+    try {
+      // An earlier build stored both unredacted: a tool call's sample is its input as JSON text.
+      const input = { command: `printf '%s\\n' "-----BEGIN PRIVATE KEY-----\n${keyLines.join("\n")}" > key.pem` };
+      writeFileSync(ledger, sampleLine(JSON.stringify(input)));
+      writeFileSync(join(home, "daemon.log"), `rerail: hook input ${JSON.stringify(input)}\n`);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const ledgerText = readFileSync(ledger, "utf8");
+      const logLine = readFileSync(join(home, "daemon.log"), "utf8");
+      const sample = JSON.parse(ledgerText) as { item: { text: string } };
+      for (const text of [sample.item.text, logLine.slice(logLine.indexOf("{"))]) {
+        expect(JSON.parse(text), text).toEqual({ command: expect.stringMatching(/^printf '%s\\n' "\[redacted:private-key:[0-9a-f]{6}\]" > key\.pem$/u) });
+      }
+      for (const line of keyLines) expect(ledgerText + logLine).not.toContain(line);
+    } finally {
+      live.$client.close();
+    }
+  });
 });
 
 /** A Rerail home recording one checkout, with an event that holds a token earlier builds stored. */
