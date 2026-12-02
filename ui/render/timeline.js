@@ -239,16 +239,27 @@ function updateTitle(title, rule, ruleId) {
   setAttr(title, "disabled", false);
 }
 
+/** A card's outcome badge (`violationOutcome`): its text, and what it means on hover. */
+const OUTCOME_BADGES = {
+  logged: ["Logged", "Rerail recorded it; the coding agent wasn’t told."],
+  steered: ["Steered", "Rerail told the coding agent."],
+  unsent: ["Not sent", "No steer of it reached the coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it."],
+};
+export const outcomeBadge = result => OUTCOME_BADGES[result];
+
+/** A card's outcome (`violationOutcome`): Steered, beside Declined, for one a note declined, as History's row reads Declined. */
+export const cardOutcome = c => (c.declined === null ? violationOutcome(c.finding) : "steered");
+
 function updateCorr(node, item) {
   const c = item.c, f = c.finding;
   setSpeaker(node, item.who);
   updateTitle(node.querySelector(".ctitle"), c.rule, f.ruleId);
   setText(node.querySelector(".mono"), f.ruleId);
-  const result = violationOutcome(f);
+  const result = cardOutcome(c);
   node.dataset.outcome = result;
-  const badge = node.querySelector(".badge.outcome");
-  setText(badge, result === "logged" ? "Logged" : "Steered");
-  setAttr(badge, "title", result === "logged" ? "Rerail recorded it; the coding agent wasn’t told." : "Rerail told the coding agent.");
+  const badge = node.querySelector(".badge.outcome"), [text, tip] = outcomeBadge(result);
+  setText(badge, text);
+  setAttr(badge, "title", tip);
   updateDeclined(node, c.declined);
   setText(node.querySelector(".said"), f.message);
   const where = whereText(f);
