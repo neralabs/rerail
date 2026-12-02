@@ -122,6 +122,7 @@ pub(super) fn record(j: &JoinRule, component: &str, head: &str, probe: &str) -> 
         "probe": probe,
         "rule": rule,
         "tail": super::tail(j),
+        "nslots": j.nslots,
         "why": w.why.iter().map(|&(r, k)| json!({"reason": r, "runs": k})).collect::<Vec<_>>(),
         "refused_step": super::class_site::refused_at(j),
         "plan": plan,

@@ -1410,7 +1410,7 @@ mod sw {
     pub const STAGES: usize = 4 + 5 * 8 + 2;
     pub const WORDS: usize = GRID + 4 * STAGES;
     /// A head's columns at most (`CP_SLOTS`).
-    pub const COLS: usize = 12;
+    pub const COLS: usize = crate::class::SLOTS;
     /// Its tiles at most (`SW_TILES_MOST`): its scan's sums are `tiles + 1` words, its bounds two a column a tile.
     pub const TILES_MOST: usize = 256;
     /// The radix sort's tile (`UKL_RADIX_TILE`): a histogram's rows.

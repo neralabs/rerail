@@ -15,7 +15,7 @@
 
 #define CP_NONE 0xffffffffu
 // A class's slots (`class::SLOTS`), and a queue item's longs: the slots, then the candidate's place.
-#define CP_SLOTS 12u
+#define CP_SLOTS 16u
 #define CP_ITEM (CP_SLOTS + 1u)
 // The keys' hash's seed (`rerail_blocks::SEED`).
 #define CP_SEED 0x243F6A8885A308D3ul

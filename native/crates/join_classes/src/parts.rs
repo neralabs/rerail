@@ -1596,7 +1596,7 @@ pub fn drive<const S: usize>(counts: &[core::cell::Cell<u64>; STEPS_MOST], clock
 }
 
 std::thread_local! {
-    /// A drive's chunk kept for the thread's next (`spare_chunk`), its size's: a chunk of `SLOTS` slots is 96 KB, past
+    /// A drive's chunk kept for the thread's next (`spare_chunk`), its size's: a chunk of `SLOTS` slots is 128 KB, past
     /// the allocator's thread cache, and a class run a binding at a time (`Drive::Each`) took and freed one a binding,
     /// half of annotation_reachable's class runs' time.
     static SPARE: Spare = const { Spare(core::cell::Cell::new(None)) };
@@ -1656,7 +1656,7 @@ macro_rules! run_chain {
 pub(crate) use run_chain;
 
 /// The most steps a class has (`Join::run_counted`'s counts).
-pub const STEPS_MOST: usize = 16;
+pub const STEPS_MOST: usize = 20;
 
 join!(A, B);
 join!(A, B, C);
