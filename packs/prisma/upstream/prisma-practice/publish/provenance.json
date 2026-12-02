@@ -1,0 +1,880 @@
+{
+  "format": "rerail.pack-provenance/v1",
+  "pack": "prisma",
+  "tool": "prisma-practice",
+  "sources": {
+    "rerail": {
+      "license": "Apache-2.0"
+    }
+  },
+  "files": {
+    "authored/prisma-practice-bulk-write-without-where/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/prisma/schema.prisma": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/prisma/seed.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/scripts/reset-db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/app/admin/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/app/api/cart/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/app/api/notifications/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/app/settings/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/db/drizzle.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/drizzle/sessions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/lib/mongo.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/server/admin.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/server/sessions.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/src/server/sessions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/strict/prisma/schema.prisma": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/strict/src/server/sessions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-bulk-write-without-where/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/.github/workflows/ci.yml": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/.github/workflows/deploy.yml": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/Dockerfile.dev": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/Procfile": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/apps/api/Dockerfile": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/apps/api/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/apps/api/railway.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/apps/web/Dockerfile": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/apps/web/e2e/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/apps/web/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/apps/web/vercel.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/docker-compose.prod.yml": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/docker-compose.yml": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/docker/dev/Dockerfile": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/fly.toml": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/packages/db/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/scripts/dev-setup.sh": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/scripts/docker-entrypoint.sh": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-dev-migration-in-deploy/scripts/seed-local.sh": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-find-first-without-order-by/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-find-first-without-order-by/prisma/schema.prisma": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-find-first-without-order-by/prisma/seed.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-find-first-without-order-by/src/app/api/invites/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-find-first-without-order-by/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-find-first-without-order-by/src/server/billing.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-find-first-without-order-by/src/server/billing.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-find-first-without-order-by/src/server/projects.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/app/admin/orders/archive.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/app/admin/orders/close-button.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/app/admin/orders/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/app/orders/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/app/orders/deferred.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/lib/__tests__/orders.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/lib/analytics-db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/lib/audit.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/server/api/routers/post.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/server/billing/invoices.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/server/billing/ledger.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/server/billing/refunds.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/server/db/index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/server/jobs/migrate-plugins.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/server/jobs/stock.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/src/server/jobs/sync.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-global-client-in-transaction/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/apps/web/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/packages/db/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/packages/db/src/client.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/prisma/seed.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/prisma/set-default-plan.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/scripts/rename-labels.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/app/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/app/api/users/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/jobs/nightly-cleanup.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/lib/analytics-db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/lib/edge-db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/lib/latest/feed.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/lib/reports-db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/lib/tenant-clients.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/pages/api/legacy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/server/audit-service.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/src/server/legacy-handler.js": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/worker/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-one-client/worker/src/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/prisma/assign-default-plan.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/prisma/backfill.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/prisma/seed.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/scripts/rebuild-search.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/app/orders/__tests__/actions.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/app/orders/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/db/code-migrations/3-split-names.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/db/drizzle.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/db/sequelize.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/lib/billing/stripe-sync.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/queries/prisma/website.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/api/routers/team.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/attributes.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/catalog/sync.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/jobs/cron.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/jobs/import-prices.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/jobs/nightly.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/jobs/recount.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/reports/drizzle-sync.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/reports/legacy-sync.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-query-in-loop/src/server/search/documents.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/src/app/api/search/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/src/server/__tests__/reports.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/src/server/drizzle-raw.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/src/server/placeholders.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/src/server/reports.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/src/server/sorting.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/src/server/tenancy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-raw-unsafe-interpolation/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/prisma/schema.prisma": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/app/api/orders/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/db/drizzle.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/drizzle/stock.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/server/board.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/server/inventory.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/server/jobs.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/server/locks.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/server/stock.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/server/wallet.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/src/server/wallet.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-read-modify-write/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/packages/forms/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/packages/forms/src/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/prisma/schema.prisma": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/app/api/events/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/app/api/profile/__tests__/route.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/app/api/profile/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/app/posts/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/app/settings/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/db/drizzle.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/drizzle/profile.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/lib/auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/lib/posts.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/lib/schemas.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/pages/api/users/[id].ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/server/hono.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/server/services.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/src/server/trpc.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-request-body-as-data/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/app/routes/settings.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/apps/admin/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/apps/admin/src/app/api/sessions/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/examples/demo/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/examples/demo/prisma/schema.prisma": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/packages/db/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/packages/db/prisma/schema.prisma": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/packages/features/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/packages/features/src/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/packages/features/src/sessions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/pages/api/legacy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/pages/profile/[id].tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/prisma/schema.prisma": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/actions/user.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/api/keys/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/api/me/route.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/api/me/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/api/payouts/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/api/posts/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/api/users/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/api/wallets/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/team/avatar.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/team/legacy/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/team/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/app/team/server-list.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/components/legacy-table.jsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/components/member-list.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/db/drizzle.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/drizzle/users.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/lib/auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/src/server/routers/user.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-sensitive-fields-to-client/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/packages/emails/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/packages/emails/src/digest.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/packages/emails/src/index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/packages/emails/src/transport.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/__tests__/orders.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/app/admin/actions.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/app/orders/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/emails/welcome.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/lib/audit.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/lib/email.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/lib/notify/index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/lib/notify/slack.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/lib/notify/sms.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/lib/queue.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/lib/stripe.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/server/ai/summaries.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/src/server/billing.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-side-effect-in-transaction/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-unawaited-transaction-query/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-unawaited-transaction-query/src/app/admin/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-unawaited-transaction-query/src/app/cart/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-unawaited-transaction-query/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-unawaited-transaction-query/src/server/__tests__/orders.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-unawaited-transaction-query/src/server/ledger.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-unawaited-transaction-query/src/server/mail.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-unawaited-transaction-query/src/server/orders.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/prisma-practice-unawaited-transaction-query/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    }
+  }
+}

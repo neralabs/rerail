@@ -3,7 +3,8 @@
 10 rules, written by hand as `.rerail`, 9 over SQL trees through one library,
 `rules/lib/postgres-migrations.rerail`, and one (`dropped-column-still-used`) a TypeScript policy that reads the
 migrations and `*.prisma` files as text. None is a port, so there is no upstream to score against: each rule is checked
-by its cases (`cases/<id>/`, run by the rule file's own test) and by runs on the apps of
+by its cases (`upstream/postgres-migrations-practice/authored/<name>/`, pack test data in S3, run by the rule file's own
+test) and by runs on the apps of
 [README.md](README.md#the-corpus) with the largest Prisma and Drizzle migration histories, whose matches were read.
 After the [frozen test set](#frozen-test-set-2026-11-26) the pack shipped three of them (`set-not-null-scans-table`
 and `constraint-on-existing-table-not-valid` on, `lock-timeout` off) and the other seven, with no match there, became

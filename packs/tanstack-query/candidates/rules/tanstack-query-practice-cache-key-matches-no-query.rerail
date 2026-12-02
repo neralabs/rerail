@@ -120,27 +120,27 @@ ckm_tq_pkg(d) :- doc(d, f, _), package_for(f, dir), ckm_tq_dep(dir).
 ckm_tq_dep(dir) :- package_field(dir, k, _),
     match("(dependencies|devDependencies|peerDependencies)/(@tanstack~1[a-z0-9-]*query[a-z0-9-]*|react-query|@trpc~1(react-query|tanstack-react-query|next))", k).
 
-// The cases, `cases/tanstack-query-practice-cache-key-matches-no-query/`, read as one repository: each line ending in
-// `// caught` is reported, and no other line.
+// The cases, `upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/`, read as
+// one repository: each line ending in `// caught` is reported, and no other line.
 .test cases exactly
-    .fixture "package.json" from "../cases/tanstack-query-practice-cache-key-matches-no-query/package.json"
-    .fixture "tsconfig.json" from "../cases/tanstack-query-practice-cache-key-matches-no-query/tsconfig.json"
-    .fixture "src/__tests__/todos.test.tsx" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/__tests__/todos.test.tsx"
-    .fixture "src/components/notifications/MarkAllRead.tsx" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/components/notifications/MarkAllRead.tsx"
-    .fixture "src/components/notifications/NotificationBell.tsx" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/components/notifications/NotificationBell.tsx"
-    .fixture "src/components/todos/ClearCompleted.tsx" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/components/todos/ClearCompleted.tsx"
-    .fixture "src/features/invoices/use-pay-invoice.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/features/invoices/use-pay-invoice.ts"
-    .fixture "src/features/projects/queries.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/features/projects/queries.ts"
-    .fixture "src/features/projects/use-rename-project.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/features/projects/use-rename-project.ts"
-    .fixture "src/features/settings/use-save-settings.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/features/settings/use-save-settings.ts"
-    .fixture "src/features/todos/queries.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/features/todos/queries.ts"
-    .fixture "src/features/todos/use-todo-mutations.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/features/todos/use-todo-mutations.ts"
-    .fixture "src/features/tags/use-delete-tag.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/features/tags/use-delete-tag.ts"
-    .fixture "src/features/users/use-invite-user.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/features/users/use-invite-user.ts"
-    .fixture "src/generated/api.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/generated/api.ts"
-    .fixture "src/lib/use-api.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/src/lib/use-api.ts"
-    .fixture "tools/cache-admin/package.json" from "../cases/tanstack-query-practice-cache-key-matches-no-query/tools/cache-admin/package.json"
-    .fixture "tools/cache-admin/src/flush.ts" from "../cases/tanstack-query-practice-cache-key-matches-no-query/tools/cache-admin/src/flush.ts"
+    .fixture "package.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/package.json"
+    .fixture "tsconfig.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/tsconfig.json"
+    .fixture "src/__tests__/todos.test.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/__tests__/todos.test.tsx"
+    .fixture "src/components/notifications/MarkAllRead.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/components/notifications/MarkAllRead.tsx"
+    .fixture "src/components/notifications/NotificationBell.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/components/notifications/NotificationBell.tsx"
+    .fixture "src/components/todos/ClearCompleted.tsx" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/components/todos/ClearCompleted.tsx"
+    .fixture "src/features/invoices/use-pay-invoice.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/features/invoices/use-pay-invoice.ts"
+    .fixture "src/features/projects/queries.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/features/projects/queries.ts"
+    .fixture "src/features/projects/use-rename-project.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/features/projects/use-rename-project.ts"
+    .fixture "src/features/settings/use-save-settings.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/features/settings/use-save-settings.ts"
+    .fixture "src/features/todos/queries.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/features/todos/queries.ts"
+    .fixture "src/features/todos/use-todo-mutations.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/features/todos/use-todo-mutations.ts"
+    .fixture "src/features/tags/use-delete-tag.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/features/tags/use-delete-tag.ts"
+    .fixture "src/features/users/use-invite-user.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/features/users/use-invite-user.ts"
+    .fixture "src/generated/api.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/generated/api.ts"
+    .fixture "src/lib/use-api.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/src/lib/use-api.ts"
+    .fixture "tools/cache-admin/package.json" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/tools/cache-admin/package.json"
+    .fixture "tools/cache-admin/src/flush.ts" from "../../upstream/tanstack-query-practice/authored/tanstack-query-practice-cache-key-matches-no-query/tools/cache-admin/src/flush.ts"
     .expect _ at "src/components/notifications/MarkAllRead.tsx":9
     .expect _ at "src/features/invoices/use-pay-invoice.ts":13
     .expect _ at "src/features/projects/use-rename-project.ts":12

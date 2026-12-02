@@ -96,29 +96,30 @@ snn_validated(x, k) :- kind(s, "alter_table"), child(s, o, _), pgm_ref(o, x),
 snn_proved(x, a) :- snn_set(a, _, _, x, _, cn), ident_pg(cn, col), snn_check(x, k, col, v),
     (v = 1 ; snn_validated(x, k)).
 
-// The cases, `cases/postgres-migrations-practice-set-not-null-scans-table/`, read as one repository: each line ending
-// in `-- caught` is reported, and no other line. `cases/_git/` is a one-commit repository written as `.git`, so
-// git_rev reads instead of withholding the rule; `.given pgm_applied` with no rows makes every case migration pending
-// (a run with no base would read only each folder's newest).
+// The cases, `upstream/postgres-migrations-practice/authored/set-not-null-scans-table/`,
+// read as one repository: each line ending in `-- caught` is reported, and no other line.
+// `upstream/postgres-migrations-practice/authored/_git/` is a one-commit repository written as `.git`, so git_rev reads
+// instead of withholding the rule; `.given pgm_applied` with no rows makes every case migration pending (a run with no
+// base would read only each folder's newest).
 .fixtures repo
-    .fixture ".git/HEAD" from "../cases/_git/HEAD"
-    .fixture ".git/config" from "../cases/_git/config"
-    .fixture ".git/refs/heads/main" from "../cases/_git/refs/heads/main"
-    .fixture ".git/objects/32/b988bd0a8e4bd9c69256baecd681a7eb9f1e53" from "../cases/_git/objects/32/b988bd0a8e4bd9c69256baecd681a7eb9f1e53"
-    .fixture ".git/objects/4b/825dc642cb6eb9a060e54bf8d69288fbee4904" from "../cases/_git/objects/4b/825dc642cb6eb9a060e54bf8d69288fbee4904"
+    .fixture ".git/HEAD" from "../upstream/postgres-migrations-practice/authored/_git/HEAD"
+    .fixture ".git/config" from "../upstream/postgres-migrations-practice/authored/_git/config"
+    .fixture ".git/refs/heads/main" from "../upstream/postgres-migrations-practice/authored/_git/refs/heads/main"
+    .fixture ".git/objects/32/b988bd0a8e4bd9c69256baecd681a7eb9f1e53" from "../upstream/postgres-migrations-practice/authored/_git/objects/32/b988bd0a8e4bd9c69256baecd681a7eb9f1e53"
+    .fixture ".git/objects/4b/825dc642cb6eb9a060e54bf8d69288fbee4904" from "../upstream/postgres-migrations-practice/authored/_git/objects/4b/825dc642cb6eb9a060e54bf8d69288fbee4904"
 .end
 
 .test cases exactly uses repo
     .given pgm_applied
-    .fixture "drizzle/0000_init.sql" from "../cases/postgres-migrations-practice-set-not-null-scans-table/drizzle/0000_init.sql"
-    .fixture "drizzle/0004_order_customer_required.sql" from "../cases/postgres-migrations-practice-set-not-null-scans-table/drizzle/0004_order_customer_required.sql"
-    .fixture "packages/db/tests/migrations/0001_seed/migration.sql" from "../cases/postgres-migrations-practice-set-not-null-scans-table/packages/db/tests/migrations/0001_seed/migration.sql"
-    .fixture "prisma/migrations/20240101000000_init/migration.sql" from "../cases/postgres-migrations-practice-set-not-null-scans-table/prisma/migrations/20240101000000_init/migration.sql"
-    .fixture "prisma/migrations/20261101000000_account_provider_check/migration.sql" from "../cases/postgres-migrations-practice-set-not-null-scans-table/prisma/migrations/20261101000000_account_provider_check/migration.sql"
-    .fixture "prisma/migrations/20261110000000_validate_account_provider/migration.sql" from "../cases/postgres-migrations-practice-set-not-null-scans-table/prisma/migrations/20261110000000_validate_account_provider/migration.sql"
-    .fixture "prisma/migrations/20261120093000_require_fields/migration.sql" from "../cases/postgres-migrations-practice-set-not-null-scans-table/prisma/migrations/20261120093000_require_fields/migration.sql"
-    .fixture "prisma/migrations/20261121000000_audit_trigger/migration.sql" from "../cases/postgres-migrations-practice-set-not-null-scans-table/prisma/migrations/20261121000000_audit_trigger/migration.sql"
-    .fixture "prisma/migrations/20261122000000_post_views/migration.sql" from "../cases/postgres-migrations-practice-set-not-null-scans-table/prisma/migrations/20261122000000_post_views/migration.sql"
+    .fixture "drizzle/0000_init.sql" from "../upstream/postgres-migrations-practice/authored/set-not-null-scans-table/drizzle/0000_init.sql"
+    .fixture "drizzle/0004_order_customer_required.sql" from "../upstream/postgres-migrations-practice/authored/set-not-null-scans-table/drizzle/0004_order_customer_required.sql"
+    .fixture "packages/db/tests/migrations/0001_seed/migration.sql" from "../upstream/postgres-migrations-practice/authored/set-not-null-scans-table/packages/db/tests/migrations/0001_seed/migration.sql"
+    .fixture "prisma/migrations/20240101000000_init/migration.sql" from "../upstream/postgres-migrations-practice/authored/set-not-null-scans-table/prisma/migrations/20240101000000_init/migration.sql"
+    .fixture "prisma/migrations/20261101000000_account_provider_check/migration.sql" from "../upstream/postgres-migrations-practice/authored/set-not-null-scans-table/prisma/migrations/20261101000000_account_provider_check/migration.sql"
+    .fixture "prisma/migrations/20261110000000_validate_account_provider/migration.sql" from "../upstream/postgres-migrations-practice/authored/set-not-null-scans-table/prisma/migrations/20261110000000_validate_account_provider/migration.sql"
+    .fixture "prisma/migrations/20261120093000_require_fields/migration.sql" from "../upstream/postgres-migrations-practice/authored/set-not-null-scans-table/prisma/migrations/20261120093000_require_fields/migration.sql"
+    .fixture "prisma/migrations/20261121000000_audit_trigger/migration.sql" from "../upstream/postgres-migrations-practice/authored/set-not-null-scans-table/prisma/migrations/20261121000000_audit_trigger/migration.sql"
+    .fixture "prisma/migrations/20261122000000_post_views/migration.sql" from "../upstream/postgres-migrations-practice/authored/set-not-null-scans-table/prisma/migrations/20261122000000_post_views/migration.sql"
     .expect _ at "drizzle/0004_order_customer_required.sql":1
     .expect _ at "prisma/migrations/20261120093000_require_fields/migration.sql":10
     .expect _ at "prisma/migrations/20261120093000_require_fields/migration.sql":13
@@ -126,22 +127,23 @@ snn_proved(x, a) :- snn_set(a, _, _, x, _, cn), ident_pg(cn, col), snn_check(x, 
     .expect _ at "prisma/migrations/20261122000000_post_views/migration.sql":6
 .end
 
-// Another database's migrations (`cases/_other-databases/`), with statements every rule of the pack reports on a
-// PostgreSQL table: Prisma folders whose schema declares `provider = "sqlite"` and `"mysql"` (no migration_lock.toml,
-// no database named in the path, no backquoted names) and a Drizzle folder whose drizzle.config.ts declares
-// `dialect: "sqlite"`. The ORM's declaration makes them another database's: nothing is reported.
+// Another database's migrations (`upstream/postgres-migrations-practice/authored/_other-databases/`), with statements
+// every rule of the pack reports on a PostgreSQL table: Prisma folders whose schema declares `provider = "sqlite"` and
+// `"mysql"` (no migration_lock.toml, no database named in the path, no backquoted names) and a Drizzle folder whose
+// drizzle.config.ts declares `dialect: "sqlite"`. The ORM's declaration makes them another database's: nothing is
+// reported.
 .test other_databases exactly uses repo
     .given pgm_applied
-    .fixture "apps/mobile/package.json" from "../cases/_other-databases/mobile/package.json"
-    .fixture "apps/mobile/prisma/schema.prisma" from "../cases/_other-databases/mobile/prisma/schema.prisma"
-    .fixture "apps/mobile/prisma/migrations/20240101000000_init/migration.sql" from "../cases/_other-databases/mobile/prisma/migrations/20240101000000_init/migration.sql"
-    .fixture "apps/mobile/prisma/migrations/20261120093000_change/migration.sql" from "../cases/_other-databases/mobile/prisma/migrations/20261120093000_change/migration.sql"
-    .fixture "apps/legacy/package.json" from "../cases/_other-databases/legacy/package.json"
-    .fixture "apps/legacy/prisma/schema.prisma" from "../cases/_other-databases/legacy/prisma/schema.prisma"
-    .fixture "apps/legacy/prisma/migrations/20240101000000_init/migration.sql" from "../cases/_other-databases/legacy/prisma/migrations/20240101000000_init/migration.sql"
-    .fixture "apps/legacy/prisma/migrations/20261120093000_change/migration.sql" from "../cases/_other-databases/legacy/prisma/migrations/20261120093000_change/migration.sql"
-    .fixture "apps/edge/drizzle.config.ts" from "../cases/_other-databases/edge/drizzle.config.ts"
-    .fixture "apps/edge/drizzle/meta/_journal.json" from "../cases/_other-databases/edge/drizzle/meta/_journal.json"
-    .fixture "apps/edge/drizzle/0000_init.sql" from "../cases/_other-databases/edge/drizzle/0000_init.sql"
-    .fixture "apps/edge/drizzle/0001_change.sql" from "../cases/_other-databases/edge/drizzle/0001_change.sql"
+    .fixture "apps/mobile/package.json" from "../upstream/postgres-migrations-practice/authored/_other-databases/mobile/package.json"
+    .fixture "apps/mobile/prisma/schema.prisma" from "../upstream/postgres-migrations-practice/authored/_other-databases/mobile/prisma/schema.prisma"
+    .fixture "apps/mobile/prisma/migrations/20240101000000_init/migration.sql" from "../upstream/postgres-migrations-practice/authored/_other-databases/mobile/prisma/migrations/20240101000000_init/migration.sql"
+    .fixture "apps/mobile/prisma/migrations/20261120093000_change/migration.sql" from "../upstream/postgres-migrations-practice/authored/_other-databases/mobile/prisma/migrations/20261120093000_change/migration.sql"
+    .fixture "apps/legacy/package.json" from "../upstream/postgres-migrations-practice/authored/_other-databases/legacy/package.json"
+    .fixture "apps/legacy/prisma/schema.prisma" from "../upstream/postgres-migrations-practice/authored/_other-databases/legacy/prisma/schema.prisma"
+    .fixture "apps/legacy/prisma/migrations/20240101000000_init/migration.sql" from "../upstream/postgres-migrations-practice/authored/_other-databases/legacy/prisma/migrations/20240101000000_init/migration.sql"
+    .fixture "apps/legacy/prisma/migrations/20261120093000_change/migration.sql" from "../upstream/postgres-migrations-practice/authored/_other-databases/legacy/prisma/migrations/20261120093000_change/migration.sql"
+    .fixture "apps/edge/drizzle.config.ts" from "../upstream/postgres-migrations-practice/authored/_other-databases/edge/drizzle.config.ts"
+    .fixture "apps/edge/drizzle/meta/_journal.json" from "../upstream/postgres-migrations-practice/authored/_other-databases/edge/drizzle/meta/_journal.json"
+    .fixture "apps/edge/drizzle/0000_init.sql" from "../upstream/postgres-migrations-practice/authored/_other-databases/edge/drizzle/0000_init.sql"
+    .fixture "apps/edge/drizzle/0001_change.sql" from "../upstream/postgres-migrations-practice/authored/_other-databases/edge/drizzle/0001_change.sql"
 .end

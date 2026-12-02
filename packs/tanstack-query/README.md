@@ -26,7 +26,8 @@ hides `// cross-lane` and do not expect it. [ENGINE-GAPS.md](ENGINE-GAPS.md) has
 **Where the rules fire.** Each requires a TanStack Query import or, for tRPC option shapes, a relevant package
 dependency. The Server Action rule also requires Next.js in the calling file's package.
 
-Each rule is proven by its cases in `cases/<id>/`, a small repository where a line ending in `// caught` must be
+Each rule is proven by its cases in `upstream/tanstack-query-practice/authored/<id>/` (pack test data in S3, fetched
+with `npm run fixtures:pull -- --pack tanstack-query`), a small repository where a line ending in `// caught` must be
 reported and no other line may be, run by the rule file's own test (`.test cases exactly`; `rerail rules test
 <file>.rerail`), and measured on five sets of open-source apps whose every match was read and judged real or not
 ([How the rules were measured](#how-the-rules-were-measured)). The unseen-apps column is the acceptance number: the
@@ -153,8 +154,8 @@ App identities, source commits and finding locations are retained privately for 
 | Path | What it is |
 |---|---|
 | `rules/tanstack-query-practice-<id>.rerail` | Three hand-written rules with matching notes, exclusions and fixtures |
-| `cases/<id>/` | Each rule's cases, a small repository: a line ending in `// caught` must be reported, no other line may be (the rule file's `.test cases`); a `// cross-lane` line is a real violation the lane split hides. Not published |
-| `candidates/` | Rules written for this pack that it does not ship (under the evidence floor or below the bar on apps they were not tuned on), with their cases and details. Not published |
+| `upstream/tanstack-query-practice/` | `UPSTREAM.md` and `test-data.lock` for each rule's cases, shipped rule or candidate: a small repository per rule under `authored/<id>/`, where a line ending in `// caught` must be reported, no other line may be (the rule file's `.test cases`); a `// cross-lane` line is a real violation the lane split hides. The cases are pack test data in S3, not in git. Not published |
+| `candidates/` | Rules written for this pack that it does not ship (under the evidence floor or below the bar on apps they were not tuned on), with their details. Not published |
 | [`NOTES-tanstack-query.md`](NOTES-tanstack-query.md) | Aggregate measurement evidence, decisions and generic matching limitations |
 | [`ENGINE-GAPS.md`](ENGINE-GAPS.md) | Engine gaps found while writing and measuring these rules, with repros and the rules each affects |
 

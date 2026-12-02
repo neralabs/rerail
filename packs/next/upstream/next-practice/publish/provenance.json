@@ -1,0 +1,1316 @@
+{
+  "format": "rerail.pack-provenance/v1",
+  "pack": "next",
+  "tool": "next-practice",
+  "sources": {
+    "rerail": {
+      "license": "Apache-2.0"
+    }
+  },
+  "files": {
+    "authored/next-practice-client-reaches-server-module/next.config.mjs": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/rr-app/app/components/Uploader.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/app/actions/auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/app/orders/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/components/AvatarUpload.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/components/ContactForm.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/components/OrderTable.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/components/RoleSelect.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/components/__tests__/OrderTable.test.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/content/DocsNav.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/content/DocsPage.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/hooks/useInvoiceRows.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/hooks/useOrderTotals.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/hooks/useReport.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/hooks/useSessionCookie.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/hooks/useSignIn.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/hooks/useUploadLabel.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/lib/format.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/lib/index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/lib/mailer.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/lib/orders.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/lib/password.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/lib/session.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/lib/storage.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/server/billing.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/server/dashboard.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/src/server/reports.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-client-reaches-server-module/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/app/(tools)/play/ping/api/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/app/api/banner/banner-card.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/app/api/banner/route.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/app/api/feed/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/app/api/hash/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/app/api/og/route.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/app/api/report/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/app/api/stats/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/app/api/tags/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/admin/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/admin/src/app/api/health/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/admin/src/auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/admin/src/lib/password.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/admin/src/lib/users.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/admin/src/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/rr-app/app/routes/og/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/rr-app/src/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/site/app/api/avatar/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/site/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/web/app/api/og/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/web/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/web/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/web/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/apps/web/proxy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/auth.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/lib/audit.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/lib/edge-db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/lib/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/lib/session.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/packages/auth-kit/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/packages/auth-kit/src/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/packages/data/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/packages/data/src/client.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/packages/data/src/index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/packages/data/src/slug.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/packages/data/src/stats.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-edge-imports-node-only/pages/api/legacy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/admin/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/admin/src/app/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/admin/src/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/blog/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/blog/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/blog/pages/index.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/docs/next.config.js": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/docs/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/docs/src/app/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/docs/src/proxy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/legacy/app/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/legacy/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/legacy/proxy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/rr-app/app/routes/home.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/rr-app/src/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/shop/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/shop/next.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/shop/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/shop/src/app/page.page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/site/app/api/upstream/proxy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/site/app/auth/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/site/app/locale/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/site/app/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/site/app/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/site/next.config.mjs": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/site/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/site/proxy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/site/src/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/web/docker/proxy.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/web/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/web/next.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/web/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/web/src/app/(dashboard)/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/web/src/app/(dashboard)/settings/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/web/src/app/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/apps/web/src/lib/middleware.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-middleware-not-applied/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/mobile/app/_layout.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/mobile/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/rr-app/app/components/picker.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/rr-app/app/routes/dashboard/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/app/about/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/app/dashboard/error.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/app/docs/pages/[slug]/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/app/layout.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/app/settings/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/app/settings/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/components/columns.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/components/index.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/components/like-button.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/components/picker.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/components/product-card.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/components/shared-row.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/lib/format.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/next.config.mjs": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/pages/app/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/pages/legacy.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/apps/web/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-non-serializable-client-prop/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/.env.example": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/.github/workflows/deploy.yml": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/Dockerfile": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/apps/admin/.env.production": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/apps/admin/next.config.mjs": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/apps/admin/src/app/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/clients/acme/portal/web/.env.local": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/clients/acme/portal/web/next.config.mjs": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/clients/acme/portal/web/src/app/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/next.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/rr-app/app/lib/ai.server.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/src/__tests__/env.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/src/app/api/chat/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/src/app/checkout/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/src/env.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/src/lib/redis.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/src/lib/stripe.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/src/lib/supabase/admin.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-public-env-secret/src/lib/upload.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/rr-app/app/routes/posts/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/src/app/api/callback/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/src/app/posts/[id]/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/src/app/posts/actions.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/src/app/posts/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/src/app/settings/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/src/components/delete-post-button.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/src/lib/auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/src/lib/guards/index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-redirect-in-try/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/rr-app/app/blog/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/app/blog/[slug]/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/app/blog/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/app/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/components/cached-form.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/components/greeting.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/components/user-name.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/auth/index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/auth/tenant.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/auth/viewer.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/crypto.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/dashboard.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/data.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/data.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/http.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/locale.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/menu.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/next-auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/profile.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/session.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/src/lib/settings.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-request-api-in-cache-scope/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/jobs/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/jobs/src/cache.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/jobs/src/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/jobs/src/labels.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/jobs/src/refresh.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/jobs/src/teams.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/lanes/app/comments/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/lanes/app/comments/form.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/lanes/app/comments/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/lanes/app/comments/refresh.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/lanes/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/__tests__/actions.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/app/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/app/domains/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/app/test/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/e2e/helpers.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/lib/cdn.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/lib/data.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/lib/local-revalidate.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/rr-app/app/routes/posts/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-tag/web/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/__tests__/actions.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/@modal/default.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/blog/[slug]/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/blog/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/dashboard/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/layout.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/orgs/[orgId]/members/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/test/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/(site)/test/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/[team]/settings/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/_components/hidden/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/api/posts/route.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/app/docs/[[...slug]]/page.mdx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/clients/acme/portal/web/app/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/clients/acme/portal/web/app/invoices/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/clients/acme/portal/web/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/e2e/helpers.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/lib/data.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/lib/local-revalidate.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/rr-app/app/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/rr-app/app/routes/teams/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-revalidate-unknown-target/web/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/prisma/schema.prisma": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/rr-app/app/routes/invites/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/app/invites/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/app/projects/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/app/roadmaps/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/lib/archive/index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/lib/auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/lib/invites.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/lib/projects.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/lib/questions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/src/lib/tokens.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-unvalidated-input/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/rr-app/app/routes/notes/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/(auth)/signup/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/(public)/polls/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/accounts/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/admin/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/catalog/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/contact-us/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/crm/contacts/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/links/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/notes/note-list.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/notes/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/profile/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/projects/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/publications/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/settings/verify-domain/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/stores/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/stores/store-details.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/tags/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/teams/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/webhooks/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/app/workouts/actions.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/db/client.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/db/schema.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/lib/__tests__/actions.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/lib/action.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/lib/guards.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/lib/projects-admin.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/lib/safe-action.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/lib/session.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/lib/supabase/server.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/lib/workout.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/server/audit.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/server/index.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/src/server/projects.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-server-action-without-auth/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/app/dashboard/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/app/orgs/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/app/teams/[teamId]/page.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/lib/auth.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/lib/cache.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/lib/content-cache.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/lib/data/invoices.test.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/lib/data/invoices.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/lib/data/projects.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/lib/db.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/lib/leaderboard.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/lib/with-cache.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/rr-app/app/routes/dashboard.tsx": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/rr-app/package.json": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/rr-app/react-router.config.ts": {
+      "source": "rerail",
+      "how": "authored"
+    },
+    "authored/next-practice-unstable-cache-closure-key/tsconfig.json": {
+      "source": "rerail",
+      "how": "authored"
+    }
+  }
+}
