@@ -12,7 +12,7 @@ import { parse } from "yaml";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { outsideRunFolder } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits } from "../../scripts/release/prep/edits.mjs";
-import { entriesComplete, exportInputs, listedEntries, overlapBullets, prsComplete, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
+import { entriesComplete, exportFolders, exportInputs, listedEntries, overlapBullets, prsComplete, readExportPlan, staleLines, withDroppedPrevious } from "../../scripts/release/prep/export.mjs";
 import { capped, changelogBullets, commitList, copyGroups, entriesTotal, entryHistory, entryList, firstParentCommits, noteKey, overlapContext, prContext, shippingLines } from "../../scripts/release/prep/context.mjs";
 import { readChangelogEntries, releaseChangelog } from "../../scripts/release/core.mjs";
 import { releasedPackChangelog } from "../../scripts/release/pack-changelog.mjs";
@@ -793,31 +793,70 @@ describe("prsComplete", () => {
 
 describe("exportInputs", () => {
   const release = "a".repeat(40);
-  it("takes the kind and the Release commit from the plan step's outputs", () => {
-    expect(exportInputs({ RELEASE_PREP_KIND: "reproduce", RELEASE_PREP_RELEASE: release })).toEqual({ kind: "reproduce", release, total: null, prs: null });
-    expect(exportInputs({ RELEASE_PREP_KIND: "incremental", RELEASE_PREP_RELEASE: release, RELEASE_PREP_PRS: "12,13" })).toEqual({ kind: "incremental", release, total: null, prs: [12, 13] });
-    for (const kind of ["entries", "full"]) expect(exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: "12", RELEASE_PREP_PRS: "" })).toEqual({ kind, release, total: 12, prs: [] });
+  it("takes the kind, the Release commit, the pull requests and the count of entries from the plan step's plan.json", () => {
+    expect(exportInputs({ kind: "reproduce", release })).toEqual({ kind: "reproduce", release, total: null, prs: null });
+    expect(exportInputs({ kind: "incremental", release, prs: [12, 13] })).toEqual({ kind: "incremental", release, total: null, prs: [12, 13] });
+    for (const kind of ["entries", "full"]) expect(exportInputs({ kind, release, entriesTotal: 12, prs: [] })).toEqual({ kind, release, total: 12, prs: [] });
   });
-  it("takes the plan step's pull requests on a model run, never plan.json's, which sits in the folder the model writes in", () => {
-    const prs = (value, kind = "incremental") => exportInputs({ RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: "1", RELEASE_PREP_PRS: value }).prs;
-    expect(prs("7")).toEqual([7]);
-    expect(prs("", "full")).toEqual([]);
-    for (const value of [undefined, "0", "01", "1,", ",1", "1 2", "1;2", "x", "1234567890"]) expect(() => prs(value)).toThrow(/RELEASE_PREP_PRS/u);
+  it("refuses pull requests that are not a list of pull request numbers", () => {
+    const prs = (value, kind = "incremental") => exportInputs({ kind, release, entriesTotal: 1, prs: value }).prs;
+    expect(prs([7])).toEqual([7]);
+    expect(prs([], "full")).toEqual([]);
+    for (const value of [undefined, "7", [0], [-1], [1.5], ["1"], [1234567890]]) expect(() => prs(value)).toThrow(/plan\.json's prs/u);
   });
   it("takes the plan step's count of entries since stable on a full pass or an entries run, none included, never the baseline's", () => {
-    for (const total of ["0", "1", "1234567"]) expect(exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total, RELEASE_PREP_PRS: "" }).total).toBe(Number(total));
-    for (const total of [undefined, "", "-1", "00", "01", "1.5", "x", "3\n", "12345678"]) {
-      expect(() => exportInputs({ RELEASE_PREP_KIND: "entries", RELEASE_PREP_RELEASE: release, RELEASE_PREP_ENTRIES_TOTAL: total, RELEASE_PREP_PRS: "" })).toThrow(/RELEASE_PREP_ENTRIES_TOTAL/u);
+    for (const total of [0, 1, 1234567]) expect(exportInputs({ kind: "full", release, entriesTotal: total, prs: [] }).total).toBe(total);
+    for (const total of [undefined, "1", -1, 1.5, 12345678]) expect(() => exportInputs({ kind: "entries", release, entriesTotal: total, prs: [] })).toThrow(/plan\.json's entriesTotal/u);
+  });
+  it("refuses a Release commit that is not a full sha, so nothing reaches git as an option, and a kind with no edit set", () => {
+    expect(() => exportInputs({ kind: "full", release: "--output=/tmp/x" })).toThrow(/not a full commit sha/u);
+    expect(() => exportInputs({ kind: "full", release: "abc" })).toThrow(/not a full commit sha/u);
+    expect(() => exportInputs({ kind: "full" })).toThrow(/not a full commit sha/u);
+    for (const kind of ["foreign", "needs-full", "skip", undefined]) expect(() => exportInputs({ kind, release })).toThrow(/no edit set/u);
+  });
+});
+
+describe("the export's plan", () => {
+  it("on the task workflow, reads and writes TASK_EXPORT, which the model cannot write, and reads the model's files in TASK_OUT", () => {
+    expect(exportFolders({ TASK_OUT: "/run/out", TASK_EXPORT: "/run/export" }, undefined)).toEqual({ out: "/run/out", export: "/run/export" });
+    expect(() => exportFolders({ TASK_OUT: "/run/out" }, undefined)).toThrow(/TASK_EXPORT/u);
+  });
+
+  it("in a local run, reads <out>/export, where the plan step left its plan", () => {
+    expect(exportFolders({}, "/o")).toEqual({ out: "/o", export: "/o/export" });
+    expect(() => exportFolders({}, undefined)).toThrow(/usage/u);
+  });
+
+  it("never reads the run folder's plan.json, and stops when the export folder holds none", () => {
+    const root = mkdtempSync(join(tmpdir(), "release-prep-export-"));
+    try {
+      const folders = { out: join(root, "out"), export: join(root, "export") };
+      for (const folder of Object.values(folders)) mkdirSync(folder);
+      writeFileSync(join(folders.out, "plan.json"), JSON.stringify({ kind: "full", release: "b".repeat(40) }));
+      expect(() => readExportPlan(folders)).toThrow(/export/u);
+      writeFileSync(join(folders.export, "plan.json"), JSON.stringify({ kind: "reproduce", release: "a".repeat(40) }));
+      expect(readExportPlan(folders)).toEqual({ kind: "reproduce", release: "a".repeat(40) });
+    } finally {
+      removeFolderSync(root);
     }
   });
-  it("refuses a Release commit that is not a full sha, so nothing the model wrote reaches git as an option, and a kind with no edit set", () => {
-    expect(() => exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: "--output=/tmp/x" })).toThrow(/not a full commit sha/u);
-    expect(() => exportInputs({ RELEASE_PREP_KIND: "full", RELEASE_PREP_RELEASE: "abc" })).toThrow(/not a full commit sha/u);
-    expect(() => exportInputs({ RELEASE_PREP_KIND: "full" })).toThrow(/not a full commit sha/u);
-    expect(() => exportInputs({ RELEASE_PREP_KIND: "foreign", RELEASE_PREP_RELEASE: release })).toThrow(/no edit set/u);
+
+  it("decides result.json, which can stop the run, before it writes anything", () => {
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../scripts/release/prep/export.mjs"), "utf8");
+    const main = source.slice(source.indexOf("function main("), source.indexOf("if (process.argv[1]"));
+    const decided = main.indexOf("runResult(");
+    expect(decided).toBeGreaterThan(-1);
+    for (const name of ["push.json", "kept.json", "status.md", "result.json"]) expect(main.indexOf(`"${name}"`)).toBeGreaterThan(decided);
   });
-  it("exports for no run that needs a full pass", () => {
-    expect(() => exportInputs({ RELEASE_PREP_KIND: "needs-full", RELEASE_PREP_RELEASE: release })).toThrow(/no edit set/u);
+});
+
+describe("staleLines", () => {
+  it("names each file a stale edit was for, once, and the lead as the lead of CHANGELOG.md", () => {
+    expect(staleLines([{ lead: "x", was: "y" }, { path: "docs/a.md", old: "a", new: "b" }, { path: "docs/a.md", old: "c", new: "d" }])).toEqual([
+      "- The edit to the lead of `CHANGELOG.md` no longer applies to the Release commit and was dropped",
+      "- 2 edits to `docs/a.md` no longer apply to the Release commit and were dropped",
+    ]);
+    expect(staleLines([])).toEqual([]);
   });
 });
 

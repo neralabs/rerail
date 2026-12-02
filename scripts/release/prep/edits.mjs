@@ -102,6 +102,17 @@ export function applyEdits(read, edits) {
   return { files: changedOnly(files, read), applied, stale };
 }
 
+/**
+ * The push set of the edits `kept` on the commit `base`, whose files `read(path)` returns (null for none), for Reviewer's
+ * push job (its docs/task.md, "Export command"): `{ base, files }`, each file whose content the edits change as its
+ * whole new content (`{ path, content }`) or its removal (`{ path, delete: true }`), none for an edit that leaves a file
+ * as it was; and applyEdits's `applied` and `stale` edits. A stale edit is in neither the push set nor the kept set.
+ */
+export function pushSet(base, read, kept) {
+  const { files, applied, stale } = applyEdits(read, kept);
+  return { base, files: [...files].map(([path, content]) => (content === null ? { path, delete: true } : { path, content })), applied, stale };
+}
+
 /** `text`'s lines, each with its `\n`, so they join back to `text` exactly (a missing final newline included). */
 const linesOf = (text) => (text === "" ? [] : text.split(/(?<=\n)/u));
 

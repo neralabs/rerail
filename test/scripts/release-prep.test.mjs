@@ -13,12 +13,13 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
-import { applyEdits, deriveEdits, readEditSet, runDigest } from "../../scripts/release/prep/edits.mjs";
+import { applyEdits, deriveEdits, pushSet, readEditSet, runDigest } from "../../scripts/release/prep/edits.mjs";
+import { behindShown, entriesChecked, entriesLine, recordedWatermark, runResult, statusText } from "../../scripts/release/prep/state.mjs";
 import { editablePath, readTaskFile, releasePrepTask } from "../../scripts/release/prep/task-file.mjs";
 import { SHIPPED_FROM_NOT_SHIPPED } from "../../scripts/release/core-paths.mjs";
 import { entriesBehind, linkOnTheWay, localSince, npmViewResult, planRun, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
 import { prsComplete } from "../../scripts/release/prep/export.mjs";
-import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, checkDueReason, entriesChecked, plannedPullRefusal, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushStable, readPushLines, recordedWatermark, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
+import { agentInputs, agentRun, askedPasses, carriedLines, changedEntries, checkDueReason, plannedPullRefusal, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushStable, readPushLines, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
 import {
@@ -1235,48 +1236,32 @@ describe("a run whose branch moved under it", () => {
 
 describe("a run that did not check every pull request", () => {
   const [h, r, m, n] = ["1", "2", "3", "6"].map((digit) => digit.repeat(40));
-  const status = "## Checklist\n\n- [x] lead\n";
   const edits = [{ path: "docs/a.md", old: "two", new: "2" }];
   const isAncestor = (a, b) => a === b || (a === m && b === n);
   const merged = [{ number: 1300, sha: n, title: "Docs", head: "ggiangi/c", files: ["docs/c.md"] }];
-  /** The status comment of a run at watermark `n` whose last run recorded `m`, as push.mjs writes it from `prsComplete`. */
-  const kept = (prsComplete) => {
-    const { watermark, notes } = recordedWatermark({ watermark: n, previous: m, prsComplete, isAncestor });
-    return keptRunBody({ stored: edits, status, lines: [], previous: null, watermark, stable: "0.2.1", moved: false, notes, entriesAt: watermark === n ? watermark : null });
-  };
-  const nextRun = (text) => planRun({ commits: { kind: "release", head: h, release: r, watermark: n }, since: readWatermark(text), lastStable: readStableMark(text), stable: "0.2.1", full: false, previous: edits, previousDigest: readDigest(text), stale: [], merged: merged.filter(({ sha }) => isAncestor(readWatermark(text), sha) && readWatermark(text) !== sha) });
+  const previousBody = withStableMark(withWatermark(`${STATUS_HEADER}\n\nstatus`, m), "0.2.1");
+  const plan = { kind: "incremental", watermark: n, stable: "0.2.1", pull: 1200, previousBody, entriesBehind: "" };
+  /** result.json of a run at watermark `n` whose last run recorded `m`, from `prsComplete`. */
+  const result = (prsComplete) => runResult({ plan, entriesComplete: false, prsComplete, isAncestor });
+  const nextRun = (through) => planRun({ commits: { kind: "release", head: h, release: r, watermark: n }, since: through, lastStable: "0.2.1", stable: "0.2.1", full: false, previous: edits, previousDigest: "d".repeat(64), stale: [], merged: merged.filter(({ sha }) => isAncestor(through, sha) && through !== sha) });
 
-  it("keeps its edit set but records the previous watermark, so the next run checks those pull requests again", () => {
-    const text = kept("false");
-    expect([readWatermark(text), readDigest(text)]).toEqual([m, runDigest({ edits, status })]);
-    expect(text).toContain("- Some pull requests merged since 3333333333 were not fully checked; the next run checks them again.");
-    // The line holds for this run only: a later run with the same digest that checked them all does not carry it.
-    expect(readPushLines(text)).toEqual([]);
-    expect(nextRun(text)).toMatchObject({ kind: "incremental", since: m, prs: [1300] });
+  it("records the previous watermark, so the next run checks those pull requests again, saying so for this run only", () => {
+    const { state, notes } = result("false");
+    expect(state.through).toBe(m);
+    expect(notes).toContain("- Some pull requests merged since 3333333333 were not fully checked; the next run checks them again.");
+    expect(nextRun(state.through)).toMatchObject({ kind: "incremental", since: m, prs: [1300] });
   });
 
   it("records the watermark it checked through when every pull request was checked, and the next run reproduces", () => {
-    const text = kept("true");
-    expect(readWatermark(text)).toBe(n);
-    expect(text).not.toContain("were not fully checked");
-    expect(nextRun(text)).toMatchObject({ kind: "reproduce", since: n, prs: [] });
+    const { state, notes } = result("true");
+    expect(state.through).toBe(n);
+    expect(notes.join("\n")).not.toContain("were not fully checked");
+    expect(nextRun(state.through)).toMatchObject({ kind: "reproduce", since: n, prs: [] });
   });
 
   it("never advances the entries-checked marker past the watermark it records, an entries run that checked every entry included", () => {
-    const previous = withEntriesMark(withStableMark(withWatermark(HAND_EDIT_NOTE, m), "0.2.1"), m);
-    const { watermark } = recordedWatermark({ watermark: n, previous: m, prsComplete: "false", isAncestor });
-    expect(entriesChecked({ kind: "entries", watermark, agentWatermark: n, previous, stable: "0.2.1", isAncestor, complete: true })).toBe(m);
-  });
-
-  it("decides the recorded watermark the same way on the head path and on the moved path, before pushing on the head path", () => {
-    const source = pushSource();
-    const head = source.slice(source.indexOf("function headRun("), source.indexOf("if (process.argv[1]"));
-    expect(head).toContain("prsComplete: agent.prsComplete");
-    expect(head.indexOf("if (recorded.none !== undefined) throw")).toBeLessThan(head.indexOf("pushEditSet("));
-    const pushed = source.slice(source.indexOf("function pushEditSet("), source.indexOf("function leaseFailedRun("));
-    expect(pushed).toContain("entriesCheck({ comments, agent }, watermark, stable), entriesAt: watermark === commits.watermark ? watermark : null");
-    const moved = source.slice(source.indexOf("function movedKeep("), source.indexOf("function movedRun("));
-    expect(moved).toContain("recordedWatermark({ watermark: checked.watermark, previous, prsComplete: agent.prsComplete, isAncestor })");
+    const entries = { ...plan, kind: "entries", previousBody: withEntriesMark(previousBody, m) };
+    expect(runResult({ plan: entries, entriesComplete: true, prsComplete: "false", isAncestor }).state["entries-checked"]).toBe(m);
   });
 });
 
@@ -1294,11 +1279,11 @@ describe("a stable release promoted past the watermark a run kept", () => {
 
   it("leaves the shipped pull requests out of the next run, whose checks then complete, so the watermark advances", () => {
     // An earlier run left a pull request not fully checked: the comment keeps w0.
-    const kept = recordedWatermark({ watermark: p1, previous: w0, prsComplete: "false", isAncestor });
-    const comment = keptRunBody({ stored: edits, status, lines: [], previous: null, watermark: kept.watermark, stable: "0.2.1", moved: false, notes: kept.notes, entriesAt: null });
-    expect(readWatermark(comment)).toBe(w0);
+    const recorded = (watermark, stable, prsComplete) => runResult({ plan: { kind: "incremental", watermark, stable, pull: 1200, previousBody: withWatermark(STATUS_HEADER, w0), entriesBehind: "" }, entriesComplete: false, prsComplete, isAncestor }).state;
+    const kept = recorded(p1, "0.2.1", "false");
+    expect(kept.through).toBe(w0);
     // 0.3.0 is promoted at `tag`, past w0: #1300 shipped in it, and the plan step finds no commit of it since stable.
-    const plan = planRun({ commits: { kind: "release", head: h, release: r, watermark: w1 }, since: readWatermark(comment), lastStable: readStableMark(comment), stable: "0.3.0", full: false, previous: edits, previousDigest: readDigest(comment), merged, stale: [], shipped: (sha) => isAncestor(sha, tag) });
+    const plan = planRun({ commits: { kind: "release", head: h, release: r, watermark: w1 }, since: kept.through, lastStable: kept.stable, stable: "0.3.0", full: false, previous: edits, previousDigest: runDigest({ edits, status }), merged, stale: [], shipped: (sha) => isAncestor(sha, tag) });
     expect(plan).toMatchObject({ kind: "incremental", since: w0, prs: [1301], stableMoved: true });
     // A full pass reads the same `since`, and leaves the shipped one out too.
     expect(planRun({ commits: { kind: "release", head: h, release: r, watermark: w1 }, since: w0, lastStable: "0.2.1", stable: "0.3.0", full: true, previous: null, previousDigest: "", merged, stale: [], shipped: (sha) => isAncestor(sha, tag) })).toMatchObject({ kind: "full", prs: [1301] });
@@ -1306,7 +1291,90 @@ describe("a stable release promoted past the watermark a run kept", () => {
     const checks = ["entry", "earlier-entries", "docs", "skills-and-slash-commands", "npm-pages", "scrub"].map((check) => ({ item: `#1301: ${check}`, status: "ok", evidence: "checked" }));
     const complete = prsComplete({ prs: plan.prs, overlaps: () => "# Entries since stable that #1301 may have made false\n\nNone.\n", findings: [{ name: "pr-1301-1301.json", text: JSON.stringify({ findings: checks }) }] });
     expect(complete).toBe(true);
-    expect(recordedWatermark({ watermark: w1, previous: w0, prsComplete: String(complete), isAncestor })).toEqual({ watermark: w1, notes: [] });
+    expect(recorded(w1, "0.3.0", String(complete)).through).toBe(w1);
+  });
+});
+
+describe("runResult", () => {
+  // History on main: e (the entries-checked marker) -> p (the recorded watermark) -> w (this run's); o is off it.
+  const [e, p, w, o] = ["1", "2", "3", "4"].map((digit) => digit.repeat(40));
+  const order = [e, p, w];
+  const isAncestor = (x, y) => order.includes(x) && order.includes(y) && order.indexOf(x) <= order.indexOf(y);
+  const previousBody = withEntriesMark(withStableMark(withWatermark(`${STATUS_HEADER}\n\nstatus`, p), "0.2.3"), e);
+  const plan = { kind: "incremental", watermark: w, stable: "0.2.3", pull: 1200, previousBody, entriesBehind: "2" };
+  const result = (rest = {}, complete = {}) => runResult({ plan: { ...plan, ...rest }, entriesComplete: false, prsComplete: "true", isAncestor, ...complete });
+
+  it("records the watermark, npm's stable release and the open pull request, with the entries line first among its notes", () => {
+    expect(result()).toEqual({
+      state: { through: w, stable: "0.2.3", "entries-checked": e, pr: "1200" },
+      notes: ["- Every entry was last checked through 1111111111 (2 pull requests merged since that could change one); run `gh workflow run release-prep.yml -f entries=true` before merging."],
+    });
+  });
+
+  it("advances the entries-checked marker only on a full pass or an entries run that checked every entry", () => {
+    for (const kind of ["full", "entries"]) {
+      expect(result({ kind }, { entriesComplete: true }).state["entries-checked"]).toBe(w);
+      expect(result({ kind }, { entriesComplete: false }).state["entries-checked"]).toBe(e);
+    }
+    for (const kind of ["incremental", "reproduce"]) expect(result({ kind }, { entriesComplete: true }).state["entries-checked"]).toBe(e);
+    expect(result({ kind: "full" }, { entriesComplete: true }).notes[0]).toBe("- Every entry was checked through this commit.");
+  });
+
+  it("removes the entries-checked marker when none still counts, and names no count when it keeps the recorded watermark", () => {
+    expect(result({ stable: "0.3.0" }).state["entries-checked"]).toBe("");
+    expect(result({ stable: "0.3.0" }).notes[0]).toBe(NO_ENTRY_CHECK);
+    const kept = result({}, { prsComplete: "false" });
+    expect(kept.state.through).toBe(p);
+    expect(kept.notes).toEqual(["- Every entry was last checked through 1111111111; run `gh workflow run release-prep.yml -f entries=true` before merging.", "- Some pull requests merged since 2222222222 were not fully checked; the next run checks them again."]);
+  });
+
+  it("stops with recordedWatermark's reason when a pull request was not fully checked and the comment records no watermark on the way", () => {
+    for (const body of [null, withWatermark("status", o)]) {
+      expect(() => result({ previousBody: body }, { prsComplete: "false" })).toThrow(/the status comment records no watermark on the way to this one/u);
+    }
+  });
+});
+
+describe("statusText", () => {
+  it("opens with the hand-edit note and a blank line, then the run's status", () => {
+    expect(statusText("## Checklist status\n\n- ok\n")).toBe(`${HAND_EDIT_NOTE}\n\n## Checklist status\n\n- ok\n`);
+  });
+
+  it("never repeats the note: a reproduce run's previous status already opens with it", () => {
+    const once = statusText("## Checklist status\n");
+    expect(statusText(once)).toBe(once);
+    expect(statusText(`\n${HAND_EDIT_NOTE}\n\n\n## Needs you\n`)).toBe(`${HAND_EDIT_NOTE}\n\n## Needs you\n`);
+  });
+});
+
+describe("pushSet", () => {
+  const base = "a".repeat(40);
+  const tree = { "CHANGELOG.md": "# Changelog\n\n## 0.2.3 (2026-12-01)\n\n### Fixed\n\n- x\n", "docs/a.md": "one\n", "docs/b.md": "gone\n" };
+
+  it("gives each changed file's whole new content, a removal as delete, and nothing for an edit that changes nothing", () => {
+    const kept = [{ lead: "The lead.", was: "" }, { path: "docs/a.md", old: "one", new: "two" }, { path: "docs/b.md", delete: true }, { path: "docs/a.md", old: "two", new: "one" }, { path: "docs/c.md", create: "new\n" }];
+    const set = pushSet(base, reader(tree), kept);
+    expect(set.base).toBe(base);
+    expect(set.files).toEqual([
+      { path: "CHANGELOG.md", content: "# Changelog\n\n## 0.2.3 (2026-12-01)\n\nThe lead.\n\n### Fixed\n\n- x\n" },
+      { path: "docs/b.md", delete: true },
+      { path: "docs/c.md", content: "new\n" },
+    ]);
+    expect([set.applied, set.stale]).toEqual([kept, []]);
+  });
+
+  it("drops a lead edit whose was no longer matches: it is stale, in neither the push set nor the kept set", () => {
+    const stale = { lead: "The new lead.", was: "An older lead." };
+    const set = pushSet(base, reader(tree), [stale, { path: "docs/a.md", old: "one", new: "two" }]);
+    expect(set.stale).toEqual([stale]);
+    expect(set.applied).toEqual([{ path: "docs/a.md", old: "one", new: "two" }]);
+    expect(set.files).toEqual([{ path: "docs/a.md", content: "two\n" }]);
+  });
+
+  it("keeps a digest of the applied edits that Reviewer's push job computes the same: the contract's test values", () => {
+    const edits = [{ path: "CHANGELOG.md", old: "a", new: "b" }, { lead: "0.2.4 makes x.", was: "0.2.3 lead." }];
+    expect(runDigest({ edits, status: "Checked 2 pull requests.\n" })).toBe("4d4b51d87dbdfceb800d104b9b53f9ecb5189de6d8f1dede61a49a7337268758");
+    expect(runDigest({ edits: [], status: "" })).toBe("365d24fc88f5c6e4397c7795f4bf0f7f43a7de65a35e3379dfa8403d5fca80d7");
   });
 });
 

@@ -69,10 +69,10 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { editPath, readEditSet, runDigest } from "./edits.mjs";
 import { headCommits, npmStable, openReleasePull, statusComments } from "./release-pull.mjs";
+import { behindShown, ENTRY_PASSES, entriesChecked, entriesLine, recordedWatermark } from "./state.mjs";
 import {
   agentCommitSubject,
   HAND_EDIT_NOTE,
-  carriedEntriesMark,
   editSetRefusals,
   withoutRefused,
   readDigest,
@@ -264,23 +264,6 @@ export function readPushLines(body) {
  */
 export const carriedLines = ({ lines, previous, digest }) => (previous === null || readDigest(previous) !== digest ? lines : [...new Set([...readPushLines(previous), ...lines.map(inertLine)])]);
 
-/** The command that checks every entry since the stable release again, with what merged since the last run. */
-const ENTRIES_COMMAND = "run `gh workflow run release-prep.yml -f entries=true` before merging.";
-
-/**
- * The first line of the push step's section: how far the entries-checked marker `checked` (`entriesChecked`, null:
- * none) is behind the run's `watermark`, with `behind`, the relevant pull requests merged since the marker as the plan
- * step counted them (`behindShown`; null: no count for this watermark, and the line names none). With none behind,
- * every entry is as checked as at the watermark: what merged since could change none of them.
- */
-export function entriesLine({ checked, watermark, behind }) {
-  if (checked === null) return `- No run has checked every entry since the stable release; ${ENTRIES_COMMAND}`;
-  if (checked === watermark || behind === 0) return "- Every entry was checked through this commit.";
-  if (behind === null) return `- Every entry was last checked through ${checked.slice(0, 10)}; ${ENTRIES_COMMAND}`;
-  const merged = behind === 1 ? "1 pull request" : `${behind} pull requests`;
-  return `- Every entry was last checked through ${checked.slice(0, 10)} (${merged} merged since that could change one); ${ENTRIES_COMMAND}`;
-}
-
 /**
  * The status comment of a run that kept an edit set: the hand-edit note, the agent's `status` (untrusted: made inert),
  * the push step's own section with the entries line first, its `lines` and then its `notes`, and the markers naming the
@@ -322,30 +305,6 @@ export function keptRunBody({ stored, status, lines, previous, watermark, stable
   const digest = runDigest({ edits: stored, status });
   return statusBody({ status, lines: carriedLines({ lines, previous, digest }), notes: [...(moved ? [MOVED] : []), ...notes], watermark, stable, digest, pull, checked, behind, entriesAt });
 }
-
-/** The kinds of run that check every entry since the stable release. */
-const ENTRY_PASSES = ["full", "entries"];
-
-/**
- * The commit the entries-checked marker names after a run of `kind` that kept an edit set at `watermark`: that
- * watermark when the run, a full pass or an entries run, checked every entry (`complete`, as the export step found)
- * through the agent job's own `agentWatermark`, never one it did not check; else the marker the `previous` status
- * comment carries (null: none), while that comment's stable mark is the `stable` this run records (the entries since a
- * new stable release were never all checked) and the marker is on the way to `watermark` (`isAncestor(a, b)`: `a` is
- * `b` or an ancestor of it).
- */
-export function entriesChecked({ kind, watermark, agentWatermark, previous, stable, isAncestor, complete }) {
-  if (ENTRY_PASSES.includes(kind) && complete && watermark === agentWatermark) return watermark;
-  return carriedEntriesMark(previous, { stable, watermark, isAncestor });
-}
-
-/**
- * The count of relevant pull requests behind the entries-checked marker the status comment shows for a run that records
- * `watermark`: the agent job's plan step's (`entriesBehind`, checked by `agentInputs`) when it counted to that
- * watermark, else null (none counted, a moved run that kept the recorded watermark, or a local run). Display only:
- * the push step never counts them itself.
- */
-export const behindShown = ({ entriesBehind, watermark: agentWatermark }, watermark) => (entriesBehind && agentWatermark === watermark ? Number(entriesBehind) : null);
 
 /**
  * The edit set a run keeps when the Release pull request's head moved before the push step read it, from the `text` of
@@ -392,22 +351,6 @@ const unrecordedReason = (watermark, previous, isAncestor) =>
 /** Why the agent's `watermark`, not on the way to `current`, cannot be recorded with none recorded to fall back on. */
 const unboundReason = (watermark, current, isAncestor) =>
   isAncestor(current, watermark) ? "the agent's watermark is past the Release commit's parent and none is recorded" : "the agent's watermark is not on the way to the Release commit";
-
-/**
- * The watermark the status comment records for a run that keeps an edit set at `watermark`, the one it checked through
- * (the Release commit's parent, or keptWatermark's on a moved run), as `{ watermark, notes }`, or `{ none }` saying why
- * it records none. With every pull request the run was to check fully checked (`prsComplete`, the export step's
- * `prs-complete`: "true"; "" on a run that checks none; undefined in a local run), `watermark`. When the export step
- * says "false", the `previous` watermark the status comment records (null: none), so the next run checks those pull
- * requests again, with a note among `notes` saying so for this run only (keptRunBody). That needs a recorded watermark
- * on the way to `watermark` (`isAncestor(a, b)`: `a` is `b` or an ancestor of it): with none, the plan step listed no
- * pull request to check, so "false" is inconsistent, and nothing is recorded.
- */
-export function recordedWatermark({ watermark, previous, prsComplete, isAncestor }) {
-  if (prsComplete !== "false") return { watermark, notes: [] };
-  if (previous === null || !isAncestor(previous, watermark)) return { none: "the agent job says a pull request was not fully checked, but the status comment records no watermark on the way to this one to keep" };
-  return { watermark: previous, notes: [`- Some pull requests merged since ${previous.slice(0, 10)} were not fully checked; the next run checks them again.`] };
-}
 
 /** An entries line of the push step's section (`entriesLine`). */
 const ENTRIES_LINE = /^- (?:Every entry was |No run has checked every entry since the stable release; )/u;

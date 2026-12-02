@@ -1,40 +1,40 @@
 #!/usr/bin/env node
-// The export step of a release-prep run (docs/release.md, "Release pull request"), in the agent job after the model
-// step (or after plan.mjs alone, for a "reproduce" run): it derives the run's edit set from the work tree against the
-// Release commit (deriveEdits) and writes it to <out-dir>/edits.json, for the push job to apply. It takes the run's
-// kind and the Release commit from the plan step's outputs (RELEASE_PREP_KIND and RELEASE_PREP_RELEASE, exportInputs),
-// never from plan.json, which sits in the folder the model writes in. Every path the work tree differs from the Release
-// commit in counts, untracked files included (less what .gitignore leaves out), each read as it is: a path that is not
-// a regular file stops the export. A run that needs a full pass exports nothing.
+// The export step of a release-prep run (docs/release.md, "Release pull request"): neralabs/reviewer's task workflow
+// runs it as the task file's export command (.github/release-prep.md; Reviewer's docs/task.md, "Export command") in
+// the agent job, after the model (or after plan.mjs alone, for a "reproduce" run). It reads the plan from the export
+// folder (readExportPlan: TASK_EXPORT, which the model cannot write; <out>/export in a local run), never the run
+// folder's plan.json, which the model could have changed. It derives the run's edits from the work tree against the
+// Release commit (deriveEdits): every path the work tree differs from it in counts, untracked files included (less
+// what .gitignore leaves out), each read as it is, and a path that is not a regular file stops the export. It writes
+// four files to the export folder, which Reviewer's push job reads:
+//   - push.json, the push set: each file the edits change, whole, on the Release commit (pushSet);
+//   - kept.json, the edits that applied, which the next run starts from;
+//   - status.md, the run's status (statusText: the hand-edit note first): the model's <out>/status.md or, for a
+//     "reproduce" run, the previous run's status (<out>/previous-status.md, which plan.mjs leaves only when its digest
+//     checked out with the previous edit set) or a short status saying the edits were reproduced, with a "Needs you"
+//     line for each previous edit plan.mjs dropped (the plan's `refusedPrevious`) and each edit that no longer applies;
+//   - result.json (runResult): the watermark the run records, the entries-checked marker and the notes for this run.
+// It decides result.json first, and writes nothing when it stops.
 //
-// The model writes <out-dir>/status.md. A "reproduce" run has no model step: the export writes status.md from the
-// previous run's status (<out-dir>/previous-status.md, which plan.mjs leaves only when its digest checked out with the
-// previous edit set) when there is one, else a short status saying the edits were reproduced, and adds under "Needs
-// you" each previous edit plan.mjs dropped (plan.json's `refusedPrevious`). With no model step, nothing but plan.mjs
-// wrote that folder, so plan.json is plan.mjs's own there.
+// The entries-checked marker advances only on a full pass or an entries run that checked every entry since the stable
+// release (entriesComplete): how many entries there are is the plan's count (`entriesTotal`), never the model's
+// baseline; which entry each number is, the plan step's numbered list (<out>/context/entries.md, which the model may
+// read but not write), which the baseline (<out>/baseline.md) must hold verbatim.
 //
-// On a full pass or an entries run it also writes the GitHub output `entries-complete` (entriesComplete): "true" when
-// the findings show every entry since the stable release checked, else "false"; the push step advances the
-// entries-checked marker only on "true". How many entries there are is the plan step's count (its `entries-total`
-// output, in RELEASE_PREP_ENTRIES_TOTAL), never the model's baseline; which entry each number is, the plan step's
-// numbered list (<out-dir>/context/entries.md, which the model's tool guard lets it read but not write), which the
-// baseline (<out-dir>/baseline.md) must hold verbatim. It is empty on any other run.
-//
-// On a model run ("incremental", "entries" or "full") it also writes `prs-complete` (prsComplete): "true" when the
-// findings show every pull request the run was to check fully checked, else "false"; the push step records the watermark
-// this run checked through only on "true", and otherwise keeps the one the status comment records, so the next run
-// checks those pull requests again. Which pull requests those are is the plan step's list (its `prs` output, in
-// RELEASE_PREP_PRS), never plan.json's, which sits in the folder the model writes in; which earlier entries each may
-// have made false, the plan step's <out-dir>/context/overlap/<n>.md. It is empty on a "reproduce" run, which checks no
-// pull request.
+// On a model run ("incremental", "entries" or "full") the run records the watermark it checked through only when the
+// findings show every pull request it was to check fully checked (prsComplete), and otherwise keeps the one the status
+// comment records, so the next run checks those pull requests again. Which pull requests those are is the plan's list
+// (`prs`); which earlier entries each may have made false, the plan step's <out>/context/overlap/<n>.md.
 //
 //   node scripts/release/prep/export.mjs <out-dir>
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMMIT_NOT_FOUND } from "./context.mjs";
-import { deriveEdits } from "./edits.mjs";
+import { deriveEdits, editPath, pushSet } from "./edits.mjs";
+import { shown } from "./rules.mjs";
+import { ENTRY_PASSES, runResult, statusText } from "./state.mjs";
 
 /** The status of a "reproduce" run with no previous status to repeat. */
 export const REPRODUCED_STATUS = "Reproduced the previous run's edits on the rebuilt Release commit: nothing relevant merged since that run.\n";
@@ -43,33 +43,55 @@ export const REPRODUCED_STATUS = "Reproduced the previous run's edits on the reb
 const EXPORTED = ["reproduce", "incremental", "entries", "full"];
 
 /**
- * The run's `kind` and `release` from `env`, as the workflow sets them from the plan step's outputs: a kind with an
- * edit set to export, and the Release commit's full sha, which reaches git as an argument; on a model run, `prs`, the
- * pull requests it was to check (RELEASE_PREP_PRS, comma-separated, empty for none), and on a full pass or an entries
- * run, `total`, how many entries since the stable release it was to check. Each is null where the run has none.
+ * The run's `kind` and `release` from the export folder's `plan` (plan.mjs): a kind with an edit set to export, and the
+ * Release commit's full sha, which reaches git as an argument; on a model run, `prs`, the pull requests it was to
+ * check, and on a full pass or an entries run, `total`, how many entries since the stable release it was to check.
+ * Each is null where the run has none.
  */
-export function exportInputs(env) {
-  const { RELEASE_PREP_KIND: kind, RELEASE_PREP_RELEASE: release } = env;
+export function exportInputs(plan) {
+  const { kind, release } = plan;
   if (!EXPORTED.includes(kind)) throw new Error(`a ${JSON.stringify(kind)} run has no edit set to export`);
-  if (!/^[0-9a-f]{40}$/u.test(release ?? "")) throw new Error(`RELEASE_PREP_RELEASE is not a full commit sha: ${JSON.stringify(release)}`);
+  if (!/^[0-9a-f]{40}$/u.test(release ?? "")) throw new Error(`plan.json's release is not a full commit sha: ${JSON.stringify(release)}`);
   if (kind === "reproduce") return { kind, release, total: null, prs: null };
-  return { kind, release, total: ENTRY_PASSES.includes(kind) ? entryCount(env.RELEASE_PREP_ENTRIES_TOTAL) : null, prs: pullNumbers(env.RELEASE_PREP_PRS) };
+  return { kind, release, total: ENTRY_PASSES.includes(kind) ? entryCount(plan.entriesTotal) : null, prs: pullNumbers(plan.prs) };
 }
 
-/** The plan step's `prs` output: comma-separated pull request numbers, empty for none. */
-function pullNumbers(listed) {
-  if (!/^(?:[1-9]\d{0,8}(?:,[1-9]\d{0,8})*)?$/u.test(listed ?? "-")) throw new Error(`RELEASE_PREP_PRS is not a list of pull request numbers: ${JSON.stringify(listed)}`);
-  return listed === "" ? [] : listed.split(",").map(Number);
+/** Whether `value` is a whole number from `least` up to, not including, `limit`. */
+const wholeNumber = (value, least, limit) => Number.isInteger(value) && value >= least && value < limit;
+
+/** The plan's `prs`: pull request numbers. */
+function pullNumbers(prs) {
+  if (!Array.isArray(prs) || !prs.every((number) => wholeNumber(number, 1, 1e9))) throw new Error(`plan.json's prs is not a list of pull request numbers: ${JSON.stringify(prs)}`);
+  return prs;
 }
 
-/** The plan step's `entries-total` output: 0 when nothing since the stable release has an entry yet, so there is none to check (entriesComplete). */
+/** The plan's `entriesTotal`: 0 when nothing since the stable release has an entry yet, so there is none to check (entriesComplete). */
 function entryCount(total) {
-  if (!/^(?:0|[1-9]\d{0,6})$/u.test(total ?? "")) throw new Error(`RELEASE_PREP_ENTRIES_TOTAL is not a count of entries: ${JSON.stringify(total)}`);
-  return Number(total);
+  if (!wholeNumber(total, 0, 1e7)) throw new Error(`plan.json's entriesTotal is not a count of entries: ${JSON.stringify(total)}`);
+  return total;
 }
 
-/** The kinds of run that check every entry since the stable release. */
-const ENTRY_PASSES = ["full", "entries"];
+/**
+ * The folders the export reads and writes: `out`, the run folder the model wrote in, and `export`, where the plan step
+ * left its plan and the export writes its four files. On Reviewer's task workflow (`env.TASK_OUT` set) they are
+ * TASK_OUT and TASK_EXPORT; in a local run, the argument `outArg` and <out>/export.
+ */
+export function exportFolders(env, outArg) {
+  if (env.TASK_OUT) {
+    if (!env.TASK_EXPORT) throw new Error("TASK_EXPORT is not set: the task workflow sets it for the export command");
+    return { out: env.TASK_OUT, export: env.TASK_EXPORT };
+  }
+  if (outArg === undefined) throw new Error("usage: node scripts/release/prep/export.mjs <out-dir>");
+  const out = resolve(outArg);
+  return { out, export: join(out, "export") };
+}
+
+/** The plan the plan step left in the export folder of `folders` (exportFolders); never the run folder's, which the model may have written. */
+export function readExportPlan(folders) {
+  const path = join(folders.export, "plan.json");
+  if (!existsSync(path)) throw new Error(`the plan step left no plan.json in the export folder ${folders.export}`);
+  return JSON.parse(readFileSync(path, "utf8"));
+}
 
 /** The checks a `release-prep-entry` agent gives each entry a finding for (.claude/agents/release-prep-entry.md). */
 const ENTRY_CHECKS = ["true-for-upgrader", "shipped-before", "type", "duplicate", "internal-testing", "wording", "scrub"];
@@ -181,13 +203,22 @@ export function prsComplete({ prs, overlaps, findings }) {
 /** The line the release-prep skill writes under "Needs you" when it has nothing there. */
 const NOTHING_NEEDED = "- Nothing from the run's checks.";
 
+/** What a stale edit was for: the lead of CHANGELOG.md, or the path it edits. */
+const LEAD = "the lead of `CHANGELOG.md`";
+const staleTarget = (edit) => (typeof edit.lead === "string" ? LEAD : `\`${shown(editPath(edit) ?? "")}\``);
+
+/** The "Needs you" lines for `stale` edits, which no longer apply to the Release commit (pushSet): one per file they were for. */
+export function staleLines(stale) {
+  const counts = new Map();
+  for (const target of stale.map(staleTarget)) counts.set(target, (counts.get(target) ?? 0) + 1);
+  return [...counts].map(([target, count]) => (count === 1 ? `- The edit to ${target} no longer applies to the Release commit and was dropped` : `- ${count} edits to ${target} no longer apply to the Release commit and were dropped`));
+}
+
 /**
- * `status` with a "Needs you" line for each previous edit plan.mjs dropped (`refused`, plan.json's `refusedPrevious`:
- * `{ path, reason }` each), at the end of its `## Needs you` section, in place of the skill's "nothing" line when that
- * is all it holds, or in a new section at its end.
+ * `status` with `lines` at the end of its `## Needs you` section, in place of the skill's "nothing" line when that is
+ * all it holds, or in a new section at its end; `status` as it is with no lines.
  */
-export function withDroppedPrevious(status, refused) {
-  const lines = refused.filter((entry) => typeof entry?.reason === "string").map(({ reason }) => `- The previous run's edit was dropped: ${reason}`);
+export function withNeedsYouLines(status, lines) {
   if (lines.length === 0) return status;
   const heading = /^## Needs you[ \t]*$/mu.exec(status);
   if (heading === null) return `${status.trimEnd()}\n\n## Needs you\n\n${lines.join("\n")}\n`;
@@ -198,6 +229,10 @@ export function withDroppedPrevious(status, refused) {
   const kept = held === NOTHING_NEEDED ? [] : [held].filter((text) => text !== "");
   return `${status.slice(0, start)}\n\n${[...kept, ...lines].join("\n")}\n${end < status.length ? `\n${status.slice(end)}` : ""}`;
 }
+
+/** `status` with a "Needs you" line for each previous edit plan.mjs dropped (`refused`, the plan's `refusedPrevious`: `{ path, reason }` each). */
+export const withDroppedPrevious = (status, refused) =>
+  withNeedsYouLines(status, refused.filter((entry) => typeof entry?.reason === "string").map(({ reason }) => `- The previous run's edit was dropped: ${reason}`));
 
 /* v8 ignore start: the CLI shell over deriveEdits, exercised by running it against a throwaway repository. */
 /** The most a file read from git may hold, in bytes. */
@@ -241,16 +276,14 @@ function readable(path) {
 }
 
 /**
- * Leaves <out-dir>/status.md: the model's; for a "reproduce" run without one, the previous run's or
- * REPRODUCED_STATUS, with the previous edits plan.mjs dropped (`withDroppedPrevious`).
+ * The run's status before statusText: the model's <out>/status.md; for a "reproduce" run, which has no model, the
+ * previous run's status or REPRODUCED_STATUS, with the previous edits plan.mjs dropped (`refused`).
  */
-function leaveStatus(outDir, kind) {
-  const status = join(outDir, "status.md");
-  if (existsSync(status)) return;
-  if (kind !== "reproduce") throw new Error(`the model step wrote no ${status}`);
-  const previous = readable(join(outDir, "previous-status.md"));
-  const refused = JSON.parse(readFileSync(join(outDir, "plan.json"), "utf8")).refusedPrevious;
-  writeFileSync(status, withDroppedPrevious(previous ?? REPRODUCED_STATUS, Array.isArray(refused) ? refused : []));
+function runStatus(outDir, kind, refused) {
+  const status = readable(join(outDir, "status.md"));
+  if (status !== null) return status;
+  if (kind !== "reproduce") throw new Error(`the model step wrote no ${join(outDir, "status.md")}`);
+  return withDroppedPrevious(readable(join(outDir, "previous-status.md")) ?? REPRODUCED_STATUS, Array.isArray(refused) ? refused : []);
 }
 
 /** The findings files in <out-dir>/findings/, as `entriesComplete` reads them; none when the folder is missing. */
@@ -265,49 +298,50 @@ function findingFiles(outDir) {
 /** A warning in the run's log; on GitHub Actions, an annotation on the run. */
 const warn = (message) => console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
 
-/**
- * The outputs `entries-complete` and `prs-complete` of a run with `total` entries and `prs` pull requests to check
- * (null: none to check on this kind of run, and the output is empty). `entries-complete` is "true" or "false" from the
- * plan step's context/entries.md, the model's baseline.md and the findings (entriesComplete); a warning says so when the
- * baseline does not hold the plan step's list verbatim, the one cause the findings never show. `prs-complete` is
- * "true" or "false" from the plan step's context/overlap/ and the findings (prsComplete); a warning says so when false.
- */
-function writeComplete(outDir, { total, prs }) {
-  const findings = findingFiles(outDir);
-  const lines = `entries-complete=${entriesDone(outDir, total, findings)}\nprs-complete=${prsDone(outDir, prs, findings)}\n`;
-  if (process.env.GITHUB_OUTPUT === undefined) process.stdout.write(lines);
-  else appendFileSync(process.env.GITHUB_OUTPUT, lines);
-}
+/** Whether `a` is `b` or an ancestor of it. */
+const isAncestor = (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]);
 
-/** The output `entries-complete` (writeComplete). */
+/** Writes `value` as JSON to `path`. */
+const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+
+/**
+ * Whether a run with `total` entries to check (null: none on this kind of run) checked them all, from the plan step's
+ * context/entries.md, the model's baseline.md and the findings (entriesComplete); a warning says so when the baseline
+ * does not hold the plan step's list verbatim, the one cause the findings never show.
+ */
 function entriesDone(outDir, total, findings) {
-  if (total === null) return "";
+  if (total === null) return false;
   const read = (path) => readable(join(outDir, path)) ?? "";
   const [entries, baseline] = [listedEntries(read("context/entries.md")), read("baseline.md")];
   if (!holdsList(baseline, entries)) warn("release prep: baseline.md does not hold context/entries.md's numbered list verbatim, so no entry counts as checked");
-  return String(entriesComplete({ total, entries, baseline, findings }));
+  return entriesComplete({ total, entries, baseline, findings });
 }
 
-/** The output `prs-complete` (writeComplete). */
+/**
+ * Whether a run with `prs` pull requests to check (null: none on this kind of run, "") checked them all, as "true" or
+ * "false" (prsComplete), from the plan step's context/overlap/ and the findings; a warning says so when false.
+ */
 function prsDone(outDir, prs, findings) {
   if (prs === null) return "";
   const complete = prsComplete({ prs, overlaps: (number) => readable(join(outDir, "context", "overlap", `${number}.md`)), findings });
-  if (!complete) warn("release prep: not every pull request this run was to check was fully checked, so the push step keeps the watermark the status comment records");
+  if (!complete) warn("release prep: not every pull request this run was to check was fully checked, so the run keeps the watermark the status comment records");
   return String(complete);
 }
 
-function main(outDir) {
-  const { kind, release, total, prs } = exportInputs(process.env);
+function main(folders) {
+  const plan = readExportPlan(folders);
+  const { kind, release, total, prs } = exportInputs(plan);
   process.chdir(output(["rev-parse", "--show-toplevel"]).trim());
-  const edits = deriveEdits(textIn(release), workTreeText, changedPaths(release));
-  writeFileSync(join(outDir, "edits.json"), `${JSON.stringify(edits, null, 2)}\n`);
-  leaveStatus(outDir, kind);
-  writeComplete(outDir, { total, prs });
+  const findings = findingFiles(folders.out);
+  const result = runResult({ plan, entriesComplete: entriesDone(folders.out, total, findings), prsComplete: prsDone(folders.out, prs, findings), isAncestor });
+  const read = textIn(release);
+  const set = pushSet(release, read, deriveEdits(read, workTreeText, changedPaths(release)));
+  const status = statusText(withNeedsYouLines(runStatus(folders.out, kind, plan.refusedPrevious), staleLines(set.stale)));
+  writeJson(join(folders.export, "push.json"), { base: set.base, files: set.files });
+  writeJson(join(folders.export, "kept.json"), set.applied);
+  writeFileSync(join(folders.export, "status.md"), status);
+  writeJson(join(folders.export, "result.json"), result);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const outDir = process.argv[2];
-  if (outDir === undefined) throw new Error("usage: node scripts/release/prep/export.mjs <out-dir>");
-  main(resolve(outDir));
-}
+if (process.argv[1] === fileURLToPath(import.meta.url)) main(exportFolders(process.env, process.argv[2]));
 /* v8 ignore stop */
