@@ -48,7 +48,9 @@
 // status to report. A full pass (RELEASE_PREP_FULL) reads no previous edit set or status at all. RELEASE_PREP_FULL=true
 // asks for a full pass (workflow_dispatch's `full`), RELEASE_PREP_ENTRIES=true for an entries run (workflow_dispatch's
 // `entries`), and RELEASE_PREP_PROMOTE names a version being promoted whose lead the model checks too
-// (workflow_dispatch's `promote`; plan.json's `promote`). It needs the history of main back to the last watermark (no
+// (workflow_dispatch's `promote`; plan.json's `promote`). RELEASE_PREP_SINCE, a commit sha on main, is for a run by
+// hand only (refused on Actions, and with RELEASE_PREP_FULL): the run reads no status comment, takes it as the
+// watermark of the last run and the stable release as unmoved, and starts fresh from an empty edit set (localSince). It needs the history of main back to the last watermark (no
 // shallow clone), origin/main and the core tags fetched, and gh and npm.
 //
 //   node scripts/release/prep/plan.mjs <out-dir>
@@ -87,6 +89,23 @@ export function runStart({ body, bodyPull, openPull, edits, status, full }) {
   if (!full && body !== null && (readPullMark(body) ?? bodyPull) !== openPull) return { previous: [], status: null, fresh: true };
   const verified = previousRun({ edits, status, digest: readDigest(body ?? ""), full });
   return { previous: verified?.edits ?? null, status: verified?.status ?? null, fresh: false };
+}
+
+/**
+ * The commit a run by hand starts an incremental pass from (RELEASE_PREP_SINCE, `since`; "" for none: null), read in
+ * place of the status comment's watermark: with it the plan step reads no status comment and starts `fresh`, from an
+ * empty edit set and no previous status, as after a Release pull request merged (docs/release.md, "Run release prep
+ * locally"). It throws on Actions (`actions`), where only the status comment's watermark counts; with a `full` pass,
+ * which reads no watermark; and unless `since` is a full commit sha on the way to `watermark` (`isAncestor(a, b)`).
+ */
+export function localSince({ since, actions, full, watermark, isAncestor }) {
+  if (since === "") return null;
+  if (actions) throw new Error("RELEASE_PREP_SINCE is for a run by hand: on Actions a run starts from the status comment's watermark");
+  if (full) throw new Error("RELEASE_PREP_SINCE starts an incremental run, and RELEASE_PREP_FULL a full pass, which reads no watermark: set one");
+  if (!/^[0-9a-f]{40}$/u.test(since) || !isAncestor(since, watermark)) {
+    throw new Error(`RELEASE_PREP_SINCE is not a full commit sha on the way to the watermark ${watermark}: ${JSON.stringify(since)}`);
+  }
+  return since;
 }
 
 /** The JSON array `text` holds, or null when it holds none (null text included). */
@@ -286,6 +305,20 @@ const downloaded = (name) => (process.env[name] ? readable(process.env[name]) : 
 const workTreeStat = (path) => lstatSync(path, { throwIfNoEntry: false }) ?? null;
 
 /**
+ * What a run with an open Release pull request `pull` whose commits are `commits` starts from: the status comment's
+ * `body` ("" with none), the watermark `since` (null: none usable), the previous run (`start`, runStart) and
+ * `lastStable(stable)`, the stable release the last run saw. A run by hand from RELEASE_PREP_SINCE (`local`, localSince)
+ * reads no status comment: it starts fresh from `local`, and takes the stable release as unmoved.
+ */
+function runOrigin(pull, commits, full, local) {
+  if (local !== null) return { body: "", since: local, start: { previous: [], status: null, fresh: true }, lastStable: (stable) => stable };
+  const { markers, markersPull } = statusComments(gh, pull);
+  const body = markers?.body ?? "";
+  const start = runStart({ body: markers?.body ?? null, bodyPull: markersPull, openPull: pull.number, edits: downloaded("RELEASE_PREP_PREVIOUS"), status: downloaded("RELEASE_PREP_PREVIOUS_STATUS"), full });
+  return { body, since: usableSince(readWatermark(body), commits.watermark), start, lastStable: () => readStableMark(body) };
+}
+
+/**
  * The plan of a run with an open Release pull request `pull` whose commits are `commits`, with the version a dispatch
  * asks to `promote` ("" for none); checks the Release commit out with the previous edit set applied (runStart: an
  * empty one after a Release pull request merged), less the edits `previousRefusals` drops (plan.json's
@@ -293,12 +326,11 @@ const workTreeStat = (path) => lstatSync(path, { throwIfNoEntry: false }) ?? nul
  * that edit set. A full pass starts from the Release commit alone: it reads no previous edit set or status.
  */
 function releasePlan(outDir, pull, commits, promote) {
-  const { markers, markersPull } = statusComments(gh, pull);
-  const body = markers?.body ?? "";
-  const since = usableSince(readWatermark(body), commits.watermark);
   const full = process.env.RELEASE_PREP_FULL === "true";
   const entries = process.env.RELEASE_PREP_ENTRIES === "true";
-  const start = runStart({ body: markers?.body ?? null, bodyPull: markersPull, openPull: pull.number, edits: downloaded("RELEASE_PREP_PREVIOUS"), status: downloaded("RELEASE_PREP_PREVIOUS_STATUS"), full });
+  const isAncestor = (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]);
+  const local = localSince({ since: process.env.RELEASE_PREP_SINCE ?? "", actions: process.env.GITHUB_ACTIONS === "true", full, watermark: commits.watermark, isAncestor });
+  const { body, since, start, lastStable } = runOrigin(pull, commits, full, local);
   const { previous, fresh } = start;
   const previousDigest = fresh ? "" : readDigest(body);
   if (start.status !== null) writeFileSync(join(outDir, "previous-status.md"), start.status);
@@ -311,8 +343,8 @@ function releasePlan(outDir, pull, commits, promote) {
   const stable = npmStable(run);
   // In the stable release already: the commit is the stable tag's or an ancestor of it.
   const shipped = (sha) => gitOk(["merge-base", "--is-ancestor", sha, `refs/tags/v${stable}`]);
-  const planned = planRun({ commits, since, lastStable: readStableMark(body), stable, full, entries, previous, previousDigest, merged, stale, fresh, promote, shipped });
-  const checked = carriedEntriesMark(body, { stable, watermark: commits.watermark, isAncestor: (a, b) => gitOk(["merge-base", "--is-ancestor", a, b]) });
+  const planned = planRun({ commits, since, lastStable: lastStable(stable), stable, full, entries, previous, previousDigest, merged, stale, fresh, promote, shipped });
+  const checked = carriedEntriesMark(body, { stable, watermark: commits.watermark, isAncestor });
   const count = () => relevantPullRequests(mergedSince({ git, gh: viewed }, checked, commits.watermark)).length;
   const warn = (message) => console.log(process.env.GITHUB_ACTIONS === "true" ? `::warning::${message}` : message);
   return { ...planned, entriesBehind: entriesBehind({ kind: planned.kind, checked, count, warn }), refusedPrevious: refused, mergedTree: git(["rev-parse", `${commits.release}^{tree}`]) };

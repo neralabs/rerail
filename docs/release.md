@@ -215,7 +215,10 @@ such as macOS's `/tmp`; the guard compares real paths), none inside another but 
    check counts the copy as the run's edits. Once it has merged, use `origin/main` and skip the copy.
 3. Export `RELEASE_PREP_WORKSPACE="$CLONE"`, `RELEASE_PREP_OUT="$OUT"` (the run's folder, outside both),
    `RELEASE_PREP_STABLE_TREE="$OUT/stable"` and `RELEASE_PREP_TRUSTED="$TRUSTED"`: the plan step and the guard read
-   them. With no previous edit set to start from, only a full pass runs: add `RELEASE_PREP_FULL=true`.
+   them. A local run has no previous edit set, so pick what it checks: `RELEASE_PREP_FULL=true` for a full pass, or
+   `RELEASE_PREP_SINCE=<commit>` (a full sha on `main`, such as the watermark a previous pass checked through) for an
+   incremental pass over the pull requests merged after it. With `RELEASE_PREP_SINCE` the plan step reads no status
+   comment and starts from the Release commit alone. Actions refuses it.
 4. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/plan.mjs" "$OUT"`.
 5. In `$CLONE`, run `claude -p "/release-prep $OUT"` with the same flags and settings as the workflow's model step:
    `--model` (an Opus model), `--max-turns 800`, `--permission-mode dontAsk`, `--tools`, `--add-dir "$OUT"`,

@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
 import { applyEdits, deriveEdits, runDigest } from "../../scripts/release/prep/edits.mjs";
-import { entriesBehind, linkOnTheWay, npmViewResult, planRun, previousRefusals, previousRun, runStart } from "../../scripts/release/prep/plan.mjs";
+import { entriesBehind, linkOnTheWay, localSince, npmViewResult, planRun, previousRefusals, previousRun, runStart } from "../../scripts/release/prep/plan.mjs";
 import { prsComplete } from "../../scripts/release/prep/export.mjs";
 import { agentInputs, agentRun, askedPasses, behindShown, carriedLines, changedEntries, checkDueReason, entriesChecked, plannedPullRefusal, entriesLine, foreignBody, keptRunBody, keptWatermark, leaseFlag, leaseRejected, movedEditSet, movedHeadAfterLease, movedSinceAgent, needsFullBody, needsYouLines, PUSH_REFSPEC, pushEdits, pushStable, readEditSet, readPushLines, recordedWatermark, sameWatermark, statusBody, unchangedPush, withModeRefusals, withNeedsYou } from "../../scripts/release/prep/push.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
@@ -482,6 +482,29 @@ describe("runStart", () => {
     expect(start(null, null)).toEqual({ previous: null, status: null, fresh: false });
     expect(start(comment(1180), 1180, { status: "other" })).toEqual({ previous: null, status: null, fresh: false });
     for (const [body, bodyPull] of [[comment(1180), 1180], [comment(1099), 1099]]) expect(start(body, bodyPull, { full: true })).toEqual({ previous: null, status: null, fresh: false });
+  });
+});
+
+describe("localSince", () => {
+  const [since, watermark] = ["a", "b"].map((letter) => letter.repeat(40));
+  const ancestors = new Set([`${since} ${watermark}`]);
+  const local = (rest = {}) => localSince({ since, actions: false, full: false, watermark, isAncestor: (a, b) => ancestors.has(`${a} ${b}`), ...rest });
+
+  it("starts a run by hand from the commit it names, on the way to the watermark", () => expect(local()).toBe(since));
+
+  it("names none when it is unset", () => expect(local({ since: "", actions: true, full: true })).toBeNull());
+
+  it("is refused on Actions, with a full pass, and for a short sha or one not on the way to the watermark", () => {
+    expect(() => local({ actions: true })).toThrow("RELEASE_PREP_SINCE is for a run by hand");
+    expect(() => local({ full: true })).toThrow("RELEASE_PREP_FULL");
+    expect(() => local({ since: since.slice(0, 10) })).toThrow("not a full commit sha on the way to the watermark");
+    expect(() => local({ since: "c".repeat(40) })).toThrow("not a full commit sha on the way to the watermark");
+  });
+
+  it("starts an incremental run, fresh from an empty edit set, with the stable release unmoved, when nothing else is due", () => {
+    const commits = { kind: "release", head: "1".repeat(40), release: "2".repeat(40), watermark };
+    const plan = planRun({ commits, since, lastStable: "0.2.1", stable: "0.2.1", full: false, previous: [], previousDigest: "", merged: [], stale: [], fresh: true });
+    expect(plan).toMatchObject({ kind: "incremental", since, stableMoved: false, previousDigest: "" });
   });
 });
 
