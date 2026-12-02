@@ -1414,8 +1414,8 @@ impl Building {
         let changed: Vector<usize> = (0..now.len() / 8).filter(|&k| now[8 * k..8 * k + 8] != self.before[8 * k..8 * k + 8]).map(|k| 8 * k).collect();
         let h = self.home.block.header();
         panic!(
-            "a relation's descriptor overwritten while its index was built (Q265): {origin}, at {} of a block of kind {} ({} used of {}), index {} (buckets at {}, rows at {}, {} rows); bytes changed at {changed:?}\n  before {}\n  now    {}",
-            self.home.block.offset_of(self.rel), h.kind, self.home.block.used(), self.home.block.reserved(), self.room.index, self.room.offs, self.room.rows, self.room.rows_n, words(&self.before), words(&now)
+            "a relation's descriptor overwritten while its index was built (Q265): {origin}, at {} of a block of kind {} at {:p} ({} used of {}), index {} (buckets at {}, rows at {}, {} rows); bytes changed at {changed:?}\n  before {}\n  now    {}",
+            self.home.block.offset_of(self.rel), h.kind, self.home.block.base_ptr(), self.home.block.used(), self.home.block.reserved(), self.room.index, self.room.offs, self.room.rows, self.room.rows_n, words(&self.before), words(&now)
         );
     }
 }
@@ -2914,6 +2914,12 @@ impl Batch {
         // bound read as 8.9-13.9 M rows rebuilt each round (decision 0707), where the stage profile measured the
         // device's index work for that stratum at under 0.01 G cycles of 119 G (2026-11-27).
         crate::code_rule_dsl::prof::count_named(if rel.live { "device.index room reserved (not rows built): a live relation's bound" } else { "device.index rows built: once" }.into(), n);
+        // Its room's bytes, written by its build: its buckets' offsets (and the last one's word), then its rows and
+        // their marks (decision 0751).
+        if let Some(home) = &rel.home {
+            self.program.writes.push((home.clone(), room.offs, 4 * (room.mask as usize + 2)));
+            self.program.writes.push((home.clone(), room.rows, 8 * m));
+        }
         assert!(cols.len() <= 8, "an index of {} columns", cols.len());
         let mut ix = IxParams { n: m as u32, ncols: cols.len() as u32 | if rel.live { IX_LIVE } else { 0 }, at: rel.at, mask: room.mask, cols: [0; 8], dir: 0, kind: 0, from: rel.from, pad: 0 };
         for (k, &c) in cols.iter().enumerate() {
@@ -4457,7 +4463,7 @@ impl Batch {
                 held.uses_address(b.contents() as usize);
             }
         }
-        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, rooms: std::mem::take(&mut prog.rooms), maps_grown: false,
+        let kit = Kit { binds, held, resident, descs, items, phases, segs, scans: scan_levels, sorts, script, top, counts, reserved: self.reserve_arena.then(|| self.reserved.clone()).flatten(), phase_items: prog.phases, dispatches, format, uses: prog.uses, hold: prog.hold, rooms: std::mem::take(&mut prog.rooms), maps_grown: false, writes: std::mem::take(&mut prog.writes),
                         text: self.arena.as_ref().map(|a| a.buffer()), table: self.arena.as_ref().and_then(|a| a.canon_buffer()),
                         end, labels: std::mem::take(&mut prog.labels) };
         // What its jobs reach, held while the program lives (`Ran::holds`).
@@ -4593,6 +4599,11 @@ impl Batch {
             _ => None,
         };
         let pass = self.open()?;
+        // What its jobs write in blocks others write too: what a device keeping its own copy writes back (decision
+        // 0751).
+        for (home, at, n) in &kit.writes {
+            pass.fence().writes_chunk(&home.block, *at, *n);
+        }
         // What its jobs reach by address, and its own buffers: resident for the launch.
         let mut seen = std::collections::HashSet::new();
         let uses = kit.uses.iter().map(|(b, write)| (b, if *write { Reach::Write } else { Reach::Read }));
@@ -5342,6 +5353,8 @@ struct Kit {
     rooms: Rooms,
     /// Whether the last growth grew a lattice head's map (`grow_rooms`): its release goes through the tail.
     maps_grown: bool,
+    /// What its jobs write in blocks others write too (`Program::writes`): declared on each submission it launches in.
+    writes: Vec<(std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>, usize, usize)>,
     /// The buffers its levels made resident in the open submission when it was launched (`Pass::resident`).
     resident: Vec<(Buffer, Reach)>,
     /// The phases its walk takes (`ProgP::end`): those before its tail (`Batch::lattice_tail`).
@@ -5815,6 +5828,10 @@ struct Program {
     rooms: Rooms,
     /// Its runs, where its batch captures (`Batch::label`).
     labels: Vec<super::join_capture::Label>,
+    /// What its jobs write in blocks others write too (an index's room in its relation's block), each its block and
+    /// its bytes (offset, length): declared on each submission it launches in (`Fence::writes_chunk`), so a device
+    /// keeping its own copy writes back those and nothing else of the block (decision 0751).
+    writes: Vec<(std::sync::Arc<crate::code_rule_dsl::facts::rows::Facts>, usize, usize)>,
 }
 
 impl Program {

@@ -40,12 +40,14 @@ struct Retiring {
     epoch: u64,
 }
 
-/// A GPU use of one chunk, which the CPU's own access is checked against (R4).
+/// A GPU use of one chunk, which the CPU's own access is checked against (R4), and the fence whose work it is: what
+/// a device keeping its own copy writes back (`written`, decision 0751).
 struct ChunkUse {
     id: u64,
     at: usize,
     len: usize,
     access: Access,
+    fence: usize,
 }
 
 #[derive(Default)]
@@ -561,7 +563,7 @@ impl Ledger {
     }
 
     /// A GPU use begins: of the whole block, or of the chunk `len` bytes at `at`. Its id, to end it.
-    fn begin(&self, access: Access, chunk: Option<(usize, usize)>) -> (u64, u64) {
+    fn begin(&self, access: Access, chunk: Option<(usize, usize)>, fence: usize) -> (u64, u64) {
         let mut s = self.lock();
         let epoch = s.epoch;
         match s.open.last_mut() {
@@ -572,7 +574,7 @@ impl Ledger {
         let id = s.next_id;
         s.next_id += 1;
         if let Some((at, len)) = chunk {
-            s.chunks.push(ChunkUse { id, at, len, access });
+            s.chunks.push(ChunkUse { id, at, len, access, fence });
             self.chunk_uses.store(s.chunks.len(), std::sync::atomic::Ordering::Release);
         }
         (id, epoch)
@@ -823,6 +825,66 @@ pub fn placed_outer(addr: usize) -> Option<Placed> {
     Some(Placed { start: o.base, end: *end, kind: o.ext.kind.load(Relaxed), top: o.ext.top.load(Relaxed), anon: o.pages, path: o.ext.path.get().cloned() })
 }
 
+/// What `fence`'s work writes of the memory `[lo, hi)`, each range as (address, length), the lowest first: what a
+/// device keeping its own copy of the buffers it binds writes back at the work's end (decision 0751; OpenCL's `synced`
+/// buffers on a discrete card). Each byte goes by the innermost live ledger holding it: a block's (a ledger of a
+/// block's kind) bytes, the chunks the work declared it writes (`Fence::writes_chunk`), or all of the block where it
+/// declared it written anywhere (`Fence::writes_all`), and nothing of a block it binds and only may write
+/// (`Fence::writes`); a lease's own bytes (a pooled lease's, `Tracked`, which its holder's work alone writes), all of
+/// them; and memory no ledger holds, all of it. Never a block's bytes the work did not declare: the host writes those
+/// meanwhile (another relation's descriptor, rows, a reservation), and a copy written back over them whole put them
+/// back to what they were when the work began (Q265 on the V100).
+pub fn written(fence: &Fence, lo: usize, hi: usize) -> Vec<(usize, usize)> {
+    // Every live ledger overlapping it: its range clipped, its making order, whether it is a block's.
+    let ledgers: Vec<(usize, usize, u64, Option<(Arc<Ledger>, usize)>)> = {
+        let live = blocks();
+        live.iter()
+            .filter(|&(&(start, _), &(end, _))| start < hi && end > lo)
+            .filter_map(|(&(start, seq), (end, l))| {
+                let l = l.upgrade()?;
+                let block = (l.ext.kind.load(Relaxed) != 0).then(|| (l.clone(), *end));
+                Some((start.max(lo), (*end).min(hi), seq, block))
+            })
+            .collect()
+    };
+    // The innermost ledger of a byte: the narrowest holding it, the later made of two the same.
+    let innermost = |a: usize| ledgers.iter().filter(|(s, e, _, _)| *s <= a && a < *e).min_by_key(|(s, e, seq, _)| (e - s, u64::MAX - seq));
+    // Its pieces, cut at every ledger's edges: each piece one innermost ledger's, or none's.
+    let mut cuts: Vec<usize> = ledgers.iter().flat_map(|(s, e, _, _)| [*s, *e]).chain([lo, hi]).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        match innermost(a) {
+            Some((_, _, _, Some(_))) => {}
+            _ => out.push((a, b - a)),
+        }
+    }
+    // A block's declared writes, within its own bytes (not a lease's in it).
+    for (_, _, _, block) in &ledgers {
+        let Some((l, end)) = block else { continue };
+        for (a, n) in fence.writes_in(l, *end) {
+            let (a, b) = (a.max(lo), (a + n).min(hi));
+            for w in cuts.windows(2).filter(|w| w[0] < b && w[1] > a) {
+                if innermost(w[0]).is_some_and(|(_, _, _, x)| x.as_ref().is_some_and(|(m, _)| Arc::ptr_eq(m, l))) {
+                    out.push((w[0].max(a), w[1].min(b) - w[0].max(a)));
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    // Merged where they touch or overlap.
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(out.len());
+    for (a, n) in out {
+        match merged.last_mut() {
+            Some((pa, pn)) if a <= *pa + *pn => *pn = (*pn).max(a + n - *pa),
+            _ => merged.push((a, n)),
+        }
+    }
+    merged
+}
+
 /// The live block whose memory holds `addr` (the innermost), where it is (`Placed`).
 pub fn placed_at(addr: usize) -> Option<Placed> {
     let live = blocks();
@@ -851,12 +913,14 @@ pub struct Fence {
     /// ledger and pinned its region, so a bind of it again does nothing more. A pass binds the same buffers at each of
     /// its launches: one lookup each, not the ledger's and the pins' (decision 0641).
     done_binds: Mutex<std::collections::HashSet<(usize, bool), rustc_hash::FxBuildHasher>>,
+    /// The blocks its work writes anywhere (`writes`), by their ledgers' bases.
+    whole_writes: Mutex<Vec<usize>>,
     signal: Condvar,
 }
 
 impl Fence {
     pub fn new() -> Arc<Fence> {
-        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), signal: Condvar::new() })
+        Arc::new(Fence { uses: Mutex::new(Vec::new()), after: Mutex::new(Vec::new()), done: AtomicBool::new(false), committed: AtomicBool::new(false), pinned: Mutex::new(Vec::new()), bound: Mutex::new(Default::default()), done_binds: Mutex::new(Default::default()), whole_writes: Mutex::new(Vec::new()), signal: Condvar::new() })
     }
 
     fn add(&self, ledger: &Arc<Ledger>, access: Access, chunk: Option<(usize, usize)>) {
@@ -865,8 +929,18 @@ impl Fence {
             drop(uses);
             panic!("block ledger: a use registered on a fence already complete");
         }
-        let (id, epoch) = ledger.begin(access, chunk);
+        let (id, epoch) = ledger.begin(access, chunk, std::ptr::from_ref(self) as usize);
         uses.push((ledger.clone(), id, epoch));
+    }
+
+    /// The chunks of `ledger`'s block its work writes (`writes_chunk`), each as (address, length); or its whole memory
+    /// where its work writes the block anywhere (`writes`).
+    fn writes_in(&self, ledger: &Ledger, end: usize) -> Vec<(usize, usize)> {
+        if self.whole_writes.lock().unwrap_or_else(|e| e.into_inner()).contains(&ledger.base) {
+            return vec![(ledger.base, end - ledger.base)];
+        }
+        let me = std::ptr::from_ref(self) as usize;
+        ledger.lock().chunks.iter().filter(|u| u.fence == me && u.access == Access::Write).map(|u| (ledger.base + u.at, u.len)).collect()
     }
 
     /// Its work reads or writes the block whose memory holds `addr` (a buffer bound for a kernel, by its contents),
@@ -935,9 +1009,18 @@ impl Fence {
         self.add(block.ledger(), Access::Read, None);
     }
 
-    /// Its work writes `block`, anywhere in it (rows the CPU reserved for it).
+    /// Its work may write `block` (a kernel's bind of it, declared read-write): nothing in it is freed until the fence
+    /// completes. What it writes there is declared apart (`writes_chunk`, `writes_all`): a device keeping its own copy
+    /// writes back only that (`written`, decision 0751).
     pub fn writes(&self, block: &crate::Block) {
         self.add(block.ledger(), Access::Write, None);
+    }
+
+    /// Its work writes `block` anywhere in it: a device keeping its own copy writes all of it back (`written`), so
+    /// nothing else may write the block meanwhile.
+    pub fn writes_all(&self, block: &crate::Block) {
+        self.writes(block);
+        self.whole_writes.lock().unwrap_or_else(|e| e.into_inner()).push(block.ledger().base);
     }
 
     /// Its work reads the chunk `len` bytes at `at` of `block`: the CPU may not write it until the fence completes.
@@ -1118,6 +1201,53 @@ mod tests {
         b.ledger().cpu_read(next, 4096);
         // A use on a complete fence fails.
         assert!(fails(|| r.reads(&b)));
+    }
+
+    /// Decision 0751: what a device keeping its own copy writes back of a block is the chunks the work declared it
+    /// writes, never the bytes beside them the host writes meanwhile (Q265 on the V100: a descriptor beside an index's
+    /// room); all of a block the work declared written anywhere; and nothing of one it only reaches.
+    #[test]
+    fn a_copy_writes_back_only_what_its_work_declared() {
+        let b = listed();
+        let base = b.ledger().base();
+        let end = base + b.reserved();
+        let room = b.try_alloc_chunk(4096, 64).unwrap();
+        let beside = b.try_alloc_chunk(4096, 64).unwrap();
+        let w = Fence::new();
+        w.uses_ledger(b.ledger());
+        w.writes_chunk(&b, room, 4096);
+        assert_eq!(written(&w, base, end), vec![(base + room, 4096)], "the room alone, not the chunk beside it");
+        assert!(written(&w, base + beside, base + beside + 4096).is_empty(), "nothing of the chunk beside it");
+        // Another fence's declared writes are not this one's.
+        let other = Fence::new();
+        other.writes_chunk(&b, beside, 4096);
+        assert_eq!(written(&w, base, end), vec![(base + room, 4096)]);
+        // Only reached: nothing written back.
+        let r = Fence::new();
+        r.uses_ledger(b.ledger());
+        assert!(written(&r, base, end).is_empty());
+        // Bound read-write (`writes`): only what it declared, none here.
+        let bound = Fence::new();
+        bound.writes(&b);
+        assert!(written(&bound, base, end).is_empty());
+        bound.complete();
+        // Declared written anywhere: all of it.
+        let whole = Fence::new();
+        whole.writes_all(&b);
+        assert_eq!(written(&whole, base, end), vec![(base, end - base)]);
+        // Memory no block lies in: all of it.
+        let mut heap = vec![0u8; 8192];
+        let at = heap.as_mut_ptr() as usize;
+        let f = Fence::new();
+        assert_eq!(written(&f, at, at + 8192), vec![(at, 8192)]);
+        // A lease in a block (a pooled lease's chunk of a scratch block): its own bytes all, the block's beside it none.
+        let lease_at = b.try_alloc_chunk(8192, 64).unwrap();
+        let lease = Tracked::new((), (base + lease_at) as *mut u8, 8192);
+        assert_eq!(written(&f, base, end), vec![(base + lease_at, 8192)]);
+        drop(lease);
+        for f in [w, other, r, whole, f] {
+            f.complete();
+        }
     }
 
     /// R4 through a vector in the block (`Region::guarded`): read freely while nothing is queued on the block

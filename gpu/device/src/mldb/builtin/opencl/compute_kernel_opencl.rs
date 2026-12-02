@@ -1234,7 +1234,7 @@ impl ClComputeFunctionLibrary {
                 && let Mem::Cl(m) = out.mem()
             {
                 let mut c = Enqueue { a, usm: None, q, kernels: Vec::new() };
-                c.sync(&[(m, out.length() as usize)], CL_MAP_READ)?;
+                c.sync(&[(m, 0, out.length() as usize)], CL_MAP_READ)?;
             }
             check("clFinish", unsafe { (a.finish)(q) })
         })();
@@ -1501,12 +1501,13 @@ impl Enqueue<'_> {
         Ok(())
     }
 
-    /// A map and unmap of each of `buffers` (an OpenCL buffer and its length), in the queue's order: with
-    /// `CL_MAP_WRITE_INVALIDATE_REGION` the driver's image takes the host's pages, with `CL_MAP_READ` they take it.
-    fn sync(&mut self, buffers: &[(usize, usize)], flags: u64) -> Result<(), String> {
-        for &(m, n) in buffers {
+    /// A map and unmap of each of `ranges` (an OpenCL buffer, an offset in it and a length), in the queue's order:
+    /// with `CL_MAP_WRITE_INVALIDATE_REGION` the driver's image takes the host's pages, with `CL_MAP_READ` they take
+    /// it.
+    fn sync(&mut self, ranges: &[(usize, usize, usize)], flags: u64) -> Result<(), String> {
+        for &(m, at, n) in ranges {
             let mut e = 0;
-            let p = unsafe { (self.a.enqueue_map_buffer)(self.q, m as Ptr, CL_FALSE, flags, 0, n, 0, std::ptr::null(), std::ptr::null_mut(), &mut e) };
+            let p = unsafe { (self.a.enqueue_map_buffer)(self.q, m as Ptr, CL_FALSE, flags, at, n, 0, std::ptr::null(), std::ptr::null_mut(), &mut e) };
             check("clEnqueueMapBuffer", e)?;
             self.command(format!("a sync of {n} bytes"), "clEnqueueUnmapMemObject", |a, q, ev| unsafe { (a.enqueue_unmap_mem_object)(q, m as Ptr, p, 0, std::ptr::null(), ev) })?;
         }
@@ -1577,13 +1578,22 @@ pub struct ClComputeQueue {
     root: ClQueueRoot,
     ops: RefCell<Vec<Op>>,
     keep: RefCell<Vec<Box<dyn std::any::Any + Send>>>,
-    /// The OpenCL buffers its work names, with their lengths: what a `synced` device's map makes current.
-    touched: RefCell<Vec<(usize, usize)>>,
+    /// The OpenCL buffers its work names, with their lengths and their host pages' addresses: what a `synced`
+    /// device's map makes current.
+    touched: RefCell<Vec<(usize, usize, usize)>>,
+    /// What its work writes of a buffer's memory (`Watch::written`): all a `synced` device's map at the work's end
+    /// writes back (decision 0751). None: the whole buffer.
+    watch: RefCell<Option<Arc<dyn crate::device::Watch>>>,
 }
 
 impl ClComputeQueue {
     pub fn new(root: &ClQueueRoot) -> Self {
-        ClComputeQueue { root: root.clone(), ops: Default::default(), keep: Default::default(), touched: Default::default() }
+        ClComputeQueue { root: root.clone(), ops: Default::default(), keep: Default::default(), touched: Default::default(), watch: Default::default() }
+    }
+
+    /// What tells it the ranges its work writes (`ComputeQueue::watched`).
+    pub(crate) fn set_watch(&self, watch: Arc<dyn crate::device::Watch>) {
+        *self.watch.borrow_mut() = Some(watch);
     }
 
     pub fn new_bind_context<'a>(&'a self, function: &'a ClComputeFunction) -> ClBindContext<'a> {
@@ -1620,7 +1630,7 @@ impl ClComputeQueue {
     /// one buffer (`set_buffer_at`), mapped once, so no two maps overlap (OpenCL leaves overlapping maps undefined).
     fn keep_buffer(&self, b: &ClBuffer) {
         if let Mem::Cl(m) = b.mem() {
-            self.touched.borrow_mut().push((m, b.length() as usize));
+            self.touched.borrow_mut().push((m, b.length() as usize, b.contents() as usize));
         }
         self.keep(b.clone());
     }
@@ -1741,10 +1751,20 @@ impl ClComputeQueue {
             touched.sort_unstable();
             touched.dedup();
             // The host's pages into the driver's image first (a host write since the last submission), and the
-            // device's writes back into them last, as the work's last commands, before its marker.
-            let first = touched.clone();
+            // device's writes back into them last, as the work's last commands, before its marker: only what the work
+            // writes (`Watch::written`, decision 0751). Written back whole, the image put back what the host wrote
+            // meanwhile in the same block, another relation's descriptor (Q265 on the V100).
+            let watch = self.watch.borrow().clone();
+            let first: Vec<(usize, usize, usize)> = touched.iter().map(|&(m, n, _)| (m, 0, n)).collect();
+            let back: Vec<(usize, usize, usize)> = touched
+                .iter()
+                .flat_map(|&(m, n, at)| match watch.as_ref().filter(|_| at != 0).and_then(|w| w.written(at, at + n)) {
+                    Some(ranges) => ranges.into_iter().map(|(a, l)| (m, a - at, l)).collect::<Vec<_>>(),
+                    None => vec![(m, 0, n)],
+                })
+                .collect();
             ops.push_front(Op::Run(Box::new(move |c| c.sync(&first, CL_MAP_WRITE_INVALIDATE_REGION))));
-            ops.push_back(Op::Run(Box::new(move |c| c.sync(&touched, CL_MAP_READ))));
+            ops.push_back(Op::Run(Box::new(move |c| c.sync(&back, CL_MAP_READ))));
         }
         self.root.0.lock().unwrap().backlog.push_back(Pending { ops, kernels: Vec::new(), error: None, done: done.clone() });
         self.root.drive();

@@ -412,6 +412,10 @@ impl rerail_device::device::Watch for Holds {
             rerail_blocks::region::bind_address(&self.0, at, write, what);
         }
     }
+
+    fn written(&self, lo: usize, hi: usize) -> Option<Vec<(usize, usize)>> {
+        Some(rerail_blocks::ledger::written(&self.0, lo, hi))
+    }
 }
 
 /// One submission on the process's queue (decision 0487 step 2): the only way the engine makes a queue on the

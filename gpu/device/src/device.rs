@@ -503,6 +503,12 @@ impl QueueRoot {
 pub trait Watch: Send + Sync {
     /// Work enqueued now reads (`write` false) or writes `buffer`'s memory, `what` the kernel or operation.
     fn reaches(&self, buffer: &Buffer, write: bool, what: &'static str);
+    /// What the work writes of the memory `[lo, hi)` (host addresses), each range as (address, length): what a device
+    /// keeping its own copy of a buffer writes back at the work's end (decision 0751). None: all of it.
+    fn written(&self, lo: usize, hi: usize) -> Option<Vec<(usize, usize)>> {
+        let _ = (lo, hi);
+        None
+    }
 }
 
 /// Launches, copies and fills, in order, each buffer they reach seen by the queue's watch (`ComputeQueue::watched`).
@@ -534,7 +540,11 @@ impl ComputeQueue {
 
     /// A queue whose every reach of a buffer `watch` sees first.
     pub fn watched(root: &QueueRoot, watch: std::sync::Arc<dyn Watch>) -> Self {
-        ComputeQueue { watch: Some(watch), ..ComputeQueue::new(root) }
+        let q = ComputeQueue::new(root);
+        if let QueueKind::OpenCl(c) = &q.kind {
+            c.set_watch(watch.clone());
+        }
+        ComputeQueue { watch: Some(watch), ..q }
     }
 
     fn sees(&self, buffer: &Buffer, write: bool, what: &'static str) {

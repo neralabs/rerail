@@ -646,6 +646,12 @@ impl Pass {
     }
 
     /// The launches made so far (a chain one, decision 0674).
+    /// Its submission's fence: what a use its launches' binds do not name is declared on (a chunk its work writes,
+    /// `Fence::writes_chunk`).
+    pub fn fence(&self) -> &std::sync::Arc<rerail_blocks::ledger::Fence> {
+        self.queue.fence()
+    }
+
     pub fn dispatches(&self) -> usize {
         self.dispatches.get()
     }
