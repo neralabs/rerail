@@ -323,7 +323,14 @@ impl Scanned<'_> {
     fn read_view(&self, v: &View, at: u32, buf: &mut Vec<i64>) {
         let n = (self.to.get() - at).min(CHUNK as u32) as usize;
         let src: Vec<usize> = self.cols.iter().filter(|&&c| c < BIND).map(|&c| v.cols[c]).collect();
-        buf.resize(self.cols.len() * CHUNK, 0);
+        // Its thread's buffer of an earlier scan where it has one (`VIEW_BUFS`, given back as the scan ends): a
+        // column of `CHUNK` a read column, zeroed once, not by every scan; a chunk's rows past `n` are never read.
+        if buf.is_empty() {
+            *buf = VIEW_BUFS.with(|b| b.borrow_mut().pop()).unwrap_or_default();
+        }
+        if buf.len() < self.cols.len() * CHUNK {
+            buf.resize(self.cols.len() * CHUNK, 0);
+        }
         if self.ids.is_none() && v.whole() {
             let first = (self.lo + at) as usize;
             v.src.for_rows_in(first..first + n, &src, &mut |row, got| {
@@ -341,6 +348,25 @@ impl Scanned<'_> {
                     buf[i * CHUNK + k] = g;
                 }
             }
+        }
+    }
+}
+
+thread_local! {
+    /// Scans' view buffers given back (`Scanned`'s drop), at most a few.
+    static VIEW_BUFS: RefCell<Vec<Vec<i64>>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Drop for Scanned<'_> {
+    fn drop(&mut self) {
+        let buf = std::mem::take(&mut self.read.get_mut().1);
+        if !buf.is_empty() {
+            let _ = VIEW_BUFS.try_with(|b| {
+                let mut b = b.borrow_mut();
+                if b.len() < 4 {
+                    b.push(buf);
+                }
+            });
         }
     }
 }
@@ -578,13 +604,33 @@ impl<'a> Grows<'a> {
     }
 }
 
+/// The first `n` places of a chunk's worth of `buf`, each `v`: a probe of a few keys (a view's `exists`, one) set
+/// its few places, where a chunk's array zeroed whole (8 KB) cost more than its keys.
+#[inline(always)]
+fn first<T: Copy>(buf: &mut [std::mem::MaybeUninit<T>; CHUNK], n: usize, v: T) -> &mut [T] {
+    let s = &mut buf[..n];
+    for x in s.iter_mut() {
+        x.write(v);
+    }
+    // SAFETY: every one of the `n` places was written just above.
+    unsafe { &mut *(s as *mut [std::mem::MaybeUninit<T>] as *mut [T]) }
+}
+
+/// A chunk's worth of places, none set (`first`).
+macro_rules! unset {
+    ($t:ty) => {
+        [const { std::mem::MaybeUninit::<$t>::uninit() }; CHUNK]
+    };
+}
+
 impl Ordered<'_> {
     /// Each of `n` keys' bucket of index `i` of `rel`: the keys' hashes made a column at a time over the chunk, then
     /// each bucket's rows of the key's tag (`Relation::group_of_tag`, decision 0671's marks), checked against the keys
     /// by the step.
     #[inline(never)]
     fn groups(&self, rel: &rerail_blocks::relation::Relation, i: usize, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let mut hs = [rerail_blocks::SEED; CHUNK];
+        let mut hs_at = unset!(u64);
+        let hs = first(&mut hs_at, n, rerail_blocks::SEED);
         for q in 0..nkeys {
             for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
                 *h = rerail_blocks::mix(*h, x);
@@ -605,7 +651,8 @@ impl Ordered<'_> {
     /// membership test, `Form::Tested`): a key held one candidate, its answer.
     #[inline(never)]
     fn group_tests(&self, rel: &rerail_blocks::relation::Relation, i: usize, cols: &[usize], kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let mut hs = [rerail_blocks::SEED; CHUNK];
+        let mut hs_at = unset!(u64);
+        let hs = first(&mut hs_at, n, rerail_blocks::SEED);
         for q in 0..cols.len() {
             for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
                 *h = rerail_blocks::mix(*h, x);
@@ -668,8 +715,8 @@ impl Probed for Ordered<'_> {
                 // spans are then put in the keys' places' order, as the step reads them.
                 let &Data::Rows(data) = &self.data else { unreachable!("an order of a relation's own rows") };
                 let mut hints = self.hints.borrow_mut();
-                let mut by = [0u16; CHUNK];
-                let by = &mut by[..n];
+                let mut by_at = unset!(u16);
+                let by = first(&mut by_at, n, 0);
                 for (i, b) in by.iter_mut().enumerate() {
                     *b = i as u16;
                 }
@@ -681,7 +728,8 @@ impl Probed for Ordered<'_> {
                         (0..m).map(|t| kv[perm[t] * CHUNK + a].cmp(&kv[perm[t] * CHUNK + b])).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)
                     });
                 }
-                let mut found_at = [(0u32, 0u32); CHUNK];
+                let mut found_in = unset!((u32, u32));
+                let found_at = first(&mut found_in, n, (0, 0));
                 let mut tmp = self.scratch.borrow_mut();
                 tmp.clear();
                 let mut key = [0i64; MAX_KEY];
@@ -801,7 +849,8 @@ impl Probed for Ordered<'_> {
                 }
             }
             Form::Own { v, cols, lead, own, col, reads, checks, cursor, out, rows } => {
-                let mut nodes = [0i64; CHUNK];
+                let mut nodes_at = unset!(i64);
+                let nodes = first(&mut nodes_at, n, 0);
                 for (j, x) in nodes[..n].iter_mut().enumerate() {
                     *x = kv[own * CHUNK + j];
                 }
@@ -809,7 +858,8 @@ impl Probed for Ordered<'_> {
                 let mut out = out.borrow_mut();
                 out.clear();
                 out.resize(n * k, 0);
-                let mut found = [0u8; CHUNK];
+                let mut found_in = unset!(u8);
+                let found = first(&mut found_in, n, 0);
                 let read = v.src.read_own_batch(*col, &nodes[..n], reads, &mut out, &mut found[..n], &mut cursor.borrow_mut());
                 debug_assert!(read, "a node read's source reads batches (checked when it was chosen)");
                 super::kinds::count_for_tests(n);
@@ -1502,7 +1552,7 @@ fn witness_at(j: &JoinRule, i: usize, bound: &[usize]) -> bool {
     if binds.is_empty() || j.device_fused_at(i).is_some() || rest.len() > super::WITNESS_PROBES || keys.len() > super::STAGE_KEYS || tests.len() > super::STAGE_TESTS {
         return false;
     }
-    if super::device_readable(j.src_in(rel, ix).0, keys.len()).is_err() {
+    if !witness_readable(j.src_in(rel, ix).0, keys.len()) {
         return false;
     }
     rest.iter().enumerate().all(|(m, st)| {
@@ -1510,12 +1560,22 @@ fn witness_at(j: &JoinRule, i: usize, bound: &[usize]) -> bool {
         j.device_fused_at(i + 1 + m).is_none()
             && bk.len() <= super::STAGE_KEYS
             && bt.len() <= super::STAGE_TESTS
-            && super::device_readable(j.src_in(r, rx).0, bk.len()).is_ok()
+            && witness_readable(j.src_in(r, rx).0, bk.len())
             && bk.iter().all(|&(_, k)| match k {
                 Key::Slot(x) => bound.contains(&x) || binds.iter().any(|&(_, b)| b == x),
                 Key::Const(_) => true,
             })
     })
+}
+
+/// Whether a witness reads `rel` by `keys` keys: its reader is setfix's probe (`witness_reader`), a lookup a key,
+/// which reads every source but one whose scan makes more than its rows (`Source::scan_cost`, `device_readable`'s
+/// last arm). Not `device_readable` itself: that asks the source for its device forms, and asking chooses them (a
+/// walked axis's views' directory built, `has_walk`; a kind-set axis's batch solve chosen, `complete_rows`, after
+/// which every lookup of it solves the batch), work no witness reads. Data layer, 50 files: those cost the classes
+/// 9.5 G over the walk (the solves 5.1 G, the directory 2.7 G, the solve's rows by outer node 2.1 G).
+fn witness_readable(rel: &InRel, keys: usize) -> bool {
+    !rel.view.as_ref().is_some_and(|v| keys > 0 && v.src.scan_cost() > 1.0)
 }
 
 /// A witness's reader of an atom's rows (`Kind::Witness`): setfix's probe of `src` by `keys`, checked against them
@@ -1920,7 +1980,7 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                 // are its view parts' (`DeviceRead::viewed`, `first_by_consts`).
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let viewed = match src {
-                    Src::In(rel, ix) => super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed(),
+                    Src::In(rel, ix) => super::device_viewed(j.src_in(rel, ix).0, &kcols, super::STAGE_KEYS),
                     _ => false,
                 };
                 let consts = keys.iter().all(|&(_, k)| matches!(k, Key::Const(_)));
@@ -3466,7 +3526,7 @@ pub struct DeviceClass {
 fn in_place(j: &JoinRule, step: &Step) -> bool {
     let Step::Atom { src: Src::In(rel, ix), keys, .. } = step else { return false };
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-    super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed()
+    super::device_viewed(j.src_in(rel, ix).0, &kcols, super::STAGE_KEYS)
 }
 
 /// A probe's part `part` of `src` keyed by its first `nk` columns of `cols` (the relation's own), screened as the

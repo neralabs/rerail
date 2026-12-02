@@ -10738,6 +10738,26 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
     }
 }
 
+/// `device_read(rel, cols, true, max_keys).viewed()`, answered without its rows' count: a view read in place, a walked
+/// axis, a filtered view or a whole one. `device_read`'s count (`rel.len()`) tells an empty input from one it reads
+/// in no place, neither a view's form, and makes what it counts: a filtered view's ids (`View::filtered`, its
+/// source's every row read), which a class's chain asked of every view it planned. Data layer, 50 files: 95 of the
+/// classes' samples, their parts reading the view in place or by key, never those ids.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn device_viewed(rel: &InRel, cols: &[usize], max_keys: usize) -> bool {
+    let Some(view) = rel.view.as_ref() else { return false };
+    if device_walked(rel, cols) && view.src.has_walk().is_some() {
+        return true;
+    }
+    if device_placed(rel).is_some() || (!cols.is_empty() && view.src.scan_cost() > 1.0) {
+        return false;
+    }
+    if rel.ndead == 0 && !view.whole() && !view.eqs().is_empty() && view.arity() == rel.k && cols.len() + view.eqs().len() <= max_keys {
+        return view.src.device_view().is_some();
+    }
+    view.whole() && rel.ndead == 0 && view.src.device_view().is_some_and(|d| d.rows == rel.len())
+}
+
 /// Whether a scan's walk may run in morsels (`run_join_in_each`'s `morsels`): `RERAIL_MORSELS=off` walks every join
 /// on its caller's thread, as before (to compare).
 /// Not under `walks_whole`.
