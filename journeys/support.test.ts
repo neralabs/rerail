@@ -934,6 +934,26 @@ describe("an agent's provider settings", () => {
     expect(agentEnvironment(own, inherited)).toMatchObject({ BROWSER: "none", GIT_CONFIG_NOSYSTEM: "1", HOME: "/sandbox/home", USERPROFILE: "/sandbox/home" });
   });
 
+  it("on Windows also passes on what Windows programs and Git Bash's search need, and still no login or provider setting", () => {
+    const inherited = {
+      Path: "C:\\Windows", SystemRoot: "C:\\Windows", windir: "C:\\Windows", ComSpec: "C:\\Windows\\cmd.exe", PATHEXT: ".EXE;.CMD",
+      ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)", ProgramW6432: "C:\\Program Files", ProgramData: "C:\\ProgramData",
+      SystemDrive: "C:", PROCESSOR_ARCHITECTURE: "AMD64", NUMBER_OF_PROCESSORS: "4", TEMP: "C:\\Temp", TMP: "C:\\Temp",
+      CLAUDE_CODE_GIT_BASH_PATH: "C:\\Program Files\\Git\\bin\\bash.exe",
+      CLAUDE_CONFIG_DIR: "C:\\Users\\me\\.claude", ANTHROPIC_API_KEY: "a", AWS_SECRET_ACCESS_KEY: "s", GITHUB_TOKEN: "t", USERDOMAIN: "corp",
+    };
+    const own = { HOME: "C:\\sandbox\\home", USERPROFILE: "C:\\sandbox\\home", TEMP: "C:\\sandbox\\tmp" };
+    const windows = agentEnvironment(own, inherited, "win32");
+    for (const name of ["Path", "SystemRoot", "windir", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "SystemDrive", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "TMP", "CLAUDE_CODE_GIT_BASH_PATH"]) {
+      expect(windows[name], name).toBe(inherited[name as keyof typeof inherited]);
+    }
+    expect(windows.TEMP, "the sandbox's own TEMP").toBe("C:\\sandbox\\tmp");
+    for (const name of ["CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "USERDOMAIN"]) expect(windows[name], name).toBeUndefined();
+    // Off Windows, neither the Windows variables nor Git Bash's path is passed on.
+    const linux = agentEnvironment(own, inherited, "linux");
+    for (const name of ["ProgramFiles", "SystemDrive", "PROCESSOR_ARCHITECTURE", "CLAUDE_CODE_GIT_BASH_PATH"]) expect(linux[name], name).toBeUndefined();
+  });
+
   it("names every variable a run needs that is not set, and passes when all are", () => {
     const saved = { ...process.env };
     try {

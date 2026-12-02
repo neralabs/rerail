@@ -56,14 +56,31 @@ const AGENT_INHERITS = new Set([
 ]);
 
 /**
+ * What an agent's process also inherits on Windows, where a program, and Claude Code's search for Git Bash, need them:
+ * the system's folders and shell, the program folders, the processor, and the temporary folders. Windows spells a
+ * variable's name in any case, so these match in any case.
+ */
+const WINDOWS_INHERITS = new Set([
+  "SystemRoot", "windir", "ComSpec", "PATHEXT", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData",
+  "SystemDrive", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "TEMP", "TMP",
+].map((name) => name.toLowerCase()));
+
+/** Where Git Bash is, for Claude Code on Windows: a path, not a credential, so the `CLAUDE_` filter lets it through. */
+const GIT_BASH_PATH = "claude_code_git_bash_path";
+
+/**
  * The environment an agent runs in: every variable the sandbox sets (`Sandbox.ownEnv`: its home, Rerail's settings,
  * npm's, Git's and `gh`'s configuration, the browser, `PATH`), whatever its value; and of what the shell that started
- * the journeys passes on, only {@link AGENT_INHERITS}. Never a provider setting: the provider variables a host needs are
- * added to it by name.
+ * the journeys passes on, only {@link AGENT_INHERITS}, and on Windows ({@link WINDOWS_INHERITS}) Windows' own and
+ * `CLAUDE_CODE_GIT_BASH_PATH`. The sandbox's value wins where both set a name. Never a provider setting: the provider
+ * variables a host needs are added to it by name.
  */
-export function agentEnvironment(own: NodeJS.ProcessEnv, inherited: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const passedOn = Object.fromEntries(Object.entries(inherited).filter(([name]) => AGENT_INHERITS.has(name)));
-  return withoutProviderSettings({ ...passedOn, ...own });
+export function agentEnvironment(own: NodeJS.ProcessEnv, inherited: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const windows = platform === "win32";
+  const inherits = (name: string): boolean => AGENT_INHERITS.has(name) || (windows && WINDOWS_INHERITS.has(name.toLowerCase()));
+  const passedOn = Object.fromEntries(Object.entries(inherited).filter(([name]) => inherits(name)));
+  const gitBash = windows ? Object.entries(inherited).filter(([name]) => name.toLowerCase() === GIT_BASH_PATH) : [];
+  return { ...withoutProviderSettings({ ...passedOn, ...own }), ...Object.fromEntries(gitBash) };
 }
 
 /**
