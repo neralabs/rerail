@@ -536,27 +536,20 @@ pub fn run_site<D: Site, K: crate::parts::Clock>(parts: &[Part<'_, D>], counts: 
     crate::classes::run(parts, counts, clock, emit) || run_any(parts, counts, clock, emit)
 }
 
-/// Any chain of parts the generator built no class of (`chained`): the same run as a generated class's (`drive`,
-/// the parts' steps each called through its link a chunk), its links wired as it runs. A generated class is only its
-/// wiring: each part's step is one function for every class, so a chain wired here runs as one built would. Its
-/// links are each a part matched on its kind a chunk, on the stack: no allocation a run (a class run a binding at a
-/// time makes a run a binding).
+/// Any chain of parts the generator built no class of (`chained`): the same run as a generated class's (`drive`),
+/// its rest a part matched on its kind a chunk (`AnyRest`), not a type of its own. A generated class is only its
+/// wiring: each part's step is one function for every class, so a chain wired here runs as one built would, its
+/// parts' code compiled once for this rest. Its rest is on the stack: no allocation a run (a class run a binding at
+/// a time makes a run a binding).
 pub fn run_any<D: Site, K: crate::parts::Clock>(parts: &[Part<'_, D>], counts: &[core::cell::Cell<u64>; STEPS_MOST], clock: &K, emit: &EmitSetup<'_, D>) -> bool {
-    use crate::parts::{Link, Sourced, drive};
+    use crate::parts::drive;
     if !chained(&names(parts)) {
         return false;
     }
-    let n = parts.len();
-    let wired: [AnyLink<'_, '_, '_, D>; STEPS_MOST] = core::array::from_fn(|i| match parts.get(i + 1) {
-        Some(p) => AnyLink::Part(p),
-        None if i + 1 == n => AnyLink::Emit(emit),
-        None => AnyLink::None,
-    });
-    let links: [&dyn Link<SLOTS>; STEPS_MOST] = core::array::from_fn(|i| &wired[i] as &dyn Link<SLOTS>);
-    let links = &links[..n];
+    let rest = AnyRest { parts, emit, at: 0, counts, clock };
     match &parts[0] {
-        Part::Scan(s) => drive::<SLOTS>(counts, clock, &Sourced::<crate::parts::Scan<D>, SLOTS>::new(s), links),
-        Part::ViewScan(s) => drive::<SLOTS>(counts, clock, &Sourced::<crate::view::ViewScan<D>, SLOTS>::new(s), links),
+        Part::Scan(s) => drive::<crate::parts::Scan<D>, _, _, SLOTS>(counts, clock, s, rest),
+        Part::ViewScan(s) => drive::<crate::view::ViewScan<D>, _, _, SLOTS>(counts, clock, s, rest),
         _ => return false,
     }
     true
@@ -567,6 +560,29 @@ enum AnyLink<'s, 'a, 'e, D: Site> {
     Part(&'s Part<'a, D>),
     Emit(&'s EmitSetup<'e, D>),
     None,
+}
+
+/// The rest of `run_any`'s chain from link `at` (the part after the source's `at`th, then the emit): as `Then`, the
+/// rows it takes counted at `at`, its own time charged to `at + 1` of `clock`; past the emit, as `Done`.
+struct AnyRest<'r, 'a, 'e, D: Site, K: crate::parts::Clock> {
+    parts: &'r [Part<'a, D>],
+    emit: &'r EmitSetup<'e, D>,
+    at: usize,
+    counts: &'r [core::cell::Cell<u64>; STEPS_MOST],
+    clock: &'r K,
+}
+
+impl<'r, 'a, 'e, D: Site, K: crate::parts::Clock> AnyRest<'r, 'a, 'e, D, K> {
+    fn link(&self) -> AnyLink<'r, 'a, 'e, D> {
+        match self.parts.get(self.at + 1) {
+            Some(p) => AnyLink::Part(p),
+            None if self.at + 1 == self.parts.len() => AnyLink::Emit(self.emit),
+            None => AnyLink::None,
+        }
+    }
+    fn next(&self) -> Self {
+        Self { parts: self.parts, emit: self.emit, at: self.at + 1, counts: self.counts, clock: self.clock }
+    }
 }
 
 /// Each step of a part's kind, as the generated classes wire it (`classes.rs`'s `run_chain!`).
@@ -605,11 +621,28 @@ macro_rules! any_step {
     }};
 }
 
-impl<D: Site> crate::parts::Link<SLOTS> for AnyLink<'_, '_, '_, D> {
-    fn run(&self, c: &mut crate::chunk::Chunk<SLOTS>, next: &mut crate::parts::Next<'_, SLOTS>) {
-        any_step!(self, run, c, next)
+impl<D: Site, K: crate::parts::Clock> crate::parts::Rest<SLOTS> for AnyRest<'_, '_, '_, D, K> {
+    fn take(&mut self, c: &mut crate::chunk::Chunk<SLOTS>) {
+        let link = self.link();
+        if matches!(link, AnyLink::None) {
+            return;
+        }
+        let n = &self.counts[self.at];
+        n.set(n.get() + c.live_count() as u64);
+        let was = self.clock.to(self.at + 1);
+        let mut next = self.next();
+        any_step!(link, run, c, &mut next);
+        self.clock.to(was);
     }
-    fn end(&self, next: &mut crate::parts::Next<'_, SLOTS>) {
-        any_step!(self, end, next)
+    fn ends(&mut self) {
+        let link = self.link();
+        if matches!(link, AnyLink::None) {
+            return;
+        }
+        let was = self.clock.to(self.at + 1);
+        let mut next = self.next();
+        any_step!(link, end, &mut next);
+        self.clock.to(was);
+        next.ends();
     }
 }

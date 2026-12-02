@@ -616,6 +616,8 @@ impl RelRows for Scanned<'_> {
 pub(super) struct Ordered<'a> {
     data: Data<'a>,
     k: usize,
+    /// How many of `cols` are its keys.
+    nkeys: usize,
     /// The relation's columns the probe reads (its keys', then its binds' and tests').
     cols: Vec<usize>,
     form: Form<'a>,
@@ -761,7 +763,7 @@ enum Form<'a> {
     /// call (`Form::Source`'s: `rf_in`'s `rr_near_child_fdef` by `(n, f)`, 0.47 s against the walk's 0.14; `near_child
     /// WHERE f = …`, twice the walk's CPU). Its rows are a batch of its own (`rows`, the probe's `Data::Batch`), a key's
     /// repeat in a chunk its span again; a key the source has no such read of is listed (`each_keyed`).
-    Read { v: &'a View, cols: &'a [usize], lead: usize, need: u64, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, spare: RefCell<Option<Arc<Vec<(u32, [i64; super::READ])>>>>, rows: Rc<RefCell<Vec<i64>>> },
+    Read { v: &'a View, cols: &'a [usize], lead: usize, need: u64, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, rows: Rc<RefCell<Vec<i64>>> },
     /// No index and no rows.
     None,
 }
@@ -1017,7 +1019,14 @@ impl Probed for Ordered<'_> {
     }
     #[inline(always)]
     fn exact(&self) -> bool {
-        matches!(self.form, Form::Tested(..) | Form::Hashed(..) | Form::Holds(..) | Form::Own { .. })
+        // A sorted order whose leading columns are every key, with no rows past it (`pending`), and a value-keyed
+        // index, find the key's rows alone: no candidate compared again (`rf_site`'s 530,039 `kind` rows each read back
+        // and compared, 74 ms of the class's 196 where the walk's whole join took 144).
+        match &self.form {
+            Form::Tested(..) | Form::Hashed(..) | Form::Holds(..) | Form::Own { .. } | Form::ByValue(..) => true,
+            Form::Runs { perm, pending: None, .. } => perm.len() == self.nkeys,
+            _ => false,
+        }
     }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         if self.repeat.is_empty() {
@@ -1225,11 +1234,11 @@ impl Ordered<'_> {
                     self.push_ids(j as u16, buf, spans);
                 }
             }
-            Form::Read { v, cols, lead, need, cursor, spare, rows } => {
+            Form::Read { v, cols, lead, need, cursor, rows } => {
                 let w = v.cols.len();
                 let mut rows = rows.borrow_mut();
                 rows.clear();
-                let (mut cursor, mut spare) = (cursor.borrow_mut(), spare.borrow_mut());
+                let mut cursor = cursor.borrow_mut();
                 let mut key = [0i64; MAX_KEY];
                 let mut last: Option<([i64; MAX_KEY], u32, u32)> = None;
                 for j in 0..n {
@@ -1246,22 +1255,19 @@ impl Ordered<'_> {
                     }
                     let keys = &key[..nkeys];
                     let at = (rows.len() / w) as u32;
-                    match v.find_read(cols, keys, *lead, *need, &mut cursor, &mut spare) {
-                        Some(found) => {
-                            // Each row found checked against its key, read with it (`need` holds the key's columns).
-                            for (_, vals) in found.rows() {
-                                if cols.iter().zip(keys).all(|(&c, &x)| vals[c] == x) {
-                                    rows.extend_from_slice(&vals[..w]);
-                                }
-                            }
-                            // Its list the next key's, nothing else holding it.
-                            if let super::Found::Many(list) = found {
-                                *spare = Some(list);
-                            }
+                    // Each match's values straight into the rows as the source finds them, each checked against its key
+                    // (`need` holds the key's columns): the walk's stream, no list of them first (`within`'s 1.1 M matches
+                    // were listed, then copied).
+                    let read = v.read_found(cols, keys, *lead, *need, &mut cursor, &mut |_, vals| {
+                        if cols.iter().zip(keys).all(|(&c, &x)| vals[c] == x) {
+                            rows.extend_from_slice(&vals[..w]);
                         }
+                    });
+                    match read {
+                        true => {}
                         // No read as found (the source's): its rows listed, each checked against its key, the columns
                         // the probe reads read.
-                        None => v.each_keyed(cols, keys, *lead, &mut |r| {
+                        false => v.each_keyed(cols, keys, *lead, &mut |r| {
                             let val = |c: usize| v.src.value(r as usize, v.cols[c]);
                             if cols.iter().zip(keys).all(|(&c, &x)| val(c) == x) {
                                 rows.extend((0..w).map(|c| if *need >> c & 1 != 0 { val(c) } else { 0 }));
@@ -3052,7 +3058,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                     // Every column, each row found checked against its key: read by the probe's columns and its key's
                     // alone, `in_first_iter`'s `kind(c, k)` beside `comp_scope(k)` found no row (a5f3c23a0a).
                     let need = (1u64 << v.cols.len()) - 1;
-                    Form::Read { v, cols: &ix.cols, lead: ix.lead, need, cursor: RefCell::default(), spare: RefCell::new(None), rows: Rc::new(RefCell::new(Vec::new())) }
+                    Form::Read { v, cols: &ix.cols, lead: ix.lead, need, cursor: RefCell::default(), rows: Rc::new(RefCell::new(Vec::new())) }
                 }
                 _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
             }
@@ -3110,7 +3116,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Own { v, rows: Some(rows), .. } | Form::Read { v, rows, .. } => Data::Batch(rows.clone(), v.cols.len()),
         _ => data,
     };
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default(), batch: RefCell::default() }
+    Ordered { data, k, nkeys: kcols.len(), cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default(), batch: RefCell::default() }
 }
 
 /// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
@@ -3312,9 +3318,10 @@ impl First<'_, '_> {
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("class: a first step's candidates ({})", self.probed.form_name()), spans.iter().map(|&(_, a, b)| (b - a) as usize).sum());
         }
+        let exact = self.probed.exact();
         ids.extend(
             spans.iter().flat_map(|&(_, a, b)| a..b)
-                .filter(|&id| key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
+                .filter(|&id| exact || key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
                 .filter(|&id| self.only.is_none_or(|o| o.has(id))),
         );
     }
@@ -3354,13 +3361,14 @@ impl First<'_, '_> {
                 self.probed.spans(nk, kv, m, spans);
             }
             taken.fill(0);
+            let exact = self.probed.exact();
             for &(jj, a, b) in spans.iter() {
                 let jj = jj as usize;
                 for id in a..b {
                     if tests && taken[jj / 64] >> (jj % 64) & 1 != 0 {
                         break;
                     }
-                    if (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + jj]) && self.only.is_none_or(|o| o.has(id)) {
+                    if (exact || (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + jj])) && self.only.is_none_or(|o| o.has(id)) {
                         ids.push(id);
                         of.push((b0 + jj) as u32);
                         taken[jj / 64] |= 1 << (jj % 64);
@@ -3754,13 +3762,23 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, bound: limit, .. } = step else { unreachable!("an aggregate's part") };
                 // Its probe's columns: its keys', its tests', then the value's.
                 let (mut cols, prog) = prog_of(keys, &[], tests);
+                let vcol = col;
                 let col = col.map(|c| cols.iter().position(|&x| x == c).unwrap_or_else(|| {
                     cols.push(c);
                     cols.len() - 1
                 }));
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), q)).collect();
-                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, None), kv, prog);
+                // A bounded least or most: its key's rows narrowed to the bound where its order holds the value after
+                // the key (`indexed`'s), as an atom's range; the walk's fold read every row of the key and tested each
+                // (`rf_fn_seen_at`'s most below a read, 885,392 folds at 821 ns).
+                let range = limit.zip(vcol).map(|((_, strict), c)| {
+                    let end = Some((0, !strict));
+                    Range { col: c, lo: if kind == ScalarKind::Min { end } else { None }, hi: if kind == ScalarKind::Max { end } else { None }, doc: false }
+                });
+                let ends: Vec<Val> = limit.iter().map(|&(k, _)| val(k)).collect();
+                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, range), kv, prog).bounded(ends);
+                let bound = limit.map(|(k, strict)| (val(k), strict));
                 let kind = match kind {
                     ScalarKind::Count => 0,
                     ScalarKind::Sum => 1,
