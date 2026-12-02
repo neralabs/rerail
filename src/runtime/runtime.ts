@@ -61,6 +61,9 @@ import { RepositoryStartWatch } from "./repository-start.js";
 import { cosineSimilarity, NativeSemanticEmbedder, SemanticWorkspace } from "../engine/native/semantic-primitives.js";
 import { ConversationRuleRegistry, type RuleMatch } from "../engine/catalog/registry.js";
 import { LiveConversationRules } from "../engine/catalog/conversation-rule-sync.js";
+import type { RuleMode } from "../engine/catalog/rule-mode.js";
+import { rerailToolCallFindings } from "../engine/rr/rr-tool-calls.js";
+import type { RrToolCall } from "../engine/rr/rr-runner.js";
 import { parseSampleSource, SAMPLE_BOUNDARIES } from "../engine/catalog/rule-schema.js";
 import { restorableRule, type DroppedEvents, type LostEvent, type RuleMutation } from "./session-state.js";
 import { SessionLanes } from "./session-lanes.js";
@@ -141,6 +144,34 @@ const HOOK_EDIT_CHECK_MS = 1_000;
  * for the source walk (`BOUNDARY_DISCOVERY_WAIT_MS`) that precedes it.
  */
 const NATIVE_EDIT_CHECK_MS = 10_000;
+
+/**
+ * How long a session of `host` waits at a tool's result for that edit's checks: `NATIVE_EDIT_CHECK_MS` in OMP and Pi,
+ * `HOOK_EDIT_CHECK_MS` in a one-shot hook. Its evaluator waits for a `.rerail` check only where it ends within this.
+ */
+function editCheckWaitMs(host: RerailHost): number {
+  return ADAPTER_CAPABILITIES[host].toolSurface === "native" ? NATIVE_EDIT_CHECK_MS : HOOK_EDIT_CHECK_MS;
+}
+
+/**
+ * The longest a hook host's stop waits, in all, for the session's edit checks and then the `.rerail` checks no boundary
+ * waited for (`settleUnwaitedChecks`): 15 s, one budget for both. Its answer is waited for 30 s
+ * (`ENGINE_ANSWER_WAIT_MS`), and a stop still waiting then answers nothing, the steers of the checks it did wait for
+ * included; a check that outlasts this (one behind a checkout's cold run, or the Python pack's, about 15 s a check)
+ * steers at the session's next event. Half the answer's wait leaves the source walk before it the rest.
+ */
+const HOOK_TURN_END_WAIT_MS = 15_000;
+
+/**
+ * The longest a user prompt waits for the run of the checkout's `.rerail` rules that the rules it read again started,
+ * where they changed (`settleRulesWarming`): 5 s, as opening waits for the first run (`OPEN_WAIT_MS`). The next edit
+ * then finds them warm, and its check is waited for at its own answer, within the edit's own wait (a hook's 1 s); one
+ * that waited for that run itself would wait for nothing. A prompt is answered well inside a hook's 30 s, and only
+ * the prompt after a change waits: on a small checkout the run takes a second or two, on a larger one the prompt goes
+ * on and the first edits after it steer late, as at open.
+ */
+const RULES_CHANGED_WAIT_MS = 5_000;
+
 /**
  * How long a code-rule boundary of a reopened session waits for its rules to open. A session opens again on its next
  * event after an idle close (`IDLE_SESSION_MS`), a daemon restart or a resume, and its rules may compile again (about
@@ -266,6 +297,18 @@ function sampleTool(source: AdapterSample["source"]): string | undefined {
   return source.startsWith("tool:") ? source.slice("tool:".length) : undefined;
 }
 
+/**
+ * `sample` as the tool call a `.rerail` run is given (decision 0721): a call's sample, with its arguments (`input`),
+ * by its event's id; undefined for any other sample, a call's result among them.
+ */
+function sampleToolCall(sample: AdapterSample): RrToolCall | undefined {
+  const tool = sampleTool(sample.source);
+  if (sample.boundary !== "tool-call" || sample.input === undefined || tool === undefined) return undefined;
+  const input: unknown = JSON.parse(sample.input);
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
+  return { id: sample.eventId, tool, input: input as Record<string, unknown> };
+}
+
 function sampleOwner(source: AdapterSample["source"]): "user" | "assistant" | "tool" {
   if (source === "user-input") return "user";
   if (source === "assistant-text") return "assistant";
@@ -289,7 +332,7 @@ function ledgerEntryOf(value: unknown): LedgerEntry | undefined {
 /** A session's ledger as it was read back, and where its next line goes. */
 export interface ReadLedger {
   readonly entries: readonly LedgerEntry[];
-  /** How many lines held a value, entries or not. */
+  /** How many lines held a value, entries or not, or were whole lines that hold no JSON. */
   readonly lines: number;
   readonly appendState: JsonlAppendState;
 }
@@ -302,12 +345,12 @@ export interface ReadLedger {
 export async function readSessionLedger(path: string, keep: { readonly sampleText: boolean }): Promise<ReadLedger> {
   const kept = new KeptLedger(keep.sampleText);
   let lines = 0;
-  const appendState = await readLines(path, value => {
+  const { appendState, unread } = await readLines(path, value => {
     lines += 1;
     const entry = ledgerEntryOf(value);
     if (entry !== undefined) kept.add(entry);
   });
-  return { entries: kept.entries, lines, appendState };
+  return { entries: kept.entries, lines: lines + unread, appendState };
 }
 
 /**
@@ -694,7 +737,7 @@ class JsonlWatermarkStore implements WatermarkStore {
   static async open(path: string): Promise<JsonlWatermarkStore> {
     // Each line holds every assignment as of its revision, so only the last one that parses is kept.
     const read: { latest?: { revision: number; assignments: WatermarkAssignment[] } } = {};
-    const appendState = await readLines(path, value => {
+    const { appendState } = await readLines(path, value => {
       const parsed = WatermarkSnapshotSchema.safeParse(value);
       if (parsed.success) read.latest = compactValidated<{ revision: number; assignments: WatermarkAssignment[] }>(parsed.data);
     });
@@ -1083,28 +1126,60 @@ interface SessionStart {
   readonly steerStrategy: SteerStrategy;
 }
 
+/** The JSON value `line` holds, or undefined when it is no JSON. */
+function lineValue(line: string): { value: unknown } | undefined {
+  try {
+    return { value: JSON.parse(line) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What `daemon.log` says of the whole lines of the record file at `path` that are no JSON: how many, and the first
+ * one's number. Never their text, which may hold a secret the scrubber does not know.
+ */
+function unreadLinesNote(path: string, { count, first }: { count: number; first: number }): string {
+  const lines = count === 1 ? `line ${first} of ${path} is` : `${count} lines of ${path} are, the first line ${first},`;
+  return `rerail: ${lines} no JSON: Rerail read the file's other lines and left the file as it is\n`;
+}
+
 /**
  * Hands `take` the value of each line of a JSON-lines record file, read a line at a time (`readLedgerLines`), and says
- * where its next line goes. A line that is no JSON fails the read, except the last when no newline ends it: a write cut
- * short, which the next append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline first
- * (`prefix`).
+ * where its next line goes and how many whole lines it passed over (`unread`). A whole line that is no JSON (a write cut
+ * short that the next entry ended, or a hand edit) is passed over, so the session still opens with every other entry,
+ * and `daemon.log` names the file and the first such line once for each read (`unreadLinesNote`). The entry that line
+ * held is lost: when it was the newest `owed` entry or watermark snapshot, the one before it stands, so a steer the lost
+ * entry no longer listed can go out again, and the watermarks open at the revision before it, whose number the next
+ * change takes again. The last line, when no newline ends it and it is no JSON, is a write cut short, which the next
+ * append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline first (`prefix`).
  */
-async function readLines(path: string, take: (value: unknown) => void): Promise<JsonlAppendState> {
+async function readLines(path: string, take: (value: unknown) => void): Promise<{ appendState: JsonlAppendState; unread: number }> {
+  const unread = { count: 0, first: 0 };
+  let number = 0;
   const last = await readLedgerLines(path, dirname(path), line => {
-    if (line !== "") take(JSON.parse(line));
+    number += 1;
+    if (line === "") return;
+    const read = lineValue(line);
+    if (read !== undefined) {
+      take(read.value);
+      return;
+    }
+    unread.count += 1;
+    if (unread.count === 1) unread.first = number;
   });
+  if (unread.count > 0) process.stderr.write(unreadLinesNote(path, unread));
   const appendState: JsonlAppendState = { prefix: "", truncateTo: null };
-  if (last === undefined || last.text === "") return appendState;
-  let value: unknown;
-  try {
-    value = JSON.parse(last.text);
-  } catch {
+  const result = { appendState, unread: unread.count };
+  if (last === undefined || last.text === "") return result;
+  const read = lineValue(last.text);
+  if (read === undefined) {
     appendState.truncateTo = last.start;
-    return appendState;
+    return result;
   }
   appendState.prefix = "\n";
-  take(value);
-  return appendState;
+  take(read.value);
+  return result;
 }
 
 /**
@@ -1352,6 +1427,8 @@ export interface RerailRuntimeOptions {
     followGitignore: boolean;
     /** The shell the session's coding agent runs commands in, which its steers' commands are written for. */
     steerShell: SteerShell;
+    /** How long the session's tool results wait for an edit's checks: its host's cap (`editCheckWaitMs`). */
+    editCheckWaitMs: number;
   } & AuditSettings) => CodeRuleAuditor;
   /** How long a turn end or command result waits for the session's shell-write walk; the bridge's default otherwise. */
   discoveryWaitMs?: number;
@@ -1668,6 +1745,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // A code-rule boundary reached while the session's evaluator is still opening (indexing) goes on without code rules.
     const bridge = CODE_RULE_BOUNDARIES[event.kind] === true ? await this.#codeRuleWorkspaceNow(state, event) : state.codeRuleBridge;
     bridge?.refreshCodeRules();
+    if (event.kind === "user-prompt" && bridge !== undefined) await settledWithin(bridge.settleRulesWarming(), RULES_CHANGED_WAIT_MS);
     await this.#noteTurnWindow(state, event);
     await this.#ingestEventWork(state, bridge, event, yields, signal);
   }
@@ -1734,7 +1812,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       this.#reportSlowTurnEndWait(sessionId, "the source walk", walkStartedAt);
       // The turn's own edits, not unrelated audits: the session-start repository audit runs for minutes on a
       // large checkout, and a turn boundary that waited for it held the session's request lane past the host's timeout.
-      // A hook host's stop hook carries the turn's steers, so it waits for all of them; OMP and Pi wait within the cap.
+      // A hook host's stop hook carries the turn's steers, so it waits for them within its budget
+      // (`HOOK_TURN_END_WAIT_MS`); OMP and Pi wait within the cap.
       const settleStartedAt = performance.now();
       if (yields) await this.#settleWhileAnswerWaited(state, bridge, signal);
       else await this.#awaitEditChecks(state, bridge, NATIVE_EDIT_CHECK_MS);
@@ -1784,7 +1863,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
           await this.#finishCall(state, bridge, event);
           await this.#append(state, { type: "policy-result", toolCallId: call!.id });
           // The call's own edit may steer; a walk's `log` edits queued around it steer no one, so the result waits for none.
-          await this.#awaitEditChecks(state, bridge, ADAPTER_CAPABILITIES[state.descriptor.host].toolSurface === "native" ? NATIVE_EDIT_CHECK_MS : HOOK_EDIT_CHECK_MS, "steering");
+          await this.#awaitEditChecks(state, bridge, editCheckWaitMs(state.descriptor.host), "steering");
         });
       } finally {
         if (window !== undefined) {
@@ -1843,15 +1922,28 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   }
 
   /**
-   * A hook host's stop waits for every edit check of the session, so the turn's steers ride its answer, for as long as
-   * its answer is waited for (`signal`): once the hook gives up, the stop stops waiting and the session's next event runs
-   * at once. The checks carry on, overdue as past a cap (`#awaitEditChecks`), and their steers wait for that next event.
+   * A hook host's stop waits for every edit check of the session, so the turn's steers ride its answer, then for the
+   * `.rerail` checks no boundary waited for (`settleUnwaitedChecks`), the two within one budget
+   * (`HOOK_TURN_END_WAIT_MS`) and while its answer is waited for (`signal`): past either, the stop answers with what
+   * has come, and the session's next event runs at once. The edit checks carry on, overdue as past a cap
+   * (`#awaitEditChecks`); the `.rerail` checks are never overdue, so no later boundary stops waiting for any check
+   * behind them. Their steers wait for that next event.
    */
   async #settleWhileAnswerWaited(state: RuntimeSessionState, bridge: CodeRuleBridge | undefined, signal: AbortSignal | undefined): Promise<void> {
     if (bridge === undefined) return;
-    const settled = bridge.settleGeneratedEdits();
-    if (await settledBefore(settled, signal)) return;
-    this.#leaveOverdue(state, settled, overdueKinds(undefined, bridge.steeringWaitsForLog()));
+    const spent = Promise.withResolvers<false>();
+    const budget = setTimeout(() => spent.resolve(false), HOOK_TURN_END_WAIT_MS);
+    const inBudget = async (work: Promise<unknown>): Promise<boolean> => {
+      const ended = Promise.race([work.then(() => true, () => true), spent.promise]);
+      return (await settledBefore(ended.then(() => undefined), signal)) && (await ended);
+    };
+    try {
+      const settled = bridge.settleGeneratedEdits();
+      if (await inBudget(settled)) await inBudget(bridge.settleUnwaitedChecks());
+      else this.#leaveOverdue(state, settled, overdueKinds(undefined, bridge.steeringWaitsForLog()));
+    } finally {
+      clearTimeout(budget);
+    }
   }
 
   /**
@@ -2024,7 +2116,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /**
    * The end of an OMP or Pi agent's run, which their turn end is not (they end a turn at every model call). Finishes
    * the calls still waiting for their result, as a hook host's stop does; waits, as a turn end does, for the session's
-   * edit checks within `NATIVE_EDIT_CHECK_MS`, then answers with the steers still pending and the digest of the
+   * edit checks within `NATIVE_EDIT_CHECK_MS`, and for what is left of it for the `.rerail` checks no boundary waited
+   * for (`settleUnwaitedChecks`, never overdue), then answers with the steers still pending and the digest of the
    * findings no earlier boundary waited for. Findings that arrive later wait for the session's next yield.
    */
   yieldDeliveries(sessionId: string): Promise<AdapterDelivery[]> {
@@ -2035,7 +2128,10 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       const bridge = state.codeRuleReady ? state.codeRuleBridge : undefined;
       await this.#waitingForEditChecks(state, true, async () => {
         await this.#settleUnresolvedCalls(state);
+        const startedAt = performance.now();
         await this.#awaitEditChecks(state, bridge, NATIVE_EDIT_CHECK_MS);
+        const leftMs = NATIVE_EDIT_CHECK_MS - (performance.now() - startedAt);
+        if (bridge !== undefined && leftMs > 0) await settledWithin(bridge.settleUnwaitedChecks(), leftMs);
       });
       const deliveries = await this.#collectPendingSteers(state);
       const digest = await this.#takeMissedDigest(state);
@@ -2456,7 +2552,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     return {
       repositoryId,
       ownerCheckoutPaths: this.#catalogs.ownerCheckoutPaths(root),
-      activeRuleCount: (state.registry?.count ?? 0) + catalog.status.ruleCount,
+      activeRuleCount: (state.registry?.count ?? 0) + (state.ruleSync?.toolCallRules.length ?? 0) + catalog.status.ruleCount,
       ruleSignature: (synchronized ? configurationSignatureOf(loaded) : undefined) ?? "",
     };
   }
@@ -2652,6 +2748,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         ...auditSettings,
         followGitignore: followsGitignore,
         steerShell: steerShell(session.host),
+        editCheckWaitMs: editCheckWaitMs(session.host),
       });
       bridge = this.#codeRuleBridge({ session, checkout, auditor, opened, followsGitignore, suspension });
       opened.codeRuleBridge = bridge;
@@ -3320,31 +3417,49 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // Internal testing: no conversation rule is checked while they are off, a session's own included.
     if (registry === undefined || !conversationRulesEnabled()) return;
     const matches = registry.match(sample, { turn: state.turn });
-
-    if (matches.length === 0) return;
-    await this.#deliverMatches(state, sample, registry, matches);
+    if (matches.length > 0) await this.#deliverMatches(state, sample, registry, matches);
+    await this.#deliverToolCallFindings(state, sample);
   }
 
   /** A delivery for each of `matches` on `sample`, recorded and kept for the sample's event. */
   async #deliverMatches(state: RuntimeSessionState, sample: AdapterSample, registry: ConversationRuleRegistry, matches: readonly RuleMatch[]): Promise<void> {
-    const deliveries = state.eventDeliveries.get(sample.eventId) ?? [];
     for (const match of matches) {
       registry.markDelivered([match.ruleId], state.turn);
       await this.#append(state, { type: "rule-match", ruleId: match.ruleId, turn: state.turn });
       this.#nativeSession?.onMatch(match, sample, state.turn);
-      const findings = [{ ruleId: match.ruleId, mode: match.mode, message: match.action.content }];
-      const delivery: AdapterDelivery = {
-        sessionId: sample.sessionId,
-        requested: match.mode,
-        mechanism: ADAPTER_CAPABILITIES[state.descriptor.host].delivery[match.mode],
-        content: steerBlock({ kind: "tool", tool: sampleTool(sample.source) }, findings, steerShell(state.descriptor.host)),
-        ruleIds: [match.ruleId],
-        rules: steerRules(findings, steerOrigin, ruleId => steerTitle(ruleId, undefined, match.title)),
-      };
-      await this.#append(state, { type: "delivery", delivery });
-      deliveries.push(delivery);
+      await this.#deliverFinding(state, sample, { ruleId: match.ruleId, mode: match.mode, message: match.action.content }, match.title);
     }
-    state.eventDeliveries.set(sample.eventId, deliveries);
+  }
+
+  /**
+   * The session's rules written in `.rerail` that read tool calls, run at `sample` when it is a call (decision 0721): a
+   * delivery for each finding, as for a JSON tool-call rule's match. Such a rule keeps no repeat state: it steers at
+   * every call it finds. A run that fails steers nothing, and says why on stderr, as a `.rerail` steer not delivered does.
+   */
+  async #deliverToolCallFindings(state: RuntimeSessionState, sample: AdapterSample): Promise<void> {
+    const rules = state.ruleSync?.toolCallRules ?? [];
+    // The rules first: a call's input, a whole file for a Write, is parsed only where a rule may read it.
+    if (rules.length === 0) return;
+    const call = sampleToolCall(sample);
+    if (call === undefined) return;
+    const outcome = await rerailToolCallFindings(rules, call);
+    for (const failure of outcome.failures) process.stderr.write(`rerail: ${failure}\n`);
+    for (const finding of outcome.findings) await this.#deliverFinding(state, sample, finding);
+  }
+
+  /** The delivery of `finding`, a conversation rule's on `sample` (`title`: the rule's own, where it has one), recorded and kept for the sample's event. */
+  async #deliverFinding(state: RuntimeSessionState, sample: AdapterSample, finding: { ruleId: string; mode: RuleMode; message: string }, title?: string): Promise<void> {
+    const findings = [{ ruleId: finding.ruleId, mode: finding.mode, message: finding.message }];
+    const delivery: AdapterDelivery = {
+      sessionId: sample.sessionId,
+      requested: finding.mode,
+      mechanism: ADAPTER_CAPABILITIES[state.descriptor.host].delivery[finding.mode],
+      content: steerBlock({ kind: "tool", tool: sampleTool(sample.source) }, findings, steerShell(state.descriptor.host)),
+      ruleIds: [finding.ruleId],
+      rules: steerRules(findings, steerOrigin, ruleId => steerTitle(ruleId, undefined, title)),
+    };
+    await this.#append(state, { type: "delivery", delivery });
+    state.eventDeliveries.set(sample.eventId, [...state.eventDeliveries.get(sample.eventId) ?? [], delivery]);
   }
 
   /**

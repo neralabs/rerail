@@ -22,6 +22,12 @@ Two clones of one remote are one repository and share its configuration. A fork 
 The remote address is normalised: lower-case, without scheme, user, port, trailing `/` or `.git`. The https, ssh and scp forms of one address give one key.
 
 The clone id lives in `rerail-repository-id` in Git's common directory, or `.rerail/repository-id` for a folder outside Git.
+Rerail refuses that file when it is empty, holds anything but one id, holds an id Rerail made cut short, is no regular
+file (a folder, a link) or cannot be read. `rerail status` and the dashboard then name the file and why; the checkout
+recorded at its path stays the clone's, so its rules go on being checked in the sessions open there, while a session
+started there and `rerail start` fail with the same words and record nothing, until the file holds the clone's
+id again. Status and the dashboard also give the id the checkout was recorded with; that id, put back in the file, heals
+it. A clone with no id file yet gets one when it is first recorded.
 
 A person links an alias with `repository_link`. An address that already belongs to another set-up repository is refused.
 
@@ -239,43 +245,6 @@ Conversation rules, in [internal testing](../README.md#internal-testing), resolv
 
 </details>
 
-## Approval
-
-A rule Rerail did not publish runs in Log, whatever its settings say, until a person approves its content.
-
-This covers library rules, rules in a worktree's `.rerail/rules/`, and every rule of a pack that is not Rerail's own from npm. A person approves with:
-
-- `rerail rules approve <id | package>` (no name lists what waits);
-- the Approve button on the rule's page or the pack's sheet in the dashboard;
-- `rule_approvals_set`.
-
-<details>
-<summary>What is approved, and when it waits again</summary>
-
-A pack that is not Rerail's own from npm is a third party's pack, or any pack installed from a folder or tarball. Rerail's own published packs need none.
-
-While a rule waits, no setting decides its mode: `modeSource` is `{ "by": "awaiting-approval" }`. Its `approval` gives the `subject` to approve (`kind` `rule` or `pack`, `id`, `digest`) and `approved: false`.
-
-An approval is of content, on this machine:
-
-- **A rule**: its id and the digest of its document.
-- **A pack**: its package name and the digest of its version, what it says of itself (`name`, `category`, `covers`, `reason`), `honourSuppressionComments` and every rule document it lists.
-
-An edit, or a new pack version, is new content and waits again. Going back to approved content needs no second approval. A library rule a person writes through the dashboard or HTTP API is approved with the write; one a coding agent writes, or `rerail rules add` adds, waits. Library rules stored before approvals existed count as approved.
-
-</details>
-
-<details>
-<summary>How approving works, and its limits</summary>
-
-`rerail rules approve` first prints what it approves: a rule's JSON in full, invisible characters written as escapes, or a pack's rule ids. A library rule whose stored document is no JSON (a damaged file or a hand edit) cannot be shown, so it is not approved and the command exits 1. Rerail's command files never pre-approve it, so a coding agent's host asks the person before it runs.
-
-The session footer counts what waits (`2 to approve`), as does `/rerail`, and Overview lists it. An approval changes the configuration signature, so a running session picks it up at its next event.
-
-`rule_approvals_set` refuses a coding agent, and so do `rerail rules approve <id>` and `rerail rules import` in a coding agent's session ([coding agents](#coding-agents)). Approval keeps a rule no person read from steering by default; it does not stop an agent set on approving one.
-
-</details>
-
 ## Which checkout judges a file
 
 Each file is judged by the checkout that owns it, with that checkout's configuration.
@@ -309,26 +278,26 @@ The HTTP API (`/api`) is for people; MCP callers (`/mcp`) are coding agents. The
 - change the repository's attachments and settings only while it is not set up;
 - add a rule it creates in the same call, or the copy of a By Rerail rule it edits, to a set-up repository.
 
-Anything else is refused with `403 agent-not-permitted` and the dashboard URL where a person can make the change. Only a person links repository addresses, starts and stops a whole repository, or approves a rule's content ([approval](#approval)). A rule a coding agent writes runs in Log until then.
+Anything else is refused with `403 agent-not-permitted` and the dashboard URL where a person can make the change. Only a person links repository addresses, or starts and stops a whole repository. A rule a coding agent adds runs as it is set at once: its message reaches every coding agent at work where it runs, with no person reading it first ([threat model, T1](threat-model.md#t1-agent-escalates-from-agent-to-person)).
 
 **The CLI in a coding agent's session.** The CLI reads a coding agent's session from the variable the agent sets for the commands its shell runs: `CLAUDECODE` (Claude Code), `CODEX_THREAD_ID` (Codex), `CURSOR_AGENT` (Cursor), `PI_CODING_AGENT` (Pi), or `AI_AGENT`, which several set. OMP sets none of them, so its sessions are not seen. There, as for an MCP caller:
 
-- `rerail rules approve <id | package>` is refused, and names the dashboard page where a person approves it; with no name it lists what waits.
-- `rerail rules import` is refused: it replaces your rules, approved ones included.
-- `rerail rules add` of a draft that changes one of your approved rules saves the draft as a copy, as below, rather than changing the rule. The rule keeps running as it is, in every repository it is added to, until a person approves the copy. A rule still waiting for approval, and a draft that says what the approved rule says, are changed in place. Where the approved rule is not added, the copy would have nowhere to run, so the edit is refused until the rule is added there unchanged.
+- `rerail rules import` is refused: it replaces your rule library.
+- `rerail packs add` changes nothing in a set-up repository: as through the API, a coding agent adds a pack to the whole repository only while it is not set up.
+- `rerail rules add` adds only to the repository the agent works in, or a checkout inside its own: `--repo` naming another repository is refused, as the API refuses it.
+- `rerail rules add` of a draft that changes one of your rules changes it in place, in every repository it is added to, as it does in a terminal of your own.
 
 Like the API's, this holds a coding agent to the path it is given. It is not a security boundary: the agent runs as you, and can unset the variable before it runs a command.
 
-**Copy on edit.** Writing a By Rerail rule's id through `library_rules_upsert` stores an edited copy in the library instead (`<id>-copy`, `-copy-2`, …), as `rerail rules add` does for a coding agent's edit of your approved rule. The CLI does the same for every coding agent, MCP or not: `rerail rules show <id>` prints the rule as a draft, and `rerail rules add` of a draft that keeps its id stores the copy. `rules add` refuses a second copy where one is already added, and naming the copy is how to change it again.
+**Copy on edit.** Writing a By Rerail rule's id through `library_rules_upsert` stores an edited copy in the library instead (`<id>-copy`, `-copy-2`, …). The CLI does the same, for a person and a coding agent alike: `rerail rules show <id>` prints the rule as a draft, and `rerail rules add` of a draft that keeps its id stores the copy. `rules add` refuses a second copy where one is already added, and naming the copy is how to change it again.
 
 <details>
 <summary>How the copy replaces the original</summary>
 
 - The copy is attached wherever the original is present in the target repository, at the same folders.
-- Its first approval switches the original off there with a repository setting: at once for a person's write, which is approved as saved, and for a coding agent's copy when a person approves it.
-- Until then the original keeps running beside the copy, which runs in Log, so writing a copy never weakens a rule.
-- A By Rerail original stays a reference to its installed pack; your own rule stays in your library, unchanged.
-- `repository_rules_get` names the original in the copy's `copiedFromRuleId` (`null` for every other rule), so the dashboard can say that approving the copy turns the original off.
+- Adding the copy switches the original off there with a repository setting, at once, whether a person or a coding agent writes it. A copy that checks less than the original, or nothing, therefore weakens the rule where it is added.
+- A By Rerail original stays a reference to its installed pack.
+- `repository_rules_get` names the original in the copy's `copiedFromRuleId` (`null` for every other rule), so the dashboard can say the copy turned the original off.
 
 </details>
 
@@ -364,7 +333,6 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 | `coding_agents_list` | `GET /api/coding-agents` | Each coding agent Rerail works with: found on this computer, connected, and any problem. Changes nothing. |
 | `rerail_rules_list` | `GET /api/rerail-rules` | By Rerail rules, each with its pack. |
 | `library_rules_list`, `library_rules_get`, `library_rules_upsert`, `library_rules_remove` | `/api/library-rules[/{id}]` | Rules created by you. Upsert can attach a new rule (`attach: true`) and copies a By Rerail rule on edit. |
-| `rule_approvals_set` | `POST /api/rule-approvals` | Approve a rule's or pack's content: `kind`, `id` and the `digest` read from `approval.subject`, with `checkout` for a worktree's own rule. `409 approval-stale` when the content changed since; `404 rule-not-found` when no rule or pack that needs approval has that name. People only. |
 
 </details>
 
@@ -386,7 +354,7 @@ A checkout wins, then the repository, then the calling agent's checkout. A repos
 
 How rule configuration moves between machines, and what each audit records about it.
 
-`rerail rules export` writes a version 1 dump: the library, and each repository's key, name, aliases, set-up time, attachments and repository settings. `rerail rules import <file>` reads it back. Checkout settings, start state and approvals belong to this machine and are not exported. It refuses a library rule that is quarantined and a repository setting whose stored options are no JSON (a damaged file or a hand edit), naming the setting on its error output, since a dump without them would import without them.
+`rerail rules export` writes a version 1 dump: the library, and each repository's key, name, aliases, set-up time, attachments and repository settings. `rerail rules import <file>` reads it back. Checkout settings and start state belong to this machine and are not exported. It refuses a library rule that is quarantined and a repository setting whose stored options are no JSON (a damaged file or a hand edit), naming the setting on its error output, since a dump without them would import without them.
 
 Each audit records, per rule, its revision, payload hash, source (pack, By Rerail rule or library rule), repository key, checkout, and a `placement` array. Later edits don't rewrite past audits.
 
@@ -395,9 +363,9 @@ Each audit records, per rule, its revision, payload hash, source (pack, By Rerai
 
 A setting's `suppressions` and `config` are written only when set, so a dump without them still imports into a Rerail that predates them.
 
-An imported library rule whose content was not approved here runs in Log until a person approves it; the command says how many do.
+An imported library rule runs as it is set at once.
 
-- `rerail rules import <file> --approve` approves each imported rule as it is imported, for a dump of your own rules, and prints each id. Like all of `rules import`, it is refused in a coding agent's session.
+- `rerail rules import` is refused in a coding agent's session.
 - `rerail rules import` accepts only that format, and is all-or-nothing after every code rule compiles.
 - `rerail reset`, and Clear history in the dashboard's Settings (`repository_reset`), delete only that repository's execution history.
 

@@ -3,18 +3,18 @@ import { basename } from "node:path";
 import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { rerailRunsIn, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState, type RepositoryStatus } from "../engine/catalog/repository-model.js";
-import { repositoryFolderName, repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
+import { idRefusedNotice, readCloneIdAt, repositoryFolderName, repositoryIdentityLocation, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
 import {
   checkoutStatus,
   createCheckoutResolver,
   lookupCheckout,
+  lookupCheckoutAt,
   nestedCheckouts,
   parentCheckouts,
   recordCheckout,
   spelledCheckout,
 } from "../engine/catalog/repository-registry.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
-import { awaitingApprovalOf } from "../engine/catalog/rule-approval.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
 import { checkouts, events, repositories, ruleAttachments, sessions } from "../engine/storage/schema.js";
@@ -102,6 +102,29 @@ export function workspacePacks(workspace: string, databasePath = defaultRerailDa
       .where(and(eq(ruleAttachments.repositoryKey, checkout.repositoryKey), eq(ruleAttachments.sourceKind, "pack"))).all();
     return { recorded: true, packs: new Set(packs.map(row => row.id)) };
   }) ?? none;
+}
+
+/**
+ * What `rerail status` says of the checkout at `location`, named `name` and read in start state `state`, where its clone
+ * id file is one Rerail refuses, in the refusal's own words: whether Rerail runs there and whether its repository is
+ * set up, as recorded where a row at its path decided, and what the file costs until it holds the clone's id again,
+ * the one recorded there. No `rerail start` hint, since it fails on that file. Undefined where the file holds an id
+ * or is not there.
+ */
+export function idRefusedStatus(location: RepositoryIdentityLocation, name: string, state: RepositoryStartState): string | undefined {
+  const read = readCloneIdAt(location.identityPath);
+  if (read.kind !== "refused") return undefined;
+  const recorded = recordedCloneIdAt(location);
+  const on = `Rerail is on in ${name}${state === "not-set-up" ? ", which is not set up yet" : ""}`;
+  const first = state === "stopped" ? `Rerail is stopped in ${name}.` : `${on}${recorded === undefined ? "" : ", as recorded for this checkout"}.`;
+  return `${first}\n${idRefusedNotice(read.reason, recorded)}\n`;
+}
+
+/** The clone id the checkout at `location` was recorded with, as its lookup gives it ({@link CheckoutContext.recordedCloneId}); read-only. */
+function recordedCloneIdAt(location: RepositoryIdentityLocation): string | undefined {
+  const databasePath = defaultRerailDatabasePath();
+  if (!existsSync(databasePath)) return undefined;
+  return readOnly(databasePath, database => hasStartTables(database) ? lookupCheckoutAt(database, location)?.recordedCloneId : undefined);
 }
 
 /**
@@ -266,12 +289,6 @@ const runs = (rule: EffectiveRule): boolean => rule.on && rule.configError === n
 /** The rules that are on and run in `checkout`, at any folder of its repository, as its own and its parents' settings leave them. */
 export function onRuleCount(database: RerailDatabase, checkout: CheckoutContext): number {
   return checkoutRules(database, checkout).filter(runs).length;
-}
-
-/** {@link onRuleCount}, and how many rules and packs that are on there run in Log waiting for a person's approval. */
-export function checkoutRuleCounts(database: RerailDatabase, checkout: CheckoutContext): { on: number; awaitingApproval: number } {
-  const rules = checkoutRules(database, checkout);
-  return { on: rules.filter(runs).length, awaitingApproval: awaitingApprovalOf(rules) };
 }
 
 /**

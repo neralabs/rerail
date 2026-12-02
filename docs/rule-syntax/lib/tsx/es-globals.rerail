@@ -1,77 +1,79 @@
-// tsx/es-globals.rerail: es_global's rows, ESLint's ECMAScript globals for `ecmaVersion: "latest"` (2026), from
+// tsx/es-globals.rerail: es_global_since's rows, ESLint's ECMAScript globals by the ecmaVersion that first has each
+// (3, 5, then years: ecmaVersion 6 is 2015), and es_latest, the year `ecmaVersion: "latest"` is, from
 // native/src/code_rule_dsl/scope/data/es_globals.generated.json (eslint@10.11.0 conf/globals.js). Generated: a test
 // (`logic::rr::tests::es_globals_match_the_engines_table`) holds it equal to that table.
-// Included by tsx/names.rerail, which declares es_global.
-es_global("AggregateError").
-es_global("Array").
-es_global("ArrayBuffer").
-es_global("AsyncDisposableStack").
-es_global("Atomics").
-es_global("BigInt").
-es_global("BigInt64Array").
-es_global("BigUint64Array").
-es_global("Boolean").
-es_global("DataView").
-es_global("Date").
-es_global("DisposableStack").
-es_global("Error").
-es_global("EvalError").
-es_global("FinalizationRegistry").
-es_global("Float16Array").
-es_global("Float32Array").
-es_global("Float64Array").
-es_global("Function").
-es_global("Infinity").
-es_global("Int16Array").
-es_global("Int32Array").
-es_global("Int8Array").
-es_global("Intl").
-es_global("Iterator").
-es_global("JSON").
-es_global("Map").
-es_global("Math").
-es_global("NaN").
-es_global("Number").
-es_global("Object").
-es_global("Promise").
-es_global("Proxy").
-es_global("RangeError").
-es_global("ReferenceError").
-es_global("Reflect").
-es_global("RegExp").
-es_global("Set").
-es_global("SharedArrayBuffer").
-es_global("String").
-es_global("SuppressedError").
-es_global("Symbol").
-es_global("SyntaxError").
-es_global("Temporal").
-es_global("TypeError").
-es_global("URIError").
-es_global("Uint16Array").
-es_global("Uint32Array").
-es_global("Uint8Array").
-es_global("Uint8ClampedArray").
-es_global("WeakMap").
-es_global("WeakRef").
-es_global("WeakSet").
-es_global("constructor").
-es_global("decodeURI").
-es_global("decodeURIComponent").
-es_global("encodeURI").
-es_global("encodeURIComponent").
-es_global("escape").
-es_global("eval").
-es_global("globalThis").
-es_global("hasOwnProperty").
-es_global("isFinite").
-es_global("isNaN").
-es_global("isPrototypeOf").
-es_global("parseFloat").
-es_global("parseInt").
-es_global("propertyIsEnumerable").
-es_global("toLocaleString").
-es_global("toString").
-es_global("undefined").
-es_global("unescape").
-es_global("valueOf").
+// Included by tsx/names.rerail, which declares both and reads them as es_global.
+es_latest(2026).
+es_global_since("AggregateError", 2021).
+es_global_since("Array", 3).
+es_global_since("ArrayBuffer", 2015).
+es_global_since("AsyncDisposableStack", 2026).
+es_global_since("Atomics", 2017).
+es_global_since("BigInt", 2020).
+es_global_since("BigInt64Array", 2020).
+es_global_since("BigUint64Array", 2020).
+es_global_since("Boolean", 3).
+es_global_since("DataView", 2015).
+es_global_since("Date", 3).
+es_global_since("DisposableStack", 2026).
+es_global_since("Error", 3).
+es_global_since("EvalError", 3).
+es_global_since("FinalizationRegistry", 2021).
+es_global_since("Float16Array", 2025).
+es_global_since("Float32Array", 2015).
+es_global_since("Float64Array", 2015).
+es_global_since("Function", 3).
+es_global_since("Infinity", 3).
+es_global_since("Int16Array", 2015).
+es_global_since("Int32Array", 2015).
+es_global_since("Int8Array", 2015).
+es_global_since("Intl", 2015).
+es_global_since("Iterator", 2025).
+es_global_since("JSON", 5).
+es_global_since("Map", 2015).
+es_global_since("Math", 3).
+es_global_since("NaN", 3).
+es_global_since("Number", 3).
+es_global_since("Object", 3).
+es_global_since("Promise", 2015).
+es_global_since("Proxy", 2015).
+es_global_since("RangeError", 3).
+es_global_since("ReferenceError", 3).
+es_global_since("Reflect", 2015).
+es_global_since("RegExp", 3).
+es_global_since("Set", 2015).
+es_global_since("SharedArrayBuffer", 2017).
+es_global_since("String", 3).
+es_global_since("SuppressedError", 2026).
+es_global_since("Symbol", 2015).
+es_global_since("SyntaxError", 3).
+es_global_since("Temporal", 2026).
+es_global_since("TypeError", 3).
+es_global_since("URIError", 3).
+es_global_since("Uint16Array", 2015).
+es_global_since("Uint32Array", 2015).
+es_global_since("Uint8Array", 2015).
+es_global_since("Uint8ClampedArray", 2015).
+es_global_since("WeakMap", 2015).
+es_global_since("WeakRef", 2021).
+es_global_since("WeakSet", 2015).
+es_global_since("constructor", 3).
+es_global_since("decodeURI", 3).
+es_global_since("decodeURIComponent", 3).
+es_global_since("encodeURI", 3).
+es_global_since("encodeURIComponent", 3).
+es_global_since("escape", 3).
+es_global_since("eval", 3).
+es_global_since("globalThis", 2020).
+es_global_since("hasOwnProperty", 3).
+es_global_since("isFinite", 3).
+es_global_since("isNaN", 3).
+es_global_since("isPrototypeOf", 3).
+es_global_since("parseFloat", 3).
+es_global_since("parseInt", 3).
+es_global_since("propertyIsEnumerable", 3).
+es_global_since("toLocaleString", 3).
+es_global_since("toString", 3).
+es_global_since("undefined", 3).
+es_global_since("unescape", 3).
+es_global_since("valueOf", 3).

@@ -28,6 +28,10 @@ vi.mock("../../../src/engine/git.js", async () => {
   };
 });
 
+// A test that reads every installed pack cold reads the python pack's rules, which the product allows 60 s (decision
+// 0724 §7, rr-budgets.ts): on a slow runner such a read alone passes 30 s, so the test's own limit sits above it.
+const COLD_PACK_READ_MS = 90_000;
+
 const homes: string[] = [];
 afterEach(() => {
   unanswering.folder = undefined;
@@ -578,7 +582,7 @@ describe("a third party's pack", () => {
     for (const name of ["@acme/rerail-pack-acme-valid@1.0.0", "rerail-pack-lint@1.0.0"]) {
       expect(text.split(`${name} is not one of Rerail's packs, and Rerail has not reviewed it.`)).toHaveLength(2);
     }
-    expect(text).toContain("Its rules run in Log until a person reads them and approves this version (rerail rules approve rerail-pack-lint);");
+    expect(text).toContain("Its rules run as they are set, so in every repository that adds it, their steer text reaches the coding agent.");
     expect(text).not.toContain("valid@0.1.0 is not one of Rerail's packs");
   });
 
@@ -642,7 +646,7 @@ describe("a third party's pack", () => {
 });
 
 describe("rerail packs recommend", () => {
-  it("says why no rule pack fits, then lists each pack once, with what it looks for", { timeout: 30_000 }, async () => {
+  it("says why no rule pack fits, then lists each pack once, with what it looks for", { timeout: COLD_PACK_READ_MS }, async () => {
     const root = realpathSync(temporaryHome());
     for (const path of ["tests/test_a.py", "tests/test_b.py", "scripts/release.py", "README.md"]) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -730,7 +734,7 @@ describe("rerail packs recommend's last lines", () => {
     expect(text).not.toContain("rerail packs add @acme");
   });
 
-  it("gives Rerail's own pack installed from a folder by its folder, at the version npm offers too", { timeout: 30_000 }, async () => {
+  it("gives Rerail's own pack installed from a folder by its folder, at the version npm offers too", { timeout: COLD_PACK_READ_MS }, async () => {
     const root = pythonRepository();
     const home = temporaryHome();
     const folder = repositoryPath("packs", "python");
@@ -757,6 +761,19 @@ describe("rerail packs list", () => {
 
     expect(text).toMatch(/^ {2}valid@0\.1\.0 {2}Valid: /mu);
     expect(text).toContain("  left out: @aaa/rerail-pack-valid@1.0.0: pack id valid is taken by @neralabs/rerail-pack-valid");
+  });
+
+  it("names each pack left out by a list of installed packs that is no JSON with a fixed reason, never the list's characters", async () => {
+    const home = temporaryHome();
+    installPackDirectory(fixturesPath("packs", "valid"), "valid", home);
+    const record = join(home, "packs", "package.json");
+    // The quote that opens the pack's spec damaged: the parser's message would quote the folder it came from.
+    writeFileSync(record, '{"dependencies":{"@neralabs/rerail-pack-valid":#file:../../work/valid"}}');
+
+    const text = await packsOutput(["list"], linkingPackStore(home, {}));
+
+    expect(text).toMatch(new RegExp(`^ {2}left out: @neralabs/rerail-pack-valid@0\\.1\\.0: ${literal(record)} cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; `, "mu"));
+    expect(text).not.toContain("file:../");
   });
 
   it("leaves a rule this Rerail no longer runs out of what starts on, and names it with what runs it again", async () => {

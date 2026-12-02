@@ -10,12 +10,13 @@
  *   the file sets for their rules, and the tree's own rules, on a throwaway database: the Rerail home's attachments,
  *   settings and installed packs are not used, so every machine runs the same rules for the same commit.
  * - Otherwise the Rerail home's configuration for the checkout, when Rerail is started and set up in it there (packs
- *   attached, approvals, settings), the tree declares no packs, and neither `--pack` nor `--rules-ref` is given.
- * - Otherwise a throwaway database: the checkout's own `.rerail/rules/` (unapproved, so they run in Log), plus each
- *   `--pack` installed in the Rerail home. `--pack` replaces the packs `.rerail/packs.json` declares, which is then not
+ *   attached, settings), the tree declares no packs, and neither `--pack` nor `--rules-ref` is given.
+ * - Otherwise a throwaway database: the checkout's own `.rerail/rules/`, plus each `--pack` installed in the Rerail
+ *   home. `--pack` replaces the packs `.rerail/packs.json` declares, which is then not
  *   read: a scan of experimental packs. With `--rules-ref <ref>` the rules come from `.rerail/rules/` at that Git ref
- *   instead of the working tree, which the change under review cannot edit. Either way the approval policy is a
- *   session's: content no one approved in the Rerail home (`rerail rules approve`) runs in Log.
+ *   instead of the working tree, which the change under review cannot edit.
+ * Either way every rule runs in Log, whatever it is set to, and every finding is reported as logged: the scan triggered
+ * the check, not a coding agent's tool call, so nothing it finds is a steer.
  */
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
@@ -66,7 +67,11 @@ export interface ScanRule {
 export interface ScanViolation {
   ruleId: string;
   payloadHash: string | null;
-  mode: string;
+  /**
+   * Always `log`, whatever the rule is set to: the scan triggered the check, not a coding agent's tool call, so no
+   * finding of a scan is a steer. The rule's set mode is its entry's in `rules`.
+   */
+  mode: "log";
   code: string;
   clauseId: string;
   path: string | null;
@@ -315,10 +320,10 @@ function homeIsEligible(home: RerailDatabase, root: string): boolean {
 }
 
 /**
- * The tables that say which rules run where, and the approvals: what a scan with the home's configuration copies into
- * its own database. Session history is never read.
+ * The tables that say which rules run where: what a scan with the home's configuration copies into its own database.
+ * Session history is never read.
  */
-const CONFIGURATION_TABLES = ["rules", "rule_catalog_identities", "repositories", "checkouts", "rule_attachments", "rule_settings", "library_rules", "rule_approvals"] as const;
+const CONFIGURATION_TABLES = ["rules", "rule_catalog_identities", "repositories", "checkouts", "rule_attachments", "rule_settings", "library_rules"] as const;
 
 /**
  * Copies `tables` from the home's database into the scan's, column by column (the columns both have), replacing what
@@ -355,7 +360,7 @@ function prepareScratchDatabase(
 ): Set<string> {
   const database = openRerailDatabase(databasePath);
   try {
-    if (!useHome || home === undefined) return setUpThrowawayConfiguration(database, root, home, packs, ruleConfigs, refRules, ruleDocuments, catalog);
+    if (!useHome || home === undefined) return setUpThrowawayConfiguration(database, root, packs, ruleConfigs, refRules, ruleDocuments, catalog);
     copyTables(home, database, CONFIGURATION_TABLES);
     // A copy of a started checkout made with its `.git` has no row: the home finds it by its clone id, but no session
     // recorded it. Recorded here, it runs the home's rules as a session started in it would.
@@ -368,13 +373,11 @@ function prepareScratchDatabase(
 
 /**
  * `root` recorded, started and set up with `packs`, each rule's `ruleConfigs` as its whole-repository `config`
- * setting, the ref's rules, and the home's approvals: approval is of content, by its digest, so a rule read from a
- * ref, a worktree's rule or a pack from a folder steers here exactly when a person approved that content in the
- * Rerail home, as it would in a session. The ref's rules are stored against `catalog`, the packs the scan runs.
- * Returns the ids of the rules read from the ref.
+ * setting, and the ref's rules, stored against `catalog`, the packs the scan runs. Returns the ids of the rules read
+ * from the ref.
  */
 function setUpThrowawayConfiguration(
-  database: RerailDatabase, root: string, home: RerailDatabase | undefined,
+  database: RerailDatabase, root: string,
   packs: readonly ScanPackAttachment[], ruleConfigs: readonly DeclaredRuleConfig[], refRules: RefRules | undefined,
   ruleDocuments: Map<string, RuleDocument> | undefined, catalog: RuleCatalog,
 ): Set<string> {
@@ -398,15 +401,14 @@ function setUpThrowawayConfiguration(
     setRuleSetting(database, { owner: { kind: "checkout", checkoutPath: root }, folder: "", targetKind: "pack", targetId: WORKTREE_PACK_ID, on: false, mode: null });
   }
   setRepositoryStarted(database, repositoryKey, true);
-  if (home !== undefined) copyTables(home, database, ["rule_approvals"]);
   return refRuleIds;
 }
 
 /**
- * The ref's rule `document` stored in the scan's database at the digest a person approves it at as a worktree's own
- * rule (`ruleDocumentDigest`). A `.rerail` rule is stored as its text and its own files, read from the ref's copy while
- * the scan runs; the library's digest of one (`libraryRuleDigest`) leaves core's library out, as a rule created by you
- * is approved, so its row takes the worktree's digest of the rule that runs here.
+ * The ref's rule `document` stored in the scan's database at the digest it has as a worktree's own rule
+ * (`ruleDocumentDigest`), which its provenance and the documents a remote receives are keyed by. A `.rerail` rule is
+ * stored as its text and its own files, read from the ref's copy while the scan runs; the library's digest of one
+ * (`libraryRuleDigest`) leaves core's library out, so its row takes the worktree's digest of the rule that runs here.
  */
 function storeRefRule(database: RerailDatabase, catalog: RuleCatalog, document: RuleDocument): { payloadHash: string; document: RuleDocument } {
   if (document.kind !== "rerail") return upsertLibraryRule(database, catalog, document.rule, "code");
@@ -544,6 +546,8 @@ async function runScanAudits(
     steerDelivery: { requestSteer: async () => undefined },
     audits: recorder,
     followGitignore: catalogs.followsGitignore(root),
+    // No `editCheckWaitMs`: a scan makes no edits, so its checkouts' `.rerail` rules open no resident session; its
+    // audits run them as a scan's runs do (`CheckoutRerailRuns.beginAudit`).
   });
   try {
     await router.openWorkspace(sessionId);
@@ -616,7 +620,7 @@ function scanViolations(audits: readonly ScanAudit[], rules: ReadonlyMap<string,
   const violations = audits.flatMap(audit => audit.result?.violations ?? []).map((violation): ScanViolation => ({
     ruleId: violation.ruleId,
     payloadHash: rules.get(violation.ruleId)?.payloadHash ?? null,
-    mode: violation.mode,
+    mode: "log",
     code: violation.code,
     clauseId: violation.clauseId,
     path: violation.path ?? null,

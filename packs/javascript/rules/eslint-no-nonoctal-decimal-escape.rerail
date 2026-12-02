@@ -1,0 +1,20 @@
+.policy "eslint-no-nonoctal-decimal-escape" revision 4
+.description "Avoid the \\8 and \\9 escape sequences in strings; they are not valid escapes and just produce the digit, which misleads readers."
+.language typescript
+.mode steer
+.scope include "**/*"
+
+// ESLint's no-nonoctal-decimal-escape: `\8` and `\9` in a string literal. They are not octal escapes (8 and 9
+// are not octal digits); sloppy code reads them as the digit itself, and strict code may reject them.
+//   '\8'   'foo\9bar'   '\0\8'      → reported, once per escape
+//   '\\8'  '8'  `\8` (a template: a syntax error, not a string)      fine
+// tree-sitter parses each escape as its own escape_sequence node, so `\\8` is the escape `\\` and a plain 8.
+// No options. ESLint only suggests (hasSuggestions, no fixable): write the digit, or escape the backslash; so no
+// fix is offered.
+.violation no_nonoctal_decimal_escape(at: node, esc: symbol) code "no-nonoctal-decimal-escape"
+    "Replace '{esc}' with the plain digit, or escape the backslash if you meant a literal backslash."
+    suppress eslint "no-nonoctal-decimal-escape"
+    suppress oxlint "no-nonoctal-decimal-escape"
+    suppress biome "lint/correctness/noNonoctalDecimalEscape"
+no_nonoctal_decimal_escape(e, x) :- kind(e, "escape_sequence"), text(e, x), glob("\\\\[89]", x),
+    child(s, e, _), kind(s, "string").

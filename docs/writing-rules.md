@@ -7,11 +7,11 @@ Start with `/rerail-create` in your coding agent (`$rerail-create` in Codex):
 
 | You type | What happens |
 |---|---|
-| `/rerail-create` | The agent suggests rules from this repo's sessions and written standards, tests them, and adds the ones that pass in Log until you approve them |
+| `/rerail-create` | The agent suggests rules from this repo's sessions and written standards, tests them, and adds the ones that pass, each in the mode its draft sets |
 | `/rerail-create use our logger, not console.log` | The agent writes that rule |
 | `/rerail-create the no-sync rule keeps telling you to use fs/promises in our CLI` | The agent tunes that rule, or offers to switch it to Log |
 
-The agent tests each draft. A rule you asked for is read back and added only after you say yes. Rules it suggests are added once they pass, and listed for you. Every rule the agent adds runs in Log, steering no one, until you approve it on its page in the dashboard: the dashboard's Overview says what they caught in Log and sends you to Created by you, where you read each one. The agent cannot approve a rule for you ([coding agents](rule-scoping.md#coding-agents)).
+The agent tests each draft. A rule you asked for is read back and added only after you say yes. Rules it suggests are added once they pass, and listed for you with what each one tells the agent. Every rule the agent adds runs as it is set at once. The dashboard lists them in Created by you, where a rule's page sets it to Log, turns it off or removes it. A coding agent adds and changes rules as you do ([coding agents](rule-scoping.md#coding-agents)): rules created by you live on this machine, so no pull request shows them.
 
 <details>
 <summary>Where the agent's method comes from</summary>
@@ -90,7 +90,7 @@ the calls just before it, even ones from before that time.
 
 Code rules check the files the agent edits; command rules check the commands it runs.
 
-- **A code rule** is a `rerail.policy/v1` document: globs for scope, clauses that match text, paths or syntax.
+- **A code rule** is a `.rerail` file in Rerail's rule language, or a `rerail.policy/v1` JSON document; either gives a scope and clauses that match text, paths or syntax.
 - **A command rule** is a conversation rule that matches `input.command`. Conversation rules are
   [internal testing](internal-testing.md) and experimental: none runs unless `RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1`.
 
@@ -151,7 +151,6 @@ rerail rules test draft.json --json     # the same, listing every match and ever
 rerail rules test rule.rerail           # a .rerail rule file: run its .test blocks and list its matches in the repo
 rerail rules add draft.json             # store it in your library and add it, on, to this repo
 rerail rules add rule.rerail            # the same for a .rerail rule file: its tests must pass
-rerail rules approve <id>               # after reading it: it steers instead of running in Log
 rerail rules export --output rules.json # your rules, to read or edit one
 rerail rules show <id> > draft.json     # one rule as a draft, a By Rerail one too; adding it back stores your copy
 ```
@@ -162,8 +161,8 @@ the repo as it does a draft ([what the report shows](#what-the-report-shows-and-
 <details>
 <summary>Adding a rule written in .rerail</summary>
 
-`rerail rules add <rule>.rerail` stores the file as your rule, as `rules add` stores a draft: in Log until a person
-approves it, added to the whole repository, or where it is added already. Its `.policy` id is its id, and its
+`rerail rules add <rule>.rerail` stores the file as your rule, as `rules add` stores a draft: added to the whole
+repository, or where it is added already, and run as it is set at once. Its `.policy` id is its id, and its
 `.description` is how the dashboard lists it, so `rules add` refuses a file without one.
 
 - **Includes.** `#include` finds core's `.rerail` library, then files beside the rule (`lib/<name>.rerail`). Those
@@ -178,10 +177,9 @@ approves it, added to the whole repository, or where it is added already. Its `.
 - **Limits.** Those of a pack's `.rerail` rule ([what it cannot do yet](pack-format.md#rules-written-in-rerail)):
   no Block, no `.scope tool_calls`, no `fix`, no options.
 - **Editing.** `rerail rules show <id>` prints the file. Save it, edit it, and add it again. A pack's `.rerail` rule
-  is stored as your copy (`<id>-copy`, its `.policy` changed to match), added where the original is. It keeps the files
-  the original includes from beside it, unless the edited file has its own beside it.
-- **Approval.** A person approves its text and the files stored with it. Unlike a pack's `.rerail` rule, a Rerail
-  update that changes core's library does not ask for its approval again, as it does not for a JSON rule of yours.
+  is stored as your copy (`<id>-copy`, its `.policy` changed to match), added where the original is, and turns the
+  original off there. It keeps the files the original includes from beside it, unless the edited file has its own
+  beside it.
 - **Where it is kept.** The library holds its text; Rerail writes it out under `created-rules/` beside the database
   for the `.rerail` runner, one folder for each version, and never removes one. A file there edited or removed by
   hand fails the rule's runs until Rerail reads the rule again (the daemon's next start, or a change to the rule).
@@ -249,22 +247,6 @@ A rule's mode decides whether the agent hears about a violation.
 A rule from `/rerail-create` is never `block`. It belongs to the repository it was made in, unless you keep it to one
 worktree.
 
-## Approving a rule
-
-A rule you add with `rerail rules add`, or an agent writes, runs in Log until a person approves its message.
-
-Say yes to `/rerail-create` after its read-back, or approve on the rule's page in the dashboard. An edit needs approval
-again.
-
-<details>
-<summary>Why, and what else waits for approval</summary>
-
-Every coding agent in the repository acts on a steer, so a person reads it first. On your yes, `/rerail-create` runs
-`rerail rules approve <id>`. The same approval applies to a worktree's own rules and to packs Rerail does not publish
-([approval](rule-scoping.md#approval)).
-
-</details>
-
 ## A rule for one worktree only
 
 A JSON or `.rerail` file in the worktree's `.rerail/rules/` folder is a rule that runs in that worktree only.
@@ -291,7 +273,6 @@ feature/                  a linked worktree of the repository
 - **Edits.** A changed file applies at the agent's next edit, with nothing else to do. So does a changed file a
   `.rerail` rule includes.
 - **Setup.** Nothing to install or add, but the worktree must be started and its repository set up, as for any rule.
-- **Approval.** Each rule runs in Log until you run `rerail rules approve <id>` in the worktree, and again after each edit.
 - **Git.** A committed `.rerail/rules/` runs in every checkout of that branch with Rerail started, and its messages reach
   the coding agent there.
 
@@ -315,7 +296,6 @@ another rule already has, a rule the engine cannot run):
 This worktree's own rules, in /src/acme-web-feature/.rerail/rules (pack worktree, here only): 2
   Not running: this repo is not set up yet, so no rule runs here. `rerail start` sets it up.
   local:no-legacy-client (code, steer)
-    waiting for approval, runs in Log until then: rerail rules approve local:no-legacy-client
   local:use-new-logger (code, log)
   left out: draft.json: clauses Too small: expected array to have >=1 items
 ```

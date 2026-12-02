@@ -359,8 +359,9 @@ jobs:
               - 'scripts/release/release-notes.mjs'
               - 'scripts/check/check-internal-refs.mjs'
               - 'tsconfig.json'
-            # The dashboard browser tests: the specs and their scenario seeding, the daemon from source, and the packs
-            # the scenarios install from this checkout (INSTALLED_PACKS in e2e/support/scenarios.ts).
+            # The dashboard browser tests: the specs and their scenario seeding, the daemon from source, the packs the
+            # scenarios install from this checkout (INSTALLED_PACKS in e2e/support/scenarios.ts), and the JSON originals
+            # of the pack rules some scenarios install in that form (PACK_COPIES there).
             e2e:
               - *common
               - *package
@@ -371,6 +372,8 @@ jobs:
               - 'packs/python/**'
               - 'packs/typescript/**'
               - 'packs/vue/**'
+              - 'docs/rule-syntax/packs/complexity/originals/**'
+              - 'docs/rule-syntax/packs/typescript/originals/**'
             # The integration tests and the rule packs from npm: the suites, the test support they import, the vitest
             # config, the OMP host they provision, the built package, the scripts updater-cli.test.ts packs this checkout
             # and its engine package with. The packs come from the registry, not packs/, except the complexity pack
@@ -391,8 +394,9 @@ jobs:
               - *common
               - *package
               - 'scripts/host/**'
-            # The translation suite: the pack's translations and the libraries they include, the pack's rules, the
-            # engine both sides run, the product's runner, the suite and the corpora it pins. tsx reads tsconfig.json.
+            # The translation suite: the pack's `.rerail` rules and the libraries they include, the JSON originals they
+            # replaced (docs/rule-syntax/packs/<pack>/originals/) and the pack's declaration, the engine both sides run,
+            # the product's runner, the suite and the corpora it pins. tsx reads tsconfig.json.
             translations:
               - *common
               - *engine
@@ -403,6 +407,7 @@ jobs:
               - 'scripts/s3/**'
               - 'scripts/samples/**'
               - 'scripts/ship/translations*'
+              - 'scripts/ship/translation-corpora.ts'
               - 'scripts/ship/product-run.ts'
               - 'scripts/ship/engine-json.ts'
               - 'scripts/ship/corpus-tree.ts'
@@ -1265,7 +1270,7 @@ jobs:
 
       # The pack validation's check 4 leaves scoring the fixtures to the conformance check (the conformance and tools jobs
       # below), which scores the same fixtures through the same runner and fails on the same failures, so they are scored
-      # once (test/engine/catalog/packs.test.ts). The pack publish gate (release-packs.yml) still scores them itself.
+      # once (test/engine/support/pack-suite.ts). The pack publish gate (release-packs.yml) still scores them itself.
       # TESTS: the selected files' paths, read into words (none holds a space); empty runs every file. A shard may find
       # none of a few selected files (--passWithNoTests); a run of every file that finds none fails.
       - name: Unit tests
@@ -1494,8 +1499,9 @@ jobs:
         )
       }}
     runs-on: windows-2025
-    # A shard took 4 to 9 minutes with the engine downloaded (44363497802).
-    timeout-minutes: 15
+    # A shard took 4 to 9 minutes with the engine downloaded (44363497802). With the packs' rules in .rerail, each
+    # pack rule's test case starts an engine child, and a shard took 7 to over 15 minutes (46580278473).
+    timeout-minutes: 25
     permissions:
       contents: read
     strategy:
@@ -1889,11 +1895,12 @@ jobs:
             gh api "repos/$REPO/issues/$PR/comments" -F body=@"$body" > /dev/null
           fi
 
-  # The rerail pack's `.rerail` translations against its JSON rules (scripts/ship/translations.ts): each rule's findings
-  # through both, on the pack's examples and on an export of this repository at the commit scripts/ship/corpora.json
-  # pins (`rerail-translations`, checked against its pin), must be what docs/rule-syntax/packs/rerail/equivalence.json
-  # declares. The originals run through the product's path on the build job's engine; the translations through the
-  # release `rerail-engine` binary built here, from its own compile cache.
+  # The rerail pack's `.rerail` rules against the JSON rules they replaced (scripts/ship/translations.ts), kept as
+  # docs/rule-syntax/packs/rerail/originals/: each rule's findings through both, on the pack's examples and on an export
+  # of this repository at the commit scripts/ship/corpora.json pins (`rerail-translations`, checked against its pin),
+  # must be what docs/rule-syntax/packs/rerail/equivalence.json declares. The originals run through the product's path
+  # on the build job's engine; the translations through the release `rerail-engine` binary built here, from its own
+  # compile cache.
   translations:
     name: Rule translations against their originals
     needs: [changes, build]

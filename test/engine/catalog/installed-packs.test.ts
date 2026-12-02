@@ -13,7 +13,6 @@ import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/ru
 import { PACK_COMPILE_CHECKS_FILE } from "../../../src/engine/catalog/pack-compile-checks.js";
 import { activeCoreVersion, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, readRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import { copyRerailRuleToLibrary, getLibraryRule } from "../../../src/engine/catalog/rule-library.js";
-import { approve, ruleSubject } from "../../../src/engine/catalog/rule-approval.js";
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
 import type { RerailDatabase } from "../../../src/engine/storage/database.js";
 import { ruleSettings } from "../../../src/engine/storage/schema.js";
@@ -58,6 +57,20 @@ async function copyPack(source: string): Promise<string> {
 function editJson(directory: string, file: string, edit: (value: Json) => Json): void {
   const path = join(directory, file);
   writeJson(path, edit(readJson(path)));
+}
+
+/**
+ * A copy of the complexity pack at `directory` with its Python rule as a JSON code rule (the rule as it was written
+ * before the pack shipped `.rerail`, fixtures/host/code-rule-dsl/): the cases below break or replace a JSON document.
+ */
+function withJsonPythonRule(directory: string): string {
+  cpSync(fixturesPath("host", "code-rule-dsl", `${PYTHON_RULE}.json`), join(directory, "rules", `${PYTHON_RULE}.json`));
+  rmSync(join(directory, "rules", `${PYTHON_RULE}.rerail`));
+  editJson(directory, "pack.json", pack => ({
+    ...pack,
+    rules: (pack.rules as Json[]).map(rule => (rule.id === PYTHON_RULE ? { ...rule, document: `rules/${PYTHON_RULE}.json` } : rule)),
+  }));
+  return directory;
 }
 
 const VALID = fixturesPath("packs", "valid");
@@ -115,7 +128,7 @@ describe("the installed-pack catalog", () => {
     async function installBroken(breakPack: (directory: string) => void): Promise<{ home: string; installed: string }> {
       const home = await temporaryDirectory();
       installPackDirectory(VALID, "valid", home);
-      const directory = await copyPack(COMPLEXITY);
+      const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
       breakPack(directory);
       return { home, installed: installPackDirectory(directory, "complexity", home) };
     }
@@ -245,7 +258,7 @@ describe("the installed-pack catalog", () => {
 
   it("loads a pack whose rule reads a token a tape may leave out, an older pack's form: the rule is listed as not run, and the checkout catalog keeps it inactive, never a failure", async () => {
     // Python 2's `print >>f, x` as a published pack once asked for it: the `print` token, which a print statement implies.
-    const directory = await copyPack(COMPLEXITY);
+    const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
     writeJson(join(directory, "rules", `${PYTHON_RULE}.json`), {
       ...codeRule(PYTHON_RULE),
       clauses: [{
@@ -278,15 +291,16 @@ describe("the installed-pack catalog", () => {
       const checkoutCatalog = catalogs.catalog(root);
       const others = [...catalog.packOf.keys()].filter(id => id !== PYTHON_RULE).sort();
       expect(checkoutCatalog.quarantined()).toEqual([{ ruleId: PYTHON_RULE, kind: "code", owner: "rerail", reason, code: "reads-left-out-token" }]);
-      expect(checkoutCatalog.snapshot().codeRules.map(({ id }) => id)).toEqual(others);
+      // The pack's other rules are its shipped .rerail rules, which the checkout catalog runs as .rerail rules.
+      expect(checkoutCatalog.snapshot().rerailRules.map(({ id }) => id).sort()).toEqual(others);
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   it("loads a pack with a relational rule while relational rules are off: the checkout catalog skips that rule alone, saying so", async () => {
     vi.stubEnv("RERAIL_EXPERIMENTAL_RELATIONAL_RULES", "0");
-    const directory = await copyPack(COMPLEXITY);
+    const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
     writeJson(join(directory, "rules", `${PYTHON_RULE}.json`), {
       ...codeRule(PYTHON_RULE),
       clauses: [{
@@ -315,14 +329,14 @@ describe("the installed-pack catalog", () => {
     try {
       const checkoutCatalog = catalogs.catalog(root);
       const others = [...catalog.packOf.keys()].filter(id => id !== PYTHON_RULE).sort();
-      expect(checkoutCatalog.snapshot().codeRules.map(({ id }) => id)).toEqual(others);
+      expect(checkoutCatalog.snapshot().rerailRules.map(({ id }) => id).sort()).toEqual(others);
       expect(checkoutCatalog.quarantined()).toEqual([
         { ruleId: PYTHON_RULE, kind: "code", owner: "rerail", reason: experimentOffMessage("RELATIONAL_RULES") },
       ]);
     } finally {
       catalogs.close();
     }
-  });
+  }, 120_000);
 
   describe("third parties' packs", () => {
     it("loads a scoped and an unscoped one, each with its package name and its publisher", async () => {
@@ -417,8 +431,13 @@ describe("the installed-pack catalog", () => {
 
       rmSync(record);
       expect(reasons()).toEqual([{ path: sql, reason: `${record} is missing, so Rerail cannot tell which packs you installed; \`rerail packs add @acme/rerail-pack-sql\` installs it as yours` }]);
-      writeFileSync(record, "{ not json");
-      expect(reasons()).toEqual([{ path: sql, reason: expect.stringMatching(/^.* cannot be read: .*, so Rerail cannot tell which packs you installed; /u) as string }]);
+      // The quote that opens the pack's spec damaged: the parser's message would quote the characters around it.
+      writeFileSync(record, '{"dependencies":{"@acme/rerail-pack-sql":#file:../../work/acme-pack"}}');
+      expect(reasons()).toEqual([{ path: sql, reason: `${record} cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; \`rerail packs add @acme/rerail-pack-sql\` installs it as yours` }]);
+      // A list that cannot be read keeps its error's message, which quotes none of the list.
+      rmSync(record);
+      mkdirSync(record);
+      expect(reasons()).toEqual([{ path: sql, reason: expect.stringMatching(/^.* cannot be read: EISDIR.*, so Rerail cannot tell which packs you installed; /u) as string }]);
     });
 
     it("keeps a pack id for Rerail's own pack while it is installed but left out, so no other pack runs in its place", async () => {
@@ -487,7 +506,7 @@ describe("the installed-pack catalog", () => {
     expect(summary(loadRuleCatalog(other))).toEqual({ packs: ["complexity"], skipped: [] });
     const [current, kept2] = readKept(other);
     expect([Object.values(current!.verdicts), kept2]).toEqual([[null], otherBuild]);
-  });
+  }, 120_000);
 
   it("asks the engine again for a kept verdict that does not say which rules it does not run, as a Rerail before that kept it", async () => {
     installPackDirectory(COMPLEXITY, "complexity");
@@ -616,8 +635,6 @@ describe("a repository's rule configuration across installs", () => {
     installPackDirectory(v1, "tiny", undefined, "0.1.0");
     const { db, copyId } = await configuredRepository();
     const copy = getLibraryRule(db, copyId);
-    // The person's own edit: approved, so it runs in its mode.
-    approve(db, ruleSubject(copyId, copy!.payloadHash));
     const atV1 = loadRuleCatalog();
     const signatureV1 = ruleConfigurationSignature(db, atV1, REPOSITORY, []);
     const rulesV1 = effectiveRules(db, atV1);

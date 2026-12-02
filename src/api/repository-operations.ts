@@ -28,7 +28,7 @@ import {
   type RuleSuppressions,
 } from "../engine/catalog/repository-model.js";
 import { checkoutRealpath } from "../engine/catalog/checkout-control.js";
-import { repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
+import { idRefusedNotice, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
 import {
   checkoutStatus,
   linkAlias,
@@ -51,18 +51,16 @@ import {
   validateLibraryDocument,
   writeLibraryRule,
 } from "../engine/catalog/rule-library.js";
-import { configureBundledCodeRule, rerailOptionsRefusal } from "../engine/catalog/rule-config.js";
+import { configureBundledCodeRule } from "../engine/catalog/rule-config.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { untitledRuleRefusal } from "../engine/catalog/rule-schema.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, type ExperimentalFeature } from "../engine/experimental-features.js";
 import { cachedRecommendRulePacks, recentScan, rulePacksThatFit } from "../engine/catalog/rule-packs.js";
 import { worktreeRuleCatalog } from "../engine/catalog/worktree-pack.js";
-import { approve, currentSubject, ruleSubject } from "../engine/catalog/rule-approval.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
 import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
 import {
-  approvalSubjectSchema,
   attachmentRecordSchema,
   attachmentsSetBodySchema,
   blockNoteShape,
@@ -344,7 +342,6 @@ function effectiveRuleRecord(rule: EffectiveRule, dates: RuleDates): z.infer<typ
     configError: rule.configError,
     revision: rule.revision,
     payloadHash: rule.payloadHash,
-    ...(rule.approval === undefined ? {} : { approval: { subject: { ...rule.approval.subject }, approved: rule.approval.approved } }),
   };
   return { ...ruleDocumentRecord(rule.document, rule.notRun), ...shared };
 }
@@ -436,12 +433,10 @@ function foldedChanges(changes: readonly SettingChange[]): SettingChange[] {
   return [...folded.values()];
 }
 
-/** Why options for `id` do not apply where it is your library rule, which takes none; undefined where it is not one. */
+/** Why options for `id` do not apply where it is your library rule, JSON or `.rerail`, which takes none; undefined where it is not one. */
 function libraryOptionsRefusal(stores: RerailApiStores, id: string): string | undefined {
-  const library = stores.database().select({ kind: sql<unknown>`json_extract(${libraryRules.document}, '$.kind')` })
-    .from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
-  if (library === undefined) return undefined;
-  return library.kind === "rerail" ? rerailOptionsRefusal(id) : `config applies to rules by Rerail; ${id} is your library rule`;
+  const library = stores.database().select({ ruleId: libraryRules.ruleId }).from(libraryRules).where(eq(libraryRules.ruleId, id)).get();
+  return library === undefined ? undefined : `config applies to rules by Rerail; ${id} is your library rule`;
 }
 
 /**
@@ -658,6 +653,7 @@ export const repositoryOperations: readonly Operation[] = [
           folder: target.folder,
           // As the runtime reads it: the row at its path decides, even one another repository recorded there.
           state: stateOf(effectiveStatus(stores.database(), target.checkout)),
+          ...(target.checkout.idRefused === undefined ? {} : { idRefused: idRefusedNotice(target.checkout.idRefused, target.checkout.recordedCloneId) }),
         },
       };
     },
@@ -933,7 +929,7 @@ export const repositoryOperations: readonly Operation[] = [
     id: "library_rules_upsert",
     method: "PUT",
     path: "/api/library-rules/{id}",
-    summary: "Create or replace a rule created by you; a code rule is compiled in the kernel first. The rule needs a title (rule.title): the rule in the person's own words, which the dashboard lists it by; one without is refused. With attach: true it is also added to the target repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also in your library stores an edited copy instead, added wherever the original is in the target repository; the original is switched off there once the copy is approved, at once for a person's write and, for a coding agent's, when a person approves it.",
+    summary: "Create or replace a rule created by you; a code rule is compiled in the kernel first. The rule needs a title (rule.title): the rule in the person's own words, which the dashboard lists it by; one without is refused. With attach: true it is also added to the target repository in folder, setting the repository up if it is not yet. Writing the id of a By Rerail rule that is not also in your library stores an edited copy instead, added wherever the original is in the target repository, and switches the original off there.",
     params: libraryRuleId,
     body: libraryUpsertBodySchema,
     output: libraryUpsertResultSchema,
@@ -951,8 +947,6 @@ export const repositoryOperations: readonly Operation[] = [
         const target = resolveTarget(stores, input, caller, true);
         guardAgent(stores, caller, target, true);
         const copied = libraryWrite(() => copyRerailRuleToLibrary(db, ruleCatalog, target.repository.repositoryKey, input.id, input.rule));
-        // A person's own write is their approval; a coding agent's waits for one (`rule_approvals_set`).
-        if (caller.kind === "person") approve(db, ruleSubject(copied.rule.document.rule.id, copied.rule.payloadHash));
         return {
           rule: libraryRecord(copied.rule),
           copiedFromRuleId: input.id,
@@ -978,7 +972,6 @@ export const repositoryOperations: readonly Operation[] = [
       }, { behavior: "immediate" }));
       const rule = getLibraryRule(db, input.id);
       if (rule === undefined) throw new ApiError(500, "internal", `library rule ${input.id} was not stored`);
-      if (caller.kind === "person") approve(db, ruleSubject(input.id, rule.payloadHash));
       const note = blockNote([input.rule.mode]);
       if (target === undefined) return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: null, ...note };
       return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: { repositoryKey: target.repository.repositoryKey, folders: [target.folder] }, ...note };
@@ -996,28 +989,6 @@ export const repositoryOperations: readonly Operation[] = [
       if (caller.kind === "agent") guardRepositoriesUsing(stores, caller, input.id);
       if (!removeLibraryRule(db, input.id)) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
       return { removed: 1 as const };
-    },
-  }),
-  defineOperation({
-    id: "rule_approvals_set",
-    method: "POST",
-    path: "/api/rule-approvals",
-    summary: "Approve a rule's content so it steers: a rule created by you, a rule in a checkout's .rerail/rules, or a pack Rerail does not publish (a third party's, or one installed from a folder), at the digest repository_rules_get or rule_packs_list gave. Until then it runs in Log. Content that changed since is refused, so a person approves what they read. People only: a coding agent asks the person, who approves with rerail rules approve or in the dashboard.",
-    body: approvalSubjectSchema.extend({ ...targetShape }).strict(),
-    output: z.object({ approved: approvalSubjectSchema }),
-    handler: (stores, input, caller) => {
-      if (caller.kind === "agent") {
-        throw new ApiError(403, "agent-not-permitted", "only a person approves a rule; ask them, and they approve it with rerail rules approve or in the dashboard");
-      }
-      // A checkout names where a worktree's own rules are read from; library rules and packs are the machine's.
-      const checkout = input.checkout === undefined ? undefined : checkoutAt(stores, input.checkout, false).checkout;
-      const current = currentSubject(stores.database(), checkoutRuleCatalog(stores, checkout), input.id);
-      if (current === undefined) throw new ApiError(404, "rule-not-found", `${input.id} is no rule or pack waiting for approval here`);
-      if (current.kind !== input.kind || current.digest !== input.digest) {
-        throw new ApiError(409, "approval-stale", `${input.id} changed since it was read: read it again and approve what it is now`);
-      }
-      approve(stores.database(), current);
-      return { approved: { ...current } };
     },
   }),
 ];

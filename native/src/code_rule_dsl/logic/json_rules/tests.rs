@@ -138,8 +138,9 @@ fn json_rules_any_catch_all_holds_only_where_earlier_fails() {
 /// A JSON tool-call rule (a conversation rule on a coding agent's tool calls) translates to a `.scope tool_calls`
 /// policy (`docs/rule-syntax/tool-calls.md`) that finds what the JSON rule finds on its pack's examples, sampled as pack
 /// validation samples a `tool:*` rule's (`conformance/pack-validation.ts`: a Bash call, its `command` the text): the
-/// caught command of `rerail-pack-data-through-publish` is a finding at its call, its passes command none. The
-/// translation had no `.violation` before tool calls were an input of the language, and `run-policies` refused it.
+/// caught command of `rerail-pack-data-through-publish` (its JSON document as the pack shipped it, a fixture) is a
+/// finding at its call, its passes command none. The translation had no `.violation` before tool calls were an input
+/// of the language, and `run-policies` refused it.
 #[test]
 fn json_tool_call_rule_finds_its_examples() {
     let id = "rerail-pack-data-through-publish";
@@ -147,7 +148,8 @@ fn json_tool_call_rule_finds_its_examples() {
     let examples = &pack["rules"].as_array().unwrap().iter().find(|r| r["id"] == id).expect("the rule in its pack")["examples"];
     let dir = tempfile::tempdir().unwrap();
     let policy = dir.path().join(format!("{id}.rerail"));
-    let text = super::Translator::new().translate_file(&repo().join(format!("packs/rerail/rules/{id}.json"))).unwrap();
+    let rule = std::path::Path::new(crate::code_rule_dsl::fixtures::fixtures_dir!()).join(format!("rerail/{id}.json"));
+    let text = super::Translator::new().translate_file(&rule).unwrap();
     std::fs::write(&policy, &text).unwrap();
     let root = dir.path().join("root");
     std::fs::create_dir_all(&root).unwrap();

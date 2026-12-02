@@ -1,0 +1,32 @@
+.policy "n-prefer-global-timers" revision 4
+.description "Use the global timer functions, such as setTimeout, instead of reading them from the timers module."
+.language typescript
+.mode steer
+.scope include "**/*.ts", "**/*.mts", "**/*.cts", "**/*.tsx", "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs"
+// eslint-plugin-n's n/prefer-global/timers: use the global timer functions (setTimeout, setInterval,
+// setImmediate and their clear functions), not the timers module's. Option "always" (the default) reports each
+// use of the module's; "never" reports each use of the globals:
+//   const { setTimeout } = require("timers")     import { setImmediate } from "node:timers"
+//   require("timers").clearInterval(t)           export * from "timers" (one finding per timer it re-exports)
+//   "never":  setTimeout(f, 1)                    reported
+// The module is traced through require(), process.getBuiltinModule() and imports (node-trace.rerail).
+
+#include "tsx/node-trace.rerail"   // prefer_global_use
+module_global("clearImmediate", "timers", "clearImmediate"). module_global("clearInterval", "timers", "clearInterval").
+module_global("clearTimeout", "timers", "clearTimeout"). module_global("setImmediate", "timers", "setImmediate").
+module_global("setInterval", "timers", "setInterval"). module_global("setTimeout", "timers", "setTimeout").
+
+.violation prefer_global(at: node, msg: symbol) code "n/prefer-global/timers" "{msg}"
+    suppress eslint "n/prefer-global/timers"
+// The original's wording, one message per form; option "never" keeps the library's.
+prefer_global(n, msg) :- !option("option", "never"), module_global(_, m, x), module_use(n, m, x, f), timers_says(f, x, msg).
+prefer_global(n, m) :- option("option", "never"), prefer_global_use(n, m).
+.decl timers_says(form: symbol, x: symbol, msg: symbol)
+timers_says("member", x, "Use the global timer function instead of reading it from the timers module.") :-
+    module_global(_, _, x).
+timers_says("destructured", x, "Drop the timer functions from this destructuring and use the global ones instead.") :-
+    module_global(_, _, x).
+timers_says("specifier", x, "Remove the timer functions from this import or export and use the global ones instead.") :-
+    module_global(_, _, x).
+timers_says("export_all", x, cat(cat("Re-export only the names you need from the timers module; this export * also re-exports ",
+    x), ", which is a global.")) :- module_global(_, _, x).

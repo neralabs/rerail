@@ -120,14 +120,9 @@ fn a_bad_statement_is_one_error_and_parsing_resumes() {
     assert_eq!(syntax_error(src).unwrap().1, "unterminated string at line 2");
 }
 
-/// Every `.rerail` file in the repository tapes. Its tape has an ERROR exactly when running it fails to parse, every
-/// node's span holds its children's, and the leaves and comments cover every byte but whitespace and the tokens the
-/// grammar implies, once (a named-only tape, decision 0161).
-#[test]
-fn every_rule_file_tapes_and_its_leaves_cover_it() {
-    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../docs/rule-syntax");
+/// The `.rerail` files under the directories `pending`, at any depth.
+fn rerail_files_under(mut pending: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
-    let mut pending = vec![root];
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -138,6 +133,17 @@ fn every_rule_file_tapes_and_its_leaves_cover_it() {
             }
         }
     }
+    files
+}
+
+/// Every `.rerail` file in the repository (the rule syntax's, and the translated packs' rules and tables) tapes. Its
+/// tape has an ERROR exactly when running it fails to parse, every node's span holds its children's, and the leaves
+/// and comments cover every byte but whitespace and the tokens the grammar implies, once (a named-only tape, decision
+/// 0161).
+#[test]
+fn every_rule_file_tapes_and_its_leaves_cover_it() {
+    let root = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../docs/rule-syntax");
+    let files = rerail_files_under(std::iter::once(root).chain(crate::code_rule_dsl::test_support::translated_packs()).collect());
     assert!(files.len() > 100, "{} files", files.len());
     let mut refused = 0;
     for path in &files {
@@ -160,34 +166,39 @@ fn every_rule_file_tapes_and_its_leaves_cover_it() {
                 }
             }
         }
-        // A run of uncovered bytes is an implied token (`.decl` as `.` and `decl`).
-        const IMPLIED: &[&str] = &[
-            "(", ")", ",", ":", ":-", "=>", ".", ";", "!", "@", "~", "-", "{", "}", "<", ">", "->", "#include", "decl", "edit",
-            "functor", "type", "lattice", "pragma", "violation", "policy", "code", "tag", "in", "fix", "suppress", "over",
-            "options", "count", "test", "fixtures", "uses", "end", "at",
-        ];
-        let mut at = 0;
-        while at < src.len() {
-            let byte = src.as_bytes()[at];
-            assert!(covered[at] <= 1, "{}: byte {at} ({:?}) covered {} times", path.display(), byte as char, covered[at]);
-            if covered[at] == 1 || byte.is_ascii_whitespace() {
-                at += 1;
-                continue;
-            }
-            let run = src[at..].bytes().take_while(|&b| !b.is_ascii_whitespace()).count();
-            let run = (0..run).take_while(|&k| covered[at + k] == 0).count();
-            let text = &src[at..at + run];
-            let mut rest = text;
-            while !rest.is_empty() {
-                let Some(token) = IMPLIED.iter().filter(|t| rest.starts_with(**t)).max_by_key(|t| t.len()) else {
-                    panic!("{}: byte {at}: {text:?} is no implied token", path.display());
-                };
-                rest = &rest[token.len()..];
-            }
-            at += run;
-        }
+        uncovered_bytes_are_implied_tokens(path, &src, &covered);
     }
     assert!(refused < files.len() / 10, "{refused} of {} files do not parse", files.len());
+}
+
+/// Each byte of `src` (the file `path`) is covered once by the leaves and comments (`covered`) or not at all, and a run
+/// of uncovered bytes is whitespace or implied tokens (`.decl` as `.` and `decl`).
+fn uncovered_bytes_are_implied_tokens(path: &std::path::Path, src: &str, covered: &[u8]) {
+    const IMPLIED: &[&str] = &[
+        "(", ")", ",", ":", ":-", "=>", ".", ";", "!", "@", "~", "-", "{", "}", "<", ">", "->", "#include", "decl", "edit",
+        "functor", "type", "lattice", "pragma", "violation", "policy", "code", "tag", "in", "fix", "suppress", "over",
+        "options", "count", "test", "fixtures", "uses", "end", "at",
+    ];
+    let mut at = 0;
+    while at < src.len() {
+        let byte = src.as_bytes()[at];
+        assert!(covered[at] <= 1, "{}: byte {at} ({:?}) covered {} times", path.display(), byte as char, covered[at]);
+        if covered[at] == 1 || byte.is_ascii_whitespace() {
+            at += 1;
+            continue;
+        }
+        let run = src[at..].bytes().take_while(|&b| !b.is_ascii_whitespace()).count();
+        let run = (0..run).take_while(|&k| covered[at + k] == 0).count();
+        let text = &src[at..at + run];
+        let mut rest = text;
+        while !rest.is_empty() {
+            let Some(token) = IMPLIED.iter().filter(|t| rest.starts_with(**t)).max_by_key(|t| t.len()) else {
+                panic!("{}: byte {at}: {text:?} is no implied token", path.display());
+            };
+            rest = &rest[token.len()..];
+        }
+        at += run;
+    }
 }
 
 /// A `.rerail` file's tape encodes through the tape format, its kinds and fields read back by the `rr` catalog.
@@ -410,6 +421,49 @@ fn a_policy_beside_one_that_reads_annotations_finds_what_it_finds_alone() {
     assert_eq!(found(&beside, "t:cmps"), found(&alone, "t:cmps"), "{beside:#}");
 }
 
+/// A policy whose own clauses add to a relation a library it includes declares closed (decision 0263) runs alone, and
+/// the rest of its group packs (decision 0728). Alone its program is its own and its clauses extend its copy
+/// (`rr::read_file`); in a pack the library is held once, every member's, and the pack is refused, which ran every
+/// policy of the group alone. `wide` adds every call to pyflakes-format's `pct_value`; `pcts` reads the relation as
+/// the library makes it, and `calls` reads none of it: each finds what it finds alone.
+#[test]
+fn a_policy_that_adds_to_a_librarys_closed_relation_runs_alone_and_the_rest_pack() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("closed-pack");
+    let (src, rules) = (root.join("src"), root.join("rules"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(src.join("x.py"), "a = \"%s\" % (1,)\nprint(a)\n").unwrap();
+    // The three include the same library: the same guest requests, one group.
+    let policy = |name: &str, body: &str| {
+        let path = rules.join(format!("{name}.rerail"));
+        std::fs::write(&path, format!(".policy \"t:{name}\" revision 1\n.language python\n#include \"python/pyflakes-format.rerail\"\n{body}\n")).unwrap();
+        path
+    };
+    let wide = policy("wide", ".violation Wide(at: node) code \"wide\" \"a value\"\npct_value(c) :- kind(c, \"call\").\nWide(v) :- pct_value(v).");
+    let pcts = policy("pcts", ".violation Pct(at: node) code \"pct\" \"a percent format\"\nPct(v) :- pct_value(v).");
+    let calls = policy("calls", ".violation Call(at: node) code \"call\" \"a call\"\nCall(c) :- kind(c, \"call\").");
+    let found = |report: &serde_json::Value| -> Vec<(String, u64)> {
+        let mut found: Vec<(String, u64)> = report["diagnostics"].as_array().unwrap().iter().map(|d| (d["code"].as_str().unwrap_or("").to_owned(), d["line"].as_u64().unwrap_or(0))).collect();
+        found.sort();
+        found
+    };
+    let paths = [wide, pcts, calls];
+    let run = |paths: &[PathBuf], out: &str| crate::code_rule_dsl::tools::run_policies(paths, &src, &root.join(out), &serde_json::Value::Null).unwrap();
+    let batch = run(&paths, "out");
+    let alone: Vec<serde_json::Value> = paths.iter().enumerate().map(|(k, p)| run(std::slice::from_ref(p), &format!("alone{k}"))).collect();
+    let _ = std::fs::remove_dir_all(&root);
+    let together: Vec<u64> = batch["runs"].as_array().unwrap().iter().map(|r| r["together"].as_u64().unwrap_or(0)).collect();
+    // Before, the pack of three was refused and each ran alone: [1, 1, 1].
+    assert_eq!(together, [1, 2, 2], "{batch:#}");
+    let mut each: Vec<(String, u64)> = alone.iter().flat_map(found).collect();
+    each.sort();
+    assert_eq!(found(&batch), each, "{batch:#}");
+    let f = |c: &str, l: u64| (c.to_owned(), l);
+    assert_eq!(found(&alone[0]), [f("wide", 1), f("wide", 2)], "{:#}", alone[0]);
+    assert_eq!(found(&alone[1]), [f("pct", 1)], "{:#}", alone[1]);
+    assert_eq!(found(&alone[2]), [f("call", 2)], "{:#}", alone[2]);
+}
+
 /// A batch's policies of a language of several dialects (`.language typescript`) run as one pack a dialect, as a
 /// policy alone runs once a dialect (`tools::run_program`): each policy's findings are its run alone's, from every
 /// dialect, and a policy whose scope gives other dialects runs in a pack of its own. Before, such policies ran alone.
@@ -557,19 +611,18 @@ fn a_policy_that_reads_the_file_system_finds_in_a_pack_in_either_order_what_it_f
 /// made: `ruff-classes.rerail`'s `ann_input` asks for the annotation in `Literal["dict()"]`, and C408, which reads
 /// string annotations, found a `dict()` call there once a policy that only includes that file ran beside it. A
 /// policy that asks for other guests runs in its own pack (`rr::guest_asks`): C408 finds what it finds alone, and a
-/// policy that asks the same as C408 still shares its pack.
-/// Empty calls are C408; wrapping a literal (`dict({})`) is C418 and must not supply this test's positives.
-/// Each positive is an annotation root the library requests; unrelated string contexts are not implicitly parsed.
+/// policy that asks the same as C408 still shares its pack. (The calls are `dict()`, `dict(a=1)`: C408's own, as
+/// Ruff's; `dict({})` is C418's.)
 #[test]
 fn a_policy_reads_in_a_pack_only_the_guests_it_asks_for_alone() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("rrguestpack");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("c.py"),
-        "from typing import List, Literal\n\na: \"dict()\" = 1\nb: \"dict(\" \")\" = 1\nc: List[\"dict()\"] = []\nd: Literal[\"dict()\"] = 1\ne: \"(dict)()\" = None\n",
+        "from typing import List, Literal, cast\n\na: \"dict()\" = 1\nb: \"dict(\" \")\" = 1\nc: List[\"dict(a=1)\"] = []\nd: Literal[\"dict()\"] = 1\ne = cast(\"(dict)( )\", None)\n",
     )
     .unwrap();
-    let c408 = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../docs/rule-syntax/packs/python/ruff-c408-unnecessary-collection-call.rerail");
+    let c408 = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("../packs/python/rules/ruff-c408-unnecessary-collection-call.rerail");
     let text = std::fs::read_to_string(&c408).unwrap();
     let twin = dir.join("twin.rerail");
     std::fs::write(&twin, text.replace("\"ruff-c408-unnecessary-collection-call\"", "\"t:c408-twin\"")).unwrap();
@@ -651,9 +704,11 @@ fn a_policy_refused_its_kept_inputs_runs_again_over_its_store() {
 /// the parser's own, statement for statement, and a file that does not parse gives the parser's error.
 #[test]
 fn statements_from_the_tape_are_the_parsers() {
-    // The rule library and packs, and the engine's own programs (typing's, and the pinned golden ones).
+    // The rule library and packs (the workbench's and the translated packs' rules), and the engine's own programs
+    // (typing's, and the pinned golden ones).
     let manifest = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let mut pending = vec![manifest.join("../docs/rule-syntax"), manifest.join("src/code_rule_dsl/typing/programs"), manifest.join("src/code_rule_dsl/logic/plan/golden/programs")];
+    pending.extend(crate::code_rule_dsl::test_support::translated_packs());
     let mut checked = 0;
     while let Some(dir) = pending.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {

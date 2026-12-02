@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import semver from "semver";
 import { CodeRuleCompileError, EngineUnavailableError, readsLeftOutToken, relationalRulesOff, storableCodeRule } from "../code-rule/code-rule-compile.js";
 import type { CodeRule } from "../code-rule/code-rule-schema.js";
-import { describeRerailRules } from "./rerail-rules/rerail-rule.js";
+import { describeRerailRules, rerailRuleFiles } from "./rerail-rules/rerail-rule.js";
 import { sha256Of } from "./rerail-rules/kept-rerail-descriptions.js";
 import { PACKAGE_ROOT, RERAIL_PACKAGE_NAME } from "../package-root.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../stable-json.js";
@@ -63,18 +63,33 @@ const recordFile = (home: string): string => join(installedPacksPrefix(home), "p
  * The pack packages the person installed, each with the spec npm recorded: what the prefix's `package.json` lists.
  * `problem` says why that list could not be read, when it could not (lost or broken), and the list is then empty.
  */
-function readRecorded(home: string): { readonly dependencies: ReadonlyMap<string, string>; readonly problem?: string } {
-  const file = recordFile(home);
-  let manifest: unknown;
+function readRecorded(home: string): { readonly dependencies: ReadonlyMap<string, string>; readonly problem?: string | undefined } {
+  const { value: manifest, problem } = readList(recordFile(home));
+  const dependencies = typeof manifest === "object" && manifest !== null && "dependencies" in manifest ? manifest.dependencies : undefined;
+  if (typeof dependencies !== "object" || dependencies === null) return { dependencies: new Map(), problem };
+  return { dependencies: new Map(Object.entries(dependencies).flatMap(([name, spec]) => (typeof spec === "string" ? [[name, spec] as const] : []))) };
+}
+
+/**
+ * The JSON value of the list of installed packs at `file`, or, with no value (`JSON.parse` never gives undefined), the
+ * problem that kept it from being read. A list that is no JSON gets a fixed reason: the parser's message quotes the
+ * list's characters around where it stopped (a package's name, the folder or tarball a pack came from), and the reason
+ * goes to `daemon.log`, `rerail packs list`, `GET /api/rule-packs` and `rerail support-bundle`'s file. A file that
+ * cannot be read keeps its own error's message, which quotes none of its text.
+ */
+function readList(file: string): { readonly value: unknown; readonly problem?: string } {
+  let text: string;
   try {
-    manifest = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    text = readFileSync(file, "utf8");
   } catch (error) {
     const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-    return { dependencies: new Map(), problem: missing ? `${file} is missing` : `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}` };
+    return { value: undefined, problem: missing ? `${file} is missing` : `${file} cannot be read: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const dependencies = typeof manifest === "object" && manifest !== null && "dependencies" in manifest ? manifest.dependencies : undefined;
-  if (typeof dependencies !== "object" || dependencies === null) return { dependencies: new Map() };
-  return { dependencies: new Map(Object.entries(dependencies).flatMap(([name, spec]) => (typeof spec === "string" ? [[name, spec] as const] : []))) };
+  try {
+    return { value: JSON.parse(text) as unknown };
+  } catch {
+    return { value: undefined, problem: `${file} cannot be read: it is no JSON` };
+  }
 }
 
 function recordedDependencies(home: string): ReadonlyMap<string, string> {
@@ -178,7 +193,10 @@ export interface RuleCatalogOptions {
    * nothing is compiled here; the checkout catalog quarantines such rules.
    */
   readonly compile?: boolean;
-  /** With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its own. */
+  /**
+   * With `compile`, verdicts kept from earlier reads: a pack with one is not compiled again, and one compiled adds its
+   * own. With or without it, the engine's kept readings of the packs' `.rerail` rules answer for those unchanged.
+   */
   readonly compileChecks?: PackCompileChecks;
   /** The folder or tarball a pack directory was installed from, where it was (`localSources`). */
   readonly localSources?: ReadonlyMap<string, RulePackLocalSource>;
@@ -484,18 +502,17 @@ function installedStamp(home: string, directories: readonly string[], coreVersio
 
 /**
  * A stamp of every file the catalog's `.rerail` rules were read from: each rule file and each file it includes. The
- * `.rerail` runner reads them from disk, so an edit to any of them reloads the catalog, which gives the rule, and its
- * pack's approval, a new digest: an edit someone has not approved runs in Log, as a JSON rule's would.
+ * `.rerail` runner reads them from disk, so an edit to any of them reloads the catalog, which gives the rule a new
+ * digest, as an edit of a JSON rule does.
  */
 function rerailFilesStamp(catalog: RuleCatalog): string {
-  const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? [document.rule.path, ...document.rule.includes.map(file => file.path)] : [])));
+  const paths = new Set([...catalog.documents.values()].flatMap(document => (document.kind === "rerail" ? rerailRuleFiles(document.rule).map(file => file.path) : [])));
   return [...paths].map(path => `${path}\0${fileStamp(path)}`).join("\0");
 }
 
 /** Whether every `.rerail` rule file of `catalog`, and every file it includes, still has the bytes the engine read. */
 function rerailFilesAsRead(catalog: RuleCatalog): boolean {
-  return [...catalog.documents.values()].every(document => document.kind !== "rerail"
-    || [{ path: document.rule.path, sha256: document.rule.sha256 }, ...document.rule.includes].every(file => sha256Of(file.path) === file.sha256));
+  return [...catalog.documents.values()].every(document => document.kind !== "rerail" || rerailRuleFiles(document.rule).every(file => sha256Of(file.path) === file.sha256));
 }
 
 /**

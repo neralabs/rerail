@@ -1,0 +1,24 @@
+{
+  "format": "rerail.translation-parity/v1",
+  "pack": "react",
+  "differences": {
+    "fixes": {
+      "react-no-unknown-property": {
+        "right": "translation",
+        "reason": "The translation's fix is eslint-plugin-react's autofix: no-unknown-property sets meta.fixable: 'code' and reports a known property in the wrong case with fix(fixer) => fixer.replaceText(node.name, standardName), where getStandardName includes the case-insensitive DOM property match (accesskey to accessKey) (lib/rules/no-unknown-property.js, eslint-plugin-react 7.37.5, https://github.com/jsx-eslint/eslint-plugin-react/blob/master/lib/rules/no-unknown-property.js); the original has no fix. The run checks each of the 4: it parses and removes its finding.",
+        "observed": {
+          "fixtures translationOnly": 4
+        }
+      },
+      "react-self-closing-comp": {
+        "right": "translation",
+        "reason": "The translation's fix is eslint-plugin-react's autofix: self-closing-comp sets meta.fixable: 'code' and reports with fix(fixer) => fixer.replaceTextRange([openingElement end - 1, closingElement end], ' />'), not a suggestion (lib/rules/self-closing-comp.js, eslint-plugin-react 7.37.5, https://github.com/jsx-eslint/eslint-plugin-react/blob/master/lib/rules/self-closing-comp.js), the same range and text as the translation's; the original has no fix. The run checks each of the 704: it parses and removes its finding.",
+        "observed": {
+          "examples translationOnly": 1,
+          "fixtures translationOnly": 232,
+          "samples-react translationOnly": 471
+        }
+      }
+    }
+  }
+}
