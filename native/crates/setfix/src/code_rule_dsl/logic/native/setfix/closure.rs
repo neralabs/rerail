@@ -36,7 +36,7 @@
 //! wave, decision 0095 §5, `lanes::wave`).
 
 use rerail_blocks::vector::Vector;
-use super::{Body, Component, JoinRule, Key, SEED, Src, Step, Store, Term, run_join_each, run_join_each_row};
+use super::{Body, Component, JoinRule, Key, SEED, Src, Step, Store, Term, run_join_batch};
 use super::steps::{Src as MadeSrc, Step as Made};
 use rerail_section::Decode;
 use std::sync::Arc;
@@ -525,10 +525,17 @@ pub(super) fn prepare(cl: &Closure, store: &mut Store, syms: &mut super::Interne
         });
     }
     let mut adj = Lists::new();
-    let mut started = false;
-    run_join_each(&cl.rest, store, syms, cl.y, &mut |out: &mut Vector<i64>| {
-        // `out`: the edges out of node `adj.len()`, once a node was searched.
-        if started {
+    // The nodes not yet searched, all at once (`run_join_batch`): those found then are searched next, in the order
+    // found, so each node has the number a search a node at a time gave it.
+    let (mut rows, mut spans, mut out): (Vector<i64>, Vec<(u32, u32)>, Vector<i64>) = (Vector::new(), Vec::new(), Vector::new());
+    let w = cl.rest.out.len();
+    while adj.len() < nodes.len() {
+        let wave: Vector<i64> = nodes[adj.len()..].iter().copied().collect();
+        run_join_batch(&cl.rest, store, syms, &[cl.y], &wave, &mut rows, &mut spans).ok()?;
+        for &(a, b) in &spans {
+            // The edges out of node `adj.len()`.
+            out.clear();
+            out.extend_from_slice(&rows[a as usize * w..b as usize * w]);
             out.sort_unstable();
             out.dedup();
             for &z in out.iter() {
@@ -540,10 +547,7 @@ pub(super) fn prepare(cl: &Closure, store: &mut Store, syms: &mut super::Interne
             }
             adj.end();
         }
-        started = true;
-        nodes.get(adj.len()).copied()
-    })
-    .ok()?;
+    }
     drop(h);
     let n = nodes.len();
     prof::count("closure", "nodes searched", n as u64);
@@ -644,21 +648,14 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
                         answers[t][r] = if super::cands::holds(&cl.tests[t], &cl.tests[t].steps[0], store, row, &mut a) { 1 } else { 2 };
                     }
                 } else if !ask.is_empty() {
-                    let mut i = 0;
+                    // Every row asked at once (`run_join_batch`).
+                    let vals = rows_of(&frontier, k, ask.iter().map(|&r| r as usize));
+                    let (mut out, mut spans) = (Vector::new(), Vec::new());
+                    run_join_batch(&cl.tests[t], store, syms, &all, &vals, &mut out, &mut spans).ok()?;
                     let got = &mut answers[t];
-                    run_join_each_row(&cl.tests[t], store, syms, &all, &mut |out: &mut Vector<i64>, vals: &mut [i64]| {
-                        if i > 0 {
-                            got[ask[i - 1] as usize] = if out.is_empty() { 2 } else { 1 };
-                        }
-                        if i == ask.len() {
-                            return false;
-                        }
-                        let r = ask[i] as usize;
-                        vals.copy_from_slice(&frontier[r * k..(r + 1) * k]);
-                        i += 1;
-                        true
-                    })
-                    .ok()?;
+                    for (&r, &(a, b)) in ask.iter().zip(&spans) {
+                        got[r as usize] = if a == b { 2 } else { 1 };
+                    }
                 }
                 let a = &answers[t];
                 alive.retain(|&i| (a[i as usize] == 1) == want);
@@ -680,21 +677,14 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
                     }
                 }
                 None => {
-                    let mut i = 0;
-                    let got = &mut ends;
-                    run_join_each_row(&rd.rest, store, syms, &rd.slots, &mut |out: &mut Vector<i64>, vals: &mut [i64]| {
-                        if i > 0 {
-                            got.extend_from_slice(out);
-                        }
-                        if i == alive.len() {
-                            return false;
-                        }
-                        let r = alive[i] as usize;
-                        vals.copy_from_slice(&frontier[r * k..(r + 1) * k]);
-                        i += 1;
-                        true
-                    })
-                    .ok()?;
+                    // Every row alive at once (`run_join_batch`), its rows in the rows' order.
+                    let vals = rows_of(&frontier, k, alive.iter().map(|&r| r as usize));
+                    let (mut out, mut spans) = (Vector::new(), Vec::new());
+                    run_join_batch(&rd.rest, store, syms, &rd.slots, &vals, &mut out, &mut spans).ok()?;
+                    let hw = rd.rest.out.len();
+                    for &(a, b) in &spans {
+                        ends.extend_from_slice(&out[a as usize * hw..b as usize * hw]);
+                    }
                 }
             }
             let _push_h = prof::host("closure", "keyed: the readers' rows pushed");
@@ -707,26 +697,18 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
         drop(ends_h);
         for kp in &cl.keyed {
             let alive = passing(&kp.need, &mut answers, store, syms)?;
-            let mut i = 0;
-            run_join_each_row(&kp.rest, store, syms, &kp.slots, &mut |out: &mut Vector<i64>, vals: &mut [i64]| {
-                if i > 0 {
-                    let r = alive[i - 1] as usize;
-                    let row = &frontier[r * k..(r + 1) * k];
-                    for &z in out.iter() {
-                        let at = made.len();
-                        made.extend_from_slice(row);
-                        made[at + cl.col] = z;
-                    }
+            // Every row alive at once (`run_join_batch`); each row's steps' values in its place, in the rows' order.
+            let vals = rows_of(&frontier, k, alive.iter().map(|&r| r as usize));
+            let (mut out, mut spans) = (Vector::new(), Vec::new());
+            run_join_batch(&kp.rest, store, syms, &kp.slots, &vals, &mut out, &mut spans).ok()?;
+            for (&r, &(a, b)) in alive.iter().zip(&spans) {
+                let row = &frontier[r as usize * k..(r as usize + 1) * k];
+                for &z in &out[a as usize..b as usize] {
+                    let at = made.len();
+                    made.extend_from_slice(row);
+                    made[at + cl.col] = z;
                 }
-                if i == alive.len() {
-                    return false;
-                }
-                let r = alive[i] as usize;
-                vals.copy_from_slice(&frontier[r * k..(r + 1) * k]);
-                i += 1;
-                true
-            })
-            .ok()?;
+            }
         }
         frontier.clear();
         if let Some((seen, all)) = &mut scratch {
@@ -752,6 +734,15 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
     prof::count("closure", "keyed closures", 1);
     prof::count("closure", "keyed closure depths", depths as u64);
     Some(Prepared { nodes: Vector::new(), index: BlockHash::default(), adj: Lists::new(), at: Vector::new(), pieces: Lists::new(), launches: Vec::new(), levels: false, keyed: Some((rows, depths)) })
+}
+
+/// Rows `rs` of `frontier` (rows of `k`), one after another: a batch's bindings (`run_join_batch`).
+fn rows_of(frontier: &[i64], k: usize, rs: impl Iterator<Item = usize>) -> Vec<i64> {
+    let mut vals = Vec::new();
+    for r in rs {
+        vals.extend_from_slice(&frontier[r * k..(r + 1) * k]);
+    }
+    vals
 }
 
 /// Whether `row` is new to an inner walk's scratch (`keyed`): `all` holds its rows, `seen` their numbers by hash.

@@ -317,7 +317,7 @@ pub(super) struct Scanned<'a> {
     /// The relation's columns the scan reads, and a view's chunk of them read at once (its first place, then a
     /// column of `CHUNK` each): a view's source reads a row's columns together (`Source::for_rows_in`).
     cols: Vec<usize>,
-    read: RefCell<(u32, Vec<i64>)>,
+    read: RefCell<ViewChunk>,
     lo: u32,
     hi: u32,
     ids: Option<Vec<u32>>,
@@ -331,9 +331,33 @@ pub(super) struct Scanned<'a> {
     /// A walk for each value's (`Drive::Each`): the binding's values, read as columns `BIND + k` (its slots bound
     /// by the scan, as the walk presets them).
     bind: Vec<i64>,
+    /// A batch of bindings run at once (`Drive::Batch`): each place's binding (`bind_of`), its values `binds`'s row
+    /// of that number (`bind.len()` apiece), read as columns `BIND + k` place by place.
+    bind_of: Option<Vec<u32>>,
+    binds: Vec<i64>,
     /// A level's pairs (`level::Paired`): its places the pairs that pass, each a left row of `data` and a right row
     /// of `pairs.right` (columns `RIGHT + c`).
     pairs: Option<PairRows<'a>>,
+}
+
+/// A view's chunk of rows as a scan read it (`Scanned::read_view`): its first place (`NONE_READ` before a read, and
+/// after a binding's rows change), its columns `CHUNK` apart; the view's columns it reads, found at its first read;
+/// a row's values. All kept from binding to binding: a closure's adjacency runs a class a node (`Drive::Each`), and a
+/// chunk's buffer zeroed and its lists made a binding were `rf_in_annot`'s largest cost over the walk's.
+#[derive(Default)]
+pub(super) struct ViewChunk {
+    first: u32,
+    buf: Vec<i64>,
+    src: Vec<usize>,
+    vals: Vec<i64>,
+}
+
+const NONE_READ: u32 = u32::MAX;
+
+impl ViewChunk {
+    fn new() -> Self {
+        ViewChunk { first: NONE_READ, ..ViewChunk::default() }
+    }
 }
 
 /// A scan's columns past a relation's: a binding's values (`BIND + k`), and a pair's right row's (`RIGHT + c`).
@@ -353,7 +377,7 @@ impl Scanned<'_> {
     fn bind_rows(&mut self, ids: Vec<u32>, source: bool) {
         self.ids = Some(ids);
         self.ids_source = source;
-        self.read.get_mut().1.clear();
+        self.read.get_mut().first = NONE_READ;
     }
     /// Its rows to read.
     fn total(&self) -> u32 {
@@ -380,13 +404,21 @@ impl Scanned<'_> {
     /// A view's rows from place `at` (up to a chunk, to the window's end), each of its columns, read where its source
     /// holds them: a whole view's range in one walk of its source (`for_rows_in`, as the walk's scan reads it); else
     /// a row at a time (`row_at`).
-    fn read_view(&self, v: &View, at: u32, buf: &mut Vec<i64>) {
+    fn read_view(&self, v: &View, at: u32, rc: &mut ViewChunk) {
         let n = (self.to.get() - at).min(CHUNK as u32) as usize;
-        let src: Vec<usize> = self.cols.iter().filter(|&&c| c < BIND).map(|&c| v.cols[c]).collect();
-        buf.resize(self.cols.len() * CHUNK, 0);
+        if rc.src.is_empty() {
+            rc.src.extend(self.cols.iter().filter(|&&c| c < BIND).map(|&c| v.cols[c]));
+            rc.vals.resize(rc.src.len(), 0);
+        }
+        // Its rows `0..n` of each column written, and no more read (`read_range` copies a window's of them): the
+        // buffer is sized once, never zeroed.
+        if rc.buf.len() < rc.src.len() * CHUNK {
+            rc.buf.resize(rc.src.len() * CHUNK, 0);
+        }
+        let ViewChunk { buf, src, vals, .. } = rc;
         if self.ids.is_none() && v.whole() {
             let first = (self.lo + at) as usize;
-            v.src.for_rows_in(first..first + n, &src, &mut |row, got| {
+            v.src.for_rows_in(first..first + n, src, &mut |row, got| {
                 let k = row - first;
                 for (i, &g) in got.iter().enumerate() {
                     buf[i * CHUNK + k] = g;
@@ -394,9 +426,8 @@ impl Scanned<'_> {
                 true
             });
         } else {
-            let mut vals = vec![0i64; src.len()];
             for k in 0..n {
-                v.src.row_at(self.source_row(v.ids(), at + k as u32) as usize, &src, &mut vals);
+                v.src.row_at(self.source_row(v.ids(), at + k as u32) as usize, src, vals);
                 for (i, &g) in vals.iter().enumerate() {
                     buf[i * CHUNK + k] = g;
                 }
@@ -414,7 +445,16 @@ impl RelRows for Scanned<'_> {
     fn read_range(&self, c: usize, from: u32, out: &mut [i64]) {
         let at = self.from.get() + from;
         if c >= BIND {
-            out.fill(self.bind[c - BIND]);
+            let k = c - BIND;
+            match &self.bind_of {
+                Some(of) => {
+                    let ny = self.bind.len();
+                    for (o, &b) in out.iter_mut().zip(&of[at as usize..]) {
+                        *o = self.binds[b as usize * ny + k];
+                    }
+                }
+                None => out.fill(self.bind[k]),
+            }
             return;
         }
         if let Some(p) = &self.pairs {
@@ -446,13 +486,12 @@ impl RelRows for Scanned<'_> {
             (Data::Batch(..), _) => unreachable!("a node read's batch is a probe's, no scan's rows"),
             (Data::View(v), _) => {
                 let mut read = self.read.borrow_mut();
-                let (first, buf) = &mut *read;
-                if *first != at || buf.is_empty() {
-                    self.read_view(v, at, buf);
-                    *first = at;
+                if read.first != at {
+                    self.read_view(v, at, &mut read);
+                    read.first = at;
                 }
                 let i = self.cols.iter().filter(|&&x| x < BIND).position(|&x| x == c).expect("a column the scan reads");
-                out.copy_from_slice(&buf[i * CHUNK..i * CHUNK + out.len()]);
+                out.copy_from_slice(&read.buf[i * CHUNK..i * CHUNK + out.len()]);
             }
         }
     }
@@ -2360,6 +2399,13 @@ pub(super) enum Drive<'d> {
     Once,
     Each(&'d [usize], &'d mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool),
     Bindings(&'d [usize], &'d [i64], u64),
+    /// `n` bindings of `ys` (their values `n` rows of `ys.len()`) run at once, where the class's first part is a scan
+    /// of a probe by them (`First`): every binding's rows in one scan, each row with its binding's values (`BIND + k`
+    /// place by place), so each later part takes a chunk of many bindings' rows, not one binding's row or two. Each
+    /// head row made carries its binding's values after the head's terms (`run_join_batch` splits them by binding).
+    /// Without such a first part, each binding is run in turn, as `Bindings`, its rows carrying its values the same.
+    /// A closure's adjacency run a node at a time read `child` one key a call, 1,048,009 calls (`rf_in_annot`).
+    Batch(&'d [usize], &'d [i64], u64),
 }
 
 /// Whether the class of `plan` runs where the walk would: its form for the walk's (a collecting walk's or not),
@@ -2680,6 +2726,58 @@ impl First<'_, '_> {
     }
 }
 
+impl First<'_, '_> {
+    /// `n` bindings' rows (`Drive::Batch`; their values `all`, a row of `ys.len()` each) into `ids`, each one's binding
+    /// at its place in `of` (both cleared first): a chunk of bindings' keys probed at once (`Ordered::spans`), each
+    /// candidate checked against its own key. Where the first step binds nothing (`tests`), a binding's first row alone.
+    fn ids_batch(&self, ys: &[usize], all: &[i64], n: usize, tests: bool, ids: &mut Vec<u32>, of: &mut Vec<u32>) {
+        ids.clear();
+        of.clear();
+        let ny = ys.len();
+        let nk = self.key.len();
+        let pos = |s: usize| ys.iter().position(|&y| y == s).expect("a first step's key preset or a binding's");
+        let kv = &mut *self.kv.borrow_mut();
+        kv.resize((nk + self.ends.len()) * CHUNK, 0);
+        let spans = &mut *self.spans.borrow_mut();
+        let mut taken = [0u64; CHUNK / 64];
+        let mut b0 = 0;
+        while b0 < n {
+            let m = (n - b0).min(CHUNK);
+            for (q, &x) in self.key.iter().chain(&self.ends).enumerate() {
+                let col = &mut kv[q * CHUNK..q * CHUNK + m];
+                match x {
+                    Val::Const(c) => col.fill(c),
+                    Val::Slot(s) => {
+                        let k = pos(s);
+                        for (jj, v) in col.iter_mut().enumerate() {
+                            *v = all[(b0 + jj) * ny + k];
+                        }
+                    }
+                }
+            }
+            spans.clear();
+            if !self.probed.empty() {
+                self.probed.spans(nk, kv, m, spans);
+            }
+            taken.fill(0);
+            for &(jj, a, b) in spans.iter() {
+                let jj = jj as usize;
+                for id in a..b {
+                    if tests && taken[jj / 64] >> (jj % 64) & 1 != 0 {
+                        break;
+                    }
+                    if (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + jj]) && self.only.is_none_or(|o| o.has(id)) {
+                        ids.push(id);
+                        of.push((b0 + jj) as u32);
+                        taken[jj / 64] |= 1 << (jj % 64);
+                    }
+                }
+            }
+            b0 += m;
+        }
+    }
+}
+
 /// A first scan with no key whose rows a later comparison's range narrows (`Ranged`, the walk's `within`): its rows
 /// for each binding those the walk's first step reads (`cands::candidates`, its range's ends read from the preset
 /// slots and the binding's), less those a cut's rerun does not read again.
@@ -2758,8 +2856,8 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
     }
     let n = lids.len() as u32;
     let rows = Scanned {
-        data: Data::Rows(left), cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: n, ids: None, ids_source: false, from: Cell::new(0), to: Cell::new(0),
-        dead: Dead::None, some_dead: false, bind: Vec::new(), pairs: Some(PairRows { right: Data::Rows(right), lids, rids }),
+        data: Data::Rows(left), cols: cols.clone(), read: RefCell::new(ViewChunk::new()), lo: 0, hi: n, ids: None, ids_source: false, from: Cell::new(0), to: Cell::new(0),
+        dead: Dead::None, some_dead: false, bind: Vec::new(), bind_of: None, binds: Vec::new(), pairs: Some(PairRows { right: Data::Rows(right), lids, rids }),
     };
     (ScanSetup::over(rows, cols, prog), p.lids.len() as u64)
 }
@@ -2790,7 +2888,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let kinds = if paired.is_some() { plan.paired_kinds(collecting) } else { plan.kinds(collecting) }.expect("a class of the walk's form");
     let ys: &[usize] = match &drive {
         Drive::Once => &[],
-        Drive::Each(ys, _) | Drive::Bindings(ys, _, _) => ys,
+        Drive::Each(ys, _) | Drive::Bindings(ys, _, _) | Drive::Batch(ys, _, _) => ys,
     };
     let preset_of = |s: usize| preset.iter().find(|&&(p, _)| p == s).map(|&(_, v)| v);
     let val = |k: Key| match k {
@@ -3128,8 +3226,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
             }
             let rows = Scanned {
-                data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo, hi, ids, ids_source: false, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
-                bind: vec![0; ys.len()], pairs: None,
+                data, cols: cols.clone(), read: RefCell::new(ViewChunk::new()), lo, hi, ids, ids_source: false, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
+                bind: vec![0; ys.len()], bind_of: None, binds: Vec::new(), pairs: None,
             };
             parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
             continue;
@@ -3170,7 +3268,13 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Term::Slot(s) => preset_of(s).map_or(Out::Slot(s), Out::Const),
         Term::Const(v) => Out::Const(v),
         Term::Cat(..) => Out::Made(plan.cat_head.iter().find(|c| c.0 == col).expect("a joined head's slot (`chain`)").1),
-    }).collect();
+    }).collect::<Vec<_>>();
+    // A batch's head rows each with its binding's values after them (`Drive::Batch`).
+    let batched = matches!(drive, Drive::Batch(..));
+    let mut terms = terms;
+    if batched {
+        terms.extend(ys.iter().map(|&y| preset_of(y).map_or(Out::Slot(y), Out::Const)));
+    }
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
     let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
     let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new) };
@@ -3202,6 +3306,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let mut view_rows: Vec<u32> = Vec::new();
     let mut vals = vec![0i64; ys.len()];
     let mut ends = Vec::new();
+    // A batch run whole: its first part a scan of a probe by the bindings (`First`), not a ranged one.
+    let whole_batch = batched && first.is_some() && matches!(parts[0], Part::Scan(_));
     {
         let emit = EmitSetup::<SetfixSite> { slots: Vec::new(), out: &heads };
         // A run a binding: the walk's once, for each value `next` gives, or for each a walk took.
@@ -3218,7 +3324,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     }
                     out.clear();
                 }
-                Drive::Bindings(_, all, n) => {
+                Drive::Batch(..) if whole_batch && runs > 0 => break,
+                Drive::Batch(..) if whole_batch => {}
+                Drive::Bindings(_, all, n) | Drive::Batch(_, all, n) => {
                     if runs == *n {
                         break;
                     }
@@ -3229,11 +3337,24 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             runs += 1;
             // A scan's rows a window at a time; a view's scan's whole, once (`fits`).
             match &mut parts[0] {
+                Part::Scan(scan) if whole_batch => {
+                    let (Drive::Batch(_, all, n), Some(f)) = (&drive, &first) else { unreachable!("a whole batch's first probe") };
+                    // Every binding's rows, each place's binding beside it (`Scanned::bind_of`).
+                    let mut ids = scan.rel.ids.take().unwrap_or_default();
+                    let mut of = scan.rel.bind_of.take().unwrap_or_default();
+                    f.ids_batch(ys, all, *n as usize, first_tests, &mut ids, &mut of);
+                    scan.rel.binds.clear();
+                    scan.rel.binds.extend_from_slice(all);
+                    scan.rel.bind_of = Some(of);
+                    scan.rel.read.get_mut().first = NONE_READ;
+                    scan.rel.bind_rows(ids, true);
+                    total = scan.rel.total();
+                }
                 Part::Scan(scan) => {
                     scan.rel.bind.copy_from_slice(&vals);
                     // A view's rows read before are the last binding's (`Scanned::read`, by place): this binding's
                     // ids (`First::ids`) or window are others.
-                    scan.rel.read.get_mut().1.clear();
+                    scan.rel.read.get_mut().first = NONE_READ;
                     if let Some(f) = &first {
                         // A probe's rows: a view's source's (`Ordered` reads them as they are), into the room of the
                         // binding before's; a test's first row alone.
