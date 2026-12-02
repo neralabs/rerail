@@ -433,6 +433,27 @@ pub(super) struct Ordered<'a> {
     range: Option<Range>,
     /// The rule's chunk's cells: a document range's ends are its document's cells (`Cells::range`), as the walk's.
     cells: Option<&'a dyn crate::code_rule_dsl::facts::vtab::Cells>,
+    /// The relation's columns the rule reads of a candidate (its keys', the binds a later step or the head reads, the
+    /// tested ones), where the rule's head is a set no step folds or counts into (`repeating`): a candidate equal on
+    /// them to the one before it of its key makes the same bindings, and is passed over (flow0's `base_edges` under
+    /// labels no rule reads, about 35% of its derivations). Empty: every candidate is taken.
+    repeat: Vec<usize>,
+    /// The pass's (`pass_repeats`): a chunk's candidates, their values of a column, and their keys' places.
+    passed: RefCell<(Vec<u32>, Vec<i64>, Vec<u16>)>,
+}
+
+/// Candidates passed over as repeats on the columns their rules read (`Ordered::repeat`), every run's.
+static REPEATS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// This thread's (a class runs on one): a checked run's (`Made::repeats`).
+    static REPEATED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The candidates passed over as repeats since the last take: a run whose class passed some makes fewer bindings at
+/// its later steps than the walk, whose counts are then not the class's (its rows are).
+pub fn take_repeats() -> u64 {
+    REPEATS.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A probe's range (`Ranged`) as the class reads it: the column, and each end's place among the probe's `ends`
@@ -471,11 +492,6 @@ enum Form<'a> {
     Runs { order: &'a Index, perm: Vec<usize>, wave: Option<u32>, pending: Option<(u32, u32)> },
     /// Every row of a range: a probe by no index (a delta's, or all).
     All(u32, u32),
-    /// A probe of every column of a component relation whose first order is unbuilt (`Rel::want`): the relation's set
-    /// asked for the key's one row by its hash (`Rel::probe_whole`, the walk's), the key's values in the row's columns
-    /// (`at`, each column's place among the probe's keys); a delta's ids alone (`lo..hi`); and rows the set does not
-    /// hold yet (`pending`). With an order it read every row a key.
-    Whole { rel: &'a Rel, at: Vec<usize>, delta: Option<(u32, u32)>, pending: Option<(u32, u32)> },
     /// A membership test of a view by a composite key (every key exact, no column read): the source's own test
     /// (`Source::holds`, the walk's in `cands::candidates`: `within` with both bound, a place by its node and
     /// document); where it has none, the key's rows by its `lead`th column, each checked (`Form::Tested`'s).
@@ -522,6 +538,11 @@ enum Form<'a> {
     /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
     /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
     Hashed(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize]),
+    /// A probe of every column of a component relation whose first order is unbuilt (`defer_first`): the relation's
+    /// set (`members`) asked for the key's one row by its hash (`Rel::whole_id`, the walk's `probe_whole`), each
+    /// column's value the key's `at[c]`th, its delta's alone where `delta`; and rows the set does not hold yet
+    /// (`pending`). With no order to search, flow0's seed probe of `b0t0` read every row a key, 1.67 billion rows.
+    Whole { rel: &'a Rel, at: Vec<usize>, delta: bool, pending: Option<(u32, u32)> },
     /// No index and no rows.
     None,
 }
@@ -584,15 +605,12 @@ impl Ordered<'_> {
     /// by the step.
     #[inline(never)]
     fn groups(&self, rel: &rerail_blocks::relation::Relation, i: usize, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let mut hs = [rerail_blocks::SEED; CHUNK];
-        for q in 0..nkeys {
-            for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
-                *h = rerail_blocks::mix(*h, x);
-            }
-        }
         // The index's buckets resolved once for the keys (`Buckets`), not its fields loaded again a key.
         let buckets = rel.buckets_marked(i);
-        for (j, &h) in hs[..n].iter().enumerate() {
+        // Each key's hash made as its bucket is read: an array of a chunk's hashes filled first (`[SEED; CHUNK]`) was
+        // annotation_reachable's largest cost by class, chunks of a few keys each.
+        for j in 0..n {
+            let h = (0..nkeys).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q * CHUNK + j]));
             buckets.group_of_tag(h, |id| {
                 if !(self.some_dead && self.dead.of(id)) {
                     spans.push((j as u16, id, id + 1));
@@ -605,14 +623,9 @@ impl Ordered<'_> {
     /// membership test, `Form::Tested`): a key held one candidate, its answer.
     #[inline(never)]
     fn group_tests(&self, rel: &rerail_blocks::relation::Relation, i: usize, cols: &[usize], kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        let mut hs = [rerail_blocks::SEED; CHUNK];
-        for q in 0..cols.len() {
-            for (h, &x) in hs[..n].iter_mut().zip(&kv[q * CHUNK..q * CHUNK + n]) {
-                *h = rerail_blocks::mix(*h, x);
-            }
-        }
         let buckets = rel.buckets_marked(i);
-        for (j, &h) in hs[..n].iter().enumerate() {
+        for j in 0..n {
+            let h = (0..cols.len()).fold(rerail_blocks::SEED, |h, q| rerail_blocks::mix(h, kv[q * CHUNK + j]));
             let mut held = false;
             buckets.group_of_tag(h, |r| held = held || cols.iter().enumerate().all(|(q, &c)| self.data.get(r, c) == kv[q * CHUNK + j]));
             if held {
@@ -661,6 +674,82 @@ impl Probed for Ordered<'_> {
         matches!(self.form, Form::Tested(..) | Form::Hashed(..) | Form::Holds(..) | Form::Own { .. })
     }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        if self.repeat.is_empty() {
+            return self.found(nkeys, kv, n, spans);
+        }
+        let from = spans.len();
+        self.found(nkeys, kv, n, spans);
+        self.pass_repeats(spans, from);
+    }
+}
+
+impl Ordered<'_> {
+    /// Passes over the candidates found from `from` on that repeat the one before them of their key on the columns
+    /// the rule reads (`repeat`): a column at a time over them all (`FactRows::gather`), each candidate compared with
+    /// the one just before it (equal on every column to it, it is equal to the one kept before it); the spans made
+    /// again of those kept, in order. A candidate read a value at a time cost flow0 more than the bindings it saved.
+    #[inline(never)]
+    fn pass_repeats(&self, spans: &mut Vec<(u16, u32, u32)>, from: usize) {
+        let (ids, vals, keep) = &mut *self.passed.borrow_mut();
+        ids.clear();
+        keep.clear();
+        for &(j, lo, hi) in &spans[from..] {
+            for id in lo..hi {
+                ids.push(id);
+                // Its key's place, a candidate's first rival its key's candidate before it.
+                keep.push(j);
+            }
+        }
+        let n = ids.len();
+        if n < 2 {
+            return;
+        }
+        // `dup[t]`: candidate t is its key's candidate before it again, so far on every column compared.
+        let mut dup: Vec<bool> = (0..n).map(|t| t > 0 && keep[t] == keep[t - 1]).collect();
+        vals.resize(n, 0);
+        for &c in &self.repeat {
+            match &self.data {
+                Data::Rows(rows) => rows.gather(c, ids, vals),
+                d => {
+                    for (v, &id) in vals.iter_mut().zip(ids.iter()) {
+                        *v = d.get(id, c);
+                    }
+                }
+            }
+            for t in 1..n {
+                dup[t] &= vals[t] == vals[t - 1];
+            }
+        }
+        let passed = dup.iter().filter(|&&d| d).count();
+        if passed == 0 {
+            return;
+        }
+        spans.truncate(from);
+        for t in (0..n).filter(|&t| !dup[t]) {
+            let (j, id) = (keep[t], ids[t]);
+            let ours = spans.len() > from;
+            match spans.last_mut() {
+                Some(l) if ours && l.0 == j && l.2 == id => l.2 = id + 1,
+                _ => spans.push((j, id, id + 1)),
+            }
+        }
+        REPEATS.fetch_add(passed as u64, std::sync::atomic::Ordering::Relaxed);
+        REPEATED.with(|r| r.set(r.get() + passed as u64));
+    }
+
+    /// Passes over a candidate equal to the one before it of its key on relation columns `cols` (`repeat`), where they
+    /// are fewer than the relation's (else two rows equal on them are one row) and it lists its candidates (not a
+    /// membership's answers, `exact`).
+    fn repeating(mut self, cols: Vec<usize>) -> Self {
+        // `RERAIL_CLASS_REPEATS=0`: every candidate taken (the skip's A/B).
+        let on = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_CLASS_REPEATS").is_none_or(|v| v != "0"));
+        if on && !cols.is_empty() && cols.len() < self.k && cols.len() <= MAX_KEY && !matches!(self.form, Form::Tested(..) | Form::Hashed(..) | Form::None) {
+            self.repeat = cols;
+        }
+        self
+    }
+
+    fn found(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         match &self.form {
             Form::Runs { order, perm, wave, pending } => {
                 // The chunk's keys searched in the order's order: each run searched forward from where the key before
@@ -711,11 +800,6 @@ impl Probed for Ordered<'_> {
                     spans.extend_from_slice(&tmp[a as usize..b as usize]);
                 }
             }
-            &Form::All(lo, hi) => {
-                for j in 0..n {
-                    self.push_range(j as u16, lo, hi, spans);
-                }
-            }
             &Form::Listed(ids) => {
                 for j in 0..n {
                     self.push_ids(j as u16, ids, spans);
@@ -724,17 +808,20 @@ impl Probed for Ordered<'_> {
             Form::Whole { rel, at, delta, pending } => {
                 let mut row = [0i64; MAX_KEY];
                 for j in 0..n {
-                    for (c, &q) in at.iter().enumerate() {
-                        row[c] = kv[q * CHUNK + j];
+                    for (v, &q) in row.iter_mut().zip(at) {
+                        *v = kv[q * CHUNK + j];
                     }
-                    let row = &row[..rel.k];
-                    let id = rel.members.find_hashed(&rel.data, rel.k, row, Seen::hash(row.iter().copied()), |id| rel.dead(id));
-                    if let Some(id) = id.filter(|&id| delta.is_none_or(|(lo, hi)| (lo..hi).contains(&id))) {
+                    if let Some(id) = rel.whole_id(&row[..at.len()], *delta) {
                         self.push_range(j as u16, id, id + 1, spans);
                     }
                     if let Some((lo, hi)) = *pending {
                         self.push_range(j as u16, lo, hi, spans);
                     }
+                }
+            }
+            &Form::All(lo, hi) => {
+                for j in 0..n {
+                    self.push_range(j as u16, lo, hi, spans);
                 }
             }
             &Form::Keyed(rel, lead) => {
@@ -1081,14 +1168,14 @@ enum Out {
 
 impl Sink for Heads<'_> {
     fn take<const S: usize>(&self, _slots: &[usize], c: &Chunk<S>) {
-        let mut at = [0u16; CHUNK];
-        let n = c.live_rows(&mut at);
         let st = &mut *self.st.borrow_mut();
-        for &r in &at[..n] {
+        // Its live rows read off its mask (`each_live`): a chunk's places listed into an array made zeroed, 2 KB a
+        // chunk, cost more than the few rows annotation_reachable's chunks hold.
+        c.each_live(|r| {
             if st.error.is_some() {
                 return;
             }
-            let r = r as usize & (CHUNK - 1);
+            let r = r & (CHUNK - 1);
             st.row.clear();
             for t in &st.terms {
                 st.row.push(match *t {
@@ -1107,10 +1194,10 @@ impl Sink for Heads<'_> {
                     st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
                     return;
                 }
-                continue;
+                return;
             }
             st.emit();
-        }
+        });
     }
 }
 
@@ -1233,7 +1320,9 @@ enum TMake {
 /// `keep`: rows whose verdict holds kept (`eq`, a test wanted), else those whose does not (`ne`).
 #[derive(Clone, Copy, Debug)]
 enum TextPart {
-    Made { x: TOp, make: TMake, to: usize, found: bool },
+    /// A made text into slot `to`: its place in the run's book, or (`found`) the atom it is, no row where none is, or
+    /// (`none` too) `NO_ATOM` there, which no relation holds (an atom's key, `Plan::anti`).
+    Made { x: TOp, make: TMake, to: usize, found: bool, none: bool },
     Is { range: usize, y: Key, keep: bool },
     Op { x: TOp, y: TOp, op: u32, keep: bool, split: bool },
     /// Node `from`'s text into slot `to`: its place in the run's book, or (`found`) the atom it is, no row where none
@@ -1443,7 +1532,7 @@ fn chain(j: &JoinRule) -> Result<Chain, &'static str> {
         kinds.push(Kind::MadeText);
         spans.push((steps.len() - 1, 0));
         fuseds.push(None);
-        texts.push(Some(TextPart::Made { x, make: TMake::Cat { dot: true, y }, to, found: false }));
+        texts.push(Some(TextPart::Made { x, make: TMake::Cat { dot: true, y }, to, found: false, none: false }));
         ts.made.push(to);
         bound.push(to);
         cat_head.push((col, to));
@@ -1563,8 +1652,8 @@ impl TextState {
         }
     }
     fn mentions_text(&self, step: &Step) -> bool {
-        // A negated atom reads a made text's atom from a slot of its own (`anti_step`).
-        let anti = |x: usize| matches!(step, Step::Atom { neg: true, .. }) && self.anti.iter().any(|a| a.0 == x);
+        // An atom reads a made text's atom from a slot of its own (`Plan::anti`).
+        let anti = |x: usize| matches!(step, Step::Atom { .. }) && self.anti.iter().any(|a| a.0 == x);
         self.made.iter().chain(self.held.iter().map(|(s, _)| s)).any(|&x| step.mentions(x) && !anti(x))
     }
 }
@@ -1635,11 +1724,12 @@ fn made_readers(j: &JoinRule, i: usize, x: usize) -> Result<(), &'static str> {
     made_readers_but(j, i, x, false)
 }
 
-/// `made_readers`, a negated atom keyed by it read too where `neg` (its key the atom it is, `Plan::anti`).
-fn made_readers_but(j: &JoinRule, i: usize, x: usize, neg: bool) -> Result<(), &'static str> {
+/// `made_readers`, an atom keyed by it (negated or not) read too where `atoms` (its key the atom it is, else
+/// `NO_ATOM`, which no relation holds: `Plan::anti`).
+fn made_readers_but(j: &JoinRule, i: usize, x: usize, atoms: bool) -> Result<(), &'static str> {
     for s in j.steps[i + 1..].iter().filter(|s| s.mentions(x)) {
         let ok = match s {
-            Step::Atom { neg: true, binds, .. } if neg => binds.iter().all(|&(_, y)| y != x),
+            Step::Atom { binds, .. } if atoms => binds.iter().all(|&(_, y)| y != x),
             Step::Eq { .. } | Step::Ne { .. } => true,
             Step::Test { op, p, .. } if literal_test(op) => !matches!(p, Key::Slot(y) if *y == x),
             // Any other test reads its texts from the book (`TextPart::Test`).
@@ -1681,12 +1771,23 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
     let made = |ts: &mut TextState, x: TOp, make: TMake, out: usize, bind: bool| -> Result<Vec<(Kind, usize, Option<TextPart>)>, &'static str> {
         if bind {
             let found = finds(true);
+            let mut parts = Vec::with_capacity(2);
             if !found {
-                made_readers(j, i, out)?;
+                if made_readers(j, i, out).is_err() {
+                    // Read by an atom's key too (reach_edges' `probe1-exists` by a cat compared by `ne` first): its
+                    // atom, else `NO_ATOM`, into a slot of the class's own first, which the atoms' keys read
+                    // (`Plan::anti`), as a node's text's is.
+                    made_readers_but(j, i, out, true)?;
+                    let to = ts.extra;
+                    ts.extra += 1;
+                    ts.anti.push((out, to));
+                    parts.push((Kind::MadeText, 0, Some(TextPart::Made { x, make, to, found: true, none: true })));
+                }
                 ts.made.push(out);
             }
             ts.last = Some(out);
-            return Ok(vec![(Kind::MadeText, 1, Some(TextPart::Made { x, make, to: out, found }))]);
+            parts.push((Kind::MadeText, 1, Some(TextPart::Made { x, make, to: out, found, none: false })));
+            return Ok(parts);
         }
         if ts.texty(out) {
             return Err("a made text compared with a text no symbol is");
@@ -1695,7 +1796,7 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
         ts.extra += 1;
         ts.made.push(to);
         ts.last = None;
-        Ok(vec![(Kind::MadeText, 0, Some(TextPart::Made { x, make, to, found: false })), (Kind::TextIs, 1, Some(TextPart::Is { range: to, y: Key::Slot(out), keep: true }))])
+        Ok(vec![(Kind::MadeText, 0, Some(TextPart::Made { x, make, to, found: false, none: false })), (Kind::TextIs, 1, Some(TextPart::Is { range: to, y: Key::Slot(out), keep: true }))])
     };
     if let Some((out, a, b, bind, dot)) = joined(step) {
         if i == 0 || unbound(&a) || unbound(&b) {
@@ -2049,6 +2150,13 @@ pub fn shape_parts(j: &JoinRule) -> Result<Vec<&'static str>, &'static str> {
     Ok(cut.ok_or("an atom past its tail that binds, not its last step")?.iter().map(|k| k.name()).collect())
 }
 
+/// The parts a class of `j` would be of (`shape_parts`), else those of its collecting walk (`chain`'s `all`, a walk
+/// whose atom past its tail binds): the chain `join-lab gen-classes --unfit` builds where none is.
+pub fn wanted_parts(j: &JoinRule) -> Result<Vec<&'static str>, &'static str> {
+    let Chain { cut, kinds, .. } = chain(j)?;
+    Ok(cut.or(kinds).ok_or("no chain of its parts")?.iter().map(|k| k.name()).collect())
+}
+
 impl Plan {
     /// Its parts for a walk that collects (`collect`) or offers.
     fn kinds(&self, collect: bool) -> Option<&[Kind]> {
@@ -2124,6 +2232,9 @@ pub(super) struct Args<'a, 'c> {
     /// The walk's interner: its atoms' texts read where they lie (a run's directory of them), a made text the head
     /// reads interned by it.
     pub syms: &'a mut Interner,
+    /// The walk's screen (decision 0488, `join_filter`), as the walk chose it (`screen_of`): its first step's rows
+    /// selected by it, as the walk's are (`Screening::select`).
+    pub screen: Option<&'a super::join_filter::JoinFilter>,
 }
 
 /// How a class runs over its bindings, the walk's entry forms: once; for each value `next` gives (`each`: their
@@ -2233,19 +2344,12 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 Form::None
             }
         }
-        // Every column bound while the first order is unbuilt: the relation's set (`Rel::probe_whole`'s condition).
-        (_, Some(rel))
-            if rel.idx[0].deferred
-                && kcols.len() == rel.k
-                && rel.k <= MAX_KEY
-                && rel.lat.is_none()
-                && (0..rel.k).all(|c| kcols.contains(&c))
-                && (wave.is_none() || rel.members_n >= rel.hi) =>
-        {
+        // Every column bound while the first order is unbuilt: the relation's set, as the walk's `probe_whole` asks it
+        // (`Rel::set_answers`), the keys covering every column.
+        (_, Some(rel)) if rel.set_answers(kcols.len(), wave.is_some()) && (0..rel.k).all(|c| kcols.contains(&c)) => {
             let at = (0..rel.k).map(|c| kcols.iter().position(|&x| x == c).expect("a key column")).collect();
-            let delta = wave.is_some().then_some((lo, hi));
             let pending = (wave.is_none() && rel.members_n < rel.n).then_some((rel.members_n as u32, rel.n as u32));
-            Form::Whole { rel, at, delta, pending }
+            Form::Whole { rel, at, delta: wave.is_some(), pending }
         }
         (_, Some(rel)) => match best_order(&rel.idx, kcols) {
             Some((ix, m)) => {
@@ -2267,7 +2371,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Own { v, rows: Some(rows), .. } => Data::Batch(rows.clone(), v.cols.len()),
         _ => data,
     };
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range, cells: j.cells.as_deref() }
+    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
 }
 
 /// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
@@ -2337,6 +2441,8 @@ pub(super) struct Made {
     pub ends: Vec<usize>,
     /// Under a budget, what it spent and where it cut (`Spent`, as the walk hands it back).
     pub spent: Option<Spent>,
+    /// Candidates it passed over as repeats (`Ordered::repeat`): its bindings past them fewer than the walk's.
+    pub repeats: u64,
 }
 
 /// The rule's class run over the walk's arguments, as the walk runs (`run_join_in_each_unframed`): its head rows
@@ -2363,6 +2469,18 @@ pub(super) fn run_aside(plan: &Plan, a: Args<'_, '_>, collecting: bool, only: Op
     run_into(plan, a, collecting, true, limit.as_ref(), drive)
 }
 
+/// The walk's screen for `j` (decision 0488, `JoinFilter::choose`), chosen as the walk chooses it, and whether the
+/// class takes it: one that selects the first step's rows (`Screening::select`, a scan with no key) is the class's
+/// too; one asked a binding at a time (a negated probe's, or past a first step with a key) is the walk's alone.
+pub(super) fn screen_of(j: &JoinRule, store: &Store, unscreened: bool) -> (Option<super::join_filter::JoinFilter>, bool) {
+    if unscreened {
+        return (None, true);
+    }
+    let screen = super::join_filter::JoinFilter::choose(j, store);
+    let fits = screen.as_ref().is_none_or(|f| f.scan_col().is_some() && matches!(&j.steps[0], Step::Atom { keys, .. } if keys.is_empty()));
+    (screen, fits)
+}
+
 /// Whether the class runs under `limit`: its rows restricted, if at all, at its first step (a later step's rows
 /// restricted walk).
 pub(super) fn takes(limit: Option<&Limit>) -> bool {
@@ -2377,28 +2495,40 @@ struct First<'a, 'l> {
     ends: Vec<Val>,
     only: Option<&'l Rows0>,
     kv: RefCell<Vec<i64>>,
+    /// The binding's candidates' spans, kept: a class run a binding at a time (`Drive::Each`, annotation_reachable's
+    /// every call) made them, its key and its ids each a new allocation a binding.
+    spans: RefCell<Vec<(u16, u32, u32)>>,
 }
 
 impl First<'_, '_> {
-    fn ids(&self, ys: &[usize], vals: &[i64]) -> Vec<u32> {
+    /// The binding's rows into `ids` (cleared first: the scan's ids of the binding before, their room kept).
+    fn ids_into(&self, ys: &[usize], vals: &[i64], ids: &mut Vec<u32>) {
+        ids.clear();
         let v = |x: Val| match x {
             Val::Const(c) => c,
             Val::Slot(s) => vals[ys.iter().position(|&y| y == s).expect("a first step's key preset or a binding's")],
         };
-        let key: Vec<i64> = self.key.iter().map(|&k| v(k)).collect();
+        let nk = self.key.len();
+        let mut key = [0i64; MAX_KEY];
+        for (k, &x) in key.iter_mut().zip(&self.key) {
+            *k = v(x);
+        }
+        let key = &key[..nk];
         let kv = &mut *self.kv.borrow_mut();
-        kv.resize((key.len() + self.ends.len()) * CHUNK, 0);
+        kv.resize((nk + self.ends.len()) * CHUNK, 0);
         for (q, x) in key.iter().copied().chain(self.ends.iter().map(|&e| v(e))).enumerate() {
             kv[q * CHUNK] = x;
         }
-        let mut spans = Vec::new();
+        let spans = &mut *self.spans.borrow_mut();
+        spans.clear();
         if !self.probed.empty() {
-            self.probed.spans(key.len(), kv, 1, &mut spans);
+            self.probed.spans(nk, kv, 1, spans);
         }
-        spans.iter().flat_map(|&(_, a, b)| a..b)
-            .filter(|&id| key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
-            .filter(|&id| self.only.is_none_or(|o| o.has(id)))
-            .collect()
+        ids.extend(
+            spans.iter().flat_map(|&(_, a, b)| a..b)
+                .filter(|&id| key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
+                .filter(|&id| self.only.is_none_or(|o| o.has(id))),
+        );
     }
 }
 
@@ -2486,7 +2616,12 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
 }
 
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
-    let Args { j, head, store, fresh, preset, collect, paired, syms } = a;
+    let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
+    let repeated0 = REPEATED.with(Cell::get);
+    // Whether a repeat of a binding makes nothing new (`Ordered::repeat`): the head a set, nothing collected, no step
+    // that folds or counts the rows it reads (an aggregate's, a string join's), not from a level's pairs.
+    let sets_only = store.rels[head].lat.is_none() && !collecting && collect.is_none() && paired.is_none()
+        && !j.steps.iter().any(|st| matches!(st, Step::Scalar { .. } | Step::StrJoin { .. }));
     // A run's made texts (`Book::of_ids`), its atoms' texts read through a directory of the arena's runs as they are
     // now, their blocks held while it runs: every row it reads holds atoms from before it.
     let book: Option<Texts> = plan.texts.iter().any(Option::is_some).then(Book::of_ids);
@@ -2675,7 +2810,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     TOp::Made(x) => Opnd::Made(Val::Slot(x)),
                 };
                 parts.push(match text {
-                    TextPart::Made { x, make, to, found } => {
+                    TextPart::Made { x, make, to, found, none } => {
                         let make = match make {
                             TMake::Copy => Make::Copy,
                             TMake::Cat { dot, y } => Make::Cat { dot, y: op(y) },
@@ -2684,7 +2819,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
                         };
                         let m = MadeTextSetup::new(atoms, book, op(x), make, to);
-                        Part::MadeText(if found { m.found(atom_hash) } else { m })
+                        Part::MadeText(match (found, none) {
+                            (true, true) => m.found(atom_hash).or_none(),
+                            (true, false) => m.found(atom_hash),
+                            _ => m,
+                        })
                     }
                     TextPart::Is { range, y, keep } => Part::TextIs(TextIsSetup::new(atoms, range, range, val(y), 0, keep).of_book(book)),
                     TextPart::Op { x, y, op: o, keep, split } => Part::TextOp(TextOpSetup { atoms, book, x: op(x), y: op(y), op: o, keep, split, host: false, unheld: Default::default() }),
@@ -2807,8 +2946,25 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 first_tests = binds.is_empty();
                 let key = keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect();
                 // Its probe's places are the view's source rows, the scan reads them (`ids_source`): no batch's.
-                first = Some(First { probed: ordered_as(j, store, src, &kcols, kcols.clone(), range, false, false), key, ends, only, kv: RefCell::new(Vec::new()) });
+                first = Some(First { probed: ordered_as(j, store, src, &kcols, kcols.clone(), range, false, false), key, ends, only, kv: RefCell::new(Vec::new()), spans: RefCell::default() });
                 None
+            };
+            // Screened as the walk's first step is (decision 0488, `Screening::select`): only the rows whose key the
+            // screened step's filter may hold go on, a block of keys at a time, none tested again at that step.
+            // Unscreened, flow0's seed scan offered its semi-join 678,391 rows where the walk's offered 1,756.
+            let ids = match (screen.and_then(super::join_filter::JoinFilter::scan_col), ranged, keys.is_empty()) {
+                (Some(c), None, true) => {
+                    let f = screen.expect("a screen");
+                    let key = |id: u32| data.get(id, c);
+                    let mut screening = super::join_filter::Screening::default();
+                    let kept = match &ids {
+                        Some(ids) => screening.select(f, ids.iter().copied(), key),
+                        None => screening.select(f, lo..hi, key),
+                    };
+                    f.record(&screening);
+                    Some(kept.iter().copied().collect())
+                }
+                _ => ids,
             };
             // A binding's slots, bound by the scan from its values (`BIND + k`).
             for (k, &y) in ys.iter().enumerate() {
@@ -2831,7 +2987,22 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
         let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(anti_key(&plan.anti, k)), i)).collect();
         let test = matches!(kind, Kind::Semi | Kind::Anti) && prog.tests.is_empty() && prog.binds.is_empty() && cols.len() == kcols.len() && range.is_none();
-        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test, true), kv, prog).bounded(ends);
+        // A probe's candidates that repeat, on the columns the rule reads, the one before them of their key make the
+        // same bindings: passed over (`Ordered::repeat`).
+        let repeat = match step {
+            Step::Atom { binds, tests, neg: false, .. } if kind == Kind::Probe && sets_only && range.is_none() && !binds.is_empty() => {
+                let used = |x: usize| j.steps[i + 1..].iter().any(|t| t.mentions(x)) || j.out.iter().any(|t| matches!(*t, Term::Slot(s) if s == x) || matches!(*t, Term::Cat(a, b) if a == x || b == x));
+                let mut rc: Vec<usize> = kcols.clone();
+                for c in binds.iter().filter(|b| used(b.1)).map(|b| b.0).chain(tests.iter().flat_map(|t| [t.0, t.1])) {
+                    if !rc.contains(&c) {
+                        rc.push(c);
+                    }
+                }
+                rc
+            }
+            _ => Vec::new(),
+        };
+        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test, true).repeating(repeat), kv, prog).bounded(ends);
         // A match carries the slots bound before its step: its steps' before it, and a binding's.
         let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect();
         parts.push(match kind {
@@ -2909,9 +3080,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     // ids (`First::ids`) or window are others.
                     scan.rel.read.get_mut().1.clear();
                     if let Some(f) = &first {
-                        // A probe's rows: a view's source's (`Ordered` reads them as they are); a test's first
-                        // row alone.
-                        let mut ids = f.ids(ys, &vals);
+                        // A probe's rows: a view's source's (`Ordered` reads them as they are), into the room of the
+                        // binding before's; a test's first row alone.
+                        let mut ids = scan.rel.ids.take().unwrap_or_default();
+                        f.ids_into(ys, &vals, &mut ids);
                         if first_tests {
                             ids.truncate(1);
                         }
@@ -3012,7 +3184,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent }),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0 }),
     }
 }
 
@@ -3346,13 +3518,19 @@ impl Check {
     pub(super) fn compare(self, j: &JoinRule, n: u64, counts: &[[u64; 2]], work: u64) {
         let class = self.class.expect("a checked walk's class run");
         let w = j.out.len().max(1);
+        // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times: its distinct rows the
+        // walk's, its counts past them fewer.
+        let repeats = class.repeats > 0;
         let sorted = |v: &[i64]| {
             let mut rows: Vec<&[i64]> = v.chunks(w).collect();
             rows.sort_unstable();
+            if repeats {
+                rows.dedup();
+            }
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
-        assert_eq!(class.n, n, "a class made other rows than the walk ({shape})");
+        assert!(repeats || class.n == n, "a class made other rows than the walk ({shape}): {} against {n}", class.n);
         let rows = class.aside.as_deref().unwrap_or(&[]);
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
@@ -3365,7 +3543,7 @@ impl Check {
             assert!(c == wk, "a class's rows differ from the walk's ({shape}): {} against {} values", c.len(), wk.len());
             (c0, w0) = (c1, w1);
         }
-        assert_eq!(class.counts.as_slice(), counts, "a class counts otherwise than the walk ({shape})");
+        assert!(repeats || class.counts.as_slice() == counts, "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}", class.counts);
 
         j.class_runs.add(1);
         if crate::code_rule_dsl::prof::on() {
@@ -3781,7 +3959,7 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                 };
                 c.texts = true;
                 match plan.texts[q].ok_or("a text part of no text")? {
-                    TextPart::Made { x, make, to, found } => {
+                    TextPart::Made { x, make, to, found, none } => {
                         let make = match make {
                             TMake::Copy => Make::Copy,
                             TMake::Cat { dot, y } => Make::Cat { dot, y: op(y) },
@@ -3789,7 +3967,8 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
                             TMake::LitReplace { y, z } => Make::LitReplace { y: Opnd::Sym(val(y)), z: Opnd::Sym(val(z)) },
                             TMake::Digits { n, width } => Make::Digits { n: val(n), width: width.map(val) },
                         };
-                        ClassPart::made_text(op(x), make, to, found)?
+                        let p = ClassPart::made_text(op(x), make, to, found)?;
+                        if none { p.or_none() } else { p }
                     }
                     TextPart::Is { range, y, keep } => ClassPart::text_op(Opnd::Made(Val::Slot(range)), Opnd::Sym(val(y)), 0, keep, false)?,
                     TextPart::Op { x, y, op: o, keep, split } => ClassPart::text_op(op(x), op(y), o, keep, split)?,

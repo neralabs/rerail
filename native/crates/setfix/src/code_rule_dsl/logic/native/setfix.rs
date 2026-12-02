@@ -303,6 +303,7 @@ fn lying_order<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32, fir
     out
 }
 pub use class_site::{CompRows, DeviceClass, Inputs};
+pub use class_site::take_repeats as take_class_repeats;
 mod kinds;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use kinds::{batched_rows_for_tests as kind_batched_rows, force_for_tests as kind_batches_forced};
@@ -2116,17 +2117,14 @@ impl Rel {
     /// `lo..hi`); rows the set does not hold yet (pushed since it was brought to the rows) stay candidates, as
     /// `probe_at`'s pending rows do. `None` where an order answers it.
     fn probe_whole(&self, keys: &[usize], key: &[i64], delta: bool) -> Option<(Cands<'_>, usize)> {
-        let k = self.k;
-        if !self.idx[0].deferred || keys.len() != k || k > MAX_KEY || self.lat.is_some() || (delta && self.members_n < self.hi) {
+        if !self.set_answers(keys.len(), delta) {
             return None;
         }
-        PROBED_WHOLE.fetch_add(1, AtomicOrdering::Relaxed);
         let mut row = [0i64; MAX_KEY];
         for (&c, &v) in keys.iter().zip(key) {
             row[c] = v;
         }
-        let row = &row[..k];
-        let id = self.members.find_hashed(&self.data, k, row, Seen::hash(row.iter().copied()), |id| self.dead(id)).filter(|&id| !delta || (self.lo..self.hi).contains(&(id as usize)));
+        let id = self.whole_id(&row[..self.k], delta);
         let one = |id: Option<u32>| id.map_or(Cands::Range(0, 0), |id| Cands::Range(id, id + 1));
         if !delta && self.members_n < self.n {
             let mut found = runs::Found::default();
@@ -2137,6 +2135,18 @@ impl Rel {
             return Some((Cands::Pending(found, self.members_n as u32, self.n as u32), n));
         }
         Some((one(id), usize::from(id.is_some())))
+    }
+    /// Whether the set (`members`) answers a probe of `nkeys` keys (its delta's where `delta`): a probe of every column
+    /// while the first order is unbuilt (`defer_first`), no lattice, and for a delta the set brought to its rows.
+    fn set_answers(&self, nkeys: usize, delta: bool) -> bool {
+        self.idx[0].deferred && nkeys == self.k && self.k <= MAX_KEY && self.lat.is_none() && !(delta && self.members_n < self.hi)
+    }
+    /// The live row of the values `row` (every column, in its columns' order) the set holds, its delta's alone where
+    /// `delta`: `probe_whole`'s and the class's (`class_site::Form::Whole`) one lookup. Rows pushed since the set was
+    /// brought to the rows (`members_n..n`) are the caller's to add.
+    fn whole_id(&self, row: &[i64], delta: bool) -> Option<u32> {
+        PROBED_WHOLE.fetch_add(1, AtomicOrdering::Relaxed);
+        self.members.find_hashed(&self.data, self.k, row, Seen::hash(row.iter().copied()), |id| self.dead(id)).filter(|&id| !delta || (self.lo..self.hi).contains(&(id as usize)))
     }
     fn probe(&self, keys: &[usize], key: &[i64], delta: bool) -> (Cands<'_>, usize) {
         if let Some(found) = self.probe_whole(keys, key, delta) {
@@ -10786,31 +10796,6 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
     }
 }
 
-/// `device_read(rel, cols, keyed, max_keys).viewed()`, asked without making a row: a join class's plan names its parts
-/// before any read (`class_site::part_at`), and a source made on lookup answers `device_read`'s placement by its whole
-/// solve (`in_block_whole`: `within`'s axis, 11 s of a run's CPU asked by plans alone). Its placement is asked as
-/// `Source::whole_in_block`, which makes nothing; a filtered view's block (`FilteredBlock`, not viewed) is not asked.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub fn device_viewed(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) -> bool {
-    if device_walked(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
-        return true;
-    }
-    let placed = match &rel.view {
-        Some(view) if view.whole() && rel.ndead == 0 && view.src.made_on_lookup() => view.src.whole_in_block(),
-        _ => device_placed(rel).is_some(),
-    };
-    if placed {
-        return false;
-    }
-    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= max_keys)
-        && keyed
-    {
-        return view.src.device_view().is_some();
-    }
-    let n = rel.len() - rel.ndead;
-    matches!(&rel.view, Some(view) if view.whole() && rel.ndead == 0 && view.src.device_view().is_some_and(|d| d.rows == n))
-}
-
 /// Whether a scan's walk may run in morsels (`run_join_in_each`'s `morsels`): `RERAIL_MORSELS=off` walks every join
 /// on its caller's thread, as before (to compare).
 /// Not under `walks_whole`.
@@ -12021,15 +12006,20 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     let mode = class_site::mode();
     let each_ys: Option<&[usize]> = each.as_ref().map(|e| e.0);
     let fits = |p: &class_site::Plan| !(each.is_some() && paired.is_some()) && class_site::fits(p, collect.is_some(), paired.is_some(), each.is_none() && limit.is_none());
-    if mode != class_site::Mode::Off && class_site::takes(limit.as_ref())
-        && let Some(plan) = j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| fits(p))
-    {
+    let plan = if mode != class_site::Mode::Off && class_site::takes(limit.as_ref()) { j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| fits(p)) } else { None };
+    // The walk's screen (decision 0488), chosen as the walk chooses it, for a rule with a class: the class takes one
+    // that selects its first step's rows (`class_site::screen_of`).
+    let (screen, screen_fits) = match plan {
+        Some(_) => class_site::screen_of(j, store, limit.is_some() || each.is_some() || paired.is_some() || !preset.is_empty()),
+        None => (None, true),
+    };
+    if let Some(plan) = plan.filter(|_| screen_fits) {
         if mode == class_site::Mode::On {
             let drive = match each {
                 Some((ys, next)) => class_site::Drive::Each(ys, next),
                 None => class_site::Drive::Once,
             };
-            return class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms }, limit.as_ref(), limited, drive);
+            return class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms, screen: screen.as_ref() }, limit.as_ref(), limited, drive);
         }
         if each.is_some() {
             check = Some(Box::new(class_site::Check { class: None, walked: Vec::new(), each: Some((Vec::new(), 0, Vec::new())), class_ns: 0, walk_t0: thread_cpu() }));
@@ -12038,13 +12028,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             // a walk that cuts makes some of them, and is not compared.
             let only = limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| &o.1);
             let t0 = thread_cpu();
-            let class = class_site::run_aside(plan, class_site::Args { j, head, store, fresh: &mut [], preset, collect: None, paired, syms: &mut *syms }, collect.is_some(), only, class_site::Drive::Once)?;
+            let class = class_site::run_aside(plan, class_site::Args { j, head, store, fresh: &mut [], preset, collect: None, paired, syms: &mut *syms, screen: screen.as_ref() }, collect.is_some(), only, class_site::Drive::Once)?;
             let t1 = thread_cpu();
             check = Some(Box::new(class_site::Check { class: Some(class), walked: Vec::new(), each: None, class_ns: ((t1 - t0) * 1e9) as u64, walk_t0: t1 }));
         }
     } else if mode != class_site::Mode::Off && (crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on()) {
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
+            Ok(_) if !screen_fits => "a screen asked a binding at a time",
             Ok(_) if each.is_some() && paired.is_some() => "a walk for each value of a level's pairs",
             Ok(_) if paired.is_some() && !class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), true, true) => "a walk of a level's pairs",
             Ok(_) if (each.is_some() || limit.is_some()) && class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), paired.is_some(), true) => "a view's scan first, run for each value or under a budget",
@@ -12059,7 +12050,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // builds the classes of (`class::UNFIT`, `class::UNBUILT`).
         if crate::code_rule_dsl::prof::on()
             && matches!(j.class.get(), Some(Err(_)))
-            && let Ok(names) = class_site::shape_parts(j)
+            && let Ok(names) = class_site::wanted_parts(j)
             && !rerail_join_classes::class::built(&names)
         {
             use rerail_join_classes::class::{UNBUILT, UNFIT};
@@ -13775,7 +13766,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         if c.class.is_none() && let Some((vals, n, _)) = &c.each {
             let plan = j.class.get().and_then(|p| p.as_ref().ok()).expect("a checked walk's plan");
             let ys = each_ys.expect("a walk for each value's slots");
-            c.class = Some(class_site::run_aside(plan, class_site::Args { j, head: cx.head, store: cx.store, fresh: &mut [], preset, collect: None, paired: None, syms: &mut *cx.syms }, true, None, class_site::Drive::Bindings(ys, vals, *n))?);
+            c.class = Some(class_site::run_aside(plan, class_site::Args { j, head: cx.head, store: cx.store, fresh: &mut [], preset, collect: None, paired: None, syms: &mut *cx.syms, screen: None }, true, None, class_site::Drive::Bindings(ys, vals, *n))?);
         }
         // A class capture (`RERAIL_CLASS_CAPTURE`) of a walk run once, not for each value.
         if c.each.is_none() && let Some(Ok(plan)) = j.class.get() {
