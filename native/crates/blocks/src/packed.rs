@@ -368,6 +368,40 @@ fn plan_count(_: usize, _: usize) {}
 /// Rows a column holds at most to be kept whole by `plan_col` without its forms' statistics.
 const PLAN_FEW: usize = 16;
 
+/// A column's sample (`plan_col`'s, `sampled_want`'s): `SAMPLE` rows from each `sample_stride` rows, each start a
+/// group's. A column of at most `SAMPLE` rows is its own sample. The stride is a quarter of the column, from 2,048
+/// rows to 8,192: a column of up to 32K rows has four samples or more, a longer one a 32nd of its rows (an eighth
+/// was a third of a run's statistics' work, kept_lab_replay, for 0.04% of its bytes).
+const SAMPLE: usize = 256;
+
+fn sample_stride(n: usize) -> usize {
+    (n / 4).clamp(2048, 8192) & !(rerail_delta_core::col::GROUP - 1)
+}
+
+/// The statistics a column's exact pass gathers besides its range (`Stats::wanting`): those of the encoding its
+/// sample takes (`Stats::wants`), all of them where the column is its own sample. `fill(i, o)` reads its rows
+/// `i..i + o.len()`; `first` and `last` are its first and last values. An encoding the sample does not take is not
+/// sized (kept_lab_spike_sample_choice, m3: the statistics' pass 0.51 -> 0.22 ns a value, 0.55% more bytes).
+fn sampled_want(n: usize, first: i64, last: i64, fill: impl Fn(usize, &mut [i64])) -> u8 {
+    use crate::col::Stats;
+    if n <= SAMPLE {
+        return Stats::ALL;
+    }
+    let mut buf = [0i64; SAMPLE + 1];
+    let (mut st, mut m): (Option<Stats>, usize) = (None, 0);
+    for a in (0..n).step_by(sample_stride(n)) {
+        let (from, e) = (a.saturating_sub(1), (a + SAMPLE).min(n));
+        let v = &mut buf[..e - from];
+        fill(from, v);
+        let (before, xs) = if a > 0 { (Some(v[0]), &v[1..]) } else { (None, &v[..]) };
+        let mut p = Stats::piece(first, last, n, before);
+        p.push_chunk(a, xs);
+        st = Some(st.map_or(p, |s| s.join(p)));
+        m += e - a;
+    }
+    Stats::wants(st.expect("a column of rows has a sample").choice(m).tag)
+}
+
 std::thread_local! {
     /// `plan_col`'s chunk buffers for a pass's piece (the column's values, column 0's, a form's), a thread's own.
     static CHUNK_BUFS: std::cell::RefCell<[[i64; crate::col::CHUNK]; 3]> = const { std::cell::RefCell::new([[0; crate::col::CHUNK]; 3]) };
@@ -409,13 +443,14 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
     // difference from column 0 wraps where a relative form is among them; the pieces joined in order.
     // `piece` with its chunk buffers (`xs`, `bs`, `fx`: the column's, column 0's and a form's values), each as
     // long as a chunk it reads: a few values' piece clears a few, not three of `CHUNK`.
-    let piece_in = |fs: std::ops::Range<usize>, r: std::ops::Range<usize>, xs: &mut [i64], bs: &mut [i64], fx: &mut [i64]| {
+    // `want`: each form's statistics gathered besides its range (`Stats::wanting`).
+    let piece_in = |fs: std::ops::Range<usize>, want: [u8; 6], r: std::ops::Range<usize>, xs: &mut [i64], bs: &mut [i64], fx: &mut [i64]| {
         let before = (r.start > 0).then(|| read(r.start - 1));
         // The statistics of the forms gathered (`fs`); the others' stay empty (one value's line, no division).
         let mut st = [Stats::piece(0, 0, 1, None); 6];
         for j in fs.clone() {
             let (first, last) = ends[j];
-            st[j] = Stats::piece(first, last, n, before.map(|(x, b)| form_of(FORMS[j], x, b)));
+            st[j] = Stats::piece(first, last, n, before.map(|(x, b)| form_of(FORMS[j], x, b))).wanting(want[j]);
         }
         let rel_read = fs.end > 3;
         let mut wraps = false;
@@ -462,19 +497,20 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
     // The thread's chunk buffers (`CHUNK_BUFS`), set once a thread and reused by every piece: a piece's own were
     // cleared each time, 6 KB a sample's piece of 256 values. A piece run while they are held on its thread (a pool
     // job taken while a reader waited) has its own.
-    let piece = |fs: std::ops::Range<usize>, r: std::ops::Range<usize>| {
+    let piece_wanting = |fs: std::ops::Range<usize>, want: [u8; 6], r: std::ops::Range<usize>| {
         CHUNK_BUFS.with(|cell| match cell.try_borrow_mut() {
             Ok(mut b) => {
                 let [xs, bs, fx] = &mut *b;
-                piece_in(fs, r, xs, bs, fx)
+                piece_in(fs, want, r, xs, bs, fx)
             }
             Err(_) => {
                 let mut b = [[0i64; crate::col::CHUNK]; 3];
                 let [xs, bs, fx] = &mut b;
-                piece_in(fs, r, xs, bs, fx)
+                piece_in(fs, want, r, xs, bs, fx)
             }
         })
     };
+    let piece = |fs: std::ops::Range<usize>, r: std::ops::Range<usize>| piece_wanting(fs, [Stats::ALL; 6], r);
     let join = |(a, wa): ([Stats; 6], bool), (b, wb): ([Stats; 6], bool)| {
         let mut k = 0;
         let j = a.map(|s| {
@@ -483,15 +519,34 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         });
         (j, wa | wb)
     };
-    let fold = |fs: std::ops::Range<usize>| {
-        let p = |r: std::ops::Range<usize>| piece(fs.clone(), r);
+    let fold = |fs: std::ops::Range<usize>, want: [u8; 6]| {
+        let p = |r: std::ops::Range<usize>| piece_wanting(fs.clone(), want, r);
         if par { crate::col::Par.fold(n, p, join) } else { Serial.fold(n, p, join) }
+    };
+    // The sample's statistics of forms `fs` (each in full), and the sample's rows.
+    let sample_of = |fs: std::ops::Range<usize>| {
+        let starts = (0..n).step_by(sample_stride(n));
+        let m: usize = starts.clone().map(|a| (a + SAMPLE).min(n) - a).sum();
+        (starts.map(|a| piece(fs.clone(), a..(a + SAMPLE).min(n))).reduce(join).expect("a column of rows has a sample"), m)
+    };
+    // What each form's exact pass gathers: what the encoding its sample takes needs (`Stats::wants`).
+    let wants_of = |(sample, m): &(([Stats; 6], bool), usize), fs: std::ops::Range<usize>| {
+        let mut want = [Stats::ALL; 6];
+        for k in fs {
+            want[k] = Stats::wants(sample.0[k].choice(*m).tag);
+        }
+        want
     };
     // The whole form's statistics first: they hold the column's range, and one under `2^ID_SPLIT` is kept whole.
     plan_count(0, 1);
     plan_count(1, n);
     plan_count(2, n);
-    let stats = whole.unwrap_or_else(|| fold(0..1).0[0]);
+    let stats = whole.unwrap_or_else(|| {
+        if n <= SAMPLE {
+            return fold(0..1, [Stats::ALL; 6]).0[0];
+        }
+        fold(0..1, wants_of(&sample_of(0..1), 0..1)).0[0]
+    });
     let (lo, hi) = stats.range();
     let max = Some(hi);
     let whole = ColPlan { split: 0, rel: false, parts: Parts::one((x, stats.choice(n))), max };
@@ -500,18 +555,13 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         return whole;
     }
     // Past it, the other forms (split; and, where `rel`, less column 0's, whole and split) are judged on a sample
-    // of the rows, `SAMPLE` of each `stride` (each sample's start a group's), and only the one judged smallest, if
-    // smaller than whole there, is gathered whole and taken if smaller still: a value's pass of one or two forms,
-    // not five. A column of at most `SAMPLE` rows is its own sample. The stride is a quarter of the column, from
-    // 2,048 rows to 8,192: a column of up to 32K rows has four samples or more, a longer one a 32nd of its rows (an
-    // eighth was a third of a run's statistics' work, kept_lab_replay, for 0.04% of its bytes).
-    const SAMPLE: usize = 256;
-    let stride = (n / 4).clamp(2048, 8192) & !(rerail_delta_core::col::GROUP - 1);
+    // of the rows (`SAMPLE`), and only the one judged smallest, if smaller than whole there, is gathered whole
+    // (the statistics its sample's encodings take) and taken if smaller still: a value's pass of one or two forms,
+    // not five.
     let s = ID_SPLIT;
     let nf = if rel { 6 } else { 3 };
-    let starts = (0..n).step_by(stride);
-    let (sample, swraps) = starts.clone().map(|a| piece(0..nf, a..(a + SAMPLE).min(n))).reduce(join).expect("a column of rows has a sample");
-    let m: usize = starts.map(|a| (a + SAMPLE).min(n) - a).sum();
+    let sampled = sample_of(0..nf);
+    let ((sample, swraps), m) = sampled;
     plan_count(4, m * nf);
     // Each candidate: its forms, its split, whether less column 0's.
     let cands = [(1..3, s, false), (3..4, 0, true), (4..6, s, true)];
@@ -539,7 +589,7 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         plan_count(5, n * fs.len());
     }
     plan_count(6 + j, 1);
-    let (exact, wraps) = if m == n { (sample, swraps) } else { fold(fs.clone()) };
+    let (exact, wraps) = if m == n { (sample, swraps) } else { fold(fs.clone(), wants_of(&sampled, fs.clone())) };
     if j == 1 && wrapped(wraps) {
         return whole;
     }
@@ -1125,31 +1175,35 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
                 let word = words.as_ref().map(|(ws, f)| (*ws, f[k]));
                 // The field's value less its least fits its bits, so its least added back wraps to the value.
                 let unpack = |(lo, sh, bits): (i64, u32, u32), w: u64| lo.wrapping_add(((w >> sh) & ((1u64 << bits) - 1)) as i64);
+                // Rows `i..` of the column in the rows' order, into `o`.
+                let fill = |i: usize, o: &mut [i64]| match (word, keys) {
+                    (Some((ws, f)), _) => {
+                        for (o, &w) in o.iter_mut().zip(&ws[i..]) {
+                            *o = unpack(f, w);
+                        }
+                    }
+                    (None, Some(ks)) => {
+                        for (o, &x) in o.iter_mut().zip(&ks[i..]) {
+                            *o = (x as i128 + lo as i128) as i64;
+                        }
+                    }
+                    (None, None) => src.read(k, if moved { At::Rows(&ids[i..i + o.len()]) } else { At::From(i) }, o),
+                };
+                // The whole form's statistics: those its sample's encoding takes (`sampled_want`), and the range.
                 let mut st = gather.then(|| {
-                    let at = |r: usize| match (word, keys) {
-                        (Some((ws, f)), _) => unpack(f, ws[r]),
-                        (None, Some(ks)) => (ks[r] as i128 + lo as i128) as i64,
-                        (None, None) => src.get(ids[r] as usize, k),
+                    let at = |r: usize| {
+                        let mut v = [0i64];
+                        fill(r, &mut v);
+                        v[0]
                     };
-                    crate::col::Stats::piece(at(0), at(n - 1), n, None)
+                    let (first, last) = (at(0), at(n - 1));
+                    crate::col::Stats::piece(first, last, n, None).wanting(sampled_want(n, first, last, fill))
                 });
                 let mut i = 0;
                 while i < n {
                     let e = (n - i).min(crate::col::CHUNK);
                     let o = &mut col[i..i + e];
-                    match (word, keys) {
-                        (Some((ws, f)), _) => {
-                            for (o, &w) in o.iter_mut().zip(&ws[i..i + e]) {
-                                *o = unpack(f, w);
-                            }
-                        }
-                        (None, Some(ks)) => {
-                            for (o, &x) in o.iter_mut().zip(&ks[i..i + e]) {
-                                *o = (x as i128 + lo as i128) as i64;
-                            }
-                        }
-                        (None, None) => src.read(k, if moved { At::Rows(&ids[i..i + e]) } else { At::From(i) }, o),
-                    }
+                    fill(i, o);
                     if let Some(st) = &mut st {
                         st.push_chunk(i, o);
                     }

@@ -784,9 +784,34 @@ pub struct Stats {
     /// The residuals' range from the line through the first value at `slope`.
     rlo: i128,
     rhi: i128,
+    /// What is gathered besides the range (`Stats::RUNS`, `GROUPS`, `LINE`; `ALL` from `piece`).
+    want: u8,
 }
 
 impl Stats {
+    /// Gathered by `wanting`: the run count; the groups' widths; the line's residuals. The range always.
+    pub const RUNS: u8 = 1;
+    pub const GROUPS: u8 = 2;
+    pub const LINE: u8 = 4;
+    pub const ALL: u8 = 7;
+
+    /// What an encoding's exact size takes besides the range, for the encoding of tag `tag` (a sample's choice):
+    /// `CONST`'s the runs (a sample of one value may miss a few others: `RUNS` then), `PACK` nothing.
+    pub fn wants(tag: u32) -> u8 {
+        match tag {
+            CONST | RUNS => Self::RUNS,
+            GROUPS => Self::GROUPS,
+            LINE => Self::LINE,
+            _ => 0,
+        }
+    }
+
+    /// These statistics gathering the range and `want` alone: an encoding whose statistics are not gathered is
+    /// sized past `PACK` (every value a run, every group as wide as the range, no line), so it is never chosen.
+    pub fn wanting(self, want: u8) -> Stats {
+        Stats { want, ..self }
+    }
+
     /// The statistics of a piece from position `start` of a column of `n` values whose first and last are `first`
     /// and `last`; `before`: the value at `start - 1` (none at 0).
     pub fn piece(first: i64, last: i64, n: usize, before: Option<i64>) -> Stats {
@@ -797,23 +822,29 @@ impl Stats {
             _ if rise.abs() < 1 << 46 => ((rise as i64) << 16) / (n as i64 - 1),
             _ => ((rise << 16) / (n as i128 - 1)) as i64,
         };
-        Stats { first, slope, lo: i64::MAX, hi: i64::MIN, runs: 0, prev: before, gbits: 0, ghi: i64::MIN, glo: i64::MAX, gmax: i64::MIN, gn: 0, rlo: i128::MAX, rhi: i128::MIN }
+        Stats { first, slope, lo: i64::MAX, hi: i64::MIN, runs: 0, prev: before, gbits: 0, ghi: i64::MIN, glo: i64::MAX, gmax: i64::MIN, gn: 0, rlo: i128::MAX, rhi: i128::MIN, want: Self::ALL }
     }
 
     /// Value `x` at position `i`, the next after those pushed (a piece starts at a group's start).
     #[inline]
     pub fn push(&mut self, i: usize, x: i64) {
         (self.lo, self.hi) = (self.lo.min(x), self.hi.max(x));
-        if self.prev != Some(x) {
-            self.runs += 1;
+        if self.want & Self::RUNS != 0 {
+            if self.prev != Some(x) {
+                self.runs += 1;
+            }
+            self.prev = Some(x);
         }
-        self.prev = Some(x);
-        (self.glo, self.gmax, self.gn) = (self.glo.min(x), self.gmax.max(x), self.gn + 1);
-        if self.gn == GROUP {
-            self.close_group();
+        if self.want & Self::GROUPS != 0 {
+            (self.glo, self.gmax, self.gn) = (self.glo.min(x), self.gmax.max(x), self.gn + 1);
+            if self.gn == GROUP {
+                self.close_group();
+            }
         }
-        let d = x as i128 - (self.first as i128 + ((i as i128 * self.slope as i128) >> 16));
-        (self.rlo, self.rhi) = (self.rlo.min(d), self.rhi.max(d));
+        if self.want & Self::LINE != 0 {
+            let d = x as i128 - (self.first as i128 + ((i as i128 * self.slope as i128) >> 16));
+            (self.rlo, self.rhi) = (self.rlo.min(d), self.rhi.max(d));
+        }
     }
 
     /// `push` of each of `xs`, at positions `i..i + xs.len()`: the same statistics, gathered a chunk at a time. The
@@ -833,10 +864,12 @@ impl Stats {
         }
         let (lo, hi) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
         (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
-        self.runs += usize::from(self.prev != Some(x0)) + xs.windows(2).map(|w| usize::from(w[0] != w[1])).sum::<usize>();
-        self.prev = xs.last().copied();
+        if self.want & Self::RUNS != 0 {
+            self.runs += usize::from(self.prev != Some(x0)) + xs.windows(2).map(|w| usize::from(w[0] != w[1])).sum::<usize>();
+            self.prev = xs.last().copied();
+        }
         // Groups: the open one filled, then each whole one, then the rest opened.
-        let mut at = 0;
+        let mut at = if self.want & Self::GROUPS != 0 { 0 } else { xs.len() };
         while at < xs.len() {
             let k = (GROUP - self.gn).min(xs.len() - at);
             let (gl, gh) = xs[at..at + k].iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
@@ -845,6 +878,9 @@ impl Stats {
                 self.close_group();
             }
             at += k;
+        }
+        if self.want & Self::LINE == 0 {
+            return;
         }
         // The line's offset at the chunk's last position bounds every one before it (it grows with the position).
         const B: i128 = 1 << 61;
@@ -911,6 +947,7 @@ impl Stats {
         if tl != th || lh - ll >= NARROW {
             return false;
         }
+        let want = self.want;
         // SAFETY: the first `len` were written just above.
         let o: &[u32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<u32>(), len) };
         // Every value is `top` and its low half; within one high half, the low halves order as the values do.
@@ -918,10 +955,12 @@ impl Stats {
         let (lo, hi) = (top + i64::from(ll), top + i64::from(lh));
         (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
         // Counted in 32-bit lanes (a `usize` sum widened every lane: 0.17 ns a value against 0.06, m3).
-        let changes = o[1..].iter().zip(o).map(|(a, b)| u32::from(a != b)).sum::<u32>();
-        self.runs += usize::from(self.prev != Some(xs[0])) + changes as usize;
-        self.prev = xs.last().copied();
-        let mut at = 0;
+        if want & Self::RUNS != 0 {
+            let changes = o[1..].iter().zip(o).map(|(a, b)| u32::from(a != b)).sum::<u32>();
+            self.runs += usize::from(self.prev != Some(xs[0])) + changes as usize;
+            self.prev = xs.last().copied();
+        }
+        let mut at = if want & Self::GROUPS != 0 { 0 } else { len };
         while at < len {
             let k = (GROUP - self.gn).min(len - at);
             let (gl, gh) = o[at..at + k].iter().fold((u32::MAX, u32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
@@ -930,6 +969,9 @@ impl Stats {
                 self.close_group();
             }
             at += k;
+        }
+        if want & Self::LINE == 0 {
+            return true;
         }
         // The line at position `i + j` less its value at `i`, `((s0 + j * slope) >> 16) - (s0 >> 16)`, in 32-bit
         // lanes: with `s0 = q * 2^16 + r` and `slope = sh * 2^16 + sl` (`r`, `sl` under 2^16) it is
@@ -986,6 +1028,14 @@ impl Stats {
     /// The scan of the `n` values pushed: the line's residuals exact.
     pub fn scan(mut self, n: usize) -> Scan {
         self.close_group();
+        // Statistics not gathered (`wanting`): bounds past `PACK`'s size, every value a run and every group the
+        // range's width (the line's residuals were never pushed: no line, below).
+        if self.want & Self::RUNS == 0 {
+            self.runs = n;
+        }
+        if self.want & Self::GROUPS == 0 && n > 0 && self.lo <= self.hi {
+            (self.gbits, self.ghi) = (n * bits_for((self.hi as i128 - self.lo as i128) as u64) as usize, self.hi);
+        }
         // No residual pushed (a constant column's statistics, read for its range alone): no line.
         let range = self.rhi.checked_sub(self.rlo).filter(|&r| r >= 0).unwrap_or(i128::MAX);
         let line = if n == 0 || range > u64::MAX as i128 || self.rlo < i64::MIN as i128 {

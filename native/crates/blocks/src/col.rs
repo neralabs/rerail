@@ -838,6 +838,25 @@ mod tests {
             });
             let got = parts.into_iter().reduce(Stats::join).unwrap().choice(n);
             assert_eq!(format!("{got:?}"), format!("{:?}", choose(&v[..])), "a column of {n} from {}", v[0]);
+            // Gathering only what that encoding takes (`Stats::wants`), a value or a chunk at a time, takes it too;
+            // gathering the range alone takes PACK (or the constant).
+            for (want, tag) in [(Stats::wants(got.tag), got.tag), (0, if got.tag == CONST { CONST } else { PACK })] {
+                let mut by_value = Stats::piece(v[0], v[n - 1], n, None).wanting(want);
+                let mut by_chunk = by_value;
+                for (i, &x) in v.iter().enumerate() {
+                    by_value.push(i, x);
+                }
+                for (k, c) in v.chunks(100).enumerate() {
+                    by_chunk.push_chunk(k * 100, c);
+                }
+                for st in [by_value, by_chunk] {
+                    let c = st.choice(n);
+                    assert_eq!(c.tag, tag, "a column of {n} from {}, gathering {want}", v[0]);
+                    if tag == got.tag {
+                        assert_eq!(c, got, "a column of {n} from {}, gathering {want}", v[0]);
+                    }
+                }
+            }
         }
     }
 
