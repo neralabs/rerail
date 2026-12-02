@@ -303,19 +303,35 @@ function ownStats(path: string): Stats | undefined {
 }
 
 /**
- * Each file in `folder` whose name starts with one of `prefixes`, kept private ({@link keepPrivate}): a database and
+ * Each file in `folder` whose name starts with one of `prefixes`, kept private ({@link keepTreePrivate}): a database and
  * its sidecars. On Windows each inherits its folder's ACL, so this does nothing there.
  */
 export function keepFilesPrivate(folder: string, prefixes: readonly string[]): void {
   if (process.platform === "win32") return;
-  let names: string[];
+  for (const name of namesIn(folder)) if (prefixes.some(prefix => name.startsWith(prefix))) keepTreePrivate(join(folder, name));
+}
+
+/** The names in `folder`; none when it is missing, as one removed since its parent was listed. */
+function namesIn(folder: string): string[] {
   try {
-    names = readdirSync(folder);
+    return readdirSync(folder);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
-  for (const name of names) if (prefixes.some(prefix => name.startsWith(prefix))) keepPrivate(join(folder, name));
+}
+
+/**
+ * Keeps `path` private ({@link keepPrivate}). When it is a folder open to others, as an earlier build left
+ * `created-rules/` (folders `0755`, files `0644`), it first keeps each folder and file in it private, so the folder
+ * turns `0700` only once all it holds is private, and a walk cut short is taken up again by the next call. A folder
+ * already `0700` is not listed: nobody else can reach what it holds.
+ */
+function keepTreePrivate(path: string): void {
+  const stats = ownStats(path);
+  if (stats === undefined || (stats.mode & 0o077) === 0) return;
+  if (stats.isDirectory()) for (const name of namesIn(path)) keepTreePrivate(join(path, name));
+  keepPrivate(path);
 }
 
 /**

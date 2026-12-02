@@ -213,6 +213,19 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
     expect(await mode(home)).toBe(0o700);
   });
 
+  it("is each folder and file an earlier build left open under created-rules/, once a writer opens the database beside it", async () => {
+    const home = await temporaryDirectory();
+    const lib = join(home, "created-rules", "sha256-rule", "lib");
+    const left = [join(home, "created-rules"), join(home, "created-rules", "sha256-rule"), lib, join(lib, "calls.rerail")];
+    await mkdir(lib, { recursive: true });
+    await writeFile(left[3]!, "");
+    for (const path of left) await chmod(path, path === left[3] ? 0o644 : 0o755);
+
+    openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
+
+    expect(await Promise.all(left.map(mode))).toEqual([0o700, 0o700, 0o700, 0o600]);
+  });
+
   it("keeps the locks a connection in this process holds while it tightens that database", async () => {
     const path = join(await temporaryDirectory(), "rerail.sqlite");
     const holder = new Database(path);
