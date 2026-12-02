@@ -180,13 +180,18 @@ fn kept_lab_sort() {
     let mut z = 0x5151_7777u64;
     // Random keys under 2^18, and nearly sorted ones (ascending runs of about 40, as idc_db28n's kept sorts' keys lie).
     let random: Vec<u64> = (0..n).map(|_| xorshift(&mut z) % 200_000).collect();
-    let mut near: Vec<u64> = Vec::with_capacity(n);
-    while near.len() < n {
-        let (start, len) = (xorshift(&mut z) % 200_000, 1 + xorshift(&mut z) % 80);
-        near.extend((0..len).map(|j| (start + j * 2).min(262_143)).take(n - near.len()));
-    }
+    // Ascending runs of about `run` keys (1 to 2 * run - 1).
+    let mut runs = |run: u64| {
+        let mut v: Vec<u64> = Vec::with_capacity(n);
+        while v.len() < n {
+            let (start, len) = (xorshift(&mut z) % 200_000, 1 + xorshift(&mut z) % (2 * run - 1));
+            v.extend((0..len).map(|j| (start + j * 2).min(262_143)).take(n - v.len()));
+        }
+        v
+    };
+    let (near, r4, r8, r16) = (runs(40), runs(4), runs(8), runs(16));
     let other: Vec<i64> = (0..n).map(|i| ((i as u64 * 2_654_435_761) % 1_000_000) as i64).collect();
-    for (shape, src) in [("random", &random), ("near", &near)] {
+    for (shape, src) in [("random", &random), ("near", &near), ("runs4", &r4), ("runs8", &r8), ("runs16", &r16)] {
         for _ in 0..3 {
             let (mut keys, mut ids): (Vec<u64>, Vec<u32>) = (src.clone(), (0..n as u32).collect());
             let (mut tk, mut ti) = (vec![0u64; n], vec![0u32; n]);

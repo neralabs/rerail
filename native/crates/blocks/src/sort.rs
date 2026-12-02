@@ -25,6 +25,17 @@ const BUCKET: usize = 1 << 15;
 pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &mut [u32]) {
     let n = keys.len();
     assert!(ids.len() == n && tk.len() >= n && ti.len() >= n);
+    // Many keys (the parallel split's) in ascending runs (a descent at most every `RUN` keys) and of few values
+    // beside their count: one pass by the whole key, whose moves follow the runs (`count_pairs`). Keys at random, or
+    // in short runs, scatter over its table, and sort as fast by digits; fewer keys sort as fast by two passes in
+    // cache (kept_lab_sort on m3: 680K keys of 18 bits in runs of about 16 to 40, 2.5-3.0 ns a key against 6.0;
+    // 200K, none faster).
+    if n >= PAR_MIN && bits > DIGIT && bits <= COUNT_BITS && (1usize << bits) <= 2 * n {
+        let descents = keys.windows(2).fold(0usize, |d, w| d + usize::from(w[1] < w[0]));
+        if descents * RUN <= n {
+            return count_pairs(keys, ids, bits, ti);
+        }
+    }
     if n >= PAR_MIN && bits > DIGIT {
         return split_par(keys, ids, bits, &mut tk[..n], &mut ti[..n]);
     }
@@ -95,6 +106,42 @@ pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64],
         dk.copy_from_slice(sk); // copy: not block data (the sort's own room, its run moved back home)
         di.copy_from_slice(si);
     }
+}
+
+/// Key bits a counting sort (`count_pairs`) takes at most: a table of 2^20 counts, 4 MB.
+const COUNT_BITS: u32 = 20;
+/// Keys a run in order holds at least, on average, for a counting sort (`count_pairs`).
+const RUN: usize = 16;
+
+/// `radix_pairs` in one pass, by the whole key, where the keys' values are few beside the keys (at most twice as
+/// many): a count a value, their offsets, then each id moved to its key's place, stably; the keys written back from
+/// the counts, not moved. Keys that lie in ascending runs (a relation's rows as derived) move in runs: a run's ids
+/// go to consecutive places.
+fn count_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, ti: &mut [u32]) {
+    let n = keys.len();
+    let mut at = vec![0u32; 1 << bits];
+    for &k in keys.iter() {
+        at[k as usize] += 1;
+    }
+    let mut sum = 0u32;
+    for x in at.iter_mut() {
+        let here = *x;
+        *x = sum;
+        sum += here;
+    }
+    for (&k, &id) in keys.iter().zip(ids.iter()) {
+        let to = &mut at[k as usize];
+        ti[*to as usize] = id;
+        *to += 1;
+    }
+    // Each value's keys end where its offset now stands.
+    let mut from = 0usize;
+    for (v, &end) in at.iter().enumerate() {
+        keys[from..end as usize].fill(v as u64);
+        from = end as usize;
+    }
+    debug_assert_eq!(from, n);
+    ids.copy_from_slice(&ti[..n]); // copy: not block data (the sort's own room, its ids moved back home)
 }
 
 /// A pointer written through by several threads, at places no two of them share.
@@ -178,6 +225,39 @@ fn split_par(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Many keys in ascending runs, values repeated across runs (sorted in one pass by the whole key,
+    /// `count_pairs`), and the same keys shuffled (by digits): as a stable sort orders them.
+    #[test]
+    fn keys_in_runs_sort_as_a_stable_sort_does() {
+        let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let n = PAR_MIN + 12_345;
+        let mut runs: Vec<u64> = Vec::with_capacity(n);
+        while runs.len() < n {
+            let (start, len) = (next() % 200_000, 1 + next() % 79);
+            runs.extend((0..len).map(|j| (start + j / 3).min((1 << 18) - 1)).take(n - runs.len()));
+        }
+        let mut shuffled = runs.clone();
+        for i in (1..n).rev() {
+            shuffled.swap(i, (next() % (i as u64 + 1)) as usize);
+        }
+        for (how, keys) in [("in runs", runs), ("shuffled", shuffled)] {
+            let mut keys = keys;
+            let mut ids: Vec<u32> = (0..n as u32).collect();
+            let mut want: Vec<(u64, u32)> = keys.iter().copied().zip(ids.iter().copied()).collect();
+            want.sort_by_key(|p| p.0);
+            let (mut tk, mut ti) = (vec![0; n], vec![0; n]);
+            radix_pairs(&mut keys, &mut ids, 18, &mut tk, &mut ti);
+            let got: Vec<(u64, u32)> = keys.into_iter().zip(ids).collect();
+            assert!(got == want, "keys {how}");
+        }
+    }
 
     #[test]
     fn radix_sorts_as_a_stable_sort_does() {
