@@ -1653,8 +1653,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     try {
       version = this.#controls.dataVersion();
     } catch (error) {
-      const cause = this.#controlsUnread(error);
-      if (cause !== undefined) this.#versionErrors.add(cause);
+      this.#controlsUnread(error, this.#versionErrors);
       return;
     }
     this.#controlsReadAgain(this.#versionErrors);
@@ -1692,17 +1691,18 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   /**
    * Writes why the control timer could not read to the daemon's log, once for each cause until a tick reads again;
    * a database this build can no longer open goes to `onDatabaseRefused` instead (`#refusedDatabase`). Only a new cause
-   * reads the file's version for that: one that stands costs no such read at each tick. Returns the cause it wrote.
+   * reads the file's version for that: one that stands costs no such read at each tick. `kept`, when given, keeps the
+   * cause it wrote too (`#versionErrors`).
    */
-  #controlsUnread(error: unknown): string | undefined {
+  #controlsUnread(error: unknown, kept?: Set<string>): void {
     const cause = controlErrorCause(error);
-    if (this.#controlErrors.has(cause) || this.#refusedDatabase()) return undefined;
+    if (this.#controlErrors.has(cause) || this.#refusedDatabase()) return;
     this.#controlErrors.add(cause);
+    kept?.add(cause);
     const message = error instanceof Error ? error.message : String(error);
     // On one line: a validation error's message spans several.
     process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message.replace(/\s*\n\s*/gu, " ")}. `
       + "Its sessions keep the settings they had, and scans asked for there wait; each later check reads them again.\n");
-    return cause;
   }
 
   /**
