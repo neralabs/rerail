@@ -63,18 +63,18 @@ type Nodes = Vec<(u32, u64, u64, usize)>;
 /// The parser as Rust's tape of `buf[..n]` (`rerail_rr_aot::parse`, `buf` padded), in format 16 through the lean
 /// parser's sink; or the byte it refused the file at.
 fn aot_tape(buf: &[u8], n: usize) -> Result<crate::Tape, u32> {
-    rerail_rr_aot::parse(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(false, true)).map(|t| crate::written(t.expect("a format 16 tape").tape).expect("format 16"))
+    rerail_rr_aot::parse(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(rerail_tape_format::Format::from_env(), true)).map(|t| t.expect("a tape").tape)
 }
 
 /// `aot_tape` by tier 2's device form, the one loop (`rerail_rr_aot::parse_loop`): the same tape.
 fn aot_loop_tape(buf: &[u8], n: usize) -> Result<crate::Tape, u32> {
-    rerail_rr_aot::parse_loop(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(false, true)).map(|t| crate::written(t.expect("a format 16 tape").tape).expect("format 16"))
+    rerail_rr_aot::parse_loop(buf, n, &mut rerail_rr_syntax::lean::Sink16::new(rerail_tape_format::Format::from_env(), true)).map(|t| t.expect("a tape").tape)
 }
 
 /// The tape compiled parser `p` (its tiers as the JIT runs them) writes of `text`, its keys numbered in the `.rerail`
 /// table (as `Compiled::image`), or why it wrote none.
 fn parser_tape(p: &rerail_cpu_stream::native_cpu_stream::Parser, text: &str) -> Result<crate::Tape, String> {
-    crate::written(p.image16(text.as_bytes(), crate::rr::syntax::TERMINATORS, crate::rr::tape::lang(), &p.tier2.numbers(crate::rr::tape::lang()), rerail_tape_format::Format::F16)?)
+    p.image16(text.as_bytes(), crate::rr::syntax::TERMINATORS, crate::rr::tape::lang(), &p.tier2.numbers(crate::rr::tape::lang()), rerail_tape_format::Format::from_env())
 }
 
 /// A format 16 tape's nodes, read in place.

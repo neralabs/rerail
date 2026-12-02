@@ -307,11 +307,20 @@ where
 /// `len` zero bytes at a cache line, in lines of their own: a format 17 writer's tape part (`ops::Writer`), written
 /// in place and given out as the tape's home.
 pub fn aligned_room(len: usize) -> crate::Vector<u8> {
-    let mut lines = crate::Vector::with_capacity(len.div_ceil(LINE));
+    aligned_room_in(len, None)
+}
+
+/// `aligned_room`, in `room` where one is given (the room a writer's tape part is in, `ops::Writer::out_in`): the
+/// tape lies where it is written, and grows there.
+pub fn aligned_room_in(len: usize, room: Option<std::sync::Arc<dyn rerail_vector::Room>>) -> crate::Vector<u8> {
+    let mut lines = match &room {
+        Some(r) => crate::Vector::with_capacity_in(r.clone(), len.div_ceil(LINE)),
+        None => crate::Vector::with_capacity(len.div_ceil(LINE)),
+    };
     lines.resize(len.div_ceil(LINE), Line([0; LINE]));
     let (region, _) = lines.into_region();
     // SAFETY: the region holds at least `len` written bytes, its own, at a line.
-    unsafe { crate::Vector::<u8>::from_region(region, len, None) }
+    unsafe { crate::Vector::<u8>::from_region(region, len, room) }
 }
 
 /// Where a format 17 home's tape ends and its presence's blocks, from its header: what a reader of its presence alone
@@ -349,11 +358,48 @@ impl Tape17 {
         Self::from_home(Self::aligned(bytes))
     }
 
-    /// Home `buf` read where it lies, checked: its header, its regions within it, its side lists' starts in order and
-    /// within their entries, its presence.
+    /// Home `buf` read where it lies, checked (`Head17::of`).
     pub fn from_home(buf: impl Into<crate::home::Home>) -> Result<Self, String> {
         let buf: crate::home::Home = buf.into();
-        let bytes: &[u8] = &buf;
+        let Head17 { n, mark, source_len, newlines, at, presence, aux } = Head17::of(&buf)?;
+        Ok(Tape17 { buf, n, mark, source_len, newlines, at, presence, aux })
+    }
+
+    fn head(&self) -> Head17 {
+        Head17 { n: self.n, mark: self.mark, source_len: self.source_len, newlines: self.newlines, at: self.at, presence: self.presence, aux: self.aux }
+    }
+}
+
+/// A format 17 home's header, read and checked where its bytes lie.
+#[derive(Clone, Copy)]
+struct Head17 {
+    n: usize,
+    mark: u8,
+    source_len: u64,
+    newlines: u32,
+    at: [usize; 9],
+    presence: usize,
+    aux: usize,
+}
+
+/// The view (`Tape17::view`) of the format 17 home `bytes`, read where they lie (a room's in a slab), checked as
+/// `Tape17::from_home` checks it: no home made, nothing copied.
+pub fn view_of(bytes: &[u8], lang: &Lang) -> Result<TapeView, String> {
+    Head17::of(bytes)?.view(lang)
+}
+
+/// The format 17 home `bytes` read where they lie (a slot's, a room's), with `lang`'s choices: checked as
+/// `Tape17::from_home` and `Tape17::reader` check it, nothing copied (format 16's `read_in_place`).
+pub fn read_in_place<'a>(bytes: &'a [u8], lang: &'a Lang) -> Result<F17<'a>, String> {
+    let h = Head17::of(bytes)?;
+    let presence = (h.presence != 0).then(|| &bytes[h.presence..if h.aux == 0 { bytes.len() } else { h.aux }]);
+    presence::of_lang(presence, lang)?;
+    Ok(F17 { t: h, b: bytes, lang, view: h.view(lang)? })
+}
+
+impl Head17 {
+    /// Its header, its regions within it, its side lists' starts in order and within their entries, its presence.
+    fn of(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < HEAD || !bytes.starts_with(MAGIC17) {
             return Err("not a format 17 tape".into());
         }
@@ -380,16 +426,46 @@ impl Tape17 {
         }
         let (presence, aux) = presence::find(bytes, end, blocks)?;
         let (mark, source_len, newlines) = (bytes[head::MARK], u64_at(bytes, head::SOURCE_LEN)?, u32_at(bytes, head::NEWLINES));
-        Ok(Tape17 { buf, n, mark, source_len, newlines, at, presence, aux })
+        Ok(Head17 { n, mark, source_len, newlines, at, presence, aux })
     }
 
-    /// Its home's bytes.
-    #[inline(always)]
+    fn group_nodes(&self) -> u32 {
+        if self.at[7] == 1 { GROUP } else { GROUP_NO_PLACES }
+    }
+
+    fn view(&self, lang: &Lang) -> Result<TapeView, String> {
+        if self.mark != lang.revision {
+            return Err(format!("a tape of revision {}, read with revision {}", self.mark, lang.revision));
+        }
+        let (cut, per, _) = lang.device();
+        let at = |x: usize| x as u32;
+        Ok(TapeView {
+            nodes: at(self.n),
+            format: FORMAT,
+            columns: [at(self.at[0]), at(self.at[1]), at(self.at[6]), at(self.at[7]), at(self.at[8])],
+            // Its groups' nodes, and the magic that divides by it (`reads::f17::S::group`).
+            stride: self.group_nodes(),
+            side: [magic(self.group_nodes()), 0, 0, 0],
+            cut,
+            per,
+            source_len: u32::try_from(self.source_len).map_err(|_| "a source past 4 GiB")?,
+            lines: at(self.at[2]),
+            line_count: self.newlines + 1,
+            presence: at(self.presence),
+            ..Default::default()
+        })
+    }
+}
+
+impl Tape17 {
+
     /// Its home, given back (`Written::into_own`).
     pub fn into_home(self) -> crate::home::Home {
         self.buf
     }
 
+    /// Its home's bytes.
+    #[inline(always)]
     pub fn bytes(&self) -> &[u8] {
         &self.buf
     }
@@ -440,26 +516,7 @@ impl Tape17 {
     /// The view its reads take (`reads::f17`): its groups at `columns[0]`, its side lists' table at `columns[1]`, its
     /// newline index and presence, and `lang`'s code choices.
     pub fn view(&self, lang: &Lang) -> Result<TapeView, String> {
-        if self.mark != lang.revision {
-            return Err(format!("a tape of revision {}, read with revision {}", self.mark, lang.revision));
-        }
-        let (cut, per, _) = lang.device();
-        let at = |x: usize| x as u32;
-        Ok(TapeView {
-            nodes: at(self.n),
-            format: FORMAT,
-            columns: [at(self.at[0]), at(self.at[1]), at(self.at[6]), at(self.at[7]), at(self.at[8])],
-            // Its groups' nodes, and the magic that divides by it (`reads::f17::S::group`).
-            stride: self.group_nodes(),
-            side: [magic(self.group_nodes()), 0, 0, 0],
-            cut,
-            per,
-            source_len: u32::try_from(self.source_len).map_err(|_| "a source past 4 GiB")?,
-            lines: at(self.at[2]),
-            line_count: self.newlines + 1,
-            presence: at(self.presence),
-            ..Default::default()
-        })
+        self.head().view(lang)
     }
 
     /// What it holds past its groups' four fields (AD-008).
@@ -475,7 +532,7 @@ impl Tape17 {
     /// Read with `lang`'s choices, in place.
     pub fn reader<'a>(&'a self, lang: &'a Lang) -> Result<F17<'a>, String> {
         presence::of_lang(self.presence_bytes(), lang)?;
-        Ok(F17 { t: self, b: self.bytes(), lang, view: self.view(lang)? })
+        Ok(F17 { t: self.head(), b: self.bytes(), lang, view: self.view(lang)? })
     }
 }
 
@@ -488,7 +545,8 @@ impl std::fmt::Debug for Tape17 {
 /// A format 17 tape read in place, through the reads written once (`reads::f17::S`).
 #[derive(Clone, Copy)]
 pub struct F17<'a> {
-    t: &'a Tape17,
+    /// Its header, checked.
+    t: Head17,
     /// Its home's bytes, held so a read takes no call to find them.
     b: &'a [u8],
     lang: &'a Lang,

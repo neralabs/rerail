@@ -57,12 +57,12 @@ fn the_pp_tape_kinds_are_numbered_as_named() {
     }
 }
 
-/// R1 (0468): the tape is a format 16 tape with its newline index and each block's presence, its root the file.
+/// R1 (0468): the tape, in the run's format, has its newline index and each block's presence, its root the file.
 #[test]
-fn the_pp_tape_is_a_format_16_image() {
+fn the_pp_tape_has_its_lines_and_presence() {
     let src = b"#include <a.h>\n#define F(a, ...) a + 1\nint x = F(3);\n// a\\\n b\n\n#if X\n  y\n#endif\n";
     let t = image(src, c());
-    assert!(t.placement().newlines > 0, "the newline index");
+    assert!(t.reader(lang()).unwrap().line(src.len() as u32) > 0, "the newline index");
     assert!(t.presence_bytes().is_some(), "each block's presence");
     check(src, c()).unwrap();
 }

@@ -1,7 +1,7 @@
 # AD-011: One writer, parameterized by format, writes format 17 in place in one pass
 
-Status: built (2026-12-01) for every producer of a document's tape; the tapes the C preprocessor, uglycl and the
-`.rerail` parser keep for their own readers are still written as format 16 (below, "Not yet").
+Status: built (2026-12-01) for every producer, but the `.rerail` tape the delta operations place in a slab, which is
+format 16 by name until their device reads of format 17 are right (below, "Not yet").
 
 ## Intro
 
@@ -45,6 +45,12 @@ index and the header, then the presence and the auxiliary index after them. The 
 (`g17::aligned_room`, grown at one) and is given out as the tape's home (`Tape17::from_home`): no copy, and
 `Writer::recycle` takes it back as the next tape's part.
 
+Where the tape goes is the writer's, as in format 16 (decision 0353 row 17, 0736 B4): in a room given by `out_in`
+(`Sixteen::room`) the part is laid at a cache line in that room (`g17::aligned_room_in`) and grows there; with the
+writer's rooms (`Writer::placing`) it is a region's free bytes from a cache line (`line_up`: the bytes before the
+line given out unwritten), grown into another region at one, and `finish` lays the tail there and gives the tape out
+where it lies (`Home::Placed`).
+
 The new parts are the state's (`CODES17`, `LINES17`, `MASKS17`, `KEPT17`, `NAMED17`, `VARS17`, `OPS17`), in
 `rerail_clif::writer::State` and `writer16::State` alike.
 
@@ -56,7 +62,15 @@ format 17 op (Rust, `writer16::OPS17`, a C function each, whose table the state'
 its result. Format 16's body is unchanged, and the ops `funcs()` gives the device backends have no such branch. One
 implementation of format 17's ops serves the host writer, the cursor and the compiled program.
 
-### 4. Nothing converts
+### 4. Every producer, every reader
+
+Every producer takes the run's format: the engine's (`OfRun`), else `Format::from_env`. Beside the document tapes,
+the C preprocessor's tape (`rerail_c_pp::tape::image`) and the directive grammar's (`rerail_c_directives`, its
+interpreter's `stream::image16` too, which now takes a format), uglycl's, and the `.rerail` parser's own
+(`rr_syntax::tape`, `tape::image`, `rr_parser`'s). Their readers take any format: `Written::reader` (`AnyTape`),
+`AnyTape::in_place` and `f16::view_in_place` over bytes where they lie (format 17's `g17::read_in_place` and
+`view_of`, its header checked without a home), `AnyTape::line`; `Written` compares by format and bytes. The Metal
+preprocessor's placement (`pp_eval::placement`, parked behind `device-pp`) makes its view in the tape's format.
 
 `TapeImage::written_16` holds each tape as its writer wrote it. `g17_with`, `g17_of` and `g17::lay` are the tests' and
 the lab's (behind `test-hooks`): the oracle the writer is held to.
@@ -86,10 +100,21 @@ AD-010's record-then-lay writer took 75.2, 133.2 and 81.6 (17p, 17, 17b) at a lo
 - `rerail-parser-tests`' `json_rusts_tapes_are_the_jits`: JSON's compiled program and its Rust cursor write the same
   tape in every format.
 - The Kotlin and Python compiled parsers' tests against their lean parsers, both now in `RERAIL_TAPE`'s format.
+- The same test, by a writer with rooms: regions at no cache line, grown from a third of the room, every second or
+  third refused; the tape is the conversion's, its groups at a cache line, given out in its region where none was
+  refused.
+- `rerail-c-pp`'s tests, `rerail-c-directives`' grammar against the lean writer, uglycl's parser against its grammar,
+  `rr_syntax`'s lean tape against the engine's and `rr_parser`'s executors against the lean parser: in 17p.
 
 ## Not yet
 
-The tapes the C preprocessor (`rerail_c_pp::tape::image`, and the directive grammar's in `rerail_c_directives`),
-uglycl and the `.rerail` parser (`rr_syntax`'s own `tape`, `rr_parser`) write for their own readers are asked for as
-format 16 by name (`Format::F16`), as those readers take `Tape16`. They are read in the process that writes them and
-never stored; making them the run's format is making those readers format-generic (`Written::reader`, `AnyTape`).
+The delta operations' `parse` (`delta_exec::answer`) writes each `.rerail` tape into a room of its slab
+(`rr_syntax::tape_in_deep`, which takes a format) as format 16, by name. Their kernels read it on the device through
+`<ukl/delta/rr.h>`, which calls format 16's reads (`clif_f16_*`). With those calls made the format's own
+(`clif_tape_*`) and the delta Rust generated again (`ukl-delta-rust`, 86 files), a 17p, 17 or 17b tape gave
+`k0_pass` other facts than its twin's Rust reads (13 where the twin had 60), the same on Metal and on the CPU, and the
+CPU's run at times faulted in a source window's load (`ukl_ld_window`); in format 16 the same kernels passed. The
+CLIF reads of format 17 agree with the Rust reads under the JIT (the tape crate's tests), so the fault is in the UKL C
+emitted from them or in what the delta kernels hand it, a layer no test held to the Rust reads before. Until a test
+holds the UKL reads of every format to the Rust reads and they pass, the header and the generated Rust stay as they
+were. The host's reads of the tape (`delta_twins::tape::Reads`, `intern`'s view) already take any format.

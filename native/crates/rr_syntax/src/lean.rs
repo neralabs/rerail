@@ -626,19 +626,20 @@ pub struct Sink16<'a> {
 }
 
 impl Sink16<'_> {
-    pub fn new(z: bool, blocks: bool) -> Self {
-        Self::placing(z, blocks, None)
+    /// A sink of tapes in `format`, with each block's presence where `blocks`.
+    pub fn new(format: rerail_tape_format::Format, blocks: bool) -> Self {
+        Self::placing(format, blocks, None)
     }
 
     /// `new`, its tape written in a room of `rooms` where there is one (`None`: its own vector).
-    pub fn placing(z: bool, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>) -> Self {
+    pub fn placing(format: rerail_tape_format::Format, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>) -> Self {
         let number = std::sync::Arc::new(crate::tape::number);
-        Sink16 { target: rerail_tape_format::Sixteen { room: None, writers: None, lang: crate::tape::lang(), terminators: crate::syntax::TERMINATORS, tag: rerail_tape_format::RR_TAG, z, g17: None, named: None, blocks, number, rooms, sha256: None }, lay: None }
+        Sink16 { target: rerail_tape_format::Sixteen { room: None, writers: None, lang: crate::tape::lang(), terminators: crate::syntax::TERMINATORS, tag: rerail_tape_format::RR_TAG, z: format.z(), g17: format.g17(), named: None, blocks, number, rooms, sha256: None }, lay: None }
     }
 
     /// `new`, the tape's bytes written in `room` (`Sixteen::room`): the tape lies where the parser wrote it.
-    pub fn in_room(z: bool, blocks: bool, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Self {
-        let mut s = Sink16::new(z, blocks);
+    pub fn in_room(format: rerail_tape_format::Format, blocks: bool, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Self {
+        let mut s = Sink16::new(format, blocks);
         s.target.room = Some(room);
         s
     }
@@ -663,28 +664,22 @@ impl Finish for Sink16<'_> {
     }
 }
 
-/// `src`'s tape in format 16, with each block's presence: the engine's (`crate::tape::image` of
-/// `crate::engine_tape(src)`). `Err` only for a code the language's table lacks, or a tape past format 16's bounds.
-pub fn tape(src: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
-    match tape_into(src, &mut Sink16::new(false, true))?.tape {
-        rerail_tape_format::f16::Written::F16(t) => Ok(t),
-        rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => unreachable!("16z and 17 were not asked for"),
-    }
+/// `src`'s tape in `RERAIL_TAPE`'s format, with each block's presence: the engine's (`crate::tape::image` of
+/// `crate::engine_tape(src)`). `Err` only for a code the language's table lacks, or a tape past its format's bounds.
+pub fn tape(src: &str) -> Result<rerail_tape_format::f16::Written, String> {
+    Ok(tape_into(src, &mut Sink16::new(rerail_tape_format::Format::from_env(), true))?.tape)
 }
 
-/// [`tape`], its bytes written in `room` as the parser commits them (decision 0736, B4): the tape lies where it was
-/// written, with no copy into a home after.
-pub fn tape_in(src: &str, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<rerail_tape_format::f16::Tape16, String> {
-    tape_in_deep(src, room).map(|t| t.0)
+/// [`tape`] in `format`, its bytes written in `room` as the parser commits them (decision 0736, B4): the tape lies
+/// where it was written, with no copy into a home after.
+pub fn tape_in(src: &str, format: rerail_tape_format::Format, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<rerail_tape_format::f16::Written, String> {
+    tape_in_deep(src, format, room).map(|t| t.0)
 }
 
 /// [`tape_in`], with the deepest the parser's stack went (an operation that parses bounds it).
-pub fn tape_in_deep(src: &str, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<(rerail_tape_format::f16::Tape16, u32), String> {
-    let (out, deepest) = tape_into_deep(src, &mut Sink16::in_room(false, true, room));
-    match out?.tape {
-        rerail_tape_format::f16::Written::F16(t) => Ok((t, deepest)),
-        rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => unreachable!("16z and 17 were not asked for"),
-    }
+pub fn tape_in_deep(src: &str, format: rerail_tape_format::Format, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<(rerail_tape_format::f16::Written, u32), String> {
+    let (out, deepest) = tape_into_deep(src, &mut Sink16::in_room(format, true, room));
+    Ok((out?.tape, deepest))
 }
 
 /// `src`'s tape in `format` (`Sink16`'s target), its places counting `named` where it is 17 (else its language's
@@ -695,8 +690,8 @@ pub fn tape_in_deep(src: &str, room: std::sync::Arc<dyn rerail_tape_format::Vect
 /// (`tape_into`'s caller).
 #[inline(never)]
 pub fn tape_to(src: &str, format: rerail_tape_format::Format, named: Option<std::sync::Arc<[u64]>>, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>, lay: Option<rerail_tape_format::f16::LayAux<'_>>) -> Result<rerail_tape_format::f16::Finished, String> {
-    let mut sink = Sink16::placing(format.z(), blocks, rooms);
-    (sink.target.g17, sink.target.named) = (format.g17(), named);
+    let mut sink = Sink16::placing(format, blocks, rooms);
+    sink.target.named = named;
     sink.lay = lay;
     tape_into(src, &mut sink)
 }
@@ -1963,7 +1958,7 @@ mod tests {
 
     /// The lean parser's tape of `src` when it is the engine's, byte for byte; else how the two differ: their
     /// lengths, and the first node that differs.
-    fn lean_tape_or_difference(src: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
+    fn lean_tape_or_difference(src: &str) -> Result<rerail_tape_format::f16::Written, String> {
         let lean = super::tape(src)?;
         let engine = crate::tape::image(&crate::engine_tape(src), src)?;
         if lean.as_bytes() == engine.as_bytes() {

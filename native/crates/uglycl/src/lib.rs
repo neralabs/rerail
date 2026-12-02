@@ -82,7 +82,8 @@ impl rerail_tape_format::Finish for Sink {
     type Out = Result<rerail_tape_format::f16::Finished, String>;
     fn target(&self) -> rerail_tape_format::Target {
         let number = std::sync::Arc::new(number);
-        Ok(rerail_tape_format::Sixteen { lang: lang(), terminators: rerail_tape_format::newlines::Terminators::Newlines, tag: 0, z: false, g17: None, named: None, blocks: false, number, room: None, writers: None, rooms: None, sha256: None })
+        let format = rerail_tape_format::Format::from_env();
+        Ok(rerail_tape_format::Sixteen { lang: lang(), terminators: rerail_tape_format::newlines::Terminators::Newlines, tag: 0, z: format.z(), g17: format.g17(), named: None, blocks: false, number, room: None, writers: None, rooms: None, sha256: None })
     }
     fn finish<L: rerail_tape_format::Layout>(&mut self, mut w: rerail_tape_format::Writer<L>) -> Result<Self::Out, rerail_tape_format::Redo> {
         w.finish_16_laid(None)
@@ -94,9 +95,9 @@ pub fn kind_name(kind: u16) -> Option<&'static str> {
     tier2::KIND_NAMES.iter().find(|(k, _)| *k == kind).map(|(_, n)| *n)
 }
 
-/// `text`'s tape, as the grammar's generated parser writes it (format 16, read with `lang`), or where it refused the
-/// text.
-pub fn tape(text: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
+/// `text`'s tape, as the grammar's generated parser writes it (in `RERAIL_TAPE`'s format, read with `lang`), or where
+/// it refused the text.
+pub fn tape(text: &str) -> Result<rerail_tape_format::f16::Written, String> {
     let n = text.len();
     let mut buf = Vec::with_capacity(n + tier1::PADDING);
     buf.extend_from_slice(text.as_bytes());
@@ -106,16 +107,13 @@ pub fn tape(text: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
     match tier2::parse(&buf[..n], &lexed, &mut Sink) {
         Err(0) => Err("line 1: not a program: a byte no program has".into()),
         Err(b) => Err(format!("line {}: not an s-expression from here (byte {b})", line(b))),
-        Ok(f) => match f?.tape {
-            rerail_tape_format::f16::Written::F16(t) => Ok(t),
-            rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => unreachable!("16z and 17 were not asked for"),
-        },
+        Ok(f) => Ok(f?.tape),
     }
 }
 
 /// A program's tape, read: its nodes' kinds, spans and children, where the tape has them.
 struct Doc<'t> {
-    r: rerail_tape_format::f16::F16<'t>,
+    r: rerail_tape_format::tape::AnyTape<'t>,
     text: &'t str,
 }
 

@@ -905,6 +905,28 @@ impl AnyTape<'_> {
             AnyTape::F17(_) => "17",
         }
     }
+
+    /// The tape `bytes` read where they lie (a slot's, a room's), in the format their magic names, with `lang`'s
+    /// choices: format 16's `read_in_place` or format 17's. A 16z tape is read through its blocks' cache
+    /// (`f16::Tape16Z::reader`), not in place: refused.
+    pub fn in_place<'a>(bytes: &'a [u8], lang: &'a crate::f16::Lang) -> Result<AnyTape<'a>, String> {
+        if bytes.starts_with(crate::f16::MAGIC17) {
+            crate::f16::g17::read_in_place(bytes, lang).map(AnyTape::F17)
+        } else if bytes.starts_with(crate::f16::MAGIC16Z) {
+            Err("a 16z tape is read through its blocks' cache, not in place".into())
+        } else {
+            crate::f16::read_in_place(bytes, lang).map(AnyTape::F16)
+        }
+    }
+
+    /// The line of source byte `x` (from 0), by the tape's newline index.
+    pub fn line(&self, x: u32) -> u32 {
+        match self {
+            AnyTape::F16(t) => t.line(x),
+            AnyTape::F16Z(t) => t.line(x),
+            AnyTape::F17(t) => t.line(x),
+        }
+    }
 }
 
 /// A tape as plain text, the oracles' form (the engine's `python_tape_plain`, each lean parser's `tape_text`): a node

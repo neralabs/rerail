@@ -302,24 +302,30 @@ impl Writer {
         self.parts[part::KINDS as usize] = kinds;
         self.parts[part::LINES as usize] = lines;
         // The tape's part in a region of the writer's rooms, where it has them: its free bytes kept from the document
-        // before where they hold the hint, else a region of the hint's size (the one before given back).
-        // (Format 17's tape is laid at `finish` from the record, in a home of its own at a cache line.)
-        if g17.is_none()
-            && let Some(rooms) = &self.rooms
-            && self.region.as_mut().is_none_or(|r| r.free().len() < caps[part::OUT as usize])
+        // before where they hold the hint, else a region of the hint's size (the one before given back). Format 17's
+        // from a cache line (`line_up`).
+        let pad = if g17.is_some() { crate::reads::f17::LINE } else { 0 };
+        if let Some(rooms) = &self.rooms
+            && self.region.as_mut().is_none_or(|r| r.free().len() < caps[part::OUT as usize] + pad)
         {
             self.region = None;
-            self.region = rooms.region(caps[part::OUT as usize]);
+            self.region = rooms.region(caps[part::OUT as usize] + pad);
+        }
+        if g17.is_some()
+            && let Some(r) = self.region.as_mut()
+        {
+            line_up(r.as_mut());
         }
         #[cfg(test)]
         if let Some(r) = self.region.as_mut() {
             r.free().fill(FRESH);
         }
-        // Format 17's tape part at a cache line: the one before's where it is at one and holds the hint.
-        if g17.is_some() {
+        // Format 17's tape part at a cache line, in its room where it has one (`out_in`): the one before's where it is
+        // at one and holds the hint.
+        if g17.is_some() && self.region.is_none() {
             let out = &mut self.parts[part::OUT as usize];
             if !(out.as_ptr() as usize).is_multiple_of(crate::reads::f17::LINE) || out.len() < caps[part::OUT as usize] {
-                *out = super::g17::aligned_room(caps[part::OUT as usize]);
+                *out = super::g17::aligned_room_in(caps[part::OUT as usize], out.room().cloned());
             }
         }
         for (k, (buf, &cap)) in self.parts.iter_mut().zip(&caps).enumerate() {
@@ -479,10 +485,22 @@ impl Writer {
             // Grown as a vector grows (the writer's own working room): a region twice the size, its bytes moved
             // there, the one before given back; a refused region leaves the tape in a vector of the writer's own.
             let cap = (need + 8).max(2 * had);
-            let mut grown = self.rooms.as_ref().and_then(|rooms| rooms.region(cap));
+            let pad = if self.g17.is_some() { crate::reads::f17::LINE } else { 0 };
+            let mut grown = self.rooms.as_ref().and_then(|rooms| rooms.region(cap + pad));
             match grown.as_mut() {
-                // copy: growth
-                Some(new) => new.free()[..had].copy_from_slice(&old.free()[..had]),
+                Some(new) => {
+                    if self.g17.is_some() {
+                        line_up(new.as_mut());
+                    }
+                    // copy: growth
+                    new.free()[..had].copy_from_slice(&old.free()[..had]);
+                }
+                None if self.g17.is_some() => {
+                    let mut own = super::g17::aligned_room(cap);
+                    // copy: growth
+                    own[..had].copy_from_slice(old.free());
+                    self.parts[k as usize] = own;
+                }
                 None => {
                     let mut own = std::mem::take(&mut self.parts[k as usize]);
                     own.clear();
@@ -501,8 +519,8 @@ impl Writer {
         }
         let cap = (need + 8).max(2 * self.parts[k as usize].len());
         if k == part::OUT && self.g17.is_some() {
-            // Format 17's tape part grown at a cache line (`g17::aligned_room`), its bytes moved there.
-            let mut grown = super::g17::aligned_room(cap);
+            // Format 17's tape part grown at a cache line (`g17::aligned_room_in`), in its room, its bytes moved there.
+            let mut grown = super::g17::aligned_room_in(cap, self.parts[k as usize].room().cloned());
             let old = &self.parts[k as usize];
             // copy: growth
             grown[..old.len()].copy_from_slice(old);
@@ -1073,18 +1091,33 @@ impl Writer {
         let faults = faults.max(self.len_of(part::ERRORS));
         let (low, high) = self.parts.split_at_mut(part::ERRORS as usize);
         let (out, presence) = low.split_at_mut(part::PRESENCE as usize);
-        let mut home = lay_presence(&mut out[part::OUT as usize][..], end, &presence[0][..], self.presence_words, self.keep_blocks.then_some(n.div_ceil(Z)), &mut high[0][..faults]);
+        // The tape where it lies: its region's, or its part's.
+        let tape: &mut [u8] = match self.region.as_mut() {
+            Some(r) => r.free(),
+            None => &mut out[part::OUT as usize][..],
+        };
+        let mut home = lay_presence(tape, end, &presence[0][..], self.presence_words, self.keep_blocks.then_some(n.div_ceil(Z)), &mut high[0][..faults]);
         if let Some(lay) = lay {
             let record = nodes.as_ref().ok_or("a format 17 tape without the record of its nodes, for its index")?;
             let bytes = lay(self.state.tag as u8, record, digest.as_ref())?;
             crate::aux_index::AuxIndex::read(&bytes)?;
             let at = super::presence::aux_at(super::presence::at(end), home);
             self.reserve(part::OUT, at + bytes.len());
-            let out = &mut self.parts[part::OUT as usize];
+            let out: &mut [u8] = match self.region.as_mut() {
+                Some(r) => r.free(),
+                None => &mut self.parts[part::OUT as usize][..],
+            };
             out[home..at].fill(0);
             // copy: derived (the index built from the record, written once into the tape's home, as `lay_aux` does)
             out[at..at + bytes.len()].copy_from_slice(&bytes);
             home = at + bytes.len();
+        }
+        // In a region: given out there, where its readers read it (decision 0353 step 4a, row 17).
+        if let Some(region) = self.region.as_mut() {
+            let room = region.give(home);
+            self.given = (0, 0);
+            let tape = Written::F17(super::g17::Tape17::from_home(crate::home::Home::Placed(room))?);
+            return Ok(Finished { tape, nodes, digest });
         }
         let mut out = std::mem::take(&mut self.parts[part::OUT as usize]);
         self.given = (out.as_ptr() as usize, out.len());
@@ -1373,6 +1406,15 @@ impl crate::home::Room for Lent {
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+/// Region `r`'s free bytes started at a cache line, as format 17's tape part is (`Writer::begin_with`): the bytes
+/// before the line given out unwritten, and dropped.
+fn line_up(r: &mut dyn crate::home::Region) {
+    let pad = r.free().as_ptr().align_offset(crate::reads::f17::LINE);
+    if pad != 0 && pad <= r.free().len() {
+        drop(r.give(pad));
     }
 }
 

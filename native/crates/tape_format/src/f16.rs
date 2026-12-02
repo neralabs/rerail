@@ -471,6 +471,17 @@ pub fn read_in_place<'a>(bytes: &'a [u8], lang: &'a Lang) -> Result<F16<'a>, Str
     Ok(F16 { bytes, view: bind(frame, lang)?, lang })
 }
 
+/// The view (`TapeView`) of the tape `bytes`, its offsets from their first byte, in the format their magic names:
+/// format 16's placement's (`Placement::view` at base 0) or format 17's (`g17::view_of`). A 16z tape's view is its
+/// cache's: refused.
+pub fn view_in_place(bytes: &[u8], lang: &Lang) -> Result<TapeView, String> {
+    if bytes.starts_with(MAGIC17) {
+        g17::view_of(bytes, lang)
+    } else {
+        placement(bytes)?.view(lang, 0)
+    }
+}
+
 /// `read_in_place`, for a reader whose interface names no heap type (an operation's twin): `None` when it refuses the
 /// bytes (its reason is `read_in_place`'s).
 pub fn read_checked<'a>(bytes: &'a [u8], lang: &'a Lang) -> Option<F16<'a>> {
@@ -857,7 +868,8 @@ pub struct Node {
     pub subtree_end: usize,
 }
 
-/// A tape the writer made: format 16, or 16z.
+/// A tape the writer made: format 16, 16z or 17.
+#[derive(Clone, Debug)]
 pub enum Written {
     F16(Tape16),
     F16Z(Tape16Z),
@@ -935,6 +947,15 @@ impl SourceDigest {
     }
 }
 
+/// The same tape: the same format, the same bytes.
+impl PartialEq for Written {
+    fn eq(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other) && self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for Written {}
+
 impl Written {
     /// The nodes.
     pub fn len(&self) -> usize {
@@ -988,6 +1009,24 @@ impl Written {
     /// Its home's bytes: the tape, then its presence.
     /// Its bytes, where it owns them (a writer's tape, not a placed one): for the writer to write the next tape in
     /// (`ops::Writer::recycle`).
+    /// Where its bytes are.
+    pub fn home(&self) -> &crate::home::Home {
+        match self {
+            Written::F16(t) => t.home(),
+            Written::F16Z(t) => t.home(),
+            Written::F17(t) => t.home(),
+        }
+    }
+
+    /// Its ERROR and MISSING nodes, in preorder, as its writer listed them; `None` where its home holds no presence.
+    pub fn faults(&self) -> Option<&[u32]> {
+        match self {
+            Written::F16(t) => t.faults(),
+            Written::F16Z(t) => t.faults(),
+            Written::F17(t) => t.faults(),
+        }
+    }
+
     /// Its nodes read in `lang`, whichever format it is (`tape::AnyTape`; 16z's blocks decoded as reads reach them,
     /// none kept between reads).
     pub fn reader<'a>(&'a self, lang: &'a Lang) -> Result<crate::tape::AnyTape<'a>, String> {
@@ -4147,6 +4186,20 @@ mod tests {
                 assert_eq!(t.holds(), holds, "{holds:?}, {how}: what it holds");
                 assert!(t.bytes() == &want[..], "{holds:?}, {how}: the writer's format 17 is the conversion's ({} and {} bytes)", t.bytes().len(), want.len());
                 assert!(got.nodes == f16.nodes, "{holds:?}, {how}: its record is the format 16 writer's");
+            }
+            // In the writer's rooms (decision 0353 row 17): regions at no cache line, grown from a third of the nodes'
+            // room, every `refuse`-th refused (0: none). Given out in its region where none was refused.
+            for refuse in [0, 2, 3] {
+                let mut w = Writer::placing(test_rooms(refuse));
+                w.begin(&Document { nodes: nodes.len() / 3, ..doc }, lf);
+                by_ops(&mut w, &nodes, 1);
+                let got = w.finish_laid(Some(&lay)).unwrap_or_else(|e| panic!("{holds:?}, rooms {refuse}: {e}"));
+                let Written::F17(t) = &got.tape else { panic!("{holds:?}, rooms {refuse}: format 17") };
+                assert!(t.bytes() == &want[..], "{holds:?}, rooms {refuse}: the conversion's ({} and {} bytes)", t.bytes().len(), want.len());
+                assert!((t.groups_addr()).is_multiple_of(crate::reads::f17::LINE), "{holds:?}, rooms {refuse}: its groups at a cache line");
+                if refuse == 0 {
+                    assert!(matches!(t.home(), crate::home::Home::Placed(_)), "{holds:?}: given out in its region");
+                }
             }
         }
     }

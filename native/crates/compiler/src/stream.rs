@@ -387,14 +387,14 @@ pub fn lang_of(nodes: &[Node], extras: &[u16]) -> rerail_tape_format::f16::Lang 
     rerail_tape_format::f16::Lang::new(rerail_tape_format::tape::CodeTable::new(entries), [1, 1, 1], 1).expect("a language of the nodes' codes")
 }
 
-/// The format 16 tape of `nodes`, in preorder as `run` gives them, over `src` (decisions 0434, 0631): each node's code
+/// The tape of `nodes` in `format`, in preorder as `run` gives them, over `src` (decisions 0434, 0631, AD-011): each node's code
 /// (`entry_of`: its kind, field and supertypes, flagged an extra where its kind is one of `extras`; a recovered
 /// statement's ERROR) numbered in `lang`'s table,
 /// written by format 16's ops in one pass with each block's presence, its lines those `terminators` end, as the
 /// format 16 tier 2's run writes it. The interpreter's tape: the meaning the compiled tiers' tapes are checked against.
-pub fn image16(nodes: &[Node], extras: &[u16], lang: &rerail_tape_format::f16::Lang, terminators: rerail_tape_format::newlines::Terminators, tag: u8, src: &[u8]) -> Result<rerail_tape_format::f16::Written, String> {
+pub fn image16(nodes: &[Node], extras: &[u16], lang: &rerail_tape_format::f16::Lang, terminators: rerail_tape_format::newlines::Terminators, tag: u8, format: rerail_tape_format::Format, src: &[u8]) -> Result<rerail_tape_format::f16::Written, String> {
     let number = |kind: u16, field: u16, classes: &[u16], extra: bool| lang.number(&entry_of(kind, field, classes, extra));
-    image16_by(nodes, extras, &number, Form16 { lang, terminators, tag, format: rerail_tape_format::Format::F16 }, src)
+    image16_by(nodes, extras, &number, Form16 { lang, terminators, tag, format }, src)
 }
 
 /// The tape a run of the interpreter is written as: format 16 (16z where `z`) in the language's table `lang`, its

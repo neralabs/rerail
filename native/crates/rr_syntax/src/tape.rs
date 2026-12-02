@@ -375,11 +375,11 @@ pub fn number(key: u32) -> Option<u32> {
     lang().number(&entry(key))
 }
 
-/// The engine's tape of `nodes` (this parser's, in preorder) over `src`, in format 16 (decision 0631): each node's
-/// code numbered in the `.rerail` table, its subtree the nodes whose parent chain reaches it, written by format 16's
-/// ops in one pass with each block's presence (`f16::write_present`), as a parser's run writes it. The lean parser's
-/// tape is checked against it.
-pub fn image(nodes: &[Node], src: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
+/// The engine's tape of `nodes` (this parser's, in preorder) over `src`, in `RERAIL_TAPE`'s format (AD-011): each
+/// node's code numbered in the `.rerail` table, its subtree the nodes whose parent chain reaches it, written by the
+/// writer's ops in one pass with each block's presence (`f16::write_present`), as a parser's run writes it. The lean
+/// parser's tape is checked against it.
+pub fn image(nodes: &[Node], src: &str) -> Result<rerail_tape_format::f16::Written, String> {
     // Each node's subtree end: past its last descendant, a node's after its children's.
     let mut ends: Vec<usize> = (1..=nodes.len()).collect();
     for i in (0..nodes.len()).rev() {
@@ -393,10 +393,7 @@ pub fn image(nodes: &[Node], src: &str) -> Result<rerail_tape_format::f16::Tape1
         numbers.push(number(key).ok_or_else(|| format!("key {key:#x}: a code the .rerail table lacks"))?);
     }
     let node = |i: usize| rerail_tape_format::f16::Node { number: numbers[i], start: u64::from(nodes[i].start), end: u64::from(nodes[i].end), subtree_end: ends[i] };
-    match rerail_tape_format::f16::write_present(lang(), nodes.len(), src.as_bytes(), crate::syntax::TERMINATORS, rerail_tape_format::RR_TAG, rerail_tape_format::Format::F16, node)? {
-        rerail_tape_format::f16::Written::F16(t) => Ok(t),
-        rerail_tape_format::f16::Written::F16Z(_) | rerail_tape_format::f16::Written::F17(_) => unreachable!("16z and 17 were not asked for"),
-    }
+    rerail_tape_format::f16::write_present(lang(), nodes.len(), src.as_bytes(), crate::syntax::TERMINATORS, rerail_tape_format::RR_TAG, rerail_tape_format::Format::from_env(), node)
 }
 
 /// `tree` in preorder, each comment of `comments` a child of the innermost node whose span holds it, at its place in
@@ -445,7 +442,7 @@ pub fn flatten(tree: &Tree, comments: &[(usize, usize)]) -> Vec<Node> {
 }
 
 /// The nodes of a `.rerail` tape (`image`, or the lean parser's `lean::tape`), read in place: `image`'s inverse.
-pub fn nodes(t: &rerail_tape_format::f16::Tape16) -> Result<Vec<Node>, String> {
+pub fn nodes(t: &rerail_tape_format::f16::Written) -> Result<Vec<Node>, String> {
     use rerail_tape_format::tape::Tape as _;
     let r = t.reader(lang())?;
     Ok((0..r.len())
