@@ -602,7 +602,11 @@ impl State {
                 // `family17`'s: a wide family names an earlier node of the group with the same parent.
                 let v = self.vars();
                 let same = if parent != NONE && (step >= u32::from(STEP_SAME) || (places && place >= u32::from(STEP_SAME))) {
-                    (0..k).find(|&q| v.family_direct >> q & 1 != 0 && v.family_parent[q] == parent).filter(|&q| place - v.family_place[q] < u32::from(ESCAPE - STEP_SAME))
+                    // The group's first node before this one that names this parent itself: the 16 parents at once.
+                    use rerail_simd::prelude::*;
+                    let parents = u32x16::from_array(v.family_parent).simd_eq(u32x16::splat(parent)).to_bitmask() as u32;
+                    let m = parents & v.family_direct & ((1u32 << k) - 1);
+                    (m != 0).then(|| m.trailing_zeros() as usize).filter(|&q| place - v.family_place[q] < u32::from(ESCAPE - STEP_SAME))
                 } else {
                     None
                 };
