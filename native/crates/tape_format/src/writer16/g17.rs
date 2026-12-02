@@ -474,6 +474,14 @@ impl State {
         }
     }
 
+    /// The node a run out of bounds fails at (`run_in_bounds`).
+    #[cold]
+    #[inline(never)]
+    fn run_bounds(&mut self, starts: &[u32], sizes: &[u32], ends: &[u32], i0: u32) -> R {
+        let j = first_out_of_bounds(starts, sizes, ends, self.prev_start, self.source_len).unwrap_or(0);
+        self.fail(fail::BOUNDS, i0 + j as u32)
+    }
+
     /// A run of nodes given at once (`Run17`, the host's window): each node's bytes `open17`, `end17` and `close17`
     /// write node by node, with the run's bounds and rooms checked once, each group, line group, mask word and
     /// presence block it begins made once, and no call a node. A node of a known subtree is closed in the run where its
@@ -496,16 +504,8 @@ impl State {
         if i0.checked_add(n).is_none_or(|m| m >= MAX_NODES17) {
             return self.fail(fail::BOUNDS, i0);
         }
-        let mut prev = self.prev_start;
-        for j in 0..n as usize {
-            let (start, size) = (u64::from(starts[j]), sizes[j]);
-            if start < prev || start > self.source_len {
-                return self.fail(fail::BOUNDS, i0 + j as u32);
-            }
-            if size != 0 && (u64::from(ends[j]) < start || u64::from(ends[j]) > self.source_len || j + size as usize > n as usize) {
-                return self.fail(fail::BOUNDS, i0 + j as u32);
-            }
-            prev = start;
+        if !run_in_bounds(starts, sizes, ends, self.prev_start, self.source_len) {
+            return self.run_bounds(starts, sizes, ends, i0);
         }
         if i0 != 0 && self.open_len == 0 {
             return self.fail(fail::OUTSIDE, i0);
@@ -1005,5 +1005,103 @@ impl State {
                 let _ = self.present17(x, number);
             }
         }
+    }
+}
+
+/// Whether a run's nodes are in bounds (`State::run17`'s check), eight at once: each start from the last one's on (the
+/// first from `prev_start`) and in the source, each closed node's end from its start and in the source, its subtree in
+/// the run.
+fn run_in_bounds(starts: &[u32], sizes: &[u32], ends: &[u32], prev_start: u64, source_len: u64) -> bool {
+    use rerail_simd::prelude::*;
+    if prev_start > u64::from(u32::MAX) {
+        return starts.is_empty();
+    }
+    let n = starts.len();
+    // A start or end is 32 bits: a source past them bounds none.
+    let limit = source_len.min(u64::from(u32::MAX)) as u32;
+    let (zero, lim, mut prev, mut bad) = (u32x8::splat(0), u32x8::splat(limit), prev_start as u32, mask32x8::splat(false));
+    let mut j = 0;
+    while j + 8 <= n {
+        let start = u32x8::from_slice(&starts[j..j + 8]);
+        let before = u32x8::from_array(std::array::from_fn(|q| if q == 0 { prev } else { starts[j + q - 1] }));
+        let (size, end) = (u32x8::from_slice(&sizes[j..j + 8]), u32x8::from_slice(&ends[j..j + 8]));
+        // The nodes from each on, to the run's end: a subtree's most.
+        let room = u32x8::splat(n as u32) - u32x8::from_array(std::array::from_fn(|q| (j + q) as u32));
+        let closed = size.simd_ne(zero);
+        bad |= start.simd_lt(before) | start.simd_gt(lim);
+        bad |= closed & (end.simd_lt(start) | end.simd_gt(lim) | size.simd_gt(room));
+        prev = starts[j + 7];
+        j += 8;
+    }
+    let mut tail_bad = false;
+    for q in j..n {
+        let (start, size) = (starts[q], sizes[q]);
+        tail_bad |= start < prev || start > limit;
+        tail_bad |= size != 0 && (ends[q] < start || ends[q] > limit || size as usize > n - q);
+        prev = start;
+    }
+    !bad.any() && !tail_bad
+}
+
+/// The first node of a run out of bounds (`run_in_bounds`), node by node.
+fn first_out_of_bounds(starts: &[u32], sizes: &[u32], ends: &[u32], prev_start: u64, source_len: u64) -> Option<usize> {
+    let n = starts.len();
+    let mut prev = prev_start;
+    for j in 0..n {
+        let (start, size, end) = (u64::from(starts[j]), sizes[j], u64::from(ends[j]));
+        if start < prev || start > source_len || (size != 0 && (end < start || end > source_len || j + size as usize > n)) {
+            return Some(j);
+        }
+        prev = start;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_out_of_bounds, run_in_bounds};
+
+    /// The run's check, eight nodes at once, is the node-by-node one: on runs in bounds, and on runs with one node out
+    /// (a start back, a start or end past the source, an end before its start, a subtree past the run), at every place
+    /// in a block of eight and the tail's.
+    #[test]
+    fn run_bounds_are_each_nodes() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut r = |m: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(m)) as u32
+        };
+        for round in 0..20_000 {
+            let n = 1 + r(40) as usize;
+            let source_len = u64::from(r(4) * 1000 + 50 + n as u32 * 8);
+            let prev_start = u64::from(r(20));
+            let mut starts: Vec<u32> = Vec::with_capacity(n);
+            let mut at = prev_start as u32;
+            for _ in 0..n {
+                at += r(5);
+                starts.push(at);
+            }
+            let sizes: Vec<u32> = (0..n).map(|j| if r(4) == 0 { 0 } else { 1 + r((n - j) as u32) }).collect();
+            let ends: Vec<u32> = (0..n).map(|j| starts[j] + r(30)).collect();
+            let (mut starts, mut sizes, mut ends) = (starts, sizes, ends);
+            if round % 2 == 1 {
+                let j = r(n as u32) as usize;
+                match r(5) {
+                    0 if j > 0 || prev_start > 0 => starts[j] = if j > 0 { starts[j - 1] - 1.min(starts[j - 1]) } else { 0 },
+                    1 => starts[j] = source_len as u32 + 1 + r(3),
+                    2 => (sizes[j], ends[j]) = (1, source_len as u32 + 1),
+                    3 => (sizes[j], ends[j]) = (1, starts[j].wrapping_sub(1)),
+                    _ => sizes[j] = (n - j) as u32 + 1 + r(3),
+                }
+            }
+            let fast = run_in_bounds(&starts, &sizes, &ends, prev_start, source_len);
+            let slow = first_out_of_bounds(&starts, &sizes, &ends, prev_start, source_len);
+            assert_eq!(fast, slow.is_none(), "round {round}: {starts:?} {sizes:?} {ends:?} from {prev_start} in {source_len}: {slow:?}");
+        }
+        // A source past 32 bits bounds no 32-bit start or end.
+        assert!(run_in_bounds(&[5, u32::MAX], &[1, 1], &[u32::MAX, u32::MAX], 0, 1 << 40));
+        assert!(!run_in_bounds(&[5], &[1], &[6], u64::from(u32::MAX) + 1, 1 << 40));
     }
 }
