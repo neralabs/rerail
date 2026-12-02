@@ -2659,6 +2659,31 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             None
         }
         (Drive::Once, Some(Part::Scan(_)), _) if shift == 0 => { super::why_unplanned("class: its first scan probed, ranged or cut"); None }
+        // A level's pairs (`PairRows`), in left row order then right row order (`Kernel::Join`): left rows ascending
+        // are the first atom's as they lie, its recorded runs planning the head's (the right rows for one left row in
+        // no order known); a run starts at its first left row's first pair.
+        (Drive::Once, Some(Part::Scan(scan)), Step::Atom { src: Src::In(r0, _), .. }) if shift == 1 && rel.is_some() && limit.is_none_or(|l| l.only.is_none())
+            && scan.rel.pairs.as_ref().is_some_and(|p| !p.lids.is_empty() && p.lids.is_sorted()) =>
+        {
+            let lids = &scan.rel.pairs.as_ref().expect("a level's pairs").lids;
+            let (lo, hi) = (lids[0], lids[lids.len() - 1] + 1);
+            let ranges = j.bound(r0).orders().ranges(lo, hi);
+            match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], Some(spans[0].0 + 1)) {
+                Ok(parts) => {
+                    let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
+                        // Leading with none of the head's first order: the writer writes that run sorted.
+                        let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
+                        (lids.partition_point(|&l| l < at) as u32, a.cols, led)
+                    }).collect();
+                    let (_, cols, led) = parts[0].clone();
+                    Some(HeadOrder { runs: true, led, cols, last: None, parts })
+                }
+                Err(why) => {
+                    super::why_unplanned(why);
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))] })
+                }
+            }
+        }
         (Drive::Once, _, _) => { super::why_unplanned(if shift == 1 { "class: a level's pairs" } else { "class: its first part a view's" }); None }
         _ => { super::why_unplanned("class: for each value"); None }
     };

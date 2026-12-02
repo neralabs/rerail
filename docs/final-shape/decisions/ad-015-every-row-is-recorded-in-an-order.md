@@ -111,6 +111,11 @@ unplanned path, `Arrives::none`, and `members`.
   as the scan read as it lies (`OrderCheck::sorted`): the scan is still put in its probe's key order where that
   derives one. Measured: rows sorted in no planned run 164,129 (240,800), the writers' planned sorts 11,877,770;
   findings identical, no row out of its plan's order.
+- **A lattice's rows are recorded in an order** (item 1): settled into its first order and folded a key at a time
+  in the order the keys came, the rows a fold adds lie in that order where it leads with the keys; else each a run
+  of its own. Their deltas were read as in no recorded order. **A class over a level's pairs plans its head's runs**
+  as the walk's does. Measured: rows sorted in no planned run 68,870 (164,129); findings identical, no row out of
+  its plan's order.
 
 ## Tests
 

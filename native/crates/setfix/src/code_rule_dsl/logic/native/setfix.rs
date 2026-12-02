@@ -1583,6 +1583,13 @@ impl Rel {
     fn push_leveled(&mut self, row: &[i64], round: u32) -> bool {
         let before = self.n;
         let any = if self.lat.is_some() { self.fold(row) } else { self.push(row) };
+        // A row folded in: recorded in the first order, as `push_row` records one.
+        if self.lat.is_some() && self.n > before {
+            let cols = self.idx[0].cols.clone();
+            for id in before as u32..self.n as u32 {
+                self.sorted.note(&self.data, self.k, &cols, id, id + 1);
+            }
+        }
         if self.n > before && self.leveled && self.level.len() == self.n {
             *self.level.last_mut().expect("a level pushed") = self.lbase + round + 1;
         }
@@ -1796,7 +1803,21 @@ impl Rel {
             let mut any = false;
             if let Some(slots) = f.slots() {
                 let ids: Vec<u32> = (0..f.n as u32).collect();
+                let from = self.n as u32;
                 any |= self.fold_rows(&slots, &ids);
+                // Settled into the first order (its keys lead it), and folded a key at a time in the order the keys
+                // first came (`Lat::group`): the rows it adds lie in the first order, recorded so (the design
+                // "Planned Row Orders", step 4: every row is recorded in an order).
+                // That holds where the first order leads with the keys (a key's row is one, its value the fold's).
+                let cols = self.idx[0].cols.clone();
+                let keys = self.lat.as_ref().map_or(0, |l| l.keys);
+                if cols.len() >= keys && (0..keys).all(|c| cols[..keys].contains(&c)) {
+                    self.sorted.note(&self.data, self.k, &cols, from, self.n as u32);
+                } else {
+                    for id in from..self.n as u32 {
+                        self.sorted.note(&self.data, self.k, &cols, id, id + 1);
+                    }
+                }
             }
             for (p, _) in &placed {
                 let ids: Vec<u32> = (0..p.len()).collect();
