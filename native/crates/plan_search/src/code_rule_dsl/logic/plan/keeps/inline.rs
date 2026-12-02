@@ -104,10 +104,10 @@ pub fn inline(base: &Arc<Version>, order: &[RuleId], inline: &BTreeSet<String>) 
 /// Each relation's columns whose values all lie below a value: (column, value), from its `rr_below_<column>_<value>`
 /// qualifiers. Hiding states one for each column only shown documents fill (decision 0058's bound, `hide`'s
 /// `host_columns`).
-type Below = BTreeMap<RelId, Vec<(usize, i64)>>;
+pub type Below = BTreeMap<RelId, Vec<(usize, i64)>>;
 
 /// `v`'s `Below`.
-fn below(v: &Arc<Version>) -> Below {
+pub fn below(v: &Arc<Version>) -> Below {
     let mut out = Below::new();
     let Ok(d) = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::super::fields::FieldsData>(v) else { return out };
     for &(r, w) in d.about.qualifiers.iter() {
@@ -155,16 +155,15 @@ pub fn count(v: &Version, reader: RuleRef<'_>, at: usize, defs: &[RuleRef<'_>]) 
 /// The copies `unfold` makes of each read in `reads` (a reader and the read's place) of a relation whose rules are
 /// `defs`, named as a first pass names them: an overlay of `base` that adds them (a candidate the pricing plans, kept
 /// by no one), and each read's copies by their ids in it.
-pub fn copies(base: &Arc<Version>, reads: &[(RuleId, usize)], defs: &[RuleId]) -> Result<(Arc<Version>, Vec<Vec<RuleId>>), String> {
+pub fn copies(base: &Arc<Version>, reads: &[(RuleId, usize)], defs: &[RuleId], below: &Below) -> Result<(Arc<Version>, Vec<Vec<RuleId>>), String> {
     let ds: Vec<RuleRef<'_>> = defs.iter().map(|&d| base.rule(d).expect("a def")).collect();
     let mut b = Builder::on(base);
-    let below = below(base);
     let mut out = Vec::new();
     for &(id, at) in reads {
         let reader = base.rule(id).expect("a reader");
         let read = reader.body().nth(at).and_then(|l| l.atom()).expect("a read");
         // Each read's copies within the bound a rule copied once has left in `inline` (`RULE_COPIES`).
-        out.push(unfold(&mut b, base, reader, at, read, &ds, 0, super::RULE_COPIES, &below)?.unwrap_or_default());
+        out.push(unfold(&mut b, base, reader, at, read, &ds, 0, super::RULE_COPIES, below)?.unwrap_or_default());
     }
     let (v, _, order) = b.finish_placing()?;
     if let Some(order) = order {
