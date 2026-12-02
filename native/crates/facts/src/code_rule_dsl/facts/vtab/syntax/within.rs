@@ -508,17 +508,19 @@ impl Within {
         }
         let ids = node_ids(&self.batch);
         debug_assert!(ids.len() == n && (0..n).step_by(n / 64 + 1).all(|v| i64::from(ids[v]) == self.batch.id(v, &mut memo)), "a node row's id read in order is its id");
-        let mut at = 0u32;
+        // Both columns made apart, then each written where it lies a chunk at a time (`Part::put_column4`), not a
+        // `put` a value (its chunk found and its run's high bits checked each time).
+        let (mut outer, mut inner): (Vec<u32>, Vec<u32>) = (Vec::with_capacity(len as usize), Vec::with_capacity(len as usize));
         for v in 0..n {
-            let id = i64::from(ids[v]);
             chain(v, &mut |a| {
-                // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
-                unsafe {
-                    rows.put(at, 0, id);
-                    rows.put(at, 1, i64::from(ids[a as usize]));
-                }
-                at += 1;
+                outer.push(ids[v]);
+                inner.push(ids[a as usize]);
             });
+        }
+        for (c, vals) in [&outer, &inner].into_iter().enumerate() {
+            // SAFETY: rows `0..len` are reserved and nothing reads them before `written`; the columns are 4 bytes
+            // wide, new (unsealed), ids below `1 << 32` under the one run of high bits 0 (`keys.put(0, 0, 0)`).
+            unsafe { rows.put_column4(c, 0, vals) };
         }
         // SAFETY: rows `0..len` are written.
         unsafe { rows.written(len) };
@@ -1448,16 +1450,33 @@ impl Source for Within {
 /// Each node row's id of `batch`, in row order: read once a document in order (`global_near`, its tape read on from
 /// the last node's), not its document searched and its tape position selected for each id (`Batch::id`: 5.8 G of dead
 /// code's 8 G solves of `nearest` on `all`). A node's id is a cell below `1 << 32` (decision 0724 §9).
+/// A document's ids are its one walk of its nodes (`Projected::node_ids`, `granules::ids`), not a search from a hint
+/// for each (`global_near`: 0.10 s of `rr_near_child_fdef`'s 0.44 s of solves on `all`).
 fn node_ids(batch: &Batch) -> Vector<u32> {
     let nodes = batch.nodes();
     let mut ids: Vector<u32> = Vector::with_capacity(nodes.total());
     for (doc, p) in batch.docs.iter().enumerate() {
-        let mut hint = 0u32;
-        for l in 0..(nodes.at(doc + 1) - nodes.at(doc)) as u32 {
-            let id = p.global_near(l, &mut hint);
-            debug_assert!((0..1i64 << 32).contains(&id), "a node's id is a cell below 1 << 32");
-            ids.push(id as u32);
+        let n = (nodes.at(doc + 1) - nodes.at(doc)) as u32;
+        let from = ids.len();
+        if n == p.len() {
+            ids.extend(p.node_ids().map(|(_, _, id)| {
+                debug_assert!((0..1i64 << 32).contains(&id), "a node's id is a cell below 1 << 32");
+                id as u32
+            }));
         }
+        if ids.len() - from != n as usize {
+            ids.truncate(from);
+            let mut hint = 0u32;
+            for l in 0..n {
+                let id = p.global_near(l, &mut hint);
+                debug_assert!((0..1i64 << 32).contains(&id), "a node's id is a cell below 1 << 32");
+                ids.push(id as u32);
+            }
+        }
+        debug_assert!({
+            let mut hint = 0u32;
+            (0..n).step_by(n as usize / 32 + 1).all(|l| i64::from(ids[from + l as usize]) == p.global_near(l, &mut hint))
+        }, "a document's walk of its ids gives each node's id");
     }
     ids
 }
@@ -1571,21 +1590,25 @@ impl NearestChild {
         if len > 0 {
             keys.put(0, 0, 0);
         }
-        // Each node row's id read once, in order (`node_ids`), not searched for each row's three ends.
+        // Each node row's id read once, in order (`node_ids`), not searched for each row's three ends. The four
+        // columns made apart, then each written where it lies a chunk at a time (`Part::put_column4`): a `put` a value
+        // found its chunk and checked its run's high bits, 0.22 s of the solve's 0.44 on `all`'s 65 chunks.
         let ids = node_ids(batch);
-        let mut at = 0u32;
+        let mut cols: [Vec<u32>; 4] = std::array::from_fn(|_| Vec::with_capacity(len as usize));
         for v in 0..n {
             if child[v] == NO {
                 continue;
             }
-            // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
-            unsafe {
-                rows.put(at, 0, i64::from(ids[v]));
-                rows.put(at, 1, i64::from(ids[near[v] as usize]));
-                rows.put(at, 2, i64::from(ids[child[v] as usize]));
-                rows.put(at, 3, i64::from(field[v]));
-            }
-            at += 1;
+            cols[0].push(ids[v]);
+            cols[1].push(ids[near[v] as usize]);
+            cols[2].push(ids[child[v] as usize]);
+            cols[3].push(field[v]);
+        }
+        for (c, vals) in cols.iter().enumerate() {
+            // SAFETY: rows `0..len` are reserved and nothing reads them before `written`; the columns are 4 bytes
+            // wide, new (unsealed), ids below `1 << 32` under the one run of high bits 0 (`keys.put(0, 0, 0)`), the
+            // field atom a plain 4-byte value.
+            unsafe { rows.put_column4(c, 0, vals) };
         }
         // SAFETY: rows `0..len` are written.
         unsafe { rows.written(len) };
