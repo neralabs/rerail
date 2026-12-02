@@ -6802,6 +6802,15 @@ pub fn keep_trial_rows(conn: impl Scoped, name: &str) -> Result<u64> {
             }
         }
     }
+    // Its order too: the rows left, in their order, are those its bits hold. A reader of the order alone (a class's
+    // scan going on from the cut, the walk's morsels) read the sample's rows again, and made their rows twice.
+    let Rows0 { lo, bits, order, .. } = left;
+    if let Some(order) = order {
+        order.retain(|&id| {
+            let at = id.wrapping_sub(*lo) as usize;
+            bits.get(at / 64).is_some_and(|w| w >> (at % 64) & 1 == 1)
+        });
+    }
     Ok((rows.len() / k) as u64)
 }
 
@@ -8068,10 +8077,14 @@ impl Csr {
         self.hashed.get_or_init(|| {
             let _kind = rerail_prof::work::doing(rerail_prof::work::BUILD);
             let _span = crate::code_rule_dsl::logic::profile::span(|| "probe: sorted hash of a derived input".into());
-            let h = sorted_hash::SortedHash::new(rel.n, |id| {
-                let row = rel.at(id as usize);
-                sorted_hash::hash_key(self.cols.iter().map(|&c| row.at(c)))
-            });
+            let h = match rel.view {
+                // A derived relation's rows: read by column, a range at a time.
+                None => sorted_hash::SortedHash::of_columns(&rel.rows, rel.n, rel.k, &self.cols),
+                Some(_) => sorted_hash::SortedHash::new(rel.n, |id| {
+                    let row = rel.at(id as usize);
+                    sorted_hash::hash_key(self.cols.iter().map(|&c| row.at(c)))
+                }),
+            };
             crate::code_rule_dsl::prof::count("setfix.sorted_hash.bytes", h.bytes());
             h
         })

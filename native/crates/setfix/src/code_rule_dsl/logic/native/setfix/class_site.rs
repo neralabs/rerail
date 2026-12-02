@@ -2255,9 +2255,17 @@ fn witness_readable(rel: &InRel, keys: usize) -> bool {
 }
 
 /// A witness's reader of an atom's rows (`Kind::Witness`): setfix's probe of `src` by `keys`, checked against them
-/// and the atom's `tests` (`Viewed`); a row's columns read by the relation's.
-fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)]) -> Viewed<'a> {
-    let (cols, mut prog) = prog_of(keys, &[], tests);
+/// and the atom's `tests` (`Viewed`); a row's columns read by the relation's, columns `reads` (its probes' keys) read
+/// with them.
+fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(usize, Key)], tests: &[(usize, usize)], reads: &[usize]) -> Viewed<'a> {
+    let (mut cols, mut prog) = prog_of(keys, &[], tests);
+    // The columns its probes are keyed by (`WKey::Col`), read with its keys': a form that reads only the columns it
+    // is given (`Form::Read`'s batch) left them 0, and `rel_base`'s `!child(c, _, 1)` asked of node 0 for every `c`.
+    for &c in reads {
+        if !cols.contains(&c) {
+            cols.push(c);
+        }
+    }
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
     let tests = std::mem::take(&mut prog.tests);
     Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), scanned: RefCell::new(None) }
@@ -2502,6 +2510,25 @@ fn text_step(j: &JoinRule, i: usize, bound: &[usize], ts: &mut TextState) -> Opt
             ts.last = Some(*out);
             parts.push((Kind::NodeText, 1, Some(TextPart::Node { from, to: *out, found, none: false })));
             Some(Ok(parts))
+        }
+        // A node's text compared with a bound slot's symbol: read into a slot of the class's own, then compared
+        // (`TextIs`), as a made text compared is.
+        Step::Func { name, args, out, bind: false, texts, .. } if name.as_str() == "rr_node_text_any" && texts.is_some() => {
+            let [Key::Slot(from)] = args[..] else { return Some(Err("a node's text of a constant")) };
+            if !bound.contains(&from) || ts.texty(from) {
+                return Some(Err("a node's text of an unbound slot or a text"));
+            }
+            if ts.texty(*out) {
+                return Some(Err("a node's text compared with a text no symbol is"));
+            }
+            let to = ts.extra;
+            ts.extra += 1;
+            ts.made.push(to);
+            ts.last = None;
+            Some(Ok(vec![
+                (Kind::NodeText, 0, Some(TextPart::Node { from, to, found: false, none: false })),
+                (Kind::TextIs, 1, Some(TextPart::Is { range: to, y: Key::Slot(*out), keep: true })),
+            ]))
         }
         Step::Func { name, kinds, args, out, bind, .. } if made_fn(name).is_some() => {
             use crate::code_rule_dsl::logic::strings::functions::Kind as Of;
@@ -3742,7 +3769,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     .iter()
                     .map(|st| {
                         let Step::Atom { src: ps, neg, keys: pk, tests: pt, .. } = st else { unreachable!("a witness's probes atoms (`witness_at`)") };
-                        let wk = pk
+                        let wk: Vec<WKey> = pk
                             .iter()
                             .map(|&(_, k)| match k {
                                 Key::Slot(x) if !before.contains(&x) => WKey::Col(binds.iter().find(|&&(_, b)| b == x).expect("a probe's key the first atom's column (`witness_at`)").0 as u32),
@@ -3752,10 +3779,15 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                                 },
                             })
                             .collect();
-                        (witness_reader(j, store, ps, pk, pt), wk, *neg)
+                        (witness_reader(j, store, ps, pk, pt, &[]), wk, *neg)
                     })
-                    .collect();
-                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
+                    .collect::<Vec<_>>();
+                // The first atom's columns its probes are keyed by, read with its match.
+                let reads: Vec<usize> = probes.iter().flat_map(|(_, wk, _)| wk.iter().filter_map(|k| match *k {
+                    WKey::Col(c) => Some(c as usize),
+                    _ => None,
+                })).collect();
+                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests, &reads), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
                 continue;
             }
             Kind::Agg => {
@@ -4692,6 +4724,40 @@ pub(super) fn capture(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], atoms:
     }
 }
 
+/// Each step's input as a check's message names it: its rows and its dead ones.
+fn first_rows(j: &JoinRule) -> String {
+    let each: Vec<String> = j.steps.iter().enumerate().filter_map(|(i, s)| match s {
+        Step::Atom { src: Src::In(r, ix), .. } => {
+            let rel = j.src_in(r, ix).0;
+            let dead: u32 = rel.dead.iter().map(|w| w.count_ones()).sum();
+            Some(format!("step {i}: {} rows, {dead} dead{}", rel.len(), if rel.view.is_some() { ", a view" } else { "" }))
+        }
+        Step::Atom { src: Src::Delta(_), .. } => Some(format!("step {i}: a delta")),
+        _ => None,
+    }).collect();
+    let fused: Vec<String> = (0..j.steps.len()).filter_map(|i| j.fused_at(i).map(|f| format!("step {i} fuses {} steps, tests at {:?}", f.steps, f.tests.iter().map(|t| i + 1 + t.at).collect::<Vec<_>>()))).collect();
+    let ranges: Vec<String> = j.ranges.iter().enumerate().filter_map(|(i, r)| r.map(|r| format!("step {i} ranged col {} lo {:?} hi {:?} doc {}", r.col, r.lo.map(|(k, e)| (format!("{k:?}"), e)), r.hi.map(|(k, e)| (format!("{k:?}"), e)), r.doc))).collect();
+    let plan = j.class.get().and_then(|p| p.as_ref().ok()).map(|p| p.parts());
+    format!("its inputs {}; {}; ranges {:?}; cells {}; class parts {plan:?}", each.join("; "), fused.join("; "), ranges, j.cells.is_some())
+}
+
+/// Where a class's rows (`class`) and the walk's (`walked`), each `w` wide, differ as a check's message names it: the
+/// rows only one side made (a few of each), and its repeats.
+fn row_diff(class: &[i64], walked: &[i64], w: usize, doc: &dyn Fn(i64) -> i64) -> String {
+    let count = |v: &[i64]| {
+        let mut m: std::collections::BTreeMap<Vec<i64>, u64> = std::collections::BTreeMap::new();
+        for r in v.chunks(w) {
+            *m.entry(r.to_vec()).or_default() += 1;
+        }
+        m
+    };
+    let (c, k) = (count(class), count(walked));
+    let only = |a: &std::collections::BTreeMap<Vec<i64>, u64>, b: &std::collections::BTreeMap<Vec<i64>, u64>| {
+        a.iter().filter(|(r, n)| b.get(*r) != Some(*n)).take(4).map(|(r, n)| format!("{r:?} (documents {:?})x{n}/{}", r.iter().map(|&v| doc(v)).collect::<Vec<_>>(), b.get(r).copied().unwrap_or(0))).collect::<Vec<_>>()
+    };
+    format!("rows the class made otherwise {:?}, the walk {:?}", only(&c, &k), only(&k, &c))
+}
+
 impl Check {
     /// The walk's rows made (`n`), rows (a binding's at a time) and counts (`arrive_at`'s), against the class's: a
     /// difference is a defect of the class, named with the rule's steps.
@@ -4713,9 +4779,18 @@ impl Check {
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
-        // An uncut class makes a binding's head row again for each row past the tail: at least the walk's.
-        assert!(repeats || if uncut.is_some() { class.n >= n } else { class.n == n }, "a class made other rows than the walk ({shape}): {} against {n}\ncounts {:?} against {counts:?}\n{}", class.n, class.counts, super::rule_detail(j));
         let rows = class.aside.as_deref().unwrap_or(&[]);
+        // An uncut class makes a binding's head row again for each row past the tail: at least the walk's.
+        assert!(
+            repeats || if uncut.is_some() { class.n >= n } else { class.n == n },
+            "a class made other rows than the walk ({shape}): {} against {n}; its steps' counts {:?} against {counts:?}, {}; {}; {}\n{}",
+            class.n,
+            class.counts,
+            if self.each.is_some() { "for each value" } else { "once" },
+            first_rows(j),
+            row_diff(rows, &self.walked, w, &|v| j.document(v)),
+            super::rule_detail(j)
+        );
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
             None => (vec![rows.len()], vec![self.walked.len()]),
