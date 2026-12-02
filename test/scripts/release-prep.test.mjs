@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
@@ -704,20 +704,21 @@ describe("runFolders", () => {
     expect(runFolders(env, undefined, "/work")).toEqual({
       out: "/run/out",
       export: "/run/export",
-      previous: { edits: "/run/previous/edits.json", status: "/run/previous/status.md" },
-      stable: "/run/out/stable",
+      previous: { edits: join("/run/previous", "edits.json"), status: join("/run/previous", "status.md") },
+      stable: join("/run/out", "stable"),
       trusted: "/run/trusted",
     });
     expect(runFolders({ ...env, TASK_PREVIOUS: "" }, undefined, "/work").previous).toEqual({ edits: null, status: null });
   });
 
   it("in a local run, takes the out folder from its argument and the rest from today's names", () => {
+    // resolve and join, as runFolders does: on Windows "/o" resolves to the current drive's root.
     expect(runFolders({ RELEASE_PREP_PREVIOUS: "/p/edits.json", RELEASE_PREP_PREVIOUS_STATUS: "/p/status.md", RELEASE_PREP_STABLE_TREE: "/s", RELEASE_PREP_TRUSTED: "/t" }, "/o", "/work")).toEqual({
-      out: "/o",
-      export: "/o/export",
+      out: resolve("/o"),
+      export: join(resolve("/o"), "export"),
       previous: { edits: "/p/edits.json", status: "/p/status.md" },
-      stable: "/s",
-      trusted: "/t",
+      stable: resolve("/s"),
+      trusted: resolve("/t"),
     });
     expect(runFolders({}, "/o", "/work")).toMatchObject({ previous: { edits: null, status: null }, stable: "", trusted: "/work" });
     expect(() => runFolders({}, undefined, "/work")).toThrow(/usage/u);
