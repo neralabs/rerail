@@ -19,7 +19,6 @@ export const EXPERIMENTAL_FEATURES = {
   FIRST_REPOSITORY_AUDIT: { name: "The automatic first repository audit", plural: false },
   MERGE_ASSIST: { name: "Merge Assist", plural: false },
   REPOSITORY_SCAN: { name: "Full-repository scanning", plural: false },
-  HEADLESS_SCAN: { name: "Headless scan", plural: false },
   CONVERSATION_RULES: { name: "Conversation rules", plural: true },
   SEMANTIC_TOOLS: { name: "Semantic tools", plural: true },
   BLOCK_MODE: { name: "Block mode", plural: false },
