@@ -651,6 +651,26 @@ impl Range {
     }
 }
 
+/// A derived input's sorted hash (`Form::Hashed`), made once its probe's keys have asked a quarter of its rows; till
+/// then, where an order on every key column is made already, each key searched in its runs. Made at the probe's
+/// setup, `look_rr_dk`'s for 11,381 tests was 87 ms of rf_seen_bind_rr_dk's 122 (the walk's runs: 58 in all).
+pub(super) struct LazyHash<'a> {
+    rel: &'a InRel,
+    ix: &'a Csr,
+    /// The made order on every key column, and each of its leading columns' key place.
+    runs: Option<(&'a Index, Vec<usize>)>,
+    asked: Cell<u64>,
+}
+
+impl<'a> LazyHash<'a> {
+    /// The hash, where it is made or the keys asked with these `n` repay it; else `None` (the runs read).
+    fn get(&self, n: usize) -> Option<&'a super::sorted_hash::SortedHash> {
+        let asked = self.asked.get() + n as u64;
+        self.asked.set(asked);
+        (self.runs.is_none() || self.ix.hashed_made() || asked * 4 >= self.rel.n as u64).then(|| self.ix.hashed(self.rel))
+    }
+}
+
 /// Where a probe finds a key's candidates.
 enum Form<'a> {
     /// A sorted order (`Index`): each run's rows of the key's values in the order's leading columns (`perm`, each
@@ -711,7 +731,7 @@ enum Form<'a> {
     /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
     /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
     /// `.3`: a lookup that binds, each matching row's id its span; else a test, a key's answer.
-    Hashed(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize], bool),
+    Hashed(LazyHash<'a>, Vec<usize>, &'a [usize], bool),
     /// A probe of every column of a component relation whose first order is unbuilt (`defer_first`): the relation's
     /// set (`members`) asked for the key's one row by its hash (`Rel::whole_id`, the walk's `probe_whole`), each
     /// column's value the key's `at[c]`th, its delta's alone where `delta`; and rows the set does not hold yet
@@ -1290,7 +1310,41 @@ impl Ordered<'_> {
                     self.push_ids(j as u16, &ids, spans);
                 }
             }
-            &Form::Hashed(hashed, ref at, cols, bind) => {
+            &Form::Hashed(ref lazy, ref at, cols, bind) => {
+                let Some(hashed) = lazy.get(n) else {
+                    // Each key's rows by the order's runs, given as the hash gives them: a binding's each its own span,
+                    // a test's a mark of the first live one.
+                    let (Some((order, perm)), &Data::Rows(data)) = (&lazy.runs, &self.data) else { unreachable!("a lazy hash's runs, of a relation's own rows") };
+                    let mut hints = self.hints.borrow_mut();
+                    let mut key = [0i64; MAX_KEY];
+                    for j in 0..n {
+                        for (t, &q) in perm.iter().enumerate() {
+                            key[t] = kv[q * CHUNK + j];
+                        }
+                        let found = order.find_at(data, self.k, &key[..perm.len()], None, &mut hints);
+                        let mut held = false;
+                        'parts: for part in found.parts() {
+                            let (ids, lo, hi): (&[u32], u32, u32) = match part {
+                                runs::Part::Rows(lo, hi) => (&[], lo, hi),
+                                runs::Part::Ids(ids) => (ids, 0, 0),
+                            };
+                            for id in (lo..hi).chain(ids.iter().copied()) {
+                                if self.some_dead && self.dead.of(id) {
+                                    continue;
+                                }
+                                if !bind {
+                                    held = true;
+                                    break 'parts;
+                                }
+                                spans.push((j as u16, id, id + 1));
+                            }
+                        }
+                        if held {
+                            spans.push((j as u16, 0, 1));
+                        }
+                    }
+                    return;
+                };
                 counted(super::CLASS_HASHED);
                 // The chunk's keys asked by their hashes, a word at once (the walk's `cands::ask_derived_chunk`).
                 super::run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2721,7 +2775,8 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
             // narrow a key's rows to it (`p0_cand(f, at, n, r, _), q < r`), the walk's count.
             if rel.view.is_none() && (test || range.is_none()) && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
-                Form::Hashed(ix.hashed(rel), at, &ix.cols, !test)
+                let runs = ix.runs_made().then(|| ix.runs(rel)).flatten().map(|index| (index, perm(index, index.cols.iter().take_while(|c| ix.cols.contains(c)).count()))).filter(|(_, p)| p.len() == kcols.len());
+                Form::Hashed(LazyHash { rel, ix, runs, asked: Cell::new(0) }, at, &ix.cols, !test)
             } else if !test && kcols.len() == 1 && ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
                 // A lookup by one column's value: its rows by the value-keyed index, as the walk's probe reads them first
                 // (`cands::candidates`, `cands::ask_chunk`'s lookup).

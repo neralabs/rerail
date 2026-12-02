@@ -7178,6 +7178,17 @@ impl Csr {
             h
         })
     }
+    /// Whether its sorted hash (`hashed`) is made.
+    pub(super) fn hashed_made(&self) -> bool {
+        self.hashed.get().is_some()
+    }
+    /// Whether its runs (`runs`) are there to read without a sort: a kept chain, or its own order made already.
+    pub(super) fn runs_made(&self) -> bool {
+        match self.ordered {
+            Some(_) => self.order.get().is_some(),
+            None => self.chain.is_some(),
+        }
+    }
     /// Whether a probe of it walks an index's runs (`runs`): a derived input's order, or its kept chain.
     pub(super) fn runs_kind(&self) -> bool {
         self.ordered.is_some() || self.chain.is_some()
