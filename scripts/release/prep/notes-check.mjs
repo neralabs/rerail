@@ -103,9 +103,9 @@ export function copiesRefusals(groups, read) {
     return [...new Set(twins.flatMap((bullet) => (bullet === undefined ? unpaired : [bullet.text])))];
   };
   return groups.flatMap(({ entry, copies }) => {
-    const read = copies.map(readings);
-    const texts = new Set(read.flat());
-    const held = [...texts].some((text) => read.every((texts) => texts.includes(text)));
+    const copyReadings = copies.map(readings);
+    const texts = new Set(copyReadings.flat());
+    const held = [...texts].some((text) => copyReadings.every((own) => own.includes(text)));
     return texts.size === 0 || held ? [] : [`${copies.map(({ path }) => path).join(", ")}: entry ${entry}'s copies no longer read the same`];
   });
 }
