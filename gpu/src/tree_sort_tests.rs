@@ -31,6 +31,7 @@ struct TreeArgs {
     n: u32,
     tiles: u32,
     flags: u32,
+    room: u32,
 }
 unsafe impl Pod for TreeArgs {}
 
@@ -152,10 +153,12 @@ struct Sizes {
     words: u32,
     m: u32,
     blocks: u32,
+    // The side entries' room.
+    room: u32,
 }
 
 fn bits(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
-    launch(q, p.function("t3_bits").unwrap()).value("args", &TreeArgs { n: s.n, tiles: s.words, flags: 0 }).buffer("delta", &b.delta).buffer("obits", &b.obits).buffer("sbits", &b.sbits).run(&[s.n.div_ceil(256) as u64], &[256]).unwrap();
+    launch(q, p.function("t3_bits").unwrap()).value("args", &TreeArgs { n: s.n, tiles: s.words, flags: 0, room: 0 }).buffer("delta", &b.delta).buffer("obits", &b.obits).buffer("sbits", &b.sbits).run(&[s.n.div_ceil(256) as u64], &[256]).unwrap();
 }
 
 fn ranks(q: &ComputeQueue, b: &Bufs, s: &Sizes) {
@@ -165,7 +168,7 @@ fn ranks(q: &ComputeQueue, b: &Bufs, s: &Sizes) {
 
 fn compact(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
     launch(q, p.function("t3_compact").unwrap())
-        .value("args", &TreeArgs { n: s.m, tiles: s.words, flags: 0 })
+        .value("args", &TreeArgs { n: s.m, tiles: s.words, flags: 0, room: 0 })
         .buffer("obits", &b.obits)
         .buffer("sbits", &b.sbits)
         .buffer("orank", &b.orank)
@@ -174,7 +177,7 @@ fn compact(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
         .buffer("keys", &b.keys)
         .run(&[s.words.div_ceil(256) as u64], &[256])
         .unwrap();
-    launch(q, p.function("t3_rows").unwrap()).value("args", &TreeArgs { n: s.m, tiles: 0, flags: 0 }).buffer("sidx", &b.sidx).buffer("keys", &b.keys).buffer("rows", &b.rows).run(&[s.m.div_ceil(256) as u64], &[256]).unwrap();
+    launch(q, p.function("t3_rows").unwrap()).value("args", &TreeArgs { n: s.m, tiles: 0, flags: 0, room: 0 }).buffer("sidx", &b.sidx).buffer("keys", &b.keys).buffer("rows", &b.rows).run(&[s.m.div_ceil(256) as u64], &[256]).unwrap();
 }
 
 fn sort(q: &ComputeQueue, b: &Bufs, s: &Sizes) -> Sorted {
@@ -182,7 +185,7 @@ fn sort(q: &ComputeQueue, b: &Bufs, s: &Sizes) -> Sorted {
 }
 
 fn scan(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes, sorted: Sorted) {
-    let a = TreeArgs { n: s.m, tiles: s.m.div_ceil(TILE), flags: 0 };
+    let a = TreeArgs { n: s.m, tiles: s.m.div_ceil(TILE), flags: 0, room: 0 };
     let (sk, sr) = match sorted {
         Sorted::InPlace => (&b.keys, &b.rows),
         Sorted::InTemp => (&b.tk, &b.tv),
@@ -208,7 +211,7 @@ fn cells(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes) {
 fn cells_with(p: &Program, q: &ComputeQueue, b: &Bufs, s: &Sizes, flags: u32) {
     q.enqueue_copy_between_device_regions(&b.zero, &b.kept, 0, 0, 4);
     launch(q, p.function("t3_cells").unwrap())
-        .value("args", &TreeArgs { n: s.n, tiles: s.blocks, flags })
+        .value("args", &TreeArgs { n: s.n, tiles: s.blocks, flags, room: s.room })
         .buffer("obits", &b.obits)
         .buffer("sbits", &b.sbits)
         .buffer("orank", &b.orank)
@@ -289,7 +292,7 @@ fn tree_by_a_sort_on_level() {
     let nodes = t.iter().filter(|&&d| d != CLOSE).count();
     let want = reference(&t, &start, &len);
     let escapes: usize = want.arrays.iter().map(|v| v.iter().filter(|x| x.is_some_and(|x| x >= 255)).count()).sum();
-    let s = Sizes { n, words: n.div_ceil(32), m, blocks: nodes.div_ceil(Z) as u32 };
+    let s = Sizes { n, words: n.div_ceil(32), m, blocks: nodes.div_ceil(Z) as u32, room: escapes as u32 };
     let w = s.words as usize + 1;
     let b = Bufs {
         delta: buffer_of(&t).unwrap(),
@@ -352,7 +355,7 @@ fn tree_by_a_sort_on_level() {
         shared.device.name(),
     );
     // Each other part left out (`TreeArgs::flags`, §44), after the check: a part left out leaves its bytes as they were.
-    for f in [2u32, 4, 8, 16, 32, 3, 63] {
+    for f in [2u32, 4, 8, 16, 32, 3, 63, 64] {
         let t = time(&mut q, &|q| cells_with(p, q, &b, &s, f));
         println!("CELLS without {f:2}: {t:.2}");
     }

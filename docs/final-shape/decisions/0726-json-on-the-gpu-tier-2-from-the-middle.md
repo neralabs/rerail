@@ -1659,6 +1659,24 @@ and 15.0 to 15.6 ms in the others: §41's slow scatter, reproduced.
   The structural form, which streams, is 2.4 times slower there than on the M5 Max.
 - **Part 2b, bound by its instructions and local memory (§42), takes about the same time on both** (17.5 and 17.0 ms).
 
+### 45. The cells without atomics (2026-12-02)
+
+`TreeArgs::flags` 64 takes no atomic in the cells:
+- each escape's entry is stored at a place of its token's (`i / 16 * 4 + e`, modulo the room), as a scan of the
+  threads' counts would place it;
+- each mask's word is stored, not or'd.
+
+Everything else is as before. Device ms, the median of 9:
+
+| | the cells, atomics | no atomics |
+|---|---|---|
+| GB10 (two runs) | 8.56 to 8.87 | 9.29 to 9.60 |
+| M5 Max (load 74) | 3.60 | 4.16 |
+
+The atomic add on one count stores the entries one after another as they come, about 1 in 12 tokens. Placed by their
+tokens, the same stores land spread across the room, and the cells are 0.7 ms (GB10) and 0.6 ms (M5 Max) slower. A
+scan of the counts would also take a pass of its own before the stores.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial
