@@ -28,8 +28,17 @@ impl<'a> Rows<'a> {
         }
         // Measured (`repeats_on`): the candidates the ask read, for its class.
         let mut n = 0u64;
-        let r = self.each_found(cands, need, last, |id, row| { n += 1; f(id, row) });
-        note_cands(Some(last), n);
+        let scan = last.keys_seen.as_deref().is_some_and(|ks| ks.scan);
+        let mut ids: Vec<u32> = Vec::new();
+        let r = self.each_found(cands, need, last, |id, row| {
+            n += 1;
+            if scan { ids.push(id) }
+            f(id, row)
+        });
+        note_cands(Some(&mut *last), n);
+        if let Some(ks) = last.keys_seen.as_deref_mut() {
+            for id in ids { ks.row(id) }
+        }
         r
     }
 

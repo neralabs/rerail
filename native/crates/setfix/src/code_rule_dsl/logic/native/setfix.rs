@@ -2224,6 +2224,9 @@ pub(super) fn repeats_on() -> bool {
 #[derive(Default)]
 pub struct StepRepeats {
     ever: rustc_hash::FxHashSet<u64>,
+    /// The rows a scan of the step (no key) read in its earlier runs: a run that reads a part of the source (a cut's
+    /// rows left, a morsel's) asks the same empty key of other rows; a row read again is the repeat.
+    rows_ever: rustc_hash::FxHashSet<u32>,
     counts: [u64; REPEAT_COUNTS],
 }
 /// `StepRepeats::counts`: asks by class, then candidates by class.
@@ -2237,6 +2240,10 @@ pub(super) struct KeysSeen {
     /// The class of the ask being read, for its candidates.
     now: usize,
     counts: [u64; REPEAT_COUNTS],
+    /// The ask being read is a scan (no key): its candidates are classed row by row (`row`).
+    scan: bool,
+    /// The rows this run's scans read.
+    rows: rustc_hash::FxHashSet<u32>,
 }
 
 impl KeysSeen {
@@ -2247,11 +2254,18 @@ impl KeysSeen {
     }
     /// A run's, counted into `to`.
     fn new(to: Arc<Mutex<StepRepeats>>) -> KeysSeen {
-        KeysSeen { to, run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS] }
+        KeysSeen { to, run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default() }
     }
     /// An ask by `key`.
     pub(super) fn key(&mut self, key: &[i64]) {
         use std::hash::{Hash, Hasher};
+        // A scan asks no key: an ask of its own, its rows classed one by one (`row`).
+        self.scan = key.is_empty();
+        if self.scan {
+            self.counts[0] += 1;
+            self.now = 0;
+            return;
+        }
         let mut h = rustc_hash::FxHasher::default();
         key.hash(&mut h);
         self.hashed(h.finish());
@@ -2273,7 +2287,13 @@ impl KeysSeen {
     }
     /// The candidates the ask being read read.
     pub(super) fn cands(&mut self, n: u64) {
-        self.counts[4 + self.now] += n;
+        if !self.scan { self.counts[4 + self.now] += n; }
+    }
+    /// A scan's row `id` read: new, read before in this run (spread), or in an earlier run of the step.
+    pub(super) fn row(&mut self, id: u32) {
+        if !self.scan { return }
+        let class = if !self.rows.insert(id) { 2 } else if self.to.lock().unwrap().rows_ever.contains(&id) { 3 } else { 0 };
+        self.counts[4 + class] += 1;
     }
 }
 
@@ -2283,6 +2303,8 @@ impl Drop for KeysSeen {
         for (a, b) in to.counts.iter_mut().zip(self.counts) { *a += b; }
         let run = std::mem::take(&mut self.run);
         to.ever.extend(run);
+        let rows = std::mem::take(&mut self.rows);
+        to.rows_ever.extend(rows);
     }
 }
 
@@ -2312,6 +2334,16 @@ mod repeats_tests {
             }
         }
         assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20]);
+        // A scan (no key) is classed by the rows it reads: a run over the rows a cut left reads new rows; a run that
+        // reads rows an earlier run read reads them again.
+        let rows: Arc<Mutex<StepRepeats>> = Default::default();
+        for ids in [&[1u32, 2, 3][..], &[4, 5], &[1, 2, 6, 6]] {
+            let mut ks = KeysSeen::new(rows.clone());
+            ks.key(&[]);
+            for &id in ids { ks.row(id) }
+            ks.cands(ids.len() as u64);
+        }
+        assert_eq!(rows.lock().unwrap().counts, [3, 0, 0, 0, 6, 0, 1, 2], "a scan's rows: new, read twice in a run, read in an earlier run");
         // A copy counts as a run of its own, never twice.
         let ks = KeysSeen::new(to.clone());
         drop(ks.clone());
@@ -2323,7 +2355,7 @@ mod repeats_tests {
 /// A copy of a step's state starts a run of its own: its counts are not counted twice.
 impl Clone for KeysSeen {
     fn clone(&self) -> Self {
-        KeysSeen { to: self.to.clone(), run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS] }
+        KeysSeen { to: self.to.clone(), run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default() }
     }
 }
 
