@@ -168,12 +168,6 @@ fn settle_sorted() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SETTLE").as_deref() != Ok("came"))
 }
 
-/// Whether a relation's first order is built when nothing reads it (`RERAIL_FIRST_ORDER=built`), not left unbuilt
-/// until a probe binds it (`Rel::defer_first`).
-fn first_order_built() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_FIRST_ORDER").as_deref() == Ok("built"))
-}
-
 /// Rows settled as they came (`Fresh::settle_as_came`), over the process: what a test asserts reached that path.
 static SETTLED_AS_CAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -996,7 +990,7 @@ fn sketches_of(table: &str, rows: &Rows, k: usize, n: usize, dead: &[u64]) -> Ve
 }
 
 fn find_row<D: RowData + ?Sized>(orders: &[Index], data: &D, k: usize, row: &[i64], skip: impl Fn(u32) -> bool) -> Option<u32> {
-    let o = orders.first().filter(|o| !o.deferred)?;
+    let o = orders.first()?;
     let mut key = [0i64; MAX_KEY];
     let key = permuted(&o.cols, |c| row[c], &mut key);
     o.find(data, k, key, None).ids().find(|&id| !skip(id) && data.row(id, k) == row)
@@ -1531,11 +1525,6 @@ impl Rel {
         if let Some(id) = self.pending.find(data, k, row, &skip) {
             return Some(id);
         }
-        if self.idx[0].deferred {
-            // The first order not built (`defer_first`): its set holds every row before `pending`'s.
-            debug_assert!(self.members_n >= self.indexed, "{}: a deferred first order with rows its set lacks", self.table);
-            return self.members.find_hashed(data, k, row, Seen::hash(row.iter().copied()), skip);
-        }
         find_row(&self.idx, data, k, row, skip)
     }
     pub fn contains(&self, row: &[i64]) -> bool {
@@ -1550,19 +1539,6 @@ impl Rel {
         set.sort_unstable();
         set.dedup();
         if set.is_empty() || set.len() > self.k {
-            // A probe binds it: the first order built, whatever it then serves.
-            self.build_first();
-            return;
-        }
-        // A set of every column while the first order is unbuilt: its probes ask the relation's set for their one row
-        // (`probe_whole`); the order stays unbuilt.
-        if self.idx[0].deferred && set.len() == self.k && self.k <= MAX_KEY {
-            return;
-        }
-        // The first order unbuilt (`defer_first`) serves no set: it takes this one, its columns as the rows lie.
-        if self.idx[0].deferred {
-            self.serves[0].push(set);
-            self.build_first();
             return;
         }
         // Answered already: the order keeps answering it (a later reorder keeps every set it serves a prefix).
@@ -1995,31 +1971,17 @@ impl Rel {
         self.indexed = self.n;
         self.pending = keys::RowSet::default();
     }
-    /// The first order left unbuilt (`Index::deferred`) where nothing reads it: no probe binds it (it serves no key
-    /// set), and the relation's set (`members`, brought to its rows here) answers which rows it holds, where the
-    /// order was the dedup test. Only an order never built is left so; `RERAIL_FIRST_ORDER=built` builds it always.
-    fn defer_first(&mut self) {
-        let unbuilt = self.idx[0].deferred || (self.idx[0].runs() == 0 && self.indexed == 0);
-        let deferred = unbuilt && self.lat.is_none() && self.serves[0].is_empty() && !self.order_planned && !first_order_built();
-        if deferred {
-            self.members_to_n();
-        } else {
-            self.build_first();
-        }
-        self.idx[0].deferred = deferred;
-    }
-    /// The first order built, where it was left unbuilt (`defer_first`): its runs as the waves' would be, rows before
-    /// the delta's of no wave and the delta's of this one, each taken in place where its rows are known to lie in it.
-    fn build_first(&mut self) {
-        let _reads_for = rerail_blocks::col::reads::tag(2);
-        if !self.idx[0].deferred {
+    /// The first order's columns, where no plan chose them (`plan_orders`) and it holds no row yet: the sets its
+    /// probes bind first, the rest as its first rows lie (`Sorted::lying`), so that they are taken in place. Every
+    /// row is recorded in this order from its first wave on (the design "Planned Row Orders", step 4): no order is
+    /// left unbuilt, nor a set answering in its place.
+    fn choose_first_order(&mut self) {
+        if self.idx[0].runs() > 0 || self.indexed > 0 || self.n == 0 || self.lat.is_some() || self.order_planned {
             return;
         }
-        let (k, n, w) = (self.k, self.indexed, self.wave);
-        let split = self.lo.min(n);
-        // Its columns: the sets it serves first (none, or the probe's that builds it), the rest as the rows lie.
+        let n = self.n;
         let lying = self.sorted.lying(0, n as u32).unwrap_or_default();
-        let cols = chained_as(&self.serves[0], k, &lying);
+        let cols = chained_as(&self.serves[0], self.k, &lying);
         if crate::code_rule_dsl::logic::profile::on() {
             let known: u64 = self.sorted.within(&cols, 0, n as u32).iter().map(|&(a, b)| u64::from(b - a)).sum();
             if known < n as u64 {
@@ -2028,18 +1990,13 @@ impl Rel {
                 });
             }
         }
-        let ix = &mut self.idx[0];
-        debug_assert_eq!(ix.runs(), 0, "a deferred order with runs");
-        ix.cols = cols;
-        ix.add_run_known(&self.data, k, 0, split, 0, &self.sorted);
-        ix.add_run_known(&self.data, k, split, n, w, &self.sorted);
-        ix.deferred = false;
+        self.idx[0].cols = cols;
     }
     /// The next wave: its delta is rows `lo..hi`. The rows pushed since the last wave become each order's runs: those
     /// before `lo` as of the wave ending, the rest as the new wave's (its delta). First, each order's older runs merge
     /// if its probes paid for it (`Index::settle`).
     fn set_delta(&mut self, lo: usize, hi: usize) {
-        self.defer_first();
+        self.choose_first_order();
         let w = self.wave + 1;
         let (from, n, k) = (self.indexed, self.n, self.k);
         let split = lo.clamp(from, n);
@@ -2048,7 +2005,7 @@ impl Rel {
         // every read of the delta through an order (`find_at`'s `delta`: a delta's probe, a delta scan's range read)
         // found none of them, while its scan of `lo..hi` read them all.
         if lo < from {
-            for ix in self.idx.iter_mut().filter(|ix| !ix.deferred) {
+            for ix in self.idx.iter_mut() {
                 if lo == 0 {
                     ix.restamp(w);
                 } else {
@@ -2059,7 +2016,7 @@ impl Rel {
                 }
             }
         }
-        for ix in self.idx.iter_mut().filter(|ix| !ix.deferred) {
+        for ix in self.idx.iter_mut() {
             ix.settle(&self.data, k, w);
             ix.add_run_known(&self.data, k, from, split, self.wave, &self.sorted);
             ix.add_run_known(&self.data, k, split, n, w, &self.sorted);
@@ -2077,8 +2034,8 @@ impl Rel {
         if from >= n {
             return;
         }
-        self.defer_first();
-        for ix in self.idx.iter_mut().filter(|ix| !ix.deferred) {
+        self.choose_first_order();
+        for ix in self.idx.iter_mut() {
             ix.add_run_known(&self.data, k, from, n, self.wave, &self.sorted);
         }
         self.indexed_to_n();
@@ -2087,11 +2044,7 @@ impl Rel {
     /// most `FROZEN_RUNS` runs an order: its probes cannot merge them later.
     fn index_rest(&mut self) {
         let span = |what: &'static str| crate::code_rule_dsl::logic::profile::span(move || what.into());
-        // Frozen: no probe binds it later to build it then (`want`).
-        {
-            let _s = span("close: its first order built (build_first)");
-            self.build_first();
-        }
+        self.choose_first_order();
         let (from, n, k) = (self.indexed, self.n, self.k);
         for ix in &mut self.idx {
             {
@@ -2114,9 +2067,6 @@ impl Rel {
     /// `probe`, each run of the order searched from where this sequence of probes last was in it (`hints`).
     /// `within`: a range of a column (`Ranged`), read as such where the order's column after the key's is that column.
     fn probe_at(&self, keys: &[usize], key: &[i64], delta: bool, hints: &mut [u32; runs::HINTS], within: Within) -> (Cands<'_>, usize) {
-        if let Some(found) = self.probe_whole(keys, key, delta) {
-            return found;
-        }
         let Some((ix, m)) = best_order(&self.idx, keys) else { return self.probe(keys, key, delta) };
         let mut buf = [0i64; MAX_KEY];
         let at = |c: usize| key[keys.iter().position(|&x| x == c).expect("a key column")];
@@ -2139,7 +2089,7 @@ impl Rel {
     /// (`probe_at`). `None` where no order leads with `c`.
     fn scan_within(&self, delta: bool, hints: &mut [u32; runs::HINTS], within: Within) -> Option<(Cands<'_>, usize)> {
         let (c, lo, hi) = within?;
-        let ix = self.idx.iter().find(|ix| !ix.deferred && ix.cols.first() == Some(&c))?;
+        let ix = self.idx.iter().find(|ix| ix.cols.first() == Some(&c))?;
         let found = ix.find_at(&self.data, self.k, &[], delta.then_some(self.wave), hints).within(&self.data, self.k, c, lo, hi);
         let n = found.len();
         if !delta && self.indexed < self.n {
@@ -2147,37 +2097,7 @@ impl Rel {
         }
         Some((Cands::Runs(found), n))
     }
-    /// A probe that binds every column, while the first order is unbuilt (`defer_first`): one row, the relation's set
-    /// (`members`) asked for it by its hash, no order built or searched for it. Its delta's when `delta` (ids
-    /// `lo..hi`); rows the set does not hold yet (pushed since it was brought to the rows) stay candidates, as
-    /// `probe_at`'s pending rows do. `None` where an order answers it.
-    fn probe_whole(&self, keys: &[usize], key: &[i64], delta: bool) -> Option<(Cands<'_>, usize)> {
-        let k = self.k;
-        if !self.idx[0].deferred || keys.len() != k || k > MAX_KEY || self.lat.is_some() || (delta && self.members_n < self.hi) {
-            return None;
-        }
-        PROBED_WHOLE.fetch_add(1, AtomicOrdering::Relaxed);
-        let mut row = [0i64; MAX_KEY];
-        for (&c, &v) in keys.iter().zip(key) {
-            row[c] = v;
-        }
-        let row = &row[..k];
-        let id = self.members.find_hashed(&self.data, k, row, Seen::hash(row.iter().copied()), |id| self.dead(id)).filter(|&id| !delta || (self.lo..self.hi).contains(&(id as usize)));
-        let one = |id: Option<u32>| id.map_or(Cands::Range(0, 0), |id| Cands::Range(id, id + 1));
-        if !delta && self.members_n < self.n {
-            let mut found = runs::Found::default();
-            if let Some(id) = id {
-                found.add(runs::Part::Rows(id, id + 1));
-            }
-            let n = usize::from(id.is_some()) + self.n - self.members_n;
-            return Some((Cands::Pending(found, self.members_n as u32, self.n as u32), n));
-        }
-        Some((one(id), usize::from(id.is_some())))
-    }
     fn probe(&self, keys: &[usize], key: &[i64], delta: bool) -> (Cands<'_>, usize) {
-        if let Some(found) = self.probe_whole(keys, key, delta) {
-            return found;
-        }
         let Some((ix, m)) = best_order(&self.idx, keys) else {
             let (lo, hi) = if delta { (self.lo, self.hi) } else { (0, self.n) };
             return (Cands::Range(lo as u32, hi as u32), hi - lo);
@@ -2193,18 +2113,12 @@ impl Rel {
     }
 }
 
-/// Probes the relation's set answered (`Rel::probe_whole`), every relation of the process.
-static PROBED_WHOLE: OrderCount = OrderCount::new(0);
 
-/// `PROBED_WHOLE`, since the last take, which zeroes it.
-pub fn take_probed_whole() -> u64 {
-    PROBED_WHOLE.swap(0, AtomicOrdering::Relaxed)
-}
 
 /// The order of `orders` whose leading columns hold the most of the columns `keys` (all of them leading), with how
 /// many: `None` when none leads with one of them.
 fn best_order<'a>(orders: &'a [Index], keys: &[usize]) -> Option<(&'a Index, usize)> {
-    orders.iter().filter(|ix| !ix.deferred).map(|ix| (ix, ix.cols.iter().take_while(|c| keys.contains(c)).count())).filter(|&(_, m)| m > 0).max_by_key(|&(_, m)| m)
+    orders.iter().map(|ix| (ix, ix.cols.iter().take_while(|c| keys.contains(c)).count())).filter(|&(_, m)| m > 0).max_by_key(|&(_, m)| m)
 }
 
 /// A frozen relation's runs an index at most (`Rel::index_rest`): one, as its probes cannot merge it later, and
@@ -3148,13 +3062,7 @@ impl Fresh {
                     *h = rel.contains(&data.row(q, k));
                 }
             }
-            if rel.idx[0].deferred {
-                for (h, &q) in held.iter_mut().zip(&order) {
-                    *h |= rel.contains(&data.row(q, k));
-                }
-            } else {
-                rel.idx[0].held_sorted(&rel.data, k, &data, &order, |id| !rel.dead(id), &mut held);
-            }
+            rel.idx[0].held_sorted(&rel.data, k, &data, &order, |id| !rel.dead(id), &mut held);
         }
         self.checked = None;
         self.unchecked = false;
@@ -12800,10 +12708,6 @@ pub(super) fn probe_order(j: &JoinRule, store: &Store, class: bool, step: &Step)
             let rel = &store.rels[*r];
             let delta = matches!(src, Src::Delta(_));
             let cols: Vec<usize> = match src { Src::FullMulti(_, c) => c.to_vec(), _ => kcols };
-            if cols.len() == rel.k && rel.idx[0].deferred && rel.lat.is_none() {
-                // Every column bound: one row (`Rel::probe_whole`).
-                return Some((0..rel.k).collect());
-            }
             if cols.is_empty() {
                 return None;
             }
@@ -16341,13 +16245,14 @@ pub mod fresh_tests {
                 assert!(rel.contains(&row(i)), "row {i} held");
             }
             assert!(!rel.contains(&[5, 5, 5000]));
-            // No probe binds its first order: left unbuilt, its set answering (`Rel::defer_first`); a probe's order
-            // wanted builds it from the orders the rows lie in, and it answers the same.
-            assert!(rel.idx[0].deferred, "the first order left unbuilt");
-            // A probe of every column: the relation's set answers it (`probe_whole`), the first order left unbuilt;
-            // each row found by itself, its delta's only in the delta, and no row of values not held.
+            // Its first order built at its first wave, as the held rows lay (`Rel::choose_first_order`: column 0), every row
+            // recorded in it since.
+            assert_eq!(rel.idx[0].rows(), rel.n, "the first order holds every row from the first wave on");
+            assert_eq!(rel.idx[0].cols[0], 0, "the first order leads with the column the first rows came in");
+            // A probe of every column: the first order answers it; each row found by itself, its delta's only in the
+            // delta, and no row of values not held.
             rel.want(&[2, 0, 1]);
-            assert!(rel.idx[0].deferred, "a probe of every column builds no order");
+            assert_eq!(rel.idx.len(), 1, "a probe of every column builds no order");
             for i in (0..1000).step_by(7) {
                 let r = row(i);
                 let (key, keys) = ([r[2], r[0], r[1]], [2usize, 0, 1]);
@@ -16362,15 +16267,13 @@ pub mod fresh_tests {
             }
             let (none, _) = rel.probe(&[0, 1, 2], &[5, 5, 5000], false);
             assert!(!none.any(|id| rel.row(id as usize).iter().eq([5i64, 5, 5000].iter())), "no row of values not held");
-            // A probe of columns 1 and 2: the first order takes them, as the rows lie (column 2, then 1), and sorts
-            // only the ties on column 2 of the rows that came after the held ones.
+            // A probe of columns 1 and 2: the first order is reordered to lead with them.
             rel.want(&[1, 2]);
-            if !sorted {
-                assert_eq!(&rel.idx[0].cols[..], &[2, 1, 0], "the order leads with the column the rows came in");
-            }
+            let mut lead = rel.idx[0].cols[..2].to_vec();
+            lead.sort_unstable();
+            assert_eq!(lead, [1, 2], "the order leads with the probe's columns");
             assert_eq!(rel.idx.len(), 1, "the first order serves the probe");
             rel.want(&[0]);
-            assert!(!rel.idx.iter().any(|ix| ix.deferred), "built once a probe binds it");
             assert_eq!(rel.idx.iter().map(|ix| ix.rows()).max(), Some(rel.n), "every row in its runs");
             for i in 0..1000 {
                 assert!(rel.contains(&row(i)), "row {i} held, the order built");

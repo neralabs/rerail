@@ -61,6 +61,12 @@ unplanned path, `Arrives::none`, and `members`.
   (`JoinRule::write_sorted`), counted by relation. Measured: rows sorted in no planned run 4,884,023, the writers'
   planned sorts 8,512,595, every site 40,453,202. A planned run is sorted whole, where the settle merged stretches
   already in order: the next items (another driving scan, the producers' orders, hashed writes) take these down.
+- **No first order is left unbuilt** (the plan's item 1): a relation's first order is built at its first wave, its
+  columns, where no plan chose them, the sets its probes bind first and the rest as its first rows lie
+  (`Rel::choose_first_order`). The relation's set no longer answers in its place (`defer_first`, `probe_whole` and
+  `RERAIL_FIRST_ORDER` are gone). Measured: rows sorted in no planned run 3,682,495 (4,884,023), the writers'
+  planned sorts 9,429,172 (8,512,595), every site 40,358,517 (40,453,202); findings identical, no row out of its
+  plan's order.
 
 ## Tests
 

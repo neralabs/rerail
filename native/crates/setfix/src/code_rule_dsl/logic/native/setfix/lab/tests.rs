@@ -254,7 +254,6 @@ use rerail_blocks::vector::Vector;
             for &mode in &modes {
                 let class = mode == 2;
                 let _ = super::super::runs::take_built();
-                let _ = super::super::take_probed_whole();
                 // Every column read counted by kind and how (`rerail_blocks::col::reads`), this side's alone.
                 let count_reads = std::env::var_os("RERAIL_COUNT_READS").is_some();
                 rerail_blocks::col::reads::count(count_reads);
@@ -312,7 +311,7 @@ use rerail_blocks::vector::Vector;
                     println!("    mode {mode}: untagged raw reads, sampled:\n{}", rerail_blocks::col::reads::report_traces());
                 }
                 println!("    mode {mode}: close {close_best:.1} ms");
-                println!("    mode {mode}: order rows taken in place {in_place}, sorted within ties only {led}, sorted {sorted}; probes of whole rows by the set {}", super::super::take_probed_whole());
+                println!("    mode {mode}: order rows taken in place {in_place}, sorted within ties only {led}, sorted {sorted}");
                 sides.push((best, counts, right));
             }
             if sides.len() < 2 {
