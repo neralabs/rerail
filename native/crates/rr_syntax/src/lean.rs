@@ -922,8 +922,11 @@ impl<L: Layout> Parser<'_, L> {
     #[inline(always)]
     fn field(&mut self, field: Field) {
         if let Some(last) = self.last() {
-            let (kind, _) = kind_field(self.out.key(last as usize));
-            self.out.set_key(last as usize, code(kind, field as u16, false));
+            // `code(kind, field, false)` of its kind (`kind_field`): an error's key as it is, another's its kind and
+            // `field`, its flags none.
+            self.out.update_key(last as usize, |k| {
+                if k >> 16 & u32::from(rerail_tape_format::CODE_ERROR) != 0 { code(ERROR, 0, false) } else { k & 0x3ff | (field as u32) << 10 }
+            });
         }
     }
 

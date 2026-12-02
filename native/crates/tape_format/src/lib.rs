@@ -1372,10 +1372,30 @@ impl<L: Layout> Writer<L> {
     #[inline(always)]
     fn field_here(&mut self, node: usize, mask: u32, field: u32) {
         let c = self.cell(node);
-        let k = self.keys[c];
+        assert!(c < self.cap, "node {node} past the window");
+        // SAFETY: `c < cap`, and `keys` holds `cap` cells (`cells`).
+        let k = unsafe { *self.cells.keys.add(c) };
         if k & mask == 0 {
             self.uncode_from(node);
-            self.keys[c] = k | field;
+            // SAFETY: as above.
+            unsafe { *self.cells.keys.add(c) = k | field };
+        }
+    }
+
+    /// `node`'s key made `f` of it: `key` and `set_key` at once, one read and one write of its cell.
+    #[inline(always)]
+    pub fn update_key(&mut self, node: usize, f: impl FnOnce(u32) -> u32) {
+        if node == self.chain_at || node < self.base {
+            let k = self.key(node);
+            return self.set_key(node, f(k));
+        }
+        let c = self.cell(node);
+        assert!(c < self.cap, "node {node} past the window");
+        self.uncode_from(node);
+        // SAFETY: `c < cap`, and `keys` holds `cap` cells (`cells`).
+        unsafe {
+            let at = self.cells.keys.add(c);
+            *at = f(*at);
         }
     }
 
