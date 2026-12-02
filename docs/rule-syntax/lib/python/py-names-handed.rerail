@@ -20,11 +20,11 @@
 
 .decl exports_of(m: symbol, x: symbol, q: symbol) extensible
 .decl handed_sym(q: symbol) extensible
-.decl handed_obj(q: symbol) extensible
-.decl handed_attr(q: symbol) extensible
+.decl handed_obj(q: symbol) extensible staged
+.decl handed_attr(q: symbol) extensible staged
 // py_module_path(m, p): the file at path p is module m, each file's own row (py_names'): what a cross-file relation
 // keyed by module is named by its path through, the cross part reading no base relation (decision 0727).
-.decl py_module_path(m: symbol, p: symbol) extensible
+.decl py_module_path(d: doc, m: symbol, p: symbol) extensible staged
 
 // ---- a file's asks ----------------------------------------------------------------------------------------------------
 // lsym(n, q): a symbol node n may denote, from its own file: what python/scopes gives it (its file's definitions,
@@ -34,19 +34,19 @@
 lsym(n, q) :- sym_of(n, q).
 lsym(n, q) :- qn(n, q).
 lsym(n, @dot(c, a)) :- attr_of(n, o, a), lsym(o, c).
-// sym_at(p, k): a symbol a node of the file at path p may denote.
-.decl sym_at(p: symbol, k: symbol) staged
-sym_at(p, q) :- lsym(n, q), docof(n, d), doc(d, p, _).
+// sym_at(d, p, k): a symbol a node of document d, at path p, may denote (by its document: decision 0729, RR326).
+.decl sym_at(d: doc, p: symbol, k: symbol) staged
+sym_at(d, p, q) :- lsym(n, q), docof(n, d), doc(d, p, _).
 // obj_at(p, k), attr_at(p, k): the same, of an attribute's object (what rule 3 reads `class` of) and of an attribute
 // (what it reads `defined` of).
 .decl obj_at(p: symbol, k: symbol)
 obj_at(p, q) :- attr_of(_, o, _), lsym(o, q), docof(o, d), doc(d, p, _).
 .decl attr_at(p: symbol, k: symbol)
 attr_at(p, q) :- attr_of(n, _, _), lsym(n, q), docof(n, d), doc(d, p, _).
-// own_def(p, q): a definition of the file at path p (a def or class, nested ones too). Each is asked of itself, so
+// own_def(d, p, q): a definition of document d, at path p (a def or class, nested ones too). Each is asked of itself, so
 // its facts are made by its symbol (`handed_any`), never in full.
-.decl own_def(p: symbol, q: symbol) staged
-own_def(p, q) :- qualname(f, q), docof(f, d), doc(d, p, _).
+.decl own_def(d: doc, p: symbol, q: symbol) staged
+own_def(d, p, q) :- qualname(f, q), docof(f, d), doc(d, p, _).
 // own_at(p, q), handed on as itself: a class of the file at path p, what its readers ask of their own definitions:
 // its ancestry, its body's and its ancestors' members, its Django facts. Made of the file alone, so no fact need be
 // made to say which: a reader reads only the facts it reads of them (decision 0702), and a def or method is no row.
@@ -55,46 +55,46 @@ own_at(p, q) :- class_def(c, q), docof(c, d), doc(d, p, _).
 // own_rcv_at(p, f), handed on as itself: a function of the file at path p that is a receiver (`dj_receiver_fn`), the
 // one fact a reader reads of its own functions. Made only for a reader that reads it.
 .decl own_rcv_at(p: symbol, f: symbol) cross_file
-own_rcv_at(p, f) :- own_def(p, f), h_dj_receiver_fn(f, _, _).
+own_rcv_at(p, f) :- own_def(_, p, f), h_dj_receiver_fn(f, _, _).
 // star_public(p, x): x is public in the module of the file at path p through a star import (python/imports'
 // public_name, its third case of exported): the one part of a file's own names' being public that another file
 // decides. The rest is the file's own (python/names' site_exported).
 .decl star_public(p: symbol, x: symbol)
-star_public(p, x) :- py_module_path(m, p), star_from(m, m2), exported(m2, x), public_name(m2, x), !has_all(m),
+star_public(p, x) :- py_module_path(_, m, p), star_from(_, m, m2), exported(_, m2, x), public_name(m2, x), !has_all(_, m),
     !prefix("_", x).
 // res(k, q): what k, a symbol as a file has it, denotes: itself; through an import, the definition the exports
 // follow it to (python/names' rule 1, export_at); a definition `c.a` of the run, c what k's prefix denotes (rule 3).
 .decl res(k: symbol, q: symbol) cross_file staged
-res(k, k) :- sym_at(_, k).
-res(k, r) :- sym_at(_, k), split_dot(k, m, x), exports_of(m, x, r).
-res(k, q) :- sym_at(_, k), split_dot(k, k0, a), res(k0, c), c != k0, defined(_, q), split_dot(q, c, a).
+res(k, k) :- sym_at(_, _, k).
+res(k, r) :- sym_at(_, _, k), split_dot(k, m, x), exports_of(m, x, r).
+res(k, q) :- sym_at(_, _, k), split_dot(k, k0, a), res(k0, c), c != k0, defined(_, _, q), split_dot(q, c, a).
 // resolved_k(k, q): k, `m.x` as a file spells it through an import, is module m's export x, which denotes q
 // (python/names' export_at).
 .decl resolved_k(k: symbol, q: symbol) cross_file
-resolved_k(k, q) :- sym_at(_, k), split_dot(k, m, x), exports_of(m, x, q).
+resolved_k(k, q) :- sym_at(_, _, k), split_dot(k, m, x), exports_of(m, x, q).
 
 // handed_any(q): a symbol a fact of may be handed on: one a node denotes, or a file's own definition.
 .decl handed_any(q: symbol) cross_file staged
 handed_any(q) :- handed_sym(q).
-handed_any(q) :- own_def(_, q).
+handed_any(q) :- own_def(_, _, q).
 
 // ---- handed on: the asks and their answers ---------------------------------------------------------------------------
 // asks_at(p, k), handed on as asked_at: the file's asks that denote a symbol a fact is handed on of, or resolve
 // through an export.
 .decl asks_at(p: symbol, k: symbol) cross_file
-asks_at(p, k) :- sym_at(p, k), res(k, q), handed_sym(q).
-asks_at(p, k) :- sym_at(p, k), resolved_k(k, _).
+asks_at(p, k) :- sym_at(_, p, k), res(k, q), handed_sym(q).
+asks_at(p, k) :- sym_at(_, p, k), resolved_k(k, _).
 // denotes_k(k, q), handed on as denotes: an ask's symbols.
 .decl denotes_k(k: symbol, q: symbol) cross_file
 denotes_k(k, q) :- res(k, q), handed_sym(q).
 
 // ---- handed on: the facts, by symbol -------------------------------------------------------------------------------
 .decl h_class(q: symbol, m: symbol) cross_file
-h_class(q, m) :- handed_obj(q), class(m, q).
+h_class(q, m) :- handed_obj(q), class(_, m, q).
 .decl h_class_named(q: symbol, m: symbol) cross_file
-h_class_named(q, m) :- handed_sym(q), class(m, q).
+h_class_named(q, m) :- handed_sym(q), class(_, m, q).
 .decl h_defined(q: symbol, m: symbol) cross_file
-h_defined(q, m) :- handed_attr(q), defined(m, q).
+h_defined(q, m) :- handed_attr(q), defined(_, m, q).
 .decl h_ancestor(q: symbol, m: symbol, b: symbol) cross_file
 h_ancestor(q, m, b) :- handed_any(q), ancestor(m, q, b).
 .decl h_library_ancestor(q: symbol, m: symbol, b: symbol) cross_file

@@ -151,9 +151,24 @@ fn case(family: &'static str, head: &'static str, rule: String, must: bool) -> C
 type Rows = Vec<(String, String)>;
 
 /// The stratum run once: its rows (by name for a symbol column), its counts per step, and the device's report.
-/// (`step_ranged`), and which it walks inside an earlier atom's row program (`unwalked_steps`).
-/// (`step_ranged`).
-type Counts = (Vec<Vec<(i64, i64)>>, Vec<Vec<bool>>, Vec<Vec<bool>>);
+/// Per rule, its steps' (in, out) counts (`step_counts`), by step whether the CPU's probe read a range there
+/// (`step_ranged`), which it walks inside an earlier atom's row program (`unwalked_steps`), and the candidates its
+/// class passed over as repeats (`class_repeats`).
+type Counts = (Vec<Vec<(i64, i64)>>, Vec<Vec<bool>>, Vec<Vec<bool>>, Vec<u64>);
+
+/// The CPU's counts against the device's (`counts_agree`), of the rules whose CPU class passed over no repeats: one
+/// that passed some (`Ordered::repeat`, where its relation's form lists candidates) made fewer bindings past them
+/// than every candidate's, as the CPU's own check of a class against its walk leaves its counts uncompared
+/// (`class_site::Check::compare`). Its rows are compared whole.
+fn counts_agree(cpu: &Counts, dev: &Counts) -> Result<(), String> {
+    let keep = |r: usize| cpu.3.get(r).is_none_or(|&n| n == 0);
+    let kept = |v: &[Vec<(i64, i64)>]| -> Vec<Vec<(i64, i64)>> { v.iter().enumerate().filter(|&(r, _)| keep(r)).map(|(_, x)| x.clone()).collect() };
+    let flags = |v: &[Vec<bool>]| -> Vec<Vec<bool>> { (0..cpu.0.len()).filter(|&r| keep(r)).map(|r| v.get(r).cloned().unwrap_or_default()).collect() };
+    if cpu.0.len() != dev.0.len() {
+        return super::tests::counts_agree(&cpu.0, &dev.0, &cpu.1, &cpu.2);
+    }
+    super::tests::counts_agree(&kept(&cpu.0), &kept(&dev.0), &flags(&cpu.1), &flags(&cpu.2))
+}
 
 fn run(fx: &Fixture, c: &Case, id: usize, device: bool) -> Result<(Rows, Counts, Option<super::Report>), String> {
     let db = &fx.db;
@@ -175,7 +190,7 @@ fn run(fx: &Fixture, c: &Case, id: usize, device: bool) -> Result<(Rows, Counts,
     let counts = super::super::step_counts(db, &name)
         .map(|c| c.into_iter().zip(tails.iter().copied().chain(std::iter::repeat(usize::MAX))).map(|(mut c, t)| { c.truncate(t); c }).collect::<Vec<_>>())
         .unwrap_or_default();
-    let counts = (counts, super::super::step_ranged(db, &name).unwrap_or_default(), super::super::unwalked_steps(db, &name).unwrap_or_default());
+    let counts = (counts, super::super::step_ranged(db, &name).unwrap_or_default(), super::super::unwalked_steps(db, &name).unwrap_or_default(), super::super::class_repeats(db, &name).map(|r| r.to_vec()).unwrap_or_default());
     super::super::close(db, &name).map_err(|e| format!("close: {e}"))?;
     ran?;
     let col = |k: usize| if c.head.as_bytes()[k] == b's' { format!("sym_text(c{k})") } else { format!("CAST(c{k} AS TEXT)") };
@@ -267,7 +282,7 @@ fn check_on(fx: &Fixture, cases: &[Case], first: usize) -> (Vec<String>, BTreeMa
             let only_d: Vec<_> = drows.iter().filter(|r| !crows.contains(r)).take(3).collect();
             let only_c: Vec<_> = crows.iter().filter(|r| !drows.contains(r)).take(3).collect();
             failures.push(format!("{}: rows differ: device {} rows, CPU {}; device alone {only_d:?}, CPU alone {only_c:?}; report {report:?}", what(), drows.len(), crows.len()));
-        } else if let (Err(e), true) = (super::tests::counts_agree(&ccounts.0, &dcounts.0, &ccounts.1, &ccounts.2), c.joins.is_empty()) {
+        } else if let (Err(e), true) = (counts_agree(&ccounts, &dcounts), c.joins.is_empty()) {
             // A recursive stratum's counts are its strategy's (the CPU walks a closure without counting rounds): its
             // rows are compared alone.
             failures.push(format!("{}: counts per step differ: {e} (the CPU's against the device's); report {report:?}", what()));
@@ -871,9 +886,7 @@ fn parity_row_texts_past_the_arena() {
     assert!(report.arena_reruns == 0 && report.reruns == 0 && report.remaps >= 1, "the arena grown in place: {report:?}");
     assert!(crows.len() > 10_000, "{} rows", crows.len());
     assert_eq!(drows, crows, "the device's rows are the CPU's");
-    // Each counts by its own plan where it walks steps as one (`plan_unwalked`): compared as the parity cases are.
-    if let Err(e) = super::tests::counts_agree(&ccounts.0, &dcounts.0, &ccounts.1, &ccounts.2) {
-        panic!("{e}");
-    }
+    // Its counts per step, a run of steps the CPU walks as one (`unwalked_steps`) compared as one (`counts_agree`).
+    counts_agree(&ccounts, &dcounts).unwrap_or_else(|e| panic!("{e}"));
 }
 

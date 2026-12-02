@@ -26,8 +26,9 @@
 
 // ---- files: present, whole text, N's lines -------------------------------------------------------------------
 .decl text_contract_anchor(k: symbol)
-.decl text_contract_present(p: symbol)
-text_contract_present(p) :- doc(d, p, _), in_scope(d).
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_present(d: doc, p: symbol) cross_file staged
+text_contract_present(d, p) :- doc(d, p, _), in_scope(d).
 .decl text_contract_src(p: symbol, t: symbol)
 text_contract_src(p, t) :- doc(d, p, _), in_scope(d), document_source(d, sp), line_text(sp, t).
 .decl text_contract_span(p: symbol, l: number, sp: line)
@@ -89,8 +90,9 @@ text_contract_word_first(k, p, l) :- text_contract_word(k, p, _), l = min x : { 
 text_contract_hdr(p, c, l) :- text_contract_clsspec(p, c), text_contract_line(p, l, u), x = cat("class ", cat(c, "(?:\\[.*\\])?(?:\\(.*\\))?:.*")), match(x, u).
 .decl text_contract_cls(p: symbol, c: symbol, l: number)
 text_contract_cls(p, c, l) :- text_contract_hdr(p, c, _), l = min x : { text_contract_hdr(p, c, x) }.
-.decl text_contract_has_cls(p: symbol, c: symbol)
-text_contract_has_cls(p, c) :- text_contract_cls(p, c, _).
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_has_cls(d: doc, p: symbol, c: symbol) cross_file staged
+text_contract_has_cls(d, p, c) :- text_contract_cls(p, c, _), doc(d, p, _).
 // The header's own match (`\A(class C(?:\[[^\n]*\])?(?:\([^\n]*\))?:)`, greedy): the text after it on line h is the
 // group `rest` (a class name is a whole identifier: `class C` is followed by `[`, `(` or `:`).
 .decl text_contract_cquirk(p: symbol, c: symbol)
@@ -124,8 +126,9 @@ text_contract_deco(k, l) :- text_contract_decospec(k, dc), text_contract_cmspec(
 .decl text_contract_dchain(k: symbol, l: number)
 text_contract_dchain(k, j) :- text_contract_deco(k, l), text_contract_cmspec(k, p, c, _), text_contract_next(p, l, j), text_contract_cin(p, c, j, _).
 text_contract_dchain(k, j) :- text_contract_dchain(k, l), text_contract_cmspec(k, p, c, _), text_contract_cin(p, c, l, u), match("    @.+", u), text_contract_next(p, l, j), text_contract_cin(p, c, j, _).
-.decl text_contract_dok(k: symbol)
-text_contract_dok(k) :- text_contract_dchain(k, l), text_contract_cdef(k, l).
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_dok(d: doc, k: symbol) cross_file staged
+text_contract_dok(d, k) :- text_contract_dchain(k, l), text_contract_cdef(k, l), text_contract_cmspec(k, p, _, _), doc(d, p, _).
 
 // ---- fields in a class block: '(?m)^    FIELD\s*:\s*([^\n=]+)(?:\s*=\s*([^\n]+))?' -------------------------------
 .decl text_contract_fspec(k: symbol, p: symbol, c: symbol, f: symbol)
@@ -175,8 +178,9 @@ text_contract_mcross(k, a, j) :- text_contract_mspec(k, p, nm), text_contract_li
 .decl text_contract_mhdr(k: symbol, a: number)
 text_contract_mhdr(k, a) :- text_contract_mspec(k, p, nm), text_contract_line(p, a, u), x = cat("    (?:async )?def ", cat(nm, "(?:\\[.*\\])?[\\s\\x1c-\\x1f]*\\(.*")), match(x, u).
 text_contract_mhdr(k, a) :- text_contract_mcross(k, a, _).
-.decl text_contract_has_m(k: symbol)
-text_contract_has_m(k) :- text_contract_mhdr(k, _).
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_has_m(d: doc, k: symbol) cross_file staged
+text_contract_has_m(d, k) :- text_contract_mhdr(k, _), text_contract_mspec(k, p, _), doc(d, p, _).
 .decl text_contract_m0(k: symbol, a: number)
 text_contract_m0(k, a) :- text_contract_mhdr(k, _), a = min x : { text_contract_mhdr(k, x) }.
 // The block is the header alone when the text after its `(` starts `    @`, `    def ` or `    async def `.
@@ -198,10 +202,12 @@ text_contract_min(k, l, u) :- text_contract_m0(k, l0), !text_contract_mquirk(k),
 .decl text_contract_mhead(k: symbol, s: symbol)
 text_contract_mhead(k, u) :- text_contract_mquirk(k), text_contract_m0(k, a), text_contract_mcross(k, a, _), text_contract_mspec(k, p, _), text_contract_line(p, a, u).
 text_contract_mhead(k, h) :- text_contract_mquirk(k), text_contract_m0(k, a), !text_contract_mcross(k, a, _), text_contract_mspec(k, p, _), text_contract_span(p, a, sp), place_regex_group("\\A(?P<head>    (?:async )?def (?P<n>[A-Za-z0-9_]+)(?:\\[[^\\n]*\\])?[\\s\\x1c-\\x1f]*\\()(?P<rest>.*)\\z", sp, m, "head", gh), match_text(gh, h).
-.decl text_contract_mok(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_mok(d: doc, k: symbol) cross_file staged
 
 // ---- all-present: every regex matches the whole text ------------------------------------------------------------
-.decl text_contract_all(k: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl text_contract_all(d: doc, k: symbol) cross_file staged
 
 // ---- facts -------------------------------------------------------------------------------------------------------
 text_contract_anchor("text-contract-0").
@@ -303,7 +309,7 @@ text_contract_clsspec("impl/common/l9700_sql_graph_query/steps/graph_traverse.py
 // ---- the clauses -------------------------------------------------------------------------------------------
 
 // text-contract-0 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-0", "BCGP001", "l7200_versioned_transactions/versioned_lazy_mixin.py", 1) :- text_contract_anchor("text-contract-0"), !text_contract_present("l7200_versioned_transactions/versioned_lazy_mixin.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-0", "BCGP001", "l7200_versioned_transactions/versioned_lazy_mixin.py", 1) :- text_contract_anchor("text-contract-0"), !text_contract_present(_, "l7200_versioned_transactions/versioned_lazy_mixin.py").
 
 // text-contract-1 (BCGP002): permissionless or redundant transaction endpoint graph_query_builder() must remain deleted
 violation("data-layer-bounded-composed-graph-paths", "text-contract-1", "BCGP002", "l7200_versioned_transactions/versioned_lazy_mixin.py", l) :- text_contract_def_first("text-contract-1", "l7200_versioned_transactions/versioned_lazy_mixin.py", l).
@@ -324,7 +330,7 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-5", "BCGP002
 violation("data-layer-bounded-composed-graph-paths", "text-contract-6", "BCGP002", "l7200_versioned_transactions/versioned_lazy_mixin.py", l) :- text_contract_def_first("text-contract-6", "l7200_versioned_transactions/versioned_lazy_mixin.py", l).
 
 // text-contract-7 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-7", "BCGP001", "l7200_versioned_transactions/versioned_transactions.py", 1) :- text_contract_anchor("text-contract-7"), !text_contract_present("l7200_versioned_transactions/versioned_transactions.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-7", "BCGP001", "l7200_versioned_transactions/versioned_transactions.py", 1) :- text_contract_anchor("text-contract-7"), !text_contract_present(_, "l7200_versioned_transactions/versioned_transactions.py").
 
 // text-contract-8 (BCGP002): permissionless or redundant transaction endpoint graph_query_builder() must remain deleted
 violation("data-layer-bounded-composed-graph-paths", "text-contract-8", "BCGP002", "l7200_versioned_transactions/versioned_transactions.py", l) :- text_contract_def_first("text-contract-8", "l7200_versioned_transactions/versioned_transactions.py", l).
@@ -345,22 +351,22 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-12", "BCGP00
 violation("data-layer-bounded-composed-graph-paths", "text-contract-13", "BCGP002", "l7200_versioned_transactions/versioned_transactions.py", l) :- text_contract_def_first("text-contract-13", "l7200_versioned_transactions/versioned_transactions.py", l).
 
 // text-contract-14 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-14", "BCGP001", "l7200_versioned_transactions/versioned_lazy_mixin.py", 1) :- text_contract_anchor("text-contract-14"), !text_contract_present("l7200_versioned_transactions/versioned_lazy_mixin.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-14", "BCGP001", "l7200_versioned_transactions/versioned_lazy_mixin.py", 1) :- text_contract_anchor("text-contract-14"), !text_contract_present(_, "l7200_versioned_transactions/versioned_lazy_mixin.py").
 
 // text-contract-15 (BCGP003): graph_lazy() must be the @pure_lazy graph entrypoint
-violation("data-layer-bounded-composed-graph-paths", "text-contract-15", "BCGP003", "l7200_versioned_transactions/versioned_lazy_mixin.py", 1) :- text_contract_anchor("text-contract-15"), !text_contract_dok("text-contract-15").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-15", "BCGP003", "l7200_versioned_transactions/versioned_lazy_mixin.py", 1) :- text_contract_anchor("text-contract-15"), !text_contract_dok(_, "text-contract-15").
 
 // text-contract-16 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-16", "BCGP001", "l7200_versioned_transactions/versioned_transactions.py", 1) :- text_contract_anchor("text-contract-16"), !text_contract_present("l7200_versioned_transactions/versioned_transactions.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-16", "BCGP001", "l7200_versioned_transactions/versioned_transactions.py", 1) :- text_contract_anchor("text-contract-16"), !text_contract_present(_, "l7200_versioned_transactions/versioned_transactions.py").
 
 // text-contract-17 (BCGP003): graph() must delegate through @legacy_sync
-violation("data-layer-bounded-composed-graph-paths", "text-contract-17", "BCGP003", "l7200_versioned_transactions/versioned_transactions.py", 1) :- text_contract_anchor("text-contract-17"), !text_contract_dok("text-contract-17").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-17", "BCGP003", "l7200_versioned_transactions/versioned_transactions.py", 1) :- text_contract_anchor("text-contract-17"), !text_contract_dok(_, "text-contract-17").
 
 // text-contract-18 (BCGP003): graph_async() must delegate through @legacy_async
-violation("data-layer-bounded-composed-graph-paths", "text-contract-18", "BCGP003", "l7200_versioned_transactions/versioned_transactions.py", 1) :- text_contract_anchor("text-contract-18"), !text_contract_dok("text-contract-18").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-18", "BCGP003", "l7200_versioned_transactions/versioned_transactions.py", 1) :- text_contract_anchor("text-contract-18"), !text_contract_dok(_, "text-contract-18").
 
 // text-contract-19 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-19", "BCGP001", "l9700_graph_query/graph_pattern.py", 1) :- text_contract_anchor("text-contract-19"), !text_contract_present("l9700_graph_query/graph_pattern.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-19", "BCGP001", "l9700_graph_query/graph_pattern.py", 1) :- text_contract_anchor("text-contract-19"), !text_contract_present(_, "l9700_graph_query/graph_pattern.py").
 
 // text-contract-20 (BCGP004): required path semantic type GraphPathEvidenceRow is missing
 violation("data-layer-bounded-composed-graph-paths", "text-contract-20", "BCGP004", "l9700_graph_query/graph_pattern.py", 1) :- text_contract_src("l9700_graph_query/graph_pattern.py", t), !match("(?s:.*)(?:(?:\\A|[\\r\\n])(?:class|def|async def)[\\s\\x1c-\\x1f]+GraphPathEvidenceRow(?:[^A-Za-z0-9_]|\\z))(?s:.*)", t).
@@ -396,31 +402,31 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-29", "BCGP00
 violation("data-layer-bounded-composed-graph-paths", "text-contract-30", "BCGP005", "l9700_graph_query/graph_pattern.py", l) :- text_contract_cls("l9700_graph_query/graph_pattern.py", "PathPattern", l), text_contract_fld("text-contract-30").
 
 // text-contract-31 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-31", "BCGP001", "l9700_graph_query/query_builder.py", 1) :- text_contract_anchor("text-contract-31"), !text_contract_present("l9700_graph_query/query_builder.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-31", "BCGP001", "l9700_graph_query/query_builder.py", 1) :- text_contract_anchor("text-contract-31"), !text_contract_present(_, "l9700_graph_query/query_builder.py").
 
 // text-contract-32 (BCGP006): execute_paths_lazy() must exist with @pure_lazy
-violation("data-layer-bounded-composed-graph-paths", "text-contract-32", "BCGP006", "l9700_graph_query/query_builder.py", 1) :- text_contract_anchor("text-contract-32"), !text_contract_dok("text-contract-32").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-32", "BCGP006", "l9700_graph_query/query_builder.py", 1) :- text_contract_anchor("text-contract-32"), !text_contract_dok(_, "text-contract-32").
 
 // text-contract-33 (BCGP006): execute_paths() must exist with @legacy_sync
-violation("data-layer-bounded-composed-graph-paths", "text-contract-33", "BCGP006", "l9700_graph_query/query_builder.py", 1) :- text_contract_anchor("text-contract-33"), !text_contract_dok("text-contract-33").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-33", "BCGP006", "l9700_graph_query/query_builder.py", 1) :- text_contract_anchor("text-contract-33"), !text_contract_dok(_, "text-contract-33").
 
 // text-contract-34 (BCGP006): execute_paths_async() must exist with @legacy_async
-violation("data-layer-bounded-composed-graph-paths", "text-contract-34", "BCGP006", "l9700_graph_query/query_builder.py", 1) :- text_contract_anchor("text-contract-34"), !text_contract_dok("text-contract-34").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-34", "BCGP006", "l9700_graph_query/query_builder.py", 1) :- text_contract_anchor("text-contract-34"), !text_contract_dok(_, "text-contract-34").
 
 // text-contract-35 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-35", "BCGP001", "l7200_versioned_transactions/graph_lazy_sql.py", 1) :- text_contract_anchor("text-contract-35"), !text_contract_present("l7200_versioned_transactions/graph_lazy_sql.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-35", "BCGP001", "l7200_versioned_transactions/graph_lazy_sql.py", 1) :- text_contract_anchor("text-contract-35"), !text_contract_present(_, "l7200_versioned_transactions/graph_lazy_sql.py").
 
 // text-contract-36 (BCGP007): SQL plan builder must implement @pure_lazy execute_paths_lazy()
-violation("data-layer-bounded-composed-graph-paths", "text-contract-36", "BCGP007", "l7200_versioned_transactions/graph_lazy_sql.py", 1) :- text_contract_anchor("text-contract-36"), !text_contract_dok("text-contract-36").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-36", "BCGP007", "l7200_versioned_transactions/graph_lazy_sql.py", 1) :- text_contract_anchor("text-contract-36"), !text_contract_dok(_, "text-contract-36").
 
 // text-contract-37 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-37", "BCGP001", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_anchor("text-contract-37"), !text_contract_present("impl/common/l2070_server_plan/steps/intent_graph.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-37", "BCGP001", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_anchor("text-contract-37"), !text_contract_present(_, "impl/common/l2070_server_plan/steps/intent_graph.py").
 
 // text-contract-38 (BCGP008): required ServerPlan path contract ExecuteGraphPathsStep is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-38", "BCGP008", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_present("impl/common/l2070_server_plan/steps/intent_graph.py"), !text_contract_has_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "ExecuteGraphPathsStep").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-38", "BCGP008", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_present(_, "impl/common/l2070_server_plan/steps/intent_graph.py"), !text_contract_has_cls(_, "impl/common/l2070_server_plan/steps/intent_graph.py", "ExecuteGraphPathsStep").
 
 // text-contract-39 (BCGP008): required ServerPlan path contract GraphPathEvidenceRelationRow is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-39", "BCGP008", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_present("impl/common/l2070_server_plan/steps/intent_graph.py"), !text_contract_has_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "GraphPathEvidenceRelationRow").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-39", "BCGP008", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_present(_, "impl/common/l2070_server_plan/steps/intent_graph.py"), !text_contract_has_cls(_, "impl/common/l2070_server_plan/steps/intent_graph.py", "GraphPathEvidenceRelationRow").
 
 // text-contract-40 (BCGP008): path step must publish an exact CTE relation contract
 violation("data-layer-bounded-composed-graph-paths", "text-contract-40", "BCGP008", "impl/common/l2070_server_plan/steps/intent_graph.py", l) :- text_contract_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "ExecuteGraphPathsStep", l), !text_contract_cmok("text-contract-40").
@@ -429,30 +435,30 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-40", "BCGP00
 violation("data-layer-bounded-composed-graph-paths", "text-contract-41", "BCGP008", "impl/common/l2070_server_plan/steps/intent_graph.py", l) :- text_contract_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "ExecuteGraphPathsStep", l), !text_contract_cmok("text-contract-41").
 
 // text-contract-42 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-42", "BCGP001", "impl/common/l2070_server_plan/graph_path_relation_plan.py", 1) :- text_contract_anchor("text-contract-42"), !text_contract_present("impl/common/l2070_server_plan/graph_path_relation_plan.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-42", "BCGP001", "impl/common/l2070_server_plan/graph_path_relation_plan.py", 1) :- text_contract_anchor("text-contract-42"), !text_contract_present(_, "impl/common/l2070_server_plan/graph_path_relation_plan.py").
 
 // text-contract-43 (BCGP008): required semantic relation contract BoundedComposedPathRelationPlan is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-43", "BCGP008", "impl/common/l2070_server_plan/graph_path_relation_plan.py", 1) :- text_contract_present("impl/common/l2070_server_plan/graph_path_relation_plan.py"), !text_contract_has_cls("impl/common/l2070_server_plan/graph_path_relation_plan.py", "BoundedComposedPathRelationPlan").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-43", "BCGP008", "impl/common/l2070_server_plan/graph_path_relation_plan.py", 1) :- text_contract_present(_, "impl/common/l2070_server_plan/graph_path_relation_plan.py"), !text_contract_has_cls(_, "impl/common/l2070_server_plan/graph_path_relation_plan.py", "BoundedComposedPathRelationPlan").
 
 // text-contract-44 (BCGP008): required semantic relation contract GraphPathRelationSchemas is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-44", "BCGP008", "impl/common/l2070_server_plan/graph_path_relation_plan.py", 1) :- text_contract_present("impl/common/l2070_server_plan/graph_path_relation_plan.py"), !text_contract_has_cls("impl/common/l2070_server_plan/graph_path_relation_plan.py", "GraphPathRelationSchemas").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-44", "BCGP008", "impl/common/l2070_server_plan/graph_path_relation_plan.py", 1) :- text_contract_present(_, "impl/common/l2070_server_plan/graph_path_relation_plan.py"), !text_contract_has_cls(_, "impl/common/l2070_server_plan/graph_path_relation_plan.py", "GraphPathRelationSchemas").
 
 // text-contract-45 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-45", "BCGP001", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", 1) :- text_contract_anchor("text-contract-45"), !text_contract_present("impl/common/l9700_sql_graph_query/sql_graph_query_builder.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-45", "BCGP001", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", 1) :- text_contract_anchor("text-contract-45"), !text_contract_present(_, "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py").
 
 // text-contract-46 (BCGP008): bounded paths must build a semantic relation plan before SQL lowering
-violation("data-layer-bounded-composed-graph-paths", "text-contract-46", "BCGP008", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", 1) :- text_contract_anchor("text-contract-46"), !text_contract_has_m("text-contract-46").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-46", "BCGP008", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", 1) :- text_contract_anchor("text-contract-46"), !text_contract_has_m(_, "text-contract-46").
 
 // text-contract-47 (BCGP008): bounded path SQL lowering must consume the semantic relation plan
-text_contract_mok("text-contract-47") :- text_contract_min("text-contract-47", _, u), contains("_build_execute_paths_relation_plan()", u).
-text_contract_mok("text-contract-47") :- text_contract_mhead("text-contract-47", u), contains("_build_execute_paths_relation_plan()", u).
-violation("data-layer-bounded-composed-graph-paths", "text-contract-47", "BCGP008", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", 1) :- text_contract_anchor("text-contract-47"), !text_contract_mok("text-contract-47").
+text_contract_mok(d, "text-contract-47") :- text_contract_min("text-contract-47", _, u), contains("_build_execute_paths_relation_plan()", u), text_contract_mspec("text-contract-47", p, _), doc(d, p, _).
+text_contract_mok(d, "text-contract-47") :- text_contract_mhead("text-contract-47", u), contains("_build_execute_paths_relation_plan()", u), text_contract_mspec("text-contract-47", p, _), doc(d, p, _).
+violation("data-layer-bounded-composed-graph-paths", "text-contract-47", "BCGP008", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", 1) :- text_contract_anchor("text-contract-47"), !text_contract_mok(_, "text-contract-47").
 
 // text-contract-48 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-48", "BCGP001", "l7200_versioned_transactions/graph_lazy_sql.py", 1) :- text_contract_anchor("text-contract-48"), !text_contract_present("l7200_versioned_transactions/graph_lazy_sql.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-48", "BCGP001", "l7200_versioned_transactions/graph_lazy_sql.py", 1) :- text_contract_anchor("text-contract-48"), !text_contract_present(_, "l7200_versioned_transactions/graph_lazy_sql.py").
 
 // text-contract-49 (BCGP009): required graph contract SqlGraphExecutionCtx is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-49", "BCGP009", "l7200_versioned_transactions/graph_lazy_sql.py", 1) :- text_contract_present("l7200_versioned_transactions/graph_lazy_sql.py"), !text_contract_has_cls("l7200_versioned_transactions/graph_lazy_sql.py", "SqlGraphExecutionCtx").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-49", "BCGP009", "l7200_versioned_transactions/graph_lazy_sql.py", 1) :- text_contract_present(_, "l7200_versioned_transactions/graph_lazy_sql.py"), !text_contract_has_cls(_, "l7200_versioned_transactions/graph_lazy_sql.py", "SqlGraphExecutionCtx").
 
 // text-contract-50 (BCGP009): SqlGraphExecutionCtx must carry graph_type
 violation("data-layer-bounded-composed-graph-paths", "text-contract-50", "BCGP009", "l7200_versioned_transactions/graph_lazy_sql.py", l) :- text_contract_cls("l7200_versioned_transactions/graph_lazy_sql.py", "SqlGraphExecutionCtx", l), !text_contract_fld("text-contract-50").
@@ -462,10 +468,10 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-51", "BCGP00
 violation("data-layer-bounded-composed-graph-paths", "text-contract-51", "BCGP009", "l7200_versioned_transactions/graph_lazy_sql.py", l) :- text_contract_cls("l7200_versioned_transactions/graph_lazy_sql.py", "SqlGraphExecutionCtx", l), text_contract_g2none("text-contract-51").
 
 // text-contract-52 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-52", "BCGP001", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_anchor("text-contract-52"), !text_contract_present("impl/common/l2070_server_plan/steps/intent_graph.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-52", "BCGP001", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_anchor("text-contract-52"), !text_contract_present(_, "impl/common/l2070_server_plan/steps/intent_graph.py").
 
 // text-contract-53 (BCGP009): required graph contract _ResolveGraphExecutionCtxConfig is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-53", "BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_present("impl/common/l2070_server_plan/steps/intent_graph.py"), !text_contract_has_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "_ResolveGraphExecutionCtxConfig").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-53", "BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_present(_, "impl/common/l2070_server_plan/steps/intent_graph.py"), !text_contract_has_cls(_, "impl/common/l2070_server_plan/steps/intent_graph.py", "_ResolveGraphExecutionCtxConfig").
 
 // text-contract-54 (BCGP009): _ResolveGraphExecutionCtxConfig must carry graph_type
 violation("data-layer-bounded-composed-graph-paths", "text-contract-54", "BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py", l) :- text_contract_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "_ResolveGraphExecutionCtxConfig", l), !text_contract_fld("text-contract-54").
@@ -475,7 +481,7 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-55", "BCGP00
 violation("data-layer-bounded-composed-graph-paths", "text-contract-55", "BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py", l) :- text_contract_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "_ResolveGraphExecutionCtxConfig", l), text_contract_g2none("text-contract-55").
 
 // text-contract-56 (BCGP009): required graph contract _GraphExecuteConfig is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-56", "BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_present("impl/common/l2070_server_plan/steps/intent_graph.py"), !text_contract_has_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "_GraphExecuteConfig").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-56", "BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py", 1) :- text_contract_present(_, "impl/common/l2070_server_plan/steps/intent_graph.py"), !text_contract_has_cls(_, "impl/common/l2070_server_plan/steps/intent_graph.py", "_GraphExecuteConfig").
 
 // text-contract-57 (BCGP009): _GraphExecuteConfig must carry graph_type
 violation("data-layer-bounded-composed-graph-paths", "text-contract-57", "BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py", l) :- text_contract_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "_GraphExecuteConfig", l), !text_contract_fld("text-contract-57").
@@ -485,10 +491,10 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-58", "BCGP00
 violation("data-layer-bounded-composed-graph-paths", "text-contract-58", "BCGP009", "impl/common/l2070_server_plan/steps/intent_graph.py", l) :- text_contract_cls("impl/common/l2070_server_plan/steps/intent_graph.py", "_GraphExecuteConfig", l), text_contract_g2none("text-contract-58").
 
 // text-contract-59 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-59", "BCGP001", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", 1) :- text_contract_anchor("text-contract-59"), !text_contract_present("impl/common/l9700_sql_graph_query/steps/graph_traverse.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-59", "BCGP001", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", 1) :- text_contract_anchor("text-contract-59"), !text_contract_present(_, "impl/common/l9700_sql_graph_query/steps/graph_traverse.py").
 
 // text-contract-60 (BCGP009): required graph contract _GraphTraversalApiConfig is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-60", "BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", 1) :- text_contract_present("impl/common/l9700_sql_graph_query/steps/graph_traverse.py"), !text_contract_has_cls("impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalApiConfig").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-60", "BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", 1) :- text_contract_present(_, "impl/common/l9700_sql_graph_query/steps/graph_traverse.py"), !text_contract_has_cls(_, "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalApiConfig").
 
 // text-contract-61 (BCGP009): _GraphTraversalApiConfig must carry graph_type
 violation("data-layer-bounded-composed-graph-paths", "text-contract-61", "BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", l) :- text_contract_cls("impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalApiConfig", l), !text_contract_fld("text-contract-61").
@@ -498,7 +504,7 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-62", "BCGP00
 violation("data-layer-bounded-composed-graph-paths", "text-contract-62", "BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", l) :- text_contract_cls("impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalApiConfig", l), text_contract_g2none("text-contract-62").
 
 // text-contract-63 (BCGP009): required graph contract _GraphTraversalTerminalConfig is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-63", "BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", 1) :- text_contract_present("impl/common/l9700_sql_graph_query/steps/graph_traverse.py"), !text_contract_has_cls("impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalTerminalConfig").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-63", "BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", 1) :- text_contract_present(_, "impl/common/l9700_sql_graph_query/steps/graph_traverse.py"), !text_contract_has_cls(_, "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalTerminalConfig").
 
 // text-contract-64 (BCGP009): _GraphTraversalTerminalConfig must carry graph_type
 violation("data-layer-bounded-composed-graph-paths", "text-contract-64", "BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", l) :- text_contract_cls("impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalTerminalConfig", l), !text_contract_fld("text-contract-64").
@@ -508,7 +514,7 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-65", "BCGP00
 violation("data-layer-bounded-composed-graph-paths", "text-contract-65", "BCGP009", "impl/common/l9700_sql_graph_query/steps/graph_traverse.py", l) :- text_contract_cls("impl/common/l9700_sql_graph_query/steps/graph_traverse.py", "_GraphTraversalTerminalConfig", l), text_contract_g2none("text-contract-65").
 
 // text-contract-66 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-66", "BCGP001", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", 1) :- text_contract_anchor("text-contract-66"), !text_contract_present("impl/common/l9700_sql_graph_query/sql_graph_query_builder.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-66", "BCGP001", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", 1) :- text_contract_anchor("text-contract-66"), !text_contract_present(_, "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py").
 
 // text-contract-67 (BCGP014): legacy sparse-union recursion must not bypass the relation-algebra path
 violation("data-layer-bounded-composed-graph-paths", "text-contract-67", "BCGP014", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", l) :- text_contract_word_first("text-contract-67", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", l).
@@ -523,13 +529,13 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-69", "BCGP01
 violation("data-layer-bounded-composed-graph-paths", "text-contract-70", "BCGP014", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", l) :- text_contract_word_first("text-contract-70", "impl/common/l9700_sql_graph_query/sql_graph_query_builder.py", l).
 
 // text-contract-71 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-71", "BCGP001", "l9720_sparql/executor.py", 1) :- text_contract_anchor("text-contract-71"), !text_contract_present("l9720_sparql/executor.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-71", "BCGP001", "l9720_sparql/executor.py", 1) :- text_contract_anchor("text-contract-71"), !text_contract_present(_, "l9720_sparql/executor.py").
 
 // text-contract-72 (BCGP010): SPARQL must acquire builders through graph_lazy(...).query_builder(...)
 violation("data-layer-bounded-composed-graph-paths", "text-contract-72", "BCGP010", "l9720_sparql/executor.py", 1) :- text_contract_src("l9720_sparql/executor.py", t), contains("graph_query_builder", t).
 
 // text-contract-73 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-73", "BCGP001", "l9720_sparql/ast.py", 1) :- text_contract_anchor("text-contract-73"), !text_contract_present("l9720_sparql/ast.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-73", "BCGP001", "l9720_sparql/ast.py", 1) :- text_contract_anchor("text-contract-73"), !text_contract_present(_, "l9720_sparql/ast.py").
 
 // text-contract-74 (BCGP010): required SPARQL path type SparqlPathAlternative is missing
 violation("data-layer-bounded-composed-graph-paths", "text-contract-74", "BCGP010", "l9720_sparql/ast.py", 1) :- text_contract_src("l9720_sparql/ast.py", t), !match("(?s:.*)(?:(?:\\A|[\\r\\n])(?:class|def|async def)[\\s\\x1c-\\x1f]+SparqlPathAlternative(?:[^A-Za-z0-9_]|\\z))(?s:.*)", t).
@@ -547,44 +553,44 @@ violation("data-layer-bounded-composed-graph-paths", "text-contract-77", "BCGP01
 violation("data-layer-bounded-composed-graph-paths", "text-contract-78", "BCGP010", "l9720_sparql/ast.py", 1) :- text_contract_src("l9720_sparql/ast.py", t), !match("(?s:.*)(?:(?:\\A|[\\r\\n])(?:class|def|async def)[\\s\\x1c-\\x1f]+SparqlPathSequence(?:[^A-Za-z0-9_]|\\z))(?s:.*)", t).
 
 // text-contract-79 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-79", "BCGP001", "l9720_sparql/compiler.py", 1) :- text_contract_anchor("text-contract-79"), !text_contract_present("l9720_sparql/compiler.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-79", "BCGP001", "l9720_sparql/compiler.py", 1) :- text_contract_anchor("text-contract-79"), !text_contract_present(_, "l9720_sparql/compiler.py").
 
 // text-contract-80 (BCGP010): SPARQL compiler must target the shared path expression contract
 violation("data-layer-bounded-composed-graph-paths", "text-contract-80", "BCGP010", "l9720_sparql/compiler.py", 1) :- text_contract_src("l9720_sparql/compiler.py", t), !contains("PathExpression", t).
 
 // text-contract-81 (BCGP011): required architecture document is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-81", "BCGP011", "docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_DESIGN.rst", 1) :- text_contract_anchor("text-contract-81"), !text_contract_present("docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_DESIGN.rst").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-81", "BCGP011", "docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_DESIGN.rst", 1) :- text_contract_anchor("text-contract-81"), !text_contract_present(_, "docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_DESIGN.rst").
 
 // text-contract-82 (BCGP011): required architecture document is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-82", "BCGP011", "docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_IMPLEMENTATION_PLAN.rst", 1) :- text_contract_anchor("text-contract-82"), !text_contract_present("docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_IMPLEMENTATION_PLAN.rst").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-82", "BCGP011", "docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_IMPLEMENTATION_PLAN.rst", 1) :- text_contract_anchor("text-contract-82"), !text_contract_present(_, "docs/design/BOUNDED_COMPOSED_GRAPH_PATHS_IMPLEMENTATION_PLAN.rst").
 
 // text-contract-83 (BCGP011): required architecture document is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-83", "BCGP011", "docs/design/architecture_linter_rules/serverplan/bounded_composed_graph_paths.md", 1) :- text_contract_anchor("text-contract-83"), !text_contract_present("docs/design/architecture_linter_rules/serverplan/bounded_composed_graph_paths.md").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-83", "BCGP011", "docs/design/architecture_linter_rules/serverplan/bounded_composed_graph_paths.md", 1) :- text_contract_anchor("text-contract-83"), !text_contract_present(_, "docs/design/architecture_linter_rules/serverplan/bounded_composed_graph_paths.md").
 
 // text-contract-84 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-84", "BCGP001", "docs/l9700_graph_query.rst", 1) :- text_contract_anchor("text-contract-84"), !text_contract_present("docs/l9700_graph_query.rst").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-84", "BCGP001", "docs/l9700_graph_query.rst", 1) :- text_contract_anchor("text-contract-84"), !text_contract_present(_, "docs/l9700_graph_query.rst").
 
 // text-contract-85 (BCGP011): canonical documentation still advertises the removed direct builder endpoint
 violation("data-layer-bounded-composed-graph-paths", "text-contract-85", "BCGP011", "docs/l9700_graph_query.rst", 1) :- text_contract_src("docs/l9700_graph_query.rst", t), contains("graph_query_builder(", t).
 
 // text-contract-86 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-86", "BCGP001", "docs/l7200_versioned_transactions.rst", 1) :- text_contract_anchor("text-contract-86"), !text_contract_present("docs/l7200_versioned_transactions.rst").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-86", "BCGP001", "docs/l7200_versioned_transactions.rst", 1) :- text_contract_anchor("text-contract-86"), !text_contract_present(_, "docs/l7200_versioned_transactions.rst").
 
 // text-contract-87 (BCGP011): canonical documentation still advertises the removed direct builder endpoint
 violation("data-layer-bounded-composed-graph-paths", "text-contract-87", "BCGP011", "docs/l7200_versioned_transactions.rst", 1) :- text_contract_src("docs/l7200_versioned_transactions.rst", t), contains("graph_query_builder(", t).
 
 // text-contract-88 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-88", "BCGP001", "docs/l9720_sparql.rst", 1) :- text_contract_anchor("text-contract-88"), !text_contract_present("docs/l9720_sparql.rst").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-88", "BCGP001", "docs/l9720_sparql.rst", 1) :- text_contract_anchor("text-contract-88"), !text_contract_present(_, "docs/l9720_sparql.rst").
 
 // text-contract-89 (BCGP011): canonical documentation still advertises the removed direct builder endpoint
 violation("data-layer-bounded-composed-graph-paths", "text-contract-89", "BCGP011", "docs/l9720_sparql.rst", 1) :- text_contract_src("docs/l9720_sparql.rst", t), contains("graph_query_builder(", t).
 
 // text-contract-90 (BCGP001): required architecture file is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-90", "BCGP001", "scripts/lint_all.py", 1) :- text_contract_anchor("text-contract-90"), !text_contract_present("scripts/lint_all.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-90", "BCGP001", "scripts/lint_all.py", 1) :- text_contract_anchor("text-contract-90"), !text_contract_present(_, "scripts/lint_all.py").
 
 // text-contract-91 (BCGP012): completion linter is not a hard-fail CI member of lint_all
-text_contract_all("text-contract-91") :- text_contract_src("scripts/lint_all.py", t), match("(?s:.*)(?:name[\\s\\x1c-\\x1f]*=[\\s\\x1c-\\x1f]*['\"]bounded_composed_graph_paths['\"])(?s:.*)", t), match("(?s:.*)(?:script[\\s\\x1c-\\x1f]*=[\\s\\x1c-\\x1f]*['\"]lint_bounded_composed_graph_paths\\.py['\"])(?s:.*)", t), match("(?s:.*)(?:enforcement[\\s\\x1c-\\x1f]*=[\\s\\x1c-\\x1f]*['\"]hard-fail['\"])(?s:.*)", t), match("(?s:.*)(?:in_ci[\\s\\x1c-\\x1f]*=[\\s\\x1c-\\x1f]*True)(?s:.*)", t).
-violation("data-layer-bounded-composed-graph-paths", "text-contract-91", "BCGP012", "scripts/lint_all.py", 1) :- text_contract_anchor("text-contract-91"), !text_contract_all("text-contract-91").
+text_contract_all(d, "text-contract-91") :- text_contract_src("scripts/lint_all.py", t), match("(?s:.*)(?:name[\\s\\x1c-\\x1f]*=[\\s\\x1c-\\x1f]*['\"]bounded_composed_graph_paths['\"])(?s:.*)", t), match("(?s:.*)(?:script[\\s\\x1c-\\x1f]*=[\\s\\x1c-\\x1f]*['\"]lint_bounded_composed_graph_paths\\.py['\"])(?s:.*)", t), match("(?s:.*)(?:enforcement[\\s\\x1c-\\x1f]*=[\\s\\x1c-\\x1f]*['\"]hard-fail['\"])(?s:.*)", t), match("(?s:.*)(?:in_ci[\\s\\x1c-\\x1f]*=[\\s\\x1c-\\x1f]*True)(?s:.*)", t), doc(d, "scripts/lint_all.py", _).
+violation("data-layer-bounded-composed-graph-paths", "text-contract-91", "BCGP012", "scripts/lint_all.py", 1) :- text_contract_anchor("text-contract-91"), !text_contract_all(_, "text-contract-91").
 
 // text-contract-92 (BCGP013): maintained-backend composed recursion contract is missing
-violation("data-layer-bounded-composed-graph-paths", "text-contract-92", "BCGP013", "conform/l9700_graph_query/test_bounded_composed_paths.py", 1) :- text_contract_anchor("text-contract-92"), !text_contract_present("conform/l9700_graph_query/test_bounded_composed_paths.py").
+violation("data-layer-bounded-composed-graph-paths", "text-contract-92", "BCGP013", "conform/l9700_graph_query/test_bounded_composed_paths.py", 1) :- text_contract_anchor("text-contract-92"), !text_contract_present(_, "conform/l9700_graph_query/test_bounded_composed_paths.py").

@@ -2,6 +2,8 @@
 // element's item. The scans, segmented scans and sorts are the program's stages (`ukl/stages.h`,
 // decision 0653).
 
+#include <ukl/pp.h>
+
 // --- Search and expand -------------------------------------------------------------------------------
 
 // The first place in `sorted[lo..hi)` whose key is at least `q` (`hi` where none is).

@@ -415,6 +415,16 @@ impl CompAt {
     pub fn of(comps: &std::sync::Arc<Components>, at: usize) -> CompAt {
         CompAt(std::sync::Arc::clone(comps), at)
     }
+
+    /// Its place among its components.
+    pub fn at(&self) -> usize {
+        self.1
+    }
+
+    /// The components it is one of.
+    pub fn comps(&self) -> &std::sync::Arc<Components> {
+        &self.0
+    }
 }
 
 impl std::ops::Deref for CompAt {
@@ -683,9 +693,12 @@ pub fn document_column(relation: &str) -> Option<usize> {
         "docof" => Some(1),
         // `parsed`, `host_node`, `guest_of` and `guest_place` hold nodes, not documents (decision 0724: a node's id is
         // its batch's, not its document's key and low bits): a row of theirs is placed through its node's `docof`.
-        // Decision 0597 rule 8: a pass's tape-local relations and their kept rows (`guests::TAPE`, `guests::KEPT`),
-        // each row led by its tape value's document.
-        _ if relation.ends_with("_rr_kept") || relation.ends_with("_rr_kd") => Some(0),
+        // Decision 0597 rule 8: a pass's tape-local relations, their kept rows and its fresh roots' nodes
+        // (`guests::TAPE`, `guests::KEPT`, `kept::FRESH`), each row led by its tape value's document: keyed by the
+        // host's document (decision 0729 rule 2), a value's rows were asked of the host's and none were made.
+        _ if relation.ends_with("_rr_kept") || relation.ends_with("_rr_kd") || relation.ends_with("_rr_fresh") => Some(0),
+        // Decision 0729 rule 2: a per-file relation keyed by its document (`preparation::doc_key`).
+        _ if relation.ends_with("_rr_dk") => Some(0),
         _ => None,
     }
 }

@@ -145,13 +145,37 @@ pub(super) fn is_spread(kind: &str) -> bool {
     matches!(kind, "spread_element" | "list_splat" | "dictionary_splat" | "spread_expression" | "variadic_unpacking")
 }
 
+/// Whether a node of `kind` has a `name` of its text (`name`): an identifier, or a dotted chain.
+fn name_chain(kind: &str) -> bool {
+    kind.contains("identifier")
+        || matches!(kind, "member_expression" | "attribute" | "dotted_name" | "scoped_identifier" | "field_expression" | "qualified_name" | "nested_identifier" | "name")
+}
+
+/// What a kind of `family` is to `name` (`granules::NAME`, `granules::VARIABLE`): the one definition `node_name` reads
+/// and its language's table holds by code for the device (`Dialect::granule_kind`, `view_kind_flags`).
+pub fn name_flags(family: Family, kind: &str) -> u8 {
+    if is_comment(kind) {
+        0
+    } else if name_chain(kind) {
+        super::granules::NAME
+    } else if family == Family::Rr && kind == "variable" {
+        super::granules::VARIABLE
+    } else {
+        0
+    }
+}
+
 /// `name`: an identifier's text, or a dotted chain's without spaces, when it holds only name characters.
 pub fn name(kind: &str, text: &str) -> Option<String> {
-    let chain = kind.contains("identifier")
-        || matches!(kind, "member_expression" | "attribute" | "dotted_name" | "scoped_identifier" | "field_expression" | "qualified_name" | "nested_identifier" | "name");
-    if !chain {
+    if !name_chain(kind) {
         return None;
     }
+    name_of_text(text)
+}
+
+/// A `name` kind's name: its text less its spaces, where it holds only name characters (letters and digits, `_`, `$`,
+/// `.`, `:`, `\\`) and some. The device's form (`join_stages`' `TEXTFN_NODE_NAME`) reads ASCII alone.
+pub fn name_of_text(text: &str) -> Option<String> {
     let mut s = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_whitespace() {
@@ -197,11 +221,12 @@ pub fn node_str(f: FactsIn<'_>, dialect: &Dialect, id: u32) -> Option<String> {
 /// Tape node `id`'s `name(n, s)` in `core.rerail`'s shape: an identifier's text, or a dotted chain's (`name`), or an
 /// rr `variable`'s text; none for a comment. What `CoreRows::node` makes and `@rr_node_name` reads (decision 0353 step 3).
 pub fn node_name(f: FactsIn<'_>, dialect: &Dialect, id: u32) -> Option<String> {
-    let (kind, text) = (dialect.name(f, id), f.text(id));
-    if is_comment(kind) {
-        return None;
+    let kind = dialect.name(f, id);
+    match name_flags(dialect.family, kind) {
+        super::granules::NAME => name_of_text(f.text(id)),
+        super::granules::VARIABLE => Some(f.text(id).to_owned()),
+        _ => None,
     }
-    name(kind, text).or_else(|| (dialect.family == Family::Rr && kind == "variable").then(|| text.to_owned()))
 }
 
 /// Tape node `id`'s `comment(n, s)`: a comment's text without its marker; none for another node (`@rr_node_comment`).
@@ -487,12 +512,12 @@ pub(super) fn verdict(f: FactsIn<'_>, dialect: &Dialect) -> Result<Option<(u32, 
     {
         return own;
     }
-    Ok(first_error(f, &f.lines, &|id| dialect.name(f, id)))
+    Ok(first_error(f, &|id| dialect.name(f, id)))
 }
 
 /// The first error of a document, in preorder: its line and message (`syntax_error/3`). tree-sitter's ERROR and
 /// MISSING nodes. Python uses its demanded, cached native grammar verdict instead.
-pub(super) fn first_error(f: FactsIn<'_>, lines: &crate::code_rule_dsl::lines::LineTable, kind_name: &dyn Fn(u32) -> &'static str) -> Option<(u32, String)> {
+pub(super) fn first_error(f: FactsIn<'_>, kind_name: &dyn Fn(u32) -> &'static str) -> Option<(u32, String)> {
     if !f.syntax_errors() {
         return None;
     }
@@ -501,7 +526,7 @@ pub(super) fn first_error(f: FactsIn<'_>, lines: &crate::code_rule_dsl::lines::L
         let (missing, error) = (flags & 4 != 0, flags & 8 != 0);
         (missing || error).then(|| {
             let msg = if missing { format!("missing {}", kind_name(id)) } else { "syntax error".to_owned() };
-            (lines.line(f.start(id) as usize) as u32 + 1, msg)
+            (f.start_line(id), msg)
         })
     })
 }
@@ -762,8 +787,8 @@ impl CoreRows {
                         self.str_part.push([n, i as i64, string(&v) as i64, at, i64::from(spec)]);
                     }
                     if wants_part_starts {
-                        // `at` is a node id: its low bits are a preorder index only under preorder ids.
-                        let Some(at_local) = p.local_of(at as u32) else { continue };
+                        // `at` is a node id: its low bits (`position_of`) are a preorder index only under preorder ids.
+                        let Some(at_local) = p.local_of(p.position_of(at)) else { continue };
                         let absolute = f.start(p.node(at_local)) + offset as u32;
                         let (line, _, col) = p.extra.as_ref().expect("core spans").lines.place([absolute, absolute]);
                         self.str_part_start.push([n, i as i64, i64::from(line), i64::from(col)]);
@@ -851,10 +876,11 @@ impl CoreRows {
     }
 
     /// `text` rows made beside these: the text of `Extra`'s spans (`granules::ExtraSpan`), which `core_rr`'s `text` has not.
-    /// The literal values (n, v, v's type) of the nodes of documents `docs`: where `Extra`'s W's values are bound, a
-    /// document W reads no values of (`Dialect::values`) has these.
-    pub(super) fn values_of<'a>(&'a self, docs: &'a HashSet<u32>) -> impl Iterator<Item = [i64; 3]> + 'a {
-        self.value.iter().filter(move |r| docs.contains(&rerail_blocks::located::Located(r[0]).key())).copied()
+    /// The literal values (n, v, v's type) of the nodes of documents `docs`, each node's document's key `key_of`'s (a
+    /// node's cell names it by its page, decision 0724 §9): where `Extra`'s W's values are bound, a document W reads no
+    /// values of (`Dialect::values`) has these.
+    pub(super) fn values_of<'a>(&'a self, docs: &'a HashSet<u32>, key_of: impl Fn(i64) -> Option<u32> + 'a) -> impl Iterator<Item = [i64; 3]> + 'a {
+        self.value.iter().filter(move |r| key_of(r[0]).is_some_and(|k| docs.contains(&k))).copied()
     }
 
     /// The relations, the strings' indexes made atoms by `atom`.

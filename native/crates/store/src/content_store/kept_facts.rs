@@ -4,16 +4,18 @@
 //! transaction that commits a run's writes.
 //!
 //! The store's writer appends the space's next file behind the run (`write_space`): what the run put, packed there
-//! (0456 K3: freezing is encoding), merged with the chain's newest files where they weigh no more than twice what
-//! joins them, so the files' sizes grow geometrically; or with the whole chain, when what its newer entries replaced
-//! outweighs what it still reads. A merged entry is copied whole (one `memcpy`). Each file is made under a name no reader opens, frozen, renamed into place
+//! (0456 K3: freezing is encoding). Rows stay in the file they were written in (the user, 2026-11-28): a write merges
+//! files only when the chain would hold more than a launch reading it binds (`kept::MAX_FILES`), then the newest ones,
+//! as few as bring it back within and each next one that weighs no more than twice what joins it, so the files' sizes
+//! grow geometrically; or the whole chain, when what its newer entries replaced outweighs what it still reads. A
+//! merged entry is moved whole (one `memcpy`). Each file is made under a name no reader opens, frozen, renamed into place
 //! and its directory synced before its row names it. The files a committed write replaced are removed by the next
 //! write (`sweep`): the transaction may still roll back when this one returns, and a process that mapped one keeps
 //! reading it.
 
 use super::atoms::stored::{clone_file, new_tag, private_dir, sync_dir};
 use super::{StoreError, StoreResult};
-use rerail_blocks::kept::{FactKey, KeptChain, KeptFacts, KeptRead, KeptW, Meta, Newest};
+use rerail_blocks::kept::{FactKey, KeptChain, KeptFacts, KeptRead, KeptW, MAX_FILES, Meta, Newest};
 use rerail_blocks::packed::RowsIn;
 use rerail_blocks::relation::{Relation, View};
 use rusqlite::Connection;
@@ -57,13 +59,14 @@ fn holder_ident() -> [u8; 32] {
 /// `rel`'s rows of partition `part`: `n` rows of `types.len()` words, which `fill` gives row by row, written into a
 /// block of their own as they are given (`BlockFlat`, never a heap vector) and digested there; with none, the
 /// partition's rows of `rel` gone. A fill that gives other than `n` whole rows is refused. Kept as given: in the order
-/// given, none dropped (`sorted_put` keeps them in canonical order).
+/// given, none dropped (`sorted_put` keeps them sorted on every column).
 pub fn filled_put<E: Into<StoreError>>(rel: &str, ident: [u8; 32], part: i64, types: &[u8], n: usize, fill: impl FnOnce(&mut dyn FnMut(i64)) -> Result<(), E>) -> StoreResult<KeptPut> {
     block_put(rel, ident, part, types, n, true, fill)
 }
 
-/// `filled_put`, its rows kept in canonical order (columns ascending, duplicates dropped), the order recorded: a probe
-/// of leading columns is a range (`Packed::probe`).
+/// `filled_put`, its rows kept sorted on every column (columns ascending, duplicates dropped; not sorted when they
+/// come in that order, as the store's tables do), the order recorded: a probe of leading columns is a range
+/// (`Packed::probe`), and the prefilter merges its runs on them.
 pub fn sorted_put<E: Into<StoreError>>(rel: &str, ident: [u8; 32], part: i64, types: &[u8], n: usize, fill: impl FnOnce(&mut dyn FnMut(i64)) -> Result<(), E>) -> StoreResult<KeptPut> {
     block_put(rel, ident, part, types, n, false, fill)
 }
@@ -74,7 +77,8 @@ fn block_put<E: Into<StoreError>>(rel: &str, ident: [u8; 32], part: i64, types: 
     let (what, digest) = if n == 0 {
         (KeptWhat::Gone, 0)
     } else {
-        let mut block = BlockFlat::new(n, width, given);
+        // Not as given: a store table, sorted on every column (`sorted_put`).
+        let mut block = if given { BlockFlat::new(n, width, true) } else { BlockFlat::new(n, width, false).sorted_on_every_column() };
         let mut h = sha2::Sha256::new();
         let mut given = 0;
         fill(&mut |v| {
@@ -383,8 +387,11 @@ type StagedSlot = std::sync::Arc<std::sync::Mutex<Option<Result<Vec<StagedFile>,
 /// Not a reader record: it only grows (decision 0401 step 8), the record the chain holds joined in the commit's
 /// transaction (`write_chain`); staged alone, the newest wave's record hid every earlier one's, and the next run asked
 /// their entries again and wrote its record, a write in a warm run.
-fn stages(p: &KeptPut) -> bool {
-    p.rel != READERS && matches!(p.what, KeptWhat::Rows(_) | KeptWhat::Picked(_)) && !p.types.iter().any(|t| matches!(t, b's' | b'p'))
+/// An atom column (a symbol's, `s`; a node path's, `p`, its high 32 bits an atom, decision 0722) is staged where the
+/// process is not forked (decision 0741): its ids are the store's already, and only a forked one maps them at its
+/// commit.
+fn stages(p: &KeptPut, forked: bool) -> bool {
+    p.rel != READERS && matches!(p.what, KeptWhat::Rows(_) | KeptWhat::Picked(_)) && (!forked || !p.types.iter().any(|t| matches!(t, b's' | b'p')))
 }
 
 /// A kept gather's rows, written as it closes (`Gather::close`'s `now`): each space's in a file of its own, on the
@@ -589,7 +596,7 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
         KeptWhat::Rows(r) => {
             let rel = r.relation();
             let total = rel.len_all() as usize;
-            let view = if rel.continues() { View { base: rel.base(), top: rel } } else { View::full(rel) };
+            let view = if rel.continues() { View::new(rel.base(), rel) } else { View::full(rel) };
             let dead = r.dead();
             let live = |id: usize| view.live(id as u32) && dead.get(id / 64).is_none_or(|w| w >> (id % 64) & 1 == 0);
             let levels = r.levels();
@@ -617,7 +624,12 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
 /// writer's scratch first: that was a second copy of every kept row, at eight bytes a value (blocks are never copied,
 /// decision 0353).
 fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> StoreResult<()> {
-    let given = if matches!(&p.what, KeptWhat::Picked(k) if k.given()) { rerail_blocks::packed::Order::AsGiven } else { rerail_blocks::packed::Order::Canonical };
+    // A relation's rows sorted on column 0 alone (decision 0678 step 8: one sort column, and nothing sorted that
+    // lies in its order); picked rows in their own order (`KeptPicked::order`).
+    let given = match &p.what {
+        KeptWhat::Picked(k) => k.order(),
+        _ => rerail_blocks::packed::Order::Column,
+    };
     let (rows, levels) = rows_of(&p.what);
     let mapped = map.map(|m| Mapped::of(&rows, &p.types, m)).transpose()?;
     let rows: &dyn RowsIn = match &mapped { Some(m) => m, None => &rows };
@@ -643,10 +655,6 @@ fn room_of(what: &KeptWhat) -> usize {
     }
 }
 
-/// What a write weighs at least when choosing the files it merges: small files are copied into the next write, so a
-/// chain of small commits stays one small file, not one file a commit (each file costs a header and a lookup).
-const MERGE_FLOOR: usize = 1 << 16;
-
 /// The bytes a put's rows are expected to pack into: about 3 bytes a value (ep2's kept facts, 0456 step 4). Weighs
 /// the new file against the chain's newest ones; never sizes anything.
 fn expected_bytes(what: &KeptWhat) -> usize {
@@ -658,10 +666,11 @@ fn expected_bytes(what: &KeptWhat) -> usize {
     }
 }
 
-/// Appends `space`'s next file in transaction `t`, with `puts` (each key once), merged with the chain's newest files
-/// where they weigh no more than twice what joins them (0456 K4: sizes grow geometrically, so a chain stays
-/// logarithmic in its bytes and a value is copied a logarithmic number of times), or with the whole chain when what
-/// it holds that newer entries replaced outweighs the rest. `map` maps a forked process's atom ids to the store's.
+/// Appends `space`'s next file in transaction `t`, with `puts` (each key once). Past `MAX_FILES` it is merged with
+/// the chain's newest files, as few as bring the chain back within and each next one that weighs no more than twice
+/// what joins it (0456 K4: sizes grow geometrically, so a value is moved a logarithmic number of times), or with the
+/// whole chain when what it holds that newer entries replaced outweighs the rest. `map` maps a forked process's atom
+/// ids to the store's.
 pub fn write_space(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut>, map: Option<MapIds>) -> StoreResult<Option<ChainRows>> {
     write_chain(store, t, space, puts, map, None)
 }
@@ -767,12 +776,17 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
         puts.extend(gone);
     }
     let put_keys: HashSet<FactKey<'_>> = puts.iter().map(KeptPut::key).collect();
-    // The files merged into this one: the newest ones, each weighing no more than twice the bytes joining it.
+    // The files merged into this one: none while the chain with it keeps within `MAX_FILES`, its rows staying where
+    // they were written. Past that the newest ones, as few as bring it back within, and each next one that weighs no
+    // more than twice the bytes joining it.
     let mut from = old.files.len();
-    let mut joining: usize = puts.iter().map(|p| expected_bytes(&p.what)).sum::<usize>().max(MERGE_FLOOR);
-    while from > 0 && old.files[from - 1].bytes() <= 2 * joining {
-        joining += old.files[from - 1].bytes();
-        from -= 1;
+    let need = (old.files.len() + 1).saturating_sub(MAX_FILES);
+    if need > 0 {
+        let mut joining: usize = puts.iter().map(|p| expected_bytes(&p.what)).sum();
+        while from > 0 && (old.files.len() - from < need || old.files[from - 1].bytes() <= 2 * joining) {
+            joining += old.files[from - 1].bytes();
+            from -= 1;
+        }
     }
     // Or every file, when what the chain would hold that newer entries replaced outweighs what it reads.
     let replaced: usize = puts.iter().filter(|p| !matches!(p.what, KeptWhat::Reads)).filter_map(|p| chain.get(&p.key())).map(|k| k.bytes()).sum();
@@ -938,6 +952,13 @@ type Gathered = (Vec<KeptPut>, std::collections::HashMap<(String, [u8; 32], i64)
 struct KeptGather {
     spaces: std::collections::BTreeMap<[u8; 32], Gathered>,
     bytes: usize,
+    /// The bytes its puts' rows are expected to pack into (`expected_bytes`), lent relations' among them: its
+    /// `weight`, so a run's gather closes, and its rows are staged and packed, while the run goes on (decision 0741:
+    /// a lent relation holds 64 bytes, and the cross part's gather closed only at the run's end, its 1.5 s of
+    /// packing on the writer after every stratum had run).
+    packing: usize,
+    /// The process is forked (decision 0170): its atom columns are mapped at the commit, not staged (`stages`).
+    forked: bool,
 }
 
 /// The bytes a put holds until written: a flat put's rows, and a little for the rest (a relation is lent, not held).
@@ -971,11 +992,13 @@ impl KeptGather {
         if !held.is_empty() && list.iter().any(|p| held.contains(&p.part) && p.rel != READERS) {
             let (kept, dropped): (Vec<KeptPut>, Vec<KeptPut>) = std::mem::take(list).into_iter().partition(|p| !held.contains(&p.part) || p.rel == READERS);
             self.bytes -= dropped.iter().map(held_bytes).sum::<usize>();
+            self.packing -= dropped.iter().map(|p| expected_bytes(&p.what)).sum::<usize>();
             *list = kept;
             *at = list.iter().enumerate().map(|(i, p)| ((p.rel.clone(), p.ident, p.part), i)).collect();
         }
         for p in puts {
             self.bytes += held_bytes(&p);
+            self.packing += expected_bytes(&p.what);
             let key = (p.rel.clone(), p.ident, p.part);
             match at.get(&key) {
                 Some(&i) => {
@@ -987,6 +1010,8 @@ impl KeptGather {
                     } else if matches!(p.what, KeptWhat::Reads) && !matches!(was.what, KeptWhat::Reads | KeptWhat::Gone) {
                         was.reads = p.reads;
                     } else {
+                        // A put replaced: its rows are no longer packed.
+                        self.packing -= expected_bytes(&was.what);
                         *was = p;
                     }
                 }
@@ -1017,10 +1042,14 @@ impl super::write_back::Gather for KeptGather {
     fn bytes(&self) -> usize {
         self.bytes
     }
+    fn weight(&self) -> usize {
+        self.bytes + self.packing
+    }
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
     fn close(self: Box<Self>) -> Option<super::write_back::Closed> {
+        let forked = self.forked;
         let spaces: Vec<([u8; 32], Vec<KeptPut>)> = self.spaces.into_iter().map(|(s, (puts, _))| (s, puts)).filter(|(_, p)| !p.is_empty()).collect();
         if spaces.is_empty() {
             return None;
@@ -1029,7 +1058,7 @@ impl super::write_back::Gather for KeptGather {
         // Its rows staged now (`KeptStage`); the rest, and the links, at its wave's commit.
         let (mut staged, mut rest, mut staged_bytes) = (Vec::new(), Vec::new(), 0);
         for (space, puts) in spaces {
-            let (now, later): (Vec<KeptPut>, Vec<KeptPut>) = puts.into_iter().partition(stages);
+            let (now, later): (Vec<KeptPut>, Vec<KeptPut>) = puts.into_iter().partition(|p| stages(p, forked));
             staged_bytes += now.iter().map(held_bytes).sum::<usize>();
             if !now.is_empty() {
                 staged.push((space, now));
@@ -1069,7 +1098,8 @@ impl super::ContentStore {
             puts.push(record);
         }
         let mut puts = Some(puts);
-        if self.gather("kept facts", KeptGather::default, |g| g.add(space, puts.take().expect("the puts"))) {
+        let forked = self.atoms.forked();
+        if self.gather("kept facts", || KeptGather { forked, ..Default::default() }, |g| g.add(space, puts.take().expect("the puts"))) {
             return;
         }
         // Outside a run's waves (or with no writer): its own job, its puts folded as a wave's are (a later put of a key

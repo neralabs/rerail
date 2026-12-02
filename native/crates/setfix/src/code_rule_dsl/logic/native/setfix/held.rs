@@ -63,7 +63,8 @@ impl Held {
         drop(held);
         let empty = [i64::MAX, i64::MIN];
         let bounds = slot.iter().map(|s| match s { Some(s) => range[usize::from(*s)], None if n > 0 => [0, 0], None => empty }).collect();
-        let rows = rows.freeze(n);
+        // A kept relation's rows read in: sealed only under `RERAIL_SEAL=all` (decision 0622, amended).
+        let rows = crate::code_rule_dsl::facts::rows::frozen_in(rows, n);
         let ib = rows.in_block();
         let k_all = slot.len();
         let kept = OnceLock::new();
@@ -167,6 +168,7 @@ impl Held {
 }
 
 impl Source for Held {
+    fn as_any(&self) -> Option<&dyn std::any::Any> { Some(self) }
     fn columns(&self) -> Vec<String> { self.columns.clone() }
     fn col_bounds(&self, column: usize) -> Option<[i64; 2]> { self.bounds.get(column).copied() }
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {

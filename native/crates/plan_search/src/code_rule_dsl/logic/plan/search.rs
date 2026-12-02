@@ -333,6 +333,10 @@ pub struct Stats {
     /// delta (`first`) is sized by its rows but need not lead, and a probe of it is the relation's probe at the
     /// delta's share of its rows. A semi-naive probe's delta leads its wave (`false`).
     pub lead_free: bool,
+    /// The candidates a maintain mode's recheck (`Body::with_head_bound`) is expected to run over: its stratum's rows
+    /// lost from what it reads. A recheck is priced over them, its head bound once for each, as a delta's line is
+    /// over its rows (`recheck_start`); an order an input lacks is built once for all of them. 1 elsewhere.
+    pub recheck_rows: f64,
     /// (rel, col) → posting-weighted fanout of an equality probe: sq / rows.
     pub fan: ColMap<f64>,
     /// (derived rel, col) → {value: postings}, for a column of few values (native statistics).
@@ -502,6 +506,7 @@ impl Stats {
             card: Default::default(),
             delta_rows: Default::default(),
             lead_free: false,
+            recheck_rows: 1.0,
             fan: Default::default(),
             dfreq: Default::default(),
             heavy: Default::default(),
@@ -719,6 +724,7 @@ impl Stats {
             card: Default::default(),
             delta_rows: Default::default(),
             lead_free: false,
+            recheck_rows: 1.0,
             fan: Default::default(),
             dfreq: Default::default(),
             heavy: Default::default(),
@@ -952,6 +958,7 @@ impl Model {
             card: Default::default(),
             delta_rows: Default::default(),
             lead_free: false,
+            recheck_rows: 1.0,
             fan: Default::default(),
             dfreq: Default::default(),
             heavy: Default::default(),
@@ -1149,6 +1156,13 @@ const SEARCH_FIXED_ROWS: f64 = 400.0;
 const START_CANDIDATES: f64 = 3.0;
 /// Decision 0123 §9: a probe with no kept plan is planned when its delta first has rows. `RERAIL_LAZY_PROBES=off`
 /// plans every probe when its stratum opens, as before (a measurement aid).
+/// Whether a stratum's whole plans are planned when their wave comes (`RERAIL_LAZY_WHOLES=off`: when the stratum is
+/// specified, as before): a whole plan runs over its delta's rows from its relation's first, which an edit's strata
+/// seeded with kept rows never read so.
+pub fn lazy_wholes() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LAZY_WHOLES").map_or(true, |v| v != "off"))
+}
+
 pub fn lazy_probes() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_LAZY_PROBES").map_or(true, |v| v != "off"))
 }
@@ -1221,6 +1235,33 @@ fn plans_find(key: &PlanKey, len: usize, nodes: f64) -> Option<Option<Kept>> {
     })
 }
 
+/// `kept`, the work its line did when it last ran taken from `old` (its order and work) where it brings none and its
+/// order is `old`'s: a put of a plan re-priced, or a job's copy of it, never drops what its line did. On callreal,
+/// a job's record of a line's work was put over by another put of the same order without it, so the store kept
+/// none, and each edit priced 181 lines again as "never ran" (`plans_forget_ran` is the one clear).
+fn with_ran_of(run: &RunPlans, key: &PlanKey, mut kept: Kept, old: Option<(&[Step], Option<f64>)>) -> Kept {
+    if kept.5.is_none() && let Some((order, ran)) = old && same_order(order, &kept.0) && !run.forgot(key) {
+        kept.5 = ran;
+    }
+    kept
+}
+
+/// Clears what `key`'s line did when it last ran (decision 0123 §7: a kept order mispriced is searched, and the new
+/// plan is not held to the old work until its line runs again), in this thread's job's plan and the run's entry.
+pub fn plans_forget_ran(shared: &SharedPlans, key: &PlanKey) {
+    shared.run.ran.lock().insert(*key, None);
+    OWN_PLANS.with(|o| {
+        if let Some(k) = o.borrow_mut().as_mut().and_then(|m| m.get_mut(key)) {
+            k.5 = None;
+        }
+    });
+    let kept = shared.now();
+    // A view's entry is cleared only where it is the chunk's own: the others are the run's as filed.
+    if let Some(e) = kept.get(key) && shared.view.as_ref().is_none_or(|v| v.own.lock().contains(key)) {
+        e.ran.store(NOT_RAN, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The plan kept for `key` as it is, this thread's job's first, else the run's (not looked up in the store).
 pub fn plans_get(key: &PlanKey) -> Option<Kept> {
     with_plans(|p| {
@@ -1235,6 +1276,7 @@ pub fn plans_get(key: &PlanKey) -> Option<Kept> {
 pub fn plans_put(shared: &SharedPlans, key: PlanKey, kept: Kept) {
     let kept = OWN_PLANS.with(|o| match o.borrow_mut().as_mut() {
         Some(m) if m.contains_key(&key) => {
+            let kept = with_ran_of(shared, &key, kept, m.get(&key).map(|k| (&*k.0, k.5)));
             m.insert(key, kept);
             None
         }
@@ -1254,7 +1296,7 @@ pub fn plans_put(shared: &SharedPlans, key: PlanKey, kept: Kept) {
     });
     if let Some(kept) = kept {
         match &shared.view {
-            Some(v) => v.put(vec![(key, kept)]),
+            Some(v) => v.put(vec![(key, kept)], shared),
             None => shared.publish(vec![(key, kept)]),
         }
     }
@@ -1267,50 +1309,63 @@ pub fn plans_put(shared: &SharedPlans, key: PlanKey, kept: Kept) {
 pub fn plans_learnt(key: &PlanKey, learnt: Learnt) {
     with_plans(|p| {
         let Some(shared) = p.as_ref() else { return };
-        let learnt = OWN_PLANS.with(|o| {
-            let mut o = o.borrow_mut();
-            let Some(k) = o.as_mut().and_then(|m| m.get_mut(key)) else { return Some(learnt) };
-            match learnt {
-                Learnt::Priced(priced) => k.4 = Some(priced),
-                Learnt::Ran(work) => k.5 = Some(work),
-            }
-            None
-        });
-        // In a chunk's view (Q88), a copy of the entry learns it, as the chunk's own: the view's entries are the
-        // run's as filed, shared with the other chunks.
-        let learnt = match (&shared.view, learnt) {
-            (Some(v), Some(learnt)) => {
-                let Some(mut k) = shared.now().get(key).map(|e| e.kept()) else { return };
-                match learnt {
-                    Learnt::Priced(priced) => k.4 = Some(priced),
-                    Learnt::Ran(work) => k.5 = Some(work),
-                }
-                let k = OWN_PLANS.with(|o| match o.borrow_mut().as_mut() {
-                    Some(m) => {
-                        m.insert(*key, k);
-                        None
-                    }
-                    None => Some(k),
-                });
-                if let Some(k) = k {
-                    v.put(vec![(*key, k)]);
-                }
-                return;
-            }
-            (_, learnt) => learnt,
-        };
-        if let Some(learnt) = learnt
-            && let Some(e) = shared.kept.load().get(key)
+        let ran = matches!(learnt, Learnt::Ran(_));
+        // The run notes each line's work where a plan holds it, with that plan's order (`RunPlans::ran`).
+        if let Some(order) = learn(shared, key, learnt)
+            && ran
         {
-            match learnt {
-                Learnt::Priced(priced) => {
-                    let old = e.priced.lock().replace(priced);
-                    drop(old);
-                }
-                Learnt::Ran(work) => e.ran.store(work.to_bits(), std::sync::atomic::Ordering::Relaxed),
-            }
+            shared.run.ran.lock().insert(*key, Some(order));
         }
     });
+}
+
+/// `learnt` into the plan held for `key`: this thread's job's, else its chunk's view's copy, else the run's entry;
+/// that plan's order, where one held it.
+fn learn(shared: &SharedPlans, key: &PlanKey, learnt: Learnt) -> Option<Arc<[Step]>> {
+    let learnt = OWN_PLANS.with(|o| {
+        let mut o = o.borrow_mut();
+        let Some(k) = o.as_mut().and_then(|m| m.get_mut(key)) else { return Err(learnt) };
+        match learnt {
+            Learnt::Priced(priced) => k.4 = Some(priced),
+            Learnt::Ran(work) => k.5 = Some(work),
+        }
+        Ok(Arc::clone(&k.0))
+    });
+    let learnt = match learnt {
+        Ok(order) => return Some(order),
+        Err(learnt) => learnt,
+    };
+    // In a chunk's view (Q88), a copy of the entry learns it, as the chunk's own: the view's entries are the
+    // run's as filed, shared with the other chunks.
+    if let Some(v) = &shared.view {
+        let mut k = shared.now().get(key).map(|e| e.kept())?;
+        match learnt {
+            Learnt::Priced(priced) => k.4 = Some(priced),
+            Learnt::Ran(work) => k.5 = Some(work),
+        }
+        let order = Arc::clone(&k.0);
+        let k = OWN_PLANS.with(|o| match o.borrow_mut().as_mut() {
+            Some(m) => {
+                m.insert(*key, k);
+                None
+            }
+            None => Some(k),
+        });
+        if let Some(k) = k {
+            v.put(vec![(*key, k)], &shared.run);
+        }
+        return Some(order);
+    }
+    let kept = shared.kept.load();
+    let e = kept.get(key)?;
+    match learnt {
+        Learnt::Priced(priced) => {
+            let old = e.priced.lock().replace(priced);
+            drop(old);
+        }
+        Learnt::Ran(work) => e.ran.store(work.to_bits(), std::sync::atomic::Ordering::Relaxed),
+    }
+    Some(Arc::clone(&e.order))
 }
 
 /// What a kept plan's run taught of it (`plans_learnt`).
@@ -1387,11 +1442,136 @@ pub struct ChunkView {
     memo: Arc<joins::ChunkMemo>,
     /// The planning choices (inline or store, demand) likewise (Q314, `choices::ChunkChoices`).
     choices: Arc<choices::ChunkChoices>,
+    /// The run's records its rows write and its planning reads (broken layout facts, orders probed) likewise
+    /// (decision 0742, `filed`).
+    filed: Arc<rerail_prof::code_rule_dsl::logic::profile::filed::ChunkFiled>,
+    /// What it began from: the run's as filed (a chunk's), or its chunk's with the writes of the strata it reads from
+    /// (a stratum's, decision 0742 §2).
+    begin: Begin,
+    /// A stratum's view (decision 0742 §2): its program and its place among the program's strata, and its chunk's.
+    stratum: Option<(StratumAt, std::sync::Weak<ChunkView>)>,
+    /// A chunk's: its strata's views, and what was planned ahead for each (`Layer::Ahead`), by stratum, made as each
+    /// is first asked for.
+    strata: parking_lot::Mutex<std::collections::BTreeMap<(StratumAt, Layer), Arc<ChunkView>>>,
+    /// A chunk's lines as its strata ran them (decision 0742 §3, `lines_push`): its own, never a chunk's beside it.
+    lines: parking_lot::Mutex<Vec<joins::LineRun>>,
+}
+
+/// What a view begins from (Q88): the run's plans, observations, joins' memo, choices and filed records as filed.
+type Begin = (Arc<Plans>, Option<Arc<keeps::Observed>>, Arc<joins::Memo>, ChoicesAt, rerail_prof::code_rule_dsl::logic::profile::filed::Snapshot);
+
+/// A stratum of a chunk (decision 0742 §2): its program (a hash of its strata) and its place among them.
+pub type StratumAt = (u64, u32);
+
+/// A stratum's views of its chunk (decision 0742 §2): the strata loop's, planning ahead for it (its level's seed
+/// joins, from the chunk's as it began: whether the loop plans ahead for a stratum depends on whether it has run yet,
+/// so what it writes there is read there alone, and not filed), and its own, as it runs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Layer {
+    Ahead,
+    Ran,
+}
+
+impl ChunkView {
+    fn begun(begin: Begin, observing: bool, stratum: Option<(StratumAt, std::sync::Weak<ChunkView>)>) -> ChunkView {
+        let (plans, observed, memo, chosen, filed) = begin.clone();
+        ChunkView {
+            kept: arc_swap::ArcSwap::new(plans),
+            own: Default::default(),
+            observed: observing.then(|| keeps::chunk_observed(observed)),
+            memo: joins::chunk_memo(&memo),
+            choices: choices::chunk_choices(&chosen),
+            filed: rerail_prof::code_rule_dsl::logic::profile::filed::ChunkFiled::new(filed),
+            begin,
+            stratum,
+            strata: Default::default(),
+            lines: Default::default(),
+        }
+    }
+
+    /// Its own plans, by key.
+    fn own_plans(&self) -> Vec<(PlanKey, Arc<Entry>)> {
+        let kept = self.kept.load();
+        let mut own: Vec<(PlanKey, Arc<Entry>)> = self.own.lock().iter().filter_map(|k| kept.get(k).map(|e| (*k, Arc::clone(e)))).collect();
+        own.sort_unstable_by_key(|(k, _)| *k);
+        own
+    }
+
+    /// Decision 0742 §2: the view of `at`'s layer `layer` of this chunk, made the first time it is asked for. Ahead:
+    /// the chunk's as it began. Ran: the chunk's as it began, with the writes of the strata of `ancestors` (the strata
+    /// it reads from, transitively, of its program: each ran before it, whatever the threads' timing) filed over it
+    /// in their order.
+    fn layer(self: &Arc<Self>, at: StratumAt, layer: Layer, ancestors: &[u64]) -> Arc<ChunkView> {
+        let mut strata = self.strata.lock();
+        if let Some(v) = strata.get(&(at, layer)) {
+            return Arc::clone(v);
+        }
+        let from: Vec<Arc<ChunkView>> = match layer {
+            Layer::Ahead => Vec::new(),
+            Layer::Ran => strata
+                .range(((at.0, 0), Layer::Ahead)..(at, Layer::Ahead))
+                .filter(|(((_, s), l), _)| *l == Layer::Ran && holds(ancestors, *s))
+                .map(|(_, v)| Arc::clone(v))
+                .collect(),
+        };
+        let begin = if from.is_empty() { self.begin.clone() } else { compose(&self.begin, &from) };
+        strata_counts().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let v = Arc::new(ChunkView::begun(begin, self.observed.is_some(), Some((at, Arc::downgrade(self)))));
+        strata.insert((at, layer), Arc::clone(&v));
+        v
+    }
+
+    /// What it planned, learnt and observed, and its writes: drained, for its filing.
+    fn made(&self) -> ChunkPlans {
+        let keys: Vec<PlanKey> = {
+            let mut keys: Vec<PlanKey> = self.own.lock().drain().collect();
+            keys.sort_unstable();
+            keys
+        };
+        let kept = self.kept.load();
+        let plans = keys.into_iter().filter_map(|k| kept.get(&k).map(|e| (k, e.kept()))).collect();
+        ChunkPlans(plans, self.observed.as_ref().map(keeps::observed_made), joins::ops_of(&self.memo), choices::made_in(&self.choices), Some(Arc::clone(&self.filed)), Vec::new())
+    }
+}
+
+/// Whether bit `s` of `bits` is set.
+fn holds(bits: &[u64], s: u32) -> bool {
+    bits.get(s as usize / 64).is_some_and(|w| w >> (s % 64) & 1 != 0)
+}
+
+/// How many strata's views were made (decision 0742 §2), for the profile's counts.
+fn strata_counts() -> &'static std::sync::atomic::AtomicU64 {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    &MADE
+}
+
+/// The strata's views made so far (decision 0742 §2).
+pub fn strata_views() -> u64 {
+    strata_counts().load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `begin` with the writes of the views `from` filed over it, in their order (decision 0742 §2). Each part no view
+/// wrote is shared.
+fn compose(begin: &Begin, from: &[Arc<ChunkView>]) -> Begin {
+    let (plans, observed, memo, chosen, filed) = begin;
+    let mut composed: Option<Plans> = None;
+    for v in from {
+        let own = v.own_plans();
+        if !own.is_empty() {
+            composed.get_or_insert_with(|| Plans::clone(plans)).extend(own);
+        }
+    }
+    let plans = composed.map_or_else(|| Arc::clone(plans), Arc::new);
+    let observed = observed.as_ref().map(|o| keeps::observed_with(o, &from.iter().filter_map(|v| v.observed.as_ref()).collect::<Vec<_>>()));
+    let memo = joins::memo_with(memo, &from.iter().map(|v| &*v.memo).collect::<Vec<_>>());
+    let chosen = choices::with_layers(chosen, &from.iter().map(|v| &*v.choices).collect::<Vec<_>>());
+    let filed = filed.with(&from.iter().map(|v| &*v.filed).collect::<Vec<_>>());
+    (plans, observed, memo, chosen, filed)
 }
 
 impl ChunkView {
     /// Takes `plans` as the chunk's own, new entries over the view's.
-    fn put(&self, plans: Vec<(PlanKey, Kept)>) {
+    fn put(&self, plans: Vec<(PlanKey, Kept)>, run: &RunPlans) {
         if plans.is_empty() {
             return;
         }
@@ -1399,15 +1579,29 @@ impl ChunkView {
         self.own.lock().extend(entries.iter().map(|(k, _)| *k));
         self.kept.rcu(|m| {
             let mut m = Plans::clone(m);
+            keep_ran_over(run, &m, &entries);
             m.extend(entries.iter().map(|(k, e)| (*k, Arc::clone(e))));
             m
         });
     }
 }
 
+/// Entries put over `m`'s keep what their line did when it last ran where they bring none and their order is the
+/// one put over (`with_ran_of`): two jobs' copies of a plan put in turn, the later's planned and not run, kept the
+/// earlier's record only where the later came first. On callreal a chunk's main thread put its copy into the view
+/// after the job that ran the line had, and the run stored 181 plans whose lines ran as never run.
+fn keep_ran_over(run: &RunPlans, m: &Plans, entries: &[(PlanKey, Arc<Entry>)]) {
+    for (k, e) in entries {
+        if e.ran.load(std::sync::atomic::Ordering::Relaxed) == NOT_RAN && let Some(old) = m.get(k) && same_order(&old.order, &e.order) && !run.forgot(k) {
+            e.ran.store(old.ran.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 /// What a chunk planned, learnt and observed (`in_view`), for the run's in the chunks' order (`OrderedPlans::file`).
+/// Its strata's layers last (decision 0742 §2), each as a chunk's, filed after the chunk's own in their order.
 #[derive(Default)]
-pub struct ChunkPlans(Vec<(PlanKey, Kept)>, Option<keeps::Observed>, Vec<joins::Op>, Vec<([u8; 32], choices::Chosen, bool)>);
+pub struct ChunkPlans(Vec<(PlanKey, Kept)>, Option<keeps::Observed>, Vec<joins::Op>, Vec<([u8; 32], choices::Chosen, bool)>, Option<Arc<rerail_prof::code_rule_dsl::logic::profile::filed::ChunkFiled>>, Vec<ChunkPlans>);
 
 /// Q88: the run's plans and observations as its chunks are filed, in their order. Chunk `n` (from 0) sees them as they
 /// were once chunks `0..=n - window` were filed; what it made is the run's when it is filed.
@@ -1417,7 +1611,7 @@ pub struct OrderedPlans {
     window: usize,
     /// The run's plans, observations and joins' memo once `first + i` chunks were filed, for those a chunk to begin
     /// may see.
-    snapshots: std::collections::VecDeque<(Arc<Plans>, Option<Arc<keeps::Observed>>, Arc<joins::Memo>, ChoicesAt)>,
+    snapshots: std::collections::VecDeque<Begin>,
     first: usize,
     begun: usize,
     filed: usize,
@@ -1428,7 +1622,10 @@ impl OrderedPlans {
     pub fn begin(window: usize) -> Option<Self> {
         let run = share_plans()?;
         let observed = keeps::share_observed();
-        let at = (run.kept.load_full(), keeps::observed_now(&observed), joins::snapshot(), choices::snapshot());
+        // Decision 0742 §3: the run's plans as entries of the chunks' own, so that what the run learns of a plan in
+        // place outside every chunk (its price, the work its line did) is not read by a chunk at its threads' time.
+        let plans: Plans = run.kept.load().iter().map(|(k, e)| (*k, Entry::of(e.kept()))).collect();
+        let at = (Arc::new(plans), keeps::observed_now(&observed), joins::snapshot(), choices::snapshot(), rerail_prof::code_rule_dsl::logic::profile::filed::snapshot());
         let observed = at.1.is_some().then_some(observed);
         Some(OrderedPlans { run, observed, window: window.max(1), snapshots: [at].into(), first: 0, begun: 0, filed: 0 })
     }
@@ -1443,54 +1640,118 @@ impl OrderedPlans {
             self.snapshots.pop_front();
             self.first += 1;
         }
-        let (plans, observed, memo, chosen) = self.snapshots[at - self.first].clone();
-        Arc::new(ChunkView {
-            kept: arc_swap::ArcSwap::new(plans),
-            own: Default::default(),
-            observed: self.observed.as_ref().map(|_| keeps::chunk_observed(observed)),
-            memo: joins::chunk_memo(&memo),
-            choices: choices::chunk_choices(&chosen),
-        })
+        Arc::new(ChunkView::begun(self.snapshots[at - self.first].clone(), self.observed.is_some(), None))
     }
 
-    /// Files the next chunk's plans and observations into the run's, in the chunks' order.
-    pub fn file(&mut self, made: ChunkPlans) {
-        let ChunkPlans(plans, observed, ops, chosen) = made;
-        self.run.publish(plans);
-        if let (Some(run), Some(o)) = (&self.observed, observed) {
-            keeps::file_observed(run, o);
+    /// Files the next chunk's plans and observations into the run's, in the chunks' order: its own, then its
+    /// strata's layers in their order (decision 0742 §2), the run's plans and observations copied once for them all
+    /// (filed a layer at a time, each copied them whole: 2.3 s of the 50-file data layer's main thread). Decision 0742
+    /// §3: what the chunks after it begin from is what the chunk before it began from, with its writes filed over it:
+    /// the run's as it was when the chunks began and the filed chunks' writes, never what the run wrote outside every
+    /// chunk meanwhile (a fixpoint beside the chunks, a phase's own run), which lands at its threads' times.
+    pub fn file(&mut self, mut made: ChunkPlans) {
+        let mut at = self.snapshots.back().expect("the last filed chunks' snapshot").clone();
+        let strata = std::mem::take(&mut made.5);
+        let layers: Vec<ChunkPlans> = std::iter::once(made).chain(strata).collect();
+        // What the chunks after it begin from: the snapshot's plans copied once, each layer's over it in order.
+        if layers.iter().any(|l| !l.0.is_empty()) {
+            let mut p = Plans::clone(&at.0);
+            for l in &layers {
+                p.extend(l.0.iter().map(|(k, v)| (*k, Entry::of(v.clone()))));
+            }
+            at.0 = Arc::new(p);
         }
-        joins::file_ops(ops);
-        choices::file(chosen);
+        let (mut plans, mut observed) = (Vec::new(), Vec::new());
+        for ChunkPlans(p, o, ops, chosen, filed, _) in layers {
+            at.2 = joins::memo_filed(&at.2, &ops);
+            at.3 = choices::with_filed(&at.3, &chosen);
+            if let Some(f) = &filed {
+                at.4 = at.4.with(&[&**f]);
+            }
+            plans.push(p);
+            observed.extend(o);
+            joins::file_ops(ops);
+            choices::file(chosen);
+            if let Some(f) = filed {
+                f.file();
+            }
+        }
+        if let Some(o) = &at.1 {
+            at.1 = Some(keeps::observed_filed(o, &observed));
+        }
+        self.run.publish_layers(plans);
+        if let Some(run) = &self.observed {
+            keeps::file_observed(run, observed);
+        }
         self.filed += 1;
-        let at = (self.run.kept.load_full(), self.observed.as_ref().and_then(keeps::observed_now), joins::snapshot(), choices::snapshot());
         self.snapshots.push_back(at);
     }
+
 }
 
 /// `f` planning within a chunk's view (Q88): what it plans, learns and observes stays in the view (and the jobs it
 /// starts, which enter it), and is handed back with its result for the run's (`OrderedPlans::file`).
 pub fn in_view<R>(view: &Arc<ChunkView>, f: impl FnOnce() -> R) -> (R, ChunkPlans) {
     let Some(run) = share_plans() else { return (f(), ChunkPlans::default()) };
-    let shared = SharedPlans { run: Arc::clone(&run.run), view: Some(Arc::clone(view)) };
+    let r = bound_to(&run.run, view, f);
+    let mut made = view.made();
+    let strata = std::mem::take(&mut *view.strata.lock());
+    made.5 = strata.into_iter().filter(|((_, l), _)| *l == Layer::Ran).map(|(_, s)| s.made()).collect();
+    (r, made)
+}
+
+/// Decision 0742 §2: `f` as stratum `at` of the chunk whose planning runs here, in the stratum's own view
+/// (`ChunkView::layer`): the chunk's as it began, with the writes of the strata `ancestors` holds (those it reads from,
+/// transitively, each run before it) and what was planned ahead for it, and its own writes apart, the run's when the
+/// chunk is filed. So what a stratum reads of the chunk's writes is fixed by the program, whatever the threads ran
+/// first or packed together. Outside a chunk, `f` as it is; `RERAIL_CHUNK_SEEN=off`, every stratum in its chunk's view.
+pub fn in_stratum_view<R>(at: StratumAt, ancestors: &[u64], f: impl FnOnce() -> R) -> R {
+    in_layer(at, Layer::Ran, ancestors, f)
+}
+
+/// Decision 0742 §2: `f`, planning ahead for stratum `at` (the strata loop's seed joins of its level, before the strata
+/// it reads from may have run): in a view of the chunk's as it began, read there alone, and not filed.
+pub fn ahead_of_stratum<R>(at: StratumAt, f: impl FnOnce() -> R) -> R {
+    in_layer(at, Layer::Ahead, &[], f)
+}
+
+fn in_layer<R>(at: StratumAt, layer: Layer, ancestors: &[u64], f: impl FnOnce() -> R) -> R {
+    if !rerail_prof::code_rule_dsl::logic::profile::setting(|| !matches!(std::env::var("RERAIL_CHUNK_SEEN").as_deref(), Ok("off"))) {
+        return f();
+    }
+    let Some(shared) = share_plans() else { return f() };
+    let Some(view) = shared.view.as_ref() else { return f() };
+    // In a stratum's view already (its own, resumed, or another's): its chunk's makes the layer's.
+    let chunk = match &view.stratum {
+        Some((_, chunk)) => match chunk.upgrade() {
+            Some(c) => c,
+            None => return f(),
+        },
+        None => Arc::clone(view),
+    };
+    let v = chunk.layer(at, layer, ancestors);
+    if Arc::ptr_eq(&v, view) {
+        return f();
+    }
+    bound_to(&shared.run, &v, f)
+}
+
+/// `f` with `view` the plans, memo, choices, records and observations this thread and the jobs it starts read and
+/// write; what it plans is put into the view as it ends.
+fn bound_to<R>(run: &Arc<RunPlans>, view: &Arc<ChunkView>, f: impl FnOnce() -> R) -> R {
+    let shared = SharedPlans { run: Arc::clone(run), view: Some(Arc::clone(view)) };
     // The view is the plans its extent binds (its jobs carry it), and its own (`enter_plans`) go back to it.
     let r = {
         // The chunk's plans are the run's context's while `f` runs (and its jobs', which carry the context), and
         // what it plans is put into the view as the job's own end (`enter_plans`), before the binding goes.
         let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(KeptPlans(Some(Box::new(shared.clone()))));
+        let _filed = rerail_prof::code_rule_dsl::logic::profile::filed::bind(&view.filed);
         let _plans = enter_plans(Some(shared));
         let _observed_at = view.observed.clone().map(keeps::bind_observed);
         let _observed = view.observed.clone().map(keeps::enter_observed);
         f()
     };
-    let keys: Vec<PlanKey> = {
-        let mut keys: Vec<PlanKey> = view.own.lock().drain().collect();
-        keys.sort_unstable();
-        keys
-    };
-    let kept = view.kept.load();
-    let plans = keys.into_iter().filter_map(|k| kept.get(&k).map(|e| (k, e.kept()))).collect();
-    (r, ChunkPlans(plans, view.observed.as_ref().map(keeps::observed_made), joins::ops_of(&view.memo), choices::made_in(&view.choices)))
+    r
 }
 
 /// The planning choices kept in the process, as a chunk begins from them (`choices::snapshot`).
@@ -1546,7 +1807,11 @@ impl Entry {
             self.found.store(Arc::new(Found { per_node: k.1, explain: k.2.clone(), gap: k.3 }));
             let old = std::mem::replace(&mut *self.priced.lock(), k.4.clone());
             drop(old);
-            self.ran.store(k.5.map_or(NOT_RAN, f64::to_bits), std::sync::atomic::Ordering::Relaxed);
+            // What its line did when it last ran is the line's, not the price's: a put of the same order that
+            // brings none keeps it (`plans_forget_ran` clears it, where a search is to be held to no old work).
+            if let Some(r) = k.5 {
+                self.ran.store(r.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            }
         }
         same
     }
@@ -1608,6 +1873,11 @@ pub struct RunPlans {
     /// The keys planned in this run (profiled), for the profile's account of the planning budget's misses: the run's,
     /// shared with its jobs as the plans are.
     planned_now: parking_lot::Mutex<rustc_hash::FxHashSet<PlanKey>>,
+    /// The lines that ran in this run, by key, with the order their plan held (`plans_learnt`), or none where their
+    /// work was cleared since (`plans_forget_ran`): a put that brings no work keeps the work of the order it puts
+    /// over unless cleared (`with_ran_of`, `keep_ran_over`), and the plans stored hold the work of each line run
+    /// (`plans_to_store` panics where one does not).
+    ran: parking_lot::Mutex<rustc_hash::FxHashMap<PlanKey, Option<Arc<[Step]>>>>,
     /// The last order kept for each rule line (its body and delta, `line_key`), whatever component solved it: a line
     /// seen first under another key, or a maintenance rule of a rule planned before, starts from it (decision 0258).
     /// A session's, carried between its runs with its plans.
@@ -1705,6 +1975,11 @@ fn note_planned(key: PlanKey) {
 }
 
 impl RunPlans {
+    /// Whether `key`'s line's work was cleared in this run, and has not run since (`plans_forget_ran`).
+    fn forgot(&self, key: &PlanKey) -> bool {
+        matches!(self.ran.lock().get(key), Some(None))
+    }
+
     pub fn new(kept: rustc_hash::FxHashMap<PlanKey, Kept>, orders: rustc_hash::FxHashMap<u128, Arc<[Step]>>, stored: Arc<StoredPlans>) -> Self {
         RunPlans {
             kept: arc_swap::ArcSwap::from_pointee(kept.into_iter().map(|(k, v)| (k, Entry::of(v))).collect()),
@@ -1714,6 +1989,7 @@ impl RunPlans {
                 (tx, parking_lot::Mutex::new(rx))
             },
             planned_now: Default::default(),
+            ran: Default::default(),
             orders: arc_swap::ArcSwap::from_pointee(orders),
             prepared: Default::default(),
             prepared_new: Default::default(),
@@ -1772,15 +2048,26 @@ impl RunPlans {
 
     /// Publishes `plans`, new keys or new orders (decision 0301): a new map, the old one's entries shared.
     fn publish(&self, plans: Vec<(PlanKey, Kept)>) {
-        if plans.is_empty() {
+        self.publish_layers(vec![plans]);
+    }
+
+    /// Publishes `layers`' plans, each over the ones before it, as their publishing one at a time would, the run's
+    /// copied once.
+    fn publish_layers(&self, layers: Vec<Vec<(PlanKey, Kept)>>) {
+        let layers: Vec<Vec<(PlanKey, Arc<Entry>)>> = layers.into_iter().filter(|p| !p.is_empty()).map(|p| p.into_iter().map(|(k, v)| (k, Entry::of(v))).collect()).collect();
+        if layers.is_empty() {
             return;
         }
-        let entries: Vec<(PlanKey, Arc<Entry>)> = plans.into_iter().map(|(k, v)| (k, Entry::of(v))).collect();
-        run_counts().published[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        run_counts().published[1].fetch_add(entries.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        for entries in &layers {
+            run_counts().published[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            run_counts().published[1].fetch_add(entries.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         self.kept.rcu(|m| {
             let mut m = Plans::clone(m);
-            m.extend(entries.iter().map(|(k, e)| (*k, Arc::clone(e))));
+            for entries in &layers {
+                keep_ran_over(self, &m, entries);
+                m.extend(entries.iter().map(|(k, e)| (*k, Arc::clone(e))));
+            }
             m
         });
     }
@@ -2095,6 +2382,14 @@ pub fn plans_to_store() -> Option<StoredPlans> {
     plans.kept.load().iter().next()?;
     plans.settle();
     let (kept, stored) = (plans.kept.load(), plans.stored.load());
+    // A line that ran in this run has its work in the plan stored, where the plan holds the order it ran (an edit
+    // priced each line again as "never ran" where it did not, decision 0122).
+    for (key, order) in plans.ran.lock().iter() {
+        let Some(order) = order else { continue };
+        if let Some(e) = kept.get(key) && e.priced.lock().is_some() && same_order(&e.order, order) {
+            assert!(e.ran.load(std::sync::atomic::Ordering::Relaxed) != NOT_RAN, "plan {key:032x}: its line ran in this run, and its plan is stored as never run");
+        }
+    }
     let mut out: Option<StoredPlans> = None;
     for (key, e) in kept.iter() {
         let k = &e.kept();
@@ -2122,22 +2417,39 @@ pub fn line_log() -> Option<std::sync::Arc<parking_lot::Mutex<std::fs::File>>> {
     })
 }
 
+/// The chunk a view is of: a stratum's view's chunk, else the view itself.
+fn chunk_of(view: &Arc<ChunkView>) -> Arc<ChunkView> {
+    view.stratum.as_ref().and_then(|(_, c)| c.upgrade()).unwrap_or_else(|| Arc::clone(view))
+}
+
 /// Adds a stratum's lines as they ran to the run's (decision 0203 §4): sent to its log (decision 0301: a channel,
-/// whose sends take no lock, that only `lines_take` reads).
+/// whose sends take no lock, that only `lines_take` reads). Decision 0742 §3: in a chunk, to the chunk's own: one log
+/// for the run had a chunk's critical path take the lines of the chunks that ran beside it, by the threads' timing.
 pub fn lines_push(runs: Vec<joins::LineRun>) {
     if runs.is_empty() {
         return;
     }
     with_plans(|p| {
         if let Some(p) = p.as_ref() {
-            let _ = p.lines.0.send(runs);
+            match &p.view {
+                Some(v) => chunk_of(v).lines.lock().extend(runs),
+                None => {
+                    let _ = p.lines.0.send(runs);
+                }
+            }
         }
     });
 }
 
-/// The lines run since the last call.
+/// The lines run since the last call: in a chunk, the chunk's.
 pub fn lines_take() -> Vec<joins::LineRun> {
-    with_plans(|p| p.map(|p| p.lines.1.lock().try_iter().flatten().collect()).unwrap_or_default())
+    with_plans(|p| {
+        p.map(|p| match &p.view {
+            Some(v) => std::mem::take(&mut *chunk_of(v).lines.lock()),
+            None => p.lines.1.lock().try_iter().flatten().collect(),
+        })
+        .unwrap_or_default()
+    })
 }
 
 /// The plans the store kept for this thread's run, as read (the join memo's write, where no plan changed).
@@ -2168,7 +2480,7 @@ fn enter_plans(plans: Option<SharedPlans>) -> impl Drop {
             if let Some(v) = &shared.view {
                 let mut own: Vec<(PlanKey, Kept)> = own.into_iter().flatten().collect();
                 own.sort_unstable_by_key(|(k, _)| *k);
-                v.put(own);
+                v.put(own, &shared);
                 if let Some(planned) = planned.filter(|p| !p.is_empty()) {
                     shared.planned_now.lock().extend(planned);
                 }
@@ -2569,7 +2881,7 @@ impl Model {
             return None;
         }
         // The rows of what it reads (not the corpus's nodes, nor distributions): their product bounds its growth.
-        let cards = 1 + usize::from(first.is_some()) + b.read_count();
+        let cards = 1 + usize::from(first.is_some()) + usize::from(b.head_bound()) + b.read_count();
         let grew = match (previous.sizes.get(1..cards), sizes.get(1..cards)) {
             (Some(a), Some(b)) => growth(a, b),
             _ => f64::INFINITY,
@@ -2603,7 +2915,9 @@ impl Model {
         }
         let misses = self.delta_misses(b, first);
         let key = self.plan_key_at("", b, first, &misses);
-        let Some(kept) = plans_get(&key) else { return Some("no kept plan") };
+        // Found as planning finds it (`plan_rule_reused_in`): the run's, else the store's. The run's alone called a
+        // plan the last run kept "no kept plan", and made statistics for a line its kept plan would take as it is.
+        let Some(kept) = plans_find(&key, b.len(), self.stats.nodes.max(1.0)).flatten() else { return Some("no kept plan") };
         if self.budget_takes(&kept, b, first, &self.live_sizes_at(b, first, &misses)).is_some() {
             return None;
         }
@@ -2756,6 +3070,9 @@ impl Model {
             let _span = super::super::profile::span(|| "kept plan: its sizes".into());
             self.live_sizes_at(b, first, &misses)
         };
+        // Whether it was planned before in this run, read before this planning notes it (noted first, every line
+        // read as planned before).
+        let again = super::super::profile::on() && planned_now(&key);
         if super::super::profile::on() {
             note_planned(key);
         }
@@ -2787,12 +3104,15 @@ impl Model {
             };
             run_counts().budget_miss[why].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if why == 1 && super::super::profile::on() {
-                let again = planned_now(&key);
                 super::super::profile::decision("planning budget missed: never ran (decision 0122)", || format!("planned by {}, {}", rerail_prof::code_rule_dsl::logic::profile::bound::<PlanSite>().0, if again { "planned before in this run" } else { "kept from an earlier run" }));
+                // Which lines (`RERAIL_NEVER_RAN_LINES`): each one's head and delta.
+                if std::env::var_os("RERAIL_NEVER_RAN_LINES").is_some() {
+                    super::super::profile::decision("planning budget missed: never ran, by line", || format!("{} (delta {first:?}) planned by {}; key {key:032x}; looked up at scale {}, found at {:?}", b.show_head(), rerail_prof::code_rule_dsl::logic::profile::bound::<PlanSite>().0, scale(self.stats.nodes), k.4.as_ref().and_then(|p| p.sizes.first().copied()).map(scale)));
+                }
             }
             // What grew, by kind of size and how far (the profile's decisions).
             if why == 3 && super::super::profile::on() && let Some(previous) = &k.4 {
-                let cards = 1 + usize::from(first.is_some()) + b.read_count();
+                let cards = 1 + usize::from(first.is_some()) + usize::from(b.head_bound()) + b.read_count();
                 let atoms: Vec<&str> = (0..b.len()).filter_map(|i| b.atom(i)).map(|a| b.rel(a)).collect();
                 let driver = self.valid_live_driver(&k.0, b, first);
                 let (a, b) = (&previous.sizes[1..cards.min(previous.sizes.len())], &sizes[1..cards.min(sizes.len())]);
@@ -2856,7 +3176,7 @@ impl Model {
                 Ok(got) => {
                     // Why the kept order is not kept, if it is not: `None` keeps it.
                     let live = self.valid_live_driver(&got.0.0, b, first);
-                    let cards = 1 + usize::from(first.is_some()) + b.read_count();
+                    let cards = 1 + usize::from(first.is_some()) + usize::from(b.head_bound()) + b.read_count();
                     let dist_near = previous.as_ref().is_some_and(|p| {
                         let scale = sizes[0] / p.sizes.first().copied().unwrap_or(1.0).max(1.0);
                         p.sizes.len() >= cards && sizes.len() >= cards && near_distributions(&p.sizes[cards..], &sizes[cards..], scale, b.len())
@@ -2929,6 +3249,9 @@ impl Model {
                 let gap = got.0.1 / SEED.with(|c| c.get()).max(1.0);
                 let ran = if mispriced { None } else { plans_get(&key).and_then(|k| k.5) };
                 plans_put(p, key, (got.0.0.clone().into(), got.0.1 / nodes, got.1.clone().map(Arc::new), gap, None, ran));
+                if mispriced {
+                    plans_forget_ran(p, &key);
+                }
             }
         });
         // A lead-free line's order is not its delta-led line's (`line_key` is the body and the delta).
@@ -3053,6 +3376,13 @@ impl Model {
             if self.stats.lead_free {
                 d.str("lead free");
             }
+            // A recheck is priced at its candidates' scale (`Stats::recheck_rows`), as a part's plans are at its nodes'
+            // (`scale`): an order kept from an edit's recheck of none (`pt_modname_t` scanned, a near tie against
+            // building its order) was taken for the move's 34, scanning it for each (702 rows of work against 26).
+            if b.head_bound() {
+                d.str("recheck at");
+                d.u64(u64::from(scale(self.stats.recheck_rows)));
+            }
             d.u64(self.stats.solving_digest as u64);
             d.u64((self.stats.solving_digest >> 64) as u64);
             // A changed key domain can make another order cheaper while row and distinct counts stay fixed.
@@ -3074,7 +3404,7 @@ impl Model {
     /// as growth (`budget_takes`).
     fn const_slots(b: &Body<'_>, first: Option<usize>) -> Vector<usize> {
         // `read_sizes` (the nodes, then each atom's rows), then the delta's rows.
-        let mut at = 1 + b.read_count() + usize::from(first.and_then(|f| b.atom(f)).is_some());
+        let mut at = 1 + b.read_count() + usize::from(first.and_then(|f| b.atom(f)).is_some()) + usize::from(b.head_bound());
         let mut slots = rerail_blocks::vector::Vector::new();
         for i in (0..b.len()).filter(|&i| b.atom(i).is_some()) {
             for t in b.args(i) {
@@ -3104,6 +3434,11 @@ impl Model {
         sizes.extend(self.read_sizes(b));
         if let Some(a) = first.and_then(|f| b.atom(f)) {
             sizes.push(self.stats.delta_rows.get(b.rel(a)).copied().unwrap_or(-1.0));
+        }
+        // A recheck's candidates (`Stats::recheck_rows`) are what it runs over, as a delta is: its work grows with
+        // them. A recheck kept from an edit's 4 candidates scanned `pt_modname_t` for each of the move's 34.
+        if b.head_bound() {
+            sizes.push(self.stats.recheck_rows.max(1.0));
         }
         for i in (0..b.len()).filter(|&i| b.atom(i).is_some()) {
             let rel = b.rel(b.atom(i).expect("an atom"));
@@ -3208,6 +3543,22 @@ impl Model {
         }
     }
 
+    /// Whether a maintain mode's line was planned free to start when it last ran (`under_floor_line`): its free
+    /// plan, kept, holds the work it did. The line is then planned free again, with no led plan made first: a free
+    /// plan may start anywhere, its delta first among them, so planned now it is never dearer than the led one. A line
+    /// that went free keeps its work under the free plan's key alone, so its led plan, made first on every run, read
+    /// as never run and was priced again.
+    pub fn free_taken(&mut self, b: &Body<'_>, first: Option<usize>) -> bool {
+        if !plan_budget() || std::env::var("RERAIL_FREE_TAKEN").is_ok_and(|v| v == "off") {
+            return false;
+        }
+        self.stats.lead_free = true;
+        let misses = self.delta_misses(b, first);
+        let key = self.plan_key_at("", b, first, &misses);
+        self.stats.lead_free = false;
+        plans_find(&key, b.len(), self.stats.nodes.max(1.0)).flatten().is_some_and(|k| k.5.is_some())
+    }
+
     /// Records the work a rule's line did in the engine (`plan_work`, every order it ran in) on its kept plan, for
     /// the next run's planning budget (decision 0122).
     pub fn ran(key: PlanKey, work: f64) {
@@ -3252,7 +3603,7 @@ impl Model {
         }
         // A line planned with the program (decision 0361 step 5): no key, no cache, no price. Delta-led: not a
         // lead-free line's.
-        if !self.stats.lead_free && let Some(plan) = self.stats.prepared.take(line_key(b, first), self.stats.nodes, b, &self.stats.shapes) {
+        if !self.stats.lead_free && self.prepared_sizes_hold(line_key(b, first)) && let Some(plan) = self.stats.prepared.take(line_key(b, first), self.stats.nodes, b, &self.stats.shapes) {
             self.log_assumed(line_key(b, first));
             super::super::profile::decision("prepared plans (decision 0361 step 5)", || format!("{}: a live plan taken as prepared, not searched or priced", b.rel(b.head())));
             return Ok((plan, None));
@@ -3519,6 +3870,27 @@ impl Model {
         })
     }
 
+    /// Whether line `line`'s prepared plan (decision 0361 step 5) still prices what the run holds: each relation it
+    /// assumed a size of, past those still being solved, within `REPLAN` times of its size now, or off by under
+    /// `REPLAN_ROWS` rows. A plan made before a derived relation had rows took its default size: the data layer's
+    /// `modname_rr_dk` assumed `modnode` 1,048,576 rows (a fan of 3,495 a document) where it holds one a document,
+    /// looked up every node of each document by `docof` first (158,739 rows), and ran under the slowness that would
+    /// search it again (`prepared_horribly_slow`).
+    fn prepared_sizes_hold(&self, line: u128) -> bool {
+        // `RERAIL_PREPARED_SIZES=off`: every prepared plan taken as it is (the comparison).
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_PREPARED_SIZES").is_ok_and(|v| v == "off")) {
+            return true;
+        }
+        let n = self.stats.nodes.max(1.0);
+        self.stats.prepared.assumed(line).iter().all(|(r, per)| {
+            if self.stats.solving.contains(r.as_str()) {
+                return true;
+            }
+            let (then, now) = (per * n, self.card(r));
+            (then.max(1.0) <= REPLAN * now.max(1.0) && now.max(1.0) <= REPLAN * then.max(1.0)) || (then - now).abs() <= REPLAN_ROWS
+        })
+    }
+
     /// Q290's measurement (`prepared::sizes_log`): a prepared plan taken for `line`, each relation it assumed a size of
     /// against what this model holds of it, rows per node. A relation still being solved is left out (its rows so far).
     fn log_assumed(&self, line: u128) {
@@ -3554,7 +3926,7 @@ impl Model {
                 let cols: Vector<usize> = b.args(s.at).iter().enumerate().filter(|(_, t)| t.var().is_some_and(|v| bound.contains(v)) || b.constant(**t).is_some()).map(|(c, _)| c).collect();
                 let (into, made) = steps[k];
                 if let Some(fact) = self.stats.shapes.broken_at(rel, &cols, into, made) {
-                    if shapes::run_broken().note(rel, fact.clone()) {
+                    if shapes::note_broken(rel, fact.clone()) {
                         let text = format!("{rel}: {fact} broken: {into} probes made {made} rows, in {}; planned from statistics for the rest of the run", b.head_text());
                         if super::super::profile::strict() {
                             eprintln!("rerail: a layout fact broken (decision 0361 step 6): {text}");
@@ -3686,18 +4058,24 @@ impl Model {
         let mut waits = Vec::new();
         for shape in self.shapes_for(b.rel(b.head())) {
             for (i, &bi) in joins.iter().enumerate() {
-                if first == Some(bi) || !b.atom(bi).is_some_and(|a| b.rel(a) == shape.lit) {
+                // A literal read as written, or by its existence read (`rr_any_…`, decision 0709 §1): a `.shape`
+                // on a relation read with wildcards held nothing back before (Q607).
+                let reads = |a, written: &str| rerail_rr_syntax::code_rule_dsl::logic::front::ast::reads_written(b.rel(a), written);
+                if first == Some(bi) || !b.atom(bi).is_some_and(|a| reads(a, shape.lit)) {
                     continue;
                 }
                 match &shape.wait {
                     ShapeWaitView::After(x) => {
-                        let any: Vector<usize> = joins.iter().enumerate().filter(|&(j, &bj)| j != i && b.atom(bj).is_some_and(|a| b.rel(a) == *x)).map(|(j, _)| j).collect();
+                        let any: Vector<usize> = joins.iter().enumerate().filter(|&(j, &bj)| j != i && b.atom(bj).is_some_and(|a| reads(a, x))).map(|(j, _)| j).collect();
                         if !any.is_empty() {
                             waits.push((i, any, Vec::new(), shape.text));
                         }
                     }
                     ShapeWaitView::Bound(vars) => {
-                        let vars: Vec<VarSlot> = vars.iter().filter_map(|v| b.slot(v)).filter(|&s| (0..b.len()).any(|l| b.vars(l).contains(s))).collect();
+                        // The variables this literal reads: a literal of the relation that reads none of them is not
+                        // held back (`public_candidate`'s two reads of `declarations`, the method's held back until its
+                        // `id` is bound; the class's, which has no `id`, not).
+                        let vars: Vec<VarSlot> = vars.iter().filter_map(|v| b.slot(v)).filter(|&s| b.vars(bi).contains(s)).collect();
                         if !vars.is_empty() {
                             waits.push((i, rerail_blocks::vector::Vector::new(), vars, shape.text));
                         }
@@ -3740,7 +4118,15 @@ impl Model {
         if !ordered && !lifted {
             return Ok((plan, explained));
         }
-        let explained = if explain { self.explain_order(pf, b, first, &plan.0) } else { explained };
+        // The order as reordered, explained once: an explanation of a given order (`explain_order`, `fixed`) is
+        // made of it as it is, not ordered again. Through `explain_order`, each explanation planned the order again,
+        // which `tests_ordered` changed again, without end (a stack overflow: 0729's keyed bodies, a gate beside a
+        // policy's findings at nodes).
+        let explained = match (explain, fixed) {
+            (false, _) => explained,
+            (true, None) => self.explain_order(pf, b, first, &plan.0),
+            (true, Some(_)) => self.plan_inner_searched(pf, b, first, Some(&plan.0), true, cx)?.1,
+        };
         Ok((plan, explained))
     }
 
@@ -3831,6 +4217,7 @@ impl Model {
         // A line planned with the program from its layouts (decision 0361 step 5): taken as kept, not searched.
         if fixed.is_none()
             && !self.stats.lead_free
+            && self.prepared_sizes_hold(line_key(b, first))
             && let Some(plan) = self.stats.prepared.take(line_key(b, first), self.stats.nodes, b, &self.stats.shapes)
         {
             self.log_assumed(line_key(b, first));
@@ -4340,6 +4727,37 @@ impl Model {
                         misses_counted.set(misses_counted.get() | 1 << c.min(63));
                         return (joined.rows / theirs.rows).max(0.01);
                     }
+                    // Decision 0742: a column's fanout (`fan`, sq / rows) is its rows a binding where the bindings are
+                    // drawn as this column holds its rows, a common value as often as it is common here. Drawn from a
+                    // column that holds each value about once, each value is drawn once, and its rows are the mean a
+                    // value (rows / distinct). Between the two by how often the binding's column repeats a value
+                    // (`dup`, its rows over its distinct values, the fewest of the atoms that bind `v`): `reach_edges`'s
+                    // `class_id($mid, $c)` by the 750 protocols of `structural_protocol($c)`, one row each, was priced
+                    // at 24 classes a protocol by the common classes' rows, for 2.6. A binding drawn from this very
+                    // column (a self-join, `r(f, a), r(f, b)`) is drawn as it holds its rows: the fanout, exactly (its
+                    // rows over its distinct values says nothing of a skew: 100 values of one row and one of 300 were
+                    // priced at 169 a binding for 225).
+                    let own = t.col(c, b, i, self);
+                    // Drawn through this very column (a self-join on it), the binding repeats each value as often as
+                    // the column holds it: the fanout is exact, not a blend by the mean repeat (`r(f, a), r(f, b)`
+                    // priced at 169 rows a binding by the blend, 225 by its sq / rows).
+                    if by_cols.iter().any(|&(dr, dc)| dr == rel && dc == c) {
+                        return own.fan;
+                    }
+                    if own.ndv.is_some() {
+                        let dup = by_cols
+                            .iter()
+                            .filter_map(|&(dr, dc)| {
+                                let (n, r) = (*self.ndv.at(dr, dc)?, self.card(dr));
+                                (n >= 1.0 && r >= 1.0).then(|| (r / n).max(1.0))
+                            })
+                            .fold(f64::INFINITY, f64::min);
+                        if dup.is_finite() {
+                            let mean = (t.card / own.ndv1).clamp(1.0, own.fan);
+                            basis.set("postings by value");
+                            return mean + (1.0 - 1.0 / dup) * (own.fan - mean);
+                        }
+                    }
                 }
                 t.col(c, b, i, self).fan
             };
@@ -4595,6 +5013,11 @@ impl Model {
         }
         // What is bound before the first step: a recheck's head (`Body::with_head_bound`, Q208), one candidate row.
         let pre = b.bound_before();
+        // A recheck runs once for each candidate (`Stats::recheck_rows`): priced over them all, an order built once
+        // for them is weighed against what it saves each. Priced as one, a 26-row order over `pt_modname_t` (23 rows
+        // of work) outweighed the 22 rows a candidate's lookup saved, and the move's recheck scanned `pt_modname_t`
+        // for each of 27 (702 rows of work, where `pt_bv` by the bound `k` and `v` first did 26).
+        let start_rows = if pre.is_empty() { 1.0 } else { stats.recheck_rows.max(1.0) };
         // A scan's work a row it gives (`Source::scan_cost`): a positive atom with no column bound, of a source whose
         // scan reads more than it gives (a text test of a batch not made: every string of it). One elsewhere.
         // A step on a source made on lookup that binds none of the columns it is looked up by (`Stats::probed_by`)
@@ -4705,7 +5128,7 @@ impl Model {
         // A given order, priced now: each join step as the search prices it, each filter once ready. A kept order
         // (`fixed`), or a start the search tries first (`SearchCx::start`, decision 0258).
         let price = |fixed: &[Step], candidates: &mut u64| -> Result<(f64, f64, Vec<Step>)> {
-            let (mut work, mut rows, mut bound, mut order) = (0.0, 1.0, pre.clone(), Vec::new());
+            let (mut work, mut rows, mut bound, mut order) = (0.0, start_rows, pre.clone(), Vec::new());
             // The work and rows where the head's variables are all bound before a join (`witnessed`).
             let mut tail: Option<(f64, f64)> = None;
             if fixed.len() != b.len() {
@@ -4765,7 +5188,7 @@ impl Model {
         best_of.insert(0, {
             let (mut order, mut bound, mut rest) = (Vec::new(), pre.clone(), (0..b.len()).filter(|&i| !b.is_join(i)).collect());
             // A recheck's tests of its head alone run before any join (Q208).
-            let (rows, work) = if pre.is_empty() { (1.0, 0.0) } else { close(&mut order, 1.0, &mut bound, &mut rest) };
+            let (rows, work) = if pre.is_empty() { (1.0, 0.0) } else { close(&mut order, start_rows, &mut bound, &mut rest) };
             (work, rows, order, bound, rest)
         });
         // The greedy order's next step shares a variable with what is joined, while one can (no cross product while a
@@ -5100,7 +5523,6 @@ impl Model {
         // `RERAIL_ORDER_PRICES=off` (a measurement aid) prices none: on `all` these prices cost instructions +0.8% to
         // +1.7% for the same rows (decision 0706 step 5's record).
         let priced_orders = super::super::native::setfix::access::order_prices();
-        let available = if priced_orders { super::super::native::setfix::access::orders_available() } else { Default::default() };
         let orders: Vec<Option<(f64, Vec<(u64, f64)>)>> = joins
             .iter()
             .map(|&j| {
@@ -5110,12 +5532,7 @@ impl Model {
                     return None;
                 }
                 use rerail_logic_core::code_rule_dsl::logic::access::{Kind, build_ns};
-                let of: Vec<(u64, f64)> = available
-                    .0
-                    .iter()
-                    .filter(|(k, _)| k.rel == rel)
-                    .filter_map(|(k, _)| match &k.kind { Kind::Order(cols) => Some((cols.iter().fold(0u64, |m, &c| m | 1 << c.min(63)), available.cost(k, 0))), _ => None })
-                    .collect();
+                let of = super::super::native::setfix::access::orders_of(rel);
                 Some((build_ns(&Kind::Order(Vec::new()), self.card(rel) as u64), of))
             })
             .collect();
@@ -5139,7 +5556,7 @@ impl Model {
         closed[0] = closure(0);
         // The filters a recheck's head makes ready before any join (Q208), each passing its share on.
         let (rows0, work0) = {
-            let (mut rows, mut work, mut placed) = (1.0, 0.0, closed[0].1);
+            let (mut rows, mut work, mut placed) = (start_rows, 0.0, closed[0].1);
             while placed != 0 {
                 let k = placed.trailing_zeros() as usize;
                 placed &= placed - 1;

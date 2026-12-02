@@ -120,10 +120,13 @@ impl PythonProject for Batch {
         if !["qualified", "origins", "assigned", "arguments"].contains(&kind) {
             return Err(format!("unknown Python producer {kind}"));
         }
-        let mut by_doc: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+        // Each node by its document, as the batch names a node cell's (decision 0724 §9: a cell is its document's base
+        // and its tape position; a keyed id its key above it).
+        let mut by_doc: BTreeMap<u32, BTreeSet<i64>> = BTreeMap::new();
         for &n in requests {
             if n >= 0 {
-                by_doc.entry(rerail_blocks::located::Located(n).key()).or_default().insert(rerail_blocks::located::Located(n).low());
+                let doc = crate::code_rule_dsl::facts::vtab::Cells::document(self, n).and_then(|d| u32::try_from(d).ok()).ok_or("Python demand references an invalid node")?;
+                by_doc.entry(doc).or_default().insert(n);
             }
         }
         let mut rows = Vec::new();
@@ -143,7 +146,7 @@ impl PythonProject for Batch {
             let mut ids = BTreeSet::new();
             for n in low {
                 let local = p
-                    .local_of(n)
+                    .local_of(p.position_of(n))
                     .ok_or("Python demand references an invalid node")?;
                 let core = p
                     .ranks()

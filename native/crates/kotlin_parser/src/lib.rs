@@ -33,8 +33,8 @@ pub struct Compiled {
     numbers: std::sync::OnceLock<native_cpu_stream::Numbers>,
 }
 
-/// The tape: format 16, in Kotlin's table (decision 0631).
-pub type Tape = rerail_tape_format::f16::Tape16;
+/// The tape, in Kotlin's table (decision 0631), in `RERAIL_TAPE`'s format as the lean parser's (`lean::sink`).
+pub type Tape = rerail_tape_format::f16::Written;
 
 /// Kotlin's format 16 table.
 pub fn lang() -> &'static rerail_tape_format::f16::Lang {
@@ -51,12 +51,9 @@ fn number(kind: u16, field: u16, classes: &[u16], extra: bool) -> Option<u32> {
     lang().number_named(&lean::names(key)?)
 }
 
-/// A format 16 tape (16z is never asked for here).
-fn sixteen(w: rerail_tape_format::f16::Written) -> Result<Tape, String> {
-    match w {
-        rerail_tape_format::f16::Written::F16(t) => Ok(t),
-        rerail_tape_format::f16::Written::F16Z(_) => Err("a 16z tape where format 16 was asked for".into()),
-    }
+/// The format the tapes are written in: the lean parser's (`rerail_tape_format::Named`'s).
+fn format() -> rerail_tape_format::Format {
+    rerail_tape_format::Format::from_env()
 }
 
 /// The provers' answers by question (decision 0414).
@@ -227,7 +224,7 @@ pub fn from_output(compiled: Output, lap: &mut dyn FnMut(&'static str, std::time
     let tier2 = native_cpu_stream::compile_cut(&native, &cut).map_err(|e| format!("Cranelift: {e:?}"))?;
     lap("tier 2 Cranelift");
     let parser = native_cpu_stream::Parser::with_tiers(&native, &cut, tier1, tier2);
-    Ok(Compiled { parser, program, words: compiled.words, machine: compiled.machine, proofs: compiled.proofs, numbers: Default::default() })
+    Ok(Compiled { parser, program, words: compiled.words.clone(), machine: compiled.machine.clone(), proofs: compiled.proofs.clone(), numbers: Default::default() })
 }
 
 impl Compiled {
@@ -249,7 +246,7 @@ impl Compiled {
         out.push_str(&format!("interpreter: {:?}\n", interp.as_ref().map(|n| n.len())));
         #[cfg(feature = "test-hooks")]
         {
-            let tape = self.parser.tier2.image16_on(src.as_bytes(), lean::TERMINATORS, &run, lang(), self.numbers(), false);
+            let tape = self.parser.tier2.image16_on(src.as_bytes(), lean::TERMINATORS, &run, lang(), self.numbers(), format());
             out.push_str(&format!("compiled tier 2 over the interpreter's tier 1: {:?}\n", tape.map(|w| w.extent().len())));
         }
         if let Err(why) = &interp {
@@ -274,7 +271,7 @@ impl Compiled {
 
     /// `src`'s tape in format 16 as tier 2 writes it, or why the grammar refuses the file.
     pub fn tape(&self, src: &str) -> Result<Tape, String> {
-        sixteen(self.parser.image16(src.as_bytes(), lean::TERMINATORS, lang(), self.numbers(), false)?)
+        self.parser.image16(src.as_bytes(), lean::TERMINATORS, lang(), self.numbers(), format())
     }
 
     /// `src`'s tape, or `None` where the grammar refuses the file.
@@ -286,7 +283,7 @@ impl Compiled {
     pub fn interpreted(&self, src: &str) -> Result<Tape, String> {
         let run = self.program.block_programs[0].run(src.as_bytes());
         let nodes = rerail_compiler::stream::run(&self.program, src.as_bytes(), &run).map_err(|why| format!("{why:?}"))?;
-        sixteen(rerail_compiler::stream::image16_by(&nodes, &self.program.readings.extras, &number, rerail_compiler::stream::Form16 { lang: lang(), terminators: lean::TERMINATORS, tag: TAG, z: false }, src.as_bytes())?)
+        rerail_compiler::stream::image16_by(&nodes, &self.program.readings.extras, &number, rerail_compiler::stream::Form16 { lang: lang(), terminators: lean::TERMINATORS, tag: TAG, format: format() }, src.as_bytes())
     }
 }
 
@@ -303,6 +300,8 @@ pub fn lean_text(src: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod chunked_tests;
 
 /// Texts with a block comment that starts a line before a token that goes on the line before:
 /// lost where the lean parser asks for a semicolon there, any comment inside brackets (decision

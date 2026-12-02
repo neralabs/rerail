@@ -76,8 +76,10 @@ conditional_type_kinds("type").
 .decl conditional_fn(n: node, f: node)
 .decl conditional_from_module(i: node, m: symbol)
 .decl conditional_gate(d: number)
-.decl conditional_has_class(qn: symbol)
-.decl conditional_has_function(qn: symbol)
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl conditional_has_class(d: doc, qn: symbol) cross_file staged
+// Negated by a finding that binds no document: every file's rows, made by a stage (decision 0729, RR324).
+.decl conditional_has_function(d: doc, qn: symbol) cross_file staged
 .decl conditional_if_raises(x: node)
 .decl conditional_impl_prefixes(s: symbol)
 .decl conditional_import_alias(d: number, s: number, local: symbol, origin: symbol)
@@ -380,15 +382,15 @@ conditional_finding(p, l) :- conditional_shared_class(c, "l2070_batching.conditi
 conditional_finding(p, l) :- conditional_shared_class(c, "impl.common.l2070_server_plan.sql_backend_executor.SqlBackendExecutor"), !conditional_method(c, "_lower_conditional_step", _), node(d, c, _, _, _), doc(d, p, _), node_line_number(c, l).
 conditional_sem_contract(c) :- conditional_method(c, "require_sql_physical_conditional", m), conditional_always_raises(m).
 conditional_finding(p, l) :- conditional_shared_class(c, "l2070_batching.conditional_step.ConditionalStep"), !conditional_sem_contract(c), conditional_present(1), node(d, c, _, _, _), doc(d, p, _), node_line_number(c, l).
-conditional_has_class(qn) :- conditional_shared_class(_, qn).
-conditional_finding("l2070_batching/conditional_step.py", 1) :- conditional_present(1), !conditional_has_class("l2070_batching.conditional_step.ConditionalStep").
+conditional_has_class(d, qn) :- conditional_shared_class(n_d, qn), docof(n_d, d).
+conditional_finding("l2070_batching/conditional_step.py", 1) :- conditional_present(1), !conditional_has_class(_, "l2070_batching.conditional_step.ConditionalStep").
 conditional_phys_contract(c) :- conditional_method(c, "require_sql_physical_conditional", m), !conditional_always_raises(m), !conditional_backend_selection(m).
 conditional_finding(p, l) :- conditional_shared_class(c, qn), qn = "impl.common.l2070_server_plan.steps.sql_conditional.SqlConditionalStep", !conditional_derived(qn), conditional_present(1), node(d, c, _, _, _), doc(d, p, _), node_line_number(c, l).
 conditional_finding(p, l) :- conditional_shared_class(c, "impl.common.l2070_server_plan.steps.sql_conditional.SqlConditionalStep"), !conditional_phys_contract(c), conditional_present(1), node(d, c, _, _, _), doc(d, p, _), node_line_number(c, l).
-conditional_finding("impl/common/l2070_server_plan/steps/sql_conditional.py", 1) :- conditional_present(1), !conditional_has_class("impl.common.l2070_server_plan.steps.sql_conditional.SqlConditionalStep").
+conditional_finding("impl/common/l2070_server_plan/steps/sql_conditional.py", 1) :- conditional_present(1), !conditional_has_class(_, "impl.common.l2070_server_plan.steps.sql_conditional.SqlConditionalStep").
 conditional_lowers(c) :- conditional_method(c, "_lower_conditional_step", m), conditional_method_node(m, n), node(_, n, "call", _, _), conditional_call_context_name(n, s), suffix("SqlConditionalStep.from_semantic", s).
 conditional_finding(p, l) :- conditional_shared_class(c, "impl.common.l2070_server_plan.sql_backend_executor.SqlBackendExecutor"), !conditional_lowers(c), conditional_present(1), node(d, c, _, _, _), doc(d, p, _), node_line_number(c, l).
-conditional_finding("impl/common/l2070_server_plan/sql_backend_executor.py", 1) :- conditional_present(1), !conditional_has_class("impl.common.l2070_server_plan.sql_backend_executor.SqlBackendExecutor").
+conditional_finding("impl/common/l2070_server_plan/sql_backend_executor.py", 1) :- conditional_present(1), !conditional_has_class(_, "impl.common.l2070_server_plan.sql_backend_executor.SqlBackendExecutor").
 conditional_step_param(f, h, r) :- node(_, f, "function_definition", _, _), field(f, "parameters", ps), child(ps, p, _), conditional_named_param(p, "step", t), child(t, e0, 0), conditional_unparen(e0, e), conditional_ln(e, h, r).
 conditional_named_param(p, nm, t) :- node(_, p, "typed_parameter", _, _), child(p, i, 0), node(_, i, "identifier", _, _), text(i, nm), field(p, "type", t).
 conditional_named_param(p, nm, t) :- node(_, p, "typed_default_parameter", _, _), field(p, "name", i), text(i, nm), field(p, "type", t).
@@ -398,8 +400,8 @@ conditional_compiler_strategy(f, l) :- node(_, f, "function_definition", _, _), 
 conditional_compiler_valid(f) :- conditional_compiler_param(f), !conditional_backend_selection(f), conditional_compiler_call(f, l), !conditional_strategy_before(f, l).
 conditional_strategy_before(f, l) :- conditional_compiler_call(f, l), conditional_compiler_strategy(f, k), k <= l.
 conditional_finding(p, l) :- conditional_shared_function(f, "impl.common.l2070_server_plan.steps._conditional_compile.compile_sql_conditional_step"), !conditional_compiler_valid(f), conditional_present(1), node(d, f, _, _, _), doc(d, p, _), node_line_number(f, l).
-conditional_has_function(qn) :- conditional_shared_function(_, qn).
-conditional_finding("impl/common/l2070_server_plan/steps/_conditional_compile.py", 1) :- conditional_present(1), !conditional_has_function("impl.common.l2070_server_plan.steps._conditional_compile.compile_sql_conditional_step").
+conditional_has_function(d, qn) :- conditional_shared_function(n_d, qn), docof(n_d, d).
+conditional_finding("impl/common/l2070_server_plan/steps/_conditional_compile.py", 1) :- conditional_present(1), !conditional_has_function(_, "impl.common.l2070_server_plan.steps._conditional_compile.compile_sql_conditional_step").
 violation("data-layer-conditional-architecture", "conditional-structural-contracts", "CONDA-005", p, l) :- conditional_finding(p, l).
 conditional_derived_class(c) :- conditional_shared_class(c, qn), conditional_derived(qn).
 conditional_return(m, r, v) :- conditional_method_node(m, r), node(_, r, "return_statement", _, _), child(r, v0, 0), conditional_unparen(v0, v).

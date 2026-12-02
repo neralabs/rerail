@@ -11,7 +11,8 @@
 //! Format 16's arrays have 8 bytes of room past their last value, so a value is one word's load.
 
 use crate::view::cache::{NOT_KEPT, PENDING, TAKEN};
-use crate::view::{F16_BLOCK, F16_K, F16_PART, F16_SUB, F16Z_BLOCK, F16Z_FORMAT, F16Z_PIECES, at, z};
+use crate::view::{F16_BLOCK, F16_K, F16_PART, F16_SUB, F16Z_BLOCK, F16Z_FORMAT, F16Z_PIECES, F17_FORMAT, at, z};
+use rerail_reads::tape::f17 as r17;
 use cranelift_codegen::ir::{
     self, AbiParam, Function, InstBuilder, MemFlags, Signature, UserFuncName, Value,
     condcodes::IntCC,
@@ -69,6 +70,19 @@ pub struct Read {
     body: fn(&mut B<'_, '_>) -> Value,
 }
 
+/// The reads of a block's family whose result is an address in their block (an offset from its base), which their
+/// UKL returns as a `uint32_t` (a block is at most 4 GiB): the others' 64-bit results are values, or a pair or flags
+/// packed in 64 bits (`rel_group`, the caches' entries).
+pub const OFFSET_RESULTS: &[&str] = &["rows_col", "col_at", "rows_at"];
+
+/// Whether `read` reads one block only (its offsets below 4 GiB of its base, computed in 32 bits in its UKL): every
+/// read of a block's family but those that reach other blocks: the atoms' (a launch's blocks, by their addresses,
+/// decision 0478) and the caches' (`verdict_*`, `text_*`, `cache_*`: a cache may lie anywhere from its base, decision
+/// 0353 step 4b).
+pub fn one_block(read: &Read) -> bool {
+    read.family != Family::Tape && !["atoms_", "verdict_", "text_", "cache_"].iter().any(|p| read.name.starts_with(p))
+}
+
 /// Every read.
 pub const READS: &[Read] = &[
     Read { family: Family::Tape, name: "tape_f16_side", params: &[I32, I32], ret: I64, hot: false, body: f16_side },
@@ -92,6 +106,7 @@ pub const READS: &[Read] = &[
     Read { family: Family::Tape, name: "tape_line", params: &[I32], ret: I32, hot: true, body: line },
     Read { family: Family::Tape, name: "tape_line_start", params: &[I32], ret: I32, hot: true, body: line_start },
     Read { family: Family::Tape, name: "tape_has_kind", params: &[I32, I32], ret: I32, hot: true, body: has_kind },
+    Read { family: Family::Tape, name: "tape_cells", params: &[], ret: I32, hot: true, body: cells },
     Read { family: Family::Relation, name: "rows_col", params: &[I32], ret: I64, hot: true, body: crate::relation::rows_col },
     Read { family: Family::Relation, name: "col_at", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_at },
     Read { family: Family::Relation, name: "col_get", params: &[I32, I32], ret: I64, hot: true, body: crate::relation::col_get },
@@ -104,6 +119,7 @@ pub const READS: &[Read] = &[
     Read { family: Family::Relation, name: "rel_get", params: &[I32, I32, I64], ret: I64, hot: true, body: crate::relation::rel_get },
     Read { family: Family::Relation, name: "rel_dead", params: &[I32], ret: I32, hot: true, body: crate::relation::rel_dead },
     Read { family: Family::Relation, name: "rel_len", params: &[], ret: I32, hot: true, body: crate::relation::rel_len },
+    Read { family: Family::Relation, name: "rel_lower_bound", params: &[I32, I64, I32, I32, I64], ret: I32, hot: false, body: crate::relation::rel_lower_bound },
     Read { family: Family::Relation, name: "rel_group", params: &[I32, I64], ret: I64, hot: true, body: crate::relation::rel_group },
     Read { family: Family::Relation, name: "rel_group_row", params: &[I32, I32], ret: I32, hot: true, body: crate::relation::rel_group_row },
     Read { family: Family::Relation, name: "rel_key_mix", params: &[I64, I64], ret: I64, hot: true, body: crate::relation::rel_key_mix },
@@ -161,6 +177,9 @@ pub const READS: &[Read] = &[
     Read { family: Family::View, name: "view_field_first", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_first },
     Read { family: Family::View, name: "view_field_next", params: &[I32], ret: I32, hot: false, body: crate::view_reads::field_next },
     Read { family: Family::View, name: "view_end", params: &[I32], ret: I32, hot: false, body: crate::view_reads::end },
+    Read { family: Family::View, name: "view_unit_root", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_root },
+    Read { family: Family::View, name: "view_unit_wrapped", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_wrapped },
+    Read { family: Family::View, name: "view_unit_step", params: &[I32], ret: I32, hot: false, body: crate::view_reads::unit_step },
     // `tape`, `ast_depth` and `node_order` read in place (decision 0353 step 6: they were uploaded from the host).
     Read { family: Family::View, name: "view_tape", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::tape },
     Read { family: Family::View, name: "view_depth", params: &[I32, I32], ret: I64, hot: true, body: crate::view_reads::depth },
@@ -215,12 +234,28 @@ pub const READS: &[Read] = &[
     // A numbered node's field atom (`nearest(n, a, S, c)`'s `f`, Plan A step 2: the device's solve carries the last
     // hop). Last, so no other read's number moves.
     Read { family: Family::View, name: "view_label", params: &[I32], ret: I64, hot: false, body: crate::view_reads::label },
+    // A numbered node's kind flags (`granules::kind_flags`: a unit's, `name`'s), its code's byte in its language's
+    // table in its entry's `unit_flags`: what `@rr_node_name` reads of its kind. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_kind_flags", params: &[I32], ret: I32, hot: false, body: crate::view_reads::kind_flags },
+    // A numbered node's operator at a place (`op_at`'s, `@rr_node_op_at` on the device): a walk of its tape children by
+    // their codes' `KIND_OPERATOR`, its name atom. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_op_at", params: &[I32, I32], ret: I32, hot: false, body: crate::view_reads::op_at },
+    // A numbered node's value's atom (`value`'s, `@rr_node_value` on the device), its local id's in its entry's
+    // `values`. Last, so no other read's number moves.
+    Read { family: Family::View, name: "view_value", params: &[I32], ret: I32, hot: false, body: crate::view_reads::value },
+    // A node cell's document and tape position (decision 0724 §9): a based cell's from its page, a keyed one's by its
+    // key (the descriptor is the directory). Last, so no other read's number moves.
+    Read { family: Family::Relation, name: "dir_doc_of_cell", params: &[I64, I32], ret: I32, hot: true, body: crate::view_reads::dir_doc_of_cell },
+    Read { family: Family::Relation, name: "dir_pos_of_cell", params: &[I64], ret: I32, hot: true, body: crate::view_reads::dir_pos_of_cell },
     // A directory of runs of atoms (decision 0740): the descriptor is an `AtomsDirRoot`; each gives a run's reference
     // (its root's) or its ids, which the run's reads above take. Last, so no other read's number moves.
     Read { family: Family::Relation, name: "atoms_run", params: &[I32], ret: I64, hot: true, body: crate::atoms_reads::atoms_run },
     Read { family: Family::Relation, name: "atoms_runs", params: &[], ret: I32, hot: false, body: crate::atoms_reads::atoms_runs },
     Read { family: Family::Relation, name: "atoms_run_at", params: &[I32], ret: I64, hot: false, body: crate::atoms_reads::atoms_run_at },
     Read { family: Family::Relation, name: "atoms_run_ids", params: &[I32], ret: I64, hot: false, body: crate::atoms_reads::atoms_run_ids },
+    // A format 17 tape's side list's value (AD-004): its field's list, its node's block searched. Last, so no other
+    // read's number moves.
+    Read { family: Family::Tape, name: "tape_f17_side", params: &[I32, I32], ret: I32, hot: false, body: f17_side },
 ];
 
 /// The reads of format 16 alone: a side list's value, and a node's slot (16z's parent steps read it block by
@@ -294,7 +329,18 @@ pub fn build_formats(read: &Read, call_conv: CallConv, name: UserFuncName, calle
         Family::View => (None, None, Some((params[1], params[2], params[3])), Some(params[4]), Some(params[5])),
     };
     let mut b = B { f, tape: params[0], view, zc, doc_tape, lines, codes, args: params[pointers..].to_vec(), call_conv, callee, format, z, slot: None };
-    let value = (read.body)(&mut b);
+    // A read whose answer format 17 lays out apart has its own body (`f17_body`): built for format 17, or picked by
+    // the view's format where the read takes every format (the JIT's, `z`). Its other reads (lines, presence) read
+    // what format 17 holds as format 16 does.
+    let value = match (f17_body(read.name), format) {
+        (Some(seventeen), Some(F17_FORMAT)) => seventeen(&mut b),
+        (Some(seventeen), None) if z => {
+            let format = b.view(at::FORMAT);
+            let is17 = b.f.ins().icmp_imm(IntCC::Equal, format, i64::from(F17_FORMAT));
+            b.either(read.ret, is17, seventeen, read.body)
+        }
+        _ => (read.body)(&mut b),
+    };
     b.f.ins().return_(&[value]);
     b.f.seal_all_blocks();
     b.f.finalize();
@@ -330,7 +376,23 @@ pub fn view_ukl_source() -> Result<(String, String), String> {
     let (header, body) = crate::ukl::translate_view_reads(&funcs, "clif_")?;
     let (head, rest) = header.split_at(crate::ukl::HELPERS.len());
     let made = generated("view_ukl_source", "the views' reads in CLIF (decision 0353 step 4c, 0576)", "the_view_kernels_reads_are_these");
-    Ok((format!("{made}{head}#include <ukl/reads/tape_z.h>\n#include <ukl/reads/aux_index_tape.h>\n#include <ukl/reads/ids.h>\n#include <ukl/reads/lines.h>\n#include <ukl/reads/codes.h>\n{}{rest}", crate::view_reads::ukl()), format!("{made}{body}")))
+    Ok((format!("{made}{head}#include <ukl/reads/tape_z.h>\n#include <ukl/reads/aux_index_tape.h>\n#include <ukl/reads/ids.h>\n#include <ukl/reads/lines.h>\n#include <ukl/reads/codes.h>\n#include <ukl/reads/view_doc.h>\n{rest}"), format!("{made}{body}")))
+}
+
+/// The views' entry and directory as UKL (`view_reads::ukl`): `<ukl/reads/view_doc.h>`, which the views' reads
+/// include and a kernel that reads a tape's view in format 16 alone includes (the preprocessor's passes, `<ukl/pp.h>`);
+/// made again by `the_view_kernels_reads_are_these`.
+pub fn view_doc_ukl_source() -> String {
+    let made = generated("view_doc_ukl_source", "the views' entry (`view_reads::ViewDoc`, decision 0353 step 4c)", "the_view_kernels_reads_are_these");
+    // A run of the batch's block (`Run`) is the numbering's reads' (`<ukl/reads/ids.h>`), which read no tape.
+    format!("{made}#pragma once\n#include <ukl/reads/ids.h>\n{}", crate::view_reads::ukl())
+}
+
+/// A document's view as UKL (`view::ukl`, `DocView`): `<ukl/reads/doc_view.h>`, which the device's tape view includes
+/// (`<ukl/tape_view.h>`: the label and pattern kernels); made again by `the_view_kernels_reads_are_these`.
+pub fn doc_view_ukl_source() -> String {
+    let made = generated("doc_view_ukl_source", "a document's view (`view::TapeView`, decisions 0032, 0310)", "the_view_kernels_reads_are_these");
+    format!("{made}#pragma once\n#include <ukl/backend.h>\n{}", crate::view::ukl())
 }
 
 /// A document's lines' reads as UKL (decision 0612): `<ukl/reads/lines.h>`, its line index read at its base, which the
@@ -1027,6 +1089,12 @@ fn f16_side_of(b: &mut B<'_, '_>, k: Value, i: Value) -> Value {
 }
 
 /// The node's subtree's size (itself and its descendants).
+/// The view's node cells' base and one where the batch's cells are based, else 0 (`TapeView::cells`, decision 0724
+/// §9): a view's read reaches the view through the tape's reads, which take it where it lies (a kernel's `v`).
+fn cells(b: &mut B<'_, '_>) -> Value {
+    b.view(at::CELLS)
+}
+
 fn size(b: &mut B<'_, '_>) -> Value {
     b.by_format(
         I32,
@@ -3014,7 +3082,9 @@ mod tests {
     #[test]
     fn the_view_kernels_reads_are_these() {
         let (header, body) = super::view_ukl_source().unwrap();
-        for (path, source) in [(format!("{}/view.h", super::ukl_reads()), header), (format!("{}/../body/view_reads.h", super::ukl_reads()), body)] {
+        let doc = super::view_doc_ukl_source();
+        let docs = super::doc_view_ukl_source();
+        for (path, source) in [(format!("{}/doc_view.h", super::ukl_reads()), docs), (format!("{}/view.h", super::ukl_reads()), header), (format!("{}/view_doc.h", super::ukl_reads()), doc), (format!("{}/../body/view_reads.h", super::ukl_reads()), body)] {
             if std::env::var_os("RERAIL_WRITE_READS").is_some() {
                 std::fs::write(&path, &source).unwrap();
             }
@@ -3040,6 +3110,7 @@ mod tests {
 /// cache's here.
 #[cfg(test)]
 mod ukl_header {
+    use rerail_reads::tape::f17 as r17;
     use crate::view::{F16_BLOCK, F16_K, F16_PART, F16_SUB, F16Z_BLOCK, F16Z_FORMAT, F16Z_PIECES, at, cache as c, z};
 
     /// `<ukl/reads/tape_common.h>`'s `CLIF_T_*` constants are the view's field offsets, the formats' numbers, the 16z
@@ -3073,8 +3144,25 @@ mod ukl_header {
             ("LINES", off(at::LINES)),
             ("LINE_COUNT", off(at::LINE_COUNT)),
             ("PRESENCE", off(at::PRESENCE)),
+            ("CELLS", off(at::CELLS)),
             ("NONE", super::NONE as u64),
             ("F16Z_FORMAT", F16Z_FORMAT.into()),
+            ("F17_FORMAT", crate::view::F17_FORMAT.into()),
+            ("F17_LINE", r17::LINE as u64),
+            ("F17_SIZES", r17::SIZES as u64),
+            ("F17_GAPS", r17::GAPS as u64),
+            ("F17_LENGTHS", r17::LENGTHS as u64),
+            ("F17_STEPS", r17::STEPS as u64),
+            ("F17_PLACES", r17::PLACES as u64),
+            ("F17_ESCAPE", r17::ESCAPE.into()),
+            ("F17_STEP_SAME", r17::STEP_SAME.into()),
+            ("F17_SIDE_CODES", r17::SIDE_CODES as u64),
+            ("F17_SIDE_SIZES", r17::SIDE_SIZES as u64),
+            ("F17_SIDE_GAPS", r17::SIDE_GAPS as u64),
+            ("F17_SIDE_LENGTHS", r17::SIDE_LENGTHS as u64),
+            ("F17_SIDE_STEPS", r17::SIDE_STEPS as u64),
+            ("F17_SIDE_PLACES", r17::SIDE_PLACES as u64),
+            ("F17_SIDE_BLOCK", r17::SIDE_BLOCK.into()),
             ("K", F16_K.into()),
             ("BLOCK", F16_BLOCK.into()),
             ("PART", F16_PART.into()),
@@ -3140,4 +3228,353 @@ mod ukl_header {
         let extra: Vec<&&str> = defined.keys().filter(|name| !names.contains(**name)).collect();
         assert!(extra.is_empty(), "constants the test does not hold: {extra:?}");
     }
+}
+
+// ---- format 17 (AD-002 to AD-009) ------------------------------------------------------------------------------------
+//
+// A node's group is one 64-byte line (`rerail_reads::tape::f17`, whose Rust these follow read for read): its first
+// node's start, then a byte a node of each field at `4 + f G` (`G` the view's `stride`), 255 escaping to the field's
+// side list. The group is found by the view's magic (`side[0]`): `(i m) >> 35`.
+
+/// The reads format 17 answers with a body of its own (`build_formats`); the others read it as format 16's.
+fn f17_body(name: &str) -> Option<fn(&mut B<'_, '_>) -> Value> {
+    Some(match name {
+        "tape_size" => f17_size,
+        "tape_number" => f17_number,
+        "tape_start_stated" => f17_start_stated,
+        "tape_end_stated" => f17_end_stated,
+        "tape_length" => f17_length,
+        "tape_start_next" => f17_start_next,
+        "tape_parent" => f17_parent,
+        "tape_place" => f17_place,
+        _ => return None,
+    })
+}
+
+impl B<'_, '_> {
+    /// Node `i`'s group's line (its offset in the tape) and the node's place in it (`f17::S::group`).
+    fn group17(&mut self, i: Value) -> (Value, Value) {
+        let m = self.view(at::SIDE);
+        let wide = self.f.ins().uextend(I64, i);
+        let m = self.f.ins().uextend(I64, m);
+        let p = self.f.ins().imul(wide, m);
+        let g = self.f.ins().ushr_imm(p, 35);
+        let g = self.f.ins().ireduce(I32, g);
+        let groups = self.column(0);
+        let off = self.f.ins().imul_imm(g, r17::LINE as i64);
+        let line = self.f.ins().iadd(groups, off);
+        let stride = self.view(at::STRIDE);
+        let first = self.f.ins().imul(g, stride);
+        let r = self.f.ins().isub(i, first);
+        (line, r)
+    }
+    /// Field `f`'s offset in a group (`f17::field_at`).
+    fn field17(&mut self, f: usize) -> Value {
+        let stride = self.view(at::STRIDE);
+        let x = self.f.ins().imul_imm(stride, f as i64);
+        self.f.ins().iadd_imm(x, 4)
+    }
+    /// Node `i`'s byte of field `field` (its place `r` in group line `line`), its escape's value from side list `side`.
+    fn cell17(&mut self, line: Value, r: Value, field: usize, side: usize, i: Value) -> Value {
+        let at = self.field17(field);
+        let at = self.f.ins().iadd(at, r);
+        let byte = self.u8(line, at);
+        let escaped = self.f.ins().icmp_imm(IntCC::Equal, byte, i64::from(r17::ESCAPE));
+        self.either(
+            I32,
+            escaped,
+            |b| {
+                let f = b.c32(side as i64);
+                b.call("tape_f17_side", &[f, i])
+            },
+            |_| byte,
+        )
+    }
+}
+
+/// The 0x80 bit of each byte of `x` under mask `m` that is 255 (an escape).
+fn ff_bytes(b: &mut B<'_, '_>, x: Value, m: Value) -> Value {
+    let nx = b.f.ins().bnot(x);
+    let t = b.f.ins().band_imm(nx, 0x7f7f_7f7f_7f7f_7f7f);
+    let t = b.f.ins().iadd_imm(t, 0x7f7f_7f7f_7f7f_7f7f);
+    let t = b.f.ins().bor(t, nx);
+    let t = b.f.ins().bnot(t);
+    let t = b.f.ins().band_imm(t, 0x8080_8080_8080_8080_u64 as i64);
+    b.f.ins().band(t, m)
+}
+
+/// The sum of the eight bytes of `x`, folded.
+fn byte_sum(b: &mut B<'_, '_>, x: Value) -> Value {
+    const LO: i64 = 0x00ff_00ff_00ff_00ff;
+    const LO16: i64 = 0x0000_ffff_0000_ffff;
+    let low = b.f.ins().band_imm(x, LO);
+    let high = b.f.ins().ushr_imm(x, 8);
+    let high = b.f.ins().band_imm(high, LO);
+    let x = b.f.ins().iadd(low, high);
+    let low = b.f.ins().band_imm(x, LO16);
+    let high = b.f.ins().ushr_imm(x, 16);
+    let high = b.f.ins().band_imm(high, LO16);
+    let x = b.f.ins().iadd(low, high);
+    let low = b.f.ins().band_imm(x, 0xffff_ffff);
+    let high = b.f.ins().ushr_imm(x, 32);
+    let x = b.f.ins().iadd(low, high);
+    b.f.ins().ireduce(I32, x)
+}
+
+/// Node `i`'s value in format 17's side list `f` (`f17::S::side_or`): its block's entries searched, 0 where it has
+/// none.
+fn f17_side(b: &mut B<'_, '_>) -> Value {
+    let (f, i) = (b.arg(0), b.arg(1));
+    let table = b.column(1);
+    let f8 = b.f.ins().imul_imm(f, 8);
+    let table = b.f.ins().iadd(table, f8);
+    let zero = b.c32(0);
+    let starts = b.u32(table, zero);
+    let four = b.c32(4);
+    let entries = b.u32(table, four);
+    let block = b.f.ins().ushr_imm(i, i64::from(r17::SIDE_BLOCK.trailing_zeros()));
+    let at = b.f.ins().imul_imm(block, 4);
+    let lo = b.u32(starts, at);
+    let next = b.f.ins().iadd_imm(at, 4);
+    let hi = b.u32(starts, next);
+    let (head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block());
+    b.f.append_block_param(head, I32);
+    b.f.append_block_param(head, I32);
+    b.f.append_block_param(done, I32);
+    b.f.ins().jump(head, &[lo.into(), hi.into()]);
+    b.f.switch_to_block(head);
+    let (l, h) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
+    let more = b.f.ins().icmp(IntCC::UnsignedLessThan, l, h);
+    b.f.ins().brif(more, body, &[], done, &[l.into()]);
+    b.f.switch_to_block(body);
+    let sum = b.f.ins().iadd(l, h);
+    let mid = b.f.ins().ushr_imm(sum, 1);
+    let at = b.f.ins().imul_imm(mid, 8);
+    let node = b.u32(entries, at);
+    let below = b.f.ins().icmp(IntCC::UnsignedLessThan, node, i);
+    let up = b.f.ins().iadd_imm(mid, 1);
+    let l = b.f.ins().select(below, up, l);
+    let h = b.f.ins().select(below, h, mid);
+    b.f.ins().jump(head, &[l.into(), h.into()]);
+    b.f.switch_to_block(done);
+    let k = b.f.block_params(done)[0];
+    let inside = b.f.ins().icmp(IntCC::UnsignedLessThan, k, hi);
+    b.either(
+        I32,
+        inside,
+        |b| {
+            let at = b.f.ins().imul_imm(k, 8);
+            let node = b.u32(entries, at);
+            let at = b.f.ins().iadd_imm(at, 4);
+            let value = b.u32(entries, at);
+            let hit = b.f.ins().icmp(IntCC::Equal, node, i);
+            let zero = b.c32(0);
+            b.f.ins().select(hit, value, zero)
+        },
+        |b| b.c32(0),
+    )
+}
+
+/// The node's subtree's size, at least 1.
+fn f17_size(b: &mut B<'_, '_>) -> Value {
+    let i = b.arg(0);
+    let (line, r) = b.group17(i);
+    let v = b.cell17(line, r, r17::SIZES, r17::SIDE_SIZES, i);
+    let one = b.c32(1);
+    b.f.ins().umax(v, one)
+}
+
+/// The node's length in bytes.
+fn f17_length(b: &mut B<'_, '_>) -> Value {
+    let i = b.arg(0);
+    let (line, r) = b.group17(i);
+    b.cell17(line, r, r17::LENGTHS, r17::SIDE_LENGTHS, i)
+}
+
+/// The node's code's number: its byte in the code column, past `cut` a class whose rest is in the side list.
+fn f17_number(b: &mut B<'_, '_>) -> Value {
+    let i = b.arg(0);
+    let codes = b.column(2);
+    let byte = b.u8(codes, i);
+    let cut = b.view(at::CUT);
+    let below = b.f.ins().icmp(IntCC::UnsignedLessThan, byte, cut);
+    b.either(
+        I32,
+        below,
+        |_| byte,
+        |b| {
+            let per = b.view(at::PER);
+            let over = b.f.ins().isub(byte, cut);
+            let over = b.f.ins().imul(over, per);
+            let list = b.c32(r17::SIDE_CODES as i64);
+            let low = b.call("tape_f17_side", &[list, i]);
+            let number = b.f.ins().iadd(cut, over);
+            b.f.ins().iadd(number, low)
+        },
+    )
+}
+
+/// The node's start as the tape states it: its group's first start and the gaps after it to its own, two words of the
+/// line summed unless one is escaped, else gap by gap.
+fn f17_start_stated(b: &mut B<'_, '_>) -> Value {
+    let i = b.arg(0);
+    let (line, r) = b.group17(i);
+    let zero = b.c32(0);
+    let from = b.u32(line, zero);
+    let (gaps, folded, each, head, body, done) = (b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block(), b.f.create_block());
+    b.f.append_block_param(head, I32);
+    b.f.append_block_param(head, I32);
+    b.f.append_block_param(done, I32);
+    b.f.ins().brif(r, gaps, &[], done, &[from.into()]);
+    // Gaps 1..=r: bytes 1 to 7 of the word at GAPS, then bytes 0 to r - 8 of the word after it.
+    b.f.switch_to_block(gaps);
+    let at = b.field17(r17::GAPS);
+    let w0 = b.word(line, at);
+    let at8 = b.f.ins().iadd_imm(at, 8);
+    let w1 = b.word(line, at8);
+    let r1 = b.f.ins().iadd_imm(r, 1);
+    let m0 = b.mask(r1);
+    let m0 = b.f.ins().band_imm(m0, !0xff);
+    let over = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThan, r1, 8);
+    let rest = b.f.ins().iadd_imm(r1, -8);
+    let rest = b.f.ins().select(over, rest, zero);
+    let m1 = b.mask(rest);
+    let x0 = b.f.ins().band(w0, m0);
+    let x1 = b.f.ins().band(w1, m1);
+    let e0 = ff_bytes(b, x0, m0);
+    let e1 = ff_bytes(b, x1, m1);
+    let escaped = b.f.ins().bor(e0, e1);
+    b.f.ins().brif(escaped, each, &[], folded, &[]);
+    b.f.switch_to_block(folded);
+    let s0 = byte_sum(b, x0);
+    let s1 = byte_sum(b, x1);
+    let s = b.f.ins().iadd(s0, s1);
+    let total = b.f.ins().iadd(from, s);
+    b.f.ins().jump(done, &[total.into()]);
+    // An escaped gap: gap by gap, at most `G - 1` of them.
+    b.f.switch_to_block(each);
+    let one = b.c32(1);
+    b.f.ins().jump(head, &[one.into(), from.into()]);
+    b.f.switch_to_block(head);
+    let (k, sum) = (b.f.block_params(head)[0], b.f.block_params(head)[1]);
+    let more = b.f.ins().icmp(IntCC::UnsignedLessThanOrEqual, k, r);
+    b.f.ins().brif(more, body, &[], done, &[sum.into()]);
+    b.f.switch_to_block(body);
+    let first = b.f.ins().isub(i, r);
+    let j = b.f.ins().iadd(first, k);
+    let gap = b.cell17(line, k, r17::GAPS, r17::SIDE_GAPS, j);
+    let sum = b.f.ins().iadd(sum, gap);
+    let k = b.f.ins().iadd_imm(k, 1);
+    b.f.ins().jump(head, &[k.into(), sum.into()]);
+    b.f.switch_to_block(done);
+    b.f.block_params(done)[0]
+}
+
+/// The node's end as the tape states it.
+fn f17_end_stated(b: &mut B<'_, '_>) -> Value {
+    let i = b.arg(0);
+    let start = b.call("tape_start_stated", &[i]);
+    let length = b.call("tape_length", &[i]);
+    b.f.ins().iadd(start, length)
+}
+
+/// The node's start given the node before's: its gap added, or its group's first start.
+fn f17_start_next(b: &mut B<'_, '_>) -> Value {
+    let (i, prev) = (b.arg(0), b.arg(1));
+    let (line, r) = b.group17(i);
+    b.either(
+        I32,
+        r,
+        |b| {
+            let gap = b.cell17(line, r, r17::GAPS, r17::SIDE_GAPS, i);
+            b.f.ins().iadd(prev, gap)
+        },
+        |b| {
+            let zero = b.c32(0);
+            b.u32(line, zero)
+        },
+    )
+}
+
+/// The node's parent, or `NONE` at the root: its step back. A step of 240 to 250 names an earlier node of the group
+/// whose parent it shares; 255 is escaped. A step that would not move back (none, or past the first node) is the
+/// root's (decision 0463).
+fn f17_parent(b: &mut B<'_, '_>) -> Value {
+    let i = b.arg(0);
+    let (line, r) = b.group17(i);
+    let steps = b.field17(r17::STEPS);
+    let at = b.f.ins().iadd(steps, r);
+    let byte = b.u8(line, at);
+    let far = b.f.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, byte, i64::from(r17::STEP_SAME));
+    let escaped = b.f.ins().icmp_imm(IntCC::Equal, byte, i64::from(r17::ESCAPE));
+    let named = b.f.ins().band_not(far, escaped);
+    let back = b.f.ins().iadd_imm(byte, -(i64::from(r17::STEP_SAME) - 1));
+    let zero = b.c32(0);
+    let back = b.f.ins().select(named, back, zero);
+    let j = b.f.ins().isub(i, back);
+    let at = b.f.ins().isub(at, back);
+    let step = b.u8(line, at);
+    let wide = b.f.ins().icmp_imm(IntCC::Equal, step, i64::from(r17::ESCAPE));
+    let step = b.either(
+        I32,
+        wide,
+        |b| {
+            let list = b.c32(r17::SIDE_STEPS as i64);
+            b.call("tape_f17_side", &[list, j])
+        },
+        |_| step,
+    );
+    let none = b.f.ins().icmp_imm(IntCC::Equal, step, 0);
+    let past = b.f.ins().icmp(IntCC::UnsignedGreaterThan, step, j);
+    let none = b.f.ins().bor(none, past);
+    let parent = b.f.ins().isub(j, step);
+    let no = b.c32(NONE);
+    b.f.ins().select(none, no, parent)
+}
+
+/// A named node's place among its named siblings: where the tape holds places (`columns[3]`), its byte (240 to 254:
+/// the place of the node its step names, and the byte past 240; 255 escaped); else the auxiliary index's
+/// (`place_by`), as format 16's.
+fn f17_place(b: &mut B<'_, '_>) -> Value {
+    let held = b.column(3);
+    b.either(
+        I32,
+        held,
+        |b| {
+            let i = b.arg(0);
+            let (line, r) = b.group17(i);
+            let places = b.field17(r17::PLACES);
+            let at = b.f.ins().iadd(places, r);
+            let p = b.u8(line, at);
+            let near = b.f.ins().icmp_imm(IntCC::UnsignedLessThan, p, i64::from(r17::STEP_SAME));
+            b.either(
+                I32,
+                near,
+                |_| p,
+                |b| {
+                    let escaped = b.f.ins().icmp_imm(IntCC::Equal, p, i64::from(r17::ESCAPE));
+                    b.either(
+                        I32,
+                        escaped,
+                        |b| {
+                            let list = b.c32(r17::SIDE_PLACES as i64);
+                            b.call("tape_f17_side", &[list, i])
+                        },
+                        |b| {
+                            let steps = b.field17(r17::STEPS);
+                            let at = b.f.ins().iadd(steps, r);
+                            let step = b.u8(line, at);
+                            let back = b.f.ins().iadd_imm(step, -(i64::from(r17::STEP_SAME) - 1));
+                            let rj = b.f.ins().isub(r, back);
+                            let j = b.f.ins().isub(i, back);
+                            let base = b.cell17(line, rj, r17::PLACES, r17::SIDE_PLACES, j);
+                            let more = b.f.ins().iadd_imm(p, -i64::from(r17::STEP_SAME));
+                            b.f.ins().iadd(base, more)
+                        },
+                    )
+                },
+            )
+        },
+        |b| place_by(b, false),
+    )
 }

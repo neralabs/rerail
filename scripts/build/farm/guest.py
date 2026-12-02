@@ -92,6 +92,8 @@ def placement(g):
     the Windows host whose `windows_ssh` is the guest's `on`); None when it has no entry."""
     if g.get("kind") == "gce":
         return "Google Cloud"
+    if g.get("kind") == "ec2":
+        return "AWS"
     if g["on"] == "local":
         return "this Mac"
     if farm.entry(g["on"]):
@@ -320,7 +322,85 @@ class Gce:
         return on_parent(self.g, self.GCLOUD + f"compute instances stop {shlex.quote(self.vm)}{self.where}", 300)
 
 
-KINDS = {"lima": Lima, "orb": Orb, "parallels": Parallels, "wsl": Wsl, "gce": Gce}
+class Ec2:
+    """An Amazon EC2 instance (a GPU one: billed while it runs), through this Mac's `aws` (`region`,
+    `vm` its instance id, and `profile` when not the default, in its `guest`). Its size is its
+    instance type's, fixed. Reached by ssh through an EC2 Instance Connect Endpoint (a ProxyCommand in
+    ~/.ssh/config, `aws ec2-instance-connect open-tunnel`), so it needs no open port. AWS's sign-in
+    expires: then its state is unknown, and `aws login` (by the user) brings it back.
+
+    EC2 has no limit on an on-demand instance's run as GCE's `max-run-duration` is, so `prepare` sets
+    what the provider does hold, however it is started: an OS shutdown stops it (never terminates
+    it), and a CloudWatch alarm stops it once its CPU has idled under 2% for 30 minutes (`IDLE_ALARM`;
+    the alarm's EC2 action needs no role). The run's 4 hours are the farm's watcher's and the VM's own
+    drop-dead switch's (`cloud-deadman`, which also powers off at `max_hours` of uptime)."""
+    FIXED = True
+    CLOUD = True
+    AWS = "PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; aws --no-cli-pager --output text "
+    STATES = {"running": "running", "stopped": "stopped", "pending": "starting", "stopping": "stopping",
+              "shutting-down": "stopping", "terminated": "stopped"}
+    IDLE_ALARM = {"percent": 2, "minutes": 30}
+
+    def __init__(self, g):
+        self.g, self.vm = g, g["vm"]
+        self.where = f" --region={shlex.quote(g['region'])}" + (f" --profile={shlex.quote(g['profile'])}" if g.get("profile") else "")
+
+    def aws(self, args, timeout=60):
+        return on_parent(self.g, self.AWS + args + self.where, timeout)
+
+    def failed(self, out):
+        err = out.stderr if out is not None else ""
+        if any(s in err for s in ("ExpiredToken", "expired", "Unable to locate credentials", "aws login", "sso login")):
+            return "AWS's sign-in has expired: the user runs `aws login` in a terminal (nothing was started)"
+        return "aws did not answer: " + ((err.strip().splitlines() or ["no output"])[-1])[:200]
+
+    def state(self):
+        out = self.aws(f"ec2 describe-instances --instance-ids {shlex.quote(self.vm)} --query 'Reservations[0].Instances[0].State.Name'")
+        if out is None or out.returncode != 0:
+            self.error = self.failed(out)
+            return None
+        s = out.stdout.strip()
+        if s == "terminated":
+            self.error = "the instance was terminated: a new one is needed"
+        return self.STATES.get(s, "stopped")
+
+    def machine(self):
+        return 0, 0, self.g.get("cpus", 0)
+
+    def prepare(self, hours):
+        """What the provider holds, set while it is stopped: an OS shutdown stops it, and its idle
+        alarm stops it. None, or why they could not be set."""
+        vm = shlex.quote(self.vm)
+        out = self.aws(f"ec2 modify-instance-attribute --instance-id {vm} --instance-initiated-shutdown-behavior Value=stop")
+        if out is None or out.returncode != 0:
+            return self.failed(out)
+        a = self.IDLE_ALARM
+        out = self.aws(f"cloudwatch put-metric-alarm --alarm-name {shlex.quote('rerail-farm-idle-' + self.vm)} "
+                       "--namespace AWS/EC2 --metric-name CPUUtilization --statistic Average --period 300 "
+                       f"--evaluation-periods {a['minutes'] // 5} --threshold {a['percent']} --comparison-operator LessThanThreshold "
+                       f"--treat-missing-data notBreaching --dimensions Name=InstanceId,Value={vm} "
+                       f"--alarm-actions arn:aws:automate:{shlex.quote(self.g['region'])}:ec2:stop")
+        return None if out is not None and out.returncode == 0 else self.failed(out)
+
+    def size(self, cpus, gb):
+        return None
+
+    def start(self):
+        vm = shlex.quote(self.vm)
+        out = self.aws(f"ec2 start-instances --instance-ids {vm}")
+        if out is None or out.returncode != 0:
+            return out
+        return self.aws(f"ec2 wait instance-running --instance-ids {vm}", START_SECONDS)
+
+    def stop(self):
+        vm = shlex.quote(self.vm)
+        out = self.aws(f"ec2 stop-instances --instance-ids {vm}")
+        if out is None or out.returncode != 0:
+            return out
+        return self.aws(f"ec2 wait instance-stopped --instance-ids {vm}", 300)
+
+
+KINDS = {"lima": Lima, "orb": Orb, "parallels": Parallels, "wsl": Wsl, "gce": Gce, "ec2": Ec2}
 
 
 def kind(g):
@@ -416,13 +496,33 @@ def notify(message):
         pass
 
 
+# An NVIDIA cloud guest's performance counters, open to its user (ncu, nsys: ERR_NVGPUCTRPERM
+# otherwise), set at each start as root: the driver's option, and the driver loaded again with it when
+# it runs without (nothing uses the GPU yet at a start). Never fails the start.
+GPU_COUNTERS = (
+    "if [ -d /proc/driver/nvidia ] || command -v nvidia-smi >/dev/null 2>&1; then\n"
+    "  echo 'options nvidia NVreg_RestrictProfilingToAdminUsers=0' > /etc/modprobe.d/rerail-gpu-counters.conf\n"
+    # (nvidia-persistenced holds the device always: stopped first, so only another user keeps the
+    # driver loaded, and started again either way)
+    "  if grep -q 'RmProfilingAdminOnly: 1' /proc/driver/nvidia/params 2>/dev/null; then\n"
+    "    systemctl stop nvidia-persistenced >/dev/null 2>&1\n"
+    "    if ! fuser -s /dev/nvidia* 2>/dev/null; then\n"
+    "      modprobe -r nvidia_uvm nvidia_drm nvidia_modeset nvidia >/dev/null 2>&1\n"
+    "      modprobe nvidia >/dev/null 2>&1; modprobe nvidia_uvm >/dev/null 2>&1\n"
+    "    fi\n"
+    "    systemctl start nvidia-persistenced >/dev/null 2>&1\n"
+    "  fi\n"
+    "fi\n")
+
+
 def arm(base, g):
     """The VM's own drop-dead switch (cloud-deadman), installed and armed, and the heartbeat
     touched: None, or why it could not be."""
     minutes = int(cloud_limits()["deadman_minutes"])
+    most = int(cloud_limits()["max_hours"] * 60)
     script = open(os.path.join(HERE, "cloud-deadman")).read()
     unit = ("[Unit]\nDescription=Rerail farm: power off when the farm is gone\n[Service]\nType=oneshot\n"
-            f"ExecStart=/usr/local/sbin/rerail-farm-deadman {minutes}\n")
+            f"ExecStart=/usr/local/sbin/rerail-farm-deadman {minutes} {most}\n")
     timer = "[Unit]\nDescription=Rerail farm drop-dead check\n[Timer]\nOnBootSec=1min\nOnUnitActiveSec=1min\n[Install]\nWantedBy=timers.target\n"
     cmd = (f"touch {HEARTBEAT} && sudo -n sh -c " + shlex.quote(
         f"cat > /usr/local/sbin/rerail-farm-deadman <<'DEADMAN'\n{script}DEADMAN\n"
@@ -430,6 +530,7 @@ def arm(base, g):
         f"printf %s {shlex.quote(unit)} > /etc/systemd/system/rerail-farm-deadman.service\n"
         f"printf %s {shlex.quote(timer)} > /etc/systemd/system/rerail-farm-deadman.timer\n"
         "systemctl daemon-reload && systemctl enable --now rerail-farm-deadman.timer >/dev/null 2>&1\n"
+        + GPU_COUNTERS +
         "systemctl is-active rerail-farm-deadman.timer"))
     try:
         out = subprocess.run(farm.ssh(base["name"], cmd, "health"), capture_output=True, text=True, timeout=60)

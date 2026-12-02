@@ -232,14 +232,17 @@ fn a_message_spells_a_node_path_of_another_file() {
     std::fs::write(&rule, r#"
 .policy "contract:paths" revision 1
 .language python
-.decl def_at(s: symbol, p: node_path)
-def_at(s, @node_path(n)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s).
-.decl ret_at(s: symbol, p: node_path)
-ret_at(s, @node_path(r)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s), field(n, "body", b), child(b, r, _), kind(r, "return_statement").
+.decl def_at(d: doc, s: symbol, p: node_path)
+def_at(d, s, @node_path(n)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s), docof(n, d).
+.decl ret_at(d: doc, s: symbol, p: node_path)
+ret_at(d, s, @node_path(r)) :- kind(n, "function_definition"), field(n, "name", x), text(x, s), field(n, "body", b), child(b, r, _), kind(r, "return_statement"), docof(n, d).
 .decl callee(c: node, s: symbol)
 callee(c, s) :- kind(c, "call"), field(c, "function", f), text(f, s).
-.decl target(s: symbol, p: node_path, r: node_path)
-target(s, p, r) :- def_at(s, p), ret_at(s, r), callee(_, s).
+.decl called(d: doc, s: symbol)
+called(d, s) :- callee(c, s), docof(c, d).
+// A call in one file of a function in another: across files, staged (decisions 0709, 0729 rule 3).
+.decl target(s: symbol, p: node_path, r: node_path) cross_file staged
+target(s, p, r) :- def_at(_, s, p), ret_at(_, s, r), called(_, s).
 .violation Calls(at: node, p: node_path, r: node_path) "calls {p} in {p.file} at line {p.line}, returning at {r} (line {r.line})"
 Calls(c, p, r) :- callee(c, s), target(s, p, r).
 "#).unwrap();
@@ -1032,8 +1035,13 @@ out_of_loop(c) :- callee(n, c), !inside(n, _, stop).
 fn_with_call(f) :- fname(a, f), has(a, n, stop), node(_, n, "block", _, _).
 .decl own(c: symbol, f: symbol)
 own(c, f) :- callee(n, c), fname(a, f), within_stop(n, a, stop).
+// The names called and defined, each file's (decision 0729: the cross part reads no file's nodes).
+.decl called(d: doc, s: symbol) staged
+called(d, s) :- callee(n, s), docof(n, d).
+.decl defined_fn(d: doc, s: symbol) staged
+defined_fn(d, s) :- fname(a, s), docof(a, d).
 .decl lonely(c: symbol) cross_file   // a name called in one file, defined in none (decision 0652)
-lonely(c) :- callee(_, c), !(callee(m, c), fname(f, c)), !(c = "h", callee(_, "f")).
+lonely(c) :- called(_, c), !(called(_, c), defined_fn(_, c)), !(c = "h", called(_, "f")).
 .output near, out_of_loop, fn_with_call, own, lonely
 "#;
     let out = dir.join("out");
@@ -1116,10 +1124,98 @@ fn without_requests(p: &Version) -> Arc<Version> {
     b.finish().unwrap().0
 }
 
+/// Decision 0729's rules 2, 3 and 4, refused at load (`rr::document_rules`), as its lints find them in a rule file:
+/// each break named with its code (RR301, RR303, RR320–RR324), and the declared rewrite loads (a finding's too:
+/// `.violation … cross_file`, the run's findings, decision 0729 rule 3; undeclared, the split refuses its rule, RR323). A printed program keeps its `doc` columns, so it loads
+/// again (the round trip a handed or combined program takes).
+#[test]
+fn the_engine_refuses_at_load_what_decision_0729s_lints_find() {
+    const FACTS: &str = ".decl node(d: doc, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n.input node, text\n\
+        .decl imp(d: doc, m: symbol)\nimp(d, m) :- node(d, n, \"import\", _, _), text(n, m).\n";
+    let refused = [
+        // RR320: a cross-file rule reads a per-file relation that names no document.
+        (".decl bare(m: symbol)\nbare(m) :- node(_, n, \"import\", _, _), text(n, m).\n.decl rr320_dep(m: symbol) cross_file\nrr320_dep(m) :- bare(m).\n.output rr320_dep\n", "RR320: `rr320_dep`"),
+        // RR301: a cross-file rule reads a base relation.
+        (".decl rr301_kinds(k: symbol) cross_file\nrr301_kinds(k) :- node(_, _, k, _, _).\n.output rr301_kinds\n", "RR301: `rr301_kinds`"),
+        // RR321: a cross-file relation holds a place.
+        (".decl rr321_at(n: node) cross_file\nrr321_at(n) :- imp(_, _), text(n, \"x\").\n.output rr321_at\n", "RR321: `rr321_at`"),
+        // RR322: a per-file rule reads a cross-file relation that is not staged.
+        (".decl named(m: symbol) cross_file\nnamed(m) :- imp(_, m).\n.decl rr322_seen(n: node)\nrr322_seen(n) :- node(_, n, \"import\", _, _), text(n, m), named(m).\n.output rr322_seen\n", "RR322: `rr322_seen`"),
+        // RR323: a per-file rule reads the run's relation of no document (a load's answer).
+        (".decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl rr323_ls(m: symbol)\nrr323_ls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n.output rr323_ls\n", "RR323: `rr323_ls`"),
+        // RR303: a per-file rule names two documents no place ties.
+        (".decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl rr303_key(m: symbol)\nrr303_key(m) :- imp(_, m), defn(_, m).\n.output rr303_key\n", "RR303: `rr303_key`"),
+        // RR324: a per-file rule binds no document and negates a document's relation.
+        (".decl want(m: symbol)\nwant(\"os\").\n.decl rr324_gone(m: symbol)\nrr324_gone(m) :- want(m), !imp(_, m).\n.output rr324_gone\n", "RR324: `rr324_gone`"),
+        // RR326: a staged relation its stage makes per document names no document.
+        (".decl rr326_named(m: symbol) cross_file staged\nrr326_named(m) :- imp(_, m).\n.output rr326_named\n", "RR326: `rr326_named`"),
+    ];
+    for (rules, code) in refused {
+        let err = parse(&format!("{FACTS}{rules}")).map(|_| ()).unwrap_err().to_string();
+        assert!(err.contains(code) && err.contains("decision 0729"), "{code}: {err}");
+    }
+    // The rewrites: a relation that names its document, and a relation of names a stage makes. Two reads tied by
+    // `@doc(a) = @doc(b)` (through `b = c`, as the JSON translator writes its metavariables) are one document's.
+    let good = format!("{FACTS}.decl dep(d: doc, m: symbol) cross_file\ndep(d, m) :- imp(d, m).\n.decl named(d: doc, m: symbol) cross_file staged\nnamed(d, m) :- imp(d, m).\n\
+        .decl seen(n: node)\nseen(n) :- node(_, n, \"import\", _, _), text(n, m), named(_, m).\n\
+        .decl defn(d: doc, m: symbol)\ndefn(d, m) :- node(d, n, \"def\", _, _), text(n, m).\n.decl tied(m: symbol)\ntied(m) :- imp(d, m), defn(d, m).\n\
+        .decl same_doc(m: symbol)\nsame_doc(m) :- node(_, a, \"def\", _, _), text(a, m), node(_, c, \"import\", _, _), b = c, text(b, m), @doc(a) = @doc(b).\n\
+        .decl dir_entry(dir: symbol, name: symbol, is_dir: number)\n.decl ls(m: symbol) cross_file\nls(m) :- dir_entry(\"src\", m, 0), imp(_, m).\n\
+        .decl want(m: symbol)\nwant(\"os\").\n.decl gone(m: symbol)\ngone(m) :- want(m), !named(_, m).\n.output dep, seen, tied, same_doc, ls, gone\n\
+        .violation listed(at: place) cross_file \"listed\"\nlisted(@place(m, 1)) :- dir_entry(\"src\", m, 0).\n\
+        .decl own(d: doc, m: symbol) staged\nown(d, m) :- imp(d, m).\n.decl step(m: symbol, b: symbol)\nstep(m, b) :- node(_, n, \"base\", _, _), text(n, m), text(n, b).\n\
+        .decl up(m: symbol) cross_file staged\nup(m) :- own(_, m).\nup(b) :- up(m), step(m, b).\n.output up\n");
+    // A walk of every file's rows (`pc_mans` through a class's bases), `cross_file staged` with no `doc` column: its rule
+    // reading itself is the stage's cross part, no rule made per document (RR326).
+    let v = parse(&good).unwrap();
+    let printed = print_version(&v).unwrap();
+    assert!(printed.contains(".decl dep(d: doc, m: symbol) cross_file") && printed.contains(".decl imp(d: doc, m: symbol)"), "the `doc` columns print as `doc`: {printed}");
+    parse(&printed).unwrap();
+}
+
+/// A pattern's document binds a head's `doc` column (decision 0729 §2.1): `ast(d, n, {…})` reads `d` from a document
+/// as `docof` does, and a number does not.
+#[test]
+fn a_patterns_document_fills_a_doc_column() {
+    const FACTS: &str = ".decl node(d: doc, n: node, kind: symbol, start: number, end: number)\n.decl text(n: node, s: symbol)\n.input node, text\n";
+    let good = format!("{FACTS}.decl named(n: node, d: doc, s: symbol)\nnamed(n, d, s) :- ast(d, n, {{\"rule\": {{\"kind\": \"identifier\"}}}}), text(n, s).\n.output named\n");
+    parse(&good).unwrap();
+    let bad = format!("{FACTS}.decl at(d: doc, s: number)\nat(d, s) :- node(_, _, \"identifier\", s, _), d = s.\n.output at\n");
+    let err = parse(&bad).map(|_| ()).unwrap_err().to_string();
+    assert!(err.contains("no `doc` column of the body binds it"), "{err}");
+    // The translator's `ast(n, {…})` names the node alone: `n` is no document (ruff-f823's `F823(n, N) :- …, N = n`).
+    let node_alone = format!("{FACTS}.decl seen(n: node, m: node)
+seen(n, m) :- ast(n, {{\"rule\": {{\"kind\": \"identifier\"}}}}), node(_, n, _, _, _), m = n.
+.output seen
+");
+    parse(&node_alone).unwrap();
+}
+
+/// A column's declared type that the engine's names collapse (a place, `doc`, `float`, `unsigned`, `tape`, …) is the
+/// program's (`Field::ColumnTypes`): `docs` reads it, and the program prints each column as it was declared.
+#[test]
+fn a_columns_declared_type_is_the_programs_and_prints_as_declared() {
+    use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
+    let decl = ".decl at(d: doc, n: node, l: line, m: match, t: token, p: place, f: float, u: unsigned, x: number, s: symbol)";
+    let v = parse(&format!("{decl}\n.input at\n.decl out(l: line, d: doc)\nout(l, d) :- at(d, _, l, _, _, _, _, _, _, _).\n.output out\n")).unwrap();
+    let types = ProgramFields::column_types(&*v);
+    let named = |pairs: &[(usize, &str)]| pairs.iter().map(|&(i, t)| (i, t.to_owned())).collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(types["at"], named(&[(0, "doc"), (1, "node"), (2, "line"), (3, "match"), (4, "token"), (5, "place"), (6, "float"), (7, "unsigned")]));
+    assert_eq!(types["out"], named(&[(0, "line"), (1, "doc")]));
+    assert_eq!(ProgramFields::docs(&*v)["out"], [1usize].into());
+    let printed = print_version(&v).unwrap();
+    assert!(printed.contains(decl) && printed.contains(".decl out(l: line, d: doc)"), "{printed}");
+    assert_eq!(ProgramFields::column_types(&*parse(&printed).unwrap()), types, "{printed}");
+}
+
 /// The `.rdl` programs whose `.rerail` beside them was rewritten after it was translated: keyed by symbols and terms, so
 /// that no node is in their cross-file part (decision 0677). Their `.rdl` is T's still, and is translated, lowered and
 /// printed back as the others are.
 const REWRITTEN: [&str; 2] = ["typing/programs/calls_rust.rdl", "typing/programs/workload.rdl"];
+
+/// The `.rdl` programs whose T form crosses files by nodes and is refused at load (decision 0729): `REWRITTEN`'s, and
+/// `calls.rdl`, whose `.rerail` is the typing pack's `calls.rerail` (rewritten there).
+const REFUSED: [&str; 3] = ["typing/programs/calls_rust.rdl", "typing/programs/workload.rdl", "typing/programs/calls.rdl"];
 
 /// Each copied `.rdl` program (T's, until step 31 removes them) translates to `.rerail` that lowers, its `.rerail` beside it
 /// is that translation (but `REWRITTEN`'s), and the lowered program prints back as itself. (The `.rdl` was also read by the front end's
@@ -1142,6 +1238,15 @@ fn rdl_programs_translate_to_the_same_program() {
         // The program's own statements: an `#include` passes through the translation as it is (checked above), and
         // what it names is read with the file (`parse_file`), not here.
         let own: String = rr.lines().map(|l| if l.starts_with("#include") { "" } else { l }).collect::<Vec<_>>().join("\n");
+        // A rewritten one's T form crosses files by nodes: the engine refuses it at load (decision 0729).
+        if REFUSED.contains(&name.as_str()) {
+            match parse(&own) {
+                Err(e) if e.to_string().contains("decision 0729's rules") => {}
+                Err(e) => failures.push(format!("{name}: refused, but not by decision 0729's rules: {e}")),
+                Ok(_) => failures.push(format!("{name}: T's form crosses files by nodes, and loads")),
+            }
+            continue;
+        }
         // Printed, the program reads back as itself.
         match parse(&own) {
             Ok(b) => match print_version(&b).and_then(|text| parse(&text)) {
@@ -1757,7 +1862,9 @@ P(c) :- kind(c, "call"), field(c, "function", f), sym_of(f, "builtins.len").
     assert_eq!(files, ["a_plain.py", "e_strann.py"], "each file's `len` call, the one with a string annotation too: {result:#}");
 }
 
-/// Empty scopes still run global absence checks; they must not become a planning error or an early return.
+/// Empty scopes still run global absence checks; they must not become a planning error or an early return. The
+/// finding is the run's (`cross_file`, decision 0729 rule 3), and reads a document's facts through a file's own
+/// relation (`present`): the cross part reads no base relation (0727).
 #[test]
 fn empty_corpora_run_global_absence_findings() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("emptyrr");
@@ -1766,8 +1873,10 @@ fn empty_corpora_run_global_absence_findings() {
     let policy = dir.join("rule.rerail");
     std::fs::write(&policy, r#"
 .policy "empty-contract" revision 1
-.violation Missing(at: place) code "MISSING" "required file is absent"
-Missing(@place("required.py", 1)) :- !doc(_, "required.py", _).
+.decl present(p: symbol)
+present(p) :- doc(_, p, _).
+.violation Missing(at: place) cross_file code "MISSING" "required file is absent"
+Missing(@place("required.py", 1)) :- !present("required.py").
 "#).unwrap();
     let result = crate::code_rule_dsl::tools::run_rr(&policy, &corpus, &dir.join("out"), &serde_json::Value::Null).unwrap();
     assert_eq!(result["files"], 0);
@@ -1880,7 +1989,7 @@ fn repository_json_selectors_preserve_typed_rows_and_wildcard_keys() {
 .input entries(IO=json, filename="policy.json", path="/groups/*/entries", records=true)
 .decl title(t: symbol)
 .input title(IO=json, filename="policy.json", path="/title")
-.violation Row(at: place, family: symbol, value: symbol, n: number) "{family}:{value}:{n}"
+.violation Row(at: place, family: symbol, value: symbol, n: number) cross_file "{family}:{value}:{n}"
 Row(@place("policy.json", 1), "count", k, n) :- counts(k, n).
 Row(@place("policy.json", 1), g, name, n) :- entries(g, name, n).
 Row(@place("policy.json", 1), "title", t, 0) :- title(t).
@@ -1936,9 +2045,9 @@ fn repository_inputs_report_missing_and_malformed_without_partial_rows() {
 .input bad(IO=json, filename="bad.json")
 .decl missing(t: symbol)
 .input missing(IO=lines, filename="missing.txt")
-.violation Error(at: place, kind: symbol) "{kind}"
+.violation Error(at: place, kind: symbol) cross_file "{kind}"
 Error(@place(p, 1), kind) :- input_error(p, kind, _).
-.violation Leaked(at: place) "partial row leaked"
+.violation Leaked(at: place) cross_file "partial row leaked"
 Leaked(@place("bad.json", 1)) :- bad(_).
 "#).unwrap();
     let report = crate::code_rule_dsl::tools::run_rr(&rule, &dir, &dir.join("out"), &serde_json::Value::Null).unwrap();
@@ -1956,7 +2065,7 @@ allow_sig("original", "lint_admin_async_purity", "xN3ugqWFKXrfdfYHOWH14S9NfLPHCw
 allow_sig("tampered", "lint_admin_async_purity", "xN3ugqWFKXrfdfYHOWH14S9NfLPHCwnni7yf1errzrn17xHvVgd6C3y/QXR7mwfGPnFwpuq/HcCWAx9C2crzDg==").
 allow_entry("tampered", "added.py").
 allow_sig("unsigned", "lint_admin_async_purity", "UNSIGNED").
-.violation Status(at: place, name: symbol, status: symbol) "{name}:{status}"
+.violation Status(at: place, name: symbol, status: symbol) cross_file "{name}:{status}"
 Status(@place("allowlist.json", 1), name, status) :- allow_status(name, status).
 "#);
     let mut actual: Vec<_> = rows.iter().map(|r| r["message"].as_str().unwrap()).collect();
@@ -2156,9 +2265,9 @@ whole(x, k) :- document_line(d, sp), line_number(sp, k), match("x = (?<v>\\d+).*
 .decl sv(s: symbol)
 sv("a=1 b=22 c=x").
 sv("none here").
-.decl kv(k: symbol, v: symbol)
+.decl kv(k: symbol, v: symbol) cross_file
 kv(k, v) :- sv(s), match_all("(?<k>[a-z]+)=(?<v>[0-9]+)", s).
-.decl hasb(s: symbol)
+.decl hasb(s: symbol) cross_file
 hasb(s) :- sv(s), match_all("b=", s).
 .decl nob(s: symbol)
 nob(s) :- sv(s), !match_all("b=", s).
@@ -2346,6 +2455,33 @@ in_text(t, k) :- kind(n, "argument_list"), text(n, t), k = count : { match_all("
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A typed regex prints by its subject's type (decision 0724 §4): `line_regex_match` and the rest lower to the engine's
+/// `match_all` and `match_group`, which a `.rerail` program may not write over a place, so a printed program that
+/// wrote them was refused when parsed again (a test's program flattened by `print_version`).
+#[test]
+fn a_typed_regex_prints_by_its_subjects_type() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("typedregex");
+    std::fs::create_dir_all(&dir).unwrap();
+    let rule = dir.join("m.rerail");
+    std::fs::write(&rule, r#"#include "core.rerail"
+.decl todo(l: number)
+todo(l) :- document_source(_, sp), line_regex_match("TODO", sp, m), place_line_number(m, l).
+.decl comma(l: number)
+comma(l) :- kind(n, "argument_list"), node_regex_match(",", n, m), place_line_number(m, l).
+.decl named(s: symbol)
+named(s) :- document_source(_, sp), line_regex_match("(?<x>a)b", sp, m), match_regex_group("(?<y>a)", m, mm, "y", g), place_text(g, s).
+.output todo, comma, named
+"#).unwrap();
+    let printed = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    for typed in ["line_regex_match(", "match_regex_group("] {
+        assert!(printed.contains(typed), "{typed} printed: {printed}");
+    }
+    let again = dir.join("again.rerail");
+    std::fs::write(&again, &printed).unwrap();
+    crate::code_rule_dsl::logic::rr::parse_file_version(&again).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `data-layer/noqa-sec-ratchet.rerail`, whose `match_all` over each line's span is what lowering refused (O80): every
 /// SEC code on a suppression line counts, inside the comment or not.
 #[test]
@@ -2390,6 +2526,36 @@ err(d) :- syntax_error(d, _, _).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A relation declared `staged` that no output reads is staged by no one: the run derives it nowhere, as it derives
+/// no relation no output reads. A library declares such relations for its readers (python's `subclass`, `exports`,
+/// `runs`); staged, each was a stage's export, and its cone ran over every file (idc_0729 on `all`: `subclass` read
+/// `py_names`' exports, and every file ran its two rounds, 116 s of joins of 321, for rows nothing read).
+#[test]
+fn a_staged_relation_no_output_reads_runs_no_stage() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("unread_stage");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..3 {
+        std::fs::write(dir.join(format!("m{i}.py")), format!("def f{i}(x):\n    return x\n")).unwrap();
+    }
+    let rule = dir.join("u.rerail");
+    std::fs::write(&rule, r#"
+.decl fname(n: node, x: symbol)
+fname(n, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
+.decl unread(d: doc, x: symbol) cross_file staged  // by the function's document (RR326)
+unread(d, x) :- fname(n, x), docof(n, d).
+.violation FIRST(at: node, x: symbol) "the first file's function {x}"
+FIRST(n, x) :- fname(n, x), x = "f0".
+"#).unwrap();
+    let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    let out = dir.join("out");
+    let options = serde_json::json!({ "memo": "off" });
+    let report = crate::code_rule_dsl::logic::plan::corpus::run_with_options(&[program.as_str()], &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18, &Default::default(), &options).unwrap();
+    let stages: Vec<String> = report.phase_runs.iter().map(|r| r.name.clone()).filter(|n| n.starts_with(crate::code_rule_dsl::logic::plan::phased::STAGE)).collect();
+    assert!(stages.is_empty(), "`unread` is read by no output, yet a stage derived it: {stages:?}");
+    assert_eq!(crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A run's outputs do not depend on how its files are chunked: one chunk, or chunks of a few files whose mix (small
 /// files or large ones) changes from chunk to chunk, each mix measured for itself, give the same rows, cross-file
 /// ones too.
@@ -2405,13 +2571,15 @@ fn outputs_do_not_depend_on_the_chunk_size() {
         std::fs::write(dir.join(format!("big{j}.py")), format!("def b{j}_0():\n    return 0\n\n{body}")).unwrap();
     }
     let rule = dir.join("c.rerail");
+    // `defined` is every file's names (decision 0729 rule 3): a call in one file of a function another defines is
+    // called, at every chunking. Per file, it would be the call's own file's alone.
     std::fs::write(&rule, r#"
-.decl defined(x: symbol)
-defined(x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x).
+.decl defined(d: doc, x: symbol) cross_file staged  // by the definition's document (RR326)
+defined(d, x) :- kind(n, "function_definition"), field(n, "name", m), text(m, x), docof(n, d).
 .decl called(x: symbol, p: symbol)
-called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(x), docof(c, d), doc(d, p, _).
+called(x, p) :- kind(c, "call"), field(c, "function", f), text(f, x), defined(_, x), docof(c, d), doc(d, p, _).
 .violation UNKNOWN(at: node, x: symbol) "call of {x}"
-UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(x).
+UNKNOWN(c, x) :- kind(c, "call"), field(c, "function", f), text(f, x), !defined(_, x).
 .output called
 "#).unwrap();
     let program = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
@@ -2462,11 +2630,12 @@ e(10, 20, 1). e(20, 30, 5). e(10, 40, 0). e(40, 10, 2). e(50, 60, 0).
 t(30).
 .decl roots(r: number, k: number)
 roots(40, 1). roots(10, 2). roots(50, 3).
-.decl hit(r: number, h: number, f: number)
+// Searches of the program's own graph, of no document: the run's rows (decision 0729 rule 3).
+.decl hit(r: number, h: number, f: number) cross_file
 hit(r, h, f) :- dfs_first(r, h, f, e, t).
-.decl hm(r: number, h: number, f: number)
+.decl hm(r: number, h: number, f: number) cross_file
 hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
-.decl none(r: number)
+.decl none(r: number) cross_file
 none(r) :- e(r, _, _), !dfs_first(r, _, _, e, t).
 .output hit, hm, none
 "#;
@@ -2494,9 +2663,9 @@ e(1, 2). e(2, 3). e(3, 2). e(4, 2).
 own(1, "a"). own(2, "b"). own(3, "c"). own(4, "a").
 .decl comp(d: number, c: number, k: symbol)
 comp(d, c, k) :- components(d, c, k, e, own).
-.decl same(a: number, b: number)
+.decl same(a: number, b: number) cross_file
 same(a, b) :- comp(a, _, k), comp(b, _, k), a < b.
-.decl named(d: number, c: number)
+.decl named(d: number, c: number) cross_file
 named(d, c) :- comp(d, c, _).
 .output named, same
 "#;
@@ -2761,6 +2930,26 @@ ids(x, e, d) :- kind(e, "element"), text(e, x), docof(e, d).
     assert_eq!(kept(&before).len(), 3, "{before:?}");
     assert_eq!(kept(&before), kept(&after), "the second script's and the file's ids stay");
     assert!(before.iter().all(|r| r[2] == before[0][2]), "every node is a.html's: {before:?}");
+}
+
+/// Decision 0729 step 5: a program a file holds is keyed by its host's path and its host node's path (0722), not
+/// the node's id. Statements of other kinds added above a `Markup` string, in its function, renumber the function's
+/// nodes but not the string's path: the program's nodes, whose ids hold its key, stay.
+#[test]
+fn an_edit_above_a_program_keeps_its_key() {
+    let py = |above: &str| format!("from markupsafe import Markup\n\ndef f():\n{above}    x = Markup(\"<p><b>a</b></p>\")\n    return x\n");
+    let rule = r#"
+.decl ids(t: symbol, n: node)
+ids(t, e) :- kind(s, "string"), parsed(s, "html", p), within(e, p), kind(e, "tag_name"), text(e, t).
+.decl host(n: node)
+host(s) :- kind(s, "string"), parsed(s, "html", _).
+.output ids, host
+"#;
+    let [before, host_before] = <[Vec<Vec<String>>; 2]>::try_from(guests_run("above-program-a", &[("a.py", &py(""))], rule, &["ids", "host"])).unwrap();
+    let [after, host_after] = <[Vec<Vec<String>>; 2]>::try_from(guests_run("above-program-b", &[("a.py", &py("    pass\n    global g\n"))], rule, &["ids", "host"])).unwrap();
+    assert_eq!(before.len(), 4, "{before:?}");
+    assert_ne!(host_before, host_after, "the edit renumbers the string, the program's host node");
+    assert_eq!(before, after, "the program's nodes keep their ids: its key is its host node's path's");
 }
 
 /// Decision 0431 R2: `guest_of(n, s)` names the string node a guest node was parsed from (it replaces
@@ -3223,9 +3412,9 @@ fn match_all_symbol_positions_keep_duplicate_matches_and_unicode_offsets() {
 .language python
 .decl sample(s: symbol)
 sample("é xx xx").
-.violation Found(at: place, ordinal: number, start: number, end: number, capture: symbol) code "MATCH" "found"
+.violation Found(at: place, ordinal: number, start: number, end: number, capture: symbol) cross_file code "MATCH" "found"
 Found(@place("a.py", 1), i, a, b, capture) :- sample(s), match_all("(?<capture>xx)", s, i, a, b).
-.violation Bare(at: place, ordinal: number, start: number, end: number) code "BARE" "found"
+.violation Bare(at: place, ordinal: number, start: number, end: number) cross_file code "BARE" "found"
 Bare(@place("a.py", 1), i, a, b) :- sample(s), match_all("x", s, i, a, b).
 "#;
     let wanted = |rows: &[serde_json::Value], code: &str| {
@@ -3254,7 +3443,7 @@ fn native_regex_inputs_follow_program_namespaces_and_shared_contexts() {
 .decl sample(s: symbol)
 sample("{sample}").
 .violation Found(at: place, ordinal: number) code "{code}" "found"
-Found(@place("a.py", 1), i) :- sample(s), match_all("{pattern}", s, i, _, _).
+Found(@place(p, 1), i) :- doc(_, p, _), sample(s), match_all("{pattern}", s, i, _, _).
 "#);
     let a = complete_rule(&rule("A", "xx xx", "xx"));
     let b = complete_rule(&rule("B", "yy yy", "yy"));
@@ -3523,6 +3712,37 @@ Call(c) :- node(_, c, "call", _, _).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A finding of the run (`@place` of a stated path, binding no document) under `.scope report dirs`: its rule writes
+/// the finding itself, once, reading the scope's drop at any document (`doc_key`'s run-level rule, decision 0729 rule
+/// 2), its head the finding's own relation. Each document's copy read the drop of `p` at that document, which only
+/// `p`'s holds: every other kept the finding outside the scope (`file-length`'s, the data layer's FILE_LENGTH).
+#[test]
+fn a_finding_of_the_run_is_written_once_and_dropped_outside_its_scope() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("scope-run-level");
+    for p in ["impl/a.py", "impl/c.py", "other/b.py"] {
+        std::fs::create_dir_all(dir.join(p).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(p), "f()\n").unwrap();
+    }
+    let program = r#"
+.policy "t:scope-run-level" revision 1
+.language python
+.scope report dirs "impl"
+.decl node(d: number, n: node, kind: symbol, start: number, end: number)
+.decl line(n: node, l: number)
+.decl doc(d: number, path: symbol, module: symbol)
+.input node, line, doc
+.decl want(p: symbol)
+want("impl/a.py"). want("other/b.py").
+.violation Fixed(at: place) "fixed"
+Fixed(@place(p, 1)) :- want(p).
+"#;
+    let out = dir.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::run(program, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let got: Vec<String> = crate::code_rule_dsl::logic::plan::output::shown(&out, "violation").unwrap().iter().map(|r| r[3].clone()).collect();
+    assert_eq!(got, ["impl/a.py"], "once, inside the scope alone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The other `.scope` forms (O117): `dirs option("…")` takes its directories from the run's options, `text` reads
 /// documents of no grammar as text only (lines, no tree), `report dirs` drops findings outside its directories while
 /// facts still come from the whole scope, and `embedded false` is `.guests off`.
@@ -3775,7 +3995,8 @@ fn a_guest_reading_policys_findings_beside_a_scoped_place_finding_stay_per_file(
         crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap()
     };
     let s = policy("s", "#include \"python/ast.rerail\"\n.violation S1(at: node) \"a def\"\nS1(f) :- kind(f, \"function_definition\").");
-    let t = policy("t", ".scope dirs \"conform\"\n.violation M(at: node) \"no x\"\nM(@place(\"x.json\", 1)) :- !file(\"x.json\").");
+    // `M` reads the run's `file` and binds no document: the run's finding, declared `cross_file` (decision 0729 rule 3).
+    let t = policy("t", ".scope dirs \"conform\"\n.violation M(at: node) cross_file \"no x\"\nM(@place(\"x.json\", 1)) :- !file(\"x.json\").");
     let run = |programs: &[&str], out: &str| -> Vec<String> {
         let out = dir.join(out);
         crate::code_rule_dsl::logic::plan::corpus::run_all(programs, &dir.join("src"), &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
@@ -3841,8 +4062,8 @@ def_at(f, s) :- kind(f, "function_definition"), field(f, "name", n), text(n, s).
 
 /// Decision 0091 with the libraries held once (0089): the library is a part of its own, under its own names, made
 /// over every document read; each policy's rules still see only its scope. Policy B's cross-file rule (a name called
-/// in two documents, by the documents: their nodes would cross, decision 0677) would join a call only A's scope reads
-/// if the library's rows reached it unguarded.
+/// in two files, counted by name: no node and no document crosses, decision 0677) would count a call only A's scope
+/// reads if the library's rows reached it unguarded.
 #[test]
 fn a_library_held_once_is_read_by_each_policy_in_its_own_scope() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("held-once");
@@ -3868,6 +4089,10 @@ fn a_library_held_once_is_read_by_each_policy_in_its_own_scope() {
     assert!(!rules_of("call_name").is_empty() && rules_of("p0_call_name").is_empty(), "the library is held once, under its own names");
     assert!(rules_of("call_name").iter().all(|(_, reads)| reads.iter().all(|(_, x)| !x.contains("rr_scope_"))), "the library's rules are unguarded");
     assert!(combined.iter().any(|(h, reads)| h.starts_with("p1_") && reads.iter().any(|(neg, x)| *neg && x == "p1_rr_scope_not")), "B's rule is guarded");
+    // A name called in two of B's files: each call found in its own file, from the count of files by name (`twice`,
+    // names alone: staged before the program, decision 0709), A's call of it still not counted.
+    std::fs::write(dir.join("src/b/z.py"), "f()\n").unwrap();
+    assert_eq!(run(&[&a, &b], "out-ab2"), ["Dup:b/y.py", "Dup:b/z.py", "Fn:a/x.py"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3911,7 +4136,7 @@ fn a_nested_aggregate_keeps_the_rules_variables_it_reads() {
 
 /// Rules that order nodes by id mean what they did under preorder ids (decision 0094 §2, `lower::order_nodes`):
 /// nodes in different granules (module statements, functions, classes) compare and aggregate by their preorder
-/// keys. Each pair `x` before `x` and the last `x` are by line, under either numbering.
+/// keys. Each pair `x` before `x` and the file's last and first `x` are by line, under either numbering.
 #[test]
 fn ordering_nodes_follows_preorder_across_granules() {
     let dir = crate::code_rule_dsl::fixtures::temp().with_extension("nodeorder");
@@ -3926,9 +4151,9 @@ fn ordering_nodes_follows_preorder_across_granules() {
 xs(n) :- node(_, n, "identifier", _, _), text(n, "x").
 .decl before(a: number, b: number)
 before(la, lb) :- xs(a), xs(b), a < b, node_line_number(a, la), node_line_number(b, lb).
-.decl last(l: number) cross_file
+.decl last(l: number)   // the file's: its nodes are ordered in it alone (decision 0652)
 last(l) :- m = max k : { xs(k) }, node_line_number(m, l).
-.decl first(l: number) cross_file
+.decl first(l: number)
 first(l) :- m = min k : { xs(k) }, node_line_number(m, l).
 .output before, last, first
 "#;
@@ -3940,8 +4165,9 @@ first(l) :- m = min k : { xs(k) }, node_line_number(m, l).
     want.sort_unstable();
     want.dedup();
     assert_eq!(read("before"), want);
-    assert_eq!(read("last"), [["10"]]);
-    assert_eq!(read("first"), [["1"]]);
+    let line_of = |rel: &str| read(rel).iter().map(|r| r.last().cloned().unwrap_or_default()).collect::<Vec<_>>();
+    assert_eq!(line_of("last"), ["10"]);
+    assert_eq!(line_of("first"), ["1"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4062,12 +4288,17 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out: Vec<std::sync::Mutex<Option<R>>> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
-    // The test's object (decision 0442), which holds what it kept (`keep_graphs`), handed to each thread.
+    // The test's object (decision 0442), which holds what it kept (`keep_graphs`), handed to each thread, and the
+    // test's run context (`run_state::Carry`): its own store among it. Without it a thread is no test's, its runs used
+    // the process's store, the one every other test process's unnamed threads used too, and waited on their leases
+    // (a lowering of half a second held for minutes once the crate's tests ran together).
     let object = crate::code_rule_dsl::logic::profile::shared_here();
+    let carry = crate::code_rule_dsl::logic::run_state::Carry::here();
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
                 let _within = crate::code_rule_dsl::logic::profile::within(std::sync::Arc::clone(&object));
+                let _carried = carry.enter();
                 loop {
                     let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(item) = items.get(at) else { break };
@@ -5155,22 +5386,23 @@ ends(l) :- kind(n, "expression_statement"), node_to_last_token(n, t), token_line
 /// C's directives as facts (decision 0327, mode (a)): a rule reading `c_include`, `c_guard` or `c_define` of a path
 /// asks for the file's directives (`c_pp_file_req`), answered inside the fixpoint as a file's lines are. Only the
 /// relations the program declares are made. `h.h` is no document (a `.h` file is C++'s): it is asked for in the next
-/// wave, once `a.c`'s include names it.
+/// wave, once `a.c`'s include names it. The directives are the run's rows of no document, keyed by path, and `seen`
+/// follows includes from one file into another: their readers are the cross part's, declared (decision 0729 rule 3).
 #[test]
 fn c_directives_are_answered_by_file() {
     let rule = r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
-.decl inc(p: symbol, form: symbol, s: symbol)
-inc(p, f, s) :- c_file(p), c_include(p, _, "include", f, s).
-.decl seen(p: symbol)
-seen(p) :- c_file(p).
+.decl c_file(d: doc, p: symbol)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl inc(p: symbol, form: symbol, s: symbol) cross_file
+inc(p, f, s) :- c_file(_, p), c_include(p, _, "include", f, s).
+.decl seen(p: symbol) cross_file
+seen(p) :- c_file(_, p).
 seen(h) :- seen(p), c_include(p, _, "include", "quote", s), h = substr(s, 1, strlen(s) - 2).
-.decl guard(p: symbol, n: symbol)
+.decl guard(p: symbol, n: symbol) cross_file
 guard(p, n) :- seen(p), c_guard(p, _, n).
-.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol)
+.decl macro(p: symbol, n: symbol, ps: symbol, v: symbol) cross_file
 macro(p, n, ps, v) :- seen(p), c_define(p, _, n, 1, ps, v, _, _).
 .output inc, guard, macro
 "#;
@@ -5190,20 +5422,21 @@ fn c_units_are_preprocessed_under_their_configurations() {
     let rule = r#"
 .language c
 #include "c/preprocess.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("on", "c", "gnu17").
 c_lang("off", "c", "gnu17").
 c_predefine("on", 0, "FAST", "1").
 c_predefine("on", 1, "LEVEL", "2").
 c_predefine("off", 1, "LEVEL", "1").
 c_include_dir(c, 0, "sys", "angle") :- c_lang(c, _, _).
-c_tu(p, c) :- c_file(p), c_lang(c, _, _).
-.decl taken(c: symbol, p: symbol, at: number, t: number)
+c_tu(p, c) :- c_file(_, p), c_lang(c, _, _).
+// A unit's answers under a configuration are the run's: the cross part's (decision 0729 rule 3).
+.decl taken(c: symbol, p: symbol, at: number, t: number) cross_file
 taken(c, p, at, t) :- c_pp_cond_taken(_, s, p, at, t), c_cfg_spec(c, s).
-.decl entered(c: symbol, p: symbol, d: number)
+.decl entered(c: symbol, p: symbol, d: number) cross_file
 entered(c, p, d) :- c_pp_included(_, s, _, _, p, d), c_cfg_spec(c, s).
-.decl read(c: symbol, p: symbol)
+.decl read(c: symbol, p: symbol) cross_file
 read(c, p) :- c_pp_read(_, s, p), c_cfg_spec(c, s).
 .output taken, entered, read
 "#;
@@ -5225,17 +5458,17 @@ fn c_includes_resolve_by_the_search_order() {
     let rule = r#"
 .language c
 #include "c/includes.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys1", "angle").
 c_include_dir("c", 0, "sys2", "system").
-c_tu(p, "c") :- c_file(p).
+c_tu(p, "c") :- c_file(_, p).
 .decl res(f: symbol, p: symbol)
 res(f, p) :- c_resolved(_, f, _, _, p).
 .decl unres(f: symbol, n: symbol)
 unres(f, n) :- c_unresolved(_, f, _, n).
-.decl entered(p: symbol)
+.decl entered(p: symbol) cross_file
 entered(p) :- c_pp_included(_, _, _, _, p, _).
 .output res, unres, entered
 "#;
@@ -5257,8 +5490,8 @@ fn c_includes_resolve_over_a_configuration_of_stated_tables() {
     let rule = r#"
 .language c
 #include "c/includes.rerail"
-.decl c_file(p: symbol)
-c_file(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
+.decl c_file(d: doc, p: symbol) staged  // each file's own, named by its document: `c_tu` is staged (RR326)
+c_file(d, p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
 c_lang("c", "c", "gnu17").
 c_include_dir("c", 0, "sys1", "angle").
 c_include_dir("c", 0, "sys2", "system").
@@ -5266,7 +5499,7 @@ c_predefine("c", 0, "X", "1").
 c_config_undef("c", 1, "Y").
 c_feature("c", "__has_builtin", "__builtin_expect", 1).
 c_fixed("c", "__DATE__", "Jan  1 1970").
-c_tu(p, "c") :- c_file(p).
+c_tu(p, "c") :- c_file(_, p).
 .decl res(f: symbol, p: symbol)
 res(f, p) :- c_resolved(_, f, _, _, p).
 .output res
@@ -5288,7 +5521,7 @@ fn a_c_runs_included_headers_are_its_documents() {
 .decl sources__library(p: symbol, m: symbol, g: symbol, c: symbol)
 .decl docs(p: symbol)
 docs(p) :- kind(n, "translation_unit"), docof(n, d), doc(d, p, _).
-.decl libs(m: symbol)
+.decl libs(m: symbol) cross_file
 libs(m) :- sources__library(_, m, "c", _).
 .output docs, libs
 "#;
@@ -5312,15 +5545,16 @@ fn c_configurations_come_from_compile_commands_and_a_profile() {
 .language c
 #include "c/compile-commands.rerail"
 #include "c/preprocess.rerail"
-.decl pre(n: symbol, b: symbol, o: number)
+// A configuration's tables are the run's: the cross part's (decision 0729 rule 3).
+.decl pre(n: symbol, b: symbol, o: number) cross_file
 pre(n, b, o) :- c_predefine(_, o, n, b).
-.decl und(n: symbol)
+.decl und(n: symbol) cross_file
 und(n) :- c_config_undef(_, _, n).
-.decl dirs(d: symbol, k: symbol)
+.decl dirs(d: symbol, k: symbol) cross_file
 dirs(d, k) :- c_include_dir(_, _, d, k).
-.decl lang(t: symbol, l: symbol, s: symbol)
+.decl lang(t: symbol, l: symbol, s: symbol) cross_file
 lang(t, l, s) :- c_tu(t, c), c_lang(c, l, s).
-.decl taken(at: number, t: number)
+.decl taken(at: number, t: number) cross_file
 taken(at, t) :- c_pp_cond_taken(_, _, "a.c", at, t).
 .output pre, und, dirs, lang, taken
 "#;
@@ -5337,15 +5571,16 @@ taken(at, t) :- c_pp_cond_taken(_, _, "a.c", at, t).
     assert_eq!(taken, ["0\t1"]);
 }
 
-/// A cone that loads nothing reads the exports its requests are keyed by: `f` (located as `f_at`, each row its
-/// document) asks for each document's lines. It was left unbound, and the planner had no statistics for it.
+/// A cone that loads nothing reads the exports its requests are keyed by: `f` (each row its document) asks for each
+/// document's lines, in the cross part, where the run's `file_line` lies (decision 0729 rule 3). It was left unbound,
+/// and the planner had no statistics for it.
 #[test]
 fn a_request_keyed_by_an_export_needs_no_load() {
     let rule = r#"
-.decl f(p: symbol)
-f(p) :- kind(n, "module"), docof(n, d), doc(d, p, _).
-.decl lines(p: symbol, i: number)
-lines(p, i) :- f(p), file_line(p, i, _), i < 2.
+.decl f(d: doc, p: symbol)
+f(d, p) :- kind(n, "module"), docof(n, d), doc(d, p, _).
+.decl lines(p: symbol, i: number) cross_file
+lines(p, i) :- f(_, p), file_line(p, i, _), i < 2.
 .output lines
 "#;
     let [lines] = <[Vec<Vec<String>>; 1]>::try_from(guests_run("exportkeyed", &[("a.py", "x = 1\ny = 2\n")], rule, &["lines"])).unwrap();
@@ -5524,6 +5759,79 @@ fn a_recursions_nearest_is_read_from_its_near_end() {
     assert!(recursive.iter().all(|x| x.contains("rr_near0(") && !x.contains("nearest") && !x.contains("def(")), "the recursion reads the helper: {recursive:#?}");
     // No recursion, and a recursion that binds the near end (`up(f, t)` binds `t`): as written.
     assert!(rules.iter().filter(|x| x.starts_with("top(") || x.starts_with("up(")).all(|x| !x.contains("rr_near")), "{rules:#?}");
+}
+
+/// The same recursion keyed by its document (decision 0729 rule 2, `doc_key::DocKey`, which runs first as a program
+/// is prepared): the recursion and `def` both read `rr_dk`, which binds one file and nothing the recursion makes, so
+/// the part is still a helper, keyed by its document (`rr_near0_rr_dk(rr_dk, …)`, `front::document_column`'s), and the
+/// recursion reads it by the document and the far end. Before, the shared `rr_dk` kept every helper from being made,
+/// and `rf_qn` read `nearest` by its far end (2.2 M rows on `all`, against 1 K).
+#[test]
+fn a_doc_keyed_recursions_nearest_is_read_from_its_near_end() {
+    let src = concat!(
+        "#include \"python/compare.rerail\"\n",
+        ".decl dk(k: symbol)\ndk(\"function_definition\"). dk(\"class_definition\").\n",
+        ".decl def(f: node, x: symbol)\n.decl qn(f: node, q: symbol)\n",
+        ".output qn\n",
+        "def(f, x) :- kind(f, k), dk(k), field(f, \"name\", n), text(n, x).\n",
+        "qn(f, x) :- def(f, x), !nearest(f, _, dk).\n",
+        "qn(f, q) :- def(f, x), nearest(f, s, dk), kind(s, \"class_definition\"), qn(s, p), q = @concat(p, \".\", x).\n",
+        "qn(f, q) :- def(f, x), nearest(f, s, dk), kind(s, \"function_definition\"), qn(s, p), q = @concat(p, \"/\", x).\n",
+    );
+    let files = super::read_text(src).unwrap().files().expect("a modular text");
+    let library = super::lower_library(&files, None).unwrap();
+    let scoped = library.scoped(&files);
+    let lowered = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
+    let mut p = crate::code_rule_dsl::logic::program_image::manager::Pipeline::new("near ends, doc keyed", lowered);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::DocKey);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::lowering_tail::NearEnds);
+    let (v, _) = p.finish().unwrap();
+    let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
+    assert!(rules.iter().any(|x| x.starts_with("qn_rr_dk(") && x.contains("qn_rr_dk($rr_dk, $s")), "DocKey keyed the recursion: {rules:#?}");
+    let helpers: Vec<&String> = rules.iter().filter(|x| x.starts_with("rr_near")).collect();
+    assert_eq!(helpers.len(), 1, "one helper for qn's two rules: {rules:#?}");
+    assert!(helpers[0].starts_with("rr_near0_rr_dk($rr_dk,") && helpers[0].contains("def_rr_dk($rr_dk") && helpers[0].contains("nearest"), "the part, keyed by its document: {}", helpers[0]);
+    let recursive: Vec<&String> = rules.iter().filter(|x| x.starts_with("qn_rr_dk(") && x.contains("qn_rr_dk($rr_dk, $s")).collect();
+    assert_eq!(recursive.len(), 2, "{rules:#?}");
+    assert!(recursive.iter().all(|x| x.contains("rr_near0_rr_dk($rr_dk,") && !x.contains("nearest") && !x.contains("def_rr_dk(")), "the recursion reads the helper: {recursive:#?}");
+}
+
+/// The same recursion keyed by its document first (decision 0729 rule 2, `doc_key::DocKey`, which runs before
+/// `NearEnds` as a program is prepared): every keyed atom of a rule reads one document variable, `rr_dk`, the
+/// recursive atom's too, and that shared column is no read of the recursion's. The near end's part is still made once,
+/// as a keyed helper (`rr_near0_rr_dk(rr_dk, ...)`, its rows each one document's), read by the far end and the
+/// document. Before, the document variable made every binder read what the recursion binds, no helper was made, and
+/// `rf_qn` probed `nearest` by its far end: 2,222,918 rows out of 23,586 (966 ms of the `all` corpus's rf_qn),
+/// where the helper read 3.5 rows a binding.
+#[test]
+fn a_keyed_recursions_nearest_is_read_from_its_near_end() {
+    let src = concat!(
+        "#include \"python/compare.rerail\"\n",
+        ".decl dk(k: symbol)\ndk(\"function_definition\"). dk(\"class_definition\").\n",
+        ".decl def(f: node, x: symbol)\n.decl qn(f: node, q: symbol)\n",
+        ".output qn\n",
+        "def(f, x) :- kind(f, k), dk(k), field(f, \"name\", n), text(n, x).\n",
+        "qn(f, x) :- def(f, x), !nearest(f, _, dk).\n",
+        "qn(f, q) :- def(f, x), nearest(f, s, dk), kind(s, \"class_definition\"), qn(s, p), q = @concat(p, \".\", x).\n",
+        "qn(f, q) :- def(f, x), nearest(f, s, dk), kind(s, \"function_definition\"), qn(s, p), q = @concat(p, \"/\", x).\n",
+    );
+    let files = super::read_text(src).unwrap().files().expect("a modular text");
+    let library = super::lower_library(&files, None).unwrap();
+    let scoped = library.scoped(&files);
+    let lowered = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
+    let mut p = crate::code_rule_dsl::logic::program_image::manager::Pipeline::new("near ends, keyed", lowered);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::DocKey);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::lowering_tail::NearEnds);
+    let (v, _) = p.finish().unwrap();
+    let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
+    assert!(rules.iter().any(|x| x.starts_with("qn_rr_dk(")), "qn keyed by its document: {rules:#?}");
+    let helpers: Vec<&String> = rules.iter().filter(|x| x.starts_with("rr_near")).collect();
+    assert_eq!(helpers.len(), 1, "one helper for qn's two rules: {rules:#?}");
+    assert!(helpers[0].starts_with("rr_near0_rr_dk($rr_dk"), "a keyed helper led by the document: {}", helpers[0]);
+    assert!(helpers[0].contains("def_rr_dk($rr_dk") && helpers[0].contains("nearest"), "the part: {}", helpers[0]);
+    let recursive: Vec<&String> = rules.iter().filter(|x| x.starts_with("qn_rr_dk(") && x.contains("qn_rr_dk($rr_dk, $s")).collect();
+    assert_eq!(recursive.len(), 2, "{rules:#?}");
+    assert!(recursive.iter().all(|x| x.contains("rr_near0_rr_dk($rr_dk") && !x.contains("nearest") && !x.contains("def_rr_dk(")), "the recursion reads the helper at its document: {recursive:#?}");
 }
 
 /// `whole()`'s last passes before `front::finish_checks_on` run on a modular text's version (decision 0281's path, step 7b): a
@@ -8400,4 +8708,71 @@ fn alpha(line: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// The same after decision 0729 rule 2 (`doc_key::DocKey`, which preparation runs before `NearEnds`): the per-file
+/// relations are keyed by their document, so the recursive atom and the near end's binder both read `rr_dk`. The binder
+/// binds it itself, as it binds the near end, so the helper is still one document's rows, made once: the document key
+/// is not a variable the recursion binds. Read with it, the recursion joined every node of a chunk's scopes before the
+/// definitions kept their few (`rf_qn`: 0.6 s to 4.4 s on the data layer's `idc_tree_new`).
+#[test]
+fn a_recursions_nearest_is_read_from_its_near_end_when_keyed_by_its_document() {
+    let src = concat!(
+        "#include \"python/compare.rerail\"\n",
+        ".decl dk(k: symbol)\ndk(\"function_definition\"). dk(\"class_definition\").\n",
+        ".decl def(f: node, x: symbol)\n.decl qn(f: node, q: symbol)\n",
+        ".output qn\n",
+        "def(f, x) :- kind(f, k), dk(k), field(f, \"name\", n), text(n, x).\n",
+        "qn(f, x) :- def(f, x), !nearest(f, _, dk).\n",
+        "qn(f, q) :- def(f, x), nearest(f, s, dk), kind(s, \"class_definition\"), qn(s, p), q = @concat(p, \".\", x).\n",
+    );
+    let files = super::read_text(src).unwrap().files().expect("a modular text");
+    let library = super::lower_library(&files, None).unwrap();
+    let scoped = library.scoped(&files);
+    let lowered = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
+    let mut p = crate::code_rule_dsl::logic::program_image::manager::Pipeline::new("near ends, keyed", lowered);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::DocKey);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::lowering_tail::NearEnds);
+    let (v, _) = p.finish().unwrap();
+    let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
+    let recursive: Vec<&String> = rules.iter().filter(|x| x.starts_with("qn_rr_dk(") && x.contains("qn_rr_dk($rr_dk, $s")).collect();
+    assert_eq!(recursive.len(), 1, "qn keyed by its document: {rules:#?}");
+    // The helper keyed by its document (`rr_near0_rr_dk`, led by it, `NearEnds`), as the merged pass names it.
+    assert!(recursive[0].contains("rr_near0_rr_dk($rr_dk") && !x_reads_def(recursive[0]), "the recursion reads the helper: {recursive:#?}");
+    let helper: Vec<&String> = rules.iter().filter(|x| x.starts_with("rr_near0_rr_dk(")).collect();
+    assert!(helper.len() == 1 && helper[0].starts_with("rr_near0_rr_dk($rr_dk") && helper[0].contains("def_rr_dk("), "the helper, a document's: {helper:#?}");
+}
+
+/// Decision 0729 rule 2 (`doc_key::DocKey`): a keyed rule's `docof(n, d)` whose node a keyed atom of the rule's own
+/// document binds asks what the key says (a keyed row's places are its document's), so it is written `rr_dk = d` and
+/// not read: read beside the key, it was a lookup a row (`decorator_at` 2 G to 10 G of instructions on the data
+/// layer's `idc_tree_new`). A `docof` of a node no keyed atom binds is the rule's tie, and stays.
+#[test]
+fn a_keyed_rules_docof_of_a_keyed_place_is_its_key() {
+    let src = concat!(
+        "#include \"python/compare.rerail\"\n",
+        ".decl raw(o: node, n: symbol)\n.decl at(o: node, d: doc, n: symbol)\n.decl own(o: node, d: doc)\n",
+        ".output at, own\n",
+        "raw(o, n) :- kind(o, \"decorator\"), text(o, n).\n",
+        "at(o, d, n) :- raw(o, n), docof(o, d).\n",
+        "own(o, d) :- kind(o, \"decorator\"), docof(o, d).\n",
+    );
+    let files = super::read_text(src).unwrap().files().expect("a modular text");
+    let library = super::lower_library(&files, None).unwrap();
+    let scoped = library.scoped(&files);
+    let lowered = super::read_text(src).unwrap().lower_in_version(src, &library, &scoped, None, None).unwrap().expect("a modular text");
+    let mut p = crate::code_rule_dsl::logic::program_image::manager::Pipeline::new("doc key", lowered);
+    p.program(&mut crate::code_rule_dsl::logic::plan::corpus::preparation::doc_key::DocKey);
+    let (v, _) = p.finish().unwrap();
+    let rules: Vec<String> = v.rules().map(|x| v.show_rule(x)).collect();
+    let body = |head: &str| -> Vec<String> { rules.iter().filter(|x| x.starts_with(head) && x.contains(":-")).map(|x| x.split(":-").nth(1).unwrap().to_owned()).collect() };
+    let at = body("at");
+    assert!(at.len() == 1 && at[0].contains("raw_rr_dk($rr_dk, $o") && !at[0].contains("docof"), "the key answers at's docof: {rules:#?}");
+    assert!(at[0].contains("$rr_dk = $d") || at[0].contains("$d = $rr_dk"), "its document, the key: {rules:#?}");
+    let own = body("own");
+    assert!(own.len() == 1 && own[0].contains("docof("), "own's docof is its tie: {rules:#?}");
+}
+
+fn x_reads_def(rule: &str) -> bool {
+    rule.split(":-").nth(1).is_some_and(|b| b.contains("def_rr_dk("))
 }

@@ -57,8 +57,10 @@ pub struct TapeView {
     /// reference (`source_place`). A source in a room of its own (decision 0353 step 7, row 13: loaded there, read
     /// where it lies) may be in another slab than its tape, named by its own block as a document is.
     pub source_high: u32,
-    /// Unused: the view is a whole number of words (8 bytes), as its high words make it.
-    pub spare: u32,
+    /// The document's first node cell in its batch's growth plus one (decision 0724 §9: a node's or a stored token's
+    /// cell is its document's base and its tape position), 0 where its cells are its key above its low bits. Per
+    /// batch, as the row's view is: a projection shared between batches holds no numbering.
+    pub cells: u32,
 }
 const _: () = assert!(std::mem::size_of::<TapeView>() == 136);
 
@@ -112,7 +114,7 @@ pub fn ukl() -> String {
         ("uint32_t", "presence", offset_of!(TapeView, presence)),
         ("uint32_t", "at_high", offset_of!(TapeView, at_high)),
         ("uint32_t", "source_high", offset_of!(TapeView, source_high)),
-        ("uint32_t", "spare", offset_of!(TapeView, spare)),
+        ("uint32_t", "cells", offset_of!(TapeView, cells)),
     ];
     let mut s = String::from("#include <ukl/backend.h>\ntypedef struct TapeView {\n");
     for (ty, name, _) in fields.iter() {
@@ -143,6 +145,12 @@ pub const F16_SUB: u32 = F16_PART / F16_BLOCK;
 /// (a u64, its blocks' keys); `lines` and `line_count` its newline index, raw, as format 16's; its widths, cut and
 /// per are format 16's.
 pub const F16Z_FORMAT: u32 = 1016;
+/// A format 16 tape's format in its view.
+pub const F16_FORMAT: u32 = 16;
+/// A format 17 tape's (`crate::tape::f17`, AD-002 to AD-009): read in place, no cache. Its view's `columns` are its
+/// groups, its side lists' table, its code column, its places (0: none held) and its line groups (0: none held);
+/// `stride` its nodes a group; `side[0]` the group's divisor's magic (`f17::magic`).
+pub const F17_FORMAT: u32 = 17;
 pub const F16Z_BLOCK: u32 = 1024;
 /// The pieces a 16z block is stored in (decision 0434 §3): codes, slots, gaps, lengths, each its array's column in
 /// the block then its side list's part.
@@ -518,6 +526,7 @@ pub mod at {
     pub const LINE_COUNT: i32 = offset_of!(TapeView, line_count) as i32;
     pub const SOURCE_LEN: i32 = offset_of!(TapeView, source_len) as i32;
     pub const PRESENCE: i32 = offset_of!(TapeView, presence) as i32;
+    pub const CELLS: i32 = offset_of!(TapeView, cells) as i32;
 }
 
 #[cfg(test)]

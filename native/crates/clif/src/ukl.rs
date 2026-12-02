@@ -25,12 +25,15 @@
 //! the body, set where a branch passes it on; one read only in its own block is declared where it is set. (The switch
 //! form cost the label kernels about 20% against hand-written reads, t41.)
 //!
-//! A GPU computes in 32 bits; a 64-bit add or shift is several instructions. Every offset a read computes from the
-//! tape or the view is below 4 GiB on the device (a document's parts are offsets from its first byte, u32 in its
-//! view), so a 64-bit value whose every use reads only its low 32 bits (`low_words`: an address, a modular step to
-//! another such value) is computed as a `uint32_t`, with the same low bits, and a 64-bit load of it reads 32 bits.
-//! The other families' offsets (a relation's, a view's entry, the lines') are a block's, not bounded so: their reads
-//! keep 64 bits.
+//! A GPU computes in 32 bits; a 64-bit add or shift is several instructions, and in the CPU's vector code each is two
+//! registers' worth (decision 0739). Every offset a read computes is below 4 GiB on the device: the tape's and the
+//! view's are a document's parts, offsets from its first byte (u32 in its view), and the other families' (a
+//! relation's, a view's entry, the lines', the codes') are a block's, and a block is at most 4 GiB. So a 64-bit value
+//! whose every use reads only its low 32 bits (`low_words`: an address, a modular step to another such value) is
+//! computed as a `uint32_t`, with the same low bits, and a 64-bit load of it reads 32 bits. A block's offset that a
+//! read takes (its descriptor `a0`, the lines' `la`) or returns (`reads::OFFSET_RESULTS`: an address) is a
+//! `uint32_t` too. The reads that reach other blocks (`reads::one_block`: the atoms', a launch's blocks by their
+//! addresses, and the caches') keep 64 bits but their descriptor's offset.
 
 use cranelift_codegen::ir::{self, InstructionData, Opcode, condcodes::IntCC, types};
 use crate::reads::Family;
@@ -149,12 +152,12 @@ pub fn translate_view_reads(funcs: &[(u32, ir::Function, &str)], prefix: &str) -
         let pass = format!("t,a0,tt,v,zc,ll,la,cd{args}");
         writeln!(
             each,
-            "{outer}{{\n if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ({ret},tt,v,zc,{prefix}f16z_{n}({pass}))\n return {prefix}f16_{n}({pass});\n}}"
+            "{outer}{{\n if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F16Z_FORMAT) CLIF_Z_READ({ret},tt,v,zc,{prefix}f16z_{n}({pass}))\n if(clif_view(v,CLIF_T_FORMAT)==CLIF_T_F17_FORMAT) return {prefix}f17_{n}({pass});\n return {prefix}f16_{n}({pass});\n}}"
         )
         .unwrap();
     }
     head.push_str(&once);
-    for format in ["f16", "f16z"] {
+    for format in ["f16", "f16z", "f17"] {
         writeln!(head, "#define CLIF_F(name) {prefix}{format}_##name\n#define CLIF_V(name) {prefix}{format}_##name\n#include <ukl/body/view_reads.h>").unwrap();
     }
     head.push_str(&each);
@@ -178,13 +181,18 @@ fn statements(body: &str) -> usize {
 /// a load's address, the operand of an add, subtract, multiply, bitwise operation or left shift whose result is one,
 /// a shift's amount, a reduction's operand, a select's arm that is one, a branch's argument to a block parameter that
 /// is one, a call's tape and view (passed on as pointers). A comparison, a right shift, a division, a minimum, a
-/// call's own argument or a return reads the whole value.
+/// call's own argument or a return reads the whole value. In a block's family (all but the tape's) every address is
+/// an offset in a block (a store's and an atomic's too), a call's descriptor is one, an atomic's value is 32 bits, and
+/// a read that returns an address (`returns_offset`) returns its low word.
 fn low_words(f: &ir::Function, family: Family) -> std::collections::HashSet<ir::Value> {
     let dfg = &f.dfg;
     let mut low: std::collections::HashSet<ir::Value> = std::collections::HashSet::new();
-    if family != Family::Tape {
+    let block = family != Family::Tape;
+    // A read of a block's family that reaches other blocks keeps 64 bits (`reads::one_block`).
+    if block && !read_of(f).is_some_and(crate::reads::one_block) {
         return low;
     }
+    let ret_low = returns_offset(f);
     for b in f.layout.blocks() {
         for &v in dfg.block_params(b).iter().chain(f.layout.block_insts(b).flat_map(|i| dfg.inst_results(i))) {
             if dfg.value_type(v) == types::I64 {
@@ -209,10 +217,23 @@ fn low_words(f: &ir::Function, family: Family) -> std::collections::HashSet<ir::
                         Opcode::Ireduce => true,
                         // A load of the tape (read-only, below 4 GiB of it); a cache's (decision 0353 step 4b) may lie
                         // anywhere from it.
-                        Opcode::Load | Opcode::Uload8 | Opcode::Uload16 | Opcode::Uload32 => k == 0 && data.memflags().is_some_and(|m| m.readonly()),
+                        Opcode::Load | Opcode::Uload8 | Opcode::Uload16 | Opcode::Uload32 => k == 0 && (block || data.memflags().is_some_and(|m| m.readonly())),
+                        // A block's store: its address, and a narrow store's value.
+                        Opcode::Store => block && k == 1,
+                        Opcode::Istore8 | Opcode::Istore16 | Opcode::Istore32 => block,
+                        Opcode::AtomicLoad | Opcode::AtomicStore | Opcode::AtomicRmw | Opcode::AtomicCas => block,
                         Opcode::Select => k != 0 && result_low,
-                        // A call passes the tape and the view on as `t` and `v`, not their offsets (`instruction`).
-                        Opcode::Call => k < 2,
+                        // A call passes the tape and the view on as `t` and `v`, not their offsets, and a block's
+                        // descriptor as a `uint32_t` (`instruction`): its family's pointers.
+                        Opcode::Call => {
+                            let InstructionData::Call { func_ref, .. } = data else { return false };
+                            let to = match &dfg.ext_funcs[*func_ref].name {
+                                ir::ExternalName::User(n) => crate::reads::READS.get(f.params.user_named_funcs()[*n].index as usize).map_or(family, |read| read.family),
+                                _ => family,
+                            };
+                            k < if family == Family::Tape { 2 } else { to.pointers() }
+                        }
+                        Opcode::Return => ret_low,
                         _ => false,
                     }
                 };
@@ -245,7 +266,20 @@ fn low_words(f: &ir::Function, family: Family) -> std::collections::HashSet<ir::
     }
 }
 
-/// The pointers a read of `family` takes, as its parameters and as a call passes them on.
+/// Whether `f` is a read of a block's family that returns an address in its block (`reads::OFFSET_RESULTS`): a
+/// `uint32_t`.
+fn returns_offset(f: &ir::Function) -> bool {
+    read_of(f).is_some_and(|read| read.family != Family::Tape && crate::reads::OFFSET_RESULTS.contains(&read.name))
+}
+
+/// The read `f` is (by its user name's index in `READS`).
+fn read_of(f: &ir::Function) -> Option<&'static crate::reads::Read> {
+    let ir::UserFuncName::User(u) = &f.name else { return None };
+    crate::reads::READS.get(u.index as usize)
+}
+
+/// The pointers a read of `family` takes, as its parameters and as a call passes them on: a block's offsets are
+/// `uint32_t`.
 fn pointers(family: Family) -> (&'static str, &'static str) {
     match family {
         Family::Tape => ("UKL_GLOBAL const uint8_t* t,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc", "t,v,zc"),
@@ -254,11 +288,11 @@ fn pointers(family: Family) -> (&'static str, &'static str) {
         // 0612: in its tape, or in a slab's room beside it), whose words are the tape's and read as the tape's: by its
         // home's base (`ll`, a buffer's start, 8-aligned as `ukl_ld_*`'s bases are) and its offset there (`la`, 4-aligned
         // in a tape: CUDA faults on a load from a base that is not 8-aligned).
-        Family::Relation => ("CLIF_BLOCK_SPACE const uint8_t* t,uint64_t a0", "t"),
-        Family::Lines => ("UKL_GLOBAL const uint8_t* t,uint64_t a0", "t"),
+        Family::Relation => ("CLIF_BLOCK_SPACE const uint8_t* t,uint32_t a0", "t"),
+        Family::Lines => ("UKL_GLOBAL const uint8_t* t,uint32_t a0", "t"),
         // The codes' directory (decision 0697): its device buffer's start, which a view read passes on (`cd`).
-        Family::Codes => ("UKL_GLOBAL const uint8_t* t,uint64_t a0", "t"),
-        Family::View => ("UKL_GLOBAL const uint8_t* t,uint64_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint64_t la,UKL_GLOBAL const uint8_t* cd", "t"),
+        Family::Codes => ("UKL_GLOBAL const uint8_t* t,uint32_t a0", "t"),
+        Family::View => ("UKL_GLOBAL const uint8_t* t,uint32_t a0,UKL_GLOBAL const uint8_t* tt,CLIF_VIEW_SPACE const uint32_t* v,UKL_GLOBAL const uint8_t* zc,UKL_GLOBAL const uint8_t* ll,uint32_t la,UKL_GLOBAL const uint8_t* cd", "t"),
     }
 }
 
@@ -282,7 +316,8 @@ fn signature(f: &ir::Function, name: &str, family: Family, hot: bool) -> Result<
         f.signature.params.iter().enumerate().skip(family.pointers()).map(|(i, p)| Ok(format!("{} a{i}", ty(p.value_type)?.0))).collect::<Result<_, String>>()?;
     let more = if params.is_empty() { String::new() } else { format!(",{}", params.join(",")) };
     let qualifier = if hot && inlined(f) { "UKL_INLINE" } else { "UKL_COLD" };
-    Ok(format!("{qualifier} {} {name}({}{more})", ty(ret.value_type)?.0, pointers(family).0))
+    let ret = if returns_offset(f) { "uint32_t" } else { ty(ret.value_type)?.0 };
+    Ok(format!("{qualifier} {ret} {name}({}{more})", pointers(family).0))
 }
 
 fn body(out: &mut String, f: &ir::Function, named: &dyn Fn(u32) -> Result<String, String>, family: Family) -> Result<(), String> {
@@ -795,10 +830,17 @@ fn instruction(f: &ir::Function, inst: ir::Inst, name: &dyn Fn(ir::Value) -> Str
             format!("({p}+((uint64_t)(((int64_t)({off})))))")
         }
     };
-    // A cache's address (decision 0353 step 4b): 64 bits, its offset added as a signed one.
+    // A cache's address (decision 0353 step 4b): 64 bits, its offset added as a signed one. A block's (`low_words`):
+    // its low word, the offset added as one.
     let wide_addr = |p: &str| -> String {
         let off = data.load_store_offset().unwrap_or(0);
-        if off == 0 { format!("((uint64_t)({p}))") } else { format!("(((uint64_t)({p}))+((uint64_t)(((int64_t)({off})))))") }
+        let at = if matches!(op, Opcode::Store | Opcode::Istore8 | Opcode::Istore16 | Opcode::Istore32 | Opcode::AtomicStore) { 1 } else { 0 };
+        let low_at = family != Family::Tape && dfg.inst_args(inst).get(at).is_some_and(|a| low.contains(&dfg.resolve_aliases(*a)));
+        match (off, low_at) {
+            (0, _) => format!("((uint64_t)({p}))"),
+            (_, true) => format!("({p}+((uint32_t)({}u)))", off as i64 as u64 as u32),
+            _ => format!("(((uint64_t)({p}))+((uint64_t)(((int64_t)({off})))))"),
+        }
     };
     Ok(match op {
         Opcode::Iconst => set(k(imm()?)),
@@ -879,6 +921,8 @@ fn instruction(f: &ir::Function, inst: ir::Inst, name: &dyn Fn(ir::Value) -> Str
                     8 => "uint8_t",
                     16 => "uint16_t",
                     32 => "uint32_t",
+                    // The low word of a little-endian 64-bit word.
+                    _ if result_low => "uint32_t",
                     _ => "uint64_t",
                 };
                 let space = if matches!(family, Family::Lines | Family::Codes) { "UKL_GLOBAL" } else { "CLIF_BLOCK_SPACE" };
@@ -950,6 +994,7 @@ fn instruction(f: &ir::Function, inst: ir::Inst, name: &dyn Fn(ir::Value) -> Str
             }
         }
         Opcode::Return => match args.len() {
+            1 if returns_offset(f) => format!("return ((uint32_t)({}));", args[0]),
             1 => format!("return {};", args[0]),
             _ => return Err("a read returns one value".into()),
         },

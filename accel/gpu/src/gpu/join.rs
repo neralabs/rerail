@@ -36,10 +36,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// What every join kernel's source starts with (`join_common.h`): `JoinP`, the threadgroup's prefix sum.
-pub const COMMON: &str = include_str!("join_common.h");
+/// What every join kernel shares (`<ukl/join_common.h>`, the UKL library's): `JoinP`, the threadgroup's prefix sum. A
+/// kernel file includes it itself; a kernel written here in Rust starts with this.
+pub const COMMON: &str = "#include <ukl/join_common.h>\n";
 
-/// The joins' fixed kernels: the scans, the pairs' keys, the column span, the fused sort and probe.
+/// The joins' fixed kernels: the scans, the pairs' keys, the column span, the fused sort and probe. The screen's reads
+/// are written here (`screen_reads`), after `join.uglykl`'s own includes.
 fn fixed_source() -> String {
     format!("{COMMON}{}{}", screen_reads(), include_str!("join.uglykl"))
 }
@@ -47,7 +49,7 @@ fn fixed_source() -> String {
 /// The radix sort's, the gather's and the column statistics' kernels for a column of `col`, its sort word
 /// `col.key()`.
 fn sort_source(col: Width) -> String {
-    format!("#define COL_T {}\n#define KEY_T {}\n{COMMON}{}", col.ty(), col.key().ty(), include_str!("join_sort.uglykl"))
+    format!("#define COL_T {}\n#define KEY_T {}\n{}", col.ty(), col.key().ty(), include_str!("join_sort.uglykl"))
 }
 
 /// Rows a threadgroup takes in the sort and the scans: 256 threads, four rows each.
@@ -100,14 +102,12 @@ pub struct Column {
     pub rows: usize,
 }
 
-/// The device the join programs run on here (`shared::join_layer`): the host's where they run on the host
-/// (`shared::on_host`), else the process's (`shared::device`).
+/// The device the join programs run on: the process's (`shared::device`).
 pub fn device() -> Result<&'static rerail_device::device::Device, String> {
-    shared::join_layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
+    shared::layer().map(|l| l.device).ok_or_else(|| "no device".to_owned())
 }
 
-/// `b` as the join programs' device binds it (`device`): a pooled lease of the process's GPU as the host's wrap of
-/// it by its address, where they run on the host (`shared::on_host`).
+/// `b` as the join programs' device binds it (`device`).
 fn bound_here(b: &Buffer) -> Buffer {
     match device() {
         Ok(d) => rerail_device::device::on_device(d, b),
@@ -225,16 +225,12 @@ fn pipes() -> Arc<Pipes> {
 /// source is compiled once, into one library, and each of its kernels made from that library. A kernel that does not
 /// compile is fatal (decision 0382): the run stops, naming it, and no caller runs another path on it.
 pub fn pipeline(variant: &str, name: &str, source: impl FnOnce() -> String) -> Result<Arc<Pipe>, String> {
-    let host = shared::is_on_host();
-    let key = format!("join {}{variant} {name}", if host { "host " } else { "" });
+    let key = format!("join {variant} {name}");
     if let Some(p) = pipes().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
         return Ok(Arc::clone(p));
     }
     device()?;
-    let function = match host {
-        true => rerail_accel::score::phase("compile", || super::kernels::host_function(&source(), name)),
-        false => rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None)),
-    };
+    let function = rerail_accel::score::phase("compile", || super::kernels::function_fixed(&source(), name, None));
     // Launched at `group()` threads a group: a pipeline that allows fewer (its registers, its group's memory) is fatal,
     // as a kernel that does not compile is.
     if let Some(most) = function.max_threads_per_group() {
@@ -573,6 +569,15 @@ impl Held {
         self.asked
     }
 
+    /// A buffer holding `bytes`, written by the host in one copy (`of`'s, a value at a time, was a seventh of a chunk's
+    /// device programs' host side at a unit a time: decision 0724 §9, 200 files, 2026-11-28).
+    pub fn of_bytes(bytes: &[u8]) -> Result<Held, String> {
+        let held = Held::new(bytes.len())?;
+        // SAFETY: the buffer holds at least `bytes.len()` bytes, and nothing else refers to it now.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), held.buffer.contents().cast::<u8>(), bytes.len()) };
+        Ok(held)
+    }
+
     /// A buffer holding `values`, written by the host.
     pub fn of<T: Copy>(values: impl ExactSizeIterator<Item = T>) -> Result<Held, String> {
         let n = values.len();
@@ -638,7 +643,7 @@ pub struct Pass {
 
 impl Pass {
     pub fn new() -> Result<Pass, String> {
-        Ok(Pass { queue: shared::Queue::on(shared::join_layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
+        Ok(Pass { queue: shared::Queue::on(shared::layer().ok_or("no device")?)?, dispatches: Cell::new(0), resident: RefCell::new(Vec::new()), applied: Cell::new((u64::MAX, 0)), error: RefCell::new(None), key: Box::new(0) })
     }
 
     fn pointer(&self) -> usize {
@@ -670,8 +675,9 @@ impl Pass {
     /// between two (Metal's over buffers: its blocks are reached by address, which no binding tracks), so each
     /// dispatch, its counts' read too, sees the writes of those before it; the CPU's, CUDA's and OpenCL's queues run
     /// in order. One launch in the ledger, however many phases (the user's); its resident buffers declared once, on
-    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase's indirect launch is the
-    /// framework's (decision 0731: a device-side enqueue, else the re-dispatcher), at most `CHAIN_GROUPS` groups.
+    /// the encoder its dispatches share. Where a GPU has no indirect dispatch, each phase runs as the device's indirect
+    /// launches do (`rerail_device::device::indirect`, decision 0731: a device-side enqueue, else `CHAIN_GROUPS` groups
+    /// that run its count's groups between them, the shims' re-dispatcher).
     pub fn chain_at(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
         for (p, &offset) in offsets.iter().enumerate() {
             if p > 0 && self.error.borrow().is_none() {
@@ -681,12 +687,23 @@ impl Pass {
         }
     }
 
+    /// `chain_at` going on from the chain before it in this pass, in the same launch: its phases after that chain's
+    /// (a memory barrier before each), none charged. A stratum's rules' chains, one launch (decision 0603): no host
+    /// step between them, as between a chain's own phases.
+    pub fn chain_on(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], bytes: &[u8], counts: &Buffer, offsets: &[u64]) {
+        for &offset in offsets {
+            if self.error.borrow().is_none() {
+                self.queue.memory_barrier();
+            }
+            self.launch_with(pipe, buffers, bytes, Grid::Indirect { grid: counts, offset, most: CHAIN_GROUPS }, None, Some(false));
+        }
+    }
+
     /// A launch's buffers held and its charge to the budget, before it is enqueued: past the budget, the hard failure
-    /// (decision 0601). A chain's dispatch (`chained`: whether it is its chain's first, the one charged) is charged as
-    /// its chain's (decision 0674).
+    /// (decision 0601). A chain's dispatch (`chained`: whether it is its chain's first) is charged as the chain's: its
+    /// buffers held once, at its first dispatch (every later one binds the same buffers in the same pass, whose fence
+    /// holds them already: each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
     fn charge(&self, pipe: &Pipe, buffers: &[(&Buffer, u64)], grid: &Grid<'_>, chained: Option<bool>) {
-        // Held once a chain, at its first dispatch: every later one binds the same buffers in the same pass, whose
-        // fence holds them already (each phase's region lookups were 0.3 s of the join program's staging on m3's `all`).
         if chained != Some(false) {
             for (i, (b, _)) in buffers.iter().enumerate() {
                 self.holds(b, pipe.op, i, pipe.writes.get(i).copied().unwrap_or(true));
@@ -2133,6 +2150,7 @@ impl Fused {
 
 #[cfg(test)]
 mod tests {
+    use rerail_blocks::bloom::BloomW;
     use super::*;
 
     fn rows(n: usize, seed: u64, modulus: i64, high: i64) -> Vec<i64> {

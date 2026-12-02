@@ -218,7 +218,7 @@ st_read(n, x) :- nameref(n, x), !bind_only(n), !rf_deleted(n), !guest_of(n, _).
 .decl st_load(p: symbol, s: number, e: number)
 st_load(p, s, e) :- st_read(n, _), node(d_n, n, _, s, e), doc(d_n, p, _).
 .decl st_look(p: symbol, s: number, e: number, ss: number, se: number)
-st_look(p, s, e, ss, se) :- st_read(n, x), look(n, x, c), node(d_n, n, _, s, e), doc(d_n, p, _), node(d_c, c, _, ss, se), doc(d_c, _, _).
+st_look(p, s, e, ss, se) :- st_read(n, x), look(n, x, c), node(d_n, n, _, s, e), doc(d_n, p, _), node(d_n, c, _, ss, se).
 st_look(p, s, e, -1, -1) :- st_read(n, x), !look(n, x, _), node(d_n, n, _, s, e), doc(d_n, p, _).
 .decl st_def(p: symbol, s: number, e: number, q: symbol, k: symbol)
 st_def(p, s, e, q, k) :- rf_qn(f, q), kind(f, k), node(d_f, f, _, s, e), doc(d_f, p, _).
@@ -232,14 +232,22 @@ st_ref(p, s, e, @concat(c, ".<self>.", f)) :- rf_ref(t, "self", c, f, _), node(d
 st_ref(p, s, e, @concat(c, ".<super>.", f)) :- rf_ref(t, "super", c, f, _), node(d_t, t, _, s, e), doc(d_t, p, _).
 st_ref(p, s, e, @concat(c, ".<field>.", x, ".", f)) :- rf_ref(t, "field", c, x, f), node(d_t, t, _, s, e), doc(d_t, p, _).
 st_ref(p, s, e, @concat(m, ".<type>.", ty, ".", f)) :- rf_ref(t, "type", m, ty, f), node(d_t, t, _, s, e), doc(d_t, p, _).
-.decl st_link(q: symbol, p: symbol, s: number)
-st_link(q, p, s) :- rf_ref(_, "name", q, _, _), rf_link(q, k), rf_sym(d, k), node(d_d, d, _, s, _), doc(d_d, p, _).
-.decl st_open_name(q: symbol)
-st_open_name(q) :- rf_ref(_, "name", q, _, _), rf_open_name(q).
-.decl st_edge(sp: symbol, ss: number, tp: symbol, ts: number, via: symbol)
-// The graph is by symbol (decision 0677): each definition placed on its node by reference_def.
-st_edge(sp, ss, tp, ts, v) :- reference_edge(ks, kt, v), reference_def(s, ks), node(d_s, s, _, ss, _), doc(d_s, sp, _),
-    reference_def(t, kt), node(d_t, t, _, ts, _), doc(d_t, tp, _).
+// Each file's names and symbols' places, by document; the cross-file links joined over them (decision 0729).
+.decl st_name(d: doc, q: symbol)
+st_name(d, q) :- rf_ref(t, "name", q, _, _), docof(t, d).
+.decl st_sym_at(d: doc, k: symbol, p: symbol, s: number)
+st_sym_at(d_d, k, p, s) :- rf_sym(d, k), node(d_d, d, _, s, _), doc(d_d, p, _).
+.decl st_link(q: symbol, p: symbol, s: number) cross_file
+st_link(q, p, s) :- st_name(_, q), rf_link(q, k), st_sym_at(_, k, p, s).
+.decl st_open_name(q: symbol) cross_file
+st_open_name(q) :- st_name(_, q), rf_open_name(q).
+// The graph is by symbol (decision 0677): each definition placed on its node by reference_def, in its own file, and
+// an edge's two ends, of two files, joined across files by their symbols (decision 0729 rule 2: a per-file rule is
+// one document's).
+.decl st_def_at(d: doc, k: symbol, p: symbol, s: number)
+st_def_at(d, k, p, s) :- reference_def(n, k), node(d, n, _, s, _), doc(d, p, _).
+.decl st_edge(sp: symbol, ss: number, tp: symbol, ts: number, via: symbol) cross_file
+st_edge(sp, ss, tp, ts, v) :- reference_edge(ks, kt, v), st_def_at(_, ks, sp, ss), st_def_at(_, kt, tp, ts).
 .decl st_open(p: symbol, s: number)
 st_open(p, s) :- reference_open(k), reference_def(n, k), node(d_n, n, _, s, _), doc(d_n, p, _).
 .output st_load, st_look, st_def, st_ref, st_link, st_open_name, st_edge, st_open

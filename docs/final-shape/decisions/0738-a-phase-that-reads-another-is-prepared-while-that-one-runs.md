@@ -1,0 +1,73 @@
+# 0738. A phase that reads another is prepared while that one runs
+
+Status: built (2026-11-29), by the user's ask on the phases' parallelism ("go ahead", option 1: prepare every
+phase's program up front, while its upstream phases run), with "0.48 seconds for preparing the points_to program is
+way too long".
+
+## Intro
+
+A run's phases are planned once and run beside each other (decision 0733), each as soon as the phases it reads have
+ended. A phase's run prepares its program first: the passes, the file-local split and the parts' plans, before it
+parses a file. On PostHog's 291 files `points_to` reads `struct` and `types`, so its preparation (0.31 s of CPU in a
+profiling build, after the cuts below) started only once `types` had ended, and every other phase
+waited for it in turn.
+
+A program's preparation reads its inputs' names, never their rows. A phase's exports are the reading run's inputs:
+their rows are bound as relations once the program is prepared, so an edit that changes them leaves the prepared
+program, its plans and its key as they were (`corpus.rs`, `add_phased`). The prepared program's key (`prepared_key`)
+holds the program's identity, its language, its switches and its inputs' declared keys.
+
+## The change
+
+`phases::facts` starts, as the run's phases start, a preparation ahead for each phase that waits for another
+(`Ahead`). Each runs on a thread of its own, in the run's context (`run_state::Carry` and the profile's carry). It is
+the phase's run as `run_planned` starts its first round, handed every relation the phase reads, with no rows
+(`prepare_planned`). That run ends once its program is settled, prepared or found kept, and leaves it, with its key
+and where it was found, for the phase's run. The phase's run takes it where it looks for a kept program
+(`Ahead::take`), waiting for one still under way while the caller runs the pool's jobs. It takes it only under its
+own key and for its own store's atoms: anything else it prepares itself, as before.
+
+A phase's own stages (decision 0709) read rows. A preparation ahead runs none: a phase that has one fails its
+preparation ahead, and its run prepares it. Only the run's own phases are prepared ahead, not a phase's stages.
+`RERAIL_PREPARE_AHEAD=off` prepares each phase as its run starts. `PhaseRun::prepared_ahead` says whether a phase's
+run took one.
+
+The phases beside each other (decision 0733) ran on their threads in the profile's context alone. The run's own context
+(`run_state::Carry`, decision 0442: its store, the planner's and setfix's parts) was not carried, so a test's phase
+beside another ran on the process's store, not the test's. Both now enter it, inside the profile's.
+
+## Preparation's own cost
+
+Before the phases were prepared ahead, `points_to`'s preparation was cut (commits 88bdb01dd0 and 52f4fa33ec), all in
+profiling builds:
+
+- The file-local split is carried across an edit by an early cutoff, not by the transitive cone of the readers of
+  what changed.
+- A push's round is an edit of the last round, and a rule the push would push the same at its next level is held
+  back two levels at once.
+- The split's natives' inputs are found once, where a lookup by name ran in its fixpoints. That lookup was a sixth of
+  a split's samples.
+
+The splits' CPU over the run fell from 0.238 s to 0.135–0.145 s, and `points_to`'s preparation from 0.407 s to
+0.314–0.330 s.
+
+## Measured
+
+PostHog's 291 files (callreal), get-handler-writes, cold, each in a fresh store, a profiling build, the same 5 findings
+on every run:
+
+| | instructions | each phase's run's own preparation, CPU | wall (shown, not compared) |
+|---|---|---|---|
+| prepared ahead (2 runs) | 412.7 G, 412.5 G | `points_to` 0.056 s, 0.053 s; `types` 0.023 s, 0.025 s | 10.45 s, 9.28 s |
+| `RERAIL_PREPARE_AHEAD=off` | 411.6 G | `points_to` 0.339 s; `types` 0.052 s | 10.19 s |
+
+Three runs took a program prepared ahead: `points_to`, `types`, and the policy's stage (`staged_5a61af2a5488`).
+`points_to`'s preparation ahead took 0.57 s of CPU, while `struct` and `types` ran. That includes the run's own work
+before it prepares (reading the program, the run's settings, its connections), which its run does again: the extra
+1 G of instructions. `py_names` and `struct` read no phase, start at once, and prepare as before.
+
+Test: `phases::tests::a_phase_that_reads_another_is_prepared_while_that_one_runs`. p2 reads p1. p2's run takes its
+program prepared ahead, on the test's store; p1, which starts at once, does not. With `RERAIL_PREPARE_AHEAD=off` the
+rows are the same and no phase's run takes one. `prepared::identity_tests::fresh_and_restored_programs_have_identical_relation_identities`
+holds the report's origin: a phase's program read from the store by its preparation ahead is reported as from the
+store.

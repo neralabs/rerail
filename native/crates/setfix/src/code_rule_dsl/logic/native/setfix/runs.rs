@@ -21,6 +21,7 @@
 //! Rows a relation's writer knows to be in an order already (`Sorted`, decision 0180: a wave's batch is written
 //! sorted by the first order) make runs in place: the rows `lo..hi` themselves, no ids listed and no sort.
 
+use rerail_blocks::relation::RelationW;
 use rerail_blocks::vector::Vector;
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -36,6 +37,20 @@ pub(super) trait RowData {
     fn row(&self, id: u32, k: usize) -> Row;
     /// Row `id`'s value in column `c`: what a compare, a tag or a fence reads, not the row.
     fn value(&self, id: u32, k: usize, c: usize) -> i64;
+    /// Rows `lo..lo + out.len()`'s values in column `c`, in turn: a reader of a range of rows reads each column where
+    /// it lies, a chunk at a time, not a value's search each (`value`).
+    fn values(&self, lo: u32, k: usize, c: usize, out: &mut [i64]) {
+        for (j, o) in out.iter_mut().enumerate() {
+            *o = self.value(lo + j as u32, k, c);
+        }
+    }
+    /// Rows `ids`' values in column `c`, in turn: a reader of many ids reads each where it lies, a chunk found once
+    /// for a run of them (`Rows::gather`), not a value's search each.
+    fn gathered(&self, ids: &[u32], k: usize, c: usize, out: &mut [i64]) {
+        for (o, &id) in out.iter_mut().zip(ids) {
+            *o = self.value(id, k, c);
+        }
+    }
     /// Where its indexes' arrays go (decision 0384 step 4): its relation's block; `None`, a run's open block.
     fn home(&self) -> Option<Home> {
         None
@@ -326,6 +341,51 @@ impl Sorted {
         self.each(&mut |a, b, c| if a < hi && b > lo && implies(c, cols) { out.push((a.max(lo), b.min(hi))) });
         out
     }
+    /// The ranges of `lo..hi` whose rows lie in an order that leads `cols` but stops short of them (`(lo, hi, m)`: in
+    /// the order on `cols[..m]`, `0 < m < cols.len()`, and not in the order on `cols`): a run of them sorts each group
+    /// of ties on `cols[..m]` alone (`Index::run_led`). In row order.
+    pub(super) fn led(&self, cols: &[usize], lo: u32, hi: u32) -> Vec<(u32, u32, usize)> {
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_KNOWN_SORTED").is_ok_and(|v| v == "off")) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        self.each(&mut |a, b, c| {
+            let m = c.iter().zip(cols).take_while(|(x, y)| x == y).count();
+            if a < hi && b > lo && m > 0 && m < cols.len() && !implies(c, cols) {
+                out.push((a.max(lo), b.min(hi), m));
+            }
+        });
+        out.sort_unstable();
+        out
+    }
+    /// The order most of rows `lo..hi` are known to lie in (the columns of the most rows' ranges), if any: what an
+    /// order not yet built takes its free columns from, so its runs read the rows where they lie.
+    pub(super) fn lying(&self, lo: u32, hi: u32) -> Option<Vec<usize>> {
+        let mut by: Vec<(Vec<usize>, u64)> = Vec::new();
+        self.each(&mut |a, b, c| {
+            let (a, b) = (a.max(lo), b.min(hi));
+            if a < b {
+                match by.iter_mut().find(|(x, _)| *x == c) {
+                    Some((_, n)) => *n += u64::from(b - a),
+                    None => by.push((c.to_vec(), u64::from(b - a))),
+                }
+            }
+        });
+        by.into_iter().max_by_key(|(_, n)| *n).map(|(c, _)| c)
+    }
+    /// The ranges of `lo..hi` known in an order, each with its columns, in row order: what a writer reading those
+    /// rows in order carries to its own (`arrives::carried`).
+    pub(super) fn ranges(&self, lo: u32, hi: u32) -> Vec<(u32, u32, Vec<usize>)> {
+        let mut out = Vec::new();
+        self.each(&mut |a, b, c| {
+            let (a, b) = (a.max(lo), b.min(hi));
+            if a < b {
+                out.push((a, b, c.to_vec()));
+            }
+        });
+        out.sort_unstable_by_key(|r| r.0);
+        out
+    }
     /// Rows known sorted, over every range.
     pub(super) fn rows(&self) -> u64 {
         let mut n = 0;
@@ -366,6 +426,18 @@ pub(super) fn cmp_with(cols: &[usize], a: impl Fn(usize) -> i64, b: impl Fn(usiz
     cols.iter().map(|&c| a(c).cmp(&b(c))).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
 }
 
+/// The first position in `from..to` where `holds` stops holding (it holds before it, not from it), galloping on from
+/// `from`: positions read grow with the log of the distance, not with `to - from`.
+#[inline]
+fn gallop_from(from: usize, to: usize, holds: impl Fn(usize) -> bool) -> usize {
+    let (mut a, mut step) = (from, 1);
+    while a + step <= to && holds(a + step - 1) {
+        a += step;
+        step *= 2;
+    }
+    rerail_blocks::order::split_at_pos(a, (a + step).min(to), holds)
+}
+
 /// Row `id` of `data` on `cols` against `key` (as long), each value read where it lies, until one differs.
 #[inline]
 fn cmp_key<D: RowData + ?Sized>(data: &D, k: usize, cols: &[usize], key: &[i64], id: u32) -> Ordering {
@@ -379,6 +451,32 @@ pub(super) fn cmp_ids<D: RowData + ?Sized>(data: &D, k: usize, cols: &[usize], a
 }
 
 
+/// The rows the orders' runs were built of, every run of the process: [taken in place, known in the order; taken as
+/// they lay, sorted within the ties of a known leading part (`Index::run_led`); sorted whole]. One add a run.
+static BUILT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+thread_local! {
+    /// The rows this thread put in an order (`ordered_here`).
+    static ORDERED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The rows this thread has put in an order since it started: sorted (whole, or within the ties of a known leading
+/// part) or merged from runs into one. A relation's close and a reader's open read it around their work, which must
+/// put none in order (the classes order and dedup a head's rows as they make them).
+pub(super) fn ordered_here() -> u64 {
+    ORDERED_HERE.with(std::cell::Cell::get)
+}
+
+/// `n` rows put in an order on this thread (`ordered_here`).
+pub(super) fn note_ordered(n: u64) {
+    ORDERED_HERE.with(|c| c.set(c.get() + n));
+}
+
+/// `BUILT`'s counts, since the last take, which zeroes them.
+pub fn take_built() -> [u64; 3] {
+    [0, 1, 2].map(|i| BUILT[i].swap(0, AtomicOrdering::Relaxed))
+}
+
 /// An order on the columns `cols` (every key set it answers is a prefix of them).
 pub(super) struct Index {
     pub(super) cols: Vector<usize>,
@@ -389,11 +487,15 @@ pub(super) struct Index {
     /// The leading columns its runs keep their ids' prints of (`Run::prints`), 0 for none: a probe whose key holds them
     /// finds its rows by their prints (`rerail_blocks::order::within`).
     printed: usize,
+    /// No runs built, none to be read (`Rel::defer_first`): the relation's first order while no probe binds it and
+    /// its set (`members`) answers which rows it holds. Every reader of the orders passes it over; `Rel::want` builds
+    /// it from the orders its rows are known to lie in (`Sorted`) when a probe first binds it.
+    pub(super) deferred: bool,
 }
 
 impl Clone for Index {
     fn clone(&self) -> Index {
-        Index { cols: self.cols.clone(), runs: self.runs.clone(), rent: AtomicU64::new(0), printed: self.printed }
+        Index { cols: self.cols.clone(), runs: self.runs.clone(), rent: AtomicU64::new(0), printed: self.printed, deferred: self.deferred }
     }
 }
 
@@ -544,9 +646,37 @@ impl Run {
             let b = a + gallop(&self.fences[a..], 0, |&f| { #[cfg(test)] probe_reads::add(2, 1); f == lead });
             (a.saturating_sub(1) * FENCE, (b * FENCE).min(n))
         };
-        let (s, e) = rerail_blocks::order::within(lo, hi, &self.prints, printed, key, cmp);
+        // A leading value's span can hold thousands of ids (dead code's import_start by module), and a scan of its
+        // prints reads them all. A sorted batch's key whose id before the hint is below it (one row read) gallops on
+        // from the hint; the same key again (an aggregate's probe for each of its group's rows) gallops back and on
+        // from it; a key of a span past `LONG` ids is bisected. Each reads rows about the log of its distance. From
+        // the span's start, each key's prints were scanned past every key's before it: import_last's aggregate probe,
+        // 25 G of dead code on `all`.
+        const LONG: usize = 8 * FENCE;
+        let (m, h) = (key.len(), *hint as usize);
+        let before = if h > lo && h <= hi { Some(cmp(h - 1, m)) } else { None };
+        let (s, e) = match before {
+            Some(Ordering::Less) => {
+                let s = gallop_from(h, hi, |i| cmp(i, m) == Ordering::Less);
+                (s, gallop_from(s, hi, |i| cmp(i, m) == Ordering::Equal))
+            }
+            Some(Ordering::Equal) => {
+                let (mut a, mut step) = (h - 1, 1);
+                while a >= lo + step && cmp(a - step, m) == Ordering::Equal {
+                    a -= step;
+                    step *= 2;
+                }
+                let s = rerail_blocks::order::split_at_pos(if a >= lo + step { a - step } else { lo }, a, |i| cmp(i, m) == Ordering::Less);
+                (s, gallop_from(h, hi, |i| cmp(i, m) == Ordering::Equal))
+            }
+            _ if hi - lo > LONG => {
+                let s = rerail_blocks::order::split_at_pos(lo, hi, |i| cmp(i, m) == Ordering::Less);
+                (s, gallop_from(s, hi, |i| cmp(i, m) == Ordering::Equal))
+            }
+            _ => rerail_blocks::order::within(lo, hi, &self.prints, printed, key, cmp),
+        };
         // Past the key's ids, or where it would be: the next key of a sorted batch is after it.
-        *hint = if s < e { e } else { lo } as u32;
+        *hint = if s < e { e } else { s } as u32;
         self.ids.part(s, e)
     }
 
@@ -632,6 +762,7 @@ impl Run {
             }
         }
         let (an, bn) = (a.ids.len(), b.ids.len());
+        note_ordered((an + bn) as u64);
         // A small run into a large one (a maintained relation's few new rows into its kept ones): each small id is
         // placed by a binary search, and the large run's stretches between are copied whole. The same order as the
         // merge below (both are total, ties by id), at m log n row comparisons, not n + m.
@@ -730,7 +861,7 @@ pub(super) struct Found<'a> {
 }
 
 impl<'a> Found<'a> {
-    fn add(&mut self, s: Part<'a>) {
+    pub(super) fn add(&mut self, s: Part<'a>) {
         self.len += s.len();
         if self.n < self.first.len() {
             self.first[self.n] = s;
@@ -1243,7 +1374,19 @@ fn sort_tupled(ids: &mut [u32], ncols: usize, val: impl Fn(u32, usize) -> i64, c
 
 impl Index {
     pub(super) fn new(cols: Vector<usize>) -> Index {
-        Index { cols, runs: Vec::new(), rent: AtomicU64::new(0), printed: 0 }
+        Index { cols, runs: Vec::new(), rent: AtomicU64::new(0), printed: 0, deferred: false }
+    }
+
+    /// The order on every column (`0..k`) of `n` rows that lie strictly sorted on columns 0, 1, … in turn (a kept
+    /// entry's canonical order, `packed::prepare_rows`, the value order an index's is): the rows themselves, so no
+    /// list is kept (decision 0180) and none sorted (`Rel::based` sorted every kept recursive relation's rows in each
+    /// process).
+    /// A run of the rows in place as any known sorted range is (`add_run_in`), its fences made: a probe finds its
+    /// block by them (`held_sorted`), and a run without them panicked at the first probe past its first block.
+    pub(super) fn of_lex<D: RowData + ?Sized>(data: &D, k: usize, n: u32) -> Index {
+        let mut ix = Index::new((0..k).collect());
+        ix.add_run_in(data, k, 0, n as usize, 0, &[(0, n)]);
+        ix
     }
 
     /// Its runs as one run, merged where they are several (decision 0478 step 5b: a frozen relation's order is one
@@ -1262,7 +1405,7 @@ impl Index {
 
     /// An order of one run, `run` (one read in its relation's block: `Run::in_block`).
     pub(super) fn of_run(cols: Vector<usize>, printed: usize, run: Run) -> Index {
-        Index { cols, runs: vec![(Arc::new(run), 0)], rent: AtomicU64::new(0), printed }
+        Index { cols, runs: vec![(Arc::new(run), 0)], rent: AtomicU64::new(0), printed, deferred: false }
     }
 
     /// Whether every run is read where its relation's directory keeps it (`Run::in_block`).
@@ -1301,6 +1444,8 @@ impl Index {
     /// A run of the rows `lo..hi` in this order, printed if the order is: the prints made in row order (the rows
     /// read in turn), then placed as the ids sort.
     fn run_of<D: RowData + ?Sized>(&self, data: &D, k: usize, lo: u32, hi: u32) -> Run {
+        BUILT[2].fetch_add(u64::from(hi - lo), AtomicOrdering::Relaxed);
+        note_ordered(u64::from(hi - lo));
         presorted::note(data, k, &self.cols, lo, hi, self.printed > 0);
         if self.printed == 0 {
             return Run::of(data, k, &self.cols, lo..hi);
@@ -1313,6 +1458,7 @@ impl Index {
 
     /// A run of the rows `lo..hi`, known to be in this order (`Sorted`): no sort, no ids (printed if the order is).
     fn run_in_place<D: RowData + ?Sized>(&self, data: &D, k: usize, lo: u32, hi: u32) -> Run {
+        BUILT[0].fetch_add(u64::from(hi - lo), AtomicOrdering::Relaxed);
         presorted::known(u64::from(hi - lo), self.printed > 0);
         let run = Run::in_place(data, k, &self.cols, lo, hi);
         if self.printed > 0 { run.printed(data, k, &self.cols[..self.printed]) } else { run }
@@ -1332,6 +1478,19 @@ impl Index {
     /// (`Sorted::within`): those are runs of rows in place, the rest sorted, and the pieces merged into one run (a
     /// single piece in place stays one: no ids listed).
     pub(super) fn add_run_in<D: RowData + ?Sized>(&mut self, data: &D, k: usize, lo: usize, hi: usize, wave: u32, known: &[(u32, u32)]) {
+        self.add_run_led(data, k, lo, hi, wave, known, &[]);
+    }
+
+    /// `add_run_in` of what `sorted` records of rows `lo..hi`: those in this order taken in place, those in an order
+    /// that leads it (`Sorted::led`) sorted within their ties alone, the rest sorted.
+    pub(super) fn add_run_known<D: RowData + ?Sized>(&mut self, data: &D, k: usize, lo: usize, hi: usize, wave: u32, sorted: &Sorted) {
+        let known = sorted.within(&self.cols, lo as u32, hi as u32);
+        let led = sorted.led(&self.cols, lo as u32, hi as u32);
+        self.add_run_led(data, k, lo, hi, wave, &known, &led);
+    }
+
+    /// `add_run_in`, where the rows of `led` (`Sorted::led`) are sorted within their ties alone.
+    fn add_run_led<D: RowData + ?Sized>(&mut self, data: &D, k: usize, lo: usize, hi: usize, wave: u32, known: &[(u32, u32)], led: &[(u32, u32, usize)]) {
         let (lo, hi) = (lo as u32, hi as u32);
         if lo >= hi {
             return;
@@ -1348,12 +1507,12 @@ impl Index {
             }
             return;
         }
-        let run = self.run_over(data, k, lo, hi, known);
+        let run = self.run_over(data, k, lo, hi, known, led);
         self.runs.push((Arc::new(run), wave));
     }
 
     /// One run of the rows `lo..hi`, those of `known` (in row order) taken in place, the rest sorted, the pieces merged.
-    fn run_over<D: RowData + ?Sized>(&self, data: &D, k: usize, lo: u32, hi: u32, known: &[(u32, u32)]) -> Run {
+    fn run_over<D: RowData + ?Sized>(&self, data: &D, k: usize, lo: u32, hi: u32, known: &[(u32, u32)], led: &[(u32, u32, usize)]) -> Run {
         let mut pieces: Vec<Arc<Run>> = Vec::new();
         let mut at = lo;
         for &(a, b) in known {
@@ -1362,15 +1521,99 @@ impl Index {
                 continue;
             }
             if at < a {
-                pieces.push(Arc::new(self.run_of(data, k, at, a)));
+                self.gap(data, k, at, a, led, &mut pieces);
             }
             pieces.push(Arc::new(self.run_in_place(data, k, a, b)));
             at = b;
         }
         if at < hi {
-            pieces.push(Arc::new(self.run_of(data, k, at, hi)));
+            self.gap(data, k, at, hi, led, &mut pieces);
+        }
+        // The pieces' keys read once, by range or by gather, and merged on them (`merged_keyed`), not a row
+        // comparison's reads at each step of each pairwise merge: a relation's close (its orders built whole at its
+        // freeze) took 82.5 ms of flow0's, 32.7 ms so.
+        if pieces.len() > 1 {
+            return Self::merged_keyed(data, k, &self.cols, pieces);
         }
         Self::merged(data, k, &self.cols, pieces)
+    }
+
+    /// The pieces of rows `lo..hi`, none in this order: those of `led` sorted within their ties, the rest sorted.
+    fn gap<D: RowData + ?Sized>(&self, data: &D, k: usize, lo: u32, hi: u32, led: &[(u32, u32, usize)], pieces: &mut Vec<Arc<Run>>) {
+        let mut at = lo;
+        for &(a, b, m) in led {
+            let (a, b) = (a.max(at), b.min(hi));
+            if a >= b {
+                continue;
+            }
+            if at < a {
+                pieces.push(Arc::new(self.run_of(data, k, at, a)));
+            }
+            pieces.push(Arc::new(self.run_led(data, k, a, b, m)));
+            at = b;
+        }
+        if at < hi {
+            pieces.push(Arc::new(self.run_of(data, k, at, hi)));
+        }
+    }
+
+    /// A run of rows `lo..hi`, which lie in the order on this order's first `m` columns: the ids as they lie, each
+    /// group of ties on those columns sorted on the rest (the whole order's sort, `cmp_rows`, within a group).
+    fn run_led<D: RowData + ?Sized>(&self, data: &D, k: usize, lo: u32, hi: u32, m: usize) -> Run {
+        BUILT[1].fetch_add(u64::from(hi - lo), AtomicOrdering::Relaxed);
+        note_ordered(u64::from(hi - lo));
+        presorted::led(u64::from(hi - lo), self.printed > 0);
+        let home = data.home();
+        let mut ids = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), lo..hi);
+        let (head, rest) = self.cols.split_at(m);
+        let n = (hi - lo) as usize;
+        // The leading columns' values read once, a column's range at a time (`RowData::values`): the groups of ties
+        // found by comparing neighbours' values, not two reads of each row by id a compare.
+        let mut vals = vec![0i64; n];
+        let mut tie = vec![true; n];
+        for &c in head {
+            data.values(lo, k, c, &mut vals);
+            for j in 1..n {
+                tie[j] &= vals[j] == vals[j - 1];
+            }
+        }
+        // One column past them (most orders): each group's values read the same way, sorted with their ids as
+        // pairs; more, the general sort.
+        let one = (rest.len() == 1).then(|| {
+            data.values(lo, k, rest[0], &mut vals);
+            vals
+        });
+        {
+            let s: &mut [u32] = &mut ids;
+            let mut pairs: Vec<(i64, u32)> = Vec::new();
+            let mut i = 0;
+            while i < n {
+                let mut j = i + 1;
+                while j < n && tie[j] {
+                    j += 1;
+                }
+                if j - i > 1 {
+                    match &one {
+                        Some(v) => {
+                            pairs.clear();
+                            pairs.extend((i..j).map(|x| (v[x], s[x])));
+                            pairs.sort_unstable();
+                            for (d, &(_, id)) in s[i..j].iter_mut().zip(&pairs) {
+                                *d = id;
+                            }
+                        }
+                        None => sort_keyed(&mut s[i..j], rest.len(), |id, x| data.value(id, k, rest[x]), |a, b| cmp_rows(data, k, rest, a, b)),
+                    }
+                }
+                i = j;
+            }
+        }
+        let mut run = Run::fenced(data, k, &self.cols, Ids::List(ids));
+        if self.printed > 0 {
+            let by_row: rerail_blocks::vector::Vector<u8> = crate::code_rule_dsl::facts::rows::collect_in(None, (lo..hi).map(|id| print_vals(self.cols[..self.printed].iter().map(|&c| data.value(id, k, c)))));
+            run.prints = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), run.ids.iter().map(|id| by_row[(id - lo) as usize]));
+        }
+        run
     }
 
     /// At a wave's start (before its run is added): merges the runs older than wave `wave` into one when the rent
@@ -1446,12 +1689,15 @@ impl Index {
         }
         let printed = joined.iter().all(|r| !r.prints.is_empty());
         let n: usize = joined.iter().map(|r| r.ids.len()).sum();
+        note_ordered(n as u64);
         let w = cols.len();
         // Each element (a run's place): its id, print and key, in the runs' order, each run a stretch.
         let mut id = Vec::with_capacity(n);
         let mut prints = Vec::with_capacity(if printed { n } else { 0 });
-        let mut keys = Vec::with_capacity(n * w);
+        let mut keys = vec![0i64; n * w];
         let mut stretches = Vec::with_capacity(joined.len());
+        // A run's keys a column at a time: rows in place read as a range, an id list gathered.
+        let mut col = Vec::new();
         for r in &joined {
             let at = id.len();
             for (p, x) in r.ids.iter().enumerate() {
@@ -1459,7 +1705,17 @@ impl Index {
                 if printed {
                     prints.push(r.prints[p]);
                 }
-                keys.extend(cols.iter().map(|&c| data.value(x, k, c)));
+            }
+            let m = id.len() - at;
+            col.resize(m, 0i64);
+            for (j, &c) in cols.iter().enumerate() {
+                match &r.ids {
+                    Ids::Rows(lo, _) => data.values(*lo, k, c, &mut col),
+                    Ids::List(v) => data.gathered(v, k, c, &mut col),
+                }
+                for (p, &x) in col.iter().enumerate() {
+                    keys[(at + p) * w + j] = x;
+                }
             }
             stretches.push(at as u32..id.len() as u32);
         }
@@ -1531,9 +1787,9 @@ impl Index {
             if r.ids.iter().max().is_some_and(|hi| (hi - lo) as usize + 1 == r.ids.len()) {
                 let hi = lo + r.ids.len() as u32;
                 presorted::site(presorted::REORDER, r.ids.len(), |i| cmp_ids(data, k, &self.cols, lo + i as u32 - 1, lo + i as u32).is_gt());
-                let known = if known_beyond_runs() { sorted.within(&self.cols, lo, hi) } else { Vec::new() };
+                let (known, led) = if known_beyond_runs() { (sorted.within(&self.cols, lo, hi), sorted.led(&self.cols, lo, hi)) } else { (Vec::new(), Vec::new()) };
                 presorted::site_known(presorted::REORDER, known.iter().map(|&(a, b)| u64::from(b - a)).sum());
-                *r = Arc::new(self.run_over(data, k, lo, hi, &known));
+                *r = Arc::new(self.run_over(data, k, lo, hi, &known, &led));
                 continue;
             }
             let run = Run::of(data, k, &self.cols, r.ids.iter());
@@ -1649,7 +1905,7 @@ pub mod presorted {
     /// of 64 or more in order, rows taken as known sorted]. The run's (decision 0442).
     #[derive(Default)]
     struct Counts {
-        orders: [[AtomicU64; 7]; 2],
+        orders: [[AtomicU64; 8]; 2],
         sites: [[AtomicU64; 5]; 3],
         settles: [AtomicU64; SETTLE.len()],
     }
@@ -1673,6 +1929,13 @@ pub mod presorted {
     pub(super) fn known(rows: u64, printed: bool) {
         if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SPIKE_PRESORTED").is_some()) {
             counts().orders[usize::from(!printed)][6].fetch_add(rows, Relaxed);
+        }
+    }
+    /// Rows a run took as they lay, sorted within the ties of a leading part of its order alone (`Index::run_led`),
+    /// into `orders[_][7]`, when measuring.
+    pub(super) fn led(rows: u64, printed: bool) {
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SPIKE_PRESORTED").is_some()) {
+            counts().orders[usize::from(!printed)][7].fetch_add(rows, Relaxed);
         }
     }
     /// A run's build time (ns), into `orders[_][5]`, when measuring.
@@ -1752,7 +2015,7 @@ pub mod presorted {
             let v: Vector<u64> = all.sites[i].iter().map(|a| a.load(Relaxed)).collect();
             format!("; {name}: {} sorts ({} wholly in order), {} rows, {} in order in stretches of 64+ ({:.0}%), {} known sorted", v[0], v[2], v[1], v[3], v[3] as f64 * 100.0 / v[1].max(1) as f64, v[4])
         }).collect::<String>();
-        let f = |v: &[u64]| format!("{} runs ({} wholly in order), {} rows, {} in order in {} stretches of 64+ ({:.0}%); built in {:.1} ms; {} rows taken in place, known sorted", v[0], v[2], v[1], v[3], v[4], v[3] as f64 * 100.0 / v[1].max(1) as f64, v[5] as f64 / 1e6, v[6]);
+        let f = |v: &[u64]| format!("{} runs ({} wholly in order), {} rows, {} in order in {} stretches of 64+ ({:.0}%); built in {:.1} ms; {} rows taken in place, known sorted; {} sorted within the ties of a known leading part", v[0], v[2], v[1], v[3], v[4], v[3] as f64 * 100.0 / v[1].max(1) as f64, v[5] as f64 / 1e6, v[6], v[7]);
         let settles = SETTLE.iter().zip(&all.settles).map(|(name, a)| format!("{} {name}", a.load(Relaxed))).collect::<Vec<_>>().join(", ");
         format!("derived-input orders: {}; component orders: {}{sites}; wave settles: {settles}", f(&d), f(&o))
     }
@@ -1765,6 +2028,73 @@ mod index_spike;
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// Rows that lie strictly sorted on every column in turn (a kept entry's canonical order) give `Index::of_lex`,
+    /// the rows as they lie, the order on every column a sort of the rows gives: the same ids in the same order.
+    /// Column 0 holds node-like ids (a document in the high bits), a negative value, and values many rows share.
+    #[test]
+    fn an_order_of_rows_in_lex_order_is_the_sorted_order() {
+        let k = 3;
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut rows: Vec<[i64; 3]> = (0..5000).map(|_| {
+            let r = next();
+            let lead = if r % 97 == 0 { -5 } else { ((r >> 8) % 40) as i64 * (1 << 32) + ((r >> 20) % 30) as i64 };
+            [lead, ((r >> 32) % 7) as i64, ((r >> 40) % 50) as i64]
+        }).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let data: Vec<i64> = rows.iter().flatten().copied().collect();
+        let n = rows.len() as u32;
+        let lex = Index::of_lex(&data[..], k, n);
+        let mut sorted = Index::new((0..k).collect());
+        sorted.add_run(&data[..], k, 0, n as usize, 0);
+        let (a, b) = (&lex.runs[0].0, &sorted.runs[0].0);
+        assert_eq!(a.ids.iter().collect::<Vec<_>>(), b.ids.iter().collect::<Vec<_>>(), "the ids in the sorted order");
+        assert!(matches!(a.ids, Ids::Rows(0, m) if m == n), "the rows in place, no list");
+        assert_eq!(a.fences.iter().collect::<Vec<_>>(), b.fences.iter().collect::<Vec<_>>(), "fenced as the sorted order is");
+        // Probed as a kept relation's rows are (`held_sorted`): every row held, past the first block too.
+        let order: Vec<u32> = (0..n).step_by(7).collect();
+        let mut held = vec![false; order.len()];
+        lex.held_sorted(&data[..], k, &data[..], &order, |_| true, &mut held);
+        assert!(held.iter().all(|&h| h), "every row held by its order");
+        for r in rows.iter().step_by(13) {
+            assert!(super::super::find_row(std::slice::from_ref(&lex), &data[..], k, r, |_| false).is_some(), "{r:?} found by its order");
+        }
+    }
+
+    /// Rows in the order on an order's leading column (`Sorted::led`): its run takes them as they lie and sorts each
+    /// group of ties alone (`Index::run_led`), one column past it as pairs, more by the general sort; the run is the
+    /// order's whole sort, and its probes find each key.
+    #[test]
+    fn rows_in_order_on_a_leading_column_sort_their_ties_alone() {
+        for k in [2usize, 3] {
+            let n = 2_000u32;
+            let data: Vec<i64> = (0..i64::from(n)).flat_map(|i| [(i * 7919) % 13, i / 7, (i * 31) % 5].into_iter().take(k)).collect();
+            let mut sorted = Sorted::default();
+            sorted.note(&data[..], k, &[1], 0, n);
+            let cols: Vector<usize> = [1usize, 0, 2].into_iter().take(k).collect();
+            assert_eq!(sorted.led(&cols, 0, n), vec![(0, n, 1)], "known on the order's first column");
+            assert_eq!(sorted.lying(0, n), Some(vec![1]));
+            let mut ix = Index::led(cols.clone());
+            ix.add_run_known(&data[..], k, 0, n as usize, 1, &sorted);
+            assert_eq!(ix.runs(), 1);
+            let got: Vec<u32> = (0..n as usize).map(|i| ix.runs[0].0.ids.get(i)).collect();
+            let mut want: Vec<u32> = (0..n).collect();
+            want.sort_by(|&a, &b| cmp_rows(&data[..], k, &cols, a, b));
+            assert_eq!(got, want, "{k} columns: the order's whole sort");
+            for id in (0..n).step_by(37) {
+                let key: Vec<i64> = cols.iter().map(|&c| data[id as usize * k + c]).collect();
+                let found: Vec<u32> = ix.runs[0].0.find(&data[..], k, &cols, ix.printed, &key).iter().collect();
+                assert!(found.contains(&id), "{k} columns: row {id} found by its key");
+            }
+        }
+    }
 
     /// Inside a build other jobs may wait for (`inline`, a lazy order's), sorts and merges stay on the thread, nested
     /// builds too, and leave it as they found it, a panic included; outside, a large one goes on the pool. The sort's
@@ -2298,5 +2628,38 @@ pub mod tests {
             seen += ids.len();
         });
         assert_eq!((groups, seen), (1500, 20_000), "each (a, b) one group");
+    }
+
+    /// A sequence of probes by their hints (`find_at`) finds what a search from scratch (`find`) finds: a sorted batch
+    /// of one leading value's keys, each key repeated (an aggregate's probe a group's row), keys held and not, then a
+    /// key behind the last (a next chunk).
+    #[test]
+    fn probes_from_their_hints_find_what_a_search_finds() {
+        let k = 3;
+        let rows: Vector<i64> = (0..20_000i64).flat_map(|i| [i % 3, (i * 7919) % 500, i]).collect();
+        let mut ix = Index::new(rerail_blocks::vector![0, 1, 2]);
+        ix.add_run(&rows, k, 0, 12_000, 1);
+        ix.add_run(&rows, k, 12_000, 20_000, 2);
+        let ids = |f: &Found<'_>| {
+            let mut v = Vec::new();
+            for part in f.parts() {
+                match part {
+                    Part::Rows(lo, hi) => v.extend(lo..hi),
+                    Part::Ids(ids) => v.extend_from_slice(ids),
+                }
+            }
+            v.sort_unstable();
+            v
+        };
+        let mut keys: Vec<[i64; 2]> = Vec::new();
+        for b in [0, 3, 3, 3, 7, 7, 250, 251, 251, 499, 499, 500] {
+            keys.push([1, b]);
+        }
+        keys.extend([[1, 7], [0, 499], [0, 499], [2, 0], [1, 251], [1, 251]]);
+        let mut hints = [0u32; HINTS];
+        for key in &keys {
+            let at = ids(&ix.find_at(&rows, k, key, None, &mut hints));
+            assert_eq!(at, ids(&ix.find(&rows, k, key, None)), "{key:?}");
+        }
     }
 }

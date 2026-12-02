@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 /// when a descriptor in it is taken).
 pub const MAX: u32 = 1 << 24;
 
+/// The blocks a launch binds (`<ukl/blocks.h>`'s `UKL_BLOCK_SLOTS`, decision 0749): its buffers `blk0` ..., each a
+/// block, and their row of descriptors and offsets (`blkd`). One count for every executor and every replay of a launch.
+pub const BLOCK_SLOTS: usize = 20;
+
 /// A reference: a descriptor (high 32 bits) and an offset from its block's base (low 32). 0 is none: descriptor 0 is
 /// never taken.
 pub type Ref = u64;
@@ -40,6 +44,13 @@ static TABLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 
 fn table() -> *mut AtomicU64 {
     *TABLE.get_or_init(|| crate::mem::reserve(MAX as usize * 8) as usize) as *mut AtomicU64
+}
+
+/// The host's table of bases: word `d` is descriptor `d`'s block's host address, for every live descriptor. What the
+/// host's readers (the views' directory reads, `rerail_reads::dir_reads`) resolve a reference through, in host memory;
+/// no device reads it (decision 0749).
+pub fn host_table() -> *const u64 {
+    table() as *const u64
 }
 
 /// A descriptor for a block at `base`, its word in the host's table written. Panics past `MAX` live at once.

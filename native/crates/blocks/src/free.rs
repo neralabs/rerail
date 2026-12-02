@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(again, a);
         assert!(!fresh, "taken again");
         assert_ne!(unsafe { *b.ptr::<u8>(a + 100) }, 0, "not zeroed");
-        unsafe { b.clear_where_used(a, 4096, fresh) };
+        unsafe { b.zero_where_used(a, 4096, fresh) };
         assert_eq!(unsafe { *b.ptr::<u8>(a + 100) }, 0, "a clear state written where it is not fresh");
     }
 }

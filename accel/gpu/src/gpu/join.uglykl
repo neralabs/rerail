@@ -6,6 +6,8 @@
 // Every kernel runs threadgroups of `JOIN_TG` threads (the device's barrier width: 256 unless it needs fewer), a 1-D grid; it checks its own bounds. Its parameters are
 // one `JoinP` (`a`): up to eight words and eight longs. Every loop's trip count follows from its inputs.
 
+#include <ukl/join_common.h>
+
 #include <ukl/backend.h>
 #include <ukl/simd.h>
 #include <ukl/reads/relation.h>

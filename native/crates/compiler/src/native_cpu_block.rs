@@ -585,21 +585,14 @@ pub struct State {
     pub words: usize,
 }
 
-/// A walk's state from one block to the next (`build_walk`): bits 0..4 the kind of region open
-/// at the block's end, plus one (0: none); bits 4..6 the hidden bytes it hides past its end (a
-/// closer's bytes, an empty literal's); bit `8 + k` that kind `k`'s closer has no byte left in
-/// the file (its `else` is taken from there on, with no scan); with a kind with `after`, the
-/// four bits after those the last kind with none opened, plus one (0: none).
+/// A walk's state from one block to the next (`build_walk`), one carried field laid out by its kinds
+/// (`block::WalkLayout`).
 pub struct WalkState;
 
 impl WalkState {
-    pub const SKIP: u8 = 4;
-    pub const NONE: u8 = 8;
-    /// The field's width for a walk of `kinds` kinds: with `after`, the last template's kind;
-    /// with a level (`block::Level`), its four bits too, and the templates around it where they
-    /// nest (`Level::frame_bits`).
-    pub fn width(kinds: usize, after: bool, level: Option<crate::block::Level>) -> u8 {
-        Self::NONE + kinds as u8 + if after { 4 } else { 0 } + level.map_or(0, |l| l.frame_bits() - 4)
+    /// The field's width for `walk`.
+    pub fn width(walk: &crate::block::Walk) -> u8 {
+        walk.layout().width() as u8
     }
 }
 
@@ -645,7 +638,7 @@ impl State {
             }
         }
         for (w, walk) in native.walks.iter().enumerate().filter(|(_, w)| !w.kinds.is_empty()) {
-            wanted.push((usize::from(walk.hidden), WalkState::width(walk.kinds.len(), walk.kinds.iter().any(|k| k.after != 0), walk.level), 2 + w, false));
+            wanted.push((usize::from(walk.hidden), WalkState::width(walk), 2 + w, false));
         }
         let mut used: Vec<u8> = Vec::new();
         let (mut fields, mut top, mut flag, mut walk) = (Vec::new(), vec![None; n], vec![None; n], vec![None; native.walks.len()]);

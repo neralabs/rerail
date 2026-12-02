@@ -113,11 +113,12 @@ pub(super) fn foldable_of(v: &std::sync::Arc<Version>) -> Result<BTreeSet<String
     // A relation the run states whole (`run_stated`: its settings, its options once stated) is given, none or some:
     // `py_version_text` of a run with no `env` row is the default's (decision 0665).
     let fact = |rel: &str| !heads.contains_key(rel) && (v.find(rel).is_some_and(|a| v.facts(a).is_some()) || run_stated(rel)) && !inputs.contains(rel);
-    let mut fold = fixpoint(&|rel| !heads.contains_key(rel) && (option_input(rel) || world(rel) || fact(rel)), true);
-    // Only those that read the world: the split's constants (`file_local::FileLocal::constants`: facts, the run's
-    // options and phases' exports, no request) are derived in both parts already.
-    let constant = fixpoint(&|rel| option_input(rel) || (super::phases::is_phased(rel) && inputs.contains(rel)) || fact(rel), false);
-    fold.retain(|r| !constant.contains(r));
+    // Every relation made from no document is the run's (the run placement): derived once, here, and given to both
+    // parts as facts. Left to the split, one was derived again in every chunk and in the cross part, and under decision
+    // 0729 rule 2 an output of them was a per-file relation, which a run of no chunks made empty
+    // (`relations_named_like_sql_keywords_run`). One reading an earlier phase's export is not here: its rows are known
+    // once that phase has run.
+    let fold = fixpoint(&|rel| !heads.contains_key(rel) && (option_input(rel) || world(rel) || fact(rel)), true);
     let shape = crate::code_rule_dsl::logic::program_image::manager::analysis::<super::shape::Shape>(v).unwrap_or_else(|_| std::sync::Arc::new(super::shape::Shape::of(v)));
     let read_outside: BTreeSet<&str> =
         shape.reads_of.iter().filter(|(h, _)| !fold.contains(h.as_str())).flat_map(|(_, reads)| reads.iter().map(String::as_str)).chain(outputs.iter().map(String::as_str)).collect();
@@ -306,7 +307,7 @@ pub fn fold(
     chunk_nodes: usize,
     typing: &Typing,
     options: &serde_json::Value,
-) -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>, Option<[u8; 32]>)> {
+) -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>, Option<[u8; 32]>, usize)> {
     if options.get(OWN).is_some() {
         return Ok(Default::default());
     }
@@ -326,10 +327,13 @@ pub fn fold(
     let reused = was_kept.is_some();
     // The plans the constants' run used, for the outer run's record (`Report::plans`): kept with the constants, so a
     // run that reuses them names the plans the run that derived them did, and records the same manifest (0252).
+    // The components the fold's own run solved natively (none where its rows were kept): the run's, as its program's.
+    let mut native = 0;
     let ((image, consulted), plans) = match was_kept {
         Some(kept) => kept,
         None => {
-            let (mut derived, mut plans) = derive(programs, read, root, modes, binding, chunk_nodes, typing, options, &wanted)?;
+            let (mut derived, mut plans, solved) = derive(programs, read, root, modes, binding, chunk_nodes, typing, options, &wanted)?;
+            native = solved;
             match &frame {
                 Some(frame) => keep(frame, &derived, &plans),
                 None => {
@@ -373,7 +377,7 @@ pub fn fold(
     crate::code_rule_dsl::logic::profile::decision("the run's constants (decision 0094 §6)", || {
         format!("{} relations made from no document, {} and given as facts: {}", wanted.len(), if reused { "kept from an earlier run (what they read is as it was)" } else { "derived first" }, wanted.iter().cloned().collect::<Vec<_>>().join(", "))
     });
-    Ok((consulted, plans, frame))
+    Ok((consulted, plans, frame, native))
 }
 
 /// The constants' outputs (one base image of the wanted relations' copies) and what their run
@@ -393,17 +397,20 @@ fn derive(
     typing: &Typing,
     options: &serde_json::Value,
     wanted: &BTreeSet<String>,
-) -> Result<(Derived, Vector<[u8; 32]>)> {
+) -> Result<(Derived, Vector<[u8; 32]>, usize)> {
     let mut own = if options.is_object() { options.clone() } else { serde_json::json!({}) };
     own[OWN] = serde_json::Value::Array(wanted.iter().map(|r| serde_json::Value::String(r.clone())).collect());
     own["inputFiles"] = serde_json::json!([]);
     let mut captured = Vec::new();
+    // Not the phase's own run, where one is under way or prepared ahead (`phases::Ahead::apart`): run whole, its
+    // program neither the phase's prepared ahead nor put in its place.
+    let _apart = super::phases::Ahead::apart();
     let report: Report = super::run_handed(programs, read, None, root, None, Path::new(""), modes, binding,
         chunk_nodes, typing, &own, Some(&mut captured), Default::default())?;
     let copies: Vec<String> = wanted.iter().map(|rel| copy(rel)).collect();
     let stack = super::output::Image::stack(&captured).map_err(super::Error::Plan)?;
     let image = super::output::selected_base(&stack, copies.iter().map(String::as_str));
-    Ok(((image, report.consulted), report.plans))
+    Ok(((image, report.consulted), report.plans, report.native))
 }
 
 /// What the constants are keyed by, beside what their run consulted.
@@ -451,13 +458,13 @@ fn frame_key(key: &str) -> [u8; 32] {
 fn kept(frame: &[u8; 32], root: &Path, prog: &Version) -> Option<(Derived, Vector<[u8; 32]>)> {
     let kept = super::phases::reading_store().and_then(|store| super::frame::get(&store, frame))?;
     let mut leaves = super::leaves::Leaves::new(root, prog);
-    kept.reads.iter().all(|c| leaves.still(c)).then_some(((kept.image, kept.reads), kept.plans))
+    kept.reads.iter().all(|c| leaves.still(c)).then(|| ((kept.image.into_owned(), kept.reads), kept.plans))
 }
 
 /// Keeps the constants' rows and their run's leaves and plans as the frame `frame`.
 fn keep(frame: &[u8; 32], (image, reads): &Derived, plans: &[[u8; 32]]) {
     if let Some(store) = super::phases::reading_store() {
-        super::frame::put(&store, frame, &super::frame::Frame { reads: reads.clone(), plans: plans.iter().copied().collect(), image: image.clone(), ..Default::default() });
+        super::frame::put(&store, frame, &super::frame::Frame { reads: reads.clone(), plans: plans.iter().copied().collect(), image: image.as_slice().into(), ..Default::default() });
     }
 }
 

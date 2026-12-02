@@ -172,18 +172,19 @@ fanout(q, n) :- def_at(_, q), n = count : { uses(_, q) }.
 width(q, n) :- used(q), n = count : { def_child(_, q, _) }.
 .decl named(q: symbol, r: symbol) cross_file
 named(q, @dot(q, q)) :- imp_at(_, q), used(q).
-.decl edge(a: symbol, b: symbol)
-edge(a, b) :- kind(n, "import_statement"), field(n, "name", t), text(t, b), docof(n, d), doc(d, _, a).
-edge(a, b) :- kind(n, "import_from_statement"), field(n, "module_name", t), text(t, b), docof(n, d), doc(d, _, a).
-.decl reach(a: symbol, b: symbol)
-reach(a, b) :- edge(a, b).
-reach(a, c) :- reach(a, b), edge(b, c), b != "__none".
-.decl lonely(q: symbol)
+.decl edge(d: doc, a: symbol, b: symbol)
+edge(d, a, b) :- kind(n, "import_statement"), field(n, "name", t), text(t, b), docof(n, d), doc(d, _, a).
+edge(d, a, b) :- kind(n, "import_from_statement"), field(n, "module_name", t), text(t, b), docof(n, d), doc(d, _, a).
+// Module to module: across files, declared (decision 0729 rule 3).
+.decl reach(a: symbol, b: symbol) cross_file
+reach(a, b) :- edge(_, a, b).
+reach(a, c) :- reach(a, b), edge(_, b, c), b != "__none".
+.decl lonely(q: symbol) cross_file
 lonely(a) :- reach(a, a), a = "__none".
-.decl defq(d: number, q: symbol)
+.decl defq(d: number, q: symbol) cross_file
 defq(d, q) :- def_at(d, q).
 defq(d, q) :- lonely(q), def_at(d, q).
-.decl used_def(q: symbol)
+.decl used_def(q: symbol) cross_file
 used_def(q) :- defq(_, q), imp_at(_, q).
 .output unused
 .output fanout
@@ -368,6 +369,56 @@ fn r4_a_line_inserted_is_no_change_to_a_stratum_that_reads_no_offset() {
     s.write("a.py", &big.replacen("def f1():\n", "def e():\n    pass\ndef f1():\n", 1));
     let moved = s.edit("lines inserted above every node but one function's");
     assert!(!moved.report.cross_again.contains_key(maintain::THRESHOLD), "R4: a line inserted is maintained: {:?}", moved.report.cross_again);
+    assert!(moved.report.cross_maintained.0 > 0, "R4: the mode maintained strata: {:?}", moved.report.cross_again);
+}
+
+/// R4: a line inserted at a file's top moves every place in it (`line`'s delta every row of the file's), and a
+/// stratum that reads findings' places is maintained. The places cross as each document's lines (`def_line`): a
+/// cross-file relation holds no node (decisions 0677, 0729 RR321), and `placed`, read beside a staged relation, is
+/// the cross part's as declared (0729 rule 3). Past the floor its lines start from the findings and probe
+/// the moved places by their nodes (`Stats::lead_free`), priced under the derive. Led by the moved places, the mode
+/// was priced over the derive and derived the stratum again: ep2's import edit derived `violation` again, and its
+/// findings' places made 33 documents. The append before it, past the floor too, adds fewer places than there are
+/// findings: its line is led by them, and kept. At the insert, re-priced under a search's saving (`REPLAN_ROWS`),
+/// that order is searched before the comparison.
+#[test]
+fn a_finding_s_places_moved_are_maintained() {
+    // For this test's runs alone (`switches::set`): set on the process and left, the floor was every later test's in
+    // the process (a session test's cross-file aggregate derived again, a warm host-file edit made every document).
+    let _floor = super::switches::set(&[("RERAIL_AGAIN_MIN", "50")]);
+    let program = r#"
+.decl def(n: node, q: symbol)
+def(n, @dot(m, x)) :- kind(n, "function_definition"), field(n, "name", c), text(c, x), docof(n, d), doc(d, _, m).
+.decl imp(n: node, q: symbol)
+imp(n, @dot(m, x)) :- kind(n, "import_from_statement"), field(n, "module_name", mn), text(mn, m), field(n, "name", xn), text(xn, x).
+.decl def_at(d: doc, q: symbol)
+def_at(d, q) :- def(f, q), docof(f, d).
+.decl imp_at(d: doc, q: symbol)
+imp_at(d, q) :- imp(n, q), docof(n, d).
+.decl used(q: symbol) cross_file staged
+used(q) :- imp_at(_, q), def_at(_, q).
+.decl def_line(d: doc, q: symbol, l: number)
+def_line(d, q, l) :- def(f, q), docof(f, d), node_line_number(f, l).
+.decl placed(q: symbol, l: number) cross_file
+placed(q, l) :- def_line(_, q, l), used(q).
+.output placed
+"#;
+    // `used`: 200 functions of z.py that b.py imports, and a0.py's `g0`, and its `h0` once the append defines it
+    // (the append reaches `placed`). a0.py to a10.py hold the places an edit moves.
+    let z: String = (0..200).map(|i| format!("def f{i}():\n    pass\n")).collect();
+    let b: String = (0..200).map(|i| format!("from z import f{i}\n")).chain(["from a0 import g0\nfrom a0 import h0\n".to_owned()]).collect();
+    let big: String = (0..30).map(|i| format!("def g{i}():\n    pass\n")).collect();
+    let mut files: Vec<(String, String)> = vec![("z.py".into(), z), ("b.py".into(), b)];
+    files.extend((0..11).map(|i| (format!("a{i}.py"), big.clone())));
+    let refs: Vec<(&str, &str)> = files.iter().map(|(f, b)| (f.as_str(), b.as_str())).collect();
+    let mut s = Session::new("r4-places", program, &["placed"], &refs);
+    s.run();
+    let more: String = (0..12).map(|i| format!("def h{i}():\n    pass\n")).collect();
+    s.write("a0.py", &format!("{big}{more}"));
+    s.edit("functions appended");
+    s.write("a0.py", &format!("import os\n{big}{more}"));
+    let moved = s.edit("an import inserted at the top");
+    assert!(!moved.report.cross_again.contains_key(maintain::THRESHOLD), "R4: the findings' places moved are maintained: {:?}", moved.report.cross_again);
     assert!(moved.report.cross_maintained.0 > 0, "R4: the mode maintained strata: {:?}", moved.report.cross_again);
 }
 

@@ -24,6 +24,8 @@
 // result is an occurrence; occurrences are made top down, each with its `Expansion` row; then each root's tokens are
 // written as 0520's pieces at their places (the results' lengths, known bottom up), and sorted by their places.
 
+#include <ukl/pp.h>
+
 #define RX_NONE (0xffffffffu)
 
 // The heap: the tokens' columns (`TOKENS`, five of `tok_cap` words) as one array of words, taken from its front

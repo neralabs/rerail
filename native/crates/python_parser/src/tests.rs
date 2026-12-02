@@ -19,11 +19,11 @@ fn same(texts: &[&str]) {
     let c = compiled().unwrap_or_else(|e| panic!("the grammar compiles: {e}"));
     for &text in texts {
         let want = lean_text(text).unwrap_or_else(|| panic!("the lean parser refuses {text:?}"));
-        let image = c.tape(text).unwrap_or_else(|why| panic!("the grammar refuses {text:?}: {why}\n{}", c.explain(text)));
-        let got = image_text(&image).expect("a tape image");
+        let tape = c.tape(text).unwrap_or_else(|why| panic!("the grammar refuses {text:?}: {why}\n{}", c.explain(text)));
+        let got = image_text(&tape).expect("a tape");
         assert_eq!(got, want, "{text:?}");
         let interp = c.interpreted(text).unwrap_or_else(|why| panic!("the interpreter refuses {text:?}: {why}"));
-        assert_eq!(image_text(&interp).expect("a tape image"), want, "the interpreter, {text:?}");
+        assert_eq!(image_text(&interp).expect("a tape"), want, "the interpreter, {text:?}");
         assert_eq!(rounds_differ(text.as_bytes()), None, "the regions as rounds, Metal's form, against the walk, {text:?}");
         if let Some(why) = tier1_differs(c, text) {
             panic!("tier 1 as Rust, {text:?}: {why}");
@@ -453,47 +453,6 @@ fn corpus() {
     assert_eq!(rounds_off, 0);
 }
 
-/// The shipped answers (`python.answers`, decision 0669) answer every question the grammar asks, and the parser as
-/// Rust's compile (`tiers_rust`): a compile from them alone, not the machine's kept answers, proves nothing
-/// (`answers::check_shipped`; `RERAIL_BLESS_ANSWERS=1` writes them again, from a cold compile's and the Rust's compile's
-/// from those), as Kotlin's.
-#[test]
-fn the_shipped_answers_answer_the_grammar() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("python.answers");
-    rerail_bitlex::answers::check_shipped(&path, crate::ANSWERS, |known| {
-        let c = crate::compile_timed(GRAMMAR, known.clone(), &mut |_, _| {})?;
-        let mut given = known;
-        given.extend(c.proofs.iter().copied());
-        let (_, _, rust) = crate::tiers_rust_given(GRAMMAR, given)?;
-        Ok(c.proofs.into_iter().chain(rust).collect())
-    });
-}
-
-/// What was compiled, as one number: tier 2's words and machine, and tier 1's program.
-fn fingerprint(c: &crate::Compiled) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&c.words, &c.machine, c.program.block_programs.iter().map(|b| b.canonical_bytes()).collect::<Vec<_>>()).hash(&mut h);
-    h.finish()
-}
-
-/// A cold compile (no answers known) makes the program the shipped answers make, and its answers, given to another
-/// compile, leave nothing to ask (decision 0414), as Kotlin's. Cold, so in nextest's slow tier; the budget lifted, as
-/// a bless lifts it.
-#[test]
-fn a_cold_compile_makes_the_shipped_answers_program() {
-    bitlex_compile::PROVING_STEPS_HERE.set(Some(1 << 40));
-    let cold = compile_text(GRAMMAR);
-    bitlex_compile::PROVING_STEPS_HERE.set(None);
-    let cold = cold.expect("the grammar compiles");
-    let shipped = super::compiled().expect("the grammar compiles");
-    assert_eq!(fingerprint(&cold), fingerprint(shipped), "the shipped answers make another program");
-    let known: crate::Proofs = cold.proofs.iter().cloned().collect();
-    let warm = crate::compile_timed(GRAMMAR, known, &mut |_, _| {}).expect("the grammar compiles");
-    assert_eq!(warm.proofs.len(), 0, "a question asked again");
-    assert_eq!(fingerprint(&warm), fingerprint(&cold));
-}
-
 /// `rerail-python-aot`'s tiers are the compiler's output (`RERAIL_BLESS=1` writes them again).
 #[test]
 fn rust_is_current() {
@@ -533,22 +492,46 @@ fn tier1_differs(c: &Compiled, text: &str) -> Option<String> {
     // but no lookahead of its reads (it reads the records).
     let Some(tokens) = rerail_compiler::stream::tokens(&c.program, text.as_bytes(), &run) else { return Some("the interpreter's string with no closer".into()) };
     // The marks tier 2 asks of the bytes or the tokens (`UNRECORDED`, decision 0623) are in no record of tier 1's.
-    let asked = rerail_python_aot::UNRECORDED << 16;
+    let unrecorded = rerail_python_aot::UNRECORDED << 16;
     let (starts, lasts, codes): (Vec<u32>, Vec<u32>, Vec<u32>) = tokens.iter().fold((Vec::new(), Vec::new(), Vec::new()), |mut v, &(s, l, c, piece)| {
         v.0.push(s);
         v.1.push(l);
-        v.2.push(if piece { c & 0xff } else { c & !asked });
+        v.2.push(if piece { c & 0xff } else { c & !unrecorded });
         v
     });
     // Tier 1 as Rust keeps the comments apart from the tokens (as the lean lexer); the interpreter's records hold both,
     // by where they start.
-    let mut recs: Vec<_> = lx.recs.iter().chain(&lx.extras).copied().collect();
-    recs.sort_by_key(|r| r.start);
+    // A derived mark (`tier1::DERIVED`, decision 0703) is in no record: its bit is what tier 2 asks of the record's
+    // carrier and the word of the grammar token before (an extra's, its carrier's, `carried`).
+    use rerail_python_aot::{DERIVED, carried, derived};
+    let mut recs: Vec<(rerail_python_aot::Rec, bool, u32)> = lx.recs.iter().enumerate().map(|(j, r)| (*r, false, j.checked_sub(1).map_or(0, |p| lx.recs[p].code >> 8 & 0xff))).chain(lx.extras.iter().map(|r| (*r, true, lx.recs.partition_point(|g| g.start < r.start).checked_sub(1).map_or(0, |p| lx.recs[p].code >> 8 & 0xff)))).collect();
+    recs.sort_by_key(|r| r.0.start);
+    let asked = |(r, extra, before): &(rerail_python_aot::Rec, bool, u32)| -> u32 {
+        let marks = r.code >> 16;
+        let d = (0..32).filter(|&b| DERIVED >> b & 1 == 1).fold(0u32, |m, b| m | u32::from(if *extra { carried(*before, 1 << b) & !(1 << b) & marks != 0 } else { derived(b, marks, *before) }) << b);
+        r.code | d << 16
+    };
+    let extra: Vec<bool> = recs.iter().map(|x| x.1).collect();
+    let mut recs: Vec<rerail_python_aot::Rec> = recs.iter().map(|x| rerail_python_aot::Rec { code: asked(x), ..x.0 }).collect();
+    // A spanned mark (`tier1::SPANNED`, decision 0703) is in no record either: its bit at a grammar token is what tier 2
+    // asks of the bytes before it, back to the grammar token before or the extra before.
+    use rerail_python_aot::{SPANNED, spanned};
+    let (mut ps, mut pe, mut x_end, mut before) = (0usize, 0usize, 0usize, 0u32);
+    for (r, &x) in recs.iter_mut().zip(&extra) {
+        if x {
+            x_end = r.last as usize + 1;
+            continue;
+        }
+        let s = r.start as usize;
+        let d = (0..32).filter(|&b| SPANNED >> b & 1 == 1).fold(0u32, |m, b| m | u32::from(spanned(text.as_bytes(), ps, pe, x_end, s, before, b, &|q| rerail_python_aot::code_at(&lx.recs, &lx.extras, q))) << b);
+        r.code |= d << 16;
+        (ps, pe, before) = (s, r.last as usize + 1, r.code >> 8 & 0xff);
+    }
     let n = starts.len().max(recs.len());
     for k in 0..n {
         let theirs = (starts.get(k), lasts.get(k), codes.get(k));
         let rec = recs.get(k);
-        let code = rec.map(|r| r.code & !asked);
+        let code = rec.map(|r| r.code & !unrecorded);
         let ours = (rec.map(|r| &r.start), rec.map(|r| &r.last), code.as_ref());
         if theirs != ours {
             let at = |s: Option<&u32>| s.map_or(String::new(), |&s| text[s as usize..].chars().take(16).collect::<String>().replace('\n', "⏎"));
@@ -558,10 +541,58 @@ fn tier1_differs(c: &Compiled, text: &str) -> Option<String> {
     None
 }
 
+/// The parser as Rust's sink (`rerail_python_aot::parse`): format 16 in Python's table, each of its keys (`unkey`)
+/// numbered by its names, as the interpreter's (`number`).
+fn aot_sink() -> rerail_tape_format::Named {
+    rerail_tape_format::Named::new(TAG, lean::TERMINATORS, |key| {
+        let (kind, field, flags, classes) = rerail_python_aot::unkey(key);
+        key_names(kind, field, &classes.collect::<Vec<_>>(), flags & rerail_tape_format::CODE_EXTRA != 0)
+    })
+}
+
 /// `text`'s tape from the parser as Rust (`rerail_python_aot`: tier 1, then tier 2), as text: format 16 in Python's
-/// table, each key numbered by its names (`aot_key_names`).
+/// table, its keys numbered by their names (`aot_sink`).
 fn aot_text(text: &str) -> Result<String, u32> {
-    let mut sink = rerail_tape_format::Named::new(lean::TAPE_TAG, lean::TERMINATORS, |key| aot_key_names(key, rerail_python_aot::SUPERS));
-    let tape = rerail_python_aot::parse(&rerail_python_aot::padded(text.as_bytes()), text.len(), &mut sink)?.unwrap_or_else(|e| panic!("python_aot's tree is no format 16 tape of Python's table: {e}"));
-    Ok(lean::tape_text(&tape))
+    let tape = rerail_python_aot::parse(&rerail_python_aot::padded(text.as_bytes()), text.len(), &mut aot_sink())?.unwrap_or_else(|e| panic!("python_aot's tree is no format 16 tape of Python's table: {e}"));
+    Ok(image_text(&tape.tape).expect("a tape"))
+}
+
+/// The shipped answers (`python.answers`, decision 0669) answer every question the grammar asks, and the parser as
+/// Rust's compile (`tiers_rust`): a compile from them alone, not the machine's kept answers, proves nothing (`answers::check_shipped`; `RERAIL_BLESS_ANSWERS=1` writes
+/// them again, from a cold compile's).
+#[test]
+fn the_shipped_answers_answer_the_grammar() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("python.answers");
+    rerail_bitlex::answers::check_shipped(&path, crate::ANSWERS, |known| {
+        let c = crate::compile_timed(GRAMMAR, known.clone(), &mut |_, _| {})?;
+        let mut given = known;
+        given.extend(c.proofs.iter().copied());
+        let (_, _, rust) = crate::tiers_rust_given(GRAMMAR, given)?;
+        Ok(c.proofs.into_iter().chain(rust).collect())
+    });
+}
+
+/// What was compiled, as one number: tier 2's words and machine, and tier 1's program.
+fn fingerprint(c: &crate::Compiled) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&c.words, &c.machine, c.program.block_programs.iter().map(|b| b.canonical_bytes()).collect::<Vec<_>>()).hash(&mut h);
+    h.finish()
+}
+
+/// A cold compile (no answers known) makes the program the shipped answers make, and its answers, given to another
+/// compile, leave nothing to ask (decision 0414), as Kotlin's. Cold, so in nextest's slow tier; the budget lifted, as
+/// a bless lifts it.
+#[test]
+fn a_cold_compile_makes_the_shipped_answers_program() {
+    bitlex_compile::PROVING_STEPS_HERE.set(Some(1 << 40));
+    let cold = compile_text(GRAMMAR);
+    bitlex_compile::PROVING_STEPS_HERE.set(None);
+    let cold = cold.expect("the grammar compiles");
+    let shipped = super::compiled().expect("the grammar compiles");
+    assert_eq!(fingerprint(&cold), fingerprint(shipped), "the shipped answers make another program");
+    let known: crate::Proofs = cold.proofs.iter().cloned().collect();
+    let warm = crate::compile_timed(GRAMMAR, known, &mut |_, _| {}).expect("the grammar compiles");
+    assert_eq!(warm.proofs.len(), 0, "a question asked again");
+    assert_eq!(fingerprint(&warm), fingerprint(&cold));
 }

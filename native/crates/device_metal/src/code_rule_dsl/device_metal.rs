@@ -137,12 +137,6 @@ impl SolverDevice for Metal {
         joins::submit(&plans(rules)?, store, names)
     }
 
-    fn submit_units(&self, units: &[(&[(&JoinPlan, &JoinRule, usize)], &Store)], names: &Interner, now: bool) -> Result<Option<Vec<u64>>, String> {
-        let plans: Vec<Vec<(&joins::Plan, &JoinRule, usize)>> = units.iter().map(|(rules, _)| plans(rules)).collect::<Result<_, _>>()?;
-        let units: Vec<(&[(&joins::Plan, &JoinRule, usize)], &Store)> = plans.iter().zip(units).map(|(p, (_, s))| (&p[..], *s)).collect();
-        joins::submit_units(&units, names, now)
-    }
-
     fn resume(&self, ticket: u64, rules: &[(&JoinPlan, &JoinRule, usize)], store: &Store, names: &Interner, fresh: &mut [Fresh]) -> Result<rerail_blocks::vector::Vector<u64>, String> {
         let plans = plans(rules)?;
         // Its submission's again where the system stopped it: the same joins run anew.
@@ -157,10 +151,10 @@ impl SolverDevice for Metal {
         let mut items = Vec::new();
         for p in plans {
             let plan = p.0.downcast_ref::<joins::Plan>().ok_or_else(|| "a join plan of another device".to_owned())?;
-            for (stage, key, rows) in joins::index_stages(plan) {
+            for (stage, look, key, rows) in joins::index_stages(plan) {
                 let p = (*p).clone();
                 // An index's sort: about 30 ns a row.
-                items.push(Ahead { key, seconds: rows as f64 * 30e-9, build: Box::new(move || joins::build_index(p.0.downcast_ref::<joins::Plan>().expect("a plan of this device"), stage)) });
+                items.push(Ahead { key, seconds: rows as f64 * 30e-9, build: Box::new(move || joins::build_index(p.0.downcast_ref::<joins::Plan>().expect("a plan of this device"), stage, look)) });
             }
         }
         Ok(items)

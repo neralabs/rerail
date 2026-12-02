@@ -502,8 +502,9 @@ def main(argv):
         say(f"{name}{kind}: nothing sent: this checkout's copy there is "
             "this very tree, and another command of it runs from it")
 
-    # The farm's wrapper is this machine's; the host's cargo builds as it would alone, in a target
-    # directory of its own (farm-agent's `exec`).
+    # This machine's wrapper is not the host's: the host's cargo builds in a target directory of its
+    # own (farm-agent's `exec`), through the host's own compile cache where it has one (farm 68,
+    # `host_tool` below; the farm's README, "A host's compile cache"), else with no wrapper.
     # Its share of the host (farm.cpu_share), unless the caller set one.
     share = str(farm.cpu_share(host))
     env = {"RUSTC_WRAPPER": "", **farm.cpu_env(farm.host_cpu(host))}
@@ -511,6 +512,10 @@ def main(argv):
         env[k] = os.environ.get(k) or share
     job = {"cwd": os.path.join(CHECKOUT, directory), "argv": argv, "map": [CHECKOUT] + [t for t in trees if not t.startswith(CHECKOUT + os.sep)],
            "env": env, "target": farm.key(CHECKOUT), "nice": host.get("nice", 10),
+           # The host's own compile cache (farm 68): its wrapper, and every worktree as a basedir.
+           "host_tool": farm.host_tool_text(), "basedirs": sorted(farm.basedirs() | {CHECKOUT}),
+           "verbatim": farm.VERBATIM, "cache_port": farm.HOST_CACHE_PORT,
+           "cache_gb": host.get("cache_gb", farm.HOST_CACHE_GB),
            "nofile": resource.getrlimit(resource.RLIMIT_NOFILE)[0],
            "min_free_gb": farm.config().get("min_free_gb", 40),
            "max_target_gb": host.get("max_target_gb", farm.config()["max_target_gb"])}

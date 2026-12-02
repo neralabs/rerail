@@ -8,6 +8,8 @@
 // (`lp_loop`, decision 0588), and each test's output is evaluated by one thread, as
 // `expr::eval` evaluates it.
 
+#include <ukl/pp.h>
+
 // A top token's mark (`IF_OPS`): `defined` as the operator; a `__has_*` test followed by `(`.
 #define IO_DEFINED (1u)
 #define IO_HAS (8u)

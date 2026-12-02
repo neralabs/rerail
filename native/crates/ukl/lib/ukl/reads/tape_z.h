@@ -10,8 +10,11 @@
 #include <ukl/reads/tape_common.h>
 #include <ukl/reads/tape_f16.h>
 #include <ukl/reads/tape_f16z.h>
+#include <ukl/reads/tape_f17.h>
 #define CLIF_F(name) clif_f16_##name
 #include <ukl/body/tape_api.h>
 #define CLIF_F(name) clif_f16z_##name
+#include <ukl/body/tape_api.h>
+#define CLIF_F(name) clif_f17_##name
 #include <ukl/body/tape_api.h>
 #include <ukl/body/tape_read.h>

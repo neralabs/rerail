@@ -39,12 +39,16 @@ pub(in crate::code_rule_dsl) struct Label {
     pub(in crate::code_rule_dsl) work: u64,
     /// Its stratum's identity across runs (`setfix::replay`): the scalar replay's link to the stratum.
     pub(in crate::code_rule_dsl) stratum: u64,
+    /// Its stage records in this launch (a witness's write one of them): the lab finds them by their slots, a stage's
+    /// rows out its next one's in.
+    pub(in crate::code_rule_dsl) records: usize,
 }
 
 /// Where captures go, and what selects them (`RERAIL_JOIN_CAPTURE`, `_ONLY`, `_MIN`, `_MB`): read once a batch.
 #[derive(Clone, Debug)]
 pub(in crate::code_rule_dsl) struct Config {
     dir: PathBuf,
+    /// The launches captured: those with a label whose shape or rule holds one of its comma-separated names.
     only: Option<String>,
     min: u64,
     budget: u64,
@@ -52,7 +56,7 @@ pub(in crate::code_rule_dsl) struct Config {
 
 impl Config {
     pub(in crate::code_rule_dsl) fn from_env() -> Option<Config> {
-        let set = crate::code_rule_dsl::logic::profile::machine::<Chosen>().0.lock().unwrap_or_else(|e| e.into_inner()).dir.clone();
+        let set = crate::code_rule_dsl::logic::profile::bound::<CaptureDir>().0;
         let dir = match set {
             Some(d) => d,
             None => PathBuf::from(std::env::var_os("RERAIL_JOIN_CAPTURE").filter(|d| !d.is_empty())?),
@@ -62,15 +66,15 @@ impl Config {
     }
 }
 
-/// The process's captures so far: each shape's best launch (its work, its capture), the launches each capture is
-/// best for, the blocks written, the bytes written.
+/// The process's captures so far, each directory's its own (runs capture beside each other, each bound to its own:
+/// `capture_to`): each shape's best launch (its work, its capture), the launches each capture is best for, the
+/// blocks written, the bytes written. Held machine-wide, a test's blocks were taken as written in the directory of
+/// the test capturing beside it, whose regions then had no bytes.
 #[derive(Default)]
-struct Chosen(std::sync::Mutex<ChosenState>);
+struct Chosen(std::sync::Mutex<HashMap<PathBuf, ChosenState>>);
 
 #[derive(Default)]
 struct ChosenState {
-    /// Where the machine's captures go, set by its caller (`capture_to`): `RERAIL_JOIN_CAPTURE` where none is.
-    dir: Option<PathBuf>,
     best: HashMap<String, (u64, u64)>,
     holds: HashMap<u64, usize>,
     blocks: std::collections::HashSet<u64>,
@@ -78,10 +82,21 @@ struct ChosenState {
     next: u64,
 }
 
-/// The machine's join launches captured under `dir` from its next batch on (`RERAIL_JOIN_CAPTURE`'s, set by a caller).
-pub fn capture_to(dir: PathBuf) {
+/// Where a run's captures go (`capture_to`), bound in its context: `RERAIL_JOIN_CAPTURE` where none is.
+#[derive(Clone, Default)]
+struct CaptureDir(Option<PathBuf>);
+
+/// The caller's join launches captured under `dir` from its next batch on (`RERAIL_JOIN_CAPTURE`'s, set by a caller),
+/// while the guard lives: bound in its run's context (its thread and the jobs taken there), not the machine's, which
+/// every run of the process shares. Set on the machine, a test's capture took every launch of the tests beside it,
+/// and kept taking them after it ended: their launches half written as it read them ("No such file or directory"),
+/// later ones refused (`BackendFailure`), a crash on Linux's CPU device.
+#[must_use = "the capture lasts while its guard lives"]
+pub fn capture_to(dir: PathBuf) -> crate::code_rule_dsl::logic::profile::Bound {
     crate::code_rule_dsl::logic::native::setfix::replay::capture_to(dir.clone());
-    crate::code_rule_dsl::logic::profile::machine::<Chosen>().0.lock().unwrap_or_else(|e| e.into_inner()).dir = Some(dir);
+    // A capture of its own: none of the shapes, blocks or bytes of one before it in this directory taken as written.
+    chosen().0.lock().unwrap_or_else(|e| e.into_inner()).insert(dir.clone(), ChosenState::default());
+    crate::code_rule_dsl::logic::profile::bind(CaptureDir(Some(dir)))
 }
 
 /// One region a launch reaches: its role, its memory, and where its bytes are kept.
@@ -136,7 +151,8 @@ pub(in crate::code_rule_dsl) struct Pending {
 
 /// The program's own buffers a launch binds, in `join_run`'s order, and the rest it reaches.
 pub(in crate::code_rule_dsl) struct Reached<'a> {
-    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Buffer); 10],
+    /// The program's own buffers, each with the bytes a pooled lease was asked for (`Held::asked`).
+    pub(in crate::code_rule_dsl) binds: [(&'static str, &'a Buffer, Option<usize>); 10],
     /// The blocks it binds (decision 0749), by slot: each one's buffer, its descriptor and the buffer's offset in it.
     pub(in crate::code_rule_dsl) blocks: Vec<(&'a Buffer, u32, u64)>,
     /// Its top, with the bytes its pooled lease was asked for (`Held::asked`).
@@ -178,23 +194,27 @@ fn chosen() -> std::sync::Arc<Chosen> {
 /// Whether to capture a launch of `labels`, and its number: past the selection, the size budget refuses it.
 fn choose(cfg: &Config, labels: &[Label]) -> Option<u64> {
     if let Some(only) = &cfg.only
-        && !labels.iter().any(|l| l.shape.contains(only.as_str()) || l.rule.contains(only.as_str()))
+        && !only.split(',').filter(|o| !o.is_empty()).any(|o| labels.iter().any(|l| l.shape.contains(o) || l.rule.contains(o)))
     {
         return None;
     }
     let chosen = chosen();
-    let mut st = chosen.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = chosen.0.lock().unwrap_or_else(|e| e.into_inner());
+    let st = all.entry(cfg.dir.clone()).or_default();
     if st.bytes >= cfg.budget {
         crate::code_rule_dsl::logic::profile::decision("a join capture refused: past its size budget (RERAIL_JOIN_CAPTURE_MB)", || format!("{} MB written", st.bytes >> 20));
         return None;
     }
-    // Each shape once, at its most work in this launch (two runs of a launch may share a shape).
-    let mut most: HashMap<&str, u64> = HashMap::new();
+    // Each shape once a count of stage records, at its most work in this launch (two runs of a launch may share a
+    // shape): a run again from a later stage (an overflow's, an arena's, `complete`) has fewer records, so the stages
+    // its first launch did not finish are captured too. Of launches of equal work, the last: one that parks gives way
+    // to the one after it that finishes.
+    let mut most: HashMap<String, u64> = HashMap::new();
     for l in labels.iter().filter(|l| l.work >= cfg.min) {
-        let w = most.entry(l.shape.as_str()).or_default();
+        let w = most.entry(format!("{} {}", l.shape, l.records)).or_default();
         *w = (*w).max(l.work);
     }
-    let wins: Vec<(&str, u64)> = most.into_iter().filter(|(s, w)| st.best.get(*s).is_none_or(|b| *w > b.0)).collect();
+    let wins: Vec<(String, u64)> = most.into_iter().filter(|(s, w)| st.best.get(s).is_none_or(|b| *w >= b.0)).collect();
     if wins.is_empty() {
         return None;
     }
@@ -202,7 +222,7 @@ fn choose(cfg: &Config, labels: &[Label]) -> Option<u64> {
     st.next += 1;
     let mut gone = Vec::new();
     for (shape, work) in wins {
-        if let Some((_, old)) = st.best.insert(shape.to_owned(), (work, id)) {
+        if let Some((_, old)) = st.best.insert(shape, (work, id)) {
             let n = st.holds.get_mut(&old).expect("a capture's count");
             *n -= 1;
             if *n == 0 {
@@ -319,8 +339,8 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     rerail_blocks::mapped::make_folder(&dir)?;
     rerail_blocks::mapped::make_folder(&cfg.dir.join("blocks"))?;
     let mut regions: Vec<Region> = Vec::new();
-    for (role, b) in reach.binds {
-        own(&mut regions, role.to_owned(), role, b, None);
+    for (role, b, asked) in reach.binds {
+        own(&mut regions, role.to_owned(), role, b, asked);
     }
     if let Some((t, asked)) = reach.top {
         own(&mut regions, "top".into(), "top", t, asked);
@@ -350,7 +370,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
         // A device's own memory (a sparse buffer's private storage, the arena on Metal): the host cannot read it, and
         // its region is the program's own buffer's (`counts`), the same buffer.
         if c == 0 {
-            let role = reach.binds.iter().find(|(_, o)| super::metal_join::same(o, b)).map(|(r, _)| *r);
+            let role = reach.binds.iter().find(|(_, o, _)| super::metal_join::same(o, b)).map(|(r, _, _)| *r);
             match role.and_then(|role| regions.iter().position(|r| r.within.is_none() && r.name == role)) {
                 Some(i) => slots.push((k, i, off)),
                 None => {
@@ -396,12 +416,13 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // Words of a region of its own that point inside a region of its own or a lease (at most 64 MB: not a
     // reservation, whose range a pair of 32-bit values may fall in), at the host's address: an address its encoding
     // wrote (decision 0749: none is ever written to device memory), which a replay would read or write in the engine's
-    // memory. A capture holds none. Its encoding writes its own buffers alone: a lease a job reaches is another's, written as far as its
-    // owner wrote it, and past that its last user's bytes (a lease is not zeroed), which no launch reads.
+    // memory. A capture holds none. Its encoding writes its own buffers alone: a lease or a block a job reaches is
+    // another's, written as far as its owner wrote it, and past that its last user's bytes (a lease is not zeroed),
+    // which no launch reads.
     let mut unbound = 0u64;
     // Each region's, by the region it points into: its count and its first offsets (`unbound_in`).
     let mut unbound_in: Vec<(usize, usize, u64, Vec<(usize, usize)>)> = Vec::new();
-    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "lease" && r.role != "text" && r.role != "counts") {
+    for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && !matches!(r.role, "text" | "counts" | "lease" | "block")) {
         for (at, n) in r.runs() {
             for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
                 let a = word(r, o);
@@ -438,7 +459,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     writeln!(w, "device {device}")?;
     writeln!(w, "args {}", reach.args.map(|a| a.to_string()).join(" "))?;
     writeln!(w, "offsets {}", reach.offsets.iter().map(u64::to_string).collect::<Vec<_>>().join(" "))?;
-    writeln!(w, "binds {}", reach.binds.map(|(r, _)| r).join(" "))?;
+    writeln!(w, "binds {}", reach.binds.map(|(r, _, _)| r).join(" "))?;
     writeln!(w, "unresolved {unresolved}")?;
     writeln!(w, "unbound {unbound}")?;
     for k in &codes {
@@ -455,7 +476,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
         writeln!(w, "unbound_in {} {} {n} {}", regions[*i].name, regions[*t].name, some.join(" "))?;
     }
     for l in labels {
-        writeln!(w, "label {} {} {} {:016x}", l.shape, l.rule.replace(' ', "_"), l.work, l.stratum)?;
+        writeln!(w, "label {} {} {} {:016x} {}", l.shape, l.rule.replace(' ', "_"), l.work, l.stratum, l.records)?;
     }
     for r in &regions {
         writeln!(w, "region {} {} {:#x} {} {} {}", r.name, r.role, r.base, r.len, r.kind, r.source)?;
@@ -466,14 +487,14 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
         }
     }
     w.flush()?;
-    chosen().0.lock().unwrap_or_else(|e| e.into_inner()).bytes += written;
+    chosen().0.lock().unwrap_or_else(|e| e.into_inner()).entry(cfg.dir.clone()).or_default().bytes += written;
     Ok(Pending { dir, root: cfg.dir.clone(), regions })
 }
 
 /// Whether `more` bytes fit the capture's budget past what its launches wrote and this one has (`written`): else
 /// an error, which abandons the launch's capture (its directory removed), the budget never passed by a before-image.
 fn within_budget(cfg: &Config, written: u64, more: u64) -> std::io::Result<()> {
-    let done = chosen().0.lock().unwrap_or_else(|e| e.into_inner()).bytes;
+    let done = chosen().0.lock().unwrap_or_else(|e| e.into_inner()).get(&cfg.dir).map_or(0, |st| st.bytes);
     if done + written + more > cfg.budget {
         return Err(std::io::Error::other(format!("past the capture's budget of {} MB: {} MB written, {} MB more", cfg.budget >> 20, (done + written) >> 20, more >> 20)));
     }
@@ -489,7 +510,7 @@ fn write_block(cfg: &Config, bytes: &[u8]) -> std::io::Result<(String, u64)> {
     let mut copy = bytes.to_vec();
     let d = digest(&copy);
     let source = format!("blocks/{d:016x}.blk");
-    if !chosen().0.lock().unwrap_or_else(|e| e.into_inner()).blocks.insert(d) {
+    if !chosen().0.lock().unwrap_or_else(|e| e.into_inner()).entry(cfg.dir.clone()).or_default().blocks.insert(d) {
         return Ok((source, 0));
     }
     let path = cfg.dir.join(&source);
@@ -535,7 +556,7 @@ impl Pending {
             writeln!(w, "after {} {}", r.name, source)?;
         }
         writeln!(w, "done")?;
-        chosen().0.lock().unwrap_or_else(|e| e.into_inner()).bytes += written;
+        chosen().0.lock().unwrap_or_else(|e| e.into_inner()).entry(self.root.clone()).or_default().bytes += written;
         Ok(())
     }
 }

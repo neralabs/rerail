@@ -470,7 +470,7 @@ ma_owner(d) :- ma_doc(d), path_part(d, "l5250_matching"), doc(d, p, _), !prefix(
 // Cross-file: whether any owner file names the policy (decision 0652).
 .decl ma_branch_aware() cross_file
 ma_branch_aware() :- ma_owner(d), ma_text(d, t), contains("BranchAwareIndexPolicy", t).
-.violation MA033(at: match) "Authoritative matching maintenance must use the shared branch-aware index policy in production ownership"
+.violation MA033(at: match) cross_file "Authoritative matching maintenance must use the shared branch-aware index policy in production ownership"
 MA033(@place("l5250_matching/maintenance.py", 1)) :- ma_owner(_), !ma_branch_aware().
 .violation MA034(at: match) "Testing support cannot own the authoritative process-local matching maintenance mechanism"
 MA034(@place(p, 1)) :- doc(d, p, _), p = "data_layer_testing/matching_operator.py", ma_text(d, t),

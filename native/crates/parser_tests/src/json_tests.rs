@@ -306,7 +306,7 @@ fn simdjson_form_against_simdjson() {
     for (name, f) in &files {
         let nodes = f.len() / 2 + 16;
         // Ours writes the JIT's tape.
-        let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, false).map(|w| w.extent().to_vec()).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e:?}"));
+        let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, rerail_tape_format::Format::F16).map(|w| w.extent().to_vec()).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e:?}"));
         // The file padded once, as simdjson's caller pads it (`padded_string`).
         let fp = rerail_json_aot::padded(f);
         let mut w = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, tag, false, true, nodes);
@@ -397,7 +397,8 @@ fn simdjson_form_jit_and_aot_phase_by_phase() {
         let fp = rerail_json_aot::padded(f);
         let (mut wj, mut wa) = (Writer::empty(), Writer::empty());
         for z in [false, true] {
-            let want = jit.parser.image16_in(&mut wj, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, z).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e}"));
+            let format = if z { rerail_tape_format::Format::F16Z } else { rerail_tape_format::Format::F16 };
+            let want = jit.parser.image16_in(&mut wj, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, format).unwrap_or_else(|e| panic!("{name}: the JIT refuses it: {e}"));
             wa.begin(&rerail_tape_format::f16::Document::new(&lang, f, tag, z, true, nodes), rerail_tape_format::newlines::Terminators::Newlines);
             rerail_json_aot::parse(&fp, f.len(), &mut wa).unwrap_or_else(|e| panic!("{name}: the Rust refuses it at byte {e}"));
             let got = wa.finish().expect("finishes").tape;
@@ -406,7 +407,7 @@ fn simdjson_form_jit_and_aot_phase_by_phase() {
             wj.recycle(want);
         }
         let jit_whole = |w: &mut Writer, z: bool| {
-            let t = jit.parser.image16_in(w, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, z).expect("parses");
+            let t = jit.parser.image16_in(w, f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, if z { rerail_tape_format::Format::F16Z } else { rerail_tape_format::Format::F16 }).expect("parses");
             w.recycle(std::hint::black_box(t));
         };
         let j16 = least(&mut || jit_whole(&mut wj, false));
@@ -1198,7 +1199,7 @@ fn jsonc_refusals_by_reason() {
     let numbers = t2.numbers(lang);
     for path in list.lines().filter(|l| !l.is_empty()) {
         let Ok(bytes) = std::fs::read(path) else { continue };
-        if let Err(e) = c.parser.image16(&bytes, rerail_tape_format::newlines::Terminators::Newlines, lang, &numbers, false) {
+        if let Err(e) = c.parser.image16(&bytes, rerail_tape_format::newlines::Terminators::Newlines, lang, &numbers, rerail_tape_format::Format::F16) {
             let r = reasons.entry(format!("{e:?}")).or_insert((0, path.to_owned()));
             r.0 += 1;
         }
@@ -1209,6 +1210,12 @@ fn jsonc_refusals_by_reason() {
     if let Ok(out) = std::env::var("RERAIL_DISASM") {
         std::fs::write(out, rerail_rir::rir_asm::disassemble(&c.program)).expect("writes");
     }
+}
+
+/// Tier 2's serial walk: its text before its chunked form (decision 0726), which walks the same loop from any place.
+fn serial_walk(tier2: &str) -> String {
+    assert!(tier2.contains("pub unsafe fn run_step<D: Out>(") && !tier2.contains("pub unsafe fn run_range<"), "tier 2 has its form a record at a time, and no other walk from a place");
+    tier2.split("\n// Parsing from the middle").next().expect("the tier").to_owned()
 }
 
 /// JSON's parser as Rust in simdjson's structure (`rerail_json_aot`): tier 1 and tier 2 as the Bitlex compiler writes
@@ -1242,14 +1249,17 @@ fn json_rust() -> (String, String) {
 #[test]
 fn json_rust_is_current() {
     let (tier1, tier2) = json_rust();
-    for (file, rust) in [("tier1.rs", tier1), ("tier2.rs", tier2)] {
+    // Tier 1's passes as UKL, printed from its Rust (decision 0726).
+    let tier1_ukl = rerail_bitlex::bitlex_lex_rust::ukl::tier1(&tier1, "json_t1_").unwrap_or_else(|e| panic!("{e}"));
+    let tier2_ukl = rerail_bitlex::bitlex_lex_rust::ukl::tier2(&tier2, "json_t2_").unwrap_or_else(|e| panic!("{e}"));
+    for (file, rust) in [("tier1.rs", tier1), ("tier2.rs", tier2), ("tier1.uglykl", tier1_ukl), ("tier2.uglykl", tier2_ukl)] {
         let path = format!("{}/../json_aot/src/{file}", env!("CARGO_MANIFEST_DIR"));
         if std::env::var_os("RERAIL_BLESS").is_some() {
             std::fs::write(&path, &rust).expect("writes");
         }
         assert!(std::fs::read_to_string(&path).is_ok_and(|have| have == rust), "json_aot's {file} is not the compiler's: RERAIL_BLESS=1");
     }
-    let tier2 = json_rust().1;
+    let tier2 = serial_walk(&json_rust().1);
     // An empty object or array one leaf, at its call (decision 0553): at every call of each, a value's arm.
     for (opener, kind) in [("0x7b", "object"), ("0x5b", "array")] {
         // A call's arm: the depth's test, or first the root's closer's.
@@ -1318,17 +1328,20 @@ fn json_rusts_tapes_are_the_jits() {
     let (mut same, mut refused) = (0, 0);
     for (k, f) in inputs.iter().enumerate() {
         let show = || String::from_utf8_lossy(&f[..f.len().min(60)]).into_owned();
-        for z in [false, true] {
-            let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, z).map(|w| w.extent().to_vec());
-            let mut w = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, tag, z, true, f.len() / 2 + 16);
+        // Every format: the JIT's 17 by its CLIF ops' calls of the host's, the Rust's by its cursor.
+        for format in rerail_tape_format::Format::ALL {
+            let z = format.name();
+            let want = jit.parser.image16(f, rerail_tape_format::newlines::Terminators::Newlines, &lang, &numbers, format).map(|w| w.extent().to_vec());
+            let mut w = rerail_tape_format::f16::Writer::empty();
+            w.begin(&rerail_tape_format::f16::Document { g17: format.g17(), ..rerail_tape_format::f16::Document::new(&lang, f, tag, format.z(), true, f.len() / 2 + 16) }, rerail_tape_format::newlines::Terminators::Newlines);
             let got = rerail_json_aot::parse(&rerail_json_aot::padded(f), f.len(), &mut w).map_err(|b| format!("refused at byte {b}")).and_then(|()| w.finish().map(|d| d.tape.extent().to_vec()));
             match (&want, &got) {
                 (Ok(a), Ok(b)) => {
-                    assert!(a == b, "file {k} ({:?}, 16z {z}): the Rust's tape is not the JIT's; the JIT's nodes {:?}", show(), ours(&jit, f));
+                    assert!(a == b, "file {k} ({:?}, {z}): the Rust's tape is not the JIT's; the JIT's nodes {:?}", show(), ours(&jit, f));
                     same += 1;
                 }
                 (Err(_), Err(_)) => refused += 1,
-                _ => panic!("file {k} ({:?}, 16z {z}): the JIT {want:?}, the Rust {got:?}", show()),
+                _ => panic!("file {k} ({:?}, {z}): the JIT {want:?}, the Rust {got:?}", show()),
             }
         }
     }
@@ -1350,7 +1363,7 @@ fn json_utf8_is_simdjsons_lookup() {
     assert_eq!(l.xor, Some((0xe0, 0xf0)));
     assert_eq!(l.open, [Some(0xc0), Some(0xe0), Some(0xf0)]);
     let (tier1, _) = json_rust();
-    for part in ["static BYTE_1_HIGH", "static BYTE_1_LOW", "static BYTE_2_HIGH", "let must23 =", "if unsafe { S::to_bitmask(v) } == 0 {", "prev_incomplete = unsafe { S::gt_bits(v, max_value) };", "0xff, 0xef, 0xdf, 0xbf];"] {
+    for part in ["static BYTE_1_HIGH", "static BYTE_1_LOW", "static BYTE_2_HIGH", "let must23 =", "if s::to_bitmask(v) == 0 {", "prev_incomplete = s::gt_bits(v, max_value);", "0xff, 0xef, 0xdf, 0xbf];"] {
         assert!(tier1.contains(part), "tier 1 has no `{part}`");
     }
     for class in ["cont", "lead3", "lead4", "e0", "ed", "f0", "f4", "below_a0", "from_a0", "below_90", "from_90", "not_cont", "lead", "c0c1", "f5ff", "third", "fourth"] {
@@ -1363,8 +1376,10 @@ fn json_utf8_is_simdjsons_lookup() {
 /// place, a string with no escape written as its node and its content at once.
 #[test]
 fn json_tier2_is_walks_shape() {
-    let (_, tier2) = json_rust();
+    let tier2 = serial_walk(&json_rust().1);
     // Each container's list one labeled loop, its separator back to the element inside it.
+    // The serial walk's shape: the form from the middle (decision 0726, after it) has its own copy of the walk.
+    let tier2 = tier2.split("\n// Parsing from the middle (decision 0726)").next().expect("the serial walk");
     let loops: Vec<&str> = tier2.lines().filter(|l| l.starts_with("'l") && l.ends_with(": loop {")).collect();
     assert_eq!(loops.len(), 2, "an object's and an array's loop: {loops:?}");
     for l in &loops {
@@ -1389,13 +1404,13 @@ fn json_tier2_is_walks_shape() {
     // A value as `walk` decides it (decision 0602): at each of its three places (the root, a pair's value, an element)
     // a `match` on the byte with the containers' arms, and the rest one method's (`walk`'s `primitive`), its `_`. The
     // method is written once: the string's, the atoms' and the number's arms there alone.
-    assert_eq!(tier2.matches("fn value_primitive<S").count(), 1, "the primitive written once");
-    let calls: Vec<&str> = tier2.split("match peek(src, starts, i) {\n").skip(1).filter(|m| m.contains("value_primitive::<S>(")).collect();
+    assert_eq!(tier2.matches("fn value_primitive<D: Out>(").count(), 1, "the primitive written once");
+    let calls: Vec<&str> = tier2.split("match peek(src, starts, i) {\n").skip(1).filter(|m| m.contains("value_primitive(")).collect();
     let places: Vec<&str> = tier2.split("let s = starts[i] as usize;\nmatch src[s] {\n0x7b => {").skip(1).collect();
     assert_eq!(places.len() + calls.len(), 3, "a value's decision at three places");
-    assert_eq!(tier2.matches("_ => {\ne = unsafe { value_primitive::<S>(src, starts, d, &mut i, [").count(), 3, "each place's `_` the primitive");
-    let primitive = tier2.split("fn value_primitive<S").nth(1).expect("the primitive").split("\nOk(e)\n}").next().expect("its body");
-    for arm in ["0x22 => {\ne = unsafe { string::<S>(", "0x74 if src[s..s + 4] == *b\"true\"", "0x66 if src[s..s + 5] == *b\"false\"", "0x6e if src[s..s + 4] == *b\"null\"", "let end = number_end(src, s)?;\ne = token(d, &mut i, "] {
+    assert_eq!(tier2.matches("_ => {\ne = unsafe { value_primitive(src, starts, d, &mut i, [").count(), 3, "each place's `_` the primitive");
+    let primitive = tier2.split("fn value_primitive<D: Out>(").nth(1).expect("the primitive").split("\nOk(e)\n}").next().expect("its body");
+    for arm in ["0x22 => {\ne = unsafe { string(", "0x74 if src[s..s + 4] == *b\"true\"", "0x66 if src[s..s + 5] == *b\"false\"", "0x6e if src[s..s + 4] == *b\"null\"", "let end = number_end(src, s)?;\ne = token(d, &mut i, "] {
         assert!(primitive.contains(arm), "`{arm}` the primitive's:\n{primitive}");
         assert_eq!(tier2.matches(arm).count(), 1, "`{arm}` written once");
     }
@@ -1423,9 +1438,9 @@ fn json_tier2_is_walks_shape() {
         assert!(!tier2.contains(op), "tier 2 still has `{op}`");
     }
     // A string read 32 bytes at a time on the backend chosen once (`run_best`), as `backslash_quote`.
-    assert!(tier2.contains("x += 32;") && tier2.contains("S::marks32(") && tier2.contains("fn run_best("), "32 bytes a step, one dispatch");
+    assert!(tier2.contains("x += 32;") && tier2.contains("s::marks32(") && tier2.contains("fn run_best("), "32 bytes a step, one dispatch");
     // A string with no escape: the node and its content at once.
-    let string = tier2.split("fn string<S").nth(1).expect("string").split("\nOk(e)\n}").next().expect("its body");
+    let string = tier2.split("fn string<D: Out>(").nth(1).expect("string").split("\nOk(e)\n}").next().expect("its body");
     assert!(string.contains("leaf_in(d, "), "a plain string at once:\n{string}");
 }
 
@@ -1434,6 +1449,7 @@ fn json_tier2_is_walks_shape() {
 #[test]
 fn json_escape_checks_are_tier2s() {
     let (tier1, tier2) = json_rust();
+    let tier2 = serial_walk(&tier2);
     // Its code's names, not its comments (whose prose may say "alone") nor other words (`Clone`): a name has `m` where
     // a run of its `_`-separated parts is `m`'s.
     let names: Vec<&str> = tier1.lines().map(|l| l.split("//").next().unwrap_or("")).flat_map(|l| l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter(|w| !w.is_empty()).collect();
@@ -1445,7 +1461,7 @@ fn json_escape_checks_are_tier2s() {
     for m in ["unicode", "r_m_hex", "r_m_dee", "high_2", "low_2", "r_m_low", "lone"] {
         assert!(!names.iter().any(|n| has(n, m)), "tier 1 still has `{m}`");
     }
-    let string = tier2.split("fn string<S").nth(1).expect("string").split("\nOk(e)\n}").next().expect("its body");
+    let string = tier2.split("fn string<D: Out>(").nth(1).expect("string").split("\nOk(e)\n}").next().expect("its body");
     let at = string.split("let y = p + 1;\n").nth(1).expect("the checks at an escape");
     // The escape's second byte decided once, as `escaped_string`'s `c`: the `u`'s checks, the other words, else refused.
     assert!(at.starts_with("// Its second byte decided once: the words', the checks at the gate's.\nmatch src[y] {\n0x75 => {\n"), "at a `\\u` alone:\n{at}");
@@ -1471,7 +1487,7 @@ fn json_escape_checks_are_tier2s() {
 #[test]
 fn json_tier1_masks_are_block_locals() {
     let (tier1, _) = json_rust();
-    let stage1 = tier1.split("unsafe fn stage1<").nth(1).expect("stage 1").split("\nrerail_simd8::dispatch!").next().expect("its body");
+    let stage1 = tier1.split("unsafe fn stage1(").nth(1).expect("stage 1").split("\nrerail_simd8::kernel!").next().expect("its body");
     assert!(!stage1.contains("RING") && !stage1.contains("r_m_"), "no ring:\n{stage1}");
     assert!(stage1.contains("    for t in 0..nw {\n"), "the file's blocks alone");
     assert!(!stage1.contains("NONE"), "no block past the file");
@@ -1516,4 +1532,109 @@ fn json_tier1_masks_are_block_locals() {
     for part in ["    if bits == 0 {\n        return;\n    }", "        if 6 < cnt {\n            one(*count + 6);"] {
         assert!(tier1.contains(part), "the write's `{part}`");
     }
+}
+
+/// `check number` as an automaton (`bitlex_check_rust::Checks::automaton`) is `check_number`: every string of up to
+/// 6 bytes of the number's and three others (a space, its padding; a '+', an 'x'), run from state 0 to the byte it
+/// stops at, its match where its state there is final.
+#[test]
+fn the_number_automaton_is_its_check() {
+    use rerail_json_aot::{NUMBER_FINAL, check_number, number_step};
+    let bytes = b"-0159.eE+x ";
+    let (mut checked, mut matched) = (0usize, 0usize);
+    for len in 0..=6u32 {
+        for code in 0..(bytes.len() as u64).pow(len) {
+            let mut b: Vec<u8> = (0..len).map(|k| bytes[(code / (bytes.len() as u64).pow(k) % bytes.len() as u64) as usize]).collect();
+            b.extend_from_slice(b"        ");
+            let (mut q, mut j) = (0u32, 0usize);
+            loop {
+                let n = number_step(q, b[j]);
+                if n == 255 {
+                    break;
+                }
+                (q, j) = (n, j + 1);
+            }
+            let got = (NUMBER_FINAL >> q & 1 != 0).then_some(j);
+            assert_eq!(got, check_number(&b), "{:?}", String::from_utf8_lossy(&b[..len as usize]));
+            checked += 1;
+            matched += got.is_some() as usize;
+        }
+    }
+    eprintln!("{checked} strings, {matched} matched");
+}
+
+/// A long string's pieces (`one_loop`'s `region`: `string_piece`, the long pass's walk of a chunk of its bytes) sum to
+/// its read: over strings of plain bytes, escapes, `\u` pairs, lone halves, bad escapes and bad digits, cut in pieces
+/// of 3 to 64 bytes, each resumed in the escaped state at its start and the checks' state of the piece before, their
+/// nodes, last node, end and refusal are `token_at`'s of the whole.
+#[test]
+fn a_strings_pieces_are_its_read() {
+    let parts: [&str; 12] = ["a", "xyz", "\\n", "\\\\", "\\\"", "\\u0041", "\\uD83D\\uDE00", "\\uD83D", "\\uDE00", "\\x", "\\u12G4", "\\uD83Dz"];
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut rand = |m: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % m as u64) as usize
+    };
+    let (mut strings, mut walks, mut refused) = (0, 0, 0);
+    for _ in 0..3000 {
+        let k = rand(40);
+        let mut body = String::new();
+        for _ in 0..k {
+            // Mostly good parts, a lone half or a bad one in about 1 string of 4 (a lone high half before a lone low
+            // one a pair).
+            let p = if rand(4 * k.max(1)) == 0 { 7 + rand(5) } else { rand(7) };
+            body.push_str(parts[p]);
+        }
+        let file = format!("[\"{body}\"]").into_bytes();
+        let buf = rerail_json_aot::padded(&file);
+        let lx = rerail_json_aot::lex(&buf, file.len());
+        let want = rerail_json_aot::middle::token_at(&buf, &lx, 1);
+        let s = 1usize;
+        // Each byte's state: an escape's second (the reference's walk of the string).
+        let mut escaped = vec![false; buf.len()];
+        let mut i = s + 1;
+        while i < file.len() && buf[i] != b'"' {
+            if buf[i] == b'\\' {
+                escaped[i + 1] = true;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        strings += 1;
+        for c in [3usize, 5, 7, 8, 13, 32, 33, 64] {
+            let (mut nodes, mut last, mut end, mut err, mut a) = (0u32, 0u32, 0u32, rerail_json_aot::middle::NONE, 0usize);
+            let mut lo = s;
+            while lo < file.len() && end == 0 {
+                let hi = if lo == s { s + c } else { lo + c };
+                let mut out = [0u32; 4];
+                // SAFETY: the padded source; the pieces in the token's bytes.
+                match unsafe { rerail_json_aot::string_piece(&buf, s, lo, hi, escaped[lo], a, &mut out) } {
+                    Ok(_) => {
+                        nodes += out[0];
+                        if out[0] != 0 {
+                            last = out[1];
+                        }
+                        end = out[2];
+                        a = out[3] as usize;
+                    }
+                    Err(x) => {
+                        err = x;
+                        break;
+                    }
+                }
+                walks += 1;
+                lo = hi;
+            }
+            if want.err != rerail_json_aot::middle::NONE {
+                refused += 1;
+                assert_eq!(err, want.err, "{body:?} in pieces of {c}: the refusal");
+            } else {
+                assert_eq!((nodes, last, end, err), (want.nodes, want.last, want.end, want.err), "{body:?} in pieces of {c}");
+            }
+        }
+    }
+    eprintln!("{strings} strings, {walks} pieces walked, {refused} refusals equal");
 }

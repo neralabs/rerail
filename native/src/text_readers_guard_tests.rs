@@ -12,7 +12,7 @@ use crate::executors_guard_tests::{product_lines, repo, sources};
 const SPLITS: [&str; 7] = ["split('\\t')", "split_once('\\t')", "rsplit_once('\\t')", "rsplit('\\t')", "split(\"\\t\")", "split_once(\"\\t\")", ", '\\t')"];
 
 /// The files that may split on a tab, how many times, and why.
-const ALLOWED: [(&str, usize, &str); 8] = [
+const ALLOWED: [(&str, usize, &str); 10] = [
     ("native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/inputs.rs", 1, "a `.input` file's text (a repository file the rule declares as input)"),
     ("native/crates/rr_root/src/code_rule_dsl/logic/plan/corpus/leaves.rs", 1, "a consulted read's key (revision, path), in the table of leaf readers (K4, 06bc84f2fa)"),
     ("native/crates/tests_corpus/src/code_rule_dsl/logic/plan/coverage.rs", 1, "the coverage ledger and matrix, hand-kept documents, their lines split in one place (`ledger_cells`)"),
@@ -20,6 +20,8 @@ const ALLOWED: [(&str, usize, &str); 8] = [
     ("native/crates/ygraph/src/code_rule_dsl/facts/ygraph/mod.rs", 2, "the y-graph's member lists and its recorded edges (fixtures of the replay)"),
     ("native/crates/tape_format/src/codes.rs", 1, "a language's format 16 code table, as the lab ships it: the one line reader (`codes::line`) of `Lang::from_text` and the build script"),
     ("native/crates/plan_search/src/code_rule_dsl/logic/plan/prepared.rs", 1, "the sizes log a measurement aid writes (`RERAIL_SIZES_LOG`), read back by Q290's oracle (`RERAIL_SIZES_FROM`)"),
+    ("native/crates/facts/src/code_rule_dsl/facts/vtab/syntax/paths.rs", 2, "a node path's own text (decision 0722): its document's path, its granule's key and its anchors, tab apart, read to find its node"),
+    ("native/crates/join_lab/src/page.rs", 1, "the join lab's table of its own measurements, read to make its page (a lab's binary)"),
     ("accel/src/upkeep.rs", 2, "the upkeep jobs' last finish times, a record of the job's own (`.upkeep`)"),
 ];
 

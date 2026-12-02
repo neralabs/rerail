@@ -11,6 +11,17 @@
 
 #pragma once
 
+// A kernel's occupancy hint (`UKL_BOUNDS`, `UKL_KERNEL_ATTR`): the CUDA and Metal shims', none elsewhere.
+#ifndef UKL_BOUNDS
+#define UKL_BOUNDS(group, resident)
+#define UKL_KERNEL_ATTR
+#endif
+// A kernel's spills into shared memory (`UKL_KERNEL_PROLOGUE` set to `UKL_SMEM_SPILL`): CUDA's, none elsewhere.
+#ifndef UKL_SMEM_SPILL
+#define UKL_SMEM_SPILL
+#define UKL_KERNEL_PROLOGUE
+#endif
+
 #include <ukl>
 
 // A SIMD group's lanes as bits, lane `l` at bit `l` (a ballot's, a match's): 32 bits, or 64 where the group is wider
@@ -453,8 +464,10 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // vectorizer's, `UKL_SIMD_WIDTH` lanes; memory is the host's, coherent, so an atomic load is a load.
 #define UKL_INLINE static inline
 #define UKL_FUNC static
+// A rare case (`UKL_COLD`, and `UKL_RARE`'s body inlined): `cold`, so a call of it under lanes is each lane's call of
+// its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`), not the lanes' instance.
 #ifndef UKL_COLD
-#define UKL_COLD static __attribute__((noinline))
+#define UKL_COLD static __attribute__((noinline, cold))
 #endif
 #ifndef UKL_ONCE
 #define UKL_ONCE static __attribute__((noinline))
@@ -467,7 +480,7 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // of many sites, a kernel's code would be the bodies' many times over.
 #define UKL_SHARED static __attribute__((noinline))
 #define UKL_LARGE UKL_SHARED
-#define UKL_RARE UKL_INLINE
+#define UKL_RARE static inline __attribute__((cold))
 #define UKL_GLOBAL
 #define UKL_COHERENT volatile
 #define UKL_LOCAL

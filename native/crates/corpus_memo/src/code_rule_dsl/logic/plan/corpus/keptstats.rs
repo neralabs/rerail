@@ -58,6 +58,11 @@ pub struct Keeper {
     /// counted files' entries hold its rows (decision 0117 step 2). A value document's rows go to every file that
     /// asked for it; any other owner's to one file. Kept in the blob.
     holders: BTreeMap<String, rustc_hash::FxHashMap<i64, i64>>,
+    /// Per export (by key): each document whose rows some file's entry holds though it is not that file's own (an
+    /// asked phase's rows of a document the file loaded, or of a guest text several files hold, a value document whose
+    /// rows name each holder's nodes), and those files' document keys, ascending. Such a document's rows are the union
+    /// of its holders' (decision 0117 step 2, a loading run's). Kept in the blob.
+    held_by: BTreeMap<String, rustc_hash::FxHashMap<i64, Vec<i64>>>,
     /// Per relation (by key): the identity its statistics were counted under (decision 0225 §2), for the relations
     /// that have one (a base relation's rows are the files' alone). Kept in the blob.
     ids: BTreeMap<String, [u8; 32]>,
@@ -87,14 +92,17 @@ impl Keeper {
                 self.docs.clear();
                 self.rels.clear();
                 self.holders.clear();
+                self.held_by.clear();
             } else {
                 let now: HashSet<&str> = rels.iter().map(|(r, _)| r.as_str()).collect();
                 self.rels.retain(|r, _| now.contains(r.as_str()));
                 self.holders.retain(|r, _| now.contains(r.as_str()));
+                self.held_by.retain(|r, _| now.contains(r.as_str()));
                 for (rel, columns) in rels {
                     if changed(self, rel, columns) {
                         self.rels.insert(rel.clone(), RelStats::new(columns.clone()));
                         self.holders.remove(rel);
+                        self.held_by.remove(rel);
                         self.fresh.insert(rel.clone());
                     }
                 }
@@ -148,7 +156,7 @@ impl Keeper {
                 // Counted already, but for the relations counted from scratch.
                 if !self.fresh.is_empty() {
                     let fresh = std::mem::take(&mut self.fresh);
-                    self.count_where(entry, 1, &|r| fresh.contains(r));
+                    self.count_where(entry, key, 1, &|r| fresh.contains(r));
                     self.fresh = fresh;
                 }
                 return;
@@ -198,10 +206,10 @@ impl Keeper {
                     });
                     // The relations counted from scratch were never counted with its old rows: in from its entry whole.
                     let fresh = std::mem::take(&mut self.fresh);
-                    self.count_where(&before, -1, &|r| !fresh.contains(r));
-                    self.count_where(&now_rows, 1, &|r| !fresh.contains(r));
+                    self.count_where(&before, k, -1, &|r| !fresh.contains(r));
+                    self.count_where(&now_rows, key, 1, &|r| !fresh.contains(r));
                     if !fresh.is_empty() {
-                        self.count_where(entry, 1, &|r| fresh.contains(r));
+                        self.count_where(entry, key, 1, &|r| fresh.contains(r));
                     }
                     self.fresh = fresh;
                     self.docs.insert(path.to_owned(), now);
@@ -212,16 +220,13 @@ impl Keeper {
             }
             None => {}
         }
-        self.count(entry, 1);
+        self.count_where(entry, key, 1, &|_| true);
         self.docs.insert(path.to_owned(), now);
     }
 
-    fn count(&mut self, entry: &memo::Entry, sign: i64) {
-        self.count_where(entry, sign, &|_| true);
-    }
-
     /// `count`, of the relations `pick` takes.
-    fn count_where(&mut self, entry: &memo::Entry, sign: i64, pick: &dyn Fn(&str) -> bool) {
+    /// `doc`: the document key the file is counted under (an entry made of another, `changed_only`'s, may hold none).
+    fn count_where(&mut self, entry: &memo::Entry, doc: i64, sign: i64, pick: &dyn Fn(&str) -> bool) {
         let values = crate::code_rule_dsl::facts::vtab::syntax::HIDDEN_KEYS as i64;
         let holders = crate::code_rule_dsl::logic::profile::span(|| "statistics: holders".into());
         // Per export, the value documents whose rows this file's are not: counted in where another file holds them
@@ -237,7 +242,30 @@ impl Keeper {
             if at >= width {
                 continue;
             }
-            let owners: rustc_hash::FxHashSet<i64> = rows.chunks_exact(*width).map(|r| memo::document_of(r[*at])).filter(|d| *d >= values).collect();
+            let named: rustc_hash::FxHashSet<i64> = rows.chunks_exact(*width).map(|r| memo::document_of(r[*at])).collect();
+            // The documents other than the entry's own.
+            let mut foreign: Vec<i64> = named.iter().copied().filter(|d| *d != doc).collect();
+            if !foreign.is_empty() {
+                foreign.sort_unstable();
+                let by = self.held_by.entry(key.clone()).or_default();
+                for o in foreign {
+                    let files = by.entry(o).or_default();
+                    match (files.binary_search(&doc), sign > 0) {
+                        (Err(i), true) => files.insert(i, doc),
+                        (Ok(i), false) => {
+                            files.remove(i);
+                            if files.is_empty() {
+                                by.remove(&o);
+                            }
+                        }
+                        // Counted in twice, or out without in: the files' holders are not as counted.
+                        _ => {
+                            self.failed.get_or_insert_with(|| format!("{key}: document {o}'s holders counted twice by one file"));
+                        }
+                    }
+                }
+            }
+            let owners: rustc_hash::FxHashSet<i64> = named.into_iter().filter(|d| *d >= values).collect();
             if owners.is_empty() {
                 continue;
             }
@@ -314,7 +342,7 @@ impl Keeper {
                 match old(&path, c, k) {
                     Some(before) => {
                         let fresh = std::mem::take(&mut self.fresh);
-                        self.count_where(&before, -1, &|r| !fresh.contains(r));
+                        self.count_where(&before, k, -1, &|r| !fresh.contains(r));
                         self.fresh = fresh;
                     }
                     None => {
@@ -328,6 +356,7 @@ impl Keeper {
             self.docs.clear();
             self.rels.clear();
             self.holders.clear();
+            self.held_by.clear();
             return Err(why);
         }
         self.fresh.clear();
@@ -395,7 +424,7 @@ impl Keeper {
                 }),
             }
         }
-        let names: Vec<&String> = self.rels.keys().chain(self.holders.keys()).chain(self.ids.keys()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let names: Vec<&String> = self.rels.keys().chain(self.holders.keys()).chain(self.held_by.keys()).chain(self.ids.keys()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let index: HashMap<&str, i64> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i as i64)).collect();
         let stats: Vec<(i64, Vec<u8>)> = self
             .rels
@@ -496,6 +525,15 @@ impl Keeper {
                     }
                 }
             })?,
+            put(HELD_BY, b"iii", self.held_by.values().flat_map(|h| h.values()).map(Vec::len).sum(), &mut |push| {
+                for (rel, by) in &self.held_by {
+                    for (&o, files) in by {
+                        for &f in files {
+                            [index[rel.as_str()], o, f].into_iter().for_each(&mut *push);
+                        }
+                    }
+                }
+            })?,
             put(IDS, b"iiiii", self.ids.len(), &mut |push| {
                 for (rel, id) in &self.ids {
                     std::iter::once(index[rel.as_str()]).chain(words(id)).for_each(&mut *push);
@@ -593,6 +631,13 @@ impl Keeper {
             let [r, o, n] = row[..] else { return None };
             k.holders.entry(name(r)?).or_default().insert(o, n);
         }
+        for row in rows(HELD_BY) {
+            let [r, o, f] = row[..] else { return None };
+            k.held_by.entry(name(r)?).or_default().entry(o).or_default().push(f);
+        }
+        for files in k.held_by.values_mut().flat_map(|h| h.values_mut()) {
+            files.sort_unstable();
+        }
         for row in rows(IDS) {
             let [r, i0, i1, i2, i3] = row[..] else { return None };
             let mut id = [0u8; 32];
@@ -650,6 +695,12 @@ impl Keeper {
             .collect()
     }
 
+    /// Export `key`'s real documents some file's entry holds rows of though they are not its own, and those files
+    /// (`held_by`).
+    pub fn held_by(&self, key: &str) -> Option<&rustc_hash::FxHashMap<i64, Vec<i64>>> {
+        self.held_by.get(key)
+    }
+
     /// Export `key`'s value documents and how many counted files hold each (`holders`).
     pub fn holders(&self, key: &str) -> Option<&rustc_hash::FxHashMap<i64, i64>> {
         self.holders.get(key)
@@ -688,7 +739,8 @@ fn plan_part(key: &[u8; 32]) -> i64 {
 
 /// The kept form's format, in `keeper_build`'s first column.
 /// 3: every column's exact counts and watched values, and each relation's header, kept apart from its statistics.
-const FORMAT: i64 = 3;
+/// 4: the files that hold rows of a document not their own (`keeper_held_by`).
+const FORMAT: i64 = 4;
 /// `keeper_head(r, rows, partial)` and `keeper_columns(r, at, word)`: relation `r`'s rows, whether it is partial, and
 /// its column names (each followed by a NUL), as its statistics' bytes begin (`RelStats::kept_with`).
 const HEAD: &str = "keeper_head";
@@ -709,6 +761,8 @@ const WATCHED_N: &str = "keeper_watched_n";
 /// `keeper_summary(r, c, ndv, sq, sqd)`: relation `r`'s column `c` as its statistics give it (`RelStats::summary`).
 const SUMMARY: &str = "keeper_summary";
 const HOLDERS: &str = "keeper_holder";
+/// `keeper_held_by(r, document, file)`: `Keeper::held_by`, a row a holder.
+const HELD_BY: &str = "keeper_held_by";
 const IDS: &str = "keeper_id";
 const LAST: &str = "last_program";
 
@@ -971,6 +1025,41 @@ pub mod tests {
         let r = "r".to_owned();
         assert_eq!(after[&r].rows(), first[&r].rows());
         assert_ne!(after[&r], first[&r], "b.py's values moved");
+    }
+
+    /// Decision 0117 step 2: the files whose entries hold rows of a document not their own (`held_by`) are counted with
+    /// them, kept and read back, and a file's edit that no longer names the document counts it out.
+    #[test]
+    fn the_files_holding_another_documents_rows_are_kept_and_counted_out() {
+        // Documents are a node's high bits (`memo::document_of`); each file's rows name its own document and, for
+        // `others`, those too.
+        let entry = |key: i64, others: &[i64]| {
+            let mut e = memo::Entry { key, ..memo::Entry::default() };
+            e.rows.insert("x".to_owned(), (2, std::iter::once(key).chain(others.iter().copied()).flat_map(|d| [d << 32 | 5, key]).collect()));
+            e
+        };
+        let id = |n| memo::Content::Stored(crate::content_store::SourceId::from_raw(n));
+        let rels = [("x".to_owned(), vec!["n".to_owned(), "v".to_owned()])];
+        let at: std::collections::HashMap<String, Option<usize>> = [("x".to_owned(), Some(0))].into_iter().collect();
+        let mut k = Keeper::default();
+        k.begin(&rels, &Default::default(), at.clone());
+        k.file("a.py", Some(id(1)), 1, &entry(1, &[3]), &|_, _| None);
+        k.file("b.py", Some(id(2)), 2, &entry(2, &[3, 1]), &|_, _| None);
+        k.end(&|_, _, _| None).unwrap();
+        let held = |k: &Keeper| {
+            let mut v: Vec<(i64, Vec<i64>)> = k.held_by("x").map(|h| h.iter().map(|(o, f)| (*o, f.clone())).collect()).unwrap_or_default();
+            v.sort();
+            v
+        };
+        assert_eq!(held(&k), vec![(1, vec![2]), (3, vec![1, 2])]);
+        let mut back = kept_and_read("held-by", k);
+        assert_eq!(held(&back), vec![(1, vec![2]), (3, vec![1, 2])], "read back as kept");
+        // b.py edited: it names document 3 no more.
+        back.begin(&rels, &Default::default(), at);
+        back.file("a.py", Some(id(1)), 1, &entry(1, &[3]), &|_, _| None);
+        back.file("b.py", Some(id(4)), 2, &entry(2, &[1]), &|c, key| matches!(c, memo::Content::Stored(s) if s.raw() == 2).then(|| entry(key, &[3, 1])));
+        back.end(&|_, _, _| None).unwrap();
+        assert_eq!(held(&back), vec![(1, vec![2]), (3, vec![1])]);
     }
 
     /// A symbol column's exact counts are kept as atoms and read back through the reader's mapping (decision 0170), all

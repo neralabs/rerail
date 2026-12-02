@@ -53,15 +53,17 @@ load(p, m, g) :- doc_key(p, _, g, _, _, _), doc_module(p, m).
 py_own(m) :- doc_module(_, m).
 
 // Each document's tape, by its path and module: read in the document's own rules, which alone read its base
-// relations (decision 0727). The loads' results below join it by those names.
-.decl tape_at(f: symbol, m: symbol, t: tape) staged
-tape_at(f, m, t) :- doc(d, f, m), tape_of(d, t).
+// relations (decision 0727). The loads' results below join it by those names, in the cross part, by its document
+// (decision 0729 rule 3): not staged, as a stage is made before the program and sees none of the documents its loads
+// bring.
+.decl tape_at(d: doc, f: symbol, m: symbol, t: tape)
+tape_at(d, f, m, t) :- doc(d, f, m), tape_of(d, t).
 
 // The result: the loaded document's tape.
 .decl doc_tape(p: symbol, t: tape) cross_file
 doc_tape(p, t) :-
     doc_key(p, _, g, _, _, _), doc_module(p, m), observer__source_path(p, f),
-    loaded(f, m, g), tape_at(f, m, t).
+    loaded(f, m, g), tape_at(_, f, m, t).
 .cache doc_tape by doc_key
 
 // What a later phase takes: each source file that is a document, with its grammar and content.
@@ -78,7 +80,7 @@ library_key(q, f, c, parser, format, "tape-2") :-
 // `loaded` names that document by its canonical path, not by `f` as the resolution reached it (a setting's
 // directory, `../ts`, is relative to the root): it is joined by its module.
 .decl library_tape(q: symbol, f: symbol, t: tape) cross_file
-library_tape(q, f, t) :- library_key(q, f, _, _, _, _), loaded(l, q, "python"), tape_at(l, q, t).
+library_tape(q, f, t) :- library_key(q, f, _, _, _, _), loaded(l, q, "python"), tape_at(_, l, q, t).
 .cache library_tape by library_key
 
 // What a later phase that reads the libraries takes as its documents: each library document, by its canonical path,
@@ -120,7 +122,7 @@ header_key(f, c, g, "tape-1") :- c_reach(_, f), !doc_module(f, _), c_run_grammar
 load(f, f, g) :- header_key(f, _, g, _).
 // The result: the loaded document's tape.
 .decl header_tape(f: symbol, t: tape) cross_file
-header_tape(f, t) :- header_key(f, _, g, _), loaded(x, f, g), tape_at(x, f, t).
+header_tape(f, t) :- header_key(f, _, g, _), loaded(x, f, g), tape_at(_, x, f, t).
 .cache header_tape by header_key
 // Handed on as a library document is: by its canonical path, its module its path as reached.
 library(x, f, g, c) :- header_key(f, c, g, _), header_tape(f, _), loaded(x, f, g).

@@ -22,10 +22,10 @@ pub fn aliases(bytes: &[u8]) -> Vec<(String, bool)> {
     let Ok(lang) = lang_of(bytes) else { return Vec::new() };
     let mut out: Vec<(String, bool)> = Vec::new();
     for e in lang.table().entries() {
-        if let Some(a) = &e.alias
-            && !out.contains(a)
+        if let Some((a, n)) = e.alias
+            && !out.iter().any(|(x, m)| x == a && *m == n)
         {
-            out.push(a.clone());
+            out.push((a.to_owned(), n));
         }
     }
     out
@@ -40,11 +40,11 @@ pub fn read(bytes: &[u8]) -> Result<Tree, String> {
     for i in 0..v.nodes {
         let e = lang.table().entry(reads::number(bytes, &v, i));
         // An alias is its own kind here (format 16: the grammar's alias range), so it shows in the kind.
-        let kind = match &e.alias {
-            Some(a) => 0x8000 | aliases.iter().position(|x| x == a).expect("the table's alias") as u16,
+        let kind = match e.alias {
+            Some((a, n)) => 0x8000 | aliases.iter().position(|(x, m)| x == a && *m == n).expect("the table's alias") as u16,
             None => e.kind,
         };
-        nodes.push(Node { kind, field: e.field as u8, flags: e.flags, classes: e.classes.clone(), start: u64::from(reads::start(bytes, &v, i)), end: u64::from(reads::end(bytes, &v, i)) });
+        nodes.push(Node { kind, field: e.field as u8, flags: e.flags, classes: e.classes.to_vec(), start: u64::from(reads::start(bytes, &v, i)), end: u64::from(reads::end(bytes, &v, i)) });
         sizes.push(reads::size(bytes, &v, i));
     }
     let parent = Tree::parents_from_sizes(&sizes);

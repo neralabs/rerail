@@ -151,3 +151,25 @@
         let heads = heads(&out);
         assert!(heads.iter().any(|h| h == "b") && !(heads.iter().any(|h| h == "a1") && heads.iter().any(|h| h == "a2")), "{}", out.show());
     }
+
+    /// A Rust form (`.form`, a setting until the forms pass makes it) reads a merged relation by its class's name, as
+    /// its relation's rules do, and a form's relation merged is its class. On callreal python/points-to-file's
+    /// `pt_vroot` read `pt_attr_of`, merged into scopes' `attr_of`, and the forms pass refused the pack: "it reads
+    /// pt_attr_of, which is not declared".
+    #[test]
+    fn a_forms_relation_and_reads_merged_are_their_classes() {
+        use crate::code_rule_dsl::logic::program_image::fields::ProgramFields;
+        let text = ".decl e(x: node, y: node)\n.input e\n\
+                    .decl attr_of(x: node, y: node)\n.decl pt_attr_of(x: node, y: node)\nattr_of(x, y) :- e(x, y).\npt_attr_of(x, y) :- e(x, y).\n\
+                    .decl root(n: node)\nroot(y) :- pt_attr_of(_, y).\n.form root tape.nodes reads pt_attr_of args 1\n\
+                    .decl q(n: node)\n.decl pt_q(n: node)\nq(y) :- e(_, y).\npt_q(y) :- e(_, y).\n.form pt_q tape.nodes reads e args 1\n\
+                    .decl uses(x: node, n: node, m: node)\nuses(x, n, m) :- attr_of(x, _), root(n), pt_q(m), q(m).\n.output uses\n";
+        let mut p = Pipeline::new("test", read(text));
+        let (mut merge, mut repeats) = (super::MergeIdentical::default(), super::DropRepeated::default());
+        p.program(&mut repeats).program(&mut merge).program(&mut repeats);
+        let (out, _) = p.finish().unwrap();
+        assert_eq!(merge.merged, 2, "{}", out.show());
+        let mut forms = out.setting_values("form");
+        forms.sort();
+        assert_eq!(forms, ["q tape.nodes reads e args 1", "root tape.nodes reads attr_of args 1"], "{}", out.show());
+    }

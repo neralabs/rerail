@@ -559,25 +559,28 @@ fn imports_resolve_into_a_library_and_load_its_stubs() {
 .decl env(key: symbol, value: symbol)
 .decl dir_entry(dir: symbol, name: symbol, is_dir: number)
 .decl file_line(path: symbol, i: number, text: symbol)
-.decl load(path: symbol, module: symbol, grammar: symbol)
+.decl load(path: symbol, module: symbol, grammar: symbol) cross_file
 .decl loaded(path: symbol, module: symbol, grammar: symbol)
 .decl imp(n: node, q: symbol)
 imp(n, q) :- kind(n, "import_statement"), field(n, "name", m), kind(m, "dotted_name"), text(m, q).
-.decl want(q: symbol)
-want(q) :- imp(_, q).
-want(m) :- want(q), m = @pkg_up(q, 1), m != "".
-.decl modpath(q: symbol, p: symbol)
-modpath(q, p) :- want(q), p = @replace_all(q, "\.", "/").
-.decl version(m: symbol, v: symbol)
+// Each file's wanted modules and their paths name the file (decision 0729): the cross part's requests read them.
+.decl want(d: doc, q: symbol)
+want(d, q) :- imp(n, q), docof(n, d).
+want(d, m) :- want(d, q), m = @pkg_up(q, 1), m != "".
+.decl modpath(d: doc, q: symbol, p: symbol)
+modpath(d, q, p) :- want(d, q), p = @replace_all(q, "\.", "/").
+// What a load answers lies in the cross part alone: its readers are declared `cross_file` (decision 0729, RR323).
+.decl version(m: symbol, v: symbol) cross_file
 version(m, v) :- env("lib", r), f = cat(r, "/VERSIONS"), file_line(f, _, l), match("(?<m>[a-z_.]+): (?<v>.*)", l).
-.decl resolves(q: symbol, f: symbol)
-resolves(q, f) :- modpath(q, p), env("lib", r), d = cat(r, "/", p), dir_entry(d, "__init__.pyi", 0), f = cat(d, "/__init__.pyi").
-resolves(q, f) :- want(q), split_dot(q, m, x), modpath(m, pm), env("lib", r), d = cat(r, "/", pm), dir_entry(d, n, 0), n = cat(x, ".pyi"), f = cat(d, "/", n).
+// A request reads it, so it is the cross part's (decision 0065 §2a): it reads the files' wants by their documents.
+.decl resolves(q: symbol, f: symbol) cross_file
+resolves(q, f) :- modpath(_, q, p), env("lib", r), d = cat(r, "/", p), dir_entry(d, "__init__.pyi", 0), f = cat(d, "/__init__.pyi").
+resolves(q, f) :- want(_, q), split_dot(q, m, x), modpath(_, m, pm), env("lib", r), d = cat(r, "/", pm), dir_entry(d, n, 0), n = cat(x, ".pyi"), f = cat(d, "/", n).
 load(f, q, "python") :- resolves(q, f), version(@head(q), _).
-.decl doc_pkg(path: symbol, m: symbol, p: symbol)
-doc_pkg(path, m, p) :- doc(d, path, m), pkg(d, p).
-.decl got(m: symbol, p: symbol)
-got(m, p) :- doc_pkg(path, m, p), loaded(path, _, _).
+.decl doc_pkg(d: doc, path: symbol, m: symbol, p: symbol)
+doc_pkg(d, path, m, p) :- doc(d, path, m), pkg(d, p).
+.decl got(m: symbol, p: symbol) cross_file
+got(m, p) :- doc_pkg(_, path, m, p), loaded(path, _, _).
 .decl own(c: node)
 own(n) :- imp(n, _).
 .output got, own
@@ -605,9 +608,9 @@ oracle_call_path(t, p) :- kind(n, \"call\"), t = @node_path(n), docof(n, d), doc
 .decl oracle_lib_kind(k: symbol)
 oracle_lib_kind(\"fn\"). oracle_lib_kind(\"cls\").
 .decl oracle_lib(c: node_path, s: symbol, p: symbol, l: number)
-oracle_lib(c, s, p, l) :- pt_callee_t(c, e), pt_lv(e, k, s), oracle_lib_kind(k), struct__at(s, p, l).
+oracle_lib(c, s, p, l) :- pt_callee_t(_, c, e), pt_lv(e, k, s), oracle_lib_kind(k), struct__at(s, p, l).
 .decl oracle_lib_anc(k: symbol, a: symbol)
-oracle_lib_anc(k, a) :- pt_callee_t(_, e), pt_lv(e, \"cls\", k), types__anc(k, a).
+oracle_lib_anc(k, a) :- pt_callee_t(_, _, e), pt_lv(e, \"cls\", k), types__anc(k, a).
 .decl oracle_target_at(f: symbol, p: symbol)
 oracle_target_at(f, p) :- call_target(_, f), struct__at(f, p, _).
 .output oracle_call_path, oracle_lib, oracle_lib_anc, oracle_target_at
@@ -1399,7 +1402,7 @@ fn jedi_spans(name: &str) -> String {
 /// `oracle_jedi_at`, a scope's in `oracle_jedi_def_at`, shown alike.
 const P3_SPANS: &str = "
 .decl oracle_jedi_cls(c: node_path, k: symbol)
-oracle_jedi_cls(c, k) :- pt_callee_t(c, e), pt_pv(e, \"cls\", k).
+oracle_jedi_cls(c, k) :- pt_callee_t(_, c, e), pt_pv(e, \"cls\", k).
 .decl oracle_jedi_at(n: node_path, s: number, e: number)
 oracle_jedi_at(t, s, e) :- kind(n, \"call\"), t = @node_path(n), node(_, n, _, s, e).
 .decl oracle_jedi_def_at(n: symbol, s: number, e: number)
@@ -1675,7 +1678,7 @@ fn spike_phases_struct_over_the_corpus() {
 .decl struct__def(s: symbol, k: symbol)
 .decl struct__binds(m: symbol, x: symbol, how: symbol, t: symbol)
 .decl struct__base(c: symbol, i: number, b: symbol)
-.decl struct__member(c: symbol, x: symbol, t: symbol)
+.decl struct__member(c: symbol, x: symbol, t: symbol, d: doc)
 .decl struct__param(f: symbol, i: number, x: symbol, a: symbol)
 .decl struct__ret(f: symbol, a: symbol)
 .decl struct__module_file(m: symbol, p: symbol)
@@ -1693,7 +1696,7 @@ bindings(m, x, h, t) :- struct__binds(m, x, h, t).
 .decl bases(c: symbol, i: number, b: symbol)
 bases(c, i, b) :- struct__base(c, i, b).
 .decl members(c: symbol, x: symbol, t: symbol)
-members(c, x, t) :- struct__member(c, x, t).
+members(c, x, t) :- struct__member(c, x, t, _).
 .decl params(f: symbol, i: number, x: symbol, a: symbol)
 params(f, i, x, a) :- struct__param(f, i, x, a).
 .decl rets(f: symbol, a: symbol)

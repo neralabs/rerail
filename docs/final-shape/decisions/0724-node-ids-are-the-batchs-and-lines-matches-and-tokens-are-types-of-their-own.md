@@ -172,3 +172,35 @@ The user's choices for the 4-byte node columns, superseding §1's slot bits and 
 - **A cell is branded.** A node column's bits in a file's part are a `NodeCell` (`blocks::node_id`): `node()` gives
   the `NodeId`, and `document()` panics, so no reader takes a document from a cell's bits. A node that leaves its file
   is a `Located` (§6), made with the active document's key.
+
+**As built (2026-11-29, Claude's approach).** The chunk's per-file program runs over the whole chunk in one instance
+per component. A node column holds the node's cell: its document's base in the chunk plus its tape position, 32 bits,
+and a cell's document is read from the chunk's cells' directory (`vtab::Cells`), not from its bits. Files never join
+there because of the file-local split (`typing::file_local`, `FileLocal`). The split admits a rule only when every
+relation it reads, positive, negated or aggregated, has a location (a node or a document), with those locations joined
+only within one component through location-joining atoms. A string two atoms share is not such a join, so a rule
+joining by one is cross-file. The work is then one launch over every file's rows. Host setup grows with rules, stages
+and relations, not files.
+
+From 2026-11-28 a component ran one file at a time instead (`UnitLoop`, each file's batch of its own, per-file
+templates and instances, `submit_units`). On 40 Rust files it gave the same 286 relations as the whole run, and on 40
+Python files every relation the same, at 3.0 s user against 2.2 s. It was removed on 2026-11-29: the split already
+keeps files apart, so the loop added only cost.
+
+**The SQL executor's documents (2026-12-02).** The SQL executor makes each document a batch of its own
+(`sql_executor::documents`), so each batch's cells start from the same base, and its families (`documents::shards`),
+one part per document, held equal cells of different documents. Edits lost rows, and lookups routed by a node's
+document found none. A node now leaves its part located, as it leaves a chunk (§6). The part locates its own
+document's cells inline (`shards::Locate`: its key above the cell less its base), and a guest's through the batch's
+`Cells`. A located node is read back as the part's cell at a lookup. The run's change of a family is taken in the
+same form. Which columns hold cells comes from the batch:
+- `syntax::node_columns`: its relations', its views' and its tape rows'.
+- `syntax::source_node_columns`: those, a token read's tokens, else a first column `n`.
+- The executor's own routed locations.
+
+A batch bound whole (`bind_stored`) keeps its cells and reads them in place: one batch's cells never collide.
+
+A wave program's file-local chunks (`waves::schedule::batches::run_over`) are batches of their own too, so their
+relations' rows leave each chunk located. The program names its relations' node columns (`Program::node_columns`). A
+chunk reads none of another's rows, so its rows are located and set aside at its end, and they come back after the
+last chunk. A located node of a document keyed 0 is no larger than a cell, so no value could tell them apart.

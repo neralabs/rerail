@@ -67,7 +67,7 @@ pub enum AxisRows {
 /// `members` per kind atom (256 tags of 1,024 slots) a bit, `None` for every kind (containment); which rows
 /// (`AxisRows`).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-pub type AxisSolve = fn(&crate::code_rule_dsl::facts::vtab::ViewInPlace, usize, &rerail_blocks::Block, usize, Option<&[u32]>, AxisRows) -> Result<SolvedOnDevice, String>;
+pub type AxisSolve = fn(&crate::code_rule_dsl::facts::vtab::ViewInPlace, usize, &rerail_blocks::Block, Option<&[u32]>, AxisRows) -> Result<SolvedOnDevice, String>;
 
 /// The device's solve of an axis (registered once, at load: the device crate's).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]

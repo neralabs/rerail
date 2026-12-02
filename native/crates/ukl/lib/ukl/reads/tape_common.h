@@ -31,6 +31,7 @@
 #define CLIF_T_LINES 96u
 #define CLIF_T_LINE_COUNT 100u
 #define CLIF_T_PRESENCE 120u
+#define CLIF_T_CELLS 132u
 
 // ---- the formats (`view::F16_*`; `rerail_tape_format::newlines`) ------------------------------------------------
 #define CLIF_T_NONE 4294967295u
@@ -43,6 +44,27 @@
 // Format 16's newline index: its first fields' bytes; every 256th zero and one of its high bits sampled.
 #define CLIF_T_LINES_HEAD 20u
 #define CLIF_T_LINES_SAMPLE_SHIFT 8u
+
+// ---- format 17 (`view::F17_FORMAT`, `rerail_reads::tape::f17`): a group of `stride` nodes a 64-byte line ------------
+#define CLIF_T_F17_FORMAT 17u
+#define CLIF_T_F17_LINE 64u
+// A group's fields, a byte a node each at `4 + f stride`: sizes, gaps, lengths, steps to the parent, places.
+#define CLIF_T_F17_SIZES 0u
+#define CLIF_T_F17_GAPS 1u
+#define CLIF_T_F17_LENGTHS 2u
+#define CLIF_T_F17_STEPS 3u
+#define CLIF_T_F17_PLACES 4u
+// A byte of 255 is escaped to its field's side list; a step of 240 to 250 names an earlier node of the group.
+#define CLIF_T_F17_ESCAPE 255u
+#define CLIF_T_F17_STEP_SAME 240u
+// The side lists, by field; each list's starts a block of SIDE_BLOCK nodes.
+#define CLIF_T_F17_SIDE_CODES 0u
+#define CLIF_T_F17_SIDE_SIZES 1u
+#define CLIF_T_F17_SIDE_GAPS 2u
+#define CLIF_T_F17_SIDE_LENGTHS 3u
+#define CLIF_T_F17_SIDE_STEPS 4u
+#define CLIF_T_F17_SIDE_PLACES 5u
+#define CLIF_T_F17_SIDE_BLOCK 1024u
 
 // ---- 16z (`view::F16Z_*`, `view::z`): a block of Z_BLOCK nodes in Z_PIECES pieces, decoded into a cache entry --------
 #define CLIF_T_Z_BLOCK 1024u

@@ -76,13 +76,18 @@ fn the_template_spans_are_the_interpreters() {
     ]);
 }
 
-/// "A `0x` or `0b` with no digit", tested at a number's first byte and, where a `0` may start a
-/// number inside one (`1e+0x`), over its bytes after (decision 0587). There the `x` is also a name
-/// touching a number, refused either way.
+/// A `0x` or `0b` with no digit of its own after it starts no hex or binary number, as the lean lexer's `number`
+/// reads it: the `0` is a decimal number and the `x` or `b` a name touching it, which the integer's suffix rule
+/// refuses, as the lean parser does. A `_` is no first digit (`0x_1`).
 #[test]
-fn the_0x_escape_is_the_interpreters() {
-    refused(&["val a = 0x\n", "val a = 0xg\n", "val a = 0b\n", "val a = 0b2\n", "val a = 1e+0x\n"]);
-    tier1_same(&["val a = 0x", "val a = 0x1F\n", "val a = 0b10\n", "val a = x0x\n", "val a = \"0x\"\n", "val a = 0\nval x = 1\n", "val a = 10x\n"]);
+fn a_0x_with_no_digit_is_a_decimal_number() {
+    let lean_refuses = ["val a = 0x\n", "val a = 0xg\n", "val a = 0b\n", "val a = 0b2\n", "val a = 1e+0x\n", "val a = 0x_1\n", "val a = 0b_1\n"];
+    for text in lean_refuses {
+        assert!(lean_text(text).is_none(), "the lean parser reads {text:?}");
+    }
+    refused(&lean_refuses);
+    same(&["val a = 0x1F\n", "val a = 0b10\n", "val a = 0x1_F\n", "val a = \"0x\"\n", "val a = 0\nval x = 1\n"]);
+    tier1_same(&["val a = 0x", "val a = x0x\n", "val a = 10x\n"]);
 }
 
 /// The masks of a type after `as` the lean parser may split (`as_run`, `as_lt`), as the
@@ -128,10 +133,10 @@ fn rust_is_current() {
     }
 }
 
-/// `text`'s tape by the compiled tier 2 over tier 1's run `run` (the interpreter's, or a device's records), in format
-/// 16: or why it refuses the file.
+/// `text`'s tape by the compiled tier 2 over tier 1's run `run` (the interpreter's, or a device's records), in the
+/// lean parser's format: or why it refuses the file.
 fn tape_over(c: &Compiled, text: &str, run: &rerail_compiler::block::BlockRun) -> Result<Tape, String> {
-    sixteen(c.parser.tier2.image16_on(text.as_bytes(), lean::TERMINATORS, run, lang(), c.numbers(), false)?)
+    c.parser.tier2.image16_on(text.as_bytes(), lean::TERMINATORS, run, lang(), c.numbers(), crate::format())
 }
 
 /// `text`'s tape from the parser as Rust (`rerail_kotlin_aot`: tier 1, then tier 2), as text.
@@ -405,6 +410,8 @@ fn an_exponents_digits_start_no_number() {
 ", "val a = x1e+5
 ", "val a = 1E-10 + 2e+0
 ", "val a = x1e-0x1
+", "val a = 0x1e+5
+", "val a = 0x1E-0b1
 "]);
     // The lean parser refuses these; the grammar too, at the exponent.
     let lean_refuses = ["val a = 1e+5.5
@@ -419,6 +426,19 @@ fn an_exponents_digits_start_no_number() {
     // The lean parser reads this as a number, `e` and `+5`; the grammar refuses it, which is safe.
     refused(&["val a = 1e+5e+5
 "]);
+}
+
+/// A number after `as` or `is` ends the type (`as_run`), as the lean parser's `as_split` reads names, dots and angles
+/// alone; a number's own sign and `.` are in it (`number`).
+#[test]
+fn a_number_after_a_type_ends_it() {
+    same(&[
+        "val a = b as Int > 1e+5\n",
+        "val a = b as Int > 1.5\n",
+        "val a = b as Int == 2.5e-3f + 1\n",
+        "val a = b is Int && 1e+5 > c\n",
+        "val a = b as Int\nval c = 1e+5\n",
+    ]);
 }
 
 /// A number's suffix is the name touching it (`sfx`), as the lean parser's `integer` reads the
@@ -1141,10 +1161,6 @@ fn what_the_grammar_does_not_read_is_refused() {
         "val a = 1\n// c\n;val b = 2\n",
         "val a = 1\n/* c */\n;val b = 2\n",
         "val a = 1\n/* c */ ;val b = 2\n",
-        // A blank, a comment or a `\r` after a type the lean parser may split: it refuses them too.
-        "fun f() {\n  val a = x as a.B<C> \n  foo()\n}\n",
-        "fun f() {\n  val a = x as a.B<C>// c\n  foo()\n}\n",
-        "fun f() {\n  val a = x as a.B<C>\r\n  foo()\n}\n",
         "/* open\n",
         "val x = 1d\n",
         "val x = 1.5L\n",
@@ -1547,11 +1563,14 @@ fn as_splits_are_the_lean_parsers() {
         "fun f() {\n    val d = x as java.util.List<Int>\n    a = b\n}\n",
         // A string first (decision 0634).
         "fun f() {\n    val d = x as java.util.List<Int>\n    \"s\".f()\n}\n",
-    ]);
-    refused(&[
+        // A blank, a comment or a `\r` after the `>`: the next line's token is still on a new line (`nl`), as the lean
+        // parser's `t.nl` (decision 0703 step 67).
         "fun f() {\n    val d = x as java.util.List<Int>  \n    g(d)\n}\n",
         "fun f() {\n    val d = x as java.util.List<Int> // c\n    g(d)\n}\n",
         "fun f() {\n    val d = x as java.util.List<Int>\r\n    g(d)\n}\n",
+        "fun f() {\n  val a = x as a.B<C> \n  foo()\n}\n",
+        "fun f() {\n  val a = x as a.B<C>// c\n  foo()\n}\n",
+        "fun f() {\n  val a = x as a.B<C>\r\n  foo()\n}\n",
     ]);
 }
 
@@ -2727,4 +2746,11 @@ fn marks_asked_of_the_gaps_are_the_lean_parsers() {
         "val j = \"${/*c*/a}\" + \"${a/*c*/}\"\n",
         "fun f() {\n    a\n    // c\n    b()\n}\n",
     ]);
+}
+
+/// A token that starts right after a pair's first byte: `-->` is `--` and `>`, and `*/=` a comment's end and `=`, as
+/// the lean lexer reads them from the token before's end (a start is never a pair's second).
+#[test]
+fn a_start_after_a_pairs_first_byte() {
+    same(&["fun f() {\n    a-->b\n}\n", "fun f() {\n    a /* c */= 1\n}\n", "fun f() {\n    a /* c */== 1\n}\n"]);
 }

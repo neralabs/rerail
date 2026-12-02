@@ -438,6 +438,153 @@ fn lz4_blocks_decode_as_lz4_does() {
     }
 }
 
+/// LZ4's own decoder (`LZ4_decompress_safe`) on block `z` of `n` bytes.
+fn lz4_decompress(z: &[u8], n: usize) -> Option<Vec<u8>> {
+    let mut out = vec![0u8; n];
+    let k = unsafe { lz4_sys::LZ4_decompress_safe(z.as_ptr().cast(), out.as_mut_ptr().cast(), z.len() as i32, n as i32) };
+    (k == n as i32).then_some(out)
+}
+
+/// A SIMD group encodes each block as LZ4's fast parse does (`ukl/lz4_encode.h`): its bytes are the serial parse's,
+/// at every width and on every backend, and LZ4's own decoder gives the block back.
+#[test]
+fn lz4_blocks_encode_greedily() {
+    let Some((p, mut q)) = setup() else { return };
+    let mut rng = Rng(41);
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
+    for len in [0usize, 1, 5, 12, 13, 14, 31, 32, 33, 100, 1000, 4096, 70000] {
+        // Matches at every distance, short and long, runs and noise; and a run of one byte, which matches itself.
+        let mut v: Vec<u8> = Vec::with_capacity(len);
+        while v.len() < len {
+            match rng.below(4) {
+                0 if !v.is_empty() => {
+                    let far = [1, 3, 31, 33, 600, 70000][rng.below(6) as usize].min(v.len() as u64);
+                    let dist = 1 + rng.below(far) as usize;
+                    for _ in 0..[4, 7, 18, 19, 300, 2000][rng.below(6) as usize] {
+                        v.push(v[v.len() - dist]);
+                    }
+                }
+                1 => v.extend(std::iter::repeat_n(rng.next() as u8, rng.below(40) as usize)),
+                _ => v.extend((0..rng.below(300)).map(|_| rng.next() as u8)),
+            }
+        }
+        v.truncate(len);
+        blocks.push(v);
+        blocks.push(vec![7u8; len]);
+    }
+    let (mut jobs, mut src, mut out_len) = (Vec::new(), Vec::new(), 0usize);
+    for b in &blocks {
+        let cap = b.len() + b.len() / 255 + 16;
+        jobs.extend([src.len() as u32, b.len() as u32, out_len as u32, cap as u32]);
+        src.extend_from_slice(b);
+        out_len += cap;
+    }
+    src.extend_from_slice(&[0u8; 16]);
+    let n = blocks.len() as u32;
+    let (jb, sb) = (buffer_of(&jobs).unwrap(), buffer_of(&src).unwrap());
+    let ob = buffer_of(&vec![0u8; out_len]).unwrap();
+    let lb = alloc::<u32>(blocks.len()).unwrap();
+    launch(&q, p.function("t_lz4_encode").unwrap()).value("args", &TestArgs { n, w: 0 }).buffer("jobs", &jb).buffer("in", &sb).buffer("outData", &ob).buffer("lengths", &lb).run(&[n as u64], &[crate::device::simd_width().max(32) as u64]).unwrap();
+    q.flush().await_().unwrap();
+    let lengths: Vec<u32> = read(&lb, blocks.len());
+    let out: Vec<u8> = read(&ob, out_len);
+    let (mut plain, mut packed) = (0usize, 0usize);
+    for (j, b) in blocks.iter().enumerate() {
+        let want = rerail_tape_format::f16::lz4_greedy(b);
+        assert_eq!(lz4_decompress(&want, b.len()).as_deref(), Some(&b[..]), "the serial parse of block {j} ({} bytes) is LZ4's", b.len());
+        let at = jobs[j * 4 + 2] as usize;
+        assert_eq!(lengths[j] as usize, want.len(), "{}: block {j}'s length ({} bytes)", crate::device::backend(), b.len());
+        assert!(out[at..at + want.len()] == want[..], "{}: block {j}'s bytes ({} bytes)", crate::device::backend(), b.len());
+        plain += b.len();
+        packed += want.len();
+    }
+    eprintln!("{}: {} blocks, {plain} bytes to {packed}, each the serial parse's", crate::device::backend(), blocks.len());
+}
+
+/// A JSON file's format 16 tape, by JSON's tiers on the CPU.
+fn json_tape(f: &[u8]) -> Vec<u8> {
+    let entries = rerail_json_aot::ENTRIES.iter().map(|&(kind, field, classes)| rerail_tape_format::tape::Entry { kind, field, flags: 0, alias: None, classes: classes.to_vec() }).collect();
+    let lang = rerail_tape_format::f16::Lang::new(rerail_tape_format::tape::CodeTable::new(entries), rerail_json_aot::WIDTHS, 1).expect("a language");
+    let buf = rerail_json_aot::padded(f);
+    let lx = rerail_json_aot::lex(&buf, f.len());
+    let mut w = rerail_tape_format::f16::Writer::new(&lang, f, rerail_tape_format::newlines::Terminators::Newlines, 0, false, true, f.len() / 2 + 16);
+    rerail_json_aot::parse_lexed(&buf, &lx, &mut w).expect("parses");
+    w.finish().expect("a tape").tape.as_bytes().to_vec()
+}
+
+/// Decision 0726, S6: a format 16 tape's 16z pieces, each encoded by a SIMD group from where it lies in the tape (its
+/// array's column at the block's rows, then its side list's part), counted and then written at its place, are the
+/// greedy parse of its bytes (`lz4_greedy`, which `z_of` stores): JSON tapes of several blocks, with side lists.
+#[test]
+fn z_pieces_encode_in_place() {
+    let Some((p, mut q)) = setup() else { return };
+    let mut files: Vec<Vec<u8>> = Vec::new();
+    for (n, long) in [(3000usize, false), (700, true), (5, false)] {
+        let mut f = b"[".to_vec();
+        for i in 0..n {
+            let name = if long { format!("a longer name, {} of them, with {} in it", i, "x".repeat(i % 90)) } else { format!("item {i}") };
+            f.extend_from_slice(format!("{}{{\"id\": {i}, \"name\": \"{name}\", \"tags\": [\"a\", \"b{}\"], \"v\": {}.5, \"ok\": {}}}\n", if i == 0 { "" } else { "," }, i % 7, i * 3, i % 2 == 0).as_bytes());
+        }
+        f.push(b']');
+        files.push(f);
+    }
+    let (mut pieces, mut plain, mut packed) = (0usize, 0usize, 0usize);
+    for f in &files {
+        let t = json_tape(f);
+        let pl = rerail_tape_format::f16::placement(&t).expect("a placement");
+        let cell = |q: usize| [1, pl.widths[0], pl.widths[1], pl.widths[2]][q];
+        let part = |q: usize, j: usize| u32::from_le_bytes(t[pl.parts[q] + 4 * j..pl.parts[q] + 4 * j + 4].try_into().unwrap()) as usize;
+        // Each piece's places in the tape, and its greedy bytes (the reference reads them joined).
+        let (mut jobs, mut want) = (Vec::new(), Vec::new());
+        let mut room = 0usize;
+        for b in 0..pl.block_count() {
+            for q in 0..4 {
+                let (col, clen) = (pl.column(b, q), pl.rows(b) * cell(q));
+                let (side, slen) = (pl.side[q] + part(q, b), part(q, b + 1) - part(q, b));
+                let mut raw = t[col..col + clen].to_vec();
+                raw.extend_from_slice(&t[side..side + slen]);
+                let z = rerail_tape_format::f16::lz4_greedy(&raw);
+                let cap = raw.len() + raw.len() / 255 + 16;
+                jobs.extend([col as u32, clen as u32, side as u32, slen as u32, room as u32, cap as u32]);
+                room += cap;
+                (plain, packed) = (plain + raw.len(), packed + z.len());
+                want.push(z);
+            }
+        }
+        let n = want.len() as u32;
+        let tb = buffer_of(&t).unwrap();
+        // Counted, then written at the places a scan of the counts gives.
+        let jb = buffer_of(&jobs).unwrap();
+        let ob = buffer_of(&vec![0u8; room]).unwrap();
+        let lb = alloc::<u32>(want.len()).unwrap();
+        launch(&q, p.function("t_z_pieces").unwrap()).value("args", &TestArgs { n, w: 0 }).buffer("jobs", &jb).buffer("tape", &tb).buffer("outData", &ob).buffer("lengths", &lb).run(&[n as u64], &[crate::device::simd_width().max(32) as u64]).unwrap();
+        q.flush().await_().unwrap();
+        let counted: Vec<u32> = read(&lb, want.len());
+        for (j, z) in want.iter().enumerate() {
+            assert_eq!(counted[j] as usize, z.len(), "{}: piece {j}'s count", crate::device::backend());
+        }
+        let mut at = 0u32;
+        for (j, &c) in counted.iter().enumerate() {
+            jobs[j * 6 + 4] = at;
+            jobs[j * 6 + 5] = c;
+            at += c;
+        }
+        let jb = buffer_of(&jobs).unwrap();
+        let ob = buffer_of(&vec![0u8; at as usize]).unwrap();
+        launch(&q, p.function("t_z_pieces").unwrap()).value("args", &TestArgs { n, w: 1 }).buffer("jobs", &jb).buffer("tape", &tb).buffer("outData", &ob).buffer("lengths", &lb).run(&[n as u64], &[crate::device::simd_width().max(32) as u64]).unwrap();
+        q.flush().await_().unwrap();
+        let out: Vec<u8> = read(&ob, at as usize);
+        let lengths: Vec<u32> = read(&lb, want.len());
+        for (j, z) in want.iter().enumerate() {
+            let s = jobs[j * 6 + 4] as usize;
+            assert_eq!(lengths[j] as usize, z.len(), "{}: piece {j}'s length", crate::device::backend());
+            assert!(out[s..s + z.len()] == z[..], "{}: piece {j}'s bytes", crate::device::backend());
+        }
+        pieces += want.len();
+    }
+    eprintln!("{}: {pieces} pieces of {} tapes, {plain} bytes to {packed}, each the greedy parse, written in place", crate::device::backend(), files.len());
+}
+
 #[test]
 fn device_wide_scans_and_compaction() {
     let Some((_, mut q)) = setup() else { return };
@@ -714,6 +861,44 @@ fn stage(q: &ComputeQueue, f: &crate::device::ComputeFunction, args: TestArgs, r
         l = l.buffer(name, b);
     }
     l.run(&[groups as u64], &[lsz as u64]).unwrap();
+}
+
+/// `ukl/stages.h`'s sort of rows in fixed stages (`ukl_sort_rows_stage`): rows of three words, sorted by word 0's low
+/// 8, 16 or 24 bits, equal the host's stable sort, at 1, 8 and 32 tiles, across tile boundaries, with many ties: every
+/// stage launched whatever the rows, their count read on the device.
+#[test]
+fn the_stages_sort_of_rows_is_the_hosts_stable_sort() {
+    let Some((p, mut q)) = setup() else { return };
+    if crate::device::max_threadgroup() < 256 {
+        return;
+    }
+    let f = p.function("t_sort_rows").unwrap();
+    let mut rng = Rng(53);
+    for tiles in STAGE_TILES {
+        for (n, bits) in [(0u32, 16u32), (1, 16), (5, 8), (1023, 16), (1024, 16), (1025, 24), (4097, 16), (70_001, 16)] {
+            if n > 10_000 && crate::device::backend() == "CPU" {
+                continue;
+            }
+            // Word 0 a few hundred values (ties) with high bits the sort leaves alone; words 1 and 2 the row's own.
+            let rows: Vec<u32> = (0..n).flat_map(|i| [(rng.below(300) as u32) | (rng.below(4) as u32) << bits, i * 7, !i]).collect();
+            let m = n.max(1) as usize;
+            let rtiles = n.div_ceil(1024).max(1) as usize;
+            let (count, rb) = (buffer_of(&[n]).unwrap(), if n == 0 { alloc::<u32>(3).unwrap() } else { buffer_of(&rows).unwrap() });
+            let (kb, vb, k2, v2) = (alloc::<u64>(m).unwrap(), alloc::<u32>(m).unwrap(), alloc::<u64>(m).unwrap(), alloc::<u32>(m).unwrap());
+            let (hist, sums) = (alloc::<u32>(256 * rtiles + 1).unwrap(), alloc::<u32>(tiles as usize + 1).unwrap());
+            let bufs = [("count", &count), ("rows", &rb), ("keys", &kb), ("values", &vb), ("keys2", &k2), ("values2", &v2), ("hist", &hist), ("sums", &sums)];
+            let stages = 2 + 5 * bits.div_ceil(8);
+            for s in 0..stages {
+                stage(&q, f, TestArgs { n: n.max(1), w: s | bits << 8 }, &bufs, tiles, 256);
+            }
+            q.flush().await_().unwrap();
+            let got: Vec<u32> = read(&rb, 3 * n as usize);
+            let mut want: Vec<[u32; 3]> = rows.chunks(3).map(|r| [r[0], r[1], r[2]]).collect();
+            let mask = if bits >= 32 { !0u32 } else { (1u32 << bits) - 1 };
+            want.sort_by_key(|r| r[0] & mask);
+            assert!(got == want.concat(), "{}: {tiles} tiles, {n} rows by {bits} bits: the host's stable sort", crate::device::backend());
+        }
+    }
 }
 
 /// R5 of decision 0468, decision 0653: the stages' exclusive scan equals the host's from 0 to 10^6 values, across

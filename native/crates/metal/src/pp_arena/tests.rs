@@ -335,3 +335,15 @@ fn the_source_is_opencl_c_1_2() {
     }
     assert!(o.status.success(), "the evaluator is not OpenCL C 1.2 ({}):\n{errors}", file.display());
 }
+
+/// The passes' prelude held in the UKL library (`<ukl/pp.h>`) is `prelude_ukl`'s, its slots `SLOTS`'.
+#[test]
+fn the_passes_prelude_is_this() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl/lib/ukl/pp.h");
+    let made = prelude_ukl();
+    if std::env::var_os("RERAIL_WRITE_READS").is_some() {
+        std::fs::write(path, &made).unwrap();
+    }
+    let held = std::fs::read_to_string(path).unwrap_or_default();
+    assert!(held == made, "{path} is not the passes' prelude: RERAIL_WRITE_READS=1 cargo test -p rerail-metal --features device-pp the_passes_prelude_is_this");
+}

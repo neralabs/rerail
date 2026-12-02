@@ -41,8 +41,6 @@ const FACT_STORE: &[&str] = &[
     // bookkeeping its capacity check reads in one row, as `store_state` is.
     "store_bytes",
     "guest_keys",
-    // The sum of the bytes of the files the rows above and the kept facts' name (the disk budget's, kept by triggers).
-    "store_bytes",
     "push_pending",
     "rows",
     "git_alias",
@@ -176,6 +174,8 @@ const STATE: &[(&str, &str)] = &[
     ("content_store/record.rs", "KINDS"),
     // This thread's run's binding (CPU or Metal).
     ("code_rule_dsl/logic/device/binding.rs", "Device"),
+    // This thread's run's frame keys while the run is under way, for its manifest to name: the run's binding.
+    ("code_rule_dsl/logic/plan/corpus/reuse.rs", "RunFrame"),
     // Profiling: the placements a recording run made, and the writer's jobs by kind.
     ("code_rule_dsl/logic/plan/placement.rs", "Recording"),
     // The coverage check's census of the shipped rule files, read once by a test process.
@@ -200,16 +200,22 @@ const STATE: &[(&str, &str)] = &[
     // The join steps submitted at their lines' ends, queued for the cost statistics' writer (decision 0354).
     // The SQL lane's executor, and the work a thread's device wave runs when flushed (`lanes::wave`).
     ("code_rule_dsl/logic/lanes.rs", "DEFERRED"),
+    // The programs of a run's phases prepared ahead (decision 0734), bound in its context and dropped at its end: the
+    // run's own in-memory work, as its prepared programs are, not a result kept.
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "Ahead"),
     // The device's waves on this thread (decision 0113 §3; the open one is the job's, `lanes::OPEN`): the waves
     // flushed, the strata waiting for theirs; and the rule being compiled's arena-text slots and its own relation's
     // symbol slots (`OWN_SYMS`). State of the run, not a result kept.
     ("code_rule_dsl/logic/native/setfix/device.rs", "FLUSHED"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "SUSPENDED"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "ARENA"),
+    // As `ARENA`: the slots of the rule this thread is compiling, scratch of `compile`, not a result kept.
     ("code_rule_dsl/logic/native/setfix/device.rs", "OWN_SYMS"),
-    // A test hook's record of the indexes each stratum's own batch built (index-aware step 1): what a test reads, not a
-    // result kept.
+    ("code_rule_dsl/logic/native/setfix/device.rs", "NODE_TEXT_OF"),
+    // A test hook's record of the indexes a stratum's own batch built (decision 0730): what tests read, not a result kept.
     ("code_rule_dsl/logic/native/setfix/device.rs", "STRATUM_BUILDS"),
+    // The join lab's watch of a replay's strata on this thread: a measuring aid's callback, not a result kept.
+    ("code_rule_dsl/logic/native/setfix/replay.rs", "WATCH"),
     // The job's open device submission its strata share (`lanes::open`): an open thing, as `WAVE`.
     ("code_rule_dsl/logic/lanes.rs", "OPEN"),
     ("code_rule_dsl/logic/lanes.rs", "DONE"),
@@ -219,11 +225,30 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/native/setfix.rs", "VARIANTS"),
     // The entry of the walk a caller starts (`RERAIL_PROF`): a switch the caller sets and the walk takes.
     ("code_rule_dsl/logic/native/setfix.rs", "WALK_ENTRY"),
+    // A thread's tables of a wave's rows seen and its scans' view buffers, given back for the next to reuse: storage,
+    // not a result kept.
+    ("code_rule_dsl/logic/native/setfix.rs", "SEEN_TABLES"),
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "VIEW_BUFS"),
     // A test process's own tape cache path (`corpus::test_tape_cache`): where the store is, not a result kept.
     ("code_rule_dsl/logic/plan/corpus/base.rs", "PATH"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "LAST"),
+    // A thread's tables of a wave's rows seen and its scans' view buffers, given back for the next to reuse: storage,
+    // not a result kept.
+    ("code_rule_dsl/logic/native/setfix.rs", "SEEN_TABLES"),
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "VIEW_BUFS"),
+    // The walked joins' dump (`RERAIL_CLASS_DUMP`, the join lab's input): its directory and its open files, a
+    // measuring aid's output, not a result kept.
+    ("code_rule_dsl/logic/native/setfix/walked.rs", "DIR"),
+    ("code_rule_dsl/logic/native/setfix/walked.rs", "FILES"),
+    ("code_rule_dsl/logic/native/setfix/walked.rs", "OVER"),
     // core.rerail's declarations (decision 0161), read once from the engine's own library text: not a result kept.
     ("code_rule_dsl/logic/rr/lower/core.rs", "DECLS"),
+    // core.rerail's declarations' column types (`place_type::core_decls`), read once from the library text: not a result kept.
+    ("code_rule_dsl/logic/rr/place_type.rs", "DECLS"),
+    // core.rerail's `.keyed` relations and a document's own facts (the document rules' lints, decision 0729), read once
+    // from the library text: not a result kept.
+    ("code_rule_dsl/logic/rr/document_rules.rs", "KEYED"),
+    ("code_rule_dsl/logic/rr/document_rules.rs", "BASE"),
     // This thread's zstd decompression context (decision 0161): an open thing, not a result.
     ("content_store/compression.rs", "DECODER"),
     // The store handles open in this process, by path (decision 0161): a registry of open things.
@@ -258,6 +283,8 @@ const STATE: &[(&str, &str)] = &[
     // Ended threads' CPU accounts and their CPU outside spans, summed for the report; no reusable results.
     ("code_rule_dsl/logic/profile.rs", "EXITED"),
     ("code_rule_dsl/logic/profile.rs", "EXITED_GAPS"),
+    // Each nameless system thread's dispatch queue as last seen, naming its CPU in the report: records, no results.
+    ("code_rule_dsl/logic/profile.rs", "QUEUE_LABELS"),
     // Each thread's shard of its run's profile records, merged into the run's as they are read: records, no
     // reusable results.
     ("code_rule_dsl/logic/profile.rs", "SHARD"),
@@ -356,6 +383,27 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/plan/base.rs", "KeptPlans"),
     ("code_rule_dsl/logic/derived.rs", "Memoized"),
     ("code_rule_dsl/logic/plan/keeps.rs", "ObservedAt"),
+    // Switches: the run's key checking, read once from its setting; the class site's mode bound for a run's scope
+    // (`with_mode`, the relational lab's walk-or-class switch).
+    ("code_rule_dsl/logic/native/setfix.rs", "MODE"),
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "Forced"),
+    // Measuring aids: the orders rows settled as they came were found in (the lab's print), the class capture's
+    // files taken so far (`class_site::capture`), and the set heads' dedups as their selector chose them (a profile's).
+    ("code_rule_dsl/logic/native/setfix.rs", "SETTLE_ORDERS"),
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "TAKEN"),
+    ("code_rule_dsl/logic/native/setfix/device.rs", "CHOSEN"),
+    // Bookkeeping of the device's waves: join class strata parked until their wave completes, and each wave's class
+    // launches (as `SUSPENDED`): no relation's rows.
+    ("code_rule_dsl/logic/native/setfix/device.rs", "CLASS_SUSPENDED"),
+    ("code_rule_dsl/logic/native/setfix/device.rs", "WAVE_CLASSES"),
+    // A run's context, bound while it runs and gone at its end (decision 0442): the strata loop's program and its
+    // strata's ancestors (0742 §2); the stages' shared inners and their rows made in the runs under way (0734), and a
+    // test's count of their evaluations; the relations a stage keeps whole for its readers.
+    ("code_rule_dsl/logic/plan.rs", "StrataSeen"),
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "SharedInners"),
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "StageMemo"),
+    ("code_rule_dsl/logic/plan/corpus/phases.rs", "StagesEvaluated"),
+    ("code_rule_dsl/logic/plan/demand.rs", "KeptWhole"),
 ];
 /// Maps (file, static) that are caches not yet facts, with the 0104 step that moves each.
 const NOT_YET_MAPS: &[(&str, &str, &str)] = &[];

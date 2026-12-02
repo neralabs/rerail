@@ -755,7 +755,7 @@ fn freed_blocks_are_given_back() {
     let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::run::Shared::new());
     let (_c, _) = case();
     // What the free lists keep resident: their chunks whose pages went to the OS are no memory of the run's.
-    let (held, free) = rerail_accel::blocks::host_held();
+    let (held, free, _) = rerail_accel::blocks::host_held();
     let resident = rerail_accel::blocks::host_free_resident();
     assert!(resident <= 4 << 20, "{} MB of blocks free on their lists and resident after the run ({} MB free, {} MB held)", resident >> 20, free >> 20, held >> 20);
 }

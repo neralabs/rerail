@@ -345,6 +345,10 @@ pub struct Words {
     /// patterns tested at each record after its first, the extras skipped, as a token mark's elements. Empty: no
     /// statement recovers.
     pub recover: Vec<Recover>,
+    /// The trial reads a token mark's elements make (`TokenElem::reads`; `trial P`): each its rule's start, the
+    /// place a call of the rule goes in at, where a fresh run of the machine reads the rule from a token and returns
+    /// to no caller, its tree dropped (the lean parser's `split_operand_reads`, a trial read rewound).
+    pub trials: Vec<u16>,
     /// The counts of tokens (`COUNT`; `tokencount N max M`): each one's most.
     pub counts: Vec<u16>,
     /// Checks of a few bytes at each bit of a sparse mask (`localcheck`): tier 1's escape or
@@ -553,6 +557,18 @@ pub struct Recover {
 /// Whether the token marks of one order hold (`Words::token_marks` from `first`, the entries
 /// of `first`'s order): none of its `unless` ones, and one of the others where it has any.
 /// `holds` tests one entry.
+/// The marks the token marks' elements keep (`TokenElem::keeps`), by order, each once: a kept mark's place in a
+/// machine's state is its index here. A kept mark holds at the one record its keeper's element took (`kept_at`).
+pub fn kept(marks: &[TokenMark]) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for k in marks.iter().flat_map(|m| m.elems.iter()).filter(|e| e.keeps != 0).map(|e| e.keeps - 1) {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
 pub fn patterns_hold(marks: &[TokenMark], first: usize, holds: &mut dyn FnMut(&TokenMark) -> bool) -> bool {
     let order = marks[first].order;
     let these = marks[first..].iter().take_while(|m| m.order == order);
@@ -621,6 +637,14 @@ pub struct TokenElem {
     /// code, read as tier 2's `ROW` reads a row's start, and `kinds` holds only the classes of
     /// the bytes no other token starts.
     pub rows: u32,
+    /// A trial read (`E reads R`, 0 none): its trial's number plus one in `Words::trials`. The record is one of the
+    /// kinds and words, and from it the trial's rule reads to its return, refusing nothing (`stream::trial`); the
+    /// elements after this one are tried from the record the rule stopped at, as after a run. Never at offset 0
+    /// nor in a run.
+    pub reads: u16,
+    /// `E keeps M` (0 none): mark `M`'s order plus one. Where the token mark is taken, `M` holds at the record this
+    /// element took and at no other, until a mark keeps it again (`Words::kept`): the lean parser's `kw_at`.
+    pub keeps: u8,
 }
 
 /// One side of a run's depth (`TokenElem::nests`): its counter (0 to 3), whether it opens, and

@@ -337,11 +337,12 @@ fn persisted_image_round_trips_without_parsing() {
     // `_jsx_closing_tag_lt`, Patch 24's `_no_line_terminator_here`, Patch 28's
     // `_member_name_here`, Patch 29's `_template_escape_without_digits`, Patch 30's `using`
     // declarations, `grammars/tree-sitter-typescript/PATCHES.md`) renumbers them; so does the language's format 16
-    // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), and a
-    // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656).
+    // table (its codes, from the grammar, decision 0631, and their numbering, by a corpus's counts: revision 5), a
+    // change of format 16's layout (decision 0434) or of what its home holds (its auxiliary index, decision 0656), and
+    // of format 17's (AD-004 to AD-008), the run's default (17p, AD-010), made from format 16's home.
     assert_eq!(
         digest,
-        "7a5af35f41d747bf64e59f1f34fe3b9d04cd6d435a9180cd6a9a592d5f2f6ef5"
+        "f11d3bb14adbbf2cd7afae29b22c0b2c563e04e2876d447c9fa0b0fdc289f17c"
     );
 }
 
@@ -365,10 +366,10 @@ fn file_documents_persist_apart_and_are_checked() {
     assert_eq!(document.parent, 0);
     // The test embedder writes its program as well as copying it.
     assert_eq!(document.role, DocumentRole::Generated);
-    // The file's tape is its own tree alone: a format 16 tape of the host's nodes, nothing after it (a byte past a
-    // tape is refused).
+    // The file's tape is its own tree alone: a tape of the run's format of the host's nodes, nothing after it (a byte
+    // past a tape is refused).
     let primary = image.primary.to_bytes().unwrap();
-    assert!(super::resident::stored(&primary).is_ok(), "a format 16 tape");
+    assert!(super::resident::stored(&primary).is_ok(), "a stored tape");
     assert_eq!(TapeImage::from_bytes(&primary, &grammar).unwrap().node_count(), image.primary.node_count());
     let read = image.round_trip(&grammar).unwrap();
     assert_eq!(read.primary.to_bytes().unwrap(), primary);
@@ -2014,6 +2015,7 @@ fn the_lean_parsers_are_their_languages_top_tier() {
         (GrammarDialect::Java, "lean Java parser"),
         (GrammarDialect::Go, "lean Go parser"),
         (GrammarDialect::C, "lean C parser"),
+        (GrammarDialect::UglyklExpanded, "lean UglyKL parser"),
         (GrammarDialect::Cpp, "lean C++ parser"),
         (GrammarDialect::CSharp, "lean C# parser"),
         (GrammarDialect::Php, "lean PHP parser"),
@@ -4781,6 +4783,51 @@ fn c_tapes_from_the_lean_parser_are_tree_sitters() {
     c_lean_matches_tree_sitter(GrammarDialect::C, &sources, &invalid);
 }
 
+/// An UglyKL kernel's expansion (`uglykl-expanded`, `languages/uglykl.json`) is read by the lean C parser as C, its
+/// tapes under its own tag (35), the ones tree-sitter-c's tree encodes to under it. A kernel's shapes the parser reads:
+/// a step walk, a struct, a switch.
+#[test]
+fn uglykl_tapes_from_the_lean_parser_are_tree_sitters() {
+    assert_eq!(crate::code_rule_dsl::language::tape_tag(GrammarDialect::UglyklExpanded), Some(35));
+    let sources = [
+        "",
+        "typedef struct { uint32_t lo; uint32_t hi; uint32_t ncols; uint32_t arith[8][4]; } StageP;\n",
+        "uint32_t cand_next(StageP s, uint32_t how, uint32_t q) { return how == 0u ? q + 1u : s.lo; }\n",
+        "void stage_one(StageP s, uint32_t* out) {\n  uint32_t at = 0u;\n  for (uint32_t q = s.lo; q < s.hi && at < 16u; q = cand_next(s, 0u, q)) {\n    switch (q & 3u) { case 1u: case 2u: out[at++] = q; break; default: continue; }\n  }\n}\n",
+    ];
+    let invalid = ["void f( {\n", "uint32_t x = (1u,\n"];
+    c_lean_matches_tree_sitter(GrammarDialect::UglyklExpanded, &sources, &invalid);
+}
+
+/// An UglyKL kernel is two documents: its own tape, the C preprocessor's (tag 36: its directives, code lines and
+/// tokens), and its expansion by the UKL library for the CPU's vector path (`Via::Preprocessed`), read as C. Each
+/// stretch of the expansion stands for the kernel's bytes it came from: its own text copied, a macro's expansion for
+/// its call, a header's text for its `#include`.
+#[test]
+fn an_uglykl_kernel_embeds_its_expansion_at_its_own_lines() {
+    assert_eq!(crate::code_rule_dsl::language::tape_tag(GrammarDialect::Uglykl), Some(36));
+    let source = "#include <ukl/backend.h>\n#define TWICE(x) ((x) + (x))\n\nUKL_INLINE uint32_t twice(uint32_t a) {\n    return TWICE(a);\n}\n";
+    let grammar = Grammar::new(GrammarDialect::Uglykl).unwrap();
+    let image = TapeImage::parse(&grammar, source, &|| false).unwrap().unwrap();
+    assert_eq!(image.primary.language, GrammarDialect::Uglykl);
+    assert!(image.primary.node_count() > 20, "the directives, lines and tokens: {}", image.primary.node_count());
+    let [program] = &image.derived[..] else { panic!("one program: {}", image.derived.len()) };
+    assert_eq!(program.dialect(), GrammarDialect::UglyklExpanded);
+    assert!(program.tape.node_count() > 100, "the library's header and the kernel: {}", program.tape.node_count());
+    let text: &str = &program.text;
+    let host = |needle: &str| {
+        let at = text.find(needle).unwrap_or_else(|| panic!("{needle:?} in the expansion:\n{text}"));
+        program.source_map().file_ranges(at..at + needle.len()).single().unwrap_or_else(|| panic!("{needle:?} stands for one range"))
+    };
+    // The kernel's own text, copied.
+    assert_eq!(&source[host("twice(uint32_t a)")], "twice(uint32_t a)");
+    // A macro's expansion stands for its call.
+    assert_eq!(&source[host("((a) + (a))")], "TWICE(a)");
+    // A header's text stands for its `#include`.
+    let first = text.split_whitespace().next().unwrap();
+    assert_eq!(&source[host(first)], "#include <ukl/backend.h>");
+}
+
 #[test]
 fn cpp_tapes_from_the_lean_parser_are_tree_sitters() {
     let sources = [
@@ -7299,7 +7346,7 @@ fn the_cursor_walk_writes_each_format_directly() {
         let encode = || TapeImage::encode_tree_image(tree.root_node(), &grammar, &source, None, &|| false);
         let native = AstGrep::doc(StrDoc::new(&source, lang));
         let expected = stored(&native);
-        for format in [Format::F16, Format::F16Z] {
+        for format in [Format::F16, Format::F16Z, Format::F17P] {
             let image = as_run(format, encode).unwrap_or_else(|e| panic!("{lang:?}: {e}"));
             let at = format!("{lang:?} in {}", format.name());
             assert_eq!(image.format(), format, "{at}: written in the run's format");
@@ -7341,7 +7388,7 @@ fn no_intermediate_tape() {
         (GrammarDialect::Json, "{\"a\": [1, \"x\\n\", true, null], \"b\": {}}\n"),
         (GrammarDialect::Json, "{\"a\": 1, // c\n}\n"),
     ];
-    for format in [Format::F16, Format::F16Z] {
+    for format in [Format::F16, Format::F16Z, Format::F17P] {
         for &(lang, source) in &cases {
             let grammar = Grammar::new(lang).unwrap();
             let at = format!("{lang:?} in {}", format.name());
@@ -7600,11 +7647,12 @@ fn a_node_reached_without_its_parent_reads_the_kept_parents() {
     );
     const NONE: u32 = u32::MAX;
     let (_, tape, _, _) = fixture(&source, GrammarDialect::Python);
-    // The tree's parents, from the subtrees open around each node: a pass that keeps none.
-    let parents: Vec<u32> = tape
-        .transducer_parents()
-        .map(|parent| parent.unwrap_or(NONE))
-        .collect();
+    // The tree's parents, by the tape's own pass in preorder (`transducer_each_parent`).
+    let mut parents: Vec<u32> = Vec::new();
+    tape.transducer_each_parent(|node, parent| {
+        assert_eq!(node as usize, parents.len(), "in preorder");
+        parents.push(parent.unwrap_or(NONE));
+    });
     let id = |node: TapeNode<'_>| node.node_id() as u32;
     let walked: Vec<TapeNode<'_>> = tape.root_node().dfs().collect();
     assert_eq!(

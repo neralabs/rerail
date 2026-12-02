@@ -45,6 +45,10 @@ pub(super) trait Form: Send {
     }
     /// The seeds' rows of relation `seeds()`, collected (`k` values a row).
     fn take_seeds(&mut self, _rows: Vector<i64>) {}
+    /// The joins it runs, each with the relation it makes and what it is (`RERAIL_CLASS_DUMP`'s records).
+    fn joins(&self) -> Vec<(&super::JoinRule, usize, &'static str)> {
+        Vec::new()
+    }
 }
 
 /// The executors, in the order they are tried.
@@ -107,6 +111,9 @@ impl Form for ClosureForm {
     }
     fn take_seeds(&mut self, rows: Vector<i64>) {
         self.cl.take_seeds(rows);
+    }
+    fn joins(&self) -> Vec<(&super::JoinRule, usize, &'static str)> {
+        self.cl.joins()
     }
 }
 

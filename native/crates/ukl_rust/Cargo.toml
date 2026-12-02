@@ -12,11 +12,9 @@ test-hooks = []
 [dependencies]
 # std::simd's interface on stable (`lanes`): replaced by std::simd once it is.
 rerail-simd = { path = "../simd" }
-# The reads the join program takes, written directly in Rust (decisions 0534, 0536, 0704): the views' one Rust reader
-# (`view_reads::Doc`) and their entries and directory, the numbering's reads, the rolling cache's lookups and the
-# tape's reads where it lies. The relations'
-# reads are `lanes`' (rerail-blocks and rerail-clif are above this crate: the device crate that runs it is below them).
-rerail-reads = { path = "../reads" }
+# The relations' formats (decision 0736 flat 9: the floor's `RelSpan`s): `lanes`' layouts are its structures'
+# offsets, so they read what the blocks write.
+rerail-delta-core = { path = "../delta_core" }
 
 [dev-dependencies]
 # Its own tests with its test hooks (one build for them and the crates above).
@@ -24,6 +22,4 @@ rerail-ukl-rust = { path = ".", features = ["test-hooks"] }
 # The JIT of the CLIF reads, which the Rust reads are held to (`lanes::tests`; the views' in tests_lang).
 rerail-clif = { path = "../clif", features = ["test-hooks", "ir"] }
 rerail-blocks = { path = "../blocks", features = ["test-hooks"] }
-# The store's hash (`rerail_atoms::hash_str`'s), which `join_run::store_hash` is held to.
-foldhash = "=0.2.0"
 

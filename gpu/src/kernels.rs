@@ -117,7 +117,7 @@ fn ship(name: &str, text: &str, defines: &[(&str, &str)]) {
 
 /// A compiled program: its library, and its functions as they are asked for.
 pub struct Program {
-    /// The device it is compiled for: the process's, or the host's (`host_program_with`).
+    /// The device it is compiled for: the process's.
     device: &'static crate::device::Device,
     name: String,
     library: ComputeFunctionLibrary,
@@ -138,17 +138,10 @@ pub fn program(name: &str, text: &str) -> Result<&'static Program, String> {
 /// Each program has a slot of its own: two threads that ask for one program compile it once (the second waits for
 /// it), and two programs compile at once (`compile_ahead` compiles a list so).
 pub fn program_with(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'static Program, String> {
-    program_on(false, name, text, defines)
+    program_on(name, text, defines)
 }
 
-/// `program_with` for the host as a device (`shared::host`): its rows the vector path's (`crate::vec::library`), its
-/// kernels that are Rust of this text and these defines that Rust, the rest interpreted. No compiler, and no device of
-/// the process's: what a run bound to the CPU runs the device's programs on.
-pub fn host_program_with(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'static Program, String> {
-    program_on(true, name, text, defines)
-}
-
-fn program_on(host: bool, name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'static Program, String> {
+fn program_on(name: &str, text: &str, defines: &[(&str, &str)]) -> Result<&'static Program, String> {
     type Slot = std::sync::Arc<OnceLock<Result<&'static Program, String>>>;
     static PROGRAMS: OnceLock<Mutex<HashMap<String, Slot>>> = OnceLock::new();
     let digest = {
@@ -157,21 +150,19 @@ fn program_on(host: bool, name: &str, text: &str, defines: &[(&str, &str)]) -> R
         text.hash(&mut h);
         h.finish()
     };
-    let key: String = std::iter::once(format!("{}{name} {digest:016x}", if host { "host " } else { "" })).chain(defines.iter().map(|(n, v)| format!(" -D{n}={v}"))).collect();
+    let key: String = std::iter::once(format!("{name} {digest:016x}")).chain(defines.iter().map(|(n, v)| format!(" -D{n}={v}"))).collect();
     let slot: Slot = std::sync::Arc::clone(PROGRAMS.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner()).entry(key.clone()).or_default());
     slot.get_or_init(|| {
-        let shared = if host { crate::shared::host() } else { crate::shared::get().ok_or("no device")? };
-        if !host {
-            ship(name, text, defines);
-        }
+        let shared = crate::shared::get().ok_or("no device")?;
+        ship(name, text, defines);
         let started = std::time::Instant::now();
-        // `RERAIL_CPU_RUST=0` runs a kernel's UKL build in place of its Rust, except the joins': the CPU runs the join
-        // program only as its SIMD Rust (the user's order, until they say otherwise), so it is refused for that.
-        let rust = !std::env::var("RERAIL_CPU_RUST").is_ok_and(|v| v == "0");
-        if !rust && rerail_ukl_rust::is_join_program(text, defines) {
-            return Err(format!("{name}: RERAIL_CPU_RUST=0 is refused for the join program: the CPU runs the joins only as their SIMD Rust"));
+        // The join program does not run on the CPU: setfix's classes are the CPU's joins (decision 0724).
+        if shared.device.is_cpu() && rerail_ukl_rust::is_join_program(text, defines) {
+            return Err(format!("{name}: the join program does not run on the CPU (decision 0724: setfix's classes are the CPU's joins)"));
         }
-        let (library, preprocessed, bytes) = if host || crate::vec::on(&shared.device) {
+        // `RERAIL_CPU_RUST=0` runs a kernel's UKL build in place of its Rust.
+        let rust = !std::env::var("RERAIL_CPU_RUST").is_ok_and(|v| v == "0");
+        let (library, preprocessed, bytes) = if crate::vec::on(&shared.device) {
             // Its rows the interpreter's, its kernels that are Rust of this text and these defines that Rust.
             let library = crate::vec::library(name, &format!("/<kernels>/{name}"), text, defines)?;
             let library = if rust { library.with_rust(text, defines)? } else { library };

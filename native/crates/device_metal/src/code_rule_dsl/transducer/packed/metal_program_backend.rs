@@ -286,31 +286,30 @@ fn resident_prefix(format: u32) -> String {
     format!("#define RERAIL_RESIDENT 1\n{}", tape_view(format))
 }
 
-/// The device's tape view (decision 0032), which the label and pattern kernels read: the
-/// document table's entry as generated (`slabs::msl`, decisions 0289 §4 and 0310), the reads written once in CLIF,
-/// then the readers. The reads are format 16's (`<ukl/reads/tape.h>`), or 16z's too, through the
-/// batch's cache (`<ukl/reads/tape_z.h>`, decision 0353 step 4b) for a batch of 16z or of mixed formats
+/// The device's tape view (decision 0032), which the label and pattern kernels read (`<ukl/tape_view.h>`, which each
+/// kernel includes itself, a file or the text a loader makes): the document table's entry (decisions 0289 §4 and 0310), the reads written once in
+/// CLIF, then the readers. The reads are format 16's (`<ukl/reads/tape.h>`), or 16z's too, through the batch's cache
+/// (`<ukl/reads/tape_z.h>`, decision 0353 step 4b, `UKL_TAPE_READS_Z`) for a batch of 16z or of mixed formats
 /// ([`tape_view`]): a pipeline's 16z bodies are compiled though its format makes them dead, and doubled a label
-/// kernel's compile.
+/// kernel's compile. What is written here, before the kernel, is what the format and the view's layout give: the
+/// reads' choice, and the format's read (`clif_view`, at `DocView::format`).
 ///
 /// The batch's tape format is the program's specialization constant (`tape_format`, `UKL_CONSTANT_U32`: Metal's
 /// function constant 0, a define elsewhere; 0 for a mixed batch): each view load of the format field reads it, so a
 /// batch of one format runs reads without the other format's branches (t41: label_micro 388 to about 300 ms at
 /// s1000). Every kernel of these sources is made with a value ([`pipeline_of`], [`pipelines`]).
 pub(super) static VIEW_PIECES: std::sync::LazyLock<[String; 2]> = std::sync::LazyLock::new(|| {
-    ["#include <ukl/reads/tape.h>\n", "#include <ukl/reads/tape_z.h>\n"].map(|reads| {
+    ["", "#define UKL_TAPE_READS_Z 1\n"].map(|reads| {
         format!(
-            "{}UKL_CONSTANT_U32(tape_format)\n#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n{}{}",
-            crate::code_rule_dsl::residency::slabs::ukl(),
+            "#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n{reads}",
             std::mem::offset_of!(crate::code_rule_dsl::residency::slabs::DocView, format),
-            reads,
-            include_str!("../../../../../../src/code_rule_dsl/transducer/packed/device_tape.h")
         )
     })
 });
-/// Whether a batch of tapes in `format` (0: mixed) reads 16z ([`VIEW_PIECES`]).
+/// Whether a batch of tapes in `format` (0: mixed) reads 16z ([`VIEW_PIECES`]): a batch of one format read in place
+/// (15, 16, 17) does not.
 pub(super) fn reads_z(format: u32) -> bool {
-    format != 15 && format != 16
+    !matches!(format, 15 | 16 | rerail_clif::view::F17_FORMAT)
 }
 /// The tape view for a batch of tapes in `format` (0: mixed).
 pub(super) fn tape_view(format: u32) -> &'static str {
@@ -741,22 +740,13 @@ pub(in crate::code_rule_dsl) fn compile_sweep_cached(format: u32) -> Result<lane
     if let Some(pipeline) = cached.get(&format) {
         return Ok(pipeline.clone());
     }
-    // The label passes' sweep, over resident tapes as their interpreter, of the batch's format.
-    let source = format!("{}{}", resident_prefix(format), kernel_source(INTERPRETER_FETCH, None, "", ""));
-    let edit = |source: String, from: &str, to: &str| {
-        assert_eq!(source.matches(from).count(), 1, "the runtime has one {from}");
-        source.replacen(from, to, 1)
-    };
-    // Labels marked in this sweep must be read as they are marked, not through a read-only cache.
-    // (A program's route marks its labels as it publishes: `label_mark` in `run_task_in`.)
-    let source = edit(
-        source,
-        "UKL_GLOBAL const uint32_t* bits=(UKL_GLOBAL const uint32_t*)(values+1);return ((bits[(kind-16384u)*words+node/32u]>>(node%32u))&1u)!=0u;",
-        "UKL_GLOBAL uint32_t* bits=(UKL_GLOBAL uint32_t*)(values+1);return ((ukl_atomic_load(&bits[(kind-16384u)*words+node/32u])>>(node%32u))&1u)!=0u;",
-    );
-    // The sweep's kernel takes the batch's rows (`run_batch`'s), after the runtime it runs tasks with.
+    // The label passes' sweep, over resident tapes as their interpreter, of the batch's format: the runtime's last
+    // kernel, in the build its source declares it (`UKL_BUILD(sweep, ...)`), whose defines it is compiled with. A
+    // source that does not declare it is the engine's fault, fatal as a kernel that does not compile.
+    let base = format!("{}{}", resident_prefix(format), kernel_source(INTERPRETER_FETCH, None, "", ""));
+    let source = rerail_ukl::declared::source_for("batch_runtime.uglykl", &base, "label_sweep").unwrap_or_else(|e| panic!("the label sweep's build: {e}"));
     lane::device()?;
-    let kernel = lane::kernel_fixed(&format!("{source}\n{}", include_str!("label_sweep.uglykl")), "label_sweep", Some(format));
+    let kernel = lane::kernel_fixed(&source, "label_sweep", Some(format));
     cached.insert(format, kernel.clone());
     Ok(kernel)
 }
@@ -1214,4 +1204,20 @@ fn collect_results(mut batch: PackedBatch, totals: WorkspaceTotals, workspace: &
         output_storage,
     )?;
     Ok(PackedExecution::new(batch, page))
+}
+
+#[cfg(test)]
+mod build_tests {
+    /// The runtime's builds as its source declares them (`UKL_BUILD`): `run_batch` without a build's defines, and
+    /// `label_sweep` only in build `sweep`, which the loader compiles with `RERAIL_SWEEP` (`compile_sweep_cached`).
+    #[test]
+    fn the_runtime_declares_its_sweep_in_build_sweep() {
+        let base = format!("{}{}", super::resident_prefix(16), super::kernel_source(super::INTERPRETER_FETCH, None, "", ""));
+        let d = rerail_ukl::declared::declarations_of("batch_runtime.uglykl", &base).unwrap();
+        let named: Vec<(&str, Option<&str>)> = d.kernels.iter().map(|k| (k.name.as_str(), k.build.as_deref())).collect();
+        assert_eq!(named, [("run_batch", None), ("label_sweep", Some("sweep"))]);
+        assert_eq!(d.builds.iter().map(|b| (b.name.as_str(), b.prefix())).collect::<Vec<_>>(), [("sweep", "#define RERAIL_SWEEP 1\n".to_owned())]);
+        let sweep = rerail_ukl::declared::source_for("batch_runtime.uglykl", &base, "label_sweep").unwrap();
+        assert_eq!(sweep, format!("#define RERAIL_SWEEP 1\n{base}"));
+    }
 }

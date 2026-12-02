@@ -1092,4 +1092,6 @@ template<> struct ukl_type_code<long long> { static constexpr unsigned long long
     static inline void Name ## __ukl_declared_body()
 #undef UKL_REFLECT_STRUCT
 #define UKL_REFLECT_STRUCT(Type, ...) __ukl_declared_struct(#Type, #__VA_ARGS__);
+#undef UKL_BUILD
+#define UKL_BUILD(Name, Defines) __ukl_declared_build(#Name, Defines, __FILE__, __LINE__);
 #endif

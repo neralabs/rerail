@@ -10,6 +10,8 @@
 // Preprocessed before Metal compiles it (`rerail_ukl::metal_source`): the view's definition and
 // the reads come first (`pp_eval::source`), the view read where the batch holds it.
 
+#include <ukl/pp.h>
+
 // A file of the unit: its document's view. Its parts are offsets from its first byte, a reference
 // (`at`, its block's descriptor `at_high`).
 typedef DocView PpFile;

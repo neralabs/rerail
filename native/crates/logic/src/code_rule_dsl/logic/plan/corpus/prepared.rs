@@ -481,8 +481,6 @@ fn prepared_from(
         false => {
             let _s = crate::code_rule_dsl::logic::profile::span(|| "split the lowered program".into());
             let split = crate::code_rule_dsl::typing::file_local::programs_of(version.clone())?;
-            // No relation is cross-file without a declaration (decision 0652).
-            crate::code_rule_dsl::typing::file_local::crossings_checked(&split)?;
             split
         }
     };

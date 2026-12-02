@@ -14,7 +14,7 @@
     #[test]
     fn the_passes_after_the_image_prune_the_inputs_and_reorder_the_rules() {
         let v = crate::code_rule_dsl::logic::rr::parse_version(
-            ".decl a(x: number)\n.decl b(x: number)\n.decl c(x: number)\n.input a, b, c\n.decl p(x: number)\n.decl q(x: number)\n\
+            ".decl a(x: number)\n.decl b(x: number)\n.decl c(x: number)\n.input a, b, c\n.decl p(x: number) cross_file\n.decl q(x: number) cross_file\n\
              p(x) :- a(x).\nq(x) :- p(x).\n.output p, q, c\n",
         )
         .unwrap();
@@ -34,7 +34,7 @@
     #[test]
     fn the_request_record_follows_the_preparation_steps() {
         let p = crate::code_rule_dsl::logic::rr::parse_version(
-            ".decl k(x: number)\n.input k\n.decl q(x: number)\n.decl a(x: number)\n.decl b(x: number)\n\
+            ".decl k(x: number)\n.input k\n.decl q(x: number)\n.decl a(x: number) cross_file\n.decl b(x: number) cross_file\n\
              q(x) :- k(x), x < 3.\nq(x) :- k(x), x > 5.\na(x) :- q(x).\nb(x) :- q(x), x != 1.\n.output a, b\n",
         )
         .unwrap();
@@ -45,7 +45,7 @@
         assert_eq!(out.asked()["q"], [by(&["a"]), by(&["b"])]);
         // Two equal readers merged: the record names the class (`MergeIdentical`'s rename).
         let p = crate::code_rule_dsl::logic::rr::parse_version(
-            ".decl k(x: number)\n.input k\n.decl q(x: number)\n.decl a(x: number)\n.decl a2(x: number)\n.decl o(x: number)\n\
+            ".decl k(x: number)\n.input k\n.decl q(x: number)\n.decl a(x: number)\n.decl a2(x: number)\n.decl o(x: number) cross_file\n\
              q(x) :- k(x), x < 3.\nq(x) :- k(x), x > 5.\na(x) :- q(x).\na2(x) :- q(x).\no(x) :- a(x), a2(x).\n.output o\n",
         )
         .unwrap();

@@ -153,9 +153,70 @@ pub fn index(source: &[u8], terminators: Terminators) -> crate::Vector<u8> {
 
 /// `index`, into `out` (its bytes replaced): a scan of the source for its terminators, each one's last byte.
 pub fn index_into(out: &mut crate::Vector<u8>, source: &[u8], terminators: Terminators) {
-    let mut ends = crate::Vector::<u64>::new();
-    terminators.each(source, |at, length| ends.push((at + length - 1) as u64));
-    index_of(out, source.len() as u64, ends.len() as u64, ends.iter().copied());
+    // One pass of the source: its words of line ends (`end_bits`), kept (a thread's buffer); their count, then their
+    // offsets into the index, from the words.
+    thread_local! {
+        static WORDS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    WORDS.with_borrow_mut(|words| {
+        words.clear();
+        words.extend((0..source.len().div_ceil(64)).map(|w| end_bits(source, 64 * w, terminators)));
+        let m = words.iter().map(|w| u64::from(w.count_ones())).sum();
+        index_of(out, source.len() as u64, m, Ends { words, word: 0, bits: 0 });
+    });
+}
+
+/// The bytes of `source[at..at + 64]` that end a line, as bits (bit `j`: byte `at + j`, the last byte of a terminator,
+/// `Terminators::ends_at`): 64 bytes compared at once against each byte a terminator can end with; a `\r` before a
+/// `\n` (the `\n` ends their terminator) told by the `\n`s' bits shifted, and the rare bytes of a wider terminator
+/// (U+0085, U+2028, U+2029) each tested where they are.
+#[inline]
+fn end_bits(source: &[u8], at: usize, terminators: Terminators) -> u64 {
+    use rerail_simd::prelude::*;
+    let chunk = u8x64::load_or_default(&source[at..]);
+    let of = |b: u8| chunk.simd_eq(u8x64::splat(b)).to_bitmask();
+    let nl = of(b'\n');
+    let mut ends = nl;
+    let last = terminators.last_bytes();
+    if last.contains(&b'\r') {
+        let next_nl = nl >> 1 | u64::from(source.get(at + 64) == Some(&b'\n')) << 63;
+        ends |= of(b'\r') & !next_nl;
+    }
+    for &b in last {
+        if b == b'\n' || b == b'\r' {
+            continue;
+        }
+        let mut c = of(b);
+        while c != 0 {
+            let j = c.trailing_zeros() as usize;
+            c &= c - 1;
+            if terminators.ends_at(source, at + j) {
+                ends |= 1 << j;
+            }
+        }
+    }
+    ends
+}
+
+/// The offsets of a source's line ends, ascending: its words of `end_bits` read a bit at a time.
+struct Ends<'a> {
+    words: &'a [u64],
+    word: usize,
+    bits: u64,
+}
+
+impl Iterator for Ends<'_> {
+    type Item = u64;
+    #[inline]
+    fn next(&mut self) -> Option<u64> {
+        while self.bits == 0 {
+            self.bits = *self.words.get(self.word)?;
+            self.word += 1;
+        }
+        let j = self.bits.trailing_zeros();
+        self.bits &= self.bits - 1;
+        Some(64 * (self.word as u64 - 1) + u64::from(j))
+    }
 }
 
 /// The index of `m` newlines at `offsets` (ascending) in a source of `u` bytes, into `out` (its bytes replaced, its
@@ -338,6 +399,34 @@ pub fn check(index: &[u8], source_len: u64) -> Result<(), String> {
 pub(crate) mod tests {
     use super::*;
 
+    /// The index made from the line ends' bits (`end_bits`, 64 bytes at a time) is the one made from each terminator
+    /// (`Terminators::each`), for every set: terminators' bytes dense, across the 64-byte words' edges, at the end.
+    #[test]
+    fn index_from_bits_is_each_terminators() {
+        let pieces: [&[u8]; 9] = [b"\n", b"\r", b"\r\n", b"\n\r", b"\x0c", b"\xc2\x85", b"\xe2\x80\xa8", b"\xe2\x80\xa9", b"ab"];
+        let mut cases = sources();
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for len in [1usize, 63, 64, 65, 127, 128, 129, 700, 3000] {
+            let mut s = Vec::new();
+            while s.len() < len {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                s.extend_from_slice(pieces[(x % 9) as usize]);
+            }
+            cases.push(s);
+        }
+        for (k, s) in cases.iter().enumerate() {
+            for t in (0..Terminators::COUNT).filter_map(Terminators::of_index) {
+                let mut ends = Vec::new();
+                t.each(s, |at, length| ends.push((at + length - 1) as u64));
+                let mut want = crate::Vector::new();
+                index_of(&mut want, s.len() as u64, ends.len() as u64, ends.iter().copied());
+                assert_eq!(&index(s, t)[..], &want[..], "source {k}, {t:?}");
+            }
+        }
+    }
+
     /// Sources whose newlines are dense, sparse, bunched and absent.
     pub(crate) fn sources() -> Vec<Vec<u8>> {
         let mut out = vec![Vec::new(), b"no newline".to_vec(), b"\n".to_vec(), b"a\nb\n".to_vec(), vec![b'\n'; 700]];
@@ -418,5 +507,218 @@ pub(crate) mod tests {
             assert_eq!(count(&index), Some(s.iter().filter(|&&b| b == b'\n').count() as u32));
             assert!(check(&index[..index.len() - 1], s.len() as u64).is_err(), "a short index");
         }
+    }
+}
+
+/// The line index made by phases (decision 0726's tier 2 as phases), its newlines from their producer's: the lexer's
+/// count pass gives `m` and each chunk's first rank (a prefix sum), its write pass each newline's high bit and low part
+/// at its rank (`put`), and `finish` the samples, from a prefix sum of the high words' zeros and ones, and the head.
+/// The index is `index_of`'s byte for byte.
+pub struct LineSink {
+    at: usize,
+    u: u64,
+    m: u64,
+    l: u32,
+    high_at: usize,
+    low_at: usize,
+}
+
+impl LineSink {
+    /// The index of `m` newlines in a source of `u` bytes, begun in `out` (its room: `index_len + 8` bytes, zeroed,
+    /// as `index_of`'s). `out` stays where it is until `finish`.
+    pub fn begin(out: &mut crate::Vector<u8>, u: u64, m: u64) -> LineSink {
+        let (l, _, zs, os) = shape(u, m);
+        let words = shape(u, m).1;
+        out.clear();
+        out.resize(index_len(u, m) + 8, 0);
+        LineSink { at: out.as_mut_ptr() as usize, u, m, l, high_at: HEAD + 8 * (zs + os), low_at: HEAD + 8 * (zs + os + words) }
+    }
+
+    /// The index's words and their shape, for a producer that puts its newlines itself (a lexer's, as a device's):
+    /// the words from the index's start, and `[L, the high bits' first word, the low parts' first word, 1]`.
+    pub fn words(&self) -> (*mut u32, [u32; 4]) {
+        assert!(self.at.is_multiple_of(4) && self.high_at.is_multiple_of(4) && self.low_at.is_multiple_of(4), "the index's words aligned");
+        (self.at as *mut u32, [self.l, (self.high_at / 4) as u32, (self.low_at / 4) as u32, 1])
+    }
+
+    /// Newline `i` (its rank) at offset `off`: its high bit at `(off >> L) + i`, its low part at bit `i * L`. Each bit
+    /// is its newline's alone, ORed in (a device's: an atomic OR).
+    ///
+    /// # Safety
+    /// `out` (`begin`'s) is where `begin` left it; `i < m`, `off < u`, the newlines' ranks in their offsets' order.
+    #[inline]
+    pub unsafe fn put(&self, i: u64, off: u64) {
+        let or = |byte: usize, v: u8| {
+            // SAFETY: the caller's: inside the index's room.
+            unsafe { *((self.at + byte) as *mut u8) |= v };
+        };
+        let h = (off >> self.l) + i;
+        or(self.high_at + (h / 8) as usize, 1 << (h % 8));
+        if self.l > 0 {
+            let part = off & ((1u64 << self.l) - 1);
+            let bit = i * u64::from(self.l);
+            let mut rest = part;
+            while rest != 0 {
+                let p = bit + u64::from(rest.trailing_zeros());
+                or(self.low_at + (p / 8) as usize, 1 << (p % 8));
+                rest &= rest - 1;
+            }
+        }
+    }
+
+    /// The index's samples and head, every newline `put`: the high words in chunks of `size`, each word's zeros and
+    /// ones counted, their prefix sum placing each sample in its word; each phase's chunks in `order`'s order.
+    pub fn finish(self, out: &mut crate::Vector<u8>, size: usize, order: crate::phases::Order<'_>) {
+        use crate::phases::{each, prefix};
+        assert_eq!(out.as_ptr() as usize, self.at, "the index's room moved");
+        let LineSink { u, m, l, high_at, .. } = self;
+        let (_, words, zs, os) = shape(u, m);
+        let size = size.max(1);
+        let buckets = (u >> l) + 1;
+        let bits = m + buckets;
+        let o: &mut [u8] = out;
+        let word_at = |w: usize| u64::from_le_bytes(o[high_at + 8 * w..high_at + 8 * w + 8].try_into().expect("8 bytes"));
+        let wc = words.div_ceil(size).max(1);
+        let wb = |c: usize| (c * size, ((c + 1) * size).min(words));
+        let zo = |w: usize| {
+            let valid = if (w + 1) * 64 <= bits as usize { 64 } else { bits - 64 * w as u64 };
+            let set = u64::from(word_at(w).count_ones());
+            (valid - set, set)
+        };
+        let sums: Vec<(u64, u64)> = each(wc, order, |c| (wb(c).0..wb(c).1).map(zo).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)));
+        let (before, _) = prefix(&sums, (0, 0), order, |a, b| (a.0 + b.0, a.1 + b.1));
+        let sample = SAMPLE as u64;
+        // Each chunk's samples: those whose zero (one) lies in its words, the k with k · SAMPLE in a word's range.
+        let put: Vec<Vec<(usize, u32, u32)>> = each(wc, order, |c| {
+            let (mut zeros, mut ones) = before[c];
+            let mut put = Vec::new();
+            for w in wb(c).0..wb(c).1 {
+                let (z_here, o_here) = zo(w);
+                let mut kz = zeros.div_ceil(sample);
+                while kz * sample < zeros + z_here && kz * sample < buckets {
+                    put.push((HEAD + 8 * kz as usize, w as u32, zeros as u32));
+                    kz += 1;
+                }
+                let mut ko = ones.div_ceil(sample);
+                while ko * sample < ones + o_here && ko * sample < m {
+                    put.push((HEAD + 8 * (zs + ko as usize), w as u32, ones as u32));
+                    ko += 1;
+                }
+                zeros += z_here;
+                ones += o_here;
+            }
+            put
+        });
+        for (p, w, n) in put.into_iter().flatten() {
+            o[p..p + 4].copy_from_slice(&w.to_le_bytes());
+            o[p + 4..p + 8].copy_from_slice(&n.to_le_bytes());
+        }
+        for (k, v) in [m as u32, l, zs as u32, os as u32, words as u32].into_iter().enumerate() {
+            o[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        out.truncate(index_len(u, m));
+    }
+}
+
+#[cfg(test)]
+mod by_phases {
+    use super::*;
+    use crate::phases::{Order, each, prefix};
+
+    /// The ends (each terminator's last byte) in `source[a..b]`, to `f`: the terminators found in the bytes from 4
+    /// before `a` to 4 past `b`, those ending inside kept. A producer of newlines by chunks, as a lexer's.
+    fn ends_in(source: &[u8], terminators: Terminators, a: usize, b: usize, mut f: impl FnMut(u64)) {
+        let (lo, hi) = (a.saturating_sub(4), (b + 4).min(source.len()));
+        terminators.each(&source[lo..hi], |at, length| {
+            let end = lo + at + length - 1;
+            if (a..b).contains(&end) {
+                f(end as u64);
+            }
+        });
+    }
+
+    /// The index by `LineSink`, its newlines by chunks of `size` bytes (`ends_in`): counted, a prefix sum their ranks,
+    /// each `put` at its rank; then `finish`.
+    fn index_by_phases(out: &mut crate::Vector<u8>, source: &[u8], terminators: Terminators, size: usize, order: Order<'_>) {
+        let size = size.max(1);
+        let chunks = source.len().div_ceil(size).max(1);
+        let bounds = |c: usize| (c * size, ((c + 1) * size).min(source.len()));
+        let counts: Vec<u64> = each(chunks, order, |c| {
+            let mut k = 0u64;
+            ends_in(source, terminators, bounds(c).0, bounds(c).1, |_| k += 1);
+            k
+        });
+        let (ranks, m) = prefix(&counts, 0, order, |a, b| a + b);
+        let lines = LineSink::begin(out, source.len() as u64, m);
+        each(chunks, order, |c| {
+            let mut i = ranks[c];
+            ends_in(source, terminators, bounds(c).0, bounds(c).1, |off| {
+                // SAFETY: `out` stays put; the ranks are the prefix sum's.
+                unsafe { lines.put(i, off) };
+                i += 1;
+            });
+        });
+        lines.finish(out, size, order);
+    }
+
+    /// A random order of `n` chunks, from `seed`.
+    fn shuffled(seed: u64) -> impl Fn(usize) -> Vec<usize> {
+        move |n| {
+            let mut v: Vec<usize> = (0..n).collect();
+            let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            for i in (1..n).rev() {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                v.swap(i, (x % (i as u64 + 1)) as usize);
+            }
+            v
+        }
+    }
+
+    /// The index by `LineSink` is `index_into`'s, byte for byte: every terminator set, sources of every terminator and
+    /// none, chunks of 1 to 64 bytes, in order and at random.
+    #[test]
+    fn the_index_by_phases_is_the_serial_index() {
+        let mut x = 0x1234_5678_9abc_def1u64;
+        let mut next = |m: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % m
+        };
+        let pieces: [&[u8]; 9] = [b"a", b"bc", b"\n", b"\r", b"\r\n", b"\n\r", "\u{2028}".as_bytes(), "\u{85}".as_bytes(), b"\x0c"];
+        let mut sources: Vec<Vec<u8>> = vec![Vec::new(), b"x".to_vec(), b"\n".to_vec(), b"\r\n\r\n".to_vec()];
+        for len in [3usize, 17, 64, 65, 300, 2000, 9000] {
+            for _ in 0..4 {
+                let mut s = Vec::new();
+                while s.len() < len {
+                    let p = pieces[next(pieces.len() as u64) as usize];
+                    let reps = if next(4) == 0 { 1 } else { 1 + next(20) as usize };
+                    for _ in 0..if p.len() == 1 && p[0].is_ascii_alphabetic() { reps } else { 1 } {
+                        s.extend_from_slice(p);
+                    }
+                }
+                sources.push(s);
+            }
+        }
+        let mut checked = 0;
+        for (k, src) in sources.iter().enumerate() {
+            for t in (0..Terminators::COUNT).filter_map(Terminators::of_index) {
+                let mut want = crate::Vector::new();
+                index_into(&mut want, src, t);
+                for size in [1usize, 2, 3, 7, 64, 1000] {
+                    for seed in [0u64, 1, 2] {
+                        let random = shuffled(k as u64 * 7 + size as u64 + seed);
+                        let order: crate::phases::Order<'_> = if seed == 0 { &crate::phases::in_order } else { &random };
+                        let mut got = crate::Vector::new();
+                        index_by_phases(&mut got, src, t, size, order);
+                        assert!(got[..] == want[..], "source {k} ({} bytes), {t:?}, chunks of {size}, order {seed}: differs at byte {:?}", src.len(), got.iter().zip(want.iter()).position(|(a, b)| a != b));
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        eprintln!("{checked} indexes by phases, each the serial index");
     }
 }

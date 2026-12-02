@@ -38,7 +38,9 @@ impl Budgets {
             return bytes;
         }
         match self.metal.load(Ordering::Relaxed) {
-            0 => env_metal().unwrap_or_else(|| self.memory()),
+            // The run's setting (decision 0442), read once a run: the environment's lookup at every lease was
+            // 0.04 s of the head's on-CPU time on m3's `all` (2026-11-29).
+            0 => rerail_context::setting(|| env_mb("RERAIL_METAL_MB")).unwrap_or_else(|| self.memory()),
             bytes => bytes,
         }
     }
@@ -54,14 +56,6 @@ impl Budgets {
             bytes => bytes,
         }
     }
-}
-
-/// `RERAIL_METAL_MB`, read once (the environment the process started with; nothing sets it later). Read at every
-/// lease where no `--metal-mb` was set, `env::var`'s lock and its string were 0.04 s of the head's on-CPU time on
-/// m3's `all` (2026-11-29).
-fn env_metal() -> Option<usize> {
-    static AT: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    *AT.get_or_init(|| env_mb("RERAIL_METAL_MB"))
 }
 
 fn env_mb(name: &str) -> Option<usize> {
@@ -82,6 +76,21 @@ thread_local! {
 /// The Metal budget, in bytes: the overall budget unless set (decision 0549).
 pub fn metal() -> usize {
     budgets().metal()
+}
+
+/// A documents' slab's bytes (PIAT §20.2.1's default): the residency's (`rerail_slabs`) and the delta executor's
+/// directory's, one definition.
+pub const SLAB_BYTES: usize = 64 << 20;
+
+/// How long after a full execution everything resident is dropped (the residency's policy, both residencies').
+pub const DROP_AFTER: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The share of the Metal buffer budget the residency may hold: half, the rest for the runs.
+const RESIDENT_SHARE: (usize, usize) = (1, 2);
+
+/// The residency's limit: its share of the Metal buffer budget. Past it, the least recently used slabs are retired.
+pub fn resident() -> usize {
+    metal() / RESIDENT_SHARE.1 * RESIDENT_SHARE.0
 }
 
 /// Sets the overall budget (a command line's `--memory-mb`); 0 is refused.
@@ -188,7 +197,7 @@ impl Count {
     fn written(&self) -> Written {
         let heap = self.heap.get().map_or(0, |f| f());
         let host_blocks = {
-            let (used, free) = crate::blocks::host_held();
+            let (used, free, _) = crate::blocks::host_held();
             used.saturating_sub(free)
         };
         #[cfg(gpu_lane)]

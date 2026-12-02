@@ -117,11 +117,13 @@ fn tier2_writes_format_16_by_the_ops() {
             let bytes = doc.as_bytes();
             let shown = &doc[..doc.len().min(60)];
             let Ok(nodes) = stream::run(&words, bytes, &block.run(bytes)) else { continue };
-            for z in [false, true] {
-                let (got, want) = parser.against_z(bytes, Ok(nodes.clone()), z);
-                let (got, want) = (got.unwrap_or_else(|pc| panic!("{name}: {shown:?} (16z {z}): refused at {pc}")), want.expect("the interpreter's tape"));
+            // Every format: 17's by the CLIF ops' calls of the host's (`rerail_clif::writer::OPS17`).
+            for format in rerail_tape_format::Format::ALL {
+                let f = format.name();
+                let (got, want) = parser.against_as(bytes, Ok(nodes.clone()), format);
+                let (got, want) = (got.unwrap_or_else(|pc| panic!("{name}: {shown:?} ({f}): refused at {pc}")), want.expect("the interpreter's tape"));
                 let first = (0..got.len().min(want.len())).find(|&k| got[k] != want[k]);
-                assert!(got == want, "{name}: {shown:?} (16z {z}): format 16 by tier 2's passes: lengths {} and {}, first differing at {first:?}", got.len(), want.len());
+                assert!(got == want, "{name}: {shown:?} ({f}): the tape by tier 2's passes: lengths {} and {}, first differing at {first:?}", got.len(), want.len());
             }
             written += 1;
             long += usize::from(nodes.len() > 1024);

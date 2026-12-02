@@ -64,17 +64,24 @@ pub fn hash_str(s: &str) -> u64 {
 pub struct Interner {
     stored: stored::Stored,
     base: Sym,
-    /// The pending atoms (`base` on), in atoms blocks of the stored chain's format in anonymous memory, each twice
-    /// the last (decision 0478 step 2a): every string, its end, its hash and the table from hash to id inside its
+    /// The pending atoms (`base` on), in atoms blocks of the stored chain's format in anonymous memory, each
+    /// `PENDING_GROWTH` times the last (decision 0478 step 2a): every string, its end, its hash and the table from hash to id inside its
     /// block, where any reader reads it. A block may begin below `base`: its atoms stored since are read in the
     /// store's chain, and a block wholly stored is let go.
     pending: Vec<rerail_blocks::atoms::AtomsW>,
 }
 
-/// The first pending block's room: atoms, and string bytes. Each next has twice the last's (or a long string's).
+/// The first pending block's room: atoms, and string bytes. Each next has `PENDING_GROWTH` times the last's (or a long
+/// string's). A device launch binds each block a reader reaches as a slot of its 20 (decision 0749): blocks from 4,096
+/// atoms, each twice the last, were five on the dead-code run (0.46 to 6.3 MB), and its program of rounds, whose
+/// text stages read them all, bound 21 blocks; from 8,192, four times the last, they are three. A block's pages are
+/// taken as its atoms are appended.
 pub fn pending_first_cap() -> u32 {
-    if small_blocks() { 64 } else { 1 << 12 }
+    if small_blocks() { 64 } else { 1 << 13 }
 }
+
+/// How much more room each next pending block has than the last (`pending_first_cap`).
+const PENDING_GROWTH: u32 = 4;
 fn pending_first_bytes() -> u64 {
     64 * u64::from(pending_first_cap())
 }
@@ -199,8 +206,8 @@ impl Interner {
         if let Some(got) = self.pending.last_mut().filter(|b| b.end() == id).and_then(|b| b.append(s, h)) {
             return got;
         }
-        // The next block, twice the last (and room for this string).
-        let (cap, bytes) = self.pending.last().map_or((pending_first_cap(), pending_first_bytes()), |b| (b.cap().saturating_mul(2), b.bytes_cap() * 2));
+        // The next block, `PENDING_GROWTH` times the last (and room for this string).
+        let (cap, bytes) = self.pending.last().map_or((pending_first_cap(), pending_first_bytes()), |b| (b.cap().saturating_mul(PENDING_GROWTH), b.bytes_cap() * u64::from(PENDING_GROWTH)));
         let mut b = rerail_blocks::atoms::AtomsW::anon(id, cap, bytes.max(2 * s.len() as u64));
         let got = b.append(s, h).expect("room for its first atom");
         self.pending.push(b);
@@ -957,6 +964,14 @@ impl Atoms {
         self.lookup(value).ok().flatten()
     }
 
+    /// `f` of a read of each atom's text's hash (`hash_str`, kept with the atom: no string is read), under one read
+    /// of the arena: `None` for an id this process does not hold. A statistic of a column of symbols hashed by its
+    /// texts is the same whatever order the run interned them in (`RERAIL_SKETCH_TEXT_HASH`, decision 0742).
+    pub fn with_hashes<R>(&self, f: impl FnOnce(&dyn Fn(Sym) -> Option<u64>) -> R) -> R {
+        let state = self.state.read();
+        f(&|s| state.atoms.hash_of(s))
+    }
+
     /// The atom `intern` would give `value` without making one: in memory, or found where interning finds a stored
     /// atom (outside a run's provisional ids, decision 0160, and before a fork, 0170). Inside a run, or forked,
     /// interning reads nothing and a string not held gets a new id, which no row holds: so `None` there, and no read.
@@ -1079,6 +1094,18 @@ impl Atoms {
     pub fn release_reader(&self) {
         self.reader.lock().take();
         self.state.write().atoms.stored.release_writer();
+    }
+
+    /// Whether each of `ids` is this process's atom of the string beside it in `values`: an id another table gave a
+    /// string checked by its bytes, not looked up by its hash (`intern_all`), under the read lock `READ_RUN` at a time.
+    /// An id this process does not hold, or holds for another string, is false. Atoms are one per string, so a true
+    /// answer is each string's atom here.
+    pub fn same_strs(&self, ids: &[Sym], values: &[&str]) -> bool {
+        assert_eq!(ids.len(), values.len(), "an id for each string");
+        ids.chunks(READ_RUN).zip(values.chunks(READ_RUN)).all(|(ids, values)| {
+            let state = self.state.read();
+            ids.iter().zip(values).all(|(&id, value)| state.atoms.str(id) == Some(*value))
+        })
     }
 
     /// The atom of each of `values`, giving out new ones (pending) under the lease. Decision 0315: each value is
@@ -1539,8 +1566,12 @@ impl Atoms {
 
     /// Whether a flush is due: enough pending (count, bytes or age), or another process waiting. Never inside a run
     /// (`ready_for_run`): the store's writer flushes then (`queue_atoms_flush`), and no wave writes (decision 0104).
+    /// Nor on a thread that prepares the run's work ahead of it (`hazards::ahead_of_the_run`): it is the run's, though
+    /// it holds no mark. Between two phases' runs no run holds one, and a phase prepared ahead whose constants' run
+    /// ended past `DUE_AFTER` wrote its symbols on its own thread, outside the waves (the strict mode's abort); the
+    /// writer's next commit appends them.
     pub fn due(&self) -> bool {
-        self.runs.load(Ordering::Acquire) == 0 && self.due_now()
+        self.runs.load(Ordering::Acquire) == 0 && !rerail_store_base::content_store::hazards::ahead_of_the_run() && self.due_now()
     }
 
     pub fn due_now(&self) -> bool {

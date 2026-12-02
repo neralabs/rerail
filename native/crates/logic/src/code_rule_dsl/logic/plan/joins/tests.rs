@@ -406,6 +406,30 @@ fn a_slow_lines_measure_outlives_its_exact_statistics() {
     assert_eq!(over_measured(&[(other.clone(), 5e4)], 102_000.0, 0, 4_000), Some(other), "no row done: at least its work again");
 }
 
+/// Q80 measures the running order by every cut it ran, not its last. `public_candidate` on the data layer's
+/// `idc_tree_new`: its lead rows (`hierarchy`) heavier towards their end, its order cut eight times, 17 rows of work a
+/// lead row at the first cut and 987 at the last. By the last cut alone, its 7,112 rows left measured 7.0 M, and a
+/// runner-up priced 2.5 M (`declarations` by module before `decl_class`) went on, and ran worse; by every cut, 41 rows
+/// a lead row, 295 K for the rows left, under the runner-up's price: the order stays.
+#[test]
+fn a_slow_orders_measure_is_every_cut_it_ran() {
+    let order = |at: &[usize]| at.iter().map(|&a| Step { at: a, mode: None }).collect::<Vec<_>>();
+    let runner_up = order(&[0, 7, 1, 2, 4, 5, 6, 3]);
+    let cuts: [(u64, u64); 8] = [(102_789, 5_887), (89_302, 4_607), (76_266, 4_351), (121_337, 2_047), (51_525, 2_047), (46_310, 2_047), (193_852, 1_279), (251_649, 255)];
+    let mut under = UnderOrder::default();
+    let mut measured = (0.0, 0);
+    for (work, done) in cuts {
+        measured = under.cut(work, done);
+    }
+    assert_eq!(measured, (933_030.0, 22_520), "every cut's work and lead rows");
+    let left = 7_112;
+    assert_eq!(over_measured(&[(runner_up.clone(), 2_477_003.6)], measured.0, measured.1, left), None, "the order's measure over every cut stays");
+    assert_eq!(over_measured(&[(runner_up.clone(), 2_477_003.6)], 251_649.0, 255, left), Some(runner_up.clone()), "by the last cut alone the runner-up went on");
+    // An order put in place starts its own measure.
+    under.placed();
+    assert_eq!(under.cut(1_000, 10), (1_000.0, 10), "the new order's own cuts");
+}
+
 /// Decision 0274: trials follow the critical path as runs observe it. A line with a share of the measured path is
 /// trialled (once a process); a line off it is not, and one that leaves it stops being trialled within a few runs,
 /// as its moving share halves each run.
@@ -633,7 +657,7 @@ fn an_orders_work_by_a_walk_is_its_run_through_a_triangle() {
         // Decision 0273: and the rows the last step makes, as the engine counts a line's work.
         work + binds.len() as f64
     };
-    let walker = Walker::new(&rb, 3, 1 << 16, &|n| rels.get(n).cloned(), &|_| None);
+    let walker = Walker::new(&rb, 3, 1 << 16, &|n| rels.get(n).cloned(), &|_| None, &|_, _| None);
     for f in [1i64, 2] {
         let start = [f * 1000 + 3, 2];
         assert_eq!(walker.work(&order, &[rerail_blocks::vector::Vector::from(&start[..])]), run(start), "function {f}");
@@ -643,15 +667,56 @@ fn an_orders_work_by_a_walk_is_its_run_through_a_triangle() {
     // And the rows they make (decision 0273): 75 in function 1, 3 in 2.
     assert_eq!((w1, w2), (290.0, 131.0), "the triangle's edges, measured at the key");
     // A narrow walk (16 bindings a step, of up to 90) is unbiased: its mean over walks is the work.
-    let narrow = Walker::new(&rb, 3, 16, &|n| rels.get(n).cloned(), &|_| None);
+    let narrow = Walker::new(&rb, 3, 16, &|n| rels.get(n).cloned(), &|_| None, &|_, _| None);
     let walks = 400;
     let est = (0..walks).map(|_| narrow.work(&order, &[rerail_blocks::vector![1003, 2]])).sum::<f64>() / walks as f64;
     assert!((est / w1 - 1.0).abs() < 0.05, "{est} against {w1}");
     // Decision 0236: narrower still (2 bindings a step, 32 before checks), the triangle's 90 edges pass the probes'
     // limit and are drawn by position (`InRel::probe_sample`); the mean is still the work.
-    let thin = Walker::new(&rb, 3, 2, &|n| rels.get(n).cloned(), &|_| None);
+    let thin = Walker::new(&rb, 3, 2, &|n| rels.get(n).cloned(), &|_| None, &|_, _| None);
     let est = (0..2000).map(|_| thin.work(&order, &[rerail_blocks::vector![1003, 2]])).sum::<f64>() / 2000.0;
     assert!((est / w1 - 1.0).abs() < 0.05, "{est} against {w1}");
+}
+
+/// A walk plans each step's probes before it probes (`Reuse`): from whether the step's key reads the binding, and
+/// the planner's distinct values of the columns that bound it.
+#[test]
+fn a_walks_step_reuses_its_probes_as_planned() {
+    use crate::code_rule_dsl::logic::plan::Reuse;
+    assert_eq!(Reuse::plan(false, None, 100), Reuse::Once, "a key of constants alone, or of variables the walk does not bind");
+    assert_eq!(Reuse::plan(true, Some(10.0), 100), Reuse::ByKey(10), "100 bindings of 10 keys");
+    assert_eq!(Reuse::plan(true, Some(60.0), 100), Reuse::Each, "fewer than two bindings a key: no map");
+    assert_eq!(Reuse::plan(true, None, 100), Reuse::Each, "no count of the key's values");
+}
+
+/// The steps' plans on a walk of 100 bindings, each through a negation `!d(…, _)` of 500 rows a key, every binding
+/// reaching it and none passing it:
+/// - `!d(7, _)` reads no variable (`reexport`'s `!declared_fq(fq)`: its key empty, it read the same 80 K rows on
+///   each of 2,048 probes): one probe, 99 answered;
+/// - `!d(g, _)`, `g` from a column of 2 values: a probe a value, 98 answered;
+/// - `!d(a, _)`, `a` from a column of 100: a probe a binding, none kept.
+#[test]
+fn a_walks_step_probes_once_a_key_its_plan_repeats() {
+    use crate::code_rule_dsl::logic::native::component::InRel;
+    use crate::code_rule_dsl::logic::plan::{Step, Walker};
+    use std::collections::HashMap;
+    let s_rows: Vec<i64> = (0..100).flat_map(|a| [a, 7 + a % 2]).collect();
+    let d_rows: Vec<i64> = (0..500).flat_map(|y| [7, y]).chain((0..500).flat_map(|y| [8, y])).chain((0..100).flat_map(|a| [a, 0])).collect();
+    let rels: HashMap<&str, std::sync::Arc<InRel>> = [
+        ("s", InRel::from_flat(s_rows.iter().copied().collect(), 100, vec![b'i'; 2])),
+        ("d", InRel::from_flat(d_rows.iter().copied().collect(), 1100, vec![b'i'; 2])),
+    ].into_iter().collect();
+    let ndv = |r: &str, c: usize| (r == "s").then_some([100.0, 2.0][c]);
+    let starts: Vec<Vector<i64>> = (0..100).map(|i| rerail_blocks::vector![s_rows[2 * i], s_rows[2 * i + 1]]).collect();
+    let order: Vec<Step> = [0, 1].into_iter().map(|at| Step { at, mode: None }).collect();
+    for (neg, hits) in [("d(7, _)", 99), ("d(g, _)", 98), ("d(a, _)", 0)] {
+        let p = parse(&format!(".decl s(a: number, g: number)\n.decl d(x: number, y: number)\n.decl h(a: number)\nh(a) :- s(a, g), !{neg}.\n.output h\n")).unwrap();
+        let rb = body::nth(&p, 0);
+        let walker = Walker::new(&rb, 0, 1 << 10, &|n| rels.get(n).cloned(), &|_| None, &ndv);
+        let work = walker.work(&order, &starts);
+        assert!((work - 1.0).abs() < 1e-9, "{neg}: every binding reaches the negation, none passes it: {work}");
+        assert_eq!(walker.repeats(), vec![(1, 100, hits)], "{neg}");
+    }
 }
 
 /// Decision 0236: a probe with more candidates than its limit reads that many, drawn by position, and estimates its
@@ -729,7 +794,7 @@ fn a_background_search_ranks_its_orders_by_their_walked_work_over_the_line() {
         work + binds.len() as f64
     };
     let rel = |rows: &[[i64; 2]]| InRel::from_flat(rows.iter().flatten().copied().collect(), rows.len(), vec![b'i'; 2]);
-    let snap = WalkSnap { rels: [("r", rel(&r)), ("k", rel(&k)), ("e", rel(&e))].into_iter().map(|(n, x)| (n.to_owned(), x)).collect(), syms: HashMap::new(), delta: None, heavy: HashMap::new() };
+    let snap = WalkSnap { rels: [("r", rel(&r)), ("k", rel(&k)), ("e", rel(&e))].into_iter().map(|(n, x)| (n.to_owned(), x)).collect(), syms: HashMap::new(), delta: None, heavy: HashMap::new(), ndv: HashMap::new() };
     let steps = |o: &[usize]| -> Vec<Step> { o.iter().map(|&at| Step { at, mode: None }).collect() };
     // From the returns, and from every node; the second priced as if far cheaper, and the order that ran.
     let (good, poor) = ([3usize, 2, 0, 1, 4, 5, 6], [0usize, 5, 6, 4, 2, 3, 1]);
@@ -770,7 +835,7 @@ fn a_background_walk_splits_its_lead_rows_by_a_heavy_key() {
     let rel = |rows: &[[i64; 2]]| InRel::from_flat(rows.iter().flatten().copied().collect(), rows.len(), vec![b'i'; 2]);
     // The function column's heavy values: both large functions, and some of the rest (their rows tie).
     let heavy: Vector<i64> = [5001, 5002].into_iter().chain(1..=10).collect();
-    let snap = WalkSnap { rels: [("r", rel(&r)), ("k", rel(&k))].into_iter().map(|(n, x)| (n.to_owned(), x)).collect(), syms: HashMap::new(), delta: None, heavy: [(("r".to_owned(), 0), heavy)].into_iter().collect() };
+    let snap = WalkSnap { rels: [("r", rel(&r)), ("k", rel(&k))].into_iter().map(|(n, x)| (n.to_owned(), x)).collect(), syms: HashMap::new(), delta: None, heavy: [(("r".to_owned(), 0), heavy)].into_iter().collect(), ndv: HashMap::new() };
     let order: Vec<Step> = [0usize, 1, 2, 3].iter().map(|&at| Step { at, mode: None }).collect();
     let st = snap.starts(&rb, &order, None).expect("measured");
     let (hot, n) = st.hot.as_ref().expect("split by the function's heavy values");
@@ -804,7 +869,7 @@ fn a_walk_past_a_rare_check_starts_from_the_checks_rows() {
         }
     }
     let rel = |rows: &[[i64; 2]]| InRel::from_flat(rows.iter().flatten().copied().collect(), rows.len(), vec![b'i'; 2]);
-    let snap = WalkSnap { rels: [("r", rel(&r)), ("k", rel(&k))].into_iter().map(|(n, x)| (n.to_owned(), x)).collect(), syms: HashMap::new(), delta: None, heavy: HashMap::new() };
+    let snap = WalkSnap { rels: [("r", rel(&r)), ("k", rel(&k))].into_iter().map(|(n, x)| (n.to_owned(), x)).collect(), syms: HashMap::new(), delta: None, heavy: HashMap::new(), ndv: HashMap::new() };
     let order: Vec<Step> = [0usize, 1, 2, 3].iter().map(|&at| Step { at, mode: None }).collect();
     // Decision 0248: the draw of 8,192 rows finds about 3 past the check, too few to measure; through the check's 10
     // rows, every lead row past it is found.
@@ -831,7 +896,7 @@ fn a_wildcard_in_a_check_is_no_column_of_its_probe() {
         }
     }
     let rel = |rows: &[[i64; 2]]| InRel::from_flat(rows.iter().flatten().copied().collect(), rows.len(), vec![b'i'; 2]);
-    let snap = WalkSnap { rels: [("r", rel(&r)), ("k", rel(&k))].into_iter().map(|(n, x)| (n.to_owned(), x)).collect(), syms: HashMap::new(), delta: None, heavy: HashMap::new() };
+    let snap = WalkSnap { rels: [("r", rel(&r)), ("k", rel(&k))].into_iter().map(|(n, x)| (n.to_owned(), x)).collect(), syms: HashMap::new(), delta: None, heavy: HashMap::new(), ndv: HashMap::new() };
     let order: Vec<Step> = [0usize, 1, 2].iter().map(|&at| Step { at, mode: None }).collect();
     // The check reads every node and passes half; the function's step reads those 500, and makes their functions'
     // 10 nodes each (decision 0273). Probed with the wildcard's column keyed by a value, no node passed it.
@@ -989,7 +1054,7 @@ fn a_held_walk_never_holds_a_view_in_place() {
     let held = |rule: &str| -> Option<Vec<String>> {
         let p = parse(&format!(".decl r(x: number, y: number)\n.decl v(x: number, y: number)\n.decl h(x: number)\n{rule}\n.output h\n")).unwrap();
         let b = body::nth(&p, 0);
-        let snap = WalkSnap::take(crate::code_rule_dsl::facts::vtab::Db::of(&db), "h", 0, &b, None, &|_, _| None)?;
+        let snap = WalkSnap::take(crate::code_rule_dsl::facts::vtab::Db::of(&db), "h", 0, &b, None, &|_, _| None, &|_, _| None)?;
         let mut rels: Vec<String> = snap.rels.into_keys().collect();
         rels.sort();
         Some(rels)

@@ -140,8 +140,8 @@ pub struct ViewsInPlace {
     /// 16z.
     /// Each batch's, a layered source's (`views_over`) one for each of its batches that has one.
     pub caches: Vec<crate::code_rule_dsl::facts::vtab::ZCache>,
-    /// The directory as the host's join programs read it (`rerail_accel::gpu::shared::on_host`), whether or not a
-    /// device reads it too.
+    /// The directory at its host addresses, as the host's readers take it (setfix's classes, `Source::host_view`),
+    /// whether or not a device reads it too.
     pub host: HostDir,
     /// The tape format of every document read off its tape (15, 16, `F16Z_FORMAT`), or 0 for a batch of several: the
     /// stages that read its views are compiled for it (decision 0576).
@@ -150,26 +150,14 @@ pub struct ViewsInPlace {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl ViewsInPlace {
-    /// Whether the join programs that read a view here run on the host: bound to it (`on_host`), or with no process
-    /// device.
-    pub fn read_on_host() -> bool {
-        rerail_accel::gpu::shared::is_on_host() || rerail_accel::gpu::shared::layer().is_none()
-    }
-    /// Whether the directory here (`read_on_host`'s, or the device's) holds every document's lines, and every
-    /// document's `Loc` rows.
+    /// Whether the device's directory here holds every document's lines, and every document's `Loc` rows.
     pub fn holds(&self) -> (bool, bool) {
-        if Self::read_on_host() { (self.host.lines, self.host.locs) } else { (self.lines, self.locs) }
+        (self.lines, self.locs)
     }
-    /// View `view`'s read in place as the join programs here read it (`read_on_host`): on the host, with no buffer
-    /// made resident (its cache's included); on the device, with its buffers. The same reference on both. `None` where
-    /// the device does not read it.
+    /// View `view`'s read in place on the device: the directory's reference, with its buffers. `None` where the
+    /// device does not read it.
     pub fn read_of(&self, view: u32, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<crate::code_rule_dsl::facts::vtab::ViewInPlace> {
-        let (dir, buffers, fixed, caches) = if Self::read_on_host() {
-            (self.host.dir, Vec::new(), Vec::new(), self.caches.iter().map(|c| crate::code_rule_dsl::facts::vtab::ZCache { buffer: None, ..c.clone() }).collect())
-        } else {
-            (self.dir?, self.buffers.clone(), self.fixed.clone(), self.caches.clone())
-        };
-        let mut read = crate::code_rule_dsl::facts::vtab::ViewInPlace { dir, kind: read_kind(view), buffers, fixed, caches, failed: 0, format: self.format, keep };
+        let mut read = crate::code_rule_dsl::facts::vtab::ViewInPlace { dir: self.dir?, kind: read_kind(view), buffers: self.buffers.clone(), fixed: self.fixed.clone(), caches: self.caches.clone(), failed: 0, format: self.format, keep };
         read.failed = read.cache_failed();
         Some(read)
     }
@@ -221,8 +209,8 @@ impl ViewsInPlace {
     }
 
     /// Its `node` view as a stage reads it in place, `keep` keeping its directory's rows, and the view's rows in all
-    /// (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in), as the join programs here read
-    /// it (`read_of`): `None` where the device reads none of it (`dir`).
+    /// (`ViewDir::ends`), read in `block` (the batch's, which the directory lies in), as the device reads it
+    /// (`read_of`): `None` where the device reads none of it (`dir`).
     pub fn node_view(&self, block: &rerail_blocks::Block, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<(crate::code_rule_dsl::facts::vtab::ViewInPlace, usize)> {
         Some((self.read_of(VIEW_NODE, keep)?, self.nodes(block)))
     }
@@ -235,6 +223,21 @@ impl ViewsInPlace {
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn views_in_place(batch: &Batch) -> Option<&ViewsInPlace> {
     batch.views.get_or_init(|| build_views(batch)).as_ref()
+}
+
+/// The batch's views' directory (`views_in_place`) with every valued document's values in its entries
+/// (`ViewDoc::values`), for a reader of them on the host (`view_value`, as a device's kernels read them): the directory
+/// makes them itself only where a device reads it (`tape_rows::derive`), and the host's own reads make a document's at
+/// their first ask (`value_any`).
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn views_valued(batch: &Batch) -> Option<&ViewsInPlace> {
+    let v = views_in_place(batch)?;
+    if batch.projection.derived.contains(super::VALUE_REQ) {
+        for i in 0..batch.docs.len() {
+            super::tape_rows::values(batch, i);
+        }
+    }
+    Some(v)
 }
 
 /// The batch's own directory (`made::directory`, its first rows `Batch::firsts`), each document's row of its reads
@@ -264,7 +267,7 @@ fn build_views(batch: &Batch) -> Option<ViewsInPlace> {
     for i in 0..docs.len() {
         // Its tape's rows' derived columns its program reads, made before its entry is written, which points at them
         // (`ViewDoc::gaps`, …).
-        super::tape_rows::derive(batch, i);
+        super::tape_rows::derive(batch, i, device.is_some());
         let r = docs.reads(i).ok()?;
         locs &= r.locs;
         if r.entry.is_none() {

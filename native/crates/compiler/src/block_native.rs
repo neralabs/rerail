@@ -500,7 +500,7 @@ impl BlockNative {
     /// code's) the loop reads from its row: it stays made.
     pub fn readers_tags(&self) -> Vector<usize> {
         self.records.as_ref().filter(|r| r.skip.is_some()).map_or(rerail_blocks::vector::Vector::new(), |r| {
-            let armed: Vector<u16> = r.readers.iter().flat_map(|rd| rd.arms.iter().flat_map(|a| [a.opener, a.closer].into_iter().chain(a.last).chain(a.template))).collect();
+            let armed: Vec<u16> = r.readers.iter().flat_map(|rd| rd.arms.iter().flat_map(|a| [a.opener, a.closer].into_iter().chain(a.last).chain(a.template))).collect();
             r.retags.iter().filter(|t| !crate::records::own_retag(r, t) && !armed.contains(&t.o)).map(|t| usize::from(t.o)).collect()
         })
     }

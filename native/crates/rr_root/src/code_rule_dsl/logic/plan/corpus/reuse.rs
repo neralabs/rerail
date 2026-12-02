@@ -42,7 +42,7 @@ pub fn wanted(options: &serde_json::Value, typing: &Typing, t_facts: Option<&Pat
 const NOT_OUTPUTS: &[&str] = &["RERAIL_TAPE_CACHE", "RERAIL_PROFILE", "RERAIL_W_JOINS", "RERAIL_REUSE_TRACE", "RERAIL_DEADLINE", "RERAIL_SQL_STRICT", "RERAIL_WARM", "RERAIL_WRITE_QUEUE_MB", "RERAIL_WRITES", "RERAIL_STATS_KEEP_TRACE", "RERAIL_JOURNAL_TRACE", "RERAIL_UPKEEP", "RERAIL_UPKEEP_CPU", "RERAIL_UPKEEP_MB", "RERAIL_UPKEEP_IDLE", "RERAIL_UPKEEP_BATTERY", "RERAIL_UPKEEP_JOBS", "RERAIL_UPKEEP_LOG", "RERAIL_JOINS", "RERAIL_JOINS_LOG", "RERAIL_JOIN_SLOW", "RERAIL_JOIN_SLOW_ROWS", "RERAIL_JOIN_CRITICAL", "RERAIL_JOIN_EXPLORE", "RERAIL_JOIN_MARGIN", "RERAIL_JOIN_SEED", "RERAIL_OBSERVE_TRACE",
     // A profile's and the heap sampler's (`profile::memory`, `rerail_prof`): a measurement's cold runs sample the heap
     // and its warm runs do not, so with these in the key no warm run found the cold run's record (decision 0376).
-    "RERAIL_PROF", "RERAIL_PROFILE_EACH", "RERAIL_HEAP_SAMPLE", "RERAIL_HEAP_AT", "RERAIL_HEAP_FRAMES", "RERAIL_PROF_MEMORY_MS", "RERAIL_TIMELINE",
+    "RERAIL_PROF", "RERAIL_PROFILE_EACH", "RERAIL_PROFILE_PROBES", "RERAIL_HEAP_SAMPLE", "RERAIL_HEAP_AT", "RERAIL_HEAP_FRAMES", "RERAIL_PROF_MEMORY_MS", "RERAIL_TIMELINE",
     // The width census of the run's relations (`profile::memory::width_census`): what a layout would hold, measured.
     "RERAIL_WIDTH_CENSUS",
     // The stores a measurement keeps apart (the cost model's, the rule images'): a plan's costs and a program's stored
@@ -392,7 +392,7 @@ fn miss(why: &str) {
     }
 }
 
-pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path, options: &serde_json::Value, report: &Report, captured: Option<&[u8]>) -> Result<()> {
+pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path, options: &serde_json::Value, report: &Report, captured: Option<std::borrow::Cow<'_, [u8]>>) -> Result<()> {
     let programs = given.programs;
     // Every phase's program is among the rule files (`rule_files`), and what each phase consulted is the frame's
     // too: a phase's exports are a function of its program and what it consulted, so a run whose every leaf, its
@@ -415,9 +415,11 @@ pub fn record(given: &super::Texts<'_>, key: &[u8; 32], root: &Path, out: &Path,
         miss("not recorded: the program's summary does not encode");
         return Ok(());
     };
+    // The outputs whole, where the run left them (its capture, or its bytes as written, `Report::outputs_image`), else
+    // read back from `out`.
     let image = match captured {
-        Some(bytes) => bytes.to_vec(),
-        None => outputs_of(out, report.rows.keys().map(String::as_str)).into_iter().next().map(|(_, b)| b).unwrap_or_default(),
+        Some(bytes) => bytes,
+        None => outputs_of(out, report.rows.keys().map(String::as_str)).into_iter().next().map(|(_, b)| b).unwrap_or_default().into(),
     };
     let Some(store) = super::phases::reading_store() else { return Ok(()) };
     if std::env::var_os("RERAIL_REUSE_TRACE").is_some() {

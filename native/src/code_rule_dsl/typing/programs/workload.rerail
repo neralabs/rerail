@@ -82,8 +82,8 @@ assigns(s, x, r) :- kind(a, "assignment"), field(a, "left", l), kind(l, "identif
 defines_class(s, x, @dot(m, x)) :- kind(c, "class_definition"), field(c, "name", nm), text(nm, x), nearest(c, s, scope), kind(s, "module"), docof(c, d), doc(d, _, m).
 .decl defines_fn(s: node, x: symbol, f: node, q: symbol)
 defines_fn(s, x, f, @dot(m, x)) :- kind(f, "function_definition"), field(f, "name", nm), text(nm, x), nearest(f, s, scope), kind(s, "module"), docof(f, d), doc(d, _, m).
-.decl class_q(q: symbol)
-class_q(q) :- defines_class(_, _, q).
+.decl class_q(d: doc, q: symbol) staged  // by the defining document (decision 0729, RR326): read at `_`
+class_q(d, q) :- defines_class(s, _, q), docof(s, d).
 .decl bound_in(s: node, x: symbol)
 bound_in(s, x) :- assigns(s, x, _).
 bound_in(s, x) :- defines_class(s, x, _).
@@ -98,7 +98,7 @@ lookup(n, x, m) :- kind(n, "identifier"), text(n, x), nearest(n, s, scope), !bou
 // function's return the same (`fret`, `fdep`). The cross part solves the returns by the function's symbol (`ret`), and
 // type_of places them on each file's own nodes.
 // fn_at(d, q): document d defines module-level function q.
-.decl fn_at(d: number, q: symbol)
+.decl fn_at(d: doc, q: symbol)
 fn_at(d, q) :- defines_fn(_, _, f, q), docof(f, d).
 // lt(n, t): node n has type t, as its own file decides: a literal, or a call of a class its scope names.
 .decl lt(n: node, t: symbol)
@@ -115,15 +115,15 @@ dep(n, e, q) :- lookup(n, x, s), assigns(s, x, r), dep(r, e, q).
 dep(n, e, q) :- kind(n, "parenthesized_expression"), child(n, c, 0), dep(c, e, q).
 // fret(d, q, t), fdep(d, q, e, p): module-level function q of document d returns type t, or what a call of p gives
 // (e as dep's).
-.decl fret(d: number, q: symbol, t: symbol) staged
+.decl fret(d: doc, q: symbol, t: symbol) staged
 fret(d, q, t) :- defines_fn(_, _, f, q), docof(f, d), kind(r, "return_statement"), nearest(r, f, scope), child(r, x, 0),
     lt(x, t).
-.decl fdep(d: number, q: symbol, e: number, p: symbol) staged
+.decl fdep(d: doc, q: symbol, e: number, p: symbol) staged
 fdep(d, q, e, p) :- defines_fn(_, _, f, q), docof(f, d), kind(r, "return_statement"), nearest(r, f, scope), child(r, x, 0),
     dep(x, e, p).
 // returns(d, q, t): module-level function q of document d returns type t. Cross-file: to the fixed point over every
 // file's dependencies (decision 0652).
-.decl returns(d: number, q: symbol, t: symbol) cross_file staged
+.decl returns(d: number, q: symbol, t: symbol) cross_file
 returns(d, q, t) :- fret(d, q, t).
 returns(d, q, t) :- fdep(d, q, e, p), gives(e, p, t).
 // gives(e, p, t): a call of p, as dep names it, has type t: document e's function p returns it; or, by name, p is a
@@ -132,18 +132,23 @@ returns(d, q, t) :- fdep(d, q, e, p), gives(e, p, t).
 // runner adds a `declared_ret(q, t)` fact per member name of each declared return. They fill gaps only: a call to a
 // name the corpus defines keeps the corpus's types.
 .decl declared_ret(q: symbol, t: symbol)
-.decl gives(e: number, p: symbol, t: symbol) staged
+.decl gives(e: number, p: symbol, t: symbol) cross_file
 gives(e, p, t) :- returns(e, p, t).
-gives(-1, p, p) :- class_q(p).
+gives(-1, p, p) :- class_q(_, p).
 gives(-1, p, t) :- fn_at(e, p), returns(e, p, t).
 gives(-1, p, t) :- declared_ret(p, t), !functions(p).
+// gives_at(e, p, t): gives, as each file's rules read it: `returns` and `gives` are one recursive cross-file component,
+// and a stage makes it under the relation a file reads (decision 0729). Staged themselves, each was refused: a cycle,
+// and `returns`' rule joins `fdep`'s rows, made per file, to `gives`.
+.decl gives_at(e: number, p: symbol, t: symbol) staged
+gives_at(e, p, t) :- gives(e, p, t).
 // functions(q): the corpus's functions by symbol. It and returns are what the typing summaries and the declarations'
 // conflicts read after the run (`corpus::typing`).
-.decl functions(q: symbol)
+.decl functions(q: symbol) cross_file
 functions(q) :- fn_at(_, q).
 .decl type_of(n: node, t: symbol)
 type_of(n, t) :- lt(n, t).
-type_of(n, t) :- dep(n, e, p), gives(e, p, t).
+type_of(n, t) :- dep(n, e, p), gives_at(e, p, t).
 .output type_of
 
 // W4b: a declared flat lattice. `top` is its top; the join of two different constants is `top`.

@@ -17,14 +17,26 @@ rerail-ukl-vec = { path = "../native/crates/ukl_vec" }
 rerail-ukl-rust = { path = "../native/crates/ukl_rust" }
 # UglyCL programs (decision 0731): checked against their kernels' rows and walked; `uglycl` runs them here.
 rerail-uglycl = { path = "../native/crates/uglycl" }
+# The token pass's two words a token (`<ukl/token.h>`), read back by `lex` (`rerail_simd8::token::unpack`).
+rerail-simd8 = { path = "../native/crates/simd8" }
 
 [dev-dependencies]
 # The auxiliary index's builder is held to the crate's (`aux_index::build`), over its sample document (decision 0656).
 rerail-tape-format = { path = "../native/crates/tape_format", features = ["test-hooks"] }
 # A block's device buffer read and written in place by a kernel, on each backend (decision 0440 step B).
 rerail-blocks = { path = "../native/crates/blocks" }
+# JSON's format 16 tapes, whose 16z pieces the library's encoder makes on the device (decision 0726, S6).
+rerail-json-aot = { path = "../native/crates/json_aot", features = ["test-hooks"] }
+# The lean JSON parser (simdjson's stage 1 and the kernel's walk, in Rust) to format 16 and 16z: the CPU path the
+# device's chain is timed against (`json_tier2_timings`); its walk's event words (`rerail_simdjson::EV_*`).
+rerail-json-lean = { path = "../native/crates/json_lean" }
+rerail-simdjson = { path = "../native/crates/simdjson" }
 # The LZ4 block compressor the tapes' 16z pieces are made with: the library's decoder is tested on its blocks.
 lz4-sys = "=1.11.1"
+# Suffix arrays on the CPU, the reference and the cost measure for the device's (SA-IS, one thread: libsais).
+libsais-sys = { version = "=0.2.0", default-features = false }
+# Dictionaries trained from a tape's pieces (zstd's trainers), for 16z's matches across pieces (decision 0727).
+zstd = "=0.14.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = "0.33.0"

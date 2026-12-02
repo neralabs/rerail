@@ -126,14 +126,12 @@ pub unsafe fn run_parents(k: crate::Kernel, b: &Batch) -> Vec<Vec<u32>> {
 }
 
 /// The label passes' source as the engine assembles it for the device (`metal_program_backend::VIEW_PIECES`), the
-/// format left to its specialization constant (`UKL_CONSTANT_0`, a define on the CPU): the view's struct, the
-/// format's read, the tape's reads, the device's tape helpers, and the passes.
+/// format left to its specialization constant (`UKL_CONSTANT_0`, a define on the CPU): the format's read, then the
+/// passes, which include the tape's view (`<ukl/tape_view.h>`: the view's struct, the reads, the device's tape helpers).
 pub fn source() -> String {
     format!(
-        "{}UKL_CONSTANT_U32(tape_format)\n#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n#include <ukl/reads/tape.h>\n{}{}",
-        rerail_clif::view::ukl(),
+        "#define clif_view(v,a) ((tape_format!=0u&&(a)=={}u)?tape_format:(v)[(a)/4u])\n{}",
         std::mem::offset_of!(TapeView, format),
-        include_str!("../../../src/code_rule_dsl/transducer/packed/device_tape.h"),
         include_str!("../../device_metal/src/code_rule_dsl/transducer/packed/label_passes.uglykl"),
     )
 }

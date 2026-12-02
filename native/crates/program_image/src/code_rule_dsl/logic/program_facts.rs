@@ -128,6 +128,11 @@ pub fn schema() -> BTreeMap<Name, crate::code_rule_dsl::logic::front::name::List
         ("native_reach", &["p:sym", "rel:sym", "seed:sym", "edge:sym"]),
         ("native_reach_through", &["p:sym", "rel:sym", "reach:sym", "map:sym"]),
         ("native_rank", &["p:sym", "rel:sym", "query:sym", "counted:sym", "group:int", "op:sym"]),
+        ("native_form", &["p:sym", "rel:sym", "form:sym"]),
+        ("native_form_read", &["p:sym", "rel:sym", "i:int", "read:sym"]),
+        ("native_form_demand", &["p:sym", "rel:sym", "i:int", "demand:sym", "column:int"]),
+        ("native_form_arg", &["p:sym", "rel:sym", "i:int", "arg:sym"]),
+        ("native_form_within", &["p:sym", "rel:sym", "within:sym"]),
         ("rx_span", &["p:sym", "span:sym", "s:sym"]),
         // `ast_patterns`: the AST patterns the program matches (`n ~ `…``), each by its text.
         ("ast_pattern", &["p:sym", "s:sym"]),
@@ -149,6 +154,10 @@ pub fn schema() -> BTreeMap<Name, crate::code_rule_dsl::logic::front::name::List
         ("qualifier", &["p:sym", "rel:sym", "word:sym"]),
         // `tapes`: the columns declared `tape` (decision 0103 §3).
         ("tape_column", &["p:sym", "rel:sym", "i:int"]),
+        // `column_types`: each column's declared type where the engine's names collapse it (`rr::lower::ty`): a place
+        // (`node`, `line`, `match`, `token`, `place`, decision 0724 §3, all a `node`), a document's key (`doc`, decision
+        // 0729), a `float` or an `unsigned` an `int`, a `tape`, `digest` or `blob` a `sym`.
+        ("column_type", &["p:sym", "rel:sym", "i:int", "t:sym"]),
         // `shapes`: the join shape directives, in order: each one's head, literal and text, and when its literal
         // joins (after a relation, or once its variables are bound).
         ("shape", &["p:sym", "k:int", "head:sym", "lit:sym", "text:sym"]),
@@ -216,6 +225,13 @@ impl Writer<'_> {
                 for (rel, cols) in map {
                     for i in cols {
                         self.row("tape_column", vec![s(rel), n(*i)]);
+                    }
+                }
+            }
+            Field::ColumnTypes(map) => {
+                for (rel, cols) in map {
+                    for (i, t) in cols {
+                        self.row("column_type", vec![s(rel), n(*i), s(t)]);
                     }
                 }
             }
@@ -398,6 +414,21 @@ impl Writer<'_> {
             Native::Reach { seed, edge } => self.row("native_reach", vec![s(rel), s(seed), s(edge)]),
             Native::ReachThrough { reach, map } => self.row("native_reach_through", vec![s(rel), s(reach), s(map)]),
             Native::Rank { query, counted, group, op } => self.row("native_rank", vec![s(rel), s(query), s(counted), n(*group), s(op)]),
+            Native::Form { form, keyed, reads, args, within } => {
+                self.row("native_form", vec![s(rel), s(form)]);
+                if let Some(w) = within {
+                    self.row("native_form_within", vec![s(rel), s(w)]);
+                }
+                for (i, (c, d)) in keyed.iter().enumerate() {
+                    self.row("native_form_demand", vec![s(rel), n(i), s(d), n(*c)]);
+                }
+                for (i, read) in reads.iter().enumerate() {
+                    self.row("native_form_read", vec![s(rel), n(i), s(read)]);
+                }
+                for (i, arg) in args.iter().enumerate() {
+                    self.row("native_form_arg", vec![s(rel), n(i), s(arg)]);
+                }
+            }
         }
     }
 }
@@ -415,6 +446,11 @@ pub enum Field<'a> {
     /// The columns declared `tape` (decision 0103 §3), by relation: stored as `sym`, checked before lowering
     /// (`rr::tape_type`) and printed back as `tape`.
     Tapes(&'a BTreeMap<String, BTreeSet<usize>>),
+    /// Each column's declared type where the engine's names collapse it (`rr::lower::ty`), by relation and column: a
+    /// place (`node` among them), a document's key (decision 0729: checked before lowering by `rr::place_type` and `rr::document_rules`),
+    /// a float, an unsigned, a tape, a digest or a blob. Printed back as declared, and read by what reads a relation's
+    /// values as the program declared them (a corpus run's memo, read by SQL).
+    ColumnTypes(&'a BTreeMap<String, BTreeMap<usize, String>>),
     /// What each relation's rows are known to be (`.layout`, decision 0361), by relation: facts about the rows, so
     /// they hold for every form made from its rules. Several lines add up; each fact once, in the order first written.
     Layouts(&'a BTreeMap<String, Vec<LayoutFact>>),
@@ -456,7 +492,7 @@ pub enum Field<'a> {
 }
 
 /// The native relations' about relations: each names its relation in its first column after the program's.
-pub const NATIVE_RELATIONS: &[&str] = &["native_dfs", "native_roots", "native_match", "native_group", "native_text_test", "native_text_pattern", "native_python_candidates", "native_python", "native_components", "native_reach", "native_reach_through", "native_rank"];
+pub const NATIVE_RELATIONS: &[&str] = &["native_dfs", "native_roots", "native_match", "native_group", "native_text_test", "native_text_pattern", "native_python_candidates", "native_python", "native_components", "native_reach", "native_reach_through", "native_rank", "native_form", "native_form_read", "native_form_demand", "native_form_arg", "native_form_within"];
 
 impl<'a> Field<'a> {
     /// The relations this field's rows are rows of: stating the field replaces all of theirs.
@@ -465,6 +501,7 @@ impl<'a> Field<'a> {
             Field::Nullary(_) => &["nullary"],
             Field::Qualifiers(_) => &["qualifier"],
             Field::Tapes(_) => &["tape_column"],
+            Field::ColumnTypes(_) => &["column_type"],
             Field::Layouts(_) => &["layout"],
             Field::Shapes(_) => &["shape", "shape_after", "shape_bound"],
             Field::Lattice(_) => &["lattice", "lattice_merge", "lattice_widen"],
@@ -707,6 +744,22 @@ impl<'a, C: Cell> Reader<'a, C> {
         }
         Ok(out)
     }
+    fn column_types(&self) -> Result<BTreeMap<String, BTreeMap<usize, String>>, String> {
+        let mut out: BTreeMap<String, BTreeMap<usize, String>> = BTreeMap::new();
+        for row in self.get("column_type") {
+            out.entry(text(&row[0])?).or_default().insert(int(&row[1])? as usize, text(&row[2])?);
+        }
+        Ok(out)
+    }
+    /// The columns declared `doc` (decision 0729), by relation: `column_types`' of that type.
+    fn docs(&self) -> Result<BTreeMap<String, BTreeSet<usize>>, String> {
+        Ok(self
+            .column_types()?
+            .into_iter()
+            .map(|(rel, cols)| (rel, cols.into_iter().filter(|(_, t)| t == "doc").map(|(i, _)| i).collect::<BTreeSet<_>>()))
+            .filter(|(_, cols)| !cols.is_empty())
+            .collect())
+    }
     fn layouts(&self) -> Result<BTreeMap<String, Vec<LayoutFact>>, String> {
         let mut layouts: BTreeMap<String, Vec<(i64, LayoutFact)>> = BTreeMap::new();
         for row in self.get("layout") {
@@ -828,6 +881,18 @@ impl<'a, C: Cell> Reader<'a, C> {
         for row in self.get("native_components") {
             out.insert(text(&row[0])?, Native::Components { edge: text(&row[1])?, own: text(&row[2])? });
         }
+        let form_reads = self.by_id_text("native_form_read")?;
+        let form_args = self.by_id_text("native_form_arg")?;
+        let form_demand = self.by_id_text("native_form_demand")?;
+        let form_within = self.by_id_text("native_form_within")?;
+        for row in self.get("native_form") {
+            let rel = text(&row[0])?;
+            let reads = ordered(form_reads.get(&rel).into_iter().flatten().map(|r| Ok((int(&r[0])?, text(&r[1])?))).collect::<Result<Vec<_>, String>>()?);
+            let args = ordered(form_args.get(&rel).into_iter().flatten().map(|r| Ok((int(&r[0])?, text(&r[1])?))).collect::<Result<Vec<_>, String>>()?);
+            let keyed = ordered(form_demand.get(&rel).into_iter().flatten().map(|r| Ok((int(&r[0])?, (int(&r[2])? as usize, text(&r[1])?)))).collect::<Result<Vec<_>, String>>()?);
+            let within = form_within.get(&rel).and_then(|w| w.first()).map(|r| text(&r[0])).transpose()?;
+            out.insert(rel, Native::Form { form: text(&row[1])?, keyed, reads, args, within });
+        }
         for row in self.get("native_reach") {
             out.insert(text(&row[0])?, Native::Reach { seed: text(&row[1])?, edge: text(&row[2])? });
         }
@@ -930,6 +995,8 @@ impl Fields<'_> {
     pub fn nullary(&self) -> Result<BTreeSet<String>, String> { self.0.nullary() }
     pub fn qualifiers(&self) -> Result<BTreeMap<String, BTreeSet<String>>, String> { self.0.qualifiers() }
     pub fn tapes(&self) -> Result<BTreeMap<String, BTreeSet<usize>>, String> { self.0.tapes() }
+    pub fn column_types(&self) -> Result<BTreeMap<String, BTreeMap<usize, String>>, String> { self.0.column_types() }
+    pub fn docs(&self) -> Result<BTreeMap<String, BTreeSet<usize>>, String> { self.0.docs() }
     pub fn lattice(&self) -> Result<BTreeMap<String, LatticeDecl>, String> { self.0.lattice() }
     pub fn demand(&self) -> Result<Vec<String>, String> { self.0.demand() }
     pub fn kindsets(&self) -> Result<BTreeMap<String, Vec<String>>, String> { self.0.kindsets() }

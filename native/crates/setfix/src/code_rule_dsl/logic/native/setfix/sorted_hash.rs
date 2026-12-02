@@ -11,32 +11,61 @@ pub(super) struct SortedHash {
     ids: Box<[u32]>,
 }
 
-#[inline]
-fn mix(mut h: u64) -> u64 {
-    // splitmix64's finalizer: every bit of the key reaches the high bits a probe is placed by.
-    h ^= h >> 30;
-    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    h ^= h >> 27;
-    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
-    h ^ (h >> 31)
-}
-
-/// A key's hash: its values in the index's column order.
+/// A key's hash: its values in the index's column order, by the one key hash every index and kernel uses
+/// (`rerail_blocks::key_hash`: the block's index, both device engines and the JIT), so the CPU classes' hashed probe
+/// and the device's read one layout. Both its halves see every bit of the key, so its high bits place a probe.
 #[inline]
 pub(super) fn hash_key(key: impl IntoIterator<Item = i64>) -> u64 {
-    let mut h = 0x9E37_79B9_7F4A_7C15u64;
-    for v in key {
-        h = (h.rotate_left(23) ^ v as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    mix(h)
+    key.into_iter().fold(rerail_blocks::SEED, rerail_blocks::mix)
 }
 
 impl SortedHash {
-    /// Of `n` rows, row `id`'s key hashed by `key_of`.
+    /// Of `n` rows, row `id`'s key hashed by `key_of`. Placed, not sorted: each row goes to the bucket of its hash's
+    /// top bits (a bucket a row or so, the hashes uniform), the buckets laid out by a count of each, then each
+    /// bucket's few rows put in order of their hashes in place. Two passes over the rows: a comparison sort of them
+    /// was half its build.
     pub(super) fn new(n: usize, key_of: impl Fn(u32) -> u64) -> SortedHash {
-        let mut v: Vec<(u64, u32)> = (0..n as u32).map(|id| (key_of(id), id)).collect();
-        v.sort_unstable();
-        SortedHash { hashes: v.iter().map(|p| p.0).collect(), ids: v.iter().map(|p| p.1).collect() }
+        let hs: Vec<u64> = (0..n as u32).map(&key_of).collect();
+        if n < 2 {
+            return SortedHash { hashes: hs.into_boxed_slice(), ids: (0..n as u32).collect() };
+        }
+        let bits = n.next_power_of_two().trailing_zeros();
+        let bucket = |h: u64| (h >> (64 - bits)) as usize;
+        // Each bucket's end, then (counted down) its start.
+        let mut at = vec![0u32; (1usize << bits) + 1];
+        for &h in &hs {
+            at[bucket(h) + 1] += 1;
+        }
+        for b in 1..at.len() {
+            at[b] += at[b - 1];
+        }
+        let (mut hashes, mut ids) = (vec![0u64; n], vec![0u32; n]);
+        for (id, &h) in hs.iter().enumerate() {
+            let b = bucket(h);
+            let t = at[b] as usize;
+            at[b] += 1;
+            hashes[t] = h;
+            ids[t] = id as u32;
+        }
+        // Each bucket (now `at[b - 1]..at[b]`, `at[b]` its end) in order of its hashes: its rows came in order of
+        // their ids, and an equal hash moves none past another, so equal hashes stay in order of their ids.
+        let mut lo = 0usize;
+        for &end in &at[..at.len() - 1] {
+            let end = end as usize;
+            for i in lo + 1..end {
+                let (h, id) = (hashes[i], ids[i]);
+                let mut j = i;
+                while j > lo && hashes[j - 1] > h {
+                    hashes[j] = hashes[j - 1];
+                    ids[j] = ids[j - 1];
+                    j -= 1;
+                }
+                hashes[j] = h;
+                ids[j] = id;
+            }
+            lo = end;
+        }
+        SortedHash { hashes: hashes.into_boxed_slice(), ids: ids.into_boxed_slice() }
     }
 
     /// The ids whose key hashes to `h`: candidates, each to be checked against its row.
@@ -113,5 +142,35 @@ mod tests {
         }
         assert!(ix.candidates(hash_key([-1, -1])).iter().all(|&c| rows[c as usize] != [-1, -1]));
         assert_eq!(ix.bytes(), 12 * rows.len());
+    }
+
+    /// Placed, its rows are in order of their hashes, equal ones in order of their ids: as a sort of them lays them.
+    #[test]
+    fn a_sorted_hash_is_its_rows_in_hash_order() {
+        for n in [0usize, 1, 2, 3, 100, 5000] {
+            // Few keys, so many hashes are equal; and keys of one column, so hashes cluster nowhere in particular.
+            let key = |id: u32| hash_key([i64::from(id % 7), i64::from(id % 3)]);
+            let ix = SortedHash::new(n, key);
+            let mut want: Vec<(u64, u32)> = (0..n as u32).map(|id| (key(id), id)).collect();
+            want.sort_unstable();
+            assert_eq!(ix.hashes.to_vec(), want.iter().map(|p| p.0).collect::<Vec<_>>(), "{n} rows' hashes");
+            assert_eq!(ix.ids.to_vec(), want.iter().map(|p| p.1).collect::<Vec<_>>(), "{n} rows' ids");
+            let distinct = SortedHash::new(n, |id| hash_key([i64::from(id)]));
+            assert!(distinct.hashes.windows(2).all(|w| w[0] <= w[1]), "{n} distinct keys in order");
+        }
+    }
+
+    /// A key's hash is the one every index and kernel computes (`rerail_blocks::key_hash`), and its high bits spread:
+    /// keys differing in one column land in many of the 256 places a probe is placed among by its top byte.
+    #[test]
+    fn the_sorted_hash_is_the_one_key_hash() {
+        for k in [[0i64, 0], [1, 2], [-1, i64::MAX], [7 << 32, 3]] {
+            assert_eq!(hash_key(k), rerail_blocks::key_hash(&k));
+        }
+        let mut seen = [false; 256];
+        for i in 0..4096i64 {
+            seen[(hash_key([i, 5]) >> 56) as usize] = true;
+        }
+        assert!(seen.iter().filter(|&&s| s).count() > 240, "the top byte spreads");
     }
 }

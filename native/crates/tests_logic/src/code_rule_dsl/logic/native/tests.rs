@@ -331,7 +331,7 @@ fn a_fixpoint_pauses_for_requests_and_resumes_with_their_answers() {
                     assert_eq!(table, "req");
                     answer.extend(rows.iter().filter(|r| r[0] < 5).map(|r| rerail_blocks::vector![r[0], r[0] + 1]));
                 }
-                super::setfix::add(&db, "asks", "got", &answer).unwrap();
+                super::setfix::add(&db, "asks", "got", &super::setfix::Given::from(answer)).unwrap();
             }
             Some("1") => break,
             other => panic!("unexpected status {other:?}: {report}"),
@@ -726,34 +726,37 @@ fn a_count_many_bindings_reach_reads_its_count_table() {
 /// row of `p`, and the rows are those SQL gives. The steps' counts are still the join's rows, as with no factoring.
 #[test]
 fn a_late_test_rejects_once_per_group_of_what_it_reads() {
-    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
-    let db = connection();
-    db.execute_batch(
-        "CREATE TABLE d(c0, c1); CREATE TABLE p(c0, c1, c2); CREATE TABLE f(c0, c1); CREATE TABLE r(c0, c1);
-         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9) INSERT INTO d SELECT i, i FROM n;
-         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) INSERT INTO p SELECT i, i % 10, (i / 10) % 5 FROM n;
-         INSERT INTO f VALUES (0, 4), (2, 4), (4, 4), (6, 4), (8, 4), (1, 9);",
-    )
-    .unwrap();
-    let src = |t: &str, cols: &str, types: &str| format!("t:b:{}:{}:{types}", hex(t), hex(cols));
-    let (d, p, f) = (src("d", "c0, c1", "ii"), src("p", "c0, c1, c2", "iii"), src("f", "c0, c1", "ii"));
-    let join = format!("pos {d} v0 v1\npos {p} v2 v0 v3\npos {f} v1 v3\nhead v2 v0");
-    super::setfix::open(&db, &format!("name tri\nrel r ii empty\nseed 0 {}", hex(&join))).unwrap();
-    let report = super::setfix::run(&db, "tri", 0).unwrap();
-    assert!(report.ends_with(" 1"), "{report}");
-    let steps = super::setfix::steps(&db, "tri").unwrap();
-    let passed_over = super::setfix::passed_over(&db, "tri").unwrap();
-    super::setfix::close(&db, "tri").unwrap();
-    let rows = |sql: &str| db.prepare(sql).unwrap().query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap().map(Result::unwrap).collect::<Vec<_>>();
-    let got = rows("SELECT c0, c1 FROM r ORDER BY 1, 2");
-    let want = rows("SELECT DISTINCT p.c0, p.c1 FROM d JOIN p ON p.c1 = d.c0 JOIN f ON f.c0 = d.c1 AND f.c1 = p.c2 ORDER BY 1, 2");
-    assert_eq!(want.len(), 1000);
-    assert!(got == want, "the rows SQL gives: {} against {}", got.len(), want.len());
-    // `f` is entered by the 1,000 rows that join and once by each of the 45 failing (o, m) groups, of 10,000 rows:
-    // the other 8,955 are passed over. The counts are the join's: 10,000 rows into `f`, as the device counts them.
-    let into_f: u64 = steps.lines().next().unwrap().split(',').nth(2).unwrap().split(':').next().unwrap().parse().unwrap();
-    assert_eq!(into_f, 10_000, "{steps}");
-    assert_eq!(passed_over, [8_955], "{steps}");
+    // The walk's own mechanism (a rule's join class runs it otherwise, decision 0724): the walk, as the join lab's reference.
+    super::setfix::with_join_classes(false, || {
+        let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+        let db = connection();
+        db.execute_batch(
+            "CREATE TABLE d(c0, c1); CREATE TABLE p(c0, c1, c2); CREATE TABLE f(c0, c1); CREATE TABLE r(c0, c1);
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9) INSERT INTO d SELECT i, i FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) INSERT INTO p SELECT i, i % 10, (i / 10) % 5 FROM n;
+             INSERT INTO f VALUES (0, 4), (2, 4), (4, 4), (6, 4), (8, 4), (1, 9);",
+        )
+        .unwrap();
+        let src = |t: &str, cols: &str, types: &str| format!("t:b:{}:{}:{types}", hex(t), hex(cols));
+        let (d, p, f) = (src("d", "c0, c1", "ii"), src("p", "c0, c1, c2", "iii"), src("f", "c0, c1", "ii"));
+        let join = format!("pos {d} v0 v1\npos {p} v2 v0 v3\npos {f} v1 v3\nhead v2 v0");
+        super::setfix::open(&db, &format!("name tri\nrel r ii empty\nseed 0 {}", hex(&join))).unwrap();
+        let report = super::setfix::run(&db, "tri", 0).unwrap();
+        assert!(report.ends_with(" 1"), "{report}");
+        let steps = super::setfix::steps(&db, "tri").unwrap();
+        let passed_over = super::setfix::passed_over(&db, "tri").unwrap();
+        super::setfix::close(&db, "tri").unwrap();
+        let rows = |sql: &str| db.prepare(sql).unwrap().query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+        let got = rows("SELECT c0, c1 FROM r ORDER BY 1, 2");
+        let want = rows("SELECT DISTINCT p.c0, p.c1 FROM d JOIN p ON p.c1 = d.c0 JOIN f ON f.c0 = d.c1 AND f.c1 = p.c2 ORDER BY 1, 2");
+        assert_eq!(want.len(), 1000);
+        assert!(got == want, "the rows SQL gives: {} against {}", got.len(), want.len());
+        // `f` is entered by the 1,000 rows that join and once by each of the 45 failing (o, m) groups, of 10,000 rows:
+        // the other 8,955 are passed over. The counts are the join's: 10,000 rows into `f`, as the device counts them.
+        let into_f: u64 = steps.lines().next().unwrap().split(',').nth(2).unwrap().split(':').next().unwrap().parse().unwrap();
+        assert_eq!(into_f, 10_000, "{steps}");
+        assert_eq!(passed_over, [8_955], "{steps}");
+    })
 }
 
 /// `shortlex_min` keeps the shorter symbol, then the lesser by bytes; `TOP` and an atom the run does not hold absorb.
@@ -822,5 +825,188 @@ fn every_executor_and_shape_has_an_oracle_case() {
     let names = super::setfix::executor_names().into_iter().chain(crate::code_rule_dsl::logic::plan::shape_names());
     for name in names {
         assert!(ORACLE_CASES.iter().any(|(n, cases)| *n == name && !cases.is_empty()), "{name} has no oracle case in ORACLE_CASES");
+    }
+}
+
+/// Setfix's join classes make texts as its walk makes them (the device's text parts, setfix's symbols): cats and
+/// `str_concat`s held where they are only compared and made where the head or a probe reads them, `str_between`,
+/// `sql_replace`, `rr_to_string`, a text made of made texts, a made text found as the atom a probe reads, and one
+/// compared with a bound slot. Each rule run by its walk, by its class and checked (the rows and counts compared
+/// inside the run) makes the same rows and counts; the class ran where it was asked to.
+#[test]
+fn setfix_join_classes_make_the_walks_texts() {
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let db = connection();
+    super::register_symbols(&db).unwrap();
+    let mut x = 5u64;
+    let mut next = |m: u64| {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) % m
+    };
+    let parts = ["foo", "bar", "Src", "src/lib", "test", "_", ".ts", "αβ", "x9", "TODO", "a_b", "/", "a", "b", "<", ">"];
+    db.execute_batch("CREATE TABLE n (c0, c1); CREATE TABLE m (c0);").unwrap();
+    for k in 0..3000 {
+        let len = 1 + next(if k % 50 == 0 { 30 } else { 5 });
+        let name: String = (0..len).map(|_| parts[next(parts.len() as u64) as usize]).collect();
+        db.execute("INSERT INTO n VALUES (?1, ?2)", rusqlite::params![name, k]).unwrap();
+    }
+    for k in 0..80 {
+        let len = 1 + next(4);
+        let name: String = (0..len).map(|_| parts[next(parts.len() as u64) as usize]).collect();
+        db.execute("INSERT INTO m VALUES (?1)", rusqlite::params![if k == 0 { String::new() } else { name }]).unwrap();
+    }
+    // The cats of `m`'s names and ".ts" that a probe finds: some of `m`'s names are those cats.
+    db.execute_batch("INSERT INTO m SELECT c0 || '.ts' FROM n WHERE c1 % 7 = 0; INSERT INTO m SELECT c0 || '!' FROM n WHERE c1 % 11 = 0;").unwrap();
+    let n = format!("t:b:{}:{}:si", hex("n"), hex("c0, c1"));
+    let m = format!("t:b:{}:{}:s", hex("m"), hex("c0"));
+    let sym = |t: &str| format!("x:{}", hex(t));
+    // Each rule, its head's width, and whether its class runs (its chain of parts built).
+    let rules = [
+        // A held cat compared: with a constant, and not equal (filters fused before and after).
+        (format!("pos {n} v0 v1\ncat v2 v0 {}\neq v2 {}\nhead v0 v1", sym("ts"), sym("foo.ts")), 2),
+        (format!("pos {n} v0 v1\nlt v1 i:100\ncat v2 v0 {}\nne v2 {}\nlt v1 i:90\nhead v0 v1", sym("x9"), sym("foo.x9")), 2),
+        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\neq v2 {}\nhead v0 v1", sym("ts"), sym("foots")), 2),
+        // Made, the head's: a concatenation, a name between two texts, replaced, a number's digits.
+        (format!("pos {n} v0 v1\nlt v1 i:300\nfunc str_concat v2 v0 {}\nhead v2 v1", sym("!")), 2),
+        (format!("pos {n} v0 v1\nfunc str_between v2 v0 {} {}\nhead v2 v1", sym("a"), sym("b")), 2),
+        (format!("pos {n} v0 v1\nfunc sql_replace v2 v0 {} {}\nhead v2 v1", sym("_"), sym("--")), 2),
+        (format!("pos {n} v0 v1\nlt v1 i:500\nfunc rr_sub v3 i:250 v1\nfunc rr_to_string v2 v3\nhead v2 v1"), 2),
+        (format!("pos {n} v0 v1\nlt v1 i:500\nfunc zero_pad v2 v1 i:5\nhead v2 v1"), 2),
+        // A text made of a held one, the head's.
+        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\nfunc str_concat v3 v2 {}\nhead v3 v1", sym("<"), sym(">")), 2),
+        // A cat found as the atom a probe reads; a made text found likewise.
+        (format!("pos {n} v0 v1\ncat v2 v0 {}\npos {m} v2\nhead v0 v1", sym("ts")), 2),
+        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\npos {m} v2\nhead v0 v1", sym("!")), 2),
+        // A made text compared with a bound slot (a slot of the class's own, then `TextIs`).
+        (format!("pos {n} v0 v1\nfunc str_concat v2 v0 {}\nfunc str_between v0 v2 {} {}\nhead v0 v1", sym("<"), sym(""), sym("<")), 2),
+        // Literal tests: a held cat the pattern, and a bound symbol's (its set split, as the walk's test splits it).
+        (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\nfunc str_concat v3 v0 {}\ntest prefix v1 v3 1\nhead v0 v2", sym("_")), 2),
+        (format!("pos {m} v0\npos {n} v1 v2\nlt v2 i:300\ntest suffix v1 v0 0\nhead v1 v2"), 2),
+        // A regex's replacement, compared with a text, the head's alone (`imported_module`'s shape): many rows make
+        // each text.
+        (format!("pos {n} v0 v1\nfunc rx_replace v2 v0 {} {}\nne v2 {}\nhead v2", sym(r"[a-z]+$"), sym(""), sym("")), 1),
+        (format!("pos {m} v0\nfunc rx_replace v1 v0 {} {}\nne v1 {}\nhead v1", sym(r"\.?[^.]+$"), sym(""), sym("")), 1),
+    ];
+    for (k, (join, width)) in rules.iter().enumerate() {
+        let mut runs = Vec::new();
+        for how in ["walk", "class", "check"] {
+            let (name, rel) = (format!("t{k}_{how}"), format!("r_t{k}_{how}"));
+            let cols = (0..*width).map(|i| format!("c{i}")).collect::<Vec<_>>().join(", ");
+            db.execute_batch(&format!("CREATE TABLE {rel}({cols})")).unwrap();
+            super::setfix::open(&db, &format!("name {name}\nrel {rel} {} empty\nseed 0 {}", "i".repeat(*width), hex(join))).unwrap();
+            let run = || super::setfix::run(&db, &name, 0).unwrap();
+            let report = match how {
+                "walk" => super::setfix::with_join_classes(false, run),
+                "class" => super::setfix::with_join_classes(true, run),
+                _ => super::setfix::checking_join_classes(run),
+            };
+            assert!(report.ends_with(" 1"), "rule {k} by {how}: {report}");
+            let steps = super::setfix::steps(&db, &name).unwrap();
+            let class_runs: u64 = super::setfix::class_runs(&db, &name).unwrap().iter().sum();
+            super::setfix::close(&db, &name).unwrap();
+            let order = (1..=*width).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+            let mut stmt = db.prepare(&format!("SELECT * FROM {rel} ORDER BY {order}")).unwrap();
+            let rows: Vec<Vec<i64>> = stmt.query_map([], |r| (0..*width).map(|i| r.get::<_, i64>(i)).collect()).unwrap().map(Result::unwrap).collect();
+            assert_eq!(class_runs > 0, how != "walk", "rule {k} by {how}: its class ran {class_runs} times\n{join}");
+            runs.push((how, rows, steps));
+        }
+        let (_, rows, steps) = &runs[0];
+        assert!(!rows.is_empty(), "rule {k}: the walk makes rows\n{join}");
+        for (how, r, s) in &runs[1..] {
+            assert!(r == rows, "rule {k} by {how}: {} rows against the walk's {}\n{join}", r.len(), rows.len());
+            assert_eq!(s, steps, "rule {k} by {how}: its counts\n{join}");
+        }
+    }
+}
+
+/// A class's work is what it did (decision 0206's budget, `class_site::class_work`), not the walk's counts: 10,000
+/// scanned rows of `p` probe `d` by `v1`, ten values, so each chunk of the scan's looks up its ten distinct keys once.
+/// The work: the first step once, its lookups, and the head's rows; the walk's counts would have it 10,000 lookups.
+#[test]
+fn a_setfix_classs_work_is_its_lookups_and_rows() {
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let db = connection();
+    db.execute_batch(
+        "CREATE TABLE d(c0, c1); CREATE TABLE p(c0, c1, c2); CREATE TABLE r_work(c0, c1);
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9) INSERT INTO d SELECT i, i + 100 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) INSERT INTO p SELECT i, i % 10, 0 FROM n;",
+    )
+    .unwrap();
+    let src = |t: &str, cols: &str, types: &str| format!("t:b:{}:{}:{types}", hex(t), hex(cols));
+    let join = format!("pos {} v0 v1 _\npos {} v1 v2\nhead v0 v2", src("p", "c0, c1, c2", "iii"), src("d", "c0, c1", "ii"));
+    super::setfix::open(&db, &format!("name work\nrel r_work ii empty\nseed 0 {}", hex(&join))).unwrap();
+    let report = super::setfix::with_join_classes(true, || super::setfix::run(&db, "work", 0).unwrap());
+    assert!(report.ends_with(" 1"), "{report}");
+    let work: u64 = super::setfix::class_work(&db, "work").unwrap().iter().sum();
+    super::setfix::close(&db, "work").unwrap();
+    let rows: i64 = db.query_row("SELECT count(*) FROM r_work", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 10_000);
+    // A chunk is 1,024 rows (`rerail_join_classes::CHUNK`).
+    let chunks = 10_000u64.div_ceil(1024);
+    assert_eq!(work, 1 + 10 * chunks + 10_000, "the first step once, ten lookups a chunk, the head's rows");
+}
+
+/// Setfix's join classes are drop-in replacements for its walk (the design "Drop-in Join Classes"): each shape below,
+/// run by its walk, by its class, and checked (both, their rows, rows made and counts asserted equal inside the run),
+/// makes the same rows with the same step counts, and its class ran where it was asked to. The shapes: a scan and
+/// two probes, the last a witness past the tail; a first step keyed by a constant; a probe narrowed by a later
+/// comparison's range; an anti-join; a comparison of two slots (fused into the scan, as the device fuses it); a
+/// semi-join; an arithmetic function and a comparison of its value (two filters, the device's); a count and a most of
+/// each binding's matches; a witness past the tail (an atom that binds, then a semi- and an anti-join keyed by its
+/// columns, the device's `Witness`).
+#[test]
+fn setfix_join_classes_make_the_walks_rows_and_counts() {
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let db = connection();
+    db.execute_batch(
+        "CREATE TABLE d(c0, c1); CREATE TABLE p(c0, c1, c2); CREATE TABLE f(c0, c1);
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9) INSERT INTO d SELECT i, i FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) INSERT INTO p SELECT i, i % 10, (i / 10) % 5 FROM n;
+         INSERT INTO f VALUES (0, 4), (2, 4), (4, 4), (6, 4), (8, 4), (1, 9);",
+    )
+    .unwrap();
+    let src = |t: &str, cols: &str, types: &str| format!("t:b:{}:{}:{types}", hex(t), hex(cols));
+    let (d, p, f) = (src("d", "c0, c1", "ii"), src("p", "c0, c1, c2", "iii"), src("f", "c0, c1", "ii"));
+    let shapes = [
+        ("tri", 2, format!("pos {d} v0 v1\npos {p} v2 v0 v3\npos {f} v1 v3\nhead v2 v0")),
+        ("keyed", 2, format!("pos {p} v0 i:3 v1\npos {d} v1 v2\nhead v0 v2")),
+        ("range", 2, format!("pos {d} v0 v1\npos {p} v2 v0 v3\nlt v3 v1\nhead v2 v3")),
+        ("anti", 1, format!("pos {d} v0 v1\nneg {f} v1 i:4\nhead v0")),
+        ("cmp", 1, format!("pos {p} v0 v1 v2\nne v1 v2\nhead v0")),
+        ("semi", 1, format!("pos {d} v0 v1\npos {p} _ v0 _\nhead v0")),
+        ("arith", 2, format!("pos {d} v0 v1\nfunc rr_add v2 v0 i:3\nlt v2 i:9\nhead v0 v2")),
+        ("count", 2, format!("pos {d} v0 v1\ncount {p} _ v0 _ v2\nhead v0 v2")),
+        ("max", 2, format!("pos {d} v0 v1\nmax {p} _ v0 _ 0 v2\nhead v0 v2")),
+        ("witness", 1, format!("pos {d} v0 v1\npos {p} v2 v0 v3\npos {f} v3 _\nneg {f} v2 i:4\nhead v0")),
+    ];
+    for (shape, width, join) in &shapes {
+        let mut runs = Vec::new();
+        for how in ["walk", "class", "check"] {
+            let (name, rel) = (format!("{shape}_{how}"), format!("r_{shape}_{how}"));
+            let cols = (0..*width).map(|i| format!("c{i}")).collect::<Vec<_>>().join(", ");
+            db.execute_batch(&format!("CREATE TABLE {rel}({cols})")).unwrap();
+            super::setfix::open(&db, &format!("name {name}\nrel {rel} {} empty\nseed 0 {}", "i".repeat(*width), hex(join))).unwrap();
+            let run = || super::setfix::run(&db, &name, 0).unwrap();
+            let report = match how {
+                "walk" => super::setfix::with_join_classes(false, run),
+                "class" => super::setfix::with_join_classes(true, run),
+                _ => super::setfix::checking_join_classes(run),
+            };
+            assert!(report.ends_with(" 1"), "{shape} by {how}: {report}");
+            let steps = super::setfix::steps(&db, &name).unwrap();
+            let class_runs: u64 = super::setfix::class_runs(&db, &name).unwrap().iter().sum();
+            super::setfix::close(&db, &name).unwrap();
+            let order = (1..=*width).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+            let mut stmt = db.prepare(&format!("SELECT * FROM {rel} ORDER BY {order}")).unwrap();
+            let rows: Vec<Vec<i64>> = stmt.query_map([], |r| (0..*width).map(|i| r.get::<_, i64>(i)).collect()).unwrap().map(Result::unwrap).collect();
+            assert_eq!(class_runs > 0, how != "walk", "{shape} by {how}: its class ran {class_runs} times");
+            runs.push((how, rows, steps));
+        }
+        let (_, rows, steps) = &runs[0];
+        assert!(!rows.is_empty(), "{shape}: the walk makes rows");
+        for (how, r, s) in &runs[1..] {
+            assert!(r == rows, "{shape} by {how}: {} rows against the walk's {}", r.len(), rows.len());
+            assert_eq!(s, steps, "{shape} by {how}: its counts");
+        }
     }
 }

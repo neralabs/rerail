@@ -161,6 +161,12 @@ impl Names {
         // Both axes name their set: `inside`'s (`rr_inside_<set>`) and `has`'s (`rr_has_<set>`). A `has` left on its
         // own name kept a set the merge renamed, so guest hiding could not name it in the guest's grammar, and
         // `has(n, c, "identifier")` found no guest node once two programs ran together.
+        // So does a `nearest` with the child (`rr_near_child_<set>`, `nearest(n, a, S, c)` and `nearest_in_field`): left
+        // on its own name, its set was none the merge kept, it had no kinds, and a Vue slot's parameters were declared by
+        // none once two Vue policies ran together.
+        if let Some(shared) = front::near_child(rel).and_then(|set| self.set_of.get(set)) {
+            return format!("{}{shared}", front::NEAREST_CHILD);
+        }
         match front::axis(rel).and_then(|(set, has)| self.set_of.get(set).map(|s| (s, has))) {
             Some((shared, has)) => format!("{}{shared}", if has { front::DESCENDANTS } else { front::AXIS }),
             None => rel.to_owned(),
@@ -190,6 +196,7 @@ pub(super) struct Merged {
     lattice: BTreeMap<String, front::ast::LatticeDecl>,
     qualifiers: BTreeMap<String, BTreeSet<String>>,
     tapes: BTreeMap<String, BTreeSet<usize>>,
+    column_types: BTreeMap<String, BTreeMap<usize, String>>,
     natives: BTreeMap<String, front::ast::Native>,
     demand: Vec<String>,
     policies: Vec<serde_json::Value>,
@@ -211,6 +218,7 @@ impl Merged {
             lattice: BTreeMap::new(),
             qualifiers: BTreeMap::new(),
             tapes: BTreeMap::new(),
+            column_types: BTreeMap::new(),
             natives: BTreeMap::new(),
             demand: Vec::new(),
             policies: Vec::new(),
@@ -247,6 +255,9 @@ impl Merged {
         }
         for (rel, cols) in prog.tapes() {
             self.tapes.entry(rename(&rel)).or_default().extend(cols);
+        }
+        for (rel, cols) in prog.column_types() {
+            self.column_types.entry(rename(&rel)).or_default().extend(cols);
         }
         for (rel, mut native) in prog.natives() {
             native.rename_reads(rename);
@@ -322,6 +333,9 @@ impl Merged {
         }
         if !self.tapes.is_empty() {
             all.set_field(Field::Tapes(&self.tapes));
+        }
+        if !self.column_types.is_empty() {
+            all.set_field(Field::ColumnTypes(&self.column_types));
         }
         if !self.natives.is_empty() {
             all.set_field(Field::Natives(&self.natives));

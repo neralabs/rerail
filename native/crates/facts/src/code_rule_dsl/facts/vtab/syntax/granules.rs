@@ -188,6 +188,11 @@ pub const OWNER: u8 = 8;
 pub const SPREAD: u8 = 16;
 /// A comment (`core_rr::is_comment`): no lexeme (`ranks::Item::Lexeme`).
 pub const COMMENT: u8 = 32;
+/// `name`'s kinds (`core_rr::name_flags`, of a kind and its language's family): its text of name characters, less its
+/// spaces; its text whole. Set in the dialect's table by family (`Dialect::granule_kind`), not by `kind_flags`.
+pub const NAME: u8 = 64;
+pub const VARIABLE: u8 = 128;
+const _: () = assert!(NAME == rerail_clif::view_reads::KIND_NAME && VARIABLE == rerail_clif::view_reads::KIND_VARIABLE);
 
 /// Declarations named by what they bind.
 fn binds(kind: &str) -> bool {
@@ -312,7 +317,18 @@ pub struct Reference {
 ///
 /// One operation (decision 0687): its working arrays are its frame's, and the table's columns are written into the
 /// projection's block.
-pub fn number(p: &Projected, dialect: &Dialect, tokens: &[u32], mut reference: Option<&mut Reference>) -> Table {
+pub fn number(p: &Projected, dialect: &Dialect, tokens: &[u32], reference: Option<&mut Reference>) -> Table {
+    number_in(p, dialect, tokens, reference, None)
+}
+
+/// `number`'s table and its granules' keys (`Table::keys`), of the one cut: a document's node paths' (`Projected::path_table`).
+pub fn number_keyed(p: &Projected, dialect: &Dialect) -> (Table, Vec<String>) {
+    let mut keys = Vec::new();
+    let table = number_in(p, dialect, &[], None, Some(&mut keys));
+    (table, keys)
+}
+
+fn number_in(p: &Projected, dialect: &Dialect, tokens: &[u32], mut reference: Option<&mut Reference>, mut keys: Option<&mut Vec<String>>) -> Table {
     for fold in [Fold::None, Fold::Statements, Fold::All] {
         let table = frame::op(|fr| {
             let mut cut = cut(fr, p, dialect, fold);
@@ -334,6 +350,9 @@ pub fn number(p: &Projected, dialect: &Dialect, tokens: &[u32], mut reference: O
             if let Some(r) = reference.as_deref_mut() {
                 r.low = reference_low(fr, &cut, tokens);
                 r.order = order(fr, &cut.of);
+            }
+            if let Some(k) = keys.as_deref_mut() {
+                *k = (0..cut.keys.len()).map(|i| std::str::from_utf8(cut.keys.get(i)).expect("a granule's key is text").to_owned()).collect();
             }
             let mut table = Table::new(fr, p, &cut, nodes, &all);
             table.whole = fold == Fold::All;
@@ -1023,15 +1042,6 @@ impl Table {
     /// Granule `g`'s start (a tape node) and its parent granule (`None` for the root's).
     pub fn start_up(&self, g: usize) -> (u32, Option<usize>) {
         (self.starts()[g], (self.parents()[g] != u32::MAX).then_some(self.parents()[g] as usize))
-    }
-    /// Each granule's key (`a.py/class_definition:C/function_definition:m#0` less its document's path; the root's is
-    /// empty), in the order of its starts: the document cut again as `p`'s numbering cut it (node paths' bases,
-    /// decision 0722).
-    pub fn keys(&self, p: &Projected, dialect: &Dialect) -> Vec<String> {
-        frame::op(|fr| {
-            let keys = cut(fr, p, dialect, self.fold).keys;
-            (0..keys.len()).map(|i| std::str::from_utf8(keys.get(i)).expect("a granule's key is text").to_owned()).collect()
-        })
     }
     /// The granules: their count (`start_up`'s `g`).
     pub fn granules(&self) -> usize {

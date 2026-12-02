@@ -25,3 +25,33 @@ fn pending_atoms_live_in_atoms_blocks() {
     assert_eq!(i.pending(), (n, strings.iter().map(String::len).sum()));
     assert_eq!(i.len(), n + 1);
 }
+
+/// A thread that prepares the run's work ahead of it (a phase prepared ahead, decision 0734) is the run's: a flush of
+/// the pending atoms is never due there, as inside a run, though no run holds the mark. Due there, its constants'
+/// engine run flushed its symbols on its own thread, outside the waves (`flush_symbols`, the strict mode's abort). On
+/// another thread the same atoms are due.
+#[test]
+fn no_flush_is_due_on_a_thread_ahead_of_the_run() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("rerail-atoms-ahead-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let atoms = Atoms::for_database(&dir.join("store.sqlite"), None);
+    atoms.intern_all(&["ahead-a", "ahead-b"]).unwrap();
+    // Pending past `DUE_AFTER`, as a slow phase leaves them.
+    atoms.state.write().since = Some(Instant::now() - DUE_AFTER - Duration::from_secs(1));
+    assert!(atoms.due(), "pending past DUE_AFTER, no run: due");
+    let ahead = {
+        let atoms = Arc::clone(&atoms);
+        std::thread::spawn(move || {
+            rerail_prof::code_rule_dsl::logic::profile::ahead_of_the_run();
+            atoms.due()
+        })
+        .join()
+        .unwrap()
+    };
+    assert!(!ahead, "ahead of the run: never due");
+    assert!(atoms.due(), "on another thread, still due");
+    drop(atoms);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -84,7 +84,7 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
         }
         // A keyed probe of a held input (E5): the index it reads on its key's columns, whatever its form (the order a
         // probe makes, an index in the input's block, a kept chain): its probes, the rows its input held, and this
-        // plan as a reader. The search prices the probe by it (`orders_available`); a membership test's is E2's.
+        // plan as a reader. The search prices the probe by it (`orders_of`); a membership test's is E2's.
         if let Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. } = &j.steps[i]
             && !keys.is_empty()
             && needs(j, i).is_none()
@@ -95,13 +95,11 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
                 let mut cols: Vec<u16> = ix.cols.iter().map(|&c| c as u16).collect();
                 cols.sort_unstable();
                 let a = Access { rel: name.clone(), kind: Kind::Order(cols) };
-                {
-                    let r = crate::code_rule_dsl::logic::run::local::<Readers>();
-                    let mut r = r.0.lock().unwrap();
-                    let e = r.entry(a.clone()).or_default();
+                rerail_prof::code_rule_dsl::logic::profile::filed::write(|r: &mut Readers| {
+                    let e = r.0.entry(a.clone()).or_default();
                     e.0.insert(j.spec);
                     e.1 = rel.len() as u64;
-                }
+                });
                 seen.push((a, Use { tests, found: 0 }));
                 continue;
             }
@@ -133,20 +131,64 @@ pub fn order_prices() -> bool {
 }
 
 /// The plans (by their spec's digest) that probed each order over the run, and the rows its input held when last
-/// probed (E5): an order's readers and its size.
-#[derive(Default)]
-struct Readers(Mutex<BTreeMap<Access, (BTreeSet<u64>, u64)>>);
+/// probed (E5): an order's readers and its size. A record filed in the chunks' order (decision 0742): a chunk's search
+/// prices by the orders probed in the chunks filed when it began, and in its own, never by a chunk's beside it.
+#[derive(Clone, Default)]
+struct Readers(BTreeMap<Access, (BTreeSet<u64>, u64)>);
 
-/// Decision 0706 §3: the orders the search prices with. Each order the run's readers have probed is scheduled: built
-/// ahead of its level (`orders_ahead`) at its build over the rows its input held, shared by the plans that read it.
-/// One not listed is absent, its whole build the price of the plan that would read it first.
-pub fn orders_available() -> access::Available {
-    let mut a = access::Available::default();
-    let Some(r) = crate::code_rule_dsl::logic::run::local_if_any::<Readers>() else { return a };
-    for (k, (plans, rows)) in r.0.lock().unwrap().iter() {
-        a.0.insert(k.clone(), access::State::Scheduled { cost: access::build_ns(&k.kind, *rows), readers: (plans.len() as u32).max(1) });
+impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Readers {
+    /// A later chunk's readers join an order's; its size is the later's.
+    fn absorb(&mut self, later: &Self) {
+        for (a, (plans, rows)) in &later.0 {
+            let e = self.0.entry(a.clone()).or_default();
+            e.0.extend(plans.iter().copied());
+            e.1 = *rows;
+        }
     }
-    a
+}
+
+/// Decision 0706 §3: the orders the search prices with, of one relation, `rel`. Each order the run's readers have
+/// probed is scheduled: built ahead of its level (`orders_ahead`) at its build over the rows its input held, shared by
+/// the plans that read it. One not listed is absent, its whole build the price of the plan that would read it first.
+/// Each is given by its columns as a mask, with the share of its build a reader pays. The search asks them a join at a time; every order the run had probed, copied for each search, grew
+/// with the run (2,337 of the plan search's 4,762 busy samples over the data layer's 50 files). An order sorts first
+/// among an access's kinds, and the empty one first among orders, so a relation's orders are one range. Its readers are
+/// a filed record (decision 0742): those of the chunks filed when this one began, of the strata this one reads from,
+/// and its own, each a layer (`filed::read`): an order's readers are their union, its size the last layer's.
+pub fn orders_of(rel: &str) -> Vec<(u64, f64)> {
+    let from = Access { rel: rel.to_owned(), kind: Kind::Order(Vec::new()) };
+    /// `rel`'s orders in `r`: a range from `from`.
+    fn orders<'r>(r: Option<&'r Readers>, from: &Access, rel: &'r str) -> impl Iterator<Item = (&'r Access, &'r Vec<u16>, &'r (BTreeSet<u64>, u64))> {
+        r.into_iter().flat_map(move |r| r.0.range(from.clone()..)).take_while(move |(k, _)| k.rel == rel).map_while(|(k, e)| match &k.kind {
+            Kind::Order(cols) => Some((k, cols, e)),
+            _ => None,
+        })
+    }
+    let price = |k: &Access, cols: &[u16], readers: usize, rows: u64| (cols.iter().fold(0u64, |m, &c| m | 1 << c.min(63)), access::build_ns(&k.kind, rows) / f64::from((readers as u32).max(1)));
+    let mut out = Vec::new();
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|layers: &[&Readers]| {
+        // Each order in the order a layer first lists it: its readers in each layer, its size the last's.
+        let mut found: Vec<(&Access, &Vec<u16>, Vec<&BTreeSet<u64>>, u64)> = Vec::new();
+        for (l, layer) in layers.iter().enumerate() {
+            for (k, cols, (plans, rows)) in orders(Some(layer), &from, rel) {
+                match (l > 0).then(|| found.iter_mut().find(|f| f.0 == k)).flatten() {
+                    Some(f) => {
+                        f.2.push(plans);
+                        f.3 = *rows;
+                    }
+                    None => found.push((k, cols, vec![plans], *rows)),
+                }
+            }
+        }
+        for (k, cols, plans, rows) in found {
+            let readers = match plans.as_slice() {
+                [one] => one.len(),
+                many => many.iter().flat_map(|p| p.iter()).collect::<BTreeSet<_>>().len(),
+            };
+            out.push(price(k, cols, readers, rows));
+        }
+    });
+    out
 }
 
 /// The sources whose walks the run has counted, by index: a chunk's view is counted once (`Use::found`).
@@ -298,7 +340,7 @@ pub(super) fn orders_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> usi
     }
     let mut jobs: Vec<(&InRel, &super::Csr)> = Vec::new();
     for p in plans {
-        for step in p.steps.iter() {
+        for (i, step) in p.steps.iter().enumerate() {
             // An atom's probe, or a scalar step's (an aggregate's candidates by its key).
             let (Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. }) = step else { continue };
             if keys.is_empty() {
@@ -306,6 +348,18 @@ pub(super) fn orders_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> usi
             }
             let (rel, ix) = p.src_in(rel, ix);
             let ix: &super::Csr = ix;
+            // An atom's probe by every column of the index, no range: read by the input's sorted hash, the walk's
+            // (`cands::ask_derived_chunk`) and a class's (`Form::Hashed`, `Form::HashedRows`); its order only where
+            // one falls back, made then. Built ahead, `public_route`'s was 94 M no probe read.
+            if matches!(step, Step::Atom { .. })
+                && rel.view.is_none()
+                && keys.len() == ix.cols.len()
+                && ix.cols.iter().all(|c| keys.iter().any(|&(k, _)| k == *c))
+                && super::cands::sorted_hash_on()
+                && p.ranges.get(i).copied().flatten().is_none()
+            {
+                continue;
+            }
             if ix.ordered.is_none() || ix.order.get().is_some() || jobs.iter().any(|(_, c)| std::ptr::eq(*c, ix)) {
                 continue;
             }

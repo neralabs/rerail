@@ -44,6 +44,20 @@ pub struct Lang {
     /// Its kinds' part, each code's presence word by number (`presence::kind_word`), made once from the table: every
     /// tape of the language starts with it (`ops::Writer::begin_with`).
     kinds: Box<[u8]>,
+    /// Its named codes, a bit a code (`named_codes`), made with its names.
+    named: Box<[u64]>,
+}
+
+/// `table`'s named codes by `names` (`Lang::named_codes`).
+fn named_of(table: &CodeTable, names: &Names) -> Box<[u64]> {
+    crate::aux_index::named_codes(table.len(), |c| {
+        let e = table.entry(c);
+        match e.alias {
+            Some((_, named)) => named,
+            None => e.flags & crate::CODE_ERROR != 0 || names.kind_named(e.kind),
+        }
+    })
+    .into()
 }
 
 /// A language's names, as its grammar has them (decision 0631): each kind id a node can have (a public symbol) with
@@ -122,13 +136,22 @@ impl Lang {
         let fields = table.entries().map(|e| usize::from(e.field) + 1).max().unwrap_or(0);
         let words = (kinds.div_ceil(64), fields.div_ceil(64));
         let kinds: Box<[u8]> = table.entries().flat_map(|e| presence::kind_word(e.kind, e.field, e.flags).to_le_bytes()).collect();
-        Ok(Lang { table, cut, per, low_w: if per <= 256 { 1 } else { 2 }, widths, revision, words, names: Names::default(), kinds })
+        let named = named_of(&table, &Names::default());
+        Ok(Lang { table, cut, per, low_w: if per <= 256 { 1 } else { 2 }, widths, revision, words, names: Names::default(), kinds, named })
     }
 
     /// The language with its grammar's names (`Names`).
     pub fn with_names(mut self, names: Names) -> Self {
+        self.named = named_of(&self.table, &names);
         self.names = names;
         self
+    }
+
+    /// Its named codes, a bit a code, by its names (`Names::kind_named`; an alias's own namedness, an ERROR code
+    /// named): what format 17's places count where its writer is given no set of its own (`ops::Document::named`).
+    /// The engine gives the set its auxiliary indexes are built with, from the grammar.
+    pub fn named_codes(&self) -> &[u64] {
+        &self.named
     }
 
     pub fn names(&self) -> &Names {
@@ -250,6 +273,11 @@ mod tables {
 pub const MAGIC16: &[u8; 8] = b"TMPTAPB6";
 /// A stored 16z tape's magic.
 pub const MAGIC16Z: &[u8; 8] = b"TMPTAPBZ";
+/// A stored format 17 tape's magic (AD-004): its nodes in groups of 12 a cache line (`g17`, `reads::f17`).
+pub const MAGIC17: &[u8; 8] = b"TMPTAPB7";
+
+/// Format 17 (AD-004): 12 nodes to a 64-byte group.
+pub mod g17;
 
 /// Where a stored format 16 or 16z tape's header holds each value. A 16z tape's header is the header of the format
 /// 16 tape it decodes to, but for its magic and its own fields (`Z`).
@@ -427,6 +455,37 @@ impl Tape16 {
         presence::of_lang(self.presence_bytes(), lang)?;
         Ok(F16 { bytes: &self.buf, view: bind(frame, lang)?, lang })
     }
+}
+
+/// A stored tape's bytes where they lie, held by someone else (a block's, pinned by an operation that reads it), read
+/// with `lang`'s choices: `Tape16::reader` over bytes it does not hold (decision 0736: an operation's twin reads a
+/// tape in its slot, and nothing copies it).
+pub fn read_in_place<'a>(bytes: &'a [u8], lang: &'a Lang) -> Result<F16<'a>, String> {
+    let p = placement(bytes)?;
+    let source_len = u64_at(bytes, head::SOURCE_LEN)?;
+    if bytes[head::MARK] != lang.revision || p.widths != lang.widths {
+        return Err(format!("a tape of revision {} (widths {:?}), read with revision {} ({:?})", bytes[head::MARK], p.widths, lang.revision, lang.widths));
+    }
+    let frame = p.frame_of(source_len).ok_or("a format 16 tape whose source is past 4 GiB: the reads' offsets do not reach it")?;
+    presence::of_lang(p.presence_in(bytes), lang)?;
+    Ok(F16 { bytes, view: bind(frame, lang)?, lang })
+}
+
+/// The view (`TapeView`) of the tape `bytes`, its offsets from their first byte, in the format their magic names:
+/// format 16's placement's (`Placement::view` at base 0) or format 17's (`g17::view_of`). A 16z tape's view is its
+/// cache's: refused.
+pub fn view_in_place(bytes: &[u8], lang: &Lang) -> Result<TapeView, String> {
+    if bytes.starts_with(MAGIC17) {
+        g17::view_of(bytes, lang)
+    } else {
+        placement(bytes)?.view(lang, 0)
+    }
+}
+
+/// `read_in_place`, for a reader whose interface names no heap type (an operation's twin): `None` when it refuses the
+/// bytes (its reason is `read_in_place`'s).
+pub fn read_checked<'a>(bytes: &'a [u8], lang: &'a Lang) -> Option<F16<'a>> {
+    read_in_place(bytes, lang).ok()
 }
 
 /// Where a format 16 tape's parts lie, as its header says, for a reader that reads them there without this crate
@@ -809,13 +868,16 @@ pub struct Node {
     pub subtree_end: usize,
 }
 
-/// A tape the writer made: format 16, or 16z.
+/// A tape the writer made: format 16, 16z or 17.
+#[derive(Clone, Debug)]
 pub enum Written {
     F16(Tape16),
     F16Z(Tape16Z),
+    /// Format 17 (AD-010), laid from its writer's record of its nodes, its presence and index laid with it.
+    F17(g17::Tape17),
 }
 
-/// A stored format 16 or 16z tape's presence, read in place in its stored bytes (`buf`, its home as stored: the tape,
+/// A stored format 16, 16z or 17 tape's presence, read in place in its stored bytes (`buf`, its home as stored: the tape,
 /// then its presence) by the tape's read (`tape_has_kind`), through its view's `presence` (no other read of the tape
 /// is asked here). What a planner asks of a tape it has not loaded.
 pub struct StoredPresence<'a> {
@@ -827,18 +889,22 @@ impl<'a> StoredPresence<'a> {
     /// The presence `buf` holds after its tape, checked to fill it, of `lang`'s kinds and fields; `None` where it holds
     /// none (a tape stored without one) or is no format 16 or 16z tape's home.
     pub fn of(buf: &'a [u8], lang: &Lang) -> Option<Self> {
-        let p = header(buf).ok()?;
-        let end = if buf.starts_with(MAGIC16) {
-            p.end
-        } else if buf.starts_with(MAGIC16Z) {
-            u32_at(buf, head::Z + 4 * ZEND) as usize
+        let (end, blocks) = if buf.starts_with(MAGIC17) {
+            g17::end_and_blocks(buf)?
         } else {
-            return None;
+            let p = header(buf).ok()?;
+            if buf.starts_with(MAGIC16) {
+                (p.end, p.block_count())
+            } else if buf.starts_with(MAGIC16Z) {
+                (u32_at(buf, head::Z + 4 * ZEND) as usize, p.block_count())
+            } else {
+                return None;
+            }
         };
         if end > buf.len() {
             return None;
         }
-        let at = presence::find(buf, end, p.block_count()).ok().map(|(at, _)| at).filter(|&at| at != 0)?;
+        let at = presence::find(buf, end, blocks).ok().map(|(at, _)| at).filter(|&at| at != 0)?;
         presence::of_lang(Some(&buf[at..]), lang).ok()?;
         Some(StoredPresence { buf, view: TapeView { presence: u32::try_from(at).ok()?, ..Default::default() } })
     }
@@ -865,11 +931,47 @@ pub struct SourceDigest {
     at: (usize, usize),
 }
 
-impl SourceDigest {
-    /// The digest of `bytes`, read where they lie.
-    pub fn of(bytes: &[u8]) -> SourceDigest {
-        SourceDigest { sha256: sha2::Digest::finalize(sha2::Digest::chain_update(sha2::Sha256::default(), bytes)).into(), at: (bytes.as_ptr() as usize, bytes.len()) }
+/// A source's SHA-256 taken as its parser reads it (`SourceDigest`): a lexer gives `upto` where it has read to, and the
+/// blocks behind it are hashed while they are in its cache, a few at a time; `finish` hashes the rest. The one hash of
+/// a document's source: its tape's writer, its index and the engine's store take it from the parse.
+pub struct SourceHash {
+    hash: sha2::Sha256,
+    done: usize,
+}
+
+impl Default for SourceHash {
+    fn default() -> Self {
+        SourceHash { hash: sha2::Digest::new(), done: 0 }
     }
+}
+
+impl SourceHash {
+    /// The bytes hashed at once: 16 blocks, the last 16 windows of 64 bytes a lexer read.
+    const STEP: usize = 1024;
+
+    /// `source`'s whole blocks before `end` hashed, where `STEP` bytes of them are not yet.
+    #[inline(always)]
+    pub fn upto(&mut self, source: &[u8], end: usize) {
+        if end >= self.done + Self::STEP {
+            self.step(source, end);
+        }
+    }
+
+    #[inline(never)]
+    fn step(&mut self, source: &[u8], end: usize) {
+        let to = end.min(source.len()) & !63;
+        sha2::Digest::update(&mut self.hash, &source[self.done..to]);
+        self.done = to;
+    }
+
+    /// The digest of `source`, its bytes from the last `upto` on hashed now.
+    pub fn finish(mut self, source: &[u8]) -> SourceDigest {
+        sha2::Digest::update(&mut self.hash, &source[self.done..]);
+        SourceDigest::taken(sha2::Digest::finalize(self.hash).into(), source)
+    }
+}
+
+impl SourceDigest {
     /// `sha256`, the digest its reader took of `bytes`, where they lie.
     pub fn taken(sha256: [u8; 32], bytes: &[u8]) -> SourceDigest {
         SourceDigest { sha256, at: (bytes.as_ptr() as usize, bytes.len()) }
@@ -881,12 +983,22 @@ impl SourceDigest {
     }
 }
 
+/// The same tape: the same format, the same bytes.
+impl PartialEq for Written {
+    fn eq(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other) && self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for Written {}
+
 impl Written {
     /// The nodes.
     pub fn len(&self) -> usize {
         match self {
             Written::F16(t) => t.len(),
             Written::F16Z(z) => z.len(),
+            Written::F17(t) => t.len(),
         }
     }
 
@@ -899,6 +1011,7 @@ impl Written {
         match self {
             Written::F16(t) => t.tag(),
             Written::F16Z(z) => z.tag(),
+            Written::F17(t) => t.tag(),
         }
     }
 
@@ -907,6 +1020,7 @@ impl Written {
         match self {
             Written::F16(t) => t.as_bytes(),
             Written::F16Z(z) => z.as_bytes(),
+            Written::F17(t) => t.bytes(),
         }
     }
 
@@ -924,16 +1038,47 @@ impl Written {
                 let cache = ZCache::of([z]);
                 crate::tape::plain_text(&z.reader(lang, Some(&cache))?, lang.names())
             }
+            Written::F17(t) => crate::tape::plain_text(&t.reader(lang)?, lang.names()),
         })
     }
 
     /// Its home's bytes: the tape, then its presence.
     /// Its bytes, where it owns them (a writer's tape, not a placed one): for the writer to write the next tape in
     /// (`ops::Writer::recycle`).
+    /// Where its bytes are.
+    pub fn home(&self) -> &crate::home::Home {
+        match self {
+            Written::F16(t) => t.home(),
+            Written::F16Z(t) => t.home(),
+            Written::F17(t) => t.home(),
+        }
+    }
+
+    /// Its ERROR and MISSING nodes, in preorder, as its writer listed them; `None` where its home holds no presence.
+    pub fn faults(&self) -> Option<&[u32]> {
+        match self {
+            Written::F16(t) => t.faults(),
+            Written::F16Z(t) => t.faults(),
+            Written::F17(t) => t.faults(),
+        }
+    }
+
+    /// Its nodes read in `lang`, whichever format it is (`tape::AnyTape`; 16z's blocks decoded as reads reach them,
+    /// none kept between reads).
+    pub fn reader<'a>(&'a self, lang: &'a Lang) -> Result<crate::tape::AnyTape<'a>, String> {
+        Ok(match self {
+            Written::F16(t) => crate::tape::AnyTape::F16(t.reader(lang)?),
+            Written::F16Z(t) => crate::tape::AnyTape::F16Z(t.reader(lang, None)?),
+            Written::F17(t) => crate::tape::AnyTape::F17(t.reader(lang)?),
+        })
+    }
+
     pub fn into_own(self) -> Option<crate::Vector<u8>> {
         match self {
             Written::F16(t) => t.buf,
             Written::F16Z(t) => t.buf,
+            // Its home at a cache line (`g17::aligned_room`): the next format 17 tape's part where it is still at one.
+            Written::F17(t) => t.into_home(),
         }
         .into_own()
     }
@@ -941,6 +1086,7 @@ impl Written {
         match self {
             Written::F16(t) => t.extent(),
             Written::F16Z(t) => t.extent(),
+            Written::F17(t) => t.extent(),
         }
     }
     /// Its presence's bytes in its home, if it has one.
@@ -948,6 +1094,7 @@ impl Written {
         match self {
             Written::F16(t) => t.presence_bytes(),
             Written::F16Z(t) => t.presence_bytes(),
+            Written::F17(t) => t.presence_bytes(),
         }
     }
     /// Its presence, read out of its home: a test's oracle (the engine reads it in place, `tape_has_kind`).
@@ -960,6 +1107,7 @@ impl Written {
         match self {
             Written::F16(t) => t.aux_bytes(),
             Written::F16Z(t) => t.aux_bytes(),
+            Written::F17(t) => t.aux_bytes(),
         }
     }
     /// Lays the auxiliary index `aux` (`aux_index::build`'s bytes of this tape) in its home, after its presence
@@ -969,6 +1117,20 @@ impl Written {
         let (buf, p) = match self {
             Written::F16(t) => (&mut t.buf, &mut t.p),
             Written::F16Z(t) => (&mut t.buf, &mut t.p),
+            // Format 17's home at a cache line: made again with the index after its presence (one copy; its writer
+            // lays it with the presence where it is given `lay`).
+            Written::F17(t) => {
+                if t.presence_bytes().is_none() || t.aux_bytes().is_some() {
+                    return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
+                }
+                crate::aux_index::AuxIndex::read(aux)?;
+                let mut v = t.bytes().to_vec();
+                let at = presence::aux_at(t.bytes().len() - t.presence_bytes().map_or(0, <[u8]>::len), v.len());
+                v.resize(at, 0);
+                v.extend_from_slice(aux);
+                *t = g17::Tape17::from_bytes(&v)?;
+                return Ok(());
+            }
         };
         if p.presence == 0 || p.aux != 0 || buf.placed() {
             return Err("an auxiliary index is laid once, after a presence, in a tape's own home".into());
@@ -985,10 +1147,10 @@ impl Written {
 
 /// What builds a tape's auxiliary index (decision 0656 step 3), for its writer to lay in its home
 /// (`ops::Writer::finish_laid`): in its room before giving it out (0353 row 17), else in its own vector. It is given
-/// the tape as it lies (its header), the writer's record of its nodes, which the index is built from (the tape is never
-/// read back, decision 0703), and the source's digest the writer took. A tape without a presence is refused: every
-/// place is read in its index (0656 step 4).
-pub type LayAux<'a> = &'a dyn Fn(&Written, &crate::aux_index::Nodes, Option<&SourceDigest>) -> Result<Vec<u8>, String>;
+/// the tape's language tag, the writer's record of its nodes, which the index is built from (the tape is never read
+/// back, decision 0703), and the source's digest the writer took. Every writer lays its tape's presence, before the
+/// index after it.
+pub type LayAux<'a> = &'a dyn Fn(u8, &crate::aux_index::Nodes, Option<&SourceDigest>) -> Result<Vec<u8>, String>;
 
 /// A tape's presence in its home (decision 0434 §4, step 6): after the tape, at its end rounded up to 8 bytes, a
 /// header of four u32s (its kinds' words, its fields' words, its presences, its faults), then the document's words
@@ -1244,8 +1406,10 @@ pub fn write(lang: &Lang, n: usize, source: &[u8], terminators: crate::newlines:
 }
 
 /// `write`, with each block's presence after the tape, as a parser's run writes it (§4).
-pub fn write_present(lang: &Lang, n: usize, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool, node: impl FnMut(usize) -> Node) -> Result<Written, String> {
-    write_with(Writer::new(lang, source, terminators, tag, z, true, n), n, node).map(|f| f.tape)
+pub fn write_present(lang: &Lang, n: usize, source: &[u8], terminators: crate::newlines::Terminators, tag: u8, format: crate::Format, node: impl FnMut(usize) -> Node) -> Result<Written, String> {
+    let mut w = Writer::empty();
+    w.begin(&Document { g17: format.g17(), ..Document::new(lang, source, tag, format.z(), true, n) }, terminators);
+    write_with(w, n, node).map(|f| f.tape)
 }
 
 /// `write` by `w`'s ops.
@@ -1283,7 +1447,7 @@ pub fn write_from<T: Tape>(lang: &Lang, t: &T, number: &[u32], source: &[u8], te
 /// `write_from`, with each block's presence after the tape (`write_present`); other crates' tests' too (`test-hooks`).
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn write_from_present<T: Tape>(lang: &Lang, t: &T, number: &[u32], source: &[u8], terminators: crate::newlines::Terminators, tag: u8, z: bool) -> Result<Written, String> {
-    write_present(lang, t.len(), source, terminators, tag, z, nodes_of(t, number))
+    write_present(lang, t.len(), source, terminators, tag, if z { crate::Format::F16Z } else { crate::Format::F16 }, nodes_of(t, number))
 }
 
 /// Each of `table`'s codes as `lang`'s number: what `write_from` maps a tree's codes with; other crates' tests' too
@@ -1531,7 +1695,6 @@ const REPEAT: u8 = 2;
 #[cfg(any(test, feature = "reference"))]
 const REPEAT_MIN: usize = 8;
 /// The fewest bytes a piece holds to be offered to LZ4.
-#[cfg(any(test, feature = "reference"))]
 const LZ4_MIN: usize = 16;
 
 /// A 16z tape's own regions (`head::Z`): its part starts, checkpoints, newline index, piece starts, piece lengths,
@@ -1543,6 +1706,233 @@ const ZSTARTS: usize = 3;
 const ZLENS: usize = 4;
 const ZKINDS: usize = 5;
 const ZEND: usize = 6;
+
+/// Format 16 tape `t` as a 16z tape (decision 0726, S6), every piece on its own, as the device makes it: block `b`'s
+/// piece `q` read where it lies in `t` (array `q`'s column at the block's rows, then side list `q`'s part `b`), stored
+/// as `encode` gives its bytes where that saves a tenth, else as they are; no repeats. The tail's regions are `t`'s:
+/// its part starts, its checkpoints in node order, its newline index; then the piece index.
+pub fn z_of(t: &[u8], encode: &dyn Fn(&[u8]) -> Vec<u8>) -> Result<Vec<u8>, String> {
+    if !t.starts_with(MAGIC16) {
+        return Err("not a format 16 tape".into());
+    }
+    let p = header(t)?;
+    let count = p.block_count();
+    let mut out = t[..HEAD16].to_vec();
+    out[..8].copy_from_slice(MAGIC16Z);
+    let (mut starts, mut lens, mut kinds) = (Vec::new(), Vec::new(), Vec::new());
+    // A piece's bytes, read from its two places (the encoder's input: on the device it reads them where they lie).
+    let mut raw: Vec<u8> = Vec::new();
+    for b in 0..count {
+        for q in 0..PIECES {
+            let fixed = p.column(b, q);
+            let part = |j: usize| u32_at(t, p.parts[q] + 4 * j) as usize;
+            raw.clear();
+            raw.extend_from_slice(&t[fixed..fixed + p.rows(b) * cell(p.widths, p.cw, q)]);
+            raw.extend_from_slice(&t[p.side[q] + part(b)..p.side[q] + part(b + 1)]);
+            starts.push((out.len() - HEAD16) as u32);
+            let z = if raw.len() >= LZ4_MIN { Some(encode(&raw)).filter(|z| z.len() * 10 <= raw.len() * 9) } else { None };
+            let (kind, bytes) = match &z {
+                Some(z) => (LZ4, &z[..]),
+                None => (RAW, &raw[..]),
+            };
+            out.extend_from_slice(bytes);
+            lens.push(bytes.len() as u32);
+            kinds.push(kind);
+        }
+    }
+    let mut zat = [0usize; ZS];
+    out.resize(out.len().next_multiple_of(4), 0);
+    zat[ZPARTS] = out.len();
+    out.extend_from_slice(&t[p.parts[0]..p.lines]);
+    zat[ZCKPT] = out.len();
+    for b in 0..count {
+        let at = p.column(b, 4);
+        out.extend_from_slice(&t[at..at + p.rows(b).div_ceil(K) * p.cw]);
+    }
+    out.extend_from_slice(&[0; 8]);
+    zat[ZLINES] = out.len();
+    out.extend_from_slice(&t[p.lines..p.end - 8]);
+    out.extend_from_slice(&[0; 8]);
+    out.resize(out.len().next_multiple_of(4), 0);
+    zat[ZSTARTS] = out.len();
+    out.extend(starts.iter().flat_map(|v| v.to_le_bytes()));
+    zat[ZLENS] = out.len();
+    out.extend(lens.iter().flat_map(|v| v.to_le_bytes()));
+    zat[ZKINDS] = out.len();
+    out.extend_from_slice(&kinds);
+    zat[ZEND] = out.len();
+    for (k, &v) in zat.iter().enumerate() {
+        out[head::Z + 4 * k..head::Z + 4 * k + 4].copy_from_slice(&(v as u32).to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// Sizes of candidate in-place block layouts of a format 16 home (`tape_lab`'s layout survey, AD-002): each a block's
+/// bytes raw and as `encode` gives them, summed over the tape. `fixed`: format 16's cells at the language's widths; `block`:
+/// each block's own widths; `split`: those, slots and lengths apart for leaves and inner nodes (a leaf bit a node).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn layout_sizes(home: &[u8], lang: &Lang, encode: &dyn Fn(&[u8]) -> Vec<u8>) -> Result<Vec<(&'static str, usize, usize)>, String> {
+    let p = header(home)?;
+    let t = &home[..p.end];
+    let v = p.view(lang, 0)?;
+    let n = p.n;
+    let (mut slot, mut gap, mut len, mut start) = (vec![0u64; n], vec![0u64; n], vec![0u64; n], vec![0u64; n]);
+    let mut prev = 0;
+    for i in 0..n {
+        let x = i as u32;
+        let s = reads::start_next(t, &v, x, prev);
+        gap[i] = u64::from(s.wrapping_sub(prev));
+        prev = s;
+        (slot[i], start[i], len[i]) = (reads::slot(t, &v, x), u64::from(s), u64::from(reads::length(t, &v, x)));
+    }
+    // A column of values at width `w` (all ones escapes: a low byte and a u32 after the cells).
+    fn column(out: &mut Vec<u8>, vals: &[u64], w: usize) {
+        let m = if w >= 8 { u64::MAX } else { (1u64 << (8 * w)) - 1 };
+        for &x in vals {
+            out.extend_from_slice(&x.min(m).to_le_bytes()[..w]);
+        }
+        for (k, &x) in vals.iter().enumerate().filter(|(_, x)| **x >= m) {
+            out.push(k as u8);
+            out.extend_from_slice(&(x as u32).to_le_bytes());
+        }
+    }
+    fn best(vals: &[u64]) -> usize {
+        (1..=4).min_by_key(|&w| {
+            let m = (1u64 << (8 * w)) - 1;
+            vals.len() * w + vals.iter().filter(|&&x| x >= m).count() * 5
+        }).unwrap()
+    }
+    let wl = p.widths;
+    let mut out: Vec<(&'static str, usize, usize)> = vec![("fixed", 0, 0), ("block", 0, 0), ("split", 0, 0), ("nockpt", 0, 0), ("codes", 0, 0), ("slots", 0, 0), ("gaps", 0, 0), ("lens", 0, 0), ("ckpts", 0, 0)];
+    let mut raw = Vec::new();
+    for blk in 0..p.block_count() {
+        let (s, e) = (blk * Z, ((blk + 1) * Z).min(n));
+        let codes = {
+            let fixed = p.column(blk, 0);
+            let part = |j: usize| u32_at(t, p.parts[0] + 4 * j) as usize;
+            let mut c = t[fixed..fixed + p.rows(blk)].to_vec();
+            c.extend_from_slice(&t[p.side[0] + part(blk)..p.side[0] + part(blk + 1)]);
+            c
+        };
+        let ck: Vec<u64> = (s..e).step_by(K).map(|i| start[i]).collect();
+        let ck_rel: Vec<u64> = ck.iter().map(|&c| c - start[s]).collect();
+        for (o, form) in out.iter_mut().enumerate() {
+            raw.clear();
+            raw.extend_from_slice(&codes);
+            match o {
+                0 => {
+                    column(&mut raw, &slot[s..e], wl[0]);
+                    column(&mut raw, &gap[s..e], wl[1]);
+                    column(&mut raw, &len[s..e], wl[2]);
+                    column(&mut raw, &ck, p.cw);
+                }
+                1 => {
+                    for vals in [&slot[s..e], &gap[s..e], &len[s..e]] {
+                        column(&mut raw, vals, best(vals));
+                    }
+                    raw.extend_from_slice(&(start[s] as u32).to_le_bytes());
+                    column(&mut raw, &ck_rel, best(&ck_rel));
+                    raw.extend_from_slice(&[0; 4]);
+                }
+                3 => {
+                    for vals in [&slot[s..e], &gap[s..e], &len[s..e]] {
+                        column(&mut raw, vals, best(vals));
+                    }
+                    raw.extend_from_slice(&(start[s] as u32).to_le_bytes());
+                }
+                4 => {}
+                5 | 6 | 7 => {
+                    raw.clear();
+                    let vals = [&slot[s..e], &gap[s..e], &len[s..e]][o - 5];
+                    column(&mut raw, vals, best(vals));
+                }
+                8 => {
+                    raw.clear();
+                    column(&mut raw, &ck_rel, best(&ck_rel));
+                }
+                _ => {
+                    let leaf: Vec<bool> = slot[s..e].iter().map(|&x| x & 1 != 0).collect();
+                    let mut bits = vec![0u8; (e - s).div_ceil(8)];
+                    for (k, &l) in leaf.iter().enumerate() {
+                        bits[k / 8] |= u8::from(l) << (k % 8);
+                    }
+                    raw.extend_from_slice(&bits);
+                    raw.extend_from_slice(&[0; 32]);
+                    let pick = |vals: &[u64], want: bool| -> Vec<u64> { vals.iter().zip(&leaf).filter(|(_, l)| **l == want).map(|(v, _)| *v).collect() };
+                    for vals in [pick(&slot[s..e], true), pick(&slot[s..e], false), gap[s..e].to_vec(), pick(&len[s..e], true), pick(&len[s..e], false)] {
+                        column(&mut raw, &vals, best(&vals));
+                    }
+                    raw.extend_from_slice(&(start[s] as u32).to_le_bytes());
+                    column(&mut raw, &ck_rel, best(&ck_rel));
+                    raw.extend_from_slice(&[0; 8]);
+                }
+            }
+            form.1 += raw.len();
+            form.2 += encode(&raw).len().min(raw.len());
+        }
+    }
+    // The tape itself, at the same encoder: 16z.
+    out.push(("tape16", p.end, z_of(t, encode)?.len()));
+    Ok(out)
+}
+
+/// LZ4's fast parse as `ukl/lz4_encode.h` makes it, serially (decision 0726, S6): each position from the walk's looked
+/// up (the latest earlier one with its word's hash, 12 bits) and then put in the table, the first match taken and
+/// measured to LZ4's limits (no match in the last 12 bytes, the last 5 literals), the positions inside it skipped. The
+/// bytes the device's encoder writes, at every width.
+pub fn lz4_greedy(s: &[u8]) -> Vec<u8> {
+    let n = s.len();
+    let word = |p: usize| u32::from_le_bytes([s[p], s[p + 1], s[p + 2], s[p + 3]]);
+    let hash = |x: u32| (x.wrapping_mul(2_654_435_761) >> 20) as usize;
+    let mut out = Vec::with_capacity(n + n / 255 + 16);
+    let length = |out: &mut Vec<u8>, len: usize| {
+        out.extend(std::iter::repeat_n(255u8, len / 255));
+        out.push((len % 255) as u8);
+    };
+    let sequence = |out: &mut Vec<u8>, lit: &[u8], m: Option<(usize, usize)>| {
+        let token = out.len();
+        out.push(0);
+        let mut tok = (lit.len().min(15) as u8) << 4;
+        if lit.len() >= 15 {
+            length(out, lit.len() - 15);
+        }
+        out.extend_from_slice(lit);
+        if let Some((dist, ml)) = m {
+            out.extend_from_slice(&(dist as u16).to_le_bytes());
+            let l = ml - 4;
+            tok |= l.min(15) as u8;
+            if l >= 15 {
+                length(out, l - 15);
+            }
+        }
+        out[token] = tok;
+    };
+    let (mut p, mut anchor) = (0usize, 0usize);
+    if n > 12 {
+        let (mflimit, matchlimit) = (n - 12, n - 5);
+        let mut table = vec![0usize; 4096];
+        while p <= mflimit {
+            let w = word(p);
+            let h = hash(w);
+            let cand = table[h];
+            table[h] = p + 1;
+            if cand != 0 && p - (cand - 1) <= 65535 && word(cand - 1) == w {
+                let from = cand - 1;
+                let mut ml = 4;
+                while p + ml < matchlimit && s[from + ml] == s[p + ml] {
+                    ml += 1;
+                }
+                sequence(&mut out, &s[anchor..p], Some((p - from, ml)));
+                p += ml;
+                anchor = p;
+            } else {
+                p += 1;
+            }
+        }
+    }
+    sequence(&mut out, &s[anchor..], None);
+    out
+}
 
 /// One document's format 16 tape stored in fixed blocks of `Z` nodes (0156 §2.1; decision 0434 §3), held as
 /// stored (`as_bytes`):
@@ -1712,7 +2102,7 @@ impl Tape16Z {
     }
 
     /// The length of the format 16 tape it decodes to (`decode_into`, a test's).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     fn decoded_len(&self) -> usize {
         self.p.end
     }
@@ -1773,7 +2163,7 @@ impl Tape16Z {
     /// block's checkpoints, the side lists' part starts, the newline index, and the room after the last block, each
     /// side list and the newline index. With every block (`decode_block_into`), `out` is the format 16 tape
     /// (`decode_into`).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     fn decode_head_into(&self, out: &mut [u8]) -> Result<(), String> {
         let p = &self.p;
         if out.len() != p.end {
@@ -1805,7 +2195,7 @@ impl Tape16Z {
 
     /// Block `b` decoded where it lies in the format 16 tape `out` (`decoded_len` bytes): each of its pieces, its
     /// array's column and its side part. No other block is read; `scratch` holds an LZ4 piece while it is copied.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     fn decode_block_into(&self, b: usize, out: &mut [u8], scratch: &mut Vec<u8>) -> Result<(), String> {
         if out.len() != self.decoded_len() || b >= self.p.block_count() {
             return Err(format!("block {b} into {} bytes, of a format 16 tape of {}", out.len(), self.decoded_len()));
@@ -1820,8 +2210,16 @@ impl Tape16Z {
         Ok(())
     }
 
+    /// The format 16 tape it decodes to, whole (a test's: a 16z tape is read a block at a time, decision 0353 step 4b).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn decoded_whole(&self) -> Result<Vec<u8>, String> {
+        let mut out = vec![0u8; self.decoded_len()];
+        self.decode_into(&mut out)?;
+        Ok(out)
+    }
+
     /// The format 16 tape it is, into `out` (`decoded_len` bytes): its head, then each block where it lies.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     fn decode_into(&self, out: &mut [u8]) -> Result<(), String> {
         self.decode_head_into(out)?;
         let mut scratch = Vec::new();
@@ -1973,6 +2371,15 @@ impl ZCache {
         let mut holder = self.holder.lock().expect("a cache's holder");
         self.at.store(std::ptr::null_mut(), std::sync::atomic::Ordering::Release);
         drop(holder.take());
+    }
+
+    /// Every entry dropped, in place (a lab's or a test's cold start: the bytes kept, so no read after has them made).
+    /// No read of it runs while it is emptied.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn empty(&self) {
+        let at = self.at();
+        // SAFETY: the cache's own `spec.bytes()` bytes; no read runs now (the caller's).
+        self.spec.init(unsafe { std::slice::from_raw_parts_mut(at, self.spec.bytes()) }).expect("a cache's words of its size");
     }
 
     /// Whether it has its bytes now.
@@ -2296,6 +2703,12 @@ fn decode_block(buf: &[u8], from: usize, to: usize, dst: &mut [u8], len: usize) 
     }
     let n = crate::reads::lz4(buf, from, to, dst, len);
     if n == len { Ok(()) } else { Err(format!("a 16z piece decodes to {n} bytes, not {len}")) }
+}
+
+/// `s` as LZ4 HC level 4, as the writer's 16z pieces are (the lab's 17z, the same encoder as its 16z homes').
+#[cfg(any(test, feature = "reference"))]
+pub fn lz4_hc(s: &[u8]) -> Vec<u8> {
+    lz4::compress(s)
 }
 
 /// LZ4's block format (`lz4-sys`), compressed: HC level 4 in the reference writer (0156 §2.1 chose 9; decision 0434
@@ -2765,6 +3178,179 @@ mod tests {
         // SAFETY: the Rust reads' cache, which no read uses now.
         assert_eq!(unsafe { cache::Counts::read(own_cache.as_ptr()) }.failed, 0, "no read without room");
         assert!(cache::Spec::check(own_cache).is_ok(), "the cache as its reads leave it");
+    }
+
+    /// A tree of `n` steps that goes deep first (frames open across many blocks, nodes left open at blocks' ends,
+    /// closes of many subtrees at once), then wide, with long leaves and tails among short ones (escaped cells).
+    fn deep_nodes(steps: usize) -> (Vec<(u32, u64, u64, usize)>, u64) {
+        let mut nodes: Vec<(u32, u64, u64, usize)> = vec![(599, 0, 0, 0)];
+        let mut open = vec![0usize];
+        let (mut pos, mut x) = (0u64, 0x2545_f491_4f6c_dd1du64);
+        let close = |nodes: &mut Vec<(u32, u64, u64, usize)>, j: usize, pos: &mut u64, tail: u64| {
+            *pos += tail;
+            nodes[j].2 = *pos;
+            nodes[j].3 = nodes.len() - j;
+        };
+        for step in 0..steps {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let r = x % 10;
+            let code = ((x >> 8) % 600) as u32;
+            if (step < steps / 3 && r < 6) || r < 2 {
+                nodes.push((code, pos, 0, 0));
+                open.push(nodes.len() - 1);
+                pos += (x >> 20) % 3;
+            } else if r < 8 || open.len() == 1 {
+                let len = if x % 97 == 0 { 300 } else { 2 };
+                nodes.push((code, pos, pos + len, 1));
+                pos += len + (x >> 24) % 2;
+            } else {
+                let j = open.pop().unwrap();
+                close(&mut nodes, j, &mut pos, if x % 89 == 0 { 700 } else { (x >> 30) % 2 });
+            }
+        }
+        while let Some(j) = open.pop() {
+            close(&mut nodes, j, &mut pos, 1);
+        }
+        (nodes, pos)
+    }
+
+    /// Format 17 (AD-004) of a format 16 tape: its groups at cache lines, and every read of every node in place, and the
+    /// views' reads (`view_reads::Tape::standalone`), format 16's; for four trees (escapes in every field, a deep one, a
+    /// small one, gaps past a byte) at gaps of 1, 2 and 3 bytes in format 16.
+    #[test]
+    fn format_17_groups_read_as_format_16() {
+        let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k, field: 0, flags: 0, alias: None, classes: Vec::new() }).collect();
+        let table = CodeTable::new(entries);
+        let spread = || {
+            let mut nodes: Vec<(u32, u64, u64, usize)> = vec![(599, 0, 0, 2_501)];
+            let mut pos = 0u64;
+            for k in 0..2_500u64 {
+                pos += if k % 5 == 0 { 1 } else { 300 + k % 7 };
+                nodes.push(((k % 600) as u32, pos, pos + 2, 1));
+                pos += 2;
+            }
+            nodes[0].2 = pos + 1;
+            (nodes, pos)
+        };
+        let langs = [1, 2, 3].map(|w| Lang::new(table.clone(), [1, w, 1], 1).unwrap());
+        let trees = [("escaped", escaped_nodes()), ("deep", deep_nodes(9_000)), ("small", deep_nodes(40)), ("spread", spread())];
+        for ((name, (nodes, pos)), lang) in trees.iter().flat_map(|t| langs.iter().map(move |l| (t, l))) {
+            let tag = format!("{name} (gaps of {} bytes)", lang.device().2[1]);
+            let plain = Plain(nodes, &table);
+            let source = source_of(*pos + 2);
+            let Ok(mut w) = write_from_present(lang, &plain, &(0..600).collect::<Vec<_>>(), &source, crate::newlines::Terminators::Lf, 0, false) else { panic!("16") };
+            // Its index, so format 17 holds its places: named every third code.
+            let named = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 3 == 0), comments: crate::aux_index::named_codes(600, |_| false) };
+            let aux = match &w {
+                Written::F16(t) => crate::aux_index::build(&t.reader(lang).unwrap(), &source, 0, &named, crate::aux_index::Sections::ALL).unwrap(),
+                Written::F17(_) => unreachable!("17 was not asked for"),
+                Written::F16Z(_) => panic!("16"),
+            };
+            w.lay_aux(&aux).unwrap();
+            let Written::F16(t) = w else { panic!("16") };
+            let r16 = t.reader(lang).unwrap();
+            let index = crate::aux_index::AuxIndex::read(t.aux_bytes().unwrap()).unwrap();
+            let jit = rerail_clif::jit::Reads::new();
+            for (places, lines) in [(true, true), (true, false), (false, true), (false, false)] {
+                let holds = g17::Holds { places, lines };
+                let tag = format!("{tag} {holds:?}");
+                let bytes = g17::g17_with(&t.home()[..], lang, holds).unwrap();
+                let z = g17::Tape17::from_bytes(&bytes).unwrap();
+                assert_eq!(z.groups_addr() % 64, 0, "{tag}: its groups at cache lines");
+                let sa = z.reader(lang).unwrap();
+                let n = r16.len();
+                assert_eq!(sa.len(), n, "{tag}: its nodes");
+                let view = z.view(lang).unwrap();
+                let views = crate::view_reads::Tape::standalone(z.bytes(), &view);
+                same_reads(&jit, &r16, z.bytes(), &view, z.bytes().as_ptr());
+                for i in (0..n).chain((0..n).map(|i| (i * 977) % n)) {
+                    assert_eq!(sa.code(i), r16.code(i), "{tag}: code of {i}");
+                    assert_eq!(sa.subtree_end(i), r16.subtree_end(i), "{tag}: end of {i}'s subtree");
+                    assert_eq!((sa.start(i), sa.end(i)), r16.span(i), "{tag}: start and end of {i}");
+                    assert_eq!(sa.span(i), r16.span(i), "{tag}: span of {i}");
+                    assert_eq!(sa.parent(i), r16.parent(i), "{tag}: parent of {i}");
+                    let x = i as u32;
+                    assert_eq!(views.number(x), r16.code(i), "{tag}: the views' code of {i}");
+                    assert_eq!(views.size(x) as usize, r16.subtree_end(i) - i, "{tag}: the views' size of {i}");
+                    assert_eq!((u64::from(views.start(x)), u64::from(views.end(x))), r16.span(i), "{tag}: the views' span of {i}");
+                    assert_eq!(views.parent(x), r16.parent(i).map_or(crate::reads::NONE, |p| p as u32), "{tag}: the views' parent of {i}");
+                    let line = r16.line(r16.start(i) as u32);
+                    assert_eq!(sa.held_line(i), holds.lines.then_some(line), "{tag}: line of {i}");
+                    let end_line = r16.line(r16.end(i) as u32);
+                    assert_eq!(sa.held_end_line(i), holds.lines.then_some(end_line), "{tag}: end line of {i}");
+                    let place = crate::aux_index::place(&r16, &index, x);
+                    assert_eq!(sa.held_place(i), holds.places.then_some(place), "{tag}: place of {i}");
+                    assert_eq!(views.place(x), place, "{tag}: the views' place of {i}");
+                    // The JIT's reads of format 17 (its own bodies, picked by the view's format).
+                    let (b, cache) = (z.bytes(), z.bytes().as_ptr());
+                    assert_eq!(jit.one("tape_place", b, &view, cache, i), place, "{tag}: the JIT's place of {i}");
+                    assert_eq!(u64::from(jit.one("tape_start_stated", b, &view, cache, i)), r16.span(i).0, "{tag}: the JIT's stated start of {i}");
+                    assert_eq!(u64::from(jit.one("tape_length", b, &view, cache, i)), r16.span(i).1 - r16.span(i).0, "{tag}: the JIT's length of {i}");
+                    if i > 0 {
+                        let prev = r16.start(i - 1) as u32;
+                        assert_eq!(u64::from(jit.two("tape_start_next", b, &view, cache, i, prev)), r16.start(i), "{tag}: the JIT's next start of {i}");
+                    }
+                    let any = crate::tape::AnyTape::F17(sa);
+                    assert_eq!((any.code(i), any.subtree_end(i), any.span(i), any.parent(i)), (r16.code(i), r16.subtree_end(i), r16.span(i), r16.parent(i)), "{tag}: AnyTape's reads of {i}");
+                    assert_eq!((any.held_place(i), any.held_line(i)), (sa.held_place(i), sa.held_line(i)), "{tag}: AnyTape's held reads of {i}");
+                }
+                let mut prev = 0;
+                for i in 0..n {
+                    let start = sa.start_next(i, prev);
+                    assert_eq!(start, r16.start(i), "{tag}: start of {i} after {}'s", i.wrapping_sub(1));
+                    assert_eq!(sa.end_with_start(i, start), r16.end(i), "{tag}: end of {i} by its start");
+                    prev = start;
+                }
+                // The group reads (AD-009) against format 16's hops, cursor and open subtrees.
+                for p in 0..n {
+                    let (mut a, mut b, mut c) = (Vec::new(), Vec::new(), Vec::new());
+                    r16.each_child(p, |x| {
+                        a.push(x);
+                        true
+                    });
+                    sa.each_child(p, |x| {
+                        b.push(x);
+                        true
+                    });
+                    views.children(p as u32, |x| {
+                        c.push(x as usize);
+                        true
+                    });
+                    assert_eq!(a, b, "{tag}: children of {p}");
+                    assert_eq!(a, c, "{tag}: the views' children of {p}");
+                    if let Some(&third) = a.get(2) {
+                        let mut seen = Vec::new();
+                        sa.each_child(p, |x| {
+                            seen.push(x);
+                            x != third
+                        });
+                        assert_eq!(seen, a[..3], "{tag}: children of {p} to the third");
+                    }
+                }
+                for (from, to) in [(0, n), (1, n), (5, n.min(40)), (n / 3, n / 2), (n.saturating_sub(7), n)] {
+                    let (mut a, mut b, mut c, mut d, mut e) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                    r16.each_span(from, to, |i, s, e| a.push((i, s, e)));
+                    sa.each_span(from, to, |i, s, e| b.push((i, s, e)));
+                    views.spans(from as u32, to as u32, |i, s, x| e.push((i as usize, u64::from(s), u64::from(x))));
+                    r16.each_parent(from, to, |i, p| c.push((i, p)));
+                    sa.each_parent(from, to, |i, p| d.push((i, p)));
+                    assert_eq!(a, (from..to).map(|i| (i, r16.span(i).0, r16.span(i).1)).collect::<Vec<_>>(), "{tag}: 16's spans {from}..{to}");
+                    assert_eq!(a, b, "{tag}: spans {from}..{to}");
+                    assert_eq!(a, e, "{tag}: the views' spans {from}..{to}");
+                    assert_eq!(c, (from..to).map(|i| (i, r16.parent(i))).collect::<Vec<_>>(), "{tag}: 16's parents {from}..{to}");
+                    assert_eq!(c, d, "{tag}: parents {from}..{to}");
+                }
+                for set in [table.set(|e| e.kind % 97 == 3 || e.kind > 590), table.set(|e| e.kind % 5 == 1), table.set(|e| e.kind < 40)] {
+                    let set = set.view();
+                    let (mut a, mut b) = (Vec::new(), Vec::new());
+                    r16.match_groups(&set, |base, m| a.push((base, m)));
+                    sa.match_groups(&set, |base, m| b.push((base, m)));
+                    assert_eq!(a, b, "{tag}: the code groups of a set");
+                }
+            }
+        }
     }
 
     /// Rust and JIT readers of a 16z tape on 8 threads share one cache, as a batch's readers do, each in an order of
@@ -3238,6 +3824,12 @@ mod tests {
         for (reads, what) in [(plain_reads, "16, tape.h"), (z_reads, "16, tape_z.h")] {
             same_device_reads(reads, what, &t.reader(&lang).unwrap(), t.as_bytes(), &v, 0);
         }
+        // Format 17 (AD-002): the same nodes in groups, through both headers' format 17 reads.
+        let t17 = g17::Tape17::from_bytes(&g17::g17_of(&t.home()[..], &lang).unwrap()).unwrap();
+        let v17 = t17.view(&lang).unwrap();
+        for (reads, what) in [(plain_reads, "17, tape.h"), (z_reads, "17, tape_z.h")] {
+            same_device_reads(reads, what, &t17.reader(&lang).unwrap(), t17.bytes(), &v17, 0);
+        }
         // 16z: the tape, then its cache (each block decoded once into it), passed by its offset.
         let Ok(Written::F16Z(z)) = write_from(&lang, &plain, &(0..600).collect::<Vec<_>>(), &source_of(pos + 2), crate::newlines::Terminators::Lf, 0, true) else { panic!("16z") };
         let mut view = z.view(&lang).unwrap();
@@ -3566,6 +4158,182 @@ mod tests {
         }
     }
 
+    /// AD-011: format 17 written in place by the writer's ops (a commit a node), by its ops with edits (`retag`,
+    /// `set_start`) and by a cursor, is the conversion's (`g17_with`) of the format 16 tape the same nodes make, byte
+    /// for byte, in each variant: its presence (ERROR and MISSING nodes among them) and its auxiliary index too; and its
+    /// record is the format 16 writer's.
+    #[test]
+    fn the_writer_writes_format_17_as_the_conversion_makes_it() {
+        use crate::writer16::{Cursor, Run};
+        let entries: Vec<Entry> = (0..600u16)
+            .map(|k| Entry { kind: if k % 37 == 5 { crate::ERROR_CODE } else { k % 300 }, field: k % 7, flags: if k % 41 == 3 { crate::CODE_MISSING } else { 0 }, alias: None, classes: Vec::new() })
+            .collect();
+        let table = CodeTable::new(entries);
+        let lang = lang_of(&table);
+        let (nodes, pos) = escaped_nodes();
+        let source = source_of(pos + 2);
+        let named = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 2 == 0), comments: crate::aux_index::named_codes(600, |c| c % 5 == 0) };
+        let lay = |_: u8, record: &crate::aux_index::Nodes, _: Option<&SourceDigest>| crate::aux_index::build_from(record, &source, 7, &named, crate::aux_index::Sections::ALL);
+        let lf = crate::newlines::Terminators::Lf;
+        let mut w16 = Writer::new(&lang, &source, lf, 0, false, true, nodes.len());
+        by_ops(&mut w16, &nodes, 1);
+        let f16 = w16.finish_laid(Some(&lay)).expect("format 16");
+        assert!(f16.tape.presence().faults.len() > 10, "ERROR and MISSING nodes");
+        for (places, lines) in [(true, true), (true, false), (false, true), (false, false)] {
+            let holds = g17::Holds { places, lines };
+            let want = g17::g17_with(f16.tape.extent(), &lang, holds).unwrap();
+            let doc = Document { g17: Some(holds), named: Some(&named.named), ..Document::new(&lang, &source, 0, false, true, nodes.len()) };
+            let mut by_ops_17 = Writer::empty();
+            by_ops_17.begin(&doc, lf);
+            by_ops(&mut by_ops_17, &nodes, 1);
+            // The same nodes, each inner one opened with another code (its namedness the other) and the start before
+            // its own, then retagged and moved once its first child is open.
+            let mut by_edits = Writer::empty();
+            by_edits.begin(&doc, lf);
+            by_ops_of(&mut by_edits, &nodes, 1, true);
+            let mut by_cursor = Writer::empty();
+            by_cursor.begin(&doc, lf);
+            by_cursor.reserve_run(nodes.len(), 64);
+            by_cursor.final_as_written();
+            {
+                let (state, record) = by_cursor.cursor_parts();
+                // SAFETY: the writer's state and record, its room reserved for every node and level, written by the
+                // cursor alone; each close is an open's.
+                let mut cur = unsafe { Cursor::<Run>::recording(state, record, &[]) };
+                let mut ends: Vec<(usize, u64)> = Vec::new();
+                for (i, &(code, start, end, size)) in nodes.iter().enumerate() {
+                    while ends.last().is_some_and(|e| e.0 <= i) {
+                        unsafe { cur.close(ends.pop().unwrap().1) };
+                    }
+                    if size == 1 {
+                        unsafe { cur.leaf(code, start, end) };
+                    } else {
+                        unsafe { cur.open(code, start) };
+                        ends.push((i + size, end));
+                    }
+                }
+                while let Some((_, end)) = ends.pop() {
+                    unsafe { cur.close(end) };
+                }
+            }
+            for (how, w) in [("ops", &mut by_ops_17), ("edits", &mut by_edits), ("cursor", &mut by_cursor)] {
+                let got = w.finish_laid(Some(&lay)).unwrap_or_else(|e| panic!("{holds:?}, {how}: {e}"));
+                let Written::F17(t) = &got.tape else { panic!("{holds:?}, {how}: format 17") };
+                assert_eq!(t.holds(), holds, "{holds:?}, {how}: what it holds");
+                assert!(t.bytes() == &want[..], "{holds:?}, {how}: the writer's format 17 is the conversion's ({} and {} bytes)", t.bytes().len(), want.len());
+                assert!(got.nodes == f16.nodes, "{holds:?}, {how}: its record is the format 16 writer's");
+            }
+            // In the writer's rooms (decision 0353 row 17): regions at no cache line, grown from a third of the nodes'
+            // room, every `refuse`-th refused (0: none). Given out in its region where none was refused.
+            for refuse in [0, 2, 3] {
+                let mut w = Writer::placing(test_rooms(refuse));
+                w.begin(&Document { nodes: nodes.len() / 3, ..doc }, lf);
+                by_ops(&mut w, &nodes, 1);
+                let got = w.finish_laid(Some(&lay)).unwrap_or_else(|e| panic!("{holds:?}, rooms {refuse}: {e}"));
+                let Written::F17(t) = &got.tape else { panic!("{holds:?}, rooms {refuse}: format 17") };
+                assert!(t.bytes() == &want[..], "{holds:?}, rooms {refuse}: the conversion's ({} and {} bytes)", t.bytes().len(), want.len());
+                assert!((t.groups_addr()).is_multiple_of(crate::reads::f17::LINE), "{holds:?}, rooms {refuse}: its groups at a cache line");
+                if refuse == 0 {
+                    assert!(matches!(t.home(), crate::home::Home::Placed(_)), "{holds:?}: given out in its region");
+                }
+            }
+        }
+    }
+
+    /// `finish_by_phases` (decision 0726's tier 2 as phases) is `finish` byte for byte, its presence and faults
+    /// too: a tree with side lists and ERROR nodes, its blocks made final at the end (one commit) or as they are
+    /// written (a commit a node), in 16; in 16z (final at the end), the tree and a flat one whose blocks' pieces
+    /// repeat; each phase's blocks in order and at random.
+    #[test]
+    fn the_finish_by_phases_is_the_finish() {
+        let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: if k % 37 == 5 { crate::ERROR_CODE } else { k % 300 }, field: k % 7, flags: 0, alias: None, classes: Vec::new() }).collect();
+        let table = CodeTable::new(entries);
+        let lang = lang_of(&table);
+        let (nodes, pos) = escaped_nodes();
+        let source = source_of(pos + 2);
+        let random = |seed: u64| {
+            move |n: usize| {
+                let mut v: Vec<usize> = (0..n).collect();
+                let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+                for i in (1..n).rev() {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    v.swap(i, (x % (i as u64 + 1)) as usize);
+                }
+                v
+            }
+        };
+        let bytes = |w: &Written| match w {
+            Written::F16(t) => t.as_bytes().to_vec(),
+            Written::F17(_) => unreachable!("17 was not asked for"),
+            Written::F16Z(t) => t.as_bytes().to_vec(),
+        };
+        // A root over 20,000 leaves alike, 3 bytes apart: its blocks' codes alike (16z's repeats).
+        let flat: Vec<(u32, u64, u64, usize)> = {
+            let mut v = vec![(599u32, 0u64, 60_001u64, 20_001usize)];
+            v.extend((0..20_000u64).map(|i| (5u32, 3 * i, 3 * i + 2, 1usize)));
+            v
+        };
+        let mut checked = 0;
+        // 16z's blocks final at the end only: a block final as it is written stores its pieces then.
+        for (z, every, tree) in [(false, 1usize, &nodes), (false, 1_000_000, &nodes), (true, 1_000_000, &nodes), (true, 1_000_000, &flat)] {
+            let mut w = Writer::new(&lang, &source, crate::newlines::Terminators::Lf, 0, z, true, tree.len());
+            by_ops(&mut w, tree, every);
+            let want = bytes(&w.finish().unwrap().tape);
+            if z {
+                // The piece index's kinds (the header's words at 108 and 112: where they start and end).
+                let word = |at: usize| u32::from_le_bytes(want[at..at + 4].try_into().unwrap()) as usize;
+                let kinds = &want[word(108)..word(112)];
+                let count = |k: u32| kinds.iter().filter(|&&x| u32::from(x) == k).count();
+                eprintln!("16z, {} nodes: {} pieces raw, {} LZ4, {} repeats", tree.len(), count(crate::writer16::RAW), count(crate::writer16::LZ4), count(crate::writer16::REPEAT));
+                assert!(tree.len() < 20_000 || count(crate::writer16::REPEAT) > 0, "the flat tree's pieces repeat");
+            }
+            for seed in [0u64, 1, 2] {
+                let r = random(seed);
+                let order: crate::phases::Order<'_> = if seed == 0 { &crate::phases::in_order } else { &r };
+                let mut w = Writer::new(&lang, &source, crate::newlines::Terminators::Lf, 0, z, true, tree.len());
+                by_ops(&mut w, tree, every);
+                let got = bytes(&w.finish_by_phases(order).unwrap().tape);
+                assert!(got == want, "16z {z}, a commit every {every}, {} nodes, order {seed}: differs at byte {:?}", tree.len(), got.iter().zip(&want).position(|(a, b)| a != b));
+                checked += 1;
+            }
+        }
+        eprintln!("{checked} tapes finished by phases, each the finish's");
+    }
+
+    /// 16z by phases with a device's encoder (`lz4_greedy`) is `z_of`'s 16z of the format 16 tape where no piece
+    /// repeats (the device's 16z is the writer's, its LZ4 blocks the device's); where pieces repeat, the two differ only
+    /// in those pieces (stored as a repeat by the writer) and the places after them.
+    #[test]
+    fn the_writers_16z_by_phases_with_the_greedy_encoder_is_z_of() {
+        let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: if k % 37 == 5 { crate::ERROR_CODE } else { k % 300 }, field: k % 7, flags: 0, alias: None, classes: Vec::new() }).collect();
+        let table = CodeTable::new(entries);
+        let lang = lang_of(&table);
+        let (nodes, pos) = escaped_nodes();
+        let source = source_of(pos + 2);
+        let bytes = |w: &Written| match w {
+            Written::F16(t) => t.as_bytes().to_vec(),
+            Written::F17(_) => unreachable!("17 was not asked for"),
+            Written::F16Z(t) => t.as_bytes().to_vec(),
+        };
+        let mut w = Writer::new(&lang, &source, crate::newlines::Terminators::Lf, 0, false, true, nodes.len());
+        by_ops(&mut w, &nodes, 1_000_000);
+        let t16 = bytes(&w.finish().unwrap().tape);
+        let mut w = Writer::new(&lang, &source, crate::newlines::Terminators::Lf, 0, true, true, nodes.len());
+        by_ops(&mut w, &nodes, 1_000_000);
+        let got = bytes(&w.finish_by_phases_with(&crate::phases::in_order, Some(&lz4_greedy)).unwrap().tape);
+        let word = |at: usize| u32::from_le_bytes(got[at..at + 4].try_into().unwrap()) as usize;
+        let kinds = &got[word(108)..word(112)];
+        assert!(!kinds.contains(&REPEAT), "the tree's pieces do not repeat");
+        assert!(kinds.contains(&LZ4), "some pieces are LZ4 blocks");
+        let want = z_of(&t16, &lz4_greedy).unwrap();
+        assert!(got == want, "differs at byte {:?} of {} ({} bytes)", got.iter().zip(&want).position(|(a, b)| a != b), want.len(), got.len());
+        // And it decodes to the format 16 tape.
+        let t = Tape16Z::from_bytes(crate::Vector::from(&got[..])).unwrap();
+        assert!(t.decoded_whole().expect("decodes") == t16, "its 16z decodes to the tape");
+    }
+
     /// The ops write the tape `write` writes from the same nodes, in 16 and 16z (decision 0434, R5); with the nodes
     /// hinted, the format 16 tape is the writer's own room, the last block moved down and the tail appended in
     /// place (R4); the presence is the nodes' kinds and fields, each block's and the document's (R10).
@@ -3596,6 +4364,7 @@ mod tests {
                         in_place += 1;
                     }
                 }
+                Written::F17(_) => unreachable!("17 was not asked for"),
                 Written::F16Z(t) => {
                     let mut d = vec![0u8; t.decoded_len()];
                     t.decode_into(&mut d).unwrap();
@@ -3622,6 +4391,7 @@ mod tests {
             // The tape's read (`tape_has_kind`, the kernels' too) answers each block's and the document's, where it lies.
             let has = |b: u32, kind: u16| match &f.tape {
                 Written::F16(t) => t.reader(&lang).unwrap().has_kind(b, kind),
+                Written::F17(_) => unreachable!("17 was not asked for"),
                 Written::F16Z(t) => t.reader(&lang, Some(&ZCache::of([t]))).unwrap().has_kind(b, kind),
             };
             let blocks = nodes.len().div_ceil(Z) as u32;
@@ -3652,6 +4422,26 @@ mod tests {
     /// The edits that reach a node before the window (decision 0434 §2): each inner node opened with another code
     /// and the node before's start, then retagged and its start set once its first child is open, gives the tape of
     /// the nodes written right, in 16 and 16z, escaped codes and gaps among them (R6).
+    /// The source's digest a lexer takes as it reads (`SourceHash`), whatever it gives `upto` (behind, ahead, past the
+    /// end, nothing), is its SHA-256.
+    #[test]
+    fn a_source_hash_is_its_sha256() {
+        for len in [0usize, 1, 63, 64, 1023, 1024, 1025, 5000, 70_001] {
+            let src: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            let want: [u8; 32] = sha2::Digest::finalize(sha2::Digest::chain_update(sha2::Sha256::default(), &src)).into();
+            for step in [1usize, 64, 700, 4096, 1 << 20] {
+                let mut h = SourceHash::default();
+                let mut at = 0;
+                while at < len + 2 * step {
+                    h.upto(&src, at);
+                    at += step;
+                }
+                assert_eq!(h.finish(&src).of_source(&src), Some(want), "{len} bytes, steps of {step}");
+            }
+            assert_eq!(SourceHash::default().finish(&src).sha256, want, "{len} bytes, no upto");
+        }
+    }
+
     #[test]
     fn retag_and_set_start() {
         let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k % 300, field: k % 7, flags: 0, alias: None, classes: Vec::new() }).collect();
@@ -3690,16 +4480,18 @@ mod tests {
                 w.close(end);
             }
             let f = w.finish().unwrap();
-            // The writer's nodes, its edits in them, lay the index the tape's read does; its digest is the source's.
+            // The writer's nodes, its edits in them, lay the index the tape's read does; it took no digest of the
+            // source, none given.
             let codes = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 2 == 0), comments: crate::aux_index::named_codes(600, |c| c % 5 == 0) };
             let all = crate::aux_index::Sections::ALL;
             let laid = crate::aux_index::build_from(f.nodes.as_ref().expect("every node given through the ops"), &source, 7, &codes, all).unwrap();
-            assert_eq!(f.digest.and_then(|d| d.of_source(&source)), Some(sha2::Digest::finalize(sha2::Digest::chain_update(sha2::Sha256::default(), &source)).into()), "the source's digest");
+            assert!(f.digest.is_none(), "no digest taken");
             match f.tape {
                 Written::F16(t) => {
                     assert_eq!(t.as_bytes(), want.as_bytes(), "16 retagged");
                     assert_eq!(laid, crate::aux_index::build(&t.reader(&lang).unwrap(), &source, 7, &codes, all).unwrap(), "16: the writer's index");
                 }
+                Written::F17(_) => unreachable!("17 was not asked for"),
                 Written::F16Z(t) => {
                     let mut d = vec![0u8; t.decoded_len()];
                     t.decode_into(&mut d).unwrap();
@@ -3831,6 +4623,7 @@ mod tests {
         for z in [false, true] {
             let bytes = |w: Written| match w {
                 Written::F16(t) => t.as_bytes().to_vec(),
+                Written::F17(_) => unreachable!("17 was not asked for"),
                 Written::F16Z(t) => t.as_bytes().to_vec(),
             };
             let got = bytes(write_from(&lang, &Plain(&nodes, &table), &number, &source, crate::newlines::Terminators::Lf, 0, z).unwrap());
@@ -4004,6 +4797,7 @@ mod tests {
             for t in &tapes {
                 let home = match t {
                     Written::F16(t) => t.home(),
+                    Written::F17(_) => unreachable!("17 was not asked for"),
                     Written::F16Z(t) => t.home(),
                 };
                 assert!(home.placed(), "z {z}: the tape given out of its region");
@@ -4027,23 +4821,18 @@ mod tests {
         let named = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 2 == 0), comments: crate::aux_index::named_codes(600, |_| false) };
         // The index from the writer's record of its nodes (decision 0703), held to the one built by reading the tape
         // back (the oracle).
-        let lay = |t: &Written, record: &crate::aux_index::Nodes, _: Option<&SourceDigest>| -> Result<Vec<u8>, String> {
-            let all = crate::aux_index::Sections::ALL;
-            let built = crate::aux_index::build_from(record, &source, 7, &named, all)?;
-            let read_back = match t {
-                Written::F16(t) => crate::aux_index::build(&t.reader(&lang)?, &source, 7, &named, all)?,
-                Written::F16Z(t) => {
-                    let cache = ZCache::of([t]);
-                    crate::aux_index::build(&t.reader(&lang, Some(&cache))?, &source, 7, &named, all)?
-                }
-            };
-            assert_eq!(built, read_back, "the index from the record is the tape's");
-            Ok(built)
+        let all = crate::aux_index::Sections::ALL;
+        let lay = |_: u8, record: &crate::aux_index::Nodes, _: Option<&SourceDigest>| crate::aux_index::build_from(record, &source, 7, &named, all);
+        let read_back = |t: &Written| match t {
+            Written::F16(t) => crate::aux_index::build(&t.reader(&lang).unwrap(), &source, 7, &named, all).unwrap(),
+            Written::F16Z(t) => crate::aux_index::build(&t.reader(&lang, Some(&ZCache::of([t]))).unwrap(), &source, 7, &named, all).unwrap(),
+            Written::F17(_) => unreachable!("17 was not asked for"),
         };
         let home = |t: &Written| -> crate::home::Home {
             match t {
                 Written::F16(t) => t.home().clone(),
                 Written::F16Z(t) => t.home().clone(),
+                Written::F17(t) => t.home().clone(),
             }
         };
         for z in [false, true] {
@@ -4051,6 +4840,7 @@ mod tests {
             by_ops(&mut own, &nodes, 1);
             let want = Writer::finish_laid(&mut own, Some(&lay)).expect("the tape").tape;
             assert!(want.aux_bytes().is_some(), "z {z}: a writer without rooms lays the index in its own bytes");
+            assert_eq!(want.aux_bytes(), Some(&read_back(&want)[..]), "z {z}: the index from the record is the tape's");
             for refuse in [0, 1, 2] {
                 let mut w = Writer::placing(test_rooms(refuse));
                 w.begin(&crate::f16::Document::new(&lang, &source, 0, z, true, nodes.len()), crate::newlines::Terminators::Lf);

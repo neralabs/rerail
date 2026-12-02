@@ -5,6 +5,12 @@
 //! `declarations` reads the markers. The rows are expanded first, so a kernel that gives them as a macro (a grid's
 //! shared rows) is declared with its own. Each `UKL_REFLECT_STRUCT` is declared too (`__ukl_declared_struct`): an
 //! `ARGS` row's structure and its fields' names, the parameters a launch fills it with.
+//!
+//! A source's builds are declared too: `UKL_BUILD(name, "DEFINE=1 ...")`, outside any gate, names a build of the
+//! source compiled with those defines (`__ukl_declared_build`, with the file and line it is written at).
+//! `declarations` preprocesses the source once more for each, so a kernel only a build defines (the runtime's
+//! `label_sweep`, in build `sweep`) is declared, with its build: the loader takes the build's defines from here
+//! (`source_for`), not from its own text.
 
 use crate::{Backend, Preprocess};
 
@@ -24,7 +30,31 @@ pub struct Kernel {
     pub library: String,
     pub name: String,
     pub rows: Vec<Row>,
+    /// The build that declares it (`UKL_BUILD`): `None` where the source without a build's defines does.
+    pub build: Option<String>,
 }
+
+/// A build of a source (`UKL_BUILD(name, "DEFINES")`): its name, its defines (`NAME` or `NAME=VALUE`, in order),
+/// the kernels the source defines with them, in the source's order, and where it is declared: the file as the
+/// preprocessor named it (`declarations_of`'s, `SOURCES` and the name) and the line, from 1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Build {
+    pub name: String,
+    pub defines: Vec<(String, Option<String>)>,
+    pub kernels: Vec<String>,
+    pub file: String,
+    pub line: u32,
+}
+
+impl Build {
+    /// The build's defines as a source's first lines (`#define NAME VALUE`, a define without a value as 1, as `-D`).
+    pub fn prefix(&self) -> String {
+        self.defines.iter().map(|(n, v)| format!("#define {n} {}\n", v.as_deref().unwrap_or("1"))).collect()
+    }
+}
+
+/// Where `declarations_of` places the text it is given: a source named `name` is the file `SOURCES` + `name`.
+pub const SOURCES: &str = "/<kernels>/";
 
 /// A structure an `ARGS` row passes, and its fields' names, as `UKL_REFLECT_STRUCT` names them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +71,7 @@ pub struct Struct {
 pub struct Declarations {
     pub kernels: Vec<Kernel>,
     pub structs: Vec<Struct>,
+    pub builds: Vec<Build>,
 }
 
 pub use rerail_ukl_rows::{size_of, Declared, DeclaredRow, DeclaredStruct};
@@ -66,26 +97,74 @@ pub fn rust(d: &Declarations) -> String {
     out + "];\n"
 }
 
-/// The markers the declarations shim writes for each kernel and structure.
+/// The markers the declarations shim writes for each kernel, structure and build.
 const MARKER: &str = "__ukl_declared_kernel";
 const STRUCT_MARKER: &str = "__ukl_declared_struct";
+const BUILD_MARKER: &str = "__ukl_declared_build";
 
-/// The kernels `main` defines, its includes searched in `dirs` first, then UKL's own.
+/// The kernels `main` defines, its includes searched in `dirs` first, then UKL's own; with each of its builds'.
 pub fn declarations(main: &str, dirs: &[&str]) -> Result<Declarations, String> {
-    let mut p = Preprocess::new(Backend::Cpu).define("UKL_DECLARATIONS", None);
-    for d in dirs {
-        p = p.dir(*d);
-    }
-    let text = p.run(main).map_err(|e| format!("{main}: {e}"))?;
-    read(&text)
+    per_build(|defines| {
+        let mut p = Preprocess::new(Backend::Cpu).define("UKL_DECLARATIONS", None);
+        for (n, v) in defines {
+            p = p.define(n, v.as_deref());
+        }
+        for d in dirs {
+            p = p.dir(*d);
+        }
+        p.run(main).map_err(|e| format!("{main}: {e}"))
+    })
 }
 
 /// The kernels the source `text` defines (named `name`, its includes UKL's): `declarations` of a text a program
 /// holds, such as a run's own kernels compiled at run time (`rerail-gpu`'s `kernels::program`).
 pub fn declarations_of(name: &str, text: &str) -> Result<Declarations, String> {
-    let path = format!("/<kernels>/{name}");
-    let text = Preprocess::new(Backend::Cpu).define("UKL_DECLARATIONS", None).file(&path, text).run(&path).map_err(|e| format!("{name}: {e}"))?;
-    read(&text)
+    let path = format!("{SOURCES}{name}");
+    per_build(|defines| {
+        let mut p = Preprocess::new(Backend::Cpu).define("UKL_DECLARATIONS", None).file(&path, text);
+        for (n, v) in defines {
+            p = p.define(n, v.as_deref());
+        }
+        p.run(&path).map_err(|e| format!("{name}: {e}"))
+    })
+}
+
+/// The source `text` (named `name`) as kernel `kernel` is compiled: as it is where the source without a build's
+/// defines defines it, else with the defines of the build that does (`Build::prefix`) first. An error where no build
+/// of the source defines it.
+pub fn source_for(name: &str, text: &str, kernel: &str) -> Result<String, String> {
+    let d = declarations_of(name, text)?;
+    match d.kernels.iter().find(|k| k.name == kernel) {
+        Some(Kernel { build: None, .. }) => Ok(text.to_owned()),
+        Some(Kernel { build: Some(b), .. }) => {
+            let build = d.builds.iter().find(|x| &x.name == b).expect("a kernel's build is declared");
+            Ok(format!("{}{text}", build.prefix()))
+        }
+        None => Err(format!("{name}: no build defines the kernel {kernel}")),
+    }
+}
+
+/// The declarations of a source as `preprocess` gives it with a build's defines: without any first, whose build
+/// markers name the builds, then with each build's. A kernel or structure a build adds is declared after the
+/// source's own, with its build.
+fn per_build(preprocess: impl Fn(&[(String, Option<String>)]) -> Result<String, String>) -> Result<Declarations, String> {
+    let mut d = read(&preprocess(&[])?)?;
+    for b in 0..d.builds.len() {
+        let with = read(&preprocess(&d.builds[b].defines)?)?;
+        d.builds[b].kernels = with.kernels.iter().map(|k| k.name.clone()).collect();
+        for mut k in with.kernels {
+            if !d.kernels.iter().any(|o| o.name == k.name) {
+                k.build = Some(d.builds[b].name.clone());
+                d.kernels.push(k);
+            }
+        }
+        for s in with.structs {
+            if !d.structs.iter().any(|o| o.name == s.name) {
+                d.structs.push(s);
+            }
+        }
+    }
+    Ok(d)
 }
 
 impl Declarations {
@@ -141,10 +220,32 @@ pub fn read(text: &str) -> Result<Declarations, String> {
             .chunks(4)
             .map(|f| Row { access: f[0].to_owned(), ty: f[1].to_owned(), name: f[2].to_owned(), bounds: unquoted(f[3]) })
             .collect();
-        out.push(Kernel { library, name, rows });
+        out.push(Kernel { library, name, rows, build: None });
         at = i;
     }
-    Ok(Declarations { kernels: out, structs })
+    let mut builds: Vec<Build> = Vec::new();
+    let mut at = 0;
+    while let Some(found) = text[at..].find(BUILD_MARKER) {
+        let start = at + found + BUILD_MARKER.len();
+        let open = start + text[start..].find('(').ok_or("a marker without its arguments")?;
+        let (name, i) = literal(text, open + 1)?;
+        let (defines, i) = literal(text, i)?;
+        let (file, i) = literal(text, i)?;
+        let (line, i) = number(text, i)?;
+        let defines = defines
+            .split_whitespace()
+            .map(|d| match d.split_once('=') {
+                Some((n, v)) => (n.to_owned(), Some(v.to_owned())),
+                None => (d.to_owned(), None),
+            })
+            .collect();
+        if builds.iter().any(|b| b.name == name) {
+            return Err(format!("the build {name} is declared twice"));
+        }
+        builds.push(Build { name, defines, kernels: Vec::new(), file, line });
+        at = i;
+    }
+    Ok(Declarations { kernels: out, structs, builds })
 }
 
 /// The fields of structure `name`'s definition in `text` (`struct name { ... }` or `typedef struct name { ... } name;`,
@@ -233,6 +334,19 @@ fn literal(text: &str, mut i: usize) -> Result<(String, usize), String> {
     Ok((out, i))
 }
 
+/// The decimal number at `i`, after a comma and white space (a marker's `__LINE__`), and past it.
+fn number(text: &str, mut i: usize) -> Result<(u32, usize), String> {
+    let b = text.as_bytes();
+    while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b',') {
+        i += 1;
+    }
+    let start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    text[start..i].parse().map(|n| (n, i)).map_err(|_| format!("a marker's argument is not a number at byte {start}"))
+}
+
 /// `"[n]"` as `[n]`; any other field as written.
 fn unquoted(f: &str) -> String {
     let t = f.trim();
@@ -316,10 +430,46 @@ mod tests {
                     library: "lib".into(),
                     name: "first".into(),
                     rows: vec![row("ROBUFFER", "uint32_t", "keys", "[n]"), row("GID0", "uint32_t", "id", ""), row("RWBUFFER", "uint32_t", "out", "[n + 1]")],
+                    build: None,
                 },
-                Kernel { library: "lib".into(), name: "second".into(), rows: vec![row("SHARED", "uint32_t", "tile", "2"), row("RWLOCAL", "float", "w", "[threads]")] },
+                Kernel { library: "lib".into(), name: "second".into(), rows: vec![row("SHARED", "uint32_t", "tile", "2"), row("RWLOCAL", "float", "w", "[threads]")], build: None },
             ]
         );
+    }
+
+    /// A kernel only a build defines is declared, with its build; the build names the kernels it defines and where it
+    /// is declared, and the source as that kernel is compiled carries the build's defines first. On a backend the
+    /// build is nothing.
+    #[test]
+    fn a_kernel_a_build_defines_is_declared_with_its_build() {
+        let src = "#include <ukl>\n\
+                   UKL_BUILD(sweep, \"SWEEP SWEEP_WAYS=2\")\n\
+                   UKL_DEFINE_KERNEL(lib, run, ROBUFFER, uint32_t, keys, \"[n]\", GID0, uint32_t, id, )\n\
+                   { }\n\
+                   #ifdef SWEEP\n\
+                   #if SWEEP_WAYS == 2\n\
+                   UKL_DEFINE_KERNEL(lib, sweep_two, RWBUFFER, uint32_t, out, \"[n]\", GID0, uint32_t, id, )\n\
+                   { }\n\
+                   #endif\n\
+                   #endif\n";
+        let d = declarations_of("main.ukl", src).unwrap();
+        let named: Vec<(&str, Option<&str>)> = d.kernels.iter().map(|k| (k.name.as_str(), k.build.as_deref())).collect();
+        assert_eq!(named, [("run", None), ("sweep_two", Some("sweep"))]);
+        assert_eq!(
+            d.builds,
+            [Build {
+                name: "sweep".into(),
+                defines: vec![("SWEEP".into(), None), ("SWEEP_WAYS".into(), Some("2".into()))],
+                kernels: vec!["run".into(), "sweep_two".into()],
+                file: format!("{SOURCES}main.ukl"),
+                line: 2,
+            }]
+        );
+        assert_eq!(source_for("main.ukl", src, "run").unwrap(), src);
+        assert_eq!(source_for("main.ukl", src, "sweep_two").unwrap(), format!("#define SWEEP 1\n#define SWEEP_WAYS 2\n{src}"));
+        assert!(source_for("main.ukl", src, "missing").is_err());
+        let metal = Preprocess::new(Backend::Metal { version: 310 }).file("/k/main.ukl", src).run("/k/main.ukl").unwrap();
+        assert!(!metal.contains("__ukl_declared_build") && !metal.contains("SWEEP_WAYS=2"), "{metal}");
     }
 
     /// The contract's rows (decision 0731) on every backend: the bound ones are the kernel's parameters, the launch

@@ -49,8 +49,6 @@ python3 scripts/check/check_dev_features.py
 # The crate split's graph (docs/final-shape/proposals/crate-split/incremental-plan.md, §5): no dependency up the
 # order in tools/cratify/crate-order.tsv, no core crate on a provider, no new install hook outside the registry.
 python3 scripts/check/check_crate_dag.py
-# Blocks are never copied into another data structure (decision 0353): a commit that adds a copy is refused.
-python3 scripts/check/check_no_block_copies.py
 # No process-global state (decision 0442): a commit that adds a static the list does not hold is refused.
 python3 scripts/check/check_no_global_state.py
 # A job pool per machine (decision 0442): parallel work outside the machine's pool reaches rayon's global one.

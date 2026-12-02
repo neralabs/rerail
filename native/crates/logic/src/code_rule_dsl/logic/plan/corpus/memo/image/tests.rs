@@ -20,13 +20,12 @@
         entry.outputs.insert("violation".into(), (rerail_blocks::vector![1], rows_of(&[col::TEXT, col::NODE, col::TEXT], &[&[Cell::Text("r"), Cell::Int(21474836480), Cell::Text("x")], &[Cell::Text("a"), Cell::Int(3), Cell::Text("r")]])));
         entry.outputs.insert("a name longer than one row of text holds, which is fifty-six bytes".into(), (rerail_blocks::vector![], rows_of(&[col::TEXT, col::INT], &[&[Cell::Text(""), Cell::Int(-3)], &[Cell::Text("ünïcode"), Cell::Int(i64::MAX)]])));
         entry.outputs.insert("bare".into(), (rerail_blocks::vector![], rows_of(&[], &[&[], &[]])));
-        let made = encode(&entry, &syms, &atoms).unwrap();
-        let bytes = SegmentBytes::of(&made);
+        let bytes = encode(&entry, &syms, &atoms).unwrap();
         assert_eq!(decode(&bytes, &|_| true, &atoms).map(|e| Entry { key: 5, ..e }).unwrap(), entry);
         let some = decode(&bytes, &|k| k == "named", &atoms).unwrap();
         assert_eq!(some.rows.keys().collect::<Vec<_>>(), ["named"]);
         assert_eq!(some.outputs, entry.outputs, "outputs are read whatever relations are taken");
-        assert!(decode(&SegmentBytes::of(&made[..made.len() - 1]), &|_| true, &atoms).is_err(), "cut short");
+        assert!(decode(&bytes.range(0, bytes.len() - 1).unwrap(), &|_| true, &atoms).is_err(), "cut short");
         let other = Atoms::for_connection(&db2);
         other.intern("w").unwrap();
         let z = other.intern("z").unwrap();
@@ -35,6 +34,19 @@
         assert_eq!(other.with_str(named[1] as Sym, str::to_owned).as_deref(), Some("ünï"), "another table reads the strings");
         assert_ne!(named[3], i64::from(z));
         assert_eq!(named[1], named[5], "one string, one atom");
+        // Its ids, checked against this table's strings: the same table reads them as they were made, a table that
+        // numbered the strings otherwise (a store's own, interning them in the other order) by the strings.
+        let again = decode(&bytes, &|_| true, &atoms).unwrap();
+        assert_eq!(again.rows["named"].1, entry.rows["named"].1, "the ids made with");
+        assert!(atoms.same_strs(&[x, y], &["x", "ünï"]));
+        assert!(!atoms.same_strs(&[y, x], &["x", "ünï"]), "an id of another string");
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::content_store::ContentStore::open(&dir.path().join("store.sqlite")).unwrap();
+        let third = store.atoms_handle();
+        let swapped = (third.intern("ünï").unwrap(), third.intern("x").unwrap());
+        assert!(!third.same_strs(&[x, y], &["x", "ünï"]), "the ids name other strings, or none, in that table");
+        let read = decode(&bytes, &|_| true, &third).unwrap();
+        assert_eq!(read.rows["named"].1, rerail_blocks::vector![3, i64::from(swapped.0), 1, i64::from(swapped.1), 3, i64::from(swapped.0)], "read by the strings");
     }
 
     /// Decision 0397: `hold` reads no entry whose symbols' atoms the process holds already (stored, below
@@ -61,7 +73,7 @@
         store.flush_atoms().unwrap();
         assert!(atoms.held_below().is_some_and(|h| h > 2), "the stored atoms held");
         let (pending, pending_bytes) = entry_of(&["c"]);
-        let (s, p) = (SegmentBytes::of(&stored_bytes), SegmentBytes::of(&pending_bytes));
+        let (s, p) = (stored_bytes, pending_bytes);
         assert_eq!(hold(&[&s], &atoms).unwrap(), 0, "its atoms stored and held: nothing read");
         assert_eq!(hold(&[&s, &p], &atoms).unwrap(), 1, "an atom not stored yet: that entry read");
         store.flush_atoms().unwrap();

@@ -20,7 +20,7 @@
 
 use crate::directives::{self, Form, Kind, Span, Variadic};
 use rerail_c_lean::pp::{DIGRAPH, Options, P, Phase2, PpLexer};
-use rerail_tape_format::f16::{Lang, Tape16, Written};
+use rerail_tape_format::f16::{Lang, Written};
 use rerail_tape_format::tape::{CodeTable, Entry};
 use rerail_tape_format::tape::Tape as _;
 use rerail_tape_format::{Redo, Sixteen, Target, Widths, Writer, key};
@@ -149,20 +149,18 @@ impl Gather<'_> {
     }
 }
 
-/// `src`'s preprocessor tape, read as `opts` say, in format 16 (decision 0468 §1): its nodes written in one pass,
-/// with the source's newline index and each block's presence, as every parser's run writes it. Every reader reads
-/// this one, and the Bitlex grammar's tape is held to it (0436 R4).
-pub fn image(src: &[u8], opts: Options) -> Tape16 {
+/// `src`'s preprocessor tape, read as `opts` say, in `RERAIL_TAPE`'s format (decision 0468 §1, AD-011): its nodes
+/// written in one pass, with the source's newline index and each block's presence, as every parser's run writes it.
+/// Every reader reads this one, and the Bitlex grammar's tape is held to it (0436 R4).
+pub fn image(src: &[u8], opts: Options) -> Written {
     let nodes = nodes(src, opts);
     let mut widths = Widths::guess(src.len());
-    let target: Target = Ok(Sixteen { lang: lang(), terminators: LINE_ENDS, tag: TAG, z: false, blocks: true, number: std::sync::Arc::new(number), writers: None, sha256: None, rooms: None });
+    let format = rerail_tape_format::Format::from_env();
+    let target: Target = Ok(Sixteen { lang: lang(), terminators: LINE_ENDS, tag: TAG, z: format.z(), g17: format.g17(), named: None, blocks: true, number: std::sync::Arc::new(number), room: None, writers: None, sha256: None, rooms: None });
     loop {
         match write(&nodes, src, widths, target.clone()).and_then(|mut w| w.finish_16()) {
-            Ok(Ok(f)) => match f.tape {
-                Written::F16(t) => return t,
-                Written::F16Z(_) => unreachable!("16z was not asked for"),
-            },
-            Ok(Err(e)) => panic!("the preprocessor tape in format 16: {e}"),
+            Ok(Ok(f)) => return f.tape,
+            Ok(Err(e)) => panic!("the preprocessor tape in {}: {e}", format.name()),
             Err(Redo(w)) => widths = w,
         }
     }
@@ -381,6 +379,37 @@ fn write(nodes: &[Node], src: &[u8], widths: Widths, target: Target) -> Result<W
     Ok(w)
 }
 
+/// A step of a walk of the tape (`walk`): a node opened (`Some`: its kind, an index of `KINDS`; its field, of `FIELDS`
+/// from 1, 0 none; its start and end), or the innermost open node closed (`None`).
+pub type Step = Option<(u16, u16, u32, u32)>;
+
+/// `src`'s preprocessor tape as a walk (a tape writer of another table's, the engine's): each node opened in preorder
+/// and closed once its subtree is told (`Step`), the root (`pp`, the whole file) first. The nodes `image` writes, in its
+/// order.
+pub fn walk<E>(src: &[u8], opts: Options, each: &mut dyn FnMut(Step) -> Result<(), E>) -> Result<(), E> {
+    let nodes = nodes(src, opts);
+    let kf = |key: u32| ((key & ((1 << rerail_tape_format::KIND_BITS) - 1)) as u16, (key >> rerail_tape_format::KIND_BITS) as u16);
+    each(Some((PP, 0, 0, src.len() as u32)))?;
+    let mut ends: Vec<u32> = Vec::new();
+    for n in &nodes {
+        while ends.last().is_some_and(|&e| e <= n.start) {
+            ends.pop();
+            each(None)?;
+        }
+        let (kind, field) = kf(n.key);
+        each(Some((kind, field, n.start, n.end)))?;
+        if n.rank == 3 {
+            each(None)?;
+        } else {
+            ends.push(n.end);
+        }
+    }
+    for _ in ends {
+        each(None)?;
+    }
+    each(None)
+}
+
 /// A directive as a tape gives it: its kind's name, its bytes, and the conditional directive that
 /// opened the group it sits in (`c_cond_parent`, as `directives::Directive::parent`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,7 +423,7 @@ pub struct Row {
 /// A tape's directives, read in place in one walk. A conditional directive that is a group's child
 /// is of the group's chain: its parent is the directive the group sits under. Any other directive sits under
 /// its innermost group's chain directive before it.
-pub fn rows(tape: &Tape16) -> Result<Vec<Row>, String> {
+pub fn rows(tape: &Written) -> Result<Vec<Row>, String> {
     let v = tape.reader(lang())?;
     let mut out = Vec::new();
     // The open groups: each its end (a node index), the parent of its chain, and its chain's
@@ -437,7 +466,7 @@ pub fn rows(tape: &Tape16) -> Result<Vec<Row>, String> {
 }
 
 /// A tape's leaves: each token's kind and bytes, in order.
-pub fn leaves(tape: &Tape16) -> Result<Vec<(u16, u32, u32)>, String> {
+pub fn leaves(tape: &Written) -> Result<Vec<(u16, u32, u32)>, String> {
     let v = tape.reader(lang())?;
     let kind = |i: usize| v.table().entry(v.code(i)).kind;
     Ok((1..v.len()).filter(|&i| (IDENTIFIER..PARAMS).contains(&kind(i))).map(|i| (kind(i), v.start(i) as u32, v.end(i) as u32)).collect())

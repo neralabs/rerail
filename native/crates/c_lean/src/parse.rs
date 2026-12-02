@@ -232,6 +232,12 @@ pub fn parse_tokens(src: &[u8], given: &[Tok], dialect: Dialect) -> R<Tape> {
     parse_from(src, Some(given), dialect, &mut crate::sink(dialect)).map(crate::written)
 }
 
+/// [`parse_tokens`], the writer finished by `finish`.
+pub fn parse_tokens_into<Out>(src: &[u8], given: &[Tok], dialect: Dialect, finish: &mut dyn Sink<Out>) -> R<Out> {
+    debug_assert!(given.last().is_some_and(|t| t.kind == T::Eof));
+    parse_from(src, Some(given), dialect, finish)
+}
+
 fn parse_from<Out>(src: &[u8], given: Option<&[Tok]>, dialect: Dialect, finish: &mut dyn Sink<Out>) -> R<Out> {
     let cpp = dialect == Dialect::Cpp;
     let lx = Lexer::new(src, cpp);

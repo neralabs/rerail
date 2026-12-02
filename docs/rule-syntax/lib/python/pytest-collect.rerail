@@ -340,16 +340,17 @@ collect_open(d, o, f) :- pyc_reach(d, o, f, g), pyc_fx_params(g, v), !len_size(v
 
 .decl collect_item(d: doc, o: node, f: node, k: number)
 collect_item(d, o, f, k) :- pyc_tmpl(d, o, f), k = product w : { pyc_factor(d, o, f, _, w) }.
-.decl collected_file(d: number, n: number)
+.decl collected_file(d: doc, n: number)
 collected_file(d, n) :- collect_file(d), n = sum k : { collect_item(d, _, _, k) }.
-.decl collected(n: number)
+// The run's totals, over every file's: the cross part's (decision 0729 rule 3).
+.decl collected(n: number) cross_file
 collected(n) :- n = sum k : { collected_file(_, k) }.
 .decl pyc_rel(d: doc, s: symbol)
 pyc_rel(d, substr(p, strlen(r), strlen(p) - strlen(r))) :- collect_file(d), doc(d, p, _), collect_root(r), prefix(r, p).
 .decl pyc_group(d: doc, g: symbol)
 pyc_group(d, g) :- pyc_rel(d, s), match("(?<g>[^/]+)/.+", s).
 pyc_group(d, "root") :- pyc_rel(d, s), !match(".+/.+", s).
-.decl collected_dir(g: symbol, n: number)
+.decl collected_dir(g: symbol, n: number) cross_file
 collected_dir(g, n) :- pyc_group(_, g), n = sum k : { pyc_group(d, g), collected_file(d, k) }.
 
 // ---- 7. names ----------------------------------------------------------------------------------------------------

@@ -17,10 +17,10 @@ pub struct Columns {
 impl Columns {
     pub fn build(doc: &TapeDoc) -> Result<Self> {
         let mut c = Self::default();
-        for (id, parent) in (0..u32::try_from(doc.transducer_len())
-            .map_err(|_| invalid("packed document capacity"))?)
-            .zip(doc.transducer_parents())
-        {
+        let n = u32::try_from(doc.transducer_len()).map_err(|_| invalid("packed document capacity"))?;
+        c.parent.reserve(n as usize);
+        doc.transducer_each_parent(|_, parent| c.parent.push(parent.unwrap_or(NONE)));
+        for id in 0..n {
             if crate::code_rule_dsl::budget::step_budget_exhausted() {
                 return Err(invalid("interrupted: packed syntax"));
             }
@@ -36,7 +36,6 @@ impl Columns {
                 kind
             };
             let span = doc.transducer_span(id);
-            c.parent.push(parent.unwrap_or(NONE));
             c.subtree_end.push(doc.transducer_descendants(id).end);
             c.kind.push(kind);
             c.field.push(u32::from(doc.transducer_field(id)));

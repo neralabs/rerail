@@ -135,29 +135,46 @@ pub fn rank(h: u64) -> u64 {
 /// A uniform sample of a column's distinct keys (a bottom-k sketch): the hashes of the `SAMPLE` keys of the least
 /// ranks, least first, and the distinct keys it says (`distinct`). Another column's filter tested on it says the
 /// share of these keys that column holds, whatever the two filters' sizes.
+/// Decision 0742: a column of symbols ranks its keys by their texts' hashes (`offer_ranked`), so the keys it samples
+/// are the same whatever ids the run's interning gave them; what it holds is each key's filter hash, as the filters
+/// test.
 #[derive(Clone, Debug, Default)]
 pub struct Sample {
     hashes: Vector<u64>,
+    /// Each held key's rank, least first.
+    ranks: Vector<u64>,
 }
 
 impl Sample {
     /// Takes the key of hash `h`, new to the column (its filter said so: a key it held already is passed over).
     #[inline]
     pub fn offer(&mut self, h: u64) {
-        let r = rank(h);
-        if self.hashes.len() == SAMPLE && r >= rank(self.hashes[SAMPLE - 1]) {
+        self.offer_ranked(h, rank(h));
+    }
+
+    /// `offer`, the key ranked at `r` (`rank` of its text's hash, for a column of symbols).
+    #[inline]
+    pub fn offer_ranked(&mut self, h: u64, r: u64) {
+        if self.ranks.len() == SAMPLE && r >= self.ranks[SAMPLE - 1] {
             return;
         }
-        let at = self.hashes.partition_point(|&x| rank(x) < r);
-        if self.hashes.get(at) == Some(&h) {
+        let at = self.ranks.partition_point(|&x| x < r);
+        if self.ranks.get(at) == Some(&r) && self.hashes.get(at) == Some(&h) {
             return;
         }
         self.hashes.insert(at, h);
+        self.ranks.insert(at, r);
         self.hashes.truncate(SAMPLE);
+        self.ranks.truncate(SAMPLE);
     }
 
     pub fn hashes(&self) -> &[u64] {
         &self.hashes
+    }
+
+    /// The rank of its last key, where it holds `SAMPLE` (`distinct`'s).
+    pub fn kth_rank(&self) -> Option<u64> {
+        (self.ranks.len() == SAMPLE).then(|| self.ranks[SAMPLE - 1])
     }
 
     /// The distinct keys, estimated (`(k - 1) 2^64 / rank_k`); exact while it holds fewer than `SAMPLE`.
@@ -222,6 +239,18 @@ impl Kept {
     pub fn bytes(&self) -> usize {
         self.bloom.len() * 8
     }
+
+    /// The filter of `to` words (a power of two, at most its own) it folds to: word `i` the union of its words `i`,
+    /// `i + to`, ... (`folded`). A key's word is its hash's high half masked to the words (`Bloom::place`), so the
+    /// fold is the very filter its keys would have made at `to` words, with none of them read again.
+    pub fn folded_to(&self, to: usize) -> Kept {
+        debug_assert!(to.is_power_of_two() && to <= self.bloom.len());
+        let made = Kept::new(to);
+        for (i, w) in made.bloom.words().iter().enumerate() {
+            w.store(folded(self, to, i), std::sync::atomic::Ordering::Relaxed);
+        }
+        made
+    }
 }
 
 impl Words for Kept {
@@ -257,6 +286,12 @@ impl std::fmt::Debug for Kept {
 pub struct Reading {
     pub filter: std::sync::Arc<Kept>,
     pub sample: Vector<u64>,
+    /// The rank of the sample's last key, where it is full (`Sample::kth_rank`).
+    kth: Option<u64>,
+    /// Its sample's ranks, where its column ranks its keys by their texts (decision 0742): its distinct keys and those
+    /// it shares with another such column are then told by the samples alone, the same whatever ids the run's
+    /// interning gave the texts (a filter's bits collide by id).
+    ranks: Option<Vector<u64>>,
     ones: u64,
 }
 
@@ -266,7 +301,36 @@ const COMPARED_WORDS: usize = 256;
 impl Reading {
     pub fn new(filter: std::sync::Arc<Kept>, sample: &[u64]) -> Reading {
         let ones = Words::ones(&*filter);
-        Reading { filter, sample: sample.into(), ones }
+        let kth = (sample.len() == SAMPLE).then(|| rank(sample[SAMPLE - 1]));
+        Reading { filter, sample: sample.into(), kth, ranks: None, ones }
+    }
+
+    /// A filter and its sample, ranked as the sample ranked its keys (`Sample::offer_ranked`); by its texts where
+    /// `by_text` (decision 0742).
+    pub fn of(filter: std::sync::Arc<Kept>, sample: &Sample, by_text: bool) -> Reading {
+        Reading { kth: sample.kth_rank(), ranks: by_text.then(|| sample.ranks.clone()), ..Reading::new(filter, sample.hashes()) }
+    }
+
+    /// Its distinct keys by its sample alone: all of them while it holds fewer than `SAMPLE`.
+    fn sampled_distinct(&self) -> f64 {
+        match self.kth {
+            Some(r) => (SAMPLE - 1) as f64 * 2f64.powi(64) / r.max(1) as f64,
+            None => self.sample.len() as f64,
+        }
+    }
+
+    /// Decision 0742: the distinct keys two columns ranked by their texts share, by their samples (bottom-k): below
+    /// the lesser of their last ranks each sample holds every key its column has, so the share of this one's keys
+    /// there that the other holds is the share of all of them.
+    fn shared_by_ranks(&self, other: &Reading) -> Option<f64> {
+        let (a, b) = (self.ranks.as_ref()?, other.ranks.as_ref()?);
+        let below = self.kth.unwrap_or(u64::MAX).min(other.kth.unwrap_or(u64::MAX));
+        let mine: Vec<u64> = a.iter().copied().filter(|&r| r <= below).collect();
+        if mine.is_empty() {
+            return Some(0.0);
+        }
+        let held = mine.iter().filter(|r| b.binary_search(r).is_ok()).count();
+        Some(held as f64 / mine.len() as f64 * self.sampled_distinct())
     }
 
     fn fill(&self) -> f64 {
@@ -280,7 +344,10 @@ impl Reading {
 
     /// The distinct keys: the filter's estimate, or the sample's where the filter is full.
     pub fn distinct(&self) -> f64 {
-        if self.full() { Sample::distinct(&self.sample) } else { keys_of(self.ones, self.filter.len()) }
+        if self.ranks.is_some() || self.full() {
+            return self.sampled_distinct();
+        }
+        keys_of(self.ones, self.filter.len())
     }
 
     /// The share of absent keys it passes: each of a key's bits set, at its fill.
@@ -360,7 +427,7 @@ impl Keys {
     /// The distinct keys: exact, or the reading's estimate.
     pub fn distinct(&self) -> f64 {
         match self {
-            Keys::Few(c) => c.few_len().unwrap_or(0) as f64,
+            Keys::Few(c) => c.few_live().unwrap_or(0) as f64,
             Keys::Filter(r) => r.distinct(),
         }
     }
@@ -378,6 +445,7 @@ impl Keys {
             (Keys::Few(a), Keys::Filter(r)) | (Keys::Filter(r), Keys::Few(a)) => {
                 (!r.full()).then(|| Keys::values(a).filter(|&v| r.filter.may_hold(v)).count() as f64)
             }
+            (Keys::Filter(a), Keys::Filter(b)) if a.ranks.is_some() && b.ranks.is_some() => a.shared_by_ranks(b),
             (Keys::Filter(a), Keys::Filter(b)) => {
                 let bits = (a.filter.len().max(b.filter.len()) <= COMPARED_WORDS).then(|| shared(&*a.filter, &*b.filter)).flatten();
                 bits.or_else(|| {
@@ -416,6 +484,21 @@ mod tests {
         assert!(passed < 3_000, "{passed} of 100000 passed");
         let keys = Words::keys(&f);
         assert!((keys / 1659.0 - 1.0).abs() < 0.1, "{keys}");
+    }
+
+    /// A filter folded to fewer words is, word for word, the one its keys make at that size: a column counted into a
+    /// filter made for all its rows and folded to its keys after (`Sketch::fit`) is as if made at its size.
+    #[test]
+    fn a_folded_filter_is_the_one_its_keys_make_at_its_size() {
+        let (big, small) = (Kept::new(kept_words_for(50_000)), Kept::new(kept_words_for(900)));
+        for k in 0..900 {
+            big.add_hashed(hash(k * 31));
+            small.add_hashed(hash(k * 31));
+        }
+        let folded = big.folded_to(small.in_block().len());
+        assert_eq!(folded.in_block().len(), small.in_block().len());
+        assert!((0..small.in_block().len()).all(|i| Words::word(&folded, i) == Words::word(&small, i)));
+        assert!((0..900).all(|k| folded.may_hold(k * 31)));
     }
 
     /// Two filters' shared keys: 626 of 7,650 and 7,650 (the SLF001 capture's shape), within a fifth.

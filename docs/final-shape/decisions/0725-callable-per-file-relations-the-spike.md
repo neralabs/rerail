@@ -254,3 +254,178 @@ producing several, each its own stratum (the C preprocessor's `c_pp_tu_req`), wa
 a_header_edit_asks_again_only_for_the_units_that_read_it`: each unit 7 times); each request is posted once now, and a
 produced relation once asked is not asked again. Tests: `rerail-tests-corpus` (281 passed, with the coverage ledger's
 one more `to_number`, the router's, and `RERAIL_ASKS` classified a measurement aid), `rerail-tests-rr` (298).
+
+**The call's two hot spots, made cheap.** A profile of the call against no call (PostHog, get-handler-writes, each
+span's own CPU) found its extra cost in two places. The cone's digests (`cone_digests`) read each export a value at
+a time, a part search for every value, and hashed each row with a SHA-256 block: it now reads part by part
+(`Exports::visit`, `Rows::each_run`) and hashes a row with SipHash-1-3's 128 bits under fixed keys (77 samples, from
+119). And what a callable reads of a file (`pt_callee`, `pt_tm`, `pt_vpos`: 552,420 rows of `pt_tm` alone), held in
+every file's entry so that a later run's call into a file it does not build finds its rows (`calls::Held::add_entry`),
+was gathered by file into rows of its own before the entries took a second copy of them (`by_file_of`, decision 0705's
+held relations with it): 0.151 s and 239 MB a cold run. It is now written into the entries once, where it lies
+(`held_into_entries`): the location column counted first, each file's rows made at their size, each run of a
+document's rows appended to its files' rows, which move into the entries: 0.023 s and 2 MB. The same 5 findings. Two
+runs of the same program differ by 6.4 G instructions and 43 MB of peak, more than either change, so neither is
+claimed in the run's totals (785.8 G and 792.3 G instructions, against 780.4 G with no call). Tests: `rerail-tests-corpus` (281
+passed), `rerail-tests-rr` (298), `calls::tests`, `answers::tests`, `complete_answer` (14).
+
+**The inputs' frames: the cone's relations, kept as inputs.** The call's remaining cost in the inputs' frames (+0.149
+s, 52 more jobs) is points_to's cross part having 63 more inputs (378,613 rows): 224 without the call, 286 with it.
+They are no new exports (the split exports 189 relations, against 188). They are the cone of requests' relations
+(decision 0065 §2a): `pt_vopen`'s request is asked with the column `pt_ext_attr` binds, and that relation's cone is
+much of the points-to solve (`pt_found`, `pt_pv`, `pt_asks`, `pt_look_t` and the rest), which the cone derives and
+hands to the rest of the cross part as its inputs (`loading_rows`, bound with `cross_inputs`). Without the call the
+cross part derived them itself, and kept each as a derived relation's one entry (452 relations handed off, 0.119 s);
+with it, 236 are handed off (0.088 s), and the cone's are kept as inputs are: by granule, digested by document
+(`an input's frames`, `digest inputs`). The solve's rows are kept once either way, in a costlier form with the call.
+An input's frame found each row's owner, its granule (an atom owner's content key, a search of the atoms) and its
+place in a map of (granule, owner), twice a row (`picked_ids`, about 165 of the jobs' samples): it now does each once
+a run of one owner's rows, a granule once an owner (12 samples). The inputs' frames: 0.261 s without the call (0.400
+s before), 0.445 s with it (0.598 s before); the same 5 findings. Tests: `rerail-tests-corpus` (281 passed), `rerail-tests-rr` (298).
+
+**A warm edit with the call.** PostHog's 291 files, get-handler-writes, a cold run and then one file edited
+(`posthog/api/user.py`, a function appended that reads `request.user.email`), in one store: the edit took 109.1 G
+instructions with the call, 91.7 G without (+19%; cold, 788.7 G against 779.9 G), the same 5 findings each time. Of
+its +1.0 s of span CPU: the cone of requests derived its recursive stratum again whole (66 relations, `pt_alook`,
+`pt_found` and the rest: the cone's kept strata, decision 0077 §4, skip a stratum only when all it reads is as it
+was; 98 of 119 strata skipped, 21 derived again), +0.68 s; the requests' side on the main thread, +0.46 s (the
+calls asked again of all 163 files, about 0.15 s of it); the cone's relations' delta found from their input frames
+(their changed documents' old rows read, the other owners' rows hashed), +0.34 s. The rest of the cross part did
+less, −0.47 s: without the call the solve is in it, maintained from deltas (87 of 255 strata run, 57 from deltas).
+
+**Calls asked in the cross-file part, maintained by delta.** The cost was the cone: `pt_vopen`'s request is bound
+by `pt_ext_attr`, whose cone is most of the points-to solve, so the cone derived the solve apart from the rest of the
+part, and an edit derived it again or diffed it there. The cone was tried kept by rounds (decision 0145) instead of
+the fixpoint, with the calls into files as the last run read them kept. The edit was then 110.0 G, and a cold run
+cost 813.0 G, because the cold run ends with a closing round: the split itself still cost the edit (digests,
+statistics, a second program). No callable's request reads its answers, so a callable needs no cone. The cross-file
+part asks it itself, as a stratum of its answers above its request, when no request reads its own answers and the
+cone of the file reads (loads, the C preprocessor's requests) reads no call (`calls_in_part`; else, or with
+`RERAIL_CALLS_IN_CONE=on`, the cone asks, kept by rounds with the calls into unchanged files kept).
+The run answers every callable request ready when it reaches a stratum of answers in one call
+(`Hooks::answer_together`, `Calls::answer_all`). A maintained run reaches that stratum when its request moved, or when
+the files the calls are asked into changed (`Maintain::answers_moved`). Those files are `retain::CALLS`, a digest of
+the run's documents that the stratum reads as `GIT` is, and that the frames take as the stratum read it, so its old
+rows stay current. The run then asks the stratum again whole, and its delta is its diff against its kept rows, so its
+readers are maintained. Some requests are answered by the last run's answers, read where the kept part holds them
+(`Calls::keep`), and enter no file: a request into a file as the last run read it, whose bound values' every last
+request was into such a file and is asked again. A callable's requests and answers are held to the part's end, not
+handed off, so they are kept; answers it gave none of are kept empty. PostHog's 291 files, get-handler-writes: a cold
+run, then an edit, its revert and the edit again, in one store (instructions retired):
+
+| | cold | edit | revert | edit again |
+|---|---|---|---|---|
+| no call | 772.3 G | 90.7 G | 67.6 G | 18.5 G |
+| the call in the cone, the fixpoint | 779.9 G | 107.5 G | 86.1 G | 18.6 G |
+| the call in the cone, by rounds | 813.0 G | 110.0 G | 87.4 G | 18.6 G |
+| the call in the cross-file part | 782.6 G | 91.0 G | 68.3 G | 18.9 G |
+
+The edit asks 2,260 requests. 2,154 are answered by the last run's answers, and the call enters 1 file (9 ms). The
+cold run took 777.1 G to 782.6 G over four runs (no call: 770.7 G to 776.3 G). Peak memory was 611, 617, 732 and
+740 MB, and without the call 609, 649, 651 and 737 MB: the call adds none that four runs tell apart. The peak is
+not where the call acts. It is in the last phase, the policy's rules over each file's chunks, and how high it goes
+is how many large chunks run at once (`memory.tsv`, every run's peak sample): about 580 MB sampled with one or two
+in `magic_pt_tm_same_bf`, `look/miss/walk`, `pt_icall` and the like, about 700 MB with four or five. The points-to
+phase, where the call is, peaked at 567 to 629 MB with it and 550 to 616 MB without.
+Every run gave the same 5 findings.
+Tests: `rerail-tests-corpus` (281 passed), `rerail-tests-rr` (299, with
+`an_edit_asks_again_only_into_the_file_it_changed`), its callable tests with the cone asking (`RERAIL_CALLS_IN_CONE=on`,
+9), and `rerail-logic`'s calls and answers tests (14).
+
+**The other relations read by a term of their file, routed.** Of the 61 relations whose every keyed read binds a term
+of the answering file (the disposition above), each declared `.callable R PATTERN by pt_tm_file C`, the pattern the
+columns every reader binds and C a bound term column. Every key the run asked was at home or a guest's term, which
+`pt_tm_file` routes by its string's document. They went as follows on PostHog's 291 files, get-handler-writes:
+
+- **7 read the tape.** 5 read `kind`, `child` or `field` themselves (`pt_btype_l_0`, `pt_iattr_l_0`, `pt_vopen_l_9`,
+  `pt_vopen_l_10`, `pt_awaitf_l_0`); 2 read relations the simplifier inlines into them down to such reads
+  (`pt_outside_dec_l_0`: `field`, `guest_of`; `pt_tv_l_0`: `field`). A call reads the relations its file's chunk
+  holds, and the cross-file part has no tape: a file the memo gives was never loaded. They are made whole.
+- **9 close a cycle through a negation.** A request is its reader's body, and these readers bind the key from the
+  points-to solve, which reads the callable negated: `pt_aknown_l_2`'s `h` is bound by `pt_pv`, whose solve reads
+  `!pt_aclosed`, which reads `!pt_aopen`, which reads `!pt_aknown` (`pt_aknown_l_3`, `pt_callee_t`, `pt_live_asg_t`,
+  `pt_live_def_t`, `pt_base_l_0`, `pt_lbv_l_0`, `pt_pdefault_t`, `pt_vopen_l_5` the same). The program is not
+  stratifiable with them. They are made whole.
+- **36 are recursive.** A reader is a rule of the points-to solve's recursion (`pt_vopen`, `pt_pv`, `pt_tv`), so a
+  request reads its own answers (`pt_look_t`, `pt_vopen_l_1`, `pt_attr_of_t` and 33 more, 341,173 rows made whole).
+  The cross-file part asks a stratum of answers once its request is whole; with such a request every callable goes
+  to the cone, which asked them round by round past the run's 100 s cap. They are made whole.
+- **9 remain, and 3 of them are declared.** A request is its reader's body with its negations left out, so it can
+  be larger than the relation: `pt_mro_kept_l_0`'s was 598,457 rows against 29,034 made whole (`pt_bv`'s rows a
+  candidate), `pt_cann_t`'s 36,029 against 814, `pt_bytes_lit_t`'s 17,321 against 2. Smaller: `pt_vopen_l_8`
+  (2,260 against 79,319), `pt_dtype_t` (1,859 against 8,934), `pt_ext_mod_l_0` (5,472 against 13,360). Those three
+  are declared.
+
+Five things the engine got wrong on the way:
+
+- **A declared callable is kept as written** through the simplifier (`callable::named`, beside the routers in
+  `simplify::kept`). The projection of columns no reader reads had dropped `pt_iattr_l_0`'s third column before the
+  split, which then refused its three-letter pattern.
+- **Each callable a router routes has the router's rules that read the asks written again under its own names**
+  (`qhome__by_R`, `qhome__ask__by_R`; the router's tables that read no ask stay one). With one `H__ask` the asks of all
+  put every request in one component, and two callables that are stratifiable apart were not together.
+- **A request keeps only the reader's literals joined to its key** through shared variables (`joined_to_key`). One
+  whose call joined two parts of its reader's body was their cross product.
+- **A pattern whose bound columns are bound by parts of the reader that share no variable is refused**, naming the
+  columns. `pt_meta_open_l_1` `bb` was such a pattern: its request was every `pt_anc` value with every `pt_extb`
+  value, and the run passed the 3 GB cap. It is `bf` now, and `pt_extb(e)` is read after the call.
+- **Empty answers are held** like any others, and a request nothing holds and no table has is read as no rows. A
+  callable that gave no answers, or whose request was empty the last run and kept no frame, had no table for its
+  readers ("no such table: pt_dtype_t"). A refused callable read names every callable and what it reads, and the run's
+  decision names the callable that sends calls to the cone.
+
+Three callables against one on the same engine, in one store each: cold 783.7, 790.4 and 804.1 G against 779.7 G;
+the edit 93.0 and 95.7 G against 92.7 G; the revert 69.5 and 72.5 G against 68.3 G; the edit again 19.3 and 19.1 G
+against 18.7 G; the same 5 findings. The edit asks 9,591 requests, answers 9,332 by the last run's, and enters 3
+files. Cold runs vary by about 20 G here, so no gain or cost can be seen. The two relations no longer made whole are
+22,294 rows, and making them in each file was cheap. Tests: `rerail-tests-corpus` (281), `rerail-tests-rr` (303,
+with `each_routed_callable_has_its_own_router`, `a_request_reads_only_what_binds_its_key`,
+`a_pattern_whose_request_is_a_cross_product_is_refused` and `a_callable_keeps_a_column_no_reader_reads`), the
+callable tests with the cone asking (13), `rerail-logic`'s calls and answers tests (14), `rerail-planner`'s (6).
+
+**Where a cold run's cost with the call goes** (2026-11-29). Callreal (PostHog's 291 files, get-handler-writes), cold
+in fresh stores, with the three declared callables and with them commented out of the library (`RERAIL_SOURCE_ROOT` at
+a copy of it), two runs each, alternating: 485.3 and 485.3 G instructions with the call, 483.0 and 480.5 G without
+(+0.9%, 3.6 G); the same 5 findings in each. The span CPU cannot place it: under the machine's load the runs with
+the call showed 14.0 s of spans' own CPU against 16.1 s without. The deterministic counts do. With the call the run has
+1,063 strata and 3,052 stratum runs, against 1,029 and 3,008: 37 heads of its own (the routers' tables,
+`pt_tm_file__by_*`, `pt_tm_file_up__by_*`, `pt_tm_file_mod`; the requests, `*__call` and `*__ask__by_*`; their answers),
+each of a few thousand units of work at most (`pt_tm_file_up__by_pt_vopen_l_8` 8,938, the largest). The joins' work is
+36,269,949 units with the call (both runs) and 36,174,562 and 36,230,122 without: at most 0.3% more. The call's own
+steps are small: the held relations written into their files' entries 0.027 s, the callables asked 0.018 s, the
+memo's program 0.005 s. No step is a hot spot: the cost is the fixed cost of the 34 strata and 44 runs the call adds
+(each planned, opened, measured and indexed), and up to 0.3% more join work.
+
+**A callable read negated** (2026-11-29). The split refused a negated read of a callable. A negated read is a test of
+its row among the answers to its key: the request is asked by the rule's other positive literals, as a positive
+read's is, and the answers are the callable's every row of that key, made in the stratum below the reader's. So it
+is allowed now. Each of its columns must be bound by the rule's positive literals, as a negation's are; the program's
+grounding check refuses one that is not, and the split refuses it too. A negated read whose request would read its
+own answers through a recursion is a cycle through a negation, which stratification refuses (`pt_bound_in_t`, read
+negated by `pt_found`'s recursion, and positively with nothing bound, stays whole). Test:
+`callable_tests::a_callable_read_negated_tests_its_row_among_the_answers` (the findings those of the relation made
+whole, and the negated reads asked as calls).
+`pt_rbound_t`, refused before as negated, declared `.callable pt_rbound_t bb by pt_tm_file` on a copy of the
+library: PostHog's 291 files, get-handler-writes, cold: the same 5 findings; 4 batches, 10,890 requests, 605 files
+asked, 10 holders entered, 4,375 answer rows, 57 ms; the cross part's `pt_rbound_t` 2,701 rows of answers against
+25,162 made whole; 484.9 G instructions against 485.3 G with the three declared callables, within the runs' spread.
+The library keeps its three.
+The Bloom filter as a file's "certainly absent" test for a negated call: a file still makes each callable's export
+`R_at` whole (`pt_rbound_t_at`: 75,486 units of work over the files), so a filter over it would stand beside rows
+the file already keys, which answer the test exactly; and a call's cost is the holders it enters (10 here, 5.7 ms
+each), which a filter skips only where every request into a holder misses. Inside a run, a negated step already
+reads its probe side's kept filter first (decision 0488, `join_filter`).
+
+**The exact index of a key's files, as a router** (2026-11-29). The probes' recommendation, sorted (key, file) pairs
+made where each file makes its rows and merged in the cross part, is a router the program writes from parts the
+engine has: a file-local projection of the key with its document (`nkeys(f, d) :- touches(d, f, _)`), which each
+file makes and the run keeps by file as it keeps any export, read by the asked key in the cross part (`nidx(f, d) :-
+nidx__ask(f), nkeys(f, d)`, declared `cross_file`), where the probe's index on the key is built in the relation's
+block. A key is an interned symbol, so the pairs are exact with no hash to check, and an edit changes only its file's
+pairs. Test: `callable_tests::a_call_routed_by_an_index_of_its_keys_files_reaches_every_file_that_holds_the_key`
+(a bare function name defined in two files, asked into both: the findings those of the relation made whole, no
+request of no file). Over PostHog's 291 files the keys not at home (`keys-home-posthog.tsv`) are mostly read inside
+the points-to solve's recursion (`pt_qn_t` by `pt_pv` and `pt_tv`, `pt_ibind_t` by `pt_bv`, `pt_bopen_l_1`,
+`pt_vopen_l_3`), whose requests read their own answers (above: made whole); the others are small (`attr_at` 2,180
+keys found, `obj_at` 1,060, the policy's `p2_ghw_drf_q` 69 and `p2_ghw_model_call` 12). No library relation is
+routed by an index yet.

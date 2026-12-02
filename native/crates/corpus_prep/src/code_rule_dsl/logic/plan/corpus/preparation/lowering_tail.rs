@@ -766,6 +766,12 @@ fn declare_placed(b: &mut crate::code_rule_dsl::logic::program_image::Builder<'_
 /// first (`rr_near<k>(s, f, x) :- rf_def(f, x), rr_nearest_rf_dc(f, s)`), and the recursion reads the helper by the
 /// far end. Its columns are the part's variables the rest of the rule reads; it holds a row a row of the atoms that
 /// bind the near end (a node has one nearest ancestor of a set). The conjunction is the same, so no row changes.
+///
+/// A rule keyed by its document (decision 0729 rule 2, `doc_key`, run before) reads every keyed atom at one document
+/// variable (`doc_key::DOC`), the recursive atom's too: that shared column is no read of the recursion's, and the
+/// helper is keyed itself (`rr_near<k>_rr_dk(rr_dk, ...)`, its rows each one document's), led by it. Taken as one,
+/// it made every binder read what the recursion binds, and no helper was made: `rf_qn` probed `nearest` by its far
+/// end, 2,222,918 rows out of 23,586, where the helper read 3.5 rows a binding.
 pub struct NearEnds;
 
 impl ProgramPass for NearEnds {
@@ -842,9 +848,18 @@ impl ProgramPass for NearEnds {
             if recursive.is_empty() {
                 continue;
             }
+            // The variables the recursion binds, but a per-file rule's document (`rr_dk`, decision 0729 rule 2): every
+            // keyed atom reads it, the near end's binder too, which binds it as it binds the near end, so a helper with
+            // it is still made once, a document's rows (`rr_near<k>(rr_dk, …) :- def_rr_dk(rr_dk, f, x), …`).
             let mut rec_vars = VarSet::new();
             for l in lits.iter().filter(|l| recursive.contains(&l.node())) {
-                rec_vars.extend(&lit_vars(*l));
+                rec_vars.extend(&VarSet::of(lit_vars(*l).iter().filter(|&x| v.text(r.var(x)) != super::doc_key::DOC)));
+            }
+            // The rule's document variable (a keyed rule's): every keyed atom reads it, the recursion's too.
+            let doc = lits.iter().flat_map(|l| lit_vars(*l).iter().collect::<Vec<_>>()).find(|&s| v.text(r.var(s)) == super::doc_key::DOC);
+            let mut rec_reads = rec_vars.clone();
+            if let Some(d) = doc {
+                rec_reads.remove(d);
             }
             let mut taken: BTreeSet<u32> = BTreeSet::new();
             let mut rule_parts = Vec::new();
@@ -860,7 +875,7 @@ impl ProgramPass for NearEnds {
                     .filter(|o| positive_atom(o).is_some_and(|b| !is_transduced(v.rel_name(b.rel()))))
                     .filter(|o| {
                         let vs = lit_vars(**o);
-                        vs.contains(n) && vs.is_disjoint(&rec_vars)
+                        vs.contains(n) && vs.is_disjoint(&rec_reads)
                     })
                     .map(|o| o.node())
                     .collect();
@@ -884,6 +899,11 @@ impl ProgramPass for NearEnds {
                             cols.push(s);
                         }
                     }
+                }
+                // A keyed part's document leads its columns: the helper is keyed by it.
+                if let Some(at) = doc.and_then(|d| cols.iter().position(|&s| s == d)) {
+                    let d = cols.remove(at);
+                    cols.insert(0, d);
                 }
                 taken.extend(part.iter().copied());
                 let key = {
@@ -929,8 +949,17 @@ impl ProgramPass for NearEnds {
         if parts.is_empty() {
             return Ok(());
         }
-        let name = |k: usize| format!("rr_near{k}");
         let input = std::sync::Arc::clone(w.input());
+        // A helper led by a keyed rule's document is keyed itself (`front::document_column` reads its column 0).
+        let names: Vec<String> = writers
+            .iter()
+            .enumerate()
+            .map(|(k, &(id, i))| {
+                let r = input.rule(id).expect("a rule of the input");
+                let keyed = parts[&id][i].1.first().is_some_and(|&s| input.text(r.var(s)) == super::doc_key::DOC);
+                if keyed { super::doc_key::keyed_name(&format!("rr_near{k}")) } else { format!("rr_near{k}") }
+            })
+            .collect();
         // Each helper's columns, typed by the first column of a part's atom each variable fills.
         let mut declared: Vec<(String, Vec<(String, String)>)> = Vec::new();
         for &(id, i) in &writers {
@@ -953,10 +982,10 @@ impl ProgramPass for NearEnds {
                         (format!("c{i}"), ty.unwrap_or_else(|| "int".to_owned()))
                     })
                     .collect();
-                declared.push((name(*k), decl));
+                declared.push((names[*k].clone(), decl));
             }
         }
-        let names: Vec<String> = (0..made).map(name).collect();
+        debug_assert_eq!(names.len(), made, "a name a helper");
         let b = w.derive()?;
         for (rel, decl) in &declared {
             let pairs: Vec<(&str, &str)> = decl.iter().map(|(c, t)| (c.as_str(), t.as_str())).collect();
@@ -1770,6 +1799,10 @@ impl ProgramPass for Declared {
 /// `token_after`, a typed read of a token), and a derived relation's column the type its rules' heads put in it, to a
 /// fixpoint. A value no maker types is a node; one two makers type alike, either; one of two types (a column that holds
 /// both, which the type check refuses in a rule) keeps the node's name.
+///
+/// A node's document read by its `node` row (`node(d, n, _, _, _)`, the lowering's for a finding at a node) is written
+/// as its value's document read (`match_document(m, d)`): a `.violation`'s `at: node` takes any place (decision 0724
+/// §3), a match or a line has no `node` row, and a print that read a match through `node` lowered to a refusal.
 pub struct TypedReads;
 
 /// The type the value in column `c` of an atom of `rel` (of `arity` columns) is, where `rel` makes it. The built-ins
@@ -1823,11 +1856,75 @@ fn var_types(
     out
 }
 
+/// The document read atom `a` is written by where it reads a place's document by its `node` row, `node(d, x, _, _, _)`,
+/// and `x` is of a type with a document read of its own (`line_document`, `match_document`, `token_document`).
+fn node_document(
+    v: &Version,
+    a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>,
+    types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+) -> Option<&'static str> {
+    use crate::code_rule_dsl::facts::core::{PlaceType as P, typed_read};
+    if v.rel_name(a.rel()) != "node" || a.arity() != 5 || a.args().skip(2).any(|t| !matches!(t, TermRef::Wild)) {
+        return None;
+    }
+    let Some(TermRef::Var(s)) = a.args().nth(1) else { return None };
+    let [ty] = types.get(&s)?.iter().copied().collect::<Vec<_>>()[..] else { return None };
+    if ty == P::Node {
+        return None;
+    }
+    typed_read(ty, "docof")
+}
+
 /// Writes each place read of a rule by its subject's type (`TypedReads`).
 struct Retyped<'a> {
     v: &'a Version,
     columns: &'a BTreeMap<(String, usize), BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
     types: BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+    /// The rule's variables' atoms, by slot: what a retyped call's argument is written with.
+    vars: BTreeMap<Slot, AtomId>,
+    /// The rule's `node` rows written as document reads (`node_document`), by atom: the read's name, and its two
+    /// columns, the place and the document (`node`'s second and first).
+    documents: BTreeMap<u32, (&'static str, [T<'static>; 2])>,
+}
+
+/// Term `t` of rule `r`, as a term to write: a variable, `_` or a constant, else none.
+fn owned_term(r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>, t: TermRef<'_>) -> Option<T<'static>> {
+    Some(match t {
+        TermRef::Var(s) => T::VarAtom(r.var(s)),
+        TermRef::Wild => T::Wild,
+        TermRef::Int(i) => T::Int(i),
+        TermRef::Str(a) => T::StrAtom(a),
+        _ => return None,
+    })
+}
+
+/// The function a call `t` of a node's measure (`@text_len(x)`, `@indent(x)`) is written by, where its argument's
+/// type has one of its own (`facts::core::typed_function`), and that argument's slot; `types` its rule's variables'.
+fn retyped_call(
+    v: &Version,
+    t: TermRef<'_>,
+    types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>,
+) -> Option<(&'static str, Slot)> {
+    let TermRef::Call(f, mut args) = t else { return None };
+    let (Some(TermRef::Var(s)), None) = (args.next(), args.next()) else { return None };
+    let [ty] = types.get(&s)?.iter().copied().collect::<Vec<_>>()[..] else { return None };
+    Some((crate::code_rule_dsl::facts::core::typed_function(ty, v.text(f))?, s))
+}
+
+/// Whether term `t`, or a term inside it, is a call `retyped_call` writes by its argument's type.
+fn holds_retyped_call(v: &Version, t: TermRef<'_>, types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>) -> bool {
+    retyped_call(v, t, types).is_some() || matches!(t, TermRef::Call(_, args) if args.into_iter().any(|a| holds_retyped_call(v, a, types)))
+}
+
+/// Whether rule `r` calls a node's measure of a value of another type (`retyped_call`): in its head, an atom of its
+/// body, or a comparison.
+fn calls_retyped(v: &Version, r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>, types: &BTreeMap<Slot, BTreeSet<crate::code_rule_dsl::facts::core::PlaceType>>) -> bool {
+    r.head().args().any(|t| holds_retyped_call(v, t, types))
+        || r.body().any(|l| match l.view() {
+            L::Atom(a) | L::Agg { atom: a, .. } => a.args().any(|t| holds_retyped_call(v, t, types)),
+            L::Cmp { l, r, .. } => holds_retyped_call(v, l, types) || holds_retyped_call(v, r, types),
+            _ => false,
+        })
 }
 
 /// The read atom `a` is written by, where its subject's type has a read of its own; `types` its rule's variables'.
@@ -1848,10 +1945,33 @@ fn retyped(
 impl crate::code_rule_dsl::logic::program_image::build::Rewrite for Retyped<'_> {
     fn begin(&mut self, r: crate::code_rule_dsl::logic::program_image::RuleRef<'_>) -> bool {
         self.types = var_types(self.v, r, self.columns);
-        r.body().any(|l| matches!(l.view(), L::Atom(a) | L::Agg { atom: a, .. } if retyped(self.v, a, &self.types).is_some()))
+        self.vars = self.types.keys().map(|&s| (s, r.var(s))).collect();
+        self.documents.clear();
+        for l in r.body() {
+            if let L::Atom(a) | L::Agg { atom: a, .. } = l.view()
+                && let Some(read) = node_document(self.v, a, &self.types)
+                && let (Some(d), Some(x)) = (a.args().next().and_then(|t| owned_term(r, t)), a.args().nth(1).and_then(|t| owned_term(r, t)))
+            {
+                self.documents.insert(a.node(), (read, [x, d]));
+            }
+        }
+        !self.documents.is_empty() || r.body().any(|l| matches!(l.view(), L::Atom(a) | L::Agg { atom: a, .. } if retyped(self.v, a, &self.types).is_some())) || calls_retyped(self.v, r, &self.types)
+    }
+    fn term(&mut self, _site: crate::code_rule_dsl::logic::program_image::build::Site<'_>, t: TermRef<'_>) -> Option<T<'static>> {
+        let (f, s) = retyped_call(self.v, t, &self.types)?;
+        Some(T::Call(f, vec![T::VarAtom(*self.vars.get(&s)?)]))
     }
     fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
+        if let Some((read, _)) = self.documents.get(&a.node()) {
+            return Some(((*read).to_owned(), a.neg(), a.gated()));
+        }
         retyped(self.v, a, &self.types).map(|r| (r.to_owned(), a.neg(), a.gated()))
+    }
+    fn drop_arg(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>, c: usize) -> bool {
+        c >= 2 && self.documents.contains_key(&a.node())
+    }
+    fn arg(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>, c: usize, _t: TermRef<'_>) -> Option<T<'static>> {
+        self.documents.get(&a.node()).and_then(|(_, cols)| cols.get(c).cloned())
     }
 }
 
@@ -1885,13 +2005,15 @@ impl ProgramPass for TypedReads {
             let types = var_types(v, r, &columns);
             for l in r.body() {
                 if let L::Atom(a) | L::Agg { atom: a, .. } = l.view()
-                    && let Some(read) = retyped(v, a, &types)
+                    && let Some(read) = retyped(v, a, &types).or_else(|| node_document(v, a, &types))
                 {
                     reads.insert(read);
                 }
             }
         }
-        if reads.is_empty() {
+        // A line's measures (`@text_len`, `@indent` of a line) are its own functions, no input to declare.
+        let calls = v.rules().any(|r| calls_retyped(v, r, &var_types(v, r, &columns)));
+        if reads.is_empty() && !calls {
             return Ok(());
         }
         let input = std::sync::Arc::clone(w.input());
@@ -1914,7 +2036,7 @@ impl ProgramPass for TypedReads {
             }
         }
         b.fields().set_inputs(&inputs);
-        b.rewrite_all(&input, &mut Retyped { v: &input, columns: &columns, types: BTreeMap::new() })?;
+        b.rewrite_all(&input, &mut Retyped { v: &input, columns: &columns, types: BTreeMap::new(), vars: BTreeMap::new(), documents: BTreeMap::new() })?;
         Ok(())
     }
 }

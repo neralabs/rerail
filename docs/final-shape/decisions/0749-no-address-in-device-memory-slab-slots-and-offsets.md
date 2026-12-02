@@ -53,6 +53,10 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
 2. **A launch binds its slabs as slots.** The slabs a launch reads are its arguments, a slot each, in a fixed number
    per kernel; slot 0 is the launch's own block. A batch whose level reads more slabs than a kernel's slots is split
    into levels that fit: scheduling, not a fallback.
+   In the delta executor, a wide launch past the slots runs as two narrower ones (`op::execute`, `op::queue`), and
+   L1's K0 pass, one instance whose reach grows with its documents (each document's symbols are a block of their own,
+   a pure answer kept by key), runs over halves of its documents, each halved again while it does (`k0_pass`,
+   `DocsIn::halves`): a cold step over 5 documents reached 21 blocks (`the_work_ledger_holds_p1_on_the_device`).
 3. **`SlabRef`** is one 64-bit word: the slot in its top 8 bits, the offset in the slab below; 0 is none. A
    `TapeView`'s `at` is its document's offset in its slab and `at_high` that slab's slot; `source` and `source_high` the
    same for its source. The reads (CLIF, written once, decision 0310) resolve a view against the slot table they are
@@ -354,3 +358,25 @@ needs `useResource` for a buffer reached this way; a driver may move or drop wha
    digest; 46) passes on each: the GB10's OpenCL and its CUDA, the CPU device, the M3's Metal, and Apple's OpenCL on
    the M1 Max at 10 tests at once. The V100's CUDA: the join program's, the node texts' and the views read in place
    (19) pass. Not run: the Radeon, its host unreachable (two runs lost with it).
+
+## Amended 2026-12-02: a program cut at its blocks, one atoms directory a batch, fewer atoms blocks
+
+The dead-code run on `all` bound by `logic --metal` stopped at "a program reaches 39 blocks, past the 20 a launch
+binds", before and after the sealing changes of 0622 (41 blocks before them; 21 with every relation sealed). Its
+blocks, by kind: eleven atoms directories of 80 KB, one a stage; five pending atoms blocks; the rest chunks, facts,
+scratch and leases. Three changes, each a cause:
+
+- A batch's atoms directory grows in place (`AtomsDir::grow`, `DevAtoms::grow`): the store's atoms appended to the
+  same runs move its entries' ends, and every job of the batch, queued or launched, reads the one directory. Before,
+  each stage that read symbols after an atom was interned made a directory of its own, a block each.
+- The pending atoms start at 8,192 and each next block has four times the last's room (`PENDING_GROWTH`; 0478 step
+  2a, twice the last before): five blocks on this run become three. Their pages are taken as atoms are appended.
+- A job whose blocks would take its program past the 20 slots, with the most blocks a program's own buffers have
+  taken (`OWN_BLOCKS`, at least 8), cuts the program (`Batch::cut`): the work encoded so far launches on its own,
+  as a cut at a grown wrap does. A program of rounds (`again_on_rewrap`) is one launch and is not cut; with the two
+  changes above its largest bound 20. The run cut 5 programs.
+
+The run completes on Metal. Its findings are not the CPU's (16,042 against 14,668), and differ from run to run on a
+subset of `all` (3,893 and 5,462 against the CPU's 3,662) with the binary from before these changes as well, which
+gave 3,893 where it did not stop at the slots: the device's waves (`RERAIL_DEVICE_WAVES=off` gives the CPU's rows;
+`RERAIL_DEVICE_JOINS=off` does not), not the blocks.

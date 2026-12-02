@@ -444,8 +444,9 @@ fn prepare_rule(model: &mut Model, f: super::fields::Fields<'_>, layouts: &crate
     let mut whole = None;
     let mut assumed: Vec<(String, f64)> = Vec::new();
     for i in 0..b.len() {
+        // Every relation read, an estimated one's and one priced at the default alike: a line taken where either moved
+        // is planned from the run's statistics (`Model::prepared_sizes_hold`).
         if let Some(a) = b.atom(i)
-            && estimated.contains(b.rel(a))
             && !assumed.iter().any(|(r, _)| r == b.rel(a))
         {
             assumed.push((b.rel(a).to_owned(), model.stats.card.get(b.rel(a)).copied().unwrap_or(1.0) / NOMINAL_NODES));
