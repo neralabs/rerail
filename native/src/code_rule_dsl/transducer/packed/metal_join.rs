@@ -226,7 +226,7 @@ pub(in crate::code_rule_dsl) struct Stage {
     pub(in crate::code_rule_dsl) arith: [[u32; 4]; MAX_ARITH],
 }
 
-const _: () = assert!(std::mem::size_of::<Stage>() == 2304 && std::mem::size_of::<Stage>() % 16 == 0);
+const _: () = assert!(std::mem::size_of::<Stage>() == 2304 && std::mem::size_of::<Stage>().is_multiple_of(16));
 
 impl Default for Stage {
     fn default() -> Self {
@@ -2123,22 +2123,28 @@ impl Words {
     pub(in crate::code_rule_dsl) fn zeroed(len: usize) -> Result<Words, Error> {
         let buffer = Held::new((4 * len).max(4))?;
         let w = Words { buffer, len };
-        w.slice_mut().fill(0);
+        // SAFETY: the buffer holds `len` words, and no command buffer has it yet.
+        unsafe { std::ptr::write_bytes(w.buffer.buffer.contents().cast::<u32>(), 0, len) };
         Ok(w)
     }
 
-    fn slice_mut(&self) -> &mut [u32] {
-        // SAFETY: `len` words; the host writes them only while no command buffer that reads them runs.
-        unsafe { std::slice::from_raw_parts_mut(self.buffer.buffer.contents().cast::<u32>(), self.len) }
+    /// Word `i`'s address in the shared buffer. A pointer, not a `&mut` slice: the words are shared with the device,
+    /// so the host never holds them borrowed.
+    fn word(&self, i: usize) -> *mut u32 {
+        assert!(i < self.len, "word {i} of {}", self.len);
+        // SAFETY: `i < len`, and the buffer holds `len` words.
+        unsafe { self.buffer.buffer.contents().cast::<u32>().add(i) }
     }
 
     pub(in crate::code_rule_dsl) fn set(&self, i: usize, v: u32) {
-        self.slice_mut()[i] = v;
+        // SAFETY: the host writes the words only while no command buffer that reads them runs.
+        unsafe { self.word(i).write(v) }
     }
 
     /// Word `i`, once the command buffers that write it completed.
     pub(in crate::code_rule_dsl) fn get(&self, i: usize) -> u32 {
-        self.slice_mut()[i]
+        // SAFETY: read once the command buffers that write it completed.
+        unsafe { self.word(i).read() }
     }
 }
 
@@ -2887,7 +2893,7 @@ impl Batch {
     pub(in crate::code_rule_dsl) fn lattice_fold(&mut self, u: &Table, n: usize, total: Option<&DevRel>, nkeys: usize, lat: LatCode, keys: &mut LatKeys,
                                                  counters: &Words, new_keys: &Table, delta: &Table, arena: Option<&Arena>, level: Option<u32>) -> Result<(), Error> {
         assert!(lat.code != 3 || arena.is_some(), "a shortlex fold reads its values' texts");
-        assert!(nkeys + 1 <= MAX_KEYS && u.cap == n && new_keys.cap == n && delta.cap == n);
+        assert!(nkeys < MAX_KEYS && u.cap == n && new_keys.cap == n && delta.cap == n);
         let had = total.map_or(0, |t| t.rows);
         let pplaces = (2 * n).next_power_of_two().max(16);
         let want = (2 * (had + n)).next_power_of_two().max(16);

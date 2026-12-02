@@ -533,10 +533,13 @@ function watchFolder(home: string, changed: () => void, watching: (folderId: str
     if (watchesFolder(home, current)) end();
     else follow();
   };
-  // A change named for the folder itself (its removal or move; the name may be reused at once) or a folder that is not
-  // the one watched any more: watch the folder at the path again.
+  // A change named for the folder itself (its removal or move; the name, and on Linux the file id, may be reused at
+  // once) or a folder that is not the one watched any more: watch the folder at the path again. macOS also reports the
+  // folder's own making just before the watch opened that way; a folder that still holds this watch's mark is the one
+  // watched, and following it would mark it with a new id, which the daemon writes to its state file again.
   const onChange = (_: string, name: string | null): void => {
-    if (name === null || name === UNTAKEN_EVENTS_DIR || !watchesFolder(home, current)) follow();
+    const named = name === null || name === UNTAKEN_EVENTS_DIR;
+    if (!watchesFolder(home, current) || (named && untakenFolderId(home) !== current?.id)) follow();
     changed();
   };
   makeFolder(home);

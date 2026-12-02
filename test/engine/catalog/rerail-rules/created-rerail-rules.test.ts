@@ -66,7 +66,8 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     if (!read.ok) throw new Error(read.reason);
     expect(read.rule).toMatchObject({ id: "mine-no-print", revision: 1, mode: "steer", description: "Use logging, not print.", language: "python", codes: ["P1"] });
     expect(dirname(dirname(read.rule.path))).toBe(directory);
-    expect(read.rule.includes.map(file => file.path)).toContain(join(dirname(read.rule.path), "lib", "calls.rerail"));
+    // The engine names each file by its physical path (`/private/tmp` for macOS's `/tmp`).
+    expect(read.rule.includes.map(file => file.path)).toContain(physicalPath(join(dirname(read.rule.path), "lib", "calls.rerail")));
 
     // A hand edit of the file is written over: the engine reads what the library stores.
     writeFileSync(read.rule.path, "edited\n");
@@ -105,7 +106,7 @@ describe("a rule created by you written in .rerail", { timeout: CHILD_TIMEOUT },
     }));
 
     expect(readCreatedRerailRule(directory, STORED, describe)).toEqual({
-      ok: false, reason: `it includes ${elsewhere}, outside its own folder and core's .rerail library: put the file beside the rule, under a folder of its own such as lib/`,
+      ok: false, reason: `it includes ${physicalPath(elsewhere)}, outside its own folder and core's .rerail library: put the file beside the rule, under a folder of its own such as lib/`,
     });
   });
 

@@ -1332,7 +1332,11 @@ describe("an idle native session", () => {
       await client.initialize({ cwd: root, modelPath: resolve("model") });
       await client.activate();
       await client.awaitCodeRules();
-      await client.ingest(event({ kind: "call" as const, eventId: "call", toolCallId: "write", toolName: "write", input: { path: "edited.py" } }));
+      // The adapter says what the call does: the core reads no tool names, and an edit's own result checks it.
+      await client.ingest(event({
+        kind: "call" as const, eventId: "call", toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        effect: { kind: "edit" as const, files: ["edited.py"] },
+      }));
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       await client.ingest(event({ kind: "result" as const, eventId: "result", toolCallId: "write", toolName: "write", output: "written" }));
       // The session sends nothing more, and its ask waits on the daemon before the check finishes.
@@ -1470,7 +1474,10 @@ describe("the end of a native host's run", () => {
       await client.initialize({ cwd: root, modelPath: resolve("model") });
       await client.activate();
       await client.awaitCodeRules();
-      await client.ingest(event({ kind: "call" as const, eventId: "call", toolCallId: "write", toolName: "write", input: { path: "edited.py" } }));
+      await client.ingest(event({
+        kind: "call" as const, eventId: "call", toolCallId: "write", toolName: "write", input: { path: "edited.py" },
+        effect: { kind: "edit" as const, files: ["edited.py"] },
+      }));
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       await client.ingest(event({ kind: "result" as const, eventId: "result", toolCallId: "write", toolName: "write", output: "written" }));
       release.resolve();

@@ -1,26 +1,20 @@
 /**
  * What a checkout's first events ask Git, learnt without blocking the caller's thread: where the session's folder sits
  * in Git ({@link placeWithoutBlocking}), its clone's remote ({@link learnRemoteAddress}), the worktrees Git registers for
- * it ({@link learnWorktreeRegistry}) and the submodules it declares ({@link learnDeclaredSubmodules}), then where each of
- * those worktrees sits and the submodules each declares ({@link placeWorktrees}). Each answer is kept by its owner, so
- * the calls a session's first events make after it start no Git while those answers stand. The daemon awaits the
- * session's own checkout as the session opens: that session's events wait in order, and every other session is answered
- * meanwhile. The other worktrees are placed after the open, and a walk of them waits for that pass.
+ * it ({@link learnWorktreeRegistry}), which the authorization of a worktree a session reaches reads, and the submodules
+ * it declares ({@link learnDeclaredSubmodules}); then, as a call first reaches another checkout, where that checkout sits
+ * and the submodules it declares ({@link placeReached}). Each answer is kept by its owner, so the calls a session's
+ * events make after it start no Git while those answers stand. The daemon awaits the session's own checkout as the
+ * session opens, and a call's reach as the call begins: that session's events wait in order, and every other session is
+ * answered meanwhile.
  */
-import { lstatSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { physicalPath, storedPath } from "../checkout-control.js";
+import { physicalPath } from "../checkout-control.js";
 import { learnDeclaredSubmodules } from "./declared-submodules.js";
-import {
-  learnRemoteAddress,
-  learnWorktreeRegistry,
-  placeWithoutBlocking,
-  type RepositoryIdentityLocation,
-  type WorktreeRegistry,
-} from "../repository-identity.js";
-import { sharedRead, type GitReadOptions, type SharedRead } from "../../git.js";
+import { learnRemoteAddress, learnWorktreeRegistry, placeWithoutBlocking, type RepositoryIdentityLocation } from "../repository-identity.js";
+import type { GitReadOptions } from "../../git.js";
 
 /**
  * Learns what `folder`'s first events ask Git of the session's own checkout, as processes no thread waits on: where the
@@ -29,15 +23,32 @@ import { sharedRead, type GitReadOptions, type SharedRead } from "../../git.js";
  * aborted no Git starts. It never fails: what it could not learn (Git missing, a folder gone or outside Git) is left to
  * the calls after it, which ask Git as they always did. So is what no call after it could take, which is not asked: any
  * placement while a lookup variable moves Git's lookup, and a checkout another account owns ({@link placeWithoutBlocking}).
- * Resolves with the registry Git listed, whose worktrees {@link placeWorktrees} places; undefined where Git listed none.
  */
-export async function placeCheckout(folder: string, options: GitReadOptions = {}): Promise<WorktreeRegistry | undefined> {
+export async function placeCheckout(folder: string, options: GitReadOptions = {}): Promise<void> {
   try {
     const location = await placeWithoutBlocking(folder, options);
-    return location?.git === true ? await placeRepository(location, options) : undefined;
+    if (location?.git === true) await placeRepository(location, options);
   } catch {
     // Nothing learnt is kept wrong: each owner keeps only what Git answered to its end.
-    return undefined;
+  }
+}
+
+/**
+ * Learns what the look-ups of `folder`, which a session's call reaches in a checkout it may not work in yet, ask Git:
+ * where the folder and its checkout's top level sit, Git's registry of the clone's worktrees, which the authorization
+ * of a worktree added since the session opened reads (`recordStartedWorktree`), and the submodules checked out there.
+ * The clone's remote is learnt as a session opens in one of its checkouts ({@link placeCheckout}). Each Git ends as
+ * {@link placeCheckout}'s do, and it never fails.
+ */
+export async function placeReached(folder: string, options: GitReadOptions = {}): Promise<void> {
+  try {
+    const location = await placeWithoutBlocking(folder, options);
+    if (location?.git !== true) return;
+    const top = physicalPath(location.workspaceRoot);
+    await placeWithoutBlocking(top, options);
+    await Promise.allSettled([learnWorktreeRegistry(top, options), placeSubmodules(top, options)]);
+  } catch {
+    // As for `placeCheckout`: what was not learnt is left to the look-ups, which ask Git as they always did.
   }
 }
 
@@ -46,51 +57,14 @@ export async function placeCheckout(folder: string, options: GitReadOptions = {}
  * registry of its worktrees and its submodules. Each read settles before it returns, so none of its Git runs on after it,
  * and one that fails leaves the others' answers kept.
  */
-async function placeRepository(location: RepositoryIdentityLocation, options: GitReadOptions): Promise<WorktreeRegistry | undefined> {
+async function placeRepository(location: RepositoryIdentityLocation, options: GitReadOptions): Promise<void> {
   const top = physicalPath(location.workspaceRoot);
   await placeWithoutBlocking(top, options);
-  const [registry] = await Promise.allSettled([learnWorktreeRegistry(top, options), learnRemoteAddress(top, options), placeSubmodules(top, options)]);
-  return registry.status === "fulfilled" ? registry.value : undefined;
-}
-
-/**
- * The passes over a registry's worktrees under way, one per registry as Git listed it: sessions opening together and the
- * walks of those worktrees share it, and a session's stop cuts no other session's pass short ({@link sharedRead}).
- */
-const listedPasses = new Map<WorktreeRegistry, SharedRead<void>>();
-
-/**
- * Learns, for each worktree `registry` lists, what {@link placeCheckout} learns of the session's own checkout but the
- * registry and the remote, which a clone's worktrees share: where it sits and the submodules checked out in it
- * ({@link placeEach}). One pass runs per registry at a time, which every caller meanwhile joins. Each Git ends as
- * {@link placeCheckout}'s do, and it never fails.
- */
-export async function placeWorktrees(registry: WorktreeRegistry, options: GitReadOptions = {}): Promise<void> {
-  await sharedRead(listedPasses, registry, options, async () => await placeEach(registry.worktrees, options)).catch(() => undefined);
-}
-
-/** Whether a pass over `registry`'s worktrees is under way ({@link placeWorktrees}), which a walk of them joins rather than asks Git itself. */
-export function placingWorktrees(registry: WorktreeRegistry): boolean {
-  return listedPasses.has(registry);
+  await Promise.allSettled([learnWorktreeRegistry(top, options), learnRemoteAddress(top, options), placeSubmodules(top, options)]);
 }
 
 /** How many folders a worker places between two turns of the event loop: each costs a few file reads on the caller's thread. */
 const PLACED_PER_TURN = 8;
-
-/**
- * Places each checkout that holds a `.git` entry, then the submodules checked out in them, each {@link PLACING_AT_ONCE}
- * at a time ({@link eachAtOnce}). A checkout whose placement fails is left to the calls after it, its submodules too.
- */
-async function placeEach(checkouts: readonly string[], options: GitReadOptions): Promise<void> {
-  const submodules: string[] = [];
-  await eachAtOnce(checkouts, async listed => {
-    const checkout = presentCheckout(listed);
-    if (checkout === undefined) return;
-    await placeWithoutBlocking(checkout, options);
-    submodules.push(...(await checkedOutSubmodules(checkout, options)));
-  }, options);
-  await placeAll(submodules, options);
-}
 
 /** Each of `folders` placed ({@link placeWithoutBlocking}), {@link PLACING_AT_ONCE} at a time. */
 async function placeAll(folders: readonly string[], options: GitReadOptions): Promise<void> {
@@ -114,18 +88,6 @@ async function eachAtOnce(folders: readonly string[], place: (folder: string) =>
     }
   };
   await Promise.all(Array.from({ length: PLACING_AT_ONCE }, worker));
-}
-
-/**
- * `listed` by its real path spelled as Rerail stores it, the path the session's lookups ask by, when it holds a `.git`
- * entry; undefined for a listed worktree removed by hand, which Git would only refuse.
- */
-function presentCheckout(listed: string): string | undefined {
-  try {
-    return lstatSync(join(listed, ".git"), { throwIfNoEntry: false }) === undefined ? undefined : storedPath(listed);
-  } catch {
-    return undefined;
-  }
 }
 
 /**

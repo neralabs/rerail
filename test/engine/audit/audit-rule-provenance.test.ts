@@ -532,7 +532,9 @@ async function fileOfTheBuildBefore(): Promise<string> {
     database.exec("DROP TABLE IF EXISTS audit_rule_provenances; DROP TABLE IF EXISTS audit_rule_provenance_step");
     database.prepare("DELETE FROM schema_migrations WHERE id = ?").run(STEP);
     // Nothing else of the step is left, so a later change to it shows up here rather than as a file older than claimed.
-    expect(database.prepare("SELECT name FROM sqlite_master WHERE name LIKE '%provenance%' OR sql LIKE '%rule_provenance_id%'").all()).toEqual([]);
+    // `provenance_claims` (which files an agent wrote) is another step's, and only shares the word.
+    expect(database.prepare(`SELECT name FROM sqlite_master WHERE (name LIKE '%provenance%' AND tbl_name <> 'provenance_claims')
+      OR sql LIKE '%rule_provenance_id%'`).all()).toEqual([]);
   } finally {
     database.close();
   }
@@ -688,7 +690,7 @@ describe("audit rule provenance", () => {
     expect(withoutProvenance(after.slice(0, olderIds.length))).toEqual(withoutProvenance(before));
     const asOlderReads = (audit: AuditRecord | undefined) => {
       if (audit === undefined) return undefined;
-      const { repositoryId: _repositoryId, recordedBy: _recordedBy, ...read } = audit;
+      const { repositoryId: _repositoryId, recordedBy: _recordedBy, attribution: _attribution, logReason: _logReason, claimants: _claimants, ...read } = audit;
       return read;
     };
     expect(withoutProvenance(after)).toEqual(withoutProvenance(current.map(asOlderReads)));

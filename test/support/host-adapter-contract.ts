@@ -52,6 +52,10 @@ export function hostAdapterContract(options: HostAdapterContractOptions): void {
       expect(profile.delivery.log).toBe("observe");
       expect(profile.delivery.block).toBe(profile.delivery.steer);
       expect(profile.assistantObservation === "streaming" || profile.assistantObservation === "completed").toBe(true);
+      expect(Object.keys(profile.provenance).sort((left, right) => left.localeCompare(right))).toEqual([
+        "agents", "agentStop", "backgroundTasks", "callFolder", "editReport", "editsHooked", "lineage", "sessionEnd",
+      ]);
+      expect(["always", "detect"]).toContain(profile.provenance.editsHooked);
     });
 
     it("loads session-scoped state once rather than once per event", async () => {
