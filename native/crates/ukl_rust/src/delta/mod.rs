@@ -198,7 +198,7 @@ pub const PROGRAMS: [u64; 10] = [
     0x5ec9cd313c6a8a09, // semi
     0x06c4eb79950ee21e, // k0
     0x43fdd466a435c4f2, // intern
-    0x846fffcee50d3ae0, // trace
+    0xceef1ad9782d291b, // trace
     0xc7d470abdfea35fe, // house
     0x0fd1d44a628acdbb, // refs
     0xc1d3a5ddb3c41265, // square
@@ -287,7 +287,7 @@ pub fn kernels(d: u64) -> Vec<(&'static str, Kernel)> {
             ("intern_scan_items", intern_intern_scan_items::intern_scan_items_w8 as Kernel),
             ("intern_scan", intern_intern_scan::intern_scan_w8 as Kernel),
         ],
-        0x846fffcee50d3ae0 => vec![
+        0xceef1ad9782d291b => vec![
             ("delta_batch_in", trace_delta_batch_in::delta_batch_in_w8 as Kernel),
             ("delta_batch_out", trace_delta_batch_out::delta_batch_out_w8 as Kernel),
             ("consolidate_sort_items", trace_consolidate_sort_items::consolidate_sort_items_w8 as Kernel),

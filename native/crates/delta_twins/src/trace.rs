@@ -1141,14 +1141,15 @@ pipeline!(MERGE, Merge);
 
 /// A layer's facts by meaning (F1), each a tagged row: its rows (id, values), its kills, its partitions' change, its
 /// kills by partition, each index (an order's ids, fences and prints by its key; a Bloom filter's words), each
-/// column's statistics, its counts and the layer below; a control block's words. Where the block put each structure
-/// is not a fact.
+/// column's statistics, its counts and the layer below; a control block's words; a block holding no committed layer,
+/// that alone. Where the block put each structure is not a fact.
 #[cfg(feature = "facts")]
 pub fn facts_of(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> alloc::vec::Vec<alloc::vec::Vec<i64>> {
     if slot == 2 {
         return alloc::vec![(0..5).map(|i| word::<u64>(bytes, BODY_AT + 8 + 8 * i) as i64).collect()];
     }
-    let l = Layer::new(bytes).expect("a committed layer");
+    // A launch that refused its data (AD-002) commits no layer: that it holds none is its fact.
+    let Ok(l) = Layer::new(bytes) else { return alloc::vec![alloc::vec![-1]] };
     let a = l.head.shape.arity();
     let mut out = alloc::vec::Vec::new();
     for id in l.own.ids() {

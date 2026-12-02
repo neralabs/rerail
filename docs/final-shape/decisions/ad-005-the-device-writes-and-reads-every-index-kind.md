@@ -68,6 +68,20 @@ miscompiled private arrays the same way.
 - The device's probe skips a layer whose filter on exactly the key's columns rules the key out (`probe_may`, as
   `Layer::may_hold`), before its indexes; a delta's key index is read without it, as the twin's.
 
+## Step 3: built, 2026-12-01
+
+- The device's `consolidate` writes a trace of levels: a level is a column, written as any other; `kills` refuses a
+  run's row added that leaves its key at two levels (`one_level`, as the twin's: no other row of the run adds the key,
+  and each live row below of the key, by a probe of the canonical order less its level, is one the run kills at its
+  level), `TRACE_REFUSED_LEVELS`. `merge` folds checked layers, so it checks none, as the twin. `probe_of_cols`: a
+  probe of a runs row's key on any columns.
+- A refused case is checked: `Registry::check` runs each side to its facts whether it refused or not
+  (`execute_outcome`), the control's refusal code among them; a block holding no committed layer has that as its one
+  fact (`trace::facts_of`). Whether a launch raised the stop word is not compared (a device's K0 raises it so a
+  batch's later launches bail; its twin needs none). The twin's `drive` takes a refusal as the device's read-back
+  does (`Drove::Refused`), and `execute` errs on a refusal on either side: a device launch outside a batch that
+  refused had answered `Ok`.
+
 ## Tests
 
 - `delta_device::tests::every_ukl_version_checks_against_its_twin`, on the M5's Metal and the CPU device (cargo):
@@ -77,6 +91,10 @@ miscompiled private arrays the same way.
 - Step 2, the same check: `orders_shape` holds a Bloom filter on columns 1 and 2 (a key's digest), so the consolidate
   and merge cases compare its words; the semi case's `B` holds one on its probe column, and 30 of `A`'s keys are in no
   layer of `B` (each filter rules them out; a filter that ruled out a key it holds would lose `A`'s matches).
+- Step 3, the same check: `consolidate_levels_case` (rewrites to new levels, a rewrite of a rewrite, new keys)
+  taken; `consolidate_levels_refused_case` (a second level of a live key, two levels of a new key in one run, among
+  rewrites) refused with the twin's code. `trace::tests::levels_are_a_column_one_live_a_key` (Relax): commit's
+  refusal still names "two levels".
 - `order::tests::an_orders_search_finds_a_scans_span`: with no fences, by fences alone, and printed.
 - `trace::tests::every_index_kind_answers_its_probes` and `ukl::tests::the_layout_header_is_the_twins` (Relax).
 

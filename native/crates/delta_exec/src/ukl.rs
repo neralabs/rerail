@@ -75,7 +75,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &NAMED_BLOCKS, module: "k0", cases: &[named_blocks_case, named_blocks_large_case], shape: None },
     Ukl { sig: &INTERN, module: "intern", cases: &[intern_case, intern_cold_case], shape: Some(&crate::intern::INTERN_UKL) },
     Ukl { sig: &K0_PASS, module: "k0", cases: &[k0_pass_case, k0_refused_case, k0_large_case, k0_refused_large_case], shape: Some(&crate::k0::K0_UKL) },
-    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case], shape: Some(&crate::trace::TRACE_UKL) },
+    Ukl { sig: &CONSOLIDATE, module: "trace", cases: &[consolidate_first_case, consolidate_case, consolidate_one_col_case, consolidate_wide_case, consolidate_large_case, consolidate_orders_case, consolidate_levels_case, consolidate_levels_refused_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
@@ -833,6 +833,42 @@ fn consolidate_orders_case(dir: &mut Directory) -> Case {
     consolidate_launch(dir, &t, &pairs)
 }
 
+/// A shape of levels (0364): a partition, a key, its level (the last column, last in the order).
+fn levels_shape() -> Shape {
+    let mut s = Shape::run(vec![ColType::I32, ColType::I64, ColType::I32], vec![0, 1, 2], Some(0));
+    s.levels = true;
+    s
+}
+
+/// `levels_shape`'s layers: 300 keys at level 0, then 100 of them rewritten to level 2 (a kill and an add each).
+fn level_layers() -> [Vec<(Vec<i64>, i32)>; 2] {
+    let first = (0..300).map(|k| (vec![k % 5, k, 0], 1)).collect();
+    let second = (0..100).flat_map(|k| [(vec![k % 5, k, 0], -1), (vec![k % 5, k, 2], 1)]).collect();
+    [first, second]
+}
+
+/// Rewrites and new keys, each leaving its key at one level: taken, as the twin takes them.
+fn consolidate_levels_case(dir: &mut Directory) -> Case {
+    let t = trace_of(dir, levels_shape(), &level_layers());
+    let pairs: Vec<(Vec<i64>, i32)> = (100..160)
+        .flat_map(|k| [(vec![k % 5, k, 0], -1), (vec![k % 5, k, 1], 1)])
+        .chain((0..30).flat_map(|k| [(vec![k % 5, k, 2], -1), (vec![k % 5, k, 3], 1)]))
+        .chain((900..940).map(|k| (vec![k % 5, k, 1], 1)))
+        .collect();
+    consolidate_launch(dir, &t, &pairs)
+}
+
+/// Among rewrites, a second level of a live key (the old one not killed), and two levels of a new key in one run:
+/// refused (`REFUSED_LEVELS`).
+fn consolidate_levels_refused_case(dir: &mut Directory) -> Case {
+    let t = trace_of(dir, levels_shape(), &level_layers());
+    let pairs: Vec<(Vec<i64>, i32)> = (100..160)
+        .flat_map(|k| [(vec![k % 5, k, 0], -1), (vec![k % 5, k, 1], 1)])
+        .chain([(vec![1, 201, 4], 1), (vec![2, 900, 1], 1), (vec![2, 900, 3], 1)])
+        .collect();
+    consolidate_launch(dir, &t, &pairs)
+}
+
 /// `orders_shape`'s second layer and a third merged over its first.
 fn merge_orders_case(dir: &mut Directory) -> Case {
     let [first, second] = order_layers();
@@ -1142,6 +1178,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("TRACE_REFUSED_SUM", rerail_delta_twins::trace::REFUSED_SUM as usize),
         ("TRACE_REFUSED_GONE", rerail_delta_twins::trace::REFUSED_GONE as usize),
         ("TRACE_REFUSED_ADDED", rerail_delta_twins::trace::REFUSED_ADDED as usize),
+        ("TRACE_REFUSED_LEVELS", rerail_delta_twins::trace::REFUSED_LEVELS as usize),
         ("TRACE_REFUSED_OUTGREW", rerail_delta_twins::trace::REFUSED_OUTGREW as usize),
         ("SKETCH_FEW", kept_form::FEW),
         ("SKETCH_REGISTERS", kept_form::REGISTERS),

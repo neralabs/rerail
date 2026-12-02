@@ -9,7 +9,8 @@
 // kill searched for in the state below; the partitions started, numbered and their digests summed by scans, the kills
 // sorted by partition; each column's range reduced by chunk; each hashed index's rows hashed, sorted by bucket and
 // placed, their buckets found and their marks set; then the freeze, each column's sketch, the header last. They write
-// the Open encoding of a trace of no levels whose declared indexes are `Hash`, `Order` and `Bloom` ones (AD-005: an
+// the Open encoding of a trace (levels too: a run's row added that leaves its key at two levels refused, 0364) whose
+// declared indexes are `Hash`, `Order` and `Bloom` ones (AD-005: an
 // order's elements join the hashed indexes' sort, ranked by their key's values, and are placed as its ids, fences
 // and prints; a Bloom filter's words are cleared, then each row's bits set); a launch of another shape is refused
 // (`FAULT`).
@@ -118,15 +119,15 @@ UKL_INLINE uint32_t shape_ix_key(CBlk shape, uint32_t x, UKL_PRIVATE uint32_t* k
     return nk;
 }
 
-// Whether the kernels write the source's shape: Open, no levels, its declared indexes `Hash` ones (the relation's own,
-// built at its freeze) and `Order` ones.
+// Whether the kernels write the source's shape: Open, its declared indexes `Hash` ones (the relation's own, built at
+// its freeze), `Order` and `Bloom` ones.
 UKL_INLINE bool src_written(Src s) {
     bool known = true;
     for (uint32_t x = 0u; x < U32(s.shape, SHAPE_NIDX_AT); x++) {
         uint32_t kind = shape_ix_kind(s.shape, x);
         known = known && (kind == IX_HASH || kind == IX_BLOOM || (kind & ~(IX_FENCES | IX_PRINTS)) == IX_ORDER);
     }
-    return known && U32(s.shape, SHAPE_ENCODING_AT) == ENC_OPEN && U32(s.shape, SHAPE_LEVELS_AT) == 0u && src_arity(s) <= MAX_COLS;
+    return known && U32(s.shape, SHAPE_ENCODING_AT) == ENC_OPEN && src_arity(s) <= MAX_COLS;
 }
 
 // The layer's indexes' keys, as its directory's entries hold them: the hashed ones (`LayerSpec::rows`: each `Hash`
@@ -430,13 +431,51 @@ UKL_INLINE uint32_t live_row(Src s, uint32_t head, uint32_t i) {
     return NONE;
 }
 
+// ---- levels (0364): a key live at one level ------------------------------------------------------------------------
+
+// The shape's key, apart from its level: the canonical order less its last column (`Shape::key_order`), 4 bits a
+// column.
+UKL_INLINE uint64_t key_cols(CBlk shape, uint32_t n) {
+    uint64_t cols = 0u;
+    for (uint32_t j = 0u; j < n; j++) cols |= (uint64_t)shape[SHAPE_ORDER_AT + j] << (4u * j);
+    return cols;
+}
+// Whether items `a` and `b` hold one key.
+UKL_INLINE bool same_key(Src s, uint64_t cols, uint32_t n, uint32_t a, uint32_t b) {
+    for (uint32_t j = 0u; j < n; j++) {
+        uint32_t c = (uint32_t)(cols >> (4u * j)) & (MAX_COLS - 1u);
+        if (src_get(s, a, c) != src_get(s, b, c)) return false;
+    }
+    return true;
+}
+// Whether row out `o`, added by a run, leaves its key live at one level (the twin's `one_level`): no other row of the
+// run adds the key, and each live row below of the key is one the run kills, at its level. The run's rows of a key
+// lie together in the rows out (the level is last in the canonical order): `o`'s neighbours.
+UKL_INLINE bool one_level(Src s, Work w, uint32_t o) {
+    uint32_t n = src_arity(s) - 1u, i = W(w, net, o), lo = o, hi = o + 1u;
+    uint64_t cols = key_cols(s.shape, n);
+    while (lo > 0u && same_key(s, cols, n, W(w, net, lo - 1u), i)) lo--;
+    while (hi < n_out(w) && same_key(s, cols, n, W(w, net, hi), i)) hi++;
+    for (uint32_t q = lo; q < hi; q++)
+        if (q != o && W(w, sgn, q) == 1u) return false;
+    Probe p = probe_of_cols(s.t, s.below, s.runs, i, cols, n);
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
+        int64_t lv = state_get(s.t, s.below, id, n);
+        bool killed = false;
+        for (uint32_t q = lo; q < hi && !killed; q++) killed = W(w, sgn, q) != 1u && src_get(s, W(w, net, q), n) == lv;
+        if (!killed) return false;
+    }
+    return true;
+}
+
 // `kills`: row out `o`'s kill, the live row below it removes; a row gone that is not live below, or a row added that
-// already is, refused.
+// already is, refused; a run's row added that leaves its key at two levels, refused.
 UKL_INLINE void phase_kill(Src s, Work w, uint32_t o) {
     uint32_t i = W(w, net, o), live = live_row(s, s.below, i);
     bool gone = W(w, sgn, o) != 1u;
     if (gone && live == NONE) refuse(w, TRACE_REFUSED_GONE);
     if (!gone && live != NONE) refuse(w, TRACE_REFUSED_ADDED);
+    if (!gone && s.runs != 0 && U32(s.shape, SHAPE_LEVELS_AT) != 0u && !one_level(s, w, o)) refuse(w, TRACE_REFUSED_LEVELS);
     W(w, kid, o) = gone ? live : NONE;
 }
 

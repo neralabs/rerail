@@ -301,17 +301,22 @@ UKL_INLINE Probe probe_of(CBlk t, uint32_t head, uint32_t c, int64_t v) {
     return p;
 }
 
-// A probe of the key the first `keyn` columns of row `gk` of runs `g` hold (none: every row).
-UKL_INLINE Probe probe_of_key(CBlk t, uint32_t head, CBlk g, uint32_t gk, uint32_t keyn) {
+// A probe of the key row `gk` of runs `g` holds in its `n` columns `cols` (4 bits a column).
+UKL_INLINE Probe probe_of_cols(CBlk t, uint32_t head, CBlk g, uint32_t gk, uint64_t cols, uint32_t n) {
     Probe p = probe_none(t, head);
-    p.n = keyn;
+    p.n = n;
     p.g = g;
     p.gk = gk;
-    for (uint32_t j = 0u; j < keyn; j++) {
-        p.cols |= (uint64_t)j << (4u * j);
-        p.from |= (uint64_t)j << (4u * j);
-    }
+    p.cols = cols;
+    p.from = cols;
     return p;
+}
+
+// A probe of the key the first `keyn` columns of row `gk` of runs `g` hold (none: every row).
+UKL_INLINE Probe probe_of_key(CBlk t, uint32_t head, CBlk g, uint32_t gk, uint32_t keyn) {
+    uint64_t cols = 0u;
+    for (uint32_t j = 0u; j < keyn; j++) cols |= (uint64_t)j << (4u * j);
+    return probe_of_cols(t, head, g, gk, cols, keyn);
 }
 
 // Row `id` of `l` against the probe's key on its first `m` columns: negative before it, 0 at it, positive past it.

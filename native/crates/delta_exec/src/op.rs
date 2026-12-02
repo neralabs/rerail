@@ -824,10 +824,12 @@ impl Registry {
             Impl::Ukl { .. } => Self::fits_shape(sig, candidate)?,
             Impl::Compiled(_) => return Err(format!("{}: {} is compiled ahead, which is not built", sig.name, candidate.name)),
         }
+        // A launch that refused its data (AD-002) is checked by its facts too: its control says why. Whether it raised
+        // the stop word is not compared: a device's K0 raises it so a batch's later launches bail, its twin needs none.
         let run = |v: &Version, tiling: Tiling| -> Result<Vec<Facts>, String> {
             let mut dir = Directory::default();
             let c = case(&mut dir);
-            execute(sig, v, &dir, &[(&c.slots, &c.params)], tiling, device)?;
+            execute_outcome(sig, v, &dir, &[(&c.slots, &c.params)], tiling, device)?;
             written_facts(sig, &dir, &c.slots)
         };
         let want = run(reference, Tiling::WHOLE)?;
@@ -843,10 +845,10 @@ impl Registry {
             let mut dir = Directory::default();
             let (a, b) = (case(&mut dir), case(&mut dir));
             if wide {
-                execute(sig, v, &dir, &[(&a.slots, &a.params), (&b.slots, &b.params)], Tiling::WHOLE, device)?;
+                execute_outcome(sig, v, &dir, &[(&a.slots, &a.params), (&b.slots, &b.params)], Tiling::WHOLE, device)?;
             } else {
                 for c in [&a, &b] {
-                    execute(sig, v, &dir, &[(&c.slots, &c.params)], Tiling::WHOLE, device)?;
+                    execute_outcome(sig, v, &dir, &[(&c.slots, &c.params)], Tiling::WHOLE, device)?;
                 }
             }
             [a, b].iter().map(|c| written_facts(sig, &dir, &c.slots)).collect()
@@ -1258,6 +1260,12 @@ fn shuffled(n: usize, seed: u64) -> Vec<usize> {
 }
 
 fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>) -> Result<(), String> {
+    if execute_outcome(sig, v, dir, wide, tiling, device)? { Err(format!("{}: refused its data: its control says how", sig.name)) } else { Ok(()) }
+}
+
+/// `execute`'s launch, and whether an instance refused its data (AD-002: over, its control saying why), on the CPU or
+/// a device alike; `check` runs a refused case to its facts.
+fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>) -> Result<bool, String> {
     // A launch on the CPU, logged as the device's are (`RERAIL_KERNEL_TIMES`), so a run's launches are counted whole.
     if device.is_none() && std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
         eprintln!("delta-launch {} on the CPU ({} wide)", sig.name, wide.len());
@@ -1295,13 +1303,13 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
         && let Some(d) = dir.batching()
     {
         let owned: Vec<(Vec<BlockId>, Vec<u8>)> = wide.iter().map(|&(s, p)| (s.to_vec(), p.to_vec())).collect();
-        return queue(dir, Queue { sig, v: *v, wide: owned, source, entry, reran: 0 }, d);
+        return queue(dir, Queue { sig, v: *v, wide: owned, source, entry, reran: 0 }, d).map(|()| false);
     }
     // Its launches count in the open evaluation, or in one of its own (0601).
     let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
     // The instances still to run: each runs again, alone among those that ran, while it needs room.
     let mut pending: Vec<usize> = (0..wide.len()).collect();
-    let mut reran = 0;
+    let (mut reran, mut refused) = (0, false);
     loop {
         let run: Vec<(&[BlockId], &[u8])> = pending.iter().map(|&j| wide[j]).collect();
         let mut modes: Vec<(BlockId, bool)> = run.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect();
@@ -1363,6 +1371,7 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
         };
         let mut next = Vec::new();
         for (&j, d) in pending.iter().zip(drove) {
+            refused |= matches!(d, Drove::Refused);
             if let Drove::Rerun(needs) = d {
                 // Run again from the first phase, each slot that needed room grown to what it needs: a twin's once
                 // (past that, the need was not the exact size, and the launch fails); a device's command up to 32
@@ -1380,7 +1389,7 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
             }
         }
         if next.is_empty() {
-            return Ok(());
+            return Ok(refused);
         }
         pending = next;
         reran += 1;
@@ -1894,8 +1903,11 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             for k2 in order {
                 let lo = k2 * t;
                 r.run(k, Tile { lo: lo as u32, hi: (lo + t).min(n) as u32 })?;
-                if let Some(f) = r.meter().and_then(|m| m.fault.take()) {
-                    return Err(format!("{}: phase {}: {f}", sig.name, phase.name));
+                match r.meter().and_then(|m| m.fault.take()) {
+                    // Its data refused (AD-002): over, its control saying why, as a device's launch reads back.
+                    Some(Fault::Refused(_)) => return Ok(Drove::Refused),
+                    Some(f) => return Err(format!("{}: phase {}: {f}", sig.name, phase.name)),
+                    None => {}
                 }
             }
             if dir.validating() {
