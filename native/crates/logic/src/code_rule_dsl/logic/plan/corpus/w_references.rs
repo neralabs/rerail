@@ -112,7 +112,12 @@ impl Files {
         let module = (!self.packages.is_empty()).then(|| python_module_in(path, |directory| self.packages.contains(directory))).flatten();
         let file = FileInput::new(path.to_owned(), "python".to_owned(), Arc::clone(source), module.as_ref(), None, "references").map_err(|e| Error::Plan(format!("{path}: {}", e.reason)))?;
         let root = ast_grep_core::AstGrep::doc(tape.clone());
-        let (summary, _) = calls::summarize(root.root(), GrammarDialect::Python, path, file.module.as_deref(), facts.has_syntax_error(), file.source.len(), None);
+        let (summary, built) = calls::summarize(root.root(), GrammarDialect::Python, path, file.module.as_deref(), facts.has_syntax_error(), file.source.len(), None);
+        // The table, for the file's matchers to read rather than build again (`BuiltTables`): the same file, module
+        // and reading (a stub's is read only where the matcher's reading is a stub's too, `resolve::file_table`).
+        if let Some(table) = built {
+            rerail_adapters::code_rule_dsl::matcher::resolve::BuiltTables::keep(tape.document_source(), file.module.clone(), table);
+        }
         self.files.lock().expect("reference files").push((Arc::from(path), Arc::new(summary)));
         rerail_prof::code_rule_dsl::w_joins::flush();
         Ok(())

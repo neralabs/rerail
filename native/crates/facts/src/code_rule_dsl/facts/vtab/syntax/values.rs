@@ -1028,6 +1028,10 @@ impl Source for Layered {
         let p = parts.get(self.name.as_str())?;
         self.values.key_of(n).into_iter().flat_map(|k| p.by_key.parts(k, p.list.len())).find_map(|i| p.list[i].src.node_read(name, n, more))
     }
+    /// The base's reads made ahead (a part's are read one at a time).
+    fn node_reads_ahead(&self, name: &str, ns: &[i64]) {
+        self.base.node_reads_ahead(name, ns)
+    }
     /// `node_read`, the base's text lent; a part's is made (the parts are read under their list's guard).
     fn node_read_ref(&self, name: &str, n: i64, more: &[i64]) -> Option<super::super::NodeRead<'_>> {
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
@@ -1107,6 +1111,11 @@ impl Source for Layered {
             return self.scanned(|s| s.len(self.width.max(1))).map_or_else(|| self.base.len(), |n| self.scan_at() + n);
         }
         self.base_len() + self.values.total(&self.name)
+    }
+    /// The batch's rows (decision 0431 §8): a value's lie past them, found by a lookup and listed by no scan. A base
+    /// made on lookup lists its values' rows made whole past its own (`Scan`), as `len` counts them.
+    fn scan_len(&self) -> usize {
+        if self.made.is_some() { self.len() } else { self.base_len() }
     }
     fn estimated_len(&self) -> usize {
         self.base.estimated_len()
@@ -1675,6 +1684,14 @@ impl Source for Layered {
             return self.solved_in_block();
         }
         self.values.whole(&self.name).filter(|w| w.len() == self.len()).and_then(|w| w.in_block())
+    }
+    /// The base's (`Source::in_block_made`) where only it holds rows; else `in_block`.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn in_block_made(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        if !self.has_parts() {
+            return self.base.in_block_made();
+        }
+        self.in_block()
     }
     /// `has` and containment off the tape (`Within::has_walk`): the chunk's, or with values admitted one walk over the
     /// layered directory of the batch and its values (`views_over`), each value's axis the base's (its mode and set). A

@@ -384,6 +384,22 @@ fn renamed_head(p: &Version, to: &str) -> Arc<Version> {
     b.finish().unwrap().0
 }
 
+/// `p` with each body read of `from` read from `to` instead (an existence read's relation, `rr_any_…`, as preparation
+/// writes it, decision 0709 §1).
+fn renamed_reads(p: &Version, from: &str, to: &str) -> Arc<Version> {
+    struct Reads<'s>(&'s Version, &'s str, &'s str);
+    impl crate::code_rule_dsl::logic::program_image::Rewrite for Reads<'_> {
+        fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
+            (self.0.rel_name(a.rel()) == self.1).then(|| (self.2.to_owned(), a.neg(), a.gated()))
+        }
+    }
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::derive(p);
+    for r in p.rules() {
+        b.rewrite(p, r, &mut Reads(p, from, to)).finish().unwrap();
+    }
+    b.finish().unwrap().0
+}
+
 /// T's `rdl.py sql` front over `v`: prune, demand (`.demand`'s magic sets, or the adornment of every derived relation
 /// for `.demand *`), prune.
 fn front_of(v: Arc<Version>) -> Arc<Version> {
@@ -3918,6 +3934,25 @@ fn a_join_shape_directive_holds_a_join_back_in_its_rule() {
         crate::code_rule_dsl::logic::profile::set(false);
         assert!(made.iter().any(|(t, x)| t.contains("no longer needed") && x.contains("pv after posarg")), "{made:?}");
         assert!(made.iter().any(|(t, x)| t.starts_with("join shape directives") && x.contains("retparam bound f")), "{made:?}");
+    }
+    // A relation read with wildcards is read from its existence read (`rr_any_retparam_0_1_2`, decision 0709 §1), and
+    // the directive, naming the relation as written, holds that read back too (Q607: it held nothing back).
+    {
+        const ANY: &str = "rr_any_retparam_0_1_2";
+        let any_sizes: Vec<(&str, f64, Vector<f64>)> = sizes.iter().map(|s| if s.0 == "retparam" { (ANY, s.1, s.2.clone()) } else { s.clone() }).collect();
+        let any_order = |text: &str| -> Vec<String> {
+            let p = renamed_reads(&parse_version(text).unwrap(), "retparam", ANY);
+            let model = model_for(&p, &any_sizes);
+            let _plans = KeepPlans::start();
+            let (order, _, _) = model.plan_rule(body::Placed::whole(p.clone()).fields().unwrap(), &body::nth(&p, 0), None).unwrap();
+            order.iter().filter_map(|s| rel_at(&p, 0, s.at)).collect()
+        };
+        let free = any_order(rule);
+        assert!(at(&free, ANY) < at(&free, "cfn"), "without the directive the existence read crosses in early: {free:?}");
+        let o = any_order(&shaped);
+        assert!(at(&o, ANY) > at(&o, "cfn"), "the existence read waits for f: {o:?}");
+        let o = any_order(&format!("{rule}.shape retparam after cfn\n"));
+        assert!(at(&o, ANY) > at(&o, "cfn"), "{o:?}");
     }
     let after = order_of(&format!("{rule}.shape retparam after cfn\n"), &sizes, None, None);
     assert!(at(&after, "retparam") > at(&after, "cfn"), "{after:?}");

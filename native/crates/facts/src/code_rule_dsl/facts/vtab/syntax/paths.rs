@@ -489,6 +489,24 @@ pub const ANCHOR_REACH: u32 = 16;
 pub trait Atoms {
     fn atom(&self, text: &str) -> u32;
     fn text(&self, atom: u32) -> Option<String>;
+    /// What these atoms are, for a cache of their ids: the table's own place where the reader is a view of one
+    /// (a reader made for each call has an address of its own each time).
+    fn table(&self) -> usize {
+        self as *const Self as *const () as usize
+    }
+    /// The atoms of `texts`, made together.
+    fn atoms(&self, texts: &[&str]) -> Vec<u32> {
+        texts.iter().map(|t| self.atom(t)).collect()
+    }
+}
+
+/// A base's key in a document's paths (`DocPaths::encode`): its granule, its deepest anchor, and the atoms.
+pub type BaseKey = (u32, u32, usize);
+
+/// A node's path, placed (`DocPaths::ahead`): its base's atom, or its text where it has none yet, and its low bits.
+pub enum Ahead {
+    Word(u64),
+    Base { key: BaseKey, text: String, low: u32 },
 }
 
 /// A base's text less its anchors' (`\t@<hex>.<bits>` each, after its granule's): its granule's base text.
@@ -637,7 +655,7 @@ impl DocPaths {
         // A base is its granule's and its deepest anchor's: every node below that anchor shares it. Spelled and
         // interned once a base (by these atoms), not once a node: as text, every path was a string made and interned
         // under the run's atoms' lock.
-        let key = (at.g as u32, at.from, atoms as *const dyn Atoms as *const () as usize);
+        let key = Self::key_of(&at, atoms);
         let known = self.bases.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).copied();
         let atom = match known {
             Some(a) => a,
@@ -649,6 +667,26 @@ impl DocPaths {
         };
         // The one encoding of a node path (`located::path`, 0b23621012): no hand split of its bits.
         Some(rerail_blocks::located::path(i64::from(atom), at.low as u32) as u64)
+    }
+
+    fn key_of(at: &Placed, atoms: &dyn Atoms) -> BaseKey {
+        (at.g as u32, at.from, atoms.table())
+    }
+
+    /// Node `x` placed as `encode` places it: its word where its base has an atom, else its base's key and text, for
+    /// a batch of them to be interned at once (`keep_base`). `None` for a node no path reaches.
+    pub fn ahead(&self, p: &super::Projected, dialect: &super::Dialect, atoms: &dyn Atoms, x: u32) -> Option<Ahead> {
+        let at = self.place(p, dialect, x)?;
+        let key = Self::key_of(&at, atoms);
+        if let Some(&a) = self.bases.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+            return Some(Ahead::Word(rerail_blocks::located::path(i64::from(a), at.low as u32) as u64));
+        }
+        Some(Ahead::Base { key, text: self.base_of(p.f(), dialect, &at)?, low: at.low as u32 })
+    }
+
+    /// A base's atom, made in a batch (`ahead`), kept as `encode` keeps one.
+    pub fn keep_base(&self, key: BaseKey, atom: u32) {
+        self.bases.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, atom);
     }
 
     /// Node `x`'s path as its parts (`encode`'s, its base's text not yet an atom): the base's text, and the stop bit
