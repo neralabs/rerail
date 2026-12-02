@@ -341,7 +341,9 @@ fn kept_lab_replay() {
             }
         }
     }
-    // Each entry's columns (column-major), rows, arity, order and relation.
+    // Each entry's columns (column-major), rows, arity, order and relation; `KEPT_REPLAY_MAX_ROWS`: the puts of at
+    // most that many rows alone.
+    let max_rows: usize = std::env::var("KEPT_REPLAY_MAX_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
     let mut puts: Vec<(Vec<i64>, usize, usize, Order, String)> = Vec::new();
     for k in &files {
         let one = [KeptFacts::over(k.block(), k.tag()).unwrap()];
@@ -356,6 +358,9 @@ fn kept_lab_replay() {
                 }
                 i += 1;
             });
+            if n > max_rows {
+                continue;
+            }
             let order = match kept.rows.nokey {
                 0 => Order::AsGiven,
                 1 => Order::Set,

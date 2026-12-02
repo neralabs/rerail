@@ -816,6 +816,17 @@ mod tests {
             vec![1, 2],
             vec![5],
         ];
+        // A few values (a small put's columns, `packed::plan_col`'s few): every length to 16, in each shape.
+        let mut cols = cols;
+        for n in 1..=16i64 {
+            cols.push((0..n).map(|_| 42).collect());
+            cols.push((0..n).map(|i| i / 3 * 1000).collect());
+            cols.push((0..n).map(|i| 7 * i - 3).collect());
+            cols.push((0..n).map(|i| 5 * i + (rnd() % 3) as i64).collect());
+            cols.push((0..n).map(|_| (rnd() % 100_000) as i64).collect());
+            cols.push((0..n).map(|_| rnd() as i64).collect());
+            cols.push((0..n).map(|i| (i << 40) - (rnd() % 9) as i64).collect());
+        }
         for v in &cols {
             let n = v.len();
             let parts = over_pieces(true, n, |r| {

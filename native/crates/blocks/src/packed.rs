@@ -384,14 +384,18 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
         let pick = if par { choose(&x) } else { crate::col::choose_serial(&x) };
         return ColPlan { split: 0, rel: false, parts: Parts::one((x, pick)), max: None };
     }
-    // A few rows: kept whole, their encoding chosen directly (`choose_serial`). Their bytes are their descriptors',
-    // nearly all; the forms' statistics cost more than any form saves.
+    // A few rows: kept whole, their encoding chosen directly. Their bytes are their descriptors', nearly all; the
+    // forms' statistics cost more than any form saves. Chosen by the one-pass statistics (`Stats`, whose choice is
+    // `choose`'s: col's `one_pass_statistics_choose_as_choose_does`), not `choose_serial`'s scan in pieces with its
+    // sample and line fit (a sixth of a small put, kept_lab_replay).
     const FEW: usize = 16;
     if n <= FEW {
         let mut v = [0i64; FEW];
         src.read_in(c, order, 0, &mut v[..n]);
         let max = v[..n].iter().copied().max();
-        return ColPlan { split: 0, rel: false, parts: Parts::one((x, crate::col::choose_serial(&v[..n]))), max };
+        let mut st = Stats::piece(v[0], v[n - 1], n, None);
+        st.push_chunk(0, &v[..n]);
+        return ColPlan { split: 0, rel: false, parts: Parts::one((x, st.choice(n))), max };
     }
     // Column 0 read beside it only where a relative form's statistics are gathered.
     let b = Part { src, order, n, c: 0, form: Form::Whole };
