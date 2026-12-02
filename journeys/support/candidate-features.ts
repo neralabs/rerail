@@ -53,6 +53,10 @@ export const FIRST_CORE_WITH_PUBLISHED_PACKS = "0.2.3";
 /** The first core release without the approval guard: nothing asks for an approval, and every rule and pack runs as set. */
 export const FIRST_CORE_WITHOUT_APPROVAL_GUARD = "0.2.3";
 
+// TODO(PR 1376): set to the first core release that contains 757d95f219 (PR 1376, #1324) once one is tagged.
+/** The first core release whose `--delete-data` also deletes the coding agents' recovery records in `~/.rerail` when `RERAIL_HOME` is elsewhere. */
+export const FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS = "0.2.3";
+
 // TODO(PR 1198): set to the first core release that includes PR 1198 (packs add attaches the pack) once it ships.
 /** The first core release whose `rerail packs add` adds the pack to the repository of the checkout it runs in. */
 export const FIRST_CORE_ATTACHING_ON_ADD = "0.2.3";

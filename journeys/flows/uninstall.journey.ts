@@ -18,6 +18,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, copyFileSync, rmSync 
 import { join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { auditSettled } from "../support/audit.js";
+import { FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE } from "../support/candidate-set.js";
 import { installedInvocations } from "../support/command-files.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
@@ -327,13 +328,10 @@ deletingEverything("uninstall deleting everything, with RERAIL_HOME elsewhere", 
     assertNothingLeft(sandbox(), removed(), homeRerail());
   });
 
-  // --delete-data leaves $HOME/.rerail/harness.sqlite when RERAIL_HOME is elsewhere.
-  // The documented behaviour is that nothing Rerail wrote is left, so this asserts it.
-  knownBug(1324, "--delete-data leaves the coding agents' recovery records in ~/.rerail when RERAIL_HOME is elsewhere", async (bug) => {
-    // The bug's precondition: the removal ran and emptied the Rerail home.
+  it("deletes the coding agents' recovery records in ~/.rerail too", async (context) => {
+    const { core } = await journeyCandidate();
+    if (predatesRelease(core, FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS)) context.skip(`the candidate (${core}) predates --delete-data deleting ~/.rerail's recovery records when RERAIL_HOME is elsewhere (first in ${FIRST_CORE_DELETING_HOME_RECOVERY_RECORDS}, #1324)`);
     expect(removed().stdout, "the removal's output").not.toBe("");
-    expect(existsSync(sandbox().rerailHome) ? readdirSync(sandbox().rerailHome) : [], `the Rerail home ${sandbox().rerailHome}`).toEqual([]);
-    const left = existsSync(homeRerail()) ? readdirSync(homeRerail()) : [];
-    bug.expectFixed(() => expect(left, `${homeRerail()} after --delete-data`).toEqual([]));
+    expect(existsSync(homeRerail()) ? readdirSync(homeRerail()) : [], `${homeRerail()} after --delete-data`).toEqual([]);
   });
 });
