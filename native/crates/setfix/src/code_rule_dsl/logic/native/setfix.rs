@@ -13897,6 +13897,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             _ => None,
                         }).collect();
                         cx.order_check = order_check(j, i, rows, lo, hi, &regroups);
+                        // A batched step after the last ordering batch holds one of its runs' last rows and the next
+                        // run's first rows together: they reach the head as runs still (`Runs::Many`), but not where
+                        // the check starts again (`run_batch`). `dc_col_at`'s rows, keyed by the node text before a
+                        // batched `kind` test: 276 after 16937, a run's start after the last one's end.
+                        if let Some(b) = cx.order_check.as_ref().and_then(|c| c.batch)
+                            && (b + 1..j.steps.len()).any(|s| matches!(cx.batch.get(s), Some(Some(_))))
+                        {
+                            cx.order_check = None;
+                        }
                     }
                 } else if cx.order_entered && keys.is_empty() && !handed {
                     cx.order_check = None;
