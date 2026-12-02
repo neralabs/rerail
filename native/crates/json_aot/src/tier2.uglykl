@@ -1737,7 +1737,7 @@ DEFINE_KERNEL2(tier2, json_t2_p2,
                LANE,     uint16_t, lane,   )
 {
 #if UKL_T1_SHAPE == 2
-    ukl_p2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, redo, args.phase, c * UKL_SIMD_WIDTH + lane, lane __UKL_ARGS);
+    ukl_p2_thread(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, redo, args.phase, c * UKL_SIMD_WIDTH + lane, args.n * UKL_SIMD_WIDTH, lane __UKL_ARGS);
 #endif
 }
 

@@ -10,6 +10,8 @@
 //          once from its place, its first node and the start before it (SUM's), writing every cell but those on the
 //          frames open at its start into its group's write image, stored after, and keeping those as its deferred
 //          cells. Each side entry's row marked in its list's mask, the entry kept.
+//   STARTS, OPENERS  the frames open at each chunk's start, found once (decision 0726 §37): each chunk's levels
+//          placed, a thread a chunk; each level's opener found up and down Part 1's tree, a thread a level.
 //   FIX    Part 2b's fix-up, a thread a run (`ukl_p2_fixup`): a run's deferred cells written from the frames open at its
 //          start (the frame walk's); the SIMD groups with a run whose cells ran past its words listed, and walked
 //          again by the walk's kernel.
@@ -25,11 +27,30 @@
 // Part 2b's rare tokens (`<ukl/part2_walk.h>`), a thread an entry kept, after its rows.
 #define UKL_P2_PH_RARE 3u
 #define UKL_P2_PH_FIX 4u
+// The frames open at each chunk's start (`ukl_p2_starts`), before the fix-up: each chunk's levels counted and placed,
+// a thread a chunk; then each level's opener found, a thread a level.
+#define UKL_P2_PH_STARTS 5u
+#define UKL_P2_PH_OPENERS 6u
 // The frames a run reads from before it and opens, at most: its records times the most one step closes and opens, and
 // the one it writes into.
 #define UKL_P2_FRAMES (UKL_B_RUN * (UKL_P1_OPENS_MAX + UKL_P1_CLOSES_MAX) + 1u)
 // A file's row for the phases: its writer's state's byte in the region, its scratch's word, its nodes.
 #define UKL_P2_ROW 3u
+
+// Part 2b's lists (the host's buffer, `redo`): the SIMD groups the fix-up lists to be walked again (`UKL_P2_REDO`: their
+// count, then each group's number at `UKL_P2_REDO_LIST`), and the frames open at each chunk's start (decision 0726
+// §37): the levels placed (`UKL_P2_S_COUNT`), their room (`UKL_P2_S_ROOM`, the host's), the words where the chunks'
+// rows (`UKL_P2_S_CW` words a chunk: its first level's place, `NONE` none; its first level; its levels) and the
+// levels (`UKL_P2_S_EW` words a level: its opener, the run that pushed it, `NONE` none; the children the runs after it
+// start in it; the last of them) start, the host's.
+#define UKL_P2_REDO 0u
+#define UKL_P2_S_COUNT 1u
+#define UKL_P2_S_ROOM 2u
+#define UKL_P2_S_CHUNKS 3u
+#define UKL_P2_S_LEVELS 4u
+#define UKL_P2_REDO_LIST 5u
+#define UKL_P2_S_CW 3u
+#define UKL_P2_S_EW 3u
 
 // Run `r`'s frames of levels `l0..fd` (the writer's: 0 the root's) open at its start, outermost first, into `f`
 // (`UKL_WMID_FRAME` words each), all in one walk back (`ukl_p1_frame_at`'s, every level at once): back over the runs
@@ -54,7 +75,10 @@ UKL_INLINE void ukl_p2_no_frame(UKL_PRIVATE uint32_t* f)
     f[0] = f[1] = f[2] = f[3] = UKL_P1_NONE;
     f[4] = 0u;
 }
-UKL_INLINE void ukl_p2_frames(UKL_PRIVATE const UklB* b, uint32_t r, int32_t l0, int32_t fd, UKL_PRIVATE uint32_t* f)
+// The levels no run before it in its chunk reaches are those open at the chunk's start: read from the chunk's levels
+// (`st`, `ukl_p2_starts`'s) where it has them all, each its opener's frame with the children counted since added; else
+// found up the tree.
+UKL_INLINE void ukl_p2_frames(UKL_PRIVATE const UklB* b, UKL_GLOBAL const uint32_t* st, uint32_t r, int32_t l0, int32_t fd, UKL_PRIVATE uint32_t* f)
 {
     UKL_GLOBAL const uint32_t* runs = ukl_p1_runs(b);
     uint32_t c = r / UKL_SIMD_WIDTH, kids = 0u, last = UKL_P1_NONE;
@@ -71,6 +95,22 @@ UKL_INLINE void ukl_p2_frames(UKL_PRIVATE const UklB* b, uint32_t r, int32_t l0,
             kids += w[2];
             if (last == UKL_P1_NONE)
                 last = w[3];
+        }
+    }
+    if (top >= l0) {
+        UKL_GLOBAL const uint32_t* ch = st + st[UKL_P2_S_CHUNKS] + UKL_P2_S_CW * c;
+        int32_t lo = (int32_t)ch[1];
+        if (ch[0] != UKL_P1_NONE && l0 >= lo && top < lo + (int32_t)ch[2]) {
+            for (; top >= l0; top--) {
+                UKL_GLOBAL const uint32_t* e = st + st[UKL_P2_S_LEVELS] + UKL_P2_S_EW * (ch[0] + (uint32_t)(top - lo));
+                if (e[0] == UKL_P1_NONE)
+                    ukl_p2_no_frame(f + UKL_WMID_FRAME * (uint32_t)(top - l0));
+                else
+                    ukl_p2_frame_of(b, e[0], top, e[1] + kids, last != UKL_P1_NONE ? last : e[2], f + UKL_WMID_FRAME * (uint32_t)(top - l0));
+                kids = 0u;
+                last = UKL_P1_NONE;
+            }
+            return;
         }
     }
     // Up the tree: node `i` of each level's left sibling, its first node `base`.
@@ -125,13 +165,66 @@ UKL_INLINE void ukl_p2_frames(UKL_PRIVATE const UklB* b, uint32_t r, int32_t l0,
         ukl_p2_no_frame(f + UKL_WMID_FRAME * (uint32_t)(top - l0));
 }
 
+// The levels open at chunk `c`'s start that its runs read (`ukl_p2_frames`), a thread a chunk (lane `lane`): from the
+// one below its low point to its start's, `UKL_P2_FRAMES` at most; placed among all the chunks' by a SIMD group's sum
+// and one atomic add, each level's chunk and level written for `ukl_p2_openers`. Past the room, the chunk has none (its
+// runs search the tree, as without).
+UKL_INLINE void ukl_p2_starts(UKL_PRIVATE const UklB* b, UKL_GLOBAL uint32_t* st, uint32_t c, uint32_t lane __UKL_PARAMS)
+{
+    uint32_t k = 0u, lo = 0u;
+    if (c < b->chunks && ukl_p1_sum(b, c)[0] < UKL_P1_PLACES) {
+        int32_t low, d = (int32_t)ukl_p1_sum(b, c)[2];
+        uint32_t n, nl;
+        ukl_p1_part(b, c, c, &low, &n, &nl);
+        int32_t l = low > 0 ? low - 1 : 0;
+        if (d > l) {
+            lo = (uint32_t)l;
+            k = (uint32_t)(d - l) < UKL_P2_FRAMES ? (uint32_t)(d - l) : UKL_P2_FRAMES;
+        }
+    }
+    uint32_t before = ukl_sg_exclusive_sum(k, lane __UKL_ARGS), all = ukl_sg_sum(k __UKL_ARGS), base = 0u;
+    if (lane == 0u && all != 0u)
+        base = ukl_atomic_add(st + UKL_P2_S_COUNT, all);
+    base = ukl_sg_shuffle(base, 0u __UKL_ARGS) + before;
+    if (c >= b->chunks)
+        return;
+    UKL_GLOBAL uint32_t* ch = st + st[UKL_P2_S_CHUNKS] + UKL_P2_S_CW * c;
+    uint32_t room = st[UKL_P2_S_ROOM];
+    bool fits = k != 0u && base + k <= room;
+    ch[0] = fits ? base : UKL_P1_NONE;
+    ch[1] = lo;
+    ch[2] = fits ? k : 0u;
+    for (uint32_t q = 0u; q < k && base + q < room; q++) {
+        UKL_GLOBAL uint32_t* e = st + st[UKL_P2_S_LEVELS] + UKL_P2_S_EW * (base + q);
+        e[0] = fits ? c : UKL_P1_NONE;
+        e[1] = lo + q;
+    }
+}
+// Each level `ukl_p2_starts` placed, a thread a level from `i`, every `n`: its opener (`ukl_p1_opener_at`, from its
+// chunk's first run), the children the runs between start in it and the last of them, over its chunk and level.
+UKL_INLINE void ukl_p2_openers(UKL_PRIVATE const UklB* b, UKL_GLOBAL uint32_t* st, uint32_t i, uint32_t n)
+{
+    uint32_t count = st[UKL_P2_S_COUNT] < st[UKL_P2_S_ROOM] ? st[UKL_P2_S_COUNT] : st[UKL_P2_S_ROOM];
+    for (; i < count; i += n) {
+        UKL_GLOBAL uint32_t* e = st + st[UKL_P2_S_LEVELS] + UKL_P2_S_EW * i;
+        uint32_t c = e[0];
+        if (c == UKL_P1_NONE)
+            continue;
+        uint32_t kids = 0u, last = UKL_P1_NONE;
+        uint32_t o = ukl_p1_opener_at(b, c * UKL_SIMD_WIDTH, e[1], &kids, &last);
+        e[0] = o;
+        e[1] = kids;
+        e[2] = last;
+    }
+}
+
 // Part 2b: Part 2a's walk again, writing (`ukl_p2_lane`), and its rare tokens' walks.
 #include <ukl/part2_walk.h>
 
-// Thread `j` of phase `ph` of the file whose tier 1 row is `at`, its writer's region `wt` and row `row`
-// (`UKL_P2_ROW` words), its scratch in `aux`.
+// Thread `j` of `nj` of phase `ph` of the file whose tier 1 row is `at`, its writer's region `wt` and row `row`
+// (`UKL_P2_ROW` words), its scratch in `aux`, Part 2b's lists in `redo`.
 UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint8_t* wt, UKL_GLOBAL uint32_t* aux,
-                              UKL_GLOBAL const uint32_t* row, UKL_GLOBAL uint32_t* redo, uint32_t ph, uint32_t j, uint32_t lane __UKL_PARAMS)
+                              UKL_GLOBAL const uint32_t* row, UKL_GLOBAL uint32_t* redo, uint32_t ph, uint32_t j, uint32_t nj, uint32_t lane __UKL_PARAMS)
 {
     UklB b;
     ukl_b_file(&b, blk, blk, at);
@@ -140,6 +233,14 @@ UKL_INLINE void ukl_p2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
         return;
     UKL_GLOBAL const uint8_t* t = wt + row[0];
     UKL_GLOBAL uint32_t* kept = ukl_p2_kept(aux, row);
+    if (ph == UKL_P2_PH_STARTS) {
+        ukl_p2_starts(&b, redo, j, lane __UKL_ARGS);
+        return;
+    }
+    if (ph == UKL_P2_PH_OPENERS) {
+        ukl_p2_openers(&b, redo, j, nj);
+        return;
+    }
     if (ph == UKL_P2_PH_FIX) {
         ukl_p2_fixup(&b, j, t, kept, redo, lane __UKL_ARGS);
         return;

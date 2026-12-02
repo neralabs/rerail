@@ -601,15 +601,15 @@ UKL_INLINE uint32_t ukl_p1_back(UKL_GLOBAL const uint32_t* runs, uint32_t from, 
     }
     return UKL_P1_NONE;
 }
-// The frame of level `l` (the writer's: 0 the root's) open at span `r`'s start, into `f` (its node, its children so
-// far, its last child, its start; all `NONE`: none): pushed by the latest span before `r` whose low point reaches `l`
-// (Part 2a's), at `l` less that low point among its pushes, and the children the spans between start at depth `l + 1`
-// added. That span found by the spans before `r` in its chunk, then Part 1's tree: up through each left sibling (its
-// record at its start's place, the sum's) till one reaches `l`, then down to its last chunk that does.
-UKL_INLINE void ukl_p1_frame_at(UKL_PRIVATE const UklB* b, uint32_t r, uint32_t l, UKL_PRIVATE uint32_t* f)
+// The span that pushed the frame of level `l` (the writer's: 0 the root's) open at span `r`'s start (`NONE`: none): the
+// latest span before `r` whose low point reaches `l` (Part 2a's); the children the spans between start at depth `l + 1`
+// added to `*kids`, the nearest last child into `*last` where it has none. That span found by the spans before `r` in
+// its chunk, then Part 1's tree: up through each left sibling (its record at its start's place, the sum's) till one
+// reaches `l`, then down to its last chunk that does.
+UKL_INLINE uint32_t ukl_p1_opener_at(UKL_PRIVATE const UklB* b, uint32_t r, uint32_t l, UKL_PRIVATE uint32_t* kids_, UKL_PRIVATE uint32_t* last_)
 {
     UKL_GLOBAL const uint32_t* runs = ukl_p1_runs(b);
-    uint32_t kids = 0u, last = UKL_P1_NONE, c = r / UKL_SIMD_WIDTH;
+    uint32_t kids = *kids_, last = *last_, c = r / UKL_SIMD_WIDTH;
     int32_t li = (int32_t)l;
     uint32_t e = ukl_p1_back(runs, r, c * UKL_SIMD_WIDTH, li, &kids, &last);
     if (e == UKL_P1_NONE) {
@@ -658,6 +658,19 @@ UKL_INLINE void ukl_p1_frame_at(UKL_PRIVATE const UklB* b, uint32_t r, uint32_t 
             e = ukl_p1_back(runs, t * UKL_SIMD_WIDTH + UKL_SIMD_WIDTH, t * UKL_SIMD_WIDTH, li, &kids, &last);
         }
     }
+    *kids_ = kids;
+    *last_ = last;
+    return e;
+}
+// The frame of level `l` open at span `r`'s start, into `f` (its node, its children so far, its last child, its start;
+// all `NONE`: none): pushed by its opener (`ukl_p1_opener_at`), at `l` less its low point among its pushes, the
+// children the spans between start at depth `l + 1` added.
+UKL_INLINE void ukl_p1_frame_at(UKL_PRIVATE const UklB* b, uint32_t r, uint32_t l, UKL_PRIVATE uint32_t* f)
+{
+    UKL_GLOBAL const uint32_t* runs = ukl_p1_runs(b);
+    uint32_t kids = 0u, last = UKL_P1_NONE;
+    int32_t li = (int32_t)l;
+    uint32_t e = ukl_p1_opener_at(b, r, l, &kids, &last);
     if (e == UKL_P1_NONE) {
         f[0] = f[1] = f[2] = f[3] = UKL_P1_NONE;
         return;

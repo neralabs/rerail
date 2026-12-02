@@ -1256,6 +1256,53 @@ SUM's walk is gone (8 to 11 ms), but Part 2b gains 5 to 13 ms and WALK up to 2 m
 the same for ordinary JSON on both. Short strings are 2.2 ms slower on the GB10 and about 1.5 ms faster on the M3 Max
 (loaded).
 
+### 37. The frames open at each chunk's start, found once: the fix-up is no faster (2026-12-02)
+
+Two phases of the small kernel run before the walk. STARTS, a thread a chunk, takes the levels from the one below the
+chunk's low point to its start's depth (`UKL_P2_FRAMES` at most) and places them among all the chunks' by a SIMD group's
+sum and one atomic add. OPENERS, a thread a level, finds each level's opener (`ukl_p1_opener_at`, the frame walk's
+search from the chunk's first run), the children the runs between start in it, and the last of them. The fix-up walks
+back over the runs before it in its chunk as before. The levels none of them reaches it reads from its chunk's levels,
+adding the children counted in the chunk. A chunk past the room (4 levels a chunk) searches the tree as before.
+
+The leaves' levels are found directly, not handed down the tree as each node's list of open frames. A down-sweep needs
+each node's frames left open (an up-sweep first), and lists for every node at every level of the tree. The fix-up reads
+only the leaves', and a thread a level puts 32 levels in a SIMD group, where §36's cooperative search made one tree
+walk a group. At 200 MB ordinary JSON places 149,721 levels for 55,300 chunks (2.7 a chunk), short strings 54,614.
+
+Both tests pass on CUDA (GB10, memcheck 0 errors) and Metal (M5), by default and with runs forced over. While it was
+built, the fix-up compared every frame it read from the levels against the tree's search: they were equal at every
+level of the 45 tapes.
+
+GB10, 200 MB, ms, a launch each with waits, warm, and the fix-up's clock64 cycles a warp (§36's probe):
+
+| | ordinary | short strings |
+|---|---|---|
+| STARTS | 0.09 | 0.08 |
+| OPENERS | 0.21 | 0.11 |
+| the fix-up | 3.39 (3.44 before) | 3.62 (3.61 before) |
+| its frames, cycles a warp | 13.3K (29K to 32K before) | 17.3K |
+| its events, cycles a warp | 46K (37K to 42K before) | 38.6K |
+| its prologue, cycles a warp | 10.2K | 13.5K |
+
+The frames' search is less than half its cycles before, but the fix-up's time did not move: its frames were not what
+bounded it. Its events (the deferred cells' writes, from their records) are two thirds of its cycles.
+
+WALK + SUM + Part 2b against 32a867520a (§36), ms, alternated, 3 rounds:
+
+| | | Part 2b | sum |
+|---|---|---|---|
+| GB10 (load 13 at the start), ordinary | before | 19.00 to 19.50 | 31.62 to 32.18 |
+| | levels found once | 19.17 to 19.42 | 31.83 to 32.09 |
+| short strings | before | 13.73 to 13.85 | 24.19 to 24.86 |
+| | levels found once | 13.85 to 14.22 | 24.26 to 24.59 |
+| M3 Max (load 100), ordinary | before | 32.32 to 36.02 | 47.47 to 51.15 |
+| | levels found once | 32.13 to 37.00 | 47.31 to 52.11 |
+| short strings | before | 21.43 to 22.16 | 30.89 to 31.68 |
+| | levels found once | 19.34 to 23.12 | 28.80 to 32.58 |
+
+No change outside the spread on either.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

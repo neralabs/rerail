@@ -233,10 +233,6 @@ UKL_INLINE void ukl_p2_rare(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_
 // fix-up (those cells, the frames known).
 #define UKL_P2W_PH_WALK 0u
 #define UKL_P2W_PH_FIX 1u
-// The SIMD groups walked again (`UKL_P2W_PH_FIX`'s), listed by the fix-up (`ukl_p2_fixup`): their count, then each
-// group's number.
-#define UKL_P2_REDO_LIST 1u
-
 // The file's scratch, from its row (`ukl_p2_thread`'s, `ukl_p2_group`'s).
 UKL_INLINE UKL_GLOBAL uint32_t* ukl_p2_kept(UKL_GLOBAL uint32_t* aux, UKL_GLOBAL const uint32_t* row)
 {
@@ -563,7 +559,8 @@ UKL_INLINE void ukl_p2_push_frames(UKL_PRIVATE const UklB* b, UKL_PRIVATE const 
 // it's start. `mode` 0 the walk, 1 the fix-up (`UklP2W`'s): the walk pushes the frames it leaves open (Part 2a's, after
 // those before it: SUM's count) and marks the run.
 UKL_INLINE uint32_t ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uint32_t* tokens, uint32_t j, UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t* kept,
-                                UKL_LOCAL uint8_t* img, uint32_t i0, UKL_LOCAL const uint8_t* lv, uint32_t mode, int32_t depth, bool pe, uint32_t bp)
+                                UKL_GLOBAL const uint32_t* starts, UKL_LOCAL uint8_t* img, uint32_t i0, UKL_LOCAL const uint8_t* lv, uint32_t mode, int32_t depth, bool pe,
+                                uint32_t bp)
 {
     UklB bv = *fb;
     UKL_PRIVATE const UklB* b = &bv;
@@ -583,7 +580,7 @@ UKL_INLINE uint32_t ukl_p2_lane(UKL_PRIVATE const UklB* fb, UKL_GLOBAL const uin
     int32_t fe = fd < l0 + (int32_t)UKL_P2_FRAMES ? fd : l0 + (int32_t)UKL_P2_FRAMES;
     if (fe > l0) {
         if (mode != 0u)
-            ukl_p2_frames(b, j, l0, fe, f);
+            ukl_p2_frames(b, starts, j, l0, fe, f);
         nf = (uint32_t)(fe - l0);
     }
     // The last token's end before it (`e`, the end a close at its start reads): the record before it's closer's byte
@@ -909,7 +906,7 @@ UKL_INLINE void ukl_p2_fixup(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL c
     uint32_t h = on ? ukl_p2_deferred(b, j)[0] : 0u;
     ukl_mask_t over = ukl_sg_ballot((h & UKL_P2D_OVER) != 0u __UKL_ARGS);
     if (over != 0u && lane == ukl_mask_lowest(over))
-        redo[UKL_P2_REDO_LIST + ukl_atomic_add(redo, 1u)] = j / UKL_SIMD_WIDTH;
+        redo[UKL_P2_REDO_LIST + ukl_atomic_add(redo + UKL_P2_REDO, 1u)] = j / UKL_SIMD_WIDTH;
     // Its frames: from the one below its low point to the one it starts in (`ukl_p2_lane`'s).
     int32_t l0 = 0, fe = 0;
     if (on) {
@@ -922,7 +919,7 @@ UKL_INLINE void ukl_p2_fixup(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL c
     if (!need)
         return;
     uint32_t f[UKL_WMID_FRAME * UKL_P2_FRAMES];
-    ukl_p2_frames(b, j, l0, fe, f);
+    ukl_p2_frames(b, redo, j, l0, fe, f);
     ukl_p2_fix(b, j, t, kept, f, fe - l0);
 }
 
@@ -931,7 +928,7 @@ UKL_INLINE void ukl_p2_fixup(UKL_PRIVATE const UklB* b, uint32_t j, UKL_GLOBAL c
 // marked over walked again for their cells on frames open at their starts, where they lie. The levels below each run's
 // start found first, the group's lanes together (`ukl_p1_levels`).
 UKL_INLINE void ukl_p2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint8_t* wt, UKL_GLOBAL uint32_t* aux,
-                             UKL_GLOBAL const uint32_t* row, uint32_t ph, uint32_t c, uint32_t lane, UKL_LOCAL uint32_t* sh __UKL_PARAMS)
+                             UKL_GLOBAL const uint32_t* row, UKL_GLOBAL const uint32_t* redo, uint32_t ph, uint32_t c, uint32_t lane, UKL_LOCAL uint32_t* sh __UKL_PARAMS)
 {
     UklB b;
     ukl_b_file(&b, blk, blk, at);
@@ -978,7 +975,7 @@ UKL_INLINE void ukl_p2_group(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t
     UKL_LOCAL uint8_t* lv = (UKL_LOCAL uint8_t*)(sh + UKL_P2_IMG_WORDS) + UKL_P1_LV * lane;
     ukl_p1_levels(&b, j, lane, live, depth, lowme, kb, ao, lv __UKL_ARGS);
     UKL_LOCAL uint8_t* img = (UKL_LOCAL uint8_t*)sh;
-    uint32_t n1 = walk ? ukl_p2_lane(&b, blk + at[4], j, t, kept, img, i0, lv, fix ? 1u : 0u, depth, pe, bp) : 0u;
+    uint32_t n1 = walk ? ukl_p2_lane(&b, blk + at[4], j, t, kept, redo, img, i0, lv, fix ? 1u : 0u, depth, pe, bp) : 0u;
     if (fix)
         return;
     n1 = ukl_sg_max(n1 __UKL_ARGS);
@@ -998,11 +995,11 @@ UKL_INLINE void ukl_p2_groups(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
                               UKL_LOCAL uint32_t* sh __UKL_PARAMS)
 {
     if (ph != UKL_P2W_PH_FIX) {
-        ukl_p2_group(blk, at, wt, aux, row, ph, c, lane, sh __UKL_ARGS);
+        ukl_p2_group(blk, at, wt, aux, row, redo, ph, c, lane, sh __UKL_ARGS);
         return;
     }
-    for (uint32_t g = c; g < redo[0]; g += n) {
-        ukl_p2_group(blk, at, wt, aux, row, ph, redo[UKL_P2_REDO_LIST + g], lane, sh __UKL_ARGS);
+    for (uint32_t g = c; g < redo[UKL_P2_REDO]; g += n) {
+        ukl_p2_group(blk, at, wt, aux, row, redo, ph, redo[UKL_P2_REDO_LIST + g], lane, sh __UKL_ARGS);
         ukl_sg_barrier();
     }
 }

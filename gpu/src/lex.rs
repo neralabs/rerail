@@ -140,6 +140,20 @@ const PART2_FIX: u32 = 4;
 /// The re-walk's SIMD groups at most (the groups the fix-up lists, `ukl_p2_groups`): more than a GPU holds of the
 /// walk's kernel at once (the GB10 768: 16 an SM, 48 SMs), so a file with many runs over walks them all at once.
 const REWALK_GROUPS: usize = 4096;
+/// The frames open at each chunk's start, found once before the walk (`UKL_P2_PH_STARTS`, `UKL_P2_PH_OPENERS`): each
+/// chunk's levels placed, a thread a chunk; then each level's opener, a thread a level over a launch of at most
+/// `REWALK_GROUPS`.
+const PART2_STARTS: u32 = 5;
+const PART2_OPENERS: u32 = 6;
+/// Part 2b's lists' words (`<ukl/part2_run.h>`'s `UKL_P2_*`): the re-walk's count, the levels placed, their room, where
+/// the chunks' rows and the levels start; the re-walk's groups from `REDO_LIST`; then the chunks' rows (`S_CW` words
+/// each), the levels (`S_EW` each).
+const REDO_LIST: usize = 5;
+const S_CW: usize = 3;
+const S_EW: usize = 3;
+/// The levels' room, a chunk's: a chunk past it reads the tree for its levels, as without. 200 MB of ordinary JSON
+/// places 2.7 a chunk (149,721 for 55,300 chunks), of short strings 1 (54,614).
+const START_LEVELS: usize = 4;
 
 impl Lexer {
     /// Part 2b and 2c (`<ukl/part2_run.h>`) of `lex`, its Part 1 run: its rows written into the writer's region `wt`
@@ -162,11 +176,13 @@ impl Lexer {
         // `lex`'s tier 1 row alone, as a batch of one.
         let file = kept.get("Part 2's file", 24);
         words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
-        // The SIMD groups the fix-up lists to be walked again (`UKL_P2_REDO_LIST`): their count, then each one. The
-        // re-walk a launch of at most `REWALK_GROUPS`, each taking every so many of those listed.
-        let redo = kept.get("Part 2b's groups walked again", 4 * (1 + lex.rchunks));
+        // Part 2b's lists: the SIMD groups the fix-up lists to be walked again, their count then each one (the re-walk
+        // a launch of at most `REWALK_GROUPS`, each taking every so many of those listed); the frames open at each
+        // chunk's start, a row a chunk and its levels.
+        let (chunks, levels, level_room) = (REDO_LIST + lex.rchunks, REDO_LIST + lex.rchunks + S_CW * lex.rchunks, START_LEVELS * lex.rchunks);
+        let redo = kept.get("Part 2b's lists", 4 * (levels + S_EW * level_room));
         if phase == 0 {
-            words_of(&redo, 1)[0] = 0;
+            words_of(&redo, REDO_LIST).copy_from_slice(&[0, 0, level_room as u32, chunks as u32, levels as u32]);
         }
         // Part 2b a SIMD group 32 runs, its cells gathered and stored together (`<ukl/part2_walk.h>`), then its fix-up a
         // thread a run, the runs it lists walked again, its rare tokens a thread an entry kept (`UKL_P2_PH_RARE`); Part
@@ -185,9 +201,13 @@ impl Lexer {
         };
         let rewalk = lex.rchunks.clamp(1, REWALK_GROUPS);
         match phase {
-            // The walk (each run's cells but those on frames open at its start), the fix-up (those), the runs it listed
-            // walked again, the rare tokens.
+            // The frames open at each chunk's start, the walk (each run's cells but those on frames open at its start),
+            // the fix-up (those, from the chunks' frames), the runs it listed walked again, the rare tokens.
             0 => {
+                launch(q, "p2", lex.rchunks.div_ceil(sw), PART2_STARTS);
+                q.barrier();
+                // The walk reads none of the chunks' frames: no barrier between.
+                launch(q, "p2", rewalk, PART2_OPENERS);
                 launch(q, "p2w", lex.rchunks, 0);
                 q.barrier();
                 launch(q, "p2", lex.rchunks, PART2_FIX);
