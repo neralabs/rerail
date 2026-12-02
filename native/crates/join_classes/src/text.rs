@@ -750,12 +750,22 @@ pub struct FuncSetup<'a> {
     call: FuncCall<'a>,
     /// The last row's values and its value (none before the first row).
     last: core::cell::RefCell<(Vec<i64>, Option<Option<i64>>)>,
+    /// Told a chunk's rows' first values before their calls, where it has two or more (`ahead`).
+    ahead: Option<Box<dyn Fn(&[i64]) + 'a>>,
 }
 
 impl<'a> FuncSetup<'a> {
     /// A function of `reads` by the site's `call`, its value `into`, a text made into `book`.
     pub fn new(reads: Vec<Val>, call: FuncCall<'a>, into: FuncInto, book: Texts) -> Self {
-        FuncSetup { reads, into, book, found: None, call, last: Default::default() }
+        FuncSetup { reads, into, book, found: None, call, last: Default::default(), ahead: None }
+    }
+
+    /// Its site told each chunk's live rows' values of its first read before they are called (`ahead`), where the
+    /// chunk has two or more: a read its source makes together (setfix's `Source::node_reads_ahead`, `@node_path`'s
+    /// paths), as the walk's fused call tells it.
+    pub fn ahead(mut self, ahead: Box<dyn Fn(&[i64]) + 'a>) -> Self {
+        self.ahead = Some(ahead);
+        self
     }
 
     /// Its text the atom it is, found in the atoms' directory `atoms` by the store's hash `hash`, no row where none is.
@@ -787,6 +797,12 @@ impl<const S: usize> Step<S> for Func {
         let n = c.live_rows(&mut at);
         let mut buf = Vec::new();
         let mut vals = Vec::with_capacity(s.reads.len());
+        if let (Some(ahead), Some(&first)) = (&s.ahead, s.reads.first())
+            && n >= 2
+        {
+            let firsts: Vec<i64> = at[..n].iter().map(|&r| val(first, c, r as usize)).collect();
+            ahead(&firsts);
+        }
         let last = &mut *s.last.borrow_mut();
         for &r in &at[..n] {
             let r = r as usize;

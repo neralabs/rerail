@@ -1143,11 +1143,6 @@ impl Source for Layered {
         }
         self.base_len() + self.values.total(&self.name)
     }
-    /// The batch's rows (decision 0431 §8): a value's lie past them, found by a lookup and listed by no scan. A base
-    /// made on lookup lists its values' rows made whole past its own (`Scan`), as `len` counts them.
-    fn scan_len(&self) -> usize {
-        if self.made.is_some() { self.len() } else { self.base_len() }
-    }
     fn estimated_len(&self) -> usize {
         self.base.estimated_len()
     }
