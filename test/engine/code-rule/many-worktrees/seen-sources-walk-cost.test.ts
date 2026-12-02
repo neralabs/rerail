@@ -93,10 +93,10 @@ vi.mock("node:fs/promises", async importOriginal => {
 import { CheckoutCodeRuleRouter } from "../../../../src/engine/code-rule/checkout-code-rule-router.js";
 import { CodeRuleBridge } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
-import { ToolCallWindows } from "../../../../src/engine/code-rule/tool-call-windows.js";
 import { RerailRuntime } from "../../../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../../../support/hook-events.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
 
 const temporaryDirectory = temporaryDirectories("rerail-seen-sources-");
 
@@ -126,7 +126,10 @@ interface Session {
   readonly w1: string;
 }
 
-/** A session open in a started repository's main checkout, after its first turn, with one other worktree, `w1`. */
+/**
+ * A session open in a started repository's main checkout, after its first turn, that works in one other worktree, `w1`,
+ * as a call that ran there registers it.
+ */
 async function sessionBesideWorktree(): Promise<Session> {
   const root = await realpath(await temporaryDirectory({ started: false }));
   const databasePath = join(root, "rerail.sqlite");
@@ -148,6 +151,9 @@ async function sessionBesideWorktree(): Promise<Session> {
   const bridge = opens.mock.contexts.find((context): context is CodeRuleBridge => context instanceof CodeRuleBridge);
   if (bridge === undefined) throw new Error("the session opened no bridge");
   const session = { runtime, bridge, main, w1 };
+  const command = { kind: "command", command: "true", shell: "posix", background: false } as const;
+  await runtime.ingest({ kind: "call", eventId: "call-in-w1", sessionId: SESSION, toolCallId: "in-w1", toolName: "Bash", input: { command: "true" }, effect: command, cwd: w1 });
+  await runtime.ingest({ kind: "result", eventId: "result-in-w1", sessionId: SESSION, toolCallId: "in-w1", toolName: "Bash", output: "" });
   await turn(session);
   return session;
 }
@@ -163,7 +169,8 @@ async function turn({ runtime, bridge }: Session): Promise<void> {
 /** Writes `text` to `path` in a Write tool call of the session. */
 async function write({ runtime }: Session, path: string, text: string): Promise<void> {
   const toolCallId = `write-${++events}`;
-  await runtime.ingest({ kind: "call", eventId: `call-${toolCallId}`, sessionId: SESSION, toolCallId, toolName: "Write", input: { file_path: path, content: text } });
+  const input = { file_path: path, content: text };
+  await runtime.ingest({ kind: "call", eventId: `call-${toolCallId}`, sessionId: SESSION, toolCallId, toolName: "Write", input, effect: effectOf("Write", input) });
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, text);
   await runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, sessionId: SESSION, toolCallId, toolName: "Write", output: "ok" });
@@ -171,7 +178,10 @@ async function write({ runtime }: Session, path: string, text: string): Promise<
 
 /** Starts a shell call of the session whose result has not come: its command runs through every walk until it does. */
 async function commandStarts({ runtime }: Session, toolCallId: string): Promise<void> {
-  await runtime.ingest({ kind: "call", eventId: `call-${toolCallId}`, sessionId: SESSION, toolCallId, toolName: "Bash", input: { command: "./build.sh" } });
+  await runtime.ingest({
+    kind: "call", eventId: `call-${toolCallId}`, sessionId: SESSION, toolCallId, toolName: "Bash", input: { command: "./build.sh" },
+    effect: { kind: "command", command: "./build.sh", shell: "posix", background: false },
+  });
 }
 
 async function commandEnds({ runtime }: Session, toolCallId: string): Promise<void> {
@@ -335,7 +345,7 @@ describe("a walk of the other worktrees, about the files a session saw there", (
     }
   });
 
-  it("records the deletion of a source the session wrote in a folder no walk enters, and answers for the session's calls there", { timeout: 120_000 }, async () => {
+  it("records the deletion of a source the session wrote in a folder no walk enters", { timeout: 120_000 }, async () => {
     const session = await sessionBesideWorktree();
     try {
       const built = join(session.w1, "build", "gen.py");
@@ -343,15 +353,12 @@ describe("a walk of the other worktrees, about the files a session saw there", (
       await turn(session);
       await rm(built);
       const recorded = recordedChanges();
-      const answered = vi.spyOn(ToolCallWindows.prototype, "answeredIn");
 
       await turn(session);
 
       // The walk records the deletion, as of any source the session saw that is gone, and forgets what it saw of it.
       expect(recorded()).toEqual([`deleted ${named(session, built)}`]);
       expect(session.bridge.observedDigest(named(session, built))).toBeUndefined();
-      // And it answers for the session's calls in `w1`, the Write among them.
-      expect(answered.mock.calls.map(([place]) => place)).toContain(named(session, session.w1));
     } finally {
       await session.runtime.dispose();
     }

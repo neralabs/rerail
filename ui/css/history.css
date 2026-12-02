@@ -65,9 +65,10 @@ body[data-panel="open"] .hist > aside{display:none}
 .hrow .l{display:flex;flex-direction:column;gap:2px;min-width:0}
 .hrow .t{font-weight:500;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hrow .m{font-size:12px;color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* The rule's declined violations after where it comes from, in red, whatever the chip; nothing when none. */
-.hrow .m .dc:empty{display:none}
-.hrow .m .dc::before{content:"·";margin:0 6px;color:var(--muted-foreground);opacity:.6}
+/* The rule's declined violations after where it comes from, in red, then its unattributed ones, whatever the chip;
+ * nothing when none. */
+.hrow .m .dc:empty,.hrow .m .un:empty{display:none}
+.hrow .m .dc::before,.hrow .m .un::before{content:"·";margin:0 6px;color:var(--muted-foreground);opacity:.6}
 .hrow .m .dc{color:var(--danger-foreground)}
 .hrow .c{display:flex;justify-content:flex-end;line-height:1.15;white-space:nowrap}
 .hrow .c b{font-size:16px;color:var(--foreground);font-weight:600}
@@ -125,6 +126,10 @@ body[data-panel="open"] .hist > aside{display:none}
 .hsum .tsum > span{white-space:nowrap}
 .hsum .tsum b{color:var(--foreground);font-weight:600}
 .hsum .tsum .dc{color:var(--danger-foreground)}
+/* Beside the figures, never among them: the rule's unattributed violations, a link to those alone. */
+.hsum .hun{margin-left:auto;padding-left:12px;font-size:12.5px;color:var(--brand-foreground);white-space:nowrap}
+.hsum .hun[aria-pressed="true"]{font-weight:600}
+.hsum .hun[hidden]{display:none}
 
 /* One violation: when, where (and its message only when it differs from the header's), its session. */
 .hrows{padding:0 18px 8px}
@@ -153,6 +158,10 @@ body[data-panel="open"] .hist > aside{display:none}
 .hsaid[hidden]{display:none}
 .hsaid .k{font-size:11px;font-weight:500;text-transform:uppercase;letter-spacing:.05em;color:var(--danger-foreground)}
 .hsaid .v{font-size:13px;line-height:1.45;color:var(--foreground);overflow-wrap:anywhere;white-space:pre-line}
+/* A tie's agents, each a link to its session, under where the change is. */
+.hist .ev .hclaim{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-top:4px;font-size:12px;color:var(--muted-foreground)}
+.hist .ev .hclaim[hidden]{display:none}
+.hist .ev .hclaim .v{display:contents}
 .hist .ev .open{font-size:12px;color:var(--brand-foreground);white-space:nowrap}
 .hist .day{padding:12px 0 4px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-foreground);display:flex;align-items:center;gap:8px}
 .hist .day::after{content:"";flex:1;height:1px;background:var(--border)}

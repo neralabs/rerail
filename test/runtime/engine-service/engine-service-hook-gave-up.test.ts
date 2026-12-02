@@ -46,7 +46,8 @@ async function heldStopService(facts = false) {
       openWorkspace: async () => {
         opened.resolve();
       },
-      acceptsPath: () => true,
+      // Rerail's own state, kept in the repository here, is no file of the session's: a change there would be no agent's.
+      acceptsPath: (path: string) => !path.startsWith("state/"),
       auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue" as const, violations: [], failures: [] }),
       settleGeneratedEdits: async () => {
         settling.resolve();

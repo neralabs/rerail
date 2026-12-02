@@ -438,6 +438,7 @@ impl Ctx<'_> {
 
 /// The GPU's edge join over `imp` and `def` (each a view in `base`/`top`), into a relation of `out`.
 #[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments, reason = "a benchmark's helper over `JoinArgs`' parts: the two sides' views and blocks, and the output")]
 fn join_gpu(cx: &Ctx, base: Option<&Block>, top: &Block, imp: View, def: View, out_f: &Facts, out_r: usize, short: bool) -> Option<rerail_blocks::gpu::JoinRun> {
     use rerail_blocks::gpu::{JoinArgs, NONE};
     let gpu = cx.gpu?;

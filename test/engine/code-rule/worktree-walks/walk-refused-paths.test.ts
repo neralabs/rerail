@@ -18,6 +18,7 @@ import type { AuditInput, AuditRecorder, AuditResult } from "../../../../src/eng
 import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
 import { setUpTestRepository } from "../../../support/repository-rules.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
 
 /**
  * The paths whose realpath, and every realpath below them, fails with `EPERM`, as Windows fails one the user is denied:
@@ -183,7 +184,7 @@ async function openedBridge(session: string, databasePath: string, audits: Recor
 
 /** A shell command that writes NEEDLE into `path`, then the turn's end: what its walks could not check, as the turn end answers it. */
 async function shellWrite(bridge: CodeRuleBridge, session: string, path: string, call: string): Promise<string[]> {
-  await bridge.begin(call, "shell", { command: `write ${path}` });
+  await bridge.begin(call, effectOf("shell", { command: `write ${path}` }), { command: `write ${path}` });
   await writeFile(join(session, path), "def marked():\n    return 1  # NEEDLE\n");
   await bridge.finish(call);
   const answer = await bridge.checkpoint("turn");

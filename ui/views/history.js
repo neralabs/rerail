@@ -5,6 +5,9 @@
  * (recorded on Log, the coding agent not told), Steered (a steer of it reached the agent), Not sent (on Steer, and no
  * steer of it reached the agent), or Declined (a steer the agent declined with `rerail feedback`). The All · Log only · Steered · Declined chips (`?outcome=`, the Violations steered tile opens
  * Steered) rank the list by one outcome's count; each row shows its outcome, and a declined one the agent's reasons.
+ * Violations no agent claimed (unattributed) are in no outcome: the summary shows how many beside the rule's figures,
+ * a link to those alone (`?attribution=unattributed`), and their rows read No session · unattributed. A tie's row
+ * names each agent it steered.
  */
 import { h, setAttr, setText, setContent, syncChildren, icon } from "../dom.js";
 import { fmt, plural, dayLabel, daysAgo, violationOwner, whenLabel } from "../format.js";
@@ -13,7 +16,9 @@ import { MODE_LABEL, ruleMode, messageText, violationOutcome } from "../derive.j
 import { loadMoreFindings, refreshNow } from "../poll.js";
 import { invalidate, loadMore } from "../shell.js";
 import { rangeControl, syncRange } from "../render/range.js";
-import { OUTCOME_CHIPS, outcomesOf, rankedRules, filterRanked, historyRuleId, historyTitle, historyOrigin, historyEmpty } from "../history-model.js";
+import {
+  OUTCOME_CHIPS, outcomesOf, rankedRules, filterRanked, historyRuleId, historyTitle, historyOrigin, historyEmpty, unattributedOf, findingsOwner,
+} from "../history-model.js";
 
 export const needs = ["rules", "packs", "activity", "findings"];
 
@@ -53,7 +58,7 @@ function build() {
   const pickWrap = h("h2.hpick", { hidden: true }, h("span.sel", null, pickLabel, pick, glyph(CARET_PATH, 12)));
   const meta = h("div.l3");
   const kvs = h("dl.hkv");
-  const summaryLine = h("div.hsum", null, h("span.tsum"));
+  const summaryLine = h("div.hsum", null, h("span.tsum"), h("button.hun", { "data-act": "hunattributed", hidden: true }));
   const violations = h("div.hrows");
   const more = h("div.more", { hidden: true }, h("button.btn.sm", { "data-act": "hmore" }));
   const nothing = h("div.empty.hnone", { hidden: true }, h("h3"), h("p"),
@@ -79,7 +84,7 @@ function build() {
 }
 
 const createListRow = () => h("button.hrow", { "data-act": "hsel" },
-  h("span.l", null, h("span.t"), h("span.m", null, h("span.o"), h("span.dc"))), h("span.c.num", null, h("b")));
+  h("span.l", null, h("span.t"), h("span.m", null, h("span.o"), h("span.dc"), h("span.un"))), h("span.c.num", null, h("b")));
 
 function updateListRow(node, rule, selected) {
   setAttr(node, "data-i", rule.id);
@@ -89,6 +94,7 @@ function updateListRow(node, rule, selected) {
   setAttr(t, "title", rule.title);
   setText(node.querySelector(".m .o"), rule.origin);
   setText(node.querySelector(".m .dc"), rule.declined === 0 ? "" : `${fmt(rule.declined)} declined`);
+  setText(node.querySelector(".m .un"), rule.unattributed === 0 ? "" : `${fmt(rule.unattributed)} unattributed`);
   setText(node.querySelector(".c b"), fmt(rule.count));
 }
 
@@ -117,7 +123,7 @@ function renderHeading(a, ranked, id) {
 
 /** What the coding agent is told on the rule's violations: the newest loaded one's message, else the rule's own. */
 function toldOf(id) {
-  const newest = data.findings.owner === id ? data.findings.rows[0]?.message : undefined;
+  const newest = data.findings.owner === findingsOwner(id) ? data.findings.rows[0]?.message : undefined;
   const stored = data.rules.get(id);
   return newest ?? (stored ? messageText(stored) : "");
 }
@@ -148,7 +154,8 @@ function createViolation(item) {
   return h("div.ev.hr", null,
     h("span.when.num"),
     h("div.what", null, h("div.wl", null, h("span.loc.mono"), h("span.hoc")), h("small.diff", { hidden: true }),
-      h("div.hsaid", { hidden: true }, h("span.k", null, "Agent said"), h("span.v"))),
+      h("div.hsaid", { hidden: true }, h("span.k", null, "Agent said"), h("span.v")),
+      h("div.hclaim", { hidden: true }, h("span", null, "Steered each of"), h("span.v"))),
     h("button.open", { "data-act": "session", title: "Open this session" }));
 }
 
@@ -158,10 +165,15 @@ const ROW_OUTCOME = {
   steered: ["Steered", "Logged and sent to the coding agent."],
   unsent: ["Not sent", "Logged on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check found it, with no session and no agent to tell."],
   declined: ["Declined", "Sent to the coding agent, which didn’t follow it and recorded why with rerail feedback."],
+  unattributed: ["Unattributed", "Logged. No agent claimed this change, so no one was told, and it isn’t in the rule’s figures."],
 };
 
-/** Log only, Declined (a note answered its steer, so it reached the agent), else Steered or Not sent (`violationOutcome`). */
-const rowOutcome = x => (!x.logged && (x.declinedReasons?.length ?? 0) > 0 ? "declined" : violationOutcome(x));
+/**
+ * Unattributed (no agent claimed its change), Log only, Declined (a note answered its steer, so it reached the agent),
+ * else Steered or Not sent (`violationOutcome`).
+ */
+const rowOutcome = x => (x.attribution === "unattributed" ? "unattributed"
+  : !x.logged && (x.declinedReasons?.length ?? 0) > 0 ? "declined" : violationOutcome(x));
 
 /** The row's outcome (its dot and label, and a declined row's tint), and under a declined one the agent's reasons. */
 function updateOutcome(node, x) {
@@ -195,12 +207,20 @@ function updateViolation(node, item, told) {
   setAttr(open, "disabled", owner.session === null);
   setAttr(open, "title", owner.title);
   setText(open, owner.label);
+  updateClaimants(node.querySelector(".hclaim"), owner.claimants);
+}
+
+/** Under a tie, a button for each agent it steered, each opening that agent's session. */
+function updateClaimants(claim, claimants) {
+  setAttr(claim, "hidden", claimants.length === 0);
+  setContent(claim.lastChild, JSON.stringify(claimants), () => claimants.map(c =>
+    h("button.open", { "data-act": "session", "data-i": c.session, title: c.title }, c.label)));
 }
 
 /** The shown rule's loaded violations, by day; empty while its first page is still to come. */
 function violationItems(id) {
   const slot = data.findings;
-  if (slot.owner !== id) return [];
+  if (slot.owner !== findingsOwner(id)) return [];
   const items = [];
   let lastDay = null;
   for (const x of slot.rows) {
@@ -226,17 +246,30 @@ function renderSummary(line, id) {
   const activity = data.activity[id];
   const sessions = activity === undefined || activity.measured === false ? 0 : activity.sessions;
   const part = (n, text, cls = "span") => (n > 0 ? h(cls, null, `${fmt(n)} ${text}`) : null);
-  setContent(line, JSON.stringify([counts, label, sessions]), () => [
+  setContent(line.firstChild, JSON.stringify([counts, label, sessions]), () => [
     h("span", null, h("b", null, fmt(counts.all)), ` ${plural(counts.all, "violation")} ${label}`),
     part(counts.logged, "log only"), part(counts.steered, "steered"), part(counts.unsent ?? 0, "not sent"),
     part(counts.declined, "declined", "span.dc"),
     part(sessions, plural(sessions, "session")),
   ]);
+  renderUnattributed(line.lastChild, unattributedOf(id));
+}
+
+/**
+ * Beside the figures, never in them: how many of the rule's violations no agent claimed, a link to those alone, and
+ * under that filter the way back to all of them.
+ */
+function renderUnattributed(link, n) {
+  const only = ui.histAttribution === "unattributed";
+  setAttr(link, "hidden", n === 0 && !only);
+  setAttr(link, "aria-pressed", String(only));
+  setAttr(link, "title", only ? "Show every violation of this rule" : "Show only the violations of changes no agent claimed. No one was steered for them.");
+  setText(link, only ? `Only ${fmt(n)} unattributed · Show all` : `${fmt(n)} unattributed`);
 }
 
 function renderViolations(a, id, told) {
-  const slot = data.findings, loaded = slot.owner === id && slot.pages > 0;
-  renderSummary(a.summaryLine.firstChild, id);
+  const slot = data.findings, loaded = slot.owner === findingsOwner(id) && slot.pages > 0;
+  renderSummary(a.summaryLine, id);
   const none = loaded && slot.rows.length === 0;
   setAttr(a.nothing, "hidden", !none);
   setAttr(a.summaryLine.firstChild, "hidden", none);
@@ -342,22 +375,24 @@ export function render(root) {
 
 /**
  * Entered from a link or the menu: the route's rule (`?rule=<id>`, a "See all", a steer link), else the top of the list;
- * the route's chip (`?outcome=`), else All.
+ * the route's chip (`?outcome=`), else All; only the rule's unattributed violations with `?attribution=unattributed`.
  */
 export function enter(route) {
   ui.actRule = route.filterRule ?? null;
   ui.histOutcome = route.outcome ?? "all";
+  ui.histAttribution = route.attribution ?? null;
 }
 
 /** The shown rule follows the ranking (the top one, before any is chosen): fetch its violations once it changes. */
 export function afterPoll() {
   const id = historyRuleId();
-  if (id !== null && data.findings.owner !== id) refreshNow();
+  if (id !== null && data.findings.owner !== findingsOwner(id)) refreshNow();
 }
 
-/** Show rule `id` and fetch its violations. */
+/** Show rule `id`, every one of its violations, and fetch them. */
 function selectRule(id) {
   ui.actRule = id;
+  ui.histAttribution = null;
   invalidate();
   refreshNow();
 }
@@ -367,7 +402,14 @@ export const actions = {
   hmore: () => loadMore(loadMoreFindings, "violations"),
   hlisttoggle: () => { listHidden = !listHidden; invalidate(); },
   // A chip starts over at the top of its own list.
-  houtcome: outcome => { ui.histOutcome = outcome; ui.actRule = null; invalidate(); refreshNow(); },
+  houtcome: outcome => { ui.histOutcome = outcome; ui.actRule = null; ui.histAttribution = null; invalidate(); refreshNow(); },
+  // The shown rule stays chosen while its list switches between every violation and the unattributed ones.
+  hunattributed: () => {
+    ui.actRule = historyRuleId();
+    ui.histAttribution = ui.histAttribution === null ? "unattributed" : null;
+    invalidate();
+    refreshNow();
+  },
 };
 
 export function onInput(el) {

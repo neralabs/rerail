@@ -1,0 +1,1 @@
+A Cursor tool call that runs in another worktree of the repository no longer moves the session there: the session stays in its workspace, and a file the call's shell command writes in that worktree is the session's own and steers it, as it does for Claude Code.

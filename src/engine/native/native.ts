@@ -576,11 +576,6 @@ export interface NativeTreeWatcher {
    * adapter). Watching a root already watched replaces its folder set.
    */
   watch(root: string, folders: readonly string[]): boolean;
-  /**
-   * Watches `root` as `watch` does, but only with room the Linux watch budget has left: a root `watch` asks for that
-   * needs the room takes it, and this root's watch ends. Elsewhere, as `watch`. An engine built before it lacks it.
-   */
-  watchSpare?(root: string, folders: readonly string[]): boolean;
   /** Stops watching `root` and releases every handle on it, so `git worktree remove` and renames work at once. */
   unwatch(root: string): void;
   /** Takes every notice since the last take, at most one per root. Never blocks on the OS. */

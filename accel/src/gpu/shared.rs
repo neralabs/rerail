@@ -60,10 +60,44 @@ fn other() -> usize {
 /// The bytes idle buffers may hold, with `need` more about to be leased: what the budget leaves past the ledger and
 /// the live leases.
 fn idle_room(need: usize) -> usize {
-    crate::budget::metal().saturating_sub(other() + LIVE.load(std::sync::atomic::Ordering::Relaxed) + need)
+    crate::budget::metal().saturating_sub(other() + live() + need)
 }
 /// The bytes leased now (and not yet dropped): what relational work holds on the device, for the profile.
 static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+thread_local! {
+    /// A test's live leases, on its thread alone, once it counts them (`count_own_leases`): tests run side by side
+    /// and `LIVE` is the process's, so a test that reads it sees other tests' leases come and go.
+    static OWN_LIVE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// From now on, the budget on this test's thread counts this thread's leases and releases alone (from zero).
+#[cfg(test)]
+fn count_own_leases() {
+    OWN_LIVE.with(|c| c.set(Some(0)));
+}
+
+/// The bytes leased now: `LIVE`, or a test's own (`count_own_leases`).
+fn live() -> usize {
+    #[cfg(test)]
+    if let Some(own) = OWN_LIVE.with(std::cell::Cell::get) {
+        return own;
+    }
+    LIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn live_add(bytes: usize) {
+    LIVE.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    OWN_LIVE.with(|c| c.set(c.get().map(|own| own + bytes)));
+}
+
+fn live_sub(bytes: usize) {
+    LIVE.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    OWN_LIVE.with(|c| c.set(c.get().map(|own| own - bytes)));
+}
 
 /// A profiler's hook (`set_lease_hook`): told each lease's buffer address and length when it is leased, and its address
 /// with length 0 when it is dropped.
@@ -75,7 +109,7 @@ pub fn set_lease_hook(hook: fn(usize, usize)) {
 }
 
 fn leased(b: &Buffer) {
-    LIVE.fetch_add(b.length() as usize, std::sync::atomic::Ordering::Relaxed);
+    live_add(b.length() as usize);
     if let Some(hook) = LEASE_HOOK.get() {
         hook(b.contents() as usize, b.length() as usize);
     }
@@ -84,7 +118,7 @@ fn leased(b: &Buffer) {
 /// The bytes leased now, and the bytes the pool keeps idle: relational work's share of the device's memory.
 pub fn held_bytes() -> (usize, usize) {
     let idle = pool().lock().map_or(0, |p| p.held);
-    (LIVE.load(std::sync::atomic::Ordering::Relaxed), idle)
+    (live(), idle)
 }
 
 /// The device and its one queue.
@@ -147,9 +181,12 @@ struct Pool {
     held: usize,
     held_slabs: usize,
     returned: u64,
-    /// Leases made and served from the pool, for the profile.
+    /// Buffer leases made and served from the pool, for the profile.
     made: u64,
     reused: u64,
+    /// Deferrable leases whose file was made, and reused (`return_deferrable`).
+    files_made: u64,
+    files_reused: u64,
     /// Idle deferrable files (archived segments) by directory and class, the oldest first, and how many in all.
     files: HashMap<(std::path::PathBuf, usize), Vec<(u64, std::path::PathBuf)>>,
     files_idle: usize,
@@ -287,7 +324,7 @@ pub fn lease_block_within(kind: u32, bytes: usize) -> Result<rerail_blocks::Bloc
 pub fn lease_block_spare(kind: u32, bytes: usize) -> Result<rerail_blocks::Block, String> {
     let need = class(bytes.max(SLAB_MIN));
     pool().lock().expect("the pool").trim(need);
-    if other() + LIVE.load(std::sync::atomic::Ordering::Relaxed) + need > crate::budget::metal() {
+    if other() + live() + need > crate::budget::metal() {
         return Err(format!("device budget: no spare room for a block of {} MB", need >> 20));
     }
     let slab = lease(bytes.max(SLAB_MIN))?;
@@ -344,15 +381,13 @@ fn lease_file(kind: u32, bytes: usize, path: &std::path::Path, for_device: bool)
     };
     let device = if for_device { get().map(|s| s.device.as_ref()) } else { None };
     let mut d = rerail_blocks::deferrable::Deferrable::create(path, kind, class, fresh, device).map_err(|e| format!("{}: {e}", path.display()))?;
-    LIVE.fetch_add(class, std::sync::atomic::Ordering::Relaxed);
-    d.on_release(move || {
-        LIVE.fetch_sub(class, std::sync::atomic::Ordering::Relaxed);
-    });
+    live_add(class);
+    d.on_release(move || live_sub(class));
     let mut p = pool().lock().expect("the pool");
     if fresh {
-        p.made += 1;
+        p.files_made += 1;
     } else {
-        p.reused += 1;
+        p.files_reused += 1;
     }
     Ok(d)
 }
@@ -395,7 +430,7 @@ impl std::ops::Deref for Pooled {
 impl Drop for Pooled {
     fn drop(&mut self) {
         let Some(b) = self.buffer.take() else { return };
-        LIVE.fetch_sub(b.length() as usize, std::sync::atomic::Ordering::Relaxed);
+        live_sub(b.length() as usize);
         if let Some(hook) = LEASE_HOOK.get() {
             hook(b.contents() as usize, 0);
         }
@@ -465,7 +500,7 @@ pub fn set_evictor(f: fn() -> bool) {
 /// the evictor's holdings retired one at a time while it has any. Whether the ledger's reservations, the live leases
 /// and `need` fit the budget now. A retired holding reached by a batch still running comes back later.
 pub fn make_room(need: usize) -> bool {
-    let fits = || other() + LIVE.load(std::sync::atomic::Ordering::Relaxed) + need <= crate::budget::metal();
+    let fits = || other() + live() + need <= crate::budget::metal();
     loop {
         pool().lock().expect("the pool").trim(need);
         if fits() {
@@ -540,10 +575,16 @@ pub fn lease_zeroed(bytes: usize) -> Result<Pooled, String> {
     Ok(b)
 }
 
-/// The pool's counts: bytes idle, leases made, leases served from the pool.
+/// The pool's counts: bytes idle, buffer leases made, buffer leases served from the pool.
 pub fn pool_counts() -> (usize, u64, u64) {
     let p = pool().lock().expect("the pool");
     (p.held, p.made, p.reused)
+}
+
+/// Deferrable leases whose file was made, and reused.
+pub fn file_counts() -> (u64, u64) {
+    let p = pool().lock().expect("the pool");
+    (p.files_made, p.files_reused)
 }
 
 /// Releases every idle buffer and every pipeline (the engine's drop after its last execution, decision 0032).
@@ -581,7 +622,8 @@ pub fn guard() -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Held by each test that leases tens of MB at once: the budget test counts every live lease in the process.
+    /// Held by each test that leases tens of MB at once, or trims the pool to a small budget (which would release the
+    /// idle slabs a recycling test expects back).
     fn big_leases() -> std::sync::MutexGuard<'static, ()> {
         static BIG: Mutex<()> = Mutex::new(());
         BIG.lock().unwrap_or_else(|p| p.into_inner())
@@ -595,9 +637,9 @@ mod tests {
             return;
         }
         let _big = big_leases();
-        let (live, _) = held_bytes();
-        crate::budget::METAL_TEST.with(|m| m.set(live + (96 << 20)));
-        let first = lease_within(64 << 20).expect("64 MB fits a budget of 96 MB more than is leased");
+        count_own_leases();
+        crate::budget::METAL_TEST.with(|m| m.set(96 << 20));
+        let first = lease_within(64 << 20).expect("64 MB fits a budget of 96 MB");
         let refused = lease_within(64 << 20);
         assert!(refused.as_ref().is_err_and(|e| e.contains("device budget")), "a second 64 MB passes the budget");
         drop(first);
@@ -764,10 +806,10 @@ mod tests {
         if get().is_none() {
             return;
         }
-        let _big = big_leases();
         let dir = std::env::temp_dir().join(format!("rerail-deferrable-pool-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let live = || LIVE.load(std::sync::atomic::Ordering::Relaxed);
+        // This thread's leases alone: other tests' come and go in `LIVE` meanwhile.
+        count_own_leases();
         let before = live();
         let d = lease_deferrable(kind::JOURNAL, 1 << 20, &dir.join("seg-1")).unwrap();
         assert_eq!(live(), before + class(SLAB_MIN), "a deferrable lease counts in the budget while open");
@@ -787,10 +829,10 @@ mod tests {
         drop(back);
         assert!(journal::open(&dir.join("seg-1")).is_ok(), "frozen on disk");
 
-        let (_, _, reused) = pool_counts();
+        let (_, reused) = file_counts();
         return_deferrable(dir.join("seg-1"), slab_len);
         let again = lease_deferrable(kind::JOURNAL, 1 << 20, &dir.join("seg-2")).unwrap();
-        assert_eq!(pool_counts().2, reused + 1, "the archived file is reused");
+        assert_eq!(file_counts().1, reused + 1, "the archived file is reused");
         assert!(!dir.join("seg-1").exists() && dir.join("seg-2").exists(), "renamed to the new segment");
         let off = again.block().alloc(4096, 64);
         assert!(again.block().bytes(off, off + 4096).iter().all(|&b| b == 0), "a reused file reads zero where allocated");
