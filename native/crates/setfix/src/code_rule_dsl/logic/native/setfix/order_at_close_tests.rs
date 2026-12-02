@@ -284,9 +284,9 @@ fn a_walks_rows_arrive_in_the_order_its_plan_derives() {
         adopt(&db, "derive_edge", InRel::from_flat(edges, 34, b"ii".to_vec()));
         let probed = format!("pos r:{} v0 v1\npos r:{} v1 v2\nhead v1 v0 v2", hex("derive_in"), hex("derive_edge"));
         let spec = super::spec::JoinSpec::parse(&probed).unwrap();
-        let scan = |at: usize, _: &super::spec::Source, _: &[usize]| (at == 0).then(|| Arrives::on(&[0, 1]));
-        assert_eq!(of_join(&spec, &[], None, &mut scan.clone(), &mut |_| None).cols, vec![1, 0], "the scan's order, turned");
-        assert_eq!(of_join(&spec, &[], None, &mut scan.clone(), &mut |at| (at == 1).then_some(1)).cols, vec![0, 1], "batched by v1: on it, then the scan's");
+        let scan = |at: usize, _: &super::spec::Source, _: &[usize]| if at == 0 { Arrives::on(&[0, 1]) } else { None };
+        assert_eq!(of_join(&spec, &[], None, &mut scan.clone(), &mut |_| None).unwrap().cols, vec![1, 0], "the scan's order, turned");
+        assert_eq!(of_join(&spec, &[], None, &mut scan.clone(), &mut |at| (at == 1).then_some(1)).unwrap().cols, vec![0, 1], "batched by v1: on it, then the scan's");
         for (name, types, body, rows) in [("derive_turned", "ii", format!("pos r:{} v0 v1\nhead v1 v0", hex("derive_in")), n), ("derive_probed", "iii", probed, 2 * n)] {
             let before = ORDER_CHECKED.load(std::sync::atomic::Ordering::Relaxed);
             open(&db, &format!("name {name}\nrel {name} {types} empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();

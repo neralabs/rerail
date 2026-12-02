@@ -15,7 +15,8 @@ pub enum Runs {
     Many,
 }
 
-/// The order rows arrive in: on `cols` in turn (ascending, ties allowed), in `runs`. `fixed`: columns one value in
+/// The order rows arrive in: on `cols` in turn (ascending, ties allowed; one column at least: there is no value for
+/// none, and a writer whose rows carry no order has none, `None`, its plan writing them sorted), in `runs`. `fixed`: columns one value in
 /// every row (a head's constant, a slot bound before the walk), in order wherever they stand in an order. `deps`:
 /// columns each a function of others (an aggregate's value of its group, a call's of its arguments, a column
 /// repeating another), one value among rows equal on those, so in order wherever they stand after them.
@@ -32,19 +33,19 @@ impl Arrives {
     /// writer's column `to(c)` (`None`: not carried). Rows made from rows in order lie in order on the columns carried
     /// from the order's leading columns, up to the first that is not; a writer's rows from one read row are
     /// contiguous, so ties keep the read rows' order. The runs are the read rows'.
-    pub fn carried(&self, to: impl Fn(usize) -> Option<usize>) -> Arrives {
+    /// `None`: no column of the order's leading ones is carried.
+    pub fn carried(&self, to: impl Fn(usize) -> Option<usize>) -> Option<Arrives> {
+        let cols = carried(&self.cols, &to);
+        if cols.is_empty() {
+            return None;
+        }
         let deps = self.deps.iter().filter_map(|(c, on)| Some((to(*c)?, on.iter().map(|&d| to(d)).collect::<Option<Vec<_>>>()?))).collect();
-        Arrives { cols: carried(&self.cols, &to), runs: self.runs, fixed: self.fixed.iter().filter_map(|&c| to(c)).collect(), deps }
+        Some(Arrives { cols, runs: self.runs, fixed: self.fixed.iter().filter_map(|&c| to(c)).collect(), deps })
     }
 
-    /// In order on `cols` alone, one run.
-    pub fn on(cols: &[usize]) -> Arrives {
-        Arrives { cols: cols.to_vec(), runs: Runs::One, fixed: Vec::new(), deps: Vec::new() }
-    }
-
-    /// No order known.
-    pub fn none() -> Arrives {
-        Arrives::on(&[])
+    /// In order on `cols` alone, one run: `None` where `cols` names none.
+    pub fn on(cols: &[usize]) -> Option<Arrives> {
+        (!cols.is_empty()).then(|| Arrives { cols: cols.to_vec(), runs: Runs::One, fixed: Vec::new(), deps: Vec::new() })
     }
 
     /// Whether each run's rows lie in order on `want` (its columns in turn): `want`'s columns are the order's leading
@@ -87,8 +88,10 @@ impl Arrives {
 /// `regroup(item)`: the slot an item's bindings are put in order by before it, a batch at a time (the walk's keyed
 /// batch, decision 0706 E5: its key's first slot, ties in the order they came). The bindings then lie in order on
 /// that slot, then on the order they came in where that was one run (a batch is a stretch of it), each batch a run.
+///
+/// `None`: the head's rows carry no order (no head, or none of its columns in the order's lead).
 pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut dyn FnMut(usize, &Source, &[usize]) -> Option<Arrives>,
-               regroup: &mut dyn FnMut(usize) -> Option<usize>) -> Arrives {
+               regroup: &mut dyn FnMut(usize) -> Option<usize>) -> Option<Arrives> {
     use std::collections::{HashMap, HashSet};
     let mut bound: HashSet<usize> = pre.iter().copied().collect();
     let fixed_slots: HashSet<usize> = pre.iter().copied().collect();
@@ -199,7 +202,7 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
             _ => {}
         }
     }
-    let Some(head) = head else { return Arrives::none() };
+    let head = head?;
     let at_head = |s: usize| head.iter().position(|t| matches!(t, HeadTok::Tok(Tok::Slot(x)) if root(&same, *x) == s));
     let fixed: Vec<usize> = head.iter().enumerate().filter(|(_, t)| match t {
         HeadTok::Tok(Tok::Int(_) | Tok::Sym(_)) => true,
@@ -248,19 +251,21 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
             deps.push((p, at));
         }
     }
-    Arrives { cols: carried(&order, at_head), runs: runs.unwrap_or(Runs::One), fixed, deps }
+    let cols = carried(&order, at_head);
+    (!cols.is_empty()).then(|| Arrives { cols, runs: runs.unwrap_or(Runs::One), fixed, deps })
 }
 
 /// The order a relation's rows arrive in from all its writers (its rules, a recursion's seed and its waves): each
 /// writer's rows a run of their own, so in runs (`Many`, or one writer's own), on the longest of a writer's order's
-/// leading columns every writer's rows hold (`Arrives::holds`), fixed where every writer's are.
-pub fn together(writers: &[Arrives]) -> Arrives {
-    let Some(first) = writers.first() else { return Arrives::none() };
-    if writers.len() == 1 {
-        return first.clone();
+/// leading columns every writer's rows hold (`Arrives::holds`), fixed where every writer's are. `None`: they share no
+/// leading column.
+pub fn together(first: &Arrives, rest: &[Arrives]) -> Option<Arrives> {
+    if rest.is_empty() {
+        return Some(first.clone());
     }
+    let writers: Vec<&Arrives> = std::iter::once(first).chain(rest).collect();
     let mut cols: Vec<usize> = Vec::new();
-    for w in writers {
+    for w in &writers {
         let mut c = w.cols.clone();
         while !writers.iter().all(|x| x.holds(&c)) {
             c.pop();
@@ -271,7 +276,7 @@ pub fn together(writers: &[Arrives]) -> Arrives {
     }
     let fixed = first.fixed.iter().copied().filter(|c| writers.iter().all(|w| w.fixed.contains(c))).collect();
     let deps = first.deps.iter().filter(|d| writers.iter().all(|w| w.deps.contains(d))).cloned().collect();
-    Arrives { cols, runs: Runs::Many, fixed, deps }
+    (!cols.is_empty()).then_some(Arrives { cols, runs: Runs::Many, fixed, deps })
 }
 
 /// `Arrives::carried` of bare columns: `order`'s leading columns as `to` carries them, up to the first it does not
@@ -309,13 +314,22 @@ mod tests {
         // A head that keeps `b` alone: in order on nothing (its rows in `a`'s order, not `b`'s).
         assert_eq!(carried(&[0, 1], |c| (c == 1).then_some(0)), Vec::<usize>::new());
         let a = Arrives { cols: vec![0, 1, 2], runs: Runs::PerWave, fixed: vec![2], deps: Vec::new() };
-        assert_eq!(a.carried(|c| (c != 1).then_some(c)), Arrives { cols: vec![0], runs: Runs::PerWave, fixed: vec![2], deps: Vec::new() });
+        assert_eq!(a.carried(|c| (c != 1).then_some(c)), Some(Arrives { cols: vec![0], runs: Runs::PerWave, fixed: vec![2], deps: Vec::new() }));
+        // A head that drops the order's first column: no order, none recorded.
+        assert_eq!(a.carried(|c| (c != 0).then_some(c)), None);
+        assert_eq!(Arrives::on(&[]), None);
     }
 
-    /// A join's head order, each atom's rows in the order `orders` gives by its item (`None`: in no order).
-    fn derived(text: &str, orders: &[Option<&[usize]>]) -> Arrives {
+    /// A join's head order, each atom's rows in the order `orders` gives by its item (`None`: in no order). `None`:
+    /// its head's rows carry none.
+    fn derived_or(text: &str, orders: &[Option<&[usize]>]) -> Option<Arrives> {
         let spec = JoinSpec::parse(text).expect("a join's text");
-        of_join(&spec, &[], None, &mut |at, _, _| orders.get(at).copied().flatten().map(Arrives::on), &mut |_| None)
+        of_join(&spec, &[], None, &mut |at, _, _| orders.get(at).copied().flatten().and_then(Arrives::on), &mut |_| None)
+    }
+
+    /// `derived_or`, where the head's rows carry an order.
+    fn derived(text: &str, orders: &[Option<&[usize]>]) -> Arrives {
+        derived_or(text, orders).expect("an order of the head's rows")
     }
 
     /// A scan alone: its order through the head's columns, up to the first the head drops.
@@ -327,7 +341,7 @@ mod tests {
         assert_eq!(derived("pos d0 v0 _ v2\nhead v0 v2", &[Some(&[0, 1, 2])]).cols, vec![0]);
         // A constant column is one value: passed over.
         assert_eq!(derived("pos d0 i:3 v1 v2\nhead v1 v2", &[Some(&[0, 1, 2])]).cols, vec![0, 1]);
-        assert_eq!(derived("pos d0 v0 v1\nhead v0 v1", &[None]).cols, Vec::<usize>::new());
+        assert_eq!(derived_or("pos d0 v0 v1\nhead v0 v1", &[None]), None);
     }
 
     /// A probe after a scan orders the scan's ties only while the scan's bindings are in the order whole.
@@ -361,11 +375,11 @@ mod tests {
     #[test]
     fn the_runs_are_the_first_atoms_and_bound_slots_are_fixed() {
         let spec = JoinSpec::parse("pos d0 v0 v1\npos c1 v1 v2\nhead v0 v1 v2").expect("a join's text");
-        let a = of_join(&spec, &[], None, &mut |at, _, _| Some(Arrives { cols: if at == 0 { vec![0, 1] } else { vec![1] }, runs: Runs::PerWave, fixed: Vec::new(), deps: Vec::new() }), &mut |_| None);
+        let a = of_join(&spec, &[], None, &mut |at, _, _| Some(Arrives { cols: if at == 0 { vec![0, 1] } else { vec![1] }, runs: Runs::PerWave, fixed: Vec::new(), deps: Vec::new() }), &mut |_| None).unwrap();
         assert_eq!((a.cols, a.runs), (vec![0, 1, 2], Runs::PerWave));
         // A driver's atom skipped, its slots bound before: the probe's rows of one key, in its order.
         let mut keys = Vec::new();
-        let a = of_join(&spec, &[0, 1], Some(0), &mut |at, _, keyed| { keys.push((at, keyed.to_vec())); Some(Arrives::on(&[1])) }, &mut |_| None);
+        let a = of_join(&spec, &[0, 1], Some(0), &mut |at, _, keyed| { keys.push((at, keyed.to_vec())); Arrives::on(&[1]) }, &mut |_| None).unwrap();
         assert_eq!(keys, vec![(1, vec![0])]);
         assert_eq!((a.cols, a.fixed), (vec![2], vec![0, 1]));
     }
@@ -377,18 +391,18 @@ mod tests {
         let step = JoinSpec::parse("pos d0 v0 v1\npos c1 v1 v2\nhead v0 v1 v2").expect("a join's text");
         let wave = of_join(&step, &[], None, &mut |at, _, _| match at {
             0 => Some(Arrives { cols: vec![0, 1, 2], runs: Runs::PerWave, fixed: Vec::new(), deps: Vec::new() }),
-            _ => Some(Arrives::on(&[1])),
-        }, &mut |_| None);
+            _ => Arrives::on(&[1]),
+        }, &mut |_| None).unwrap();
         assert_eq!((wave.cols.clone(), wave.runs), (vec![0, 1, 2], Runs::PerWave));
         let seed = JoinSpec::parse("pos r:00 v0 v1 i:5\nhead v0 v1 i:5").expect("a join's text");
-        let seed = of_join(&seed, &[], None, &mut |_, _, _| Some(Arrives::on(&[0, 1, 2])), &mut |_| None);
+        let seed = of_join(&seed, &[], None, &mut |_, _, _| Arrives::on(&[0, 1, 2]), &mut |_| None).unwrap();
         assert_eq!((seed.cols.clone(), seed.fixed.clone()), (vec![0, 1], vec![2]));
         // Both writers' rows hold `[0, 1, 2]` (the seed's third column is one value): the relation's runs do too.
-        let all = together(&[seed.clone(), wave]);
+        let all = together(&seed, &[wave]).unwrap();
         assert_eq!((all.cols.clone(), all.runs, all.fixed.clone()), (vec![0, 1, 2], Runs::Many, Vec::new()));
         // Two rules, one in order on `[1, 0]`: the relation's runs on nothing they share.
-        let other = Arrives::on(&[1, 0]);
-        assert_eq!(together(&[seed, other]).cols, Vec::<usize>::new());
+        let other = Arrives::on(&[1, 0]).unwrap();
+        assert_eq!(together(&seed, &[other]), None);
     }
 
     /// An aggregate's value, a call's, a repeated column: each a function of columns before it in the head, so the
@@ -415,15 +429,15 @@ mod tests {
     #[test]
     fn a_keyed_batch_orders_its_bindings_by_its_key_then_as_they_came() {
         let spec = JoinSpec::parse("pos d0 v0 v1\npos c1 v1 v2\npos c2 v2 v3\nhead v0 v1 v2 v3").expect("a join's text");
-        let scan = |at: usize| match at { 0 => Some(Arrives::on(&[0, 1])), 1 | 2 => Some(Arrives::on(&[1])), _ => None };
-        let a = of_join(&spec, &[], None, &mut |at, _, _| scan(at), &mut |at| (at == 1).then_some(1));
+        let scan = |at: usize| match at { 0 => Arrives::on(&[0, 1]), 1 | 2 => Arrives::on(&[1]), _ => None };
+        let a = of_join(&spec, &[], None, &mut |at, _, _| scan(at), &mut |at| (at == 1).then_some(1)).unwrap();
         assert_eq!((a.cols, a.runs), (vec![1, 0, 2, 3], Runs::Many));
         // A second batch's bindings come from several of the first's runs: its key alone orders them, and its ties
         // are not one binding, so the probe after it orders none.
-        let a = of_join(&spec, &[], None, &mut |at, _, _| scan(at), &mut |at| match at { 1 => Some(1), 2 => Some(2), _ => None });
+        let a = of_join(&spec, &[], None, &mut |at, _, _| scan(at), &mut |at| match at { 1 => Some(1), 2 => Some(2), _ => None }).unwrap();
         assert_eq!(a.cols, vec![2]);
         // A batch of a scan in several runs (a wave's): its key alone.
-        let a = of_join(&spec, &[], None, &mut |at, _, _| scan(at).map(|a| Arrives { runs: Runs::PerWave, ..a }), &mut |at| (at == 1).then_some(1));
+        let a = of_join(&spec, &[], None, &mut |at, _, _| scan(at).map(|a| Arrives { runs: Runs::PerWave, ..a }), &mut |at| (at == 1).then_some(1)).unwrap();
         assert_eq!(a.cols, vec![1]);
     }
 }

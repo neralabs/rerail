@@ -12575,14 +12575,11 @@ pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize
         }
         let arrives = of_join(spec, pre, *skip, &mut |at, _, _| {
             if at == first {
-                return Some(Arrives { runs, ..Arrives::on(cols) });
+                return Arrives::on(cols).map(|a| Arrives { runs, ..a });
             }
             let step = items.iter().position(|&x| x == at)?;
-            probe_order(j, store, class, &j.steps[step]).map(|c| Arrives::on(&c))
-        }, &mut |at| regroup(at));
-        if arrives.cols.is_empty() {
-            return Err("its plan derives no order of its head");
-        }
+            probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
+        }, &mut |at| regroup(at)).ok_or("its plan derives no order of its head")?;
         out.push((*a, arrives));
     }
     Ok(out)
@@ -12608,12 +12605,12 @@ pub(super) fn arrives_from(j: &JoinRule, store: &Store, class: bool, i: usize, f
     let regroup = |at: usize| items.iter().position(|&x| x == at).and_then(|step| regroups.get(step).copied().flatten());
     let arrives = of_join(spec, pre, *skip, &mut |at, _, _| {
         if at == at_first {
-            return Some(Arrives::on(first));
+            return Arrives::on(first);
         }
         let step = items.iter().position(|&x| x == at)?;
-        probe_order(j, store, class, &j.steps[step]).map(|c| Arrives::on(&c))
+        probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
     }, &mut |at| regroup(at));
-    if arrives.cols.is_empty() { Err("its plan derives no order of its head") } else { Ok(arrives) }
+    arrives.ok_or("its plan derives no order of its head")
 }
 
 /// The order a join's head rows arrive in by its plan, ahead of any wave (the design "Planned Row Orders", step 4,
@@ -12630,11 +12627,11 @@ pub(super) fn natural_arrives(j: &JoinRule, store: &Store, class: bool) -> Optio
     }
     let Step::Atom { src, keys, .. } = &j.steps[i] else { return None };
     let first: Arrives = if !keys.is_empty() {
-        Arrives::on(&probe_order(j, store, class, &j.steps[i])?)
+        Arrives::on(&probe_order(j, store, class, &j.steps[i])?)?
     } else {
         match src {
-            Src::Delta(r) => Arrives { runs: Runs::PerWave, ..Arrives::on(&store.rels[*r].idx[0].cols) },
-            Src::Full(r) | Src::FullMulti(r, _) => Arrives { runs: Runs::Many, ..Arrives::on(&store.rels[*r].idx[0].cols) },
+            Src::Delta(r) => Arrives { runs: Runs::PerWave, ..Arrives::on(&store.rels[*r].idx[0].cols)? },
+            Src::Full(r) | Src::FullMulti(r, _) => Arrives { runs: Runs::Many, ..Arrives::on(&store.rels[*r].idx[0].cols)? },
             Src::In(r, _) => {
                 let rel = j.bound(r);
                 let runs = rel.runs();
@@ -12643,19 +12640,18 @@ pub(super) fn natural_arrives(j: &JoinRule, store: &Store, class: bool) -> Optio
                 if cols.is_empty() || runs.iter().any(|r| r.2 != cols) || runs.iter().map(|r| (r.1 - r.0) as usize).sum::<usize>() != rel.len() {
                     return None;
                 }
-                Arrives { runs: if runs.len() == 1 { Runs::One } else { Runs::Many }, ..Arrives::on(&cols) }
+                Arrives { runs: if runs.len() == 1 { Runs::One } else { Runs::Many }, ..Arrives::on(&cols)? }
             }
         }
     };
     let at_first = items[i];
-    let arrives = of_join(spec, pre, *skip, &mut |at, _, _| {
+    of_join(spec, pre, *skip, &mut |at, _, _| {
         if at == at_first {
             return Some(first.clone());
         }
         let step = items.iter().position(|&x| x == at)?;
-        probe_order(j, store, class, &j.steps[step]).map(|c| Arrives::on(&c))
-    }, &mut |_| None);
-    (!arrives.cols.is_empty()).then_some(arrives)
+        probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
+    }, &mut |_| None)
 }
 
 /// Pass 1 of the design "Planned Row Orders", step 4: each relation of a component not yet holding rows stores them
@@ -12703,11 +12699,9 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule]) {
             }
             let mut candidates: Vec<Vector<usize>> = vec![rel.idx[0].cols.clone()];
             let known: Vec<Arrives> = writers.iter().filter_map(|w| w.0.clone()).collect();
-            let all = together(&known);
-            for a in std::iter::once(&all).chain(known.iter()) {
-                if !a.cols.is_empty() {
-                    candidates.push(complete(&a.cols, rel.k));
-                }
+            let all = known.split_first().and_then(|(first, rest)| together(first, rest));
+            for a in all.iter().chain(known.iter()) {
+                candidates.push(complete(&a.cols, rel.k));
             }
             let cost = |cols: &[usize]| writers.iter().map(|(a, n)| price(a.as_ref(), *n, cols)).sum::<f64>();
             // The cheapest; of equal ones, the first (the readers' choice, then the order every writer holds).
