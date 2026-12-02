@@ -189,7 +189,9 @@ describe("shards and outputs", () => {
 
   // CI's select-tests job starts the script with plain Node, which strips the types of the .ts files it imports but,
   // unlike vitest, finds no .ts file for a .js import: an import it cannot find fails the script, and the job's fallback
-  // runs every shard. The case waits for the script's exit, as the job does: its exit status and output decide.
+  // runs every shard. The case waits for the script's exit, as the job does: its exit status and output decide. The
+  // script also falls back to every shard itself when it fails, with exit 0 and its error on stderr, so each check
+  // prints the exit, stderr and stdout.
   it("come from the script under plain Node as CI starts it, for a change of prose alone", ON_THE_REPOSITORY, () => {
     const dir = mkdtempSync(join(tmpdir(), "rerail-test-selection-"));
     onTestFinished(() => removeFolderSync(dir));
@@ -197,11 +199,11 @@ describe("shards and outputs", () => {
     writeFileSync(list, "CHANGELOG.md\n");
     const options = { cwd: ROOT, encoding: "utf8" };
     const run = spawnSync(process.execPath, ["scripts/check/ci/test-selection.mjs", list, "--github"], options);
-    const said = `exit status ${run.status}, signal ${run.signal}, spawn error ${run.error?.message ?? "none"}, stderr:\n${run.stderr}`;
+    const said = `exit status ${run.status}, signal ${run.signal}, spawn error ${run.error?.message ?? "none"}, stderr:\n${run.stderr}\nstdout:\n${run.stdout}`;
     expect(run.status, said).toBe(0);
     const lines = run.stdout.split(/\r?\n/u);
-    expect(lines.filter((line) => /^unit-shards=\[[\d,]*\]$/u.test(line)), run.stdout).toHaveLength(1);
-    expect(lines, run.stdout).toContain("windows-shards=[]");
+    expect(lines.filter((line) => /^unit-shards=\[[\d,]*\]$/u.test(line)), said).toHaveLength(1);
+    expect(lines, said).toContain("windows-shards=[]");
     expect(run.stderr.split(/\r?\n/u).filter((line) => line !== "" && !line.startsWith("test-selection: ")), said).toEqual([]);
   });
 });
