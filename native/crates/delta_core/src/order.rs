@@ -140,15 +140,22 @@ pub fn find(n: usize, fences: &[i64], prints: &[u8], printed: usize, key: &[i64]
     within(lo, hi, prints, printed, key, cmp)
 }
 
+/// The longest span `within` reads the prints of (positions; 1,024 words of prints): past it a bisection's two
+/// searches, each a row read a step, cost less than reading every print.
+pub const PRINTS_READ: usize = 8192;
+
 /// The positions in `lo..hi` (a span the key's rows lie in) whose rows hold `key`. Where the order prints its first
 /// `printed` columns (`prints`, a print a position) and the key holds them, the span of their print is found by the
 /// prints, eight a word, reading only the rows whose print is the key's (`print_span`); a longer key is then bisected
 /// within that span alone. Else the span is bisected. Bisection reads a row a step, a sealed chunk's decode: the prints
-/// leave one row read where there were about seven (t56 step 7 C).
+/// leave one row read where there were about seven (t56 step 7 C). A span past `PRINTS_READ` positions is bisected
+/// instead: the prints are read a word a step through the whole span, and an order whose leading column holds few
+/// values (a chain led by a two-valued `kind`) left each probe a span of most of the relation, its prints read whole
+/// (120,798 probes at 9 µs each, `import_last` on the data layer, 2026-12-02), where a bisection reads about 34 rows.
 #[inline]
 pub fn within(lo: usize, hi: usize, prints: &[u8], printed: usize, key: &[i64], cmp: impl Fn(usize, usize) -> Ordering) -> (usize, usize) {
     let m = key.len();
-    let (lo, hi) = if !prints.is_empty() && printed > 0 && m >= printed {
+    let (lo, hi) = if !prints.is_empty() && printed > 0 && m >= printed && hi - lo <= PRINTS_READ {
         let (s, e) = print_span(prints, lo, hi, print_of_key(&key[..printed]), |i| cmp(i, printed).is_eq());
         if m == printed || s == e {
             return (s, e);
