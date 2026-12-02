@@ -320,7 +320,7 @@ pub fn of_func(ssa: &Ssa, f: &Func) -> FuncPressure {
         }
     }
     // A chunked kernel's region boundaries: the kernel's own (its callees' cross-lane operations keep it at 32 lanes).
-    let chunked = f.cross && std::ptr::eq(f, &ssa.funcs[0]);
+    let chunked = f.cross && f.body == 0;
     let dec = if chunked { crate::ssa::group_decisions(ssa, f) } else { vec![false; nb] };
     let (_, resume) = if chunked { crate::ssa::regions(f, &dec) } else { (Vec::new(), vec![false; nb]) };
     // The registers at each width the values `live` a boundary keeps take (those the region makes again apart).

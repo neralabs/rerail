@@ -23,6 +23,7 @@ pub mod lower;
 pub mod ops;
 pub mod pressure;
 pub mod rs;
+pub mod simplify;
 pub mod run;
 pub mod ssa;
 pub mod ty;
@@ -229,5 +230,7 @@ pub fn c_tape(source: &Source) -> Result<Tape, Error> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod simplify_tests;
 #[cfg(test)]
 mod aux_index_tests;

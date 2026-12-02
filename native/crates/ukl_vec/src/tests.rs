@@ -190,7 +190,7 @@ fn the_written_sources_lower_and_vectorize() {
 }
 
 /// Each thread's `out[0..64)` from a kernel of `body` (`out`, `lid`, `lane` its parameters) run over one group of 64.
-fn ran(body: &str) -> Vec<u32> {
+pub(crate) fn ran(body: &str) -> Vec<u32> {
     ran_with("", body)
 }
 
@@ -461,7 +461,7 @@ fn compiled_code_kept_as_bytes_runs_the_same() {
 
 /// Kernel `k`'s SSA (`ssa`), built and checked, or the test fails with why; its listing to `RERAIL_UKL_VEC_SSA`'s
 /// directory when set.
-fn ssa_of(p: &super::lower::Program, k: &super::vector::Kernel) -> super::ssa::Ssa {
+pub(crate) fn ssa_of(p: &super::lower::Program, k: &super::vector::Kernel) -> super::ssa::Ssa {
     let s = super::ssa::build(&k.tape, &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).unwrap_or_else(|e| panic!("{}: {e}", k.name));
     if let Ok(dir) = std::env::var("RERAIL_UKL_VEC_SSA") {
         std::fs::write(format!("{dir}/{}.ssa", k.name), s.listing()).unwrap();
@@ -494,7 +494,7 @@ fn ssa_runs_equal(p: &super::lower::Program, k: &super::vector::Kernel, want: &[
 }
 
 /// Kernel `t_rule` of a source whose body is `body`, lowered and vectorized.
-fn kernel_of(body: &str) -> (super::lower::Program, super::vector::Kernel) {
+pub(crate) fn kernel_of(body: &str) -> (super::lower::Program, super::vector::Kernel) {
     let text = format!(
         "#include <ukl/memory.h>\n#include <ukl/group.h>\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
     );
@@ -542,8 +542,12 @@ fn the_width_is_the_one_whose_registers_hold_the_values_live() {
     // accumulators at 4 lanes, where they fit the registers; the split-float product at 32.
     assert_eq!(w_many, 4, "one of many values runs at 4 lanes ({:?})", ats(&many));
     let (p3, k3) = split_floats();
-    let w_split = super::pressure::width(&super::pressure::of(&ssa_of(&p3, &k3)), files);
-    assert_eq!(w_split, 32, "the split-float product runs at 32 lanes");
+    let split = super::pressure::of(&ssa_of(&p3, &k3));
+    let w_split = super::pressure::width(&split, files);
+    let costs: Vec<(u32, f64)> = super::pressure::WIDTHS.iter().enumerate().map(|(k, &w)| (w, super::pressure::lane_cost(&split, k, files))).collect();
+    // Measured (`width_times`, the profiling build, 2026-12-01, at a load of 6 to 21): 12.2, 8.0, 6.9 and 6.7 us a
+    // launch at 4, 8, 16 and 32 lanes. Its two fastest widths are 3% apart, and the model's costs of them 2%: either.
+    assert!(matches!(w_split, 16 | 32), "the split-float product runs at 16 or 32 lanes: a lane's cost at each width {costs:?} ({:?})", ats(&split));
     // Both run as the interpreter does at the width chosen.
     for (p, k) in [(&p, &k), (&p2, &k2)] {
         let want = run_on(p, k, super::run::Exec::Interpret);
@@ -586,6 +590,34 @@ fn width_times() {
                 .fold(f64::MAX, f64::min);
             eprintln!("BENCH w{w}: {best:.1} us a launch (chosen w{chosen})");
         }
+    }
+    // The split-float product (`split_floats`): one group of 32 by 32, its inputs' bytes zero.
+    let (p, k) = split_floats();
+    let ssa = ssa_of(&p, &k);
+    let chosen = super::pressure::width(&super::pressure::of(&ssa), super::pressure::Files::host());
+    let (asg, aex, amt) = (vec![0u32; 32], vec![0u8; 1024], vec![0u8; 3072]);
+    let (mut csg, mut cex, mut cmt) = (vec![0u32; 32], vec![0u8; 1024], vec![0u8; 3072]);
+    let ptr = |p: *const u8| super::run::Arg::Bytes((p as u64).to_le_bytes().to_vec());
+    let args = [
+        ptr(asg.as_ptr().cast()), ptr(aex.as_ptr()), ptr(amt.as_ptr()),
+        ptr(asg.as_ptr().cast()), ptr(aex.as_ptr()), ptr(amt.as_ptr()),
+        ptr(csg.as_mut_ptr().cast()), ptr(cex.as_mut_ptr()), ptr(cmt.as_mut_ptr()),
+        super::run::Arg::Bytes(vec![0; 8]), super::run::Arg::Bytes(vec![0; 4]),
+    ];
+    for w in [4u32, 8, 16, 32] {
+        let (c, _) = super::cl::compile(&ssa, &k.name, w, &super::exec::places()).unwrap();
+        let kk = super::vector::Kernel::from_bytes(&k.to_bytes()).unwrap();
+        let _ = kk.cl.set(Ok(c));
+        let go = || super::run::run(&p, &kk, &args, super::run::Launch { grid: [1, 1, 1], block: [32, 32, 1], local: 0, resident: 1, exec: super::run::Exec::Ssa }).unwrap();
+        go();
+        let best = (0..200)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                go();
+                t.elapsed().as_secs_f64() * 1e6
+            })
+            .fold(f64::MAX, f64::min);
+        eprintln!("BENCH split-float w{w}: {best:.1} us a launch (chosen w{chosen})");
     }
 }
 
@@ -987,10 +1019,11 @@ fn the_split_float_products_loop_is_vector_code() {
             assert_eq!(count("mul "), w as usize / 4, "w{w}: the sign bits' products:\n{text}");
             assert_eq!(count("ushl "), 0, "w{w}: the sign word (one for the SIMD group) shifted as a vector:\n{text}");
         }
-        // The back edge: the counter's increment, then a test of it against 0.
-        let (inc, br) = (body[body.len() - 2].trim_start(), body[body.len() - 1].trim_start());
-        let reg = br.strip_prefix("cbnz ").and_then(|r| r.split(',').next()).unwrap();
-        assert!(inc.starts_with(&format!("add {reg}, {reg}, #1")), "w{w}: the loop's end:\n{inc}\n{br}");
+        // The back edge: a test against 0 of the counter, which the loop adds 1 to (no compare).
+        let br = body[body.len() - 1].trim_start();
+        let reg = br.strip_prefix("cbnz ").and_then(|r| r.split(',').next()).unwrap_or_else(|| panic!("w{w}: the loop's end:\n{br}\nthe loop:\n{text}"));
+        assert!(body.iter().any(|l| l.trim_start().starts_with(&format!("add {reg}, {reg}, #1"))), "w{w}: the counter {reg}'s increment:\n{text}");
+        assert_eq!(count("cmp "), 0, "w{w}: no compare for the back edge:\n{text}");
     }
 }
 
