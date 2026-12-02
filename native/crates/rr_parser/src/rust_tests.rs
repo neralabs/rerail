@@ -563,7 +563,11 @@ fn lean_tapes_golden() {
         let format = rerail_tape_format::Format::parse(name).expect("a format");
         let tape = |f: &str| rerail_rr_syntax::lean::tape_into(f, &mut rerail_rr_syntax::lean::Sink16::new(format, true)).expect("a tape").tape;
         for f in &files {
-            let (s, t) = (sha2::Sha256::digest(f.as_bytes()), sha2::Sha256::digest(tape(f).as_bytes()));
+            // The parse's digest of the source (`SourceHash`, taken by its lexer): its SHA-256.
+            let done = rerail_rr_syntax::lean::tape_into(f, &mut rerail_rr_syntax::lean::Sink16::new(format, true)).expect("a tape");
+            let s = sha2::Sha256::digest(f.as_bytes());
+            assert_eq!(done.digest.and_then(|d| d.of_source(f.as_bytes())).as_ref().map(|d| &d[..]), Some(&s[..]), "the parse's digest");
+            let t = sha2::Sha256::digest(done.tape.as_bytes());
             lines.push(format!("{name} {s:x} {t:x}"));
         }
         let mut least = std::time::Duration::MAX;

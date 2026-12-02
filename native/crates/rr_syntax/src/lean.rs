@@ -391,6 +391,12 @@ fn ends_a_line(between: &[u8]) -> bool {
 }
 
 fn lex(src: &str) -> Lexed {
+    lex_with::<false>(src, &mut rerail_tape_format::f16::SourceHash::default())
+}
+
+/// `lex`, the source hashed as it is read where `HASHED` (`SourceHash`): each window's bytes a kilobyte behind it, while
+/// they are in the cache, so the document's one hash is the parse's.
+fn lex_with<const HASHED: bool>(src: &str, hash: &mut rerail_tape_format::f16::SourceHash) -> Lexed {
     let b = src.as_bytes();
     let n = b.len();
     // Written behind, as simdjson writes its index: room for a token a byte (each takes one at
@@ -557,6 +563,9 @@ fn lex(src: &str) -> Lexed {
             cursor = cursor.max(base + 65);
         }
         base = cursor.max(base + 64);
+        if HASHED {
+            hash.upto(b, base);
+        }
     }
     let real = len;
     for _ in 0..4 {
@@ -704,11 +713,20 @@ pub fn tape_into<F: Finish>(src: &str, finish: &mut F) -> F::Out {
 
 /// [`tape_into`], with the deepest the parser's stack of open nodes went.
 pub fn tape_into_deep<F: Finish>(src: &str, finish: &mut F) -> (F::Out, u32) {
-    let lexed = lex(src);
+    // The source's digest: its reader's where the target was given it, else taken by the lexer as it reads the source
+    // (`lex_with`), the document's one hash, which the writer, its index and the store take from the tape.
+    let given = finish.target().is_ok_and(|t| t.sha256.is_some_and(|d| d.of_source(src.as_bytes()).is_some()));
+    let (lexed, digest) = if given {
+        (lex(src), None)
+    } else {
+        let mut hash = rerail_tape_format::f16::SourceHash::default();
+        let lexed = lex_with::<true>(src, &mut hash);
+        (lexed, Some(hash.finish(src.as_bytes())))
+    };
     let mut widths = Widths::guess(src.len());
     loop {
         // Nearly every file is written at the narrow widths, fixed in the parser's code.
-        let at = if widths == Narrow::WIDTHS { tape_at(src, &lexed, Narrow, finish) } else { tape_at(src, &lexed, widths, finish) };
+        let at = if widths == Narrow::WIDTHS { tape_at(src, &lexed, Narrow, digest, finish) } else { tape_at(src, &lexed, widths, digest, finish) };
         match at {
             Ok(out) => return out,
             Err(Redo(w)) => widths = w,
@@ -717,9 +735,13 @@ pub fn tape_into_deep<F: Finish>(src: &str, finish: &mut F) -> (F::Out, u32) {
 }
 
 /// `tape` at `layout`'s widths, the lexer's tokens given.
-fn tape_at<L: Layout, F: Finish>(src: &str, lexed: &Lexed, layout: L, finish: &mut F) -> Result<(F::Out, u32), Redo> {
+fn tape_at<L: Layout, F: Finish>(src: &str, lexed: &Lexed, layout: L, digest: Option<rerail_tape_format::f16::SourceDigest>, finish: &mut F) -> Result<(F::Out, u32), Redo> {
     let Lexed { toks, n, comments } = lexed;
-    let mut out = Writer::new(layout, n + n / 2 + comments.len() + 8).to(finish.target(), src.as_bytes());
+    let target = finish.target().map(|mut t| {
+        t.sha256 = t.sha256.or(digest);
+        t
+    });
+    let mut out = Writer::new(layout, n + n / 2 + comments.len() + 8).to(target, src.as_bytes());
     out.push(code(Kind::SourceFile as u16, 0, false), 0);
     let next_comment = comments.first().map_or(u32::MAX, |c| c.0);
     let mut p = Parser { b: src.as_bytes(), t: toks, n: *n, i: 0, no_named: false, out, open: vec![(0, 0)], deepest: 1, kids: Vec::with_capacity(64), comments, comment: 0, next_comment };

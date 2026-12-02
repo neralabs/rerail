@@ -663,10 +663,14 @@ pub fn build_cached_with_tape(
     let (gv, fv) = (grammar_version(), i64::from(tape::formats::stored_version()));
     let e = |e: crate::content_store::StoreError| e.to_string();
     let bytes = file.source().as_bytes();
+    // The source's one hash: the key of its queued tape and its stored source, and the parse's (which takes none of
+    // its own).
+    let digest: [u8; 32] = {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(bytes).into()
+    };
     // A tape this process queued is read from memory (`build_in_wave`): reads see writes.
     {
-        use sha2::Digest as _;
-        let digest: [u8; 32] = sha2::Sha256::digest(bytes).into();
         if let Some(held) = cache.queued_tape(&queued_tape(&digest, tag, gv, fv)) {
             let held = held.map_err(|e| e.to_string())?;
             let grammar = tape::Grammar::embedded(language)?;
@@ -682,7 +686,7 @@ pub fn build_cached_with_tape(
         Some(id) => Some(id),
         None => {
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, bytes.len() as u64);
-            cache.source_by_hash(HashKey::sha256(bytes)).map_err(e)?
+            cache.source_by_hash(HashKey::from_sha256_digest(digest)).map_err(e)?
         }
     };
     // The stored tape's frame, decompressed (or read from its segment) straight into its home, a slab's room
@@ -709,7 +713,7 @@ pub fn build_cached_with_tape(
             let parse = crate::code_rule_dsl::logic::profile::span(|| "tape parse".into());
             // Its own work: the source prepared for the parser (tree-sitter and the encoding charge their own).
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, file.source().len() as u64);
-            let Some(image) = TapeImage::parse(&grammar, file.source(), &|| false) else {
+            let Some(image) = TapeImage::parse(&grammar, tape::Source { text: file.source(), sha256: Some(digest) }, &|| false) else {
                 return Ok((Built::Unparsed, source_id, None));
             };
             let image = image?;
@@ -719,8 +723,6 @@ pub fn build_cached_with_tape(
             crate::code_rule_dsl::logic::profile::work(crate::code_rule_dsl::logic::profile::Unit::Byte, (*tape).as_ref().len() as u64);
             // Handed to the store's writer, behind the run (decision 0104), and read from memory until written
             // (`pending`, above): the source's id is the writer's, so none is returned for a source not stored yet.
-            use sha2::Digest as _;
-            let digest: [u8; 32] = sha2::Sha256::digest(bytes).into();
             // Queued as `build_in_wave` queues it: gathered in a run's waves, else compressed here and queued alone.
             queue = Some((queued_tape(&digest, tag, gv, fv), HashKey::from_sha256_digest(digest), tape));
             primary

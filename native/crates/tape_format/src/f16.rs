@@ -931,6 +931,46 @@ pub struct SourceDigest {
     at: (usize, usize),
 }
 
+/// A source's SHA-256 taken as its parser reads it (`SourceDigest`): a lexer gives `upto` where it has read to, and the
+/// blocks behind it are hashed while they are in its cache, a few at a time; `finish` hashes the rest. The one hash of
+/// a document's source: its tape's writer, its index and the engine's store take it from the parse.
+pub struct SourceHash {
+    hash: sha2::Sha256,
+    done: usize,
+}
+
+impl Default for SourceHash {
+    fn default() -> Self {
+        SourceHash { hash: sha2::Digest::new(), done: 0 }
+    }
+}
+
+impl SourceHash {
+    /// The bytes hashed at once: 16 blocks, the last 16 windows of 64 bytes a lexer read.
+    const STEP: usize = 1024;
+
+    /// `source`'s whole blocks before `end` hashed, where `STEP` bytes of them are not yet.
+    #[inline(always)]
+    pub fn upto(&mut self, source: &[u8], end: usize) {
+        if end >= self.done + Self::STEP {
+            self.step(source, end);
+        }
+    }
+
+    #[inline(never)]
+    fn step(&mut self, source: &[u8], end: usize) {
+        let to = end.min(source.len()) & !63;
+        sha2::Digest::update(&mut self.hash, &source[self.done..to]);
+        self.done = to;
+    }
+
+    /// The digest of `source`, its bytes from the last `upto` on hashed now.
+    pub fn finish(mut self, source: &[u8]) -> SourceDigest {
+        sha2::Digest::update(&mut self.hash, &source[self.done..]);
+        SourceDigest::taken(sha2::Digest::finalize(self.hash).into(), source)
+    }
+}
+
 impl SourceDigest {
     /// `sha256`, the digest its reader took of `bytes`, where they lie.
     pub fn taken(sha256: [u8; 32], bytes: &[u8]) -> SourceDigest {
@@ -4382,6 +4422,26 @@ mod tests {
     /// The edits that reach a node before the window (decision 0434 §2): each inner node opened with another code
     /// and the node before's start, then retagged and its start set once its first child is open, gives the tape of
     /// the nodes written right, in 16 and 16z, escaped codes and gaps among them (R6).
+    /// The source's digest a lexer takes as it reads (`SourceHash`), whatever it gives `upto` (behind, ahead, past the
+    /// end, nothing), is its SHA-256.
+    #[test]
+    fn a_source_hash_is_its_sha256() {
+        for len in [0usize, 1, 63, 64, 1023, 1024, 1025, 5000, 70_001] {
+            let src: Vec<u8> = (0..len).map(|i| (i * 31 % 251) as u8).collect();
+            let want: [u8; 32] = sha2::Digest::finalize(sha2::Digest::chain_update(sha2::Sha256::default(), &src)).into();
+            for step in [1usize, 64, 700, 4096, 1 << 20] {
+                let mut h = SourceHash::default();
+                let mut at = 0;
+                while at < len + 2 * step {
+                    h.upto(&src, at);
+                    at += step;
+                }
+                assert_eq!(h.finish(&src).of_source(&src), Some(want), "{len} bytes, steps of {step}");
+            }
+            assert_eq!(SourceHash::default().finish(&src).sha256, want, "{len} bytes, no upto");
+        }
+    }
+
     #[test]
     fn retag_and_set_start() {
         let entries: Vec<Entry> = (0..600u16).map(|k| Entry { kind: k % 300, field: k % 7, flags: 0, alias: None, classes: Vec::new() }).collect();
