@@ -263,6 +263,23 @@ pub struct RowCols {
     pub syms: usize,
 }
 
+/// A docs block of no document, frozen: the cross-file wave's (its chains read no document's tape).
+pub fn empty_docs(dir: &mut Directory) -> Result<BlockId, String> {
+    let id = dir.make(kind::CONTROL, twin::docs_bytes(1));
+    {
+        let b = dir.block(id).ok_or("a docs block, held by nothing")?;
+        let mut w = pin_block(&b, "an empty docs block", true)?;
+        let b = w.bytes_mut().expect("a write pin");
+        twin::open_docs(b);
+        twin::seal_docs(b, 0);
+    }
+    if let Err(e) = dir.freeze(id) {
+        dir.release(id);
+        return Err(e);
+    }
+    Ok(id)
+}
+
 impl DocsIn {
     /// The documents the runs block `rows` reads (its +1 rows, of at most `cap` rows), their blobs found where the
     /// blobs' rows at `blobs` lie, which name blocks of `named` (`BlobRows::blocks`): one launch of `docs_of` writes the

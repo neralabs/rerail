@@ -505,10 +505,10 @@ pub const D_BLOBS: usize = 1;
 pub const D_DOCS: usize = 2;
 
 /// The blobs' rows' arity (`files::blobs_shape`: the name's four words, block, at, len).
-const BLOB_ARITY: usize = 7;
+pub const BLOB_ARITY: usize = 7;
 
 /// Blob `w`'s place, as the blobs' rows at `s` name it: (block, at, len).
-fn blob_at(s: &View<'_>, w: [i64; 4]) -> Option<(u32, u64, u64)> {
+pub fn blob_at(s: &View<'_>, w: [i64; 4]) -> Option<(u32, u64, u64)> {
     let cols = [0, 1, 2, 3].map(ColumnIndex::new);
     let id = Read::matching(s, &cols, &w).next()?;
     let c = |k: u16| Read::get(s, id, ColumnIndex::new(k));

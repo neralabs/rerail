@@ -390,6 +390,18 @@ pub enum RunsShape {
     /// The shape of the runs region the named slot holds at params field `<slot>_at` (`replace_rows`' given rows: a
     /// runs block, or a plan block's section, AD-003 A5).
     Like(&'static str),
+    /// Output `K` of the launch's group (its params' `group`): the shape the relations block (its slot `rels`) binds
+    /// for it, in its shapes' table (`rerail_delta_twins::wave::shape_at`): a wave's head and `retract`, whose outputs
+    /// are the run's relations.
+    Rel(&'static str),
+}
+
+/// A `RUNS` row's `rel`: the slot `rels` and the params' `group` field, and output `k` of the group.
+pub(crate) fn rel_slot(sig: &Signature, k: &str) -> Option<(usize, &'static Field, usize)> {
+    let rels = sig.slots.iter().position(|s| s.name == "rels")?;
+    let g = sig.params.fields.iter().find(|x| x.name == "group" && x.c == "uint32_t")?;
+    let k: usize = k.parse().ok().filter(|&k| k < rerail_delta_twins::wave::OUTS)?;
+    Some((rels, g, k))
 }
 
 /// A `RUNS` row's `like` slot and the params field its runs region lies at.
@@ -675,6 +687,7 @@ impl Registry {
                 }
                 RunsShape::Fixed(n) if fixed_shape(n).is_none() => return Err(format!("{}: RUNS {}: {n} is not a shape it fixes", sig.name, r.slot)),
                 RunsShape::Like(n) if like_slot(sig, n).is_none() => return Err(format!("{}: RUNS {}: like {n}, which is not a slot with a {n}_at field among its params", sig.name, r.slot)),
+                RunsShape::Rel(k) if rel_slot(sig, k).is_none() => return Err(format!("{}: RUNS {}: rel {k}, with no slot rels, no params field group, or past a group's outputs", sig.name, r.slot)),
                 _ => {}
             }
         }
@@ -1801,6 +1814,12 @@ fn twin_header(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
                 let at = if f.c == "uint64_t" { rerail_blocks::gens::word::<u64>(params, f.at) as usize } else { rerail_blocks::gens::word::<u32>(params, f.at) as usize };
                 rerail_blocks::layer::Runs::new(&ctx.read(k)[at..]).head.shape
             }
+            RunsShape::Rel(k) => {
+                let (rels, g, k) = rel_slot(sig, k).expect("a rel slot (Registry::declare)");
+                let out = rerail_blocks::gens::word::<u32>(params, g.at) as usize * rerail_delta_twins::wave::OUTS + k;
+                let b = ctx.read(rels);
+                rerail_blocks::gens::word::<rerail_blocks::layer::ShapeW>(b, rerail_delta_twins::wave::shape_at(b, out))
+            }
             RunsShape::Of(f) => {
                 let id = block_id_in(sig, params, f).expect("a layer the launch begins from (`with_begins`)");
                 let b = ctx.table.block(id).expect("the chain member a RUNS row names, reached by the launch");
@@ -1837,7 +1856,7 @@ fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8
     let mut begins = 0u32;
     for (k, r) in sig.runs.iter().enumerate() {
         let has = match r.shape {
-            RunsShape::Fixed(_) | RunsShape::Like(_) => true,
+            RunsShape::Fixed(_) | RunsShape::Like(_) | RunsShape::Rel(_) => true,
             RunsShape::Of(f) => block_id_in(sig, params, f).is_some(),
         };
         if has && !dir.begun(slots[r.slot]) {

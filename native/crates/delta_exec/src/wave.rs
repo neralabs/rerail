@@ -1,29 +1,30 @@
-//! The single-file wave on the host (the join phase's build, J2): the operators' signatures, their twins registered as
-//! references (`rerail_delta_twins::wave`), and the call that runs a program's single-file chains over documents into
-//! the K-form relations' δ runs: `seed`, then a position at a time each operator once, every chain and document in
-//! each launch. The host binds the blocks and queues the launches; it reads nothing between them.
+//! The waves on the host (the join phase's build, J2 and J3): the operators' signatures, their twins registered as
+//! references (`rerail_delta_twins::wave`), and the calls that run a program's chains: the single-file wave over
+//! documents into the K-form relations' δ runs, and the cross-file wave over the relations a run binds (a cold run, or
+//! a delta: its terms, then its candidates rechecked and retracted). The host binds the blocks and queues the
+//! launches; it reads nothing between them.
 
 use crate::chains::Chains;
 use crate::dir::{BlockId, Directory};
 use crate::kform::RELATIONS;
 use crate::op::{Across, Bound, Found, Independence, Inside, Output, Over, ParamsLayout, Phase, Registry, Runner, Signature, Tiling, Unit, Version};
 use rerail_blocks::block::kind;
-use rerail_blocks::gens::{BODY_AT, Table, word};
-use rerail_blocks::layer::Runs;
+use rerail_blocks::gens::{BODY_AT, Table, set_word, word};
+use rerail_blocks::layer::{Runs, ShapeW};
 use rerail_delta_twins::Params;
-use rerail_delta_twins::wave::{self as twin, WaveP};
+use rerail_delta_twins::wave::{self as twin, OUTS, WaveP};
 
 /// A frame's reservation: the tuples a position can grow it to (address space, resident as written).
 pub const FRAME_RESERVE: usize = 1 << 30;
-/// The head's set's reservation.
+/// The head's set's reservation, and the candidates'.
 pub const SET_RESERVE: usize = 256 << 20;
+pub const CANDS_RESERVE: usize = 256 << 20;
 
 const fn ph(name: &'static str, found: Found, across: Across, output: Output, bounds: &'static [Bound]) -> Phase {
     Phase { name, found, unit: Unit::Lane, inside: Inside::Nothing, across, output, bounds }
 }
 
-/// `seed`: `open` (one item: frame 0's header, the frame grown to its tuples), then a lane a (document, single-file
-/// chain), its tuple at its own place.
+/// `seed`: `open` (one item: frame 0's header, the frame grown to its tuples), then a lane a tuple, at its own place.
 static SEED_PHASES: [Phase; 2] = [
     ph("open", Found::Fixed, Across::Ordered, Output::InPlace, &[Bound::Capacity(Over::Grow)]),
     ph("seed", Found::Indirect, Across::Nothing, Output::ByIndex, &[]),
@@ -35,52 +36,92 @@ static FRAME_PHASES: [Phase; 3] = [
     ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[Bound::Capacity(Over::Grow)]),
     ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[]),
 ];
-/// `head`: `count` (its candidates), `size` (the set's table, grown to them), `claim` (each row into the set), `scan`
-/// (each relation's places claimed in its runs), `write`.
+/// `head`: `count` (its candidates; a recheck's mark), `size` (the set's table, grown to them), `claim` (each row into
+/// the set), `scan` (each output's places claimed in its runs, the lost rows' among the candidates, grown to them),
+/// `write`.
 static HEAD_PHASES: [Phase; 5] = [
     ph("count", Found::Indirect, Across::Nothing, Output::InPlace, &[]),
     ph("size", Found::Fixed, Across::Ordered, Output::InPlace, &[Bound::Capacity(Over::Grow)]),
     ph("claim", Found::Indirect, Across::Nothing, Output::InPlace, &[]),
-    ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[]),
+    ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[Bound::Capacity(Over::Grow)]),
     ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[]),
 ];
+/// `retract`: `scan` (one item: each output's candidates no recheck derived, placed in its runs), `write`.
+static RETRACT_PHASES: [Phase; 2] = [ph("scan", Found::Fixed, Across::Ordered, Output::ByScan, &[]), ph("write", Found::Indirect, Across::Nothing, Output::ByScan, &[])];
 
 const ALONG: Independence = Independence::Along("tuples: a tuple's outputs are its own");
 
-pub static SEED: Signature = Signature::of(&crate::op::interfaces::WAVE_SEED, ParamsLayout::of::<WaveP>(), &SEED_PHASES, ALONG, frame_facts);
+pub static SEED: Signature = Signature::of(&crate::op::interfaces::WAVE_SEED, ParamsLayout::of::<WaveP>(), &SEED_PHASES, ALONG, seed_facts);
 pub static SOURCE: Signature = Signature::of(&crate::op::interfaces::WAVE_SOURCE, ParamsLayout::of::<WaveP>(), &FRAME_PHASES, ALONG, frame_facts);
 pub static JOIN: Signature = Signature::of(&crate::op::interfaces::WAVE_JOIN, ParamsLayout::of::<WaveP>(), &FRAME_PHASES, ALONG, frame_facts);
 pub static SEMI: Signature = Signature::of(&crate::op::interfaces::WAVE_SEMI, ParamsLayout::of::<WaveP>(), &FRAME_PHASES, ALONG, frame_facts);
 pub static FILTER: Signature = Signature::of(&crate::op::interfaces::WAVE_FILTER, ParamsLayout::of::<WaveP>(), &FRAME_PHASES, ALONG, frame_facts);
 pub static HEAD: Signature = Signature::of(&crate::op::interfaces::WAVE_HEAD, ParamsLayout::of::<WaveP>(), &HEAD_PHASES, ALONG, head_facts);
+pub static RETRACT: Signature = Signature::of(&crate::op::interfaces::WAVE_RETRACT, ParamsLayout::of::<WaveP>(), &RETRACT_PHASES, Independence::Along("candidates: a candidate's row is its own"), retract_facts);
 
-/// A frame's facts: its tuples and stride, then each tuple's words.
-fn frame_rows(bytes: &[u8], tags: bool) -> Vec<Vec<i64>> {
+/// A frame's facts: its tuples and stride, then each tuple's words (`sorted`: as a set, the order a tuple's matches
+/// are walked in being the device's own).
+fn frame_rows(bytes: &[u8], tags: bool, sorted: bool) -> Vec<Vec<i64>> {
     let (n, stride) = (twin::frame_len(bytes), twin::frame_stride(bytes));
-    let mut rows = vec![vec![n as i64, stride as i64]];
-    rows.extend((0..n).map(|i| twin::tuple(bytes, i)[..stride].iter().enumerate().filter(|&(w, _)| tags || w != twin::T_TAG).map(|(_, &v)| i64::from(v)).collect()));
+    let mut rows: Vec<Vec<i64>> = (0..n).map(|i| twin::tuple(bytes, i)[..stride].iter().enumerate().filter(|&(w, _)| tags || w != twin::T_TAG).map(|(_, &v)| i64::from(v)).collect()).collect();
+    if sorted {
+        rows.sort();
+    }
+    let mut out = vec![vec![n as i64, stride as i64]];
+    out.extend(rows);
+    out
+}
+
+/// A candidates block's facts: its count and refusal, then its entries as a set (`places`: with their places).
+fn cands_rows(bytes: &[u8], places: bool) -> Vec<Vec<i64>> {
+    let n = twin::cands_len(bytes);
+    let mut rows: Vec<Vec<i64>> = (0..n).map(|k| (0..if places { twin::CD_WORDS } else { 3 }).map(|w| i64::from(twin::cand(bytes, k, w))).collect()).collect();
+    rows.sort();
+    let mut out = vec![vec![n as i64, i64::from(word::<u32>(bytes, twin::CD_WHY_AT))]];
+    out.extend(rows);
+    out
+}
+
+/// A runs block's `(row, diff)` pairs as a set, its arity its shape's.
+fn runs_rows(bytes: &[u8]) -> Vec<Vec<i64>> {
+    let Some(r) = Runs::of(bytes) else { return Vec::new() };
+    let arity = r.head.shape.arity as usize;
+    let mut rows: Vec<Vec<i64>> = (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect();
+    rows.sort();
     rows
 }
 
-/// A frame operator's written frames, by their words (its tags too: its counts and places are the scan's, in the
-/// frame's order).
-pub fn frame_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
-    frame_rows(bytes, true)
+/// `seed`'s written slots: its frame in order, the candidates' header.
+pub fn seed_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
+    match slot {
+        twin::S_CANDS => cands_rows(bytes, true)[..1].to_vec(),
+        _ => frame_rows(bytes, true, false),
+    }
+}
+
+/// A frame operator's written frames, by their words: the input's tags (its counts and places, the scan's, in the
+/// frame's order), the output's tuples as a set.
+pub fn frame_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
+    frame_rows(bytes, true, slot == twin::F_OUT)
 }
 
 /// `head`'s written slots by meaning: its frame's tuples without their tags (which candidate of a row claimed it
-/// first is the device's race), its set (none: a scratch table), and each relation's `(row, diff)` pairs as a set.
+/// first is the device's race), its set (none: a scratch table), the candidates as a set (without their places: the
+/// claimants' order), and each output's `(row, diff)` pairs as a set.
 pub fn head_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     match slot {
-        twin::H_IN => frame_rows(bytes, false),
+        twin::H_IN => frame_rows(bytes, false, false),
         twin::H_SET => Vec::new(),
-        _ => {
-            let r = Runs::new(bytes);
-            let arity = RELATIONS[slot - twin::H_RUNS].1;
-            let mut rows: Vec<Vec<i64>> = (0..r.len()).map(|i| (0..arity).map(|c| r.get(i, c)).chain([i64::from(r.diff(i))]).collect()).collect();
-            rows.sort();
-            rows
-        }
+        twin::H_CANDS => cands_rows(bytes, false),
+        _ => runs_rows(bytes),
+    }
+}
+
+/// `retract`'s: the candidates with their places, and each output's pairs as a set.
+pub fn retract_facts(_: &Table<'_>, slot: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
+    match slot {
+        twin::R_CANDS => cands_rows(bytes, true),
+        _ => runs_rows(bytes),
     }
 }
 
@@ -93,6 +134,7 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
         (&SEMI, "wave_semi twin", twin::SEMI_PHASES, &FRAME_PHASES[..]),
         (&FILTER, "wave_filter twin", twin::FILTER_PHASES, &FRAME_PHASES[..]),
         (&HEAD, "wave_head twin", twin::HEAD_PHASES, &HEAD_PHASES[..]),
+        (&RETRACT, "wave_retract twin", twin::RETRACT_PHASES, &RETRACT_PHASES[..]),
     ] {
         let op = reg.declare(sig)?;
         reg.register_reference(Version::twin(op, name, phases, own))?;
@@ -105,68 +147,189 @@ pub fn frame_room() -> usize {
     twin::FR_TUPLES_AT - BODY_AT + (64 << 10)
 }
 
-/// The params of a launch at position `p`, the first to write its frame when `open`.
-pub fn params_of(p: u32, open: bool) -> [u8; WaveP::SIZE] {
+/// The params of a launch at position `p`, the first to write its frame when `open`, of `mode`, writing output group
+/// `group`.
+pub fn params_of(p: u32, open: bool, mode: u32, group: u32) -> [u8; WaveP::SIZE] {
     let mut b = [0u8; WaveP::SIZE];
-    WaveP { p, open: u32::from(open) }.write(&mut b);
+    WaveP { p, open: u32::from(open), mode, group }.write(&mut b);
     b
 }
 
-/// One launch of the wave: its operation, its slots and its params.
+/// One launch of a wave: its operation, its slots and its params.
 pub struct Launch {
     pub sig: &'static Signature,
     pub slots: Vec<BlockId>,
     pub params: [u8; WaveP::SIZE],
 }
 
-/// The blocks a wave runs over: the chain block, the docs block, the language's table, its two frames, the head's set
-/// and the K-form relations' δ runs.
+/// The blocks a wave runs over: the chain block, the docs block (the cross-file wave's: one of none), the language's
+/// table, its two frames, the head's set, the relations bound, the candidates, and the outputs' δ runs (`OUTS` a
+/// group).
 pub struct Blocks {
     pub chains: BlockId,
     pub docs: BlockId,
     pub lang: BlockId,
     pub frames: [BlockId; 2],
     pub set: BlockId,
-    pub runs: [BlockId; RELATIONS.len()],
+    pub rels: BlockId,
+    pub cands: BlockId,
+    pub runs: Vec<BlockId>,
 }
 
-/// The single-file wave's launches, in order, for a program whose longest chain has `longest` steps: `seed`, then for
-/// each position from 0 to the longest chain's head each operator once (`source` opening the next frame) and `head`,
-/// the frames swapped after each position.
-pub fn launches(on: &Blocks, longest: u32) -> Vec<Launch> {
-    let mut l = vec![Launch { sig: &SEED, slots: vec![on.chains, on.docs, on.frames[0]], params: params_of(0, true) }];
+impl Blocks {
+    /// Output group `g`'s runs slots.
+    fn group(&self, g: usize) -> impl Iterator<Item = BlockId> + '_ {
+        self.runs[OUTS * g..OUTS * (g + 1)].iter().copied()
+    }
+
+    fn groups(&self) -> usize {
+        self.runs.len() / OUTS
+    }
+}
+
+/// A seed of `mode`, then for each position before the longest chain's end each frame operator once (`source` opening
+/// the next frame), the frames swapped after each position; then at that end `head` once a group of outputs.
+fn positions(on: &Blocks, longest: u32, mode: u32, l: &mut Vec<Launch>) {
+    l.push(Launch { sig: &SEED, slots: vec![on.chains, on.docs, on.frames[0], on.cands], params: params_of(0, true, mode, 0) });
     let (mut fin, mut fout) = (on.frames[0], on.frames[1]);
-    for p in 0..=longest {
+    for p in 0..longest {
         for (k, sig) in [&SOURCE, &JOIN, &SEMI, &FILTER].into_iter().enumerate() {
-            l.push(Launch { sig, slots: vec![on.chains, fin, on.docs, on.lang, fout], params: params_of(p, k == 0) });
+            l.push(Launch { sig, slots: vec![on.chains, fin, on.docs, on.lang, fout, on.rels, on.cands], params: params_of(p, k == 0, mode, 0) });
         }
-        let slots = [on.chains, fin, on.docs, on.lang, on.set].into_iter().chain(on.runs).collect();
-        l.push(Launch { sig: &HEAD, slots, params: params_of(p, false) });
         core::mem::swap(&mut fin, &mut fout);
+    }
+    // Every chain ends at the last position (`filter` carries a shorter one's end there): `head` once a group.
+    for g in 0..on.groups() {
+        let slots = [on.chains, fin, on.docs, on.lang, on.set].into_iter().chain(on.group(g)).chain([on.rels, on.cands]).collect();
+        l.push(Launch { sig: &HEAD, slots, params: params_of(longest, false, mode, g as u32) });
+    }
+}
+
+/// The single-file wave's launches, in order, for a program whose longest chain has `longest` steps.
+pub fn launches(on: &Blocks, longest: u32) -> Vec<Launch> {
+    let mut l = Vec::new();
+    positions(on, longest, twin::MODE_SINGLE, &mut l);
+    l
+}
+
+/// The cross-file wave's launches: a cold run's (its cold chains), or a delta's (its terms; then its candidates'
+/// recheck chains, and `retract` once a group of outputs).
+pub fn cross_launches(on: &Blocks, longest: u32, cold: bool) -> Vec<Launch> {
+    let mut l = Vec::new();
+    if cold {
+        positions(on, longest, twin::MODE_COLD, &mut l);
+        return l;
+    }
+    positions(on, longest, twin::MODE_TERMS, &mut l);
+    positions(on, longest, twin::MODE_RECHECK, &mut l);
+    for g in 0..on.groups() {
+        let slots = [on.rels, on.cands].into_iter().chain(on.group(g)).collect();
+        l.push(Launch { sig: &RETRACT, slots, params: params_of(0, false, twin::MODE_RECHECK, g as u32) });
     }
     l
 }
 
-/// A wave's frames and set, made empty within their reservations.
-pub fn scratch(dir: &mut Directory) -> ([BlockId; 2], BlockId) {
+/// A wave's frames, set and candidates, made empty within their reservations.
+pub fn scratch(dir: &mut Directory) -> ([BlockId; 2], BlockId, BlockId) {
     let frames = [frame_room(); 2].map(|room| dir.make_capped(kind::CONTROL, room, 0, FRAME_RESERVE));
-    (frames, dir.make_capped(kind::CONTROL, twin::SET_TABLE_AT - BODY_AT + (16 << 10), 0, SET_RESERVE))
+    let set = dir.make_capped(kind::CONTROL, twin::SET_TABLE_AT - BODY_AT + (16 << 10), 0, SET_RESERVE);
+    let cands = dir.make_capped(kind::CONTROL, twin::CD_AT - BODY_AT + (16 << 10), 0, CANDS_RESERVE);
+    (frames, set, cands)
+}
+
+/// A relation a cross-file wave binds: its name's symbol, its trace's arity, its two heads (`None`: the empty state),
+/// its output (its place among the wave's outputs; `None`: an input), and for the document set the blobs' rows' head.
+#[derive(Clone, Copy, Debug)]
+pub struct Bind {
+    pub sym: u32,
+    pub arity: usize,
+    pub before: Option<BlockId>,
+    pub after: Option<BlockId>,
+    pub out: Option<usize>,
+    pub docs: Option<BlockId>,
+}
+
+/// The relations block binding `rels`, with the shapes of the outputs (`shapes[k]` output `k`'s; the rest of the last
+/// group a facts block of none's, never written), each head named by it.
+pub fn rels_block(dir: &mut Directory, rels: &[Bind], shapes: &[ShapeW]) -> Result<BlockId, String> {
+    let groups = shapes.len().div_ceil(OUTS).max(1);
+    let id = dir.make(kind::CONTROL, twin::rels_bytes(rels.len(), OUTS * groups) - BODY_AT);
+    let none = |h: Option<BlockId>| h.map_or(rerail_delta_twins::chains::NONE32, |b| b.0);
+    {
+        let b = dir.block(id).ok_or("a relations block, held by nothing")?;
+        let mut w = rerail_blocks::region::pin_block(&b, "a wave's relations", true)?;
+        let b = w.bytes_mut().expect("a write pin");
+        set_word::<u32>(b, twin::RL_N_AT, rels.len() as u32);
+        let place = twin::shapes_place(rels.len());
+        set_word::<u32>(b, twin::RL_SHAPES_AT, place as u32);
+        for (e, r) in rels.iter().enumerate() {
+            let kind = if r.docs.is_some() { twin::KIND_DOCS } else { twin::KIND_TRACE };
+            let out = r.out.map_or(rerail_delta_twins::chains::NONE32, |o| o as u32);
+            twin::put_rel(b, e, [r.sym, r.arity as u32, none(r.before), none(r.after), out, kind, none(r.docs), 0]);
+        }
+        for k in 0..OUTS * groups {
+            if let Some(s) = shapes.get(k).or(shapes.last()) {
+                set_word::<ShapeW>(b, place + twin::SHAPE_BYTES * k, *s);
+            }
+        }
+    }
+    let named = (|| {
+        for r in rels {
+            for h in [r.before, r.after, r.docs].into_iter().flatten() {
+                dir.name(id, h)?;
+            }
+        }
+        dir.freeze(id)
+    })();
+    match named {
+        Ok(()) => Ok(id),
+        Err(e) => {
+            dir.release(id);
+            Err(e)
+        }
+    }
 }
 
 /// The single-file wave of the program whose chain block is `chains` over the documents of the docs block `docs`:
 /// its heads' rows (+1, each once) into the K-form relations' δ runs `runs` (in `kform::RELATIONS`' order), every
-/// chain and document in each launch (`launches`). A program with a head no K-form relation names is refused.
+/// chain and document in each launch (`launches`). A program with a single-file head no K-form relation names is
+/// refused.
 pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: BlockId, lang: BlockId, runs: &[BlockId; RELATIONS.len()]) -> Result<(), String> {
     if chains.answer.unported != 0 {
         return Err(format!("the single-file wave: {} chains' heads are no K-form relation", chains.answer.unported));
     }
-    let (frames, set) = scratch(dir);
-    let on = Blocks { chains: chains.block, docs, lang, frames, set, runs: *runs };
+    let shapes: Vec<ShapeW> = (0..RELATIONS.len()).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
+    let rels = rels_block(dir, &[], &shapes)?;
+    let (frames, set, cands) = scratch(dir);
+    let on = Blocks { chains: chains.block, docs, lang, frames, set, rels, cands, runs: runs.to_vec() };
     let ran = launches(&on, chains.answer.longest).into_iter().try_for_each(|l| ops.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE));
-    for b in frames.into_iter().chain([set]) {
+    for b in frames.into_iter().chain([set, cands, rels]) {
         dir.release(b);
     }
     ran
+}
+
+/// The cross-file wave of the program whose chain block is `chains` over the relations `rels` binds (each output's
+/// shape in `shapes`, its runs in `runs`): a cold run (`cold`: its outputs' rows from ∅, each +1 once), or a delta
+/// (each output's change from its before state). A refusal names why (the wave's `WHY`).
+pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bind], shapes: &[ShapeW], runs: &[BlockId], cold: bool) -> Result<(), String> {
+    let lang = crate::intern::language(ops, dir)?;
+    let rels_id = rels_block(dir, rels, shapes)?;
+    let docs = crate::k0::empty_docs(dir)?;
+    let (frames, set, cands) = scratch(dir);
+    // Each group's outputs: the run's, then a facts block of none's for the slots past them.
+    let groups = shapes.len().div_ceil(OUTS).max(1);
+    let spare: Vec<BlockId> = (runs.len()..OUTS * groups).map(|_| dir.make(kind::FACTS, 8)).collect();
+    let on = Blocks { chains: chains.block, docs, lang, frames, set, rels: rels_id, cands, runs: runs.iter().copied().chain(spare.iter().copied()).collect() };
+    let ran = cross_launches(&on, chains.answer.longest, cold).into_iter().try_for_each(|l| ops.run(dir, l.sig, &l.slots, &l.params, Tiling::WHOLE));
+    let why = if ran.is_err() { dir.words::<1>("a wave's candidates", cands, twin::CD_N_AT).ok().map(|[w]| (w >> 32) as u32) } else { None };
+    for b in frames.into_iter().chain([set, cands, rels_id, docs]).chain(spare) {
+        dir.release(b);
+    }
+    match (ran, why) {
+        (Err(_), Some(w)) if w != 0 => Err(format!("the cross-file wave refused: {}", twin::WHY[w as usize])),
+        (r, _) => r,
+    }
 }
 
 /// A program's single-file wave as a file-grain operator's reader (`l1::Reader`): its chain block and the language's
@@ -185,6 +348,77 @@ impl crate::l1::Reader for Wave {
             return Ok(());
         }
         single_file(cx.ops, cx.dir, &self.chains, docs.first, self.lang, runs)
+    }
+}
+
+/// A program's cross-file wave as a delta operator over the port set `P`: its chain block, and each port's relation by
+/// its name's symbol (`ins` the input ports', `outs` the output ports'); `docs`, the input port that is the document
+/// set (`doc(d, path, module)`, its module read where the blobs' rows place its symbols). Its work is all operations
+/// (it reads no state on the host): a cold run is its cold chains over every input's state; a delta is its terms over
+/// each input's change, its lost rows rechecked over the after side and retracted (0328).
+pub struct Cross<P> {
+    pub chains: Chains,
+    pub ins: Vec<u32>,
+    pub outs: Vec<u32>,
+    pub docs: Option<usize>,
+    pub ports: core::marker::PhantomData<fn() -> P>,
+}
+
+impl<P: crate::contract::PortSet> Cross<P> {
+    /// Input port `p` bound between `before` and `after`.
+    fn input(&self, cx: &crate::contract::Cx<'_>, p: usize, before: Option<BlockId>, after: Option<BlockId>) -> Bind {
+        let shape = &P::ports().ins[p].shape;
+        Bind { sym: self.ins[p], arity: shape.columns.len(), before, after, out: None, docs: (self.docs == Some(p)).then(|| cx.blobs.head()).flatten() }
+    }
+
+    /// The outputs bound, each from its kept state, and their shapes.
+    fn outputs(&self, kept: impl Fn(usize) -> Option<BlockId>) -> Result<(Vec<Bind>, Vec<ShapeW>), String> {
+        let ports = P::ports();
+        let mut binds = Vec::new();
+        let mut shapes = Vec::new();
+        for (k, port) in ports.outs.iter().enumerate() {
+            binds.push(Bind { sym: self.outs[k], arity: port.shape.columns.len(), before: kept(k), after: None, out: Some(k), docs: None });
+            shapes.push(port.shape.encode()?);
+        }
+        Ok((binds, shapes))
+    }
+}
+
+impl<P: crate::contract::PortSet> crate::contract::DeltaOp for Cross<P> {
+    type Ports = P;
+    type Cache = ();
+    const READS_STATES: bool = false;
+
+    fn delta(
+        &self,
+        cx: &mut crate::contract::Cx<'_>,
+        ins: &crate::contract::In<'_, P>,
+        _: Option<&rerail_blocks::bistate::Bistate<rerail_blocks::relation::View<'_>>>,
+        _: &mut crate::contract::CacheW<()>,
+        out: &mut crate::contract::Out<P>,
+        _: &mut crate::contract::Asks<P>,
+    ) -> Result<crate::contract::Work, String> {
+        let work = crate::contract::Work::default();
+        if ins.is_identity() {
+            return Ok(work);
+        }
+        let mut binds: Vec<Bind> = (0..P::INS).map(|p| {
+            let (b, a) = ins.heads(crate::contract::PortIn::new(p));
+            self.input(cx, p, b, a)
+        }).collect();
+        let (outs, shapes) = self.outputs(|k| out.kept(crate::contract::PortOut::new(k)))?;
+        binds.extend(outs);
+        let runs: Vec<BlockId> = (0..P::OUTS).map(|k| out.block(crate::contract::PortOut::new(k))).collect();
+        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, false)?;
+        Ok(work)
+    }
+
+    fn run(&self, cx: &mut crate::contract::Cx<'_>, ins: &crate::contract::At<'_, P>, out: &mut crate::contract::Out<P>) -> Result<(), String> {
+        let mut binds: Vec<Bind> = (0..P::INS).map(|p| self.input(cx, p, None, ins.head(crate::contract::PortIn::new(p)))).collect();
+        let (outs, shapes) = self.outputs(|_| None)?;
+        binds.extend(outs);
+        let runs: Vec<BlockId> = (0..P::OUTS).map(|k| out.block(crate::contract::PortOut::new(k))).collect();
+        cross_file(cx.ops, cx.dir, &self.chains, &binds, &shapes, &runs, true)
     }
 }
 

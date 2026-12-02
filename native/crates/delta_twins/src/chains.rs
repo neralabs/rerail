@@ -116,11 +116,19 @@ pub const CH_WIDEST_AT: usize = BODY_AT + 176;
 pub const CH_SINGLE_AT: usize = BODY_AT + 180;
 pub const CH_SLIST_AT: usize = BODY_AT + 184;
 pub const CH_UNPORTED_AT: usize = BODY_AT + 188;
+/// The cross-file wave's lists (their counts and places, in the single-file list's room after it): the cold chains
+/// (a rule's chain over every step's after side), the term chains and the recheck chains.
+pub const CH_COLD_AT: usize = BODY_AT + 192;
+pub const CH_CLIST_AT: usize = BODY_AT + 196;
+pub const CH_TERMS_AT: usize = BODY_AT + 200;
+pub const CH_TLIST_AT: usize = BODY_AT + 204;
+pub const CH_RECHECKS_AT: usize = BODY_AT + 208;
+pub const CH_RLIST_AT: usize = BODY_AT + 212;
 /// The language's kinds and fields (`tape::KIND_NAMES`', `FIELD_NAMES`': code 0 named by none), and their symbols'
 /// place.
 pub const KINDS: usize = rerail_rr_syntax::tape::KIND_NAMES.len();
 pub const FIELDS: usize = rerail_rr_syntax::tape::FIELD_NAMES.len();
-pub const CH_LSYMS_AT: usize = BODY_AT + 192;
+pub const CH_LSYMS_AT: usize = BODY_AT + 256;
 const _: () = assert!(NAMES * 4 <= CH_RULES_AT - CH_NAMES_AT);
 /// Each rule's item, four words: `count` writes its chain's words, its chains, its steps and its trace steps (the low
 /// and high half), and why it is refused (0: not); `scan` its first chain's number in place of its words; `place`
@@ -129,7 +137,8 @@ pub const CH_ITEMS_AT: usize = (CH_LSYMS_AT + 4 * (KINDS + FIELDS)).next_multipl
 pub const ITEM_BYTES: usize = 16;
 
 /// A chain's words (u32s): its module, rule and head; its stratum (`k_order`'s; `NONE32`: none); its term (the source
-/// step's place in key order; `NONE32`: the chain over every step); its wave (0 single-file, 1 cross-file); its steps;
+/// step's place in key order; `NONE32`: the chain over every step); its wave (`WAVE_SINGLE`, `WAVE_CROSS`,
+/// `WAVE_RECHECK`); its steps;
 /// its frame's width (the columns its steps add); its head's arity; its rule's item; its place among its rule's
 /// chains; its head's K-form relation (`NONE32`: none, `finish`'s). Then its steps, then its head, a step of its own.
 pub const CHAIN_WORDS: usize = 12;
@@ -148,6 +157,17 @@ pub const OP_SEMI: u32 = 3;
 pub const OP_ANTI: u32 = 4;
 pub const OP_FILTER: u32 = 5;
 pub const OP_HEAD: u32 = 6;
+/// A recheck chain's first step: the candidate's row of the head's relation, given in its frame column 0 (a row id of
+/// the head's before state), its columns bound there and its constants tested.
+pub const OP_GIVEN: u32 = 7;
+/// A recheck chain's end: its candidate derived.
+pub const OP_CHECK: u32 = 8;
+
+/// A chain's wave: the single-file wave's, the cross-file wave's (a cold chain or a term), or a recheck chain (0328: a
+/// head row a lost derivation made a candidate, derived again over the after side or retracted).
+pub const WAVE_SINGLE: u32 = 0;
+pub const WAVE_CROSS: u32 = 1;
+pub const WAVE_RECHECK: u32 = 2;
 
 pub const TAG_BIND: u32 = 1;
 pub const TAG_READ: u32 = 2;
@@ -166,6 +186,9 @@ pub const WHERE_TRACE: u32 = 0xFF;
 pub const SIDE_AFTER: u32 = 0;
 pub const SIDE_BEFORE: u32 = 1;
 pub const SIDE_CHANGE: u32 = 2;
+/// A term's step past its source: the tuple's side, by its sign (0328 §3): a row added joins the after state, a row
+/// gone the before state.
+pub const SIDE_SIGNED: u32 = 3;
 
 pub const WHY_TOO_LONG: u32 = 1;
 pub const WHY_TOO_WIDE: u32 = 2;
@@ -399,8 +422,12 @@ fn measure(k: &Kf<'_>, names: &[i64; NAMES], item: usize) -> Measure {
     if why != 0 {
         return Measure { why, ..Measure::default() };
     }
-    let chains = 1 + terms;
-    Measure { words: chain_words(steps, cols, head) as u32, chains, steps: steps as u32, traces, why: 0 }
+    if single {
+        return Measure { words: chain_words(steps, cols, head) as u32, chains: 1, steps: steps as u32, traces, why: 0 };
+    }
+    // The cold chain, a term each, and the recheck chain (its given step and its end one step more: every chain of the
+    // rule takes its room).
+    Measure { words: chain_words(steps + 1, cols, head) as u32, chains: 2 + terms, steps: steps as u32 + 1, traces, why: 0 }
 }
 
 /// A chain being written at byte `o` of `b`: its words.
@@ -451,26 +478,67 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
     let Some((m, rule, head)) = rule_of(k, item) else { return 0 };
     let single = single_file(k, names, m, rule);
     let mut w = W { b, o };
-    // The term's step, its key, and its place in key order.
-    let (mut term, mut term_key, mut term_at, mut n) = (None, (0i64, 0i64), NONE32, 0u32);
+    // The term's step, and its place in key order.
+    let (mut term, mut term_at, mut n, mut reads) = (None, NONE32, 0u32, 0u32);
     {
-        let (mut at, mut reads) = (None, 0u32);
+        let mut at = None;
         while let Some(id) = k.next_step(m, rule, at) {
             at = Some(k.key(id));
-            if c > 0 && k.get(STEP, id, 4) != names[N_CMP] {
+            if k.get(STEP, id, 4) != names[N_CMP] {
                 reads += 1;
-                if reads == c {
-                    (term, term_key, term_at) = (Some(id), k.key(id), n);
+                if c > 0 && reads == c {
+                    (term, term_at) = (Some(id), n);
                 }
             }
             n += 1;
         }
     }
+    // A cross-file rule's last chain rechecks its head's candidates: the head given, then the body over the after side.
+    let recheck = !single && c == reads + 1;
+    let wave = if single {
+        WAVE_SINGLE
+    } else if recheck {
+        WAVE_RECHECK
+    } else {
+        WAVE_CROSS
+    };
     let head_arity = k.arity(m, rule, -1, -1);
-    for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, u32::from(!single), n, 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
+    for (x, v) in [m as u32, rule as u32, head as u32, k.stratum(m), term_at, wave, n + u32::from(recheck), 0, head_arity as u32, item as u32, c, 0].into_iter().enumerate() {
         w.set(x, v);
     }
     let (mut s, mut width, mut at, mut first) = (CHAIN_WORDS, 0u32, None, true);
+    if recheck {
+        // The given step: the candidate's row id in frame column 0, each head column bound there (a repeat tested
+        // against its first, a constant against the row).
+        for (x, v) in [OP_GIVEN, head as u32, head_arity as u32, WHERE_TRACE | SIDE_BEFORE << 8, u32::MAX, u32::MAX, 0].into_iter().enumerate() {
+            w.set(s + x, v);
+        }
+        let mut mask = 0u32;
+        for i in 0..head_arity {
+            let Some(t) = k.arg(m, rule, -1, -1, i) else { return WHY_BAD_TERM };
+            let (tag, val) = k.term(m, t);
+            let e = s + STEP_WORDS + COL_WORDS * i;
+            w.set(e, 0);
+            let (tag, l) = match tag {
+                TAG_BIND => match w.bound(e, val) {
+                    Some(f) => (TAG_SAME, w.get(f + 1)),
+                    None => (TAG_BIND, loc(0, SRC_TRACE, i as u32)),
+                },
+                TAG_WILD => return WHY_HEAD_UNBOUND,
+                0 => return WHY_BAD_TERM,
+                other => (other, 0),
+            };
+            if matches!(tag, TAG_SYM | TAG_NUM) {
+                mask |= 1 << i;
+            }
+            w.set(e, tag);
+            w.set(e + 1, l);
+            w.set64(e + 2, val);
+        }
+        w.set(s + 7, mask);
+        s += STEP_WORDS + COL_WORDS * head_arity;
+        (width, first) = (1, false);
+    }
     for p in 0..n {
         // The step at place `p`: the term's first, then the rest in key order.
         let id = if let (0, Some(t)) = (p, term) {
@@ -492,10 +560,8 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
             SIDE_AFTER
         } else if source {
             SIDE_CHANGE
-        } else if (sk, sj) < term_key {
-            SIDE_AFTER
         } else {
-            SIDE_BEFORE
+            SIDE_SIGNED
         };
         // Its terms, and whether it binds a variable no earlier entry did.
         let (mut binds, mut wild) = (false, false);
@@ -598,6 +664,14 @@ fn lower(k: &Kf<'_>, names: &[i64; NAMES], item: usize, c: u32, b: &mut [u8], o:
             first = false;
         }
     }
+    if recheck {
+        // Its end: the candidate derived.
+        for (x, v) in [OP_CHECK, head as u32, 0, WHERE_TRACE, u32::MAX, u32::MAX, NONE32, 0].into_iter().enumerate() {
+            w.set(s + x, v);
+        }
+        w.set(7, width);
+        return 0;
+    }
     // The head: each column a constant, or a variable a step bound.
     w.set(s, OP_HEAD);
     w.set(s + 1, head as u32);
@@ -654,7 +728,7 @@ fn names(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     for (k, n) in rerail_rr_syntax::tape::KIND_NAMES.iter().chain(rerail_rr_syntax::tape::FIELD_NAMES).enumerate() {
         set_word::<u32>(ch, CH_LSYMS_AT + 4 * k, find(n));
     }
-    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT] {
+    for at in [CH_CHAINS_AT, CH_LONGEST_AT, CH_REFUSED_AT, CH_WHY_AT, CH_MODULE_AT, CH_RULE_AT, CH_PATTERNS_AT, CH_PCAP_AT, CH_WIDEST_AT, CH_SINGLE_AT, CH_UNPORTED_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT] {
         set_word::<u32>(ch, at, 0);
     }
 }
@@ -788,8 +862,24 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         let ([], [ch]) = c.views([], [CHAIN_BLOCK]);
         let (ptable, pcap, dir) = (word::<u32>(ch, CH_PTABLE_AT) as usize, word::<u32>(ch, CH_PCAP_AT) as usize, word::<u32>(ch, CH_DIR_AT) as usize);
         let slist = word::<u32>(ch, CH_SLIST_AT) as usize;
+        // Each list's room, back to back in the single-file list's: its chains counted first.
+        let mut counts = [0u32; 4];
+        for i in 0..rules {
+            let at = CH_ITEMS_AT + ITEM_BYTES * i;
+            let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
+            if why == 0 {
+                for x in 0..n as usize {
+                    counts[list_of(ch, word::<u32>(ch, dir + 4 * (chain + x)) as usize)] += 1;
+                }
+            }
+        }
+        let mut places = [slist; 4];
+        for l in 1..4 {
+            places[l] = places[l - 1] + 4 * counts[l - 1] as usize;
+        }
+        let mut filled = [0u32; 4];
         let (mut refused, mut patterns, mut first): (u32, u32, Option<(i32, u32, u32)>) = (0, 0, None);
-        let (mut widest, mut single, mut unported) = (0u32, 0u32, 0u32);
+        let (mut widest, mut unported) = (0u32, 0u32);
         for i in 0..rules {
             let at = CH_ITEMS_AT + ITEM_BYTES * i;
             let (chain, n, why) = (word::<u32>(ch, at) as usize, word::<u32>(ch, at + 4), word::<u32>(ch, at + 12));
@@ -806,17 +896,17 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 let head = word::<u32>(ch, o + 8);
                 let port = (0..KFORM).find(|&k| word::<u32>(ch, CH_NAMES_AT + 4 * (N_KFORM + k)) == head && head != 0).map_or(NONE32, |k| k as u32);
                 set_word::<u32>(ch, o + 44, port);
-                unported += u32::from(port == NONE32);
+                let l = list_of(ch, o);
+                // A single-file chain's head is its port; a cross-file one's is the relation the run binds it to.
+                unported += u32::from(port == NONE32 && l == 0);
                 widest = widest.max(word::<u32>(ch, o + 28));
-                if word::<u32>(ch, o + 20) == 0 {
-                    set_word::<u32>(ch, slist + 4 * single as usize, (chain + x) as u32);
-                    single += 1;
-                }
+                set_word::<u32>(ch, places[l] + 4 * filled[l] as usize, (chain + x) as u32);
+                filled[l] += 1;
                 let steps = word::<u32>(ch, o + 24) as usize;
                 let mut s = o + 4 * CHAIN_WORDS;
                 for _ in 0..steps {
                     let (op, rel, arity, wh) = (word::<u32>(ch, s), word::<u32>(ch, s + 4), word::<u32>(ch, s + 8), word::<u32>(ch, s + 12));
-                    if op != OP_FILTER && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
+                    if op != OP_FILTER && op != OP_GIVEN && wh & 0xFF == WHERE_TRACE && word::<u32>(ch, s + 28) != 0 && pattern_insert(ch, ptable, pcap, rel, arity | word::<u32>(ch, s + 28) << 16) {
                         patterns += 1;
                     }
                     s += 4 * (STEP_WORDS + COL_WORDS * arity as usize);
@@ -826,7 +916,10 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
         set_word::<u32>(ch, CH_PATTERNS_AT, patterns);
         set_word::<u32>(ch, CH_REFUSED_AT, refused);
         set_word::<u32>(ch, CH_WIDEST_AT, widest);
-        set_word::<u32>(ch, CH_SINGLE_AT, single);
+        for (l, (n_at, list_at)) in [(CH_SINGLE_AT, CH_SLIST_AT), (CH_COLD_AT, CH_CLIST_AT), (CH_TERMS_AT, CH_TLIST_AT), (CH_RECHECKS_AT, CH_RLIST_AT)].into_iter().enumerate() {
+            set_word::<u32>(ch, n_at, counts[l]);
+            set_word::<u32>(ch, list_at, places[l] as u32);
+        }
         set_word::<u32>(ch, CH_UNPORTED_AT, unported);
         if let Some((m, r, why)) = first {
             set_word::<u32>(ch, CH_WHY_AT, why);
@@ -839,6 +932,16 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     c.seal(CHAIN_BLOCK, end - BODY_AT);
     if refused != 0 {
         c.meter.fault.get_or_insert(crate::Fault::Refused(why));
+    }
+}
+
+/// The list the chain at byte `o` is in: 0 the single-file chains, 1 the cold chains, 2 the terms, 3 the recheck chains.
+fn list_of(ch: &[u8], o: usize) -> usize {
+    match word::<u32>(ch, o + 20) {
+        WAVE_SINGLE => 0,
+        WAVE_RECHECK => 3,
+        _ if word::<u32>(ch, o + 16) == NONE32 => 1,
+        _ => 2,
     }
 }
 
@@ -898,6 +1001,13 @@ pub fn patterns(ch: &[u8]) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
 pub fn singles(ch: &[u8]) -> impl Iterator<Item = u32> + '_ {
     let slist = word::<u32>(ch, CH_SLIST_AT) as usize;
     (0..word::<u32>(ch, CH_SINGLE_AT) as usize).map(move |k| word::<u32>(ch, slist + 4 * k))
+}
+
+/// The chains of list `at` (its count's word: `CH_SINGLE_AT`, `CH_COLD_AT`, `CH_TERMS_AT`, `CH_RECHECKS_AT`; its place
+/// the next word), by number.
+pub fn list(ch: &[u8], at: usize) -> impl Iterator<Item = u32> + '_ {
+    let place = word::<u32>(ch, at + 4) as usize;
+    (0..word::<u32>(ch, at) as usize).map(move |k| word::<u32>(ch, place + 4 * k))
 }
 
 /// Chain `x`'s place in a chain block.

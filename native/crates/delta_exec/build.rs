@@ -137,7 +137,8 @@ fn interface(decl: &str) -> Result<(String, String), String> {
             "of" => format!("RunsShape::Of({what:?})"),
             "shape" => format!("RunsShape::Fixed({what:?})"),
             "like" => format!("RunsShape::Like({what:?})"),
-            _ => return Err(format!("{name}: RUNS {slot}: {how} is not where a shape comes from (of, shape)")),
+            "rel" => format!("RunsShape::Rel({what:?})"),
+            _ => return Err(format!("{name}: RUNS {slot}: {how} is not where a shape comes from (of, shape, like, rel)")),
         };
         writeln!(code, "        RunsSlot {{ slot: {at}, shape: {shape} }},").unwrap();
     }

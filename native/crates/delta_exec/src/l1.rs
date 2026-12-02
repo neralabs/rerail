@@ -88,6 +88,8 @@ pub const TAPE_PATH: usize = 1;
 pub const TAPE_SOURCE: usize = 3;
 pub const TAPE_TAPE: usize = 7;
 pub const TAPE_SYMS: usize = 11;
+// The cross-file wave reads the document set's path and symbols blob where this row holds them.
+const _: () = assert!(TAPE_PATH == rerail_delta_twins::wave::DOC_PATH_COL && TAPE_SYMS == rerail_delta_twins::wave::DOC_SYMS_COL);
 
 /// Document `d`'s row in the tape port: at `path` (its symbol), in `grammar`, its blobs `doc` and its symbols blob.
 pub fn tape_row(d: i64, path: i64, grammar: i64, doc: &DocIds, syms: &BlobId) -> [i64; 15] {
