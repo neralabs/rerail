@@ -4,6 +4,10 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## Unreleased
+
+0.2.3 makes `.rerail`, Rerail's own rule language, the way rules are written. It can express architectural, higher-level rules, more powerful than linter rules, as the new Prisma, Postgres migrations and TanStack Query packs show. Every other pack now ships its rules in `.rerail` too, and `/rerail-create` writes your code rules in it, with no pack needed. Rules and packs now run as set, with no approval step. Checks after an edit answer sooner, and `rerail update` brings your packs along.
+
 ## 0.2.2 (2026-11-25)
 
 0.2.2 keeps your coding agent moving while Rerail is busy. Whether Rerail is opening a large checkout, catching up with Git worktrees you just added, waiting for its database or not answering at all, it now holds up your sessions' hooks far less, and a steer its checks find later reaches the agent at its next step instead of being lost. On Linux, as a session opens in a checkout of about 100,000 files, Rerail's longest pause fell from 38 seconds to under one. The dashboard keeps pace too, showing a change as soon as it is written instead of at its next 5-second refresh, and a rule pack's page can now filter its rules by the risk each one guards against. To keep them quick, hooks no longer wait for the disk at each write, so a power cut or an operating system crash can take about the last 5 seconds of history, more on a stalled disk; rule and setting changes are still saved before Rerail says they are made. Updating from 0.2.1, `rerail update` brings your rule packs along, each to the newest version that fits; a third party's pack runs in Log until you approve its new version.
