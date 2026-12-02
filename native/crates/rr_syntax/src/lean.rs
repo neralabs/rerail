@@ -1,5 +1,6 @@
-//! A lean `.rerail` parser for the tape alone: the baseline the compiled grammar is measured against
-//! (docs/parser-generators/30-a-lean-rust-baseline.md). It is not on the product's path.
+//! A lean `.rerail` parser for the tape alone: the engine's parser of a rule file's tape (`TapeImage::encode_rr`,
+//! through `formats::rr_tape` and `tape_to`), and the baseline the compiled grammar is measured against
+//! (docs/parser-generators/30-a-lean-rust-baseline.md). `syntax::Parser` gives the statements and the syntax errors.
 //!
 //! It reads the grammar `syntax::Parser` reads and gives the same tape (`crate::tape`), node for
 //! node, written as a fast hand-written parser would be:
