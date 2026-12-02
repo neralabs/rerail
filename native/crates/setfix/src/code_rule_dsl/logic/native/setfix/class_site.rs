@@ -46,9 +46,61 @@ pub(super) struct Viewed<'a> {
     /// A first step's: the source's rows a scan lists (`Source::scan_len`), past which a tape value's lie, found by its
     /// index as by a lookup and listed by no scan (decision 0431 §8). `u32::MAX` for a later step.
     below: u32,
+    /// A scan's rows read as found (`scan_found`): each row's values (the view's columns, `.2` a row) at its place
+    /// in `.1` by its source row, which `get` reads; none, `get` reads the source.
+    scanned: RefCell<Option<(rustc_hash::FxHashMap<u32, u32>, Vec<i64>, usize)>>,
 }
 
 impl Viewed<'_> {
+    /// A scan of a view by its keys (`ViewRead::scan`, a `ViewScan`'s, its keys constants) read as the walk's lookup
+    /// reads it: each key's rows with their values at once (`View::find_read`, the source's `lookup_read`), kept for
+    /// `get`, each checked as `rows` checks it. False where the probe is no view's by its keys or the source reads no
+    /// rows as found. Listed and then each value read alone (`rows`, `get` a source call a value), `rf_site`'s
+    /// `kind(c, K)` was 0.18 s against the walk's 0.12 for its 530,039 rows.
+    fn scan_found(&self, kv: &[i64; 8], f: &mut impl FnMut(u32) -> bool) -> bool {
+        let Form::Source(v, icols, lead, ..) = &self.probed.form else { return false };
+        let nk = self.nkeys;
+        if !self.ends.is_empty() || icols.len() != nk || v.cols.len() > READ {
+            return false;
+        }
+        let pcols = &self.probed.cols;
+        let mut key = [0i64; MAX_KEY];
+        for (k, &c) in key.iter_mut().zip(icols.iter()) {
+            let Some(q) = pcols[..nk].iter().position(|&x| x == c) else { return false };
+            *k = kv[q];
+        }
+        let w = v.cols.len();
+        let need = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+        let mut cursor = crate::code_rule_dsl::facts::vtab::ProbeCursor::default();
+        let mut spare = None;
+        let Some(found) = v.find_read(icols, &key[..nk], *lead, need, &mut cursor, &mut spare) else { return false };
+        let mut scanned = self.scanned.borrow_mut();
+        let (at, vals, _) = scanned.get_or_insert_with(|| (Default::default(), Vec::new(), w));
+        at.clear();
+        vals.clear();
+        let rows = found.rows();
+        self.walked.set(self.walked.get() + rows.len() as u64);
+        for &(row, ref got) in rows {
+            if row >= self.below {
+                continue;
+            }
+            let hit = (0..nk).all(|q| got[pcols[q]] == kv[q]) && self.tests.iter().all(|&(a, b)| got[pcols[a]] == got[pcols[b]]);
+            if !hit {
+                continue;
+            }
+            at.insert(row, (vals.len() / w) as u32);
+            vals.extend_from_slice(&got[..w]);
+        }
+        let order: Vec<u32> = rows.iter().map(|r| r.0).filter(|r| at.contains_key(r)).collect();
+        drop(scanned);
+        for r in order {
+            if !f(r) {
+                break;
+            }
+        }
+        true
+    }
+
     fn rows(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
         let mut buf = self.kv.borrow_mut();
         buf.resize((self.nkeys + self.ends.len()).max(1) * CHUNK, 0);
@@ -122,11 +174,19 @@ impl rerail_join_classes::view::ViewRead for Viewed<'_> {
         self.rows(kv, f);
     }
     #[inline(always)]
-    unsafe fn scan(&self, kv: &[i64; 8], f: impl FnMut(u32) -> bool) {
-        self.rows(kv, f);
+    unsafe fn scan(&self, kv: &[i64; 8], mut f: impl FnMut(u32) -> bool) {
+        if !self.scan_found(kv, &mut f) {
+            *self.scanned.borrow_mut() = None;
+            self.rows(kv, f);
+        }
     }
     #[inline(always)]
     unsafe fn get(&self, r: u32, col: u32) -> i64 {
+        if let Some((at, vals, w)) = self.scanned.borrow().as_ref()
+            && let Some(&p) = at.get(&r)
+        {
+            return vals[p as usize * w + col as usize];
+        }
         self.probed.data.get(r, col as usize)
     }
     /// A chunk's keys in one probe (`Ordered::spans` of `nd` keys), not a probe a key: a view's join over a recursive
@@ -1866,7 +1926,7 @@ fn witness_reader<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, keys: &[(
     let (cols, mut prog) = prog_of(keys, &[], tests);
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
     let tests = std::mem::take(&mut prog.tests);
-    Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), below: u32::MAX }
+    Viewed { probed: ordered(j, store, src, &kcols, cols, None), nkeys: keys.len(), ends: Vec::new(), tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), below: u32::MAX, scanned: RefCell::new(None) }
 }
 
 /// The texts a chain's steps so far hold (`text_step`): the held cats (a slot's two parts and whether dotted, read
@@ -2842,6 +2902,7 @@ struct First<'a, 'l> {
 impl First<'_, '_> {
     /// The binding's rows into `ids` (cleared first: the scan's ids of the binding before, their room kept).
     fn ids_into(&self, ys: &[usize], vals: &[i64], ids: &mut Vec<u32>) {
+        let _ids = crate::code_rule_dsl::logic::profile::span(|| format!("class: a first step's ids ({})", self.probed.form_name()));
         ids.clear();
         let v = |x: Val| match x {
             Val::Const(c) => c,
@@ -2862,6 +2923,9 @@ impl First<'_, '_> {
         spans.clear();
         if !self.probed.empty() {
             self.probed.spans(nk, kv, 1, spans);
+        }
+        if crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("class: a first step's candidates ({})", self.probed.form_name()), spans.iter().map(|&(_, a, b)| (b - a) as usize).sum());
         }
         ids.extend(
             spans.iter().flat_map(|&(_, a, b)| a..b)
@@ -3165,7 +3229,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 // A chunk's nodes read ahead, as the walk's fused call reads them (`reads_ahead`: a path's granules
                 // made at once).
                 if let Some(src) = src.filter(|_| name == "node_path") {
-                    p = p.ahead(Box::new(move |ns: &[i64]| src.node_reads_ahead(name, ns)));
+                    // The source keeps each node's path (`node_words`): none kept here too.
+                    p = p.ahead(Box::new(move |ns: &[i64]| src.node_reads_ahead(name, ns))).unmemoized();
                 }
                 if let Some(v) = preset_of(from) {
                     p = p.of_node(v);
@@ -3324,7 +3389,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Src::In(r, _) if first && keys.is_empty() => j.bound(r).view.as_ref().map_or(u32::MAX, |v| u32::try_from(v.src.scan_len()).unwrap_or(u32::MAX)),
                 _ => u32::MAX,
             };
-            let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), below };
+            let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), below, scanned: RefCell::new(None) };
             let carry = if first { Vec::new() } else { before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect() };
             let v = ViewSetup::over(reader, keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), cols, prog, carry);
             parts.push(match kind {

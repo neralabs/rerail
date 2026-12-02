@@ -405,12 +405,21 @@ pub struct NodeTextSetup<'a> {
     /// The site's read ahead of a chunk's nodes not yet found (`ahead`), and its buffer.
     ahead: Option<Box<dyn Fn(&[i64]) + 'a>>,
     nodes: core::cell::RefCell<Vec<i64>>,
+    /// Each node read through `read` every time, no value kept (`unmemoized`): a source that keeps its own.
+    unmemoized: bool,
 }
 
 impl<'a> NodeTextSetup<'a> {
     /// A node's text of slot `from` into `to`, read by the site's `read`, its values in `book`.
     pub fn reading(read: Box<dyn Fn(i64) -> Option<NodeBytes<'a>> + 'a>, from: usize, to: usize, book: Texts) -> Self {
-        NodeTextSetup { read, from, node: None, to, book, found: None, or_none: false, by_node: Default::default(), ahead: None, nodes: Default::default() }
+        NodeTextSetup { read, from, node: None, to, book, found: None, or_none: false, by_node: Default::default(), ahead: None, nodes: Default::default(), unmemoized: false }
+    }
+
+    /// Each node read through its reader every time, none kept here: a source that keeps its values itself (a node's
+    /// path, `node_path`'s words), where a table of them a run was two lookups and an insert a row more than the walk's.
+    pub fn unmemoized(mut self) -> Self {
+        self.unmemoized = true;
+        self
     }
 
     /// Its chunk's nodes not yet found handed to `f` first, at once (two or more): a source that reads them together
@@ -460,17 +469,24 @@ impl<'a> NodeTextSetup<'a> {
 
     /// Its node's value: none where the source holds no text of it.
     fn value(&self, node: i64) -> Option<i64> {
+        if self.unmemoized {
+            return self.read_value(node);
+        }
         if let Some(&v) = self.by_node.borrow().get(&node) {
             return v;
         }
-        let v = match (self.read)(node) {
+        let v = self.read_value(node);
+        self.by_node.borrow_mut().insert(node, v);
+        v
+    }
+
+    fn read_value(&self, node: i64) -> Option<i64> {
+        match (self.read)(node) {
             Some(NodeBytes::Lent(b)) => self.of_bytes(b, true),
             Some(NodeBytes::Made(b)) => self.of_bytes(&b, false),
             Some(NodeBytes::Value(v)) => Some(v),
             None => None,
-        };
-        self.by_node.borrow_mut().insert(node, v);
-        v
+        }
     }
 }
 
@@ -483,9 +499,12 @@ impl<const S: usize> Step<S> for NodeText {
         if let (Some(ahead), None) = (&s.ahead, s.node) {
             let mut nodes = s.nodes.borrow_mut();
             nodes.clear();
-            let by_node = s.by_node.borrow();
-            nodes.extend(at[..n].iter().map(|&r| c.cols[s.from][r as usize]).filter(|n| !by_node.contains_key(n)));
-            drop(by_node);
+            if s.unmemoized {
+                nodes.extend(at[..n].iter().map(|&r| c.cols[s.from][r as usize]));
+            } else {
+                let by_node = s.by_node.borrow();
+                nodes.extend(at[..n].iter().map(|&r| c.cols[s.from][r as usize]).filter(|n| !by_node.contains_key(n)));
+            }
             if nodes.len() >= 2 {
                 ahead(&nodes);
             }
