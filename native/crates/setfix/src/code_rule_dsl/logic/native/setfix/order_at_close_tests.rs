@@ -397,6 +397,45 @@ fn a_led_runs_ties_alone_are_put_in_order() {
     }) }
 }
 
+/// A class whose head makes a text (`str_concat`: its rows held until their texts are interned, `MadeHead`) over an
+/// input recorded in five runs: each run's rows a planned run of the head's, started where its rows start as the held
+/// rows are offered. Before, each run was started before any row was offered (all at the head's first row), and the
+/// five runs' rows were taken as one run in order: rows said sorted that were not (`Sorted::note`, the document
+/// rules' `rr_dk` probes, a scan of `dc_key` making node texts). The head's rows lie in order, recorded so.
+#[test]
+fn a_made_heads_held_rows_start_their_planned_runs_in_place() {
+    with_join_classes(true, || {
+        let db = connection();
+        crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
+        let syms = symbols(&db).unwrap();
+        // Five runs, each in order, each starting below the last one's end (`Rel::push` records a run so).
+        let mut r = Rel::new("x", b"is");
+        for run in 0..5i64 {
+            for i in 0..40i64 {
+                let a = (4 - run) * 100 + i;
+                let s = syms.write().unwrap().id(&format!("n{}", a % 7));
+                r.push(&[a, s]);
+            }
+        }
+        let input = InRel::moved(r);
+        assert_eq!(input.runs().len(), 5, "the input recorded in five runs");
+        adopt(&db, "made_in", Arc::new(input));
+        let rule = hex(&format!("pos r:{} v0 v1\nfunc str_concat v2 v1 x:{}\nhead v0 v2", hex("made_in"), hex("_x")));
+        open(&db, &format!("name made_head\nrel made_head is empty\nnowrite\nseed 0 {rule}")).unwrap();
+        run(&db, "made_head", 0).unwrap();
+        let ran: Vec<u64> = class_runs(&db, "made_head").unwrap().iter().copied().collect();
+        assert!(ran.iter().any(|&n| n > 0), "the rule ran by its class: {ran:?}");
+        close(&db, "made_head").unwrap();
+        let rel = held(&db, "made_head").expect("the head");
+        let m = rel.len() as u32;
+        assert_eq!(m, 200, "a row a input row");
+        let firsts: Vec<i64> = (0..rel.len()).map(|i| rel.at(i).at(0)).collect();
+        assert!(firsts.is_sorted(), "its rows in order: {firsts:?}");
+        let known: u32 = rel.sorted.within(&[0, 1], 0, m).iter().map(|(a, b)| b - a).sum();
+        assert_eq!(known, m, "the order recorded over every row");
+    });
+}
+
 /// A native result (a Rust form's rows, `retain_flat`, `retain_cells`, `retain`) is sorted whole and its repeats
 /// dropped as it is held: its order is recorded over every row, and it is held by its name (AD-014). Before, it was
 /// recorded in none, and each reader's plan took its rows as in no order.

@@ -1552,6 +1552,9 @@ struct MadeHead<'a> {
     /// The atoms of `order`'s first texts, interned so far.
     atoms: Vec<i64>,
     held: Vec<i64>,
+    /// The planned runs (AD-010) started while rows are held, each its first held row and its lead
+    /// (`Fresh::plan_run_led`): each starts where its rows do when the held rows are offered (`HeadState::settle`).
+    runs: Vec<(usize, Option<usize>)>,
     syms: &'a mut Interner,
 }
 
@@ -1593,6 +1596,17 @@ impl MadeHead<'_> {
 }
 
 impl HeadState<'_> {
+    /// A planned run of its rows starts (AD-010), the rows batched before it offered first. Where a made head holds
+    /// its rows until their texts are interned (`MadeHead`), it starts at its first held row, when they are offered
+    /// (`settle`): started now, every run would start before any of its rows and none would hold them.
+    fn plan_run_led(&mut self, led: Option<usize>) {
+        self.emit_all();
+        let w = self.terms.len().max(1);
+        match &mut self.made {
+            Some(m) if self.aside.is_none() && self.collect.is_none() => m.runs.push((m.held.len() / w, led)),
+            _ => self.fresh[self.head].plan_run_led(led),
+        }
+    }
     /// The rows made since the last (`batch`, `batched` of them, the head's terms each): set aside, collected, or
     /// offered to the head's fresh rows up to the run's width cap, in one batch (`Fresh::offer_batch`: their hashes
     /// made and their slots asked of memory ahead of the probes, where a row offered alone waited on two misses).
@@ -1646,14 +1660,28 @@ impl HeadState<'_> {
         // Offered together where nothing sets them aside or collects them (`Fresh::offer_batch`, as `Heads::take`).
         if self.aside.is_none() && self.collect.is_none() && self.error.is_none() {
             let rel = self.rel.expect("a head relation where nothing collects");
-            self.row.clear();
-            for r in m.held.chunks_exact(w) {
-                self.row.extend(r.iter().zip(&self.terms).map(|(&v, t)| if matches!(t, Out::Made(_)) { m.atoms[v as usize] } else { v }));
-            }
             let fresh = &mut self.fresh[self.head];
             fresh.emitted += (m.held.len() / w.max(1)) as u64;
-            if !fresh.offer_batch(&self.row, rel, self.cap) {
-                self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
+            // Each stretch of held rows offered in the planned run started at its first row (`runs`), then the rest.
+            let runs = std::mem::take(&mut m.runs);
+            let rows = m.held.len() / w.max(1);
+            let mut from = 0;
+            // `None` past the last: the rest, no run started after it.
+            for (to, led) in runs.iter().map(|&(at, led)| (at, Some(led))).chain([(rows, None)]) {
+                if to > from {
+                    self.row.clear();
+                    for r in m.held[from * w..to * w].chunks_exact(w) {
+                        self.row.extend(r.iter().zip(&self.terms).map(|(&v, t)| if matches!(t, Out::Made(_)) { m.atoms[v as usize] } else { v }));
+                    }
+                    if !fresh.offer_batch(&self.row, rel, self.cap) {
+                        self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
+                        break;
+                    }
+                    from = to;
+                }
+                if let Some(led) = led {
+                    fresh.plan_run_led(led);
+                }
             }
             m.held.clear();
             self.made = Some(m);
@@ -3911,7 +3939,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         terms.extend(ys.iter().map(|&y| preset_of(y).map_or(Out::Slot(y), Out::Const)));
     }
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
-    let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
+    let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), runs: Vec::new(), syms });
     // The rows a first scan going on from a cut reads (decision 0206), where they are those it left in place (in
     // the order they lie): the recorded runs hold them as they hold the range's.
     let left_in_place = match parts.first() {
@@ -4094,7 +4122,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     o.last = None;
                     if o.runs {
                         let led = o.led;
-                        st.fresh[st.head].plan_run_led(led);
+                        st.plan_run_led(led);
                     }
                 }
             }
@@ -4193,7 +4221,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             o.last = None;
                             if o.runs {
                                 let led = o.led;
-                                st.fresh[st.head].plan_run_led(led);
+                                st.plan_run_led(led);
                             }
                         }
                     }
