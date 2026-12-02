@@ -2,7 +2,8 @@
  * Deleting a rule created by you from this repository, from the rule sheet: one `PUT /api/repository/attachments`
  * that removes its library-rule attachments, queued among the attachment writes in click order. The rule stays in
  * the library (no `DELETE /api/library-rules`, which would take it out of every repository). The toast's Undo
- * (`ruleundo`) adds the same attachments back. Deleting an edited copy leaves its original off: the toast says so.
+ * (`ruleundo`) adds the same attachments back, which Overview does not count as a rule added. Deleting an edited copy
+ * leaves its original off: the toast says so.
  */
 import { data, repoName, titleOf } from "./state.js";
 import { failed as failedText } from "./format.js";
@@ -10,7 +11,7 @@ import { send } from "./api.js";
 import { captureScope, inScope, queueInScope, refreshNow } from "./poll.js";
 import { closePanel, toast } from "./shell.js";
 import { libraryAttachments } from "./render/rule-sheet-model.js";
-import { deletedText } from "./render/rule-changes.js";
+import { deletedText, noteRestored } from "./render/rule-changes.js";
 
 const ATTACHMENTS = "/api/repository/attachments";
 
@@ -62,6 +63,8 @@ export async function restoreRule(id) {
     }
   }
   removed.delete(id);
+  // Put back by the person, not changed from outside: Overview's "Your rules changed" leaves it out.
+  if (entry.scope.target.repository !== undefined) noteRestored(entry.scope.target.repository, id);
   await refreshNow();
   toast(`Restored to ${entry.repo}.`);
 }

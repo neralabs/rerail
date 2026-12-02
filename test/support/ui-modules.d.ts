@@ -460,8 +460,11 @@ declare module "*/ui/merge-model.js" {
 declare module "*/ui/render/rule-changes.js" {
   type Changed = { origin: string; enabled: boolean; rule: { id: string; mode: string; title?: string; description?: string | null; scope?: object; clauses?: readonly object[] };
     addedAt: number | null; updatedAt: number | null; copiedFromRuleId: string | null };
-  /** The rules created by you that were added or edited after `since`; a rule both added and edited counts as added. */
-  export function changedSince<T extends Changed>(rules: readonly T[], since: number): { added: T[]; edited: T[] };
+  /**
+   * The rules created by you that were added or edited after `since`; a rule both added and edited counts as added.
+   * `restored`: rule id → when the dashboard's Undo put it back, which is not counted as added.
+   */
+  export function changedSince<T extends Changed>(rules: readonly T[], since: number, restored?: ReadonlyMap<string, number>): { added: T[]; edited: T[] };
   /** "2 added and 1 edited". */
   export function changeCounts(changes: { added: readonly object[]; edited: readonly object[] }): string;
   /** "set to Steer", "set to Log only", or the counts of each. */

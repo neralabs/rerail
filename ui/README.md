@@ -33,7 +33,8 @@ daemon's `/api` operations and `/healthz` (`api.js`).
 - `render/rule-changes.js` says what changed in the rules created by you, after the fact: a rule added or edited
   from a coding agent's session or a terminal runs as it is set at once, with nothing asked. Overview's notice counts
   such rules added and edited since it was last dismissed (a week back for a
-  browser that never dismissed it; kept per repository in the browser's storage); a pack's page names its rules that
+  browser that never dismissed it; kept per repository in the browser's storage), and not a rule the toast's Undo put
+  back after a Delete; a pack's page names its rules that
   are off while their edited copy runs in their place, and those rows read "Edited"; a rule's Source shows Last edited,
   what an edited copy was edited from and what changed, and on the original a link to its edited copy. A worktree's
   own rule files and other publishers' packs are not counted.

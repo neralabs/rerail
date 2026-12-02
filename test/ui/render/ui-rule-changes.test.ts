@@ -37,6 +37,18 @@ describe("the rules created by you that changed since the notice was last dismis
     expect(changes.edited).toEqual([]);
   });
 
+  it("leaves out a rule the dashboard's Undo put back, until it is added or edited again after that", () => {
+    const restored = new Map([["mine", SEEN + 5], ["copy", SEEN + 5]]);
+    // Undo adds the rule again, so the daemon gives it a new addedAt, no later than the Undo.
+    const putBack = [rule("mine", { addedAt: SEEN + 4, updatedAt: SEEN - DAY }), rule("copy", { addedAt: SEEN + 4, copiedFromRuleId: "no-any" })];
+    expect(changedSince(putBack, SEEN, restored)).toEqual({ added: [], edited: [] });
+
+    const editedAfter = rule("mine", { addedAt: SEEN + 4, updatedAt: SEEN + 9 });
+    expect(ids(changedSince([editedAfter], SEEN, restored).edited)).toEqual(["mine"]);
+    const addedAgain = rule("mine", { addedAt: SEEN + 7 });
+    expect(ids(changedSince([addedAgain], SEEN, restored).added)).toEqual(["mine"]);
+  });
+
   it("leaves out a pack's rules, which the dashboard's own switches change", () => {
     const changes = changedSince([rule("eslint-no-debugger", { origin: "pack", addedAt: SEEN + 1 })], SEEN);
     expect(changes).toEqual({ added: [], edited: [] });
