@@ -320,6 +320,12 @@ describe("scrubSecrets", () => {
     }
   });
 
+  it("ends a bare value before an escaped quote, so JSON text still parses, and keeps any other backslash in it", () => {
+    const text = JSON.stringify({ command: 'echo "TOKEN=Zk9xQ2mP7vLw8s"' });
+    expect(JSON.parse(scrubSecrets(text))).toEqual({ command: 'echo "TOKEN=[redacted:token]"' });
+    expect(scrubSecrets("DB_PASSWORD=Zk9x\\Q2mP7vLw8s")).toBe("DB_PASSWORD=[redacted:password]");
+  });
+
   it("never redacts hashes, UUIDs, integrity strings or data URIs, even under a secret-like key", () => {
     for (const text of [
       'token = "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"',
