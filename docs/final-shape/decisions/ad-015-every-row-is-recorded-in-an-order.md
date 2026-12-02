@@ -128,6 +128,13 @@ unplanned path, `Arrives::none`, and `members`.
   range's recorded runs, each run's first place found among the binding's ids. Pass 1 takes the ranged scan's order as
   its writer's. Measured: rows sorted in no planned run 5,046 (32,885), the writers' planned sorts 12,653,524, every
   site 40,659,034; findings identical, no row out of its plan's order.
+- **A cut's order is carried through the class, and a ranged scan's through the walk's cut**: a class going on from a
+  cut whose rows it reads in the order the cut recorded (`Rows0::by`) plans its head from that order, and records it
+  again where it cuts (a ranged scan's order where it read through one); the walk's cut records a ranged scan's order.
+  **A walk's scan whose plan writes its run sorted is read as it lies where its next probe names no key order**
+  (`scan_by`): it was put in an order no plan knew. Measured: rows sorted in no planned run 2,193 to 8,163 across
+  runs: what is left differs with where a budget's cuts fall (public_candidate's walk going on from a cut, 0 to
+  5,975); findings identical, no row out of its plan's order.
 
 ## Tests
 

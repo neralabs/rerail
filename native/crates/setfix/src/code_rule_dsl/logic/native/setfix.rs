@@ -3800,6 +3800,9 @@ struct Rows0 { of: RowsOf, lo: u32, bits: Vector<u64>, n: u64, order: Option<Vec
 impl Rows0 {
     /// A cut walk's rows left, in the order it was to read them, that order on `by` where known.
     fn left(of: RowsOf, ids: &[u32], by: Option<Vector<usize>>) -> Rows0 {
+        if by.is_none() && crate::code_rule_dsl::prof::on() && !ids.is_sorted() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("cut: rows left in no recorded order, {}", WHY_UNPLANNED.with(std::cell::Cell::get)), ids.len());
+        }
         Rows0 { order: Some(ids.iter().copied().collect::<rerail_blocks::vector::Vector<_>>()), by, ..Rows0::of(of, ids) }
     }
     #[inline]
@@ -13998,10 +14001,18 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     cands = Cands::Owned(ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect());
                     left_in_place = Some((lo, hi));
                 }
+                // Its plan over the rows as they lie writes the run sorted (`OrderCheck::sorted`), and its next probe
+                // names no key order to put the scan in (`scan_by`): read as they lie, under that plan.
+                let sorted_lies = !as_lies && keys.is_empty() && !handed && early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs && c.sorted))
+                    && scan_by(j, store, i, binds).is_none();
+                if sorted_lies && let Some((ids, (lo, hi))) = only.as_ref().and_then(|o| o.order.as_deref()).zip(match cands { Cands::Range(lo, hi) => Some((lo, hi)), _ => None }) {
+                    cands = Cands::Owned(ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect());
+                    left_in_place = Some((lo, hi));
+                }
                 if as_lies && crate::code_rule_dsl::prof::on() && let Cands::Range(lo, hi) = cands {
                     crate::code_rule_dsl::prof::count("walk: a scan read as it lies for its plan's order (AD-015)", (hi - lo) as usize);
                 }
-                if keys.is_empty() && !handed && !as_lies {
+                if keys.is_empty() && !handed && !as_lies && !sorted_lies {
                     let left = only.as_ref().and_then(|o| o.order.as_deref()).zip(match cands { Cands::Range(lo, hi) => Some((lo, hi)), _ => None });
                     let left_by = only.as_ref().and_then(|o| o.by.clone());
                     if let Some((ids, (lo, hi))) = left && left_by.is_some() {
@@ -14012,6 +14023,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     } else if let Some((ids, (lo, hi))) = left {
                         let ids: Vector<u32> = ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect();
                         scan_why = "walk: a cut's rows in its order";
+                        if crate::code_rule_dsl::prof::on() {
+                            let e = match &early { None => "no early", Some(None) => "early none", Some(Some(c)) if c.sorted => "early sorted", Some(Some(c)) if c.runs => "early runs", Some(Some(_)) => "early no runs" };
+                            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: a cut's rows, no by: sorted {} {e}, scan_by {:?} :: {}", ids.is_sorted(), scan_by(j, store, i, binds), spec_line(j, store)), ids.len());
+                        }
                         cands = Cands::Owned(match scan_order(j, store, i, rows, &cands, binds, Some(&ids), None) {
                             Some(order) => {
                                 reordered = scan_by(j, store, i, binds);
@@ -14121,7 +14136,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     cands.any(|id| { if only.as_ref().is_none_or(|o| o.has(id)) { list.push(id) } false });
                     if cx.clock.is_some() && let Some(s) = j.shapes.get(i) { s[3 + SITE_LIST0].add(list.len() as u64); }
                     cx.list0 = Some((RowsOf::of(j, src), list.clone()));
-                    cx.list0_by.clone_from(&reordered);
+                    // The order it reads them in: its probe's key (`scan_by`), or a ranged scan's through its order.
+                    cx.list0_by = if ranged_lies { ranged_order(j, store, i).map(|c| c.into_iter().collect()) } else { reordered.clone() };
                     cands = Cands::Owned(list);
                 }
                 // A fused test is asked of its input whole: not one whose rows are restricted (a delta's, `only`), and

@@ -2267,6 +2267,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     };
     let mut first: Option<First<'_, '_>> = None;
     let mut ranged_first: Option<RangedFirst<'_, '_>> = None;
+    // The columns a first scan going on from a cut reads its rows in order on (`Rows0::by`, the cut's), where it
+    // reads them in the cut's order.
+    let mut left_by: Option<Vector<usize>> = None;
     let mut lefts = 0u64;
     // Each part's steps (the first, how many): from a level's pairs, the pairs' scan the second step's part's.
     // A witness's part its first step and the rest (its probes).
@@ -2527,7 +2530,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 None
             } else if keys.is_empty() {
                 only.map(|o| match &o.order {
-                    Some(order) => order.iter().copied().filter(|id| (lo..hi).contains(id)).collect(),
+                    Some(order) => {
+                        left_by.clone_from(&o.by);
+                        order.iter().copied().filter(|id| (lo..hi).contains(id)).collect()
+                    }
                     None => (lo..hi).filter(|&id| o.has(id)).collect::<Vec<u32>>(),
                 })
             } else {
@@ -2620,6 +2626,23 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         }
                     }
                     // Its plan derives no order of the head: the writer writes the run sorted.
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None })
+                }
+            }
+        }
+        // Its first scan going on from a cut, the rows it left read in the order it recorded (`Rows0::by`): the head's
+        // order from that order, one run.
+        (Drive::Once, Some(Part::Scan(_)), Step::Atom { keys, .. }) if shift == 0 && keys.is_empty() && first.is_none() && ranged_first.is_none() && rel.is_some()
+            && let Some(by) = left_by.as_ref() =>
+        {
+            match super::arrives_from(j, store, true, spans[0].0, by, &[]) {
+                Ok(a) => {
+                    // Leading with none of the head's first order: the writer writes the run sorted.
+                    let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
+                    Some(HeadOrder { runs: true, led, cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led)], starts: None })
+                }
+                Err(why) => {
+                    super::why_unplanned(why);
                     (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None })
                 }
             }
@@ -2929,7 +2952,14 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Part::ViewScan(_) => view_rows[at as usize..].to_vec(),
             _ => unreachable!("a class's first part under a budget is its scan or a view's"),
         };
-        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids, None)));
+        // The order it read them in, where known: a cut's (`left_by`), or a ranged scan's through its order
+        // (`ranged_order`); rows read as they lie are ascending.
+        let by = match (&parts[0], &ranged_first) {
+            (Part::Scan(_), Some(_)) => super::ranged_order(j, store, 0).map(|c| c.into_iter().collect()),
+            (Part::Scan(_), None) => left_by.clone(),
+            _ => None,
+        };
+        let left = cut.then(|| Some(Rows0::left(RowsOf::of(j, src), &left_ids, by)));
         Spent { work: work(&counts, &parts, runs), left, done: if cut { u64::from(at) } else { u64::from(total) }, led: true }
     });
     let out = step_outs(&parts, &kinds, &spans, &counts, steps, runs, shift, lefts);
