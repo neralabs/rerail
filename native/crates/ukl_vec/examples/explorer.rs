@@ -15,6 +15,9 @@
 //!   `x86`, `wasm`), the library functions it calls and theirs (`lib_ukl`, `rerail_reads::lanes`), and the
 //!   vocabulary they are written in (`rerail_ukl_lanes`).
 //!
+//! - **A run**: the kernels the page runs as wasm (`RUNS`), each run by the interpreter on fixed inputs: the inputs and
+//!   each output's words, what the page's wasm run of the kernel's Rust is checked against.
+//!
 //! A stage that refuses a kernel writes its message in place of its output: the refusal is what the stage says.
 
 use rerail_ukl::{Backend, Preprocess};
@@ -126,6 +129,9 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
             Err(e) => o.str("error", &e.0),
             Ok(vk) => {
                 o.str("vtape", &k::View::new(&vk.tape).listing());
+                if let Some(spec) = RUNS.iter().find(|r| r.0 == f.name) {
+                    o.raw("run", &interpreted(&p, &vk, spec));
+                }
                 let names = |i: u32| if i == u32::MAX { vk.name.clone() } else { p.funcs[i as usize].name.clone() };
                 let called = |i: u32| p.funcs[i as usize].called;
                 match ssa::build(&vk.tape, &names, &called) {
@@ -179,6 +185,84 @@ fn vector_path(main: &str, text: &str) -> (String, Vec<(&'static str, String)>) 
     }
     let rust = rust.into_iter().filter(|r| !r.1.is_empty()).map(|(k, t)| (k, t.join("\n\n"))).collect();
     (format!("[{}]", ks.join(",")), rust)
+}
+
+/// An argument of a kernel's run (`RUNS`): a buffer of `n` words in (word `i` from a fixed pattern below `m`), a
+/// buffer of `n` words out (zeros before the launch), or a value's words (a scalar, a structure).
+#[derive(Clone, Copy)]
+enum RunArg {
+    In(usize, u32),
+    Out(usize),
+    Words(&'static [u32]),
+}
+
+/// Each kernel the page runs as wasm (`run` in the data): its groups of one SIMD group (32 threads, the group Rust's)
+/// and its arguments. `follow` reads the tape's block rows and `tile_mma`'s Rust is refused: neither runs.
+const RUNS: &[(&str, u32, &[RunArg])] = {
+    use RunArg::*;
+    &[
+        ("ballot_compact", 8, &[Words(&[256, 1 << 30]), In(256, u32::MAX), Out(256), Out(1)]),
+        ("block_scan", 8, &[In(256, 1000), Out(256)]),
+        ("cold", 8, &[In(256, u32::MAX), Out(256), Words(&[256])]),
+        ("count_kinds", 8, &[In(256, 16), Out(16), Words(&[256])]),
+        ("fill", 8, &[Words(&[250, 7]), Out(256)]),
+        ("group_sum", 8, &[In(256, 1000), Out(8)]),
+        ("simd_scan", 8, &[In(256, 1000), Out(256), Out(8)]),
+        ("tg_histogram", 8, &[In(256, 64), Out(64)]),
+    ]
+};
+
+/// Word `i` of a run's input below `m`: a fixed pattern (a multiplicative hash's high bits).
+fn pattern(i: usize, m: u32) -> u32 {
+    let h = (i as u32).wrapping_mul(0x9e37_79b9).rotate_right(13) ^ 0x5bd1_e995;
+    if m == u32::MAX { h } else { h % m }
+}
+
+/// Kernel `k`'s run by the interpreter (`spec`): `{"groups", "block", "args": [{"in": words} | {"out": n} |
+/// {"words": words}], "want": each argument's words after it (an output's), else null}`, what the page's wasm run is
+/// checked against.
+fn interpreted(p: &rerail_ukl_vec::lower::Program, k: &vector::Kernel, spec: &(&str, u32, &[RunArg])) -> String {
+    use rerail_ukl_vec::run::{Arg, Exec, Launch};
+    let (_, groups, args) = *spec;
+    let mut bufs: Vec<Vec<u32>> = args
+        .iter()
+        .map(|a| match *a {
+            RunArg::In(n, m) => (0..n).map(|i| pattern(i, m)).collect(),
+            RunArg::Out(n) => vec![0; n],
+            RunArg::Words(w) => w.to_vec(),
+        })
+        .collect();
+    let mut run: Vec<Arg> = bufs
+        .iter_mut()
+        .zip(args)
+        .map(|(b, a)| match a {
+            RunArg::Words(_) => Arg::Bytes(b.iter().flat_map(|w| w.to_le_bytes()).collect()),
+            _ => Arg::Bytes((b.as_mut_ptr() as u64).to_le_bytes().to_vec()),
+        })
+        .collect();
+    // The shim's two past them: the groups' counts (none) and their first's position.
+    run.extend([Arg::Bytes(vec![0; 8]), Arg::Bytes(vec![0; 4])]);
+    let launch = Launch { grid: [groups, 1, 1], block: [32, 1, 1], local: 0, resident: 1, exec: Exec::Interpret };
+    let mut o = Obj::default();
+    o.num("groups", u64::from(groups));
+    o.num("block", 32);
+    if let Err(e) = rerail_ukl_vec::run::run(p, k, &run, launch) {
+        o.str("error", &e.0);
+        return o.finish();
+    }
+    let words = |w: &[u32]| format!("[{}]", w.iter().map(u32::to_string).collect::<Vec<_>>().join(","));
+    let ins: Vec<String> = args
+        .iter()
+        .map(|a| match *a {
+            RunArg::In(n, m) => format!("{{\"in\":{}}}", words(&(0..n).map(|i| pattern(i, m)).collect::<Vec<_>>())),
+            RunArg::Out(n) => format!("{{\"out\":{n}}}"),
+            RunArg::Words(w) => format!("{{\"words\":{}}}", words(w)),
+        })
+        .collect();
+    o.raw("args", &format!("[{}]", ins.join(",")));
+    let want: Vec<String> = bufs.iter().zip(args).map(|(b, a)| if matches!(a, RunArg::Out(_)) { words(b) } else { "null".into() }).collect();
+    o.raw("want", &format!("[{}]", want.join(",")));
+    o.finish()
 }
 
 /// Kernel Rust `text` whole: its own text, then what it reads. At `neon` lanes of NEON, the prelude it imports

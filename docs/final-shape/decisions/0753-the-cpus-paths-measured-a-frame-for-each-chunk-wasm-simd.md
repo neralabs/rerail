@@ -131,10 +131,17 @@ rerail-ukl-label's gate runs as wasm too: `label_parents_wasm_w8` gives the host
 - the tape format's lz4 is C: the wasm build names a C compiler with wasm's back end for that target alone
   (`CC_wasm32_wasip1`, Homebrew's clang; the farm's wrapper has none).
 
-## 4. The explorer's JIT stage
+## 4. The explorer's JIT and wasm stages, and wasm runs
 
-The explorer's data (`examples/explorer.rs`, now with `test-hooks`) holds the JIT's machine code of each kernel (each
-function's, `cl::compile_listed`, at the width its pressure chooses).
+The explorer's data (`examples/explorer.rs`, now with `test-hooks`) holds:
+
+- the JIT's machine code of each kernel (each function's, `cl::compile_listed`, at the width its pressure chooses);
+- each kernel's wasm Rust (one SIMD group of 32 lanes);
+- a run for each kernel that can run as wasm (`RUNS`: eight of the ten; `follow` reads the tape's block rows and
+  `tile_mma`'s Rust is refused): its groups, its inputs (a fixed pattern) and each output's words by the interpreter.
+
+The page holds the eight kernels' wasm as one module, and runs a kernel's on its run's inputs in the browser, checked
+against the interpreter's outputs. Each of the eight gives the interpreter's outputs (checked under Node too).
 
 ## 5. The x86 AOT Rust's cost
 
