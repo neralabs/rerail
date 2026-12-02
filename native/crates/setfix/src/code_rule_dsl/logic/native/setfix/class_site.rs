@@ -681,8 +681,15 @@ impl<'a> Grows<'a> {
     /// The view's index in a block for a chunk of `n` keys: made where its keys looked up so far, these too, are many
     /// against its rows; `None` while they are few, or where it has none.
     fn block(&self, n: usize) -> Option<&'a (crate::code_rule_dsl::facts::rows::InBlock, usize)> {
+        // Its index holds the rows the view had when it was made, which its source's own rows (`for_rows`) gave: a
+        // layered view's tape values, admitted in the fixpoint past them (decision 0431 §8), are in neither, and the
+        // walk's lookups find them. Read while it holds every row the view has, its source none past its own; by
+        // lookups otherwise.
+        let whole = |b: &(crate::code_rule_dsl::facts::rows::InBlock, usize)| {
+            self.rel.view.as_ref().is_none_or(|v| v.src.scan_len() == v.src.len() && b.0.rows as usize == self.rel.len())
+        };
         if let Some(b) = self.ix.grouped.get() {
-            return b.as_ref();
+            return b.as_ref().filter(|b| whole(b));
         }
         // A source made on lookup (an axis, containment) is probed through its lookups whatever their number: an index
         // of every row would make every one (`Source::made_on_lookup`; containment's batch solve, made by the class's
@@ -714,7 +721,10 @@ impl<'a> Grows<'a> {
         if asked * GROW_AT < rows as u64 {
             return None;
         }
-        let b = self.rel.view_block(self.ix);
+        if self.rel.view.as_ref().is_some_and(|v| v.src.scan_len() != v.src.len()) {
+            return None;
+        }
+        let b = self.rel.view_block(self.ix).filter(|b| whole(b));
         if b.is_some() {
             counted(super::CLASS_GROWN);
         }
@@ -1339,6 +1349,22 @@ impl HeadState<'_> {
         let Some(mut m) = self.made.take() else { return };
         m.intern();
         let w = self.terms.len();
+        // Offered together where nothing sets them aside or collects them (`Fresh::offer_batch`, as `Heads::take`).
+        if self.aside.is_none() && self.collect.is_none() && self.error.is_none() {
+            let rel = self.rel.expect("a head relation where nothing collects");
+            self.row.clear();
+            for r in m.held.chunks_exact(w) {
+                self.row.extend(r.iter().zip(&self.terms).map(|(&v, t)| if matches!(t, Out::Made(_)) { m.atoms[v as usize] } else { v }));
+            }
+            let fresh = &mut self.fresh[self.head];
+            fresh.emitted += (m.held.len() / w.max(1)) as u64;
+            if !fresh.offer_batch(&self.row, rel, self.cap) {
+                self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
+            }
+            m.held.clear();
+            self.made = Some(m);
+            return;
+        }
         for r in m.held.chunks_exact(w) {
             if self.error.is_some() {
                 break;
@@ -1368,6 +1394,32 @@ enum Out {
 impl Sink for Heads<'_> {
     fn take<const S: usize>(&self, _slots: &[usize], c: &Chunk<S>) {
         let st = &mut *self.st.borrow_mut();
+        // Rows offered to the head's fresh rows (no made text, none set aside or collected): the chunk's rows into one
+        // buffer, offered together (`Fresh::offer_batch`: their hashes made and their slots asked of memory rows
+        // ahead, where an offer a row waited on two misses; `look`'s head 330 ms against the walk's 233).
+        if st.made.is_none() && st.aside.is_none() && st.collect.is_none() && st.error.is_none() {
+            let rel = st.rel.expect("a head relation where nothing collects");
+            st.row.clear();
+            let mut n = 0u64;
+            c.each_live(|r| {
+                let r = r & (CHUNK - 1);
+                for t in &st.terms {
+                    st.row.push(match *t {
+                        Out::Slot(s) => c.cols[s][r],
+                        Out::Const(v) => v,
+                        Out::Made(_) => unreachable!("a made term's rows are held (`MadeHead`)"),
+                    });
+                }
+                n += 1;
+            });
+            st.n += n;
+            let fresh = &mut st.fresh[st.head];
+            fresh.emitted += n;
+            if !fresh.offer_batch(&st.row, rel, st.cap) {
+                st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
+            }
+            return;
+        }
         // Its live rows read off its mask (`each_live`): a chunk's places listed into an array made zeroed, 2 KB a
         // chunk, cost more than the few rows annotation_reachable's chunks hold.
         c.each_live(|r| {
@@ -2490,7 +2542,9 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, count: bool) -> 
                 // than the rows it gives. A whole view's scan lists its source's own rows (`Source::scan_len`, 0431
                 // §8): a tape value's lie past them.
                 Some(v) => {
-                    let n = if !count { 0 } else if v.whole() { v.src.scan_len().min(rel.len()) } else { rel.len() };
+                    // A whole view's scan to its `len` (tape values' rows too), as the walk's (`View::len`): its source's
+                    // own rows alone (`scan_len`) left `guest_of`'s 16 tape places out of a class's first scan.
+                    let n = if count { rel.len() } else { 0 };
                     (Data::of_view(v), rel.k, 0, n as u32, Dead::None, None, None)
                 }
                 None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
@@ -3224,8 +3278,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             };
             let ends = if first { ends.iter().map(|&e| konst(e)).collect() } else { Vec::new() };
             let probed = ordered(j, store, src, &kcols, cols.clone(), if first { range } else { None });
+            // A keyless first step lists the batch's rows alone (`Source::scan_len`), as the walk's scan; one keyed by
+            // constants is the walk's lookup, which finds a tape value's rows too (a cell's `kind` the walk took to
+            // the rule's `@doc` bound, which the class's scan had left out: counted otherwise, `Mode::Check`).
             let below = match src {
-                Src::In(r, _) if first => j.bound(r).view.as_ref().map_or(u32::MAX, |v| u32::try_from(v.src.scan_len()).unwrap_or(u32::MAX)),
+                Src::In(r, _) if first && keys.is_empty() => j.bound(r).view.as_ref().map_or(u32::MAX, |v| u32::try_from(v.src.scan_len()).unwrap_or(u32::MAX)),
                 _ => u32::MAX,
             };
             let reader = Viewed { probed, nkeys: keys.len(), ends, tests, kv: RefCell::new(Vec::new()), spans: RefCell::new(Vec::new()), walked: Cell::new(0), below };
@@ -3255,8 +3312,11 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 ranged_first = Some(RangedFirst { j, store, src, ranged, preset, only });
                 None
             } else if keys.is_empty() {
+                // The cut's order of the rows it left, less those a planner's trial ran since (`keep_trial_rows` takes
+                // them from its bits, not its order): their rows were made, and the walk's list reads `has` (a cut
+                // `rf_site_rr_dk` made 80 rows twice).
                 only.map(|o| match &o.order {
-                    Some(order) => order.iter().copied().filter(|id| (lo..hi).contains(id)).collect(),
+                    Some(order) => order.iter().copied().filter(|&id| (lo..hi).contains(&id) && o.has(id)).collect(),
                     None => (lo..hi).filter(|&id| o.has(id)).collect::<Vec<u32>>(),
                 })
             } else {
@@ -3445,7 +3505,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                                 // The cut's order, of the rows this scan gives.
                                 let mut given = view_rows;
                                 given.sort_unstable();
-                                order.iter().copied().filter(|id| given.binary_search(id).is_ok()).collect()
+                                order.iter().copied().filter(|&id| o.has(id) && given.binary_search(&id).is_ok()).collect()
                             }
                             None => view_rows.into_iter().filter(|&id| o.has(id)).collect(),
                         };
@@ -3871,7 +3931,7 @@ impl Check {
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
-        assert!(repeats || class.n == n, "a class made other rows than the walk ({shape}): {} against {n}\n{}", class.n, super::rule_detail(j));
+        assert!(repeats || class.n == n, "a class made other rows than the walk ({shape}): {} against {n}\ncounts {:?} against {counts:?}\n{}", class.n, class.counts, super::rule_detail(j));
         let rows = class.aside.as_deref().unwrap_or(&[]);
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
@@ -3884,7 +3944,7 @@ impl Check {
             assert!(c == wk, "a class's rows differ from the walk's ({shape}): {} against {} values", c.len(), wk.len());
             (c0, w0) = (c1, w1);
         }
-        assert!(repeats || class.counts.as_slice() == counts, "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}", class.counts);
+        assert!(repeats || class.counts.as_slice() == counts, "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}\n{}\nparts: {}\ncells: {}", class.counts, super::rule_detail(j), j.class.get().and_then(|p| p.as_ref().ok()).map_or(String::new(), |p| p.parts().to_string()), j.cells.is_some());
 
         j.class_runs.add(1);
         if crate::code_rule_dsl::prof::on() {
