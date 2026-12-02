@@ -30,7 +30,16 @@ fn same(texts: &[&str]) {
         }
         let aot = aot_text(text).unwrap_or_else(|at| panic!("the parser as Rust refuses {text:?} at byte {at}"));
         assert_eq!(aot, want, "the parser as Rust, {text:?}");
+        assert!(aot_bytes_are_the_lean(text), "the parser as Rust's tape's bytes, {text:?}: a kind its text names alike (a keyword and the node of its name)");
     }
+}
+
+/// The parser as Rust's tape is the lean parser's byte for byte: a node's namedness is in its code, not in the
+/// tapes' text (`yield`'s keyword and the `yield` node print alike).
+fn aot_bytes_are_the_lean(text: &str) -> bool {
+    let lean = lean::tape(text.as_bytes()).expect("the lean parser's tape");
+    let aot = rerail_python_aot::parse(&rerail_python_aot::padded(text.as_bytes()), text.len(), &mut aot_sink()).expect("a tape").expect("a tape");
+    aot.tape.as_bytes() == lean.tape.as_bytes()
 }
 
 /// The first output whose words differ between the regions walked and run as rounds (Metal's
@@ -387,7 +396,11 @@ fn corpus() {
                 same += 1;
                 let aot = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tier1_differs(c, &text).map_or_else(|| aot_text(&text).map_err(|at| format!("refused at byte {at}")), Err)));
                 match aot {
-                    Ok(Ok(t)) if t == want => aot_same += 1,
+                    Ok(Ok(t)) if t == want && aot_bytes_are_the_lean(&text) => aot_same += 1,
+                    Ok(Ok(t)) if t == want => {
+                        aot_off += 1;
+                        eprintln!("aot-differs bytes, its text the same :: {}", p.display());
+                    }
                     Ok(Ok(got)) => {
                         aot_off += 1;
                         let at = got.lines().zip(want.lines()).position(|(a, b)| a != b).unwrap_or(0);

@@ -178,6 +178,7 @@ pub mod k {
     pub const WITH_STATEMENT: u16 = 55;
     pub const X: u16 = 184;
     pub const YIELD: u16 = 101;
+    pub const YIELD_KEYWORD: u16 = 182;
     pub const __FUTURE: u16 = 181;
 }
 
@@ -1848,7 +1849,7 @@ impl<L: Layout> P<'_, L> {
     /// `yield`.
     fn r_yield(&mut self) -> R {
         self.open(k::YIELD);
-        self.p_stored(w::YIELD_33, k::YIELD)?;
+        self.p_stored(w::YIELD_33, k::YIELD_KEYWORD)?;
         match self.word() {
             w::FROM_17 if !(!self.marked && self.m_newline() || !self.marked && self.m_dedent()) => {
                 self.bump_as(k::FROM)?;
