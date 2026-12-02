@@ -1342,6 +1342,56 @@ WALK + SUM + Part 2b against 5625b154a4 (§37), ms, alternated, 3 rounds:
 
 1.5 ms off Part 2b on the GB10 in both cases; no change outside the spread on the M3 Max.
 
+### 39. The tree by a sort on level, as cuDF and cuJSON build it: timed against Part 2b (2026-12-02)
+
+`gpu/src/tree_sort_tests.rs` (`tree_by_a_sort_on_level`, ignored) builds each token's parent and each open's close
+from a token stream shaped as ordinary JSON's at 200 MB: 67,108,877 tokens, 7,851,531 opens, as many closes, and
+51,405,815 leaves. It does so in two forms, both checked against a stack on the host.
+
+- **All tokens**, as cuDF's `get_tree_representation` does:
+  - the depths, an exclusive scan of +1/-1/0;
+  - each token's level;
+  - a stable radix sort by level, one 8-bit pass of UKL's `radix_sort_pairs`;
+  - an inclusive max-scan, in level order, of each first child's mark (its level over its parent + 1). It carries the
+    parent to the later siblings, and a close's open is the token before it at its level.
+
+  The first child's and the close's flags ride in the sort's payload, so the max-scan reads only the sorted rows:
+  read from the token stream instead, it took 24.7 ms on the GB10, not 17.1.
+- **The structural tokens alone**, 15,703,062 opens and closes:
+  - their bitsets;
+  - the bitsets' popcount scans;
+  - a compaction that writes each structural token's row and level (its depth is twice the opens before it, less its
+    rank);
+  - the same sort and max-scan, in ranks;
+  - a spread to every token: a leaf's parent is the open before it, or, after a close, that close's open's parent.
+
+Device ms, the median of 9 runs:
+
+| | GB10 | M3 Max | M5 Max (load 28 to 37) |
+|---|---|---|---|
+| radix sort, 64M pairs of 32 bits | 41.0 to 42.4 (1.6 Gkeys/s) | 24.4 to 24.8 (2.7) | 17.2 (3.9) |
+| radix sort, 64M pairs of 8 bits (one pass) | 10.8 to 11.0 (6.1) | 5.5 (12.2) | 3.9 (17.0) |
+| **all tokens**: depths scan | 4.9 to 5.0 | 2.8 | 1.7 |
+| levels | 6.6 to 6.7 | 3.1 | 2.1 |
+| sort by level | 10.8 to 11.0 | 5.5 | 3.9 |
+| max-scan and scatter (of which the tiles' maxes) | 17.1 to 17.4 (3.3) | 8.1 to 8.2 (1.4) | 8.0 (1.1) |
+| all, in one flush | 39.5 to 40.2 | 19.2 to 19.5 | 15.6 |
+| **structural alone**: bitsets | 1.8 | 2.4 | 1.6 |
+| their ranks | 0.3 | 0.2 | 0.3 |
+| compaction and rows | 2.2 | 1.1 to 1.2 | 0.8 |
+| sort by level, 15.7M | 2.5 | 1.25 | 2.6 |
+| max-scan | 6.5 | 4.1 | 4.3 |
+| spread to every token | 7.1 to 7.2 | 5.7 | 3.1 |
+| all, in one flush (without the bitsets) | 20.7 to 21.0 (18.8 to 19.1) | 14.6 to 14.8 (12.2 to 12.4) | 9.4 (7.8) |
+| Part 2b, ordinary, §38 | 17.54 to 17.90 | 32.38 to 35.27 | |
+
+These figures are only the parents and the closes. Part 2b also writes the cells. The all-tokens form is twice
+Part 2b on the GB10. On the M3 Max it is 13 to 16 ms less. The structural form is 1 to 1.5 ms over Part 2b on the
+GB10 and 20 to 23 ms under it on the M3 Max.
+
+On every device, the sort is the smaller part of either form. The structural form's sort is 1.25 to 2.6 ms. Its max-scan and spread are 9 to 14 ms, and both are scatters. The max-scan writes each structural token's parent, close
+and next parent at its rank, from level order. The spread gathers through those for each of the 67M tokens.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

@@ -1,0 +1,287 @@
+// A spike of tree construction by a sort on level (cuDF's `get_tree_representation`, cuJSON's pairing): over a
+// token stream of opens (+1), closes (-1) and leaves (0), each token's parent and each close's open, from the depths'
+// scan, a stable sort of the tokens by level, and an inclusive max-scan of the sorted tokens' first-child marks.
+// Measured by `tree_sort_tests.rs` against Part 2b (decision 0726).
+
+#include <ukl/group.h>
+
+typedef struct TreeArgs {
+    uint32_t n;
+    uint32_t tiles;
+} TreeArgs;
+UKL_REFLECT_STRUCT(TreeArgs, n, tiles)
+
+#define T3_ITEMS 16u
+#define T3_THREADS 256u
+#define T3_TILE (T3_ITEMS * T3_THREADS)
+#define T3_SHIFT 27u
+#define T3_MASK ((1u << T3_SHIFT) - 1u)
+#define T3_CLOSE 0xffffffffu
+// A row's flags, above its 27 bits: a first child's, a close's.
+#define T3_FIRST 0x80000000u
+#define T3_CLOSED 0x40000000u
+
+// The inclusive max over the group's threads in order, and (in `*total`) the group's.
+UKL_INLINE uint32_t t3_tg_inclusive_max(uint32_t v, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch, UKL_PRIVATE uint32_t* total __UKL_PARAMS)
+{
+    uint32_t lane = lid % UKL_SIMD_WIDTH, sg = lid / UKL_SIMD_WIDTH, groups = lsz / UKL_SIMD_WIDTH;
+    for (uint32_t d = 1u; d < UKL_SIMD_WIDTH; d <<= 1u) {
+        uint32_t u = ukl_sg_shuffle_up(v, d __UKL_ARGS);
+        if (lane >= d)
+            v = ukl_max(v, u);
+    }
+    if (lane == UKL_SIMD_WIDTH - 1u)
+        scratch[sg] = v;
+    ukl_tg_barrier();
+    uint32_t before = 0u, all = 0u;
+    for (uint32_t i = 0u; i < groups; i++) {
+        uint32_t s = scratch[i];
+        if (i < sg)
+            before = ukl_max(before, s);
+        all = ukl_max(all, s);
+    }
+    ukl_tg_barrier();
+    *total = all;
+    return ukl_max(v, before);
+}
+
+// A token's level: its depth before it, a close's one less.
+DEFINE_KERNEL2(tree, t3_keys,
+               ARGS,     TreeArgs, args,  ,
+               ROBUFFER, uint32_t, delta, "[n]",
+               ROBUFFER, uint32_t, depth, "[n + 1]",
+               RWBUFFER, uint32_t, keys,  "[n]",
+               RWBUFFER, uint32_t, rows,  "[n]",
+               GID0,     uint32_t, i,     )
+{
+    if (i >= args.n)
+        return;
+    bool close = delta[i] == T3_CLOSE, first = i > 0u && !close && delta[i - 1u] == 1u;
+    keys[i] = depth[i] - (close ? 1u : 0u);
+    rows[i] = i | (first ? T3_FIRST : 0u) | (close ? T3_CLOSED : 0u);
+}
+
+// The mark of sorted place `k`: its level over its parent's row + 1 where it is its parent's first child (the token
+// before it an open, itself no close), else its level alone. Read from the sorted rows alone: the flags came with them.
+UKL_INLINE uint32_t t3_mark(UKL_GLOBAL const uint32_t* skeys, UKL_GLOBAL const uint32_t* srows, uint32_t k)
+{
+    uint32_t r = srows[k];
+    return skeys[k] << T3_SHIFT | ((r & T3_FIRST) != 0u ? (r & T3_MASK) : 0u);
+}
+
+// Each tile's max mark.
+DEFINE_KERNEL2(tree, t3_tile_max,
+               ARGS,     TreeArgs, args,    ,
+               ROBUFFER, uint32_t, skeys,   "[n]",
+               ROBUFFER, uint32_t, srows,   "[n]",
+               RWBUFFER, uint32_t, maxes,   "[tiles]",
+               SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
+               TGID0,    uint32_t, tile,    ,
+               LID0,     uint32_t, lid,     ,
+               LSZ0,     uint32_t, lsz,     )
+{
+    uint32_t m = 0u;
+    for (uint32_t j = 0u; j < T3_ITEMS; j++) {
+        uint32_t k = tile * T3_TILE + j * T3_THREADS + lid;
+        if (k < args.n)
+            m = ukl_max(m, t3_mark(skeys, srows, k));
+    }
+    uint32_t total = 0u;
+    (void)t3_tg_inclusive_max(m, lid, lsz, scratch, &total __UKL_ARGS);
+    if (lid == 0u)
+        maxes[tile] = total;
+}
+
+// The tiles' maxes made exclusive, in place, by one group.
+DEFINE_KERNEL2(tree, t3_scan_maxes,
+               ARGS,     TreeArgs, args,    ,
+               RWBUFFER, uint32_t, maxes,   "[tiles]",
+               SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
+               LID0,     uint32_t, lid,     ,
+               LSZ0,     uint32_t, lsz,     )
+{
+    uint32_t run = 0u;
+    for (uint32_t base = 0u; base < args.tiles; base += lsz) {
+        uint32_t t = base + lid;
+        uint32_t v = t < args.tiles ? maxes[t] : 0u;
+        uint32_t total = 0u;
+        uint32_t inc = t3_tg_inclusive_max(v, lid, lsz, scratch, &total __UKL_ARGS);
+        uint32_t ex = ukl_max(run, ukl_sg_shuffle_up(inc, 1u __UKL_ARGS));
+        // The thread before's inclusive max: across a SIMD group's edge, through the scratch.
+        if (lid % UKL_SIMD_WIDTH == 0u)
+            scratch[lid / UKL_SIMD_WIDTH] = 0u;
+        ukl_tg_barrier();
+        if (lid % UKL_SIMD_WIDTH == UKL_SIMD_WIDTH - 1u && lid + 1u < lsz)
+            scratch[(lid + 1u) / UKL_SIMD_WIDTH] = inc;
+        ukl_tg_barrier();
+        if (lid % UKL_SIMD_WIDTH == 0u)
+            ex = ukl_max(run, scratch[lid / UKL_SIMD_WIDTH]);
+        ukl_tg_barrier();
+        if (t < args.tiles)
+            maxes[t] = ex;
+        run = ukl_max(run, total);
+    }
+}
+
+// Each tile's marks max-scanned from its tile's carry: a token's parent (`up[i]`, a root's ~0), a close's open
+// (`up[i]`) and an open's close (`end[open]`).
+DEFINE_KERNEL2(tree, t3_tiles,
+               ARGS,     TreeArgs, args,    ,
+               ROBUFFER, uint32_t, skeys,   "[n]",
+               ROBUFFER, uint32_t, srows,   "[n]",
+               ROBUFFER, uint32_t, maxes,   "[tiles]",
+               RWBUFFER, uint32_t, up,      "[n]",
+               RWBUFFER, uint32_t, end,     "[n]",
+               SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
+               TGID0,    uint32_t, tile,    ,
+               LID0,     uint32_t, lid,     ,
+               LSZ0,     uint32_t, lsz,     )
+{
+    // Striped: item `j` of a round is thread `lid`'s, its round's inclusive max the carry of the next.
+    uint32_t carry = maxes[tile];
+    for (uint32_t j = 0u; j < T3_ITEMS; j++) {
+        uint32_t k = tile * T3_TILE + j * T3_THREADS + lid;
+        uint32_t m = k < args.n ? t3_mark(skeys, srows, k) : 0u;
+        uint32_t total = 0u;
+        uint32_t inc = ukl_max(carry, t3_tg_inclusive_max(m, lid, lsz, scratch, &total __UKL_ARGS));
+        carry = ukl_max(carry, total);
+        if (k >= args.n)
+            continue;
+        uint32_t r = srows[k], i = r & T3_MASK;
+        if ((r & T3_CLOSED) != 0u) {
+            uint32_t o = srows[k - 1u] & T3_MASK;
+            up[i] = o;
+            end[o] = i;
+        } else {
+            up[i] = skeys[k] == 0u ? ~0u : (inc & T3_MASK) - 1u;
+        }
+    }
+}
+
+// The second form: the sort over the structural tokens alone (opens and closes), the leaves' parents from the
+// structural token before each. Each row's low 27 bits are its structural rank `r`, not its token.
+#define T3_NONE 0xffffffffu
+
+// The bitsets of opens and of structural tokens, a word for 32 tokens (Part 1's, in the pipeline).
+DEFINE_KERNEL2(tree, t3b_bits,
+               ARGS,     TreeArgs, args,  ,
+               ROBUFFER, uint32_t, delta, "[n]",
+               RWBUFFER, uint32_t, obits, "[n / 32 + 1]",
+               RWBUFFER, uint32_t, sbits, "[n / 32 + 1]",
+               GID0,     uint32_t, i,     )
+{
+    uint32_t d = i < args.n ? delta[i] : 0u;
+    uint32_t o = (uint32_t)ukl_sg_ballot(d == 1u __UKL_ARGS), s = (uint32_t)ukl_sg_ballot(d != 0u __UKL_ARGS);
+    if (i % 32u == 0u && i < args.n) {
+        obits[i / 32u] = o;
+        sbits[i / 32u] = s;
+    }
+}
+
+// Each structural token's row `sidx[r]` (its token, a close's flagged) and level `keys[r]`, a thread a word: its rank
+// and depth from the bitsets' scans.
+DEFINE_KERNEL2(tree, t3b_compact,
+               ARGS,     TreeArgs, args,  ,
+               ROBUFFER, uint32_t, obits, "[tiles]",
+               ROBUFFER, uint32_t, sbits, "[tiles]",
+               ROBUFFER, uint32_t, orank, "[tiles + 1]",
+               ROBUFFER, uint32_t, srank, "[tiles + 1]",
+               RWBUFFER, uint32_t, sidx,  "[n]",
+               RWBUFFER, uint32_t, keys,  "[n]",
+               GID0,     uint32_t, w,     )
+{
+    if (w >= args.tiles)
+        return;
+    uint32_t ob = obits[w], sb = sbits[w], o = orank[w], r = srank[w];
+    for (uint32_t m = sb; m != 0u; m &= m - 1u) {
+        uint32_t b = ukl_ctz32(m), i = w * 32u + b;
+        bool open = (ob >> b & 1u) != 0u;
+        // Opens before it less closes before it: 2 O - r.
+        uint32_t depth = 2u * o - r;
+        sidx[r] = i | (open ? 0u : T3_CLOSED);
+        keys[r] = open ? depth : depth - 1u;
+        o += open ? 1u : 0u;
+        r++;
+    }
+}
+
+// Each structural row's sort payload: its rank, a first structural child's flag (an open after an open), a close's.
+DEFINE_KERNEL2(tree, t3b_rows,
+               ARGS,     TreeArgs, args, ,
+               ROBUFFER, uint32_t, sidx, "[n]",
+               RWBUFFER, uint32_t, rows, "[n]",
+               GID0,     uint32_t, r,    )
+{
+    if (r >= args.n)
+        return;
+    uint32_t s = sidx[r];
+    bool first = (s & T3_CLOSED) == 0u && r > 0u && (sidx[r - 1u] & T3_CLOSED) == 0u;
+    rows[r] = r | (first ? T3_FIRST : 0u) | (s & T3_CLOSED);
+}
+
+// As `t3_tiles`, in ranks: an open's parent (`sup[r]`), a close's open (`sup[r]`), an open's close (`send[open]`), and
+// the parent of the leaves after each (`after[r]`: an open itself, a close its open's parent).
+DEFINE_KERNEL2(tree, t3b_tiles,
+               ARGS,     TreeArgs, args,    ,
+               ROBUFFER, uint32_t, skeys,   "[n]",
+               ROBUFFER, uint32_t, srows,   "[n]",
+               ROBUFFER, uint32_t, maxes,   "[tiles]",
+               RWBUFFER, uint32_t, sup,     "[n]",
+               RWBUFFER, uint32_t, send,    "[n]",
+               RWBUFFER, uint32_t, after,   "[n]",
+               SHARED,   uint32_t, scratch, UKL_TG_SCRATCH,
+               TGID0,    uint32_t, tile,    ,
+               LID0,     uint32_t, lid,     ,
+               LSZ0,     uint32_t, lsz,     )
+{
+    uint32_t carry = maxes[tile];
+    for (uint32_t j = 0u; j < T3_ITEMS; j++) {
+        uint32_t k = tile * T3_TILE + j * T3_THREADS + lid;
+        uint32_t m = k < args.n ? t3_mark(skeys, srows, k) : 0u;
+        uint32_t total = 0u;
+        uint32_t inc = ukl_max(carry, t3_tg_inclusive_max(m, lid, lsz, scratch, &total __UKL_ARGS));
+        carry = ukl_max(carry, total);
+        if (k >= args.n)
+            continue;
+        uint32_t v = srows[k], r = v & T3_MASK;
+        uint32_t parent = skeys[k] == 0u ? T3_NONE : (inc & T3_MASK) - 1u;
+        if ((v & T3_CLOSED) != 0u) {
+            uint32_t o = srows[k - 1u] & T3_MASK;
+            sup[r] = o;
+            send[o] = r;
+            after[r] = parent;
+        } else {
+            sup[r] = parent;
+            after[r] = r;
+        }
+    }
+}
+
+// Every token's parent and every open's close, in token order: a leaf's the parent after the structural token
+// before it.
+DEFINE_KERNEL2(tree, t3b_spread,
+               ARGS,     TreeArgs, args,  ,
+               ROBUFFER, uint32_t, sbits, "[n / 32 + 1]",
+               ROBUFFER, uint32_t, srank, "[n / 32 + 1]",
+               ROBUFFER, uint32_t, sidx,  "[n]",
+               ROBUFFER, uint32_t, sup,   "[n]",
+               ROBUFFER, uint32_t, send,  "[n]",
+               ROBUFFER, uint32_t, after, "[n]",
+               RWBUFFER, uint32_t, up,    "[n]",
+               RWBUFFER, uint32_t, end,   "[n]",
+               GID0,     uint32_t, i,     )
+{
+    if (i >= args.n)
+        return;
+    uint32_t w = i / 32u, b = i % 32u, sb = sbits[w];
+    uint32_t r = srank[w] + ukl_popcount32(sb & ((1u << b) - 1u));
+    if ((sb >> b & 1u) == 0u) {
+        uint32_t a = after[r - 1u];
+        up[i] = a == T3_NONE ? T3_NONE : sidx[a] & T3_MASK;
+        return;
+    }
+    uint32_t s = sup[r];
+    up[i] = s == T3_NONE ? T3_NONE : sidx[s] & T3_MASK;
+    if ((sidx[r] & T3_CLOSED) == 0u)
+        end[i] = sidx[send[r]] & T3_MASK;
+}
