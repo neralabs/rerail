@@ -12,6 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
   writeSync,
+  type BigIntStats,
   type PathLike,
   type StatSyncOptions,
 } from "node:fs";
@@ -902,7 +903,8 @@ function searchReadsFrom(before: number, folder: string): string[] {
  * `paths`): each is exact as a bigint, and every one reads as the same number.
  */
 function idsPastANumbersPrecision(paths: readonly string[]): void {
-  const ids = new Map(paths.map((path, index) => [String(lstatSync(path).ino), 2n ** 60n + BigInt(index)]));
+  const ids = new Map(paths.map((path, index) => [String(lstatSync(path, { bigint: true }).ino), 2n ** 60n + BigInt(index)]));
+  expect(ids.size).toBe(paths.length);
   expect(new Set([...ids.values()].map(Number)).size).toBe(1);
   const actual = vi.mocked(lstatSync).getMockImplementation()!;
   vi.mocked(lstatSync).mockImplementation(((path: PathLike, options?: StatSyncOptions) => {
@@ -1146,11 +1148,13 @@ async function relink(path: string, target: string): Promise<void> {
  * Has every lstat of the link `path` give the mode, device and file id of `kept`, the lstat of the link it replaced, as
  * when the file system gives a new link the freed file id of the old one (ext4 often does; NTFS never gives one again).
  */
-function sameFileId(path: string, kept: Stats): void {
+function sameFileId(path: string, kept: BigIntStats): void {
   const actual = vi.mocked(lstatSync).getMockImplementation()!;
   vi.mocked(lstatSync).mockImplementation(((target: PathLike, options?: StatSyncOptions) => {
     const stats = actual(target, options);
-    return stats instanceof Stats && resolve(String(target)) === path ? Object.assign(stats, { mode: kept.mode, dev: kept.dev, ino: kept.ino }) : stats;
+    if (stats === undefined || resolve(String(target)) !== path) return stats;
+    const as = typeof stats.ino === "bigint" ? (value: bigint) => value : Number;
+    return Object.assign(stats, { mode: as(kept.mode), dev: as(kept.dev), ino: as(kept.ino) });
   }) as typeof lstatSync);
   cleanups.push(async () => {
     vi.mocked(lstatSync).mockImplementation(actual);
@@ -2037,7 +2041,7 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
     // Unlinked and linked again at once, as a person or a tool points the link elsewhere; Rerail's lstat of the new link
     // gives the old link's mode, device and file id, whether or not the file system gave that id out again.
     const link = join(outer, ".git");
-    const old = lstatSync(link);
+    const old = lstatSync(link, { bigint: true });
     await relink(link, join(root, "other.git"));
     sameFileId(link, old);
     expectGitsRegistries(inner);
@@ -2053,7 +2057,7 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
 
     // The same Git folder and objects folder behind the link: only the link's text tells Git's answer has moved.
     const link = join(outer, ".git");
-    const old = lstatSync(link);
+    const old = lstatSync(link, { bigint: true });
     const listed = gitsRegistry(inner);
     await rename(join(root, "outer.git"), join(root, "moved.git"));
     await relink(link, join(root, "moved.git"));
@@ -2204,7 +2208,7 @@ describe.skipIf(process.platform !== "win32")("a .git symbolic link on Windows, 
     expect(registryPlacements(inner)).toBe(1);
 
     const link = join(outer, ".git");
-    const old = lstatSync(link);
+    const old = lstatSync(link, { bigint: true });
     await unlink(link);
     symlinkSync(join(root, "other.git"), link, "dir");
     sameFileId(link, old);
