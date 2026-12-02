@@ -267,3 +267,179 @@ fn a_candidate_repeating_the_columns_its_rule_reads_is_passed_over() {
     let (checked, _) = run_mode(class_site::Mode::Check);
     assert_eq!(checked, walked);
 }
+
+/// A lookup that binds of a view chosen by a constant (`child WHERE c2 = 7` by its parent) reads each key's matches as
+/// the walk's probe does (`View::find_read`, `Form::Read`): the source's read hands each match with its values, and
+/// none is read again a value a call. A list of the matches, each then read a value at a time (`Form::Source`'s), was
+/// `rf_in`'s `near_child WHERE f = …`, twice the walk's CPU. The class's rows are the walk's.
+#[test]
+fn a_lookup_of_a_view_chosen_by_a_constant_reads_its_matches_as_found() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static VALUES: AtomicU64 = AtomicU64::new(0);
+    static READS: AtomicU64 = AtomicU64::new(0);
+    // Each parent p < 60 has children 100p + i under field 7 (i < p % 4) and 100p + 50 + i under field 8 (i < 3).
+    struct Child(Vec<[i64; 3]>);
+    impl Source for Child {
+        fn columns(&self) -> Vec<String> {
+            vec!["c0".into(), "c1".into(), "c2".into()]
+        }
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            4
+        }
+        fn indexed(&self, column: usize) -> bool {
+            column == 0
+        }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some((0..self.0.len()).filter(|&r| values.contains(&self.0[r][column])).collect())
+        }
+        fn lookup_read(&self, column: usize, value: i64, columns: &[usize], each: &mut dyn FnMut(usize, &[i64])) -> bool {
+            READS.fetch_add(1, Relaxed);
+            for (r, row) in self.0.iter().enumerate().filter(|(_, row)| row[column] == value) {
+                let vals: Vec<i64> = columns.iter().map(|&c| row[c]).collect();
+                each(r, &vals);
+            }
+            true
+        }
+        fn value(&self, row: usize, column: usize) -> i64 {
+            VALUES.fetch_add(1, Relaxed);
+            self.0[row][column]
+        }
+    }
+    let rows: Vec<[i64; 3]> = (0..60).flat_map(|p| (0..p % 4).map(move |i| [p, 100 * p + i, 7]).chain((0..3).map(move |i| [p, 100 * p + 50 + i, 8]))).collect();
+    let child = Arc::new(Child(rows));
+    let run_as = |m: class_site::Mode| {
+        class_site::with_mode(m, || {
+            let db = connection();
+            let seeds: Vec<String> = (0..60).map(|i| format!("({i}, {i})")).collect();
+            db.execute_batch(&format!("CREATE TABLE seed(c0, c1); INSERT INTO seed VALUES {}; CREATE TABLE out(c0, c1);", seeds.join(", "))).unwrap();
+            let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
+            modules.bind(&db, "under", Arc::clone(&child) as Arc<dyn Source>).unwrap();
+            let view = format!("t:b:{}:{}:ii", hex("main.under WHERE c2 = 7"), hex("c0, c1"));
+            let spec = [
+                "name kids".to_owned(),
+                format!("rel seed ii from {}", hex("SELECT c0, c1 FROM seed")),
+                "rel out ii".to_owned(),
+                format!("join 1 0 {}", hex(&format!("pos d0 v0 v9\npos {view} v0 v1\nhead v0 v1"))),
+            ]
+            .join("\n");
+            open(&db, &spec).unwrap();
+            VALUES.store(0, Relaxed);
+            READS.store(0, Relaxed);
+            run(&db, "kids", 0).unwrap();
+            let classes: Vec<u64> = class_runs(&db, "kids").unwrap().iter().copied().collect();
+            let (values, reads) = (VALUES.load(Relaxed), READS.load(Relaxed));
+            close(&db, "kids").unwrap();
+            let mut out: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM out").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            out.sort_unstable();
+            (out, classes, values, reads)
+        })
+    };
+    let (walked, _, _, _) = run_as(class_site::Mode::Off);
+    let (by_class, classes, values, reads) = run_as(class_site::Mode::On);
+    let want: usize = (0..60).map(|p| (p % 4) as usize).sum();
+    assert_eq!(walked.len(), want, "each parent's field-7 children");
+    assert_eq!(by_class, walked, "the class's rows are the walk's");
+    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
+    assert!(reads > 0, "each key's matches read by the source as found");
+    assert_eq!(values, 0, "no match read again a value a call ({reads} reads)");
+}
+
+/// A lookup that binds of a view chosen by a constant, keyed on the column its source reads its rows by their own id
+/// in (a node's: `near_child WHERE f = …` by its child), is the walk's node read a chunk at once (`Form::Own`,
+/// `read_own_batch`): the constant's column read with the others and checked. Refused it (a view with constants),
+/// `rf_in`'s class looked each node up alone, twice the walk's CPU. The class's rows are the walk's.
+#[test]
+fn a_node_read_of_a_view_chosen_by_a_constant_reads_a_chunk_at_once() {
+    use crate::code_rule_dsl::facts::vtab::{ProbeCursor, Source};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static VALUES: AtomicU64 = AtomicU64::new(0);
+    static BATCHES: AtomicU64 = AtomicU64::new(0);
+    // Node 100p + i is parent p's child under field 7 (i < p % 4) or 8 (50 ≤ i < 53): a row a node, by its id.
+    struct Nodes(Vec<[i64; 3]>);
+    impl Nodes {
+        fn row_of(&self, node: i64) -> Option<usize> {
+            self.0.iter().position(|r| r[1] == node)
+        }
+    }
+    impl Source for Nodes {
+        fn columns(&self) -> Vec<String> {
+            vec!["c0".into(), "c1".into(), "c2".into()]
+        }
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some((0..self.0.len()).filter(|&r| values.contains(&self.0[r][column])).collect())
+        }
+        fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], _cursor: &mut ProbeCursor) -> bool {
+            if column != 1 {
+                return false;
+            }
+            if !values.is_empty() {
+                BATCHES.fetch_add(1, Relaxed);
+            }
+            for (j, &node) in values.iter().enumerate() {
+                found[j] = 0;
+                if let Some(r) = self.row_of(node) {
+                    found[j] = 1;
+                    for (q, &c) in reads.iter().enumerate() {
+                        out[j * reads.len() + q] = self.0[r][c];
+                    }
+                }
+            }
+            true
+        }
+        fn value(&self, row: usize, column: usize) -> i64 {
+            VALUES.fetch_add(1, Relaxed);
+            self.0[row][column]
+        }
+    }
+    let rows: Vec<[i64; 3]> = (0..60).flat_map(|p| (0..p % 4).map(move |i| [p, 100 * p + i, 7]).chain((50..53).map(move |i| [p, 100 * p + i, 8]))).collect();
+    let nodes: Vec<i64> = rows.iter().map(|r| r[1]).collect();
+    let source = Arc::new(Nodes(rows));
+    let run_as = |m: class_site::Mode| {
+        class_site::with_mode(m, || {
+            let db = connection();
+            let seeds: Vec<String> = nodes.iter().map(|n| format!("(0, {n})")).collect();
+            db.execute_batch(&format!("CREATE TABLE seed(c0, c1); INSERT INTO seed VALUES {}; CREATE TABLE out(c0, c1);", seeds.join(", "))).unwrap();
+            let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
+            modules.bind(&db, "under", Arc::clone(&source) as Arc<dyn Source>).unwrap();
+            let view = format!("t:b:{}:{}:ii", hex("main.under WHERE c2 = 7"), hex("c0, c1"));
+            let spec = [
+                "name nodes".to_owned(),
+                format!("rel seed ii from {}", hex("SELECT c0, c1 FROM seed")),
+                "rel out ii".to_owned(),
+                format!("join 1 0 {}", hex(&format!("pos d0 v9 v1\npos {view} v0 v1\nhead v0 v1"))),
+            ]
+            .join("\n");
+            open(&db, &spec).unwrap();
+            VALUES.store(0, Relaxed);
+            BATCHES.store(0, Relaxed);
+            run(&db, "nodes", 0).unwrap();
+            let classes: Vec<u64> = class_runs(&db, "nodes").unwrap().iter().copied().collect();
+            let (values, batches) = (VALUES.load(Relaxed), BATCHES.load(Relaxed));
+            close(&db, "nodes").unwrap();
+            let mut out: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM out").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            out.sort_unstable();
+            (out, classes, values, batches)
+        })
+    };
+    let (walked, _, _, _) = run_as(class_site::Mode::Off);
+    let (by_class, classes, values, batches) = run_as(class_site::Mode::On);
+    let want: usize = (0..60).map(|p| (p % 4) as usize).sum();
+    assert_eq!(walked.len(), want, "each field-7 node with its parent");
+    assert_eq!(by_class, walked, "the class's rows are the walk's");
+    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
+    assert!(batches > 0, "the nodes read a chunk at once");
+    assert_eq!(values, 0, "no node read a value a call ({batches} batches)");
+}
