@@ -157,8 +157,20 @@ unplanned path, `Arrives::none`, and `members`.
   searches and the rows as they lie, not its source's lookup in no order known. Measured: rows sorted in no planned
   run 0, rows offered in no planned run 0; the writers' planned sorts 12,699,735, every site 40,842,541; findings
   identical, no row out of its plan's order.
+- **The settle has no unplanned path**: every row is offered in a run its writer opened, planned (`plan_run`,
+  `plan_run_led`) or sorted (`plan_open`); a row offered in none panics. The batch no longer compares rows to find
+  where they leave the first order (`unplanned`, `scrambled` and the rule counters go), and a stretch between breaks
+  with no run is a panic, not a sort. A wave whose relation was reordered under it (`lost`) is the one batch still
+  sorted whole, counted "sorted again"; the corpus has none. The counter "sorted in no planned run" goes. Each
+  writer opens its run: the walk and its morsels, a class, SQL seed rows, edge rules; `settle`, `settle_as_came`
+  and `absorb` reopen the run the writer had. Measured: rows sorted again 0, the writers' planned sorts 12,025,846;
+  findings identical.
 
 ## Tests
+
+- `a_waves_planned_runs_are_merged_not_sorted` (`setfix.rs`, renamed from decision 0187's
+  `a_waves_rows_in_order_are_merged_not_sorted`): planned runs in the first order and runs their writer sorts
+  between, with repeats and held rows, leave the relation as one sorted run would.
 
 - `plan::tests::a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing`: the producer alone sorts
   nothing, a reader of its arrival order builds no index.

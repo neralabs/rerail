@@ -2336,22 +2336,17 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    /// keep no table of the wave's rows (`seen`), each row probed against the relation alone; `One`
                    /// takes its first row offered and no other (`one_taken`).
                    dedup: rerail_join_classes::dedup::DedupMethod, one_taken: bool,
-                   /// In a planned run (`plan_run`): its writer's plan says the rows it offers come in the relation's
-                   /// first order (AD-010), so none is compared with the last. `unplanned`: a row since the last settle
-                   /// came outside one (its stretch's order is then the one `breaks` found).
-                   planning: bool, unplanned: bool,
-                   /// Profiled: the rows written in no planned run, by why their writer wrote none (`why_unplanned`).
-                   unplanned_by: Vec<(&'static str, u64, u64)>,
+                   /// A run is open (`plan_open`, `plan_run_led`): every row is offered in one (AD-015), its writer's,
+                   /// in the order its plan derives or one it sorts. A row offered with none open is an error.
+                   planning: bool,
+                   /// The open run's leading columns (`plan_run_led`'s), its run opened again after a settle within it.
+                   run_led: usize,
                    /// The planned runs (`plan_run_led`): each its start (a break) and how many of the first order's
-                   /// columns lead its order (`usize::MAX`: all of them). Each is known in order whatever else its wave
-                   /// holds; the settle puts the ties of one led by fewer in order.
+                   /// columns lead its order (`usize::MAX`: all of them; 0: none, a run its writer sorts). The settle
+                   /// takes each as known in order, and puts the ties of one led by fewer in order.
                    led: Vec<(u32, usize)>,
-                   /// Profiled: why its rows were last taken as in no order (`lost`, `scrambled`).
+                   /// Profiled: why its rows are sorted again (`lost`: the order they were settled in changed).
                    lost_why: &'static str,
-                   /// Its rows outside its planned runs are in no order known (out of order throughout, or their values
-                   /// changed in place): the settle sorts each such stretch, whatever its length, and takes each
-                   /// planned run (`led`) as known.
-                   scrambled: bool,
                    /// Its writer's plan writes its rows sorted (`JoinRule::write_sorted`): where a planned run of its
                    /// own ends, its rows after are a run it sorts, not rows in no planned run.
                    sorting: bool }
@@ -2759,12 +2754,14 @@ impl Fresh {
         self.end += 1;
         self.n += 1;
     }
-    /// A row in no known order (its batch is sorted whole).
+    /// A row its writer writes sorted (the device's decode: its rows in no order it carries), in a run of its own
+    /// the settle sorts.
     pub fn add(&mut self, row: &[i64], rel: &Rel) {
+        if !self.planning || self.run_led != 0 {
+            self.plan_run_led(Some(0));
+        }
         self.write(row, rel);
         self.seen.stale = true;
-        self.lost = true;
-        self.lost_why = "a row added in no order";
         self.unchecked = true;
         self.untagged = true;
     }
@@ -2840,19 +2837,21 @@ impl Fresh {
             Some(l) if l.0 == self.end as u32 => l.1 = m,
             _ => self.led.push((self.end as u32, m)),
         }
+        self.run_led = m;
         self.planning = true;
     }
-    /// The planned run ends: rows offered after it are in no order the plan knows, or, its writer's plan writing
-    /// them sorted (`plan_sorted`), a run it sorts.
-    pub(super) fn plan_end(&mut self) {
-        if self.sorting {
-            self.plan_run_led(Some(0));
-            return;
-        }
-        if self.planning && self.breaks.last() != Some(&(self.end as u32)) {
-            self.breaks.push(self.end as u32);
-        }
+    /// A writer starts: its rows a run it sorts (`plan_run_led(Some(0))`) until its plan starts a run of an order it
+    /// derives.
+    pub(super) fn plan_open(&mut self) {
+        self.plan_run_led(Some(0));
+    }
+    /// A writer ends: no run is open; the next writer opens its own.
+    pub(super) fn plan_close(&mut self) {
         self.planning = false;
+    }
+    /// The planned run ends within its writer: the rows it offers after are a run it sorts.
+    pub(super) fn plan_end(&mut self) {
+        self.plan_run_led(Some(0));
     }
     /// A writer whose plan writes its rows sorted (`JoinRule::write_sorted`) starts (`on`) or ends: its rows a run
     /// of their own, sorted whole by the settle (a run led by none of the first order's columns, `plan_run_led`),
@@ -2863,7 +2862,7 @@ impl Fresh {
             self.plan_run_led(Some(0));
         } else {
             self.sorting = false;
-            self.plan_end();
+            self.plan_close();
         }
     }
     fn offer_hashed(&mut self, row: &[i64], h: u64, rel: &Rel) {
@@ -2913,34 +2912,12 @@ impl Fresh {
             },
             None => self.unchecked = true,
         }
-        if !self.planning && !self.lost && !self.scrambled && self.n > self.settled && runs::known_beyond_runs() {
-            #[cfg(any(test, feature = "test-hooks"))]
-            ROWS_COMPARED.with(|c| c.set(c.get() + 1));
-            let cols = &rel.idx[0].cols;
-            let last = self.slots().expect("its rows").row(self.end as u32 - 1, k);
-            if runs::cmp_vals(cols, &last, row).is_gt() {
-                self.breaks.push(self.end as u32);
-                // Out of order throughout: its rows outside planned runs are in no order known, and no more breaks
-                // between them are kept; its planned runs stay known.
-                if self.breaks.len() * IN_ORDER > self.n - self.settled + IN_ORDER * IN_ORDER {
-                    self.scrambled = true;
-                    self.lost_why = "out of order throughout";
-                }
-            }
-        }
+        // Every row in a run (AD-015): its writer's plan's order, or one it sorts.
+        assert!(self.planning, "a row of {} offered in no run: its writer opens one (`plan_open`, `plan_run_led`)", rel.table);
         if !self.untagged && self.tags.len() == q as usize {
             self.tags.push(keys::RowSet::tag(h));
         } else {
             self.untagged = true;
-        }
-        self.unplanned |= !self.planning;
-        if !self.planning && crate::code_rule_dsl::prof::on() {
-            let why = WHY_UNPLANNED.with(std::cell::Cell::get);
-            let rule = UNPLANNED_RULE.with(std::cell::Cell::get);
-            match self.unplanned_by.iter_mut().find(|(w, r, _)| std::ptr::eq(*w, why) && *r == rule) {
-                Some((_, _, n)) => *n += 1,
-                None => self.unplanned_by.push((why, rule, 1)),
-            }
         }
         self.write(row, rel);
         // Within the wave, settled only where rows came unchecked (`unchecked`): those may repeat held rows. Rows
@@ -2954,7 +2931,7 @@ impl Fresh {
     /// the order it was planned in, its rows outside planned runs in no order known. A plan orders a made column only
     /// as a function of columns before it in the order, or as one value a run (`arrives`'s `deps` and `fixed`): its
     /// atom is a function of the same columns, so the planned order holds with the atoms in place.
-    fn map_rows(&mut self, k: usize, mut f: impl FnMut(&mut [i64])) {
+    fn map_rows(&mut self, k: usize, made: &[bool], cols: &[usize], mut f: impl FnMut(&mut [i64])) {
         let Some(slots) = self.slots() else { return };
         let mut row = vec![0i64; k];
         for q in self.live_from(0) {
@@ -2969,16 +2946,19 @@ impl Fresh {
             self.led.clear();
             self.led.push((0, 0));
             self.planning = true;
-        } else if self.settled == 0 && !self.lost {
-            // The rows outside planned runs were compared by their deferred values as offered.
-            self.scrambled = true;
-            self.lost_why = "made texts' atoms in place";
-        } else {
+        } else if self.settled > 0 && !self.lost {
+            // The rows settled in the first order by their deferred values: in order still on its columns before the
+            // first made one, a run led by them (none: a run its writer sorts); the rows after, in their runs.
+            let lead = cols.iter().take_while(|&&c| !made.get(c).copied().unwrap_or(false)).count();
+            let m = if lead == cols.len() { usize::MAX } else { lead };
             self.settled = 0;
-            self.breaks.clear();
-            self.led.clear();
-            self.lost = true;
-            self.lost_why = "made texts' atoms in place";
+            if self.breaks.first() != Some(&0) {
+                self.breaks.insert(0, 0);
+            }
+            match self.led.first_mut() {
+                Some(l) if l.0 == 0 => l.1 = l.1.min(m),
+                _ => self.led.insert(0, (0, m)),
+            }
         }
         self.seen.stale = true;
         self.unchecked = true;
@@ -2988,11 +2968,6 @@ impl Fresh {
     /// are checked against it as one sorted batch, each run searched once in order, not row by row), laid out in
     /// place at slots `0..n`.
     fn settle(&mut self, rel: &Rel) {
-        for (why, rule, n) in std::mem::take(&mut self.unplanned_by) {
-            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned rows: {why}: {}", rel.table), n as usize);
-            let line = RULE_LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&rule).cloned().unwrap_or_default();
-            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned rule: {why}: {} :: {line}", rel.table), n as usize);
-        }
         let _reads_for = rerail_blocks::col::reads::tag(3);
         let _kind = rerail_prof::work::doing(rerail_prof::work::HEAD);
         if self.settle_as_came(rel) {
@@ -3021,28 +2996,28 @@ impl Fresh {
         };
         let mut order = self.live_from(settled);
         runs::presorted::site(runs::presorted::FRESH, order.len(), |i| cmp(order[i - 1], order[i]).is_gt());
-        // A stretch in no order known is put in order (`runs::ordered_here` counts it).
-        let sort = |v: &mut [u32]| {
-            runs::note_ordered(v.len() as u64);
-            crate::code_rule_dsl::prof::count("settle: a wave's rows sorted (in no planned run)", v.len());
-            crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a wave's rows sorted, of {}", rel.table), v.len());
-            runs::sort_keyed(v, cols.len(), |q, i| data.value(q, k, cols[i]), cmp);
-        };
-        // Every row since the last settle came in a planned run: each run is known in order, however short.
-        let planned = !self.unplanned && !self.scrambled;
         if self.lost || !runs::known_beyond_runs() {
+            // Sorted again: the order they were settled in changed (`lost`), or known runs are set aside
+            // (`RERAIL_KNOWN_SORTED=off`).
             if crate::code_rule_dsl::prof::on() {
-                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: rows in no order, {}: {}", self.lost_why, rel.table), order.len());
+                let why = if self.lost { self.lost_why } else { "known runs set aside" };
+                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a wave's rows sorted again, {why}: {}", rel.table), order.len());
             }
-            sort(&mut order);
+            runs::note_ordered(order.len() as u64);
+            runs::sort_keyed(&mut order, cols.len(), |q, i| data.value(q, k, cols[i]), cmp);
         } else {
-            // The stretches between breaks, as derived, are in order: the long ones merged, not sorted again.
+            // Every row came in a run (AD-015): each stretch between breaks is one, known in its order, merged with the
+            // others, not sorted again.
             let mut known: Vec<(usize, usize)> = Vec::new();
             let mut start = 0;
-            // The run each piece starts: led by some columns alone (`led`), its ties on them put in order here.
+            // The run each piece starts, led by the first order's first `m` columns alone (`led`): its ties on them
+            // put in order here (all its rows where `m` is 0, a run its writer sorts).
             let (mut from, mut tied, mut whole) = (settled as u32, 0usize, 0usize);
             let mut ties = |v: &mut [u32], from: u32| {
-                let Some(&(_, m)) = self.led.iter().find(|l| l.0 == from).filter(|l| l.1 < cols.len()) else { return };
+                let m = self.led.iter().find(|l| l.0 == from).unwrap_or_else(|| panic!("{}: rows from slot {from} in no run", rel.table)).1;
+                if m >= cols.len() {
+                    return;
+                }
                 let mut i = 0;
                 while i < v.len() {
                     let mut j = i + 1;
@@ -3057,34 +3032,19 @@ impl Fresh {
                     i = j;
                 }
             };
-            // A led run's stretch (`led`, its writer's plan's) has its ties put in order and is known in order, whatever
-            // else the wave holds.
-            let led_at = |from: u32| self.led.iter().any(|l| l.0 == from);
             for &b in self.breaks.iter() {
                 let bi = order.partition_point(|&q| q < b);
-                let is_led = led_at(from);
-                if is_led && bi > start {
+                if bi > start {
                     ties(&mut order[start..bi], from);
-                }
-                if (bi - start >= IN_ORDER && !self.scrambled) || ((planned || is_led) && bi > start) {
                     known.push((start, bi));
-                } else if bi > start && crate::code_rule_dsl::prof::on() {
-                    let cause = if self.scrambled { self.lost_why } else if self.unplanned { "a wave with unplanned rows, a short stretch" } else { "a short stretch" };
-                    crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a stretch in no order, {cause}: {}", rel.table), bi - start);
                 }
                 start = bi;
                 from = b;
             }
-            let is_led = led_at(from);
-            if is_led && order.len() > start {
+            if order.len() > start {
                 let n = order.len();
                 ties(&mut order[start..n], from);
-            }
-            if (order.len() - start >= IN_ORDER && !self.scrambled) || ((planned || is_led) && order.len() > start) {
-                known.push((start, order.len()));
-            } else if order.len() > start && crate::code_rule_dsl::prof::on() {
-                let cause = if self.scrambled { self.lost_why } else if self.unplanned { "a wave with unplanned rows, a short stretch" } else { "a short stretch" };
-                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a stretch in no order, {cause}: {}", rel.table), order.len() - start);
+                known.push((start, n));
             }
             if whole > 0 {
                 crate::code_rule_dsl::prof::count("settle: a writer's run sorted, as its plan chose (AD-015)", whole);
@@ -3094,18 +3054,14 @@ impl Fresh {
                 crate::code_rule_dsl::prof::count("settle: a led run's ties put in order (AD-013)", tied);
                 crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a led run's ties put in order, of {}", rel.table), tied);
             }
-            let taken = runs::sort_pieces(&mut order, &known, sort, |a, b| cmp(a, b).is_le());
+            let taken = runs::sort_pieces(&mut order, &known, |_| unreachable!("every row in a run (AD-015)"), |a, b| cmp(a, b).is_le());
             runs::presorted::site_known(runs::presorted::FRESH, taken as u64);
-            if planned {
-                crate::code_rule_dsl::prof::count("settle: a wave's rows in planned runs, merged (AD-010)", taken);
-            }
+            crate::code_rule_dsl::prof::count("settle: a wave's rows in planned runs, merged (AD-010)", taken);
         }
         let whole = self.lost || !runs::known_beyond_runs();
         self.breaks.clear();
         self.led.clear();
         self.lost = false;
-        self.scrambled = false;
-        self.unplanned = false;
         let rows_in = order.len();
         // Each found not held as it was offered (`Rel::holds`), the relation as it stands: none tested again; and,
         // none absorbed, none a repeat of another (`seen`).
@@ -3163,6 +3119,7 @@ impl Fresh {
         self.end = self.n;
         self.holes.clear();
         self.known = if self.n > 0 { vec![(0, self.n as u32, rel.idx[0].cols.clone())] } else { Vec::new() };
+        self.reopen();
         // Its rows moved: their slots by hash made again at the next offer.
         self.seen.stale = true;
         if !self.levels.is_empty() {
@@ -3266,6 +3223,7 @@ impl Fresh {
         self.breaks.clear();
         self.led.clear();
         self.lost = false;
+        self.reopen();
         self.checked = None;
         self.unchecked = false;
         self.absorbed = false;
@@ -3276,7 +3234,6 @@ impl Fresh {
     /// as they lie, after these (no row moves): this one's last span's rest is a hole.
     fn absorb(&mut self, mut o: Fresh) {
         self.emitted += o.emitted;
-        self.unplanned_by.append(&mut o.unplanned_by);
         self.seen.stale = true;
         if o.n == 0 {
             return;
@@ -3327,6 +3284,21 @@ impl Fresh {
         self.span_cols.append(&mut o.span_cols);
         self.end = base + o.end;
         self.n += o.n;
+        self.reopen();
+    }
+    /// The open run (`planning`), its rows offered from here on: opened again where it is (after a settle, or another
+    /// writer's rows absorbed, ended the stretch it began).
+    fn reopen(&mut self) {
+        if self.planning {
+            let m = self.run_led;
+            if self.breaks.last() != Some(&(self.end as u32)) {
+                self.breaks.push(self.end as u32);
+            }
+            match self.led.last_mut() {
+                Some(l) if l.0 == self.end as u32 => l.1 = m,
+                _ => self.led.push((self.end as u32, m)),
+            }
+        }
     }
 }
 
@@ -4703,6 +4675,8 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         }
         for (head, got) in raw {
             let types = store.rels[head].types.clone();
+            // Its rows in the order the SQL gave them, none it carries: a run its writer sorts.
+            fresh[head].plan_open();
             for vals in got {
                 visits += 1;
                 row.clear();
@@ -4714,6 +4688,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
                 fresh[head].emitted += 1;
                 fresh[head].offer(&row, &store.rels[head]);
             }
+            fresh[head].plan_close();
         }
         // The seed joins on the device, in one batch, when the stratum was placed there (decision 0095, step 4).
         let dev = solver();
@@ -4899,6 +4874,8 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         for rule in &comp.edges {
             slots.clear();
             slots.resize(rule.nslots, 0);
+            // An edge rule's rows: a run its writer sorts.
+            fresh[rule.head].plan_open();
             let (lo, hi) = (store.rels[rule.src].lo, store.rels[rule.src].hi);
             for ti in lo..hi {
                 if store.rels[rule.src].dead(ti as u32) { continue; }
@@ -4935,6 +4912,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
                     }
                 }
             }
+            fresh[rule.head].plan_close();
         }
         if let Some(h) = edge_full {
             let table = &store.rels[h].table;
@@ -12302,17 +12280,20 @@ fn run_join_in_each(j: &JoinRule, head: usize, store: &Store, syms: &mut Interne
     // The join's thread CPU, the walk's or the class's (`SetfixCounts::join_ns`).
     let (c0, runs0) = (thread_cpu(), j.class_runs.get());
     why_unplanned(if each.is_some() { "walk: for each value" } else if paired.is_some() { "walk: a level's pairs" } else { "walk: no first scan of a range" });
-    if crate::code_rule_dsl::prof::on() {
-        unplanned_rule(j, store);
-    }
     // Its plan writes its rows sorted (pass 1, `plan_orders`): a run of their own, sorted as planned.
-    let sorted = collect.is_none() && head < fresh.len() && j.write_sorted.load(std::sync::atomic::Ordering::Relaxed);
+    // Else its rows a run it sorts until its plan starts one of an order it derives (`plan_open`).
+    let writes = collect.is_none() && head < fresh.len();
+    let sorted = writes && j.write_sorted.load(std::sync::atomic::Ordering::Relaxed);
     if sorted {
         fresh[head].plan_sorted(true);
+    } else if writes {
+        fresh[head].plan_open();
     }
     let out = run_join_in_each_framed(j, head, store, syms, fresh, preset, collect, paired, each, limited);
     if sorted {
         fresh[head].plan_sorted(false);
+    } else if writes {
+        fresh[head].plan_close();
     }
     why_unplanned("another writer");
     let by = usize::from(j.class_runs.get() != runs0);
@@ -12462,21 +12443,9 @@ thread_local! {
 }
 
 thread_local! {
-    /// Profiled: why the writer running on this thread writes no planned run (AD-010), read by the fresh rows it
-    /// offers to (`Fresh::offer`, per relation and reason).
+    /// Profiled: why the writer running on this thread plans no run of an order it derives (AD-010), its rows a run it
+    /// sorts: read by a cut leaving rows in no recorded order.
     static WHY_UNPLANNED: std::cell::Cell<&'static str> = const { std::cell::Cell::new("another writer") };
-    /// Profiled: the writer running on this thread (its spec, `JoinRule::spec`), named in `RULE_LINES`.
-    static UNPLANNED_RULE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// Profiled: each writer's spec as one line (`spec_line`), by its spec, for the rows it writes in no planned run.
-static RULE_LINES: std::sync::LazyLock<Mutex<HashMap<u64, String>>> = std::sync::LazyLock::new(Default::default);
-
-/// Profiled: writer `j` runs on this thread now.
-fn unplanned_rule(j: &JoinRule, store: &Store) {
-    UNPLANNED_RULE.with(|c| c.set(j.spec));
-    let mut lines = RULE_LINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    lines.entry(j.spec).or_insert_with(|| spec_line(j, store));
 }
 
 /// Profiled: a join's spec as one line, its component relations named (`d<i>`/`c<i>` as `d<i>=<table>`), for the
@@ -14777,13 +14746,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             for (first, out) in firsts.into_iter().zip(outs.iter_mut()) {
                 let atoms = Arc::clone(&atoms);
                 jobs.spawn("a join's morsel", move |_| {
-                    if crate::code_rule_dsl::prof::on() {
-                        crate::code_rule_dsl::logic::native::setfix::unplanned_rule(j, store);
-                    }
                     let mut syms = Interner { atoms, buf: String::new(), failed: Mutex::new(None), deferred: defer.then(Default::default) };
                     let mut fresh: Vec<Fresh> = if collecting { Vec::new() } else { vec![Fresh::default(); head + 1] };
                     if sorting {
                         fresh[head].plan_sorted(true);
+                    } else if !collecting {
+                        fresh[head].plan_open();
                     }
                     let mut rows = rerail_blocks::vector::Vector::new();
                     let factor = factored(j);
@@ -14874,6 +14842,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // Its writer's planned sort holds for the walk's own rows too.
         if before.as_ref().is_some_and(|f| f.sorting) {
             cx.fresh[head].plan_sorted(true);
+        } else if !collecting {
+            cx.fresh[head].plan_open();
         }
         go(cx, 0, slots);
         flush_batches(cx);
@@ -14935,7 +14905,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     } else {
                         assert_eq!(store.rels[head].k, width, "a head row is its terms");
                         // In place, where the rows lie; then sorted whole: the atoms' order is not the deferred values'.
-                        fresh.map_rows(width, swap_row);
+                        fresh.map_rows(width, made, &store.rels[head].idx[0].cols, swap_row);
                         fresh.settle(&store.rels[head]);
                     }
                     texts.clear();
@@ -15359,13 +15329,12 @@ pub mod posted_tests {
         assert!(based.contains(&[3, 3, 93]) && !based.contains(&[3, 3, 94]));
     }
 
-    /// A wave's derived rows partly in the first order already (decision 0187: the batch notes where its rows leave
-    /// it): stretches in order, rows out of order between them, repeats and rows held from earlier waves, checked in
-    /// batches as they come. The relation then holds the same rows in the same places as when every row was sorted
-    /// (`add`: in no known order), and an order re-sorted on other columns (`reorder`, its runs' ranges known
-    /// sorted) answers as the other's does.
+    /// A wave's derived rows in runs (AD-015): runs its writer planned in the first order, and between them runs its
+    /// writer sorts, with repeats and rows held from earlier waves, checked in batches as they come. The relation then
+    /// holds the same rows in the same places as when every row was in one run its writer sorts, and an order
+    /// re-sorted on other columns (`reorder`, its runs' ranges known sorted) answers as the other's does.
     #[test]
-    fn a_waves_rows_in_order_are_merged_not_sorted() {
+    fn a_waves_planned_runs_are_merged_not_sorted() {
         // The sorted settle's merge (a lattice's, `RERAIL_SETTLE=sorted`).
         set_settle_sorted(Some(true));
         let mut x: u64 = 5;
@@ -15379,26 +15348,27 @@ pub mod posted_tests {
         }
         for w in 0..4 {
             let (mut f, mut g) = (Fresh::default(), Fresh::default());
+            g.plan_open();
             let rows = if w == 2 { 2 * FRESH_BATCH + 999 } else { 6000 };
             let mut made = 0;
             while made < rows {
-                // A stretch in the first order (the columns in turn), then a few rows
-                // as they come.
+                // A planned run in the first order (the columns in turn), then a few rows its writer sorts.
                 let mut stretch: Vec<Vector<i64>> = (0..100 + next(400)).map(|_| rerail_blocks::vector![next(60), next(30), next(25)]).collect();
                 let first = known.idx[0].cols.clone();
                 stretch.sort_by(|a, b| runs::cmp_vals(&first, a, b));
+                let planned = stretch.len();
                 stretch.extend((0..next(4)).map(|_| rerail_blocks::vector![next(60), next(30), next(25)]));
-                for row in stretch.into_iter().take(rows - made) {
+                for (i, row) in stretch.into_iter().take(rows - made).enumerate() {
+                    if i == 0 {
+                        f.plan_run();
+                    } else if i == planned {
+                        f.plan_open();
+                    }
                     f.offer(&row, &known);
                     g.offer(&row, &plain);
-                    g.lost = true;
                     made += 1;
                 }
             }
-            assert!(!f.lost, "wave {w}: the batch kept its breaks");
-            // Few against the rows offered: a row the relation holds is dropped as it is offered (`Rel::holds`), so
-            // by the last waves most are never written, while each stretch's few rows out of order still break it.
-            assert!(f.breaks.len() * 20 < rows + 20, "wave {w}: few breaks");
             assert!(w == 0 || f.n < rows, "wave {w}: rows the relation holds are not written");
             known.push_fresh(f, false);
             plain.push_fresh(g, false);
@@ -15437,6 +15407,7 @@ pub mod posted_tests {
             }
             rel.set_delta(0, rel.n);
             let mut f = Fresh::default();
+            f.plan_open();
             let n = 3 * rows::WAVE_SPAN as i64 + 517;
             for i in 0..n {
                 f.offer(&[n - i, i * 3, i % 5], &rel);
@@ -15471,6 +15442,7 @@ pub mod posted_tests {
         let mut set: std::collections::BTreeSet<Vector<i64>> = Default::default();
         for w in 0..5 {
             let mut f = Fresh::default();
+            f.plan_open();
             // Few values a column: many repeats in the wave and many rows held from earlier waves.
             let rows = if w == 3 { 3 * FRESH_BATCH } else { 5000 };
             let mut new = std::collections::BTreeSet::new();
@@ -16477,12 +16449,14 @@ pub mod fresh_tests {
         let wave = |rows: &[[i64; 2]], method: DedupMethod| {
             let mut rel = Rel::new("t", b"ii");
             let mut f = Fresh::default();
+            f.plan_open();
             for r in &held {
                 f.offer(r, &rel);
             }
             assert!(rel.push_fresh(f, false));
             rel.set_delta(0, rel.n);
             let mut f = Fresh::default();
+            f.plan_open();
             f.set_dedup(method);
             for r in rows {
                 f.offer(r, &rel);
@@ -16518,6 +16492,7 @@ pub mod fresh_tests {
             set_settle_sorted(Some(sorted));
             let mut rel = Rel::new("t", b"iii");
             let mut f = Fresh::default();
+            f.plan_open();
             for r in &held {
                 f.offer(r, &rel);
             }
@@ -16526,6 +16501,7 @@ pub mod fresh_tests {
             let from = rel.n;
             take_settled_as_came();
             let mut f = Fresh::default();
+            f.plan_open();
             for i in 0..1000 {
                 f.offer(&row(i), &rel);
                 f.offer(&row(i / 2), &rel);
@@ -16603,7 +16579,9 @@ pub mod fresh_tests {
             let old = rel.idx[0].cols.clone();
             let mut rows: Vector<[i64; 4]> = (0..500i64).map(|i| [i, (i * 7919) % 211, i % 3, 0]).collect();
             rows.sort_by(|a, b| runs::cmp_vals(&old, a, b));
+            // Its writer's run planned in the old first order.
             let mut f = Fresh::default();
+            f.plan_run();
             for (i, r) in rows.iter().enumerate() {
                 f.offer(r, &rel);
                 if settle_first && i == 300 {
