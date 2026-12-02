@@ -828,10 +828,10 @@ impl Stats {
             return;
         }
         let Some((&x0, _)) = xs.split_first() else { return };
-        let (lo, hi) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
-        if self.push_narrow(i, xs, lo, hi) {
+        if self.push_narrow(i, xs) {
             return;
         }
+        let (lo, hi) = xs.iter().fold((i64::MAX, i64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
         (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
         self.runs += usize::from(self.prev != Some(x0)) + xs.windows(2).map(|w| usize::from(w[0] != w[1])).sum::<usize>();
         self.prev = xs.last().copied();
@@ -857,6 +857,8 @@ impl Stats {
                 (l.min(d), h.max(d))
             });
             (self.rlo, self.rhi) = (self.rlo.min(rl as i128), self.rhi.max(rh as i128));
+        } else if let Some((rl, rh)) = self.residuals_64(i, xs) {
+            (self.rlo, self.rhi) = (self.rlo.min(i128::from(rl)), self.rhi.max(i128::from(rh)));
         } else {
             for (j, &x) in xs.iter().enumerate() {
                 let d = x as i128 - (self.first as i128 + (((i + j) as i128 * self.slope as i128) >> 16));
@@ -865,24 +867,55 @@ impl Stats {
         }
     }
 
-    /// `push_chunk` where the chunk's values span less than 2^30 and the line's offsets across it fit too: every
-    /// fold on 32-bit offsets (from the chunk's least value; the residuals from the line at the chunk's start), four
-    /// lanes a vector with the vector's own min and max (64-bit lanes have neither, two lanes a vector). `false`:
-    /// not narrow, nothing pushed.
-    fn push_narrow(&mut self, i: usize, xs: &[i64], lo: i64, hi: i64) -> bool {
-        const NARROW: i128 = 1 << 30;
+    /// The chunk's residuals' range, each residual in 64 bits, the line stepped by the slope in 128. `None` where
+    /// the line or a residual does not fit 64 bits (the 128-bit pass then: values past 2^62 on both sides of zero,
+    /// or a slope past 64 bits, truncated). The line is monotone, so it fits across the chunk where it fits at its
+    /// ends. Values past 2^61 that do fit (hashes) fold at about half the 128-bit pass's cost.
+    fn residuals_64(&self, i: usize, xs: &[i64]) -> Option<(i64, i64)> {
+        let line = |p: usize| self.first as i128 + ((p as i128 * self.slope as i128) >> 16);
+        let fits = |v: i128| v >= i128::from(i64::MIN) && v <= i128::from(i64::MAX);
+        if !fits(line(i)) || !fits(line(i + xs.len().max(1) - 1)) {
+            return None;
+        }
+        let mut acc = i as i128 * self.slope as i128;
+        let (mut rl, mut rh, mut over) = (i64::MAX, i64::MIN, false);
+        for &x in xs {
+            let (d, o) = x.overflowing_sub(self.first.wrapping_add((acc >> 16) as i64));
+            over |= o;
+            (rl, rh) = (rl.min(d), rh.max(d));
+            acc += self.slope as i128;
+        }
+        (!over).then_some((rl, rh))
+    }
+
+    /// `push_chunk` where the chunk's values share their high 32 bits, their low ones span less than 2^30, and the
+    /// line's offsets across it fit too. One pass splits each value into its halves, the low ones into a buffer on
+    /// the stack, and folds both halves' ranges in 32-bit lanes, four a vector (64-bit lanes hold two, and have no
+    /// min or max: a 64-bit fold and a pass making 32-bit offsets from it were three fifths of a push, m3). The
+    /// runs, the groups and the residuals fold the low halves. `false`: not narrow, nothing pushed.
+    fn push_narrow(&mut self, i: usize, xs: &[i64]) -> bool {
+        const NARROW: u32 = 1 << 30;
         let len = xs.len();
         let start = i as i128 * self.slope as i128;
         let end = (i + len) as i128 * self.slope as i128;
-        if hi as i128 - lo as i128 >= NARROW || start.abs() >= 1 << 62 || end.abs() >= 1 << 62 || ((end - start) >> 16).abs() >= NARROW - 1 {
+        if start.abs() >= 1 << 62 || end.abs() >= 1 << 62 || ((end - start) >> 16).abs() >= NARROW as i128 - 1 {
             return false;
         }
-        let mut buf = [core::mem::MaybeUninit::<i32>::uninit(); CHUNK];
+        let mut buf = [core::mem::MaybeUninit::<u32>::uninit(); CHUNK];
+        let (mut tl, mut th, mut ll, mut lh) = (i32::MAX, i32::MIN, u32::MAX, u32::MIN);
         for (b, &x) in buf[..len].iter_mut().zip(xs) {
-            b.write((x - lo) as i32);
+            let (t, l) = ((x >> 32) as i32, x as u32);
+            b.write(l);
+            (tl, th, ll, lh) = (tl.min(t), th.max(t), ll.min(l), lh.max(l));
+        }
+        if tl != th || lh - ll >= NARROW {
+            return false;
         }
         // SAFETY: the first `len` were written just above.
-        let o: &[i32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<i32>(), len) };
+        let o: &[u32] = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<u32>(), len) };
+        // Every value is `top` and its low half; within one high half, the low halves order as the values do.
+        let top = i64::from(tl) << 32;
+        let (lo, hi) = (top + i64::from(ll), top + i64::from(lh));
         (self.lo, self.hi) = (self.lo.min(lo), self.hi.max(hi));
         // Counted in 32-bit lanes (a `usize` sum widened every lane: 0.17 ns a value against 0.06, m3).
         let changes = o[1..].iter().zip(o).map(|(a, b)| u32::from(a != b)).sum::<u32>();
@@ -891,8 +924,8 @@ impl Stats {
         let mut at = 0;
         while at < len {
             let k = (GROUP - self.gn).min(len - at);
-            let (gl, gh) = o[at..at + k].iter().fold((i32::MAX, i32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
-            (self.glo, self.gmax, self.gn) = (self.glo.min(lo + i64::from(gl)), self.gmax.max(lo + i64::from(gh)), self.gn + k);
+            let (gl, gh) = o[at..at + k].iter().fold((u32::MAX, u32::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+            (self.glo, self.gmax, self.gn) = (self.glo.min(top + i64::from(gl)), self.gmax.max(top + i64::from(gh)), self.gn + k);
             if self.gn == GROUP {
                 self.close_group();
             }
@@ -901,17 +934,19 @@ impl Stats {
         // The line at position `i + j` less its value at `i`, `((s0 + j * slope) >> 16) - (s0 >> 16)`, in 32-bit
         // lanes: with `s0 = q * 2^16 + r` and `slope = sh * 2^16 + sl` (`r`, `sl` under 2^16) it is
         // `j * sh + ((r + j * sl) >> 16)` exactly, `r + j * sl` under 2^24 and `j * sh` within the line's span across
-        // the chunk (under 2^30, checked above). Each residual less the chunk's least value and the line at `i`
-        // (0.13 ns a value against 0.20 stepping a 64-bit line, m3).
+        // the chunk (under 2^30, checked above). Each residual less the chunk's least value (its low half's offset
+        // from the least's, under 2^30) and the line at `i` (0.13 ns a value against 0.20 stepping a 64-bit line, m3).
         let (s0, slope) = (start as i64, self.slope);
         let base = s0 >> 16;
         let (sh, sl, r) = ((slope >> 16) as i32, (slope & 0xffff) as i32, (s0 & 0xffff) as i32);
         let (mut rl, mut rh) = (i32::MAX, i32::MIN);
-        for (j, &x) in o.iter().enumerate() {
-            let j = j as i32;
-            // A chunk of one value reads no step (`sh` may not fit 32 bits there).
-            let e = x - (j.wrapping_mul(sh) + ((r + j * sl) >> 16));
+        // The line stepped, not multiplied: `step` is `j * sh` (wrapping: a chunk of one value reads no step, and
+        // `sh` may not fit 32 bits there) and `frac` is `r + j * sl`.
+        let (mut step, mut frac) = (0i32, r);
+        for &x in o {
+            let e = x.wrapping_sub(ll) as i32 - (step + (frac >> 16));
             (rl, rh) = (rl.min(e), rh.max(e));
+            (step, frac) = (step.wrapping_add(sh), frac + sl);
         }
         let off = lo as i128 - (self.first as i128 + base as i128);
         (self.rlo, self.rhi) = (self.rlo.min(i128::from(rl) + off), self.rhi.max(i128::from(rh) + off));

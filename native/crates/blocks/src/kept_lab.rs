@@ -373,6 +373,8 @@ fn kept_lab_replay() {
     }
     // `KEPT_REPLAY_CAPTURED=dir`: the run's puts as given instead (`RERAIL_KEPT_CAPTURE`'s files, `kept::capture`),
     // in their own orders, so the sort and the dropping of duplicates are the run's too.
+    // `KEPT_REPLAY_REL=a,b`: those relations' puts alone.
+    let only = std::env::var("KEPT_REPLAY_REL").ok().filter(|r| !r.is_empty());
     if let Some(cap) = std::env::var("KEPT_REPLAY_CAPTURED").ok().filter(|c| !c.is_empty()) {
         puts.clear();
         let mut names: Vec<_> = std::fs::read_dir(&cap).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "kc")).collect();
@@ -381,10 +383,10 @@ fn kept_lab_replay() {
             let b = std::fs::read(&path).unwrap();
             let word = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()) as usize;
             let (n, a, order, has_levels, len) = (word(0), word(1), word(2), word(3) != 0, word(4));
-            if n > max_rows {
+            let rel = String::from_utf8_lossy(&b[40..40 + len]).into_owned();
+            if n > max_rows || only.as_ref().is_some_and(|o| !o.split(',').any(|r| r == rel)) {
                 continue;
             }
-            let rel = String::from_utf8_lossy(&b[40..40 + len]).into_owned();
             let at = 40 + len;
             let raw: Vec<i64> = b[at..at + n * a * 8].as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c)).collect();
             let levels = has_levels.then(|| b[at + n * a * 8..at + n * a * 8 + n * 4].as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
@@ -404,34 +406,39 @@ fn kept_lab_replay() {
     let mut by_rel: std::collections::BTreeMap<String, (usize, usize, [u64; 5])> = Default::default();
     let mut by_size = [(0usize, 0usize, 0u64); 6];
     let mut packed = 0usize;
-    // `KEPT_REPLAY_PUTS=n`: the puts made n times over (a sampler's run), each time into a new file; the last timed.
-    for _ in 1..std::env::var("KEPT_REPLAY_PUTS").ok().and_then(|r| r.parse().ok()).unwrap_or(1usize) {
-        let mut again = KeptW::create(&dir.join("again.blk"), 2, 2 * bytes + (256 << 20)).unwrap();
-        for (k, (raw, n, a, order, _, levels)) in puts.iter().enumerate() {
+    // The puts' scratch pages kept from one put to the next, as the run's kept stage keeps them
+    // (`scratch::holding`, kept_facts): a settle gives back nothing between puts.
+    let (c0, whole, c1) = crate::scratch::holding(|| {
+        // `KEPT_REPLAY_PUTS=n`: the puts made n times over (a sampler's run), each time into a new file; the last timed.
+        for _ in 1..std::env::var("KEPT_REPLAY_PUTS").ok().and_then(|r| r.parse().ok()).unwrap_or(1usize) {
+            let mut again = KeptW::create(&dir.join("again.blk"), 2, 2 * bytes + (256 << 20)).unwrap();
+            for (k, (raw, n, a, order, _, levels)) in puts.iter().enumerate() {
+                let types = vec![b'i'; *a];
+                let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
+                again.put_cols(meta, raw, *n, *a, levels.as_deref(), *order).unwrap();
+            }
+        }
+        for c in &crate::packed::PLAN_COUNTS {
+            c.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        let (t0, c0) = (ticks(), thread_counts());
+        for (k, (raw, n, a, order, rel, levels)) in puts.iter().enumerate() {
             let types = vec![b'i'; *a];
             let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
-            again.put_cols(meta, raw, *n, *a, levels.as_deref(), *order).unwrap();
+            let put = w.put_cols(meta, raw, *n, *a, levels.as_deref(), *order).unwrap();
+            packed += put.bytes;
+            let e = by_rel.entry(rel.clone()).or_default();
+            (e.0, e.1) = (e.0 + 1, e.1 + n);
+            for (j, t) in put.ticks.iter().enumerate() {
+                parts[j] += t;
+                e.2[j] += t;
+            }
+            let b = [16, 256, 4096, 65536, 1 << 20].iter().position(|&m| *n < m).unwrap_or(5);
+            by_size[b] = (by_size[b].0 + 1, by_size[b].1 + n, by_size[b].2 + put.ticks.iter().sum::<u64>());
         }
-    }
-    for c in &crate::packed::PLAN_COUNTS {
-        c.store(0, std::sync::atomic::Ordering::Relaxed);
-    }
-    let (t0, c0) = (ticks(), thread_counts());
-    for (k, (raw, n, a, order, rel, levels)) in puts.iter().enumerate() {
-        let types = vec![b'i'; *a];
-        let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
-        let put = w.put_cols(meta, raw, *n, *a, levels.as_deref(), *order).unwrap();
-        packed += put.bytes;
-        let e = by_rel.entry(rel.clone()).or_default();
-        (e.0, e.1) = (e.0 + 1, e.1 + n);
-        for (j, t) in put.ticks.iter().enumerate() {
-            parts[j] += t;
-            e.2[j] += t;
-        }
-        let b = [16, 256, 4096, 65536, 1 << 20].iter().position(|&m| *n < m).unwrap_or(5);
-        by_size[b] = (by_size[b].0 + 1, by_size[b].1 + n, by_size[b].2 + put.ticks.iter().sum::<u64>());
-    }
-    let (whole, c1) = (ticks() - t0, thread_counts());
+        // Timed before the hold's end gives its pages back.
+        (c0, ticks() - t0, thread_counts())
+    });
     let per = |t: u64, r: usize| t as f64 * ns / r.max(1) as f64;
     eprintln!(
         "kept_lab_replay: {} files, {} puts, {rows} rows | ns a row: range {:.2} distinct {:.2} plan {:.2} place {:.2} whole {:.2} | {:.1} instructions {:.1} cycles a row | {packed} bytes",
@@ -444,9 +451,9 @@ fn kept_lab_replay() {
         eprintln!("  puts of {name:>7} rows: {p:>6} puts {r:>9} rows {:>7.1} ns a row", per(t, r));
     }
     let mut rels: Vec<_> = by_rel.into_iter().collect();
-    rels.sort_by_key(|(_, (_, _, t))| std::cmp::Reverse(t[3] + t[4]));
+    rels.sort_by_key(|(_, (_, _, t))| std::cmp::Reverse(t[1] + t[2] + t[3] + t[4]));
     for (rel, (p, r, t)) in rels.iter().take(20) {
-        eprintln!("  {:>9} rows {p:>5} puts  plan {:>5.1} place {:>5.1} ns a row  {:>6.1} ms  {rel}", r, per(t[3], *r), per(t[4], *r), (t[3] + t[4]) as f64 * ns / 1e6);
+        eprintln!("  {:>9} rows {p:>5} puts  distinct {:>5.1} plan {:>5.1} place {:>5.1} ns a row  {:>6.1} ms  {rel}", r, per(t[2], *r), per(t[3], *r), per(t[4], *r), (t[1] + t[2] + t[3] + t[4]) as f64 * ns / 1e6);
     }
     // The top relations' biggest put's columns: each one's encoding, its bits and bytes, and its values' range.
     for (rel, _) in rels.iter().take(8) {

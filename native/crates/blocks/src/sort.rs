@@ -34,7 +34,7 @@ pub fn radix_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64],
     if n >= PAR_MIN && bits > DIGIT && bits <= COUNT_BITS && (1usize << bits) <= 2 * n {
         let descents = keys.windows(2).fold(0usize, |d, w| d + usize::from(w[1] < w[0]));
         if descents * RUN <= n {
-            return count_pairs(keys, ids, bits, ti);
+            return count_pairs(keys, ids, bits, tk, ti);
         }
     }
     if par && n >= PAR_MIN && bits > DIGIT {
@@ -115,34 +115,34 @@ const COUNT_BITS: u32 = 20;
 const RUN: usize = 16;
 
 /// `radix_pairs` in one pass, by the whole key, where the keys' values are few beside the keys (at most twice as
-/// many): a count a value, their offsets, then each id moved to its key's place, stably; the keys written back from
-/// the counts, not moved. Keys that lie in ascending runs (a relation's rows as derived) move in runs: a run's ids
-/// go to consecutive places.
-fn count_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, ti: &mut [u32]) {
+/// many): a count a value, their offsets, then each key and id moved to its key's place, stably. Keys that lie in
+/// ascending runs (a relation's rows as derived) move in runs: a run's go to consecutive places. The counts lie in
+/// this thread's scratch, set to zero once a sort (a kept put's sort keeps its pages from put to put,
+/// `scratch::holding`): a fresh table from the heap was its megabytes faulted in at each sort.
+fn count_pairs(keys: &mut [u64], ids: &mut [u32], bits: u32, tk: &mut [u64], ti: &mut [u32]) {
     let n = keys.len();
-    let mut at = vec![0u32; 1 << bits];
-    for &k in keys.iter() {
-        at[k as usize] += 1;
-    }
-    let mut sum = 0u32;
-    for x in at.iter_mut() {
-        let here = *x;
-        *x = sum;
-        sum += here;
-    }
-    for (&k, &id) in keys.iter().zip(ids.iter()) {
-        let to = &mut at[k as usize];
-        ti[*to as usize] = id;
-        *to += 1;
-    }
-    // Each value's keys end where its offset now stands.
-    let mut from = 0usize;
-    for (v, &end) in at.iter().enumerate() {
-        keys[from..end as usize].fill(v as u64);
-        from = end as usize;
-    }
-    debug_assert_eq!(from, n);
-    ids.copy_from_slice(&ti[..n]); // copy: not block data (the sort's own room, its ids moved back home)
+    crate::scratch::with(|s| {
+        let at: &mut [u32] = s.take(1 << bits);
+        at.fill(0);
+        for &k in keys.iter() {
+            at[k as usize] += 1;
+        }
+        let mut sum = 0u32;
+        for x in at.iter_mut() {
+            let here = *x;
+            *x = sum;
+            sum += here;
+        }
+        for (&k, &id) in keys.iter().zip(ids.iter()) {
+            let to = &mut at[k as usize];
+            tk[*to as usize] = k;
+            ti[*to as usize] = id;
+            *to += 1;
+        }
+    });
+    // copy: not block data (the sort's own room, its keys and ids moved back home)
+    keys.copy_from_slice(&tk[..n]);
+    ids.copy_from_slice(&ti[..n]);
 }
 
 /// A pointer written through by several threads, at places no two of them share.
