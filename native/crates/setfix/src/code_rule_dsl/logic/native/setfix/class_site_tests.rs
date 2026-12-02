@@ -481,3 +481,49 @@ fn a_bounded_least_or_most_runs_by_its_class_and_gives_the_walks_rows() {
         assert_eq!(by_class, walked, "{step}: the class's rows are the walk's");
     }
 }
+
+/// A chain of parts the generator built no class of (`Scan, Anti, Anti, Anti`, one of the 236 the shipped rules' run
+/// asked for) runs by a class wired as it runs (`class::run_any`), not walked: the walk's rows. Before, every such
+/// rule walked ("no class of its parts built", 13 s of the run's 40 s of joins).
+#[test]
+fn a_chain_of_parts_no_class_was_generated_of_runs_by_its_class() {
+    let pairs: Vec<String> = (0..2_000i64).map(|i| format!("({i}, {})", (i * 37) % 500)).collect();
+    let b: Vec<String> = (0..2_000i64).filter(|i| i % 3 == 0).map(|i| format!("({i})")).collect();
+    let c: Vec<String> = (0..500i64).filter(|i| i % 5 == 0).map(|i| format!("({i})")).collect();
+    let e: Vec<String> = (0..2_000i64).filter(|i| i % 7 == 0).map(|i| format!("({i})")).collect();
+    let run_as = |m: class_site::Mode| {
+        class_site::with_mode(m, || {
+            let db = connection();
+            db.execute_batch(&format!(
+                "CREATE TABLE pairs(c0, c1); INSERT INTO pairs VALUES {}; CREATE TABLE b(c0); INSERT INTO b VALUES {}; CREATE TABLE c(c0); INSERT INTO c VALUES {}; CREATE TABLE e(c0); INSERT INTO e VALUES {}; CREATE TABLE out(c0, c1);",
+                pairs.join(", "),
+                b.join(", "),
+                c.join(", "),
+                e.join(", ")
+            ))
+            .unwrap();
+            let t = |n: &str| format!("t:b:{}:{}:i", hex(n), hex("c0"));
+            let spec = [
+                "name anti3".to_owned(),
+                format!("rel pairs ii from {}", hex("SELECT c0, c1 FROM pairs")),
+                "rel out ii".to_owned(),
+                format!("join 1 0 {}", hex(&format!("pos d0 v0 v1\nneg {} v0\nneg {} v1\nneg {} v0\nhead v0 v1", t("b"), t("c"), t("e")))),
+            ]
+            .join("\n");
+            open(&db, &spec).unwrap();
+            run(&db, "anti3", 0).unwrap();
+            let classes: u64 = class_runs(&db, "anti3").unwrap().iter().sum();
+            close(&db, "anti3").unwrap();
+            let mut out: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM out").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            out.sort_unstable();
+            (out, classes)
+        })
+    };
+    let (walked, _) = run_as(class_site::Mode::Off);
+    let (by_class, classes) = run_as(class_site::Mode::On);
+    let want = (0..2_000i64).filter(|i| i % 3 != 0 && i % 7 != 0 && ((i * 37) % 500) % 5 != 0).count();
+    assert_eq!(walked.len(), want, "each pair none of b, c, e holds");
+    assert_eq!(by_class, walked, "the class's rows are the walk's");
+    assert!(classes > 0, "the rule ran by its class");
+    assert!(!rerail_join_classes::class::generated(&["Scan", "Anti", "Anti", "Anti"]), "a chain the generator built no class of");
+}
