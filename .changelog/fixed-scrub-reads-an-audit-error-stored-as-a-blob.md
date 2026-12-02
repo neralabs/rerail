@@ -1,1 +1,0 @@
-`rerail scrub` no longer exits 1 at every run over an audit's error message stored as a BLOB that holds a key, as a damaged file or a hand edit can leave it: it reads the message as text and redacts the key.
