@@ -2216,7 +2216,37 @@ struct LastProbe {
 ///
 /// and the candidates each class read. Hashing every key costs: never on in a run that is measured for time.
 pub(super) fn repeats_on() -> bool {
-    crate::code_rule_dsl::logic::profile::on() && crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_REPEATS").is_ok_and(|v| v == "on"))
+    crate::code_rule_dsl::logic::profile::on() && rerail_prof::code_rule_dsl::logic::profile::bound::<Repeats>().0
+}
+
+/// Whether repeats are measured (`RERAIL_REPEATS=on`, unless the caller binds it: `with_repeats`).
+#[derive(Clone, Copy)]
+struct Repeats(bool);
+impl Default for Repeats {
+    fn default() -> Self {
+        Repeats(crate::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_REPEATS").is_ok_and(|v| v == "on")))
+    }
+}
+
+/// Runs `f` profiled, with repeats measured (a test's, without the environment).
+#[cfg(test)]
+pub(super) fn with_repeats<R>(f: impl FnOnce() -> R) -> R {
+    let _bound = rerail_prof::code_rule_dsl::logic::profile::bind(Repeats(true));
+    crate::code_rule_dsl::logic::profile::set(true);
+    let r = f();
+    crate::code_rule_dsl::logic::profile::set(false);
+    r
+}
+
+/// Measured: per probe of component `name`, each step's repeat counts so far (`StepRepeats::counts`), taken.
+#[cfg(test)]
+pub(super) fn step_repeats(conn: impl Scoped, name: &str) -> Result<Vec<Vec<[u64; REPEAT_COUNTS]>>> {
+    let comp = component(conn.db(), name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.body {
+        Body::Join(j) => j.repeats.iter().map(|r| std::mem::take(&mut r.lock().unwrap().counts)).collect(),
+        Body::Sql(_) | Body::Unplanned => Vec::new(),
+    }).collect())
 }
 
 /// A join step's repeat counts across its runs (`KeysSeen`): every key it has been asked by, and per class (`KeysSeen`'s
@@ -2230,7 +2260,10 @@ pub struct StepRepeats {
     counts: [u64; REPEAT_COUNTS],
 }
 /// `StepRepeats::counts`: asks by class, then candidates by class.
-pub const REPEAT_COUNTS: usize = 8;
+pub const REPEAT_COUNTS: usize = 9;
+/// `StepRepeats::counts`'s last: asks a join class answered by a key another row of their chunk asked (`shared`),
+/// looked up once: the repeats it saves already.
+const SHARED: usize = 8;
 
 /// A step's keys in one run (`repeats_on`): merged into its join's `StepRepeats` when the run lets it go.
 pub(super) struct KeysSeen {
@@ -2289,6 +2322,10 @@ impl KeysSeen {
     pub(super) fn cands(&mut self, n: u64) {
         if !self.scan { self.counts[4 + self.now] += n; }
     }
+    /// `n` asks a class answered by a key its chunk asked for another row (`join_classes::parts::Note::Shared`).
+    pub(super) fn shared(&mut self, n: u64) {
+        self.counts[SHARED] += n;
+    }
     /// A scan's row `id` read: new, read before in this run (spread), or in an earlier run of the step.
     pub(super) fn row(&mut self, id: u32) {
         if !self.scan { return }
@@ -2325,7 +2362,7 @@ mod repeats_tests {
                 ks.cands(cands);
             }
         }
-        assert_eq!(to.lock().unwrap().counts, [3, 1, 1, 0, 60, 10, 10, 0], "new, adjacent, spread, earlier run; their candidates");
+        assert_eq!(to.lock().unwrap().counts, [3, 1, 1, 0, 60, 10, 10, 0, 0], "new, adjacent, spread, earlier run; their candidates");
         {
             let mut ks = KeysSeen::new(to.clone());
             for (k, cands) in [(2, 20), (2, 20), (4, 40)] {
@@ -2333,7 +2370,7 @@ mod repeats_tests {
                 ks.cands(cands);
             }
         }
-        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20]);
+        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0]);
         // A scan (no key) is classed by the rows it reads: a run over the rows a cut left reads new rows; a run that
         // reads rows an earlier run read reads them again.
         let rows: Arc<Mutex<StepRepeats>> = Default::default();
@@ -2343,12 +2380,12 @@ mod repeats_tests {
             for &id in ids { ks.row(id) }
             ks.cands(ids.len() as u64);
         }
-        assert_eq!(rows.lock().unwrap().counts, [3, 0, 0, 0, 6, 0, 1, 2], "a scan's rows: new, read twice in a run, read in an earlier run");
+        assert_eq!(rows.lock().unwrap().counts, [3, 0, 0, 0, 6, 0, 1, 2, 0], "a scan's rows: new, read twice in a run, read in an earlier run");
         // A copy counts as a run of its own, never twice.
         let ks = KeysSeen::new(to.clone());
         drop(ks.clone());
         drop(ks);
-        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20]);
+        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0]);
     }
 }
 
@@ -13291,6 +13328,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 // A count from the step's count table, once it has one (`table`, decision 0098 §1).
                 let counting = *kind == ScalarKind::Count && col.is_none();
                 if counting && let Some(n) = table::count(&j.forms[i], j, src, keys, tests, &cx.key, cx.at0) {
+                    // Measured (`repeats_on`): an ask the table answered, no candidate read.
+                    if let Some(ks) = cx.last[i].as_deref_mut().and_then(|l| l.keys_seen.as_deref_mut()) { ks.key(&cx.key) }
                     if *bind { slots[*out] = n } else if slots[*out] != n { return }
                     go(cx, i + 1, slots);
                     return;
@@ -13321,6 +13360,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     if *bind { slots[*out] = v } else if slots[*out] != v { return }
                     return at_extreme(cx, i, slots, rows);
                 }
+                // Measured (`repeats_on`): the group's key an ask of the step, its fold's rows its candidates (none where the
+                // summaries held it).
+                if let Some(ks) = cx.last[i].as_deref_mut().and_then(|l| l.keys_seen.as_deref_mut()) { ks.key(&cx.key) }
                 let walked = std::cell::Cell::new(0u64);
                 // A group's fold: no span of its own (the step's CPU is the join's table's), and from where the step's
                 // last probe ended (`hints`: the keys come sorted where they can).
@@ -13351,6 +13393,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     };
                     pool.evaluate(bag, &cx.key, epoch, build)
                 } else { build(*col) };
+                note_cands(cx.last[i].as_deref_mut(), walked.get());
                 if counting { table::spent(&j.forms[i], j, i, walked.get()); }
                 if scalars::trace() {
                     let (name, n) = match src {

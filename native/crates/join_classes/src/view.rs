@@ -179,6 +179,7 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
                 *x = kvs[q * CHUNK + d];
             }
             self.lookups.key(&kv[..nk]);
+            let had = table.len();
             // SAFETY: the reader's view is live (`new`); its rows are those it gave.
             unsafe {
                 self.reader.each(&kv, |row| {
@@ -191,7 +192,9 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
                     !first
                 });
             }
+            self.lookups.note_key(&kv[..nk], ((table.len() - had) / width) as u64);
         }
+        self.lookups.note_shared(n.saturating_sub(nd) as u64);
         from[nd] = (table.len() / width) as u32;
         let before = pairs.len();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
@@ -552,6 +555,7 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
                         }
                         l.key(&pk[..keys.len()]);
                         let held = p.exists(&pk) != *anti;
+                        l.note_key(&pk[..keys.len()], u64::from(held));
                         l.add(1, 0, u64::from(held));
                         *t += u64::from(held);
                         held
@@ -560,8 +564,10 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
                     !all
                 });
             }
+            s.lookups[0].note_key(&kv[..s.keys.len()], tally[0]);
             found[d / 64] |= u64::from(any) << (d % 64);
         }
+        s.lookups[0].note_shared(n.saturating_sub(nd) as u64);
         let mut passed = s.passed.borrow_mut();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
             let (r, d) = (r as usize, d as usize);

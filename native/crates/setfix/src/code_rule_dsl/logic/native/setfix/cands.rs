@@ -291,14 +291,15 @@ pub(super) fn filter_rejects(j: &JoinRule, src: &Src, keys: &[(usize, Key)], tes
 #[allow(clippy::too_many_arguments)]
 pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, key: &[i64], keys: &[(usize, Key)], hints: &mut [u32; runs::HINTS], last: &mut LastProbe, need: u64, within: Within, stream: bool) -> (Rows<'a>, Cands<'a>) {
     let _kind = rerail_prof::work::doing(rerail_prof::work::PROBE);
-    // Measured (`repeats_on`): the ask's key against the step's earlier ones; a range's bounds are part of it.
+    // Measured (`repeats_on`): the ask's key against the step's earlier ones; a range's bounds are part of it. A scan
+    // (no key), within a range or not, is classed by the rows it reads (`KeysSeen::row`): its runs read other rows.
     if let Some(ks) = last.keys_seen.as_deref_mut() {
         match within {
-            Some((c, lo, hi)) => {
+            Some((c, lo, hi)) if !key.is_empty() => {
                 let w = [c as i64, lo.map_or(i64::MIN, |x| x.0), lo.map_or(0, |x| x.1 as i64), hi.map_or(i64::MAX, |x| x.0), hi.map_or(0, |x| x.1 as i64)];
                 ks.key(&key.iter().copied().chain(w).collect::<Vec<i64>>());
             }
-            None => ks.key(key),
+            _ => ks.key(key),
         }
     }
     match src {
