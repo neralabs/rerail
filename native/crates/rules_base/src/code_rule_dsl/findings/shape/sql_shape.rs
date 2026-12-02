@@ -472,12 +472,12 @@ pub mod tests {
         // S's `Relation::bind` is the merged vtab's `Modules::bind`; its `filters` counter is `scans`.
         use crate::code_rule_dsl::facts::vtab::{Modules, Relation};
         let modules = Modules::default();
-        let mut sites = Relation::new(&["doc", "node", "symbol"]);
+        let mut sites = Relation::new(&["doc", "node", "symbol"], rerail_blocks::order::Order::on(0, &[]));
         for row in [[1, 10, 7], [1, 10, 7], [2, 20, 8], [3, 30, 9]] {
             sites.push(&row);
         }
         modules.bind(&db, "sites", std::sync::Arc::new(sites)).unwrap();
-        let mut wanted = Relation::new(&["label", "symbol"]);
+        let mut wanted = Relation::new(&["label", "symbol"], rerail_blocks::order::Order::on(0, &[]));
         for row in [[1, 7], [2, 7], [2, 8]] {
             wanted.push(&row);
         }

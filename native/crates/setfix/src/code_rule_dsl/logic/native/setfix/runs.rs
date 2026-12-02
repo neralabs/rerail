@@ -237,7 +237,10 @@ impl Iterator for PartIter<'_> {
 ///
 /// A frozen relation's ranges are in its block (`Relation::known`, decision 0478 step 5c): `base` reads them there,
 /// holding its part. `own` are the ranges noted since (a relation's waves while it is derived), after `base`'s.
-#[derive(Clone, Default)]
+///
+/// It has no default (AD-015): a relation of no rows starts from `no_rows`, and every row appended is noted in an
+/// order by its writer, so every row is in a range (`laid`, checked as the relation is frozen).
+#[derive(Clone)]
 pub(super) struct Sorted {
     base: Option<crate::code_rule_dsl::facts::rows::Part>,
     own: Vec<(u32, u32, Arc<[usize]>)>,
@@ -256,6 +259,10 @@ fn implies(have: &[usize], want: &[usize]) -> bool {
 }
 
 impl Sorted {
+    /// The record of a relation of no rows yet: its writers note each row's range as they append it.
+    pub(super) fn no_rows() -> Sorted {
+        Sorted { base: None, own: Vec::new() }
+    }
     /// Rows `0..n`, all in the order on `cols` (a source whose rows lie in an order, `Source::order`).
     pub(super) fn whole(n: u32, cols: &[usize]) -> Sorted {
         Sorted { base: None, own: if n > 0 && !cols.is_empty() { vec![(0, n, cols.into())] } else { Vec::new() } }
@@ -267,6 +274,19 @@ impl Sorted {
             return;
         }
         debug_assert!((lo + 1..hi).all(|id| cmp_ids(data, k, cols, id - 1, id).is_le()), "rows {lo}..{hi} said sorted on {cols:?} are not");
+        // Rows recorded already (pushed one at a time, each in the relation's order) whose writer now says their
+        // order: its record replaces theirs.
+        while let Some(last) = self.own.last_mut() {
+            if last.1 <= lo {
+                break;
+            }
+            if last.0 >= lo {
+                self.own.pop();
+            } else {
+                last.1 = lo;
+                break;
+            }
+        }
         if let Some((_, end, c)) = self.own.last_mut()
             && *end == lo
             && **c == *cols
@@ -386,6 +406,34 @@ impl Sorted {
         out.sort_unstable_by_key(|r| r.0);
         out
     }
+    /// How rows `0..n` lie (the design "Planned Row Orders", step 4): its ranges back to back from row 0, each in its
+    /// order, a range read where it begins past the last one's end. Every row is in one: a row in none, or a range of
+    /// no columns, is a writer that recorded no order, and `Err` gives its rows.
+    pub(super) fn laid(&self, n: u32) -> std::result::Result<rerail_blocks::order::Laid, (u32, u32)> {
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        let mut at = 0;
+        for (a, b, c) in self.ranges(0, n) {
+            if b <= at {
+                continue;
+            }
+            if a > at {
+                return Err((at, a));
+            }
+            let order = rerail_blocks::order::Order::of_cols(&c).ok_or((at, b))?;
+            laid.push_joined(b - at, order, true);
+            at = b;
+        }
+        if at < n {
+            return Err((at, n));
+        }
+        Ok(laid)
+    }
+    /// The ranges of `laid`'s runs led by values, each on its value columns: what a query by columns reads (a hashed
+    /// run's order holds of no column's values alone, and is none of them).
+    pub(super) fn of_laid(laid: &rerail_blocks::order::Laid) -> Sorted {
+        let own = laid.runs().filter(|(_, _, o)| o.by_values()).map(|(a, b, o)| (a, b, o.value_cols().collect::<Vec<usize>>().into())).collect();
+        Sorted { base: None, own }
+    }
     /// Rows known sorted, over every range.
     pub(super) fn rows(&self) -> u64 {
         let mut n = 0;
@@ -467,9 +515,17 @@ pub(super) fn ordered_here() -> u64 {
     ORDERED_HERE.with(std::cell::Cell::get)
 }
 
-/// `n` rows put in an order on this thread (`ordered_here`).
+/// `n` rows put in an order on this thread (`ordered_here`). Profiled, by the site that put them in order (its file
+/// and line): where a plan's sorts are, the settle's and the orders' builds alike, so a sort moved is seen moved.
+#[track_caller]
 pub(super) fn note_ordered(n: u64) {
     ORDERED_HERE.with(|c| c.set(c.get() + n));
+    super::run_counts().rows_ordered.fetch_add(n, AtomicOrdering::Relaxed);
+    if crate::code_rule_dsl::prof::on() {
+        let at = std::panic::Location::caller();
+        crate::code_rule_dsl::prof::count("rows put in order, every site", n as usize);
+        crate::code_rule_dsl::prof::count_named_args(format_args!("rows put in order at {}:{}", at.file().rsplit('/').next().unwrap_or(""), at.line()), n as usize);
+    }
 }
 
 /// `BUILT`'s counts, since the last take, which zeroes them.
@@ -487,15 +543,11 @@ pub(super) struct Index {
     /// The leading columns its runs keep their ids' prints of (`Run::prints`), 0 for none: a probe whose key holds them
     /// finds its rows by their prints (`rerail_blocks::order::within`).
     printed: usize,
-    /// No runs built, none to be read (`Rel::defer_first`): the relation's first order while no probe binds it and
-    /// its set (`members`) answers which rows it holds. Every reader of the orders passes it over; `Rel::want` builds
-    /// it from the orders its rows are known to lie in (`Sorted`) when a probe first binds it.
-    pub(super) deferred: bool,
 }
 
 impl Clone for Index {
     fn clone(&self) -> Index {
-        Index { cols: self.cols.clone(), runs: self.runs.clone(), rent: AtomicU64::new(0), printed: self.printed, deferred: self.deferred }
+        Index { cols: self.cols.clone(), runs: self.runs.clone(), rent: AtomicU64::new(0), printed: self.printed }
     }
 }
 
@@ -1374,7 +1426,7 @@ fn sort_tupled(ids: &mut [u32], ncols: usize, val: impl Fn(u32, usize) -> i64, c
 
 impl Index {
     pub(super) fn new(cols: Vector<usize>) -> Index {
-        Index { cols, runs: Vec::new(), rent: AtomicU64::new(0), printed: 0, deferred: false }
+        Index { cols, runs: Vec::new(), rent: AtomicU64::new(0), printed: 0 }
     }
 
     /// The order on every column (`0..k`) of `n` rows that lie strictly sorted on columns 0, 1, … in turn (a kept
@@ -1405,7 +1457,7 @@ impl Index {
 
     /// An order of one run, `run` (one read in its relation's block: `Run::in_block`).
     pub(super) fn of_run(cols: Vector<usize>, printed: usize, run: Run) -> Index {
-        Index { cols, runs: vec![(Arc::new(run), 0)], rent: AtomicU64::new(0), printed, deferred: false }
+        Index { cols, runs: vec![(Arc::new(run), 0)], rent: AtomicU64::new(0), printed }
     }
 
     /// Whether every run is read where its relation's directory keeps it (`Run::in_block`).
@@ -1871,6 +1923,14 @@ impl Index {
     pub(super) fn runs(&self) -> usize {
         self.runs.len()
     }
+    /// Runs held (`runs`), under its accessor's name for readers outside the index.
+    pub(super) fn runs_held(&self) -> usize {
+        self.runs.len()
+    }
+    /// The runs a probe reads (`find_at`): those of wave `delta`, or all.
+    pub(super) fn runs_of(&self, delta: Option<u32>) -> usize {
+        self.runs.iter().filter(|(_, w)| delta.is_none_or(|d| d == *w)).count()
+    }
 
     /// Calls `f` on each group of ids equal on the first `m` columns, over every run, in order (the runs merged for
     /// it when there are several; the index is not changed).
@@ -2076,7 +2136,7 @@ pub mod tests {
         for k in [2usize, 3] {
             let n = 2_000u32;
             let data: Vec<i64> = (0..i64::from(n)).flat_map(|i| [(i * 7919) % 13, i / 7, (i * 31) % 5].into_iter().take(k)).collect();
-            let mut sorted = Sorted::default();
+            let mut sorted = Sorted::no_rows();
             sorted.note(&data[..], k, &[1], 0, n);
             let cols: Vector<usize> = [1usize, 0, 2].into_iter().take(k).collect();
             assert_eq!(sorted.led(&cols, 0, n), vec![(0, n, 1)], "known on the order's first column");
@@ -2356,7 +2416,7 @@ pub mod tests {
         // Three waves, each written sorted by the full-row order, as `Fresh::settle` writes them; a fourth sorted by
         // [0, 1].
         let mut rows: Vector<i64> = rerail_blocks::vector::Vector::new();
-        let mut known = Sorted::default();
+        let mut known = Sorted::no_rows();
         let full: Vector<usize> = rerail_blocks::vector![0, 1, 2];
         let waves = [(0u32, 900u32), (900, 2000), (2000, 2600), (2600, n)];
         for (w, &(lo, hi)) in waves.iter().enumerate() {

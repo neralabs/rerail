@@ -76,6 +76,25 @@ pub fn moved() -> (u64, u64) {
     (m.0[0].load(std::sync::atomic::Ordering::Relaxed), m.0[1].load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// Indexes the host built into a block (`Rows::own_index` and its kin), by form: a keyed index, a view's hashed one,
+/// a node index with rows, a node index of bits; and the rows each indexed. Per run, for the profile and the tests of
+/// which index a plan's probes built.
+#[derive(Default)]
+struct IndexesBuilt([std::sync::atomic::AtomicU64; 5]);
+
+fn count_index(form: usize, rows: u32) {
+    let m = crate::code_rule_dsl::logic::profile::local::<IndexesBuilt>();
+    m.0[form].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    m.0[4].fetch_add(u64::from(rows), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The indexes this run built into blocks so far (`count_index`): keyed, hashed, node rows, node bits; then the rows
+/// they indexed.
+pub fn indexes_built() -> [u64; 5] {
+    let m = crate::code_rule_dsl::logic::profile::local::<IndexesBuilt>();
+    std::array::from_fn(|i| m.0[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Room a block keeps past a new relation's: what its other relations' tails may take meanwhile.
 const MARGIN: usize = 1 << 20;
 
@@ -2623,6 +2642,7 @@ impl InBlock {
             let room = r.try_reserve_index_buckets(&self.facts.block, key, self.rows, self.rows as usize)?;
             r.build_index_hashed(&room, hash);
             r.index_built(&room);
+            count_index(1, self.rows);
             Some(room.index)
         }
     }
@@ -2639,7 +2659,9 @@ impl InBlock {
             return Some(i);
         }
         // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, true) }
+        let i = unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, true) }?;
+        count_index(2, self.rows);
+        Some(i)
     }
 
     /// The relation's node-keyed index on column `col` over its rows (decision 0694 step 1): found, or built now into
@@ -2656,7 +2678,9 @@ impl InBlock {
             return Some(i);
         }
         // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, false) }
+        let i = unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, false) }?;
+        count_index(3, self.rows);
+        Some(i)
     }
 
     /// The relation's membership filter on `cols` over its rows (decision 0706 E2): found, or built now into its
@@ -2700,6 +2724,7 @@ impl InBlock {
             r.build_index(&room);
             r.index_built(&room);
         }
+        count_index(0, self.rows);
         Some(room.index)
     }
 }

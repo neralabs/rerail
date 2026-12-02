@@ -1105,6 +1105,9 @@ mod tests {
     fn heavy_values_counted_by_morsels_are_one_pass() {
         struct Rows(usize);
         impl crate::code_rule_dsl::facts::vtab::Source for Rows {
+            fn laid(&self) -> rerail_blocks::order::Laid {
+                panic!("counting heavy values asked the rows' order")
+            }
             fn columns(&self) -> Vec<String> {
                 vec!["a".into(), "b".into()]
             }

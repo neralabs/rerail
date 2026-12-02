@@ -8180,16 +8180,19 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 }
             }
             let types: Vec<u8> = cols.iter().map(|t| sym_char(&run.model.inputs, t) as u8).collect();
-            let mut set: rustc_hash::FxHashSet<&[i64]> = rustc_hash::FxHashSet::default();
+            // The facts written in an order (the design "Planned Row Orders", step 4: inputs are loaded in one): on
+            // every column, the loader's sort counted, a repeat dropped beside the row it repeats.
             let mut unique: Vector<i64> = rerail_blocks::vector::Vector::with_capacity(rows.len());
             if cols.is_empty() {
                 // A relation of no columns holds its one fact or none.
             } else {
-                for row in rows.chunks_exact(cols.len()) {
-                    if set.insert(row) {
-                        unique.extend_from_slice(row);
-                    }
+                let mut sorted: Vec<&[i64]> = rows.chunks_exact(cols.len()).collect();
+                if sorted.windows(2).any(|w| w[0] > w[1]) {
+                    crate::code_rule_dsl::prof::count("input load: a program's facts written sorted", sorted.len());
+                    sorted.sort_unstable();
                 }
+                sorted.dedup();
+                sorted.into_iter().for_each(|row| unique.extend_from_slice(row));
             }
             let n = if cols.is_empty() { usize::from(!facts.is_empty()) } else { unique.len() / cols.len() };
             for c in 0..cols.len() {
@@ -11325,7 +11328,7 @@ mod ordered_tests {
     fn a_changed_reads_rows_that_agree_on_the_read_columns_are_no_change() {
         use crate::code_rule_dsl::facts::vtab::Source;
         let cols = || ["a", "b", "c"].map(String::from).to_vec();
-        let rel = |rows: &[[i64; 3]]| crate::code_rule_dsl::logic::native::component::columns_source(cols(), (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect());
+        let rel = |rows: &[[i64; 3]]| crate::code_rule_dsl::logic::native::component::columns_source(cols(), (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
         let minus = rel(&[[1, 10, 5], [2, 20, 6], [3, 30, 7], [2, 20, 1]]);
         let plus = rel(&[[1, 10, 9], [2, 21, 6], [4, 40, 7], [1, 10, 8]]);
         let rows = |s: &Arc<dyn Source>| (0..s.len()).map(|r| (0..3).map(|c| s.value(r, c)).collect::<Vec<i64>>()).collect::<Vec<_>>();
@@ -11895,6 +11898,42 @@ struct Past {
 }
 
 impl crate::code_rule_dsl::facts::vtab::Source for Past {
+    /// Its relation's runs, each read past the columns it skips: a run whose order leads with them (the document) is a
+    /// run each stretch of rows they hold equal, in the order of the columns after them; one ordered by no column it
+    /// reads past them is in order on all its columns, a run where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        use rerail_blocks::order::{Laid, Order};
+        let k = self.columns().len();
+        let every = Order::on(0, &(1..k).collect::<Vec<_>>());
+        let mut out = Laid::no_rows();
+        for (a, b, o) in self.of.laid().runs() {
+            let lead: Vec<usize> = if o.by_values() { o.value_cols().take_while(|&c| c < self.skip).collect() } else { Vec::new() };
+            let rest: Vec<usize> = o.value_cols().skip(lead.len()).map_while(|c| c.checked_sub(self.skip)).collect();
+            let rest = match o.hash_cols() {
+                None => Order::of_cols(&rest),
+                Some(h) => {
+                    let h: Option<Vec<usize>> = h.map(|c| c.checked_sub(self.skip)).collect();
+                    h.map(|h| Order::hashed(h[0], &h[1..], &rest))
+                }
+            };
+            let mut lo = a;
+            for r in a..=b {
+                let ends = r == b || r > a && lead.iter().any(|&c| self.of.value(r as usize, c) != self.of.value(r as usize - 1, c));
+                if !ends {
+                    continue;
+                }
+                match &rest {
+                    Some(order) => out.push(r - lo, order.clone()),
+                    None => {
+                        let stretch = Laid::stated(r - lo, every.clone(), &|i, c| self.value((lo + i) as usize, c));
+                        out.extend(&stretch);
+                    }
+                }
+                lo = r;
+            }
+        }
+        out
+    }
     fn columns(&self) -> Vec<String> {
         self.of.columns().split_off(self.skip.min(self.of.columns().len()))
     }
