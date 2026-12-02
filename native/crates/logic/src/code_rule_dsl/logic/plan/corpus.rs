@@ -8618,13 +8618,22 @@ fn run_observed_within(
     // Publish all source references before releasing the lease and starting collection (decision 0053).
     // The memo's relations, named and typed, so a SQL session can read the run's frames (docs/sql-access).
     // An export's entry holds rows (its columns, as JSON); a file-local output's holds lines (`{"lines": columns}`).
+    // A column declared `doc` (decision 0729), an `int` to the engine, is named `doc`: its values are documents' keys,
+    // so a reader finds a value's rows in that one document's frame.
+    let doc_columns = ProgramFields::docs(pf.v);
+    let columns = |rel: &str| {
+        pf.columns(rel).map(|cols| {
+            let docs = doc_columns.get(rel);
+            cols.into_iter().enumerate().map(|(i, (c, t))| (c, if docs.is_some_and(|d| d.contains(&i)) { "doc" } else { t })).collect::<Vec<_>>()
+        })
+    };
     let mut relations: Vec<(String, String)> = split
         .exports
         .iter()
-        .filter_map(|rel| pf.columns(rel).map(|cols| (rel.clone(), serde_json::to_string(&cols).unwrap_or_default())))
+        .filter_map(|rel| columns(rel).map(|cols| (rel.clone(), serde_json::to_string(&cols).unwrap_or_default())))
         .collect();
     for rel in &local_outputs {
-        if let Some(cols) = pf.columns(rel).filter(|_| !relations.iter().any(|(r, _)| r == rel)) {
+        if let Some(cols) = columns(rel).filter(|_| !relations.iter().any(|(r, _)| r == rel)) {
             relations.push((rel.clone(), serde_json::json!({ "lines": cols }).to_string()));
         }
     }
