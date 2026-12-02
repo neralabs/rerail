@@ -130,9 +130,9 @@ nothing kept for the others: their checks steer late, as every `.rerail` steer d
    would stop waiting for it anyway, and a check left going past a boundary's wait makes the session's later
    boundaries answer without waiting for any edit's check, JSON ones included, until it ends (`waitsBehind`). The
    turn's end waits for such a check of the session's edits, made once the session was ready (`settleUnwaitedChecks`,
-   never overdue): a hook's stop within one budget of 15 s for the edit checks and these together
-   (`HOOK_TURN_END_WAIT_MS`, half the 30 s its answer is waited for), the end of an OMP or Pi agent's run within its
-   10 s; its findings ride that answer, as a JSON check's do, or, past it, steer at the next boundary. A check made
+   never overdue): the end of every agent's run, a hook's stop as the end of an OMP or Pi agent's run, within one
+   budget of 15 s for the edit checks and these together (`RUN_END_WAIT_MS`, half the 30 s a hook's answer is waited
+   for); its findings ride that answer, as a JSON check's do, or, past it, steer at the next boundary. A check made
    during a cold run waits behind it, and no boundary, turn ends included, waits for it. Nor is a check waited for
    while another run holds or waits for the pool's turn: it would wait behind that run, which may take minutes. A
    check is waited for at an edit only where the last one ended 150 ms inside the host's wait (`QUICK_MARGIN_MS`);

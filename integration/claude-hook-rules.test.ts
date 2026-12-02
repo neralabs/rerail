@@ -307,7 +307,7 @@ function expectSteeredInOne(answers: readonly HookAnswer[], file: string): void 
  * Each file's steer reached the coding agent at its edit's answer or a later one, up to the Stop's: `answers` holds the
  * edits' answers in the order of `files`, then the Stop's. An edit's result waits at most a second for its check, and
  * while a check runs past that the results behind it answer at once, so a slow check's steer rides a later answer. The
- * Stop waits for every check of the turn (within `HOOK_TURN_END_WAIT_MS`), so its answer is the last a steer needs.
+ * Stop waits for every check of the turn (within `RUN_END_WAIT_MS`), so its answer is the last a steer needs.
  */
 function expectSteeredByStop(answers: readonly HookAnswer[], files: readonly string[]): void {
   files.forEach((file, index) => expectSteeredInOne(answers.slice(index), file));

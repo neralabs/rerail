@@ -457,7 +457,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
    * `rulesWarming`, each wait for the run of rules a reload started (`settleRulesWarming`) waits for what it returns.
    */
   async function hookSession(
-    host: "claude-code" | "codex" | "omp" = "claude-code",
+    host: "claude-code" | "codex" | "cursor" | "omp" | "pi" = "claude-code",
     { steeringWaitsForLog = false, unwaited = false, rulesWarming }: { steeringWaitsForLog?: boolean; unwaited?: boolean; rulesWarming?: () => Promise<void> } = {},
   ) {
     // The real path: macOS's temporary folder is reached through a symlink, which would name the file twice.
@@ -681,6 +681,50 @@ describe("Rerail tool results waiting for their edit's check", () => {
     }
   });
 
+  // Every agent's run ends within one wait for the checks still running, 15 s: a hook host's stop, and the end of an OMP
+  // or Pi run, which their turn end at each model call is not. A check that ends 12 s in steers before the run ends.
+  it.each([
+    ["claude-code", "stop"], ["codex", "stop"], ["cursor", "stop"], ["omp", "yield"], ["pi", "yield"],
+  ] as const)("waits up to 15 s at the end of a %s agent's run (its %s) for an edit's check no tool result waited for", async (host, end) => {
+    const { runtime, session, check, edit, turnEnd, unwaitedAsked } = await hookSession(host, { unwaited: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { answering } = await edit("t1", BAD);
+      expect(await answering).toEqual([]);
+      const ending = end === "stop" ? turnEnd("stop") : runtime.yieldDeliveries(session.sessionId);
+      await unwaitedAsked.promise;
+      setTimeout(() => check.resolve(), 12_000);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect((await ending).map(delivery => delivery.content)).toContain(STEER);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
+  // The same wait holds for the edit checks the run's end makes itself: a call whose result never came (a write the
+  // person refused, a result lost while the daemon was down) is checked as the run ends, and its check ends 12 s in.
+  it.each([
+    ["claude-code", "stop"], ["codex", "stop"], ["cursor", "stop"], ["omp", "yield"], ["pi", "yield"],
+  ] as const)("waits up to 15 s at the end of a %s agent's run (its %s) for the check of an edit whose result never came", async (host, end) => {
+    const { runtime, root, session, check, checking, turnEnd } = await hookSession(host);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await runtime.ingest({ kind: "call", eventId: "call-t1", sessionId: session.sessionId, toolCallId: "t1", toolName: "Write", input: { file_path: join(root, "a.ts"), content: BAD } });
+      await writeFile(join(root, "a.ts"), BAD);
+      const ending = end === "stop" ? turnEnd("stop") : runtime.yieldDeliveries(session.sessionId);
+      await checking.promise;
+      setTimeout(() => check.resolve(), 12_000);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect((await ending).map(delivery => delivery.content)).toContain(STEER);
+    } finally {
+      vi.useRealTimers();
+      check.resolve();
+      await runtime.dispose();
+    }
+  }, 30_000);
+
   // Past the wait, the check's steer goes out at the session's next event, led as a late steer: the agent has moved on.
   it("steers at the next tool call, led late, an edit's check no boundary waited for that outlasts the end of an OMP agent's run", async () => {
     const { runtime, root, session, check, steered, edit, unwaitedAsked } = await hookSession("omp", { unwaited: true });
@@ -690,7 +734,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
       expect(await answering).toEqual([]);
       const yielding = runtime.yieldDeliveries(session.sessionId);
       await unwaitedAsked.promise;
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(15_000);
       expect((await yielding).map(delivery => delivery.content)).not.toContain(STEER);
       vi.useRealTimers();
 
