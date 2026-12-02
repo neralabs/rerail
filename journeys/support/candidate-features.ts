@@ -35,3 +35,7 @@ export const FIRST_CORE_WITH_RULE_TITLE = "0.2.0";
  * it leaves the damaged row out and names it, where an older release stops every open of the database.
  */
 export const FIRST_CORE_SURVIVING_DAMAGED_UPGRADE_ROWS = "0.2.3";
+
+// TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 (PR #1045) once one is tagged.
+/** The first core release with `GET /api/rule-packs/published`, the packs Add rule packs offers; an older core answers 404. */
+export const FIRST_CORE_WITH_PUBLISHED_PACKS = "0.2.3";

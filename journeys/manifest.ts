@@ -233,6 +233,7 @@ export const JOURNEYS: JourneyDeclaration[] = [
     file: "flows/api-routes.journey.ts",
     tier: "scripted",
     covers: {
+      commands: ["settings"],
       routes: [
         "GET /api/presentation", "GET /api/presentation-preferences", "PUT /api/presentation-preferences", "DELETE /api/presentation-preferences",
         "GET /api/coding-agents", "GET /api/sessions/{sessionId}/events", "GET /api/sessions/{sessionId}/work-links", "PUT /api/sessions/{sessionId}/work-links",

@@ -1,23 +1,23 @@
 /**
- * The daemon routes a person reaches through the dashboard or the CLI that no other journey drives. The dashboard's
- * page is not opened here (a journey never opens a real browser), so each route is called as the page calls it: the
- * access token in the header `daemonClient` sends, the body and query the page's own code builds (`ui/poll.js`,
- * `ui/actions.js`, `ui/views/settings.js`), and the hooks' own query for the presentation. A route with a CLI command
- * is reached by the command. Each call's answer is asserted, and its effect is read back by a second route or the same
- * one.
+ * The daemon routes a person reaches that no other journey drives. A journey never opens a real browser, so the
+ * dashboard's page is not driven; each route is called with the access token in the header `daemonClient` sends.
  *
- * - presentation: the status line's and the hooks' read (`src/presentation/session-presentation.ts`), and Settings'
- *   preference for showing or hiding it, set, listed and removed;
- * - the coding agents Settings lists, the session's events and work links, the By Rerail rules, and a rule a person
- *   creates, read, replaced and deleted by its id;
- * - the repository's own settings: the address it answers to, Follow .gitignore, stopped and started, and its history
- *   reset;
- * - `rerail settings --session`: a session's ongoing audit settings, read and changed;
- * - the published packs Add rule packs lists, on a candidate that has the route.
+ * Called as the dashboard's page calls it (the body and query its own code builds, `ui/poll.js`, `ui/actions.js`,
+ * `ui/views/settings.js`): the coding agents Settings lists, the preference to show or hide the status line (set and
+ * listed), a session's events, Follow .gitignore, stop and start, and the history reset. The presentation is read as the
+ * hooks and the status line read it (`src/presentation/session-presentation.ts`), and a session's audit settings are
+ * changed by the CLI command, `rerail settings`.
+ *
+ * Called as a person calling the documented `/api` (docs/reference.md), where no shipped dashboard or CLI caller
+ * exists at v0.2.2: a session's work links, the By Rerail rules, a rule in the library by its id, the address linked to a
+ * repository, and the removal of a presentation preference.
+ *
+ * Each call's answer is asserted, and its effect is read back by a second route or the same one. The published packs
+ * Add rule packs lists are read on a candidate that has the route.
  */
 import { realpathSync } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { predatesRelease } from "../support/candidate-features.js";
+import { FIRST_CORE_WITH_PUBLISHED_PACKS, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { draftOf, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -29,13 +29,6 @@ import { scriptedSession, type ScriptedSession } from "../support/scripted-agent
 /** npx downloads core and its engine package. */
 const SETUP_TIMEOUT_MS = 1_200_000;
 const STEP_TIMEOUT_MS = 300_000;
-
-/**
- * The first core release with `GET /api/rule-packs/published`, the packs Add rule packs offers (PR #1045). An older
- * core answers 404 not-found, so the check is skipped for it, by the candidate's version alone.
- */
-// TODO(PR 1045): set to the first core release that contains 31b8c5d4e5 once one is tagged.
-const FIRST_CORE_WITH_PUBLISHED_PACKS = "0.2.3";
 
 const SESSION_ID = "api-routes-session";
 /** A rule a person writes in the library, never added to a repository, and on Log. */
@@ -149,22 +142,22 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
 
   it("sets, lists and removes the preference to show or hide the status line, and the presentation follows each", async () => {
     const before = await api().get<{ preferences: Preference[] }>("/api/presentation-preferences");
-    const harness = (list: Preference[]): Preference | undefined => list.find((each) => each.repository === "" && each.host === "claude-code");
-    expect(harness(before.preferences), "no preference for Claude Code before").toBeUndefined();
+    const defaults = (list: Preference[]): Preference | undefined => list.find((each) => each.repository === "" && each.host === "");
+    expect(defaults(before.preferences), "no database default before").toBeUndefined();
     expect((await presentation()).presence).toBe("compact");
 
-    // Settings' switch: the harness default, with no repository (`ui/views/settings.js`).
-    const set = await api().put<{ preference: Preference }>("/api/presentation-preferences", { repository: "", host: "claude-code", presence: "silent" });
-    expect(set.preference).toEqual({ repository: "", host: "claude-code", presence: "silent" });
-    expect(harness((await api().get<{ preferences: Preference[] }>("/api/presentation-preferences")).preferences), "the preference listed").toEqual(set.preference);
+    // Settings' switch: the database default, for every repository and coding agent (`ui/views/settings.js:218`).
+    const set = await api().put<{ preference: Preference }>("/api/presentation-preferences", { repository: "", host: "", presence: "silent" });
+    expect(set.preference).toEqual({ repository: "", host: "", presence: "silent" });
+    expect(defaults((await api().get<{ preferences: Preference[] }>("/api/presentation-preferences")).preferences), "the default listed").toEqual(set.preference);
     const silent = await presentation();
-    expect(silent.presence, "the presentation after the preference").toBe("silent");
+    expect(silent.presence, "a Claude Code session's presentation after the default").toBe("silent");
     expect(silent.context?.session, "a silent presentation reads no session unless asked").toBeNull();
     expect((await presentation({ onDemand: "true" })).context?.session?.session.sessionId, "a read that asks for it").toBe(SESSION_ID);
 
-    const removed = await api().delete<{ removed: number }>("/api/presentation-preferences", { repository: "", host: "claude-code" });
+    const removed = await api().delete<{ removed: number }>("/api/presentation-preferences", { repository: "", host: "" });
     expect(removed.removed).toBe(1);
-    expect(harness((await api().get<{ preferences: Preference[] }>("/api/presentation-preferences")).preferences), "the preference after its removal").toBeUndefined();
+    expect(defaults((await api().get<{ preferences: Preference[] }>("/api/presentation-preferences")).preferences), "the default after its removal").toBeUndefined();
     expect((await presentation()).presence, "the presentation after the removal").toBe("compact");
   });
 
@@ -264,16 +257,14 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
     expect((await presentation()).repositoryState, "what the hooks read").toBe("started");
   });
 
-  it("lists the packs published on npm for the repository, on a candidate that has the route", async () => {
-    if (predatesRelease(candidate.core, FIRST_CORE_WITH_PUBLISHED_PACKS)) {
-      console.warn(`published packs: skipped: the candidate (${candidate.core}) predates GET /api/rule-packs/published (first in ${FIRST_CORE_WITH_PUBLISHED_PACKS})`);
-      return;
-    }
+  it("lists the packs published on npm for the repository, on a candidate that has the route", async (context) => {
+    if (predatesRelease(candidate.core, FIRST_CORE_WITH_PUBLISHED_PACKS)) context.skip(`the candidate (${candidate.core}) predates GET /api/rule-packs/published (first in ${FIRST_CORE_WITH_PUBLISHED_PACKS}, PR #1045)`);
     const { repositoryKey } = await repository();
     const published = await api().get<{ repositoryKey: string; checkoutPath: string; packs: unknown[]; unread?: unknown }>("/api/rule-packs/published", { repository: repositoryKey, checkout: checkout() });
     expect(published.repositoryKey).toBe(repositoryKey);
     expect(published.checkoutPath).toBe(checkout());
-    expect(Array.isArray(published.packs), "the packs listed").toBe(true);
+    expect(published.unread, "npm was read").toBeUndefined();
+    expect(published.packs.length, "the packs the registry publishes").toBeGreaterThan(0);
   });
 
   it("clears the repository's history once its session has ended, and keeps its rules", async () => {

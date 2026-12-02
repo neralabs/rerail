@@ -230,7 +230,7 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
   profile: { exempt: INTERNAL },
   events: { exempt: INTERNAL },
   scan: { exempt: INTERNAL },
-  settings: { exempt: INTERNAL },
+  settings: { coveredBy: "api-routes" },
   "engine asm": { exempt: INTERNAL },
   "engine dump": { exempt: INTERNAL },
   "engine sql": { exempt: INTERNAL },
