@@ -135,6 +135,12 @@ unplanned path, `Arrives::none`, and `members`.
   (`scan_by`): it was put in an order no plan knew. Measured: rows sorted in no planned run 2,193 to 8,163 across
   runs: what is left differs with where a budget's cuts fall (public_candidate's walk going on from a cut, 0 to
   5,975); findings identical, no row out of its plan's order.
+- **A class whose first part is a scan through a block's index plans its head's runs**: a bucket holds its rows in
+  id order (`Index::offs`), so a key's rows are some of the relation's as they lie, in its recorded runs; each run's
+  first place is found among them where the scan is windowed, and a scan run whole plans where they lie in one run.
+  Measured: rows sorted in no planned run 106 (the run before: 2,193); findings identical (61af181ed8's run again as
+  the baseline), no row out of its plan's order. Offered in no planned run still: a walk's first atom scanned again
+  (import_package_rr_dk, 54,115), another writer of the relation (2,777), a view read through its source (42).
 
 ## Tests
 

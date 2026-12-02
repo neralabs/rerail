@@ -2586,6 +2586,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         Some(Part::Scan(s)) => s.rel.ids.as_ref().map_or(Some(None), |v| v.is_sorted().then_some(Some(v))),
         _ => None,
     };
+    // A view's scan first is read a window at a time (its rows listed first) under a budget or for each binding.
+    let windowed_view = limit.is_some_and(|l| l.budget != u64::MAX) || !ys.is_empty();
     // The plan's order of the rows (AD-010): run once over a first scan of its whole range as it lies, or of the rows
     // a cut left in it, rows offered.
     let order = match (&drive, parts.first(), &j.steps[spans[0].0]) {
@@ -2754,6 +2756,35 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }
             }
         }
+        // A view's scan first, its rows found through a block's index (`Form::Group`): a bucket holds its rows in id
+        // order (`Index::offs`), so a key's are some of the relation's rows as they lie, in its recorded runs, each
+        // run's first place found among them; a scan run whole (not windowed) of one run alone.
+        (Drive::Once, Some(Part::ViewScan(v)), Step::Atom { src: Src::In(r0, _), .. }) if shift == 0 && rel.is_some() && limit.is_none_or(|l| l.only.is_none())
+            && matches!(v.reader().probed.form, Form::Group(..)) =>
+        {
+            let n = j.bound(r0).len() as u32;
+            let ranges = j.bound(r0).orders().ranges(0, n);
+            match super::planned_arrives(j, store, true, spans[0].0, &ranges, 0, n, &[], None) {
+                Ok(parts) if parts.len() == 1 || windowed_view => {
+                    let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
+                        // Leading with none of the head's first order: the writer writes that run sorted.
+                        let led = super::led_by(&a, &store.rels[head].idx[0].cols).unwrap_or(Some(0));
+                        (at, a.cols, led)
+                    }).collect();
+                    let starts = (parts.len() > 1).then(|| parts.iter().map(|p| p.0).collect());
+                    let (_, cols, led) = parts[0].clone();
+                    Some(HeadOrder { runs: true, led, cols, last: None, parts, starts })
+                }
+                Ok(_) => {
+                    super::why_unplanned("class: a view's scan of several runs, run whole");
+                    None
+                }
+                Err(why) => {
+                    super::why_unplanned(why);
+                    (why == "its plan derives no order of its head").then(|| HeadOrder { runs: true, led: Some(0), cols: Vec::new(), last: None, parts: vec![(0, Vec::new(), Some(0))], starts: None })
+                }
+            }
+        }
         (Drive::Once, _, _) => { super::why_unplanned(if shift == 1 { "class: a level's pairs" } else { "class: its first part a view's" }); None }
         _ => { super::why_unplanned("class: for each value"); None }
     };
@@ -2856,6 +2887,12 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             }
                             None => view_rows.into_iter().filter(|&id| o.has(id)).collect(),
                         };
+                    }
+                    // Each part's first place among the scan's rows.
+                    if let Some(o) = heads.st.borrow_mut().order.as_mut() && let Some(starts) = &o.starts {
+                        for (p, &at) in o.parts.iter_mut().zip(starts) {
+                            p.0 = view_rows.partition_point(|&id| id < at) as u32;
+                        }
                     }
                     total = view_rows.len() as u32;
                 }
