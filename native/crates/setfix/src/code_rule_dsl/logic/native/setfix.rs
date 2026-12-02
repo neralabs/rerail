@@ -10748,6 +10748,42 @@ pub fn device_placed(rel: &InRel) -> Option<(InBlock, usize)> {
     }
 }
 
+/// Whether `device_placed` answers a block for `rel`, asked without making one: a whole view's source made on lookup
+/// says so from what it is (`Source::whole_in_block`), its rows made when a reader places it. Asking `device_placed`
+/// made them: the CPU's class site, naming a step's part (`viewed`), solved every `nearest` axis it probes by a few
+/// nodes over its whole batch (dead code's rf_qn, rf_nested and raw_function_class: 12 G on `all`).
+pub fn placed_whole(rel: &InRel) -> bool {
+    match &rel.view {
+        Some(view) if view.whole() && rel.ndead == 0 && view.src.made_on_lookup() => view.src.whole_in_block(),
+        _ => device_placed(rel).is_some(),
+    }
+}
+
+/// `device_read(rel, cols, keyed, max_keys).viewed()`, asked without making a row: a join class's plan names its parts
+/// before any read (`class_site::part_at`), and a source made on lookup answers `device_read`'s placement by its whole
+/// solve (`in_block_whole`: `within`'s axis, 11 s of a run's CPU asked by plans alone). Its placement is asked as
+/// `placed_whole` (`Source::whole_in_block`), which makes nothing; a filtered view's block (`FilteredBlock`, not viewed) is not asked.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn device_viewed(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) -> bool {
+    if device_walked(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
+        return true;
+    }
+    if placed_whole(rel) {
+        return false;
+    }
+    // `device_read`'s `Unread` of a source whose scan reads more than the rows it gives, read by keys.
+    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
+        return false;
+    }
+    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= max_keys)
+        && keyed
+    {
+        return view.src.device_view().is_some();
+    }
+    let n = rel.len() - rel.ndead;
+    matches!(&rel.view, Some(view) if view.whole() && rel.ndead == 0 && view.src.device_view().is_some_and(|d| d.rows == n))
+}
+
 /// Column `c` of `rel` as its owner holds it: a whole view's source's column, else its own.
 /// A column the view reads none of (`SELECT 1`'s): no place (`usize::MAX`, the device's `NONE` as a `u32`), as no
 /// stage reads it.
@@ -10773,7 +10809,7 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
     if device_walked(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
         return DeviceRead::Axis;
     }
-    if device_placed(rel).is_some() {
+    if placed_whole(rel) {
         return DeviceRead::Block;
     }
     // A source whose scan reads more than the rows it gives, read by keys (`device_readable`'s refusal): its rows are
@@ -12062,7 +12098,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             use rerail_join_classes::class::{UNBUILT, UNFIT};
             crate::code_rule_dsl::prof::count_named_args(format_args!("{UNFIT}{UNBUILT}{}", names.join(",")), 1);
         }
-        if mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() {
+        // Profiled, on or checked: why a shape walks, and the steps of one with no class.
+        if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
             // Its steps, with the tail (`tail`: from where the body binds no slot the head reads) marked `|`.
             let tail = tail(j);
@@ -12070,6 +12107,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             // And its plan's parts, each with the steps it spans (`class_site::Plan::parts`), where it has one.
             let parts = j.class.get().and_then(|p| p.as_ref().ok()).map_or(String::new(), |p| format!(" => {}", p.parts()));
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}{parts}", steps.join(" , ")), 1);
+            // And by its shape (`shape_key`), whatever its plan.
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks, by shape: {why}: {}", shape_key(j)), 1);
         }
     }
     struct Ctx<'a, 'c> { j: &'a JoinRule, head: usize, store: &'a Store, syms: &'a mut Interner, fresh: &'a mut [Fresh], n: u64,
@@ -12292,6 +12331,31 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             None => if cx.syms.with_name(val(slots, *kb), |t| t == y) { 0 } else { return None },
         };
         Some([va, vb])
+    }
+
+    /// A fused call of a node read its source makes together (`Source::node_reads_ahead`: `@node_path`), made for
+    /// the chunk's rows that reach it (`rows`), its node argument read from their columns.
+    fn reads_ahead(j: &JoinRule, at: usize, call: &rowcode::Call, rows: &[usize], columns: &[Vector<i64>], params: &[i64]) {
+        const AHEAD: &[&str] = &["node_path"];
+        if call.part.is_some() || rows.len() < 2 {
+            return;
+        }
+        let Step::Func { name, args, texts, .. } = &j.steps[at] else { return };
+        let Some(h) = texts.as_ref() else { return };
+        if !AHEAD.contains(&name.as_str()) {
+            return;
+        }
+        let Some(&Key::Slot(slot)) = args.first() else { return };
+        let Some(&(_, bind)) = call.args.iter().find(|&&(s, _)| s == slot) else { return };
+        let ns: Vec<i64> = rows.iter().map(|&r| match bind { rowcode::Bind::Column(k) => columns[k][r], rowcode::Bind::Param(k) => params[k] }).collect();
+        match &**j.bound(h) {
+            NodeTexts::Held(nodes) => nodes.node_reads_ahead(name, &ns),
+            NodeTexts::At(at) => {
+                if let Some(nodes) = at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)) {
+                    nodes.node_reads_ahead(name, &ns);
+                }
+            }
+        }
     }
 
     fn func_value(cx: &mut Ctx<'_, '_>, i: usize, slots: &[i64]) -> Option<i64> {
@@ -12991,6 +13055,11 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                 let _kind = rerail_prof::work::doing(rerail_prof::work::CHUNK);
                                 f.tests(s, ask, held);
                                 s.asked = asked.into_inner();
+                                // A node read the source makes together for the chunk's rows (`@node_path`: its new
+                                // bases interned in one batch), made before the rows read it one at a time.
+                                for (c, call) in f.calls.iter().enumerate() {
+                                    reads_ahead(j, i + 1 + call.at, call, &f.reaching(s, c), &s.columns, &s.params);
+                                }
                                 // The fused calls (`rowcode::Word::Call`), each row's as the walk's step evaluates it:
                                 // its texts kept until the chunk's rows have run (`mark`).
                                 f.calls(s, |c, r, columns, params| {

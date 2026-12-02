@@ -68,8 +68,44 @@ struct Rel {
 /// do not bind it: `None`), or a relation's candidate.
 enum Path {
     Here,
-    Any(Vec<(Rule, Option<Path>)>),
+    /// Each arm's rule and its path; `true` where the arm is the relation its path walks first (`inside X`, …), so
+    /// the walk that finds its candidate is the test that it holds, made once.
+    Any(Vec<(Rule, Option<Path>, bool)>),
     Rel(Rel, Box<Path>),
+}
+
+/// A tape's parents, each node's read once (`TapeDoc::transducer_parents`, one pass): a binding's walks up read them
+/// here. On the tape a parent is a search back over the subtree sizes (`parent_step`), and `raw_module_name`'s ten
+/// captures (`inside … stopBy: end`, nested) walked each root's ancestors again for each: 1,045 samples of
+/// `parent_step` under the dead-code program's matchers.
+pub struct Parents(Vec<u32>);
+
+impl Parents {
+    /// `tape`'s parents, for the bindings of its roots (`Binder::bind`).
+    pub fn of(tape: &TapeDoc) -> Self {
+        Parents(tape.transducer_parents().map(|p| p.unwrap_or(u32::MAX)).collect())
+    }
+
+    fn of_node(&self, n: u32) -> Option<u32> {
+        self.0.get(n as usize).copied().filter(|&p| p != u32::MAX)
+    }
+}
+
+/// The tape a binding is read at, with its parents.
+struct At<'t> {
+    tape: &'t TapeDoc,
+    parents: &'t Parents,
+}
+
+impl At<'_> {
+    fn parent(&self, n: u32) -> Option<u32> {
+        self.parents.of_node(n)
+    }
+
+    /// `n`'s ancestors, nearest first.
+    fn ancestors(&self, n: u32) -> impl Iterator<Item = u32> + '_ {
+        std::iter::successors(self.parent(n), move |&a| self.parent(a))
+    }
 }
 
 /// Each capture's path from the root (`of`), in the atom's order.
@@ -94,10 +130,11 @@ impl Binder {
 
     /// Each capture's node at `root`, a root W's rule matches, into `out`; false where one is not bound there (W
     /// gives that root no row).
-    pub fn bind(&self, tape: &TapeDoc, root: u32, out: &mut Vec<u32>) -> bool {
+    pub fn bind(&self, tape: &TapeDoc, parents: &Parents, root: u32, out: &mut Vec<u32>) -> bool {
         out.clear();
+        let at = At { tape, parents };
         for path in &self.paths {
-            match path.bind(tape, root) {
+            match path.bind(&at, root) {
                 Some(n) => out.push(n),
                 None => return false,
             }
@@ -199,8 +236,15 @@ fn path(matcher: &AstMatcher, name: &str, depth: usize) -> Option<Option<Path>> 
             found
         }
         AstMatcher::Any(arms) => {
-            let arms: Vec<(Rule, Option<Path>)> = arms.iter().map(|arm| Some((rule(arm, &mut BTreeSet::new(), depth)?, path(arm, name, depth)?))).collect::<Option<_>>()?;
-            arms.iter().any(|(_, p)| p.is_some()).then_some(Path::Any(arms))
+            let arms: Vec<(Rule, Option<Path>, bool)> = arms
+                .iter()
+                .map(|arm| {
+                    let walked = matches!(arm, AstMatcher::Inside(..) | AstMatcher::Has(..) | AstMatcher::Precedes(..) | AstMatcher::Follows(..) | AstMatcher::Field(_));
+                    let p = path(arm, name, depth)?;
+                    Some((rule(arm, &mut BTreeSet::new(), depth)?, p, walked))
+                })
+                .collect::<Option<_>>()?;
+            arms.iter().any(|(_, p, _)| p.is_some()).then_some(Path::Any(arms))
         }
         AstMatcher::Inside(related, stop) | AstMatcher::Has(related, stop) | AstMatcher::Precedes(related, stop) | AstMatcher::Follows(related, stop) => {
             match path(related.rule(), name, depth)? {
@@ -223,20 +267,32 @@ fn path(matcher: &AstMatcher, name: &str, depth: usize) -> Option<Option<Path>> 
 }
 
 impl Path {
-    fn bind(&self, tape: &TapeDoc, n: u32) -> Option<u32> {
+    fn bind(&self, at: &At<'_>, n: u32) -> Option<u32> {
         match self {
             Path::Here => Some(n),
             Path::Any(arms) => {
-                let (_, then) = arms.iter().find(|(arm, _)| arm.holds(tape, n))?;
-                then.as_ref()?.bind(tape, n)
+                for (arm, then, walked) in arms {
+                    // The arm is its path's relation: its candidate holds the arm, and the path goes on from it.
+                    if let (true, Some(Path::Rel(rel, rest))) = (*walked, then) {
+                        if let Some(c) = rel.find(at, n) {
+                            return rest.bind(at, c);
+                        }
+                        continue;
+                    }
+                    if arm.holds(at, n) {
+                        return then.as_ref()?.bind(at, n);
+                    }
+                }
+                None
             }
-            Path::Rel(rel, then) => then.bind(tape, rel.find(tape, n)?),
+            Path::Rel(rel, then) => then.bind(at, rel.find(at, n)?),
         }
     }
 }
 
 impl Rule {
-    fn holds(&self, tape: &TapeDoc, n: u32) -> bool {
+    fn holds(&self, at: &At<'_>, n: u32) -> bool {
+        let tape = at.tape;
         match self {
             Rule::True => true,
             Rule::Never => false,
@@ -244,10 +300,10 @@ impl Rule {
             Rule::Kind(kind) => tape.transducer_kind(n) == *kind,
             Rule::Supertype(class) => tape.transducer_has_supertype(n, *class),
             Rule::Regex(regex) => regex.is_match(tape.transducer_text_str(n)),
-            Rule::All(items) => items.iter().all(|item| item.holds(tape, n)),
-            Rule::Any(arms) => arms.iter().any(|arm| arm.holds(tape, n)),
-            Rule::Not(inner) => !inner.holds(tape, n),
-            Rule::Rel(rel) => rel.find(tape, n).is_some(),
+            Rule::All(items) => items.iter().all(|item| item.holds(at, n)),
+            Rule::Any(arms) => arms.iter().any(|arm| arm.holds(at, n)),
+            Rule::Not(inner) => !inner.holds(at, n),
+            Rule::Rel(rel) => rel.find(at, n).is_some(),
         }
     }
 }
@@ -260,10 +316,11 @@ fn field_child(tape: &TapeDoc, n: u32, field: u16) -> Option<u32> {
 impl Rel {
     /// The first candidate from `n` the rule holds at, in the walk's order (`relation.rs`: `StopBy::find`,
     /// `FieldRelation::find_inside`, `has`, `has_until`, `FieldRelation::find_has`).
-    fn find(&self, tape: &TapeDoc, n: u32) -> Option<u32> {
-        let holds = |c: u32| self.rule.holds(tape, c);
+    fn find(&self, at: &At<'_>, n: u32) -> Option<u32> {
+        let tape = at.tape;
+        let holds = |c: u32| self.rule.holds(at, c);
         let stops = |c: u32| match &self.walk {
-            Walk::Until(stop) => stop.holds(tape, c),
+            Walk::Until(stop) => stop.holds(at, c),
             _ => false,
         };
         let descendants = |c: u32| (c + 1)..tape.transducer_descendants(c).end;
@@ -294,10 +351,16 @@ impl Rel {
             }
             (Dir::Up, field) => {
                 // An ancestor is a candidate only where the node the walk came from is its first child in the field.
+                // A neighbor is the parent alone.
+                // Entered through the field only from a child in it (its own field, read first), the first one there.
+                let entered = |a: u32, from: u32| field.is_none_or(|f| tape.transducer_field(from) == f && field_child(tape, a, f) == Some(from));
+                if matches!(self.walk, Walk::Neighbor) {
+                    let a = at.parent(n)?;
+                    return (entered(a, n) && holds(a)).then_some(a);
+                }
                 let mut last = n;
-                let mut at = tape.transducer_parent(n);
-                while let Some(a) = at {
-                    let entered = field.is_none_or(|f| field_child(tape, a, f) == Some(last));
+                for a in at.ancestors(n) {
+                    let entered = entered(a, last);
                     if entered && holds(a) {
                         return Some(a);
                     }
@@ -305,7 +368,6 @@ impl Rel {
                         return None;
                     }
                     last = a;
-                    at = tape.transducer_parent(a);
                 }
                 None
             }

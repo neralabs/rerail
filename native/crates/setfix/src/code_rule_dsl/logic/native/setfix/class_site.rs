@@ -149,9 +149,9 @@ impl<'a> Data<'a> {
             return Data::View(v);
         }
         let n = v.src.len();
-        // Not a source made on lookup (`syntax::within`): a probe's lookup makes rows past those its block held when
-        // the view was bound, which the block's relation then does not hold; its rows are read through the source.
-        if let Some(b) = v.src.in_block().filter(|b| b.rows as usize == n && !v.src.made_on_lookup()) {
+        // A source made on lookup is read whole only where a whole read made it (`in_block_made`): its solve for a
+        // probe by a few nodes made every node's rows (dead code's `nearest` axes, decision 0724's CPU classes).
+        if let Some(b) = v.src.in_block_made().filter(|b| b.rows as usize == n) {
             counted(super::CLASS_BLOCK);
             let far = b.far();
             return Data::Block(v, Rc::new((b, far)));
@@ -185,7 +185,7 @@ impl<'a> Data<'a> {
         counted(super::CLASS_VALUE);
         // Which sources (the source's own type's, where it names it: `as_any`) are still read a value a call (`RERAIL_PROF`): by their columns, and why.
         crate::code_rule_dsl::prof::count_named_args(
-            format_args!("setfix class: view read by values ({}, any {}, {} rows, block {}, host view {}): {}", if v.whole() { "whole" } else { "filtered" }, v.src.as_any().is_some(), n, v.src.in_block().map_or("none".to_owned(), |b| b.rows.to_string()), v.src.host_view().map_or("none".to_owned(), |h| h.rows.to_string()), v.src.columns().join(",")),
+            format_args!("setfix class: view read by values ({}, any {}, {} rows, block {}, host view {}): {}", if v.whole() { "whole" } else { "filtered" }, v.src.as_any().is_some(), n, v.src.in_block_made().map_or("none".to_owned(), |b| b.rows.to_string()), v.src.host_view().map_or("none".to_owned(), |h| h.rows.to_string()), v.src.columns().join(",")),
             1,
         );
         Data::View(v)
@@ -3078,7 +3078,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // A view's scan first, under a budget or for each value: the rows its scan gives, read a window at a time, those
     // a cut left where the run goes on from one (decision 0206).
     let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
-    let windowed = budget != u64::MAX || !ys.is_empty();
+    // Windowed where it has a budget, runs for each value, or reads the rows a cut left (a checked class run aside
+    // from a cut walk's rerun, whose budget is unspent: read whole, it made every row of the scan again).
+    let windowed = budget != u64::MAX || !ys.is_empty() || view_only.is_some();
     let mut view_rows: Vec<u32> = Vec::new();
     let mut vals = vec![0i64; ys.len()];
     let mut ends = Vec::new();
