@@ -153,11 +153,11 @@ describe("Rerail API over HTTP", () => {
 
     expect(body.since).toBe(1000);
     // Evaluated by the two runs in range; the run at 500 is before the range and counts for nothing.
-    expect(body.rules[codeRule.id]).toEqual({ measured: true, distinctViolations: 1, sessions: 1, lastSeenAt: 3_000, audits: 2, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, deliveredViolations: 0, rerails: 0 });
+    expect(body.rules[codeRule.id]).toEqual({ measured: true, distinctViolations: 1, sessions: 1, lastSeenAt: 3_000, audits: 2, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, deliveredViolations: 0, declinedDeliveredViolations: 0, rerails: 0 });
     // Compiled into a run but never flagged: a zero backed by evidence rather than by silence.
     expect(body.rules[otherCodeRule.id]).toMatchObject({ measured: true, distinctViolations: 0, audits: 1, lastSeenAt: null });
     // Conversation rules never write an audit, so there is nothing to report either way.
-    expect(body.rules[conversationRule.id]).toEqual({ measured: false, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, deliveredViolations: 0, rerails: 0 });
+    expect(body.rules[conversationRule.id]).toEqual({ measured: false, distinctViolations: 0, sessions: 0, lastSeenAt: null, audits: 0, loggedViolations: 0, declinedViolations: 0, declinedLoggedViolations: 0, deliveredViolations: 0, declinedDeliveredViolations: 0, rerails: 0 });
   });
 
   it("counts logged-only violations by the mode recorded with each, not the rule's mode now", async () => {
@@ -237,6 +237,31 @@ describe("Rerail API over HTTP", () => {
     seedAudit({ sessionId: "session-told", at: 1_700, finishedAt: 1_800, violations: [at("kept")], mode: "log" });
     expect((await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0")).rules[flagged.ruleId])
       .toMatchObject({ distinctViolations: 4, loggedViolations: 1, deliveredViolations: 1 });
+  });
+
+  it("counts the declined violations among the delivered ones, and not one whose steer was not delivered", async () => {
+    addLibraryRules();
+    sessionStore.openSession({ ...SESSION, sessionId: "session-apart" }, 1_000);
+    sessionStore.openSession({ ...SESSION, sessionId: "session-same" }, 1_000);
+    const at = (path: string) => ({ ...flagged, id: path, path: `web/src/${path}.ts`, mode: "steer" as const });
+    const note = (id: string, sessionId: string, recordedAt: number) => ({
+      id, ruleId: flagged.ruleId, sessionId, repositoryId: "repo", reason: `reason ${id}`, rerailVersion: "0", recordedAt,
+    });
+    // The first check's steer reached the agent; the note came while the next check ran, and that check's steer never did.
+    seedAudit({ sessionId: "session-apart", at: 1_100, finishedAt: 1_200, violations: [at("one")] });
+    seedAudit({ sessionId: "session-apart", at: 1_300, finishedAt: 1_500, violations: [at("two")] });
+    sessionStore.append({ sessionId: "session-apart", kind: "steering-delivered", observedAt: 1_250, payload: { ruleIds: [flagged.ruleId] } });
+    // Here the note answers the one steer that reached the agent.
+    seedAudit({ sessionId: "session-same", at: 1_100, finishedAt: 1_200, violations: [at("three")] });
+    sessionStore.append({ sessionId: "session-same", kind: "steering-delivered", observedAt: 1_250, payload: { ruleIds: [flagged.ruleId] } });
+    database.insert(steerFeedback).values([note("apart", "session-apart", 1_350), note("same", "session-same", 1_260)]).run();
+
+    const { rules } = await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0");
+    expect(rules[flagged.ruleId]).toMatchObject({ distinctViolations: 3, deliveredViolations: 2, declinedViolations: 2, declinedDeliveredViolations: 1 });
+    const { sessions } = await getJson<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
+    const counts = (sessionId: string) => sessions.find(row => row.sessionId === sessionId);
+    expect(counts("session-apart")).toMatchObject({ steeredViolations: 2, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 0 });
+    expect(counts("session-same")).toMatchObject({ steeredViolations: 1, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 1 });
   });
 
   it("lists a rule taken out of the rules it reports while it has violations in range, marked removed", async () => {
