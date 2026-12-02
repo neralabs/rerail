@@ -8287,8 +8287,9 @@ impl InRel {
         rel.level = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), level);
         if lex && n > 0 {
             rel.sorted = runs::Sorted::whole(n as u32, &(0..k).collect::<Vec<_>>());
-        } else if n > 0 {
-            // The columns the order recorded: the rows lie sorted on them.
+        } else if n > 0 && !key.is_empty() {
+            // The columns the order recorded: the rows lie sorted on them (a relation's entry, its one sort column,
+            // its ties as they came; its dedup order sorts only the ties, `Sorted::led`).
             rel.sorted = runs::Sorted::whole(n as u32, &key.iter().map(|&c| c as usize).collect::<Vec<_>>());
         }
         if ordered && n > 0 {

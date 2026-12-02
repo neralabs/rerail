@@ -65,7 +65,13 @@ fn original_cpython_programs_use_private_projections_and_bounded_join_work() {
                 })
                 .collect();
             let reference = syntax::shaped(&e.store, docs, &syntax::Projection::core()).unwrap();
-            let actual = rows(&mut e, "SELECT * FROM call_target ORDER BY c0,c1");
+            let cells = reference.iter().find_map(|(_, s)| s.cells()).expect("the batch's cells");
+            let table = |rows: Value, out: &dyn Fn(i64) -> i64| {
+                let mut rows: Vec<Vec<i64>> = rows.as_array().unwrap().iter().map(|r| r.as_array().unwrap().iter().map(|v| out(v.as_i64().unwrap())).collect()).collect();
+                rows.sort();
+                rows
+            };
+            let actual = table(rows(&mut e, "SELECT * FROM call_target"), &|v| v);
             e.replace_sources(
                 reference
                     .into_iter()
@@ -74,9 +80,11 @@ fn original_cpython_programs_use_private_projections_and_bounded_join_work() {
             )
             .unwrap();
             e.run(program.into(), "python".into(), None).unwrap();
+            // The original batch's nodes are its cells, which leave it located (decision 0724 §9), as the sharded
+            // facts' do: `call_target`'s two columns are nodes.
             assert_eq!(
                 actual,
-                rows(&mut e, "SELECT * FROM call_target ORDER BY c0,c1"),
+                table(rows(&mut e, "SELECT * FROM call_target"), &|v| cells.located(v)),
                 "sharded facts must match the original batch"
             );
         }

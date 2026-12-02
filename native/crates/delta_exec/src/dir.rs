@@ -954,6 +954,20 @@ impl Directory {
         seen
     }
 
+    /// How many of a kernel's slots a launch on `ids` takes, before it is pinned: the descriptors of the blocks it
+    /// reaches (`reach`), each once, as `Launch::slots_taken` counts them (decision 0749).
+    pub fn slots_reached(&self, ids: &[BlockId]) -> usize {
+        let mut ds: Vec<u64> = Vec::new(); // copy: not block data (the host's count of descriptors)
+        for id in self.reach(ids) {
+            if let Some(d) = self.block(id).and_then(|b| rerail_blocks::descriptor::of_address(b.base_ptr() as usize)).map(|r| r >> 32)
+                && !ds.contains(&d)
+            {
+                ds.push(d);
+            }
+        }
+        ds.len()
+    }
+
     /// Pins a launch of `op` on `slots`, each by `(id, write)`: every slot by its mode, every block they refer to
     /// (transitively) to read, and the CPU's descriptor table of those. Refused, with nothing left pinned, on any
     /// conflict or a block nothing holds.

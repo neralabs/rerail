@@ -51,6 +51,9 @@ pub struct Document {
     file: File,
     key: u32,
     pub sources: Sources,
+    /// Its batch's cells (decision 0724 §9): its sources' node cells are the batch's own, so each family's part of
+    /// it locates them as they leave it (`shards::Locate`), the relations made beside the batch's rows too.
+    cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
 }
 pub struct Documents {
     files: BTreeMap<String, Document>,
@@ -99,11 +102,18 @@ fn document(store: &ContentStore, file: File) -> Result<Document> {
         module: None,
         unpackaged: false,
     };
-    Ok(Document {
-        file,
-        key,
-        sources: native_sources(store, vec![doc])?,
-    })
+    let sources = native_sources(store, vec![doc])?;
+    let cells = sources.values().find_map(|s| s.cells());
+    Ok(Document { file, key, sources, cells })
+}
+/// Relation `name`'s rows of document `doc` as its family gives them (`shards::Locate`): its nodes located (decision
+/// 0724 §9), `nodes` its node columns (`Family::nodes`), so a run's change of the family is the rows its queries read.
+fn rows_out(doc: &Document, name: &str, nodes: u64) -> BTreeSet<Vector<i64>> {
+    let source = doc.sources[name].as_ref();
+    if nodes == 0 {
+        return tuples(source);
+    }
+    shards::Locate::new(doc.key, source, doc.cells.clone()).rows_out(source, nodes)
 }
 fn tuples(source: &dyn Source) -> BTreeSet<Vector<i64>> {
     let width = source.columns().len();
@@ -124,7 +134,7 @@ impl Documents {
                 .filter_map(|(path, after)| {
                     let before = self.files.get(path);
                     let key = after.as_ref().or(before)?.key;
-                    Some((key, after.as_ref().map(|d| d.sources[name].clone())))
+                    Some((key, after.as_ref().map(|d| (d.sources[name].clone(), d.cells.clone()))))
                 })
                 .collect::<Vec<_>>();
             if let Some(next) = family.changed(&updates, &mut nodes) {
@@ -293,12 +303,12 @@ impl CodeRuleSqlExecutor {
                 let before: BTreeSet<_> = changes
                     .keys()
                     .filter_map(|p| docs.files.get(p))
-                    .flat_map(|d| tuples(d.sources[name].as_ref()))
+                    .flat_map(|d| rows_out(d, name, family.nodes()))
                     .collect();
                 let after: BTreeSet<_> = changes
                     .values()
                     .flatten()
-                    .flat_map(|d| tuples(d.sources[name].as_ref()))
+                    .flat_map(|d| rows_out(d, name, family.nodes()))
                     .collect();
                 // These families carry a document or node id. Shared literal values have their own counted index.
                 (
