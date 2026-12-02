@@ -599,7 +599,11 @@ impl<'a> Board<'a> {
             for k in 0..self.comps[c].members.len() {
                 let m = self.comps[c].members[k];
                 if !std::mem::replace(&mut waved[m], true) {
-                    let specs = run.seed_specs(&sccs[m], &rules_of(m));
+                    // Decision 0742 §3 item 3: a member's seed joins are planned ahead of it, read there alone and never
+                    // filed, whether or not every stratum it reads from has retired yet. Which have is the threads'
+                    // timing; planned in its own view when they had, its seed plans were filed by whichever chunk
+                    // happened to issue it then, and the chunks a plan was filed in differed from run to run.
+                    let specs = super::ahead_of(sccs, m, || run.seed_specs(&sccs[m], &rules_of(m)));
                     t = self.spend(8, t);
                     self.prep[m] = Some(Prep::new(reads_of[m].clone(), wants_of[m].clone(), specs.iter().map(|s| s.0.clone()).collect(), super::ahead_device()));
                     level_specs.extend(specs);

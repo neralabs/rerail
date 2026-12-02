@@ -2612,7 +2612,9 @@ impl RangedFirst<'_, '_> {
 /// A level's pairs as a scan (`PairRows`), in place of the first two steps, as the walk takes them
 /// (`run_join_in_each_unframed`): each pair's right row checked by its step's keys and tests, its left row's
 /// slots and the preset ones read, and not dead; each pair that passes a place, its left row's columns and its
-/// right row's binding their steps' slots. Also the left rows the walk enters (`lefts`: a run of pairs a row).
+/// right row's binding their steps' slots. Also the left rows the walk of the same rows enters: every left row the
+/// batch took (`lids`), whether a pair holds it or not (decision 0742 §3 item 9, as `run_join_in_each_unframed`
+/// counts them).
 fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, fused: Option<&rowcode::Fused>) -> (ScanSetup<'a, SetfixSite>, u64) {
     let (Step::Atom { src: Src::In(r0, _), binds: b0, .. }, Step::Atom { src: Src::In(r1, _), keys: k1, binds: b1, tests: t1, .. }) = (&j.steps[0], &j.steps[1]) else {
         unreachable!("a level's pairs are of two inputs' atoms")
@@ -2620,12 +2622,11 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
     let (l, r) = (j.bound(r0), j.bound(r1));
     let (left, right) = (&l.rows, &r.rows);
     let (mut lids, mut rids) = (Vec::new(), Vec::new());
-    let (mut last, mut lefts, mut id0) = (u32::MAX, 0u64, 0u32);
+    let (mut last, mut id0) = (u32::MAX, 0u32);
     let mut bound: Vec<(usize, i64)> = Vec::with_capacity(b0.len());
     for (li, rid) in p.pairs.iter() {
         if li != last {
             last = li;
-            lefts += 1;
             id0 = p.lids[li as usize];
             bound.clear();
             bound.extend(b0.iter().map(|&(c, s)| (s, left.get(id0, c))));
@@ -2656,7 +2657,7 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
         data: Data::Rows(left), cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: n, ids: None, ids_source: false, from: Cell::new(0), to: Cell::new(0),
         dead: Dead::None, some_dead: false, bind: Vec::new(), pairs: Some(PairRows { right: Data::Rows(right), lids, rids }),
     };
-    (ScanSetup::over(rows, cols, prog), lefts)
+    (ScanSetup::over(rows, cols, prog), p.lids.len() as u64)
 }
 
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {

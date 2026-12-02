@@ -2544,13 +2544,13 @@ impl Source for MadeRows {
     fn documents_of(&self, column: usize, each: &mut dyn FnMut(usize, i64)) {
         self.target().documents_of(column, each)
     }
-    /// Without making a document: a relation every document made is read; one counted, by its count; else it may
-    /// hold rows wherever the batch has a document.
+    /// Without making a document: one counted, by its count; else it may hold rows wherever the batch has a
+    /// document. Not by its rows where a reader made them: whether one did first is the threads' timing, and a rule
+    /// over it was left out in one run and run in another (decision 0742 §3).
     fn may_hold_rows(&self) -> bool {
-        match (self.done(), self.batch.rows.counted(self.rel)) {
-            (Some(t), _) => t.len() > 0,
-            (None, Some(n)) => n > 0,
-            (None, None) => !self.batch.docs.is_empty(),
+        match self.batch.rows.counted(self.rel) {
+            Some(n) => n > 0,
+            None => !self.batch.docs.is_empty(),
         }
     }
     /// Before its rows are made, its counts as given, else `doc`'s its documents' (a row a file): the target's estimate
@@ -3082,14 +3082,11 @@ impl Source for TextTest {
             (None, None) => self.whole().len(),
         }
     }
-    /// Without testing a string: scanned, by its rows; given its rows' count, by it; else it may hold rows (its scan
-    /// is the batch's every string, made and tested).
+    /// Without testing a string: given its rows' count, by it; else it may hold rows (its scan is the batch's every
+    /// string, made and tested). Not by its rows where a reader scanned them: whether one did first is the threads'
+    /// timing (decision 0742 §3).
     fn may_hold_rows(&self) -> bool {
-        match (self.whole.get(), self.batch.given_rows(&self.tested.tests.tests[self.k].0)) {
-            (Some(w), _) => w.len() > 0,
-            (None, Some(n)) => n > 0,
-            (None, None) => true,
-        }
+        self.batch.given_rows(&self.tested.tests.tests[self.k].0).is_none_or(|n| n > 0)
     }
     fn estimated_len(&self) -> usize {
         match self.whole.get() {
