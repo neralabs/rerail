@@ -139,7 +139,6 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
       expect(parsed(stdout)).toMatchObject({ repository: { known: true }, corrections: expect.any(Array), steers: expect.any(Array) });
     },
   },
-  "rules approve": { exempt: "removed with the approval guard" },
   seed: {
     run: ["seed"],
     status: 0,

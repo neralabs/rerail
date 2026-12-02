@@ -25,7 +25,7 @@ describe("the inventories of what the product ships", () => {
   });
 
   it("lists the dashboard API routes as method and path", () => {
-    expect(routes()).toEqual(expect.arrayContaining(["GET /api/violations", "POST /api/rule-approvals"]));
+    expect(routes()).toEqual(expect.arrayContaining(["GET /api/violations", "PUT /api/repository/attachments"]));
   });
 
   it("lists the hosts that have an adapter", () => {

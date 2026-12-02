@@ -21,7 +21,6 @@ export const EXEMPT: { [K in keyof Covers]-?: Record<string, string> } = {
     ...Object.fromEntries([
       "GET /api/sessions/{sessionId}/audit-requests", "POST /api/sessions/{sessionId}/audit-requests", "GET /api/repository-audits", "GET /api/repository-audits/{auditId}/entries",
     ].map((route) => [route, REPOSITORY_SCAN])),
-    "POST /api/rule-approvals": "Removed with the approval guard (PR 1298, c7a6039437): origin/main has no such operation, and the daemon of a release without the guard answers 404. This branch was cut before that commit, so the inventory still lists it, and the entry goes when the branch is rebased onto main (the coverage check fails it as a stale exemption). The one caller on v0.2.2 is the dashboard's Approve button (ui/actions.js:75), which asks only for a rule or pack waiting for approval; no journey asserts the guard (global constraints), and a journey that did could not run on 0.2.3 or later.",
   },
   hosts: {},
   situations: {},
