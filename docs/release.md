@@ -181,8 +181,9 @@ Each promotion is checked once approved, so a wait of days is safe:
 
 - A promotion the release journeys never passed on the candidate set npm holds then is refused, naming the set and the
   command that runs the journeys on it ([Before promoting](#before-promoting)). So is a pack promotion to a version that
-  set does not hold. A put-back to a version older than `latest` needs no pass, nor does core's promotion run again for
-  the version `latest` already names, to finish one that stopped between two packages.
+  set does not hold. A put-back needs no pass: core's, to a version older than `latest`, and a pack's, to a version at or
+  below its `latest`. Nor does core's promotion run again for the version `latest` already names, to finish one that
+  stopped between two packages.
 
 - A release a newer one has already promoted is refused, so approving an older release's promotion last never moves
   `latest` back. It stays on `next`; reject its approval instead.
@@ -195,7 +196,9 @@ Each promotion is checked once approved, so a wait of days is safe:
   approved alongside a put-back can move `latest` past the version just put back.
 
 GitHub fails a job left waiting 30 days for its approval. To promote then, run the promotion by hand, behind the same
-approval and the same journeys pass. For core, name the version:
+approval. The expired run concluded as a failure, so the journeys pass it recorded no longer counts (a pass counts only
+from a run that succeeded): unless a later run passed on the set npm holds now, run the journeys again first
+([Before promoting](#before-promoting)). For core, name the version:
 
 ```bash
 gh workflow run release.yml --ref main -f latest=<version>
