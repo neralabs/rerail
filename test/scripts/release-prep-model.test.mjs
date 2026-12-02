@@ -423,7 +423,9 @@ describe("outsideRunFolder", () => {
   });
 });
 
-describe("the model commands under the task workflow", () => {
+// Not on Windows: the model commands run on Reviewer's Linux runner, and apply.mjs judges the run folder as POSIX paths,
+// as Reviewer's guard does (outsideRunFolder).
+describe.skipIf(process.platform === "win32")("the model commands under the task workflow", () => {
   // Reviewer's docs/task.md: model commands get every path as an argument or a TASK_* variable and never rely on their
   // working directory. Each runs here from an unrelated folder, with TASK_WORK and TASK_OUT naming the real ones.
   const prep = join(dirname(fileURLToPath(import.meta.url)), "../../scripts/release/prep");

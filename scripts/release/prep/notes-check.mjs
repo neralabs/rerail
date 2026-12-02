@@ -145,6 +145,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const groups = join(out, "context", "copies.json");
   const copies = existsSync(groups) ? copiesRefusals(JSON.parse(readFileSync(groups, "utf8")), read) : ["context/copies.json: missing, so the copies of each entry were not checked"];
   const released = git(["show", `${release}:CHANGELOG.md`]);
-  console.log(JSON.stringify(notesCheck({ diff, changelog: read("CHANGELOG.md") ?? "", released, changed, context7: read("context7.json"), copies }), null, 2));
+  console.log(JSON.stringify(notesCheck({ diff, changelog: readFileSync(at("CHANGELOG.md"), "utf8"), released, changed, context7: read("context7.json"), copies }), null, 2));
 }
 /* v8 ignore stop */
