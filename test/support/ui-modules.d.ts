@@ -157,6 +157,8 @@ declare module "*/ui/render/timeline.js" {
   export function placesHeading(s: { sessionId: string }, shown: number): string;
   /** A card's outcome badge: its text, and what it means on hover. */
   export function outcomeBadge(result: "logged" | "steered" | "unsent"): readonly [string, string];
+  /** A card's outcome (`violationOutcome`), steered for one a note declined. */
+  export function cardOutcome(c: { finding: { logged: boolean; delivered?: boolean }; declined: readonly string[] | null }): "logged" | "steered" | "unsent";
 }
 
 declare module "*/ui/state.js" {

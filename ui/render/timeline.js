@@ -247,12 +247,15 @@ const OUTCOME_BADGES = {
 };
 export const outcomeBadge = result => OUTCOME_BADGES[result];
 
+/** A card's outcome (`violationOutcome`): Steered, beside Declined, for one a note declined, as History's row reads Declined. */
+export const cardOutcome = c => (c.declined === null ? violationOutcome(c.finding) : "steered");
+
 function updateCorr(node, item) {
   const c = item.c, f = c.finding;
   setSpeaker(node, item.who);
   updateTitle(node.querySelector(".ctitle"), c.rule, f.ruleId);
   setText(node.querySelector(".mono"), f.ruleId);
-  const result = violationOutcome(f);
+  const result = cardOutcome(c);
   node.dataset.outcome = result;
   const badge = node.querySelector(".badge.outcome"), [text, tip] = outcomeBadge(result);
   setText(badge, text);

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { violationOutcome } from "../../ui/derive.js";
-import { coverageGaps, outcomeBadge, placesHeading } from "../../ui/render/timeline.js";
+import { cardOutcome, coverageGaps, outcomeBadge, placesHeading } from "../../ui/render/timeline.js";
 import { discoveryGapPlaces, lastEventAt, openState, sessionCorrections, sessionDeclinedTotal, STALE_MIN, violationCounts, type SessionRow } from "../../ui/sessions-model.js";
 import { data, pagedList } from "../../ui/state.js";
 
@@ -131,6 +131,12 @@ describe("a timeline card's outcome badge", () => {
     const [text, tip] = badgeOf({ logged: false, delivered: false });
     expect(text).toBe("Not sent");
     expect(tip).toBe("No steer of it reached the coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it.");
+  });
+
+  it("reads Steered, beside Declined, for a card a note declined, as History reads its row Declined", () => {
+    const finding = { logged: false, delivered: false };
+    expect(cardOutcome({ finding, declined: ["already at 14 on main"] })).toBe("steered");
+    expect(cardOutcome({ finding, declined: null })).toBe("unsent");
   });
 });
 

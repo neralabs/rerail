@@ -156,7 +156,7 @@ function createViolation(item) {
 const ROW_OUTCOME = {
   logged: ["Log only", "Logged. Its rule was on Log, so the coding agent wasn’t told."],
   steered: ["Steered", "Logged and sent to the coding agent."],
-  unsent: ["Not sent", "Logged on Steer, but no steer of it reached the coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it."],
+  unsent: ["Not sent", "Logged on Steer, but no steer of it reached a coding agent: Rerail dropped it (a newer edit of its file, or the session ended) or has yet to send it, or the repository's own check found it, with no session and no agent to tell."],
   declined: ["Declined", "Sent to the coding agent, which didn’t follow it and recorded why with rerail feedback."],
 };
 
