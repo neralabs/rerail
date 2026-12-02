@@ -115,6 +115,50 @@ impl Source for KeptSource {
         self.part(i).get(at, column)
     }
 
+    /// Rows a chunk at a time, each chunk's columns decoded first (`columns_in`), then handed on row by row.
+    fn for_rows_in(&self, range: Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        const K: usize = 256;
+        let w = columns.len();
+        let (mut buf, mut row) = (vec![0i64; w * K.min(range.len())], vec![0i64; w]);
+        let mut r = range.start;
+        while r < range.end {
+            let k = (range.end - r).min(K);
+            self.columns_in(r..r + k, columns, &mut buf, k, 0);
+            for i in 0..k {
+                for (j, v) in row.iter_mut().enumerate() {
+                    *v = buf[j * k + i];
+                }
+                if !each(r + i, &row) {
+                    return;
+                }
+            }
+            r += k;
+        }
+    }
+
+    /// Each column's range, part by part, decoded a run of `FILL` at a time (`ColDec::fill`), where a value read
+    /// alone finds its part and resolves its column again.
+    fn columns_in(&self, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        use rerail_blocks::packed::FILL;
+        let mut r = range.start;
+        while r < range.end {
+            let (i, pos) = self.at(r);
+            let m = range.end.min(self.starts[i + 1]) - r;
+            let part = self.part(i);
+            for (k, &c) in columns.iter().enumerate() {
+                let d = part.col(c).dec();
+                let o = k * stride + at + (r - range.start);
+                let mut done = 0;
+                while done < m {
+                    let q = (m - done).min(FILL);
+                    d.fill(pos + done, &mut out[o + done..o + done + q]);
+                    done += q;
+                }
+            }
+            r += m;
+        }
+    }
+
     fn indexed(&self, _column: usize) -> bool {
         true
     }

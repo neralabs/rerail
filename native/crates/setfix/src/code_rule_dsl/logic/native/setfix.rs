@@ -8568,8 +8568,15 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
     }
     /// Its own rows (no view, nothing held): each column's range read where it lies; else `for_rows_in`'s rows.
     fn columns_in(&self, range: std::ops::Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
-        if self.2.is_none() && self.0.view.is_none() {
-            return crate::code_rule_dsl::facts::vtab::columns_by_ranges(&self.0.rows, range, columns, out, stride, at);
+        match &self.0.view {
+            _ if self.2.is_some() => {}
+            None => return crate::code_rule_dsl::facts::vtab::columns_by_ranges(&self.0.rows, range, columns, out, stride, at),
+            // A view of every row of its source: the source's own columns read, its columns mapped.
+            Some(v) if v.ids().is_none() => {
+                let cols: Vec<usize> = columns.iter().map(|&c| v.cols[c]).collect();
+                return v.src.columns_in(range, &cols, out, stride, at);
+            }
+            _ => {}
         }
         crate::code_rule_dsl::facts::vtab::columns_by_rows(self, range, columns, out, stride, at)
     }

@@ -3923,18 +3923,11 @@ impl rerail_blocks::packed::RowsIn for GranuleRows {
     fn columns_into(&self, out: &mut [i64]) {
         let (n, cols): (usize, Vec<usize>) = (self.n, (0..self.width).collect());
         assert_eq!(out.len(), n * self.width, "a value a row and column");
+        // Each run into the columns (`Source::columns_in`: a relation's rows a column range at a time where they
+        // lie; a view's walked once for every column).
         for (&(w, at, m), &start) in self.runs.iter().zip(&self.starts) {
             let (at, start) = (at as usize, start as usize);
-            let mut seen = 0;
-            self.sources[w as usize].for_rows_in(at..at + m as usize, &cols, &mut |r, row| {
-                let j = start + (r - at);
-                for (c, &v) in row.iter().enumerate() {
-                    out[c * n + j] = v;
-                }
-                seen += 1;
-                true
-            });
-            assert_eq!(seen, m as usize, "each row of the run read");
+            self.sources[w as usize].columns_in(at..at + m as usize, &cols, out, n, start);
         }
     }
 }
