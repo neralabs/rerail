@@ -9,9 +9,9 @@ import { CLAUSE_KINDS, LANGUAGE_REGISTRY } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 /**
- * The `/rerail-create` skill (`skills/rerail-create/`): every rule draft it shows the agent is a fenced `json draft` block, and
- * each one must be valid with every case right, as `rerail rules test` would report it. Its Markdown links must resolve. The
- * drafts of the guides in `docs/`, which people copy, are held to the same bar.
+ * The `/rerail-create` skill (`skills/rerail-create/`): every rule draft it shows the agent is a fenced `rerail draft` or
+ * `json draft` block, and each one must be valid with every case or test right, as `rerail rules test` would report it.
+ * Its Markdown links must resolve. The drafts of the guides in `docs/`, which people copy, are held to the same bar.
  */
 
 const SKILL = resolve("skills", "rerail-create");
@@ -25,12 +25,21 @@ async function markdownFiles(directory: string): Promise<string[]> {
 const files = await markdownFiles(SKILL);
 const texts = new Map(await Promise.all(files.map(async file => [file, await readFile(file, "utf8")] as const)));
 
-function draftsOf(name: string, text: string): Array<{ name: string; json: string }> {
-  return [...text.matchAll(/^```json draft\n([\s\S]*?)^```$/gmu)].map((match, index) => ({ name: `${name} #${index + 1}`, json: match[1]! }));
+/** Each fenced `<format> draft` block of a file, by format: `json draft`, `rerail draft`. */
+function draftBlocksOf(name: string, text: string): Array<{ name: string; format: string; text: string }> {
+  return [...text.matchAll(/^```(\S+) draft\n([\s\S]*?)^```$/gmu)].map((match, index) => ({ name: `${name} #${index + 1}`, format: match[1]!, text: match[2]! }));
 }
 
-const drafts = [...texts].flatMap(([file, text]) => draftsOf(file.slice(SKILL.length + 1), text));
-const guideDrafts = (await Promise.all(GUIDES.map(async name => draftsOf(`docs/${name}`, await readFile(resolve("docs", name), "utf8"))))).flat();
+function jsonDrafts(blocks: Array<{ name: string; format: string; text: string }>): Array<{ name: string; json: string }> {
+  return blocks.filter(block => block.format === "json").map(block => ({ name: block.name, json: block.text }));
+}
+
+const draftBlocks = [...texts].flatMap(([file, text]) => draftBlocksOf(file.slice(SKILL.length + 1), text));
+const guideBlocks = (await Promise.all(GUIDES.map(async name => draftBlocksOf(`docs/${name}`, await readFile(resolve("docs", name), "utf8"))))).flat();
+const drafts = jsonDrafts(draftBlocks);
+const guideDrafts = jsonDrafts(guideBlocks);
+const rerailDrafts = draftBlocks.filter(draft => draft.format === "rerail");
+const guideRerailDrafts = guideBlocks.filter(draft => draft.format === "rerail");
 
 let repo = "";
 
@@ -94,16 +103,6 @@ async function ruleAddFormats(): Promise<string[]> {
   return operands.split("|").map(operand => operand.trim().split(".").at(-1)!);
 }
 
-/** Each fenced `<format> draft` block in the skill, by format: `json draft`, `rerail draft`. */
-const draftBlocks = [...texts].flatMap(([file, text]) =>
-  [...text.matchAll(/^```(\S+) draft\n([\s\S]*?)^```$/gmu)].map((match, index) => ({
-    name: `${file.slice(SKILL.length + 1)} #${index + 1}`,
-    format: match[1]!,
-    text: match[2]!,
-  })),
-);
-const rerailDrafts = draftBlocks.filter(draft => draft.format === "rerail");
-
 describe("rerail-create skill, the rule format it teaches", () => {
   // When `rules add` takes a new rule format, the skill must teach it: a skill that drafts only the old format has the
   // agent write rules the way Rerail no longer expects.
@@ -114,7 +113,8 @@ describe("rerail-create skill, the rule format it teaches", () => {
     }
   });
 
-  it.runIf(rerailDrafts.length > 0).each(rerailDrafts)("$name passes its own tests", async ({ name, text }) => {
+  // The guides' `.rerail` drafts too: people copy them, as the agent copies the skill's.
+  it.each([...rerailDrafts, ...guideRerailDrafts])("$name passes its own tests", async ({ name, text }) => {
     const file = join(repo, `${name.replace(/\W+/gu, "-")}.rerail`);
     await writeFile(file, text);
     const report = await testRerailRuleFile(file, repo);

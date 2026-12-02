@@ -929,8 +929,8 @@ type RecordedEngine = RecordedDaemon | "older";
 const PROOF_VERDICT: Readonly<Record<EngineProofAnswer, ProofVerdict>> = { proved: "alive", "no-proof": "no-proof", refused: "gone", silent: "silent" };
 
 /**
- * How long a reader of a state file gives the engine's proof on Windows ({@link recordedDaemon}): its limit, and whether
- * a pipe whose instances are all taken is first waited for until one is free (`EngineProofOptions.waitForInstance`).
+ * How long a reader of a state file gives the engine's proof ({@link recordedDaemon}): its limit, and whether a Windows
+ * pipe whose instances are all taken is first waited for until one is free (`EngineProofOptions.waitForInstance`).
  */
 type ProofWait = { timeoutMs: number } & Pick<EngineProofOptions, "waitForInstance">;
 
@@ -938,14 +938,15 @@ type ProofWait = { timeoutMs: number } & Pick<EngineProofOptions, "waitForInstan
  * Whether the daemon `state` records may still run, as this user's: the one check every reader of a state file makes
  * before it sends the capability the file records to the URL it records. A state file outlives a daemon killed without
  * its cleanup, and the pid it names can since belong to another process, which would get the capability. The pid must
- * be live, and on macOS and Linux this user's to signal: another user's process cannot be this user's daemon. Windows
- * asks more ({@link windowsRecordedDaemon}).
+ * be live. On macOS and Linux a pid this user may signal is this user's process; one it may not (`EPERM`) is another
+ * user's, or this user's daemon seen from inside a sandbox that denies signals, as macOS Seatbelt does: its engine's
+ * proof alone tells them apart ({@link engineVerdict}). Windows asks more ({@link windowsRecordedDaemon}).
  */
 async function proofVerdict(state: DaemonState, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
   const daemon = processState(state.pid, machine.kill);
   if (daemon === "gone") return "gone";
   if (machine.platform === "win32") return await windowsRecordedDaemon(state, daemon === "running", machine, wait);
-  return daemon === "running" ? "alive" : "gone";
+  return daemon === "running" ? "alive" : await engineVerdict(state, false, machine, wait);
 }
 
 /**
@@ -973,12 +974,21 @@ async function lookedUpEngine(state: DaemonState, machine: DaemonMachine, timeou
 /**
  * {@link recordedDaemon} on Windows, for a live pid this user may signal or not (`signalable`). The state's own engine
  * pipe must exist, since a live daemon always holds it, and the engine on it must prove it holds the capability
- * (`engineCapabilityProof`), which never leaves this process. Windows soon reuses a pid, often for another of this
- * user's processes, and any local user can create the pipe's name, so a signalable pid and a listed pipe alone would
- * hand the capability to whoever holds the pipe and the port; and a pid this user may not signal (`EPERM`) can still be
- * this user's daemon, started from an elevated terminal or agent session. An engine silent for `wait.timeoutMs` is
- * `silent`: a daemon busy in an audit is, and dropping its state for that would lose a daemon that still runs. A state
- * without a capability is sent none, and the pid and pipe decide.
+ * ({@link engineVerdict}). Windows soon reuses a pid, often for another of this user's processes, and any local user
+ * can create the pipe's name, so a signalable pid and a listed pipe alone would hand the capability to whoever holds
+ * the pipe and the port; and a pid this user may not signal (`EPERM`) can still be this user's daemon, started from an
+ * elevated terminal or agent session.
+ */
+async function windowsRecordedDaemon(state: DaemonState, signalable: boolean, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
+  if (!enginePipeExists(state, machine)) return "gone";
+  return await engineVerdict(state, signalable, machine, wait);
+}
+
+/**
+ * What the engine on `state`'s socket or pipe makes of its daemon, for a live pid this user may signal or not
+ * (`signalable`): it must prove it holds the capability (`engineCapabilityProof`), which never leaves this process. An
+ * engine silent for `wait.timeoutMs` is `silent`: a daemon busy in an audit is, and dropping its state for that would
+ * lose a daemon that still runs. A state without a capability is sent none, and the pid decides.
  *
  * An engine of Rerail 0.1.4 or earlier has no proof to give (`no-proof`), nor has a listener without the proof's path
  * on the pipe name of a daemon that is gone or shutting down. A lookup reads on for one only where the record was
@@ -986,8 +996,7 @@ async function lookedUpEngine(state: DaemonState, machine: DaemonMachine, timeou
  * replace its daemon ({@link olderDaemon}); any other is `gone`, as before the proof's 404 was told apart: a daemon of
  * a release with the proof always gives it, and while one shuts down its pid lives on after its pipe and port are free.
  */
-async function windowsRecordedDaemon(state: DaemonState, signalable: boolean, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
-  if (!enginePipeExists(state, machine)) return "gone";
+async function engineVerdict(state: DaemonState, signalable: boolean, machine: DaemonMachine, wait: ProofWait): Promise<ProofVerdict> {
   if (state.accessToken === undefined) return signalable ? "alive" : "gone";
   const answer = await machine.capabilityProof(state.kernelSocketPath, state.accessToken, wait.timeoutMs, wait);
   if (answer === "proved") noteProof(machine, state.kernelSocketPath, state.accessToken);
@@ -1172,8 +1181,8 @@ export async function lookupDaemon(
 async function checkedLookup(stateFile: string, state: DaemonState, machine: DaemonMachine, probeTimeoutMs: number, readDeadline: number): Promise<DaemonLookup> {
   const deadline = Date.now() + probeTimeoutMs;
   const recorded = await lookedUpEngine(state, machine, probeTimeoutMs, readDeadline);
-  // Another user's process cannot be this user's daemon, and on Windows no daemon lives without its engine pipe or
-  // fails its engine's proof: the state is stale, and its URL is never probed.
+  // A pid no process holds, a process this user may not signal whose engine does not prove the capability, and on
+  // Windows a pid without its engine pipe: the state is stale, and its URL is never probed.
   if (recorded === "gone") {
     await rm(stateFile, { force: true });
     return { status: "absent" };

@@ -1,1 +1,0 @@
-`/rerail-create` now writes code rules in `.rerail`, with their cases as the file's own tests, saves and edits them as `.rerail` files (a worktree's own rule included), and can write a rule that checks one file against another, such as every module having its test. Rules the person already has, and rules over the agent's commands, stay JSON.

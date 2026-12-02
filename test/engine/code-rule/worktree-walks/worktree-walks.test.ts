@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import type * as FileSystem from "node:fs/promises";
 import { cp, lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { setImmediate as immediate } from "node:timers/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeFolder, runningIn } from "../../../support/platform/remove-folder.js";
-import { CodeRuleBridge, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
+import { CodeRuleBridge, type SessionReaders, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import type * as WalkReads from "../../../../src/engine/code-rule/walk-read-buffers.js";
 import type { CodeRuleAuditor, CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
 import { lookMoved, WorktreeLooks } from "../../../../src/engine/code-rule/worktree-look.js";
@@ -16,10 +16,14 @@ import { WorktreeNotices } from "../../../../src/engine/code-rule/worktree-notic
 import {
   type ReadTurn, RepositoryWorktreeWalks, type WatcherWalk, WorktreeWalks, type WorktreeWatch, type WorktreeWatcher,
 } from "../../../../src/engine/code-rule/worktree-walks.js";
-import type { WorktreeListLearning } from "../../../../src/engine/catalog/repository-identity.js";
+import { CheckoutReaders } from "../../../../src/engine/code-rule/attribution/checkout-reader.js";
+import { RepositoryClaims } from "../../../../src/engine/code-rule/attribution/claims.js";
+import { ownCheckouts } from "../../../../src/engine/code-rule/attribution/registrations.js";
 import { GitReads } from "../../../../src/engine/git.js";
+import type { AgentRef } from "../../../../src/engine/adapter-contract.js";
 import type * as Git from "../../../../src/engine/git.js";
 import { StampTreeWatch } from "./support/stamp-tree-watch.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
 
 /**
  * How many times a walk read each file whole (`WalkReadBuffers.lend`), by the path it was read at; each path `lstat` was
@@ -140,6 +144,15 @@ function git(cwd: string, ...args: string[]): void {
   execFileSync("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", ...args], { cwd, stdio: "ignore" });
 }
 
+/**
+ * Whether this Git names its global and system configuration files (`git var`, Git 2.42 and later): before that, the
+ * daemon's HEAD reader cannot tell whether those files changed, and asks Git at every read (`git-head-reader.ts`).
+ */
+function gitNamesItsConfigFiles(): boolean {
+  // Git exits 129, printing its usage, for a variable it does not know.
+  return spawnSync("git", ["var", "GIT_CONFIG_GLOBAL"], { stdio: "ignore" }).status !== 129;
+}
+
 /** Waits until the filesystem clock has passed the stamp of `path`, so a later write is told from it. */
 async function awaitClockAfter(path: string): Promise<void> {
   const info = await lstat(path);
@@ -192,31 +205,49 @@ interface SessionOptions {
   /** The observations the sessions of a folder keep for the next session there, as the runtime shares them. */
   readonly observations?: SourceObservationCache;
   /**
-   * Where Git registers the worktrees, as the router names it: with it, as the router does, the session watches only
-   * the other worktrees whose folder is there.
+   * The checkouts the session works in as it opens, as the runtime registers them (`SessionCheckouts`): every one of
+   * `checkouts` by default, as a session whose calls ran in each of them.
    */
-  readonly registry?: string;
-  /** What the auditor learns before each walk lists the other worktrees, as the router learns Git's list. */
-  readonly learn?: (git: GitReads) => WorktreeListLearning | undefined;
+  readonly works?: readonly string[];
+  /** The agents a program declared wrote a file (`rerail provenance claim`), as the runtime reads them for the session. */
+  readonly declaredWriters?: (path: string, stamp: number) => readonly AgentRef[];
+}
+
+/** What the sessions of one daemon share beside the walk of a repository's other worktrees, as the runtime hands them. */
+interface Daemon {
+  /** The reader of each folder sessions start in (`RepositoryWorktreeWalks.readers`). */
+  readonly readers: SessionReaders;
+  /** The calls of every agent of the repository (`RepositoryWorktreeWalks.claimsOf`). */
+  readonly claims: RepositoryClaims;
+}
+
+/** By the walks sessions share, what their daemon shares besides: sessions given one walks are one daemon's sessions. */
+const daemons = new WeakMap<WorktreeWalks, Daemon>();
+
+function daemonOf(walks: WorktreeWalks): Daemon {
+  let daemon = daemons.get(walks);
+  if (daemon === undefined) daemons.set(walks, (daemon = { readers: new CheckoutReaders(), claims: new RepositoryClaims() }));
+  return daemon;
 }
 
 /**
- * A session opened in `folder`, watching the other `checkouts` (read as they are at each walk) through `walks`. With
- * `rules`, it reads only files of their extensions, as they were at its last refresh of its rules; else every file. Git
- * ignores each path `ignores` names, as the session names it.
+ * A session opened in `folder`, watching the other `checkouts` it works in (read as they are at each walk) through
+ * `walks`, as one daemon's session: it shares the readers and claims of every session given `walks`. With `rules`, it
+ * reads only files of their extensions, as they were at its last refresh of its rules; else every file. Git ignores
+ * each path `ignores` names, as the session names it.
  */
 async function opened(
   folder: string,
   checkouts: readonly string[],
   walks: WorktreeWalks,
-  { rules, ignores, nested = [], observations, registry, learn }: SessionOptions = {},
+  { rules, ignores, nested = [], observations, works = checkouts, declaredWriters }: SessionOptions = {},
 ) {
   const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => ({
     revision: batch.revision, disposition: "continue" as const, violations: [], failures: [],
   }));
-  // As the router does: the session's own checkout is never one of the other worktrees.
-  const worktreeRoots = vi.fn(() => checkouts.filter(checkout => checkout !== innermost(checkouts, folder) && (registry === undefined || existsSync(checkout))));
   let known = new Set(rules?.extensions);
+  // As the router does: each path's checkout is the innermost that holds it, and every checkout may run rules.
+  const checkoutOf = (path: string): string | undefined => innermost([...checkouts, ...nested], resolve(folder, path));
   const auditor: CodeRuleAuditor = {
     openWorkspace: async () => undefined,
     acceptsPath: path => rules === undefined || known.has(extname(path)),
@@ -225,16 +256,19 @@ async function opened(
     },
     auditGeneratedEdits,
     close: async () => undefined,
-    sourceRoot: path => innermost([...checkouts, ...nested], resolve(folder, path)),
-    worktreeRoots,
+    sourceRoot: checkoutOf,
+    workingCheckout: checkoutOf,
     ...(ignores === undefined ? {} : { ignoresPath: ignores }),
-    ...(registry === undefined ? {} : { worktreeRegistry: () => registry }),
-    ...(learn === undefined ? {} : { learnWorktreeRoots: learn }),
   };
-  const bridge = new CodeRuleBridge(folder, auditor, { worktreeWalks: walks, ...(observations === undefined ? {} : { observations }) });
+  const registered = ownCheckouts();
+  for (const checkout of works) registered.register(checkout);
+  const bridge = new CodeRuleBridge(folder, auditor, {
+    worktreeWalks: walks, checkouts: registered, ...daemonOf(walks), ...(observations === undefined ? {} : { observations }),
+    ...(declaredWriters === undefined ? {} : { declaredWriters }),
+  });
   bridges.push(bridge);
   await bridge.openWorkspace(`session-${bridges.length}`);
-  return { bridge, auditGeneratedEdits, worktreeRoots, auditor };
+  return { bridge, auditGeneratedEdits, auditor, checkouts: registered };
 }
 
 /** A session whose first turn, and the walk of the other worktrees after it, are done. */
@@ -291,16 +325,32 @@ function audited({ auditGeneratedEdits }: Session): Array<[string[], string | un
   ]);
 }
 
-/** Runs `run` as a shell call of `bridge`, in `cwd` where its host names one. */
-/** `audited`, with whom each batch's audit belongs to (`CodeRuleEditBatch.owner`; the session's when absent). */
-function owned({ auditGeneratedEdits }: Session): Array<[string[], string | undefined, string | undefined]> {
-  return auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode, batch.owner]);
+/**
+ * `audited`, with who each batch's changes are attributed to (`CodeRuleEditBatch.attributed`): `writer` or `tie`, as the
+ * repository's claims decided; none for an audit attribution did not decide.
+ */
+function attributed({ auditGeneratedEdits }: Session): Array<[string[], string | undefined, string | undefined]> {
+  return auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits.map(edit => edit.path), batch.mode, batch.attributed?.attribution]);
 }
 
+/** Runs `run` as a shell call of `bridge`, in `cwd` where its host names one. */
 async function shell(bridge: CodeRuleBridge, id: string, run: () => unknown, cwd?: string): Promise<void> {
-  await bridge.begin(id, "shell", { command: "./run.sh" }, undefined, cwd);
+  await bridge.begin(id, effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, cwd);
   await run();
   await bridge.finish(id);
+}
+
+let commands = 0;
+
+/**
+ * Runs `run` inside a command of each of `sessions` running in `cwd`: what it writes in that folder's checkout is each
+ * session's own, as the claims of each session's daemon decide.
+ */
+async function commanded(sessions: readonly Session[], cwd: string, run: () => Promise<unknown>): Promise<void> {
+  const id = `command-${++commands}`;
+  for (const { bridge } of sessions) await bridge.begin(id, effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, cwd);
+  await run();
+  for (const { bridge } of sessions) await bridge.finish(id);
 }
 
 /** Holds the next listing of `folder` until `release` is called; `entered` resolves as the listing starts. */
@@ -334,25 +384,25 @@ describe("WorktreeWalks", () => {
     await session(worktrees[0]!, checkouts, walks);
     expect(walks.observations()).toBe(3);
     await session(worktrees[1]!, checkouts, walks);
-    // Two sessions watch `main` and `w3`: each of their files is held once, and read once.
-    expect(walks.observations()).toBe(4);
+    // Two sessions watch `main` and `w3`, and leave each other's folder to that folder's reader: each of their files is
+    // held once, and read once.
+    expect(walks.observations()).toBe(2);
     expect(reads.get(join(worktrees[2]!, "src", "a.py"))).toBe(1);
   });
 
-  // #534: each session watching the worktree recorded the change, sessions that never touched it included.
-  it("records a shell write in a worktree that no session watching it made once, for the repository, read once", async () => {
+  // #534: each session watching the worktree recorded the change, sessions that never touched it included. A change no
+  // agent claims is audited once, as unattributed, by the reader that hands it first, and steers no one.
+  it("records a shell write in a worktree that no session made once, as unattributed, read once for every session watching it", async () => {
     const { checkouts, worktrees } = await repository();
     const walks = new WorktreeWalks({ gapMs: 0 });
     const first = await session(worktrees[0]!, checkouts, walks);
     const second = await session(worktrees[1]!, checkouts, walks);
     const path = join(worktrees[2]!, "src", "a.py");
-    // The call runs in the second session's own folder, not in `w3`: no session made the write there.
+    // The call runs in the second session's own folder, not in `w3`: no agent claims the write there.
     await shell(second.bridge, "shell-1", () => writeFile(path, "old\nmine\n"), worktrees[1]!);
     await turn(second, first);
-    expect(first.auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits, batch.mode, batch.owner])).toEqual([
-      [[{ path: "../w3/src/a.py", language: "python", previousText: "old\n", generatedText: "old\nmine\n" }], "log", "repository"],
-    ]);
-    expect(second.auditGeneratedEdits).not.toHaveBeenCalled();
+    // Whichever session's reader hands it first audits it: once, between them.
+    expect([...attributed(first), ...attributed(second)]).toEqual([[["../w3/src/a.py"], "log", "unattributed"]]);
     expect(reads.get(path)).toBe(2);
   });
 
@@ -364,18 +414,18 @@ describe("WorktreeWalks", () => {
     const second = await session(worktrees[1]!, checkouts, walks);
     await shell(second.bridge, "shell-1", () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"), join(worktrees[2]!, "src"));
     await turn(second, first);
-    expect([owned(first), owned(second)]).toEqual([[], [[["../w3/src/a.py"], undefined, undefined]]]);
+    expect([attributed(first), attributed(second)]).toEqual([[], [[["../w3/src/a.py"], undefined, "writer"]]]);
   });
 
   it("leaves a worktree a session is open in to that session: its shell write there steers it, and no other session records it", async () => {
     const { main, checkouts, worktrees } = await repository();
     const walks = new WorktreeWalks({ gapMs: 0 });
-    // The session in the main checkout watches `w1` and would record for the repository there.
+    // The session in the main checkout watches `w1`, which the reader of the session open there reads instead.
     const watcher = await session(main, checkouts, walks);
     const inside = await session(worktrees[0]!, checkouts, walks);
     await shell(inside.bridge, "shell-1", () => writeFile(join(worktrees[0]!, "src", "a.py"), "old\nmine\n"));
     await turn(inside, watcher);
-    expect([owned(inside), owned(watcher)]).toEqual([[[["src/a.py"], undefined, undefined]], []]);
+    expect([attributed(inside), attributed(watcher)]).toEqual([[[["src/a.py"], undefined, "writer"]], []]);
   });
 
   it("takes an edit tool's write into another worktree as its writer's, wherever the agent was, and no session records a copy", async () => {
@@ -385,34 +435,37 @@ describe("WorktreeWalks", () => {
     const writer = await session(worktrees[0]!, checkouts, walks);
     const path = join(worktrees[2]!, "src", "a.py");
     // The edit tool runs where the agent is, in its own folder, and names the file it writes.
-    await writer.bridge.begin("write-1", "write", { file_path: path, content: "old\nmine\n" }, undefined, worktrees[0]!);
+    const input = { file_path: path, content: "old\nmine\n" };
+    await writer.bridge.begin("write-1", effectOf("write", input), input, undefined, worktrees[0]!);
     await writeFile(path, "old\nmine\n");
     await writer.bridge.finish("write-1");
     await turn(writer, watcher);
-    expect(owned(watcher)).toEqual([]);
-    expect(owned(writer).every(([, , owner]) => owner === undefined)).toBe(true);
+    expect(attributed(watcher)).toEqual([]);
+    expect(attributed(writer).map(([paths]) => paths)).toEqual([["../w3/src/a.py"]]);
   });
 
   // Review of #738 (B1): a session opened in a subfolder judges that folder alone, not its whole checkout.
-  it("records once for the repository a change in a worktree outside the folder of a session open in a subfolder of it", async () => {
+  it("audits once a session's change in its worktree outside the folder it opened in, a subfolder, and records no copy", async () => {
     const { main, checkouts, worktrees } = await repository();
     const walks = new WorktreeWalks({ gapMs: 0 });
     const watcher = await session(main, checkouts, walks);
     await mkdir(join(worktrees[0]!, "pkg"), { recursive: true });
     const inside = await session(join(worktrees[0]!, "pkg"), checkouts, walks);
-    await writeFile(join(worktrees[0]!, "pkg", "own.py"), "own = 1\n");
-    await writeFile(join(worktrees[0]!, "src", "a.py"), "old\nmine\n");
+    // Its command runs at the top of its worktree, outside its folder, where both sessions' walks find what it wrote.
+    await shell(inside.bridge, "shell-1", () => writeFile(join(worktrees[0]!, "src", "a.py"), "old\nmine\n"), worktrees[0]!);
     // The subfolder session's edit tool writes outside its folder: its result checked it, so no one records a copy.
     const edited = join(worktrees[0]!, "src", "b.py");
-    await inside.bridge.begin("write-1", "write", { file_path: edited, content: "b = 1\n" });
+    const input = { file_path: edited, content: "b = 1\n" };
+    await inside.bridge.begin("write-1", effectOf("write", input), input);
     await writeFile(edited, "b = 1\n");
     await inside.bridge.finish("write-1");
     await turn(inside, watcher);
-    expect(owned(watcher)).toEqual([[["../w1/src/a.py"], "log", "repository"]]);
+    expect(attributed(watcher)).toEqual([]);
+    expect(attributed(inside).flatMap(([paths]) => paths).toSorted()).toEqual(["../src/a.py", "../src/b.py"]);
   });
 
   // Review of #738 (F1): the session's own folder walk recorded its write before it closed.
-  it("records no copy of a session's write in its own worktree once it closed before another session's walk", async () => {
+  it("records no copy of a session's write in its own worktree once it closed before another session's walk, and takes the next change there as its writer's", async () => {
     const { main, checkouts, worktrees } = await repository();
     const walks = new WorktreeWalks({ gapMs: 0 });
     const watcher = await session(main, checkouts, walks);
@@ -421,43 +474,11 @@ describe("WorktreeWalks", () => {
     await inside.bridge.checkpoint("turn");
     await inside.bridge.close();
     await turn(watcher);
-    expect(owned(watcher)).toEqual([]);
-    // A later change there, which no session made, is recorded once.
-    await writeFile(join(worktrees[0]!, "src", "a.py"), "old\nmine\ntheirs\n");
+    expect(attributed(watcher)).toEqual([]);
+    // With no reader of `w1` left, the watcher's walk reads it: its own command's change there is its writer's.
+    await shell(watcher.bridge, "shell-1", () => writeFile(join(worktrees[0]!, "src", "a.py"), "old\nmine\ntheirs\n"), worktrees[0]!);
     await turn(watcher);
-    expect(owned(watcher)).toEqual([[["../w1/src/a.py"], "log", "repository"]]);
-  });
-
-  // Review of #738 (F4): a session whose start failed this walk is still open, in the folder its last start named.
-  it("leaves a session's folder to it in a walk its start failed, as its last start named it", async () => {
-    const { main, checkouts, worktrees } = await repository();
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    const watcher = await session(main, checkouts, walks);
-    let failing = false;
-    walks.watch({ clock: async () => Date.now(), start: () => (failing ? undefined : quietWalk(worktrees[0]!)) });
-    await turn(watcher);
-    failing = true;
-    await writeFile(join(worktrees[0]!, "src", "a.py"), "old\nmine\n");
-    await turn(watcher);
-    expect(owned(watcher)).toEqual([]);
-  });
-
-  // Review of #738 (F6): until a closed session's close time is known, a walk cannot tell its writes from later ones.
-  it("records a change no session made after a session closed in its folder, once the walk knows when it closed", async () => {
-    const { main, checkouts, worktrees } = await repository();
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    const watcher = await session(main, checkouts, walks);
-    const closedAt = Promise.withResolvers<number>();
-    const closing = walks.watch({ clock: () => closedAt.promise, start: () => quietWalk(worktrees[0]!) });
-    await turn(watcher);
-    const closed = closing.close();
-    await writeFile(join(worktrees[0]!, "src", "a.py"), "old\nmine\n");
-    const walked = turn(watcher);
-    // The close came before the write; its time answers only after the walk has read the write, as a slow clock can.
-    await new Promise(wake => setTimeout(wake, 1_000));
-    closedAt.resolve(0);
-    await Promise.all([walked, closed]);
-    expect(owned(watcher)).toEqual([[["../w1/src/a.py"], "log", "repository"]]);
+    expect(attributed(watcher)).toEqual([[["../w1/src/a.py"], undefined, "writer"]]);
   });
 
   it("credits a write in a worktree to no session whose call was running elsewhere as it was made", async () => {
@@ -466,14 +487,14 @@ describe("WorktreeWalks", () => {
     const first = await session(worktrees[0]!, checkouts, walks);
     const second = await session(worktrees[1]!, checkouts, walks);
     // The first session's long command runs in its own folder while the second writes in `w3` from there.
-    await first.bridge.begin("long-1", "shell", { command: "npm test" }, undefined, worktrees[0]!);
+    await first.bridge.begin("long-1", effectOf("shell", { command: "npm test" }), { command: "npm test" }, undefined, worktrees[0]!);
     await shell(second.bridge, "shell-1", () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"), worktrees[2]!);
     await first.bridge.finish("long-1");
     await turn(second, first);
-    expect([owned(first), owned(second)]).toEqual([[], [[["../w3/src/a.py"], undefined, undefined]]]);
+    expect([attributed(first), attributed(second)]).toEqual([[], [[["../w3/src/a.py"], undefined, "writer"]]]);
   });
 
-  it("reads a worktree added while two sessions in the main checkout are open once for both, and records a shell write there once", async () => {
+  it("reads a worktree added while two sessions in the main checkout are open once for both, from the calls there that register it, and audits a shell write there once", async () => {
     const { main, checkouts } = await repository([]);
     const walks = new WorktreeWalks({ gapMs: 0 });
     const first = await session(main, checkouts, walks);
@@ -483,10 +504,10 @@ describe("WorktreeWalks", () => {
     checkouts.push(worktree);
     const path = join(worktree, "src", "a.py");
     await awaitClockAfter(path);
-    // Each session runs a command, so each has read the new worktree.
-    await shell(first.bridge, "shell-1", () => undefined);
+    // Each session runs a command in the new worktree, which registers it, so each has read it.
+    await shell(first.bridge, "shell-1", () => undefined, worktree);
     await turn(first);
-    await shell(second.bridge, "shell-2", () => undefined);
+    await shell(second.bridge, "shell-2", () => undefined, worktree);
     await turn(second);
     // The first appends to a file there from the shell; the other runs a command that writes nothing. The command ends
     // once the filesystem clock has passed the write's stamp: a walk that begins within the write's clock tick cannot
@@ -494,15 +515,14 @@ describe("WorktreeWalks", () => {
     await shell(first.bridge, "shell-3", async () => {
       await writeFile(path, "old\nmine\n");
       await awaitClockAfter(path);
-    });
+    }, worktree);
     await turn(first);
     await shell(second.bridge, "shell-4", () => undefined);
     await turn(second, first);
     // One walk reads the file for both sessions, as the worktree first and after the write. The first session's call ran
-    // in the main checkout, so no session made the write: the first session to watch the worktree records it once, for
-    // the repository.
+    // in the worktree, so the write is its own: it alone audits it, once.
     expect(reads.get(path)).toBe(2);
-    expect([owned(first), owned(second)]).toEqual([[[["../w/src/a.py"], "log", "repository"]], []]);
+    expect([attributed(first), attributed(second)]).toEqual([[[["../w/src/a.py"], undefined, "writer"]], []]);
   });
 
   it("reads through another session once the one it read through closes, and drops what no session watches", async () => {
@@ -512,7 +532,7 @@ describe("WorktreeWalks", () => {
     const second = await session(worktrees[1]!, checkouts, walks);
     await first.bridge.close();
     const path = join(worktrees[2]!, "src", "a.py");
-    await writeFile(path, "old\nmine\n");
+    await shell(second.bridge, "shell-1", () => writeFile(path, "old\nmine\n"), worktrees[2]!);
     await second.bridge.checkpoint("turn");
     await second.bridge.settleWorktreeWalk();
     expect(second.auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).toEqual(["../w3/src/a.py"]);
@@ -574,7 +594,7 @@ describe("WorktreeWalks", () => {
     // A tool call holds the second session's lane while it reads the file it names, so the second session takes the walk
     // that first shows it the other worktrees only once that call has begun.
     const call = holdOpening(join(worktrees[1]!, "src", "held.py"));
-    const begun = second.bridge.begin("write-1", "write", { path: "src/held.py" });
+    const begun = second.bridge.begin("write-1", effectOf("write", { path: "src/held.py" }), { path: "src/held.py" });
     await call.entered;
     walk.release();
     // The first session's next walk begins while the second still takes that one, and shows it nothing first.
@@ -619,10 +639,7 @@ describe("WorktreeWalks", () => {
 
   it("records a file that changed again after the walk it takes read it, from the text it last recorded", async () => {
     const { checkouts, worktrees } = await repository();
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    const first = await session(worktrees[0]!, checkouts, walks);
-    const second = await session(worktrees[1]!, checkouts, walks);
-    const { path, release } = await heldTake(first, second, worktrees[2]!);
+    const { first, second, path, release } = await heldTake(checkouts, worktrees);
     // `a.py` changes again before the first session reads it.
     await writeFile(path, "old\nmine\nmore\n");
     release();
@@ -638,10 +655,7 @@ describe("WorktreeWalks", () => {
 
   it("takes a file it cannot read as it takes a walk at the next walk, from the text it last recorded", async () => {
     const { checkouts, worktrees } = await repository();
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    const first = await session(worktrees[0]!, checkouts, walks);
-    const second = await session(worktrees[1]!, checkouts, walks);
-    const { path, release } = await heldTake(first, second, worktrees[2]!);
+    const { first, second, path, release } = await heldTake(checkouts, worktrees);
     // Another process holds `a.py` as the first session reads it.
     counted.busy.add(path);
     release();
@@ -656,30 +670,47 @@ describe("WorktreeWalks", () => {
 });
 
 /**
- * Holds `recorder`'s take of the walk that finds `g.py` written in `worktree`, on its audit of it; then one walk sees
- * `a.py` there change and the next sees nothing new, so `recorder`, still taking the first, takes only the last, which
- * keeps no text of `a.py`. `release` lets the take go on. `writer` writes both from calls that run elsewhere, so no
- * session made them and `recorder`, the first session watching the worktree, records them for the repository.
+ * Opens `first` in `w1` and `second` in `w2` of `repository()`'s `worktrees`, then holds `first`'s take of the walk
+ * that finds `g.py` written in `w3`, on its audit of it; then one walk sees `a.py` there change and the next sees
+ * nothing new, so `first`, still taking the first, takes only the last, which keeps no text of `a.py`. `release` lets
+ * the take go on. A program declares that `first` wrote every file of `w3` (`declaring`), so each change there is its
+ * own whenever made, as no call of a session held on its lane could make it. `second` works in `main`
+ * beside it, not in `w3`: it writes there from calls in its own folder, which claim nothing, and its walks of `main`
+ * are the ones `first` takes.
  */
-async function heldTake(recorder: Session, writer: Session, worktree: string): Promise<{ path: string; release: () => void }> {
+async function heldTake(checkouts: readonly string[], worktrees: readonly string[]): Promise<{ first: Session; second: Session; path: string; release: () => void }> {
+  const w3 = worktrees[2]!;
+  const walks = new WorktreeWalks({ gapMs: 0 });
+  const first = await session(worktrees[0]!, checkouts, walks, declaring(w3));
+  const second = await session(worktrees[1]!, checkouts, walks, { works: [checkouts[0]!, worktrees[1]!] });
   const entered = Promise.withResolvers<void>();
   const held = Promise.withResolvers<void>();
   releases.push(held.resolve);
-  const audit = recorder.auditGeneratedEdits.getMockImplementation()!;
-  recorder.auditGeneratedEdits.mockImplementationOnce(async (sessionId, batch) => {
+  const audit = first.auditGeneratedEdits.getMockImplementation()!;
+  first.auditGeneratedEdits.mockImplementationOnce(async (sessionId, batch) => {
     entered.resolve();
     await held.promise;
     return await audit(sessionId, batch);
   });
-  await shell(writer.bridge, "shell-1", () => writeFile(join(worktree, "src", "g.py"), "g = 1\n"));
-  await writer.bridge.settleWorktreeWalk();
+  await shell(second.bridge, "shell-1", () => writeFile(join(w3, "src", "g.py"), "g = 1\n"));
+  await second.bridge.settleWorktreeWalk();
   await entered.promise;
-  const path = join(worktree, "src", "a.py");
-  await shell(writer.bridge, "shell-2", () => writeFile(path, "old\nmine\n"));
-  await writer.bridge.settleWorktreeWalk();
-  await turn(writer);
-  return { path, release: held.resolve };
+  const path = join(w3, "src", "a.py");
+  await shell(second.bridge, "shell-2", () => writeFile(path, "old\nmine\n"));
+  await second.bridge.settleWorktreeWalk();
+  await turn(second);
+  return { first, second, path, release: held.resolve };
 }
+
+/**
+ * Options of a session that a program declares wrote every file under `root` (`rerail provenance claim`): each change
+ * there is the session's own whenever it is made, with no call of the session's to run across it. The session is the
+ * test's first, `session-1`.
+ */
+function declaring(root: string): SessionOptions {
+  return { declaredWriters: path => (path.startsWith(`${root}${sep}`) ? [{ sessionId: "session-1" }] : []) };
+}
+
 /** How many times `lstat` was asked about each of `roots` or anything in it. */
 function statsUnder(...roots: string[]): number[] {
   // The entries of each root's tree: the HEAD reader's look at its `.git` entry and at what is inside a `.git` folder
@@ -743,20 +774,18 @@ async function bothWays(folder: string, checkouts: readonly string[]): Promise<{
 
 describe("a walk's take on the session's lane", () => {
   it("is audited one worktree at a time, so a tool call of the session waits for one worktree's audit, not the walk's", async () => {
-    const { checkouts, worktrees } = await repository();
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    const first = await session(worktrees[0]!, checkouts, walks);
-    const second = await session(worktrees[1]!, checkouts, walks);
+    const { main, checkouts, worktrees } = await repository();
+    const first = await session(worktrees[0]!, checkouts, new WorktreeWalks({ gapMs: 0 }));
     const order: string[] = [];
-    // A change no session made is recorded once for the repository, by the first session that took its worktree: `first`.
     const held = heldFirstAudit(first, order);
-    await shell(second.bridge, "shell-1", async () => {
+    // Its command runs in the folder that holds every worktree: what it writes in `main` and `w3` is its own.
+    await shell(first.bridge, "shell-1", async () => {
       await writeFile(join(checkouts[0]!, "src", "a.py"), "old\nmain\n");
       await writeFile(join(worktrees[2]!, "src", "a.py"), "old\nw3\n");
-    });
+    }, dirname(main));
     await held.entered;
     // The first session's tool call begins while its take of that walk is held on its first worktree's audit.
-    const call = first.bridge.begin("shell-2", "shell", { command: "./run.sh" }).then(() => order.push("tool call begun"));
+    const call = first.bridge.begin("shell-2", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }).then(() => order.push("tool call begun"));
     held.release();
     await call;
     await first.bridge.settleWorktreeWalk();
@@ -767,21 +796,17 @@ describe("a walk's take on the session's lane", () => {
 
   it("is read in the walk's turn for it, and audited once that read is done", async () => {
     const { checkouts, worktrees } = await repository();
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    const turns = heldTurns(walks);
-    // A change no session made is recorded once for the repository, by the first session that took its worktree: `first`.
-    const first = await session(worktrees[0]!, checkouts, turns.walks);
-    const second = await session(worktrees[1]!, checkouts, walks);
+    const turns = heldTurns(new WorktreeWalks({ gapMs: 0 }));
+    const watching = await session(worktrees[0]!, checkouts, turns.walks);
     turns.hold();
-    await shell(second.bridge, "shell-1", () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
-    await second.bridge.settleWorktreeWalk();
-    // The first session's take reaches its turn, or is done without one.
-    await Promise.race([turns.entered, first.bridge.settleWorktreeWalk()]);
-    const auditedWhileHeld = audited(first).length;
+    await shell(watching.bridge, "shell-1", () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"), worktrees[2]!);
+    // The session's take reaches its turn, or is done without one.
+    await Promise.race([turns.entered, watching.bridge.settleWorktreeWalk()]);
+    const auditedWhileHeld = audited(watching).length;
     turns.release();
-    await first.bridge.settleWorktreeWalk();
-    expect({ held: turns.held > 0, auditedWhileHeld, audits: audited(first) }).toEqual({
-      held: true, auditedWhileHeld: 0, audits: [[["written ../w3/src/a.py"], "log"]],
+    await watching.bridge.settleWorktreeWalk();
+    expect({ held: turns.held > 0, auditedWhileHeld, audits: audited(watching) }).toEqual({
+      held: true, auditedWhileHeld: 0, audits: [[["written ../w3/src/a.py"], undefined]],
     });
   });
 
@@ -823,17 +848,17 @@ describe("a walk's take on the session's lane", () => {
     const { main, checkouts, worktrees } = await repository();
     await mkdir(join(worktrees[2]!, "deep"));
     const watching = await session(worktrees[0]!, checkouts, new WorktreeWalks({ gapMs: 0 }));
-    await writeFile(join(worktrees[1]!, "src", "a.py"), "old\nmine\n");
-    // The next walk is held as it lists `w3/deep`; `w3` is removed meanwhile, and the walk goes on without its files.
+    // The walk the session's command asks for is held as it lists `w3/deep`; `w3` is removed meanwhile, and the walk
+    // goes on without its files.
     const hold = holdListing(join(worktrees[2]!, "deep"));
-    await watching.bridge.checkpoint("turn");
+    await shell(watching.bridge, "shell-1", () => writeFile(join(worktrees[1]!, "src", "a.py"), "old\nmine\n"), worktrees[1]!);
     await hold.entered;
     git(main, "worktree", "remove", "--force", worktrees[2]!);
     checkouts.splice(checkouts.indexOf(worktrees[2]!), 1);
     hold.release();
     await watching.bridge.settleWorktreeWalk();
     await turn(watching);
-    expect(audited(watching)).toEqual([[["written ../w2/src/a.py"], "log"]]);
+    expect(audited(watching)).toEqual([[["written ../w2/src/a.py"], undefined]]);
   });
 
   it("audits the worktree around the session folder first", async () => {
@@ -844,12 +869,13 @@ describe("a walk's take on the session's lane", () => {
     await awaitClockAfter(join(nest, "src", "a.py"));
     // The walk reads `a1` before `main`; the session in `main/nest` sees `main` around its folder.
     const nested = await session(nest, [worktrees[0]!, main, nest], new WorktreeWalks({ gapMs: 0 }));
+    // Its command runs in the folder that holds every worktree: what it writes in `a1` and `main` is its own.
     await shell(nested.bridge, "shell-1", async () => {
       await writeFile(join(worktrees[0]!, "src", "a.py"), "old\na1\n");
       await writeFile(join(main, "src", "a.py"), "old\nmain\n");
-    });
+    }, dirname(main));
     await nested.bridge.settleWorktreeWalk();
-    expect(audited(nested)).toEqual([[["written ../src/a.py"], "log"], [["written ../../a1/src/a.py"], "log"]]);
+    expect(audited(nested)).toEqual([[["written ../src/a.py"], undefined], [["written ../../a1/src/a.py"], undefined]]);
   });
 
   it("is applied in one turn for the worktrees with nothing to audit, and in a turn of its own for each worktree that changed", async () => {
@@ -871,22 +897,21 @@ describe("a walk's take on the session's lane", () => {
   });
 
   it("holds a tool call that names a file behind the worktree being audited, and lets it in before the next worktree's audit", async () => {
-    const { checkouts, worktrees } = await repository();
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    const first = await session(worktrees[0]!, checkouts, walks);
-    const second = await session(worktrees[1]!, checkouts, walks);
+    const { main, checkouts, worktrees } = await repository();
+    const first = await session(worktrees[0]!, checkouts, new WorktreeWalks({ gapMs: 0 }));
     const order: string[] = [];
-    // A change no session made is recorded once for the repository, by the first session that took its worktree: `first`.
     const held = heldFirstAudit(first, order);
-    await shell(second.bridge, "shell-1", async () => {
+    // Its command runs in the folder that holds every worktree: what it writes in `main` and `w3` is its own.
+    await shell(first.bridge, "shell-1", async () => {
       await writeFile(join(checkouts[0]!, "src", "a.py"), "old\nmain\n");
       await writeFile(join(worktrees[2]!, "src", "a.py"), "old\nw3\n");
-    });
+    }, dirname(main));
     await held.entered;
     // A Write names its file, so its begin keeps what the file holds on the lane: here it holds what it was given.
     const asked = Promise.withResolvers<void>();
     first.auditor.refreshOwners = () => asked.resolve();
-    const write = first.bridge.begin("write-1", "Write", { file_path: join(worktrees[0]!, "src", "b.py"), content: "b = 1\n" }, {})
+    const input = { file_path: join(worktrees[0]!, "src", "b.py"), content: "b = 1\n" };
+    const write = first.bridge.begin("write-1", effectOf("Write", input), input, {})
       .then(() => order.push("write begun"));
     await asked.promise;
     // Every step of the begin left before the lane has run by the next turn of the event loop.
@@ -901,20 +926,17 @@ describe("a walk's take on the session's lane", () => {
   });
 
   it("applies no part of a take after its session closed, and leaves the folder's shared observations as the close left them", async () => {
-    const { checkouts, worktrees } = await repository();
-    const walks = new WorktreeWalks({ gapMs: 0 });
+    const { main, checkouts, worktrees } = await repository();
     const observations: SourceObservationCache = new Map();
-    // A change no session made is recorded once for the repository, by the first session that took its worktree: `first`.
-    const first = await session(worktrees[0]!, checkouts, walks, { observations });
-    const second = await session(worktrees[1]!, checkouts, walks);
+    const first = await session(worktrees[0]!, checkouts, new WorktreeWalks({ gapMs: 0 }), { observations });
     const held = heldFirstAudit(first, []);
     const turns = takeTurns();
     try {
-      await shell(second.bridge, "shell-1", async () => {
+      // Its command runs in the folder that holds every worktree: what it writes in `main` and `w3` is its own.
+      await shell(first.bridge, "shell-1", async () => {
         await writeFile(join(checkouts[0]!, "src", "a.py"), "old\nmain\n");
         await writeFile(join(worktrees[2]!, "src", "a.py"), "old\nw3\n");
-      });
-      await second.bridge.settleWorktreeWalk();
+      }, dirname(main));
       await held.entered;
       // The first session closes while its take is held on the audit of `main`, its first part.
       turns.take();
@@ -934,7 +956,8 @@ describe("a walk's take on the session's lane", () => {
     // Its Writes in `main` and `w3`: it keeps what each wrote as its own until a walk's snapshot holds it.
     for (const [id, worktree] of [["write-1", checkouts[0]!], ["write-2", worktrees[2]!]] as const) {
       const path = join(worktree, "src", "a.py");
-      await watching.bridge.begin(id, "Write", { file_path: path, content: "old\nmine\n" });
+      const input = { file_path: path, content: "old\nmine\n" };
+      await watching.bridge.begin(id, effectOf("Write", input), input);
       await writeFile(path, "old\nmine\n");
       await watching.bridge.finish(id);
     }
@@ -945,22 +968,19 @@ describe("a walk's take on the session's lane", () => {
   });
 
   it("keeps the records of the parts before one whose audit fails, audits the worktrees after it once at the next walk, and tells the failure at the next boundary", async () => {
-    const { checkouts, worktrees } = await repository(["w1", "w2", "w3", "w4"]);
+    const { main, checkouts, worktrees } = await repository(["w1", "w2", "w3", "w4"]);
     await mkdir(join(worktrees[3]!, "deep"));
-    const walks = new WorktreeWalks({ gapMs: 0 });
-    // A change no session made is recorded once for the repository, by the first session that took its worktree: `first`.
-    const first = await session(worktrees[0]!, checkouts, walks);
-    const second = await session(worktrees[1]!, checkouts, walks);
+    const first = await session(worktrees[0]!, checkouts, new WorktreeWalks({ gapMs: 0 }));
     const audit = first.auditGeneratedEdits.getMockImplementation()!;
     first.auditGeneratedEdits.mockImplementation(async (sessionId, batch) => {
       if (first.auditGeneratedEdits.mock.calls.length === 2) throw new Error("the evaluator refused the batch");
       return await audit(sessionId, batch);
     });
-    // `main`, `w3` and `w4` change: the first session's take has a part for each, and the audit of the second fails.
-    await shell(second.bridge, "shell-1", async () => {
+    // `main`, `w3` and `w4` change from its command in the folder that holds every worktree: the session's take has a
+    // part for each, and the audit of the second fails.
+    await shell(first.bridge, "shell-1", async () => {
       for (const worktree of [checkouts[0]!, worktrees[2]!, worktrees[3]!]) await writeFile(join(worktree, "src", "a.py"), "old\nmine\n");
-    });
-    await second.bridge.settleWorktreeWalk();
+    }, dirname(main));
     await first.bridge.settleWorktreeWalk();
     const [kept, failed, ...more] = audits(first);
     // The next walk is held as it lists `w4/deep`, so the boundary answers before its take.
@@ -970,7 +990,7 @@ describe("a walk's take on the session's lane", () => {
     hold.release();
     await first.bridge.settleWorktreeWalk();
     const next = audits(first).slice(2).toSorted();
-    const all = ["main", "w3", "w4"].map(worktree => `written ../${worktree}/src/a.py log`);
+    const all = ["main", "w3", "w4"].map(worktree => `written ../${worktree}/src/a.py none`);
     // The part whose audit failed and the one after it, each once; the first part's record stays and is not made again.
     expect({ more, failed: all.includes(failed!), told: told.failures.map(failure => failure.message), next }).toEqual({
       more: [], failed: true, told: ["the evaluator refused the batch"], next: all.filter(audit => audit !== kept),
@@ -1002,17 +1022,19 @@ describe("a walk's take on the session's lane", () => {
     }
   });
 
-  it("records a later change of a file Git listed as changed when its worktree was first seen, from the text it held then", async () => {
+  it("audits a later change of a file Git listed as changed when its worktree was first seen, from the text it held then", async () => {
     const { checkouts, worktrees } = await repository();
     // `w3` holds an uncommitted change made before the session opens: its first sight keeps the text Git lists it with.
     await writeFile(join(worktrees[2]!, "src", "a.py"), "old\ndirty\n");
     await awaitClockAfter(join(worktrees[2]!, "src", "a.py"));
     const watching = await session(worktrees[0]!, checkouts, new WorktreeWalks({ gapMs: 0 }));
-    await writeFile(join(worktrees[2]!, "src", "a.py"), "old\ndirty\nmore\n");
-    await awaitClockAfter(join(worktrees[2]!, "src", "a.py"));
+    await shell(watching.bridge, "shell-1", async () => {
+      await writeFile(join(worktrees[2]!, "src", "a.py"), "old\ndirty\nmore\n");
+      await awaitClockAfter(join(worktrees[2]!, "src", "a.py"));
+    }, worktrees[2]!);
     await turn(watching);
     expect(edits(watching)).toEqual([
-      [[{ path: "../w3/src/a.py", language: "python", previousText: "old\ndirty\n", generatedText: "old\ndirty\nmore\n" }], "log"],
+      [[{ path: "../w3/src/a.py", language: "python", previousText: "old\ndirty\n", generatedText: "old\ndirty\nmore\n" }], undefined],
     ]);
   });
 });
@@ -1084,12 +1106,14 @@ function heldTurns(walks: WorktreeWalks) {
   };
   const seen = (taken: TakenWalk): TakenWalk => "found" in taken ? { ...taken, found: new NotedMap(taken.found, () => note("reads the walk")) } : taken;
   const watched = (walk: WatcherWalk | undefined): WatcherWalk | undefined =>
-    walk === undefined ? undefined : { ...walk, take: async (taken, records, turn) => await walk.take(seen(taken), records, spied(turn)) };
+    walk === undefined ? undefined : { ...walk, take: async (taken, turn) => await walk.take(seen(taken), spied(turn)) };
   // The session asks the walks to watch it and for their session watch (`CodeRuleBridge` calls nothing else on them).
   const through = {
     watch: (watcher: WorktreeWatcher) => walks.watch({ ...watcher, start: () => watched(watcher.start()) }),
     sessionWatch: () => walks.sessionWatch(),
   } as unknown as WorktreeWalks;
+  // A session through them is one of the daemon of the sessions given `walks` itself.
+  daemons.set(through, daemonOf(walks));
   return {
     walks: through,
     hold: () => { state.holding = true; },
@@ -1157,20 +1181,20 @@ describe("a walk of the other worktrees with change notices", () => {
   });
 
   // A walk keeps what it read of a worktree while no notice tells of a change there, and hands that read to a session
-  // that first sees the worktree at a later walk: here one whose list of the repository's worktrees names it only after
-  // another session's walk read it. Git added the worktree after that session opened, so each of its files is stamped
-  // since, and the walk lists the kept read's index against `HEAD` for that first sight.
+  // that first sees the worktree at a later walk: here one that registers it only after another session's walk read it.
+  // Git added the worktree after that session opened, so each of its files is stamped since, and the walk lists the
+  // kept read's index against `HEAD` for that first sight.
   it("reads no blob of a worktree's files for a session that first sees it from a kept read, Git having added it after the session opened", async () => {
     const { main, worktrees, checkouts } = await repository(["w1"]);
     const walks = noticedWalks();
-    const named = [main];
-    const seer = await session(main, named, walks);
+    const seer = await session(main, checkouts, walks, { works: [main] });
     const other = await session(worktrees[0]!, checkouts, walks);
     const added = join(dirname(main), "w2");
     git(main, "worktree", "add", "--quiet", "--detach", added);
     checkouts.push(added);
+    other.checkouts.register(added);
     await turn(other);
-    named.push(added);
+    seer.checkouts.register(added);
     reads.clear();
     await turn(seer);
     expect({ read: reads.get(join(added, "src", "a.py")) ?? 0, blobs: blobReads.get(added) ?? 0, audits: seer.auditGeneratedEdits.mock.calls.length })
@@ -1184,17 +1208,18 @@ describe("a walk of the other worktrees with change notices", () => {
   it("records a file its command changed in a worktree it first sees from a kept read, put back for the walk's listing and written again", async () => {
     const { main, worktrees, checkouts } = await repository(["w1"]);
     const walks = noticedWalks();
-    const named = [main];
-    const seer = await session(main, named, walks);
+    const seer = await session(main, checkouts, walks, { works: [main] });
     const other = await session(worktrees[0]!, checkouts, walks);
     const added = join(dirname(main), "w2");
     git(main, "worktree", "add", "--quiet", "--detach", added);
     const file = join(added, "src", "a.py");
-    await seer.bridge.begin("shell-1", "shell", { command: "./run.sh" }, undefined, added);
+    // Begun before the session's auditor names the worktree a checkout: the call registers nothing.
+    await seer.bridge.begin("shell-1", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, added);
     await writeFile(file, "old\nmine\n");
     checkouts.push(added);
+    other.checkouts.register(added);
     await turn(other);
-    named.push(added);
+    seer.checkouts.register(added);
     counted.aroundListing.set(added, { before: () => writeFileSync(file, "old\n"), after: () => writeFileSync(file, "old\nmine\n") });
     await seer.bridge.finish("shell-1");
     await turn(seer);
@@ -1205,13 +1230,13 @@ describe("a walk of the other worktrees with change notices", () => {
   // write in the clock tick of the read can leave the stamp as it was. So a file written after the walk began goes to
   // Git's reading, though Git names it as holding HEAD's text and its stamp holds after the listing.
   it("reads Git's verdict of a file written after the walk began, for a session that first sees its worktree", async () => {
-    const { main } = await repository([]);
+    const { main, checkouts } = await repository([]);
     const walks = noticedWalks();
-    const named = [main];
-    const seer = await session(main, named, walks);
+    const seer = await session(main, checkouts, walks);
     const added = join(dirname(main), "w2");
     git(main, "worktree", "add", "--quiet", "--detach", added);
-    named.push(added);
+    checkouts.push(added);
+    seer.checkouts.register(added);
     const listing = holdListing(join(added, "src"));
     const walked = turn(seer);
     await listing.entered;
@@ -1252,27 +1277,27 @@ describe("a walk of the other worktrees with change notices", () => {
     tracked = true;
     // Nothing in `w3` changed: only its index tells that the file counts now.
     await turn(noticed, everyWorktree);
-    await writeAsOneChange(noticing, w3, generated, "x = 2\n");
+    await commanded([noticed, everyWorktree], w3, () => writeAsOneChange(noticing, w3, generated, "x = 2\n"));
     await turn(noticed, everyWorktree);
-    expect(audited(noticed).at(-1)).toEqual([["written ../w3/src/gen.py"], "log"]);
+    expect(audited(noticed).at(-1)).toEqual([["written ../w3/src/gen.py"], undefined]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
   });
 
-  it("stats only the worktree a file changed in, and one session watching it records the change for the repository", async () => {
+  it("stats only the worktree a file changed in, once for both sessions watching it, and audits the change for the one whose command made it", async () => {
     const { main, worktrees, checkouts } = await repository();
     const noticing = noticingWalks();
     const first = await session(worktrees[0]!, checkouts, noticing.walks);
     const second = await session(worktrees[1]!, checkouts, noticing.walks);
     await turn(first, second);
     stats.length = 0;
-    await writeAsOneChange(noticing, worktrees[2]!, join(worktrees[2]!, "src", "a.py"), "old\nmine\n");
+    await commanded([second], worktrees[2]!, () => writeAsOneChange(noticing, worktrees[2]!, join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
     await turn(first, second);
     // `w3`, its `src` and `src/a.py`, once for both sessions.
     expect(statsUnder(main, worktrees[2]!)).toEqual([0, 3]);
-    expect([owned(first), owned(second)]).toEqual([[[["../w3/src/a.py"], "log", "repository"]], []]);
+    expect([attributed(first), attributed(second)]).toEqual([[], [[["../w3/src/a.py"], undefined, "writer"]]]);
   });
 
-  it("asks Git for no worktree's HEAD at the walks after their first, while the files Git reads it from hold", async () => {
+  it.skipIf(!gitNamesItsConfigFiles())("asks Git for no worktree's HEAD at the walks after their first, while the files Git reads it from hold", async () => {
     const { worktrees, checkouts } = await repository();
     const watching = await session(worktrees[0]!, checkouts, noticedWalks());
     // A configuration file vouches for a checkout's files only once it is the reader's settle time (2 s) old: the clock
@@ -1283,14 +1308,14 @@ describe("a walk of the other worktrees with change notices", () => {
       await turn(watching);
       counted.heads = 0;
       for (const round of [1, 2, 3]) {
-        await writeFile(join(worktrees[2]!, "src", "a.py"), `old\n${round}\n`);
+        await commanded([watching], worktrees[2]!, () => writeFile(join(worktrees[2]!, "src", "a.py"), `old\n${round}\n`));
         await turn(watching);
       }
     } finally {
       clock.mockRestore();
     }
-    // The walks still follow the worktree: its last write is recorded in Log.
-    expect(audited(watching).at(-1)).toEqual([["written ../w3/src/a.py"], "log"]);
+    // The walks still follow the worktree: its last write, which the session's command made, is audited.
+    expect(audited(watching).at(-1)).toEqual([["written ../w3/src/a.py"], undefined]);
     expect(counted.heads).toBe(0);
   });
 
@@ -1306,18 +1331,18 @@ describe("a walk of the other worktrees with change notices", () => {
   it("records a file created in another worktree as walks of every worktree do", async () => {
     const { worktrees, checkouts } = await repository();
     const { noticed, everyWorktree, noticing } = await bothWays(worktrees[0]!, checkouts);
-    await writeAsOneChange(noticing, worktrees[2]!, join(worktrees[2]!, "src", "new.py"), "n = 1\n");
+    await commanded([noticed, everyWorktree], worktrees[2]!, () => writeAsOneChange(noticing, worktrees[2]!, join(worktrees[2]!, "src", "new.py"), "n = 1\n"));
     await turn(noticed, everyWorktree);
-    expect(audited(noticed)).toEqual([[["written ../w3/src/new.py"], "log"]]);
+    expect(audited(noticed)).toEqual([[["written ../w3/src/new.py"], undefined]]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
   });
 
   it("records a file removed from another worktree as walks of every worktree do", async () => {
     const { worktrees, checkouts } = await repository();
     const { noticed, everyWorktree } = await bothWays(worktrees[0]!, checkouts);
-    await rm(join(worktrees[2]!, "src", "a.py"));
+    await commanded([noticed, everyWorktree], worktrees[2]!, () => rm(join(worktrees[2]!, "src", "a.py")));
     await turn(noticed, everyWorktree);
-    expect(audited(noticed)).toEqual([[["deleted ../w3/src/a.py"], "log"]]);
+    expect(audited(noticed)).toEqual([[["deleted ../w3/src/a.py"], undefined]]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
   });
 
@@ -1333,10 +1358,10 @@ describe("a walk of the other worktrees with change notices", () => {
     git(w3, "checkout", "--quiet", "other");
     await turn(noticed, everyWorktree);
     await awaitClockAfter(join(w3, "src", "a.py"));
-    await writeAsOneChange(noticing, w3, join(w3, "src", "a.py"), "other\nmine\n");
+    await commanded([noticed, everyWorktree], w3, () => writeAsOneChange(noticing, w3, join(w3, "src", "a.py"), "other\nmine\n"));
     await turn(noticed, everyWorktree);
     // The write after the switch is measured against the branch's text.
-    expect(edits(noticed).at(-1)).toEqual([[{ path: "../w3/src/a.py", language: "python", previousText: "other\n", generatedText: "other\nmine\n" }], "log"]);
+    expect(edits(noticed).at(-1)).toEqual([[{ path: "../w3/src/a.py", language: "python", previousText: "other\n", generatedText: "other\nmine\n" }], undefined]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
   });
 
@@ -1372,25 +1397,27 @@ describe("a walk of the other worktrees with change notices", () => {
     await turn(...sessions);
     expect(edits(noticed)).toEqual([]);
     await awaitClockAfter(join(nested, "both.py"));
-    await writeAsOneChange(noticing, worktrees[2]!, join(nested, "gone.py"), "gone\nours\nmine\n");
+    await commanded(sessions, nested, () => writeAsOneChange(noticing, worktrees[2]!, join(nested, "gone.py"), "gone\nours\nmine\n"));
     await turn(...sessions);
     expect(edits(noticed)).toEqual([
-      [[{ path: "../w3/lib/gone.py", language: "python", previousText: "gone\nours\n", generatedText: "gone\nours\nmine\n" }], "log"],
+      [[{ path: "../w3/lib/gone.py", language: "python", previousText: "gone\nours\n", generatedText: "gone\nours\nmine\n" }], undefined],
     ]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
   });
 
-  it("takes a worktree added since, and records a write in it, as walks of every worktree do", async () => {
+  it("walks a worktree added since from the call that registers it, and records a write in it, as walks of every worktree do", async () => {
     const { main, worktrees, checkouts } = await repository();
     const { noticed, everyWorktree, noticing } = await bothWays(worktrees[0]!, checkouts);
     const added = join(main, "..", "w4");
     git(main, "worktree", "add", "--quiet", "--detach", added);
     checkouts.push(added);
+    // A command of each session that runs there and writes nothing.
+    for (const { bridge } of [noticed, everyWorktree]) await shell(bridge, "shell-1", () => undefined, added);
     await turn(noticed, everyWorktree);
     await awaitClockAfter(join(added, "src", "a.py"));
-    await writeAsOneChange(noticing, added, join(added, "src", "a.py"), "old\nmine\n");
+    await commanded([noticed, everyWorktree], added, () => writeAsOneChange(noticing, added, join(added, "src", "a.py"), "old\nmine\n"));
     await turn(noticed, everyWorktree);
-    expect(audited(noticed).at(-1)).toEqual([["written ../w4/src/a.py"], "log"]);
+    expect(audited(noticed).at(-1)).toEqual([["written ../w4/src/a.py"], undefined]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
   });
 
@@ -1403,9 +1430,9 @@ describe("a walk of the other worktrees with change notices", () => {
     checkouts.splice(checkouts.indexOf(worktrees[2]!), 1);
     await turn(noticed, everyWorktree);
     expect(noticing.watch.unwatched).toEqual([worktrees[2]!]);
-    await writeAsOneChange(noticing, worktrees[1]!, join(worktrees[1]!, "src", "a.py"), "old\nmine\n");
+    await commanded([noticed, everyWorktree], worktrees[1]!, () => writeAsOneChange(noticing, worktrees[1]!, join(worktrees[1]!, "src", "a.py"), "old\nmine\n"));
     await turn(noticed, everyWorktree);
-    expect(audited(noticed)).toEqual([[["written ../w2/src/a.py"], "log"]]);
+    expect(audited(noticed)).toEqual([[["written ../w2/src/a.py"], undefined]]);
     expect(edits(noticed)).toEqual(edits(everyWorktree));
   });
 
@@ -1418,11 +1445,11 @@ describe("a walk of the other worktrees with change notices", () => {
     await watching.bridge.checkpoint("turn");
     // `w3` is read last; its listing of `most` waits until the read has observed `src/a.py`.
     await hold.entered;
-    await writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n");
+    await commanded([watching], worktrees[2]!, () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
     hold.release();
     await watching.bridge.settleWorktreeWalk();
     await turn(watching);
-    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], "log"]]);
+    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined]]);
   });
 
   it("reads on every walk a worktree it cannot watch, and a change there reaches the session", async () => {
@@ -1430,11 +1457,13 @@ describe("a walk of the other worktrees with change notices", () => {
     const watch = new StampTreeWatch();
     for (const checkout of checkouts) watch.unwatchable(checkout);
     const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch));
+    await commanded([watching], worktrees[2]!, () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
+    await watching.bridge.settleWorktreeWalk();
+    // The walk the command asked for read every worktree for its change, and so does the next, though nothing changed.
     stats.length = 0;
-    await writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n");
     await turn(watching);
     expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([3, 3, 3]);
-    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], "log"]]);
+    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined]]);
   });
 
   it("reads every worktree on every walk with no period to trust notices for", async () => {
@@ -1449,22 +1478,27 @@ describe("a walk of the other worktrees with change notices", () => {
     const { main, worktrees, checkouts } = await repository();
     const watch = new StampTreeWatch();
     const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch));
-    // The write's notice is lost: no take hands it, and the next says notices were lost.
+    // The write's notice is lost: no take hands it, and the next says notices were lost. The session's command that
+    // makes it ends only then, so the walk it asks for reads `w3` for that.
+    await watching.bridge.begin("shell-1", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[2]!);
     await watch.unnoticed(worktrees[2]!, () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
     watch.lose(worktrees[2]!);
     stats.length = 0;
+    await watching.bridge.finish("shell-1");
     await turn(watching);
     expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([0, 0, 3]);
+    await watching.bridge.begin("shell-2", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[1]!);
     await watch.unnoticed(worktrees[1]!, () => writeFile(join(worktrees[1]!, "src", "a.py"), "old\nmine\n"));
     watch.end(worktrees[1]!);
     stats.length = 0;
+    await watching.bridge.finish("shell-2");
     await turn(watching);
     // An ended watch has `w2` read whole (three looks) on every walk until it is watched again, each walk looking at
     // its folder first to tell another folder there (`folderAt`), so a walk the notice pump asks for on a loaded
     // machine reads it once more; the other worktrees stay unread.
     const [mainStats, w2Stats, w3Stats] = statsUnder(main, worktrees[1]!, worktrees[2]!);
     expect({ mainStats, w3Stats, w2ReadWhole: w2Stats! >= 4 && w2Stats! % 4 === 0 }).toEqual({ mainStats: 0, w3Stats: 0, w2ReadWhole: true });
-    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], "log"], [["written ../w2/src/a.py"], "log"]]);
+    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined], [["written ../w2/src/a.py"], undefined]]);
   });
 
   it("records a shell write in another worktree whose notice came after the walk took the notices, with no later event of the session", async () => {
@@ -1473,7 +1507,7 @@ describe("a walk of the other worktrees with change notices", () => {
     const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch));
     const w3 = worktrees[2]!;
     watch.hold(w3);
-    await shell(watching.bridge, "shell-1", () => writeFile(join(w3, "src", "a.py"), "old\nmine\n"));
+    await shell(watching.bridge, "shell-1", () => writeFile(join(w3, "src", "a.py"), "old\nmine\n"), w3);
     await turn(watching);
     // The walk the command asked for took the notices before this one came.
     expect(audited(watching)).toEqual([]);
@@ -1483,41 +1517,41 @@ describe("a walk of the other worktrees with change notices", () => {
     const delivered = nextAudit(watching);
     watch.release(w3);
     await delivered;
-    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], "log"]]);
+    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined]]);
   });
 
-  it("reads a worktree removed and added again at its path after a walk while its folder was gone, and records a write there, with no later event of the session", async () => {
+  it("reads a worktree removed and added again at its path at the session's next walk after one while its folder was gone, and records a later write there, with no later event of the session", async () => {
     const { main, worktrees, checkouts } = await repository();
     const watch = new StampTreeWatch();
-    const registry = join(main, ".git", "worktrees");
-    const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch), { registry });
     const w3 = worktrees[2]!;
+    // A program declares that the session wrote every file of `w3`: a write there is its own with no call of its own.
+    const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch), declaring(w3));
     // Its watch ends once its folder is gone, as the engine's does, and tells of nothing before.
     watch.hold(w3);
     await removeFolder(w3);
     watch.end(w3);
     watch.release(w3);
-    // Git still lists the worktree; the walk finds no folder there and lets go of it.
+    // The session still works in the worktree; the walk finds no folder there and lets go of it.
     await turn(watching);
-    expect([watch.folders.has(w3), watch.folders.has(registry), watch.unwatched.includes(registry)]).toEqual([false, true, false]);
+    expect(watch.folders.has(w3)).toBe(false);
     git(main, "worktree", "add", "--quiet", "--force", "--detach", w3);
-    await watch.until(() => watch.folders.has(w3));
-    // The session let go of the worktree, so the walk that reads it again is its first read there, its baseline: the
-    // write comes after it, and its change notice alone starts the walk that records it.
+    // Nothing watches the folder: the session's next walk finds it again. It let go of the worktree, so that walk is its
+    // first read there, its baseline, and watches it: the write comes after it, and its change notice alone starts the
+    // walk that finds it.
     await turn(watching);
+    expect(watch.folders.has(w3)).toBe(true);
     const delivered = nextAudit(watching);
     await writeFile(join(w3, "src", "a.py"), "old\nmine\n");
     await delivered;
-    expect(owned(watching)).toEqual([[["../w3/src/a.py"], "log", "repository"]]);
-    await watching.bridge.close();
-    expect(watch.unwatched).toContain(registry);
+    expect(attributed(watching)).toEqual([[["../w3/src/a.py"], undefined, "writer"]]);
   });
 
   it("watches a worktree removed and added again at its path as the next walk reads it, and records a later write there, with no later event of the session", async () => {
     const { main, worktrees, checkouts } = await repository();
     const watch = new StampTreeWatch();
-    const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch), { registry: join(main, ".git", "worktrees") });
     const w3 = worktrees[2]!;
+    // A program declares that the session wrote every file of `w3`: a write there is its own with no call of its own.
+    const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch), declaring(w3));
     // The watch of the folder that went tells of nothing until it ends, after the new folder is made.
     watch.hold(w3);
     await removeFolder(w3);
@@ -1529,7 +1563,7 @@ describe("a walk of the other worktrees with change notices", () => {
     const delivered = nextAudit(watching);
     await writeFile(join(w3, "src", "a.py"), "old\nmine\n");
     await delivered;
-    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], "log"]]);
+    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined]]);
   });
 
   it("records no deletion of a file its tool call made in another worktree when the walk after it had no notice of it yet", async () => {
@@ -1539,7 +1573,7 @@ describe("a walk of the other worktrees with change notices", () => {
     const w3 = worktrees[2]!;
     const path = join(w3, "src", "new.py");
     watch.hold(w3);
-    await watching.bridge.begin("write-1", "write", { path });
+    await watching.bridge.begin("write-1", effectOf("write", { path }), { path });
     await writeFile(path, "n = 1\n");
     await watching.bridge.finish("write-1");
     await turn(watching);
@@ -1560,27 +1594,14 @@ describe("a session's close and the watches of the other worktrees", () => {
     const first = await session(worktrees[0]!, checkouts, walks);
     const second = await session(worktrees[1]!, checkouts, walks);
     await first.bridge.close();
-    // Only the closed session watched `w2`, the open one's own folder; the open one still watches the others.
+    // The first session's walks watched `w2` until the second opened there, whose reader reads it; the open one still
+    // watches the others.
     expect(watch.unwatched).toEqual([worktrees[1]!]);
     await second.bridge.close();
-    expect(watch.unwatched.sort()).toEqual([main, ...worktrees].sort());
+    // `w1`, the closed session's folder, its reader read: no walk watched it.
+    expect(watch.unwatched.sort()).toEqual([main, worktrees[1]!, worktrees[2]!].sort());
     expect(runningIn(worktrees[2]!)).toEqual([]);
     git(main, "worktree", "remove", worktrees[2]!);
-  });
-});
-
-describe("a session's close and the watch of where Git registers the worktrees", () => {
-  it("keeps watching where Git registers the worktrees while any session of the repository is open", async () => {
-    const { main, worktrees, checkouts } = await repository();
-    const watch = new StampTreeWatch();
-    const walks = noticedWalks(watch);
-    const registry = join(main, ".git", "worktrees");
-    const first = await session(worktrees[0]!, checkouts, walks, { registry });
-    const second = await session(worktrees[1]!, checkouts, walks, { registry });
-    await first.bridge.close();
-    expect(watch.unwatched).not.toContain(registry);
-    await second.bridge.close();
-    expect(watch.unwatched).toContain(registry);
   });
 });
 
@@ -1704,14 +1725,6 @@ describe("what a walk looks at in a watched worktree that no notice tells of", (
   });
 });
 
-/** A session's part in a walk where it watches no worktree, its folder the checkout at `folder`, and claims nothing. */
-function quietWalk(folder: string): WatcherWalk {
-  return {
-    worktrees: new Set(), checkout: folder, folder, firstSight: new Set(), fresh: new Set(), startedAt: 0, heads: new Set(), unmerged: new Set(),
-    scan: async () => undefined, holdsRefusal: () => false, claims: async () => new Set(), take: async () => undefined,
-  };
-}
-
 /**
  * A session watching `roots` whose reads find nothing, each read of a root put in `scans`, and which takes nothing. With
  * `gaveUp`, each read gave up on a path it met (`SourceScan.gaveUp`).
@@ -1720,7 +1733,7 @@ function watcherOf(roots: readonly string[], scans: string[], gaveUp = false): W
   return {
     clock: async () => Date.now(),
     start: () => ({
-      worktrees: new Set(roots), checkout: undefined, folder: "/nowhere", firstSight: new Set(), fresh: new Set(), startedAt: 0, heads: new Set(), unmerged: new Set(),
+      worktrees: new Set(roots), checkout: undefined, firstSight: new Set(), startedAt: 0, heads: new Set(), unmerged: new Set(),
       scan: async ({ root }) => {
         scans.push(root);
         return {
@@ -1729,7 +1742,6 @@ function watcherOf(roots: readonly string[], scans: string[], gaveUp = false): W
         };
       },
       holdsRefusal: () => false,
-      claims: async () => new Set(),
       take: async () => undefined,
     }),
   };
@@ -1749,7 +1761,8 @@ describe("the reread of a worktree no notice told of a change in", () => {
   it("reads a worktree whose last read is the period old though every session watching it is idle", async () => {
     const { worktrees, checkouts } = await repository();
     const watch = new StampTreeWatch();
-    const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch, { fullWalkMs: 300 }));
+    // A program declares that the session wrote every file of `w3`: a write there is its own with no call of its own.
+    const watching = await session(worktrees[0]!, checkouts, noticedWalks(watch, { fullWalkMs: 300 }), declaring(worktrees[2]!));
     // The edit the reread finds reaches the session's auditor. That reread is due 300 ms after the last read, and its
     // walk then waits as long as the walk before it took (the walks' gap): on a loaded Windows runner that was more
     // than the 5 s this test once waited. So the test waits for the delivery itself, up to the test's own limit.
@@ -1763,7 +1776,7 @@ describe("the reread of a worktree no notice told of a change in", () => {
     await watch.unnoticed(worktrees[2]!, () => writeFile(join(worktrees[2]!, "src", "a.py"), "old\nmine\n"));
     // No event of the session's asks for a walk from here on.
     await delivered.promise;
-    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], "log"]]);
+    expect(audited(watching)).toEqual([[["written ../w3/src/a.py"], undefined]]);
   });
 
   it("walks no worktree while every session is idle when no notice tells of a change, as every walk reads them all", async () => {
@@ -1961,53 +1974,6 @@ describe("the walks of each repository", () => {
   });
 });
 
-describe("what a session learns before a walk lists the other worktrees", () => {
-  it("takes a throw of a session's learn step as nothing to learn, and walks once while the event loop turns", async () => {
-    const { worktrees } = await repository(["w1"]);
-    const scans: string[] = [];
-    let learnt = 0;
-    const watcher: WorktreeWatcher = {
-      ...watcherOf([worktrees[0]!], scans),
-      // Throws at its first 49 calls only, so walks begun again at each throw still end.
-      prepare: () => {
-        learnt += 1;
-        if (learnt < 50) throw new Error("the checkout's placement cannot be read");
-        return undefined;
-      },
-    };
-    const watch = new WorktreeWalks({ gapMs: 0 }).watch(watcher);
-    watch.request();
-    const atFirstTurn = await new Promise<number>(turned => {
-      setImmediate(() => turned(learnt));
-    });
-    await watch.settled();
-    expect({ atFirstTurn, learnt, scans }).toEqual({ atFirstTurn: 1, learnt: 1, scans: [worktrees[0]] });
-    await watch.close();
-  });
-
-  it("stops the session folder's walk once the list is learnt when the session closed meanwhile, and lists no worktree for it", async () => {
-    const { worktrees, checkouts } = await repository(["w1"]);
-    const entered = Promise.withResolvers<void>();
-    const learnt = Promise.withResolvers<void>();
-    releases.push(learnt.resolve);
-    const { bridge, worktreeRoots } = await opened(worktrees[0]!, checkouts, new WorktreeWalks({ gapMs: 0 }), {
-      learn: () => {
-        entered.resolve();
-        return { kind: "learning", done: learnt.promise };
-      },
-    });
-    void bridge.checkpoint("turn").catch(() => undefined);
-    await entered.promise;
-    await bridge.close();
-    learnt.resolve();
-    // A walk that went on would list the worktrees in the steps that run before the event loop turns.
-    await new Promise(turn => {
-      setImmediate(turn);
-    });
-    expect(worktreeRoots).not.toHaveBeenCalled();
-  });
-});
-
 /** What a test learns of a take (`takerOf`), and what holds its read once it started. */
 interface TakeSteps {
   /** Called as the take asks the walks for its turn to read. */
@@ -2029,7 +1995,7 @@ function takerOf(roots: readonly string[], name: string, takes: string[], steps:
       const walk = watcher.start()!;
       return {
         ...walk,
-        take: async (_walk, _records, inTurn) => {
+        take: async (_walk, inTurn) => {
           const read = inTurn(async () => {
             takes.push(`${name} reads`);
             steps.entered?.();
@@ -2142,14 +2108,17 @@ describe("the other worktrees of a session in a nested worktree", () => {
     const again = await session(worktrees[0]!, checkouts, walks);
     await turn(inner, again, inner);
     record("another started again");
-    await shell(inner.bridge, "shell-1", () => writeFile(join(main, "lib", "c.py"), "c = 1\nmain\n"));
+    await shell(inner.bridge, "shell-1", () => writeFile(join(main, "lib", "c.py"), "c = 1\nmain\n"), main);
+    // The write reaches the session at a turn's walk, though not always the first after it (on Windows a later walk
+    // finds it), so the session turns until one does; the case still asks that it is the call's own.
     await turn(inner, inner);
+    while (inner.auditGeneratedEdits.mock.calls.length === 0) await turn(inner, inner);
     record("it wrote in main");
     expect(steps).toEqual([
       ["another session started", []],
       ["it closed", []],
       ["another started again", []],
-      ["it wrote in main", [[["written ../../lib/c.py"], "log"]]],
+      ["it wrote in main", [[["written ../../lib/c.py"], undefined]]],
     ]);
   });
 
@@ -2165,7 +2134,7 @@ describe("the other worktrees of a session in a nested worktree", () => {
     await awaitClockAfter(join(nested, "src", "a.py"));
     const inA = await session(nested, checkouts, new WorktreeWalks({ gapMs: 0 }));
     const path = join(main, ".agent", "notes.py");
-    await inA.bridge.begin("write-1", "write", { path });
+    await inA.bridge.begin("write-1", effectOf("write", { path }), { path });
     await writeFile(path, "n = 1\nmine\n");
     await inA.bridge.finish("write-1");
     await turn(inA, inA);

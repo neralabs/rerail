@@ -713,7 +713,8 @@ capability, refused every start as "alive but not answering", and `rerail daemon
   hook about 32 s before it gives up and logs its event as lost, and `daemon.json` is kept; `rerail status` says
   `alive but not answering` within the limit, and `rerail daemon stop` ends that daemon. The request never
   goes over the pipe opened as a file: a write its holder never reads would then hold the process until the holder
-  ends. macOS and Linux treat `EPERM` as another user's.
+  ends. On macOS and Linux a pid this user may signal is the daemon; an `EPERM` must pass the same proof, with no pipe
+  to list.
 - `recordedDaemonAlive` (`src/runtime/daemon-control.ts`) makes both checks above, and every reader of `daemon.json`
   asks it before it sends the capability the file records to the URL it records: `lookupDaemon`, the MCP bridge
   (`src/api/mcp-bridge.ts`), and the status line, the rules link and the start check

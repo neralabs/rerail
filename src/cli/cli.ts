@@ -78,6 +78,7 @@ import { listRepositoryRules, setUpRepository } from "../engine/catalog/rule-con
 import { installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { MOCK_CONVERSATION_RULES, MOCK_CODE_RULES, seedRerailDatabase } from "./seed.js";
 import { runAuditCommand } from "./audit-cli.js";
+import { runProvenanceCommand } from "./provenance/provenance-cli.js";
 import { describeRemoteStatus, runRemoteCommand } from "./remote-cli.js";
 import { RemoteOutbox } from "../runtime/remote-outbox.js";
 import { runRuleDraftCommand } from "./rule-draft.js";
@@ -240,6 +241,8 @@ function usage(): string {
     "  rerail feedback list [--rule <rule-id>]",
     "  rerail support-bundle [--session <id>] [--repo <dir>] [--output <file>] [--json]",
     "  rerail settings --session <id> [--scope repository|touched-files|ai-output] [--mode log|steer] [--json]",
+    "  rerail provenance claim [--session <id>] [--agent <id>] [--until <epoch-ms>] <path>...",
+    "  rerail provenance dispatch --session <id> [--by <session-id>] [--by-agent <id>]",
     "  rerail update",
     "  rerail update check [--channel <tag>]",
     "  rerail update status",
@@ -247,7 +250,7 @@ function usage(): string {
     "",
     internalTesting(`Not part of the ${packageManifest(packageRoot).version} release:`),
     "  rerail scan --session <id> [--scope repository|git-diff] [--wait] [--json]   experimental: the daemon needs RERAIL_EXPERIMENTAL_REPOSITORY_SCAN=1",
-    "  rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--rules-ref <ref>] [--pack <id>]... [--path <p>]... [--paths-from <file>] [--json] [--fail-on-violations] [--no-send]   experimental: needs RERAIL_EXPERIMENTAL_HEADLESS_SCAN=1",
+    "  rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--rules-ref <ref>] [--pack <id>]... [--path <p>]... [--paths-from <file>] [--json] [--fail-on-violations] [--no-send]",
     "  rerail remote add <url> [--name <name>] [--label <machine label>] (--token-stdin | --token-file <file>) [--no-content]   experimental: add and push need RERAIL_EXPERIMENTAL_REMOTE_SINK=1",
     "  rerail remote list|status [--json]",
     "  rerail remote remove <name|url>",
@@ -1049,6 +1052,7 @@ async function runProjectCommand(command: string, args: readonly string[], { hom
     case "scan":
     case "settings":
       return await runAuditCommand(command, args, { home, version: packageVersion });
+    case "provenance": return await runProvenanceCommand(args, { home });
     // Internal testing: Merge Assist. It answers once, and its process ends once that answer, or its failure, is out.
     case "merge-assist": return await endOnceWritten(await runMergeAssistCommand(args, usage).catch(failed));
     // Internal testing: the remote sink.

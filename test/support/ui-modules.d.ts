@@ -61,7 +61,7 @@ declare module "*/ui/sessions-model.js" {
   export function sessionDeclinedTotal(s: SessionRow): number;
   export function loadedFrom(sessionId: string): number;
   export const STALE_MIN: number;
-  export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steeredViolations?: number; declinedViolations?: number }
+  export interface SessionRow { sessionId: string; startedAt: number; endedAt: number | null; lastEventAt?: number | null; violationCount?: number; steeredViolations?: number; deliveredViolations?: number; declinedViolations?: number; declinedDeliveredViolations?: number }
   export function lastEventAt(s: SessionRow): number;
   export function openState(s: SessionRow, now?: number): "live" | "stale" | null;
   export function violationCounts(s: SessionRow): { logged: number; steered: number; declined: number };
@@ -129,7 +129,9 @@ declare module "*/ui/poll.js" {
 }
 
 declare module "*/ui/derive.js" {
-  export function violationOutcome(finding: { mode?: string; logged: boolean }): "logged" | "steered";
+  export function violationOutcome(finding: { mode?: string; logged: boolean; delivered?: boolean }): "logged" | "steered" | "unsent";
+  /** A rule's distinct violations in a range, each in one outcome (`rules_activity` counts). */
+  export function violationOutcomes(a: { distinctViolations: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number }): { all: number; logged: number; steered: number; unsent: number; declined: number };
   export function isRunning(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): boolean;
   export function notRunningReason(stored: { enabled: boolean; configError?: string | null; inactive?: { reason: string } | null }): string | null;
   export const RISK_LABELS: ReadonlyArray<readonly [string, string]>;
@@ -153,6 +155,10 @@ declare module "*/ui/render/timeline.js" {
   export function coverageGaps(s: { sessionId: string }): string;
   /** The heading over the `shown` places a session's shell-write check could not check, from the session's count and whether it met more. */
   export function placesHeading(s: { sessionId: string }, shown: number): string;
+  /** A card's outcome badge: its text, and what it means on hover. */
+  export function outcomeBadge(result: "logged" | "steered" | "unsent"): readonly [string, string];
+  /** A card's outcome (`violationOutcome`), steered for one a note declined. */
+  export function cardOutcome(c: { finding: { logged: boolean; delivered?: boolean }; declined: readonly string[] | null }): "logged" | "steered" | "unsent";
 }
 
 declare module "*/ui/state.js" {
@@ -201,7 +207,7 @@ declare module "*/ui/state.js" {
   };
   export function setScope(scope: { repository?: string; checkout?: string } | null): void;
   export const ui: {
-    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; view: string; settingUp: boolean;
+    filter: string; query: string; range: number; actRule: string | null; histOutcome: "all" | "logged" | "steered" | "declined"; histAttribution: "unattributed" | null; view: string; settingUp: boolean;
     selectedSession: string | null; panel: object | null;
   };
   export function keptPacks(): readonly string[];
@@ -231,8 +237,12 @@ declare module "*/ui/api.js" {
 declare module "*/ui/format.js" {
   /** A failure toast: what did not happen, then the error as a sentence, or a `NotOnDisk` error's words alone. */
   export function failed(what: string, error: unknown): string;
-  /** Who a violation is credited to: its session, which its button opens, or the repository (`session` null). */
-  export function violationOwner(violation: { sessionId: string | null; host: string | null }): { session: string | null; label: string; title: string };
+  /** Who a violation is credited to: its session, which its button opens; no session (`session` null) for an unattributed change, a tie or the repository; a tie's agents in `claimants`. */
+  export interface ViolationOwner { session: string | null; label: string; title: string }
+  export function violationOwner(violation: {
+    sessionId: string | null; host: string | null; attribution?: "writer" | "tie" | "unattributed" | null;
+    claimants?: ReadonlyArray<{ sessionId: string; agentId?: string }>;
+  }): ViolationOwner & { claimants: ViolationOwner[] };
 }
 
 declare module "*/ui/settings-writes.js" {
@@ -299,8 +309,8 @@ declare module "*/ui/routes.js" {
   export type ViewName = "overview" | "pack" | "created" | "packs" | "review" | "create" | "history" | "sessions" | "settings" | "merge";
   export interface Route {
     view: ViewName | null; pack?: string; filterRule?: string; outcome?: "all" | "logged" | "steered" | "declined";
-    sessionFilter?: "all" | "corr" | "declined"; rule?: string; session?: string; jump?: boolean; conflict?: string;
-    section?: "about";
+    attribution?: "unattributed"; sessionFilter?: "all" | "corr" | "declined"; rule?: string; session?: string; jump?: boolean;
+    conflict?: string; section?: "about";
   }
   export function parseRoute(hash: string): Route;
   export function hashOf(route: Partial<Route>): string;
@@ -318,12 +328,14 @@ declare module "*/ui/views/index.js" {
 
 declare module "*/ui/history-model.js" {
   export type Outcome = "all" | "logged" | "steered" | "declined";
-  export interface RankedRule { id: string; title: string; origin: string; count: number; declined: number }
+  export interface RankedRule { id: string; title: string; origin: string; count: number; declined: number; unattributed: number }
   export function filterRanked(ranked: RankedRule[], query: string): RankedRule[];
   export function historyOrigin(id: string): string;
   export function rankedRules(outcome?: Outcome): RankedRule[];
   export function outcomesOf(id: string): Record<Outcome, number>;
   export function inRange(id: string, outcome?: Outcome): number;
+  export function unattributedOf(id: string): number;
+  export function findingsOwner(id: string): string;
   export function historyRuleId(ranked?: RankedRule[]): string | null;
   export function historyTitle(id: string): string;
   export type HistoryEmpty = { kind: "noRules" } | { kind: "noSessions" } | { kind: "noViolations"; sessions: number } | { kind: "nothingInRange" };
@@ -410,7 +422,7 @@ declare module "*/ui/first-open.js" {
   export function firstOpenState(facts: RepositoryFacts): FirstOpenState;
   export function bannerFor(state: FirstOpenState, welcomeDismissed: boolean): "stopped" | "welcome" | null;
   export function overviewBody(facts: { ruleCount: number; sessionsEver: number; topCount: number }): "no-rules" | "no-sessions" | "no-violations" | "lists";
-  export function steeredTally(activity: Record<string, { measured?: boolean; distinctViolations: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; rerails?: number }>): { steered: number; total: number };
+  export function steeredTally(activity: Record<string, { measured?: boolean; distinctViolations: number; loggedViolations?: number; declinedViolations?: number; declinedLoggedViolations?: number; deliveredViolations?: number; declinedDeliveredViolations?: number; rerails?: number }>): { steered: number; total: number };
   export const TOP_RULES: number;
   export function topRules<R extends { id: string; title: string; fires: number }>(rules: readonly R[], limit?: number): R[];
   export function rulesOnSource(packCount: number, mineCount: number): string;

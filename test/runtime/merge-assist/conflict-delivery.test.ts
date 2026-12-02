@@ -210,7 +210,10 @@ describe("conflict delivery", { timeout: 60_000 }, () => {
       try {
         const deliveries = [...await runtime.ingest({ kind: "session-start", eventId: "start", session: { host: "claude-code", sessionId, cwd: ws.repo } })];
         const file = join(ws.repo, FILE);
-        deliveries.push(...await runtime.ingest({ kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write", input: { file_path: file, content: body("retry", { 23: "  const retry23 = \"mine\";" }) } }));
+        deliveries.push(...await runtime.ingest({
+          kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Write",
+          input: { file_path: file, content: body("retry", { 23: "  const retry23 = \"mine\";" }) }, effect: { kind: "edit", files: [file] },
+        }));
         writeFiles(ws.repo, { [FILE]: body("retry", { 23: "  const retry23 = \"mine\";" }) });
         deliveries.push(...await runtime.ingest({ kind: "result", eventId: "edited", sessionId, toolCallId: "1", toolName: "Write", output: "ok" }));
         deliveries.push(...await runtime.ingest({ kind: "user-prompt", eventId: "next", sessionId, text: "Go on." }));
@@ -282,7 +285,10 @@ describe("conflict delivery", { timeout: 60_000 }, () => {
       await vi.waitFor(async () => expect((await service.status(ws.repo)).lastScan).not.toBeNull(), { timeout: 20_000, interval: 100 });
       expect((await service.status(ws.repo)).conflicts).toEqual([]);
       const edit = async (): Promise<AdapterDelivery[]> => {
-        await runtime.ingest({ kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Edit", input: { file_path: join(ws.repo, FILE), old_string: "22;", new_string: "\"mine\";" } });
+        await runtime.ingest({
+          kind: "call", eventId: "edit", sessionId, toolCallId: "1", toolName: "Edit",
+          input: { file_path: join(ws.repo, FILE), old_string: "22;", new_string: "\"mine\";" }, effect: { kind: "edit", files: [join(ws.repo, FILE)] },
+        });
         writeFiles(ws.repo, { [FILE]: body("retry", { 22: "  const retry22 = \"mine\";" }) });
         return [...await runtime.ingest({ kind: "result", eventId: "edited", sessionId, toolCallId: "1", toolName: "Edit", output: "ok" })];
       };

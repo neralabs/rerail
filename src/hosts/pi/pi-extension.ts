@@ -19,6 +19,7 @@ import type { NativeSessionClient } from "../../harness/native-session-client.js
 import { createOmpPresentation } from "../../presentation/omp-presentation.js";
 import { linkDeliveries } from "../../presentation/session-presentation.js";
 import { PiNativeSession } from "./pi-native-session.js";
+import { passLineage, piSession } from "./pi-events.js";
 import { registerPiHostAdapter } from "./pi-host-adapter.js";
 import { registerPiFixTool } from "./pi-fix-tool.js";
 import { registerPiConflictRenderer } from "./pi-conflict-renderer.js";
@@ -75,6 +76,9 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
     const pendingBackgroundDeliveries = new Map<RerailRuntime, AdapterDelivery[]>();
     let semantic: NativeSemanticRuntime | undefined;
     const presentation = createOmpPresentation("pi");
+    // The environment this pi inherited, before a session of its own names itself there for the pi processes it starts:
+    // a later session of this process is not started by an earlier one.
+    const inherited: NodeJS.ProcessEnv = { ...process.env };
     // A Merge Assist note shows the person its conflict's line rather than Pi's card of the agent's note.
     registerPiConflictRenderer(pi);
 
@@ -261,10 +265,11 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
         presentation.start(ctx, { off: true });
         return;
       }
-      const session = { host: "pi", sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd } satisfies AdapterSession & { host: "pi" };
+      const session = piSession(ctx.sessionManager.getSessionId(), ctx.cwd, inherited);
       const paths = resolveSessionPaths(ctx.cwd, { modelPath: options.modelPath });
       const activation = await native.initialize(ctx, session, options_.rebuild === true, { ...options, ...paths });
       if (activation === "attached") {
+        passLineage(process.env, session.sessionId);
         presentation.start(ctx);
         return;
       }
@@ -278,6 +283,7 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
         turn = replaySessionState(registry, ctx.sessionManager.getBranch());
         currentContext = ctx;
         runtime?.recordRuleCoverage(current.sessionId);
+        passLineage(process.env, session.sessionId);
         presentation.start(ctx);
         return;
       }
@@ -307,6 +313,7 @@ export function createPiConversationRulesExtension(options: PiConversationRulesO
       }
       const previous = detach();
       attach(built);
+      passLineage(process.env, session.sessionId);
       await retire(previous);
       presentation.start(ctx);
     };
