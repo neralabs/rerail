@@ -41,10 +41,9 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Real-session jobs call hosted models with repository secrets, and the installed-packs job reads the restricted
-# rule packs from npm with one. GitHub withholds secrets from fork and Dependabot pull requests, so those jobs run on
-# pushes and same-repository pull requests only; there a missing secret or variable is a configuration error and
-# fails the job. The jobs that read the packs' test data (the Rust tests, unit tests and the conformance check) are
+# Real-session jobs call hosted models with repository secrets. GitHub withholds secrets from fork and Dependabot pull
+# requests, so those jobs run on pushes and same-repository pull requests only; there a missing secret or variable is
+# a configuration error and fails the job. The jobs that read the packs' test data (the Rust tests, unit tests and the conformance check) are
 # guarded the same way: the archives the tool-packs' test-data.lock files name come from S3 under an OIDC token, which
 # GitHub does not give those pull requests either. A test-data job holds that token and only fetches them, uploading
 # them as the run's artifacts (.github/actions/pack-test-data, `fetch: "true"`); the jobs that read the data hold none,
@@ -1651,8 +1650,8 @@ jobs:
 
   # Rule packs installed from npm, against the registry: set-up on a project outside this repository, and
   # `rerail packs` upgrading, downgrading and removing a published pack (integration/installed-packs.test.ts).
-  # NPM_PACKS_READ_TOKEN is a read-only granular token for the restricted @neralabs packs. Only the steps that check it
-  # and read the packs get it; `npm ci` and the build run without it. Runs when the integration filter matches.
+  # The packs set-up offers are public, so the test reads them with no npm login, as a person installing Rerail does.
+  # Runs when the integration filter matches.
   installed-packs:
     name: Rule packs installed from npm
     needs: [build, changes]
@@ -1671,15 +1670,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Require the npm read token
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_PACKS_READ_TOKEN }}
-        run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "::error::Reading the restricted rule packs needs the repository secret NPM_PACKS_READ_TOKEN"
-            exit 1
-          fi
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1692,15 +1682,8 @@ jobs:
         with:
           built: "true"
 
-      # The file names the variable, not the token: npm reads NODE_AUTH_TOKEN from the step that runs it.
-      - name: Authenticate npm to read the packs
-        run: |
-          # shellcheck disable=SC2016 # npm expands ${NODE_AUTH_TOKEN} itself; the file must not hold the token.
-          printf '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n' > "$HOME/.npmrc"
-
       - name: Rule packs from npm
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_PACKS_READ_TOKEN }}
           RERAIL_INSTALLED_PACKS_NPM: "1"
         run: npx vitest run integration/installed-packs.test.ts
 
