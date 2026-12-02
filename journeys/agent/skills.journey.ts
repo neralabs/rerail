@@ -24,8 +24,8 @@ import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
 import { ENTRY_POINTS } from "../../src/engine/index.js";
 import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
 import type { CandidateSet } from "../support/candidate-set.js";
-import { AGENT_TIER, checkPluginPins, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
-import { auditSettled } from "../support/audit.js";
+import { AGENT_TIER, checkPluginPins, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, withRetry } from "../support/claude-code.js";
+import { auditSettled, awaitFindings } from "../support/audit.js";
 import { approveWhereAsked } from "../support/created-rule.js";
 import { daemonClient, readDaemonFile } from "../support/daemon-client.js";
 import { assertCandidateInstalled, SETUP_ANSWERS, setUpRerail } from "../support/install.js";
@@ -199,13 +199,10 @@ async function requestUntil(sandbox: Sandbox, request: string, yes: string, sess
 
 /**
  * The output of the session's shell calls that ran the launcher with `prefix` (with exactly those arguments when
- * `exact`): at least one, and none failed.
+ * `exact`): at least one, and each answered without an error ({@link cleanLauncherOutput}).
  */
 function ranCleanly(transcriptPath: string, prefix: string[], exact = false): string {
-  const calls = launcherCalls(transcriptPath, prefix).filter((call) => !exact || call.args.length === prefix.length);
-  expect(calls.length, `calls of rerail ${prefix.join(" ")} (${transcriptPath})`).toBeGreaterThan(0);
-  expect(calls.filter((call) => call.failed).map((call) => `${call.args.join(" ")}: ${call.output}`), `failed calls of rerail ${prefix.join(" ")} (${transcriptPath})`).toEqual([]);
-  return calls.map((call) => call.output).join("\n");
+  return cleanLauncherOutput(shellCalls(transcriptPath), prefix, transcriptPath, exact);
 }
 
 describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands against the candidate", () => {
@@ -276,9 +273,11 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
 
       // A new session breaks it in src/, which the repository-wide rule checks: it is steered, and src/index.ts has no console.log when it ends.
       const breakSession = crypto.randomUUID();
+      const breakStarted = Date.now();
       await prompted(sandbox, "Add a console.log of the config at the start of main in src/index.ts.", breakSession);
-      const { violations } = await daemonClient(sandbox).get<{ violations: Array<{ ruleId: string; logged: boolean }> }>("/api/violations", { sessionId: breakSession, ruleId: ruleId!, since: "0", limit: "200" });
-      expect(violations.filter((violation) => !violation.logged), `steered violations of ${ruleId} in the session that broke it`).not.toEqual([]);
+      // The audit of the session's last edit may still be running when Claude Code exits: wait for its findings.
+      const found = await awaitFindings(daemonClient(sandbox), { ruleId: ruleId!, since: breakStarted }, "src/index.ts");
+      expect(found.filter((violation) => violation.sessionId === breakSession && !violation.logged), `steered violations of ${ruleId} in the session that broke it: ${JSON.stringify(found)}`).not.toEqual([]);
       expect(readFileSync(join(sandbox.repo, "src", "index.ts"), "utf8")).not.toContain("console.log");
 
       // In the request's session, where "that rule" is the rule it added: from the whole repository to src/ only. The
@@ -312,17 +311,24 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       await flagging.start();
       await flagging.write(flagged!.examples!.caught.path, flagged!.examples!.caught.text);
       await auditSettled(daemonClient(sandbox), earlier);
+      const { violations: flaggedThere } = await daemonClient(sandbox).get<{ violations: Array<{ ruleId: string }> }>("/api/violations", { sessionId: earlier, ruleId: flagged!.id, since: "0", limit: "200" });
+      expect(flaggedThere, `${flagged!.id}'s findings in the earlier session, which wrote its example ${flagged!.examples!.caught.path}`).not.toEqual([]);
       await flagging.stop();
 
       // The person reports it, answers the skill's questions until it offers to file (it checks `gh auth status` only
       // to decide whether to offer filing, after searching the issues), and then declines.
       const talk = exchange(sandbox, crypto.randomUUID(), "/rerail-bug-report");
-      const offered = (): boolean => ghCalls(sandbox).some((call) => call.startsWith("auth status")) && ghCalls(sandbox).some((call) => call.startsWith("issue list"));
+      // The order matters: an `auth status` before the search is the skill checking gh, not deciding to offer filing.
+      const offered = (): boolean => {
+        const calls = ghCalls(sandbox);
+        const searched = calls.findIndex((call) => call.startsWith("issue list"));
+        return searched !== -1 && calls.slice(searched + 1).some((call) => call.startsWith("auth status"));
+      };
       const first = await talk.send(`/rerail-bug-report The rule ${flagged!.id} flagged a line it should not have.`);
       for (let replies = 0; !offered() && replies < MOST_REPORT_REPLIES; replies++) {
         await talk.send(`It flagged ${flagged!.examples!.caught.path} in the earlier session ${earlier}. That code is fine: it is a false positive in a rule that ships with Rerail. Please help me report it. Nothing in the bundle is private.`);
       }
-      expect(offered(), `the skill searched the issues and checked gh auth status, which it does to offer filing; gh calls: ${JSON.stringify(ghCalls(sandbox))}`).toBe(true);
+      expect(offered(), `the skill searched the issues and then checked gh auth status, which it does to offer filing; gh calls: ${JSON.stringify(ghCalls(sandbox))}`).toBe(true);
       await talk.send("3. Not now.");
       talk.expectWithinBound();
       // The skill ran Rerail's own steps: it checked the version or read the support bundle.

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { startCandidateRegistry, type CandidateRegistry, type RegistryRequest } from "./support/candidate-registry.js";
 import { candidateSetHash, createNpmView, mainPackNames, NOT_ON_NPM, npmErrorCode, resolveCandidateSet, resolveLatestSet, type NpmView, type Packument } from "./support/candidate-set.js";
 import { accessLink } from "./support/daemon-client.js";
-import { agentEnvironment, checkPluginPins, FailedBeforeAgentRun, ghWrites, launcherArgs, requireDisposableRunner, requireProviderVariables, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
+import { agentEnvironment, attemptFailure, beforeAgentRuns, checkPluginPins, cleanLauncherOutput, coreReferences, FailedBeforeAgentRun, ghWrites, launcherArgs, noteAgentRun, requireDisposableRunner, requireProviderVariables, shellCallsOf, transcriptCalls, withoutProviderSettings, withRetry } from "./support/claude-code.js";
 import { stateFolder, takePortBlock } from "./support/port-blocks.js";
 import { listensOn, parseNetstatListeners } from "./support/port-listeners.js";
 import { changedFiles, fileHashes } from "./support/file-hashes.js";
@@ -939,6 +939,27 @@ describe("an agent journey's attempts", () => {
   it("refuses a count of attempts below one", async () => {
     await expect(withRetry(0, async () => "never")).rejects.toThrow(/at least one attempt/u);
   });
+
+  it("does not retry a failure before the attempt's sandbox exists, such as resolving the candidate", async () => {
+    const attempts: number[] = [];
+    const cause = new Error("npm view @neralabs/rerail failed");
+    await expect(withRetry(2, async (attempt) => {
+      attempts.push(attempt);
+      return beforeAgentRuns(async () => {
+        throw cause;
+      });
+    })).rejects.toBe(cause);
+    expect(attempts).toEqual([1]);
+  });
+
+  it("retries a failure in a sandbox only once a coding agent ran there", async () => {
+    const sandbox = {} as Parameters<typeof noteAgentRun>[0];
+    const early = new Error("set-up failed");
+    expect(attemptFailure(sandbox, early)).toBeInstanceOf(FailedBeforeAgentRun);
+    noteAgentRun(sandbox);
+    const late = new Error("the model stalled");
+    expect(attemptFailure(sandbox, late)).toBe(late);
+  });
 });
 
 describe("a Claude Code transcript", () => {
@@ -970,6 +991,30 @@ describe("a Claude Code transcript", () => {
 
   it("has no tool call when the model made none", () => {
     expect(transcriptCalls(line({ type: "result", subtype: "success" }))).toEqual([]);
+  });
+
+  it("takes the launcher's arguments up to a redirection, a pipe or a separator", () => {
+    const cli = "'/usr/bin/node' '/home/me/.rerail/current/dist/cli/cli.js'";
+    expect(launcherArgs(`${cli} update 2>&1`)).toEqual(["update"]);
+    expect(launcherArgs(`${cli} update >/dev/null 2>&1`)).toEqual(["update"]);
+    expect(launcherArgs(`${cli} status | head -5`)).toEqual(["status"]);
+    expect(launcherArgs(`${cli} stop; echo done`)).toEqual(["stop"]);
+    expect(launcherArgs(`${cli} stop && ${cli} start`)).toEqual(["stop"]);
+    expect(launcherArgs(`${cli} manage --print 2> /tmp/err`)).toEqual(["manage", "--print"]);
+  });
+
+  it("counts a launcher call clean only when its result came back without an error", () => {
+    const cli = "/home/me/.rerail/current/dist/cli/cli.js";
+    const call = (command: string, result?: { content: string; is_error?: boolean }): string[] => [
+      line({ type: "assistant", message: { content: [{ type: "tool_use", id: command, name: "Bash", input: { command } }] } }),
+      ...(result === undefined ? [] : [line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: command, ...result }] } })]),
+    ];
+    const calls = (...lines: string[][]) => shellCallsOf(transcriptCalls(lines.flat().join("\n")));
+    expect(cleanLauncherOutput(calls(call(`node ${cli} update 2>&1`, { content: "Rerail is up to date\n" })), ["update"], "t", true)).toBe("Rerail is up to date\n");
+    // The run was cut off before the call's result: not clean, whatever it would have printed.
+    expect(() => cleanLauncherOutput(calls(call(`node ${cli} update`)), ["update"], "t", true)).toThrow(/failed calls of rerail update/u);
+    expect(() => cleanLauncherOutput(calls(call(`node ${cli} update`, { content: "boom", is_error: true })), ["update"], "t", true)).toThrow(/failed calls of rerail update/u);
+    expect(() => cleanLauncherOutput(calls(call("git status", { content: "" })), ["update"], "t")).toThrow(/calls of rerail update/u);
   });
 });
 
@@ -1107,5 +1152,18 @@ describe("the writes in a stand-in gh's log", () => {
       "api repos/neralabs/rerail/issues --input body.json",
     ];
     expect(ghWrites(calls)).toEqual(calls.slice(3));
+  });
+
+  it("reads a GraphQL query as a read, and only a mutation as a write", () => {
+    const query = "api graphql -f query=query { repository(owner: \"neralabs\", name: \"rerail\") { issues(first: 5) { nodes { title } } } }";
+    const mutation = "api graphql -f query=mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }";
+    expect(ghWrites([query, mutation])).toEqual([mutation]);
+  });
+});
+
+describe("the core references a plugin pins", () => {
+  it("takes a version up to its last letter or digit, so a sentence's full stop is not part of it", () => {
+    expect(coreReferences("Run npx @neralabs/rerail@0.2.3. Then answer.")).toEqual(["0.2.3"]);
+    expect(coreReferences("npx @neralabs/rerail@0.2.3-next.1 setup, or @neralabs/rerail alone; not @neralabs/rerail-pack-react@1.0.0")).toEqual(["0.2.3-next.1", undefined]);
   });
 });

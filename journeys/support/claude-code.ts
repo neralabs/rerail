@@ -103,9 +103,12 @@ export function requireProviderVariables(names: readonly string[]): void {
   }
 }
 
-/** Every reference to core in `text`, `@neralabs/rerail` with the version it names (none for an unversioned one); a pack's name is not one. */
-function coreReferences(text: string): Array<string | undefined> {
-  return [...text.matchAll(/@neralabs\/rerail(?![\w-])(?:@([\w.+-]+))?/gu)].map((match) => match[1]);
+/**
+ * Every reference to core in `text`, `@neralabs/rerail` with the version it names (none for an unversioned one); a
+ * pack's name is not one. A version ends in a letter or digit, so a sentence's full stop after it is not part of it.
+ */
+export function coreReferences(text: string): Array<string | undefined> {
+  return [...text.matchAll(/@neralabs\/rerail(?![\w-])(?:@([\w.+-]*[A-Za-z0-9]))?/gu)].map((match) => match[1]);
 }
 
 /**
@@ -199,6 +202,20 @@ export function noteAgentRun(sandbox: Sandbox): void {
   agentRanIn.add(sandbox);
 }
 
+/** What an attempt in `sandbox` throws for `error`: itself once an agent ran there, else a {@link FailedBeforeAgentRun}. */
+export function attemptFailure(sandbox: Sandbox, error: unknown): unknown {
+  return agentRanIn.has(sandbox) ? error : new FailedBeforeAgentRun(error);
+}
+
+/** Runs `step`, which comes before any agent runs (resolving the candidate, making the sandbox): its failure is never retried. */
+export async function beforeAgentRuns<T>(step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (error) {
+    throw new FailedBeforeAgentRun(error);
+  }
+}
+
 /**
  * One attempt of an agent journey: a fresh sandbox (a `repo` repository, with a `gh` as `options.gh` says) whose
  * registry's `latest` is the candidate set, as npm will be the day after promotion. A failed attempt keeps its sandbox,
@@ -207,9 +224,12 @@ export function noteAgentRun(sandbox: Sandbox): void {
  * error is the one thrown, even when its sandbox then fails to close.
  */
 export async function inFreshSandbox<T>(name: string, repo: RepositoryKind, body: (sandbox: Sandbox, candidate: CandidateSet) => Promise<T>, options: { gh?: "signed-out" | "signed-in" } = {}): Promise<T> {
-  const candidate = await journeyCandidate();
-  const sandbox = await createSandbox({ name, repo, ...options });
-  sandbox.registry.setLatest({ [CORE_PACKAGE]: candidate.core, ...candidate.packs });
+  const { candidate, sandbox } = await beforeAgentRuns(async () => {
+    const resolved = await journeyCandidate();
+    const made = await createSandbox({ name, repo, ...options });
+    made.registry.setLatest({ [CORE_PACKAGE]: resolved.core, ...resolved.packs });
+    return { candidate: resolved, sandbox: made };
+  });
   let failed = true;
   try {
     const answer = await body(sandbox, candidate);
@@ -218,7 +238,7 @@ export async function inFreshSandbox<T>(name: string, repo: RepositoryKind, body
   } catch (error) {
     mkdirSync(join(sandbox.root, "artifacts"), { recursive: true });
     writeFileSync(join(sandbox.root, "artifacts", "attempt-failure.txt"), error instanceof Error ? `${error.stack ?? error.message}\n` : `${String(error)}\n`);
-    throw agentRanIn.has(sandbox) ? error : new FailedBeforeAgentRun(error);
+    throw attemptFailure(sandbox, error);
   } finally {
     await sandbox.rerail(["daemon", "stop"]).catch(() => undefined);
     if (failed) console.error(`${name} failed; its sandbox is kept at ${sandbox.root}`);
@@ -284,9 +304,23 @@ export function readTranscriptCalls(transcriptPath: string): TranscriptCall[] {
   return transcriptCalls(readFileSync(transcriptPath, "utf8"));
 }
 
+/** A shell call of a transcript: its command, what it printed, whether it failed, and whether its result came at all. */
+export interface ShellCall {
+  command: string;
+  output: string;
+  failed: boolean;
+  /** False when the transcript ends before the call's result: the run was cut off mid-call. */
+  answered: boolean;
+}
+
 /** The shell commands a transcript's Bash calls ran, with what each printed and whether it failed. */
-export function shellCalls(transcriptPath: string): Array<{ command: string; output: string; failed: boolean }> {
-  return readTranscriptCalls(transcriptPath).flatMap((call) => (call.name === "Bash" && typeof call.input.command === "string" ? [{ command: call.input.command, output: call.output ?? "", failed: call.failed }] : []));
+export function shellCalls(transcriptPath: string): ShellCall[] {
+  return shellCallsOf(readTranscriptCalls(transcriptPath));
+}
+
+/** The Bash calls among `calls`. */
+export function shellCallsOf(calls: readonly TranscriptCall[]): ShellCall[] {
+  return calls.flatMap((call) => (call.name === "Bash" && typeof call.input.command === "string" ? [{ command: call.input.command, output: call.output ?? "", failed: call.failed, answered: call.output !== undefined }] : []));
 }
 
 /** The words of a shell command line: a quoted run is one word, without its quotes. */
@@ -294,35 +328,75 @@ function shellWords(command: string): string[] {
   return [...command.matchAll(/'([^']*)'|"([^"]*)"|(\S+)/gu)].map((match) => match[1] ?? match[2] ?? match[3] ?? "");
 }
 
+/** A word that ends a command's arguments: a redirection (`2>&1`, `>out`, `<in`, `&>log`) or a pipe, list or separator. */
+const SHELL_OPERATOR = /^(?:\d*[<>]|&>|\||&&|;|&$)/u;
+
 /**
  * The arguments a shell command passes to Rerail's launcher: what follows the installed CLI (`…/cli.js`, as the
- * command files name it) or a `rerail` program. Undefined for a command that runs no launcher.
+ * command files name it) or a `rerail` program, up to the first redirection, pipe or separator (`update 2>&1`, `status
+ * | head`, `stop; echo done` are `update`, `status`, `stop`). Undefined for a command that runs no launcher.
  */
 export function launcherArgs(command: string): string[] | undefined {
   const words = shellWords(command);
   const launcher = words.findIndex((word) => /(?:^|[/\\])(?:cli\.js|rerail(?:\.cmd)?)$/u.test(word));
-  return launcher === -1 ? undefined : words.slice(launcher + 1);
+  if (launcher === -1) return undefined;
+  const args: string[] = [];
+  for (const word of words.slice(launcher + 1)) {
+    if (SHELL_OPERATOR.test(word)) break;
+    const ended = /^(.*?)(?:;|&&|\|\|?)$/u.exec(word);
+    if (ended === null) {
+      args.push(word);
+      continue;
+    }
+    if (ended[1] !== "") args.push(ended[1]!);
+    break;
+  }
+  return args;
 }
 
 /**
  * A transcript's shell calls that ran the launcher with arguments starting `prefix`, in order: the arguments, what each
  * printed, and whether it failed.
  */
-export function launcherCalls(transcriptPath: string, prefix: readonly string[]): Array<{ args: string[]; output: string; failed: boolean }> {
-  return shellCalls(transcriptPath).flatMap(({ command, output, failed }) => {
+export function launcherCalls(transcriptPath: string, prefix: readonly string[]): Array<{ args: string[]; output: string; failed: boolean; answered: boolean }> {
+  return launcherCallsOf(shellCalls(transcriptPath), prefix);
+}
+
+/** The calls among `calls` that ran the launcher with arguments starting `prefix`. */
+export function launcherCallsOf(calls: readonly ShellCall[], prefix: readonly string[]): Array<{ args: string[]; output: string; failed: boolean; answered: boolean }> {
+  return calls.flatMap(({ command, output, failed, answered }) => {
     const args = launcherArgs(command);
-    return args !== undefined && prefix.every((word, index) => args[index] === word) ? [{ args, output, failed }] : [];
+    return args !== undefined && prefix.every((word, index) => args[index] === word) ? [{ args, output, failed, answered }] : [];
   });
 }
 
 /**
+ * The output of `calls`' launcher runs with `prefix` (with exactly those arguments when `exact`), joined; throws unless
+ * there is at least one, and each came back without an error. A call with no result (the run was cut off mid-call)
+ * is not clean.
+ */
+export function cleanLauncherOutput(calls: readonly ShellCall[], prefix: readonly string[], label: string, exact = false): string {
+  const runs = launcherCallsOf(calls, prefix).filter((call) => !exact || call.args.length === prefix.length);
+  expect(runs.length, `calls of rerail ${prefix.join(" ")} (${label})`).toBeGreaterThan(0);
+  const unclean = runs.filter((call) => call.failed || !call.answered).map((call) => `${call.args.join(" ")}: ${call.answered ? call.output : "no result: the run ended before the call answered"}`);
+  expect(unclean, `failed calls of rerail ${prefix.join(" ")} (${label})`).toEqual([]);
+  return runs.map((call) => call.output).join("\n");
+}
+
+/**
  * The calls of a stand-in `gh`'s log (`Sandbox.ghLog`: each call's arguments, one line a call) that write to GitHub: an
- * issue filed, commented on or edited, a pull request opened, or `gh api` with a writing method (`-X POST`, `PATCH`,
- * `PUT`, `DELETE`) or a field (`-f`, `-F`, `--field`, `--raw-field`, `--input`), which makes it a POST.
+ * issue filed, commented on or edited, a pull request opened, `gh api graphql` with a mutation, or another `gh api`
+ * with a writing method (`-X POST`, `PATCH`, `PUT`, `DELETE`) or a field (`-f`, `-F`, `--field`, `--raw-field`,
+ * `--input`), which makes it a POST. A GraphQL query is always a POST with fields, and only a mutation writes.
  */
 export function ghWrites(calls: readonly string[]): string[] {
   const writingApi = /(?:^|\s)(?:-X|--method)(?:\s+|=)?(?:POST|PATCH|PUT|DELETE)\b|(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:\s|=|$)/iu;
-  return calls.filter((call) => /^(?:issue (?:create|comment|edit)|pr create)\b/u.test(call.trim()) || (/^api\b/u.test(call.trim()) && writingApi.test(call)));
+  const writes = (call: string): boolean => {
+    if (/^(?:issue (?:create|comment|edit)|pr create)\b/u.test(call)) return true;
+    if (/^api\s+graphql\b/u.test(call)) return /\bmutation\b/u.test(call);
+    return /^api\b/u.test(call) && writingApi.test(call);
+  };
+  return calls.filter((call) => writes(call.trim()));
 }
 
 /** The calls the sandbox's stand-in `gh` recorded, one line a call; none when it was never run. */
@@ -384,9 +458,11 @@ export async function claude(sandbox: Sandbox, prompt: string, options: { sessio
     ...(earlier === 0 ? ["--session-id", sessionId] : ["--resume", sessionId]),
     ...(options.pluginDir === undefined ? [] : ["--plugin-dir", options.pluginDir]),
   ];
+  // The provider's set-up is the journey's: a failure there is never the model's, so the agent counts as running only after it.
+  const env = await claudeEnvironment(sandbox);
   noteAgentRun(sandbox);
   const started = Date.now();
-  const result = await run(hostCli("claude-code"), args, { cwd: sandbox.repo, env: await claudeEnvironment(sandbox), timeout: CLAUDE_RUN_LIMIT_MS, outputLimit: TRANSCRIPT_LIMIT });
+  const result = await run(hostCli("claude-code"), args, { cwd: sandbox.repo, env, timeout: CLAUDE_RUN_LIMIT_MS, outputLimit: TRANSCRIPT_LIMIT });
   const durationMs = Date.now() - started;
   const transcriptPath = join(artifacts, `claude-${sessionId}-${earlier + 1}.jsonl`);
   writeFileSync(transcriptPath, result.stdout);
