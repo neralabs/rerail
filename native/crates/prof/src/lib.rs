@@ -385,6 +385,105 @@ pub fn stages() -> parking_lot::ArcMutexGuard<parking_lot::RawMutex, BTreeMap<St
 /// and marked `copy (0353 step N)` beside it. Bytes and calls are always counted (two relaxed adds); the CPU a copy
 /// takes is timed only when stages are (`on`). A site joins the list at its first copy, so the profile's heading
 /// `copies (decision 0353)` names every site that copied in the run, and a site absent from it copied nothing.
+/// The kept facts a run writes (decision 0117's derived entries, a stage's gathers), a record a put: its relation, its
+/// rows in and packed, its bytes, and the tick counter's ticks of each part of packing it, with this thread's
+/// instructions and cycles where `RERAIL_KEPT_CLOCK=thread` asks (a system call a put, so never the default: the
+/// ticks are one register read). Collected while stages are (`on`); the profile's "Kept facts written" section reads
+/// them, by relation, with every content digest written under more than one name.
+pub mod kept_writes {
+    use std::sync::Mutex;
+
+    /// One put's record.
+    #[derive(Clone, Debug, Default)]
+    pub struct Write {
+        pub rel: String,
+        pub arity: u32,
+        /// The rows given, and the rows packed (distinct).
+        pub rows_in: u64,
+        pub rows: u64,
+        pub bytes: u64,
+        /// Ticks: the rows decoded (a source that decodes a row whole), the order checked and the ranges read, the
+        /// rows sorted and made distinct, the packing planned, the rows placed; and the put's whole, its file's
+        /// metadata and the rows' reads included.
+        pub ticks: [u64; 6],
+        /// This thread's instructions and cycles over the put (`RERAIL_KEPT_CLOCK=thread`); zero otherwise.
+        pub counts: [u64; 2],
+        /// The rows' digest (the content's, whatever the relation's name).
+        pub digest: u64,
+    }
+
+    static ALL: Mutex<Vec<Write>> = Mutex::new(Vec::new());
+
+    /// Whether puts are recorded: while stages are.
+    #[inline]
+    pub fn on() -> bool {
+        super::on()
+    }
+
+    /// Whether a put's thread counters are read (`RERAIL_KEPT_CLOCK=thread`): a system call a put.
+    pub fn thread_clock() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("RERAIL_KEPT_CLOCK").is_ok_and(|v| v == "thread"))
+    }
+
+    pub fn add(w: Write) {
+        ALL.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(w);
+    }
+
+    /// The puts recorded so far.
+    pub fn all() -> Vec<Write> {
+        ALL.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The tick counter (`profile::ticks`).
+    #[inline(always)]
+    pub fn ticks() -> u64 {
+        crate::code_rule_dsl::logic::profile::ticks()
+    }
+
+    /// The tick counter's ticks a second: arm64's counter's own frequency (`CNTFRQ_EL0`); x86-64's measured once,
+    /// against the clock over 10 ms.
+    pub fn ticks_per_second() -> f64 {
+        static RATE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+        *RATE.get_or_init(rate)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn rate() -> f64 {
+        let f: u64;
+        // SAFETY: reads the counter's frequency.
+        unsafe { core::arch::asm!("mrs {0}, cntfrq_el0", out(reg) f, options(nomem, nostack, preserves_flags)) };
+        f as f64
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    fn rate() -> f64 {
+        let (t0, k0) = (std::time::Instant::now(), ticks());
+        while t0.elapsed() < std::time::Duration::from_millis(10) {}
+        let (dt, dk) = (t0.elapsed().as_secs_f64(), ticks().wrapping_sub(k0));
+        if dk == 0 { 1.0 } else { dk as f64 / dt }
+    }
+
+    /// This thread's instructions and cycles retired so far: macOS's `thread_selfcounts`; elsewhere none. A system
+    /// call: read only where `thread_clock` asks.
+    pub fn thread_counts() -> [u64; 2] {
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn thread_selfcounts(kind: i32, buf: *mut u64, nbytes: usize) -> i32;
+            }
+            let mut b = [0u64; 2];
+            // SAFETY: kind 1 fills two u64s, this thread's instructions and cycles.
+            unsafe { thread_selfcounts(1, b.as_mut_ptr(), 16) };
+            b
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            [0, 0]
+        }
+    }
+}
+
 pub mod copies {
     use std::sync::Mutex;
 

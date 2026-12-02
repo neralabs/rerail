@@ -3685,6 +3685,34 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
             self.memo.store(memo, Relaxed);
         }
     }
+    /// `GranuleRows::columns_into`'s walk over the ids' runs of consecutive rows (an owner's rows lie together,
+    /// `picked_ids`), each read by `Source::for_rows_in`.
+    fn decodes_whole(&self) -> bool {
+        true
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        let (n, cols): (usize, Vec<usize>) = (self.n(), (0..self.width).collect());
+        assert_eq!(out.len(), n * self.width, "a value a row and column");
+        let id = |j: usize| self.ids.get(self.lo + j as u32, 0) as usize;
+        let mut j = 0;
+        while j < n {
+            let (first, mut e) = (id(j), j + 1);
+            while e < n && id(e) == first + (e - j) {
+                e += 1;
+            }
+            let mut seen = 0;
+            self.source.for_rows_in(first..first + (e - j), &cols, &mut |r, row| {
+                let at = j + (r - first);
+                for (c, &v) in row.iter().enumerate() {
+                    out[c * n + at] = v;
+                }
+                seen += 1;
+                true
+            });
+            assert_eq!(seen, e - j, "each row of the run read");
+            j = e;
+        }
+    }
 }
 
 /// A derived relation lent to the keep (decision 0401 F6): its rows as one relation in its block, its dead bits and
@@ -3889,6 +3917,29 @@ impl rerail_blocks::packed::RowsIn for GranuleRows {
             self.memos[k].store(memo, Relaxed);
         }
         x
+    }
+    /// Its runs walked once each (`Source::for_rows_in`: a view of the tape walks the documents a range holds, each
+    /// row's node found once for all its columns), where a value read alone searches the runs, then its document,
+    /// then its node: 6,000 to 11,000 instructions a row of a file's input on its put (idc_db28n on all, m3).
+    fn decodes_whole(&self) -> bool {
+        true
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        let (n, cols): (usize, Vec<usize>) = (self.n, (0..self.width).collect());
+        assert_eq!(out.len(), n * self.width, "a value a row and column");
+        for (&(w, at, m), &start) in self.runs.iter().zip(&self.starts) {
+            let (at, start) = (at as usize, start as usize);
+            let mut seen = 0;
+            self.sources[w as usize].for_rows_in(at..at + m as usize, &cols, &mut |r, row| {
+                let j = start + (r - at);
+                for (c, &v) in row.iter().enumerate() {
+                    out[c * n + j] = v;
+                }
+                seen += 1;
+                true
+            });
+            assert_eq!(seen, m as usize, "each row of the run read");
+        }
     }
 }
 

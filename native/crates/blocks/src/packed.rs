@@ -114,6 +114,21 @@ pub trait RowsIn: Sync {
             }
         }
     }
+    /// Whether the source decodes a row whole for less than its values one at a time (a view of the tape walks its
+    /// documents once, where a value read alone finds its row's document and node again): a put then has every row
+    /// decoded once into its scratch (`columns_into`), and packs from there, where its passes (the order check, the
+    /// range, the hashes, the plan, the placing) each read every value.
+    fn decodes_whole(&self) -> bool {
+        false
+    }
+    /// Every row's values into `out` (`n() * arity()` of them, column-major: column `c`'s at `c * n()`), each row
+    /// decoded once. Called only where `decodes_whole`.
+    fn columns_into(&self, out: &mut [i64]) {
+        let n = self.n();
+        for c in 0..self.arity() {
+            self.read(c, At::From(0), &mut out[c * n..(c + 1) * n]);
+        }
+    }
 }
 
 /// The rows a chunked read reads (`RowsIn::read`): those from a position on, or those at the positions given (rows
@@ -612,6 +627,31 @@ pub struct Prepared<'s> {
     order: Vec<u16>,
     /// Whether the rows came in canonical order and distinct, so were not sorted.
     pub in_order: bool,
+    /// The tick counter's ticks (`ticks`) each part of the preparing took: the order checked and the ranges read,
+    /// the rows sorted and made distinct, the packing planned. A put's profile (`rerail_prof::kept_writes`) reads them.
+    pub ticks: [u64; 3],
+}
+
+/// The processor's tick counter (as `rerail_prof::code_rule_dsl::logic::profile::ticks`, which this crate does not
+/// depend on): arm64's virtual counter, x86-64's time-stamp counter. One register read: no system call.
+#[inline(always)]
+pub fn ticks() -> u64 {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let t: u64;
+        // SAFETY: reads the virtual counter, which user code may read on every platform the engine runs on.
+        unsafe { std::arch::asm!("mrs {}, cntvct_el0", out(reg) t, options(nomem, nostack, preserves_flags)) };
+        t
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: the time-stamp counter is readable from user code.
+        unsafe { core::arch::x86_64::_rdtsc() }
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        0
+    }
 }
 
 /// Whether `src`'s `n` rows are strictly increasing in `key`'s order: in canonical order, distinct.
@@ -729,9 +769,11 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
     if matches!(given, Order::Column | Order::Declared) {
         return prepare_column(s, src, n, a, spec, levels, given == Order::Column);
     }
+    let t0 = ticks();
     let key = canonical(spec, a);
     let as_given = given == Order::AsGiven;
     let in_order = as_given || in_canonical_order(src, n, &key);
+    let mut t1 = ticks();
     let (order_ids, lv, m): (Option<&'s [u32]>, Option<&'s [i64]>, usize) = if in_order {
         let lv = levels.map(|l| {
             let out: &mut [i64] = s.take(n);
@@ -743,6 +785,7 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
         (None, lv, n)
     } else {
         let (lo, hi): (Vec<i64>, Vec<i64>) = (0..a).map(|c| col_range(src, n, c)).unzip();
+        t1 = ticks();
         let ids: &mut [u32] = s.take(n);
         for (i, id) in ids.iter_mut().enumerate() {
             *id = i as u32;
@@ -777,10 +820,11 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
         });
         (Some(order), lv, m)
     };
+    let t2 = ticks();
     let order = recorded(spec, a, given);
     let mut plan = plan(s, a, spec, &order, src, order_ids, m);
     plan.levels = lv.map(|v| (v, choose(v)));
-    Prepared { plan, order, in_order: in_order && !as_given }
+    Prepared { plan, order, in_order: in_order && !as_given, ticks: [t1 - t0, t2 - t1, ticks() - t2] }
 }
 
 /// `prepare_src` in `Order::Column`: the rows sorted on the spec's one column unless they lie in its order, or in
@@ -788,19 +832,19 @@ fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec
 /// (`relation::distinct_sorted`), never sorted on every column.
 /// `others`: whether another column's order is kept (`Order::Column`; `Order::Declared` keeps only the spec's).
 fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool) -> Prepared<'s> {
+    let t0 = ticks();
     let sort = spec.sort.map(|c| c as usize).filter(|&c| c < a);
     let range = sort.map(|c| {
-        let (lo, hi) = (0..n).fold((i64::MAX, i64::MIN), |(l, h), r| {
-            let v = src.get(r, c);
-            (l.min(v), h.max(v))
-        });
+        let (lo, hi) = col_range(src, n, c);
         (c, lo, hi.max(lo))
     });
     let ids: &mut [u32] = s.take(n);
     for (i, id) in ids.iter_mut().enumerate() {
         *id = i as u32;
     }
-    let (m, on) = crate::relation::distinct_sorted(s, |c, i| src.get(i, c), a, range, others, ids);
+    let t1 = ticks();
+    let (m, on) = distinct_src(s, src, a, range, others, ids);
+    let t2 = ticks();
     let ids = &ids[..m];
     let in_order = m == n && ids.iter().enumerate().all(|(i, &id)| id as usize == i);
     let order = (!in_order).then_some(ids);
@@ -814,7 +858,101 @@ fn prepare_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &S
     let lead: Vec<u16> = on.map(|c| c as u16).into_iter().collect();
     let mut plan = plan(s, a, spec, &lead, src, order, m);
     plan.levels = lv.map(|v| (v, choose(v)));
-    Prepared { plan, order: lead, in_order }
+    let t3 = ticks();
+    Prepared { plan, order: lead, in_order, ticks: [t1 - t0, t2 - t1, t3 - t2] }
+}
+
+/// Whether column `c` of `src`'s `n` rows lies in ascending order, read a chunk at a time; stops at the first chunk
+/// out of order.
+fn col_sorted(src: Src<'_>, n: usize, c: usize) -> bool {
+    let mut buf = [0i64; crate::col::CHUNK];
+    let mut last = i64::MIN;
+    let mut i = 0;
+    while i < n {
+        let k = (n - i).min(crate::col::CHUNK);
+        src.read(c, At::From(i), &mut buf[..k]);
+        // A chunk's pairs compared without a branch a pair (`fold`, vectorized), then the chunk's first against the
+        // last before it.
+        let down = buf[..k].windows(2).fold(false, |d, w| d | (w[0] > w[1]));
+        if down || buf[0] < last {
+            return false;
+        }
+        last = buf[k - 1];
+        i += k;
+    }
+    true
+}
+
+/// `relation::distinct_sorted` over `src`'s rows in their given order (`ids` is `0..n` on entry), each pass reading a
+/// column a chunk at a time where it lies (`RowsIn::read`), never a value a call: the order check, the sort's keys,
+/// and the rows' hashes (column by column, a chunk of rows a pass). Rows are compared value by value only where their
+/// hashes are equal. The same rows kept, in the same order, as `distinct_sorted`'s, and the same column returned.
+fn distinct_src(scratch: &Scratch, src: Src<'_>, a: usize, want: Option<(usize, i64, i64)>, others: bool, ids: &mut [u32]) -> (usize, Option<usize>) {
+    let m = ids.len();
+    debug_assert!(ids.iter().enumerate().all(|(i, &id)| id as usize == i), "ids are the rows in their given order");
+    // `relation::in_order_on` over rows in their given order.
+    let varies = |c: usize| m > 0 && src.get(0, c) != src.get(m - 1, c);
+    let on = match want.map(|w| w.0).filter(|&c| col_sorted(src, m, c)) {
+        Some(c) => Some(c),
+        None if others => (0..a).filter(|&c| Some(c) != want.map(|w| w.0)).find(|&c| varies(c) && col_sorted(src, m, c)),
+        None => None,
+    };
+    let mut buf = [0i64; crate::col::CHUNK];
+    if let Some((c, lo, hi)) = want.filter(|_| on.is_none()) {
+        let bits = 64 - ((hi as i128 - lo as i128) as u64).leading_zeros();
+        if m > 1 && bits > 0 {
+            let keys: &mut [u64] = scratch.take(m);
+            let mut i = 0;
+            while i < m {
+                let k = (m - i).min(crate::col::CHUNK);
+                src.read(c, At::From(i), &mut buf[..k]);
+                for (x, &v) in keys[i..i + k].iter_mut().zip(&buf[..k]) {
+                    *x = (v as i128 - lo as i128) as u64;
+                }
+                i += k;
+            }
+            let (tk, ti) = (scratch.take::<u64>(m), scratch.take::<u32>(m));
+            crate::sort::radix_pairs(keys, ids, bits, tk, ti);
+        }
+    }
+    // Each row's hash, in `ids`' order: a column at a time, a chunk of rows a read, mixed lane by lane.
+    let hs: &mut [u64] = scratch.take(m);
+    hs.fill(crate::SEED);
+    for c in 0..a {
+        let mut i = 0;
+        while i < m {
+            let k = (m - i).min(crate::col::CHUNK);
+            src.read(c, At::Rows(&ids[i..i + k]), &mut buf[..k]);
+            for (h, &v) in hs[i..i + k].iter_mut().zip(&buf[..k]) {
+                *h = crate::mix(*h, v);
+            }
+            i += k;
+        }
+    }
+    let cap = (2 * m).next_power_of_two().max(2);
+    let mask = cap - 1;
+    let (slots, slot_h): (&mut [u32], &mut [u64]) = (scratch.take(cap), scratch.take(cap));
+    slots.fill(u32::MAX);
+    let mut left = 0;
+    for p in 0..m {
+        let (i, h) = (ids[p] as usize, hs[p]);
+        let mut at = h as usize & mask;
+        let seen = loop {
+            match slots[at] {
+                u32::MAX => {
+                    (slots[at], slot_h[at]) = (i as u32, h);
+                    break false;
+                }
+                j if slot_h[at] == h && (0..a).all(|c| src.get(j as usize, c) == src.get(i, c)) => break true,
+                _ => at = (at + 1) & mask,
+            }
+        };
+        if !seen {
+            ids[left] = ids[p];
+            left += 1;
+        }
+    }
+    (left, on.or(want.map(|w| w.0)))
 }
 
 /// Sorts `ids` (positions of `src`'s rows, column `c` ranging over `lo[c]..=hi[c]`) into the canonical order of
@@ -1017,6 +1155,40 @@ mod tests {
 
     fn spec(a: usize) -> Spec {
         Spec { widths: vec![8; a], sort: Some(0), indexes: Vec::new(), min_log: 0 }
+    }
+
+    /// `distinct_src` keeps the rows `relation::distinct_sorted` keeps, in its order, and names its column: rows in the
+    /// wanted order, in another column's, in neither (sorted on the wanted one), across chunks, with duplicates.
+    #[test]
+    fn chunked_distinct_keeps_what_distinct_sorted_keeps() {
+        let n = 3 * crate::col::CHUNK + 17;
+        let cases: Vec<Vec<i64>> = vec![
+            // Column 0 ascending with repeats; column 1 a few values: duplicates in order.
+            (0..n).map(|i| (i / 3) as i64).chain((0..n).map(|i| (i % 2) as i64)).collect(),
+            // Column 0 shuffled, column 1 ascending: the other column's order kept.
+            (0..n).map(|i| ((i * 7919) % 101) as i64).chain((0..n).map(|i| i as i64 / 5)).collect(),
+            // Neither in order: sorted on column 0, duplicates dropped.
+            (0..n).map(|i| ((i * 7919) % 97) as i64 - 40).chain((0..n).map(|i| ((i * 31) % 5) as i64)).collect(),
+            // One row out of order past the first chunk.
+            (0..n).map(|i| if i == crate::col::CHUNK + 3 { -1 } else { i as i64 }).chain((0..n).map(|_| 9)).collect(),
+        ];
+        for (k, raw) in cases.iter().enumerate() {
+            for others in [true, false] {
+                crate::scratch::with(|s| {
+                    let src = Src::Cols { raw, n };
+                    let (lo, hi) = col_range(src, n, 0);
+                    let want = Some((0, lo, hi));
+                    let ids: &mut [u32] = s.take(n);
+                    ids.iter_mut().enumerate().for_each(|(i, id)| *id = i as u32);
+                    let got = distinct_src(s, src, 2, want, others, ids);
+                    let got_ids = ids[..got.0].to_vec();
+                    let ids: &mut [u32] = s.take(n);
+                    ids.iter_mut().enumerate().for_each(|(i, id)| *id = i as u32);
+                    let was = crate::relation::distinct_sorted(s, |c, i| raw[c * n + i], 2, want, others, ids);
+                    assert_eq!((got, got_ids), (was, ids[..was.0].to_vec()), "case {k}, others {others}");
+                });
+            }
+        }
     }
 
     /// Rows (row-major) as columns.

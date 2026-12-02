@@ -530,6 +530,15 @@ impl RowsIn for PutRows<'_> {
             PutRows::Picked(rows) => rows.read(c, at, out),
         }
     }
+    fn decodes_whole(&self) -> bool {
+        matches!(self, PutRows::Picked(rows) if rows.decodes_whole())
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        match self {
+            PutRows::Picked(rows) => rows.columns_into(out),
+            PutRows::Rel { .. } => unreachable!("a relation's rows are read where they lie"),
+        }
+    }
 }
 
 /// `rows` with each atom column's ids mapped (a forked process's to the store's, `map`): each column's distinct ids
@@ -560,6 +569,20 @@ impl RowsIn for Mapped<'_> {
         if let Some(t) = &self.tables[c] {
             for v in out.iter_mut() {
                 *v = t[v];
+            }
+        }
+    }
+    fn decodes_whole(&self) -> bool {
+        self.rows.decodes_whole()
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        self.rows.columns_into(out);
+        let n = self.rows.n();
+        for (c, t) in self.tables.iter().enumerate() {
+            if let Some(t) = t {
+                for v in &mut out[c * n..(c + 1) * n] {
+                    *v = t[v];
+                }
             }
         }
     }
@@ -635,7 +658,27 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     let rows: &dyn RowsIn = match &mapped { Some(m) => m, None => &rows };
     // `RERAIL_KEPT_PUT_TRACE`: each put's relation, its values and the time its rows took to pack and write.
     let traced = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEPT_PUT_TRACE").is_some()).then(std::time::Instant::now);
-    w.put_rows(meta, rows, levels.as_deref(), given).map_err(StoreError::Io)?;
+    // The profile's record of the put (`rerail_prof::kept_writes`): its rows, bytes and parts' ticks.
+    let recorded = rerail_prof::kept_writes::on();
+    let clock = recorded && rerail_prof::kept_writes::thread_clock();
+    let (k0, c0) = (if recorded { rerail_prof::kept_writes::ticks() } else { 0 }, if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] });
+    let (rows_in, arity) = (rows.n() as u64, rows.arity() as u32);
+    let put = w.put_rows(meta, rows, levels.as_deref(), given).map_err(StoreError::Io)?;
+    if recorded {
+        let whole = rerail_prof::kept_writes::ticks() - k0;
+        let c1 = if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] };
+        let [dec, r, d, pl, place] = put.ticks;
+        rerail_prof::kept_writes::add(rerail_prof::kept_writes::Write {
+            rel: p.rel.clone(),
+            arity,
+            rows_in,
+            rows: put.rows as u64,
+            bytes: put.bytes as u64,
+            ticks: [dec, r, d, pl, place, whole],
+            counts: [c1[0] - c0[0], c1[1] - c0[1]],
+            digest: p.digest,
+        });
+    }
     if let Some(t0) = traced {
         eprintln!("RERAIL_KEPT_PUT {} values {} arity {} us {}", p.rel, expected_bytes(&p.what) / 3, p.types.len(), t0.elapsed().as_micros());
     }
