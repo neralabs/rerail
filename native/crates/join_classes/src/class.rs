@@ -7,8 +7,12 @@ use crate::rowprog::{Bind, Read, RowProg, Src};
 use crate::text::{MadeTextSetup, SubTextSetup, TextCmpSetup, TextIsSetup, TextOpSetup, TextTestSetup};
 use crate::view::{NodeTextSetup, ViewSetup, WitnessSetup};
 
-/// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class.
-pub const SLOTS: usize = 12;
+/// The slots a class's chunks hold (`Chunk`'s columns): a run whose stages reach a slot past them has no class. A
+/// chunk's columns are written and read only where a part binds or carries them, so the slots unused cost nothing.
+pub const SLOTS: usize = 24;
+/// The slots a device's class record holds (`cp_*`'s `CP_SLOTS`, a queue item's `ITEM`): a device class reaches no
+/// slot past them.
+pub const DEVICE_SLOTS: usize = 12;
 
 /// The device's stage modes the parts are of (its `Stage::mode`).
 const JOIN: u32 = 0;

@@ -253,7 +253,8 @@ fn probe<'b>(b: &'b Block, p: &ClassPart, seen: &'b core::cell::Cell<[u64; 2]>) 
     let keys = (0..nk).map(|i| (val(p, p.key[i]), all[i] as usize)).collect();
     let index = (nk > 0).then_some(p.index as usize);
     let probed = BlockProbe { rel, index, cols: all.iter().map(|&c| rel.rows.reader(c as usize)).collect(), dead: dead_of(b, p, rel), seen };
-    ProbeSetup::over(probed, keys, prog(p))
+    // A device record's slots alone: its matches carry no more (`DEVICE_SLOTS`).
+    ProbeSetup::over(probed, keys, prog(p)).carrying((0..crate::class::DEVICE_SLOTS).collect())
 }
 
 /// Each probing part's relation as it lies (the lab's `--cols`): part `k`, its rows, and each column it reads (its
@@ -331,7 +332,7 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
             "Anti" => Part::Anti(probe(block(k)?, p, &seen[k])),
             "Agg" => {
                 let col = (p.agg_kind != 0).then_some(p.agg_col as usize);
-                Part::Agg(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default(), folds: Default::default() })
+                Part::Agg(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default(), bound: None, folds: Default::default() })
             }
             "Filter" => Part::Filter(FilterSetup::new(prog(p))),
             "Map" => Part::Map(MapSetup { binds: (0..p.nbinds as usize).map(|i| (read(p, p.bind_src[i]), p.bind_slot[i] as usize)).collect(), docs: None }),

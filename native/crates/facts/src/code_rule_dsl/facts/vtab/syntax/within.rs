@@ -1897,6 +1897,34 @@ impl Source for NearestChild {
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
         (column == 1).then(|| self.by_member(&[value], eqs))
     }
+    /// A batch of keys with columns given: by `n` (`rf_in`'s `rr_near_child_fdef(n, g, _, #f)`, a class's probe of a
+    /// chunk's sites) each node's one row (`row_of`, one memo for the batch, its documents in order) where it holds
+    /// `eqs`; by `a`, each member's (`by_member`).
+    fn lookup_eq_each(&self, column: usize, values: &[i64], eqs: &[(usize, i64)], each: &mut dyn FnMut(usize, usize)) -> bool {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        match column {
+            0 => {
+                let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+                for (i, &v) in values.iter().enumerate() {
+                    if let Some(r) = self.row_of(v, &mut memo)
+                        && eqs.iter().all(|&(c, x)| self.value(r, c) == x)
+                    {
+                        each(i, r);
+                    }
+                }
+                true
+            }
+            1 => {
+                for (i, &v) in values.iter().enumerate() {
+                    for &r in self.by_member(&[v], eqs).iter() {
+                        each(i, r);
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
     /// A batch of nodes by `n`, each one's row (at most one, solved for the batch) read: `rf_in`'s
     /// `rr_near_child_fdef(n, g, _, body)` of each site read inside `rf_site`'s scan program, not a step of its own.
     fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor) -> bool {

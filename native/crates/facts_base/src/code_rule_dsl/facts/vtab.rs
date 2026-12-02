@@ -633,6 +633,18 @@ pub trait Source: Send + Sync {
     fn lookup_in(&self, _column: usize, _values: &[i64], _doc: i64) -> Option<rerail_blocks::vector::Vector<usize>> {
         None
     }
+    /// `lookup_in`'s rows of each value apart: value `values[i]`'s rows given as `(i, row)`, each value's in a
+    /// one-value `lookup_in`'s order, none read back to learn its value; false (some given) where it is not kept to
+    /// one. By default a `lookup_in` a value.
+    fn lookup_in_each(&self, column: usize, values: &[i64], doc: i64, each: &mut dyn FnMut(usize, usize)) -> bool {
+        for (i, &v) in values.iter().enumerate() {
+            match self.lookup_in(column, &[v], doc) {
+                Some(rows) => rows.iter().for_each(|&r| each(i, r)),
+                None => return false,
+            }
+        }
+        true
+    }
     /// Whether a lookup on `column` can be kept to one document (`lookup_in`).
     fn kept_to_doc(&self, _column: usize) -> bool {
         false
@@ -812,6 +824,17 @@ pub trait Source: Send + Sync {
             None => false,
         }
     }
+    /// `lookup_each`'s rows of each value apart: value `values[i]`'s rows given as `(i, row)`, each value's in a
+    /// one-value `lookup_each`'s order, none read back to learn its value (a batch of keys' probe gives each row to
+    /// its keys so); false (some given) where it scans. By default a `lookup_each` a value.
+    fn lookup_each_of(&self, column: usize, values: &[i64], each: &mut dyn FnMut(usize, usize)) -> bool {
+        for (i, &v) in values.iter().enumerate() {
+            if !self.lookup_each(column, &[v], &mut |r| each(i, r)) {
+                return false;
+            }
+        }
+        true
+    }
     /// `lookup`'s rows for `value`, read by position (`Seq`), in its order; `None` where it scans. A source whose
     /// lookups are runs of rows (a view's document) or a list it holds (a kind's nodes) gives them made into no list
     /// of its own: what a probe's candidates number (`setfix::InRel::probe_size`) and are drawn from (`probe_sample`)
@@ -856,6 +879,17 @@ pub trait Source: Send + Sync {
     /// rather than each row's values read back; `None`: looked up, then filtered.
     fn lookup_eq(&self, _column: usize, _value: i64, _eqs: &[(usize, i64)]) -> Option<rerail_blocks::vector::Vector<usize>> {
         None
+    }
+    /// `lookup_eq` of each value apart: value `values[i]`'s rows given as `(i, row)`; false (some given) where it is
+    /// looked up, then filtered (`lookup_eq`'s `None`). By default a `lookup_eq` a value.
+    fn lookup_eq_each(&self, column: usize, values: &[i64], eqs: &[(usize, i64)], each: &mut dyn FnMut(usize, usize)) -> bool {
+        for (i, &v) in values.iter().enumerate() {
+            match self.lookup_eq(column, v, eqs) {
+                Some(rows) => rows.iter().for_each(|&r| each(i, r)),
+                None => return false,
+            }
+        }
+        true
     }
     fn value(&self, row: usize, column: usize) -> i64;
     /// `value`, with the caller's memo (`row_at_memo`).

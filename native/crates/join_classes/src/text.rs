@@ -742,12 +742,18 @@ pub enum FuncOut {
 /// The site's call of a function: a row's values of its `reads`, and a buffer for a text it makes.
 pub type FuncCall<'a> = Box<dyn Fn(&[i64], &mut Vec<u8>) -> FuncOut + 'a>;
 
+/// The site's read ahead of a chunk's rows' first values (`FuncSetup::ahead`).
+pub type FuncAhead<'a> = Box<dyn Fn(&[i64]) + 'a>;
+
 pub struct FuncSetup<'a> {
     reads: Vec<Val>,
     into: FuncInto,
     book: Texts,
     found: Option<(*const u8, fn(&[u8]) -> u64)>,
     call: FuncCall<'a>,
+    /// The site's read of a chunk's first values ahead of its rows' calls (setfix's `node_reads_ahead`: `@node_path`
+    /// made for the chunk's nodes at once, as the walk's `reads_ahead` makes them for a batch's), where it has one.
+    ahead: Option<FuncAhead<'a>>,
     /// The last row's values and its value (none before the first row).
     last: core::cell::RefCell<(Vec<i64>, Option<Option<i64>>)>,
 }
@@ -755,7 +761,13 @@ pub struct FuncSetup<'a> {
 impl<'a> FuncSetup<'a> {
     /// A function of `reads` by the site's `call`, its value `into`, a text made into `book`.
     pub fn new(reads: Vec<Val>, call: FuncCall<'a>, into: FuncInto, book: Texts) -> Self {
-        FuncSetup { reads, into, book, found: None, call, last: Default::default() }
+        FuncSetup { reads, into, book, found: None, call, ahead: None, last: Default::default() }
+    }
+
+    /// Its chunk's rows' first values read ahead by `ahead` before each row's call (two rows or more).
+    pub fn ahead(mut self, ahead: FuncAhead<'a>) -> Self {
+        self.ahead = Some(ahead);
+        self
     }
 
     /// Its text the atom it is, found in the atoms' directory `atoms` by the store's hash `hash`, no row where none is.
@@ -788,6 +800,13 @@ impl<const S: usize> Step<S> for Func {
         let mut buf = Vec::new();
         let mut vals = Vec::with_capacity(s.reads.len());
         let last = &mut *s.last.borrow_mut();
+        if let Some(ahead) = &s.ahead
+            && n > 1
+            && let Some(&first) = s.reads.first()
+        {
+            let ns: Vec<i64> = at[..n].iter().map(|&r| val(first, c, r as usize)).collect();
+            ahead(&ns);
+        }
         for &r in &at[..n] {
             let r = r as usize;
             vals.clear();

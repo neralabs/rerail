@@ -6393,31 +6393,37 @@ impl Source for Viewed {
     fn lookup_eq(&self, column: usize, value: i64, eqs: &[(usize, i64)]) -> Option<rerail_blocks::vector::Vector<usize>> {
         // The directory's searches' memo, this read's (decision 0353 step 3 on the CPU).
         let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
-        let &[(1, f)] = eqs else { return None };
-        if !matches!(self.view, View::Field) {
-            return None;
-        }
-        let b = &*self.batch;
-        if column == 2 {
-            let Some((doc, local)) = b.node(value, &mut memo) else { return Some(rerail_blocks::vector::Vector::new()) };
-            let p = &b.docs[doc];
-            let x = p.node(local);
-            let own = i64::from(field_atom(p.tag(), p.f().field(x))) == f;
-            return Some(if own { b.row_of_node(View::Field, doc, local, x).into_iter().collect() } else { rerail_blocks::vector::Vector::new() });
-        }
-        if column != 0 {
-            return None;
-        }
         let mut rows = rerail_blocks::vector::Vector::new();
-        if let Some((doc, local)) = b.node(value, &mut memo) {
-            let p = &b.docs[doc];
-            p.each_child_node(local, |c, x| {
-                if i64::from(field_atom(p.tag(), p.f().field(x))) == f {
-                    rows.extend(b.row_of_node(View::Field, doc, c, x));
+        self.eq_rows(column, value, eqs, &mut memo, &mut |r| rows.push(r)).then_some(rows)
+    }
+    /// `lookup_eq` of each value apart, the directory's searches' memo the batch's (its values' documents in order).
+    fn lookup_eq_each(&self, column: usize, values: &[i64], eqs: &[(usize, i64)], each: &mut dyn FnMut(usize, usize)) -> bool {
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        values.iter().enumerate().all(|(i, &v)| self.eq_rows(column, v, eqs, &mut memo, &mut |r| each(i, r)))
+    }
+    /// `lookup_each` of each value apart (`lookup`'s rows of one value: the field index's, else its runs), the
+    /// directory's searches' memo the batch's.
+    fn lookup_each_of(&self, column: usize, values: &[i64], each: &mut dyn FnMut(usize, usize)) -> bool {
+        if matches!(self.view, View::Field) && column == 1 && let Some(f) = self.batch.fields.get() {
+            let firsts = self.batch.firsts(View::Field);
+            for (i, &v) in values.iter().enumerate() {
+                for e in f.of(v).iter() {
+                    each(i, firsts.at(e[0] as usize) + e[1] as usize);
                 }
-            });
+            }
+            return true;
         }
-        Some(rows)
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        values.iter().enumerate().all(|(i, &v)| self.lookup_runs(column, v, None, &mut memo, &mut |r| r.for_each(|x| each(i, x))))
+    }
+    /// `lookup_in` of each value apart: the document found once, the directory's searches' memo the batch's.
+    fn lookup_in_each(&self, column: usize, values: &[i64], doc: i64, each: &mut dyn FnMut(usize, usize)) -> bool {
+        if !self.kept_to_doc(column) {
+            return false;
+        }
+        let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+        let Some(doc) = self.batch.doc(doc, &mut memo) else { return true };
+        values.iter().enumerate().all(|(i, &v)| self.lookup_runs(column, v, Some(doc), &mut memo, &mut |r| r.for_each(|x| each(i, x))))
     }
     fn doc_column(&self) -> Option<usize> {
         matches!(self.view, View::Node | View::Core).then_some(0)
@@ -6688,6 +6694,37 @@ impl Viewed {
             ENDP => Self::end_id(p, local),
             _ => n,
         }
+    }
+
+    /// `lookup_eq`'s rows of `value` given to `each`, `memo` the directory's searches' (the read's); false where it has
+    /// no such lookup: a field's children by its parent (`column` 0) or its own node (2), its field `eqs`' one.
+    fn eq_rows(&self, column: usize, value: i64, eqs: &[(usize, i64)], memo: &mut u32, each: &mut dyn FnMut(usize)) -> bool {
+        let &[(1, f)] = eqs else { return false };
+        if !matches!(self.view, View::Field) {
+            return false;
+        }
+        let b = &*self.batch;
+        if column == 2 {
+            let Some((doc, local)) = b.node(value, memo) else { return true };
+            let p = &b.docs[doc];
+            let x = p.node(local);
+            if i64::from(field_atom(p.tag(), p.f().field(x))) == f {
+                b.row_of_node(View::Field, doc, local, x).into_iter().for_each(&mut *each);
+            }
+            return true;
+        }
+        if column != 0 {
+            return false;
+        }
+        if let Some((doc, local)) = b.node(value, memo) {
+            let p = &b.docs[doc];
+            p.each_child_node(local, |c, x| {
+                if i64::from(field_atom(p.tag(), p.f().field(x))) == f {
+                    b.row_of_node(View::Field, doc, c, x).into_iter().for_each(&mut *each);
+                }
+            });
+        }
+        true
     }
 
     /// `lookup_docs`' rows for one value, given to `each` as runs of rows, in their order; `false` where it has no

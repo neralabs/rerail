@@ -2832,10 +2832,10 @@ impl Fresh {
         self.dedup = method;
     }
     /// Rows `rows` (`rel.k` values each) offered in order, as `offer` offers each, while the wave's rows and the
-    /// relation's stay under `cap` (`false`: stopped there). Their hashes are made `OFFER_BATCH` at a time and the
-    /// slots the wave's table and the relation's set read first for them asked of memory before the first is
-    /// probed: the misses of a batch overlap, where each offer alone waited on two.
-    fn offer_batch(&mut self, rows: &[i64], rel: &Rel, cap: usize) -> bool {
+    /// relation's stay under `cap`: the rows offered (fewer than given: stopped there). Their hashes are made
+    /// `OFFER_BATCH` at a time and the slots the wave's table and the relation's set read first for them asked of
+    /// memory before the first is probed: the misses of a batch overlap, where each offer alone waited on two.
+    pub(super) fn offer_batch(&mut self, rows: &[i64], rel: &Rel, cap: usize) -> usize {
         const OFFER_BATCH: usize = 16;
         let k = rel.k;
         if self.seen.stale {
@@ -2861,11 +2861,11 @@ impl Fresh {
                 h[(i + OFFER_BATCH) % (2 * OFFER_BATCH)] = a;
             }
             if self.n + rel.n >= cap {
-                return false;
+                return i;
             }
             self.offer_hashed(row(i), h[i % (2 * OFFER_BATCH)], rel);
         }
-        true
+        n
     }
     /// `offer`, of `row`'s hash `h` (`Seen::hash`'s) made.
     #[inline(always)]
@@ -6694,65 +6694,86 @@ impl View {
         self.each_one(cols[lead], key[lead], each)
     }
     /// `each_keyed`'s rows of `n` keys at once (key `d`'s `q`th value at `kv[q * CHUNK + d]`), each `(d, row)` into
-    /// `out`, key by key in `d`'s order and each key's in `each_keyed`'s: one lookup of the source by the keys' lead
-    /// values together (`Source::lookup_each`, the walk's lookup of one value given them all), each row given to
-    /// every key whose lead value it holds (read back, `Source::value`). Where a key keeps the lookup to its document
-    /// (`lookup_in`), its document's keys' values together. `false` (nothing written) where the view's lookup is not
-    /// one of its lead column's values (constants of its own, several columns looked up together): its keys are then
-    /// looked up one at a time (`each_keyed`).
+    /// `out`, key by key in `d`'s order and each key's in `each_keyed`'s. The keys' distinct values are looked up in
+    /// one call of the source (the walk's lookup of one value given them all), each value's rows given with its index
+    /// (`Source::lookup_each_of`, `lookup_in_each`, `lookup_eq_each`), so no row's value is read back to learn whose
+    /// it is, and a value several keys hold looked up once. Where the view looks several columns up together
+    /// (`find_columns`) or a source refuses the batch, each distinct key is looked up as `each_keyed` looks it up.
+    /// Always `true`.
     pub(super) fn keyed_batch(&self, cols: &[usize], kv: &[i64], n: usize, lead: usize, out: &mut Vec<(u16, u32)>, scratch: &mut Vec<(i64, i64, u16)>) -> bool {
         const CHUNK: usize = rerail_join_classes::chunk::CHUNK;
-        if !self.eqs.is_empty() || (cols.len() >= 2 && self.src.looks_up_columns()) {
-            return false;
-        }
         let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        let lc = self.cols[cols[lead]];
+        let base = out.len();
         // A document-kept lookup (`each_keyed`'s first branch): its keys by document, each document's values at once.
-        let kept = self.src.doc_column().and_then(|dc| {
+        let kept = self.src.doc_column().filter(|_| self.eqs.is_empty()).and_then(|dc| {
             let j = cols.iter().position(|&k| self.cols[k] == dc)?;
             let i = cols.iter().position(|&k| self.src.kept_to_doc(self.cols[k]))?;
             Some((j, i))
         });
-        let base = out.len();
-        // (document or 0, lead value, key): sorted, so a document's and a value's keys lie together.
-        scratch.clear();
-        let by = kept.map_or(lead, |(_, i)| i);
-        scratch.extend((0..n).map(|d| (kept.map_or(0, |(j, _)| kv[j * CHUNK + d]), kv[by * CHUNK + d], d as u16)));
-        scratch.sort_unstable();
-        let col = kept.map_or(lc, |(_, i)| self.cols[cols[i]]);
-        let mut values: Vec<i64> = Vec::new();
-        let mut at = 0;
-        while at < scratch.len() {
-            let doc = scratch[at].0;
-            let end = at + scratch[at..].partition_point(|x| x.0 == doc);
-            values.clear();
-            values.extend(scratch[at..end].iter().map(|x| x.1));
-            values.dedup();
-            let group = &scratch[at..end];
-            let mut give = |r: usize| {
-                let v = self.src.value(r, col);
-                let lo = group.partition_point(|x| x.1 < v);
-                for x in group[lo..].iter().take_while(|x| x.1 == v) {
-                    out.push((x.2, r as u32));
-                }
-            };
-            match kept {
-                Some(_) => match self.src.lookup_in(col, &values, doc) {
-                    Some(rows) => rows.iter().for_each(|&r| give(r)),
-                    // Its lookup by document refused: the walk's other branches, by its key's lead alone.
-                    None => {
-                        out.truncate(base);
-                        return false;
-                    }
-                },
-                None => {
-                    if !self.src.lookup_each(col, &values, &mut give) {
-                        out.truncate(base);
-                        return false;
+        let columns = kept.is_none() && cols.len() >= 2 && self.eqs.is_empty() && self.src.looks_up_columns();
+        let batched = !columns && {
+            // (document or 0, looked-up value, key): sorted, so a document's and a value's keys lie together.
+            scratch.clear();
+            let by = kept.map_or(lead, |(_, i)| i);
+            scratch.extend((0..n).map(|d| (kept.map_or(0, |(j, _)| kv[j * CHUNK + d]), kv[by * CHUNK + d], d as u16)));
+            scratch.sort_unstable();
+            let col = self.cols[cols[by]];
+            let (mut values, mut starts): (Vec<i64>, Vec<u32>) = (Vec::new(), Vec::new());
+            let mut at = 0;
+            let mut ok = true;
+            while ok && at < scratch.len() {
+                let doc = scratch[at].0;
+                let end = at + scratch[at..].partition_point(|x| x.0 == doc);
+                let group = &scratch[at..end];
+                values.clear();
+                starts.clear();
+                for (t, x) in group.iter().enumerate() {
+                    if values.last() != Some(&x.1) {
+                        values.push(x.1);
+                        starts.push(t as u32);
                     }
                 }
+                starts.push(group.len() as u32);
+                let mut give = |i: usize, r: usize| {
+                    for x in &group[starts[i] as usize..starts[i + 1] as usize] {
+                        out.push((x.2, r as u32));
+                    }
+                };
+                ok = match kept {
+                    Some(_) => self.src.lookup_in_each(col, &values, doc, &mut give),
+                    None if !self.eqs.is_empty() => self.src.lookup_eq_each(col, &values, &self.eqs, &mut give),
+                    None => self.src.lookup_each_of(col, &values, &mut give),
+                };
+                at = end;
             }
-            at = end;
+            ok
+        };
+        if !batched {
+            // Each distinct key as `each_keyed` looks it up, its rows given to every key equal to it.
+            out.truncate(base);
+            let w = cols.len();
+            let cmp = |a: u16, b: u16| (0..w).map(|q| kv[q * CHUNK + a as usize].cmp(&kv[q * CHUNK + b as usize])).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
+            let mut by: Vec<u16> = (0..n as u16).collect();
+            by.sort_unstable_by(|&a, &b| cmp(a, b));
+            let mut key = vec![0i64; w];
+            let mut t = 0;
+            while t < n {
+                let d = by[t];
+                let e = t + 1 + by[t + 1..].iter().take_while(|&&x| cmp(d, x).is_eq()).count();
+                for (q, k) in key.iter_mut().enumerate() {
+                    *k = kv[q * CHUNK + d as usize];
+                }
+                let from = out.len();
+                self.each_keyed(cols, &key, lead, &mut |r| out.push((d, r)));
+                let to = out.len();
+                for &x in &by[t + 1..e] {
+                    for i in from..to {
+                        let r = out[i].1;
+                        out.push((x, r));
+                    }
+                }
+                t = e;
+            }
         }
         // Key by key, each key's rows in the source's order.
         out[base..].sort_by_key(|x| x.0);
@@ -11857,21 +11878,25 @@ fn run_join_collect(j: &JoinRule, store: &Store, syms: &mut Interner, preset: &[
     run_join_in(j, 0, store, syms, &mut [], preset, Some(out), None)
 }
 
-/// The join's rows for each value of slot `y` in turn, collected: `next` is handed the previous value's rows (empty
-/// the first time) and gives the next value, or `None` to stop. One context for every value (a closure's search of
-/// its edges, node after node), not one per value.
-fn run_join_each(j: &JoinRule, store: &Store, syms: &mut Interner, y: usize, next: &mut dyn FnMut(&mut Vector<i64>) -> Option<i64>) -> Result<u64> {
-    let mut one = |out: &mut Vector<i64>, v: &mut [i64]| next(out).map(|x| v[0] = x).is_some();
-    run_join_each_row(j, store, syms, &[y], &mut one)
+/// A join run for each binding (`run_join_in_each`'s `each`): slots `ys` bound to each binding's values of `all`
+/// (`ys.len()` each), the rows of all collected, each binding's end among them pushed to `ends`.
+pub(super) struct Each<'e>(&'e [usize], &'e [i64], &'e mut Vec<usize>);
+
+impl<'e> Each<'e> {
+    fn ys(&self) -> &'e [usize] {
+        self.0
+    }
 }
 
-/// The join's rows for each binding of slots `ys` in turn, collected: `next` is handed the previous binding's rows
-/// (empty the first time) and writes the next binding's values, one per slot of `ys`, or returns false to stop. One
-/// context for every binding (a keyed closure's steps, row after row: decision 0570).
-fn run_join_each_row(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize], next: &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool) -> Result<u64> {
-    let mut out = rerail_blocks::vector::Vector::new();
+/// `j` run for each binding of `all` (`ys.len()` values each), the walk's slots preset to each in turn (one context
+/// for every binding: decision 0570): the rows of all into `out` (cleared first), each binding's end among them in
+/// `ends`. Its class runs every binding in one run (`class_site::Drive::Bindings`): a closure's depth's rows one run,
+/// not a run a row.
+pub(super) fn run_join_bindings(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize], all: &[i64], out: &mut Vector<i64>, ends: &mut Vec<usize>) -> Result<u64> {
+    out.clear();
+    ends.clear();
     walk_entry("each binding");
-    run_join_in_each(j, 0, store, syms, &mut [], &[], Some(&mut out), None, Some((ys, next)), None)
+    run_join_in_each(j, 0, store, syms, &mut [], &[], Some(out), None, Some(Each(ys, all, ends)), None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -12000,7 +12025,7 @@ fn walk_entry(e: &'static str) {
 
 #[allow(clippy::too_many_arguments)]
 fn run_join_in_each(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
-                    paired: Option<&level::Paired>, each: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limited: Option<&mut Limited>) -> Result<u64> {
+                    paired: Option<&level::Paired>, each: Option<Each<'_>>, limited: Option<&mut Limited>) -> Result<u64> {
     // The join's thread CPU, the walk's or the class's (`SetfixCounts::join_ns`).
     let (c0, runs0) = (thread_cpu(), j.class_runs.get());
     let out = run_join_in_each_framed(j, head, store, syms, fresh, preset, collect, paired, each, limited);
@@ -12011,7 +12036,7 @@ fn run_join_in_each(j: &JoinRule, head: usize, store: &Store, syms: &mut Interne
 
 #[allow(clippy::too_many_arguments)]
 fn run_join_in_each_framed(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
-                    paired: Option<&level::Paired>, each: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limited: Option<&mut Limited>) -> Result<u64> {
+                    paired: Option<&level::Paired>, each: Option<Each<'_>>, limited: Option<&mut Limited>) -> Result<u64> {
     if join_frames() {
         let mut args = Some((syms, fresh, collect, each, limited));
         return framed::<JoinFrames, _>(j.spec, &mut || {
@@ -12122,7 +12147,7 @@ pub(super) fn scan_order(j: &JoinRule, store: &Store, i: usize, rows: cands::Row
 
 #[allow(clippy::too_many_arguments)]
 fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
-                    paired: Option<&level::Paired>, each: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, mut limited: Option<&mut Limited>) -> Result<u64> {
+                    paired: Option<&level::Paired>, each: Option<Each<'_>>, mut limited: Option<&mut Limited>) -> Result<u64> {
     // The limit `run` handed this walk (decision 0206). A walk for each value, or from a level's pairs, runs
     // unlimited.
     let t_call = crate::code_rule_dsl::prof::on().then(Instant::now);
@@ -12145,11 +12170,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     }) {
         // The per-binding driver also records empty answers (closure adjacency,
         // for example). Drain it even though this join cannot emit any rows.
-        if let Some((ys, next)) = each {
-            let out = collect.expect("a join run for each value collects");
-            out.clear();
-            let mut vals = vec![0i64; ys.len()];
-            while next(out, &mut vals) { out.clear(); }
+        if let Some(Each(ys, all, ends)) = each {
+            let at = collect.map_or(0, |o| o.len());
+            ends.extend(std::iter::repeat_n(at, all.len() / ys.len().max(1)));
         }
         return Ok(0);
     }
@@ -12159,7 +12182,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     // each value, after it, over the values the walk took.
     let mut check = None;
     let mode = class_site::mode();
-    let each_ys: Option<&[usize]> = each.as_ref().map(|e| e.0);
+    let each_ys: Option<&[usize]> = each.as_ref().map(Each::ys);
     let fits = |p: &class_site::Plan| !(each.is_some() && paired.is_some()) && class_site::fits(p, collect.is_some(), paired.is_some(), each.is_none() && limit.is_none());
     let plan = if mode != class_site::Mode::Off && class_site::takes(limit.as_ref()) { j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| fits(p)) } else { None };
     // The walk's screen (decision 0488), chosen as the walk chooses it, for a rule with a class: the class takes one
@@ -12170,11 +12193,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     };
     if let Some(plan) = plan.filter(|_| screen_fits) {
         if mode == class_site::Mode::On {
-            let drive = match each {
-                Some((ys, next)) => class_site::Drive::Each(ys, next),
-                None => class_site::Drive::Once,
+            let (drive, all_ends) = match each {
+                Some(Each(ys, all, ends)) => (class_site::Drive::Bindings(ys, all, (all.len() / ys.len().max(1)) as u64), Some(ends)),
+                None => (class_site::Drive::Once, None),
             };
-            return class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms, screen: screen.as_ref() }, limit.as_ref(), limited, drive);
+            let (n, got) = class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms, screen: screen.as_ref() }, limit.as_ref(), limited, drive)?;
+            if let Some(ends) = all_ends {
+                ends.extend_from_slice(&got);
+            }
+            return Ok(n);
         }
         if each.is_some() {
             check = Some(Box::new(class_site::Check { class: None, walked: Vec::new(), each: Some((Vec::new(), 0, Vec::new())), class_ns: 0, walk_t0: thread_cpu() }));
@@ -13913,18 +13940,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     for &(s, v) in preset { slots[s] = v; }
     let mut bindings = 0u64;
     match (each, paired, j.steps.first(), j.steps.get(1)) {
-        (Some((ys, next)), ..) => {
-            let mut vals = vec![0i64; ys.len()];
-            loop {
-                let out = cx.collect.as_deref_mut().expect("a join run for each value collects");
-                if !next(out, &mut vals) { break }
-                out.clear();
-                for (&y, &v) in ys.iter().zip(&vals) { slots[y] = v; }
+        (Some(Each(ys, all, ends)), ..) => {
+            for vals in all.chunks_exact(ys.len().max(1)) {
+                for (&y, &v) in ys.iter().zip(vals) { slots[y] = v; }
                 bindings += 1;
                 // Checked, the values taken, and where the binding's rows end (`class_site::Check::each`).
-                if let Some(c) = cx.check.as_mut() && let Some(e) = &mut c.each { e.0.extend_from_slice(&vals); e.1 += 1; }
+                if let Some(c) = cx.check.as_mut() && let Some(e) = &mut c.each { e.0.extend_from_slice(vals); e.1 += 1; }
                 go(&mut cx, 0, &mut slots);
                 flush_batches(&mut cx);
+                ends.push(cx.collect.as_deref().map_or(0, |o| o.len()));
                 if let Some(c) = cx.check.as_mut() { let w = c.walked.len(); if let Some(e) = &mut c.each { e.2.push(w); } }
                 if cx.error.is_some() || cx.stop { break; }
             }

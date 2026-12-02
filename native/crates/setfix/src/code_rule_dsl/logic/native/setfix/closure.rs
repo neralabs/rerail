@@ -36,7 +36,7 @@
 //! wave, decision 0095 §5, `lanes::wave`).
 
 use rerail_blocks::vector::Vector;
-use super::{Body, Component, JoinRule, Key, SEED, Src, Step, Store, Term, run_join_each, run_join_each_row};
+use super::{Body, Component, JoinRule, Key, SEED, Src, Step, Store, Term, run_join_bindings};
 use super::steps::{Src as MadeSrc, Step as Made};
 use rerail_section::Decode;
 use std::sync::Arc;
@@ -525,13 +525,23 @@ pub(super) fn prepare(cl: &Closure, store: &mut Store, syms: &mut super::Interne
         });
     }
     let mut adj = Lists::new();
-    let mut started = false;
-    run_join_each(&cl.rest, store, syms, cl.y, &mut |out: &mut Vector<i64>| {
-        // `out`: the edges out of node `adj.len()`, once a node was searched.
-        if started {
-            out.sort_unstable();
-            out.dedup();
-            for &z in out.iter() {
+    // The nodes not yet searched, all at once (`run_join_bindings`: one run of them), a generation at a time: their
+    // edges taken in their order, as a search a node at a time takes them, each new node searched in the next.
+    let (mut out, mut ends): (Vector<i64>, Vec<usize>) = (Vector::new(), Vec::new());
+    let mut edges: Vec<i64> = Vec::new();
+    while adj.len() < nodes.len() {
+        let from = adj.len();
+        let todo: Vec<i64> = nodes[from..].to_vec();
+        run_join_bindings(&cl.rest, store, syms, &[cl.y], &todo, &mut out, &mut ends).ok()?;
+        let mut at = 0;
+        for &end in &ends {
+            // The edges out of the next node searched.
+            edges.clear();
+            edges.extend_from_slice(&out[at..end]);
+            at = end;
+            edges.sort_unstable();
+            edges.dedup();
+            for &z in &edges {
                 let id = *index.entry(z).or_insert_with(|| {
                     nodes.push(z);
                     (nodes.len() - 1) as u32
@@ -540,10 +550,7 @@ pub(super) fn prepare(cl: &Closure, store: &mut Store, syms: &mut super::Interne
             }
             adj.end();
         }
-        started = true;
-        nodes.get(adj.len()).copied()
-    })
-    .ok()?;
+    }
     drop(h);
     let n = nodes.len();
     prof::count("closure", "nodes searched", n as u64);
@@ -600,6 +607,9 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
     // Each shared test's answer for each row of the depth: 0 not asked yet, 1 holds, 2 does not.
     let mut answers: Vec<Vector<u8>> = (0..cl.tests.len()).map(|_| Vector::new()).collect();
     let mut ends: Vector<i64> = Vector::new();
+    // A depth's rows that pass a rest's tests, each a binding of the rest (`run_join_bindings`: one run of them all),
+    // the rest's rows of them all, and each binding's end among them.
+    let (mut bound, mut joined, mut bends): (Vec<i64>, Vector<i64>, Vec<usize>) = (Vec::new(), Vector::new(), Vec::new());
     // A test asked as the index's probe alone (the spike, decision 0561); `RERAIL_DIRECT_TESTS=off` asks it as a join.
     let direct = std::env::var("RERAIL_DIRECT_TESTS").map_or(true, |v| v != "off");
     let asked: Vec<std::cell::RefCell<super::cands::Asked>> = cl.tests.iter().map(|_| Default::default()).collect();
@@ -644,21 +654,15 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
                         answers[t][r] = if super::cands::holds(&cl.tests[t], &cl.tests[t].steps[0], store, row, &mut a) { 1 } else { 2 };
                     }
                 } else if !ask.is_empty() {
-                    let mut i = 0;
-                    let got = &mut answers[t];
-                    run_join_each_row(&cl.tests[t], store, syms, &all, &mut |out: &mut Vector<i64>, vals: &mut [i64]| {
-                        if i > 0 {
-                            got[ask[i - 1] as usize] = if out.is_empty() { 2 } else { 1 };
-                        }
-                        if i == ask.len() {
-                            return false;
-                        }
-                        let r = ask[i] as usize;
-                        vals.copy_from_slice(&frontier[r * k..(r + 1) * k]);
-                        i += 1;
-                        true
-                    })
-                    .ok()?;
+                    // Every row asked in one run (`run_join_bindings`): a row holds where its binding made a row.
+                    let rows: Vec<i64> = ask.iter().flat_map(|&r| frontier[r as usize * k..(r as usize + 1) * k].iter().copied()).collect();
+                    let (mut out, mut ends) = (Vector::new(), Vec::new());
+                    run_join_bindings(&cl.tests[t], store, syms, &all, &rows, &mut out, &mut ends).ok()?;
+                    let mut from = 0;
+                    for (&r, &end) in ask.iter().zip(&ends) {
+                        answers[t][r as usize] = if end > from { 1 } else { 2 };
+                        from = end;
+                    }
                 }
                 let a = &answers[t];
                 alive.retain(|&i| (a[i as usize] == 1) == want);
@@ -679,22 +683,11 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
                         ends.extend(terms.iter().map(|t| match *t { Ok(c) => row[c], Err(v) => v }));
                     }
                 }
+                None if alive.is_empty() => {}
                 None => {
-                    let mut i = 0;
-                    let got = &mut ends;
-                    run_join_each_row(&rd.rest, store, syms, &rd.slots, &mut |out: &mut Vector<i64>, vals: &mut [i64]| {
-                        if i > 0 {
-                            got.extend_from_slice(out);
-                        }
-                        if i == alive.len() {
-                            return false;
-                        }
-                        let r = alive[i] as usize;
-                        vals.copy_from_slice(&frontier[r * k..(r + 1) * k]);
-                        i += 1;
-                        true
-                    })
-                    .ok()?;
+                    bound.clear();
+                    bound.extend(alive.iter().flat_map(|&r| frontier[r as usize * k..(r as usize + 1) * k].iter().copied()));
+                    run_join_bindings(&rd.rest, store, syms, &rd.slots, &bound, &mut ends, &mut bends).ok()?;
                 }
             }
             let _push_h = prof::host("closure", "keyed: the readers' rows pushed");
@@ -707,26 +700,22 @@ fn keyed(cl: &Closure, store: &mut Store, syms: &mut super::Interner) -> Option<
         drop(ends_h);
         for kp in &cl.keyed {
             let alive = passing(&kp.need, &mut answers, store, syms)?;
-            let mut i = 0;
-            run_join_each_row(&kp.rest, store, syms, &kp.slots, &mut |out: &mut Vector<i64>, vals: &mut [i64]| {
-                if i > 0 {
-                    let r = alive[i - 1] as usize;
-                    let row = &frontier[r * k..(r + 1) * k];
-                    for &z in out.iter() {
-                        let at = made.len();
-                        made.extend_from_slice(row);
-                        made[at + cl.col] = z;
-                    }
+            if alive.is_empty() {
+                continue;
+            }
+            bound.clear();
+            bound.extend(alive.iter().flat_map(|&r| frontier[r as usize * k..(r as usize + 1) * k].iter().copied()));
+            run_join_bindings(&kp.rest, store, syms, &kp.slots, &bound, &mut joined, &mut bends).ok()?;
+            let mut from = 0;
+            for (&r, &end) in alive.iter().zip(&bends) {
+                let row = &frontier[r as usize * k..(r as usize + 1) * k];
+                for &z in &joined[from..end] {
+                    let at = made.len();
+                    made.extend_from_slice(row);
+                    made[at + cl.col] = z;
                 }
-                if i == alive.len() {
-                    return false;
-                }
-                let r = alive[i] as usize;
-                vals.copy_from_slice(&frontier[r * k..(r + 1) * k]);
-                i += 1;
-                true
-            })
-            .ok()?;
+                from = end;
+            }
         }
         frontier.clear();
         if let Some((seen, all)) = &mut scratch {
