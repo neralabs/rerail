@@ -90,8 +90,11 @@ describe("Rerail API over HTTP", () => {
     await removeFolder(root);
   });
 
-  /** A completed run with an explicit start time, which is what every range query is bounded by. */
-  function seedAudit(audit: { sessionId?: string; at: number; finishedAt?: number; violations?: CodeRuleViolation[]; audited?: string[]; mode?: "steer" | "log" }): string {
+  /**
+   * A completed run with an explicit start time, which is what every range query is bounded by; with `finishedAt` null,
+   * a run still going that has reported its violations so far.
+   */
+  function seedAudit(audit: { sessionId?: string; at: number; finishedAt?: number | null; violations?: CodeRuleViolation[]; audited?: string[]; mode?: "steer" | "log" }): string {
     const auditId = auditStore.start({
       sessionId: audit.sessionId ?? SESSION.sessionId,
       workspaceRoot: root,
@@ -103,7 +106,9 @@ describe("Rerail API over HTTP", () => {
       paths: ["web/src/x.ts"],
       ruleProvenance: [],
     });
-    auditStore.finish(auditId, { status: "completed", violations: audit.violations ?? [], failures: [] });
+    const result = { violations: audit.violations ?? [], failures: [] };
+    if (audit.finishedAt === null) auditStore.progress(auditId, result);
+    else auditStore.finish(auditId, { status: "completed", ...result });
     database.update(audits).set({ startedAt: audit.at, ...(audit.finishedAt === undefined ? {} : { finishedAt: audit.finishedAt }) })
       .where(eq(audits.auditId, auditId)).run();
     return auditId;
@@ -381,7 +386,7 @@ describe("Rerail API over HTTP", () => {
   it("places a note on the last steer of its rule that reached the agent before it, not on a later check whose steer had not", async () => {
     for (const sessionId of ["session-answered", "session-elsewhere"]) sessionStore.openSession({ ...SESSION, sessionId }, 2_000);
     const steered = { ...flagged, id: "violation-steered", path: "web/src/z.ts", mode: "steer" as const };
-    const check = (at: number, finishedAt: number) => seedAudit({ sessionId: "session-answered", at, finishedAt, violations: [steered] });
+    const check = (at: number, finishedAt: number | null) => seedAudit({ sessionId: "session-answered", at, finishedAt, violations: [steered] });
     const receipt = (observedAt: number, payload: unknown, sessionId = "session-answered") =>
       sessionStore.append({ sessionId, kind: "steering-delivered", observedAt, payload });
     // The steer the agent answers: its check finished, then the turn's end carried it.
@@ -391,7 +396,7 @@ describe("Rerail API over HTTP", () => {
     // answered steer went out and finished after it, one finished with its steer still waiting, one still running.
     check(2_180, 2_300);
     check(2_310, 2_320);
-    check(2_330, 2_450);
+    check(2_330, null);
     // Receipts that say no steer of the rule reached this session's agent: another rule's, a `ruleIds` that is no
     // list, another session's, and one whose text is no JSON.
     receipt(2_340, { ruleIds: ["another-rule"] });
