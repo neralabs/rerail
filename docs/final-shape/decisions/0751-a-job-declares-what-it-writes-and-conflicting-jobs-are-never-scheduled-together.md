@@ -118,6 +118,11 @@ and the CPU device; on the M3's Metal 105 of 106 with the ledger's gate.
 
 After steps 4 and 5: the ledger's tests (32, with the gate, the admission's order and the cycle between them) and
 the blocks crate's (130) pass; the join program's and the device strata's (104) on the GB10's CUDA, its OpenCL with
-images kept and the CPU device; 106 of 107 on the M3's Metal (the capture test, below). The one,
-`a_launch_captured_names_its_shapes_and_regions`, fails on the M3 at this decision's start too, and passes on another
-Mac with it: the capture takes a record's word for an address in one of its regions (`unbound_in items counts`).
+images kept and the CPU device; 106 of 107 on the M3's Metal. The one,
+`a_launch_captured_names_its_shapes_and_regions`, failed on the M3 at this decision's start too, and passed on
+another Mac: the M3 maps two of the launch's blocks at multiples of 4 GB (`0xd_0000_0000`), where a record's pair of
+small 32-bit values (19, 13) reads as an address inside one. The capture no longer counts a word into a region at a
+multiple of 4 GB (`join_capture`), and the test passes on the M3. On Apple's OpenCL 104 of 107: the capture test, and
+two of node texts (`a_nodes_text_on_the_device_is_read_where_its_source_lies`,
+`a_stages_node_texts_past_the_arena_run_again_in_one_program`: "no symbol"), which fail the same before this
+decision. The V100 not run: its guest's cloud sign-in expired.
