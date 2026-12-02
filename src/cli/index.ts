@@ -11,7 +11,6 @@ export {
 } from "./activation-cli.js";
 export { runRulesCommand } from "./project-cli.js";
 export { describeRemoteStatus, runRemoteCommand } from "./remote-cli.js";
-export { runRuleApproveCommand } from "./rule-approval-cli.js";
 export { AGENT_SESSION_VARIABLES, agentSession } from "../engine/agent-session.js";
 export { parseRuleDraft, testRuleDraftCases } from "./rule-draft.js";
 export {

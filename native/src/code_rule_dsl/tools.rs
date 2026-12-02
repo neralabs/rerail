@@ -2148,9 +2148,13 @@ mod pack_split_tests {
 
     packs! {
         the_data_layer_is_split_with_its_crossings_declared: "docs/rule-syntax/data-layer",
+        the_alembic_pack_is_split_with_its_crossings_declared: "packs/alembic/rules",
         the_blade_pack_is_split_with_its_crossings_declared: "packs/blade/rules",
+        the_celery_pack_is_split_with_its_crossings_declared: "packs/celery/rules",
         the_complexity_pack_is_split_with_its_crossings_declared: "packs/complexity/rules",
         the_django_pack_is_split_with_its_crossings_declared: "packs/django/rules",
+        the_drf_pack_is_split_with_its_crossings_declared: "packs/drf/rules",
+        the_fastapi_pack_is_split_with_its_crossings_declared: "packs/fastapi/rules",
         the_next_pack_is_split_with_its_crossings_declared: "packs/next/rules",
         the_node_pack_is_split_with_its_crossings_declared: "packs/node/rules",
         the_php_pack_is_split_with_its_crossings_declared: "packs/php/rules",
@@ -2159,9 +2163,14 @@ mod pack_split_tests {
         the_react_pack_is_split_with_its_crossings_declared: "packs/react/rules",
         the_rerail_pack_is_split_with_its_crossings_declared: "packs/rerail/rules",
         the_tanstack_query_pack_is_split_with_its_crossings_declared: "packs/tanstack-query/rules",
+        the_pydantic_pack_is_split_with_its_crossings_declared: "packs/pydantic/rules",
+        the_pytest_pack_is_split_with_its_crossings_declared: "packs/pytest/rules",
+        the_python_practice_pack_is_split_with_its_crossings_declared: "packs/python-practice/rules",
+        the_python_security_pack_is_split_with_its_crossings_declared: "packs/python-security/rules",
         the_rr_pack_is_split_with_its_crossings_declared: "docs/rule-syntax/packs/rr",
         the_rust_pack_is_split_with_its_crossings_declared: "packs/rust/rules",
         the_sql_pack_is_split_with_its_crossings_declared: "packs/sql/rules",
+        the_sqlalchemy_pack_is_split_with_its_crossings_declared: "packs/sqlalchemy/rules",
         the_typescript_pack_is_split_with_its_crossings_declared: "packs/typescript/rules",
         the_vue_pack_is_split_with_its_crossings_declared: "packs/vue/rules",
     }

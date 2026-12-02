@@ -36,3 +36,5 @@ Fixes #
 - [ ] A change to what the core package ships adds an entry file in `.changelog/`, named for its change type
 - [ ] The rule-file format, the API and installed packs keep working, or this says above what changes and how
       people upgrade
+- [ ] `npm run report:hotspots -- --branch` names no refactor candidate, or this says above which file it names (a
+      coding agent also tells the person it works for)

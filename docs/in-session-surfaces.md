@@ -190,7 +190,7 @@ Each coding agent waits briefly after an edit for its check, so the steer lands 
 <details>
 <summary>Wait times</summary>
 
-- **Claude Code, Codex, Cursor** wait up to one second after an edit for its check, so the agent sees the steer under the edit and can act that turn. Checks usually take tens of milliseconds. At turn end they wait for all of the turn's checks while the hook waits, up to 30 seconds; once the hook gives up, the session's next prompt or tool call no longer waits behind the turn end, and the first prompt, tool call or turn end after the checks finish carries their steers.
+- **Claude Code, Codex, Cursor** wait up to one second after an edit for its check, so the agent sees the steer under the edit and can act that turn. Checks usually take tens of milliseconds. At turn end they wait for all of the turn's checks, up to 15 seconds; past that the turn end answers with the steers that have come, the session's next prompt or tool call no longer waits behind it, and the first prompt, tool call or turn end after the checks finish carries the rest.
 - **OMP and Pi** wait up to 10 seconds at a tool result and at turn end, so a shell command that wrote thousands of files does not stall the agent for minutes.
 
 Slower checks steer at the next hook, reply or poll. The waits are fixed, not per rule. A hook stops waiting for a Rerail too busy to answer it within 30 seconds; a steer its answer would have carried goes to the session's next hook. A daemon that runs but has stopped reading costs only the hooks that start in its first 12 s their wait: later hooks answer at once, the daemon checks their events in order once it reads again, and what it finds reaches the agent with the session's next answer ([details](troubleshooting.md#rerail-status-says-hooks-run-but-nothing-was-recorded)).
@@ -364,7 +364,6 @@ It only reads: it never starts a daemon, runs a check or writes anything. OMP an
 <summary>Suffixes appended when they apply</summary>
 
 - ` · worktree` after the rule count, while the checkout runs its own rules from `.rerail/rules` ([a worktree's own rules](rule-packs.md#a-worktrees-own-rules)). Links to their pack page: `R E R A I L ● 27 rules · worktree · steered 3×`.
-- ` · N to approve` while N rules or packs on here run in Log awaiting [approval](rule-scoping.md#approval); a pack counts once. Links to the repository's Overview, which lists them.
 - ` · indexing` in OMP, not Pi, during indexing ([above](#edits-made-by-shell-commands-and-before-rules-are-ready)).
 - `engine unavailable` if the rule engine could not load, or this Rerail has no [content store](how-setup-works.md#the-content-store) for code rules; `rerail status` gives the reason.
 - `audit failed (N failures)` if the latest audit failed; N counts every failure, including any beyond its list of at most 20.

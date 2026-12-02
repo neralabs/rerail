@@ -93,7 +93,7 @@ command line can set the file aside, with `--pack` (below).
 file's packs, each attached at its `folders` or the whole repository, and the tree's own rules, each rule starting
 with its pack's `on` and `mode`, and with the options its pack's `config` sets. The home's attachments and rule
 settings are not used, even where Rerail is set up in the checkout, so a developer's local scan reproduces CI exactly.
-The home's approvals are, exactly as today ([Approval](#approval)). Without the file, the scan is what it is today:
+Every pack the file lists runs as it is set ([Trust](#trust)). Without the file, the scan is what it is today:
 the home's configuration when Rerail is set up there, else the tree's rules plus each `--pack`. With the file and
 `--pack`, the throwaway configuration holds the `--pack` packs in place of the file's (below).
 
@@ -122,8 +122,7 @@ trying a pack, or a version of one, on a repository that lists its packs, withou
 than adding keeps each scan's packs from one source, so the home's installed versions never mix with the file's pinned
 ones and no rule is needed for a pack named in both. It does not weaken "one commit decides": the change under review
 still cannot choose its packs, since `--pack` comes from the command that runs the scan, and the report says the file
-was set aside (every pack `from: "home"`). Approval is as without the file: a third party's pack, or one installed
-from a folder, runs in Log until approved. Without `--pack`, the file decides. The first draft refused `--pack` here,
+was set aside (every pack `from: "home"`). Without `--pack`, the file decides. The first draft refused `--pack` here,
 as the choice that could be loosened later; replacing is that loosening.
 
 **The report names the packs.** `rerail.scan/1` gains a field, which its contract allows: `packs`, each pack the scan
@@ -138,7 +137,7 @@ A session in a started, set-up checkout whose tree has `.rerail/packs.json` runs
 
 - **Attachments.** The file's packs are the repository's pack attachments for that checkout, at their `folders` or
   the whole repository, the way `.rerail/rules/` is attached without a row today. The database's pack attachments for
-  that repository are not used while the file exists. Rule settings, library rules and approvals still apply by id,
+  that repository are not used while the file exists. Rule settings and library rules still apply by id,
   as they do across a pack upgrade.
 - **Options.** The file's `config` applies to its packs' rules as in a scan, resolved by the same code
   (`declaredPackRuleConfigs`, `src/engine/catalog/packs-file/pack-config.ts`), so a session and a scan of one commit
@@ -148,7 +147,7 @@ A session in a started, set-up checkout whose tree has `.rerail/packs.json` runs
 - **Published packs** come from a store of exact versions in the Rerail home (`$RERAIL_HOME/pack-versions/`, one
   folder per package and version), so two repositories that list different versions of one pack each run theirs.
 - **Who fetches them** (settled in review). The daemon fetches a listed version of Rerail's own packs
-  (`@neralabs/*`) into the store by itself, since they already run without approval: a branch that bumps one runs the
+  (`@neralabs/*`) into the store by itself, since Rerail publishes them: a branch that bumps one runs the
   same rules in a session as in CI. A third party's pack still waits for a person: `rerail packs add --repo <dir>`
   installs what the checkout's file lists, and set-up and `rerail start` offer to. So no branch, including someone
   else's pull request, makes the daemon run an npm install of a third party's package with the developer's login. A
@@ -159,20 +158,16 @@ A session in a started, set-up checkout whose tree has `.rerail/packs.json` runs
 
 Without the file, a session runs what the database attaches, as today.
 
-## Approval
+## Trust
 
-Content no one approved on this machine runs in Log, exactly as today, and nothing in this change weakens that:
+Every pack the file lists runs as it is set, as an installed pack does: Rerail's own, a third party's, and a `path`
+pack alike.
 
-- Rerail's own packs fetched from npm need no approval, as today.
-- A third party's pack fetched from npm runs in Log until a person approves that version
-  (`rerail rules approve <package>`), as today. Its approval digest is of its content, so an approval made after
-  `rerail packs add <package>@<version>` covers the copy the scan fetches.
 - A `path` pack counts as installed from a folder whatever its `package.json` says, `@neralabs/*` and a missing
-  `package.json` included: it runs in Log until approved, and never passes as Rerail's. `rerail rules approve` in a
-  checkout lists the checkout's `path` packs beside its own rules, so CI approves them from the base branch's checkout
-  as it approves the rules today (`rerail rules approve <package> --repo ./base`).
-- `.rerail/packs.json` itself needs no approval: it only chooses among packs, and each pack's content is approved or
-  not on its own terms. Listing a third party's pack, or a `path` pack, does not make it steer.
+  `package.json` included, and never passes as Rerail's.
+- The file and every `path` pack are files in the repository. A pull request that changes them shows the change in its
+  diff, and code review is the check on what they run. With `--rules-ref`, a change cannot choose the packs that judge
+  it ([threat model, T3](threat-model.md#t3-prompt-injection-through-steer-text)).
 
 ## What it changes for existing installations
 
@@ -195,8 +190,7 @@ Behind `RERAIL_EXPERIMENTAL_HEADLESS_SCAN`, the switch `rerail scan` already nee
    commit run the same rules; changing the file changes the next scan's rules; a file that cannot be parsed is a clear
    error; the report names every rule's pack; a pack with `folders` judges only those folders; this repository's own
    committed file reads as it is.
-3. `rerail rules approve` lists a checkout's `path` packs.
-4. Docs ([headless scan](headless-scan.md), [rule packs](rule-packs.md), [internal testing](internal-testing.md)) and a
+3. Docs ([headless scan](headless-scan.md), [rule packs](rule-packs.md), [internal testing](internal-testing.md)) and a
    changelog entry.
 
 Next, each its own pull request: sessions reading the file (the version store, the daemon's catalog per checkout, its
