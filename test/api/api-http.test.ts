@@ -244,25 +244,34 @@ describe("Rerail API over HTTP", () => {
     addLibraryRules();
     sessionStore.openSession({ ...SESSION, sessionId: "session-apart" }, 1_000);
     sessionStore.openSession({ ...SESSION, sessionId: "session-same" }, 1_000);
+    sessionStore.openSession({ ...SESSION, sessionId: "session-unnamed" }, 1_000);
     const at = (path: string) => ({ ...flagged, id: path, path: `web/src/${path}.ts`, mode: "steer" as const });
     const note = (id: string, sessionId: string, recordedAt: number) => ({
       id, ruleId: flagged.ruleId, sessionId, repositoryId: "repo", reason: `reason ${id}`, rerailVersion: "0", recordedAt,
     });
-    // The first check's steer reached the agent; the note came while the next check ran, and that check's steer never did.
+    // The first check's steer reached the agent; the note came while the next check ran, whose steer never did, so the
+    // note answers the first: the last steer of the rule that reached the agent before it.
     seedAudit({ sessionId: "session-apart", at: 1_100, finishedAt: 1_200, violations: [at("one")] });
     seedAudit({ sessionId: "session-apart", at: 1_300, finishedAt: 1_500, violations: [at("two")] });
     sessionStore.append({ sessionId: "session-apart", kind: "steering-delivered", observedAt: 1_250, payload: { ruleIds: [flagged.ruleId] } });
     // Here the note answers the one steer that reached the agent.
     seedAudit({ sessionId: "session-same", at: 1_100, finishedAt: 1_200, violations: [at("three")] });
     sessionStore.append({ sessionId: "session-same", kind: "steering-delivered", observedAt: 1_250, payload: { ruleIds: [flagged.ruleId] } });
-    database.insert(steerFeedback).values([note("apart", "session-apart", 1_350), note("same", "session-same", 1_260)]).run();
+    // No receipt here names the rule, as an older Rerail's named none: the note answers a steer not known to have
+    // reached the agent.
+    seedAudit({ sessionId: "session-unnamed", at: 1_100, finishedAt: 1_200, violations: [at("four")] });
+    sessionStore.append({ sessionId: "session-unnamed", kind: "steering-delivered", observedAt: 1_250, payload: {} });
+    database.insert(steerFeedback).values([
+      note("apart", "session-apart", 1_350), note("same", "session-same", 1_260), note("unnamed", "session-unnamed", 1_260),
+    ]).run();
 
     const { rules } = await getJson<{ rules: Record<string, object> }>("/api/rules/activity?since=0");
-    expect(rules[flagged.ruleId]).toMatchObject({ distinctViolations: 3, deliveredViolations: 2, declinedViolations: 2, declinedDeliveredViolations: 1 });
+    expect(rules[flagged.ruleId]).toMatchObject({ distinctViolations: 4, deliveredViolations: 2, declinedViolations: 3, declinedDeliveredViolations: 2 });
     const { sessions } = await getJson<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
     const counts = (sessionId: string) => sessions.find(row => row.sessionId === sessionId);
-    expect(counts("session-apart")).toMatchObject({ steeredViolations: 2, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 0 });
+    expect(counts("session-apart")).toMatchObject({ steeredViolations: 2, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 1 });
     expect(counts("session-same")).toMatchObject({ steeredViolations: 1, deliveredViolations: 1, declinedViolations: 1, declinedDeliveredViolations: 1 });
+    expect(counts("session-unnamed")).toMatchObject({ steeredViolations: 1, deliveredViolations: 0, declinedViolations: 1, declinedDeliveredViolations: 0 });
   });
 
   it("lists a rule taken out of the rules it reports while it has violations in range, marked removed", async () => {
