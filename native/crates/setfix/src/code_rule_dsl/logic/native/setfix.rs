@@ -6253,10 +6253,14 @@ pub fn keep_trial_rows(conn: impl Scoped, name: &str) -> Result<u64> {
     let Some(cut) = comp.cut.as_mut().filter(|c| c.next == probe) else { return Ok(0) };
     let Some(left) = cut.left.as_mut().filter(|l| l.of == sample.of) else { return Ok(0) };
     let k = store.rels[head].k.max(1);
+    // Collected by the trial (`run_join_in_each`'s `collect`), in no order its plan carried: its writer writes them
+    // sorted, a run of their own (the design "Planned Row Orders", step 4, item 2).
+    cut.fresh[head].plan_sorted(true);
     for row in rows.chunks_exact(k) {
         cut.fresh[head].emitted += 1;
         cut.fresh[head].offer(row, &store.rels[head]);
     }
+    cut.fresh[head].plan_sorted(false);
     for (w, b) in sample.bits.iter().enumerate() {
         let mut m = *b;
         while m != 0 {

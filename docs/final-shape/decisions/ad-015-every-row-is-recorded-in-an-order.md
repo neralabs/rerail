@@ -147,6 +147,10 @@ unplanned path, `Arrives::none`, and `members`.
   where its next probe's key order was not taken) are planned as the range is. Measured: rows sorted in no planned
   run 171 (import_package_rr_dk's 54,115 rows offered in no planned run gone; public_candidate's cut, 3,017 sorted
   in the run before, did not fall in the measured run); findings identical, no row out of its plan's order.
+- **A cut probe's trial rows are written sorted** (`keep_trial_rows`, O169): collected by the trial in no order its
+  plan carried, they were offered to the wave in none; its writer now writes them a run of their own, sorted as
+  planned (item 2). Measured: rows sorted in no planned run 43 (171), the writers' planned sorts 12,538,510, every
+  site 40,908,799; findings identical, no row out of its plan's order.
 
 ## Tests
 
