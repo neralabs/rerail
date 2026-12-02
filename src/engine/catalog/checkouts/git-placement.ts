@@ -94,12 +94,13 @@ export function lookupEnvironment(): string | undefined {
   return set.length === 0 ? undefined : set.map(name => `${name}=${process.env[name]}`).join("\n");
 }
 
+/**
+ * An lstat's answer. Read as bigint: Windows gives a file's identity as a 64-bit file id, which a number rounds, so two
+ * folders made one after the other could read as one and a checkout moved into another's place keep its kept answer.
+ */
 type Looked = BigIntStats | "none" | undefined;
 
-/**
- * An lstat that answers `"none"` for a missing path and undefined for one it cannot read. Its numbers are bigints: a
- * Windows file id is 64 bits, which a number rounds past 2^53, so two folders could read as one ({@link described}).
- */
+/** An lstat that answers `"none"` for a missing path and undefined for one it cannot read. */
 function look(path: string): Looked {
   try {
     return lstatSync(path, { bigint: true, throwIfNoEntry: false }) ?? "none";
