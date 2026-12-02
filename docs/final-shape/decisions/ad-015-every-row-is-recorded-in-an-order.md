@@ -93,6 +93,11 @@ unplanned path, `Arrives::none`, and `members`.
   A morsel's rows listed ascending are planned as the range they lie in, listed in the probe's order by that order
   (`scan_by`). Measured: rows sorted in no planned run 554,009 (928,057), every site 40,153,984; findings identical
   (61af181ed8's run again as the baseline), no row out of its plan's order.
+- **A walk over a level's pairs plans its head's runs**: the pairs are in left row order, then right row order
+  (`Kernel::Join`), so left rows ascending are the first atom's rows as they lie, and the plan derives the head's
+  order from their recorded runs, the right rows for one left row in no order known (`planned_arrives`'s `unknown`).
+  Measured: rf_fn_seen_rr_dk's 274,363 rows sorted in no planned run gone; all 545,817; findings identical, no row
+  out of its plan's order.
 
 ## Tests
 

@@ -12502,9 +12502,10 @@ pub(super) fn why_unplanned(why: &'static str) {
 /// its first row and the head's order from it, each later atom's rows for a key in its probe's order (`probe_order`,
 /// the walk's or the class's, `class`), each step's bindings put in order by `regroups`' slot (a keyed batch's). Each
 /// run's head rows are a run of their own (a document's, a write's); where several runs feed one keyed batch, its
-/// bindings come from several, so the order after its key is not carried. `Err`, why not: a step before `i` may read
-/// rows (the scan is not the first's), the range lies in no recorded order, or the plan derives no order.
-pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, ranges: &[(u32, u32, Vec<usize>)], lo: u32, hi: u32, regroups: &[Option<usize>]) -> std::result::Result<Vec<(u32, crate::code_rule_dsl::logic::plan::arrives::Arrives)>, &'static str> {
+/// bindings come from several, so the order after its key is not carried. `unknown`: a step whose rows for a key come
+/// in no order known (a level's pairs' right rows, in row order). `Err`, why not: a step before `i` may read rows (the
+/// scan is not the first's), the range lies in no recorded order, or the plan derives no order.
+pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, ranges: &[(u32, u32, Vec<usize>)], lo: u32, hi: u32, regroups: &[Option<usize>], unknown: Option<usize>) -> std::result::Result<Vec<(u32, crate::code_rule_dsl::logic::plan::arrives::Arrives)>, &'static str> {
     use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join};
     let Planned { spec, pre, skip, items } = &**j.planned.as_ref().ok_or("no plan kept")?;
     if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
@@ -12540,6 +12541,9 @@ pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize
                 return Arrives::on(cols).map(|a| Arrives { runs, ..a });
             }
             let step = items.iter().position(|&x| x == at)?;
+            if Some(step) == unknown {
+                return None;
+            }
             probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
         }, &mut |at| regroup(at)).ok_or("its plan derives no order of its head")?;
         out.push((*a, arrives));
@@ -12969,13 +12973,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     /// Debug builds: the walk's check of its head rows' order, where its first atom (step `i`) scans the range
     /// `lo..hi` of `rows` as it lies, in one recorded run of an order: its plan's order of the head rows
     /// (`arrives::of_join`), from that order, the later atoms' rows in no order known. `None`: no order derived.
-    fn order_check(j: &JoinRule, store: &Store, i: usize, rows: Rows<'_>, lo: u32, hi: u32, regroups: &[Option<usize>], first_order: &[usize]) -> Option<OrderCheck> {
+    fn order_check(j: &JoinRule, store: &Store, i: usize, rows: Rows<'_>, lo: u32, hi: u32, regroups: &[Option<usize>], first_order: &[usize], unknown: Option<usize>) -> Option<OrderCheck> {
         let ranges = match rows {
             Rows::In(r) => r.orders().ranges(lo, hi),
             Rows::Comp(r) => r.sorted.ranges(lo, hi),
             Rows::Source(_) => { why_unplanned("its scan a source's rows"); return None; }
         };
-        let arrives = match planned_arrives(j, store, false, i, &ranges, lo, hi, regroups) {
+        let arrives = match planned_arrives(j, store, false, i, &ranges, lo, hi, regroups, unknown) {
             Ok(a) => a,
             Err(why) => {
                 let what = match (rows, &j.steps[i]) {
@@ -13852,7 +13856,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     && only.as_ref().is_none_or(|o| o.order.as_ref().is_none_or(|v| v.is_sorted()))
                     && let Cands::Range(lo, hi) = cands
                 {
-                    early = Some(order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols));
+                    early = Some(order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None));
                 }
                 let as_lies = early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs));
                 // The columns the scan was put in order on (`scan_order`), if it was; the range a screen chose its rows
@@ -13921,7 +13925,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     if let Some((lo, hi)) = screened.or(left_in_place) {
                         cx.order_check = match early.take() {
                             Some(c) => c,
-                            None => order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols),
+                            None => order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None),
                         };
                         if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
                             cx.fresh[cx.head].plan_run_led(c.led);
@@ -13936,7 +13940,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     if let Cands::Range(lo, hi) = cands {
                         cx.order_check = match early.take() {
                             Some(c) => c,
-                            None => order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols),
+                            None => order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None),
                         };
                         if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
                             cx.fresh[cx.head].plan_run_led(c.led);
@@ -14541,7 +14545,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // Read as they lie where its plan derives the head's runs from that order (`order_check`, as the walk asks it,
         // AD-015): no scan order made; the rows a cut left then those it left in place.
         let as_lies = cx.collect.is_none() && left.as_ref().is_none_or(|l| l.is_sorted())
-            && order_check(j, store, 0, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols).is_some_and(|c| c.runs);
+            && order_check(j, store, 0, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None).is_some_and(|c| c.runs);
         let order = if as_lies {
             None
         } else {
@@ -14840,6 +14844,18 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             let (rows0, rows1) = (Rows::In(j.bound(r0)), Rows::In(j.bound(r1)));
             let bump = |cx: &Ctx<'_, '_>, i: usize, o: usize| { let c = &cx.counts[i][o]; c.set(c.get() + 1); };
             bump(&cx, 0, 0);
+            // The pairs are in left row order, then right row order (`Kernel::Join`): left rows ascending are the
+            // first atom's as they lie, its recorded runs planning the head's (the right rows for one left row in no
+            // order known), a planned run a run of them.
+            if cx.collect.is_none() && !p.lids.is_empty() && p.lids.is_sorted() {
+                let (lo, hi) = (p.lids[0], p.lids[p.lids.len() - 1] + 1);
+                cx.order_entered = true;
+                cx.order_check = order_check(j, cx.store, 0, rows0, lo, hi, &regroups_of(&cx, j), &cx.store.rels[cx.head].idx[0].cols, Some(1));
+                if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                    let led = c.led;
+                    cx.fresh[cx.head].plan_run_led(led);
+                }
+            }
             let mut last = u32::MAX;
             for (li, rid) in p.pairs.iter() {
                 // At a cut the pairs after it are left: `at0` stays at the row it stopped at.
@@ -14847,6 +14863,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 if li != last {
                     last = li;
                     let id0 = p.lids[li as usize];
+                    order_part(&mut cx, 0, id0);
                     let row = rows0.row(id0);
                     for &(c, s) in b0 { slots[s] = row.at(c); }
                     cx.at0 = id0;

@@ -2590,7 +2590,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
                 Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
             };
-            match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[]) {
+            match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], None) {
                 Ok(parts) => {
                     let mut runs = true;
                     let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
