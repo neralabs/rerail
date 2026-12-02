@@ -1,0 +1,1 @@
+A Cursor CLI session whose transcript holds a damaged line is no longer left unrecorded from that line on: Rerail passes over the line, records and checks the lines after it, and names it in `rerail status` by its number instead of quoting the characters around the damage, a prompt or reply among them.
