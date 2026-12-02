@@ -612,6 +612,349 @@ pub mod f16z {
     }
 }
 
+/// Format 17's reads (AD-004, AD-005): a node's code in a byte column (format 16's code byte, at `columns[2]`), and its
+/// other values in its group, 12 nodes to a 64-byte line, so a point read takes one line (and a second only for an
+/// escaped value). Group `g` (nodes `12 g ..`) at `columns[0] + 64 g`:
+///
+/// - bytes 0..4: the start of its first node (u32, absolute);
+/// - 12 bytes each, a byte a node: the subtree sizes, the gaps from the node before's start (the first node's
+///   unused), the lengths, the steps back to the parent (0 at the root), and the places among the parent's named
+///   children (the named siblings before the node; where the tape holds them, `columns[3]`).
+///
+/// A value of 255 is escaped (a code byte past the cutoff has its low part): its value is in its field's side list.
+/// The side lists' table at `columns[1]`: a list a field (codes' low parts, sizes, gaps, lengths, steps, places), each
+/// its starts (u32 a block of 1,024 nodes, and one more) and its entries (node, value: two u32s) in node order.
+pub mod f17 {
+    use super::{NONE, TapeView};
+    use crate::lanes::B16;
+
+    /// Nodes a group holds: 12 where the tape holds places (five fields), 15 where not (four); the view's `stride`
+    /// (AD-008). A group's bytes.
+    pub const GROUP: u32 = 12;
+    pub const GROUP_NO_PLACES: u32 = 15;
+    pub const LINE: usize = 64;
+    /// A group's first start, then its fields, a byte a node each: field `f` at `4 + f G` (`field_at`).
+    pub const START: usize = 0;
+    pub const SIZES: usize = 0;
+    pub const GAPS: usize = 1;
+    pub const LENGTHS: usize = 2;
+    pub const STEPS: usize = 3;
+    pub const PLACES: usize = 4;
+    /// Field `f`'s offset in a group of `g` nodes.
+    #[inline(always)]
+    pub const fn field_at(f: usize, g: u32) -> usize {
+        4 + f * g as usize
+    }
+    /// `i / g` for `i` below 2^30 and `g` from 8 to 16, by `magic(g)` (the view's `side[0]`): `(i m) >> 35`. Exact:
+    /// `m` is over `2^35 / g` by less than 1, so `i m / 2^35` is over `i / g` by less than `2^30 / 2^35 = 1/32`, less
+    /// than the room `1/g` a quotient's fraction leaves.
+    pub const fn magic(g: u32) -> u32 {
+        ((1u64 << 35).div_ceil(g as u64)) as u32
+    }
+    /// An escaped byte.
+    pub const ESCAPE: u8 = 255;
+    /// The side lists, by field, and the nodes a side list's start covers.
+    pub const SIDE_CODES: usize = 0;
+    pub const SIDE_SIZES: usize = 1;
+    pub const SIDE_GAPS: usize = 2;
+    pub const SIDE_LENGTHS: usize = 3;
+    pub const SIDE_STEPS: usize = 4;
+    pub const SIDE_PLACES: usize = 5;
+    /// A parent step of 240 to 250 is no step: the node's parent is the parent of the node 1 to 11 before it in its
+    /// group (`b - 239`; one whose step is a step), and a place byte of 240 to 254 is that node's place and `b - 240`.
+    /// So a wide family (JSON's arrays) escapes a step and a place a group, not a node.
+    pub const STEP_SAME: u8 = 240;
+    /// The line steps' escapes, and the nodes whose end is on a later line than their last leaf's start: the lines
+    /// between.
+    pub const SIDE_LINES: usize = 6;
+    pub const SIDE_ENDS: usize = 7;
+    pub const SIDES: usize = 8;
+    /// Nodes a line group holds (AD-006). Group `g` at `columns[4] + 64 g`: the line (from 0) of node `48 g`'s start
+    /// (u32); a byte a node from byte 4, the lines from the node before's start to its own (the first's unused); two
+    /// bits a node from byte 52, the lines from its last leaf's start to its end, 3 escaping to `SIDE_ENDS`.
+    pub const LINE_GROUP: u32 = 48;
+    pub const LINE_STEPS: usize = 4;
+    pub const LINE_ENDS: usize = 52;
+    pub const SIDE_BLOCK: u32 = 1024;
+
+    /// Bits `lo..hi` (none where `hi <= lo`), of sixteen.
+    #[inline(always)]
+    fn span(lo: u32, hi: u32) -> u32 {
+        if hi <= lo { 0 } else { (u32::MAX >> (32 - hi)) & !((1u32 << lo) - 1) }
+    }
+
+    /// A format 17 tape as its reads take it: its bytes and its view (`Tape17::view`).
+    #[derive(Clone, Copy)]
+    pub struct S<'a> {
+        pub t: &'a [u8],
+        pub v: &'a TapeView,
+    }
+
+    #[inline(always)]
+    fn u32le(t: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(t[at..at + 4].try_into().unwrap())
+    }
+
+    impl<'a> S<'a> {
+        /// Node `i`'s group's bytes and its place in it.
+        #[inline(always)]
+        pub fn group(&self, i: u32) -> (&'a [u8; LINE], usize) {
+            let g = ((u64::from(i) * u64::from(self.v.side[0])) >> 35) as u32;
+            let at = self.v.columns[0] as usize + g as usize * LINE;
+            (self.t[at..at + LINE].try_into().unwrap(), (i - g * self.v.stride) as usize)
+        }
+        /// Field `f`'s offset in this tape's groups.
+        #[inline(always)]
+        fn at(&self, f: usize) -> usize {
+            field_at(f, self.v.stride)
+        }
+
+        /// Node `i`'s value in side list `f`: its block's entries searched.
+        #[cold]
+        #[inline(never)]
+        pub fn side(&self, f: usize, i: u32) -> u32 {
+            self.side_find(f, i).1
+        }
+
+        /// Node `i`'s value in side list `f`, 0 where it has none (a list of a few entries: a block's searched).
+        #[inline]
+        pub fn side_or(&self, f: usize, i: u32) -> u32 {
+            match self.side_find(f, i) {
+                (true, v) => v,
+                (false, _) => 0,
+            }
+        }
+
+        #[inline(always)]
+        fn side_find(&self, f: usize, i: u32) -> (bool, u32) {
+            let t = self.t;
+            let table = self.v.columns[1] as usize + 8 * f;
+            let (starts, entries) = (u32le(t, table) as usize, u32le(t, table + 4) as usize);
+            let b = (i / SIDE_BLOCK) as usize;
+            let (mut lo, mut hi) = (u32le(t, starts + 4 * b) as usize, u32le(t, starts + 4 * b + 4) as usize);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                if u32le(t, entries + 8 * mid) < i { lo = mid + 1 } else { hi = mid }
+            }
+            let end = u32le(t, starts + 4 * b + 4) as usize;
+            if lo < end && u32le(t, entries + 8 * lo) == i { (true, u32le(t, entries + 8 * lo + 4)) } else { (false, 0) }
+        }
+
+        /// The line (from 0) of the node's start, where the tape holds lines (`columns[4]`), else `None`: its line
+        /// group's first line and the steps after it to its own, in one line (words folded), unless one is escaped.
+        #[inline]
+        pub fn line(&self, i: u32) -> Option<u32> {
+            let base = self.v.columns[4] as usize;
+            if base == 0 {
+                return None;
+            }
+            let g = i / LINE_GROUP;
+            let k = (i - g * LINE_GROUP) as usize;
+            let at = base + g as usize * LINE;
+            let line: &[u8; LINE] = self.t[at..at + LINE].try_into().unwrap();
+            let from = u32::from_le_bytes(line[..4].try_into().unwrap());
+            // Steps 1..=k: node j's at byte 4 + j, 16 nodes a vector, each summed and checked for an escape (AD-009).
+            let (mut sum, mut escaped) = (0u32, false);
+            for v in 0..(k + 16) / 16 {
+                let steps = B16::load(line, LINE_STEPS + 16 * v).keep(16 * v as u8, 1, k as u8);
+                escaped |= steps.has(ESCAPE);
+                sum += steps.sum();
+            }
+            if !escaped {
+                return Some(from.wrapping_add(sum));
+            }
+            let first = i - k as u32;
+            Some((1..=k).fold(from, |l, j| {
+                let b = line[LINE_STEPS + j];
+                l.wrapping_add(if b != ESCAPE { u32::from(b) } else { self.side(SIDE_LINES, first + j as u32) })
+            }))
+        }
+
+        /// The line (from 0) of the node's end, where the tape holds lines: its last leaf's start's (the node before
+        /// its subtree's end) and the lines after it to the end, in two bits (3: from `SIDE_ENDS`).
+        #[inline]
+        pub fn end_line(&self, i: u32) -> Option<u32> {
+            let base = self.v.columns[4] as usize;
+            if base == 0 {
+                return None;
+            }
+            let g = i / LINE_GROUP;
+            let k = (i - g * LINE_GROUP) as usize;
+            let ends = u32::from(self.t[base + g as usize * LINE + LINE_ENDS + k / 4] >> (2 * (k % 4)) & 3);
+            let line = self.line(i + self.size(i) - 1)?;
+            Some(line + if ends < 3 { ends } else { self.side(SIDE_ENDS, i) })
+        }
+
+        /// Node `i`'s byte at field `at`, its escape's value from side list `f`.
+        #[inline(always)]
+        fn cell(&self, field: usize, f: usize, i: u32) -> u32 {
+            let (g, r) = self.group(i);
+            let b = g[self.at(field) + r];
+            if b != ESCAPE { u32::from(b) } else { self.side(f, i) }
+        }
+
+        /// The node's code's number (`f16::number`).
+        #[inline]
+        pub fn number(&self, i: u32) -> u32 {
+            let byte = u32::from(self.t[self.v.columns[2] as usize + i as usize]);
+            let v = self.v;
+            if byte < v.cut {
+                return byte;
+            }
+            v.cut.wrapping_add((byte - v.cut).wrapping_mul(v.per)).wrapping_add(self.side(SIDE_CODES, i))
+        }
+
+        /// The node's subtree's size, at least 1.
+        #[inline]
+        pub fn size(&self, i: u32) -> u32 {
+            self.cell(SIZES, SIDE_SIZES, i).max(1)
+        }
+
+        /// The node's length in bytes.
+        #[inline]
+        pub fn length(&self, i: u32) -> u32 {
+            self.cell(LENGTHS, SIDE_LENGTHS, i)
+        }
+
+        /// The node's start as the tape states it: its group's first start and the gaps after it to its own, in the
+        /// same line (two words folded), unless one is escaped.
+        #[inline]
+        pub fn start_stated(&self, i: u32) -> u32 {
+            let (g, r) = self.group(i);
+            let from = u32::from_le_bytes(g[START..START + 4].try_into().unwrap());
+            if r == 0 {
+                return from;
+            }
+            // Gaps 1..=r: lanes 1..=r of the 16 bytes from GAPS, summed and checked for an escape in one vector each
+            // (AD-009).
+            let gaps = B16::load(g, self.at(GAPS)).keep(0, 1, r as u8);
+            if !gaps.has(ESCAPE) {
+                return from.wrapping_add(gaps.sum());
+            }
+            let first = i - r as u32;
+            (first + 1..=i).fold(from, |sum, j| sum.wrapping_add(self.cell(GAPS, SIDE_GAPS, j)))
+        }
+
+        /// The node's start, held to the source.
+        #[inline]
+        pub fn start(&self, i: u32) -> u32 {
+            self.start_stated(i).min(self.v.source_len)
+        }
+
+        /// The node's end, held between its start and the source's end.
+        #[inline]
+        pub fn end(&self, i: u32) -> u32 {
+            self.span(i).1
+        }
+
+        /// The node's start and end together.
+        #[inline]
+        pub fn span(&self, i: u32) -> (u32, u32) {
+            let stated = self.start_stated(i);
+            let start = stated.min(self.v.source_len);
+            (start, stated.wrapping_add(self.length(i)).max(start).min(self.v.source_len))
+        }
+
+        /// The node's start given the node before's: its gap added, or its group's first start.
+        #[inline]
+        pub fn start_next(&self, i: u32, prev: u32) -> u32 {
+            let (g, r) = self.group(i);
+            if r == 0 {
+                return u32::from_le_bytes(g[START..START + 4].try_into().unwrap());
+            }
+            let b = g[self.at(GAPS) + r];
+            prev.wrapping_add(if b != ESCAPE { u32::from(b) } else { self.side(SIDE_GAPS, i) })
+        }
+
+        /// The node's place among its parent's named children (0 at the root), where the tape holds places
+        /// (`columns[3]`), else `None`.
+        #[inline]
+        pub fn place(&self, i: u32) -> Option<u32> {
+            if self.v.columns[3] == 0 {
+                return None;
+            }
+            let (g, r) = self.group(i);
+            let p = g[self.at(PLACES) + r];
+            if p < STEP_SAME {
+                return Some(u32::from(p));
+            }
+            Some(self.place_far(i, g, r))
+        }
+
+        /// An escaped place, or a wide family's member's: the place of the node its step names, and its byte past 240.
+        #[cold]
+        #[inline(never)]
+        fn place_far(&self, i: u32, g: &[u8; LINE], r: usize) -> u32 {
+            let p = g[self.at(PLACES) + r];
+            if p == ESCAPE {
+                return self.side(SIDE_PLACES, i);
+            }
+            let back = u32::from(g[self.at(STEPS) + r] - (STEP_SAME - 1));
+            self.cell(PLACES, SIDE_PLACES, i - back) + u32::from(p - STEP_SAME)
+        }
+
+        /// The node's parent, or `NONE` at the root: its step back, in its own group. A step that would not move back
+        /// (none, or past the first node) is the root's (decision 0463).
+        #[inline]
+        pub fn parent(&self, i: u32) -> u32 {
+            let (g, r) = self.group(i);
+            let b = g[self.at(STEPS) + r];
+            let (j, step) = if b < STEP_SAME { (i, u32::from(b)) } else { self.step_far(i, g, r) };
+            if step == 0 || step > j { NONE } else { j - step }
+        }
+
+        /// Field `f`'s bytes of group line `g` as lanes, and the lane its first node's byte is in (a field that ends
+        /// the line is loaded from the line's last 16 bytes).
+        #[inline(always)]
+        fn lanes(&self, g: &[u8; LINE], f: usize) -> (B16, u32) {
+            let at = self.at(f);
+            let from = at.min(LINE - 16);
+            (B16::load(g, from), (at - from) as u32)
+        }
+
+        /// Nodes `from..to`'s parents in order, `f(node, parent)` (`NONE` at the root; AD-009): a group at a time,
+        /// its steps checked for escapes in one vector compare, then each node less its step.
+        #[inline]
+        pub fn parents(&self, from: u32, to: u32, mut f: impl FnMut(u32, u32)) {
+            let gs = self.v.stride;
+            let mut i = from;
+            while i < to {
+                let (g, r) = self.group(i);
+                let r = r as u32;
+                let gb = i - r;
+                let hi = (to - gb).min(gs);
+                let (v, sh) = self.lanes(g, STEPS);
+                if (v.ge(STEP_SAME) >> sh) & span(r, hi) == 0 {
+                    let steps = &g[self.at(STEPS)..];
+                    for k in r..hi {
+                        let (x, step) = (gb + k, u32::from(steps[k as usize]));
+                        f(x, if step == 0 || step > x { NONE } else { x - step });
+                    }
+                } else {
+                    for k in r..hi {
+                        f(gb + k, self.parent(gb + k));
+                    }
+                }
+                i = gb + hi;
+            }
+        }
+
+        /// An escaped step's node and value, or a wide family's member's: the earlier node it names, and its step.
+        #[cold]
+        #[inline(never)]
+        fn step_far(&self, i: u32, g: &[u8; LINE], r: usize) -> (u32, u32) {
+            let b = g[self.at(STEPS) + r];
+            let (j, b) = if b != ESCAPE {
+                let back = b - (STEP_SAME - 1);
+                (i - u32::from(back), g[self.at(STEPS) + r - usize::from(back)])
+            } else {
+                (i, b)
+            };
+            (j, if b != ESCAPE { u32::from(b) } else { self.side(SIDE_STEPS, j) })
+        }
+    }
+}
+
 /// A tape's presence in its home (decision 0434 §4, step 6), as its reads find it: its header's bytes, and where the
 /// home's auxiliary index lies after it. The layout and its writer are `rerail_tape_format::f16::presence`'s.
 pub mod presence {

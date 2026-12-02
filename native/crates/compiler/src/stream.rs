@@ -387,14 +387,14 @@ pub fn lang_of(nodes: &[Node], extras: &[u16]) -> rerail_tape_format::f16::Lang 
     rerail_tape_format::f16::Lang::new(rerail_tape_format::tape::CodeTable::new(entries), [1, 1, 1], 1).expect("a language of the nodes' codes")
 }
 
-/// The format 16 tape of `nodes`, in preorder as `run` gives them, over `src` (decisions 0434, 0631): each node's code
+/// The tape of `nodes` in `format`, in preorder as `run` gives them, over `src` (decisions 0434, 0631, AD-011): each node's code
 /// (`entry_of`: its kind, field and supertypes, flagged an extra where its kind is one of `extras`; a recovered
 /// statement's ERROR) numbered in `lang`'s table,
 /// written by format 16's ops in one pass with each block's presence, its lines those `terminators` end, as the
 /// format 16 tier 2's run writes it. The interpreter's tape: the meaning the compiled tiers' tapes are checked against.
-pub fn image16(nodes: &[Node], extras: &[u16], lang: &rerail_tape_format::f16::Lang, terminators: rerail_tape_format::newlines::Terminators, tag: u8, src: &[u8]) -> Result<rerail_tape_format::f16::Written, String> {
+pub fn image16(nodes: &[Node], extras: &[u16], lang: &rerail_tape_format::f16::Lang, terminators: rerail_tape_format::newlines::Terminators, tag: u8, format: rerail_tape_format::Format, src: &[u8]) -> Result<rerail_tape_format::f16::Written, String> {
     let number = |kind: u16, field: u16, classes: &[u16], extra: bool| lang.number(&entry_of(kind, field, classes, extra));
-    image16_by(nodes, extras, &number, Form16 { lang, terminators, tag, z: false }, src)
+    image16_by(nodes, extras, &number, Form16 { lang, terminators, tag, format }, src)
 }
 
 /// The tape a run of the interpreter is written as: format 16 (16z where `z`) in the language's table `lang`, its
@@ -404,14 +404,14 @@ pub struct Form16<'a> {
     pub lang: &'a rerail_tape_format::f16::Lang,
     pub terminators: rerail_tape_format::newlines::Terminators,
     pub tag: u8,
-    pub z: bool,
+    pub format: rerail_tape_format::Format,
 }
 
 /// The same, each node numbered by `number` (its kind, field, supertypes ascending and whether its kind is one of
 /// `extras`), as the compiled tier 2's `CompiledStream::numbers_by` numbers its keys: a grammar whose kinds are a lean
 /// parser's ids, numbered by that parser's names, in the form `form`.
 pub fn image16_by(nodes: &[Node], extras: &[u16], number: &dyn Fn(u16, u16, &[u16], bool) -> Option<u32>, form: Form16<'_>, src: &[u8]) -> Result<rerail_tape_format::f16::Written, String> {
-    let Form16 { lang, terminators, tag, z } = form;
+    let Form16 { lang, terminators, tag, format } = form;
     let mut numbers = Vec::with_capacity(nodes.len());
     for n in nodes {
         let mut classes = n.supers.clone();
@@ -421,7 +421,7 @@ pub fn image16_by(nodes: &[Node], extras: &[u16], number: &dyn Fn(u16, u16, &[u1
         numbers.push(number(n.kind, n.field, &classes, extra).ok_or_else(|| format!("kind {}, field {}, classes {classes:?}, extra {extra}: a code the language's table lacks", n.kind, n.field))?);
     }
     let node = |i: usize| rerail_tape_format::f16::Node { number: numbers[i], start: u64::from(nodes[i].start), end: u64::from(nodes[i].end), subtree_end: i + nodes[i].size.max(1) as usize };
-    rerail_tape_format::f16::write_present(lang, nodes.len(), src, terminators, tag, z, node)
+    rerail_tape_format::f16::write_present(lang, nodes.len(), src, terminators, tag, format, node)
 }
 
 /// Why a file went to tree-sitter: the word that refused it, and what it found.

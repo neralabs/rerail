@@ -306,9 +306,10 @@ pub(super) static VIEW_PIECES: std::sync::LazyLock<[String; 2]> = std::sync::Laz
         )
     })
 });
-/// Whether a batch of tapes in `format` (0: mixed) reads 16z ([`VIEW_PIECES`]).
+/// Whether a batch of tapes in `format` (0: mixed) reads 16z ([`VIEW_PIECES`]): a batch of one format read in place
+/// (15, 16, 17) does not.
 pub(super) fn reads_z(format: u32) -> bool {
-    format != 15 && format != 16
+    !matches!(format, 15 | 16 | rerail_clif::view::F17_FORMAT)
 }
 /// The tape view for a batch of tapes in `format` (0: mixed).
 pub(super) fn tape_view(format: u32) -> &'static str {

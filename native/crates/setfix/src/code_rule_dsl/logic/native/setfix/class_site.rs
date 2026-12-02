@@ -756,13 +756,14 @@ enum Form<'a> {
     /// column's value the key's `at[c]`th, its delta's alone where `delta`; and rows the set does not hold yet
     /// (`pending`). With no order to search, flow0's seed probe of `b0t0` read every row a key, 1.67 billion rows.
     Whole { rel: &'a Rel, at: Vec<usize>, delta: bool, pending: Option<(u32, u32)> },
-    /// A lookup that binds, read as found (`View::find_read`, the walk's `Probed::Read`): of a view never grown an index
-    /// (`read_as_found`: an axis, a source made on lookup), or of a view chosen by constants (`field(p, #f, c)`) probed
-    /// by one column, as the walk's probe reads it: each key's matches read by the source with the columns the probe
-    /// reads and its key's (`need`, bit `c`: column `c`), each row checked against its key, its constants given to the source (which may keep its matches to them) and checked as found; no
-    /// list of the matches made first, each then read a value a call (`Form::Source`'s, `rf_in`'s `near_child WHERE
-    /// f = …`: twice the walk's CPU). Its rows are a batch of its own (`rows`, the probe's `Data::Batch`), a key's
-    /// repeat in a chunk its span again; a key the source has no such read of is read by `find_keyed_into`.
+    /// A lookup that binds, of a view never grown an index (`read_as_found`: an axis, a source made on lookup) or chosen
+    /// by constants (`field(p, #f, c)`) probed by one column, as the walk's probe reads it (`View::find_read`,
+    /// `cands::candidates`' `Probed::Read`): each key's matches read by the source with the columns the probe reads and
+    /// its keys (`need`, bit `c`: column `c`), a view's constants given to the source (which may keep its matches to
+    /// them), each row checked against the key as found. No list of the matches made first, each then read a value a
+    /// call (`Form::Source`'s: `rf_in`'s `rr_near_child_fdef` by `(n, f)`, 0.47 s against the walk's 0.14; `near_child
+    /// WHERE f = …`, twice the walk's CPU). Its rows are a batch of its own (`rows`, the probe's `Data::Batch`), a key's
+    /// repeat in a chunk its span again; a key the source has no such read of is listed (`each_keyed`).
     Read { v: &'a View, cols: &'a [usize], lead: usize, need: u64, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, spare: RefCell<Option<Arc<Vec<(u32, [i64; super::READ])>>>>, rows: Rc<RefCell<Vec<i64>>> },
     /// No index and no rows.
     None,
@@ -826,11 +827,9 @@ impl<'a> Grows<'a> {
     /// against its rows; `None` while they are few, or where it has none.
     fn block(&self, n: usize) -> Option<&'a (crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         // Its index holds the rows the view had when it was made, which its source's own rows (`for_rows`) gave: a
-        // layered view's tape values, admitted in the fixpoint past them (decision 0431 §8), are in neither, and the
+        // layered view's tape values, admitted in the fixpoint past them (decision 0431 §8), are not in it, and the
         // walk's lookups find them. Read while it holds every row the view has; by lookups otherwise.
-        let whole = |b: &(crate::code_rule_dsl::facts::rows::InBlock, usize)| {
-            b.0.rows as usize == self.rel.len()
-        };
+        let whole = |b: &(crate::code_rule_dsl::facts::rows::InBlock, usize)| self.rel.view.is_none() || b.0.rows as usize == self.rel.len();
         if let Some(b) = self.ix.grouped.get() {
             return b.as_ref().filter(|b| whole(b));
         }
@@ -1721,7 +1720,7 @@ enum Kind {
     Map,
     /// A step that does nothing (`Unused`): every row passed on, as the device's.
     Pass,
-    /// An aggregate (`Scalar`: a count, a least or a most) of each binding's matches, bound or tested.
+    /// An aggregate (`Scalar`: a count, a sum, a least or a most) of each binding's matches, bound or tested.
     Agg,
     /// An atom over a view the device reads in place (`setfix::device_read`), or a first one keyed by constants alone
     /// (`class::first_by_consts`): the device's view parts, read by setfix's probe (`Viewed`).
@@ -1777,6 +1776,8 @@ impl Kind {
 /// (an atom past its tail that binds), takes every row too: its head's rows the same, those past the first a binding
 /// made again and dropped by the head's dedup (`kinds`).
 pub(super) struct Plan {
+    /// Whether a part folds a sum (`sums`).
+    sum: bool,
     cut: Option<Vec<Kind>>,
     all: Option<Vec<Kind>>,
     /// The forms of a walk from a level's pairs (`level::Paired`): the pairs a scan in place of the first two steps.
@@ -1946,7 +1947,8 @@ pub(super) fn plan(j: &JoinRule) -> Result<Plan, &'static str> {
         return Err("no class of its parts built");
     }
     let first_consts = matches!(&steps[0], Step::Atom { keys, .. } if keys.iter().all(|&(_, k)| matches!(k, Key::Const(_))));
-    Ok(Plan { cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, cat_head, anti, first_consts })
+    let sum = steps.iter().any(|s| matches!(s, Step::Scalar { kind: ScalarKind::Sum, .. }));
+    Ok(Plan { sum, cut, all, pcut, pall, before, steps: spans, fused, texts, made_head, cat_head, anti, first_consts })
 }
 
 /// A rule's chain of parts (`chain`): each part's kind (every step's, `kinds`; an offering walk's, `cut`), the slots
@@ -2561,10 +2563,11 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                 (Kind::Bindings, f.steps, Some(f))
             }
             Step::Scalar { src, keys, col, kind, out, bind, bound: limit, .. } if i > 0 => {
-                // A sum may pass 64 bits (the walk's pending sum), and a least or most joined back at its extreme
-                // reads its rows there (`back_at_extreme`): both walk.
-                if !matches!(kind, ScalarKind::Count | ScalarKind::Min | ScalarKind::Max) || (*kind != ScalarKind::Count && col.is_none()) {
-                    return Err("an aggregate other than a count, a least or a most");
+                // A sum past 64 bits is the walk's (its pending sum: the class leaves its run to the walk,
+                // `Plan::sums`); a least or most joined back at its extreme reads its rows there
+                // (`back_at_extreme`): it walks.
+                if !matches!(kind, ScalarKind::Count | ScalarKind::Sum | ScalarKind::Min | ScalarKind::Max) || (*kind != ScalarKind::Count && col.is_none()) {
+                    return Err("an aggregate other than a count, a sum, a least or a most");
                 }
                 // A bounded one (decision 0511) is a least or a most, folded on its bound's side (`AggSetup::bound`).
                 if limit.is_some() && !matches!(kind, ScalarKind::Min | ScalarKind::Max) {
@@ -2742,6 +2745,11 @@ impl Plan {
         let named: Vec<String> = all.iter().zip(&self.steps).map(|(k, &(i, n))| format!("{}@{i}+{n}", k.name())).collect();
         format!("{}; cut {}", named.join(","), self.cut.as_deref().map_or("none".to_owned(), |c| c.iter().map(|k| k.name()).collect::<Vec<_>>().join(",")))
     }
+    /// Whether a part folds a sum: a sum past 64 bits is the walk's (its pending sum), so the class runs offering,
+    /// not from a level's pairs, and leaves its run to the walk where one passes them (`run`'s `None`).
+    pub(super) fn sums(&self) -> bool {
+        self.sum
+    }
     /// Its parts for a walk that collects (`collect`) or offers: one that offers with no cut takes every row (a
     /// joined head, made of every row's slots, aside).
     fn kinds(&self, collect: bool) -> Option<&[Kind]> {
@@ -2840,10 +2848,11 @@ pub(super) enum Drive<'d> {
 
 /// Whether the class of `plan` runs where the walk would: its form for the walk's (a collecting walk's or not),
 /// from a level's pairs (`paired`) or not, run once with no budget (`once`) or not. A view's scan first takes its rows
-/// whole: it runs once (no binding's slots, no chunk a budget cuts at).
+/// whole: it runs once (no binding's slots, no chunk a budget cuts at). A class with a sum runs offering, not from
+/// a level's pairs (`Plan::sums`): where a sum passes 64 bits the walk runs after it, over the same rows.
 pub(super) fn fits(plan: &Plan, collect: bool, paired: bool, once: bool) -> bool {
     let kinds = if paired { plan.paired_kinds(collect) } else { plan.kinds(collect) };
-    kinds.is_some_and(|k| once || k[0] != Kind::ViewScan || plan.first_consts)
+    kinds.is_some_and(|k| once || k[0] != Kind::ViewScan || plan.first_consts) && (!plan.sum || (!collect && !paired))
 }
 
 /// The rows source `src` reads, a delta's or all, with their dead rows. A view's rows are counted (its end) only where
@@ -2943,13 +2952,11 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 // A composite key's test (every key exact, nothing read): the source's own (`cands::candidates`'s).
                 _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
-                // A lookup that binds, read as found (`View::find_read`), its rows the batch's (`Form::Read`): of a view
-                // never grown an index (`read_as_found`), or of a view chosen by constants, by one column.
-                _ if batch && !test && (read_as_found(v, &ix.cols, ix) || (!v.eqs().is_empty() && v.eqs().len() <= 2 && ix.cols.len() == 1 && v.cols.len() <= super::READ)) => {
-                    // The columns the probe reads, and its key's, which each row found is checked by; of a view never
-                    // grown an index, every column, as phased-facts' read (e04543241f): read by the probe's columns
-                    // alone, `in_first_iter`'s `kind(c, k)` beside `comp_scope(k)` found no row.
-                    let need = if read_as_found(v, &ix.cols, ix) { (1u64 << v.cols.len()) - 1 } else { cols.iter().chain(&ix.cols).fold(0u64, |m, &c| m | 1u64 << c) };
+                // A lookup that binds, of a view never grown an index or chosen by constants by one column: its rows
+                // read as found (`View::find_read`, the walk's), a batch of the probe's own (`Form::Read`); the columns
+                // the probe reads and its keys (each row checked against them) read, no other.
+                _ if batch && !test && read_as_found(v, &ix.cols, ix) => {
+                    let need = cols.iter().chain(&ix.cols).fold(0u64, |m, &c| m | 1u64 << c);
                     Form::Read { v, cols: &ix.cols, lead: ix.lead, need, cursor: RefCell::default(), spare: RefCell::new(None), rows: Rc::new(RefCell::new(Vec::new())) }
                 }
                 _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
@@ -3120,11 +3127,15 @@ pub(super) struct Made {
     pub spent: Option<Spent>,
     /// Candidates it passed over as repeats (`Ordered::repeat`): its bindings past them fewer than the walk's.
     pub repeats: u64,
+    /// Whether a sum passed 64 bits (`AggSetup::over`): its binding's rows not made, the walk's to make.
+    pub over: bool,
 }
 
 /// The rule's class run over the walk's arguments, as the walk runs (`run_join_in_each_unframed`): its head rows
 /// offered (or collected), the join's counts added as the walk's are, and its rows made (`n`) or the walk's error.
-pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: Option<&mut Limited>, drive: Drive<'_>) -> Result<u64> {
+/// `None` where a sum passed 64 bits (`Plan::sums`): the walk is to run after it, under the same budget (what the
+/// class spent not handed back).
+pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: Option<&mut Limited>, drive: Drive<'_>) -> Result<Option<u64>> {
     let (j, collecting) = (a.j, a.collect.is_some());
     let made = run_into(plan, a, collecting, false, limit, drive)?;
     j.class_runs.add(1);
@@ -3134,10 +3145,13 @@ pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: 
         c[0].add(m[0]);
         c[1].add(m[1]);
     }
+    if made.over {
+        return Ok(None);
+    }
     if let (Some(l), Some(spent)) = (limited, made.spent) {
         l.spent = Some(spent);
     }
-    Ok(made.n)
+    Ok(Some(made.n))
 }
 
 /// The rule's class run aside (the check's), in the form of a walk that collects (`collecting`) or not: its rows
@@ -3519,18 +3533,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     match src?.node_read_ref(name, n, &[])? {
                         NodeRead::Text(t) => Some(NodeBytes::Lent(t.as_bytes())),
                         NodeRead::Value(rusqlite::types::Value::Text(t)) => Some(NodeBytes::Made(t.into_bytes())),
-                        // A node's path word (`node_path`), its value as the walk takes it (`func_value`).
-                        NodeRead::Value(rusqlite::types::Value::Integer(v)) => Some(NodeBytes::Value(v)),
                         _ => None,
                     }
                 });
                 let mut p = NodeTextSetup::reading(read, from, to, book);
-                // A chunk's nodes read ahead, as the walk's fused call reads them (`reads_ahead`: a path's granules
-                // made at once).
-                if let Some(src) = src.filter(|_| name == "node_path") {
-                    // The source keeps each node's path (`node_words`): none kept here too.
-                    p = p.ahead(Box::new(move |ns: &[i64]| src.node_reads_ahead(name, ns))).unmemoized();
-                }
                 if let Some(v) = preset_of(from) {
                     p = p.of_node(v);
                 }
@@ -3665,6 +3671,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, None), kv, prog);
                 let kind = match kind {
                     ScalarKind::Count => 0,
+                    ScalarKind::Sum => 1,
                     ScalarKind::Min => 2,
                     ScalarKind::Max => 3,
                     _ => unreachable!("a planned aggregate's fold (`chain`)"),
@@ -4079,7 +4086,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0 }),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())) }),
     }
 }
 

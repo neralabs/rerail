@@ -290,6 +290,28 @@ fn describe(
             view.presence = if zv.presence == 0 { 0 } else { here(zv.presence)? };
             view.codes = slab_table(table, lang, grammar, plan, offset, &mut new_table)?;
         }
+        // A format 17 tape as stored (AD-010): its groups, code column, side lists, line groups, newline index and
+        // presence where they lie here; its view's other words are counts and its group's magic.
+        resident::Stored::F17 => {
+            let lang = resident::lang_of(tape).map_err(invalid)?;
+            // SAFETY: the room `place` writes, read only while this view is made, inside the slab's mapping.
+            let room = InSlab(tape.as_ptr(), tape.len());
+            let t = resident::Tape17::from_home(resident::Home::Placed(Arc::new(room))).map_err(invalid)?;
+            if t.len() != plan.nodes || t.is_empty() || t.source_len() != source.len() as u64 || tape[9] != lang.revision() {
+                return Err(invalid("a tape and its source or language disagree"));
+            }
+            let tv = t.view(lang).map_err(invalid)?;
+            let here = |offset: u32| at(tape_at + offset as usize);
+            let here_or_none = |offset: u32| if offset == 0 { Ok(0) } else { here(offset) };
+            view.format = tv.format;
+            view.widths = tv.widths;
+            view.columns = [here(tv.columns[0])?, here(tv.columns[1])?, here(tv.columns[2])?, tv.columns[3], here_or_none(tv.columns[4])?];
+            (view.stride, view.side) = (tv.stride, tv.side);
+            (view.cut, view.per) = (tv.cut, tv.per);
+            (view.lines, view.line_count) = (here(tv.lines)?, tv.line_count);
+            view.presence = here_or_none(tv.presence)?;
+            view.codes = slab_table(table, lang, grammar, plan, offset, &mut new_table)?;
+        }
         resident::Stored::F16 => {
             let p = resident::placement(tape).map_err(invalid)?;
             let lang = resident::lang_of(tape).map_err(invalid)?;

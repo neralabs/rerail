@@ -12549,7 +12549,8 @@ fn run_join_batch(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize]
     let mut made: Vector<i64> = Vector::new();
     walk_entry("batch");
     let (c0, runs0) = (thread_cpu(), j.class_runs.get());
-    let got = class_site::run(plan, class_site::Args { j, head: 0, store, fresh: &mut [], preset: &[], collect: Some(&mut made), paired: None, syms, screen: screen.as_ref() }, None, None, class_site::Drive::Batch(ys, vals, n as u64));
+    let got = class_site::run(plan, class_site::Args { j, head: 0, store, fresh: &mut [], preset: &[], collect: Some(&mut made), paired: None, syms, screen: screen.as_ref() }, None, None, class_site::Drive::Batch(ys, vals, n as u64))
+        .map(|n| n.expect("a collecting class has no sum (`class_site::fits`)"));
     let by = usize::from(j.class_runs.get() != runs0);
     run_counts().join_ns[by].fetch_add(((thread_cpu() - c0) * 1e9) as u64, std::sync::atomic::Ordering::Relaxed);
     let got = got?;
@@ -12906,13 +12907,23 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             if crate::code_rule_dsl::prof::on() {
                 crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: by head: class @ {}", store.rels.get(head).map_or("-", |r| r.table.as_str())), 1);
             }
-            let drive = match each {
-                Some((ys, next)) => class_site::Drive::Each(ys, next),
-                None => class_site::Drive::Once,
-            };
-            return class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms, screen: screen.as_ref() }, limit.as_ref(), limited, drive);
-        }
-        if each.is_some() {
+            // A class with a sum runs offering, not from a level's pairs (`class_site::fits`: so once); a sum past
+            // 64 bits it leaves to the walk after it under the same budget (`class_site::run`'s `None`), which makes
+            // the rule's rows again, those the class made dropped as repeats by the head's dedup.
+            if plan.sums() {
+                let args = class_site::Args { j, head, store, fresh: &mut *fresh, preset, collect: None, paired: None, syms: &mut *syms, screen: screen.as_ref() };
+                if let Some(n) = class_site::run(plan, args, limit.as_ref(), limited.as_deref_mut(), class_site::Drive::Once)? {
+                    return Ok(n);
+                }
+            } else {
+                let drive = match each {
+                    Some((ys, next)) => class_site::Drive::Each(ys, next),
+                    None => class_site::Drive::Once,
+                };
+                let n = class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms, screen: screen.as_ref() }, limit.as_ref(), limited, drive)?;
+                return Ok(n.expect("a class with no sum leaves no rows to the walk"));
+            }
+        } else if each.is_some() {
             check = Some(Box::new(class_site::Check { class: None, walked: Vec::new(), each: Some((Vec::new(), 0, Vec::new())), class_ns: 0, walk_t0: thread_cpu() }));
         } else {
             // Checked, the class runs aside over the rows the walk reads (a cut's left, `only`), its budget unspent:
@@ -12929,6 +12940,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
             Ok(_) if !screen_fits => "a screen asked a binding at a time",
+            Ok(p) if p.sums() && (collect.is_some() || paired.is_some()) => "a sum, in a walk that collects or from a level's pairs",
             Ok(_) if each.is_some() && paired.is_some() => "a walk for each value of a level's pairs",
             Ok(_) if paired.is_some() && !class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), true, true) => "a walk of a level's pairs",
             Ok(_) if (each.is_some() || limit.is_some()) && class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), paired.is_some(), true) => "a view's scan first, run for each value or under a budget",

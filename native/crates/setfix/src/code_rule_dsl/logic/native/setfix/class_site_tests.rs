@@ -159,8 +159,7 @@ fn a_rules_class_makes_the_walks_rows_and_counts() {
 }
 
 /// Every rule's chain is one a class is built of: each runs by its class, none walked (rule 10 a semi-join past the
-/// tail, its comparison fused); but the sum (rule 9), which
-/// the walk makes (`part_at`: a sum may pass 64 bits, the walk's pending sum), its rows still held to the SQL's.
+/// tail, its comparison fused; rule 9 a sum, run once offering: `Plan::sums`).
 #[test]
 fn each_rule_of_the_component_has_a_class() {
     take_probed_whole();
@@ -169,7 +168,46 @@ fn each_rule_of_the_component_has_a_class() {
     // it had read every row of `reach` a key.
     assert!(take_probed_whole() > 0, "the class's probe of every column asked the set");
     assert_eq!(classes.len(), 12, "a probe per rule");
-    assert!(classes[..9].iter().chain(&classes[10..]).all(|&n| n > 0), "every rule but the sum run by its class: {classes:?}");
+    assert!(classes.iter().all(|&n| n > 0), "every rule run by its class: {classes:?}");
+}
+
+/// A sum past 64 bits is the walk's (its pending sum, an error where a step or the head reads it): the class runs the
+/// rule, leaves it to the walk after it where a binding's sum passes them (`class_site::run`'s `None`), and the run
+/// ends as the walk's does. A sum within them is the class's, its rows the walk's.
+#[test]
+fn a_sum_past_64_bits_is_left_to_the_walk() {
+    let ran = |mode: class_site::Mode, big: i64| {
+        class_site::with_mode(mode, || {
+            let db = connection();
+            db.execute_batch(&format!(
+                "CREATE TEMP TABLE k (c0); INSERT INTO k VALUES (1), (2); CREATE TEMP TABLE v (c0, c1); INSERT INTO v VALUES (1, {big}), (1, 3), (2, 5), (2, 7); CREATE TEMP TABLE h0 (c0, c1);"
+            ))
+            .unwrap();
+            let k = format!("t:x:{}:{}:i", hex("temp.k"), hex("c0"));
+            let v = format!("t:x:{}:{}:ii", hex("temp.v"), hex("c0, c1"));
+            let rule = format!("pos {k} v0\nsum {v} v0 _ 1 v1\nhead v0 v1");
+            let spec = ["name sums".to_owned(), "rel h0 ii empty".into(), format!("seed 0 {}", hex(&rule))].join("\n");
+            open(&db, &spec).unwrap();
+            let ended = run(&db, "sums", 0).map(|_| ()).map_err(|e| e.to_string());
+            let classes: u64 = class_runs(&db, "sums").unwrap().iter().sum();
+            if ended.is_err() {
+                return (ended.map(|()| Vec::new()), classes);
+            }
+            close(&db, "sums").unwrap();
+            let rows: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM temp.h0 ORDER BY 1").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+            (Ok(rows), classes)
+        })
+    };
+    let (walked, _) = ran(class_site::Mode::Off, 10);
+    assert_eq!(walked, Ok(vec![(1, 13), (2, 12)]), "each key's sum");
+    let (by_class, classes) = ran(class_site::Mode::On, 10);
+    assert_eq!(by_class, walked, "the class's rows");
+    assert!(classes > 0, "the sum ran by its class");
+    let (walked, _) = ran(class_site::Mode::Off, i64::MAX);
+    assert!(walked.is_err(), "the head reads a sum past 64 bits: {walked:?}");
+    let (by_class, classes) = ran(class_site::Mode::On, i64::MAX);
+    assert_eq!(by_class, walked, "the walk's ending, after the class");
+    assert!(classes > 0, "the class ran first");
 }
 
 /// Under a budget (decision 0206), cut a chunk of first-step rows at a time and gone on from the rows left, the

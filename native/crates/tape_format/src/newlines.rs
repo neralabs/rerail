@@ -153,9 +153,70 @@ pub fn index(source: &[u8], terminators: Terminators) -> crate::Vector<u8> {
 
 /// `index`, into `out` (its bytes replaced): a scan of the source for its terminators, each one's last byte.
 pub fn index_into(out: &mut crate::Vector<u8>, source: &[u8], terminators: Terminators) {
-    let mut ends = crate::Vector::<u64>::new();
-    terminators.each(source, |at, length| ends.push((at + length - 1) as u64));
-    index_of(out, source.len() as u64, ends.len() as u64, ends.iter().copied());
+    // One pass of the source: its words of line ends (`end_bits`), kept (a thread's buffer); their count, then their
+    // offsets into the index, from the words.
+    thread_local! {
+        static WORDS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    WORDS.with_borrow_mut(|words| {
+        words.clear();
+        words.extend((0..source.len().div_ceil(64)).map(|w| end_bits(source, 64 * w, terminators)));
+        let m = words.iter().map(|w| u64::from(w.count_ones())).sum();
+        index_of(out, source.len() as u64, m, Ends { words, word: 0, bits: 0 });
+    });
+}
+
+/// The bytes of `source[at..at + 64]` that end a line, as bits (bit `j`: byte `at + j`, the last byte of a terminator,
+/// `Terminators::ends_at`): 64 bytes compared at once against each byte a terminator can end with; a `\r` before a
+/// `\n` (the `\n` ends their terminator) told by the `\n`s' bits shifted, and the rare bytes of a wider terminator
+/// (U+0085, U+2028, U+2029) each tested where they are.
+#[inline]
+fn end_bits(source: &[u8], at: usize, terminators: Terminators) -> u64 {
+    use rerail_simd::prelude::*;
+    let chunk = u8x64::load_or_default(&source[at..]);
+    let of = |b: u8| chunk.simd_eq(u8x64::splat(b)).to_bitmask();
+    let nl = of(b'\n');
+    let mut ends = nl;
+    let last = terminators.last_bytes();
+    if last.contains(&b'\r') {
+        let next_nl = nl >> 1 | u64::from(source.get(at + 64) == Some(&b'\n')) << 63;
+        ends |= of(b'\r') & !next_nl;
+    }
+    for &b in last {
+        if b == b'\n' || b == b'\r' {
+            continue;
+        }
+        let mut c = of(b);
+        while c != 0 {
+            let j = c.trailing_zeros() as usize;
+            c &= c - 1;
+            if terminators.ends_at(source, at + j) {
+                ends |= 1 << j;
+            }
+        }
+    }
+    ends
+}
+
+/// The offsets of a source's line ends, ascending: its words of `end_bits` read a bit at a time.
+struct Ends<'a> {
+    words: &'a [u64],
+    word: usize,
+    bits: u64,
+}
+
+impl Iterator for Ends<'_> {
+    type Item = u64;
+    #[inline]
+    fn next(&mut self) -> Option<u64> {
+        while self.bits == 0 {
+            self.bits = *self.words.get(self.word)?;
+            self.word += 1;
+        }
+        let j = self.bits.trailing_zeros();
+        self.bits &= self.bits - 1;
+        Some(64 * (self.word as u64 - 1) + u64::from(j))
+    }
 }
 
 /// The index of `m` newlines at `offsets` (ascending) in a source of `u` bytes, into `out` (its bytes replaced, its
@@ -337,6 +398,34 @@ pub fn check(index: &[u8], source_len: u64) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// The index made from the line ends' bits (`end_bits`, 64 bytes at a time) is the one made from each terminator
+    /// (`Terminators::each`), for every set: terminators' bytes dense, across the 64-byte words' edges, at the end.
+    #[test]
+    fn index_from_bits_is_each_terminators() {
+        let pieces: [&[u8]; 9] = [b"\n", b"\r", b"\r\n", b"\n\r", b"\x0c", b"\xc2\x85", b"\xe2\x80\xa8", b"\xe2\x80\xa9", b"ab"];
+        let mut cases = sources();
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for len in [1usize, 63, 64, 65, 127, 128, 129, 700, 3000] {
+            let mut s = Vec::new();
+            while s.len() < len {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                s.extend_from_slice(pieces[(x % 9) as usize]);
+            }
+            cases.push(s);
+        }
+        for (k, s) in cases.iter().enumerate() {
+            for t in (0..Terminators::COUNT).filter_map(Terminators::of_index) {
+                let mut ends = Vec::new();
+                t.each(s, |at, length| ends.push((at + length - 1) as u64));
+                let mut want = crate::Vector::new();
+                index_of(&mut want, s.len() as u64, ends.len() as u64, ends.iter().copied());
+                assert_eq!(&index(s, t)[..], &want[..], "source {k}, {t:?}");
+            }
+        }
+    }
 
     /// Sources whose newlines are dense, sparse, bunched and absent.
     pub(crate) fn sources() -> Vec<Vec<u8>> {
