@@ -48,6 +48,8 @@ interface DatabaseReport {
   errors: number;
   /** Work links whose URL it rewrote (`scrubWorkLinks`). */
   workLinks: number;
+  /** The reasons of `rerail feedback` notes it rewrote. */
+  feedbackNotes: number;
   /** False when another connection's read kept the WAL from being emptied (`eraseFreedPages`). */
   erased: boolean;
   /** Why `eraseFreedPages` failed (busy, or no disk space for `VACUUM`'s copy); the rows are rewritten all the same. */
@@ -277,10 +279,29 @@ function rewriteRows<Row extends Record<string, unknown>>(
 }
 
 /**
+ * Rewrites one text column of a table through `scrubSecrets`, as `rewriteRows` does, ordered by a text key
+ * (`[table, key, column]`); how many rows it changed. A row whose text is null is passed over. The column is read as
+ * text, as `scrubWorkLinks` reads a URL, so a value a damaged file or a hand edit left as a BLOB is scrubbed as its text
+ * and never reaches the scrubber as bytes.
+ */
+function scrubTextColumn(database: RerailDatabase, [table, key, column]: readonly [string, string, string]): number {
+  return rewriteRows<{ id: string; text: string }>(database, {
+    columns: [table, key, column],
+    select: `SELECT ${key} AS id, CAST(${column} AS TEXT) AS text FROM ${table} `
+      + `WHERE ${column} IS NOT NULL AND ${key} > coalesce(?, '') ORDER BY ${key} LIMIT ?`,
+    update: `UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`,
+    start: [null],
+  }, row => [row.id], row => {
+    const text = scrubSecrets(row.text);
+    return text === row.text ? undefined : [text];
+  }).scrubbed;
+}
+
+/**
  * Rewrites the Rerail database's stored text through the scrubber the writers now use: event payloads, audit findings
- * and pages, audit error text, and work-link URLs. Then `eraseFreedPages` on the same connection rewrites the file, so
- * the replaced text cannot be read back from free pages or the WAL; its failure is reported, not thrown, since the rows
- * are done.
+ * and pages, audit error text, work-link URLs, and the reasons of `rerail feedback` notes. Then `eraseFreedPages` on
+ * the same connection rewrites the file, so the replaced text cannot be read back from free pages or the WAL; its
+ * failure is reported, not thrown, since the rows are done.
  */
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
@@ -297,17 +318,10 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
   const { audits, auditPages, unreadAudits } = scrubAudits(database);
   let errors = 0;
   for (const [table, key] of [["repository_audits", "workspace_root"], ["audit_requests", "id"]] as const) {
-    errors += rewriteRows<{ id: string; error: string }>(database, {
-      columns: [table, key, "error"],
-      select: `SELECT ${key} AS id, error FROM ${table} WHERE error IS NOT NULL AND ${key} > coalesce(?, '') ORDER BY ${key} LIMIT ?`,
-      update: `UPDATE ${table} SET error = ? WHERE ${key} = ?`,
-      start: [null],
-    }, row => [row.id], row => {
-      const error = scrubSecrets(row.error);
-      return error === row.error ? undefined : [error];
-    }).scrubbed;
+    errors += scrubTextColumn(database, [table, key, "error"]);
   }
   const workLinks = scrubWorkLinks(database);
+  const feedbackNotes = scrubTextColumn(database, ["steer_feedback", "id", "reason"]);
   let eraseFailure: string | undefined;
   let erased = false;
   try {
@@ -315,7 +329,10 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
   } catch (error) {
     eraseFailure = message(error);
   }
-  return { events, audits, auditPages, unreadAudits, errors, workLinks, erased, ...(eraseFailure === undefined ? {} : { eraseFailure }) };
+  return {
+    events, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes, erased,
+    ...(eraseFailure === undefined ? {} : { eraseFailure }),
+  };
 }
 
 /**
@@ -800,7 +817,8 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
     `Scrubbed ${path}: ${report.events.scrubbed} of ${plural(report.events.read, "event")}, `
     + `${report.audits.scrubbed} of ${plural(report.audits.read, "audit")}, `
     + `${report.auditPages.scrubbed} of ${plural(report.auditPages.read, "audit result page")}, `
-    + `${plural(report.errors, "error message")}, ${plural(report.workLinks, "work-link URL")}.\n`,
+    + `${plural(report.errors, "error message")}, ${plural(report.workLinks, "work-link URL")}, `
+    + `${plural(report.feedbackNotes, "feedback note")}.\n`,
   );
   const scrubbedAll = printUnreadAudits(path, report.unreadAudits);
   if (report.eraseFailure !== undefined) {
