@@ -644,7 +644,9 @@ impl Sink16<'_> {
 
     /// `new`, its tape written in a room of `rooms` where there is one (`None`: its own vector).
     pub fn placing(format: rerail_tape_format::Format, blocks: bool, rooms: Option<std::sync::Arc<dyn rerail_tape_format::home::Rooms>>) -> Self {
-        let number = std::sync::Arc::new(crate::tape::number);
+        // One numbering for every document (`rerail_tape_format`'s thread numbers keep its numbers while it is the same).
+        static NUMBER: std::sync::LazyLock<std::sync::Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>> = std::sync::LazyLock::new(|| std::sync::Arc::new(crate::tape::number));
+        let number = std::sync::Arc::clone(&NUMBER);
         Sink16 { target: rerail_tape_format::Sixteen { room: None, writers: None, lang: crate::tape::lang(), terminators: crate::syntax::TERMINATORS, tag: rerail_tape_format::RR_TAG, z: format.z(), g17: format.g17(), named: None, blocks, number, rooms, sha256: None }, lay: None }
     }
 

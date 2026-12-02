@@ -187,57 +187,61 @@ fn any_lacks(numbers: &[u32]) -> bool {
 /// A thread's numbers of keys in a target's table, for the nodes its writers pass on (`Writer::pass`): at a key, its
 /// number plus one (0: not yet asked, `KEY_LACKS`: the table lacks it), the whole key space by the key itself, so a
 /// window's numbers are one gather of its keys. Made zeroed once a thread (its pages untouched but where a key is
-/// asked), and emptied at each document by its keys asked, not filled again: a document asks a few hundred.
+/// asked), and emptied by its keys asked, not filled again, where a document's numbering is another than the last
+/// one's: the documents of one language's sink, numbered by one function, ask a key once a thread.
 struct ThreadNumbers {
     table: Vec<u32>,
     asked: Vec<u32>,
+    /// The numbering the table's numbers are (`Sixteen::number`), held so it is the same one while it is.
+    by: Option<Numbering>,
 }
+
+/// A target's numbering of keys (`Sixteen::number`).
+type Numbering = std::sync::Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>;
 
 impl ThreadNumbers {
     fn new() -> Self {
-        ThreadNumbers { table: vec![0; ID_SLOTS], asked: Vec::new() }
+        ThreadNumbers { table: vec![0; ID_SLOTS], asked: Vec::new(), by: None }
     }
 
-    /// The thread's, every key unasked (`Free`), else a new one.
-    fn taken() -> Self {
+    /// The thread's (`Free`), else a new one, its numbers `number`'s: kept where they are, every key unasked where
+    /// they were another numbering's.
+    fn taken(number: &Numbering) -> Self {
         let mut k = FREE.try_with(|f| f.borrow_mut().numbers.take()).ok().flatten().unwrap_or_else(ThreadNumbers::new);
-        k.clear();
+        if !k.by.as_ref().is_some_and(|by| std::sync::Arc::ptr_eq(by, number)) {
+            k.clear();
+            k.by = Some(std::sync::Arc::clone(number));
+        }
         k
     }
 
-    /// Every key unasked: another target, or another `key_of`.
+    /// Every key unasked: another target, or another `key_of`; the numbers no numbering's.
     fn clear(&mut self) {
         for &k in &self.asked {
             self.table[k as usize] = 0;
         }
         self.asked.clear();
+        self.by = None;
     }
 
     /// The numbers of `keys` into `out` (each plus one, or `KEY_LACKS`): gathered eight at a time, a key not yet
     /// asked numbered by `number` and kept.
     #[inline]
     fn of(&mut self, keys: &[u32], out: &mut [u32], number: impl Fn(u32) -> Option<u32>) {
-        use rerail_simd::prelude::*;
         debug_assert_eq!(keys.len(), out.len());
-        let zero = u32x8::splat(0);
-        let mut k = 0;
-        while k + 8 <= keys.len() {
-            let got = u32x8::gather_or(&self.table, u32x8::from_slice(&keys[k..k + 8]).cast::<usize>(), zero);
-            got.copy_to_slice(&mut out[k..k + 8]);
-            if got.simd_eq(zero).any() {
-                for j in k..k + 8 {
-                    if out[j] == 0 {
-                        out[j] = self.ask(keys[j], &number);
-                    }
+        // A load a key (a gather is one on no CPU this runs on but lane by lane), the unasked ones asked after.
+        let mut unasked = false;
+        for (o, &key) in out.iter_mut().zip(keys) {
+            let n = self.table.get(key as usize).copied().unwrap_or(0);
+            unasked |= n == 0;
+            *o = n;
+        }
+        if unasked {
+            for (o, &key) in out.iter_mut().zip(keys) {
+                if *o == 0 {
+                    *o = self.ask(key, &number);
                 }
             }
-            k += 8;
-        }
-        for j in k..keys.len() {
-            out[j] = match self.table.get(keys[j] as usize) {
-                Some(&n) if n != 0 => n,
-                _ => self.ask(keys[j], &number),
-            };
         }
     }
 
@@ -619,7 +623,7 @@ struct Passing {
 
 impl Drop for Passing {
     fn drop(&mut self) {
-        let numbers = std::mem::replace(&mut self.numbers, ThreadNumbers { table: Vec::new(), asked: Vec::new() });
+        let numbers = std::mem::replace(&mut self.numbers, ThreadNumbers { table: Vec::new(), asked: Vec::new(), by: None });
         let (mut window, mut sizes, mut ends, mut open) =
             (std::mem::take(&mut self.window), std::mem::take(&mut self.sizes), std::mem::take(&mut self.ends), std::mem::take(&mut self.open));
         (window.clear(), sizes.clear(), ends.clear(), open.clear());
@@ -873,7 +877,8 @@ impl<L: Layout> Writer<L> {
         w.begin_with(&doc, |out| newlines::index_into(out, src, t.terminators));
         // The thread's last document's window columns, their room kept (`Free`).
         let (window, sizes, ends, open) = FREE.try_with(|f| f.borrow_mut().passing.take()).ok().flatten().unwrap_or_default();
-        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers: ThreadNumbers::taken(), window, sizes, ends, open, bad: None, lost: Default::default(), writers: t.writers }));
+        let numbers = ThreadNumbers::taken(&t.number);
+        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers, window, sizes, ends, open, bad: None, lost: Default::default(), writers: t.writers }));
         self
     }
 
@@ -1911,6 +1916,40 @@ mod tests {
     /// record of the nodes, that the node-at-a-time ops write: trees of wide families (steps and places past their
     /// bytes, named by a node before), deep ones, gaps and lengths past a byte, codes past the cutoff, lines dense
     /// and sparse, and commits anywhere, so nodes stay open across windows; with places and lines held or not.
+    /// A thread's numbers of keys (`ThreadNumbers`) are kept from document to document while their numbering is the
+    /// same one, and asked again of another: each document's codes are its own numbering's, whatever the thread's last
+    /// document was numbered by.
+    #[test]
+    fn thread_numbers_are_each_documents_numbering() {
+        static LANG: std::sync::OnceLock<f16::Lang> = std::sync::OnceLock::new();
+        let lang = LANG.get_or_init(|| {
+            let entries = (0..600u16).map(|k| Entry { kind: k % 300, field: k % 7, flags: 0, alias: None, classes: Vec::new() }).collect();
+            f16::Lang::new(CodeTable::new(entries), [1, 1, 1], 1).unwrap()
+        });
+        let same: Numbering = std::sync::Arc::new(|k: u32| (k < 600).then_some(k));
+        let other: Numbering = std::sync::Arc::new(|k: u32| (k < 600).then_some(599 - k));
+        let source = b"a b c d e f g h";
+        let keys = [5u32, 7, 9, 11, 13];
+        let write = |number: &Numbering, format: Format| {
+            let target = Sixteen { lang, terminators: newlines::Terminators::Lf, tag: 1, z: false, g17: format.g17(), named: None, blocks: true, number: number.clone(), room: None, writers: None, sha256: None, rooms: None };
+            let mut w = Writer::new(Widths::guess(source.len()), 8).to(Ok(target), source);
+            let root = w.push(keys[0], 0);
+            for (q, &key) in keys[1..].iter().enumerate() {
+                let at = 2 * q as u32 + 2;
+                w.push_leaf(key, at, at + 1);
+                w.commit();
+            }
+            w.close(root, source.len() as u32);
+            w.finish_16().ok().expect("a tape").expect("format 16").nodes.expect("the record").code
+        };
+        for format in [Format::F17P, Format::F16] {
+            for (number, flipped) in [(&same, false), (&other, true), (&same, false), (&same, false), (&other, true)] {
+                let want: Vec<u32> = keys.iter().map(|&k| if flipped { 599 - k } else { k }).collect();
+                assert_eq!(&write(number, format)[..], &want[..], "{format:?}");
+            }
+        }
+    }
+
     #[test]
     fn format17_runs_are_the_node_ops() {
         static LANG: std::sync::OnceLock<f16::Lang> = std::sync::OnceLock::new();
