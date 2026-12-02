@@ -487,7 +487,10 @@ A cloud guest bills while it runs, so four things keep that known and bounded (2
   a hand start or stop included (the watcher sees it within a minute). A start is refused once
   today's or this month's spend reaches its budget, and a guest the farm started is stopped when
   either is reached. The limits are the configuration's `"cloud"`: `budget_day_usd` (20),
-  `budget_month_usd` (200), `max_hours` (4) and `deadman_minutes` (30).
+  `budget_month_usd` (200), `max_hours` (4) and `deadman_minutes` (30). Each provider's budget is
+  its own (farm 71): its guests' spend against its limits, `"cloud": {"providers": {"ec2": {...}}}`
+  over the defaults, so an AWS benchmark lease never refuses a GCE start. The dashboard's header shows
+  each provider's.
 - **The provider's own limit.** Before each start the farm sets the VM's scheduling (`gcloud
   compute instances set-scheduling`): stopped `max_hours` after a start (`--max-run-duration`,
   `--instance-termination-action=STOP`), and never restarted by the provider after a host's
@@ -927,14 +930,31 @@ What follows from it:
   stopped as `Trojan:Win32/PowExcEnv`.
 - So a command that does not need Windows or macOS goes fastest to a Linux side.
 
-## No benchmark leases
+## Benchmark hosts: leases
 
-Farm 9 to 19 had `scripts/dev/quiet-run`: a lease on a machine for a benchmark, with fair turns, a
-drain of the farm's work, a 10-minute cap and warnings to checkouts that loaded a leased machine.
-Removed in farm 20 (2026-11-16): the turns, drains and refusals stalled every agent's work, and
-nothing waits on a lease any more. `quiet-run` now runs its COMMAND at once, through `test-remote`
-(or here with `--here`), so existing scripts still work. A benchmark is an ordinary command; its
-result says how loaded the machine was.
+The shared hosts take whatever comes, so a benchmark there is an ordinary command and its result says
+how loaded the machine was. For repeatable numbers, the farm has lease hosts (farm 71, 2026-12-02):
+cloud machines no other work reaches, each held by one checkout for hours.
+
+- **Their entry** has `"lease": true`. A lease host runs only commands that name it (`--host`, as
+  `by_name`), and while one checkout holds its lease, only that checkout's. It takes no compiles of
+  this Mac's and no other checkout's commands, and with `"test_slots": 1` its holder's commands run
+  one at a time, so a benchmark never shares the machine with another command.
+- **Taking one.** A command that names a free lease host (`test-remote --host HOST`,
+  `live-test-remote --host HOST`) takes its lease for 4 hours and says until when. `scripts/build/farm/lease
+  HOST --hours H` takes it or extends this checkout's to H hours from now (at most 12); `lease` alone
+  lists who holds what; `lease --release HOST` gives it back. A command of another checkout is
+  refused at once and told who holds the host until when: nothing waits for a lease (farm 9 to 19's
+  `quiet-run` waited, with turns and drains, and stalled every agent's work; farm 20 removed it).
+- **Idle stops still apply.** A lease host is an ordinary cloud guest: it stops after its idle minutes
+  and at its provider's `max_hours`, under its provider's budget. Its lease outlives the stop, and the
+  holder's next command starts it again (about a minute; its disk keeps the checkout's copy and
+  target, so the build stays warm).
+- **The machines** are compute-optimized EC2 types whose vCPUs are each a whole core (no SMT siblings),
+  one x86_64 and one arm64, 32 cores each; `status` and `features` show each one's CPU.
+
+`quiet-run` still runs its COMMAND at once, through `test-remote` (or here with `--here`), so existing
+scripts still work.
 
 ## No shared volume, no copy mode
 
