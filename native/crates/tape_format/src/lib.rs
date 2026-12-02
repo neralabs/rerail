@@ -280,6 +280,8 @@ fn shift_up<T: Copy + Default, const W: usize>(v: &mut [T], from: usize, to: usi
 ///
 /// A node's key is its code: `kf | flags << 16`.
 pub struct Writer<L: Layout = Widths> {
+    /// Where the columns' cells are (`aim`): read and written a node at a time past `Vector`'s checks of each access.
+    cells: Cells,
     /// The window's columns, each `cap` cells; the first `n - base` are the nodes' from `base` on (`cell`): each
     /// node's size and tail at their widths.
     size: Vector<u8>,
@@ -727,6 +729,22 @@ pub struct Redo(pub Widths);
 
 /// The window's columns given back to the thread's free ones (`Free`), where they are a window's (a writer grown to
 /// hold a whole document's drops its own).
+/// The window's columns' cells (`Writer::aim`): the parse's pushes, closes and reads of a node write and read them here,
+/// not through `Vector`'s access (its borrowed and queued tests, at each). The columns are the writer's own, made at
+/// `new` and `grow`, never borrowed or queued on a device, so their cells stay where they are between.
+#[derive(Clone, Copy)]
+struct Cells {
+    size: *mut u8,
+    tail: *mut u8,
+    starts: *mut u32,
+    keys: *mut u32,
+}
+
+// SAFETY: pointers into the writer's own columns, moved and shared with it.
+unsafe impl Send for Cells {}
+// SAFETY: as `Send`'s.
+unsafe impl Sync for Cells {}
+
 impl<L: Layout> Drop for Writer<L> {
     fn drop(&mut self) {
         if self.cap > WINDOW {
@@ -758,7 +776,8 @@ impl<L: Layout> Writer<L> {
         tail.resize(cap * usize::from(widths.tail), 0);
         starts.resize(cap, 0);
         keys.resize(cap, 0);
-        Writer {
+        let mut w = Writer {
+            cells: Cells { size: std::ptr::null_mut(), tail: std::ptr::null_mut(), starts: std::ptr::null_mut(), keys: std::ptr::null_mut() },
             size,
             tail,
             starts,
@@ -778,7 +797,14 @@ impl<L: Layout> Writer<L> {
             base: 0,
             widest: 0,
             omit: Vector::new(),
-        }
+        };
+        w.aim();
+        w
+    }
+
+    /// `cells` where the columns are: at `new` and after `grow`, the only moves of them.
+    fn aim(&mut self) {
+        self.cells = Cells { size: self.size.as_mut_ptr(), tail: self.tail.as_mut_ptr(), starts: self.starts.as_mut_ptr(), keys: self.keys.as_mut_ptr() };
     }
 
     /// Node `node`'s cell in the columns (`base`).
@@ -1058,6 +1084,7 @@ impl<L: Layout> Writer<L> {
         self.starts.resize(cap, 0);
         self.keys.resize(cap, 0);
         self.cap = cap;
+        self.aim();
     }
 
     /// Whether node `node` has mark `what`, as `on` says.
@@ -1090,7 +1117,10 @@ impl<L: Layout> Writer<L> {
         if node == self.chain_at || node < self.base {
             return self.key_apart(node);
         }
-        self.keys[self.cell(node)]
+        let c = self.cell(node);
+        assert!(c < self.cap, "node {node} past the window");
+        // SAFETY: `c < cap`, and `keys` holds `cap` cells (`cells`).
+        unsafe { *self.cells.keys.add(c) }
     }
 
     /// `key` of a chain's node (its wrap's, held) or of a node passed on.
@@ -1111,7 +1141,10 @@ impl<L: Layout> Writer<L> {
         if node < self.base {
             return self.passed_node(node).map_or(0, |e| e.start);
         }
-        self.starts[self.cell(node)]
+        let c = self.cell(node);
+        assert!(c < self.cap, "node {node} past the window");
+        // SAFETY: `c < cap`, and `starts` holds `cap` cells (`cells`).
+        unsafe { *self.cells.starts.add(c) }
     }
 
     /// A closed node's subtree: itself and its descendants (0: the node is open).
@@ -1128,8 +1161,13 @@ impl<L: Layout> Writer<L> {
     #[inline(always)]
     fn size_here(&self, node: usize) -> u32 {
         let w = self.layout.widths().size;
-        let at = self.cell(node) * usize::from(w);
-        if w == 2 { u32::from(u16::from_le_bytes([self.size[at], self.size[at + 1]])) } else { u32::from_le_bytes(self.size[at..at + 4].try_into().expect("4 bytes")) }
+        let c = self.cell(node);
+        assert!(c < self.cap, "node {node} past the window");
+        // SAFETY: `c < cap`, and `size` holds `cap` cells of `w` bytes (`cells`).
+        unsafe {
+            let p = self.cells.size.add(c * usize::from(w));
+            if w == 2 { u32::from(u16::from_le(std::ptr::read_unaligned(p.cast::<u16>()))) } else { u32::from_le(std::ptr::read_unaligned(p.cast::<u32>())) }
+        }
     }
 
     /// Whether `node` is open: pushed or inserted, not yet closed.
@@ -1154,6 +1192,22 @@ impl<L: Layout> Writer<L> {
         let tail = if w.tail == 2 { u32::from(u16::from_le_bytes([self.tail[at], self.tail[at + 1]])) } else { u32::from_le_bytes(self.tail[at..at + 4].try_into().expect("4 bytes")) };
         let from = if w.from_start { self.starts[c] } else { self.starts[c + self.size_here(node) as usize - 1] };
         from.wrapping_add(tail)
+    }
+
+    /// Cell `at` of the column at `column`, of `width`-byte cells: a 2- or 4-byte store.
+    ///
+    /// # Safety
+    /// The column holds cell `at`.
+    #[inline(always)]
+    unsafe fn put_cell(column: *mut u8, at: usize, width: u8, value: u32) {
+        // SAFETY: the caller's.
+        unsafe {
+            if width == 2 {
+                std::ptr::write_unaligned(column.add(2 * at).cast::<u16>(), (value as u16).to_le());
+            } else {
+                std::ptr::write_unaligned(column.add(4 * at).cast::<u32>(), value.to_le());
+            }
+        }
     }
 
     /// Cell `at` of a column of `width`-byte cells: a 2- or 4-byte store.
@@ -1198,13 +1252,13 @@ impl<L: Layout> Writer<L> {
             self.grow();
         }
         self.n = node + 1;
-        // SAFETY: `c < cap`, and `keys` and `starts` hold `cap` values.
+        // SAFETY: `c < cap`, and `keys`, `starts` and `size` hold `cap` cells (`cells`).
         unsafe {
-            *self.keys.get_unchecked_mut(c) = key;
-            *self.starts.get_unchecked_mut(c) = start;
+            *self.cells.keys.add(c) = key;
+            *self.cells.starts.add(c) = start;
+            // Size 0 until its close: an open node (`is_open`).
+            Self::put_cell(self.cells.size, c, self.layout.widths().size, 0);
         }
-        // Size 0 until its close: an open node (`is_open`).
-        Self::put(&mut self.size, c, self.layout.widths().size, 0);
         node
     }
 
@@ -1225,8 +1279,8 @@ impl<L: Layout> Writer<L> {
     fn close_at(&mut self, node: usize, end: u32, n: usize) {
         debug_assert!(node < n);
         let (c, l) = (self.cell(node), self.cell(n - 1));
-        // SAFETY: `c <= l < cap`.
-        let (last, own) = unsafe { (*self.starts.get_unchecked(l), *self.starts.get_unchecked(c)) };
+        // SAFETY: `c <= l < cap`, and `starts` holds `cap` cells (`cells`).
+        let (last, own) = unsafe { (*self.cells.starts.add(l), *self.cells.starts.add(c)) };
         let from_start = self.layout.widths().from_start;
         let from = if from_start { own } else { last };
         let tail = end.wrapping_sub(from);
@@ -1234,8 +1288,11 @@ impl<L: Layout> Writer<L> {
         if tail >= self.wide_from || (from_start && end < last) {
             self.close_marks(node, end, last, from, tail);
         }
-        Self::put(&mut self.size, c, self.layout.widths().size, (n - node) as u32);
-        Self::put(&mut self.tail, c, self.layout.widths().tail, tail);
+        // SAFETY: `c < cap`, and `size` and `tail` hold `cap` cells (`cells`).
+        unsafe {
+            Self::put_cell(self.cells.size, c, self.layout.widths().size, (n - node) as u32);
+            Self::put_cell(self.cells.tail, c, self.layout.widths().tail, tail);
+        }
     }
 
     /// `close`'s marks: a node that ends early or whose tail needs 4 bytes, or any node
@@ -1267,8 +1324,11 @@ impl<L: Layout> Writer<L> {
             self.close_marks(at, end, start, start, tail);
         }
         let (c, ws) = (self.cell(at), self.layout.widths());
-        Self::put(&mut self.size, c, ws.size, 1);
-        Self::put(&mut self.tail, c, ws.tail, tail);
+        // SAFETY: `c < cap` (`push`), and `size` and `tail` hold `cap` cells (`cells`).
+        unsafe {
+            Self::put_cell(self.cells.size, c, ws.size, 1);
+            Self::put_cell(self.cells.tail, c, ws.tail, tail);
+        }
         at
     }
 
@@ -1442,7 +1502,9 @@ impl<L: Layout> Writer<L> {
         }
         self.uncode_from(node);
         let c = self.cell(node);
-        self.keys[c] = key;
+        assert!(c < self.cap, "node {node} past the window");
+        // SAFETY: `c < cap`, and `keys` holds `cap` cells (`cells`).
+        unsafe { *self.cells.keys.add(c) = key };
     }
 
     /// `set_key` of a chain's node (its wrap's, held) or of a node passed on.
