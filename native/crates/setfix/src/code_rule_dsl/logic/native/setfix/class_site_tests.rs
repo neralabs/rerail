@@ -482,6 +482,90 @@ fn a_node_read_of_a_view_chosen_by_a_constant_reads_a_chunk_at_once() {
     assert_eq!(values, 0, "no node read a value a call ({batches} batches)");
 }
 
+/// A negated node read of a view chosen by a constant (`!kind(n, "identifier")`), past the tail after a probe that
+/// binds its node (rf_expr's `rf_bind(x, n), !kind(n, k)`): a row whose node the view holds is no witness. Its class
+/// (a witness of the probe and its negation, `Kind::Witness`) took every row: the class's rows must be the walk's.
+#[test]
+fn a_negated_node_read_past_the_tail_refuses_the_nodes_it_holds() {
+    use crate::code_rule_dsl::facts::vtab::{ProbeCursor, Source};
+    // Node n's kind: 7 for n % 3 == 0, else 8.
+    struct Kinds(Vec<[i64; 2]>);
+    impl Source for Kinds {
+        fn columns(&self) -> Vec<String> {
+            vec!["c0".into(), "c1".into()]
+        }
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, column: usize, values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some((0..self.0.len()).filter(|&r| values.contains(&self.0[r][column])).collect())
+        }
+        fn read_own_batch(&self, column: usize, values: &[i64], reads: &[usize], out: &mut [i64], found: &mut [u8], _cursor: &mut ProbeCursor) -> bool {
+            if column != 0 {
+                return false;
+            }
+            for (j, &node) in values.iter().enumerate() {
+                found[j] = 0;
+                if let Some(r) = self.0.iter().position(|r| r[0] == node) {
+                    found[j] = 1;
+                    for (q, &c) in reads.iter().enumerate() {
+                        out[j * reads.len() + q] = self.0[r][c];
+                    }
+                }
+            }
+            true
+        }
+        fn value(&self, row: usize, column: usize) -> i64 {
+            self.0[row][column]
+        }
+    }
+    let source = Arc::new(Kinds((0..900).map(|n| [n, if n % 3 == 0 { 7 } else { 8 }]).collect()));
+    let run_as = |m: class_site::Mode| {
+        class_site::with_mode(m, || {
+            let db = connection();
+            let seeds: Vec<String> = (0..300).map(|i| format!("({}, {i})", i % 5)).collect();
+            let links: Vec<String> = (0..300).map(|i| format!("({i}, {})", (i * 7) % 900)).collect();
+            db.execute_batch(&format!(
+                "CREATE TABLE seed(c0, c1); INSERT INTO seed VALUES {}; CREATE TABLE link(c0, c1); INSERT INTO link VALUES {}; CREATE TABLE out(c0, c1);",
+                seeds.join(", "),
+                links.join(", ")
+            ))
+            .unwrap();
+            let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
+            modules.bind(&db, "kinds", Arc::clone(&source) as Arc<dyn Source>).unwrap();
+            let view = format!("t:b:{}:{}:ii", hex("main.kinds"), hex("c0, c1"));
+            let link = format!("t:b:{}:{}:ii", hex("link"), hex("c0, c1"));
+            let spec = [
+                "name negs".to_owned(),
+                format!("rel seed ii from {}", hex("SELECT c0, c1 FROM seed")),
+                "rel out ii".to_owned(),
+                format!("join 1 0 {}", hex(&format!("pos d0 v0 v1\npos {link} v1 v2\nneg {view} v2 i:7\nhead v0 v1"))),
+            ]
+            .join("\n");
+            open(&db, &spec).unwrap();
+            run(&db, "negs", 0).unwrap();
+            let classes: Vec<u64> = class_runs(&db, "negs").unwrap().iter().copied().collect();
+            close(&db, "negs").unwrap();
+            let mut out: Vec<(i64, i64)> = db.prepare("SELECT c0, c1 FROM out").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+            out.sort_unstable();
+            (out, classes)
+        })
+    };
+    let (walked, _) = run_as(class_site::Mode::Off);
+    let want = (0..300).filter(|i| (i * 7) % 900 % 3 != 0).count();
+    assert_eq!(walked.len(), want, "each seed whose link's node is not of kind 7");
+    let (by_class, classes) = run_as(class_site::Mode::On);
+    assert_eq!(by_class, walked, "the class's rows are the walk's");
+    assert!(classes.iter().sum::<u64>() > 0, "the rule ran by its class: {classes:?}");
+    run_as(class_site::Mode::Check);
+}
+
 /// A bounded least or most (decision 0511: `u = max t : { at(s, t), t < r }`) runs by its class (`AggSetup::bound`),
 /// folding only its group's values on the bound's side: each of the four forms gives the walk's rows. Refused a part,
 /// `rf_fn_seen`'s rule ran walked under classes, 906 k folds of a group each probed alone.

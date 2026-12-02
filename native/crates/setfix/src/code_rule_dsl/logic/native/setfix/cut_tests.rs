@@ -135,6 +135,16 @@ fn a_whole_plan_is_cut_and_a_finished_trial_keeps_its_rows() {
         let kept = keep_trial_rows(&db, "wcut").unwrap();
         assert_eq!(kept, own.made, "the first finished trial's rows");
         assert_eq!(keep_trial_rows(&db, "wcut").unwrap(), 0, "kept once");
+        // The rows left in their order are those left: the sample's are in neither. A reader of the order alone (a
+        // class's scan going on from the cut) read them again, and made their rows twice.
+        {
+            let comp = component(&db, "wcut").unwrap();
+            let comp = comp.lock().unwrap();
+            let left = comp.cut.as_ref().and_then(|c| c.left.as_ref()).expect("the rows the cut left");
+            let order = left.order.as_ref().expect("the order they were to be read in");
+            assert!(order.iter().all(|&id| left.has(id)), "every row of the order is left");
+            assert_eq!(order.len() as u64, left.n, "every row left is in the order");
+        }
         reprobe_spec(&db, "wcut", 0, &Reprobe::Whole(other_spec.clone())).unwrap();
         assert_eq!(run(&db, "wcut", 0).unwrap().split_whitespace().last(), Some("1"));
         close(&db, "wcut").unwrap();

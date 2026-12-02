@@ -4129,6 +4129,40 @@ pub(super) fn capture(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], atoms:
     }
 }
 
+/// Each step's input as a check's message names it: its rows and its dead ones.
+fn first_rows(j: &JoinRule) -> String {
+    let each: Vec<String> = j.steps.iter().enumerate().filter_map(|(i, s)| match s {
+        Step::Atom { src: Src::In(r, ix), .. } => {
+            let rel = j.src_in(r, ix).0;
+            let dead: u32 = rel.dead.iter().map(|w| w.count_ones()).sum();
+            Some(format!("step {i}: {} rows, {dead} dead{}", rel.len(), if rel.view.is_some() { ", a view" } else { "" }))
+        }
+        Step::Atom { src: Src::Delta(_), .. } => Some(format!("step {i}: a delta")),
+        _ => None,
+    }).collect();
+    let fused: Vec<String> = (0..j.steps.len()).filter_map(|i| j.fused_at(i).map(|f| format!("step {i} fuses {} steps, tests at {:?}", f.steps, f.tests.iter().map(|t| i + 1 + t.at).collect::<Vec<_>>()))).collect();
+    let ranges: Vec<String> = j.ranges.iter().enumerate().filter_map(|(i, r)| r.map(|r| format!("step {i} ranged col {} lo {:?} hi {:?} doc {}", r.col, r.lo.map(|(k, e)| (format!("{k:?}"), e)), r.hi.map(|(k, e)| (format!("{k:?}"), e)), r.doc))).collect();
+    let plan = j.class.get().and_then(|p| p.as_ref().ok()).map(|p| p.parts());
+    format!("its inputs {}; {}; ranges {:?}; cells {}; class parts {plan:?}", each.join("; "), fused.join("; "), ranges, j.cells.is_some())
+}
+
+/// Where a class's rows (`class`) and the walk's (`walked`), each `w` wide, differ as a check's message names it: the
+/// rows only one side made (a few of each), and its repeats.
+fn row_diff(class: &[i64], walked: &[i64], w: usize, doc: &dyn Fn(i64) -> i64) -> String {
+    let count = |v: &[i64]| {
+        let mut m: std::collections::BTreeMap<Vec<i64>, u64> = std::collections::BTreeMap::new();
+        for r in v.chunks(w) {
+            *m.entry(r.to_vec()).or_default() += 1;
+        }
+        m
+    };
+    let (c, k) = (count(class), count(walked));
+    let only = |a: &std::collections::BTreeMap<Vec<i64>, u64>, b: &std::collections::BTreeMap<Vec<i64>, u64>| {
+        a.iter().filter(|(r, n)| b.get(*r) != Some(*n)).take(4).map(|(r, n)| format!("{r:?} (documents {:?})x{n}/{}", r.iter().map(|&v| doc(v)).collect::<Vec<_>>(), b.get(r).copied().unwrap_or(0))).collect::<Vec<_>>()
+    };
+    format!("rows the class made otherwise {:?}, the walk {:?}", only(&c, &k), only(&k, &c))
+}
+
 impl Check {
     /// The walk's rows made (`n`), rows (a binding's at a time) and counts (`arrive_at`'s), against the class's: a
     /// difference is a defect of the class, named with the rule's steps.
@@ -4148,15 +4182,17 @@ impl Check {
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
+        let rows = class.aside.as_deref().unwrap_or(&[]);
         assert!(
             repeats || class.n == n,
-            "a class made other rows than the walk ({shape}): {} against {n}; its steps' counts {:?} against {counts:?}, {}\n{}",
+            "a class made other rows than the walk ({shape}): {} against {n}; its steps' counts {:?} against {counts:?}, {}; {}; {}\n{}",
             class.n,
             class.counts,
             if self.each.is_some() { "for each value" } else { "once" },
+            first_rows(j),
+            row_diff(rows, &self.walked, w, &|v| j.document(v)),
             super::rule_detail(j)
         );
-        let rows = class.aside.as_deref().unwrap_or(&[]);
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
             None => (vec![rows.len()], vec![self.walked.len()]),

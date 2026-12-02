@@ -6270,6 +6270,15 @@ pub fn keep_trial_rows(conn: impl Scoped, name: &str) -> Result<u64> {
             }
         }
     }
+    // Its order too: the rows left, in their order, are those its bits hold. A reader of the order alone (a class's
+    // scan going on from the cut, the walk's morsels) read the sample's rows again, and made their rows twice.
+    let Rows0 { lo, bits, order, .. } = left;
+    if let Some(order) = order {
+        order.retain(|&id| {
+            let at = id.wrapping_sub(*lo) as usize;
+            bits.get(at / 64).is_some_and(|w| w >> (at % 64) & 1 == 1)
+        });
+    }
     Ok((rows.len() / k) as u64)
 }
 
