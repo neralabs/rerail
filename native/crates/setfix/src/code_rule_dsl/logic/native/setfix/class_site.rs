@@ -267,6 +267,12 @@ struct PairRows<'a> {
 }
 
 impl Scanned<'_> {
+    /// Its rows for a binding (a first step's probe, `First::ids`): the view's chunk read for the last (`read`, by its
+    /// place alone) is another binding's rows, and is read again.
+    fn set_ids(&mut self, ids: Vec<u32>) {
+        self.ids = Some(ids);
+        self.read.get_mut().1.clear();
+    }
     /// Its rows to read.
     fn total(&self) -> u32 {
         if let Some(p) = &self.pairs {
@@ -2135,7 +2141,7 @@ fn ordered<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize],
 /// else): a view's membership test (`Form::Tested`) where the walk's probe takes it.
 #[allow(clippy::too_many_arguments)]
 fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usize], cols: Vec<usize>, range: Option<Range>, test: bool) -> Ordered<'a> {
-    let (data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src);
+    let (mut data, k, lo, hi, dead, wave, comp) = rows_of(j, store, src);
     let some_dead = dead.any();
     let perm = |ix: &Index, m: usize| -> Vec<usize> { ix.cols[..m].iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect() };
     let form = match (src, comp) {
@@ -2188,6 +2194,15 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         },
         _ => unreachable!("a component's source has its relation"),
     };
+    // A source made on lookup (containment, an axis) answers a lookup in its own ids, which its solve in a block need
+    // not hold: `within`'s rows made from `outer` are ids from 2^31, its solve's rows `0..len`. A probe by its lookups
+    // (`Source`, `Tested`) reads their rows by the source's values; a scan, or a block index of its rows, by its block.
+    if let Form::Source(v, ..) | Form::Tested(v, ..) = &form
+        && v.src.made_on_lookup()
+        && matches!(data, Data::Block(..))
+    {
+        data = Data::View(v);
+    }
     // The range narrows a key's rows where the order holds its column after the key's: the walk's (`probe_at`).
     let range = range.filter(|r| match &form {
         Form::Runs { order, perm, .. } => perm.len() == kcols.len() && order.cols.get(perm.len()) == Some(&r.col),
@@ -2313,6 +2328,9 @@ struct First<'a, 'l> {
     /// The binding's candidates' spans, kept: a class run a binding at a time (`Drive::Each`, annotation_reachable's
     /// every call) made them, its key and its ids each a new allocation a binding.
     spans: RefCell<Vec<(u16, u32, u32)>>,
+    /// A filtered view's place of each of its source's rows (`View::ids` inverted), made at the first binding: a
+    /// view's probe (`Form::Source`) finds its source's rows, and the scan reads places of the view.
+    places: std::cell::OnceCell<Option<rustc_hash::FxHashMap<u32, u32>>>,
 }
 
 impl First<'_, '_> {
@@ -2339,9 +2357,15 @@ impl First<'_, '_> {
         if !self.probed.empty() {
             self.probed.spans(nk, kv, 1, spans);
         }
+        // A filtered view's probe finds its source's rows; the scan reads the view's places (`places`).
+        let places = self.places.get_or_init(|| match &self.probed.form {
+            Form::Source(v, ..) => v.ids().map(|ids| ids.iter().enumerate().map(|(p, &r)| (r, p as u32)).collect()),
+            _ => None,
+        });
         ids.extend(
             spans.iter().flat_map(|&(_, a, b)| a..b)
                 .filter(|&id| key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
+                .filter_map(|id| places.as_ref().map_or(Some(id), |m| m.get(&id).copied()))
                 .filter(|&id| self.only.is_none_or(|o| o.has(id))),
         );
     }
@@ -2749,7 +2773,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             } else {
                 // Its rows found for each binding (`First::ids`).
                 let key = keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect();
-                first = Some(First { probed: ordered(j, store, src, &kcols, kcols.clone(), range), key, ends, only, kv: RefCell::new(Vec::new()), spans: RefCell::default() });
+                first = Some(First { probed: ordered(j, store, src, &kcols, kcols.clone(), range), key, ends, only, kv: RefCell::new(Vec::new()), spans: RefCell::default(), places: Default::default() });
                 None
             };
             // Screened as the walk's first step is (decision 0488, `Screening::select`): only the rows whose key the
@@ -2879,11 +2903,12 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Part::Scan(scan) => {
                     scan.rel.bind.copy_from_slice(&vals);
                     if let Some(f) = &first {
+                        // The ids of the binding before, their room kept; the chunk read for it dropped (`set_ids`).
                         let mut ids = scan.rel.ids.take().unwrap_or_default();
                         f.ids_into(ys, &vals, &mut ids);
-                        scan.rel.ids = Some(ids);
+                        scan.rel.set_ids(ids);
                     } else if let Some(f) = &ranged_first {
-                        scan.rel.ids = Some(f.ids(ys, &vals));
+                        scan.rel.set_ids(f.ids(ys, &vals));
                     }
                     total = scan.rel.total();
                 }
