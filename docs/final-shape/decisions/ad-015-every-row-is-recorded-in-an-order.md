@@ -48,6 +48,20 @@ head's first order (3.5 M), need the producer to write the order their scan read
 another driving scan; a class whose first part is a view's (2.3 M) and probes in no order known (1.9 M); the settle's
 unplanned path, `Arrives::none`, and `members`.
 
+## Afterwards
+
+- **A led run's ties are put in order whatever else its wave holds.** The settle sorted a led run's ties (AD-013)
+  only where every row of the wave came in a planned run; in a wave with other rows, a led stretch of `IN_ORDER` rows
+  or more was taken as in order with its ties unsorted. Measured: ties put in order 7,999,915 (6,553,213), every site
+  35,931,007 (34,439,132), findings identical. A screened scan is planned from its range as it lies (its rows are
+  chosen from it in order); no change measured.
+- **Rejected: a writer planned to sort its own run.** Pass 1 priced each relation's first order by the sorts of its
+  writers (each writer's rows, by their logarithm) and planned every writer whose order leads with none of it to
+  write its run sorted. Rows sorted in no planned run fell to 4,884,023, but the writers' planned sorts took
+  8,512,595, and every site rose to 40,453,202: a planned run's sort takes the whole run, where the settle merged the
+  stretches already in order. With the writers' sort off, the pricing alone gave 36,651,336 at every site and
+  9,374,022 sorted in no planned run. Neither is kept: a sort moved to a writer is not one less.
+
 ## Tests
 
 - `plan::tests::a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing`: the producer alone sorts

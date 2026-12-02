@@ -3070,22 +3070,27 @@ impl Fresh {
                     i = j;
                 }
             };
+            // A led run's stretch (`led`, its writer's plan's) has its ties put in order and is known in order, whatever
+            // else the wave holds.
+            let led_at = |from: u32| self.led.iter().any(|l| l.0 == from);
             for &b in self.breaks.iter() {
                 let bi = order.partition_point(|&q| q < b);
-                if planned && bi > start {
+                let is_led = led_at(from);
+                if is_led && bi > start {
                     ties(&mut order[start..bi], from);
                 }
-                if bi - start >= IN_ORDER || (planned && bi > start) {
+                if bi - start >= IN_ORDER || ((planned || is_led) && bi > start) {
                     known.push((start, bi));
                 }
                 start = bi;
                 from = b;
             }
-            if planned && order.len() > start {
+            let is_led = led_at(from);
+            if is_led && order.len() > start {
                 let n = order.len();
                 ties(&mut order[start..n], from);
             }
-            if order.len() - start >= IN_ORDER || (planned && order.len() > start) {
+            if order.len() - start >= IN_ORDER || ((planned || is_led) && order.len() > start) {
                 known.push((start, order.len()));
             }
             if tied > 0 {
@@ -13801,16 +13806,19 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 // the rows are read as they lie, the scan's sort and the settle's both left out (AD-015, the design's
                 // "the scan that drives each join so its output arrives in the order its readers need").
                 let mut early: Option<Option<OrderCheck>> = None;
+                // A screened scan's rows are chosen from the range in its order (`Screening::select`): they lie in its
+                // runs still.
                 if keys.is_empty() && !handed && !cx.order_entered && cx.collect.is_none()
                     && only.as_ref().is_none_or(|o| o.order.is_none())
-                    && !(i == 0 && cx.screen.is_some_and(|f| f.scan_col().is_some()))
                     && let Cands::Range(lo, hi) = cands
                 {
                     early = Some(order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols));
                 }
                 let as_lies = early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs));
-                // The columns the scan was put in order on (`scan_order`), if it was.
+                // The columns the scan was put in order on (`scan_order`), if it was; the range a screen chose its rows
+                // from as they lie, if one did.
                 let mut reordered: Option<Vector<usize>> = None;
+                let mut screened: Option<(u32, u32)> = None;
                 if as_lies && crate::code_rule_dsl::prof::on() && let Cands::Range(lo, hi) = cands {
                     crate::code_rule_dsl::prof::count("walk: a scan read as it lies for its plan's order (AD-015)", (hi - lo) as usize);
                 }
@@ -13839,6 +13847,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         _ => None,
                     };
                     if let Some(ids) = selected {
+                        if let Cands::Range(lo, hi) = cands && as_lies {
+                            screened = Some((lo, hi));
+                        }
                         cands = Cands::Owned(ids);
                     }
                 }
@@ -13847,7 +13858,16 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 }
                 if !handed && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
                     cx.order_entered = true;
-                    if !matches!(cands, Cands::Range(..)) { why_unplanned("walk: its scan reordered or screened"); }
+                    if !matches!(cands, Cands::Range(..)) && screened.is_none() { why_unplanned("walk: its scan reordered or screened"); }
+                    if let Some((lo, hi)) = screened {
+                        cx.order_check = match early.take() {
+                            Some(c) => c,
+                            None => order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols),
+                        };
+                        if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                            cx.fresh[cx.head].plan_run_led(c.led);
+                        }
+                    }
                     if let (Some(by), Cands::Owned(_) | Cands::Read(_)) = (&reordered, &cands) {
                         cx.order_check = reordered_check(j, store, i, by, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols);
                         if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
