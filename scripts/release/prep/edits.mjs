@@ -255,33 +255,3 @@ export function knownEdit(edit) {
   const check = isRecord(edit) ? SHAPES.get(Object.keys(edit).sort().join(",")) : undefined;
   return check !== undefined && hasPath(edit) && check(edit);
 }
-
-/** The value of JSON `text`, or undefined when it is not JSON. */
-function parsed(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-/** The "Needs you" line naming the malformed edits, 1-based `numbers`, of a set of `total` edits. */
-function malformedLine(numbers, total) {
-  const named = numbers.slice(0, 10).join(", ");
-  const rest = numbers.length > 10 ? ` and ${numbers.length - 10} more` : "";
-  const [verb, noun] = numbers.length === 1 ? ["has", "was"] : ["have", "were"];
-  return `- The agent's edit set was malformed: ${numbers.length} of its ${total} edits ${verb} no known shape and ${noun} dropped (edit${numbers.length === 1 ? "" : "s"} ${named}${rest})`;
-}
-
-const NOT_AN_ARRAY = "- The agent's edit set was malformed: it is not a JSON array, so none of it was applied";
-
-/**
- * The agent job's edit set from the `text` of its edits.json: `edits`, each of a known shape, and `malformed`, the
- * "Needs you" lines naming what was dropped: the whole set when it is not a JSON array, else each edit of no known shape.
- */
-export function readEditSet(text) {
-  const value = parsed(text);
-  if (!Array.isArray(value)) return { edits: [], malformed: [NOT_AN_ARRAY] };
-  const bad = value.flatMap((edit, index) => (knownEdit(edit) ? [] : [index + 1]));
-  return { edits: value.filter(knownEdit), malformed: bad.length === 0 ? [] : [malformedLine(bad, value.length)] };
-}

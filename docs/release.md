@@ -81,10 +81,16 @@ rule pack bumps ([docs/pack-format.md](pack-format.md#release)).
 
 **Release prep.** After every rebuild, `.github/workflows/release-prep.yml` checks the release notes, the docs and the
 [checklist](#before-merging) against what merged, and puts its edits in one commit on top. A rebuild is the refresh
-above: it recreates the branch from `main` and adds the Release commit, the bot's commit with the subject `Release`.
-Once release prep has run, the branch holds the Release commit and, on top, the release-prep commit, the bot's commit
-with the subject `Release prep through <sha>`, and nothing else. The release-prep commit is made even when it changes
-nothing.
+above: it recreates the branch from `main` and adds the Release commit, the `neralabs-ci` bot's commit with the subject
+`Release`. Once release prep has run, the branch holds the Release commit and, on top, the release-prep commit,
+`neralabs-reviewer[bot]`'s commit with the subject `Release prep through <sha>`, and nothing else. The release-prep
+commit is made even when it changes nothing.
+
+Release prep runs on Reviewer's task workflow (`neralabs/reviewer`, `.github/workflows/task.yml` and its
+`docs/task.md`), from the task file [`.github/release-prep.md`](../.github/release-prep.md). The task file holds what is
+release prep's own: the paths and `package.json` keys it may edit, the plan and export commands
+(`scripts/release/prep/plan.mjs` and `export.mjs`), the scripts the model may run, the status comment's state markers
+and the commit subject. Reviewer runs the model under its tool guard and owns the job that pushes.
 
 - **Hand edits.** Edits made by hand on the Release pull request are replaced at the next rebuild. Make lasting changes
   through a pull request to `main` (an entry file, a doc), which the next run checks. While a commit by someone else is
@@ -105,12 +111,13 @@ nothing.
   then checks only what merged after. A run whose Release pull request merged or closed under it keeps nothing: the
   next one's own run checks it. GitHub keeps only the newest waiting run, so a run started by hand can be replaced by a
   later rebuild's run; start it again.
-- **Status comment.** One comment by the app's bot on the Release pull request, edited in place: what release prep
-  checked, what it changed, and what needs a person (below).
+- **Status comment.** One comment by `neralabs-reviewer[bot]` on the Release pull request, edited in place: what
+  release prep checked, what it changed, and what needs a person (below).
 - **Merge guard.** While the repository variable `RELEASE_PREP_GUARD` is `on`, CI's `lint` job, and with it the
   required `CI result` check, fails the Release pull request until the release-prep commit is on top of the Release
-  commit (`scripts/release/prep/guard.mjs`). Both must have the bot as author and as committer, so a bot commit
-  someone amended fails it too. A failed run holds the release until it is re-run.
+  commit (`scripts/release/prep/guard.mjs`). The Release commit must have `neralabs-ci[bot]` and the release-prep
+  commit `neralabs-reviewer[bot]` as author and as committer, so a bot commit someone amended fails it too. A failed
+  run holds the release until it is re-run.
 
 To run it by hand, from `main`:
 
@@ -134,19 +141,22 @@ gh workflow run release-prep.yml -f promote=<version>  # also check the lead of 
 <details>
 <summary>The status comment</summary>
 
-It opens with the hand-edit note, then four sections:
+It opens with the hand-edit note, then the model's three sections, then what the run's scripts add:
 
 - **Checklist status:** one line per checklist box: done, with what was checked and the evidence, or left, with what
   is left. Scrub is never done ([Before merging](#before-merging)).
 - **Needs you:** what release prep could not fix or decide: a finding for a person, a stored edit it dropped, a check
   that failed or did not run.
 - **Changes this run:** each file the release-prep commit changes, and why.
-- **Needs you (push step):** written by the job that pushes, not by the model. Its first line says how far the last
-  check of every entry is behind. Then come the edits it refused or could not apply; when the branch was rebuilt
-  during the run, that the edits are not on it yet; and when a pull request was not fully checked, that the next run
-  checks it again.
+- **Notes:** written by the export step, not by the model. The first says how far the last check of every entry is
+  behind; another, when a pull request was not fully checked, says that the next run checks it again.
+- **Push:** written by Reviewer's push job: the edits it refused under the task file's path rules, and, when the
+  branch was rebuilt during the run, that the edits are not on it yet.
 
-The first line of the push step's section reads "Every entry was checked through this commit." only after a full pass or
+A run that pushes nothing (a commit by someone else on top, or a full pass due) shows one line in place of all of
+this, and keeps the markers as they were.
+
+The entries note reads "Every entry was checked through this commit." only after a full pass or
 an entries run found every check done for every entry since the stable release, with nothing relevant merged since.
 Otherwise it names the commit the last such run checked through and, when it has the count, how many relevant pull
 requests merged since, or says no run has checked every entry since the stable release. A new stable release resets it.
@@ -161,30 +171,37 @@ hit is named by location only.
 <details>
 <summary>Setup, for maintainers</summary>
 
-- **Secret `RELEASE_PREP_BEDROCK_API_KEY`:** an Amazon Bedrock API key that can call the models in `us-east-1`.
+- **Environment `release-prep` and variable `RELEASE_PREP_AWS_ROLE_ARN`:** the IAM role the model reaches Bedrock
+  through, by OIDC: trusted only for `repo:neralabs/rerail:environment:release-prep`, allowed only to invoke the models
+  in `us-east-1`. No Bedrock key is stored.
 - **Variable `RELEASE_PREP_MODEL`:** the Bedrock model id or inference profile of an Opus model. The orchestrator runs
   on it. The lead and docs agents run on Opus and the per-item agents on Sonnet, as `.claude/agents/release-prep-*.md`
   set.
 - **Variable `RELEASE_PREP_GUARD`:** `on` turns the merge guard on. Turn it on after the first green run, a full pass
   by hand. Turn it off when the model cannot run at all, such as when Bedrock is down: the ruleset has no bypass.
-- The push uses the `neralabs-ci` app's token, as `release-pr.yml` does.
+- **Variable `REVIEWER_APP_CLIENT_ID` and secret `REVIEWER_APP_PRIVATE_KEY`:** the `neralabs-reviewer` app, which
+  pushes the release-prep commit and writes the status comment. It needs `contents: write` here, and a ruleset limits
+  it to `changeset-release/main`.
+- `release-prep.yml` pins Reviewer's task workflow to a commit, with `reviewer_ref` the same commit; move both
+  together.
 
 </details>
 
 <details>
 <summary>Safety, and what release prep may edit</summary>
 
-- The model has no shell and no network. It reads the Release commit with the edit set applied, the stable release's
-  tree, and what the plan step fetched for it. It runs three trusted scripts, from a copy of the workflow's own commit:
-  `scripts/release/prep/apply.mjs`, which applies an edit set, and two notes checks, `notes-check.mjs` and
-  `scripts/release/core-changelog-check.mjs`.
-- A tool guard runs before every tool call, the subagents' included (`scripts/release/prep/tool-guard.mjs`). It limits
-  reads to those trees and writes to the model's own files in the run's folder, and refuses every other command and
-  tool.
-- The job the model runs in holds a read-only token and the Bedrock key. The job that pushes holds the only write
-  token. It checks out the workflow's commit afresh, treats the model's edit set and status as data, runs nothing the
-  model wrote, and pushes with a lease on the head it read. A model that got past the tool guard could still write the
-  run's Actions caches through the runner's token: the workflow saves none, and the job that pushes restores none.
+- The model has no network, and a shell only through the task file's model commands. It reads the Release commit with
+  the edit set applied, the stable release's tree, and what the plan step fetched for it. It runs three trusted
+  scripts, from a copy of `main`: `scripts/release/prep/apply.mjs`, which applies an edit set, and two notes checks,
+  `notes-check.mjs` and `scripts/release/core-changelog-check.mjs`.
+- Reviewer's tool guard runs before every tool call, the subagents' included. It limits reads to those trees, writes to
+  the files the task file lets the model write in the run's folder, and commands to those three scripts, each argument
+  of its declared kind, and refuses every other command and tool. Before the model's role is assumed, a probe checks
+  that Claude Code loads no project `.claude/` settings.
+- The job the model runs in holds a read-only token and the model's role. The job that pushes holds the only write
+  token and runs only Reviewer's code. It reads the task file and the Release pull request again itself, treats the
+  push set and status as data, and pushes with a lease on the head it read. The model's status reaches the comment
+  escaped, so it can neither add a marker nor notify anyone.
 - Release prep edits only `CHANGELOG.md`, `README.md`, `context7.json`, Markdown under `docs/` (not
   `docs/rule-syntax/lib/`, which ships with core), `skills/` and `plugins/*/skills/`, each pack's `CHANGELOG.md` and
   `README.md`, and `keywords` and `repository` in an existing `package.json`; regular files only. `keywords` may
@@ -192,7 +209,8 @@ hit is named by location only.
   `git+https://github.com/neralabs/rerail.git`, `https://github.com/neralabs/rerail` or `github:neralabs/rerail`, or
   an object with `type` `git`, one of those as `url`, and optionally a plain relative `directory`. Removing either key
   is refused. It never adds an entry file to `.changelog/` or `.changeset/`: the Release commit has already moved their
-  entries into the changelogs. The job that pushes refuses any other edit, and the status comment names it.
+  entries into the changelogs. The task file lists these paths and keys; Reviewer's push job refuses any other edit,
+  and the status comment names it.
 - An edit applies wherever its old text occurs exactly once in the file, even mid-line, so review the release-prep
   commit's diff as well as the status comment.
 - The scrub covers internal ticket ids and old product names only. Customer names, internal names and internal URLs are
@@ -203,30 +221,40 @@ hit is named by location only.
 #### Run release prep locally
 
 A local run checks the open Release pull request as the workflow's agent job does, and pushes nothing: its edits stay
-in the clone's work tree (`git diff`) and its status in `$OUT/status.md`. It needs `gh` signed in, `npm`, and Claude
-Code 2.1.295 or later (the guard hook's `onFailure`). Give every folder as its real absolute path (no symbolic link,
-such as macOS's `/tmp`; the guard compares real paths), none inside another but the stable tree, inside `$OUT`.
+in the clone's work tree (`git diff`) and its status in `$OUT/status.md`. It needs `gh` signed in, `npm`, Node 24 (for
+Reviewer's guard, which is TypeScript run by `node`), and Claude Code 2.1.295 or later (the guard hook's
+`onFailure`). Give every folder as its real absolute path (no symbolic link, such as macOS's `/tmp`; the guard compares
+real paths), none inside another but the stable tree, inside `$OUT`.
 
 1. Make a throwaway full clone, `$CLONE`. The plan step checks the Release commit out there.
-2. Add a second worktree, `$TRUSTED`, at the commit whose scripts and guard you trust:
+2. Add a second worktree, `$TRUSTED`, at the commit whose scripts you trust:
    `git -C "$CLONE" worktree add --detach "$TRUSTED" <commit>`, then `npm ci --ignore-scripts` in it. Until the pull
    request that adds release prep merges, that is its head, and the Release commit has no skill, agents or scripts:
    copy `$TRUSTED/.claude/` into `$CLONE/.claude/` and add `.claude/` to `$CLONE/.git/info/exclude`, or the notes
    check counts the copy as the run's edits. Once it has merged, use `origin/main` and skip the copy.
-3. Export `RELEASE_PREP_WORKSPACE="$CLONE"`, `RELEASE_PREP_OUT="$OUT"` (the run's folder, outside both),
-   `RELEASE_PREP_STABLE_TREE="$OUT/stable"` and `RELEASE_PREP_TRUSTED="$TRUSTED"`: the plan step and the guard read
-   them. A local run has no previous edit set, so pick what it checks: `RELEASE_PREP_FULL=true` for a full pass, or
+3. Check out `neralabs/reviewer` at the commit `release-prep.yml` pins, `$REVIEWER`, and run `npm ci --ignore-scripts`
+   in `$REVIEWER/poster`. Its tool guard is the one the workflow runs.
+4. Export `RELEASE_PREP_WORKSPACE="$CLONE"`, `RELEASE_PREP_OUT="$OUT"` (the run's folder, outside both),
+   `RELEASE_PREP_STABLE_TREE="$OUT/stable"` and `RELEASE_PREP_TRUSTED="$TRUSTED"`: the plan step reads them. Export no
+   `TASK_*` variable yet: with `TASK_OUT` set, the plan step runs as on Reviewer's task workflow. A local run has no
+   previous edit set, so pick what it checks: `RELEASE_PREP_FULL=true` for a full pass, or
    `RELEASE_PREP_SINCE=<commit>` (a full sha on `main`, such as the watermark a previous pass checked through) for an
    incremental pass over the pull requests merged after it. With `RELEASE_PREP_SINCE` the plan step reads no status
    comment and starts from the Release commit alone. It is for local runs only: the task file passes Reviewer's task
    workflow no such variable, and the plan step refuses it on Actions when a Release pull request is open.
-4. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/plan.mjs" "$OUT"`.
-5. In `$CLONE`, run `claude -p "/release-prep $OUT"` with the same flags and settings as the workflow's model step:
-   `--model` (an Opus model), `--max-turns 800`, `--permission-mode dontAsk`, `--tools`, `--add-dir "$OUT"`,
-   `--add-dir "$TRUSTED"` and `--allowedTools` as in `release-prep.yml`, its paths read as `$CLONE`, `$OUT` and
-   `$TRUSTED`; and `--settings <file>`, a file outside those folders holding the step's `settings` (the deny rules and
-   the guard hook) with `$TRUSTED` in its paths. Add `--setting-sources project`, which the workflow does not pass: it
-   leaves out your own user settings, which the runner does not have, while `--settings` still loads.
+5. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/plan.mjs" "$OUT"`.
+6. Set, for the model step only, `TASK_WORK="$CLONE"`, `TASK_OUT="$OUT"`, `TASK_TRUSTED="$TRUSTED"` and
+   `TASK_CONFIG="$TRUSTED/.github/release-prep.md"`: the guard and the model's scripts read them. In `$CLONE`, run
+   `claude -p "/release-prep $OUT"` with the flags `scripts/run-task.sh` in `$REVIEWER` passes: `--model` (an Opus
+   model), `--max-turns 800`, `--permission-mode dontAsk`, `--tools`, `--disallowedTools`, `--add-dir "$OUT"`,
+   `--add-dir "$TRUSTED"`, and `--allowedTools` set to what `node "$REVIEWER/poster/src/cli.ts" task-allowed` prints
+   with those variables set. Add `--settings <file>`, a file outside those folders holding `run-task.sh`'s settings:
+   its deny rules and the PreToolUse hook `node "$REVIEWER/poster/src/cli.ts" task-guard || exit 2` with
+   `onFailure: "block"`. Pass `--setting-sources project`, not the workflow's `user`: it loads the skill and agents
+   from `$CLONE/.claude/` and leaves out your own user settings, which the runner does not have, while `--settings`
+   still loads.
+7. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/export.mjs" "$OUT"` with the step 4 variables, to see the
+   push set, `$OUT/export/push.json`, and the status the comment would show.
 
 ### Before merging
 

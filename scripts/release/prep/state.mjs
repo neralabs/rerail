@@ -91,6 +91,9 @@ export function runResult({ plan, entriesComplete, prsComplete, isAncestor }) {
 /**
  * The status text a run keeps (status.md): the hand-edit note and a blank line, then the run's `status` without any
  * line of the note it already holds (a reproduce run's previous status does), from its first line that holds anything.
+ * It stays the model's text as written: Reviewer's push job makes it inert before it reaches the comment
+ * (neralabs/reviewer poster/src/task-state.ts, commentBody: sanitizeModelText escapes `<`, `<!--` and HTML, breaks `@`
+ * mentions and images), so it can neither plant a state marker nor notify anyone.
  */
 export function statusText(status) {
   const body = status

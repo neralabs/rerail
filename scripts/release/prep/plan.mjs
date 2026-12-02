@@ -215,9 +215,10 @@ function carriedState(body, bodyPull) {
  *   entries-checked marker `checked` (null: none) and the open pull request `pull`. export.mjs's result.json replaces
  *   `through` and `entries-checked` with what the run recorded.
  * - "skip" does nothing and says nothing.
- * - "foreign" and "needs-full" push nothing and show one line (NOTES, by `reason`), carrying every marker of the status
- *   comment the plan read (`previousBody`, on pull request `bodyPull`: carriedState) as it was, so the next run finds
- *   what this one did.
+ * - "foreign" and "needs-full" push nothing and show one line (NOTES, by `reason`), carrying the state markers of the
+ *   status comment the plan read (`previousBody`, on pull request `bodyPull`: carriedState) as they were, so the next
+ *   run finds what this one did. The digest is not state: Reviewer's push job keeps the comment's own on a run that
+ *   pushes nothing, and the next run's previous edit set is the newest one a run kept, which that digest names.
  */
 export function taskPlan({ kind, reason, watermark, stable, pull, checked, previousBody = null, bodyPull = null }) {
   if (kind === "skip") return { run: "none", note: "", state: {} };
@@ -577,23 +578,29 @@ const planPaths = (kind, folders) => ({ workspace: process.cwd(), out: folders.o
 /** Writes `value` as JSON to `path`. */
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 
-/** The version RELEASE_PREP_PROMOTE names, or "" with none; anything but a version stops the run. */
-function promoted() {
-  const version = process.env.RELEASE_PREP_PROMOTE ?? "";
-  if (version !== "" && !/^\d+\.\d+\.\d+$/u.test(version)) throw new Error(`RELEASE_PREP_PROMOTE is not a version: ${JSON.stringify(version)}`);
-  return version;
+/**
+ * What a run was asked for, from the task file's env pairs in `env`: Reviewer passes each dispatch input as a string
+ * ("false" and "" for one not set), so only "true" asks for a full pass or an entries run. `promote` is the version
+ * RELEASE_PREP_PROMOTE names, or "" with none; anything but a version stops the run.
+ */
+export function dispatchAsks(env) {
+  const promote = env.RELEASE_PREP_PROMOTE ?? "";
+  if (promote !== "" && !/^\d+\.\d+\.\d+$/u.test(promote)) throw new Error(`RELEASE_PREP_PROMOTE is not a version: ${JSON.stringify(promote)}`);
+  return { full: env.RELEASE_PREP_FULL === "true", entries: env.RELEASE_PREP_ENTRIES === "true", promote };
 }
 
 /** The commits of Release pull request `pull` (headCommits), or null with none open. */
 const pullCommits = (pull) => (pull === null ? null : headCommits({ git, gitOk, fetch: (head) => git(["fetch", "--quiet", "--no-tags", "origin", head]) }, pull.headRefOid));
 
 function main(outArg) {
+  // A relative run folder names the caller's, as export.mjs reads it, not one under the work tree's top.
+  const out = outArg === undefined ? undefined : resolve(outArg);
   process.chdir(git(["rev-parse", "--show-toplevel"]));
-  const folders = runFolders(process.env, outArg, process.cwd());
+  const folders = runFolders(process.env, out, process.cwd());
   const pull = releasePull(process.env, () => openReleasePull(gh));
   const commits = pullCommits(pull);
   for (const folder of [folders.out, folders.export]) mkdirSync(folder, { recursive: true });
-  const asks = { full: process.env.RELEASE_PREP_FULL === "true", entries: process.env.RELEASE_PREP_ENTRIES === "true", promote: promoted() };
+  const asks = dispatchAsks(process.env);
   const { previousBody = null, bodyPull = null, ...planned } = commits?.kind === "release" ? releasePlan(folders, pull, commits, asks) : otherPlan(pull, commits);
   const plan = { ...planned, pull: pull?.number ?? "", promote: asks.promote, paths: planPaths(planned.kind, folders) };
   if (MODEL_RUNS.has(plan.kind)) plan.entriesTotal = writeContext(folders.out, plan, plan.paths.stable);

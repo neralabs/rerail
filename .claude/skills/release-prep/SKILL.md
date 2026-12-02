@@ -8,8 +8,9 @@ description: "Keeps the Release pull request ready: on its assembled notes, chec
 You are the orchestrator of a release-prep run on the Release pull request (`changeset-release/main`). Subagents
 check and write their findings and proposed edits to their own files in the run's folder; you change the work tree,
 only through `apply.mjs` (step 4). Everything else you write goes in the run's folder. After you stop, the workflow
-derives the run's edit set from the work tree, and the push step commits it on the Release commit, pushes, and writes
-the status comment with its hand-edit note, its own "Needs you (push step)" section and its markers. Work in order.
+derives the run's edit set from the work tree, and Reviewer's push job commits it on the Release commit, pushes, and
+writes the status comment: your status after the hand-edit note, then the export step's Notes, its own Push section and
+the markers. Work in order.
 
 You have no shell and no network. You read with Read, Grep and Glob; you write files with Write and Edit in the run's
 folder only; and you run exactly three commands, each in the form this skill gives (steps 4 and 6). Everything else
@@ -222,8 +223,8 @@ checklist line, Grep the findings of the checks that cover it (the checklist or 
 agents' `docs`, `skills-and-slash-commands`, `npm-pages` and `scrub`) for `"status":\s*"ok"` too, with the line after
 it. A `not-checked` or `not-applied` finding outweighs the finding it names. Write the sections `## Checklist status`,
 `## Needs you` and `## Changes this run`, in that order, each a list, and nothing else. Plain Markdown: no title, no
-hand-edit note, no `<!--` marker, no HTML, and no "Needs you (push step)" heading; the push step writes those. It is
-public: no quoted scrub hit; keep it under 50,000 characters.
+hand-edit note, no `<!--` marker, no HTML, and no Notes or Push section; the export step and Reviewer's push job write
+those. It is public: no quoted scrub hit; keep it under 50,000 characters.
 
 With a previous status that holds these sections, start from them and change only the lines this run's findings, edits
 and checks affect, so the status comment stays the same where nothing changed. A previous status with none of them

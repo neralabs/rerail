@@ -13,11 +13,11 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { changelogLead, changelogSection, firstChangelogSection } from "../../scripts/release/core.mjs";
 import { applySet } from "../../scripts/release/prep/apply.mjs";
-import { applyEdits, deriveEdits, pushSet, readEditSet, runDigest } from "../../scripts/release/prep/edits.mjs";
+import { applyEdits, deriveEdits, knownEdit, pushSet, runDigest } from "../../scripts/release/prep/edits.mjs";
 import { behindShown, entriesChecked, entriesLine, recordedWatermark, runResult, statusText } from "../../scripts/release/prep/state.mjs";
 import { editablePath, readTaskFile, releasePrepTask } from "../../scripts/release/prep/task-file.mjs";
 import { SHIPPED_FROM_NOT_SHIPPED } from "../../scripts/release/core-paths.mjs";
-import { entriesBehind, linkOnTheWay, localSince, npmViewResult, planRun, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
+import { dispatchAsks, entriesBehind, linkOnTheWay, localSince, npmViewResult, planRun, previousRefusals, previousRun, releasePull, runFolders, runStart, taskPlan } from "../../scripts/release/prep/plan.mjs";
 import { prsComplete } from "../../scripts/release/prep/export.mjs";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 import { guardRefusal } from "../../scripts/release/prep/guard.mjs";
@@ -668,7 +668,33 @@ describe("releasePull", () => {
   });
 });
 
+describe("dispatchAsks", () => {
+  it("reads a dispatch with nothing ticked, as Reviewer passes it (strings), as an incremental run", () => {
+    expect(dispatchAsks({ RELEASE_PREP_FULL: "false", RELEASE_PREP_ENTRIES: "false", RELEASE_PREP_PROMOTE: "" })).toEqual({ full: false, entries: false, promote: "" });
+    expect(dispatchAsks({})).toEqual({ full: false, entries: false, promote: "" });
+  });
+
+  it("asks for a full pass or an entries run only on the exact string true", () => {
+    expect(dispatchAsks({ RELEASE_PREP_FULL: "true", RELEASE_PREP_ENTRIES: "true" })).toEqual({ full: true, entries: true, promote: "" });
+    expect(dispatchAsks({ RELEASE_PREP_FULL: "1", RELEASE_PREP_ENTRIES: "TRUE" })).toEqual({ full: false, entries: false, promote: "" });
+  });
+
+  it("names the version being promoted, and refuses anything but a version", () => {
+    expect(dispatchAsks({ RELEASE_PREP_PROMOTE: "0.2.3" }).promote).toBe("0.2.3");
+    expect(() => dispatchAsks({ RELEASE_PREP_PROMOTE: "latest" })).toThrow("RELEASE_PREP_PROMOTE is not a version");
+  });
+});
+
 describe("runFolders", () => {
+  it("in a local run, resolves the run's folder against the caller's directory before main moves to the work tree's top", () => {
+    // export.mjs resolves its folder before it changes directory; a relative <out> from a subfolder must name the same one.
+    const source = readFileSync(join(here, "../../scripts/release/prep/plan.mjs"), "utf8");
+    const main = source.slice(source.indexOf("function main("), source.indexOf("if (process.argv[1]"));
+    const resolved = main.indexOf("resolve(outArg)");
+    expect(resolved).toBeGreaterThan(-1);
+    expect(resolved).toBeLessThan(main.indexOf("process.chdir("));
+  });
+
   it("on the task workflow, takes every folder from the contract's variables", () => {
     const env = { TASK_OUT: "/run/out", TASK_EXPORT: "/run/export", TASK_PREVIOUS: "/run/previous", TASK_TRUSTED: "/run/trusted", RELEASE_PREP_STABLE_TREE: "/elsewhere", RELEASE_PREP_PREVIOUS: "/elsewhere/edits.json" };
     expect(runFolders(env, undefined, "/work")).toEqual({
@@ -760,27 +786,15 @@ describe("planRun", () => {
   });
 });
 
-describe("readEditSet", () => {
+describe("knownEdit", () => {
   it("takes every edit of a known shape", () => {
     const edits = [{ lead: "", was: "" }, { lead: "An older set's, with no was" }, { path: "docs/a.md", old: "x", new: "" }, { path: "docs/b.md", create: "" }, { path: "docs/c.md", delete: true }];
-    expect(readEditSet(JSON.stringify(edits))).toEqual({ edits, malformed: [] });
+    for (const edit of edits) expect(knownEdit(edit), JSON.stringify(edit)).toBe(true);
   });
 
-  it("drops an edit of no known shape, saying which", () => {
+  it("refuses an edit of no known shape", () => {
     const bad = [{ path: "docs/a.md" }, { path: "docs/a.md", create: "x", delete: true }, { path: "", delete: true }, { path: "docs/a.md", old: "", new: "y" }, { lead: "L", path: "x.md" }, { path: "docs/a.md", delete: "yes" }, { lead: "L", was: null }, null, "edit", [1]];
-    const { edits, malformed } = readEditSet(JSON.stringify([{ lead: "L", was: "" }, ...bad]));
-    expect(edits).toEqual([{ lead: "L", was: "" }]);
-    expect(malformed).toEqual(["- The agent's edit set was malformed: 10 of its 11 edits have no known shape and were dropped (edits 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)"]);
-  });
-
-  it("names at most ten malformed edits", () => {
-    expect(readEditSet(JSON.stringify(Array.from({ length: 12 }, () => ({})))).malformed[0]).toMatch(/\(edits 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more\)$/u);
-  });
-
-  it("applies nothing from a set that is not a JSON array", () => {
-    const none = { edits: [], malformed: ["- The agent's edit set was malformed: it is not a JSON array, so none of it was applied"] };
-    expect(readEditSet("{")).toEqual(none);
-    expect(readEditSet('{"path":"docs/a.md","delete":true}')).toEqual(none);
+    for (const edit of bad) expect(knownEdit(edit), JSON.stringify(edit)).toBe(false);
   });
 });
 
