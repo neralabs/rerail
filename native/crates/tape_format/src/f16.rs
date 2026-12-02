@@ -932,10 +932,6 @@ pub struct SourceDigest {
 }
 
 impl SourceDigest {
-    /// The digest of `bytes`, read where they lie.
-    pub fn of(bytes: &[u8]) -> SourceDigest {
-        SourceDigest { sha256: sha2::Digest::finalize(sha2::Digest::chain_update(sha2::Sha256::default(), bytes)).into(), at: (bytes.as_ptr() as usize, bytes.len()) }
-    }
     /// `sha256`, the digest its reader took of `bytes`, where they lie.
     pub fn taken(sha256: [u8; 32], bytes: &[u8]) -> SourceDigest {
         SourceDigest { sha256, at: (bytes.as_ptr() as usize, bytes.len()) }
@@ -4424,11 +4420,12 @@ mod tests {
                 w.close(end);
             }
             let f = w.finish().unwrap();
-            // The writer's nodes, its edits in them, lay the index the tape's read does; its digest is the source's.
+            // The writer's nodes, its edits in them, lay the index the tape's read does; it took no digest of the
+            // source, none given.
             let codes = crate::aux_index::CodeSets { named: crate::aux_index::named_codes(600, |c| c % 2 == 0), comments: crate::aux_index::named_codes(600, |c| c % 5 == 0) };
             let all = crate::aux_index::Sections::ALL;
             let laid = crate::aux_index::build_from(f.nodes.as_ref().expect("every node given through the ops"), &source, 7, &codes, all).unwrap();
-            assert_eq!(f.digest.and_then(|d| d.of_source(&source)), Some(sha2::Digest::finalize(sha2::Digest::chain_update(sha2::Sha256::default(), &source)).into()), "the source's digest");
+            assert!(f.digest.is_none(), "no digest taken");
             match f.tape {
                 Written::F16(t) => {
                     assert_eq!(t.as_bytes(), want.as_bytes(), "16 retagged");

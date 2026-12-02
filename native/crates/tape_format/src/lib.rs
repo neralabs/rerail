@@ -172,83 +172,78 @@ pub const SIZE_GUESS_BYTES: usize = 320_000;
 
 /// A key is below this (`kf` 16 bits, flags 3).
 const ID_SLOTS: usize = 1 << 19;
-/// An empty slot of the writer's id table (`Ids`).
-const NO_ID: u64 = u64::MAX;
-/// The id table's first size, in slots (a power of two): a document uses a few hundred codes at most.
-const IDS_FIRST: u32 = 9;
+/// A key's number in a thread's table (`ThreadNumbers`) where its target's table lacks it.
+const KEY_LACKS: u32 = u32::MAX;
 
-/// The writer's codes' ids by key, open-addressed (linear probing, at most half full): each slot a key and its id
-/// (`key << 16 | id`), or `NO_ID`. Indexed by the key itself it was the whole key space, a 1 MB table filled at
-/// each writer, which was most of a small document's parse (a rule file's, written five times a run).
-struct Ids {
-    slots: Vector<u64>,
-    bits: u32,
+/// A thread's numbers of keys in a target's table, for the nodes its writers pass on (`Writer::pass`): at a key, its
+/// number plus one (0: not yet asked, `KEY_LACKS`: the table lacks it), the whole key space by the key itself, so a
+/// window's numbers are one gather of its keys. Made zeroed once a thread (its pages untouched but where a key is
+/// asked), and emptied at each document by its keys asked, not filled again: a document asks a few hundred.
+struct ThreadNumbers {
+    table: Vec<u32>,
+    asked: Vec<u32>,
 }
 
-impl Ids {
+impl ThreadNumbers {
     fn new() -> Self {
-        Ids { slots: filled(1 << IDS_FIRST, NO_ID), bits: IDS_FIRST }
+        ThreadNumbers { table: vec![0; ID_SLOTS], asked: Vec::new() }
     }
 
-    #[inline(always)]
-    fn home(&self, key: u32) -> usize {
-        (u64::from(key).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - self.bits)) as usize
+    /// The thread's, every key unasked (`Free`), else a new one.
+    fn taken() -> Self {
+        let mut k = FREE.try_with(|f| f.borrow_mut().numbers.take()).ok().flatten().unwrap_or_else(ThreadNumbers::new);
+        k.clear();
+        k
     }
 
-    /// `key`'s id, or where it goes (`Err`: its empty slot).
-    #[inline(always)]
-    fn find(&self, key: u32) -> Result<u16, usize> {
-        let mask = self.slots.len() - 1;
-        let mut at = self.home(key);
-        loop {
-            let e = self.slots[at];
-            if e == NO_ID {
-                return Err(at);
+    /// Every key unasked: another target, or another `key_of`.
+    fn clear(&mut self) {
+        for &k in &self.asked {
+            self.table[k as usize] = 0;
+        }
+        self.asked.clear();
+    }
+
+    /// The numbers of `keys` into `out` (each plus one, or `KEY_LACKS`): gathered eight at a time, a key not yet
+    /// asked numbered by `number` and kept.
+    #[inline]
+    fn of(&mut self, keys: &[u32], out: &mut [u32], number: impl Fn(u32) -> Option<u32>) {
+        use rerail_simd::prelude::*;
+        debug_assert_eq!(keys.len(), out.len());
+        let zero = u32x8::splat(0);
+        let mut k = 0;
+        while k + 8 <= keys.len() {
+            let got = u32x8::gather_or(&self.table, u32x8::from_slice(&keys[k..k + 8]).cast::<usize>(), zero);
+            got.copy_to_slice(&mut out[k..k + 8]);
+            if got.simd_eq(zero).any() {
+                for j in k..k + 8 {
+                    if out[j] == 0 {
+                        out[j] = self.ask(keys[j], &number);
+                    }
+                }
             }
-            if (e >> 16) as u32 == key {
-                return Ok(e as u16);
-            }
-            at = (at + 1) & mask;
+            k += 8;
+        }
+        for j in k..keys.len() {
+            out[j] = match self.table.get(keys[j] as usize) {
+                Some(&n) if n != 0 => n,
+                _ => self.ask(keys[j], &number),
+            };
         }
     }
 
-    /// `key`'s id, given it as `next` where it has none (`codes` the ids' keys, in order, which a full table is
-    /// made again from).
-    #[inline(always)]
-    fn id_of(&mut self, key: u32, next: usize, codes: &[[u32; 2]]) -> (u16, bool) {
-        match self.find(key) {
-            Ok(id) => (id, false),
-            Err(at) => {
-                let at = if 2 * (next + 1) > self.slots.len() { self.grow(key, codes) } else { at };
-                self.slots[at] = u64::from(key) << 16 | next as u64;
-                (next as u16, true)
-            }
-        }
-    }
-
-    /// Twice the slots, each code put again in its order (as if inserted so: `forget` stays exact); `key`'s slot.
+    /// `key`'s number plus one (or `KEY_LACKS`), from `number`, kept where the key is in the table's space.
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, key: u32, codes: &[[u32; 2]]) -> usize {
-        self.bits += 1;
-        self.slots = filled(1 << self.bits, NO_ID);
-        for (id, &[k, _]) in codes.iter().enumerate() {
-            let Err(at) = self.find(k) else { unreachable!("a code twice") };
-            self.slots[at] = u64::from(k) << 16 | id as u64;
+    fn ask(&mut self, key: u32, number: &impl Fn(u32) -> Option<u32>) -> u32 {
+        let n = number(key).map_or(KEY_LACKS, |n| n + 1);
+        if let Some(slot) = self.table.get_mut(key as usize)
+            && *slot == 0
+        {
+            *slot = n;
+            self.asked.push(key);
         }
-        self.find(key).expect_err("a new code")
-    }
-
-    /// `key`, the code given last, taken back: its slot emptied. Exact because codes are taken back last first
-    /// (`uncode_from`): no code given before it was placed past its slot.
-    fn forget(&mut self, key: u32) {
-        let mask = self.slots.len() - 1;
-        let mut at = self.home(key);
-        while (self.slots[at] >> 16) as u32 != key {
-            debug_assert_ne!(self.slots[at], NO_ID, "a code forgotten that was never given");
-            at = (at + 1) & mask;
-        }
-        self.slots[at] = NO_ID;
+        n
     }
 }
 
@@ -277,8 +272,7 @@ fn shift_up<T: Copy + Default, const W: usize>(v: &mut [T], from: usize, to: usi
 /// A node's key is its code: `kf | flags << 16`.
 pub struct Writer<L: Layout = Widths> {
     /// The window's columns, each `cap` cells; the first `n - base` are the nodes' from `base` on (`cell`): each
-    /// node's code id (written at its commit), and its size and tail at their widths.
-    code: Vector<u16>,
+    /// node's size and tail at their widths.
     size: Vector<u8>,
     tail: Vector<u8>,
     /// Each node's start and key: the parser's working state, what an edit recomputes from.
@@ -287,11 +281,11 @@ pub struct Writer<L: Layout = Widths> {
     /// The nodes, and the nodes the cells have room for.
     n: usize,
     cap: usize,
-    /// The codes by id: each key and the node that first used it.
-    codes: Vector<[u32; 2]>,
-    /// The nodes before this have their codes written; the rest only their keys.
+    /// The nodes the parser guessed the document holds (`new`): the format 16 writer's hint.
+    hint: usize,
+    /// The nodes before this are committed (final but for the edits format 16 allows, decision 0434 §2): passed on
+    /// at the commit.
     coded: usize,
-    ids: Ids,
     layout: L,
     /// An offset or tail from which a push or close takes the long way: 0x10000, or 0 once a
     /// node is marked (then every node does, and its marks are kept exact).
@@ -435,10 +429,34 @@ impl Writers {
     /// A writer for the next document, its tapes going to `rooms` (decision 0353 row 17): one of `writers` not in
     /// use, else a new one (with no `writers`, always a new one).
     pub fn take_for(writers: Option<&Writers>, rooms: Option<std::sync::Arc<dyn home::Rooms>>) -> f16::Writer {
-        let mut w = writers.and_then(Writers::take).unwrap_or_else(f16::Writer::empty);
+        let mut w = match writers {
+            Some(writers) => writers.take(),
+            None => FREE.with_borrow_mut(|f| f.writers.pop()),
+        }
+        .unwrap_or_else(f16::Writer::empty);
         w.place_in(rooms);
         w
     }
+}
+
+/// A thread's writers and columns not in use, where its parse was given no machine's (`Writers`): a lean parser's own
+/// sink (`Named`, a test's, a tool's) takes a format 16 writer and a window's columns made by an earlier document on
+/// the thread, not made and zeroed again each document.
+#[derive(Default)]
+struct Free {
+    writers: Vec<f16::Writer>,
+    columns: Vec<Columns>,
+    numbers: Option<ThreadNumbers>,
+}
+
+/// A writer's window's columns (`Writer`'s `size`, `tail`, `starts` and `keys`).
+type Columns = (Vector<u8>, Vector<u8>, Vector<u32>, Vector<u32>);
+
+/// The most of each that a thread keeps.
+const FREE_MAX: usize = 4;
+
+thread_local! {
+    static FREE: std::cell::RefCell<Free> = std::cell::RefCell::new(Free::default());
 }
 
 /// A node's key named as its grammar names it: what a parser without the grammar (a lean parser's own tests and
@@ -565,8 +583,9 @@ struct Passing {
     number: std::sync::Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>,
     /// A code's key as numbered (`Writer::keys_by`): its classes from its slot while the parse holds slots.
     key_of: fn(u32) -> u32,
-    /// Each code id's number, as far as resolved.
-    numbers: Vector<u32>,
+    /// The thread's numbers of keys (`ThreadNumbers`), the target's table's, and the window's numbers (`pass`).
+    numbers: ThreadNumbers,
+    window: Vector<u32>,
     /// The nodes passed on whose close the ops have not had, outermost first: the parse's open ancestors.
     open: Vector<Passed>,
     /// Why the nodes cannot be written in format 16 (a code the table lacks, an edit before the last commit).
@@ -579,8 +598,21 @@ struct Passing {
 
 impl Drop for Passing {
     fn drop(&mut self) {
-        if let Some(writers) = self.writers.take() {
-            writers.give(std::mem::replace(&mut self.w, f16::Writer::empty()));
+        let numbers = std::mem::replace(&mut self.numbers, ThreadNumbers { table: Vec::new(), asked: Vec::new() });
+        let _ = FREE.try_with(|f| f.borrow_mut().numbers = Some(numbers));
+        let mut w = std::mem::replace(&mut self.w, f16::Writer::empty());
+        match self.writers.take() {
+            Some(writers) => writers.give(w),
+            None => {
+                w.release_rooms();
+                // A thread's own: kept for its next document (`Free`), unless it ends (its keys gone).
+                let _ = FREE.try_with(|f| {
+                    let mut f = f.borrow_mut();
+                    if f.writers.len() < FREE_MAX {
+                        f.writers.push(w);
+                    }
+                });
+            }
         }
     }
 }
@@ -660,12 +692,6 @@ const EARLY: u8 = 2;
 /// The cells a writer's columns hold at least.
 const MIN_CELLS: usize = 16;
 
-/// `n` copies of `v`, in the run's room (`rerail_vector::default_room`).
-fn filled<T: Pod + Copy>(n: usize, v: T) -> Vector<T> {
-    let mut c = Vector::with_capacity(n);
-    c.resize(n, v);
-    c
-}
 
 /// What a parser's writer is finished into, whatever the type of its widths (`Layout`): format 16 or 16z
 /// (`Writer::finish_16`). For a parser generic over its layout; others take a `Sink`.
@@ -685,24 +711,48 @@ pub trait Finish {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Redo(pub Widths);
 
+/// The window's columns given back to the thread's free ones (`Free`), where they are a window's (a writer grown to
+/// hold a whole document's drops its own).
+impl<L: Layout> Drop for Writer<L> {
+    fn drop(&mut self) {
+        if self.cap > WINDOW {
+            return;
+        }
+        let columns = (std::mem::take(&mut self.size), std::mem::take(&mut self.tail), std::mem::take(&mut self.starts), std::mem::take(&mut self.keys));
+        let _ = FREE.try_with(|f| {
+            let mut f = f.borrow_mut();
+            if f.columns.len() < FREE_MAX {
+                f.columns.push(columns);
+            }
+        });
+    }
+}
+
 impl<L: Layout> Writer<L> {
     /// A writer for about `nodes` nodes (more grow it) at `layout`'s widths. It writes no tape until it is given
     /// its target (`to`).
     pub fn new(layout: L, nodes: usize) -> Self {
         let widths = layout.widths();
-        let cap = nodes.max(MIN_CELLS);
-        let cells = |w: u8| filled(cap * usize::from(w), 0u8);
+        // The columns hold a window of the nodes (`WINDOW`, more grow them): a writer given a target passes the nodes
+        // before it on at each commit (`to`), and one given none grows them to hold them all.
+        let hint = nodes.max(MIN_CELLS);
+        let cap = hint.min(WINDOW);
+        // A thread's free columns (`Free`), their cells as an earlier document left them: a node's cells are written
+        // at its push, its close and its commit before they are read. Made zeroed where the thread has none.
+        let (mut size, mut tail, mut starts, mut keys) = FREE.try_with(|f| f.borrow_mut().columns.pop()).ok().flatten().unwrap_or_default();
+        size.resize(cap * usize::from(widths.size), 0);
+        tail.resize(cap * usize::from(widths.tail), 0);
+        starts.resize(cap, 0);
+        keys.resize(cap, 0);
         Writer {
-            code: filled(cap, 0),
-            size: cells(widths.size),
-            tail: cells(widths.tail),
-            starts: filled(cap, 0),
-            keys: filled(cap, 0),
+            size,
+            tail,
+            starts,
+            keys,
             n: 0,
             cap,
-            codes: Vector::new(),
+            hint,
             coded: 0,
-            ids: Ids::new(),
             layout,
             wide_from: 0x10000,
             marks: Vector::new(),
@@ -763,19 +813,13 @@ impl<L: Layout> Writer<L> {
         };
         // The machine's writer, used again, its tape written in the target's rooms (0353 row 17) or its one room
         // (`Sixteen::room`, decision 0736 B4), and the source's digest its reader took (0703).
-        let doc = f16::Document { lang: t.lang, source: src, tag: t.tag, z: t.z, blocks: t.blocks, nodes: self.cap, sha256: t.sha256.and_then(|d| d.of_source(src)), g17: t.g17, named: t.named.as_deref() };
+        let doc = f16::Document { lang: t.lang, source: src, tag: t.tag, z: t.z, blocks: t.blocks, nodes: self.hint, sha256: t.sha256.and_then(|d| d.of_source(src)), g17: t.g17, named: t.named.as_deref() };
         let mut w = Writers::take_for(t.writers.as_deref(), t.rooms.clone());
         if let Some(room) = &t.room {
             w.out_in(room.clone());
         }
         w.begin_with(&doc, |out| newlines::index_into(out, src, t.terminators));
-        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers: Vector::new(), open: Vector::new(), bad: None, lost: Default::default(), writers: t.writers }));
-        // The columns hold the window: the nodes since the last commit (more grow it).
-        if self.cap > WINDOW {
-            let (cap, widths) = (WINDOW, self.layout.widths());
-            let cells = |w: u8| filled(cap * usize::from(w), 0u8);
-            (self.code, self.size, self.tail, self.starts, self.keys, self.cap) = (filled(cap, 0), cells(widths.size), cells(widths.tail), filled(cap, 0), filled(cap, 0), cap);
-        }
+        self.sixteen = Ok(Box::new(Passing { w, number: t.number, key_of: |k| k, numbers: ThreadNumbers::taken(), window: Vector::new(), open: Vector::new(), bad: None, lost: Default::default(), writers: t.writers }));
         self
     }
 
@@ -814,7 +858,12 @@ impl<L: Layout> Writer<L> {
         };
         let to = self.coded;
         if s.bad.is_none() {
-            let mut i = self.passed;
+            // The window's numbers, gathered from the thread's table of them (`ThreadNumbers`).
+            let (from, a, b) = (self.passed, self.cell(self.passed), self.cell(to));
+            let Passing { numbers, window, number, key_of, .. } = &mut *s;
+            window.resize(b - a, 0);
+            numbers.of(&self.keys[a..b], window, |key| number(key_of(key)));
+            let mut i = from;
             while i < to {
                 s.close_to(i);
                 // A closed subtree in an omitted placeholder (`omitting`): its ops never given. An open node holds
@@ -832,20 +881,13 @@ impl<L: Layout> Writer<L> {
                     }
                 }
                 let c = self.cell(i);
-                let id = usize::from(self.code[c]);
-                while s.numbers.len() <= id {
-                    let key = (s.key_of)(self.codes[s.numbers.len()][0]);
-                    match (s.number)(key) {
-                        Some(number) => s.numbers.push(number),
-                        None => break,
-                    }
-                }
-                let Some(&number) = s.numbers.get(id) else {
-                    let key = self.codes[id][0];
+                let (key, start) = (self.keys[c], self.starts[c]);
+                let number = s.window[i - from];
+                if number == KEY_LACKS {
                     s.fail(|| format!("key {key:#x}: a code its format 16 table lacks"));
                     break;
-                };
-                let (key, start) = (self.keys[c], self.starts[c]);
+                }
+                let number = number - 1;
                 match self.size(i) as usize {
                     0 => {
                         s.w.open(number, u64::from(start));
@@ -931,7 +973,6 @@ impl<L: Layout> Writer<L> {
     fn grow(&mut self) {
         let cap = 2 * self.cap;
         let w = self.layout.widths();
-        self.code.resize(cap, 0);
         self.size.resize(cap * usize::from(w.size), 0);
         self.tail.resize(cap * usize::from(w.tail), 0);
         self.starts.resize(cap, 0);
@@ -1041,42 +1082,16 @@ impl<L: Layout> Writer<L> {
         }
     }
 
-    /// The nodes from `node` on have no code yet: the codes first used there are dropped.
+    /// The nodes from `node` on are not committed (an edit's).
     #[inline]
     fn uncode_from(&mut self, node: usize) {
-        if node >= self.coded {
-            return;
-        }
-        while let Some(&[key, first]) = self.codes.last() {
-            if (first as usize) < node {
-                break;
-            }
-            self.ids.forget(key);
-            self.codes.pop();
-        }
-        self.coded = node;
-        if let Ok(s) = &mut self.sixteen {
-            s.numbers.truncate(self.codes.len());
-        }
+        self.coded = self.coded.min(node);
     }
 
-    /// The nodes so far are final (a statement parsed or recovered): their codes, numbered by
-    /// first use, written to the code column, and the nodes passed to format 16's ops.
+    /// The nodes so far are final (a statement parsed or recovered): passed to format 16's ops, each numbered by its
+    /// key in the target's table.
     pub fn commit(&mut self) {
-        let (from, to) = (self.coded, self.n);
-        let (a, b) = (self.cell(from), self.cell(to));
-        // The columns as locals: a store to one is not a store to the writer's fields.
-        let keys = &self.keys[a..b];
-        let code = &mut self.code[a..b];
-        let (ids, codes) = (&mut self.ids, &mut self.codes);
-        for (k, (&key, cell)) in keys.iter().zip(code).enumerate() {
-            let (id, new) = ids.id_of(key, codes.len(), codes);
-            if new {
-                codes.push([key, (from + k) as u32]);
-            }
-            *cell = id;
-        }
-        self.coded = to;
+        self.coded = self.n;
         if self.sixteen.is_ok() {
             self.pass();
         }
@@ -1641,19 +1656,15 @@ impl<L: Layout> Writer<L> {
         self.wide_from = if self.marks.is_empty() { 0x10000 } else { 0 };
     }
 
-    /// Each code's key given to `f`, after the last edit: a parser that holds a node's slot in the bits from
-    /// `CLASS_SHIFT` while it parses and its classes from its slot and kind once its kind is final (the
-    /// interpreter's code table, decision 0698). Edits the code table, not the nodes.
-    /// The nodes passed on to format 16 (`commit`) are numbered by their keys then, so `keys_by(f)` given before the
-    /// parse numbers each by `f` of its key, its classes once its kind is final (a node retagged after it is passed
-    /// is numbered again), and this call ends it.
-    pub fn map_code_keys(&mut self, f: impl Fn(u32) -> u32) {
+    /// The end of `keys_by(f)`: a parser that holds a node's slot in the bits from `CLASS_SHIFT` while it parses and
+    /// its classes from its slot and kind once its kind is final (the interpreter's code table, decision 0698). The
+    /// nodes passed on to format 16 (`commit`) are numbered by their keys then, `keys_by`'s `f` of each: this call
+    /// commits the last, and numbers the keys as they are after it.
+    pub fn map_code_keys(&mut self, _f: impl Fn(u32) -> u32) {
         self.commit();
-        for c in self.codes.iter_mut() {
-            c[0] = f(c[0]);
-        }
         if let Ok(s) = &mut self.sixteen {
             s.key_of = |k| k;
+            s.numbers.clear();
         }
     }
 
@@ -1662,6 +1673,7 @@ impl<L: Layout> Writer<L> {
     pub fn keys_by(&mut self, f: fn(u32) -> u32) {
         if let Ok(s) = &mut self.sixteen {
             s.key_of = f;
+            s.numbers.clear();
         }
     }
 

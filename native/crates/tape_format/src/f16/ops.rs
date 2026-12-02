@@ -205,12 +205,9 @@ impl Writer {
         let mut index = std::mem::take(&mut self.parts[part::LINES as usize]);
         lines(&mut index);
         let lines = index;
-        // The source's digest: its reader's, else read with it as the newline index was: the document's one hash of
-        // its source.
-        self.digest = Some(match sha256 {
-            Some(sha256) => super::SourceDigest::taken(sha256, source),
-            None => super::SourceDigest::of(source),
-        });
+        // The source's digest where its reader took it; none taken here: a tape's index takes it where it is laid
+        // (`AuxFor::make`), and a parse whose tape has no index (a rule file's) never reads it.
+        self.digest = sha256.map(|sha256| super::SourceDigest::taken(sha256, source));
         self.nodes.clear();
         self.nodes.reserve(nodes);
         self.opened.clear();

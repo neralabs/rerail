@@ -7881,6 +7881,7 @@ dependencies = [
  "rerail-clif",
  "rerail-gpu",
  "rerail-reads",
+ "rerail-simd",
  "rerail-simd8",
  "rerail-tape-format",
  "rerail-vector",
