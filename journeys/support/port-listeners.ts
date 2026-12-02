@@ -5,10 +5,19 @@
 import { spawnSync } from "node:child_process";
 import { connect } from "node:net";
 
-/** Whether something accepts connections on `port` of the loopback address, where a sandbox's daemon listens. */
-export function listensOn(port: number): Promise<boolean> {
+/**
+ * Whether something accepts connections on `port` of a loopback address, IPv4's or IPv6's: a sandbox's daemon listens on
+ * one of them, and a process left holding the port may listen on either.
+ */
+export async function listensOn(port: number): Promise<boolean> {
+  const answers = await Promise.all(["127.0.0.1", "::1"].map((host) => acceptsOn(host, port)));
+  return answers.some(Boolean);
+}
+
+/** Whether something accepts a connection on `host`:`port`; an address the machine lacks (no IPv6) accepts none. */
+function acceptsOn(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const socket = connect({ host: "127.0.0.1", port });
+    const socket = connect({ host, port });
     socket.setTimeout(2_000);
     socket.once("connect", () => {
       socket.destroy();

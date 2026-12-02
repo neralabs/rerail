@@ -164,9 +164,14 @@ const REPOSITORY_FILES: Record<RepositoryKind, Record<string, string>> = {
   empty: {},
 };
 
-/** Runs `git <args>` in `cwd` as the sandbox's builder, who commits the repository's first files. */
+/**
+ * Runs `git <args>` in `cwd` as the sandbox's builder, who commits the repository's first files. It reads no Git
+ * configuration of the machine's: no global file (a missing one is read as empty) and no system one, so a developer's
+ * `core.hooksPath`, template or signing set-up never runs on the sandbox's commits.
+ */
 function builderGit(cwd: string, ...args: string[]): void {
-  const result = spawnSync("git", ["-c", "user.name=rerail", "-c", "user.email=rerail@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: join(cwd, ".no-global-gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
+  const result = spawnSync("git", ["-c", "user.name=rerail", "-c", "user.email=rerail@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, env, encoding: "utf8" });
   if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
 }
 
@@ -259,7 +264,8 @@ export async function createSandbox(options: { name: string; repo?: RepositoryKi
     RERAIL_AUTOSTART: "0",
     RERAIL_MODIFY_PATH: "0",
     RERAIL_DEVICE_SECRET_STORE: "file",
-    RERAIL_HOME: rerailHome,
+    // The default home is where a person who sets no RERAIL_HOME has it: Rerail finds it, so nothing names it.
+    ...(options.rerailHome === "default" ? {} : { RERAIL_HOME: rerailHome }),
     ...(options.contentStore === "default" ? {} : { RERAIL_CONTENT_STORE_PATH: join(root, "content-store") }),
     npm_config_registry: `${candidateRegistry.url}/`,
     npm_config_cache: join(root, "npm-cache"),

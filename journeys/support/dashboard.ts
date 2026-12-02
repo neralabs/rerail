@@ -19,10 +19,18 @@ export async function openDashboard(sandbox: Sandbox, page = "/"): Promise<{ pag
   const { chromium } = await import("@playwright/test");
   const state = readDaemonFile(sandbox);
   const browser = await chromium.launch({ env: sandbox.env("person") });
-  const context = await browser.newContext();
-  await context.tracing.start({ screenshots: true, snapshots: true });
-  const opened = await context.newPage();
-  await opened.goto(accessLink(state, new URL(page, state.url).href));
+  let context: Awaited<ReturnType<typeof browser.newContext>>;
+  let opened: Page;
+  try {
+    context = await browser.newContext();
+    await context.tracing.start({ screenshots: true, snapshots: true });
+    opened = await context.newPage();
+    await opened.goto(accessLink(state, new URL(page, state.url).href));
+  } catch (error) {
+    // The page never opened: nothing will call close, so the browser is closed here rather than left running.
+    await browser.close();
+    throw error;
+  }
   return {
     page: opened,
     close: async () => {

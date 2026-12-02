@@ -200,8 +200,10 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
     expect(all.rules.length, "the rules of the installed packs").toBeGreaterThan(0);
     expect(all.rules.some((rule) => typeof rule.packId === "string"), "a rule that names its pack").toBe(true);
     const code = await api().get<{ rules: Array<{ kind: string }> }>("/api/rerail-rules", { kind: "code" });
+    // The installed packs ship code rules, so the filter must list some: an empty answer would pass the checks below.
+    expect(all.rules.filter((rule) => rule.kind === "code").length, "code rules among all").toBeGreaterThan(0);
+    expect(code.rules.length, "the code rules listed for kind=code").toBe(all.rules.filter((rule) => rule.kind === "code").length);
     expect(code.rules.every((rule) => rule.kind === "code"), "the kinds listed for code").toBe(true);
-    expect(code.rules.length, "the code rules are some of all").toBeLessThanOrEqual(all.rules.length);
   });
 
   it("creates a rule in the library, reads it by its id, replaces it, deletes it, and refuses it once gone", async () => {

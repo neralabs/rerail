@@ -441,6 +441,35 @@ describe("the sandbox", () => {
     }
   });
 
+  it("leaves RERAIL_HOME unset with rerailHome: default, so Rerail finds its home where a person's is, <home>/.rerail", async () => {
+    const sandbox = await createSandbox({ name: "default-home", repo: "empty", rerailHome: "default" });
+    try {
+      expect(sandbox.rerailHome).toBe(join(sandbox.home, ".rerail"));
+      for (const actor of ["person", { agent: "claude-code", sessionId: "s" }] as const) expect(sandbox.env(actor)).not.toHaveProperty("RERAIL_HOME");
+    } finally {
+      await sandbox.close();
+    }
+  });
+
+  it("commits the repository's first files without the machine's Git configuration", async () => {
+    const hooks = mkdtempSync(join(tmpdir(), "rerail-journey-hooks-"));
+    const global = join(hooks, "gitconfig");
+    writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    writeFileSync(global, `[core]\n\thooksPath = ${hooks.replaceAll("\\", "/")}\n`);
+    const saved = process.env.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_GLOBAL = global;
+    const folder = join(hooks, "repo");
+    try {
+      // A global hooks folder whose pre-commit refuses every commit: the builder's commit still lands.
+      buildRepository(folder, "react-ts");
+      expect(spawnSync("git", ["log", "--oneline"], { cwd: folder, encoding: "utf8" }).stdout.trim()).toMatch(/ init$/u);
+    } finally {
+      if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = saved;
+      rmSync(hooks, { recursive: true, force: true });
+    }
+  });
+
   it("builds the project the environment matrix builds, committed", async () => {
     const sandbox = await createSandbox({ name: "repo" });
     try {
@@ -865,7 +894,8 @@ describe("a watched program that exits while a process it started keeps its outp
     try {
       const run = await watchProgram(process.execPath, ["-e", script], { cwd: tmpdir(), env: process.env, killAfterMs: 1_000 });
       expect(run).toMatchObject({ status: 3, killed: false });
-      expect(run.elapsedMs).toBeGreaterThanOrEqual(1_000);
+      // At its bound, not at the exit; a Node timer may fire a millisecond or so early, hence the margin.
+      expect(run.elapsedMs).toBeGreaterThanOrEqual(1_000 - 50);
       expect(run.elapsedMs).toBeLessThan(10_000);
       // The process outside the group was not signalled: it still runs.
       expect(() => process.kill(Number(readFileSync(child, "utf8")), 0)).not.toThrow();
