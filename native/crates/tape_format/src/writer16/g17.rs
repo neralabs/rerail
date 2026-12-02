@@ -449,19 +449,29 @@ impl State {
             self.put17(SIDE_SIZES, g + field_at(SIZES, gn) + k, i, self.n - i, ESCAPE)?;
             self.put17(SIDE_LENGTHS, g + field_at(LENGTHS, gn) + k, i, (end - start) as u32, ESCAPE)?;
             if self.holds_lines() {
-                let ends = self.line_of17(end as u32).wrapping_sub(self.vars().prev_line);
-                let (lg, lk) = self.line_group(i);
-                let at = lg + LINE_ENDS + lk / 4;
-                let shift = 2 * (lk % 4);
-                st8(at, ld8(at) & !(3 << shift) | ends.min(3) << shift);
-                if ends >= 3 {
-                    self.escape(SIDE_ENDS, i, ends)?;
-                } else {
-                    self.unescape(SIDE_ENDS, i);
-                }
+                self.line_ends17(i, end as u32)?;
             }
         }
         Ok(())
+    }
+
+    /// Node `i`'s lines from its last node's start to its end, `end` (`end17`'s).
+    #[inline(always)]
+    unsafe fn line_ends17(&mut self, i: u32, end: u32) -> R {
+        let ends = self.line_of17(end).wrapping_sub(self.vars().prev_line);
+        let (lg, lk) = self.line_group(i);
+        let at = lg + LINE_ENDS + lk / 4;
+        let shift = 2 * (lk % 4);
+        // SAFETY: the caller's: node `i`'s line group, made at its open.
+        unsafe {
+            st8(at, ld8(at) & !(3 << shift) | ends.min(3) << shift);
+            if ends >= 3 {
+                self.escape(SIDE_ENDS, i, ends)
+            } else {
+                self.unescape(SIDE_ENDS, i);
+                Ok(())
+            }
+        }
     }
 
     /// A run of nodes given at once (`Run17`, the host's window): each node's bytes `open17`, `end17` and `close17`
@@ -543,6 +553,7 @@ impl State {
             let (cut, per) = (self.cut, self.per);
             let (mut g, mut k) = self.group(i0);
             let (steps_f, places_f, gaps_f) = (field_at(STEPS, gn), field_at(PLACES, gn), field_at(GAPS, gn));
+            let (sizes_f, lengths_f) = (field_at(SIZES, gn), field_at(LENGTHS, gn));
             let mut prev = self.prev_start as u32;
             let mut open_len = self.open_len;
             for j in 0..n as usize {
@@ -630,7 +641,12 @@ impl State {
                 self.prev_start = u64::from(start);
                 self.n = i + 1;
                 if size == 1 {
-                    self.end17(i, u64::from(start), u64::from(ends[j]))?;
+                    // A leaf, closed here (`end17`'s): its bounds the run's, checked; its size 1; its group's.
+                    st8(g + sizes_f + k, 1);
+                    self.put_new(SIDE_LENGTHS, g + lengths_f + k, i, ends[j] - start, ESCAPE)?;
+                    if lines {
+                        self.line_ends17(i, ends[j])?;
+                    }
                 } else {
                     let t = opens + open_len as usize * OPEN as usize;
                     st32(t, i);
