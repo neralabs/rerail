@@ -301,12 +301,21 @@ function keyedSecret(value: string, quoted: boolean): boolean {
   return shannonEntropy(value) >= KEYED_MIN_ENTROPY;
 }
 
+/**
+ * A value the keyed rule redacts becomes its marker. A quoted value it keeps may run from one string's closing quote
+ * to the next one's opening quote (`grep "token:" .env && DB_PASSWORD=... ./run "x"`), so it is scanned for keyed
+ * values of its own. No value holds its own quote, so a scan inside one finds fewer kinds of quote, and no character
+ * is scanned more than three times. `replace` finds every match of `KEYED` before it calls this, so the scan may use
+ * `KEYED` again.
+ */
 const keyedReplacer: Replacer = (match, key = "", separator = "", double, escaped, single, bare) => {
   const value = double ?? escaped ?? single ?? bare ?? "";
-  if (!keyedSecret(value, bare === undefined)) return match;
-  const redacted = `${MARKER}${keyKind(key)}]`;
-  const quote = double !== undefined ? "\"" : escaped !== undefined ? "\\\"" : single !== undefined ? "'" : "";
-  return `${key}${separator}${quote}${redacted}${quote}`;
+  if (bare !== undefined) return keyedSecret(value, false) ? `${key}${separator}${MARKER}${keyKind(key)}]` : match;
+  const inside = keyedSecret(value, true)
+    ? `${MARKER}${keyKind(key)}]`
+    : value.replace(KEYED, keyedReplacer as (substring: string, ...args: unknown[]) => string);
+  const quote = double !== undefined ? "\"" : escaped !== undefined ? "\\\"" : "'";
+  return `${key}${separator}${quote}${inside}${quote}`;
 };
 
 /** `text` with every secret the rules recognize redacted; the same string when there is none. */

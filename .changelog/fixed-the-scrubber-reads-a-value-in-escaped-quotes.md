@@ -1,1 +1,1 @@
-A password or token in escaped quotes after a secret-like key, as JSON text holds `PGPASSWORD=\"...\"`, is now redacted. Before, it stayed in the session ledger's copy of a tool call, in stored events of JSON files an agent read and in `daemon.log`, also after `rerail scrub`.
+A password or token in escaped quotes after a secret-like key, as JSON text holds `PGPASSWORD=\"...\"`, is now redacted; before, the session ledger, stored events and `daemon.log` kept it, also after `rerail scrub`. So is a secret in quoted text kept for holding a placeholder such as `changeme`.

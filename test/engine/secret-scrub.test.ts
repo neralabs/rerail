@@ -306,6 +306,20 @@ describe("scrubSecrets", () => {
     ] as const) expect(scrubSecrets(JSON.stringify(value)), JSON.stringify(value)).toBe(JSON.stringify(expected));
   });
 
+  it("redacts a secret inside a quoted value it keeps, as one running from a key's closing quote to the next string", () => {
+    // `"token:"` ends in a key, so its closing quote opens a value that runs to `"x"`: another rule's marker or a
+    // placeholder word in it keeps that value, and the password after them is redacted as it is outside quotes.
+    const token = `[redacted:github-token:${hash(GITHUB_PAT_CLASSIC)}]`;
+    for (const [command, expected] of [
+      [`grep "token:" .env && GITHUB_TOKEN=${GITHUB_PAT_CLASSIC} DB_PASSWORD=Zk9xQ2mP7vLw8s ./run "x"`, `grep "token:" .env && GITHUB_TOKEN=${token} DB_PASSWORD=[redacted:password] ./run "x"`],
+      [`grep "token:" .env && echo changeme && DB_PASSWORD=Zk9xQ2mP7vLw8s ./run "x"`, `grep "token:" .env && echo changeme && DB_PASSWORD=[redacted:password] ./run "x"`],
+    ] as const) {
+      expect(scrubSecrets(JSON.stringify({ command })), command).toBe(JSON.stringify({ command: expected }));
+      expect(scrubSecrets(command), command).toBe(expected);
+      expect(scrubSecrets(command.replaceAll('"', "'")), command).toBe(expected.replaceAll('"', "'"));
+    }
+  });
+
   it("never redacts hashes, UUIDs, integrity strings or data URIs, even under a secret-like key", () => {
     for (const text of [
       'token = "a94a8fe5ccb19ba61c4c0873d391e987982fbbd3"',
