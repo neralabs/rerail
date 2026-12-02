@@ -357,7 +357,7 @@ fn form_of(form: Form, x: i64, b: i64) -> i64 {
 /// exact candidate's values by form, candidates gathered exactly (split, less column 0's, both), and whole kept on the
 /// sample.
 #[cfg(test)]
-pub(crate) static PLAN_COUNTS: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+pub(crate) static PLAN_COUNTS: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 #[cfg(test)]
 fn plan_count(k: usize, d: usize) {
     PLAN_COUNTS[k].fetch_add(d as u64, std::sync::atomic::Ordering::Relaxed);
@@ -543,7 +543,13 @@ fn plan_col<'s>(src: Src<'s>, order: Option<&'s [u32]>, n: usize, c: usize, may_
     let part = |k: usize| -> (Part<'s>, Choice) { (Part { src, order, n, c, form: FORMS[k] }, exact[k].choice(n)) };
     let parts = if split > 0 { Parts::two(part(fs.start), part(fs.start + 1)) } else { Parts::one(part(fs.start)) };
     let cand = ColPlan { split, rel: r, parts, max };
-    if ColPlan::cost(&cand.parts) < ColPlan::cost(&whole.parts) { cand } else { whole }
+    if ColPlan::cost(&cand.parts) < ColPlan::cost(&whole.parts) {
+        cand
+    } else {
+        plan_count(10, 1);
+        plan_count(11, if m == n { 0 } else { n * fs.len() });
+        whole
+    }
 }
 
 /// A permutation index on column `c` planned: its distinct values (sorted), where each value's positions start, and

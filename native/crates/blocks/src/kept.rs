@@ -599,6 +599,43 @@ fn room() -> io::Error {
     io::Error::new(io::ErrorKind::StorageFull, "the kept file's room is spent")
 }
 
+/// `RERAIL_KEPT_CAPTURE=dir`: every put's rows as given, written to `dir` (`capture`) for kept_lab_replay to put
+/// again with the run's own orders (a lab's input; unset, a put reads only this once-read setting).
+fn capture_dir() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::var_os("RERAIL_KEPT_CAPTURE").map(std::path::PathBuf::from)?;
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    })
+    .as_deref()
+}
+
+/// A put's input to `capture_dir`, one file a put, numbered in the order put: words (little-endian) `n`, `a`, the
+/// order (`packed::Order` in its declared order), whether levels follow, the relation's name's bytes; the name; the
+/// columns (column-major); the levels.
+fn capture(rel: &str, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order) {
+    use crate::packed::Order;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(dir) = capture_dir() else { return };
+    let order = match given {
+        Order::Column => 0u64,
+        Order::Set => 1,
+        Order::Declared => 2,
+        Order::Rows => 3,
+        Order::AsGiven => 4,
+    };
+    let mut b: Vec<u8> = Vec::with_capacity(40 + rel.len() + cols.len() * 8 + n * 4);
+    for w in [n as u64, a as u64, order, u64::from(levels.is_some()), rel.len() as u64] {
+        b.extend_from_slice(&w.to_le_bytes());
+    }
+    b.extend_from_slice(rel.as_bytes());
+    cols.iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+    levels.into_iter().flatten().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::write(dir.join(format!("{seq:08}.kc")), b);
+}
+
 impl KeptW {
     /// A new file at `path` (a name no reader opens, renamed into place once finished), tagged `tag`, with room for
     /// `reserve` bytes (its file is sparse: room not written takes no disk).
@@ -644,6 +681,9 @@ impl KeptW {
     /// `Column`, sorted on column 0 only, so a probe of it is a range (`Packed::leads`); `Rows`, sorted on every
     /// column, the first `MAX_KEY` recorded; or as given.
     pub fn put_cols(&mut self, meta: Meta, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
+        if capture_dir().is_some() {
+            capture(meta.key.rel, cols, n, a, levels, given);
+        }
         // Packing reads no widths (`packed::prepare` takes the arity): nothing allocated a put.
         let spec = crate::relation::Spec { widths: Vec::new(), sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         crate::scratch::with(|s| {
@@ -656,6 +696,17 @@ impl KeptW {
     /// columns first.
     pub fn put_rows(&mut self, meta: Meta, rows: &dyn crate::packed::RowsIn, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
         let a = rows.arity();
+        if capture_dir().is_some() {
+            // The rows as given, read a chunk a call (`RowsIn::read`).
+            let n = rows.n();
+            let mut cols = vec![0i64; n * a];
+            for (c, col) in cols.chunks_mut(n.max(1)).enumerate().take(a) {
+                for (k, out) in col.chunks_mut(crate::col::CHUNK).enumerate() {
+                    rows.read(c, crate::packed::At::From(k * crate::col::CHUNK), out);
+                }
+            }
+            capture(meta.key.rel, &cols, n, a, levels, given);
+        }
         // Packing reads no widths (`packed::prepare` takes the arity): nothing allocated a put.
         let spec = crate::relation::Spec { widths: Vec::new(), sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         let n = rows.n();

@@ -344,7 +344,9 @@ fn kept_lab_replay() {
     // Each entry's columns (column-major), rows, arity, order and relation; `KEPT_REPLAY_MAX_ROWS`: the puts of at
     // most that many rows alone.
     let max_rows: usize = std::env::var("KEPT_REPLAY_MAX_ROWS").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
-    let mut puts: Vec<(Vec<i64>, usize, usize, Order, String)> = Vec::new();
+    // Columns, rows, arity, order, relation and levels.
+    type Replayed = (Vec<i64>, usize, usize, Order, String, Option<Vec<u32>>);
+    let mut puts: Vec<Replayed> = Vec::new();
     for k in &files {
         let one = [KeptFacts::over(k.block(), k.tag()).unwrap()];
         for (key, newest) in (KeptChain { files: &one }).newest() {
@@ -366,7 +368,28 @@ fn kept_lab_replay() {
                 1 => Order::Set,
                 _ => Order::Rows,
             };
-            puts.push((raw, n, a, order, key.rel.to_owned()));
+            puts.push((raw, n, a, order, key.rel.to_owned(), None));
+        }
+    }
+    // `KEPT_REPLAY_CAPTURED=dir`: the run's puts as given instead (`RERAIL_KEPT_CAPTURE`'s files, `kept::capture`),
+    // in their own orders, so the sort and the dropping of duplicates are the run's too.
+    if let Some(cap) = std::env::var("KEPT_REPLAY_CAPTURED").ok().filter(|c| !c.is_empty()) {
+        puts.clear();
+        let mut names: Vec<_> = std::fs::read_dir(&cap).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "kc")).collect();
+        names.sort();
+        for path in names {
+            let b = std::fs::read(&path).unwrap();
+            let word = |i: usize| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()) as usize;
+            let (n, a, order, has_levels, len) = (word(0), word(1), word(2), word(3) != 0, word(4));
+            if n > max_rows {
+                continue;
+            }
+            let rel = String::from_utf8_lossy(&b[40..40 + len]).into_owned();
+            let at = 40 + len;
+            let raw: Vec<i64> = b[at..at + n * a * 8].as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c)).collect();
+            let levels = has_levels.then(|| b[at + n * a * 8..at + n * a * 8 + n * 4].as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
+            let order = [Order::Column, Order::Set, Order::Declared, Order::Rows, Order::AsGiven][order];
+            puts.push((raw, n, a, order, rel, levels));
         }
     }
     let rows: usize = puts.iter().map(|p| p.1).sum();
@@ -384,20 +407,20 @@ fn kept_lab_replay() {
     // `KEPT_REPLAY_PUTS=n`: the puts made n times over (a sampler's run), each time into a new file; the last timed.
     for _ in 1..std::env::var("KEPT_REPLAY_PUTS").ok().and_then(|r| r.parse().ok()).unwrap_or(1usize) {
         let mut again = KeptW::create(&dir.join("again.blk"), 2, 2 * bytes + (256 << 20)).unwrap();
-        for (k, (raw, n, a, order, _)) in puts.iter().enumerate() {
+        for (k, (raw, n, a, order, _, levels)) in puts.iter().enumerate() {
             let types = vec![b'i'; *a];
             let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
-            again.put_cols(meta, raw, *n, *a, None, *order).unwrap();
+            again.put_cols(meta, raw, *n, *a, levels.as_deref(), *order).unwrap();
         }
     }
     for c in &crate::packed::PLAN_COUNTS {
         c.store(0, std::sync::atomic::Ordering::Relaxed);
     }
     let (t0, c0) = (ticks(), thread_counts());
-    for (k, (raw, n, a, order, rel)) in puts.iter().enumerate() {
+    for (k, (raw, n, a, order, rel, levels)) in puts.iter().enumerate() {
         let types = vec![b'i'; *a];
         let meta = Meta { key: FactKey { rel: "replay", ident: &ident, part: k as i64 }, digest: k as u64, reads: &[], types: &types };
-        let put = w.put_cols(meta, raw, *n, *a, None, *order).unwrap();
+        let put = w.put_cols(meta, raw, *n, *a, levels.as_deref(), *order).unwrap();
         packed += put.bytes;
         let e = by_rel.entry(rel.clone()).or_default();
         (e.0, e.1) = (e.0 + 1, e.1 + n);
@@ -416,7 +439,7 @@ fn kept_lab_replay() {
         (c1[0] - c0[0]) as f64 / rows as f64, (c1[1] - c0[1]) as f64 / rows as f64
     );
     let pc: Vec<u64> = crate::packed::PLAN_COUNTS.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect();
-    eprintln!("  plan_col: {} columns, {} values; whole pushes {}, under the split {}, sample pushes {}, exact candidate pushes {}; taken split {}, less col 0 {}, less col 0 split {}, whole kept {}", pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7], pc[8], pc[9]);
+    eprintln!("  plan_col: {} columns, {} values; whole pushes {}, under the split {}, sample pushes {}, exact candidate pushes {}; taken split {}, less col 0 {}, less col 0 split {}, whole kept {}; exact lost to whole {} ({} pushes)", pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7], pc[8], pc[9], pc[10], pc[11]);
     for (name, (p, r, t)) in ["<16", "16-255", "256-4K", "4K-64K", "64K-1M", ">=1M"].iter().zip(by_size) {
         eprintln!("  puts of {name:>7} rows: {p:>6} puts {r:>9} rows {:>7.1} ns a row", per(t, r));
     }
@@ -427,10 +450,10 @@ fn kept_lab_replay() {
     }
     // The top relations' biggest put's columns: each one's encoding, its bits and bytes, and its values' range.
     for (rel, _) in rels.iter().take(8) {
-        let Some((raw, n, a, order, _)) = puts.iter().filter(|p| &p.4 == rel).max_by_key(|p| p.1) else { continue };
+        let Some((raw, n, a, order, _, levels)) = puts.iter().filter(|p| &p.4 == rel).max_by_key(|p| p.1) else { continue };
         let spec = crate::relation::Spec { widths: vec![8; *a], sort: (*a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         let stats = crate::scratch::with(|s| {
-            let p = crate::packed::prepare(s, raw, *n, *a, &spec, None, *order, false);
+            let p = crate::packed::prepare(s, raw, *n, *a, &spec, levels.as_deref(), *order, false);
             let block = crate::alloc::host(crate::block::kind::KEPT, p.bytes() + (1 << 20));
             p.place_in(&block).1
         });
