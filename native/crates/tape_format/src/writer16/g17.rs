@@ -269,6 +269,65 @@ impl State {
         Ok(())
     }
 
+    /// `present17` of the run's nodes from `i0` on: a block's nodes' kind, field and fault bits gathered in words of
+    /// their own (the presence's own few), then set in the document's words and the block's once a block; an error's
+    /// or a fault's node listed in the faults, in order.
+    unsafe fn present_run17(&mut self, i0: u32, numbers: &[u32]) -> R {
+        const WORDS: usize = 64;
+        let (kw, fw) = (self.kw as usize, self.fw as usize);
+        let words = kw + fw;
+        if words > WORDS {
+            for (j, &number) in numbers.iter().enumerate() {
+                // SAFETY: the caller's.
+                unsafe { self.present17(i0 + j as u32, number)? };
+            }
+            return Ok(());
+        }
+        let kinds = self.part(part::KINDS);
+        let kinds_len = self.len(part::KINDS);
+        let blocks = self.flags & 1 != 0;
+        let mut acc = [0u64; WORDS];
+        let mut block = i0 / super::Z;
+        // The block's gathered bits into the document's words and, where kept, the block's.
+        let flush = |this: &Self, acc: &mut [u64; WORDS], block: u32| {
+            let base = this.part(part::PRESENCE);
+            for (w, a) in acc[..words].iter_mut().enumerate() {
+                // SAFETY: the presence's words, the document's and each block's to the run's (`begin_run`).
+                unsafe {
+                    let at = base + 8 * w;
+                    st64(at, ld64(at) | *a);
+                    if blocks {
+                        let at = base + 8 * words * (1 + block as usize) + 8 * w;
+                        st64(at, ld64(at) | *a);
+                    }
+                }
+                *a = 0;
+            }
+        };
+        for (j, &number) in numbers.iter().enumerate() {
+            let x = i0 + j as u32;
+            if x / super::Z != block {
+                flush(self, &mut acc, block);
+                block = x / super::Z;
+            }
+            // SAFETY: the kinds' entries, `kinds_len` bytes of them.
+            let kf = if u64::from(number) * 4 < kinds_len { unsafe { ld32(kinds + 4 * number as usize) } } else { 0 };
+            let (kind, field, fault) = (kf & KIND_MASK, kf >> 16, kf & FAULT != 0);
+            acc[(kind >> 6) as usize] |= 1u64 << (kind & 63);
+            acc[kw + (field >> 6) as usize] |= 1u64 << (field & 63);
+            if kind == u32::from(ERROR_CODE) || fault {
+                acc[usize::from(ERROR_CODE >> 6)] |= 1u64 << (ERROR_CODE & 63);
+                let len = self.len(part::ERRORS);
+                self.room(part::ERRORS, len + 4)?;
+                // SAFETY: the faults' room, checked.
+                unsafe { st32(self.part(part::ERRORS) + len as usize, x) };
+                self.set_len(part::ERRORS, len + 4);
+            }
+        }
+        flush(self, &mut acc, block);
+        Ok(())
+    }
+
     /// The line of position `x`, from the cursor at the last node's start (forward), else searched.
     fn line_of17(&self, x: u32) -> u32 {
         let v = self.vars();
@@ -740,10 +799,10 @@ impl State {
                 }
                 j += 1;
             }
-            // 2c. Each node's line and presence, in order (the line cursor moves forward).
-            for j in 0..nn {
-                let i = i0 + j as u32;
-                if lines {
+            // 2c. Each node's line, in order (the line cursor moves forward).
+            if lines {
+                for j in 0..nn {
+                    let i = i0 + j as u32;
                     let line = self.advance17(starts[j]);
                     let (lg, lk) = self.line_group(i);
                     if lk == 0 {
@@ -755,8 +814,10 @@ impl State {
                     self.vars().prev_line = line;
                     line_of[j] = line;
                 }
-                self.present17(i, numbers[j])?;
             }
+            // 2d. The presence: each block's nodes' bits gathered in words of their own, then set in the document's
+            // and the block's at once; an error's or a fault's node listed, in order.
+            self.present_run17(i0, numbers)?;
             self.prev_start = u64::from(prev);
             self.n = i0 + n;
             // 3. Each closed node's end's lines past its last node's start's: from that node's line, forward.
