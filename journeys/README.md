@@ -93,7 +93,8 @@ on Linux x64 (with S5's Claude Code session on Windows x64 too), and, when every
 as the artifact `journeys-pass-<hash>`. Each promotion refuses unless a pass names the set npm holds once it is
 approved (`scripts/release/candidates/journeys-record.mjs check`; [docs/release.md](../docs/release.md#before-promoting)).
 The run summary lists only failures and the passed count, a known bug whose check found it fixed (switch the check on
-as a plain test), and each agent journey that passed only on its retry.
+as a plain test), the known bugs still open, each agent journey that passed only on its retry, and the packs left out
+of the candidate set, so not tested, with why.
 
 `npm run test:journeys:unit` runs the unit tests in this folder, such as `inventories.test.ts`; CI's lint job runs them
 on every pull request.

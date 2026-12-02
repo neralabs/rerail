@@ -153,7 +153,7 @@ export function latestInventory(): Promise<ReleaseInventory> {
     const usage = (await Promise.all(["src/cli/cli.ts", "src/cli/usage/usage.ts", "src/cli/engine-cli.ts"].map((path) => sourceAt(commit, path)))).flatMap(usageLiterals);
     const commands = commandsOfUsage(usage);
     const slashCommands = slashCommandNames(await sourceAt(commit, "src/harness/rerail-commands.ts"));
-    if (commands.length === 0 || slashCommands.length === 0) throw new Error(`v${version}'s source (${commit}) lists no ${commands.length === 0 ? "usage line" : "slash command"}: its layout changed, and candidate-inventory.ts must read it anew`);
+    if (commands.length === 0 || slashCommands.length === 0) throw new Error(`v${version}'s source (${commit}) lists no ${commands.length === 0 ? "usage line" : "slash command"}: its layout changed, and inventories.ts must read it anew`);
     return { version, commands, slashCommands };
   })();
   return latest;
