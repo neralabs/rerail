@@ -598,6 +598,22 @@ describe("rerail support-bundle", () => {
     expect(text).not.toContain(world.home);
   });
 
+  it("names a pack left out by a list of installed packs that is no JSON with a fixed reason, never the list's characters", async () => {
+    const world = await fixture();
+    const pack = join(world.home, "packs", "node_modules", "@acme", "rerail-pack-billing-rules");
+    mkdirSync(pack, { recursive: true });
+    writeFileSync(join(pack, "package.json"), JSON.stringify({ name: "@acme/rerail-pack-billing-rules", version: "1.4.0" }));
+    // The quote that opens the pack's spec damaged: the parser's message would quote the folder it came from.
+    writeFileSync(join(world.home, "packs", "package.json"), '{"dependencies":{"@acme/rerail-pack-billing-rules":#file:../../work/acme-pack"}}');
+    const { bundle, text } = await run(world);
+    expect(bundle.rerail.skippedPacks).toEqual([{
+      package: "@acme/rerail-pack-billing-rules",
+      version: "1.4.0",
+      reason: expect.stringMatching(/package\.json cannot be read: it is no JSON, so Rerail cannot tell which packs you installed; /u) as string,
+    }]);
+    expect(text).not.toContain("file:../");
+  });
+
   it("finds the steers from the checkout's root when the session ran in a folder inside it", async () => {
     const world = await fixture();
     recordSession(world, SESSION, 1_000);
