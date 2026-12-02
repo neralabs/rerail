@@ -238,6 +238,17 @@ impl<'a, const S: usize, D: Site> ViewSetup<'a, S, D> {
             upto += 1;
             from[upto] = (table.len() / width) as u32;
         }
+        // Each distinct key's rows, noted as its lookup (`Lookups::noting`); the rows that shared a key, apart.
+        if self.lookups.is_noting() {
+            let mut kv = [0i64; 8];
+            for d in 0..nd {
+                for (q, x) in kv[..nk].iter_mut().enumerate() {
+                    *x = kvs[q * CHUNK + d];
+                }
+                self.lookups.note_key(&kv[..nk], u64::from(from[d + 1] - from[d]));
+            }
+        }
+        self.lookups.note_shared(n.saturating_sub(nd) as u64);
         let before = pairs.len();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
             pairs.extend((from[d as usize]..from[d as usize + 1]).map(|t| (r, t)));
@@ -756,6 +767,21 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
                         for t in &mut tally[1..=stage[ci] as usize] {
                             *t += 1;
                         }
+                        // Noted as the walk asks them (`Lookups::noting`): each probe this match reached, its key and
+                        // whether it held, up to the first that did not.
+                        if s.lookups[1..].iter().any(|l| l.is_noting()) {
+                            for (pi, ((_, keys, _), l)) in s.probes.iter().zip(&s.lookups[1..]).enumerate().take(stage[ci] as usize + 1) {
+                                let mut k = [0i64; 8];
+                                for (x, w) in k.iter_mut().zip(keys) {
+                                    *x = match *w {
+                                        WKey::Slot(v) => slot(d, v),
+                                        WKey::Col(c) => vals[ci * nw + s.wcols.iter().position(|&w| w == c).expect("a column the probes read")],
+                                        WKey::Const(v) => v,
+                                    };
+                                }
+                                l.note_key(&k[..keys.len()], u64::from(pi < stage[ci] as usize));
+                            }
+                        }
                         witness = stage[ci] == full;
                     }
                     ci += 1;
@@ -775,6 +801,17 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
             start += per;
             per = per.saturating_mul(2);
         }
+        // Each distinct key's lookup of the first atom, noted with the matches it took (the walk's: until its witness).
+        if s.lookups[0].is_noting() {
+            let mut kv = [0i64; 8];
+            for d in 0..nd {
+                for (q, x) in kv[..nk].iter_mut().enumerate() {
+                    *x = kvs[q * CHUNK + d];
+                }
+                s.lookups[0].note_key(&kv[..nk], counts[d * np]);
+            }
+        }
+        s.lookups[0].note_shared(n.saturating_sub(nd) as u64);
         let mut passed = s.passed.borrow_mut();
         for (&r, &d) in at[..n].iter().zip(&of[..n]) {
             let (r, d) = (r as usize, d as usize);

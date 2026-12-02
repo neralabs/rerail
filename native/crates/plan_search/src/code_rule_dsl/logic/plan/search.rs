@@ -399,6 +399,16 @@ pub struct Stats {
     /// index of them), and is priced so (`Model::plan_rule`'s `scan_cost`, by the relation's `card`). The cross part's
     /// `text` read by node alone (decision 0689): a recheck led by its string read every file's tape.
     pub probed_by: rerail_section::TextMap<(Vec<String>, f64)>,
+    /// relation → the columns its source looks up by itself (`Source::indexed`) or holds its rows sorted on, where
+    /// it is a view of a chunk's batch whose rows are there to read (`Source::syntax_batch`, not made on lookup): a
+    /// step that probes it by none of them makes `setfix`'s index of every row of it (`Rel::index`) for its run, and
+    /// is charged those rows once (`Model::plan_rule`'s `index_made`). Unpriced, `rf_class_named`'s plan probed `node`
+    /// by `(d, start)` after its 1,118 rows: an index of the chunk's 61,583 nodes in each of its 130 runs, 0.79 s on
+    /// `all`, where the program's plan probed `node` by `n` (0.28 s in all).
+    /// Each column with the rows a value of it holds (`Source::estimated_matches`): a key of several columns is led by
+    /// one of them only where that is at most `LEAD_MATCHES` (`Rel::lead`), else indexed whole too; `node` by
+    /// `(d, start)` is (`d` indexed, but thousands of rows a document).
+    pub batch_indexed: rerail_section::TextMap<Vec<(String, f64)>>,
     /// The tree's fielded edges by kind (`Own::fields`, `stat_edge`'s field): Q44's correlation of a node's kind with
     /// the fields it has or is.
     pub fields: std::sync::Arc<Fielded>,
@@ -528,6 +538,7 @@ impl Stats {
             kindsets: kindsets.into_iter().collect(),
             lookup: Default::default(),
             probed_by: Default::default(),
+            batch_indexed: Default::default(),
             fields: Default::default(),
             shapes: Default::default(),
             prepared: Default::default(),
@@ -619,6 +630,29 @@ impl Stats {
             self.lookup = self.lookup.with([(rel.to_owned(), costs)]);
         }
         self.probed_by(rel, source, false);
+        if !source.made_on_lookup() && source.syntax_batch().is_some() {
+            let by: Vec<(String, f64)> = source
+                .columns()
+                .into_iter()
+                .enumerate()
+                .filter(|&(c, _)| source.indexed(c) || source.sorts_rows(c))
+                .map(|(c, col)| (crate::code_rule_dsl::facts::core::input_column_name(rel, &col).map_or(col, str::to_owned), source.estimated_matches(c, false) as f64))
+                .collect();
+            self.batch_indexed = self.batch_indexed.with([(rel.to_owned(), by)]);
+        }
+    }
+
+    /// Whether a step on `rel` whose columns `bound` (in `col`'s names) are bound makes an index of every row of it
+    /// (`batch_indexed`): it binds some column and none its source looks up by.
+    /// A key of one column is looked up by the source where it indexes it; a key of several, only by a column it
+    /// indexes with at most `LEAD_MATCHES` rows a value (`Rel::lead`).
+    pub fn index_made(&self, rel: &str, bound: &mut dyn Iterator<Item = String>) -> bool {
+        /// `setfix`'s `Rel::lead`'s bound: the most rows a value of the column that leads a key of several.
+        const LEAD_MATCHES: f64 = 8.0;
+        let Some(by) = self.batch_indexed.get(rel) else { return false };
+        let keys: Vec<String> = bound.collect();
+        let leads = |c: &String| by.iter().any(|rerail_section::Tuple2(b, m)| b.as_str() == c.as_str() && (keys.len() == 1 || *m <= LEAD_MATCHES));
+        !keys.is_empty() && !keys.iter().any(leads)
     }
 
     /// The columns a lookup of `rel` reads by, where its source makes its rows per value looked up
@@ -749,6 +783,7 @@ impl Stats {
             kindsets: pf.kindsets().iter().map(|rerail_section::Tuple2(k, ks)| (pf.text(*k).to_owned(), ks.iter().map(|&a| pf.text(a).to_owned()).collect())).collect(),
             lookup: Default::default(),
             probed_by: Default::default(),
+            batch_indexed: Default::default(),
             fields: Arc::new(Fielded::of(of("edge").filter(|r| !matches!(r[3], SqlValue::Null)).map(|r| (text(&r[0]), text(&r[1]), text(&r[3]), int(&r[2]) as f64)))),
             shapes: Default::default(),
             prepared: Default::default(),
@@ -980,6 +1015,7 @@ impl Model {
             kindsets: st.kindsets.clone(),
             lookup: st.lookup.clone(),
             probed_by: st.probed_by.clone(),
+            batch_indexed: st.batch_indexed.clone(),
             fields: st.fields.clone(),
             shapes: st.shapes.clone(),
             prepared: st.prepared.clone(),
@@ -5031,6 +5067,15 @@ impl Model {
                 _ => 1.0,
             }
         };
+        // A step that probes a view of the chunk's batch by none of the columns its source looks up by makes an index
+        // of every row of it for the run (`Stats::batch_indexed`): its rows, once. Its keys are the variables bound
+        // before it; a constant filters the view (its `eqs`), and makes no index.
+        let index_made = |l: usize, bound: &VarSet| -> f64 {
+            match b.view(l) {
+                Lit::Atom(a) if stats.index_made(b.rel(a), &mut b.args(l).iter().enumerate().filter(|&(_, &t)| matches!(t, TermRef::Var(v) if bound.contains(v))).map(|(c, _)| self.col(b.rel(a), c))) => self.card(b.rel(a)),
+                _ => 0.0,
+            }
+        };
         let step_all = |l: usize, rows: f64, bound: &VarSet| -> Option<(f64, f64, Option<Mode>)> {
             // In a long body's greedy order, a step that reads with no bound variable (a scan, a cross product) is
             // priced from at least one binding (Postgres's `clamp_row_est`): an estimate near 0 would make every next
@@ -5048,7 +5093,7 @@ impl Model {
                         let out = rows * r;
                         return Some((out, out, Some(Mode::Range)));
                     }
-                    Some((out * scan_cost(l, bound), out, None))
+                    Some((out * scan_cost(l, bound) + index_made(l, bound), out, None))
                 }
                 Lit::Nearest { n, a, kindset } => {
                     if !b.ready(l, bound) {

@@ -242,16 +242,32 @@ impl ColDec<'_> {
     pub fn fill(&self, at: usize, out: &mut [i64]) {
         let n = out.len();
         assert!(n <= FILL, "at most FILL values at once");
-        let mut low = [0i64; FILL];
-        let Some(base) = &self.base else { return Self::whole_fill(&self.own, at, out, &mut low[..n]) };
-        let mut b = [0i64; FILL];
-        Self::whole_fill(base, at, &mut b[..n], &mut low[..n]);
+        // A whole column unsplit needs no scratch; a few values' scratch is a few (each call clears what it holds).
+        if self.base.is_none() && self.own.1.is_none() {
+            return self.own.0.fill(at, out);
+        }
+        const FEW: usize = 32;
+        if n <= FEW {
+            let mut sc = [[0i64; FEW]; 2];
+            let [low, b] = &mut sc;
+            return self.fill_with(at, out, &mut low[..n], &mut b[..n]);
+        }
+        let mut sc = [[0i64; FILL]; 2];
+        let [low, b] = &mut sc;
+        self.fill_with(at, out, &mut low[..n], &mut b[..n])
+    }
+
+    /// `fill` with its scratch: `low`, a low part's values, and `b`, column 0's (each `out.len()` long).
+    fn fill_with(&self, at: usize, out: &mut [i64], low: &mut [i64], b: &mut [i64]) {
+        let n = out.len();
+        let Some(base) = &self.base else { return Self::whole_fill(&self.own, at, out, low) };
+        Self::whole_fill(base, at, b, low);
         let (hi, lo, s) = &self.own;
         hi.fill(at, out);
         match lo {
             None => out.iter_mut().zip(&b[..n]).for_each(|(o, b)| *o = o.wrapping_add(*b)),
             Some(lo) => {
-                lo.fill(at, &mut low[..n]);
+                lo.fill(at, low);
                 let m = (1i64 << s) - 1;
                 for ((o, b), l) in out.iter_mut().zip(&b[..n]).zip(&low[..n]) {
                     *o = o.wrapping_add(b >> s) << s | (l + (b & m));

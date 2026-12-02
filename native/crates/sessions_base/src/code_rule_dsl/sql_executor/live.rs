@@ -104,6 +104,11 @@ impl Live {
     }
 }
 impl Source for Live {
+    /// Its rows as its changes left them, stated in order on every column, a run where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let k = self.columns.len();
+        rerail_blocks::order::Laid::stated(self.len() as u32, rerail_blocks::order::Order::every(k), &|r, c| self.value(r as usize, c))
+    }
     fn revision(&self)->Option<u64> {Some(self.rows.read().revision)}
     fn columns(&self) -> Vec<String> {
         self.columns.clone()

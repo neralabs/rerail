@@ -25,7 +25,7 @@ use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log [--unfit-min N]] [--walked dumpdir [--walked-min-ms X]] -o classes.rs (and classes.uglykl beside it)\n       join-lab walked <dumpdir> [--work work.tsv] [--top N] [--chains]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log]... [--unfit-min N] [--unfit-min-ms MS] [--walked dumpdir [--walked-min-ms X]] -o classes.rs (and classes.uglykl beside it)\n       join-lab walked <dumpdir> [--work work.tsv] [--top N] [--chains]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -233,13 +233,18 @@ fn main() {
                 }
             }
             // And each chain a run of the engine found no class of (`--unfit LOG`, a `RERAIL_PROF` run's report), the
-            // most run first, those run at least `--unfit-min N` times (1 by default).
-            if let Some(log) = flag(&args, "--unfit") {
+            // dearest first, those run at least `--unfit-min N` times (1 by default) whose walks took at least
+            // `--unfit-min-ms MS` of CPU (0 by default; a profiled run's report gives it, `JoinRule::unbuilt`). Each
+            // `--unfit` report is read, their counts summed.
+            let logs: Vec<&String> = args.windows(2).filter(|w| w[0] == "--unfit").map(|w| &w[1]).collect();
+            if !logs.is_empty() {
                 let min = flag(&args, "--unfit-min").and_then(|k| k.parse().ok()).unwrap_or(1usize);
-                let text = std::fs::read_to_string(log).unwrap_or_else(|e| panic!("{log}: {e}"));
-                for (chain, runs) in rerail_join_lab::generate::unbuilt(&text) {
-                    if runs >= min && !also.contains(&chain) {
-                        println!("unfit: {} ({runs} runs)", chain.join(","));
+                let min_ms = flag(&args, "--unfit-min-ms").and_then(|k| k.parse().ok()).unwrap_or(0.0f64);
+                let text: String = logs.iter().map(|log| std::fs::read_to_string(log).unwrap_or_else(|e| panic!("{log}: {e}"))).collect::<Vec<_>>().join("\n");
+                for (chain, runs, ms) in rerail_join_lab::generate::unbuilt(&text) {
+                    let take = runs >= min && ms >= min_ms && !also.contains(&chain);
+                    println!("unfit: {} ({runs} runs, {ms:.1} ms){}", chain.join(","), if take { "" } else { ": not taken" });
+                    if take {
                         also.push(chain);
                     }
                 }

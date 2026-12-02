@@ -576,6 +576,10 @@ pub struct Put {
     pub rows: usize,
     pub bytes: usize,
     pub in_order: bool,
+    /// The ticks (`packed::ticks`) of the put's parts: its rows decoded (`RowsIn::decodes_whole`), its order checked
+    /// and ranges read, its rows sorted and made
+    /// distinct, its packing planned, and its rows placed in the file.
+    pub ticks: [u64; 5],
 }
 
 /// A kept file being written: the next of a space's chain, or a roll-up of it. Each put's rows are packed into it as
@@ -627,10 +631,12 @@ impl KeptW {
         // The greatest atom, as packing found each column's greatest value.
         // A node path's (`p`, decision 0722) is its high 32 bits.
         let atoms_max = meta.types.iter().enumerate().filter(|&(c, &t)| matches!(t, b's' | b'p') && c < rows.arity()).filter_map(|(c, &t)| rows.col_max(c).map(|m| if t == b'p' { m >> 32 } else { m })).max();
+        let t0 = crate::packed::ticks();
         let (packed, stats) = rows.place_in(&self.block);
         let at = self.block.offset_of(std::ptr::from_ref(packed));
         self.pend(meta, ROWS, (at, self.block.used() - at), atoms_max.unwrap_or(NO_ATOMS));
-        Ok(Put { rows: stats.rows, bytes: stats.bytes, in_order: rows.in_order })
+        let [r, d, p] = rows.ticks;
+        Ok(Put { rows: stats.rows, bytes: stats.bytes, in_order: rows.in_order, ticks: [0, r, d, p, crate::packed::ticks() - t0] })
     }
 
     /// `n` rows of `a` columns (`cols`, column-major) with each row's level when they have one, prepared and packed
@@ -650,9 +656,22 @@ impl KeptW {
     pub fn put_rows(&mut self, meta: Meta, rows: &dyn crate::packed::RowsIn, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
         let a = rows.arity();
         let spec = crate::relation::Spec { widths: vec![8; a], sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
+        let n = rows.n();
         crate::scratch::with(|s| {
-            let prepared = crate::packed::prepare_rows(s, rows, &spec, levels, given);
-            self.put(meta, &prepared)
+            // A source that decodes a row whole (`RowsIn::decodes_whole`) decoded once, into the scratch.
+            let decoded = rows.decodes_whole().then(|| s.try_take::<i64>(0, n * a).ok()).flatten();
+            let t0 = crate::packed::ticks();
+            let (prepared, decode) = match decoded {
+                Some(cols) => {
+                    rows.columns_into(cols);
+                    let decode = crate::packed::ticks() - t0;
+                    (crate::packed::prepare(s, cols, n, a, &spec, levels, given), decode)
+                }
+                None => (crate::packed::prepare_rows(s, rows, &spec, levels, given), 0),
+            };
+            let mut put = self.put(meta, &prepared)?;
+            put.ticks[0] = decode;
+            Ok(put)
         })
     }
 

@@ -772,6 +772,10 @@ pub fn bind_address(fence: &Arc<Fence>, addr: usize, write: bool, op: &'static s
         return true;
     }
     let Some(l) = fence.held_at(addr) else { return false };
+    // Bound read-write: the block is its footprint unless its work declares less (decision 0751).
+    if write {
+        fence.binds_writing(&l);
+    }
     let root = l.root.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
     if let Some(r) = root {
         if fence.first_pin(Arc::as_ptr(&r) as usize, write) {

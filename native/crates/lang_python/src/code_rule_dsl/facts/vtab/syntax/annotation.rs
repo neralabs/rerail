@@ -176,7 +176,7 @@ impl Annotations {
             }
         }
         self.guests = pending;
-        let mut r = Relation::new(&["s"]);
+        let mut r = Relation::new(&["s"], rerail_blocks::order::Order::on(0, &[]));
         let hosts: BTreeSet<i64> = std::mem::take(&mut self.hosts).into_iter().collect();
         hosts.iter().for_each(|&s| r.push(&[s]));
         vec![(RELATION, r)]

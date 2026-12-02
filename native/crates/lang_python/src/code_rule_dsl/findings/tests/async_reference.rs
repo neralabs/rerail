@@ -266,7 +266,7 @@ impl<'a, 't> Semantics<'a, 't> {
         atoms: &mut Atoms,
         demand: impl IntoIterator<Item = (u32, usize)>,
     ) -> Relation {
-        let mut relation = Relation::new(&["doc", "node", "symbol"]);
+        let mut relation = Relation::new(&["doc", "node", "symbol"], rerail_blocks::order::Order::on(0, &[]));
         for (doc, node) in demand {
             let Some(fact) = self.facts.get(&(doc, node)) else {
                 continue;
@@ -431,7 +431,7 @@ pub fn execute_sql<'t>(
     let mut wanted_imports = BTreeSet::new();
     let mut wanted_globals = BTreeSet::new();
     let mut atoms = Atoms::default();
-    let mut wanted = Relation::new(&["label", "symbol", "requirement"]);
+    let mut wanted = Relation::new(&["label", "symbol", "requirement"], rerail_blocks::order::Order::on(0, &[]));
     for (label, text) in POLICIES.iter().enumerate() {
         let document: serde_json::Value = serde_json::from_str(text).unwrap();
         let utils = &document["clauses"][0]["forbid"]["ast"]["utils"];
@@ -485,7 +485,7 @@ pub fn execute_sql<'t>(
         .collect();
     metrics.admitted_primary_refs = admitted.len();
     semantic.demand(admitted.iter().copied(), &mut metrics);
-    let mut receivers = Relation::new(&["doc", "callee", "object"]);
+    let mut receivers = Relation::new(&["doc", "callee", "object"], rerail_blocks::order::Order::on(0, &[]));
     let active_ids: BTreeSet<_> = active
         .iter()
         .map(|s| (s.call.doc, s.report_node.node_id))
@@ -499,7 +499,7 @@ pub fn execute_sql<'t>(
             receiver_nodes.insert((attr.node.doc, attr.node.node_id), attr.object);
         }
     }
-    let mut sites = Relation::new(&["doc", "report", "call", "ref"]);
+    let mut sites = Relation::new(&["doc", "report", "call", "ref"], rerail_blocks::order::Order::on(0, &[]));
     for site in &active {
         if let Some(reference) = site.ref_node {
             if !admitted.contains(&reference)
@@ -547,7 +547,7 @@ pub fn execute_sql<'t>(
     metrics.autoindex_rows += query.get_status(StatementStatus::AutoIndex);
     metrics.candidates = candidates.len();
     let mut requests: BTreeSet<(NodeRef, i64)> = BTreeSet::new();
-    let mut slots = Relation::new(&["doc", "call", "value"]);
+    let mut slots = Relation::new(&["doc", "call", "value"], rerail_blocks::order::Order::on(0, &[]));
     let argument_start = cpu_ns();
     let argument_demand: Vec<_> = candidates
         .iter()
@@ -594,8 +594,8 @@ pub fn execute_sql<'t>(
             .map(|(r, _)| reference(r.doc, &unparen(node(r.doc, r.node_id)))),
         &mut metrics,
     );
-    let mut origin_rows = Relation::new(&["doc", "owner", "reading", "value"]);
-    let mut constructs = Relation::new(&["doc", "value", "callee"]);
+    let mut origin_rows = Relation::new(&["doc", "owner", "reading", "value"], rerail_blocks::order::Order::on(0, &[]));
+    let mut constructs = Relation::new(&["doc", "value", "callee"], rerail_blocks::order::Order::on(0, &[]));
     let mut value_demand = BTreeSet::new();
     let mut constructed = BTreeSet::new();
     for (owner, reading) in requests {
@@ -649,7 +649,7 @@ pub fn execute_sql<'t>(
     }
     metrics.origin_rows = origin_rows.len();
     semantic.demand(value_demand.iter().copied(), &mut metrics);
-    let mut candidate_rows = Relation::new(&["label", "doc", "report", "call", "requirement"]);
+    let mut candidate_rows = Relation::new(&["label", "doc", "report", "call", "requirement"], rerail_blocks::order::Order::on(0, &[]));
     for c in candidates {
         candidate_rows.push(&c);
         if c[4] == 2 {

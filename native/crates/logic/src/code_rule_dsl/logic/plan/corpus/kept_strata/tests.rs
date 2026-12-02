@@ -24,7 +24,7 @@ use rerail_blocks::vector::Vector;
         let mut inputs = Vec::new();
         for i in 0..257 {
             text += &format!(".decl input{i}(x:number)\n.input input{i}\n.decl result{i}(x:number)\nresult{i}(x) :- input{i}(x).\n.output result{i}\n");
-            inputs.push((format!("input{i}"), native::component::columns_source(vec!["c0".into()], vec![Some(rerail_blocks::vector![i])])));
+            inputs.push((format!("input{i}"), native::component::columns_source(vec!["c0".into()], vec![Some(rerail_blocks::vector![i])], rerail_blocks::order::Order::on(0, &[]))));
         }
         let prog = rr::parse_version(&text).unwrap();
         let now: HashMap<_, _> = inputs.iter().map(|(r, s)| (r.clone(), super::super::retain::digest(s.as_ref(), &crate::code_rule_dsl::logic::plan::Cells::plain(s.columns().len())))).collect();
@@ -70,7 +70,7 @@ use rerail_blocks::vector::Vector;
                 let dir = tempfile::tempdir().unwrap();
                 let store = ContentStore::open(&dir.path().join("facts.sqlite")).unwrap();
                 let prog = rr::parse_version(".decl input(x:number)\n.input input\n.decl result(x:number)\nresult(x) :- input(x).\n.output result\n").unwrap();
-                let inputs = vec![("input".to_owned(), native::component::columns_source(vec!["c0".into()], vec![Some(rerail_blocks::vector![42])]))];
+                let inputs = vec![("input".to_owned(), native::component::columns_source(vec!["c0".into()], vec![Some(rerail_blocks::vector![42])], rerail_blocks::order::Order::on(0, &[])))];
                 let now = HashMap::from([("input".to_owned(), super::super::retain::digest(inputs[0].1.as_ref(), &crate::code_rule_dsl::logic::plan::Cells::plain(inputs[0].1.columns().len())))]);
                 let (_, part) = load(&store, dir.path(), [7; 32], [7; 32], &pl(&prog), &Default::default(), &st(&prog), &inputs, &now).unwrap();
                 let puts: Vec<_> = part.frames.iter().map(|(name, (rel, _))| one(rel, now["input"], if name == "result" { vec![("input".into(), now["input"])] } else { vec![] }, 42)).collect();

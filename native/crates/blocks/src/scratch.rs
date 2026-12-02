@@ -194,7 +194,7 @@ impl Stack {
         self.uncover(top);
         let keep = (top + KEEP).next_multiple_of(crate::block::PAGE);
         let touched = self.touched.load(Relaxed);
-        if touched >= keep + GIVE_STEP && crate::ledger::may_give_pages() {
+        if touched >= keep + GIVE_STEP && crate::ledger::may_give_pages() && HOLDING.with(|h| h.get()) == 0 {
             // SAFETY: the stack's own pages, above its top: no region reaches them.
             unsafe { crate::mem::free_pages(self.base.add(keep), touched - keep) };
             let [from, to] = [self.given[0].load(Relaxed), self.given[1].load(Relaxed)];
@@ -306,6 +306,35 @@ impl Drop for Stack {
 
 thread_local! {
     static THREAD: std::cell::OnceCell<Arc<Stack>> = const { std::cell::OnceCell::new() };
+}
+
+thread_local! {
+    /// `holding`'s depth on this thread: while above 0 a settle keeps the pages it pops.
+    static HOLDING: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `f` with this thread's scratch pages kept as uses pop them, then gives back what lies above the top once:
+/// a run of uses each touching megabytes (the kept writer's puts: their columns, sorts and tables) faulted its pages
+/// in again each use, where a settle gave them back at each pop.
+pub fn holding<R>(f: impl FnOnce() -> R) -> R {
+    HOLDING.with(|h| h.set(h.get() + 1));
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            if HOLDING.with(|h| {
+                h.set(h.get() - 1);
+                h.get()
+            }) == 0
+            {
+                let stack = mine(0);
+                if stack.owner != 0 && stack.owner == thread_id() {
+                    stack.settle();
+                }
+            }
+        }
+    }
+    let _release = Release;
+    f()
 }
 
 /// This thread's stack, made at its first use; while the thread goes, a stack of `bytes` that no thread owns.

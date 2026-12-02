@@ -8,7 +8,7 @@ use super::*;
 /// panicked, "row 0 of a relation of 0 rows", and its live rows were none, so a kept stratum's put held no rows).
 #[test]
 fn a_relation_over_a_source_reads_its_rows_through_it() {
-    let src = super::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![1, 2, 5]), Some(rerail_blocks::vector![3, 4, 0])]);
+    let src = super::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![1, 2, 5]), Some(rerail_blocks::vector![3, 4, 0])], rerail_blocks::order::Order::on(0, &[]));
     let r = InRel::over_source(src, b"ii".to_vec());
     assert_eq!((r.len(), r.rows()), (3, 3));
     assert_eq!((0..3).map(|i| [r.value(i, 0), r.value(i, 1)]).collect::<Vec<_>>(), [[1, 3], [2, 4], [5, 0]], "its values");

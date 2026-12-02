@@ -128,7 +128,6 @@ fn ran_in(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64,
         "SELECT DISTINCT p.c0, (SELECT count(*) FROM edge a WHERE a.c0 = p.c1) FROM p0 p ORDER BY 1, 2",
         "SELECT DISTINCT p.c1, (SELECT max(a.c1) FROM edge a WHERE a.c0 = p.c1) FROM p0 p WHERE EXISTS (SELECT 1 FROM edge a WHERE a.c0 = p.c1) ORDER BY 1, 2",
         "SELECT DISTINCT p.c0, (SELECT coalesce(sum(a.c1), 0) FROM edge a WHERE a.c0 = p.c1) FROM p0 p ORDER BY 1, 2",
-        "SELECT DISTINCT p.c0, p.c1 FROM p0 p WHERE EXISTS (SELECT 1 FROM edge a WHERE a.c0 = p.c1 AND a.c1 < p.c0) ORDER BY 1, 2",
     ];
     // Rules 1 to 9, and 11: rule 10 (`back`) reads `path`'s delta against `reach` whole, its rows as the waves meet
     // them, no SQL closure; they are held to the walk's.
@@ -139,6 +138,9 @@ fn ran_in(mode: u8, budget: Option<u64>) -> (Vec<Vec<(i64, i64)>>, Vec<Vec<(i64,
         let (got, all): (std::collections::BTreeSet<_>, std::collections::BTreeSet<_>) = (rows[rule].iter().copied().collect(), want.iter().copied().collect());
         assert!(got == all, "mode {mode}: rule {rule} against SQL: {} rows, SQL's {}; only made {:?}; only SQL's {:?}", got.len(), all.len(), got.difference(&all).take(5).collect::<Vec<_>>(), all.difference(&got).take(5).collect::<Vec<_>>());
     }
+    // Rule 11 (`wit`), a semi-join past the tail whose match passes a comparison, against SQL.
+    let want = oracle("WITH p0(c0, c1) AS (SELECT c0, c1 FROM path UNION SELECT c0, c1 FROM edge WHERE c0 < 40) SELECT DISTINCT p.c0, p.c1 FROM p0 p WHERE EXISTS (SELECT 1 FROM edge a WHERE a.c0 = p.c1 AND a.c1 < p.c0) ORDER BY 1, 2");
+    assert!(rows[11] == want, "mode {mode}: rule 11 against SQL: {} rows, SQL's {}", rows[11].len(), want.len());
     (rows, counts, classes)
 }
 
@@ -158,15 +160,38 @@ fn a_rules_class_makes_the_walks_rows_and_counts() {
     assert_eq!(checked.0, walked.0);
 }
 
-/// Every rule's chain is one a class is built of: each runs by its class, none walked (rule 10 a semi-join past the
+/// Measured (`RERAIL_REPEATS`), each rule's class counts its steps' asks as the walk does: a chunk's distinct keys
+/// each an ask, new or repeated across chunks and runs; the asks a key its chunk asked for another row answered apart
+/// (the walk asks each), so that the two add up to the walk's; a scan's rows by their ids.
+#[test]
+fn a_rules_class_counts_the_walks_repeats() {
+    let measured = |mode: class_site::Mode| super::with_repeats(|| class_site::with_mode(mode, || {
+        let db = connection();
+        setup(&db);
+        open(&db, &spec()).unwrap();
+        run(&db, "cls", 0).unwrap();
+        let r = super::step_repeats(&db, "cls").unwrap();
+        close(&db, "cls").unwrap();
+        r
+    }));
+    let (walked, by_class) = (measured(class_site::Mode::Off), measured(class_site::Mode::On));
+    let asks = |c: &[u64; REPEAT_COUNTS]| c[..4].iter().sum::<u64>();
+    // The sum (rule 9) is walked either way.
+    for (p, (w, c)) in walked.iter().zip(&by_class).enumerate().take(9) {
+        assert!(w.iter().any(|s| asks(s) > 0), "probe {p}: the walk's asks: {w:?}");
+        for (i, (ws, cs)) in w.iter().zip(c).enumerate() {
+            assert_eq!(asks(cs) + cs[8], asks(ws), "probe {p} step {i}: the class's asks and those its chunks shared, the walk's: {cs:?} against {ws:?}");
+            assert_eq!(cs[0], ws[0], "probe {p} step {i}: new keys; walked {w:?}, by class {c:?}");
+        }
+    }
+    assert!(by_class.iter().flatten().any(|s| s[8] > 0), "a chunk shared a key");
+}
+
+/// Every rule's chain is one a class is built of: each runs by its class, none walked (rule 11 a semi-join past the
 /// tail, its comparison fused; rule 9 a sum, run once offering: `Plan::sums`).
 #[test]
 fn each_rule_of_the_component_has_a_class() {
-    take_probed_whole();
     let (_, _, classes) = ran(2, None);
-    // Rule 10's semi of every column of `reach` asked the set (`class_site::Form::Whole`): with no order to search,
-    // it had read every row of `reach` a key.
-    assert!(take_probed_whole() > 0, "the class's probe of every column asked the set");
     assert_eq!(classes.len(), 12, "a probe per rule");
     assert!(classes.iter().all(|&n| n > 0), "every rule run by its class: {classes:?}");
 }
@@ -319,6 +344,9 @@ fn a_lookup_of_a_view_chosen_by_a_constant_reads_its_matches_as_found() {
     // Each parent p < 60 has children 100p + i under field 7 (i < p % 4) and 100p + 50 + i under field 8 (i < 3).
     struct Child(Vec<[i64; 3]>);
     impl Source for Child {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::stated(self.0.len() as u32, rerail_blocks::order::Order::every(3), &|r, c| self.0[r as usize][c])
+        }
         fn columns(&self) -> Vec<String> {
             vec!["c0".into(), "c1".into(), "c2".into()]
         }
@@ -404,6 +432,9 @@ fn a_node_read_of_a_view_chosen_by_a_constant_reads_a_chunk_at_once() {
         }
     }
     impl Source for Nodes {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::stated(self.0.len() as u32, rerail_blocks::order::Order::every(3), &|r, c| self.0[r as usize][c])
+        }
         fn columns(&self) -> Vec<String> {
             vec!["c0".into(), "c1".into(), "c2".into()]
         }
