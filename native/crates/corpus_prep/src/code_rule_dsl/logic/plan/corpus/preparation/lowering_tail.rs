@@ -842,9 +842,12 @@ impl ProgramPass for NearEnds {
             if recursive.is_empty() {
                 continue;
             }
+            // The variables the recursion binds, but a per-file rule's document (`rr_dk`, decision 0729 rule 2): every
+            // keyed atom reads it, the near end's binder too, which binds it as it binds the near end, so a helper with
+            // it is still made once, a document's rows (`rr_near<k>(rr_dk, …) :- def_rr_dk(rr_dk, f, x), …`).
             let mut rec_vars = VarSet::new();
             for l in lits.iter().filter(|l| recursive.contains(&l.node())) {
-                rec_vars.extend(&lit_vars(*l));
+                rec_vars.extend(&VarSet::of(lit_vars(*l).iter().filter(|&x| v.text(r.var(x)) != super::doc_key::DOC)));
             }
             let mut taken: BTreeSet<u32> = BTreeSet::new();
             let mut rule_parts = Vec::new();

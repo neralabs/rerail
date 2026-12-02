@@ -506,18 +506,31 @@ impl Within {
         if len > 0 {
             keys.put(0, 0, 0);
         }
+        // A document at a time: a node's ancestors are its document's, so both ids are that document's locals, with no
+        // search of the batch's directory a row (`Batch::id`). The ancestor's search missed the memo the node's had
+        // set, a search a row: 7.4 G of instructions a solve on the data layer's `idc_tree_new`.
         let mut at = 0u32;
-        for v in 0..n {
-            let id = self.batch.id(v, &mut memo);
-            chain(v, &mut |a| {
-                // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
-                unsafe {
-                    rows.put(at, 0, id);
-                    rows.put(at, 1, self.batch.id(a as usize, &mut memo));
+        for (doc, p) in self.batch.docs.iter().enumerate() {
+            let base = self.batch.nodes().at(doc);
+            let end = base + p.len() as usize;
+            for v in base..end {
+                if found[v] == file_local::NONE {
+                    continue;
                 }
-                at += 1;
-            });
+                let id = p.global((v - base) as u32);
+                chain(v, &mut |a| {
+                    let a = a as usize;
+                    let of = if (base..end).contains(&a) { p.global((a - base) as u32) } else { self.batch.id(a, &mut memo) };
+                    // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
+                    unsafe {
+                        rows.put(at, 0, id);
+                        rows.put(at, 1, of);
+                    }
+                    at += 1;
+                });
+            }
         }
+        debug_assert_eq!(at, len, "every row written");
         // SAFETY: rows `0..len` are written.
         unsafe { rows.written(len) };
         Solved {

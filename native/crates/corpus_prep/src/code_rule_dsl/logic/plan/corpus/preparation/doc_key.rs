@@ -180,9 +180,14 @@ struct Each<'k> {
     names: &'k dyn Fn(AtomRef<'_>) -> String,
     /// A run-level rule's head (`run_level`): a keyed relation's, written by its name, with no document column.
     kept_head: Option<u32>,
+    /// The `docof` reads the key answers (`Ties::known`), left out.
+    known: BTreeSet<u32>,
 }
 
 impl Rewrite for Each<'_> {
+    fn keep(&mut self, l: crate::code_rule_dsl::logic::program_image::LitRef<'_>) -> bool {
+        !self.known.contains(&l.node())
+    }
     fn head_as(&mut self, a: AtomRef<'_>) -> Option<String> {
         let rel = (self.names)(a);
         (self.inside && self.keyed.contains(&rel) && !self.own.contains_key(&rel)).then(|| self.head.clone().unwrap_or_else(|| keyed_name(&rel)))
@@ -223,6 +228,9 @@ struct Ties {
     apart: BTreeSet<u32>,
     /// The head's columns that hold another document's place (`far`): a variable `foreign` here.
     far_head: BTreeSet<usize>,
+    /// The rule's `docof(n, d)` whose node a keyed atom of the rule's own document binds (`known`): that row's places
+    /// are its document's, so `d` is the rule's document, written `rr_dk = d` (`equal`) and the read left out.
+    known: BTreeSet<u32>,
 }
 
 /// Each keyed relation's columns that hold another document's place in every rule of it (a guest's node, reached
@@ -452,6 +460,29 @@ fn ties(v: &Version, f: &Fields<'_>, keyed: &BTreeSet<String>, own: &BTreeMap<St
             bound = true;
         }
     }
+    // A `docof` of a place a keyed atom binds asks what the key says: a keyed row's places are its document's (node
+    // ids never cross files). Read beside the key, it was a lookup a row: `decorator_at(p, d, n) :-
+    // raw_decorator_rr_dk(rr_dk, o, n), rr_dk = d, docof(o, d)`, and in `parameter_annotation_at`, inlined, two.
+    for l in r.body() {
+        if let L::Atom(a) = l.view()
+            && !a.neg()
+            && v.rel_name(a.rel()) == "docof"
+            && let Some(x) = var_at(a, 0)
+            && tied.contains(&x)
+            && !foreign.contains(&x)
+        {
+            match a.args().nth(1) {
+                Some(TermRef::Var(d)) if !foreign.contains(&d) => {
+                    if !t.equal.contains(&name(d)) {
+                        t.equal.push(name(d));
+                    }
+                    t.known.insert(l.node());
+                }
+                Some(TermRef::Wild) => drop(t.known.insert(l.node())),
+                _ => {}
+            }
+        }
+    }
     t.every = !bound && !head_tied;
     t.far_head = r.head().args().enumerate().filter(|(_, x)| x.var().is_some_and(|x| foreign.contains(&x))).map(|(c, _)| c).collect();
     t
@@ -524,7 +555,7 @@ impl ProgramPass for DocKey {
         for r in v.rules() {
             let head = v.rel_name(r.head().rel());
             if let Some(t) = ties_of.remove(&r.id().0) {
-                let mut each = Each { keyed: &keyed, own: &own, inside: true, head: None, ties: t.wild.clone(), apart: t.apart.clone(), named: t.named.clone(), names: &names, kept_head: None };
+                let mut each = Each { keyed: &keyed, own: &own, inside: true, head: None, ties: t.wild.clone(), apart: t.apart.clone(), named: t.named.clone(), names: &names, kept_head: None, known: t.known.clone() };
                 let mut rb = b.rewrite(v, r, &mut each);
                 for x in &t.equal {
                     rb = rb.cmp(T::Var(DOC), CmpOp::Eq, T::Var(x.as_str()));
@@ -551,7 +582,7 @@ impl ProgramPass for DocKey {
             }
             // A run-level rule's head is its keyed relation's own name (`run_level`).
             let kept_head = keyed.contains(head).then(|| r.head().node());
-            let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names, kept_head };
+            let mut each = Each { keyed: &keyed, own: &own, inside: false, head: None, ties: BTreeSet::new(), apart: BTreeSet::new(), named: BTreeMap::new(), names: &names, kept_head, known: BTreeSet::new() };
             b.rewrite(v, r, &mut each).finish()?;
         }
         // Each keyed relation's layout (decision 0361) is its keyed form's, its columns one place on: `.layout start
