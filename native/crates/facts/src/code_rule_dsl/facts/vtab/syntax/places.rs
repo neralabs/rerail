@@ -427,6 +427,9 @@ impl Source for Places {
     fn complete_rows(&self) -> bool {
         self.spans.complete_rows()
     }
+    fn completes_rows(&self) -> bool {
+        self.spans.completes_rows()
+    }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.spans.expect_lookups(column, keys);
     }

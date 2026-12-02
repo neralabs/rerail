@@ -1212,6 +1212,10 @@ impl Source for Within {
         }
         true
     }
+    /// `complete_rows`'s answer, nothing chosen: a solvable axis's rows can be made at once.
+    fn completes_rows(&self) -> bool {
+        self.solvable()
+    }
     /// By `n`, a document's nodes looked up: a node's pairs are its own document's (none crosses documents), so
     /// the rows of the documents `owned` names are found without the batch's solve or a scan.
     fn rows_owned(&self, g: usize, owned: &dyn Fn(i64) -> bool) -> Option<rerail_blocks::vector::Vector<usize>> {

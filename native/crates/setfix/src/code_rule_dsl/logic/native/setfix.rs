@@ -10602,12 +10602,23 @@ pub const WITNESS_PROBES: usize = 3;
 /// by the batch's solve, and read so (decision 0277); a `has` axis probed by one key is read off the tape (decision
 /// 0353 step 5, `device_read`): nothing is made.
 pub fn device_readable(rel: &InRel, keys: usize) -> Result<(), &'static str> {
+    readable_by(rel, keys, |s| s.completes_rows())
+}
+
+/// `device_readable`, for the stage that reads `rel` (`device::readable`): a kind-set axis or containment it reads by
+/// keys is chosen to be solved for the batch here (`Source::complete_rows`), where a plan's question
+/// (`device_readable`) chooses nothing: chosen, every later lookup of the axis reads (and makes) the whole solve.
+pub fn device_reads(rel: &InRel, keys: usize) -> Result<(), &'static str> {
+    readable_by(rel, keys, |s| s.complete_rows())
+}
+
+fn readable_by(rel: &InRel, keys: usize, complete: impl Fn(&dyn crate::code_rule_dsl::facts::vtab::Source) -> bool) -> Result<(), &'static str> {
     match &rel.view {
         // A walked axis (`has`, `inside`, `nearest`, containment) probed by either key or both is read off the tape
         // (decision 0353 step 5, `device_read`): nothing is made. Asked first: `complete_rows` chooses the batch's solve.
         Some(v) if (1..=2).contains(&keys) && rel.ndead == 0 && v.src.has_walk().is_some() => Ok(()),
         // A kind-set axis or containment is made whole by the batch's solve, and read so (decision 0277).
-        Some(v) if keys > 0 && v.src.made_on_lookup() && !v.src.complete_rows() => Err("an atom read by keys over a relation made on lookup"),
+        Some(v) if keys > 0 && v.src.made_on_lookup() && !complete(&*v.src) => Err("an atom read by keys over a relation made on lookup"),
         // A source whose scan reads more than the rows it gives (`Source::scan_cost`: a text test before its batch is
         // made whole tests every string, every document made, where a lookup tests the keys alone).
         Some(v) if keys > 0 && v.src.scan_cost() > 1.0 => Err("an atom read by keys over a relation whose scan makes more than its rows"),
@@ -10654,6 +10665,17 @@ pub fn device_placed(rel: &InRel) -> Option<(InBlock, usize)> {
     }
 }
 
+/// Whether `device_placed` answers a block, asked without making a row (`device_read`'s choice of a form, which a
+/// class's plan asks of every atom): a whole view's source made on lookup answers from what it is
+/// (`Source::whole_in_block`: a solvable axis), where `device_placed` would make every row; the reader of the block
+/// makes them (`device_placed`).
+pub fn device_places(rel: &InRel) -> bool {
+    match &rel.view {
+        Some(view) if view.whole() && rel.ndead == 0 && view.src.made_on_lookup() => view.src.whole_in_block(),
+        _ => device_placed(rel).is_some(),
+    }
+}
+
 /// Column `c` of `rel` as its owner holds it: a whole view's source's column, else its own.
 /// A column the view reads none of (`SELECT 1`'s): no place (`usize::MAX`, the device's `NONE` as a `u32`), as no
 /// stage reads it.
@@ -10679,7 +10701,7 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
     if device_walked(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
         return DeviceRead::Axis;
     }
-    if device_placed(rel).is_some() {
+    if device_places(rel) {
         return DeviceRead::Block;
     }
     // A view filtered by constants, where its stage checks keys and they fit with the constants (decision 0353 step 4):

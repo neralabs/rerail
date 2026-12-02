@@ -1171,6 +1171,9 @@ impl Source for Layered {
     fn complete_rows(&self) -> bool {
         self.base.complete_rows()
     }
+    fn completes_rows(&self) -> bool {
+        self.base.completes_rows()
+    }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.base.expect_lookups(column, keys)
     }

@@ -718,6 +718,11 @@ pub trait Source: Send + Sync {
     fn complete_rows(&self) -> bool {
         !self.made_on_lookup()
     }
+    /// `complete_rows`'s answer, asked without choosing anything (a plan's question of a stage's form, which a stage
+    /// that reads the relation then chooses by `complete_rows`): a source made on lookup answers from what it is.
+    fn completes_rows(&self) -> bool {
+        !self.made_on_lookup()
+    }
     /// The planner expects `keys` lookups on `column` (decision 0143): a source that can make every row at once for
     /// less than that many lookups cost chooses to.
     fn expect_lookups(&self, _column: usize, _keys: f64) {}

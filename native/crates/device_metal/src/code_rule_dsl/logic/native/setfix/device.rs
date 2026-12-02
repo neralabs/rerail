@@ -632,7 +632,7 @@ fn binds(d: &mut mj::Stage, f: &rowcode::Fused, filter: bool) {
 /// whole tests every string, every document made, where a lookup tests the keys alone). Read whole (no keys), the CPU
 /// makes them all too, and the device takes it.
 fn readable(rel: &InRel, keys: usize) -> Result<(), String> {
-    super::device_readable(rel, keys).map_err(String::from)
+    super::device_reads(rel, keys).map_err(String::from)
 }
 
 /// Step `i`'s range into stage `d`, where the CPU's read takes only its rows (`JoinRule::range_read`): a candidate

@@ -241,3 +241,86 @@ fn a_probe_of_a_source_made_on_lookup_grows_no_index() {
     let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
     assert!(!super::class_site::grows_a_block(&rel, 64), "no index grown");
 }
+
+/// Naming where the device reads a whole view over a source made on lookup (`device_read`, which a class's plan asks
+/// of every atom to know whether its part reads a view in place) makes none of its rows: a solvable axis answers from
+/// what it is (`whole_in_block`), and the reader of the block makes them. Asked through `in_block_whole`, the plans of
+/// the class-reads workload solved 10.7 s of axes no class read.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn naming_a_views_device_read_makes_no_rows_of_a_source_made_on_lookup() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Axis;
+    impl Source for Axis {
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into(), "a".into()]
+        }
+        fn len(&self) -> usize {
+            panic!("naming a device read asked a source made on lookup its length")
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, _row: usize, _column: usize) -> i64 {
+            0
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+        fn whole_in_block(&self) -> bool {
+            true
+        }
+        fn in_block_whole(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+            panic!("naming a device read made a source's rows")
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
+    assert_eq!(super::device_read(&rel, &[], true, super::STAGE_KEYS), super::DeviceRead::Block, "read in its block, once made");
+}
+
+/// Asking whether the device can read an axis by keys (`device_readable`, which a class's plan asks of a witness's
+/// atoms) chooses nothing: the stage that reads it chooses the batch's solve (`device_reads`, `complete_rows`). Chosen
+/// by the question, every later lookup of `within` by its node read the whole solve: 6.1 s of `del_conditional`'s
+/// class probes, where the walk read 0.2 s.
+#[test]
+fn asking_whether_the_device_reads_an_axis_chooses_no_solve() {
+    use crate::code_rule_dsl::facts::vtab::Source;
+    struct Axis;
+    impl Source for Axis {
+        fn columns(&self) -> Vec<String> {
+            vec!["n".into(), "a".into()]
+        }
+        fn len(&self) -> usize {
+            panic!("the question asked a source made on lookup its length")
+        }
+        fn estimated_matches(&self, _column: usize, _batch: bool) -> usize {
+            1
+        }
+        fn indexed(&self, _column: usize) -> bool {
+            true
+        }
+        fn lookup(&self, _column: usize, _values: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> {
+            Some(rerail_blocks::vector::Vector::new())
+        }
+        fn value(&self, _row: usize, _column: usize) -> i64 {
+            0
+        }
+        fn made_on_lookup(&self) -> bool {
+            true
+        }
+        fn completes_rows(&self) -> bool {
+            true
+        }
+        fn complete_rows(&self) -> bool {
+            panic!("the question chose the axis's solve")
+        }
+    }
+    let rel = InRel::over_source(Arc::new(Axis), vec![b'i', b'i']);
+    assert_eq!(super::device_readable(&rel, 1), Ok(()), "readable by keys, once solved");
+}
