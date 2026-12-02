@@ -18,6 +18,7 @@ import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
 import { auditViolations, checkouts, events, ruleViolationRollup, sessions, sessionsOfRepository, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
 import { stableJsonText } from "../engine/stable-json.js";
+import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
 import { eventNumbersBehindRemotes, keepEventNumbersPastRemotes } from "./remote-cursors.js";
 import { SteerReceiptSchema, type SteerReceipt } from "./event-protocol.js";
@@ -822,12 +823,16 @@ export class SqliteSessionStore {
   }
 
   linkWork(link: WorkLink, createdAt = Date.now()): void {
+    // The URL is stored scrubbed of secrets, as an event's payload is (`storedPayload` in the runtime), on the first link
+    // and when the same kind and reference is linked again: a password in it becomes `[redacted:url-password:<6 hex>]`
+    // and the rest of the URL stays.
+    const url = typeof link.url === "string" ? scrubSecrets(link.url) : null;
     this.#records.write(database => database
       .insert(workLinks)
-      .values({ ...link, url: link.url ?? null, createdAt })
+      .values({ ...link, url, createdAt })
       .onConflictDoUpdate({
         target: [workLinks.sessionId, workLinks.kind, workLinks.reference],
-        set: { url: link.url ?? null },
+        set: { url },
       })
       .run());
   }
