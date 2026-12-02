@@ -2949,10 +2949,12 @@ impl Fresh {
             self.settle(rel);
         }
     }
-    /// Each row's values changed in place by `f` (a deferred text made its atom, in the head's columns `made`): its
-    /// writer's plan writing its rows sorted (`plan_sorted`), one run it sorts; else each planned run in order on the
-    /// first order's (`cols`) columns before the first made one, its rows outside planned runs in no order known.
-    fn map_rows(&mut self, k: usize, made: &[bool], cols: &[usize], mut f: impl FnMut(&mut [i64])) {
+    /// Each row's values changed in place by `f` (a deferred text made its atom, in the head's columns that may hold
+    /// one): its writer's plan writing its rows sorted (`plan_sorted`), one run it sorts; else each planned run in
+    /// the order it was planned in, its rows outside planned runs in no order known. A plan orders a made column only
+    /// as a function of columns before it in the order, or as one value a run (`arrives`'s `deps` and `fixed`): its
+    /// atom is a function of the same columns, so the planned order holds with the atoms in place.
+    fn map_rows(&mut self, k: usize, mut f: impl FnMut(&mut [i64])) {
         let Some(slots) = self.slots() else { return };
         let mut row = vec![0i64; k];
         for q in self.live_from(0) {
@@ -2968,14 +2970,7 @@ impl Fresh {
             self.led.push((0, 0));
             self.planning = true;
         } else if self.settled == 0 && !self.lost {
-            // The first order's columns before its first made one still lead each planned run.
-            let lead = cols.iter().take_while(|&&c| !made.get(c).copied().unwrap_or(false)).count();
-            if lead < cols.len() {
-                for l in &mut self.led {
-                    l.1 = l.1.min(lead);
-                }
-                self.led.retain(|l| l.1 > 0);
-            }
+            // The rows outside planned runs were compared by their deferred values as offered.
             self.scrambled = true;
             self.lost_why = "made texts' atoms in place";
         } else {
@@ -3073,6 +3068,9 @@ impl Fresh {
                 }
                 if (bi - start >= IN_ORDER && !self.scrambled) || ((planned || is_led) && bi > start) {
                     known.push((start, bi));
+                } else if bi > start && crate::code_rule_dsl::prof::on() {
+                    let cause = if self.scrambled { self.lost_why } else if self.unplanned { "a wave with unplanned rows, a short stretch" } else { "a short stretch" };
+                    crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a stretch in no order, {cause}: {}", rel.table), bi - start);
                 }
                 start = bi;
                 from = b;
@@ -3084,6 +3082,9 @@ impl Fresh {
             }
             if (order.len() - start >= IN_ORDER && !self.scrambled) || ((planned || is_led) && order.len() > start) {
                 known.push((start, order.len()));
+            } else if order.len() > start && crate::code_rule_dsl::prof::on() {
+                let cause = if self.scrambled { self.lost_why } else if self.unplanned { "a wave with unplanned rows, a short stretch" } else { "a short stretch" };
+                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a stretch in no order, {cause}: {}", rel.table), order.len() - start);
             }
             if whole > 0 {
                 crate::code_rule_dsl::prof::count("settle: a writer's run sorted, as its plan chose (AD-015)", whole);
@@ -14808,7 +14809,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     } else {
                         assert_eq!(store.rels[head].k, width, "a head row is its terms");
                         // In place, where the rows lie; then sorted whole: the atoms' order is not the deferred values'.
-                        fresh.map_rows(width, made, &store.rels[head].idx[0].cols, swap_row);
+                        fresh.map_rows(width, swap_row);
                         fresh.settle(&store.rels[head]);
                     }
                     texts.clear();

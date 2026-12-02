@@ -116,6 +116,12 @@ unplanned path, `Arrives::none`, and `members`.
   of its own. Their deltas were read as in no recorded order. **A class over a level's pairs plans its head's runs**
   as the walk's does. Measured: rows sorted in no planned run 68,870 (164,129); findings identical, no row out of
   its plan's order.
+- **A walk's planned runs hold with its made texts' atoms in place**: a plan orders a made column only as a function
+  of columns before it in the order, or as one value a run (`arrives`: `deps`, `fixed`), and its atom is a function of
+  the same columns; the walk cut each run's lead at the first made column, and a run led by one alone was in no
+  order. A class over a level's pairs reads its left rows' runs from the first step (its parts' steps start at the
+  second). Measured: rows sorted in no planned run 32,885 (rf_sym_rr_dk's 45,256 gone); findings identical, no row
+  out of its plan's order.
 
 ## Tests
 

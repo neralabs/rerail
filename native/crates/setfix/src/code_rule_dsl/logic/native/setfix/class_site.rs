@@ -2662,13 +2662,15 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         // A level's pairs (`PairRows`), in left row order then right row order (`Kernel::Join`): left rows ascending
         // are the first atom's as they lie, its recorded runs planning the head's (the right rows for one left row in
         // no order known); a run starts at its first left row's first pair.
-        (Drive::Once, Some(Part::Scan(scan)), Step::Atom { src: Src::In(r0, _), .. }) if shift == 1 && rel.is_some() && limit.is_none_or(|l| l.only.is_none())
+        // The pairs' part stands for steps 0 (the left rows) and 1 (`spans` start at the second).
+        (Drive::Once, Some(Part::Scan(scan)), _) if shift == 1 && rel.is_some() && limit.is_none_or(|l| l.only.is_none())
+            && let Step::Atom { src: Src::In(r0, _), .. } = &j.steps[0]
             && scan.rel.pairs.as_ref().is_some_and(|p| !p.lids.is_empty() && p.lids.is_sorted()) =>
         {
             let lids = &scan.rel.pairs.as_ref().expect("a level's pairs").lids;
             let (lo, hi) = (lids[0], lids[lids.len() - 1] + 1);
             let ranges = j.bound(r0).orders().ranges(lo, hi);
-            match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[], Some(spans[0].0 + 1)) {
+            match super::planned_arrives(j, store, true, 0, &ranges, lo, hi, &[], Some(1)) {
                 Ok(parts) => {
                     let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
                         // Leading with none of the head's first order: the writer writes that run sorted.
