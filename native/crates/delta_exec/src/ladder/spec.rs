@@ -193,6 +193,11 @@ impl Program {
         self.rules.iter().map(|r| r.head.clone()).collect()
     }
 
+    /// The program's atoms, positive and negated: each one a term of every edit's wave.
+    pub fn atoms(&self) -> usize {
+        self.rules.iter().flat_map(|r| &r.body).filter(|l| matches!(l, Lit::Atom { .. })).count()
+    }
+
     /// Whether `rel` is counted: one of its rules binds a body variable its head does not read ("Changes in their
     /// size" §A), and it is not recursive (a recursive head is levelled, never counted).
     pub fn counted(&self, rel: &str) -> bool {

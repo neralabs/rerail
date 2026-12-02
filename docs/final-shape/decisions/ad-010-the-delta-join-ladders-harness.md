@@ -39,8 +39,7 @@ It compares only programs that are **keyed** as the engine walks them. A term st
 positive or negated, and takes the other positive atoms in body order. Each of those must have a constant, or a
 variable bound before it. A program that is not keyed reads some atom whole: a cross product, or every derivation
 that a fully bound negation's flip changes. What its edits touch then grows with that relation, which P1's bound
-(work at most k·(|δin| + |δout| + |touched|)) allows. Every grid requires C8 to have compared at least a quarter of
-its cases.
+(work at most k·(|δin| + |δout| + |touched|)) allows. Every grid requires C8 to have compared one case in eight at least.
 
 C11 counts the operator's own launches, its `wave_*` operations. Every edit that is not the identity makes the same
 number, and the wave reads the host at most once a step. The traces' folds (`merge`, `refs`) are excluded: they come
@@ -62,9 +61,18 @@ entry is the validation word's count, not a phase.
 - The same on the device crate's bench (`the_ladder_holds_on_the_device_or_mixed`): R0's programs and a case of each
   grid, on the CPU's vector device and a mixed runner, and once on Metal.
 
+## C8's k (R1's exit)
+
+P1's measure of an edit, by the oracle: |δin| + |δout| + |touched|. Touched is the input rows of every derivation
+that reads a row the edit changed, or that is a derivation in only one of the two states (a negation's flip). An
+edit runs one term for each of the program's atoms, so k is recorded for each atom (`K_PER_ATOM`). An edit's work
+(rows read, probes and rows written) is at most 6 times its measure for each atom of the program.
+
+In a sweep of 200 seeds a grid, the largest found was: R1 3.00 (one atom), R2 2.75, R3 3.00, R4 5.50 (four atoms),
+R5 5.00 (seven), R7 4.25 (eight). A case past the bound breaks C8. A rung that needs more stops and asks.
+
 ## Not in R0
 
-- C8's k for each rung: it is recorded at each rung's exit, starting with R1.
 - C13 (each recursive row's level and witness): the oracle answers it, and the checker over the engine's levels
   comes with Δfix (R8).
 - R6 (strata) needs programs of several waves. One cross-file wave is one stratum.

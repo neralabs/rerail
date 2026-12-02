@@ -146,9 +146,49 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
     Ok((works[0].clone(), compared))
 }
 
+/// P1's measure of each edit of `chain`: |δin| + |δout| + |touched|, by the oracle. Touched: the input rows of every
+/// derivation that reads a row the edit changed, or that is a derivation in one of the two states only (a negation's
+/// flip).
+pub fn measures(prog: &Program, chain: &Chain) -> Result<Vec<u64>, String> {
+    let states = states(chain);
+    let dbs: Vec<super::spec::Db> = states
+        .iter()
+        .map(|live| {
+            let db = INPUTS.iter().zip(live).map(|(&(n, _), rows)| (n.to_string(), rows.clone())).collect();
+            prog.eval(&db).map(|e| e.rows)
+        })
+        .collect::<Result<_, _>>()?;
+    let derivs = |db: &super::spec::Db| -> BTreeSet<super::spec::Derivation> { prog.rules.iter().flat_map(|r| super::spec::derivations(r, db).into_iter().map(|(h, reads)| (std::iter::once(h.len() as i64).chain(h).collect(), reads))).collect() };
+    let inputs: BTreeSet<&str> = INPUTS.iter().map(|i| i.0).collect();
+    let mut out = Vec::new();
+    for (k, step) in chain.iter().enumerate() {
+        let edited: BTreeSet<(String, Vec<i64>)> = step.iter().enumerate().flat_map(|(p, rows)| rows.iter().map(move |(r, _)| (INPUTS[p].0.to_string(), r.clone()))).collect();
+        let (before, after) = (derivs(&dbs[k]), derivs(&dbs[k + 1]));
+        let mut touched: BTreeSet<&(String, Vec<i64>)> = BTreeSet::new();
+        for d in before.symmetric_difference(&after).chain(before.iter().chain(&after).filter(|d| d.1.iter().any(|x| edited.contains(x)))) {
+            touched.extend(d.1.iter().filter(|x| inputs.contains(x.0.as_str())));
+        }
+        let empty = BTreeSet::new();
+        let d_out: usize = OUTPUTS.iter().map(|&(n, _)| dbs[k].get(n).unwrap_or(&empty).symmetric_difference(dbs[k + 1].get(n).unwrap_or(&empty)).count()).sum();
+        out.push((edited.len() + d_out + touched.len()) as u64);
+    }
+    Ok(out)
+}
+
+/// C8's k, recorded (AD-010): an edit's work is at most this many times its measure for each atom of the program (an
+/// edit runs a term for each). Found largest at 5.5 over 1,200 cases of R1 to R7; never raised without the user.
+pub const K_PER_ATOM: f64 = 6.0;
+
+/// The largest of each edit's work over its measure (`measures`), past the first step (the state's own from ∅).
+pub fn k_of(prog: &Program, chain: &Chain, works: &[StepWork]) -> Result<f64, String> {
+    let m = measures(prog, chain)?;
+    Ok(works.iter().zip(&m).skip(1).map(|(w, &m)| (w.0 + w.1 + w.2) as f64 / m.max(1) as f64).fold(0.0, f64::max))
+}
+
 /// One grid case of rung `rung` at `seed`: a program, a chain and the edits doubled; every checker, and whether C8
-/// compared. Its failure is the case printed whole, ready to be a named case.
-pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Result<bool, String> {
+/// compared, and C8's k (0 where the program is not keyed). Its failure is the case printed whole, ready to be a named
+/// case.
+pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Result<(bool, f64, usize), String> {
     let mut rng = Rng::new(seed ^ (u64::from(rung) << 32));
     let prog = super::draw::program(&mut rng, super::draw::Features::of(rung));
     let steps = 4 + rng.below(4);
@@ -157,7 +197,23 @@ pub fn grid_case(bench: &mut Bench, atoms: Atoms, rung: u32, seed: u64) -> Resul
     let drop_at = 1 + rng.below(steps);
     let fail = |b: Broken| format!("R{rung} seed {seed}: {} broken: {}\nprogram:\n{prog}kinds: {kinds:?}\nchain: {chain:?}", b.id, b.what);
     laws(bench, atoms, &prog, &chain, drop_at).map_err(fail)?;
-    Ok(doubling(bench, atoms, &prog, &chain, &edits).map_err(fail)?.1)
+    let (works, compared) = doubling(bench, atoms, &prog, &chain, &edits).map_err(fail)?;
+    // C8's k: over the edits that followed the state, as `doubling` ran them at N.
+    let live = states(&chain).pop().expect("a state");
+    let first: Vec<Vec<(Vec<i64>, i32)>> = live.iter().map(|rows| rows.iter().map(|r| (r.clone(), 1)).collect()).collect();
+    let mut now = live.clone();
+    let mut kept = edits.clone();
+    for step in &mut kept {
+        for (p, rows) in step.iter_mut().enumerate() {
+            rows.retain(|(r, d)| if *d > 0 { now[p].insert(r.clone()) } else { now[p].remove(r) });
+        }
+    }
+    let ran: Chain = std::iter::once(first).chain(kept).collect();
+    let k = if prog.keyed() { k_of(&prog, &ran, &works)? } else { 0.0 };
+    if k > K_PER_ATOM * prog.atoms() as f64 {
+        return Err(fail(broken("C8", format!("k {k:.2} past {K_PER_ATOM} for each of the program's {} atoms", prog.atoms()))));
+    }
+    Ok((compared, k, prog.atoms()))
 }
 
 /// R0's programs: J3's four rules and J4's two negations, in the schema's names.
