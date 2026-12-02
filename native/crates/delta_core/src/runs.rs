@@ -136,6 +136,12 @@ pub struct RunsHead {
     /// Its values whose net is not 0: the rows its pairs change (AD-004, the step's answer). A writer whose diff moves
     /// a net from 0 adds one, to 0 takes one away, by the old net its own add returned.
     pub changed: u32,
+    /// Its key index (AD-004: a probe of a delta reads its key's values, not its pairs), on each key column
+    /// (`key_cols`: those a layer's probe answers by an index), 0 on any other: where the column's bucket heads lie
+    /// (`mask + 1`, each its last value's first place plus one, 0 empty, by the key's `key_slot`), then each place's
+    /// next in its bucket (`key_next_at`). A value is linked once, by the writer whose place its slot took first
+    /// (`runs_set_in`, `RunsW::index`, the UKL's `runs_index`): an exchange of the bucket's head.
+    pub kix_at: [u64; MAX_COLS],
 }
 
 // SAFETY: integers and `ShapeW`, laid out with no padding.
@@ -155,6 +161,38 @@ pub const DIGEST_LO_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest
 pub const DIGEST_HI_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, digest_hi);
 /// Where its count of values changed lies: the word many writers add to at once.
 pub const CHANGED_AT: usize = BODY_AT + core::mem::offset_of!(RunsHead, changed);
+const _: () = assert!(core::mem::offset_of!(RunsHead, kix_at) == core::mem::offset_of!(RunsHead, changed) + 4);
+
+/// The columns a runs block of `shape` indexes by key (its `kix_at`): those a layer's probe answers by an index, the
+/// canonical order's first and each declared index's first.
+pub fn key_cols(shape: &ShapeW) -> [bool; MAX_COLS] {
+    let mut k = [false; MAX_COLS];
+    let a = shape.arity();
+    let mut mark = |c: usize| {
+        if c < a {
+            k[c] = true;
+        }
+    };
+    if a > 0 {
+        mark(shape.order[0] as usize);
+    }
+    for ix in &shape.indexes[..(shape.nidx as usize).min(MAX_IX)] {
+        if ix.ncols > 0 {
+            mark(ix.cols[0] as usize);
+        }
+    }
+    k
+}
+
+/// A key `v`'s bucket in a key index of `mask + 1` buckets: the high word of a Fibonacci hash.
+pub fn key_slot(v: i64, mask: u32) -> usize {
+    (((v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32 & mask) as usize
+}
+
+/// Where a key index at `kix` (its buckets, `mask + 1`) keeps each place's next.
+pub fn key_next_at(kix: u64, mask: u32) -> u64 {
+    round_up(kix as usize + 4 * (mask as usize + 1), 64) as u64
+}
 
 /// The change a writer's diff `diff` makes to a runs block's count of values changed, its value's net `was` before
 /// it: one more when the net leaves 0, one less when it comes back.
@@ -180,6 +218,7 @@ struct RunsLayout {
     keys_at: u64,
     nets_at: u64,
     mask: u32,
+    kix_at: [u64; MAX_COLS],
     len: usize,
 }
 
@@ -201,7 +240,15 @@ fn runs_layout(shape: &ShapeW, cap: usize) -> RunsLayout {
     at = round_up(at + 4 * slots, 64);
     let nets_at = at as u64;
     at = round_up(at + 4 * slots, 64);
-    RunsLayout { col_at, diff_at, slot_at, keys_at, nets_at, mask: (slots - 1) as u32, len: at - BODY_AT }
+    // Its key index, column by column: the buckets, then each place's next.
+    let mut kix_at = [0u64; MAX_COLS];
+    for (c, k) in key_cols(shape).into_iter().enumerate() {
+        if k {
+            kix_at[c] = at as u64;
+            at = round_up(round_up(at + 4 * slots, 64) + 4 * cap, 64);
+        }
+    }
+    RunsLayout { col_at, diff_at, slot_at, keys_at, nets_at, mask: (slots - 1) as u32, kix_at, len: at - BODY_AT }
 }
 
 /// The rows of `shape` a runs block of `len` bytes (the whole block's, as its descriptor gives them) holds: the most
@@ -243,6 +290,7 @@ pub fn init_runs(bytes: &mut [u8], shape: &ShapeW, cap: usize) {
         digest_lo: 0,
         digest_hi: 0,
         changed: 0,
+        kix_at: l.kix_at,
     };
     set_word(bytes, BODY_AT, h);
 }
@@ -304,6 +352,15 @@ pub fn runs_set_in(bytes: &mut [u8], i: u32, row: &[i64], diff: i32) {
     };
     if first.is_none() {
         set_word::<u32>(bytes, h.keys_at as usize + 4 * s, i + 1);
+        // The value's first place, linked into its key's bucket on each key column.
+        for (c, &kix) in h.kix_at.iter().enumerate().take(row.len()) {
+            if kix != 0 {
+                let b = kix as usize + 4 * key_slot(row[c], h.mask);
+                let old = word::<u32>(bytes, b);
+                set_word::<u32>(bytes, b, i + 1);
+                set_word::<u32>(bytes, key_next_at(kix, h.mask) as usize + 4 * i as usize, old);
+            }
+        }
     }
     set_word::<u32>(bytes, h.slot_at as usize + 4 * i as usize, s as u32);
     let net = h.nets_at as usize + 4 * s;
@@ -396,6 +453,19 @@ impl<'a> Runs<'a> {
             (s, Some(_)) => self.net_at(s),
             (_, None) => 0,
         }
+    }
+
+    /// The first place of the last value linked in key `v`'s bucket on column `c` plus one (0: none), when it indexes
+    /// `c` by key (`kix_at`): the head of a walk by `key_next`, each a value's first place, of `v` or another key of
+    /// its bucket.
+    pub fn key_first(&self, c: usize, v: i64) -> Option<u32> {
+        let kix = *self.head.kix_at.get(c)?;
+        (kix != 0).then(|| word::<u32>(self.bytes, kix as usize + 4 * key_slot(v, self.head.mask)))
+    }
+
+    /// The place after place `i` in its bucket on column `c` plus one (0: none).
+    pub fn key_next(&self, c: usize, i: u32) -> u32 {
+        word::<u32>(self.bytes, key_next_at(self.head.kix_at[c], self.head.mask) as usize + 4 * i as usize)
     }
 
     /// Its pairs' move of the state digest.

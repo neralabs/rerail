@@ -327,6 +327,26 @@ UKL_INLINE uint64_t delta_runs_slots(uint64_t cap) {
 
 UKL_INLINE uint64_t delta_r64(uint64_t at) { return (at + 63u) / 64u * 64u; }
 
+// Whether a runs block `r` indexes column `c` by key (the twins' `runs::key_cols`): its order's first, or a declared
+// index's first.
+UKL_INLINE bool delta_key_col(CBlk r, uint32_t c) {
+    CBlk s = r + RUNS_SHAPE_AT;
+    if (c >= U32(s, SHAPE_ARITY_AT)) return false;
+    if (s[SHAPE_ORDER_AT] == c) return true;
+    uint32_t n = U32(s, SHAPE_NIDX_AT);
+    for (uint32_t x = 0u; x < n && x < MAX_IX; x++) {
+        CBlk ix = s + SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES;
+        if (U32(ix, SHAPE_INDEX_NCOLS_AT) > 0u && ix[SHAPE_INDEX_COLS_AT] == c) return true;
+    }
+    return false;
+}
+
+// A key `v`'s bucket in a key index of `mask + 1` buckets (the twins' `runs::key_slot`).
+UKL_INLINE uint32_t delta_key_slot(int64_t v, uint32_t mask) { return (uint32_t)(((uint64_t)v * 0x9E3779B97F4A7C15ull) >> 32) & mask; }
+
+// Where a key index at `kix` keeps each place's next (the twins' `runs::key_next_at`).
+UKL_INLINE uint64_t delta_key_next_at(uint64_t kix, uint32_t mask) { return delta_r64(kix + 4u * ((uint64_t)mask + 1u)); }
+
 // Where a runs block of `cap` rows of the `arity` columns its header's shape holds ends, from its start (the twins'
 // `runs_bytes` past `BODY_AT`): its columns, then its diffs, its places' slots, its index's keys and nets, each at 64
 // bytes.
@@ -335,7 +355,10 @@ UKL_INLINE uint64_t delta_runs_end(Blk r, uint32_t arity, uint64_t cap) {
     for (uint32_t c = 0u; c < arity; c++) at = delta_r64(at + (r[RUNS_TYPES_AT + c] == 1u ? 8u : 4u) * cap);
     at = delta_r64(delta_r64(at + 4u * cap) + 4u * cap);
     uint64_t slots = delta_runs_slots(cap);
-    return delta_r64(delta_r64(at + 4u * slots) + 4u * slots);
+    at = delta_r64(delta_r64(at + 4u * slots) + 4u * slots);
+    for (uint32_t c = 0u; c < arity; c++)
+        if (delta_key_col(r, c)) at = delta_r64(delta_r64(at + 4u * slots) + 4u * cap);
+    return at;
 }
 
 // The rows of its header's shape a runs block of `len` bytes holds (the twins' `runs_cap`): the most that fit, by a
@@ -374,6 +397,12 @@ UKL_INLINE void delta_begin_runs(Blk r, uint64_t len) {
     at = delta_r64(at + 4u * slots);
     U64(r, RUNS_NETS_AT) = at;
     at = delta_r64(at + 4u * slots);
+    // Its key index, column by column: the buckets, then each place's next.
+    for (uint32_t c = 0u; c < MAX_COLS; c++) {
+        bool k = c < arity && delta_key_col(r, c);
+        U64(r, RUNS_KIX_AT + 8u * c) = k ? at : 0u;
+        if (k) at = delta_r64(delta_r64(at + 4u * slots) + 4u * (uint64_t)cap);
+    }
     U32(r, RUNS_MASK_AT) = (uint32_t)(slots - 1u);
     U32(r, RUNS_DIGEST_LO_AT) = 0u;
     U32(r, RUNS_DIGEST_HI_AT) = 0u;

@@ -653,7 +653,7 @@ impl<'a> State<'a> {
                     }
                     top = top.or(Some(l));
                 }
-                // A delta's pairs' bounds: a scan (a delta is at most `DELTA_FOLD` pairs).
+                // A delta's pairs' bounds: a scan of its pairs (the planner's estimate; no bounds kept as it is written).
                 Member::Delta(d) => {
                     for id in d.start..d.end() {
                         let v = d.get(id, c.get());
@@ -889,6 +889,9 @@ enum Candidates<'a> {
     Listed(core::slice::Iter<'a, u32>),
     /// A packed layer's permutation index: positions `at` of its `perm`, each an own row from `start`.
     Perm { perm: Dec<'a>, at: core::ops::Range<usize>, start: u32 },
+    /// A delta's key index on column `c`: a bucket's values' first places, each from `start` (the next plus one, 0
+    /// at the end).
+    Keyed { runs: crate::runs::Runs<'a>, c: usize, next: u32, start: u32 },
 }
 
 impl Iterator for Candidates<'_> {
@@ -899,6 +902,11 @@ impl Iterator for Candidates<'_> {
             Candidates::Range(r) => r.next(),
             Candidates::Perm { perm, at, start } => at.next().map(|i| *start + perm.get(i) as u32),
             Candidates::Listed(s) => s.next().copied(),
+            Candidates::Keyed { runs, c, next, start } => {
+                let i = next.checked_sub(1)?;
+                *next = runs.key_next(*c, i);
+                Some(*start + i)
+            }
         }
     }
 }
@@ -921,11 +929,16 @@ impl Iterator for ProbeIter<'_> {
             }
             let m = self.chain.member(self.layer?);
             self.layer = m.below();
-            // A delta's pairs: a scan.
+            // A delta's pairs: its key index's bucket, on a key column (`runs::key_cols`), else a scan.
             let l = match m {
                 Member::Layer(l) => l,
-                Member::Delta(_) => {
-                    self.inner = Some((m, Candidates::Range(self.chain.span(&m))));
+                Member::Delta(d) => {
+                    let (c, v) = (self.cs[0] as usize, self.k[0]);
+                    let ids = match (self.n > 0).then(|| d.runs.key_first(c, v)).flatten() {
+                        Some(next) => Candidates::Keyed { runs: d.runs, c, next, start: d.start },
+                        None => Candidates::Range(self.chain.span(&m)),
+                    };
+                    self.inner = Some((m, ids));
                     continue;
                 }
             };

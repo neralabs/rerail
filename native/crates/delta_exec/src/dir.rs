@@ -510,6 +510,21 @@ impl Directory {
         BlockId(self.entries.len() as u32 - 1)
     }
 
+    /// Block `id`'s body grown to `body` bytes, within its reservation (made zero as a new body is): a runs block's,
+    /// whose writer lays its arrays over the room the reservation gives (`runs_cap`), so that its freeze keeps them.
+    pub fn grow_body(&mut self, id: BlockId, body: usize) -> Result<(), String> {
+        let was = self.entry(id)?.body;
+        if body > was {
+            let b = self.block(id).ok_or_else(|| format!("{id} is held by nothing"))?;
+            let at = b.try_alloc_zeroed(body - was, 1).ok_or_else(|| format!("{id}'s body grown to {body} bytes: past its reservation"))?;
+            if at != BODY_AT + was {
+                return Err(format!("{id}'s body grown at {at}, not after its body"));
+            }
+            self.entries[id.0 as usize].body = body;
+        }
+        Ok(())
+    }
+
     fn entry(&self, id: BlockId) -> Result<&Entry, String> {
         self.entries.get(id.0 as usize).ok_or_else(|| format!("no block {id}"))
     }

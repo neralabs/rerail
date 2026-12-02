@@ -159,11 +159,24 @@ pub fn holds_rows(dir: &Directory, runs: BlockId) -> Result<bool, String> {
 /// first writer begins it, an operation's header phase (a `RUNS` slot) or the host filling it with its own rows
 /// (`Directory::runs_pin`). A block nothing begins is not read: its push pushes nothing (`Trace::push_wide`).
 pub fn open_runs(dir: &mut Directory, shape: &ShapeW, cap: usize) -> BlockId {
-    // A facts block: a run's pairs, its trace's next member (AD-004).
-    let id = dir.make(kind::FACTS, runs_bytes(shape, cap));
+    try_open_runs(dir, shape, cap).unwrap_or_else(|e| panic!("a runs block: {e}"))
+}
+
+/// `open_runs`, refused when its place cannot hold it (a kept file not made).
+pub fn try_open_runs(dir: &mut Directory, shape: &ShapeW, cap: usize) -> Result<BlockId, String> {
+    // A facts block: a run's pairs, its trace's next member (AD-004), placed where the trace's members lie (a kept
+    // trace's delta is kept as it lies: keeping folds nothing).
+    let id = dir.make_placed(shape.placement, kind::FACTS, runs_bytes(shape, cap), 0)?;
     let len = dir.block(id).map_or(0, |b| b.reserved());
-    dir.note(id, rerail_blocks::layer::runs_cap(shape, len));
-    id
+    let room = rerail_blocks::layer::runs_cap(shape, len);
+    // Its body is what its writer lays out over the room (its arrays for `room` rows), so that its freeze keeps them:
+    // a freeze cuts a block to its body (a kept file's to the byte).
+    if let Err(e) = dir.grow_body(id, runs_bytes(shape, room)) {
+        dir.release(id);
+        return Err(e);
+    }
+    dir.note(id, room);
+    Ok(id)
 }
 
 /// The module's operations declared, each from its UKL interface, and their twins registered as references: the
@@ -211,15 +224,16 @@ pub struct Trace {
     /// its values changed, its counters'); the newest `deltas` members are deltas (AD-004).
     rows: Vec<usize>,
     deltas: usize,
+    /// Whether its record lists its deltas: a resumed head's are learned from the directory (`learn`).
+    learned: bool,
+    /// The states readers hold as their befores (`hold`), once a hold: no fold reaches below one (a fold renumbers the
+    /// rows it folds, and a reader's change from a state not in the chain would be read in the state's size).
+    holds: Vec<BlockId>,
     /// Each of its deltas' pairs, oldest first (`deltas` of them): a fold's room, and what a probe of them scans.
     delta_pairs: Vec<usize>,
     /// The rows its commits changed, as their answers said (`changed`), summed: the work a run's writes did.
     answered: u64,
 }
-
-/// The pairs a trace's deltas hold at most before they fold (AD-004, `Trace::due`): a probe scans a delta's pairs, so
-/// a scan of them costs what a probe of a layer's index does. A step that writes more is folded at once.
-pub const DELTA_FOLD: usize = 64;
 
 /// The room a trace's open runs first have (`Trace::write`); past it, what is open is committed and the next runs
 /// have twice the room.
@@ -228,7 +242,7 @@ const FIRST_WRITTEN: usize = 64;
 impl Trace {
     /// An empty trace of `shape`; refused when the shape cannot be stored (P§11.2's grouping, what is not built).
     pub fn new(shape: &Shape) -> Result<Trace, String> {
-        Ok(Trace { shape: shape.encode()?, head: None, chain: Vec::new(), from_empty: true, roll: RollUp::Geometric, written: None, claimed: 0, cap: 0, given: Vec::new(), rows: Vec::new(), deltas: 0, delta_pairs: Vec::new(), answered: 0 })
+        Ok(Trace { shape: shape.encode()?, head: None, chain: Vec::new(), from_empty: true, roll: RollUp::Geometric, written: None, claimed: 0, cap: 0, given: Vec::new(), rows: Vec::new(), deltas: 0, learned: true, holds: Vec::new(), delta_pairs: Vec::new(), answered: 0 })
     }
 
     /// A kept trace (`Placement::KeptFile`) opened from its blocks' folder (`Directory::open_kept`): its head the
@@ -240,7 +254,7 @@ impl Trace {
         }
         match dir.unreferred()[..] {
             [] => {}
-            [h] => (t.head, t.chain, t.rows, t.from_empty) = (Some(h), vec![h], vec![0], false),
+            [h] => (t.head, t.chain, t.rows, t.from_empty, t.learned) = (Some(h), vec![h], vec![0], false, false),
             ref many => return Err(format!("a kept folder of one trace has one head, not {many:?}")),
         }
         Ok(t)
@@ -250,7 +264,7 @@ impl Trace {
     /// resumed at the committed state `head` a kept run left (`None`: empty): a constructor, as `open_kept` is.
     pub fn resumed(mut self, place: u32, head: Option<BlockId>) -> Trace {
         self.shape.placement = place;
-        Trace { head, chain: head.into_iter().collect(), rows: head.map(|_| 0).into_iter().collect(), from_empty: head.is_none(), ..self }
+        Trace { head, chain: head.into_iter().collect(), rows: head.map(|_| 0).into_iter().collect(), from_empty: head.is_none(), learned: head.is_none(), deltas: 0, delta_pairs: Vec::new(), ..self }
     }
 
     /// The trace with roll-up policy `roll`.
@@ -263,6 +277,25 @@ impl Trace {
     /// resumed head is not listed, and reads as not held (its reader reads from ∅).
     pub fn holds(&self, at: BlockId) -> bool {
         self.chain.contains(&at)
+    }
+
+    /// A reader holds the state at `at` as its before (`None`: ∅, nothing to hold): until it lets it go
+    /// (`let_go`), no fold takes it or a member below it, so its change to any later state is read from the chain.
+    pub fn hold(&mut self, at: Option<BlockId>) {
+        self.holds.extend(at);
+    }
+
+    /// A reader's hold of `at` let go (one hold of it).
+    pub fn let_go(&mut self, at: Option<BlockId>) {
+        if let Some(i) = at.and_then(|a| self.holds.iter().position(|&h| h == a)) {
+            self.holds.swap_remove(i);
+        }
+    }
+
+    /// The members a fold may take at most: those above every held state.
+    fn foldable(&self) -> usize {
+        let floor = self.holds.iter().filter_map(|h| self.chain.iter().rposition(|c| c == h)).map(|p| p + 1).max().unwrap_or(0);
+        self.chain.len() - floor
     }
 
     /// Its roll-up policy set to `roll`.
@@ -278,9 +311,52 @@ impl Trace {
         &self.shape
     }
 
-    /// A δ runs block for a run's writers: room for `cap` pairs.
+    /// A δ runs block for a run's writers: room for `cap` pairs (a test's: a run's is `try_open`'s).
     pub fn open(&self, dir: &mut Directory, cap: usize) -> BlockId {
         open_runs(dir, &self.shape, cap)
+    }
+
+    /// A runs block of its rows' shape that is never pushed (an operation's scratch rows, read and let go): placed
+    /// where a run's blocks lie, whatever the trace's place.
+    pub fn open_scratch(&self, dir: &mut Directory, cap: usize) -> BlockId {
+        open_runs(dir, &ShapeW { placement: crate::dir::PLACE_RUN, ..self.shape }, cap)
+    }
+
+    /// A δ runs block for a run's writers, placed where its members lie: room for `cap` pairs.
+    pub fn try_open(&self, dir: &mut Directory, cap: usize) -> Result<BlockId, String> {
+        try_open_runs(dir, &self.shape, cap)
+    }
+
+    /// A resumed head's deltas learned (AD-004: a kept run leaves its deltas as they lie, in kept files): each member's
+    /// mark and counters read where they lie, as a step's answer is, down to its first layer (or ∅), its member below
+    /// by the directory's record. Once, before the record is first used to push or fold.
+    fn learn(&mut self, dir: &Directory) -> Result<(), String> {
+        if self.learned {
+            return Ok(());
+        }
+        self.learned = true;
+        let mut deltas: Vec<(BlockId, usize, usize)> = Vec::new();
+        let mut at = self.head;
+        while let Some(h) = at {
+            let [m] = dir.words::<1>("a resumed trace's members", h, rerail_blocks::layer::RUNS_MAGIC_AT)?;
+            if m as u32 != rerail_blocks::layer::RUNS_MAGIC {
+                break;
+            }
+            let [w] = dir.words::<1>("a resumed trace's members", h, rerail_blocks::layer::CLAIMED_AT)?;
+            let [c] = dir.words::<1>("a resumed trace's members", h, rerail_blocks::layer::CHANGED_AT)?;
+            deltas.push((h, c as u32 as usize, w as u32 as usize));
+            at = dir.below(h);
+        }
+        if deltas.is_empty() {
+            return Ok(());
+        }
+        deltas.reverse();
+        self.chain = at.into_iter().chain(deltas.iter().map(|d| d.0)).collect();
+        self.rows = at.map(|_| 0).into_iter().chain(deltas.iter().map(|d| d.1)).collect();
+        self.delta_pairs = deltas.iter().map(|d| d.2).collect();
+        self.deltas = deltas.len();
+        self.from_empty = at.is_none();
+        Ok(())
     }
 
     /// Pushes the run's δ runs as the trace's new head, a delta (AD-004: no commit; `push_wide`). Refused, the head as
@@ -299,6 +375,9 @@ impl Trace {
     /// wide launch); then the folds due by size (`due`) are made, one wide `merge`.
     pub fn push_wide(ops: &Runner, dir: &mut Directory, items: &mut [(&mut Trace, BlockId)], tiling: Tiling) -> Result<Result<(), Vec<(usize, usize)>>, String> {
         let mut live: Vec<(&mut Trace, BlockId, usize)> = Vec::with_capacity(items.len());
+        for (t, _) in items.iter_mut() {
+            t.learn(dir)?;
+        }
         for (i, (t, r)) in items.iter_mut().enumerate() {
             // A runs block nothing began holds no pair (AD-003 A4: the directory's record, no read).
             if dir.begun(*r) {
@@ -573,14 +652,14 @@ impl Trace {
                     self.written = None;
                     self.push(ops, dir, r, Tiling::WHOLE)?;
                     let cap = (2 * cap).max(pairs.len());
-                    let r = self.open(dir, cap);
+                    let r = self.try_open(dir, cap)?;
                     (self.written, self.claimed, self.cap) = (Some(r), pairs.len(), cap);
                     r
                 }
             }
             None => {
                 let cap = FIRST_WRITTEN.max(pairs.len());
-                let r = self.open(dir, cap);
+                let r = self.try_open(dir, cap)?;
                 (self.written, self.claimed, self.cap) = (Some(r), pairs.len(), cap);
                 r
             }
@@ -637,7 +716,7 @@ impl Trace {
             })
             .collect();
         let plan = crate::plan::Plan::write(ops, dir, &[crate::plan::Section { tag: crate::plan::Tag::Given, shape: self.shape, rows: &rows }])?;
-        let runs = self.open(dir, 2 * rows.len());
+        let runs = self.try_open(dir, 2 * rows.len())?;
         let at = plan.at(crate::plan::Tag::Given).expect("the section just written");
         let done = crate::semi::replace_given(ops, dir, self.head, arity, key, at, false, runs);
         plan.release(dir);
@@ -684,7 +763,7 @@ impl Trace {
         let mut empties = Vec::new();
         for (k, &i) in at.iter().enumerate() {
             let t = &*traces[i];
-            let runs = t.open(dir, 2 * rows[k].len());
+            let runs = t.try_open(dir, 2 * rows[k].len())?;
             out[i] = Some(runs);
             let head = t.head.unwrap_or_else(|| {
                 let e = dir.make(kind::FACTS, 8);
@@ -730,12 +809,12 @@ impl Trace {
             self.claimed = 0;
             self.push(ops, dir, r, Tiling::WHOLE)?;
             let cap = (2 * room).max(n);
-            let r = self.open(dir, cap);
+            let r = self.try_open(dir, cap)?;
             (self.written, self.claimed, self.cap) = (Some(r), n, cap);
             return Ok(r);
         }
         let cap = FIRST_WRITTEN.max(n);
-        let r = self.open(dir, cap);
+        let r = self.try_open(dir, cap)?;
         (self.written, self.claimed, self.cap) = (Some(r), n, cap);
         Ok(r)
     }
@@ -802,6 +881,7 @@ impl Trace {
     /// record of the folded members' rows (a delta's: its pairs), and the layer below them its record of its chain (a
     /// resumed head's layers below it are not listed: refused).
     pub fn roll_up(&mut self, ops: &Runner, dir: &mut Directory, count: u32, tiling: Tiling) -> Result<BlockId, String> {
+        self.learn(dir)?;
         Trace::fold_wide(ops, dir, &mut [(self, count)], tiling)?;
         Ok(self.head.expect("a folded head"))
     }
@@ -882,10 +962,22 @@ impl Trace {
     /// The newest members due to fold (0: none), by size (AD-004): the geometric policy over the host's record of its
     /// members' rows (`rerail_delta_twins::trace::due_to_merge`'s; a delta counted by its pairs), from the newest down,
     /// a member joining while what is folded so far is more than half its rows (∅ below the chain's first: a member
-    /// of none), and every delta with them; or every delta, when their pairs pass `DELTA_FOLD` (a probe scans a delta)
-    /// or the chain nears the members a read takes. A resumed head's layer is never folded into (its layers below are
-    /// not the host's record).
+    /// of none), and every delta with them; or every delta, when the chain nears the members a read takes. A delta is
+    /// probed by its key index (`runs::key_cols`), so its size is no reason to fold it. A resumed head's layer is never
+    /// folded into (its layers below are not the host's record). A fold never reaches below a held state (`hold`):
+    /// one that would is cut to the members above it, when they hold every delta, else waits.
     fn due(&self) -> u32 {
+        let (k, limit) = (self.due_by_size(), self.foldable() as u32);
+        if k <= limit {
+            k
+        } else if limit >= self.deltas as u32 && limit > 0 {
+            limit
+        } else {
+            0
+        }
+    }
+
+    fn due_by_size(&self) -> u32 {
         let Some((&newest, older)) = self.rows.split_last() else { return 0 };
         let floor = usize::from(!self.from_empty);
         let (mut acc, mut k, mut bottom) = (newest, 1u32, self.from_empty);
@@ -898,42 +990,27 @@ impl Trace {
             k += 1;
         }
         let d = self.deltas as u32;
-        let pairs: usize = self.delta_pairs.iter().sum();
         // Every member down to ∅ due, a delta among them: one layer of them all.
         if bottom && d > 0 && acc > 0 {
             return k.max(d);
         }
         if k >= 2 {
             k.max(d)
-        } else if d > 0 && (pairs > DELTA_FOLD || self.chain.len() + 1 >= rerail_blocks::layer::MAX_LAYERS) {
+        } else if d > 0 && self.chain.len() + 1 >= rerail_blocks::layer::MAX_LAYERS {
             d
         } else {
             0
         }
     }
 
-    /// Each kept trace's deltas folded (AD-004: kept at the run's end, its pins naming layers in kept files; a delta
-    /// lies where a run's blocks lie), with the folds due by size: one wide `merge`.
-    pub fn fold_kept(ops: &Runner, dir: &mut Directory, traces: &mut [&mut Trace], tiling: Tiling) -> Result<(), String> {
-        let mut folds: Vec<(&mut Trace, u32)> = Vec::new();
-        for t in traces.iter_mut() {
-            if t.shape.placement == crate::dir::PLACE_KEPT && t.deltas > 0 {
-                let due = t.due().max(t.deltas as u32);
-                folds.push((&mut **t, due));
-            }
-        }
-        Trace::fold_wide(ops, dir, &mut folds, tiling)
-    }
-
     /// A run's end, for a trace a run reads as a chain (`RollUp::Never` while it runs: a reader's before a member of
-    /// its chain until its change is read): the folds due by size (`due`), and a kept trace's every delta (its head
-    /// lies in kept files; a delta lies where a run's blocks lie). The head.
+    /// its chain until its change is read): the folds due by size (`due`). The head.
     pub fn roll_up_run(&mut self, ops: &Runner, dir: &mut Directory, tiling: Tiling) -> Result<Option<BlockId>, String> {
         if self.head.is_none() {
             return Ok(None);
         }
+        self.learn(dir)?;
         let due = self.due();
-        let due = if self.shape.placement == crate::dir::PLACE_KEPT { due.max(self.deltas as u32) } else { due };
         if due > 0 {
             self.roll_up(ops, dir, due, tiling)?;
         }
@@ -950,6 +1027,7 @@ impl Trace {
         self.rows.clear();
         self.deltas = 0;
         self.delta_pairs.clear();
+        self.holds.clear();
         self.from_empty = true;
     }
 

@@ -658,11 +658,6 @@ impl Instance {
         Ok(())
     }
 
-    /// Every trace it holds: its outputs, its want and its requests.
-    pub fn traces_mut(&mut self) -> impl Iterator<Item = &mut Trace> {
-        self.outs.iter_mut().chain([&mut self.want]).chain(self.asks.iter_mut().flatten())
-    }
-
     /// Its outputs' heads.
     pub fn heads(&self) -> Vec<Option<BlockId>> {
         self.outs.iter().map(Trace::head).collect()
@@ -714,7 +709,7 @@ impl Instance {
             Some(n) => n,
             None => self.want.bound(cx.dir),
         };
-        let runs = self.want.open(cx.dir, (plan.rows(Tag::Want) + held).max(1));
+        let runs = self.want.try_open(cx.dir, (plan.rows(Tag::Want) + held).max(1))?;
         let arity = self.want.shape().arity();
         if let Err(e) = crate::semi::replace_given(cx.ops, cx.dir, before, arity, arity, given, true, runs) {
             cx.dir.release(runs);
@@ -755,15 +750,17 @@ impl Instance {
         let mut cap = vec![FIRST_RUNS; self.outs.len()];
         let mut ask_cap = vec![FIRST_RUNS; self.asks.len()];
         let mut again = 0;
-        // The validation mode, for an operator declared per partition (L9): the outputs' befores held as a reader
-        // holds a generation (the commit may roll them up), to read each output's change against its inputs' after.
+        // The validation mode, for an operator declared per partition (L9): the outputs' befores held as a reader holds
+        // them (`Trace::hold`: no fold reaches below them), to read each output's change against its inputs' after.
         let l9 = cx.dir.validating() && <O::Ports as PortSet>::PER_PARTITION;
         let outs_before = self.heads();
-        let _held: Vec<_> = if l9 { outs_before.iter().flatten().filter_map(|&h| cx.dir.block(h)).collect() } else { Vec::new() };
+        if l9 {
+            self.outs.iter_mut().zip(&outs_before).for_each(|(t, b)| t.hold(*b));
+        }
         loop {
-            let runs: Vec<BlockId> = self.outs.iter().zip(&cap).map(|(t, &c)| t.open(cx.dir, c)).collect();
+            let runs: Vec<BlockId> = self.outs.iter().zip(&cap).map(|(t, &c)| t.try_open(cx.dir, c)).collect::<Result<_, _>>()?;
             let mut out = Out::<O::Ports> { runs, shapes: self.outs.iter().map(|t| *t.shape()).collect(), kept: self.heads(), kept_rows: self.outs.iter().map(|t| t.bound(cx.dir)).collect(), of: PhantomData };
-            let mut asks = Asks::<O::Ports> { runs: self.asks.iter().zip(&ask_cap).map(|(t, &c)| t.as_ref().map(|t| t.open(cx.dir, c))).collect(), of: PhantomData };
+            let mut asks = Asks::<O::Ports> { runs: self.asks.iter().zip(&ask_cap).map(|(t, &c)| t.as_ref().map(|t| t.try_open(cx.dir, c)).transpose()).collect::<Result<_, _>>()?, of: PhantomData };
             let release = |dir: &mut Directory, out: &Out<O::Ports>, asks: &Asks<O::Ports>| out.runs.iter().chain(asks.runs.iter().flatten()).for_each(|&r| dir.release(r));
             // After an attempt that outgrew its runs, a cache it wrote is open: it reads as ∅, and its first write
             // resets it.
@@ -846,7 +843,9 @@ impl Instance {
                 self.cache.commit(cx.ops, cx.dir, &to)?;
             }
             if l9 {
-                self.changed_within(cx.dir, ins, want, &outs_before)?;
+                let checked = self.changed_within(cx.dir, ins, want, &outs_before);
+                self.outs.iter_mut().zip(&outs_before).for_each(|(t, b)| t.let_go(*b));
+                checked?;
             }
             let mut work = work;
             work.rows_read += late_read;
@@ -937,7 +936,7 @@ pub fn apply<O: DeltaOp>(op: &O, cx: &mut Cx<'_>, ins: &[(&Trace, Option<BlockId
     let mut outs: Vec<Trace> = ports.outs.iter().map(|p| Trace::new(&p.shape).map(|t| t.with_roll_up(RollUp::Never))).collect::<Result<_, _>>()?;
     let mut cap = vec![FIRST_RUNS; outs.len()];
     loop {
-        let runs: Vec<BlockId> = outs.iter().zip(&cap).map(|(t, &c)| t.open(cx.dir, c)).collect();
+        let runs: Vec<BlockId> = outs.iter().zip(&cap).map(|(t, &c)| t.try_open(cx.dir, c)).collect::<Result<_, _>>()?;
         let mut out = Out::<O::Ports> { runs, shapes: outs.iter().map(|t| *t.shape()).collect(), kept: vec![None; outs.len()], kept_rows: vec![0; outs.len()], of: PhantomData };
         {
             let heads: Vec<BlockId> = ins.iter().filter_map(|p| p.1).collect();
@@ -1177,10 +1176,12 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
             composed.push(rows);
             built.push((traces, at));
         }
-        // The threaded pipeline: each stage stepped over its sources' change, its sources' befores held (a stage's
-        // commit may roll them up).
+        // The threaded pipeline: each stage stepped over its sources' change, its sources' befores held (`Trace::hold`:
+        // no fold reaches below them) until every stage has read them.
         let befores: Vec<Vec<Option<BlockId>>> = stages.iter().map(|s| s.instance().heads()).collect();
-        let _held: Vec<_> = befores.iter().flatten().flatten().filter_map(|&h| cx.dir.block(h)).collect();
+        for (st, b) in stages.iter_mut().zip(&befores) {
+            st.instance_mut().outs.iter_mut().zip(b).for_each(|(t, b)| t.hold(*b));
+        }
         for s in 0..stages.len() {
             let (done, rest) = stages.split_at_mut(s);
             let st = &mut rest[0];
@@ -1209,7 +1210,10 @@ pub fn pipeline_laws(bench: &mut Bench, ins: &[Trace], heads: &[Vec<Option<Block
                 return Err(fail("L6", k, format!("stage {s}'s output is not the composed function's: {got:?}, want {:?}", composed[s])));
             }
         }
-        // The run's end: the outputs read as chains rolled up, their readers done.
+        // The run's end: the befores let go, and the outputs read as chains folded as due, their readers done.
+        for (st, b) in stages.iter_mut().zip(&befores) {
+            st.instance_mut().outs.iter_mut().zip(b).for_each(|(t, b)| t.let_go(*b));
+        }
         for (s, st) in stages.iter_mut().enumerate() {
             st.instance_mut().roll_up_outs(&mut cx, &chained[s]).map_err(|e| fail("L6", k, format!("stage {s}'s roll-up: {e}")))?;
         }

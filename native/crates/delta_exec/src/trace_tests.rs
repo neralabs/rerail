@@ -1030,7 +1030,8 @@ fn levels_are_a_column_one_live_a_key() {
 /// P§12's placement, a kept file: each layer's block a file in the directory's kept folder, mapped where it lies.
 /// The folder holds the blocks the trace reaches and no others (a rolled-up generation's file goes with it), and a
 /// new directory opened from the folder reads the trace as its set: each block mapped as it lies, its references from
-/// its own table, the head the layer no other refers to. The trace goes on committing there.
+/// its own table, the head the layer no other refers to. The trace goes on committing there. Its runs lie in kept
+/// files too (AD-004: a delta is kept as it lies).
 #[test]
 fn a_kept_trace_lies_in_its_files_and_opens_again() {
     use rerail_blocks::layer::Placement;
@@ -1045,8 +1046,8 @@ fn a_kept_trace_lies_in_its_files_and_opens_again() {
     {
         let mut dir = Directory::default();
         let mut t = Trace::new(&s).unwrap();
-        let id = runs(&mut dir, &t, &[(vec![1, 2, 3], 1)]);
-        assert!(t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).err().unwrap().contains("kept folder"));
+        // A kept trace's runs lie where its members do (AD-004): a directory with no kept folder makes none.
+        assert!(t.try_open(&mut dir, 1).err().unwrap().contains("kept folder"));
         let mut dir = Directory::default().with_kept(&folder);
         for step in 0..12u64 {
             let (pairs, next) = if step == 0 { big_run(&mut r, 2000) } else { small_run(&mut r, &set, 40) };
@@ -1272,4 +1273,88 @@ fn a_dict_column_past_its_scratch_grows_the_slot_and_runs_again() {
     assert!(grown > 4096, "the scratch slot grew: {grown}");
     assert_eq!(small_tags, tags);
     assert_eq!(got, want, "the same layer");
+}
+
+/// AD-004: a delta's key index. A probe of a delta on a key column (here its order's first) reads its key's bucket,
+/// not its pairs: a probe of a chain of two deltas of 8000 and 2000 pairs reads the rows of its key and the few its
+/// buckets share, and finds what the set holds; a probe on another column scans, and finds the same.
+#[test]
+fn a_probe_of_a_delta_reads_its_keys_bucket() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    let s = Shape::run(vec![ColType::I64, ColType::I32], vec![0, 1], None);
+    let (reg, mut dir, t) = setup_of(&s);
+    let n = 4000i64;
+    let first: Vec<(Vec<i64>, i32)> = (0..n).flat_map(|k| [(vec![k, k % 7], 1), (vec![k, 100 + k % 3], 1)]).collect();
+    let base = delta(&reg, &mut dir, &t, None, &first);
+    // Over it: each fourth key's first row gone, and a row come.
+    let second: Vec<(Vec<i64>, i32)> = (0..n).step_by(4).flat_map(|k| [(vec![k, k % 7], -1), (vec![k, 200], 1)]).collect();
+    let head = delta(&reg, &mut dir, &t, Some(base), &second);
+    let mut set: Rows = first.iter().map(|(r, _)| r.clone()).collect();
+    for (r, d) in &second {
+        if *d < 0 { set.remove(r) } else { set.insert(r.clone()) };
+    }
+    let l = t.read(&dir, &[Some(head)]).unwrap();
+    let table = l.table();
+    let st = t.state(&table, Some(head)).unwrap();
+    let reads = AtomicU64::new(0);
+    let (c0, c1) = ([ColumnIndex::new(0)], [ColumnIndex::new(1)]);
+    let (mut most, mut probes) = (0u64, 0u64);
+    for k in (0..n).step_by(13).chain([n, n + 5, -1]) {
+        let want: Rows = set.iter().filter(|r| r[0] == k).cloned().collect();
+        reads.store(0, Relaxed);
+        let got: Rows = st.state().counted(&reads).matching(&c0, &[k]).map(|id| row(&st, id)).collect();
+        assert_eq!(got, want, "key {k}: its rows");
+        most = most.max(reads.load(Relaxed));
+        probes += 1;
+    }
+    assert!(most <= 24, "a probe of a key reads its bucket, not the deltas' 10000 pairs: {most} rows read at most of {probes}");
+    for v in [3, 101, 200, 999] {
+        let want: Rows = set.iter().filter(|r| r[1] == v).cloned().collect();
+        let got: Rows = st.state().matching(&c1, &[v]).map(|id| row(&st, id)).collect();
+        assert_eq!(got, want, "column 1 (no key index) = {v}: a scan finds the same");
+    }
+}
+
+/// AD-004: a state a reader holds is never folded away. A geometric trace folds each push that is due, unless a
+/// reader holds a state below it (`Trace::hold`): its fold is then the members above it, and the held state stays a
+/// member, its change to the head read from the chain. Let go, the trace folds as due again.
+#[test]
+fn a_fold_never_reaches_below_a_held_state() {
+    let (reg, mut dir, _) = setup();
+    let mut t = Trace::new(&shape()).unwrap();
+    let mut r = rng(23);
+    let mut set = Rows::new();
+    let mut step = |t: &mut Trace, dir: &mut Directory, set: &mut Rows| {
+        let (pairs, next) = small_run(&mut r, set, 40);
+        let id = runs(dir, t, &pairs);
+        t.push(&reg, dir, id, Tiling::WHOLE).unwrap();
+        *set = next;
+    };
+    for _ in 0..4 {
+        step(&mut t, &mut dir, &mut set);
+    }
+    let held = t.head();
+    let at_held = set.clone();
+    t.hold(held);
+    for k in 0..6 {
+        step(&mut t, &mut dir, &mut set);
+        assert!(t.chain.contains(&held.unwrap()), "push {k}: the held state is a member");
+        let l = t.read(&dir, &[held, t.head()]).unwrap();
+        let table = l.table();
+        let b = t.change(&table, held, t.head()).unwrap();
+        check(&b);
+        let gone: Rows = b.gone().map(|id| row(b.before().unwrap(), id)).collect();
+        let added: Rows = b.added().map(|id| row(b.after(), id)).collect();
+        assert_eq!(gone, at_held.difference(&set).cloned().collect::<Rows>(), "push {k}: gone since the held state");
+        assert_eq!(added, set.difference(&at_held).cloned().collect::<Rows>(), "push {k}: added since the held state");
+    }
+    let before = t.chain.len();
+    t.let_go(held);
+    for _ in 0..4 {
+        step(&mut t, &mut dir, &mut set);
+    }
+    assert!(t.chain.len() < before + 4, "let go, its pushes fold as due: {} members from {before}", t.chain.len());
+    let l = t.read(&dir, &[t.head()]).unwrap();
+    let table = l.table();
+    assert_eq!(rows_of(&t.state(&table, t.head()).unwrap()), set);
 }

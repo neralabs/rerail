@@ -146,7 +146,7 @@ impl DocSet {
             Some(t) => t.bound(&bench.dir),
             None => 0,
         };
-        let (rows, keys) = (self.tape.open(&mut bench.dir, n), open_runs(&mut bench.dir, &asks_shape().encode()?, nk));
+        let (rows, keys) = (self.tape.open_scratch(&mut bench.dir, n), open_runs(&mut bench.dir, &asks_shape().encode()?, nk));
         let release = |dir: &mut Directory| [rows, keys].into_iter().for_each(|x| dir.release(x));
         let parts = match Parts::open(&mut bench.dir, n) {
             Ok(p) => p,
@@ -199,7 +199,7 @@ impl DocSet {
         }
         for t in [&mut self.tape, &mut self.world.places] {
             let Some(h) = t.head() else { continue };
-            let runs = t.open(&mut bench.dir, 4);
+            let runs = t.try_open(&mut bench.dir, 4)?;
             if let Err(e) = drop_parts(&bench.ops, &mut bench.dir, h, parts, -1, runs) {
                 bench.dir.release(runs);
                 return Err(e);
@@ -366,7 +366,7 @@ impl DocSet {
 
     /// Every document of the set at `h` (of `n` ids at most), a sealed parts block.
     fn every_document(&self, bench: &mut Bench, h: BlockId, n: usize) -> Result<Parts, String> {
-        let rows = self.tape.open(&mut bench.dir, n);
+        let rows = self.tape.open_scratch(&mut bench.dir, n);
         let parts = match Parts::open(&mut bench.dir, n) {
             Ok(p) => p,
             Err(e) => {
@@ -610,7 +610,7 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
             }
         }
         // Its delta read, the run's before is no longer a member the set needs: the folds due by size (P§11.4's
-        // roll-up, the document set's; AD-004), the kept tape's every delta.
+        // roll-up, the document set's; AD-004).
         let (tape_was, asks_was) = (docs.tape.head(), inst.ask_heads());
         docs.tape.roll_up_run(&bench.ops, &mut bench.dir, Tiling::WHOLE)?;
         inst.roll_up_want(&mut bench.cx())?;
@@ -628,13 +628,6 @@ pub fn run(l1: &L1, inst: &mut Instance, l0: &str, module: &str, globals: Atoms,
     // An execution ended: the residency drops everything `DROP_AFTER` from now, unless another run comes first.
     bench.dir.executed();
     let (doc, work, count) = ran?;
-    // Kept: every kept trace's deltas folded, so its pins name layers in kept files (AD-004).
-    if bench.dir.lasting() == crate::dir::PLACE_KEPT {
-        let w = &mut docs.world;
-        let mut kept: Vec<&mut Trace> = vec![&mut docs.tape, &mut w.leaves, &mut w.answers, &mut w.places, bench.blobs.rows_mut()];
-        kept.extend(inst.traces_mut());
-        Trace::fold_kept(&bench.ops, &mut bench.dir, &mut kept, Tiling::WHOLE)?;
-    }
     let pins = Pins { tape: docs.tape.head(), outs: inst.heads(), atoms: Global { block: globals.0, count }, world: docs.world.heads(), blobs: bench.blobs.head(), want: inst.want.head(), asks: inst.ask_heads() };
     if bench.dir.lasting() == crate::dir::PLACE_KEPT {
         let id = pins.keep(&bench.ops, &mut bench.dir)?;

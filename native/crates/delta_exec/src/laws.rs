@@ -219,8 +219,8 @@ fn edit_among_in(bench: &mut Bench, base: &Path, others: usize, edit: Edit) -> R
     // The cold run's end (`boot::run`'s): the set's folds due by size (AD-004).
     docs.tape.roll_up_run(&bench.ops, &mut bench.dir, crate::op::Tiling::WHOLE)?;
     let (h1, c1, o1) = (docs.tape.head(), u64::from(atoms.count(&bench.dir)), inst.heads());
-    // The outputs' befores, held as a reader holds a generation: the step may roll them up.
-    let _held: Vec<_> = o1.iter().flatten().filter_map(|&h| bench.dir.block(h)).collect();
+    // The outputs' befores, held (`Trace::hold`): no fold reaches below them.
+    inst.outs.iter_mut().zip(&o1).for_each(|(t, b)| t.hold(*b));
     let rows1 = outs(bench, &inst)?;
     // The edit.
     match edit {
@@ -325,7 +325,7 @@ pub fn coalescing(bench: &mut Bench, base: &Path) -> Result<Coalesced, String> {
     let mut undo = Instance::new(&L1, &mut bench.dir)?;
     step(bench, &mut undo, 0, 1)?;
     let o = undo.heads();
-    let _held: Vec<_> = o.iter().flatten().filter_map(|&h| bench.dir.block(h)).collect();
+    undo.outs.iter_mut().zip(&o).for_each(|(t, b)| t.hold(*b));
     let undo_work = step(bench, &mut undo, 1, 4)?;
     let undo_rows_same = outs(bench, &undo)? == at_l0;
     let mut undo_out_identity = true;

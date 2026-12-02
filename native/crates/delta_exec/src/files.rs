@@ -163,7 +163,7 @@ impl BlobRows {
         let shape = Shape::run(vec![ColType::I64], vec![0], None).encode()?;
         let plan = Plan::write(ops, dir, &[Section { tag: Tag::Live, shape, rows: &keys }])?;
         let at = plan.at(Tag::Live).expect("its section");
-        let runs = self.rows.open(dir, self.rows.bound(dir).max(1));
+        let runs = self.rows.open_scratch(dir, self.rows.bound(dir).max(1));
         let ran = crate::semi::anti_given(ops, dir, Some(head), self.rows.shape().arity(), 4, at, runs).and_then(|()| {
             let l = dir.read("the blobs' rows' blocks", &[runs])?;
             let r = rerail_blocks::layer::Runs::new(l.block(0));

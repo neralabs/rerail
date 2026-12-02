@@ -182,3 +182,61 @@ the harness's `push_with`. No step of the engine calls it.
   (`the_boot_run_on_replicas_moves_only_what_the_host_reads`) now names the step's answer, "a runs block's counters"
   (32 range reads of 8 bytes), where "the commit's answer" was.
 - delta_core, the twins, and blocks' layer, bistate and relation tests.
+
+## Step 4: folds by size alone, 2026-12-01
+
+Step 3 left three folds that did not come from size. Each made a fold follow a control-flow point, against **Folding
+is by size** above:
+- `fold_kept` folded every kept trace's deltas at every run's end, however small the change: a commit per run.
+- `DELTA_FOLD` = 64 folded any step past 64 pairs at once: the old commit, for any big step.
+- Nothing kept a reader's before from being folded away, and a fold renumbers the rows it folds. A reader whose
+  before was folded reads its change by ids, in the state's size, not the change's.
+
+Folding by the geometric policy alone gives the log-structured bound: a row is folded O(log n) times, so a change of
+k rows costs O(k log n) in folds, amortized. The fold of a delta over ∅ (step 3's ∅ rule) and the fold at
+`MAX_LAYERS` stay. Each turns a delta into a layer once, O(1) more per row.
+
+**Kept deltas lie in kept files.** A runs block is placed where its trace's members lie (`try_open_runs`, by the
+shape's placement), so keeping a run folds nothing. `fold_kept` is removed. A resumed head may be a delta, so a
+resumed trace learns its deltas from the directory (`Trace::learn`). It reads each member's mark and counters where
+they lie and walks down by `Directory::below` to the first layer, or ∅. A run's scratch rows (read and let go, never
+pushed) stay where a run's blocks lie (`open_scratch`).
+
+A runs block's body is now the room its writer lays out (`Directory::grow_body`, at open). A writer lays a runs
+block's arrays over the whole reservation (`runs_cap`). A freeze cuts a block to its body, and cuts a kept file to
+the byte. A runs block in a kept file lost its value index, so its rows read as not alive. A run's block had only
+escaped because its freeze keeps whole MBs; a big one would not have.
+
+**Each delta has a key index**, so a probe reads its matches, not its pairs:
+- **Columns.** It indexes each key column, the ones a layer's probe answers by an index: the canonical order's first
+  column and each declared index's first column (`runs::key_cols`).
+- **Layout.** Per key column there are buckets (`mask + 1`, as the value index has), each the head of a list of
+  values' first places, and a next per place. `RunsHead::kix_at` says where each column's index lies (0 when the
+  column has none).
+- **Writers.** A value is linked once, by the writer whose place took its slot first, with one atomic exchange of
+  its bucket's head. All three writers do this: `runs_set_in`, `RunsW::index` and the UKL's `runs_index`.
+- **Readers.** `ProbeIter` (a `Keyed` candidate list) and `trace.h`'s `PROBE_KEYED` walk the key's bucket. They keep
+  the same checks as before: the column's value, and whether the row is live.
+
+`DELTA_FOLD` is removed. A probe on a column with no index scans a delta, as it scans a layer. The planner's bounds
+of a column (`State::stats`) still scan a delta's pairs.
+
+**Holds.** A reader holds its before (`Trace::hold`, `let_go`), and no fold takes a held state or a member below it
+(`Trace::due` cuts a fold to the members above the held state, when they are every delta, and otherwise waits). The
+holders are:
+- the threaded pipeline: each stage's sources' befores, until every stage has read them;
+- L9's outputs' befores, until their change is checked;
+- the laws harness's befores.
+These were `_held` block handles. Those kept the blocks alive, but not their places in the chain.
+
+**Checked.**
+- delta_exec's library, 120 tests, among them:
+  - `a_probe_of_a_delta_reads_its_keys_bucket`: two deltas of 8000 and 2000 pairs; a key's probe reads at most 24
+    rows, and a probe on another column scans and finds the same rows;
+  - `a_fold_never_reaches_below_a_held_state`, which fails without the hold;
+  - `a_kept_trace_lies_in_its_files_and_opens_again`, whose runs now lie in kept files;
+  - the L1 restart (`a_later_process_starts_where_the_last_run_left_off`);
+  - the growth laws, without `DELTA_FOLD`.
+- The UKL code regenerated: `every_ukl_version_checks_against_its_twin` on the CPU, and delta_device's library on
+  Metal (19 tests, the replicas among them).
+- delta_core, the twins, and blocks' layer, bistate and relation tests.

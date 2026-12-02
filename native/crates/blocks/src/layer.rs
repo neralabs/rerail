@@ -324,19 +324,29 @@ impl<'a> RunsW<'a> {
         };
         let mask = h.mask as usize;
         let mut s = (d as usize) & mask;
-        loop {
+        let first = loop {
             let key = word(h.keys_at as usize + 4 * s);
             let cur = match key.load(Relaxed) {
                 0 => match key.compare_exchange(0, i + 1, SeqCst, SeqCst) {
-                    Ok(_) => break,
+                    Ok(_) => break true,
                     Err(seen) => seen,
                 },
                 k => k,
             };
             if same(cur - 1) {
-                break;
+                break false;
             }
             s = (s + 1) & mask;
+        };
+        // The value's first place, linked into its key's bucket on each key column (`RunsHead::kix_at`).
+        if first {
+            for (c, &kix) in h.kix_at.iter().enumerate().take(row.len()) {
+                if kix != 0 {
+                    let b = kix as usize + 4 * rerail_delta_core::runs::key_slot(row[c], h.mask);
+                    let old = word(b).swap(i + 1, Relaxed);
+                    word(rerail_delta_core::runs::key_next_at(kix, h.mask) as usize + 4 * i as usize).store(old, Relaxed);
+                }
+            }
         }
         word(h.slot_at as usize + 4 * i as usize).store(s as u32, Relaxed);
         let was = word(h.nets_at as usize + 4 * s).fetch_add(diff as u32, Relaxed) as i32;

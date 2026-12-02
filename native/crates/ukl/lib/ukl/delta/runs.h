@@ -72,11 +72,15 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
     ukl_fence_device();
     UKL_GLOBAL uint32_t* keys = runs_keys(r);
     uint32_t mask = U32(r, RUNS_MASK_AT), s = (uint32_t)h & mask;
+    bool first = false;
     for (;;) {
         uint32_t cur = ukl_atomic_load(keys + s);
         if (cur == 0u) {
             cur = ukl_atomic_cas(keys + s, 0u, k + 1u);
-            if (cur == 0u) break;
+            if (cur == 0u) {
+                first = true;
+                break;
+            }
             // A weak exchange that failed spuriously throughout (`~0`): the slot tried again.
             if (cur == 0xFFFFFFFFu) continue;
         }
@@ -85,6 +89,14 @@ UKL_INLINE void runs_index(Blk r, uint32_t k, int32_t d) {
         s = (s + 1u) & mask;
     }
     U32(r, U64(r, RUNS_SLOT_AT) + 4u * k) = s;
+    // The value's first place, linked into its key's bucket on each key column (an exchange of the bucket's head).
+    if (first)
+        for (uint32_t c = 0u, n = runs_arity(r); c < n; c++) {
+            uint64_t kix = U64(r, RUNS_KIX_AT + 8u * c);
+            if (kix == 0u) continue;
+            uint32_t old = ukl_atomic_exchange((UKL_GLOBAL uint32_t*)(r + kix) + delta_key_slot(runs_get(r, k, c), mask), k + 1u);
+            U32(r, delta_key_next_at(kix, mask) + 4u * k) = old;
+        }
     int32_t was = (int32_t)ukl_atomic_add(runs_nets(r) + s, (uint32_t)d);
     // The count of values changed: one more when the net leaves 0, one less when it comes back (`changed_by`).
     int32_t moved = (was == 0 && d != 0 ? 1 : 0) - (was != 0 && was + d == 0 ? 1 : 0);

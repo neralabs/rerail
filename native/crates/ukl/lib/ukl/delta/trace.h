@@ -247,6 +247,7 @@ UKL_INLINE uint32_t layer_index_on(Layer l, uint32_t c) {
 #define PROBE_RANGE 0u
 #define PROBE_BUCKET 1u
 #define PROBE_ROWS 2u
+#define PROBE_KEYED 3u
 // A probe of column `c` for `v`; or (`keyn` past 1) of a key, the first `keyn` columns of row `gk` of runs `g`: where
 // a layer's order begins with the key's columns, its rows of that key are one range, found by the key's lower bound
 // (as the twin's `Read::matching`), not by its first column's alone.
@@ -255,6 +256,8 @@ typedef struct Probe {
     Layer l;
     int64_t v;
     uint32_t head, own, next, c, kind, x, i, end, gk, keyn, ranged;
+    // A delta's key index: where its places' nexts lie (`PROBE_KEYED`: `i` its next place plus one).
+    uint64_t kn;
 } Probe;
 
 UKL_INLINE Probe probe_of(CBlk t, uint32_t head, uint32_t c, int64_t v) {
@@ -273,6 +276,7 @@ UKL_INLINE Probe probe_of(CBlk t, uint32_t head, uint32_t c, int64_t v) {
     p.gk = 0u;
     p.keyn = 1u;
     p.ranged = 1u;
+    p.kn = 0u;
     return p;
 }
 
@@ -305,7 +309,18 @@ UKL_INLINE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
     p->i = l.start;
     p->end = l.end;
     p->kind = PROBE_ROWS;
-    if (l.end == l.start || l.delta) return;
+    if (l.end == l.start) return;
+    if (l.delta) {
+        // A delta's key index's bucket, on a key column (`runs::key_cols`), else its pairs.
+        uint64_t kix = p->c < MAX_COLS ? U64(l.rows, RUNS_KIX_AT + 8u * p->c) : 0u;
+        if (kix == 0u) return;
+        uint32_t mask = U32(l.rows, RUNS_MASK_AT);
+        p->kind = PROBE_KEYED;
+        p->kn = delta_key_next_at(kix, mask);
+        p->i = U32(l.rows, kix + 4u * delta_key_slot(p->v, mask));
+        p->end = 0u;
+        return;
+    }
     if (l.order[0] == p->c) {
         // The key's columns the order begins with: its range is theirs.
         uint32_t n = 1u;
@@ -333,6 +348,12 @@ UKL_INLINE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
 
 UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
     for (;;) {
+        while (p->kind == PROBE_KEYED && p->i != 0u) {
+            uint32_t k = p->i - 1u, id = p->l.start + k;
+            p->i = U32(p->l.rows, p->kn + 4u * k);
+            if (layer_get(p->l, id, p->c) != p->v) continue;
+            if (own_live(p->t, p->head, p->own, p->l, id)) return id;
+        }
         while (p->i < p->end) {
             uint32_t id = p->kind == PROBE_BUCKET ? clif_rel_group_row(p->l.rows, 0u, p->x, p->i) : p->i;
             p->i++;
