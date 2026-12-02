@@ -1,6 +1,6 @@
 import { rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, RerailEventLoop, RerailHost } from "../engine/adapter-contract.js";
+import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailEventLoop, RerailHost } from "../engine/adapter-contract.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import { readRepositoryState } from "../presentation/session-presentation.js";
 import { isRerailStarted } from "../runtime/repository-start.js";
@@ -319,7 +319,7 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
     // subagents, which all carry the parent's session id, do not queue behind each other's checks until one gives up.
     // Each answer's facts are kept for the adapter, which then asks the daemon for none of them again.
     let facts: EventAnswerFacts = {};
-    const ingest = (adapterEvent: AdapterEvent) => lock.released(() => link.ingest(adapterEvent, configuration))
+    const ingest = (adapterEvent: AdapterEvent, handover?: EventHandover) => lock.released(() => link.ingest(adapterEvent, configuration, handover?.written))
       .then(({ eventId: _eventId, deliveries, ...answered }) => {
         facts = { ...facts, ...answered };
         return deliveries;

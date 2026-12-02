@@ -168,7 +168,6 @@ fn insert_parts(digests: &[[u8; 32]], parts: Vec<([u8; 32], &Plan, &Grammar, Par
     insert(digests, placements)
 }
 
-/// Writes a document's parts into `slab` at `offset` (`plan.bytes()` of room), checked.
 /// Where a document's bytes come from: a store's frames, decompressed into the slab, or an image
 /// and source already in memory, copied.
 #[derive(Clone, Copy)]
@@ -177,6 +176,7 @@ enum Parts<'a> {
     Bytes(&'a [u8], &'a [u8]),
 }
 
+/// Writes a document's parts into `slab` at `offset` (`plan.bytes()` of room), checked.
 fn place(
     slab: &Arc<Slab>,
     offset: usize,
@@ -194,37 +194,7 @@ fn place(
     let lines_at = codes_at + aligned(24 * plan.codes);
     let tape = region(tape_at, plan.tape);
     let source = region(source_at, plan.source);
-    match parts {
-        // Decompressed straight into the slab, to the frames' raw lengths exactly (a 16z tape is read whole when
-        // planned), then checked: the store's bytes are the tape's and the source's whose digests the store holds.
-        Parts::Frames(frames) => {
-            if plan.z.is_none() {
-                frames.tape_frame.copy_into(tape).map_err(|error| invalid(format!("tape frame: {error}")))?;
-            }
-            frames.source_frame.copy_into(source).map_err(|error| invalid(format!("source frame: {error}")))?;
-            let source_sha256: [u8; 32] = Sha256::digest(&*source).into();
-            if source_sha256 != frames.source_sha256 {
-                return Err(invalid("a resident source's digest"));
-            }
-            // The key is the tape's identity: its bytes as stored and its source's (`HashKey::tape_identity`).
-            let stored = plan.z.as_ref().map_or(&*tape, |z| z.as_bytes());
-            if crate::code_rule_dsl::tape::tape_identity(&source_sha256, stored) != *digest {
-                return Err(invalid("a resident tape's digest"));
-            }
-        }
-        // A document in memory: its digest was made from these same bytes (`TapeDoc::tape_digest`), so
-        // there is nothing read to check them against.
-        Parts::Bytes(image, text) => {
-            if plan.z.is_none() {
-                tape.copy_from_slice(image);
-            }
-            source.copy_from_slice(text);
-        }
-    }
-    // A 16z tape, checked as stored, is laid out as format 16 where it is placed.
-    if let Some(z) = &plan.z {
-        z.decode_into(tape).map_err(invalid)?;
-    }
+    fill_parts(parts, tape, source, plan, digest)?;
     let tape = &*tape;
     let source = &*source;
     if std::str::from_utf8(source).is_err() {
@@ -271,10 +241,8 @@ fn place(
     // SAFETY: as the codes', `4 * lines` bytes.
     let lines = unsafe { std::slice::from_raw_parts_mut(base.add(lines_at).cast::<u32>(), plan.lines) };
     lines[0] = 0;
-    let mut line = 1;
-    for (at, _) in source.iter().enumerate().filter(|(_, byte)| **byte == b'\n') {
+    for (line, (at, _)) in (1..).zip(source.iter().enumerate().filter(|(_, byte)| **byte == b'\n')) {
         lines[line] = at as u32 + 1;
-        line += 1;
     }
     view.codes = at(codes_at)?;
     view.source = at(source_at)?;
@@ -293,6 +261,42 @@ fn place(
         bytes: [aligned(plan.tape), aligned(plan.source), plan.derived()],
         tape_length: plan.tape,
     })
+}
+
+/// Writes `parts` into the document's tape and source regions, checking a store's bytes against their digests.
+/// A 16z tape, checked as stored, is laid out as format 16 where it is placed.
+fn fill_parts(parts: Parts<'_>, tape: &mut [u8], source: &mut [u8], plan: &Plan, digest: &[u8; 32]) -> Result<(), Error> {
+    match parts {
+        // Decompressed straight into the slab, to the frames' raw lengths exactly (a 16z tape is read whole when
+        // planned), then checked: the store's bytes are the tape's and the source's whose digests the store holds.
+        Parts::Frames(frames) => {
+            if plan.z.is_none() {
+                frames.tape_frame.copy_into(tape).map_err(|error| invalid(format!("tape frame: {error}")))?;
+            }
+            frames.source_frame.copy_into(source).map_err(|error| invalid(format!("source frame: {error}")))?;
+            let source_sha256: [u8; 32] = Sha256::digest(&*source).into();
+            if source_sha256 != frames.source_sha256 {
+                return Err(invalid("a resident source's digest"));
+            }
+            // The key is the tape's identity: its bytes as stored and its source's (`HashKey::tape_identity`).
+            let stored = plan.z.as_ref().map_or(&*tape, |z| z.as_bytes());
+            if crate::code_rule_dsl::tape::tape_identity(&source_sha256, stored) != *digest {
+                return Err(invalid("a resident tape's digest"));
+            }
+        }
+        // A document in memory: its digest was made from these same bytes (`TapeDoc::tape_digest`), so
+        // there is nothing read to check them against.
+        Parts::Bytes(image, text) => {
+            if plan.z.is_none() {
+                tape.copy_from_slice(image);
+            }
+            source.copy_from_slice(text);
+        }
+    }
+    if let Some(z) = &plan.z {
+        z.decode_into(tape).map_err(invalid)?;
+    }
+    Ok(())
 }
 
 /// Releases everything resident: documents, slabs (as their last batch lets go) and compiled

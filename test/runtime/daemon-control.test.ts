@@ -206,6 +206,43 @@ describe("Rerail daemon control", () => {
     }
   });
 
+  // Inside a macOS Seatbelt sandbox signal 0 to this user's own daemon answers EPERM, as to another user's process: a
+  // lookup that read EPERM as another user's deleted a live daemon's daemon.json. The engine's proof tells them apart.
+  it.runIf(process.platform !== "win32")("keeps the daemon a sandbox may not signal once its engine proves the capability", async () => {
+    const daemon = await RerailDaemon.start({
+      version: "0.0.0-test",
+      databasePath: join(home, "rerail.sqlite"),
+      workspaceRoot: home,
+      port: 0,
+      nativeHealth: () => ({ ok: true, kernelVersion: "1" }),
+    });
+    const sandboxed = fakeMachine("darwin", {
+      kill: () => {
+        throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      },
+      capabilityProof: engineCapabilityProof,
+    });
+    try {
+      const stateFile = join(home, DAEMON_STATE_FILE);
+      const state = daemon.state();
+      await writeFile(stateFile, JSON.stringify(state));
+      expect(await recordedDaemonAlive(state, sandboxed)).toBe(true);
+      expect(await lookupDaemon(home, sandboxed)).toMatchObject({ status: "running", state: { pid: process.pid }, health: { pid: process.pid } });
+      expect(existsSync(stateFile)).toBe(true);
+
+      // A record whose capability the engine does not hold is another's, and its URL is never sent one.
+      const probe = vi.fn(async () => Response.json({ status: "ok", pid: process.pid }));
+      vi.stubGlobal("fetch", probe);
+      await writeFile(stateFile, JSON.stringify({ ...state, accessToken: "another-capability" }));
+      expect(await lookupDaemon(home, sandboxed)).toEqual({ status: "absent" });
+      expect(probe).not.toHaveBeenCalled();
+      expect(existsSync(stateFile)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      await daemon.close();
+    }
+  });
+
   it("ignores a state file whose listener belongs to a different process", async () => {
     const daemon = await RerailDaemon.start({
       version: "0.0.0-test",
@@ -1140,9 +1177,11 @@ describe("a state file Windows left behind", () => {
     expect(await recordedDaemonAlive(state, { ...windows([PIPE_NAME]), kill: denied, ...proving })).toBe(true);
     // An engine silent to the proof has proved nothing, so it is sent nothing.
     expect(await recordedDaemonAlive(state, { ...windows([PIPE_NAME]), capabilityProof: async () => "silent" })).toBe(false);
-    // Elsewhere the pid decides, and an EPERM is another user's process.
+    // Elsewhere a pid this user may signal decides; an EPERM is another user's process unless its engine proves the
+    // capability, as this user's daemon does when a sandbox denies the signal.
     expect(await recordedDaemonAlive(state, { ...windows([]), platform: "linux" })).toBe(true);
-    expect(await recordedDaemonAlive(state, { ...windows([]), platform: "linux", kill: denied, ...proving })).toBe(false);
+    expect(await recordedDaemonAlive(state, { ...windows([]), platform: "linux", kill: denied })).toBe(false);
+    expect(await recordedDaemonAlive(state, { ...windows([]), platform: "linux", kill: denied, ...proving })).toBe(true);
   });
 
   // main's proof connected to a busy pipe as Node does, waiting for a free instance before its limit began: a hook's
@@ -1187,12 +1226,6 @@ describe("a state file Windows left behind", () => {
     expect(await lookupDaemon(home, { ...elevated, capabilityProof: async () => "refused" })).toEqual({ status: "absent" });
     expect(probe).not.toHaveBeenCalled();
     expect(existsSync(stateFile)).toBe(false);
-
-    // On macOS and Linux an EPERM is another user's process, and nothing is asked.
-    await writeFile(stateFile, JSON.stringify(state));
-    asked.length = 0;
-    expect(await lookupDaemon(home, { ...elevated, platform: "linux" })).toEqual({ status: "absent" });
-    expect(asked).toEqual([]);
   });
 
   it("sends the capability to a daemon this user may signal only once its engine proves it holds it", async () => {

@@ -1,0 +1,13 @@
+# @neralabs/rerail-pack-prisma
+
+Every notable change to this rule pack, latest first. Each release says how many rules the pack ships, then lists its changes, rule by rule, under Added, Changed, Deprecated, Removed, Fixed and Security, as in [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/); releases from before the pack's notes took that format list them without those headings. There are two differences: a heading reads `## <version> (<date>)` rather than `## [<version>] - <date>`, and changes waiting for the next release are [changesets](../../.changeset/README.md), so there is no `## Unreleased`.
+
+Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
+
+## 0.2.0 (2026-12-02)
+
+3 rules, all on by default.
+
+### Changed
+
+- Adds a Prisma pack with client-reuse, unchecked request-data and transaction side-effect rules enabled. Rules below the measurement bar, looped queries and interpolated raw SQL among them, stay outside the published pack.

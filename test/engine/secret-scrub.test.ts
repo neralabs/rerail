@@ -240,6 +240,25 @@ describe("scrubSecrets", () => {
     expect(scrubbed).toMatch(/^\[redacted:private-key:[0-9a-f]{6}\]\(output truncated\)$/u);
   });
 
+  it("ends a cut-off private key before an escaped quote, so JSON text still parses, and takes a backslash of its own", () => {
+    // JSON text escapes each quote and backslash of a value: a block cut off right before a quote is followed by `\"`,
+    // whose backslash is the quote's; a block that ends in a backslash is followed by `\\"`, both backslashes its own.
+    const block = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0B\nZq8Lm2Vx9Rt4Kp7Wn1Xc5Ty3";
+    for (const [value, secret] of [
+      [{ command: `printf '%s\\n' "${block}" > key.pem`, description: "Write the key" }, block],
+      [{ content: `export const key = "${block.replaceAll("\n", "\\n")}";\n` }, block.replaceAll("\n", "\\n")],
+      [{ note: `${block}\\` }, `${block}\\`],
+    ] as const) {
+      const text = JSON.stringify(value);
+      const secretText = JSON.stringify(secret).slice(1, -1);
+      const scrubbed = scrubSecrets(text);
+      expect(scrubbed, text).toBe(text.replace(secretText, `[redacted:private-key:${hash(secretText)}]`));
+      expect(() => JSON.parse(scrubbed) as unknown, text).not.toThrow();
+    }
+    // A text cut off right after a backslash still ends in the block.
+    expect(scrubSecrets(`${block}\\`)).toBe(`[redacted:private-key:${hash(`${block}\\`)}]`);
+  });
+
   it("redacts a value assigned to a secret-like key without a hash, in every assignment form", () => {
     for (const [text, expected] of [
       ["DB_PASSWORD=Tr0ub4dor&3xyzQ", "DB_PASSWORD=[redacted:password]"],
@@ -292,6 +311,41 @@ describe("scrubSecrets", () => {
       ["Server=db;Uid=sa;Pwd=Zk9xQ2mP7vLw8s;", "Server=db;Uid=sa;Pwd=[redacted:password];"],
       ["auth: Bearer-Zk9xQ2mP7vLw8s", "auth: [redacted:auth]"],
     ] as const) expect(scrubSecrets(text), text).toBe(expected);
+  });
+
+  it("redacts a value in escaped quotes, as JSON text holds a command or a JSON file, and keeps the text JSON", () => {
+    // A tool call's input kept as text, and a JSON file read as text, escape each double quote they hold.
+    for (const [value, expected] of [
+      [
+        { command: 'PGPASSWORD="Zk9xQ2mP7vLw8s" psql -h localhost -c "select 1"' },
+        { command: 'PGPASSWORD="[redacted:password]" psql -h localhost -c "select 1"' },
+      ],
+      [{ content: '{"password": "Zk9xQ2mP7vLw8s"}' }, { content: '{"password": "[redacted:password]"}' }],
+      [{ command: 'PGPASSWORD="hunter2" psql; TOKEN="${GH_TOKEN}" gh' }, { command: 'PGPASSWORD="hunter2" psql; TOKEN="${GH_TOKEN}" gh' }],
+    ] as const) expect(scrubSecrets(JSON.stringify(value)), JSON.stringify(value)).toBe(JSON.stringify(expected));
+  });
+
+  it("redacts a secret inside a quoted value it keeps, as one running from a key's closing quote to the next string", () => {
+    // `"token:"` ends in a key, so its closing quote opens a value that runs to `"x"`: another rule's marker or a
+    // placeholder word in it keeps that value, and the password after them is redacted as it is outside quotes.
+    const token = `[redacted:github-token:${hash(GITHUB_PAT_CLASSIC)}]`;
+    for (const [command, expected] of [
+      [`grep "token:" .env && GITHUB_TOKEN=${GITHUB_PAT_CLASSIC} DB_PASSWORD=Zk9xQ2mP7vLw8s ./run "x"`, `grep "token:" .env && GITHUB_TOKEN=${token} DB_PASSWORD=[redacted:password] ./run "x"`],
+      [`grep "token:" .env && echo changeme && DB_PASSWORD=Zk9xQ2mP7vLw8s ./run "x"`, `grep "token:" .env && echo changeme && DB_PASSWORD=[redacted:password] ./run "x"`],
+    ] as const) {
+      expect(scrubSecrets(JSON.stringify({ command })), command).toBe(JSON.stringify({ command: expected }));
+      expect(scrubSecrets(command), command).toBe(expected);
+      expect(scrubSecrets(command.replaceAll('"', "'")), command).toBe(expected.replaceAll('"', "'"));
+    }
+  });
+
+  it("ends a bare value before an escaped quote, so JSON text still parses, and keeps any other backslash in it", () => {
+    const text = JSON.stringify({ command: 'echo "TOKEN=Zk9xQ2mP7vLw8s"' });
+    expect(JSON.parse(scrubSecrets(text))).toEqual({ command: 'echo "TOKEN=[redacted:token]"' });
+    // A value ending in a backslash is followed by `\\"` in JSON text: both backslashes are the value's.
+    const backslash = JSON.stringify({ command: "TOKEN=Zk9xQ2mP7vLw8s\\" });
+    expect(JSON.parse(scrubSecrets(backslash))).toEqual({ command: "TOKEN=[redacted:token]" });
+    expect(scrubSecrets("DB_PASSWORD=Zk9x\\Q2mP7vLw8s")).toBe("DB_PASSWORD=[redacted:password]");
   });
 
   it("never redacts hashes, UUIDs, integrity strings or data URIs, even under a secret-like key", () => {
@@ -373,6 +427,7 @@ describe("scrubSecrets", () => {
     "eyJ-", ".eyJ", `eyJ${"a".repeat(10)}.`, ` eyJ${"a".repeat(5000)}`, "sk-", ` sk-${"a".repeat(300)}`, "AIza-",
     `-sk_live_${"a".repeat(300)}_`, "glpat-", "xoxb-", "pypi-", "a.a.a.a.a.a.a.a.a.a://u:", `a://${"a".repeat(255)}:${"a".repeat(255)} `,
     "Bearer ", "token=", "aws_secret_access_key=", "-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----!",
+    `token=\\"${"a".repeat(600)} `, '\\"token\\":\\"',
     // Key headers before an END line 32 KiB on, past the 20,000 characters a block may span: the loop finds that line
     // once, and each header too far from it for one block reuses it.
     `-----END RSA PRIVATE KEY-----${"-----BEGIN RSA PRIVATE KEY-----!".repeat(1024)}`,
