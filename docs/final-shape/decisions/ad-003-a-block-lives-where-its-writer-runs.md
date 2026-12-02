@@ -499,3 +499,30 @@ A4's (Relax, the twins; `delta_device`'s on the M5's Metal, and the CPU device's
 - Under Relax the CPU device's kernels wrote other facts than their twins at R1's tree (`order`, `semi_change`; a bus
   error once): the generated CPU Rust was behind its kernels. Regenerated at A4, the CPU device's version check and boot
   run pass under cargo.
+
+## Closed, 2026-12-01
+
+AD-003 is done. A block lives where its writer runs, nothing comes back when a launch or a flush ends, and the host
+reads the words it needs, each as a range: counters, lookups, answers and lengths.
+
+**What AD-004 changed here.** "The commit's answer" (B2, and "A host read moves the bytes it reads") is gone with the
+commit. A step's answer is now each runs block's counters, `claimed`, `needed` and `changed`: one 8-byte range read
+each, which the replicas test allows as "a runs block's counters". Roll-ups are folds by size (AD-004's steps 3 and 4),
+not decided at a commit. The record above stays as it was built.
+
+**The rules** (`scripts/check/check_engine_rules.py`, over the new engine's crates at aea36abbf1 and later):
+- Every Steer rule has 0 findings: `engine-no-device-readback`, `engine-host-never-sorts`, `engine-no-global-state`,
+  `engine-block-layout-fields`, `engine-no-git-processes`, `engine-no-machine-paths`, `engine-no-language-labels`,
+  `engine-no-opt-out-marks`, `engine-no-zeroing-on-hand-out`.
+- The Log rules name code for a design, not a count to drive to zero: `engine-block-copies-kept` 28,
+  `engine-host-computes-over-blocks` 6, `engine-host-hashes` 3. None of their findings came from AD-004.
+
+**The gate** (`cargo nextest run --profile gate --lib --features test-hooks`, on this phase's crates, on the M5):
+- blocks, delta_core, delta_twins and delta_exec: 322 tests passed, 2 skipped, in 9.7 s.
+- delta_device on Metal, 4 at a time: 19 tests passed, 1 skipped, in 57 s. These include the replicas' moves, the
+  boot run three ways, the boot run in the device's memory, the laws, L9 and the pipelines on the device or mixed,
+  and every UKL version against its twin.
+
+**Carried forward**, from **Open** above:
+- the three ways on a discrete card;
+- the whole-block pins an operator's inputs still take where its delta reads states on the host.
