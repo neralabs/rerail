@@ -85,16 +85,22 @@ function hunks(diff, path) {
 
 /**
  * Each entry of `groups` (context/copies.json: copyGroups) whose copies no longer read the same, as `<files>: entry
- * <n>'s copies no longer read the same`, from `read(path)`, a changelog's text in the work tree (null: none). Each copy
- * resolves to its section's bullet that pairs with it (pairedBullets), which may be none when its section changed size
- * or another bullet there has its text. The copies read the same when some resolved text is a bullet of every copy's
- * section; when none resolves, the copies were all removed.
+ * <n>'s copies no longer read the same`, from `read(path)`, a changelog's text in the work tree (null: none). A copy
+ * may now read as its section's bullet that pairs with it (pairedBullets), or, when none does (its section changed size
+ * or another bullet there has its text), as any bullet of its section left unpaired; with none left unpaired, it was
+ * removed. The copies read the same when one of those texts is a bullet of every copy's section, or when all were
+ * removed. A copy removed while another bullet of its section was reworded past pairing is held to that bullet's text.
  */
 export function copiesRefusals(groups, read) {
   const section = ({ path, section: heading }) => changelogBullets({ path, pack: null, text: read(path) ?? "", until: null }).filter((bullet) => bullet.section === heading);
-  const resolved = (copy) => pairedBullets(copy.bullets.map((text) => ({ text })), section(copy))[copy.index]?.text ?? null;
+  const readings = (copy) => {
+    const bullets = section(copy);
+    const paired = pairedBullets(copy.bullets.map((text) => ({ text })), bullets);
+    const own = paired[copy.index];
+    return own === undefined ? bullets.filter((bullet) => !paired.includes(bullet)).map(({ text }) => text) : [own.text];
+  };
   return groups.flatMap(({ entry, copies }) => {
-    const texts = new Set(copies.map(resolved).filter((text) => text !== null));
+    const texts = new Set(copies.flatMap(readings));
     const held = [...texts].some((text) => copies.every((copy) => section(copy).some((bullet) => bullet.text === text)));
     return texts.size === 0 || held ? [] : [`${copies.map(({ path }) => path).join(", ")}: entry ${entry}'s copies no longer read the same`];
   });

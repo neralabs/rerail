@@ -629,6 +629,11 @@ describe("copies of one bullet", () => {
     const dropOnlyA = (text) => reworded(text).replace("- Only a.\n", "");
     expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": dropOnlyA, "packs/b/CHANGELOG.md": reworded, "packs/c/CHANGELOG.md": reworded }))).toEqual([]);
     expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": (text) => text.replace("- Only a.\n", ""), "packs/b/CHANGELOG.md": reworded, "packs/c/CHANGELOG.md": reworded }))).toEqual([refusal]);
+    // Every copy's section changed size, so no copy pairs: each reads as its section's unpaired bullets.
+    const other = (text) => text.replace(shared, "Every rule now ships in `.rerail`, the rule language.");
+    const addOne = (change) => (text) => change(text).replace(/(- [^\n]*\n)/u, "$1- Another.\n");
+    expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": dropOnlyA, "packs/b/CHANGELOG.md": addOne(other), "packs/c/CHANGELOG.md": addOne(other) }))).toEqual([refusal]);
+    expect(copiesRefusals(groups, after({ "packs/a/CHANGELOG.md": dropOnlyA, "packs/b/CHANGELOG.md": addOne(reworded), "packs/c/CHANGELOG.md": addOne(reworded) }))).toEqual([]);
     expect(notesCheck({ diff: "", changelog: "", changed: [], copies: [refusal] })).toMatchObject({ ok: false, refusals: [refusal] });
   });
 
