@@ -775,6 +775,20 @@ pub fn install_sources_held(held: fn() -> Vec<(usize, String, usize, usize, u32,
 
 /// A new block for relations of `life` with room for `need` bytes and its others' margin: the chunk's, if a chunk's
 /// evaluation runs, counted while it lives.
+/// Whether every relation frozen is sealed (`RERAIL_SEAL=all`), as before decision 0622's amendment (2026-12-01):
+/// else only those a run keeps long and holds many bytes of (setfix's close), and none read in (`Rows::frozen`, a
+/// kept relation's rows).
+pub fn seal_all() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RERAIL_SEAL").is_ok_and(|v| v == "all"))
+}
+
+/// `rows` frozen at `n` as rows read in are (a source relation grown from, `Rows::frozen`): sealed only under
+/// `RERAIL_SEAL=all` (decision 0622, amended).
+pub fn frozen_in(rows: Rows, n: usize) -> Rows {
+    if seal_all() { rows.freeze(n) } else { rows.freeze_raw(n) }
+}
+
 /// Whether a relation's chunks are sealed (decision 0622); `RERAIL_SEAL_CHUNKS=off` leaves them raw.
 fn seal_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2751,7 +2765,9 @@ impl Rows {
             r.hint = n;
             r.extend_from_slice(&rows);
         }
-        r.freeze(n)
+        // Read in, these rows are sealed only under `RERAIL_SEAL=all` (decision 0622, amended): their reads decode
+        // what they would have read raw, for memory the run seldom holds at its peak.
+        frozen_in(r, n)
     }
 
     /// No rows yet, of `k` values each, living `life` long, with room for `rows` rows alone in a block, and past them

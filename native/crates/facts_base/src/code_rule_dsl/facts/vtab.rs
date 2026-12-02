@@ -2207,7 +2207,7 @@ impl Relation {
     pub fn growable(mut self) -> Self {
         self.grows = true;
         if let Some(cells) = self.cells.take() {
-            let _ = self.cells.set(cells.freeze(self.rows));
+            let _ = self.cells.set(super::rows::frozen_in(cells, self.rows));
         }
         self
     }
@@ -2290,7 +2290,7 @@ impl Relation {
             None => staged.into_inner().unwrap_or_else(|e| e.into_inner()).chunks_exact(k).for_each(|row| r.push(row)),
         }
         let cells = r.cells.take().expect("the grown rows");
-        let _ = r.cells.set(cells.freeze(r.rows));
+        let _ = r.cells.set(super::rows::frozen_in(cells, r.rows));
         r
     }
     /// A relation of `rows`, staged (`push`), not yet written into a block: rows a relation that goes on from another
@@ -2353,7 +2353,7 @@ impl Relation {
             let mut cells = super::rows::Rows::living(self.columns.len(), super::rows::Life::Source);
             cells.reserve(staged.len());
             cells.extend_from_slice(&staged);
-            if self.grows { cells.freeze(self.rows) } else { cells }
+            if self.grows { super::rows::frozen_in(cells, self.rows) } else { cells }
         })
     }
     fn index(&self, column: usize) -> &ColumnIndex {

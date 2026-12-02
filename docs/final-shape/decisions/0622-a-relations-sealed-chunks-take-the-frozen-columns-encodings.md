@@ -1,6 +1,6 @@
 # 0622. A relation's sealed chunks take the frozen columns' encodings
 
-Status: steps 1 and 2 built (2026-11-22), sealing narrowed to the relations a run keeps (2026-12-01, below); step 3 built behind `RERAIL_SEAL_TAILS=on`, off by default; step 4 built (2026-11-23, below). t52 step 5: written before it was built, as t52's plan
+Status: steps 1 and 2 built (2026-11-22), sealing narrowed to the relations a run keeps, then to nearly none (2026-12-01, below); step 3 built behind `RERAIL_SEAL_TAILS=on`, off by default; step 4 built (2026-11-23, below). t52 step 5: written before it was built, as t52's plan
 asks. t52 named it 0605; it is numbered past the highest record in any worktree (0621).
 
 ## Intro
@@ -160,6 +160,14 @@ they lie.**
   are sealed, against 186 MB, and the run takes 475 G (sealing none: 464 G). Spans of 8, 32 and only the pinned seal
   the same bytes: what remains sealed is what stays to the run's end. The rows are the same. Test:
   `a_relation_is_sealed_at_close_where_its_planner_keeps_it_and_it_is_large`.
+
+- **Nearly nothing sealed (2026-12-01, user).** The floor at close is 32 MB (`RERAIL_SEAL_BYTES`), and rows read in
+  freeze raw: `Rows::frozen`, a kept relation's rows (`held.rs`) and a source relation grown from (`vtab.rs`), all
+  through `rows::frozen_in`. `RERAIL_SEAL=all` (`rows::seal_all`) seals every one of them, as before the amendment.
+  On dead code on `all` nothing is sealed (it was 27 MB of raw chunks from those inputs, and 186 MB before the
+  amendment). Unprofiled, at loads of 60–90: 428 and 430 G against 427 G with `RERAIL_SEAL_CHUNKS=off` and 450 and
+  448 G with `RERAIL_SEAL=all`; the peak 1,840 and 1,816 MB, against 1,813 and 1,803 MB off and 1,773 and 1,766 MB
+  all. The rows are the same.
 
 ## Test
 

@@ -63,7 +63,8 @@ impl Held {
         drop(held);
         let empty = [i64::MAX, i64::MIN];
         let bounds = slot.iter().map(|s| match s { Some(s) => range[usize::from(*s)], None if n > 0 => [0, 0], None => empty }).collect();
-        let rows = rows.freeze(n);
+        // A kept relation's rows read in: sealed only under `RERAIL_SEAL=all` (decision 0622, amended).
+        let rows = crate::code_rule_dsl::facts::rows::frozen_in(rows, n);
         let ib = rows.in_block();
         let k_all = slot.len();
         let kept = OnceLock::new();

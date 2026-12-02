@@ -183,10 +183,11 @@ pub fn seal_only(rels: std::collections::HashSet<String>) {
     *crate::code_rule_dsl::logic::run::local::<SealOnly>().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::new(rels));
 }
 
-/// The least bytes of raw columns a relation is sealed at (`seals_at_close`): below it, its seal's saving is a few
-/// chunks, its reads' decoding the same a row. `RERAIL_SEAL_BYTES` sets it.
+/// The least bytes of raw columns a relation is sealed at (`seals_at_close`): 32 MB, so that nearly nothing is (dead
+/// code on `all` seals no relation at its close), only a very large relation a run keeps long.
+/// `RERAIL_SEAL_BYTES` sets it.
 fn seal_bytes() -> usize {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SEAL_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(1 << 20))
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SEAL_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(32 << 20))
 }
 
 /// Whether relation `table`, of `bytes` raw, is sealed as it is frozen (decision 0622): where it lives long enough for
@@ -194,7 +195,7 @@ fn seal_bytes() -> usize {
 /// (5%) more instructions, the peak no lower beyond the runs' spread: most relations were gone soon after their
 /// close. `RERAIL_SEAL=all` seals every one, as before.
 fn seals_at_close(table: &str, bytes: usize) -> bool {
-    if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SEAL").as_deref() == Ok("all")) {
+    if crate::code_rule_dsl::facts::rows::seal_all() {
         return true;
     }
     let only = crate::code_rule_dsl::logic::run::local_if_any::<SealOnly>().and_then(|s| s.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
