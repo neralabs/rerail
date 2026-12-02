@@ -874,7 +874,7 @@ pub struct ProbeSetup<'a, const S: usize, D: Site = Program> {
     /// Its row program's plain binds, each `(probe column, slot)`, where it has nothing else (`RowProg::is_plain`).
     plain: Option<Vec<(usize, usize)>>,
     /// Its matches not yet given on (a join's), and how many.
-    out: core::cell::RefCell<Box<Chunk<S>>>,
+    out: core::cell::RefCell<crate::chunk::Boxed<S>>,
     /// A chunk's matches: each its row's place in the chunk and the match's place in the index.
     pairs: core::cell::RefCell<Vec<(u16, u32)>>,
     /// A chunk's live rows' keys' values, key by key (`CHUNK` a key), and their candidates' spans.

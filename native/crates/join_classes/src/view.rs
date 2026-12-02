@@ -65,7 +65,7 @@ pub struct ViewSetup<'a, const S: usize, D: Site = Program> {
     prog: RowProg,
     plain: Option<Vec<(usize, usize)>>,
     carry: Vec<usize>,
-    out: core::cell::RefCell<Box<Chunk<S>>>,
+    out: core::cell::RefCell<crate::chunk::Boxed<S>>,
     pairs: core::cell::RefCell<Vec<(u16, u32)>>,
     /// A chunk's matches' columns, a row a match (`cols.len()` wide).
     table: core::cell::RefCell<Vec<i64>>,
