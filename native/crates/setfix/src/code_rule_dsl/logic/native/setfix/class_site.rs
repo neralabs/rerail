@@ -3109,9 +3109,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let Some(TextPart::Func { to, found, test, made }) = plan.texts[q + shift] else { unreachable!("a function's part (`text_step`)") };
                 let Step::Func { name, kinds, args, kept, .. } = step else { unreachable!("a function's part is of a function") };
                 let book = book.clone().expect("a text part's book");
-                // A text kept for its symbol (decision 0478 step 2e), as the walk's `func_value` keeps it.
-                let kept = kept.filter(|_| !matches!(args.first(), Some(Key::Const(_))));
-                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, Arc::clone(&syms.atoms), book.clone(), kept);
+                // A text kept for its symbol (decision 0478 step 2e), as the walk's: of a symbol's text, not a made one.
+                let kept = (*kept).filter(|_| made & 1 == 0 && matches!(args.first(), Some(Key::Slot(_))));
+                let call = func_call(name.as_str(), kinds.iter().copied().collect(), made, kept, Arc::clone(&syms.atoms), book.clone());
                 let into = if test { FuncInto::Eq(to) } else { FuncInto::Bind(to) };
                 let p = FuncSetup::new(args.iter().map(|&a| val(a)).collect(), call, into, book);
                 parts.push(Part::Func(if found { p.found(atoms, atom_hash) } else { p }));
@@ -3367,6 +3367,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
     }
     let (mut at, mut total, mut cut, mut runs) = (0u32, 0u32, false, 0u64);
+    // The rows of the bindings before this one, for the work a row takes (a budget's windows).
+    let mut done_rows = 0u64;
     // A view's scan first, under a budget or for each value: the rows its scan gives, read a window at a time, those
     // a cut left where the run goes on from one (decision 0206).
     let view_only = limit.and_then(|l| l.only.as_ref()).filter(|o| o.0 == 0 && matches!(&j.steps[0], Step::Atom { src, .. } if o.1.of == RowsOf::of(j, src))).map(|o| &o.1);
@@ -3458,8 +3460,18 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 _ => total = 1,
             }
             let window = if budget == u64::MAX || !matches!(parts[0], Part::Scan(_) | Part::ViewScan(_)) || (matches!(parts[0], Part::ViewScan(_)) && !windowed) { total.max(1) } else { CHUNK as u32 };
+            let budgeted = window < total.max(1) || (budget != u64::MAX && window == CHUNK as u32);
             at = 0;
             loop {
+                // Under a budget, each window sized to the budget left at the work a row took so far (the first a
+                // few rows), so a cut overshoots it by a window's rows at most, as the walk's by a row (0206).
+                let window = if budgeted {
+                    let spent = work(&counts, &parts, runs);
+                    let rows = done_rows + u64::from(at);
+                    if rows == 0 { FIRST_WINDOW.min(window) } else { (u128::from(budget.saturating_sub(spent)) * u128::from(rows)).div_ceil(u128::from(spent.max(1))).clamp(1, u128::from(window)) as u32 }
+                } else {
+                    window
+                };
                 let end = (at + window).min(total);
                 match &parts[0] {
                     Part::Scan(scan) => {
@@ -3482,6 +3494,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     break;
                 }
             }
+            done_rows += u64::from(at);
             let st = heads.st.borrow();
             ends.push(st.aside_len());
             if st.error.is_some() || cut {
@@ -3629,21 +3642,19 @@ fn strjoin_call<'a>(j: &'a JoinRule, store: &'a Store, step: &'a Step, atoms: Ar
 /// A function's call as the walk's `Step::Func` makes it (`strings::functions::eval`): each text argument a symbol's
 /// text (`Interner::with_name`'s: no text for a value no atom is) or, its bit in `made`, a made text's from the
 /// book; each number argument its value. A number for a function of a number, a text for one of a text; else none.
-/// `kept`: the id its text is kept by for its first argument's symbol in the store's rolling cache (decision 0478 step
-/// 2e, `kept_text`): the cache's text where it holds one, else the text made, kept there, as the walk's `func_value`.
-fn func_call<'a>(name: &'a str, kinds: Vec<crate::code_rule_dsl::logic::strings::functions::Kind>, made: u8, atoms: Arc<crate::content_store::atoms::Atoms>, book: Texts, kept: Option<u32>) -> FuncCall<'a> {
+/// `kept`: the id its text is kept by in the store's rolling cache for its first argument's symbol (decision 0478
+/// step 2e, `setfix::kept_text`): the cache's text is taken where it holds one, and a text made is kept.
+fn func_call<'a>(name: &'a str, kinds: Vec<crate::code_rule_dsl::logic::strings::functions::Kind>, made: u8, kept: Option<u32>, atoms: Arc<crate::content_store::atoms::Atoms>, book: Texts) -> FuncCall<'a> {
     use crate::code_rule_dsl::logic::strings::functions::{eval, signature, Kind as Of};
     use rusqlite::types::Value;
     let text = signature(name).is_some_and(|(_, _, k)| k == Of::Text);
     Box::new(move |vals: &[i64], out: &mut Vec<u8>| {
-        let keep = kept.filter(|_| text && made & 1 == 0).and_then(|f| vals.first().and_then(|&v| u32::try_from(v).ok()).map(|s| (f, s)));
-        if let Some((f, s)) = keep
-            && let Some(t) = atoms.kept().text(f, s)
-        {
+        const ARGS: usize = 8;
+        let keep = kept.zip(vals.first().and_then(|&v| u32::try_from(v).ok()));
+        if text && let Some((f, s)) = keep && let Some(t) = atoms.kept().text(f, s) {
             out.extend_from_slice(t.as_bytes());
             return FuncOut::Text;
         }
-        const ARGS: usize = 8;
         let mut buf = String::new();
         let (mut ends, mut numbers) = ([0usize; ARGS], [0i64; ARGS]);
         let (mut nt, mut nn) = (0, 0);
@@ -3737,6 +3748,9 @@ fn class_work(out: &[[u64; 2]], parts: &[Part<'_, SetfixSite>], spans: &[(usize,
     }
     entered.iter().sum::<u64>() + out.last().map_or(0, |o| o[1])
 }
+
+/// The rows of a budgeted run's first window, before the work a row takes is known.
+const FIRST_WINDOW: u32 = 16;
 
 /// How rules whose shape has a class run (`RERAIL_SETFIX_CLASS`), the run's setting: by their class (`on`, the
 /// default: decision 0724, the classes are the CPU's joins), by the walk (`off`, the join lab's reference), or both (`check`: the class's rows kept aside, the walk's offered, and the two
