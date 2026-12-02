@@ -62,7 +62,9 @@ impl Viewed<'_> {
         }
         for &(_, lo, hi) in spans.iter() {
             self.walked.set(self.walked.get() + u64::from(hi - lo));
-            for id in lo..hi.min(self.below.max(lo)) {
+            let end = hi.min(self.below.max(lo));
+            TAPED.with(|t| t.set(t.get() + u64::from(hi - end)));
+            for id in lo..end {
                 let hit = (0..self.nkeys).all(|q| self.probed.at(id, q) == kv[q]) && self.tests.iter().all(|&(a, b)| self.probed.at(id, a) == self.probed.at(id, b));
                 if hit && !f(id) {
                     return;
@@ -500,6 +502,10 @@ static REPEATS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 thread_local! {
     /// This thread's (a class runs on one): a checked run's (`Made::repeats`).
     static REPEATED: Cell<u64> = const { Cell::new(0) };
+    /// This thread's: the tape values a first step's scan of a view passed over (0431 §8: a lookup that binds their
+    /// nodes reaches them, no scan lists them), which the walk's scan lists and a later step of its drops
+    /// (`Made::taped`).
+    static TAPED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The candidates passed over as repeats since the last take: a run whose class passed some makes fewer bindings at
@@ -861,7 +867,12 @@ impl Ordered<'_> {
                     }
                     let from = tmp.len() as u32;
                     let mut found = order.find_at(data, self.k, &key[..m], *wave, &mut hints);
-                    if let Some(r) = &self.range {
+                    // Narrowed to the range where the walk narrows it (`cands::candidates`): an order of every key whose
+                    // next column is the range's, its key's rows in that column's order (`Part::within` searches them).
+                    if let Some(r) = &self.range
+                        && m == nkeys
+                        && order.cols.get(m) == Some(&r.col)
+                    {
                         let (lo, hi) = r.ends(nkeys, kv, j, self.cells);
                         found = found.within(data, self.k, r.col, lo, hi);
                     }
@@ -2368,6 +2379,9 @@ fn rows_of<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, whole: bool) -> 
                 // (`Source::scan_len`, 0431 §8): a tape value's lie past them.
                 Some(v) => {
                     let n = if !whole { 0 } else if v.whole() { v.src.scan_len().min(rel.len()) } else { rel.len() };
+                    if whole && v.whole() {
+                        TAPED.with(|t| t.set(t.get() + (rel.len() - n) as u64));
+                    }
                     (Data::of_view(v), rel.k, 0, n as u32, Dead::None, None, None)
                 }
                 None => (Data::Rows(&rel.rows), rel.k, 0, rel.len() as u32, Dead::In(&rel.dead), None, None),
@@ -2542,6 +2556,9 @@ pub(super) struct Made {
     pub spent: Option<Spent>,
     /// Candidates it passed over as repeats (`Ordered::repeat`): its bindings past them fewer than the walk's.
     pub repeats: u64,
+    /// Tape values its first step's scan passed over (`TAPED`, 0431 §8): its bindings fewer than the walk's, which
+    /// lists them, until a step of the walk's drops them; its rows the walk's.
+    pub taped: u64,
 }
 
 /// The rule's class run over the walk's arguments, as the walk runs (`run_join_in_each_unframed`): its head rows
@@ -2721,6 +2738,7 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
 fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: Option<&Limit>, mut drive: Drive<'_>) -> Result<Made> {
     let Args { j, head, store, fresh, preset, collect, paired, syms, screen } = a;
     let repeated0 = REPEATED.with(Cell::get);
+    let taped0 = TAPED.with(Cell::get);
     // Whether a repeat of a binding makes nothing new (`Ordered::repeat`): the head a set, nothing collected, no step
     // that folds or counts the rows it reads (an aggregate's, a string join's), not from a level's pairs. A head that is
     // no relation of the store (a run that collects its rows, `run_join_collect`'s) is none.
@@ -3050,7 +3068,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 None
             } else if keys.is_empty() {
                 only.map(|o| match &o.order {
-                    Some(order) => order.iter().copied().filter(|id| (lo..hi).contains(id)).collect(),
+                    // The order the cut's walk read them in; its rows those still left (`Rows0::has`: a trial's
+                    // sample took some, the order kept them), as the walk's first step lists them (`list0`).
+                    Some(order) => order.iter().copied().filter(|&id| (lo..hi).contains(&id) && o.has(id)).collect(),
                     None => (lo..hi).filter(|&id| o.has(id)).collect::<Vec<u32>>(),
                 })
             } else {
@@ -3216,7 +3236,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                                 // The cut's order, of the rows this scan gives.
                                 let mut given = view_rows;
                                 given.sort_unstable();
-                                order.iter().copied().filter(|id| given.binary_search(id).is_ok()).collect()
+                                order.iter().copied().filter(|&id| o.has(id) && given.binary_search(&id).is_ok()).collect()
                             }
                             None => view_rows.into_iter().filter(|&id| o.has(id)).collect(),
                         };
@@ -3296,7 +3316,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0 }),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, taped: TAPED.with(Cell::get) - taped0 }),
     }
 }
 
@@ -3642,7 +3662,7 @@ impl Check {
             rows.into_iter().flatten().copied().collect::<Vec<i64>>()
         };
         let shape = shape_key(j);
-        assert!(repeats || class.n == n, "a class made other rows than the walk ({shape}): {} against {n}\n{}", class.n, super::rule_detail(j));
+        assert!(repeats || class.n == n, "a class made other rows than the walk ({shape}): {} against {n}, counts {:?} against {counts:?}\n{}", class.n, class.counts, super::rule_detail(j));
         let rows = class.aside.as_deref().unwrap_or(&[]);
         let (cends, wends) = match &self.each {
             Some((_, _, ends)) => (class.ends.clone(), ends.clone()),
@@ -3655,7 +3675,9 @@ impl Check {
             assert!(c == wk, "a class's rows differ from the walk's ({shape}): {} against {} values, {:?} against {:?} (binding {} of {})", c.len(), wk.len(), &c[..c.len().min(24)], &wk[..wk.len().min(24)], cends.iter().position(|&e| e == c1).unwrap_or(0), cends.len());
             (c0, w0) = (c1, w1);
         }
-        assert!(repeats || class.counts.as_slice() == counts, "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}", class.counts);
+        // A class whose first step passed over tape values the walk's lists (`Made::taped`): its rows the walk's, its
+        // counts until the walk's drops them fewer.
+        assert!(repeats || class.taped > 0 || class.counts.as_slice() == counts, "a class counts otherwise than the walk ({shape}): {:?} against {counts:?}", class.counts);
 
         j.class_runs.add(1);
         if crate::code_rule_dsl::prof::on() {

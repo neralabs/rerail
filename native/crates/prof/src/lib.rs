@@ -33,6 +33,15 @@ pub fn add_time(stage: String, d: Duration) {
     entry.1 += 1;
 }
 
+/// `d` added to `stage`'s time alone, its calls left as they are: the time of what a count counts (a walk's CPU,
+/// under the count of its runs).
+pub fn add_time_only(stage: String, d: Duration) {
+    if !stages_on() {
+        return;
+    }
+    held().entry(stage).or_default().0 += d;
+}
+
 pub fn time<T>(stage: &str, f: impl FnOnce() -> T) -> T {
     if !stages_on() {
         return f();

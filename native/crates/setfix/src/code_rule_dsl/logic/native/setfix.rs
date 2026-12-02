@@ -10420,6 +10420,10 @@ pub struct JoinRule {
     pub class_parts: std::sync::Mutex<Vec<(&'static str, usize, usize)>>,
     /// Profiled, classes on: why its last run walked, where it did (`step_profile`).
     pub walk_why: std::sync::Mutex<Option<&'static str>>,
+    /// Profiled: the stage its walks' CPU is added to where it walks for want of a class of its chain (`class::UNFIT`,
+    /// `class::UNBUILT`, the chain's parts): what `join-lab gen-classes --unfit` reads, each chain with its runs and
+    /// their CPU. Set at its first such run.
+    pub unbuilt: OnceLock<String>,
     /// Profiled: its id in the CPU sampler's words (`rerail_prof::work::join`), its steps named as `shape_key` names
     /// them; made at its first profiled walk.
     pub work_id: OnceLock<u16>,
@@ -10461,6 +10465,7 @@ impl JoinRule {
             step_lookups: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             class_parts: Default::default(),
             walk_why: Default::default(),
+            unbuilt: OnceLock::new(),
             work_id: OnceLock::new(),
             est: Vector::new(),
             on_device: Count::default(),
@@ -11172,6 +11177,12 @@ impl StepClock {
         for k in 0..self.ticks.len() {
             let what = if k < steps { format!("{k} {}", names.get(k).copied().unwrap_or("?")) } else if k == steps { "head".into() } else { "outside".into() };
             rerail_prof::add_time(format!("join step ({by}): [{key}] {what}"), std::time::Duration::from_nanos((self.own(k) * ns) as u64));
+        }
+        // A walk for want of a class of its chain: its CPU, every place's, under the chain's count of runs (its morsels'
+        // too, each ending its own clock).
+        if by == "walk" && let Some(stage) = j.unbuilt.get() {
+            let all: f64 = (0..self.ticks.len()).map(|k| self.own(k)).sum();
+            rerail_prof::add_time_only(stage.clone(), std::time::Duration::from_nanos((all * ns) as u64));
         }
     }
 }
@@ -12133,7 +12144,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             && !rerail_join_classes::class::built(&names)
         {
             use rerail_join_classes::class::{UNBUILT, UNFIT};
-            crate::code_rule_dsl::prof::count_named_args(format_args!("{UNFIT}{UNBUILT}{}", names.join(",")), 1);
+            // Its runs here, and its walk's CPU where the step clock ends it (`StepClock::end`).
+            let stage = j.unbuilt.get_or_init(|| format!("{UNFIT}{UNBUILT}{}", names.join(",")));
+            crate::code_rule_dsl::prof::count_named_args(format_args!("{stage}"), 1);
         }
         // Profiled, on or checked: why a shape walks, and the steps of one with no class.
         if crate::code_rule_dsl::prof::on() {
