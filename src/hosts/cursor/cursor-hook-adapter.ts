@@ -346,7 +346,7 @@ async function leftAnswer(
   const path = pendingPath(storageRoot, "cursor", descriptor.sessionId);
   if (hook === "beforeSubmitPrompt" || startLeft || recordsCall) {
     await withSessionLock(storageRoot, "cursor", descriptor.sessionId, async () => {
-      if (startLeft) await recordLeftCloudStart(storageRoot, descriptor.sessionId);
+      if (startLeft) await recordLeftCloudStart(storageRoot, descriptor.sessionId, hook);
       if (hook === "beforeSubmitPrompt") await transcriptCarriesText(input, descriptor, storageRoot);
       if (recordsCall) await recordToolCall(input, path);
     });

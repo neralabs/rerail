@@ -287,15 +287,24 @@ describe("engine service session concurrency", () => {
     const next = nextRequest();
     await kept.send("POST /events HTTP/1.1\r\nHost: localhost\r\ncontent-type: application/json\r\ncontent-length: 1000\r\n\r\n{");
     await next;
+    // The close's looks are stepped one at a time from here, so the case reads which look cuts the connection off.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const closing = held.close();
-    await sleep(1_500);
-    held.release();
     // Before, the next request took the first one's place in the close's list as its headers arrived, and the look 1 s
     // in cut the connection off with the first answer still owed.
+    await nextLook();
+    expect(kept.cut()).toBe(false);
+    held.release();
     await vi.waitFor(() => expect(kept.answers()).toEqual(["200"]), { timeout: 5_000, interval: 10 });
-    const answeredAt = performance.now();
-    // Once that answer is written, the next request is cut off as any request that stalls before it has all arrived.
-    expect(await whenCut(kept.closed, answeredAt)).toBe("cut off 1 s in");
+    // Once that answer is written, the next request is cut off as any request that stalls before it has all arrived:
+    // the first look after the answer notes what it has read of it, the second finds nothing more and cuts it off.
+    await nextLook();
+    expect(kept.cut()).toBe(false);
+    await nextLook();
+    expect(kept.cut()).toBe(true);
     await closing;
     expect(recorded(held.databasePath)).toContain("end");
   }, 20_000);
@@ -474,6 +483,8 @@ interface KeptConnection {
   answers(): string[];
   /** When the connection closed, a `performance.now()` time. */
   closed: Promise<number>;
+  /** Whether the server has ended its side of the connection, as the close's look does to cut it off. */
+  cut(): boolean;
   destroy(): void;
 }
 
@@ -493,6 +504,7 @@ async function keptConnection(socketPath: string): Promise<KeptConnection> {
     },
     answers: () => [...received.matchAll(/HTTP\/1\.1 (\d+)/g)].map(match => match[1] ?? ""),
     closed,
+    cut: () => server.destroyed,
     destroy: () => socket.destroy(),
   };
 }
@@ -519,15 +531,27 @@ function nextAnswerWritten(): Promise<void> {
 
 /**
  * When a connection the close cut off closed (`closed`, a `performance.now()` time), counted from `began`, the close's
- * start or the answer after which the connection can be cut: `cut off 1 s in` at the look 1 s in, which finds it
- * silent since the look the close takes as it begins, or at the second look after that answer; how long it took when
- * another look, or something other than a look, closed it; or `still open` after `wait` ms.
+ * start: `cut off 1 s in` at the look 1 s in, which finds it silent since the look the close takes as it begins; how
+ * long it took when another look, or something other than a look, closed it; or `still open` after `wait` ms.
  */
 async function whenCut(closed: Promise<number>, began: number, wait = 5_000): Promise<string> {
   const at = await Promise.race([closed, sleep(wait).then(() => undefined)]);
   if (at === undefined) return "still open";
   const after = at - began;
   return after >= 900 && after < 1_950 ? "cut off 1 s in" : `cut off ${Math.round(after)} ms in`;
+}
+
+/** How far apart the close's looks for stalled requests are: `STALLED_REQUEST_MS` of src/runtime/engine-service.ts. */
+const LOOK_MS = 1_000;
+
+/**
+ * Runs the close's next look for stalled requests, its `setInterval` under fake timers: the interval's turn, then the
+ * look that turn queues with `setImmediate`, which runs before this wait's own. A case that steps the looks reads which
+ * look cut a connection off, not when.
+ */
+async function nextLook(): Promise<void> {
+  vi.advanceTimersByTime(LOOK_MS);
+  await new Promise(resolve => setImmediate(resolve));
 }
 
 /** How long a test waits for a message on a diagnostics channel: as long as `serverRead` waits for bytes. */

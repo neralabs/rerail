@@ -180,7 +180,7 @@ A pack must pass:
 <details>
 <summary>Which packs are read, exact checks and left-out reasons</summary>
 
-The catalog reads only packs the packs folder's `package.json` lists as its own dependencies. A pack npm installed only as another package's dependency is never read. It is reported as left out, saying it is not in that `package.json`, with `rerail packs add <package>` as the fix. If that `package.json` is missing or unreadable, every pack on disk is reported that way, with why, not as no packs.
+The catalog reads only packs the packs folder's `package.json` lists as its own dependencies. A pack npm installed only as another package's dependency is never read. It is reported as left out, saying it is not in that `package.json`, with `rerail packs add <package>` as the fix. If that `package.json` is missing or unreadable, every pack on disk is reported that way, with why (a list that does not parse as `<file> cannot be read: it is no JSON`, never with its text), not as no packs.
 
 1. **Package.** `package.json` matches `rulePackPackageSchema`, named `rerail-pack-<id>` or `@<scope>/rerail-pack-<id>`. So `@neralabs/rerail-pack-foo` in a `rerail-pack-foo` folder is left out (`it is installed as rerail-pack-foo, but its package.json names @neralabs/rerail-pack-foo`): no package borrows Rerail's publisher.
 2. **`pack.json`.** Valid (`rulePackFileSchema`, `match` included); every listed document carries the listed id. A rule document the schema refuses is named with its first issue (`Rule pack complexity: rules/<rule>.json clauses.0.forbid.ast.language Invalid option: …`). Core asks the engine to read each `.rerail` document, with every file it includes, in a short-lived process that runs nothing; one it refuses leaves the pack out with the engine's words (`Rule pack django lists <rule>, whose document rules/<rule>.rerail the engine refuses: …`), as does one on Block, which a pack's `.rerail` rule may not be on yet. The engine's reading of each file is kept beside the compile verdicts, by the bytes of the file and of every file it includes, so an unchanged pack starts no process.
@@ -244,9 +244,9 @@ A rule document is a `rerail.policy/v1` code rule or a conversation rule; no `pa
 - **Edits.** Adding, removing or changing a file applies at the running session's next event; nothing else needs touching.
 - **Checks.** Each file is checked on its own; a failing one is left out, with why. A file must:
   - be a regular file of at most 1 MiB (symbolic links are never followed, nor a symlinked `.rerail` or `rules` folder);
-  - hold valid JSON without duplicate keys, and a valid rule document;
+  - hold valid JSON without duplicate keys and a valid rule document, or, written in `.rerail`, a rule the engine reads and checks;
   - have an id unique in the folder (the first by file name keeps it) and absent from installed packs (the pack's rule wins);
-  - compile, for a code rule, unless refused only as `language-not-supported`.
+  - compile, for a JSON code rule, unless refused only as `language-not-supported`.
 
   A library rule with the same id wins, as over any pack rule. An installed pack with id `worktree` loads instead of the folder.
 

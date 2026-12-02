@@ -156,7 +156,7 @@ The schema is [Drizzle](https://orm.drizzle.team) tables in `src/engine/storage/
 
 - `sessions`: `host`, `cwd`, `repository_id`, `started_at`, `ended_at`. `repository_id`, the checkout's repository key, attributes history to a repository.
 - `events`: `kind`, `observed_at`, `payload_json` (`{"encoding":"node:v8"}` when not JSON-representable) and `payload_v8`, a `node:v8` copy written with every payload. Reads use `payload_json`; `rerail scrub` reads the copy first.
-- `work_links`: `kind` (such as `git-branch`, `github-pr`, `linear-issue`), `reference`, optional `url`. No foreign key, so links can precede the session row.
+- `work_links`: `kind` (such as `git-branch`, `github-pr`, `linear-issue`), `reference`, optional `url`, stored with its secrets redacted (a password as `[redacted:url-password:<6 hex>]`). No foreign key, so links can precede the session row.
 - `steer_feedback`: local only; no foreign key.
 - `audits`: scope (`repository`, `touched-files`, `ai-output`), independent run mode (`steer`, `log`), session, paths, source revision, timestamps, violations and execution failures. Terminal records are immutable. Closing or reopening a session interrupts unfinished audits, keeping partial results.
 
@@ -188,7 +188,7 @@ Code-rule path filters (`scope.include`, `scope.exclude`; exclusions win) apply 
 
 `rerail scrub` covers:
 
-- **Database**: event payloads, audit findings (message, captured variables, fix text) and audit errors, in batches, then `VACUUM` in place as `rerail reset` does. An event payload whose stored text is no JSON, or an audit's failures or a result page's list that does not read (no JSON, or an item without its message or fix text), as a damaged file or a hand edit leaves it, is scrubbed as text, a list that is JSON string by string first. The command names each such list. An audit's own violations list that does not read is left as it is, since a text written there must be JSON where the violation history reads it: the command names that audit and the `sqlite3` delete that removes it, and exits 1 until it is deleted.
+- **Database**: event payloads, audit findings (message, captured variables, fix text), audit errors, work-link URLs and the reasons of `rerail feedback` notes, in batches, then `VACUUM` in place as `rerail reset` does. An event payload whose stored text is no JSON, or an audit's failures or a result page's list that does not read (no JSON, or an item without its message or fix text), as a damaged file or a hand edit leaves it, is scrubbed as text, a list that is JSON string by string first. The command names each such list. An audit's own violations list that does not read is left as it is, since a text written there must be JSON where the violation history reads it: the command names that audit and the `sqlite3` delete that removes it, and exits 1 until it is deleted.
 - **Ledgers**: each checkout's `.rerail/sessions/*/events.jsonl` (linked folders skipped). Sample text, delivery content and the steers and findings a session still owes after its memory was freed or its daemon stopped are scrubbed; a secret-holding preimage becomes its SHA-256 and size.
 - **Held steers**: `.rerail/sessions/<host>-pending/*.json`, under the hook's session lock.
 - **`daemon.log`**.
@@ -221,7 +221,7 @@ History by rule counts each of a rule's violations once, in one of three outcome
 
 A steer asks the coding agent to fix the problem, or tell the user in one line why not and record it: `rerail feedback <rule-id> '<that line>'`. A line containing `'` goes on stdin: `rerail feedback <rule-id> - <<'LINE'`. The id appears in the command only if a shell reads it as one word. On Windows the line always goes on stdin. Git Bash gets `echo '<that line>' | rerail feedback <rule-id> -`: it runs the `rerail` sh launcher, never `rerail.cmd`, and as the launcher starts node it rewrites an argument that starts with `/` into a Windows path. Codex and Cursor, which run PowerShell there, where `rerail` is `rerail.cmd` and cmd.exe would split its arguments at a `&` or `|`, get three lines: `$OutputEncoding = [Text.UTF8Encoding]::new(); @'`, a space and the line, then `'@ | rerail feedback <rule-id> -`. PowerShell reads nothing inside the here-string (`@'` … `'@`), so no quote in the line ends it early, though PowerShell reads `'`, `‘`, `’`, `‚` and `‛` all as single quotes; the space keeps a line that starts with a quote and `@` from closing it, and the first line has Windows PowerShell 5.1 pipe UTF-8, where it pipes ASCII unless told otherwise.
 
-Notes go to `steer_feedback` with the rule's pack and version, repository, coding agent, last-steered session and Rerail version, for tuning rules that get pushback. Ids or reasons with control or invisible characters (bidi override, zero-width space) are refused.
+Notes go to `steer_feedback` with the rule's pack and version, repository, coding agent, last-steered session and Rerail version, for tuning rules that get pushback. Ids or reasons with control or invisible characters (bidi override, zero-width space) are refused. A secret in a reason is redacted before the note is stored, as in the other writes the [threat model](threat-model.md#t6-secrets-at-rest) lists, and `rerail scrub` redacts the reasons earlier versions stored.
 
 Each listed note shows time, rule id, `<pack>@<version>` (`own rule` if none), coding agent, Rerail version and reason; never session or repository.
 
@@ -711,7 +711,7 @@ Each session has its own serialized lane, and native tool-call IDs pair edits wi
 
 OMP captures pre-edit source in its awaited `tool_call` hook and submits post-edit source from `tool_result` for background evaluation. Its asynchronous `tool_execution_start` and `tool_execution_end` notifications aren't execution barriers and aren't used.
 
-Cursor Read and Write hook phases may share a native tool-call ID but keep distinct normalized event identities. If the CLI omits prompt and response hooks, Rerail reads the host's JSONL transcript incrementally with a durable byte cursor; native prompt hooks win when present. Transcript tool-use records never become invented tool events.
+Cursor Read and Write hook phases may share a native tool-call ID but keep distinct normalized event identities. If the CLI omits prompt and response hooks, Rerail reads the host's JSONL transcript incrementally with a durable byte cursor; native prompt hooks win when present. A whole line that is no JSON, or no transcript record, is passed over and named by its number (its byte offset when the transcript cannot be read again) in the hook failure log (`rerail status`), never by its text, and the end of its turn is checked with no reply unless a reply follows it; a last line with no newline yet is read once Cursor ends it. Transcript tool-use records never become invented tool events.
 
 </details>
 
