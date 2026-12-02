@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readSessionLedger, RerailRuntime } from "../../../src/runtime/runtime.js";
+import { SqliteSessionReader } from "../../../src/runtime/session-store.js";
 import { withExperiments } from "../../support/environment/experiments.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { symlinkOrSkip } from "../../support/platform/links.js";
@@ -92,6 +93,27 @@ function ruleLine(id: string): string {
   return `${JSON.stringify({ type: "rule-mutation", mutation: { operation: "upsert", rule, replace: false } })}\n`;
 }
 
+/** A session's `watermarks.jsonl`, a line a revision: revision 1 assigns the watermark `first`, revision 2 only `second`. */
+const WATERMARKS = ["first", "second"].map((id, index) => {
+  const watermark = { namespace: "review", key: "seen", value: true, owner: "agent", visibility: "private", createdAt: 1 };
+  return `${JSON.stringify({ revision: index + 1, assignments: [{ id, target: { source: "host:event", id: "prompt" }, watermark }] })}\n`;
+}).join("");
+
+function watermarksOf(at: World): string {
+  return join(dirname(at.record), "watermarks.jsonl");
+}
+
+/** Opens the session, then what detaching the assignments `first` and `second` gives: its revision and the ids it found. */
+async function detachedAtOpen(at: World): Promise<unknown> {
+  const runtime = runtimeIn(at);
+  try {
+    await runtime.ingest({ kind: "session-start", eventId: "start", session: { ...SESSION, cwd: at.root } });
+    return await runtime.mark(SESSION.sessionId, { kind: "detach", assignmentIds: ["first", "second"] });
+  } finally {
+    await runtime.dispose();
+  }
+}
+
 /** A padded line of `PADDED_LINE_BYTES`: an event entry and spaces after it, as `rerail scrub` pads a line it shortens. */
 const PADDED_LINE_BYTES = 1024 * 1024;
 function paddedLine(index: number): string {
@@ -146,8 +168,8 @@ describe("a session record of any size", () => {
   });
 
   // A sample entry a write cut short, which the session's next entry ended (as a full disk leaves it), and a hand edit.
-  // The cut entry holds a token, so the note names the record and a line number, never a line's text. The empty line
-  // before it counts: the number is the line's in the file.
+  // The cut entry holds a token, so the note names the record and a line number, never a line's text, and nothing the
+  // open writes to stderr holds the token. The empty line before it counts: the number is the line's in the file.
   it("opens a record with whole lines that are no JSON, with every other entry, names the record and its first such line once, and leaves the lines", async () => {
     const at = await world();
     const token = `ghp_${randomUUID().replaceAll("-", "")}abcd`;
@@ -157,14 +179,30 @@ describe("a session record of any size", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     try {
       expect(await openedRules(at)).toEqual(expect.arrayContaining(["first", "second", "third"]));
-      expect(stderr.mock.calls.map(([chunk]) => String(chunk)).filter(line => line.includes("no JSON"))).toEqual([
+      const written = stderr.mock.calls.map(([chunk]) => String(chunk));
+      expect(written.filter(line => line.includes("no JSON"))).toEqual([
         `rerail: 2 lines of ${at.record} are, the first line 3, no JSON: Rerail read the file's other lines and left the file as it is\n`,
       ]);
+      expect(written.join("")).not.toContain(token);
     } finally {
       stderr.mockRestore();
     }
     expect((await readFile(at.record, "utf8")).startsWith(text)).toBe(true);
     expect((await linesAfter(at.record, Buffer.byteLength(text)))[0]).toEqual(TRACKING);
+  });
+
+  // An open counted only the lines that held a value, so a record whose every line is no JSON, with no database record,
+  // read as a session the HUD had tracked from its start, and its steered count left out the steers those lines held.
+  it("never takes a record whose every line is no JSON for a new session's, so the HUD gives no steered count", async () => {
+    const at = await world();
+    await writeFile(at.record, `not json\n{"type":"event","eventId":"cut sh\n`);
+    await openedRules(at);
+    const sessions = new SqliteSessionReader(join(at.root, "rerail.sqlite"));
+    try {
+      expect(sessions.hud(SESSION.sessionId).steeringCount).toBeNull();
+    } finally {
+      sessions.close();
+    }
   });
 
   it("keeps the preimages of the calls still open and lets go of those of a call whose result came or whose id a later call took", async () => {
@@ -211,17 +249,16 @@ describe("a session record of any size", () => {
 
   it("takes the watermarks file's last snapshot back at an open, each line holding every assignment of its revision", async () => {
     const at = await world();
-    const watermark = { namespace: "review", key: "seen", value: true, owner: "agent", visibility: "private", createdAt: 1 };
-    const assignment = (id: string) => ({ id, target: { source: "host:event", id: "prompt" }, watermark });
-    const snapshots = [{ revision: 1, assignments: [assignment("first")] }, { revision: 2, assignments: [assignment("second")] }];
-    await writeFile(join(dirname(at.record), "watermarks.jsonl"), snapshots.map(line => `${JSON.stringify(line)}\n`).join(""));
-    const runtime = runtimeIn(at);
-    try {
-      await runtime.ingest({ kind: "session-start", eventId: "start", session: { ...SESSION, cwd: at.root } });
-      expect(await runtime.mark(SESSION.sessionId, { kind: "detach", assignmentIds: ["first", "second"] })).toEqual({ revision: "3", assignmentIds: ["second"] });
-    } finally {
-      await runtime.dispose();
-    }
+    await writeFile(watermarksOf(at), WATERMARKS);
+    expect(await detachedAtOpen(at)).toEqual({ revision: "3", assignmentIds: ["second"] });
+  });
+
+  // The newest snapshot is a write cut short (its last brace) that a later line ended: the one before it stands, with
+  // its revision and its assignments, and the next change takes the lost revision's number again.
+  it("takes the watermarks file's snapshot before a newest line that is no JSON back at an open", async () => {
+    const at = await world();
+    await writeFile(watermarksOf(at), `${WATERMARKS.slice(0, -2)}\n`);
+    expect(await detachedAtOpen(at)).toEqual({ revision: "2", assignmentIds: ["first"] });
   });
 
   it("reads no line of a record that is a symbolic link", async context => {

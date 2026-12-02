@@ -332,7 +332,7 @@ function ledgerEntryOf(value: unknown): LedgerEntry | undefined {
 /** A session's ledger as it was read back, and where its next line goes. */
 export interface ReadLedger {
   readonly entries: readonly LedgerEntry[];
-  /** How many lines held a value, entries or not. */
+  /** How many lines held a value, entries or not, or were whole lines that hold no JSON. */
   readonly lines: number;
   readonly appendState: JsonlAppendState;
 }
@@ -345,12 +345,12 @@ export interface ReadLedger {
 export async function readSessionLedger(path: string, keep: { readonly sampleText: boolean }): Promise<ReadLedger> {
   const kept = new KeptLedger(keep.sampleText);
   let lines = 0;
-  const appendState = await readLines(path, value => {
+  const { appendState, unread } = await readLines(path, value => {
     lines += 1;
     const entry = ledgerEntryOf(value);
     if (entry !== undefined) kept.add(entry);
   });
-  return { entries: kept.entries, lines, appendState };
+  return { entries: kept.entries, lines: lines + unread, appendState };
 }
 
 /**
@@ -737,7 +737,7 @@ class JsonlWatermarkStore implements WatermarkStore {
   static async open(path: string): Promise<JsonlWatermarkStore> {
     // Each line holds every assignment as of its revision, so only the last one that parses is kept.
     const read: { latest?: { revision: number; assignments: WatermarkAssignment[] } } = {};
-    const appendState = await readLines(path, value => {
+    const { appendState } = await readLines(path, value => {
       const parsed = WatermarkSnapshotSchema.safeParse(value);
       if (parsed.success) read.latest = compactValidated<{ revision: number; assignments: WatermarkAssignment[] }>(parsed.data);
     });
@@ -1146,13 +1146,15 @@ function unreadLinesNote(path: string, { count, first }: { count: number; first:
 
 /**
  * Hands `take` the value of each line of a JSON-lines record file, read a line at a time (`readLedgerLines`), and says
- * where its next line goes. A whole line that is no JSON (a write cut short that the next entry ended, or a hand edit)
- * is passed over, so the session still opens with every other entry, and `daemon.log` names the file and the first such
- * line once for each read (`unreadLinesNote`). The last line, when no newline ends it and it is no JSON, is a write cut
- * short, which the next append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline
- * first (`prefix`).
+ * where its next line goes and how many whole lines it passed over (`unread`). A whole line that is no JSON (a write cut
+ * short that the next entry ended, or a hand edit) is passed over, so the session still opens with every other entry,
+ * and `daemon.log` names the file and the first such line once for each read (`unreadLinesNote`). The entry that line
+ * held is lost: when it was the newest `owed` entry or watermark snapshot, the one before it stands, so a steer the lost
+ * entry no longer listed can go out again, and the watermarks open at the revision before it, whose number the next
+ * change takes again. The last line, when no newline ends it and it is no JSON, is a write cut short, which the next
+ * append cuts off (`truncateTo`, its first byte); a last line that is whole gets its newline first (`prefix`).
  */
-async function readLines(path: string, take: (value: unknown) => void): Promise<JsonlAppendState> {
+async function readLines(path: string, take: (value: unknown) => void): Promise<{ appendState: JsonlAppendState; unread: number }> {
   const unread = { count: 0, first: 0 };
   let number = 0;
   const last = await readLedgerLines(path, dirname(path), line => {
@@ -1168,15 +1170,16 @@ async function readLines(path: string, take: (value: unknown) => void): Promise<
   });
   if (unread.count > 0) process.stderr.write(unreadLinesNote(path, unread));
   const appendState: JsonlAppendState = { prefix: "", truncateTo: null };
-  if (last === undefined || last.text === "") return appendState;
-  const value = lineValue(last.text);
-  if (value === undefined) {
+  const result = { appendState, unread: unread.count };
+  if (last === undefined || last.text === "") return result;
+  const read = lineValue(last.text);
+  if (read === undefined) {
     appendState.truncateTo = last.start;
-    return appendState;
+    return result;
   }
   appendState.prefix = "\n";
-  take(value.value);
-  return appendState;
+  take(read.value);
+  return result;
 }
 
 /**
