@@ -396,7 +396,9 @@ fn lex(src: &str) -> Lexed {
 }
 
 /// `lex`, the source hashed as it is read where `HASHED` (`SourceHash`): each window's bytes a kilobyte behind it, while
-/// they are in the cache, so the document's one hash is the parse's.
+/// they are in the cache, so the document's one hash is the parse's. A function of its own: inlined in the parse's,
+/// its token loop's values were kept on the stack, a load more in each token's chain.
+#[inline(never)]
 fn lex_with<const HASHED: bool>(src: &str, hash: &mut rerail_tape_format::f16::SourceHash) -> Lexed {
     let b = src.as_bytes();
     let n = b.len();
