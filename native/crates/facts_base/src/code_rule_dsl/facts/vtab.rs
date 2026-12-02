@@ -1013,6 +1013,97 @@ pub trait Cells: Send + Sync + std::any::Any {
     fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<ViewInPlace>;
 }
 
+/// `source` as its rows leave its chunk (decision 0724 §9: a node leaves its file as `Located`), for a reader that keeps
+/// them past it: each column that may hold a node (`keys_nodes`) gives its cells located (`Cells::located`), and a
+/// probe of one is asked of the cells it names (`Cells::cell_of`). A chunk's cells are its growth's, and the next
+/// chunk's growth hands the same cells to other documents: SQL's waves keep a program's rows in tables across its
+/// chunks, where two documents' nodes were one value and their rows one. `source` itself where it holds no cells.
+pub fn leaving_chunk(source: Arc<dyn Source>) -> Arc<dyn Source> {
+    let Some(cells) = source.cells() else { return source };
+    let nodes: Vec<bool> = (0..source.columns().len()).map(|c| source.keys_nodes(c)).collect();
+    if !nodes.contains(&true) {
+        return source;
+    }
+    Arc::new(LeavingChunk { inner: source, cells, nodes })
+}
+
+/// `leaving_chunk`'s source: `inner`'s rows, their node columns (`nodes`) located by `cells`. Only what maps a node's
+/// value is read through; an order or a range over a node column is not `inner`'s (a located node orders by its
+/// document's key, a cell by its growth's making order), so neither is given.
+struct LeavingChunk {
+    inner: Arc<dyn Source>,
+    cells: Arc<dyn Cells>,
+    nodes: Vec<bool>,
+}
+
+impl LeavingChunk {
+    fn node(&self, column: usize) -> bool {
+        self.nodes.get(column).copied().unwrap_or(false)
+    }
+    /// A probe's value of `column` as `inner` holds it.
+    fn asked(&self, column: usize, v: i64) -> i64 {
+        if self.node(column) { self.cells.cell_of(v) } else { v }
+    }
+}
+
+impl Source for LeavingChunk {
+    fn columns(&self) -> Vec<String> {
+        self.inner.columns()
+    }
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+    fn estimated_matches(&self, column: usize, batch: bool) -> usize {
+        self.inner.estimated_matches(column, batch)
+    }
+    fn indexed(&self, column: usize) -> bool {
+        self.inner.indexed(column)
+    }
+    fn range_indexed(&self, column: usize) -> bool {
+        !self.node(column) && self.inner.range_indexed(column)
+    }
+    fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<Vector<usize>> {
+        if self.node(column) { None } else { self.inner.range_lookup(column, lower, upper) }
+    }
+    fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+        if !self.node(column) {
+            return self.inner.lookup(column, values);
+        }
+        let asked: Vec<i64> = values.iter().map(|&v| self.cells.cell_of(v)).collect();
+        self.inner.lookup(column, &asked)
+    }
+    fn keys_rows(&self, column: usize) -> bool {
+        self.inner.keys_rows(column)
+    }
+    fn key_row(&self, column: usize, value: i64) -> Option<usize> {
+        self.inner.key_row(column, self.asked(column, value))
+    }
+    fn keys_nodes(&self, column: usize) -> bool {
+        self.node(column)
+    }
+    fn keys_documents(&self, column: usize) -> bool {
+        self.inner.keys_documents(column)
+    }
+    fn names_one_row(&self, keyed: &[(usize, Option<i64>)]) -> OneRow {
+        let keyed: Vec<(usize, Option<i64>)> = keyed.iter().map(|&(c, v)| (c, v.map(|v| self.asked(c, v)))).collect();
+        self.inner.names_one_row(&keyed)
+    }
+    fn lookup_eq(&self, column: usize, value: i64, eqs: &[(usize, i64)]) -> Option<Vector<usize>> {
+        let eqs: Vec<(usize, i64)> = eqs.iter().map(|&(c, v)| (c, self.asked(c, v))).collect();
+        self.inner.lookup_eq(column, self.asked(column, value), &eqs)
+    }
+    fn text_column(&self, column: usize) -> bool {
+        self.inner.text_column(column)
+    }
+    fn row_id(&self, row: usize) -> i64 {
+        self.inner.row_id(row)
+    }
+    fn value(&self, row: usize, column: usize) -> i64 {
+        let v = self.inner.value(row, column);
+        if self.node(column) { self.cells.located(v) } else { v }
+    }
+}
+
 /// Binds the node cells of the chunk `db`'s per-file program runs over (`Cells`), or none.
 pub fn bind_cells(db: &Connection, cells: Option<Arc<dyn Cells>>) {
     *on(db).cells.lock() = cells;

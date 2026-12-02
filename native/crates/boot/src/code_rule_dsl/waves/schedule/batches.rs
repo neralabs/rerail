@@ -54,7 +54,10 @@ pub fn run_over(
         let next = &next;
         let start = |chunk: Vec<Document>| {
             jobs.spawn("a wave chunk's sources", move |_| {
-                let built = sources(store, chunk.clone()).map(|s| (chunk, s));
+                // Its rows leave it located (decision 0724 §9): the program's tables keep them past the chunk, and the
+                // next chunk's growth gives its documents the same cells.
+                let built = sources(store, chunk.clone())
+                    .map(|s| (chunk, s.into_iter().map(|(name, source)| (name, crate::code_rule_dsl::facts::vtab::leaving_chunk(source))).collect()));
                 *next.lock() = Some(built);
             })
         };
