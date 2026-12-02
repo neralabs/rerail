@@ -1088,8 +1088,9 @@ already has counts as published. A version older than the pack's `latest` or `ne
 shipped) is never published, since that would put `next` behind `latest` or move it back; the run fails naming it. The
 **Published dist-tags** job lists each published pack's dist-tags in the run summary, read with no npm login. It fails
 if a pack can't be read that way (it isn't public), if `next` is not the version just published, or if `next` is older
-than `latest`. It gates nothing. The Release pull request runs the gate and packing as a dry run; other pull requests
-touching packs run only the changeset check, since CI's unit tests already run the pack validation on them.
+than `latest`. It gates nothing. The Release pull request runs the gate and packing as a dry run, and so does a pull
+request that changes the packing itself; other pull requests touching packs run only the changeset check, since CI's
+unit tests already run the pack validation on them.
 
 </details>
 
