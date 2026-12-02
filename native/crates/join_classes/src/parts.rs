@@ -821,6 +821,18 @@ pub struct Lookups {
     pub walked: core::cell::Cell<u64>,
     pub found: core::cell::Cell<u64>,
     pub keys: core::cell::RefCell<Option<std::collections::HashSet<Vec<i64>>>>,
+    /// Noting (`noting`): each key it looks up with the candidates that key read, and the rows a chunk's key
+    /// answered beside the row it was asked for (`Note`): a site's measure of repeated lookups.
+    note: core::cell::RefCell<Option<Box<dyn FnMut(Note<'_>) + Send>>>,
+    noting: core::cell::Cell<bool>,
+}
+
+/// A lookup as a part notes it (`Lookups::noting`).
+pub enum Note<'k> {
+    /// A key looked up (its keys' values, then a range's ends), and how many candidates it read.
+    Key(&'k [i64], u64),
+    /// Rows whose key another row of their chunk had: answered by that row's lookup, looked up once.
+    Shared(u64),
 }
 
 impl Lookups {
@@ -852,6 +864,63 @@ impl Lookups {
     pub fn key(&self, kv: &[i64]) {
         if let Some(k) = self.keys.borrow_mut().as_mut() {
             k.insert(kv.to_vec());
+        }
+    }
+
+    /// Noting each lookup in `f` (`Note`).
+    pub fn noting(&self, f: Box<dyn FnMut(Note<'_>) + Send>) {
+        *self.note.borrow_mut() = Some(f);
+        self.noting.set(true);
+    }
+
+    /// Where noting, a chunk's lookups: its `n` rows' `nd` distinct keys (`kv`'s, `width` values a key, `CHUNK`
+    /// apart), each with the candidates of its spans (`(key, first, past the last)`).
+    #[inline(always)]
+    pub fn note_chunk(&self, kv: &[i64], width: usize, n: usize, nd: usize, spans: &[(u16, u32, u32)]) {
+        if self.noting.get() {
+            self.note_chunk_now(kv, width, n, nd, spans);
+        }
+    }
+
+    #[inline(never)]
+    fn note_chunk_now(&self, kv: &[i64], width: usize, n: usize, nd: usize, spans: &[(u16, u32, u32)]) {
+        let mut read = vec![0u64; nd];
+        for &(d, lo, hi) in spans {
+            if let Some(r) = read.get_mut(d as usize) {
+                *r += u64::from(hi - lo);
+            }
+        }
+        let mut note = self.note.borrow_mut();
+        let Some(f) = note.as_mut() else { return };
+        let mut key = vec![0i64; width];
+        for (d, &r) in read.iter().enumerate() {
+            for (q, x) in key.iter_mut().enumerate() {
+                *x = kv[q * CHUNK + d];
+            }
+            f(Note::Key(&key, r));
+        }
+        f(Note::Shared(n.saturating_sub(nd) as u64));
+    }
+
+    /// Whether it notes its lookups (`noting`): a caller that gathers a key's values only to note it asks first.
+    #[inline(always)]
+    pub fn is_noting(&self) -> bool {
+        self.noting.get()
+    }
+
+    /// Where noting, one key looked up that read `read` candidates.
+    #[inline(always)]
+    pub fn note_key(&self, kv: &[i64], read: u64) {
+        if self.noting.get() && let Some(f) = self.note.borrow_mut().as_mut() {
+            f(Note::Key(kv, read));
+        }
+    }
+
+    /// Where noting, rows answered by a key another row of their chunk looked up.
+    #[inline(always)]
+    pub fn note_shared(&self, n: u64) {
+        if self.noting.get() && let Some(f) = self.note.borrow_mut().as_mut() {
+            f(Note::Shared(n));
         }
     }
 
@@ -1075,6 +1144,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         }
         self.lookups.add(nd as u64, tried, (pairs.len() - base) as u64);
         self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+        self.lookups.note_chunk(&kv, self.keys.len() + self.ends.len(), n, nd, &spans);
     }
 
     /// A join's plain binds (`plain`, each `(probe column, slot)`) of the chunk's matches: the pairs (`matched`'s by
@@ -1142,6 +1212,7 @@ impl<'a, const S: usize, D: Site> ProbeSetup<'a, S, D> {
         }
         self.lookups.add(nd as u64, tried, held);
         self.lookups.keys_of(&kv, self.keys.len() + self.ends.len(), nd);
+        self.lookups.note_chunk(&kv, self.keys.len() + self.ends.len(), n, nd, &spans);
     }
 
     /// Of `c`'s live rows, those with a match (that passes the program's tests) no longer live where `no`, else
@@ -1657,6 +1728,28 @@ mod tests {
     use rerail_blocks::block::{Block, kind};
     use rerail_blocks::relation::{RelW, Spec};
     use std::sync::Mutex;
+
+    /// A chunk's lookups as noted (`Lookups::noting`): each distinct key (two columns, `CHUNK` apart) with the
+    /// candidates its spans hold, then the rows that shared a key; nothing where not noting.
+    #[test]
+    fn a_chunks_lookups_are_noted_key_by_key_with_the_rows_that_shared_them() {
+        let mut kv = vec![0i64; 2 * CHUNK];
+        (kv[0], kv[CHUNK]) = (7, 70);
+        (kv[1], kv[CHUNK + 1]) = (8, 80);
+        // Key 0's candidates in two spans (3 and 2), key 1's in one (4); five rows asked them.
+        let spans = [(0u16, 10u32, 13u32), (1, 20, 24), (0, 30, 32)];
+        let quiet = Lookups::default();
+        quiet.note_chunk(&kv, 2, 5, 2, &spans);
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = Lookups::default();
+        let into = got.clone();
+        l.noting(Box::new(move |n| into.lock().unwrap().push(match n {
+            Note::Key(k, r) => format!("{k:?} {r}"),
+            Note::Shared(m) => format!("shared {m}"),
+        })));
+        l.note_chunk(&kv, 2, 5, 2, &spans);
+        assert_eq!(*got.lock().unwrap(), ["[7, 70] 5", "[8, 80] 4", "shared 3"]);
+    }
 
     /// `Distinct::of` over chunks of keys all distinct, then of few keys each shared by many rows: every row's place
     /// holds its key, while it looks for shared keys and while it skips; after the skip it finds the shared ones again.

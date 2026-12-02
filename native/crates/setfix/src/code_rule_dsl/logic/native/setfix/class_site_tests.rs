@@ -158,6 +158,33 @@ fn a_rules_class_makes_the_walks_rows_and_counts() {
     assert_eq!(checked.0, walked.0);
 }
 
+/// Measured (`RERAIL_REPEATS`), each rule's class counts its steps' asks as the walk does: a chunk's distinct keys
+/// each an ask, new or repeated across chunks and runs; the asks a key its chunk asked for another row answered apart
+/// (the walk asks each), so that the two add up to the walk's; a scan's rows by their ids.
+#[test]
+fn a_rules_class_counts_the_walks_repeats() {
+    let measured = |mode: class_site::Mode| super::with_repeats(|| class_site::with_mode(mode, || {
+        let db = connection();
+        setup(&db);
+        open(&db, &spec()).unwrap();
+        run(&db, "cls", 0).unwrap();
+        let r = super::step_repeats(&db, "cls").unwrap();
+        close(&db, "cls").unwrap();
+        r
+    }));
+    let (walked, by_class) = (measured(class_site::Mode::Off), measured(class_site::Mode::On));
+    let asks = |c: &[u64; REPEAT_COUNTS]| c[..4].iter().sum::<u64>();
+    // The sum (rule 9) is walked either way.
+    for (p, (w, c)) in walked.iter().zip(&by_class).enumerate().take(9) {
+        assert!(w.iter().any(|s| asks(s) > 0), "probe {p}: the walk's asks: {w:?}");
+        for (i, (ws, cs)) in w.iter().zip(c).enumerate() {
+            assert_eq!(asks(cs) + cs[8], asks(ws), "probe {p} step {i}: the class's asks and those its chunks shared, the walk's: {cs:?} against {ws:?}");
+            assert_eq!(cs[0], ws[0], "probe {p} step {i}: new keys; walked {w:?}, by class {c:?}");
+        }
+    }
+    assert!(by_class.iter().flatten().any(|s| s[8] > 0), "a chunk shared a key");
+}
+
 /// Every rule's chain is one a class is built of: each runs by its class, none walked (rule 10 a semi-join past the
 /// tail, its comparison fused; rule 9 a sum, run once offering: `Plan::sums`).
 #[test]

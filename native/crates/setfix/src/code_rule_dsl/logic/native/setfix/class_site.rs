@@ -3985,6 +3985,22 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             l.counting();
         }
     }
+    // Measured (`repeats_on`): each part's lookups into its step's repeats, as the walk's asks (`KeysSeen`): each
+    // distinct key of a chunk an ask, the rows that shared it apart (`KeysSeen::shared`).
+    if !aside && super::repeats_on() {
+        for (p, &(i, _)) in spans.iter().enumerate() {
+            for (q, l) in parts[p].lookups().into_iter().enumerate() {
+                let Some(mut ks) = super::KeysSeen::of(j, i + q) else { continue };
+                l.noting(Box::new(move |n| match n {
+                    rerail_join_classes::parts::Note::Key(k, read) => {
+                        ks.key(k);
+                        ks.cands(read);
+                    }
+                    rerail_join_classes::parts::Note::Shared(m) => ks.shared(m),
+                }));
+            }
+        }
+    }
     let (mut at, mut total, mut cut, mut runs) = (0u32, 0u32, false, 0u64);
     // The rows of the bindings before this one, for the work a row takes (a budget's windows).
     let mut done_rows = 0u64;
@@ -4191,6 +4207,15 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
         }
         *j.class_parts.lock().unwrap() = kinds.iter().zip(&spans).map(|(k, &(i, n))| (k.name(), i, n)).collect();
+        // Measured (`repeats_on`): a scan's rows, each by its id, as the walk's (`KeysSeen::row`).
+        if !aside && super::repeats_on() && let (Part::Scan(scan), Some(&(i, _))) = (&parts[0], spans.first())
+            && let Some(mut ks) = super::KeysSeen::of(j, i)
+        {
+            ks.key(&[]);
+            for p in 0..if cut { at } else { total } {
+                ks.row(scan.rel.id(p));
+            }
+        }
     }
     let spent = (budget != u64::MAX).then(|| {
         // The bindings' scan first reads no source's rows: cut, it leaves every row the walk was to read, as the walk's
