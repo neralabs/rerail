@@ -2623,6 +2623,35 @@ impl RowData for SlotRuns<'_> {
             None => self.slots.value(q, k, c),
         }
     }
+    /// A span's values a piece at a time where they lie (`SpanCol`: up to its split, then past it), each piece one
+    /// copy; a piece not resolved, a value at a time (`value`).
+    fn values(&self, lo: u32, k: usize, c: usize, out: &mut [i64]) {
+        let mut q = lo;
+        let mut done = 0;
+        while done < out.len() {
+            let o = q % rows::WAVE_SPAN;
+            let sc = self.runs[(q / rows::WAVE_SPAN) as usize * self.k + c];
+            let (p, end) = if o < sc.split {
+                (sc.p0, sc.split)
+            } else if !sc.p1.is_null() {
+                (sc.p1, rows::WAVE_SPAN)
+            } else {
+                (std::ptr::null_mut(), rows::WAVE_SPAN)
+            };
+            let n = ((end - o) as usize).min(out.len() - done);
+            let dst = &mut out[done..done + n];
+            if p.is_null() {
+                for (j, v) in dst.iter_mut().enumerate() {
+                    *v = self.slots.value(q + j as u32, k, c);
+                }
+            } else {
+                // SAFETY: the span's slots `o..end` lie in turn from `p + o` (`SpanCol::at`), written by this writer.
+                dst.copy_from_slice(unsafe { std::slice::from_raw_parts(p.wrapping_add(o as usize), n) });
+            }
+            done += n;
+            q += n as u32;
+        }
+    }
 }
 
 impl RowData for Slots<'_> {
@@ -3086,6 +3115,8 @@ impl Fresh {
         }
         let n = src.len();
         let found = lying_order(&data, k, settled as u32, n as u32, &rel.idx[0].cols);
+        // What the lab prints, counted only where a lab can read it: a lock and a map's keys a settle, else.
+        #[cfg(any(test, feature = "test-hooks"))]
         {
             let mut m = SETTLE_ORDERS.lock().unwrap_or_else(|e| e.into_inner());
             let m = m.get_or_insert_with(Default::default);
