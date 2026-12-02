@@ -66,6 +66,32 @@ pub struct RowProg {
     pub passed: Vec<Option<u32>>,
     /// Its binds, each into its slot.
     pub binds: Vec<(Bind, usize)>,
+    /// The document its `doc` reads read (`Docs`).
+    pub docs: Docs,
+}
+
+/// The document of a location value, as a `doc` read reads it: a node's located id's key (its top half, `None`), or
+/// the site's, which knows the cells of the chunk the rule is made in (decision 0724 §9: a based cell's document is
+/// its page's, as setfix's `JoinRule::document` reads it). Read as the top half alone, every based cell's document
+/// was 0: `docof($f) < $d` passed nodes the walk refused.
+#[derive(Clone, Default)]
+pub struct Docs(pub Option<std::sync::Arc<dyn Fn(i64) -> i64 + Send + Sync>>);
+
+impl Docs {
+    /// The document of `v`.
+    #[inline(always)]
+    pub fn of(&self, v: i64) -> i64 {
+        match &self.0 {
+            Some(f) => f(v),
+            None => v >> 32,
+        }
+    }
+}
+
+impl std::fmt::Debug for Docs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "Docs(the site's)" } else { "Docs(top half)" })
+    }
 }
 
 /// What a pass reads of its matches: match `j`'s binding's slot `k`, and its row's table column `c`.
@@ -102,13 +128,13 @@ impl RowProg {
     }
 
     #[inline(always)]
-    fn read<R: Rows>(r: &R, x: Read, j: usize) -> i64 {
+    fn read<R: Rows>(&self, r: &R, x: Read, j: usize) -> i64 {
         let v = match x.src {
             Src::Col(c) => r.col(j, c),
             Src::Slot(k) => r.slot(j, k),
             Src::Const(v) => v,
         };
-        if x.doc { v >> 32 } else { v }
+        if x.doc { self.docs.of(v) } else { v }
     }
 
     /// Of `m` matches, those whose rows pass its tests, a bit each (`matches`'s tests), into `keep`.
@@ -132,11 +158,11 @@ impl RowProg {
                     let j = k * 64 + i;
                     let x = r.col(j, g.col);
                     let lo = g.lo.is_none_or(|(a, eq)| {
-                        let a = Self::read(r, a, j);
+                        let a = self.read(r, a, j);
                         if eq { x >= a } else { x > a }
                     });
                     let hi = g.hi.is_none_or(|(b, eq)| {
-                        let b = Self::read(r, b, j);
+                        let b = self.read(r, b, j);
                         if eq { x <= b } else { x < b }
                     });
                     bits |= ((lo && hi) as u64) << i;
@@ -150,7 +176,7 @@ impl RowProg {
     #[inline(always)]
     fn arith_of<R: Rows>(&self, r: &R, a: usize, j: usize) -> Option<i64> {
         let a = &self.arith[a];
-        let side = |par: bool, i: u32| Self::read(r, if par { self.pars[i as usize] } else { self.cols[i as usize] }, j);
+        let side = |par: bool, i: u32| self.read(r, if par { self.pars[i as usize] } else { self.cols[i as usize] }, j);
         let (x, y) = (side(a[3] & 1 != 0, a[1]), side(a[3] & 2 != 0, a[2]));
         match a[0] {
             0 => x.checked_add(y),
@@ -200,7 +226,7 @@ impl RowProg {
                     let right = if o[2] & 0x8000_0000 != 0 { self.pars[(o[2] & 0xffff) as usize] } else { self.cols[o[2] as usize] };
                     let cmp = o[3] & 255;
                     for (i, vi) in v[..n].iter_mut().enumerate() {
-                        let (a, c) = (lane_of(Self::read(r, left, k * 64 + i), w), lane_of(Self::read(r, right, k * 64 + i), w));
+                        let (a, c) = (lane_of(self.read(r, left, k * 64 + i), w), lane_of(self.read(r, right, k * 64 + i), w));
                         let b = match cmp {
                             0 => a == c,
                             1 => a != c,
@@ -241,7 +267,7 @@ impl RowProg {
     pub fn bind<R: Rows>(&self, r: &R, j: usize, mut put: impl FnMut(usize, i64)) {
         for &(b, slot) in &self.binds {
             let v = match b {
-                Bind::Read(x) => Self::read(r, x, j),
+                Bind::Read(x) => self.read(r, x, j),
                 Bind::Arith(a) => self.arith_of(r, a, j).unwrap_or(0),
             };
             put(slot, v);

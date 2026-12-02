@@ -212,10 +212,12 @@ impl<const S: usize> Step<S> for Filter {
 }
 
 /// A map of a chunk's rows (the program's `stage_map_range`): each bind's slot a column of its own or a constant
-/// (`doc`: its top half), over every row.
+/// (`doc`: its document, `docs`), over every row.
 pub struct Map;
 pub struct MapSetup {
     pub binds: Vec<(crate::rowprog::Read, usize)>,
+    /// The document its `doc` binds read (`rowprog::Docs`).
+    pub docs: crate::rowprog::Docs,
 }
 
 impl<const S: usize> Step<S> for Map {
@@ -225,10 +227,10 @@ impl<const S: usize> Step<S> for Map {
         let n = c.n;
         for &(x, slot) in &s.binds {
             match x.src {
-                Src::Const(v) => c.cols[slot][..n].fill(if x.doc { v >> 32 } else { v }),
+                Src::Const(v) => c.cols[slot][..n].fill(if x.doc { s.docs.of(v) } else { v }),
                 Src::Slot(k) if k == slot => {
                     if x.doc {
-                        c.cols[slot][..n].iter_mut().for_each(|v| *v >>= 32);
+                        c.cols[slot][..n].iter_mut().for_each(|v| *v = s.docs.of(*v));
                     }
                 }
                 Src::Slot(k) => {
@@ -240,7 +242,7 @@ impl<const S: usize> Step<S> for Map {
                         (&b[0], &mut a[slot])
                     };
                     for (t, &f) in to[..n].iter_mut().zip(&from[..n]) {
-                        *t = if x.doc { f >> 32 } else { f };
+                        *t = if x.doc { s.docs.of(f) } else { f };
                     }
                 }
                 Src::Col(_) => unreachable!("a map reads no relation's column"),
@@ -1709,6 +1711,37 @@ mod tests {
         assert!(want.len() > 2 * CHUNK, "matches past a chunk");
         assert_eq!((out.len(), out[..8.min(out.len())].to_vec()), (want.len(), want[..8].to_vec()));
         assert!(out == want);
+    }
+
+    /// A document read (`Read::doc`) reads the site's documents (`Docs`), in a map and in a filter: a node cell's
+    /// document is its page's, which its value's top half is not (decision 0724 §9). Read as the top half, every cell
+    /// of a based chunk was document 0, and `docof($f) < $d` kept rows the walk dropped.
+    #[test]
+    fn a_document_read_reads_the_sites_documents() {
+        use crate::rowprog::{Docs, Read, RowProg, Src};
+        let block = Block::anon(kind::FACTS, 16 << 20);
+        let n = 1_000;
+        let a = rel(&block, n);
+        // A page of 100 cells a document, as a chunk's cells number them.
+        let docs = Docs(Some(std::sync::Arc::new(|v: i64| v / 100)));
+        let doc_of = |k| Read { src: Src::Slot(k), doc: true };
+        let out = Out::new(2, 16);
+        let scan = ScanSetup::binding(a, &[(0, 0), (1, 1), (2, 2)]);
+        let map = MapSetup { binds: vec![(doc_of(0), 3)], docs: docs.clone() };
+        // The document of slot 0 below 3.
+        let filter = FilterSetup::new(RowProg {
+            cols: vec![doc_of(0)],
+            pars: vec![Read { src: Src::Const(3), doc: false }],
+            ops: vec![[0, 0, 0x8000_0000, (64 << 8) | 2]],
+            last: Some(0),
+            docs,
+            ..RowProg::default()
+        });
+        let emit = EmitSetup { slots: vec![0, 3], out: &out };
+        Join::<(Scan, Map, Filter, Emit)>::run::<4>(&scan, &map, &filter, &emit);
+        drop(emit);
+        let want: Vec<i64> = (0..300).flat_map(|i| [i, i / 100]).collect();
+        assert_eq!(rows(&out), want);
     }
 
     /// A stage's row program as the program's stages run it: a filter's compare of a slot with a constant, a probe's

@@ -211,6 +211,8 @@ fn prog(p: &ClassPart) -> RowProg {
                 (b, p.bind_slot[i] as usize)
             })
             .collect(),
+        // A record holds no chunk's cells: a document read reads a located id's key.
+        docs: Default::default(),
     }
 }
 
@@ -332,7 +334,7 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
                 Part::Agg(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default() })
             }
             "Filter" => Part::Filter(FilterSetup::new(prog(p))),
-            "Map" => Part::Map(MapSetup { binds: (0..p.nbinds as usize).map(|i| (read(p, p.bind_src[i]), p.bind_slot[i] as usize)).collect() }),
+            "Map" => Part::Map(MapSetup { binds: (0..p.nbinds as usize).map(|i| (read(p, p.bind_src[i]), p.bind_slot[i] as usize)).collect(), docs: Default::default() }),
             "Pass" => Part::Pass,
             "MadeText" => {
                 let x = opnd(p, 0);

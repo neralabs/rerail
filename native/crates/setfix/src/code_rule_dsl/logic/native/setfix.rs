@@ -10353,10 +10353,7 @@ impl JoinRule {
     /// chunk's cells' (`cells`), the one read of a cell's document in the evaluator. A cell's key where none is bound.
     #[inline]
     pub(super) fn document(&self, v: i64) -> i64 {
-        match &self.cells {
-            Some(c) if rerail_blocks::located::is_based_cell(v) => c.document(v).unwrap_or(-1),
-            _ => rerail_blocks::located::Located::key_wide(v),
-        }
+        document_in(self.cells.as_deref(), v)
     }
 
     /// The row program step `i` is fused into, if it is one's atom.
@@ -15266,4 +15263,14 @@ pub fn register(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     const DERIVED: Module<DerivedTab> = Module::eponymous_only_module();
     db.create_module(c"set_derived", &DERIVED, None)?;
     Ok(())
+}
+
+/// The document of node cell `v` read by `cells`, the chunk's the rule is made in (`JoinRule::document`, and a join
+/// class's document reads, `class_site::docs_of`): a based cell's by its page, else a located id's key.
+#[inline]
+pub(super) fn document_in(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, v: i64) -> i64 {
+    match cells {
+        Some(c) if rerail_blocks::located::is_based_cell(v) => c.document(v).unwrap_or(-1),
+        _ => rerail_blocks::located::Located::key_wide(v),
+    }
 }

@@ -129,10 +129,46 @@ fn counted(what: usize) {
     super::run_counts().class_in_place[what].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether a class reads view `v`'s rows through its source (`Data::View`), as the walk does (a test's).
+#[cfg(test)]
+pub(super) fn reads_through_source(v: &View) -> bool {
+    matches!(Data::of_view(v), Data::View(_))
+}
+
+/// A first step's scan of view `v` (column 0) read for each of `bindings`' rows (`First::ids`, its source's rows) in
+/// turn, as a walk for each value runs it: each binding's values (a test's).
+#[cfg(test)]
+pub(super) fn scan_reads_each_binding(v: &View, bindings: &[Vec<u32>]) -> Vec<Vec<i64>> {
+    let mut s = Scanned {
+        data: Data::of_view(v), cols: vec![0], read: RefCell::new((0, Vec::new())), lo: 0, hi: 0, ids: None, ids_rows: false, from: Cell::new(0), to: Cell::new(0),
+        dead: Dead::None, some_dead: false, bind: Vec::new(), pairs: None,
+    };
+    bindings
+        .iter()
+        .map(|ids| {
+            s.rows_of_binding(ids.clone(), true);
+            s.to.set(s.total());
+            let mut out = vec![0i64; ids.len()];
+            s.read_range(0, 0, &mut out);
+            out
+        })
+        .collect()
+}
+
 impl<'a> Data<'a> {
     /// View `v`'s rows, read where they lie: its source's relation in a block, else its tapes' directory, else its
     /// source's values.
+    ///
+    /// A source made on lookup (`Source::made_on_lookup`: a tree axis) names its rows by how they were made, not by
+    /// a place in its block: `within`'s rows by an outer node are ids from `OUTER` (1 << 31), a looked-up node's from
+    /// `LOOKED_UP`. Its rows are read through the source, as the walk reads them, and its block is not asked for
+    /// (asking a solvable axis for it solves the whole batch). Read as the block, a probe of `within` by its outer
+    /// node read id 2,147,500,458 of a 320,999-row solve and panicked (`all`, the rules' reference graph).
     fn of_view(v: &'a View) -> Data<'a> {
+        if v.src.made_on_lookup() {
+            counted(super::CLASS_VALUE);
+            return Data::View(v);
+        }
         let n = v.src.len();
         if let Some(b) = v.src.in_block().filter(|b| b.rows as usize == n) {
             counted(super::CLASS_BLOCK);
@@ -243,6 +279,9 @@ pub(super) struct Scanned<'a> {
     lo: u32,
     hi: u32,
     ids: Option<Vec<u32>>,
+    /// Whether `ids` are its source's rows (a first step's probe's, `First::ids`: a probe names a view's rows by its
+    /// source's, as `Data::get` reads them), not places of the view, which a filtered view's `View::ids` maps.
+    ids_rows: bool,
     from: Cell<u32>,
     to: Cell<u32>,
     dead: Dead<'a>,
@@ -267,6 +306,15 @@ struct PairRows<'a> {
 }
 
 impl Scanned<'_> {
+    /// A binding's rows (`First::ids`, its source's rows where `rows`; `RangedFirst::ids`), in place of the last
+    /// binding's. A view's chunk read for the last binding (`read`, held by its first place) is dropped: each
+    /// binding's rows start at place 0, and every binding read the first one's chunk (`child`, `field`: one row for
+    /// each of 2,234 bindings, all the first's).
+    fn rows_of_binding(&mut self, ids: Vec<u32>, rows: bool) {
+        self.ids = Some(ids);
+        self.ids_rows = rows;
+        self.read.get_mut().1.clear();
+    }
     /// Its rows to read.
     fn total(&self) -> u32 {
         if let Some(p) = &self.pairs {
@@ -289,7 +337,7 @@ impl Scanned<'_> {
         let n = (self.to.get() - at).min(CHUNK as u32) as usize;
         let src: Vec<usize> = self.cols.iter().filter(|&&c| c < BIND).map(|&c| v.cols[c]).collect();
         buf.resize(self.cols.len() * CHUNK, 0);
-        let row_of = |id: u32| v.ids().map_or(id, |ids| ids[id as usize]) as usize;
+        let row_of = |id: u32| if self.ids_rows { id as usize } else { v.ids().map_or(id, |ids| ids[id as usize]) as usize };
         if self.ids.is_none() && v.whole() {
             let first = (self.lo + at) as usize;
             v.src.for_rows_in(first..first + n, &src, &mut |row, got| {
@@ -344,7 +392,7 @@ impl RelRows for Scanned<'_> {
             (Data::Block(v, b), None) if v.whole() && !b.relation().continues() => b.relation().rows.read_range(v.cols[c], self.lo + at, out),
             // A view's rows by their places (a filtered view's, its source's rows `View::ids`), each read where it lies.
             (Data::Block(v, _) | Data::Tape(v, _) | Data::Rel(v, ..) | Data::Held(v, _) | Data::Through(v, ..) | Data::Stored(v, _), _) => {
-                let of = v.ids();
+                let of = v.ids().filter(|_| !self.ids_rows);
                 for (k, o) in out.iter_mut().enumerate() {
                     let id = self.id(at + k as u32);
                     *o = self.data.get(of.map_or(id, |of| of[id as usize]), c);
@@ -401,12 +449,15 @@ pub(super) struct Ordered<'a> {
 
 /// A probe's range (`Ranged`) as the class reads it: the column, and each end's place among the probe's `ends`
 /// (`ProbeSetup::bounded`) with whether it is inclusive; a document's (`doc`) both ends from its one value.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Range {
     col: usize,
     lo: Option<(usize, bool)>,
     hi: Option<(usize, bool)>,
     doc: bool,
+    /// A document's range's cells: the chunk's the rule is made in (`JoinRule::cells`), as the walk's range reads
+    /// them (`Ranged::within`); none, its located ids.
+    cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
 }
 
 impl Range {
@@ -416,7 +467,11 @@ impl Range {
         let v = |e: usize| kv[(nkeys + e) * CHUNK + j];
         if self.doc {
             let d = v(0);
-            return (Some((rerail_blocks::located::Located::of(d, 0).0, true)), Some((rerail_blocks::located::Located::of(d + 1, 0).0, false)));
+            let [lo, past] = match &self.cells {
+                Some(c) => c.range(d).unwrap_or([0, 0]),
+                None => [rerail_blocks::located::Located::of(d, 0).0, rerail_blocks::located::Located::of(d + 1, 0).0],
+            };
+            return (Some((lo, true)), Some((past, false)));
         }
         (self.lo.map(|(e, eq)| (v(e), eq)), self.hi.map(|(e, eq)| (v(e), eq)))
     }
@@ -1056,6 +1111,12 @@ fn binds_of(step: &Step) -> Vec<usize> {
 /// row program is read from: `rerail_join_classes::class::row_prog`).
 const RECORD_MOST: usize = 16;
 const RECORD_OPS: usize = 64;
+
+/// The rule's document reads (a `doc` read of a row program or a map) as the walk reads them (`JoinRule::document`):
+/// a based cell's document by the cells of the chunk the rule is made in, else a located id's key.
+fn docs_of(j: &JoinRule) -> rerail_join_classes::rowprog::Docs {
+    rerail_join_classes::rowprog::Docs(j.cells.clone().map(|c| Arc::new(move |v: i64| super::document_in(Some(&*c), v)) as Arc<dyn Fn(i64) -> i64 + Send + Sync>))
+}
 
 /// Fused program `f` as a part's row program, into `prog`, as the device's record holds it (its `program` and
 /// `binds`) and the class reads it back (`row_prog`): its columns read by `col` (an atom's row's column, or a
@@ -2171,13 +2232,14 @@ fn pairs_scan<'a>(j: &'a JoinRule, p: &level::Paired, val: &dyn Fn(Key) -> Val, 
     // The second step's fused steps (`fuse_into`): its columns the right row's, a slot the left row binds its column.
     let binds: Vec<(usize, usize)> = b0.iter().copied().chain(b1.iter().filter(|_| fused.is_none()).map(|&(c, s)| (RIGHT + c, s))).collect();
     let (mut cols, mut prog) = prog_of(&[], &binds, &[]);
+    prog.docs = docs_of(j);
     if let Some(f) = fused {
         let left = |s: usize| b0.iter().find(|&&(_, x)| x == s).map(|&(c, _)| c);
         fuse_into(&mut cols, &mut prog, f, &|c| RIGHT + c, val, Some(&left));
     }
     let n = lids.len() as u32;
     let rows = Scanned {
-        data: Data::Rows(left), cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: n, ids: None, from: Cell::new(0), to: Cell::new(0),
+        data: Data::Rows(left), cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo: 0, hi: n, ids: None, ids_rows: false, from: Cell::new(0), to: Cell::new(0),
         dead: Dead::None, some_dead: false, bind: Vec::new(), pairs: Some(PairRows { right: Data::Rows(right), lids, rids }),
     };
     (ScanSetup::over(rows, cols, prog), lefts)
@@ -2202,6 +2264,8 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     // From a level's pairs, the class's source stands for the first two steps.
     let shift = usize::from(paired.is_some());
     let kinds = if paired.is_some() { plan.paired_kinds(collecting) } else { plan.kinds(collecting) }.expect("a class of the walk's form");
+    // A document read reads the rule's cells, as the walk's (`JoinRule::document`).
+    let docs = docs_of(j);
     let ys: &[usize] = match &drive {
         Drive::Once => &[],
         Drive::Each(ys, _) | Drive::Bindings(ys, _, _) => ys,
@@ -2251,7 +2315,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             Kind::Filter if fused.is_none() => {
                 // An arithmetic filter (the device's): its value bound into its slot, a row where it has none dropped.
                 let (Some(op), Step::Func { args, out, .. }) = (arith_of(step), step) else { unreachable!("a filter's program or arithmetic") };
-                let mut prog = RowProg::default();
+                let mut prog = RowProg { docs: docs.clone(), ..RowProg::default() };
                 let mut sources = 0u32;
                 let mut at = [0u32; 2];
                 for (k, &a) in args.iter().enumerate() {
@@ -2275,7 +2339,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             }
             Kind::Filter => {
                 // Its columns the bindings' slots (the device's `LEFT`), its parameters the preset values or slots.
-                let mut prog = RowProg::default();
+                let mut prog = RowProg { docs: docs.clone(), ..RowProg::default() };
                 let f = fused.expect("a filter's program");
                 let made = record_prog(f, &mut Col::Slot, &mut |k| Ok(match val(k) {
                     Val::Const(v) => Col::Const(v),
@@ -2298,7 +2362,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                     };
                     (Read { src, doc }, a)
                 });
-                parts.push(Part::Map(MapSetup { binds: binds.collect() }));
+                parts.push(Part::Map(MapSetup { binds: binds.collect(), docs: docs.clone() }));
                 continue;
             }
             Kind::Pass => {
@@ -2419,7 +2483,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }));
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), q)).collect();
-                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, None), kv, prog);
+                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, None), kv, RowProg { docs: docs.clone(), ..prog });
                 let kind = match kind {
                     ScalarKind::Count => 0,
                     ScalarKind::Min => 2,
@@ -2434,6 +2498,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         let Step::Atom { src, keys, binds, tests, .. } = step else { unreachable!("an atom's part is of an atom") };
         // A fused atom's binds are its program's (`fuse_into`).
         let (mut cols, mut prog) = prog_of(keys, if fused.is_some() { &[] } else { binds }, tests);
+        prog.docs = docs.clone();
         let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
         // A later comparison's range of a column it binds (`Ranged`), its ends handed after the keys.
         let mut ends = Vec::new();
@@ -2446,6 +2511,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             lo: r.lo.map(|(k, eq)| (end(k), eq)),
             hi: if r.doc { None } else { r.hi.map(|(k, eq)| (end(k), eq)) },
             doc: r.doc,
+            cells: j.cells.clone(),
         });
         if matches!(kind, Kind::ViewScan | Kind::ViewJoin | Kind::ViewSemi | Kind::ViewAnti) {
             // A view's part (`ViewSetup`), its reader setfix's probe (`Viewed`): the atom's tests the reader's, its
@@ -2507,7 +2573,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 prog.binds.push((Bind::Read(Read { src: Col::Col(p), doc: false }), y));
             }
             let rows = Scanned {
-                data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo, hi, ids, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
+                data, cols: cols.clone(), read: RefCell::new((0, Vec::new())), lo, hi, ids, ids_rows: false, from: Cell::new(0), to: Cell::new(0), dead, some_dead: dead.any(),
                 bind: vec![0; ys.len()], pairs: None,
             };
             parts.push(Part::Scan(ScanSetup::over(rows, cols, prog)));
@@ -2593,9 +2659,9 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 Part::Scan(scan) => {
                     scan.rel.bind.copy_from_slice(&vals);
                     if let Some(f) = &first {
-                        scan.rel.ids = Some(f.ids(ys, &vals));
+                        scan.rel.rows_of_binding(f.ids(ys, &vals), true);
                     } else if let Some(f) = &ranged_first {
-                        scan.rel.ids = Some(f.ids(ys, &vals));
+                        scan.rel.rows_of_binding(f.ids(ys, &vals), false);
                     }
                     total = scan.rel.total();
                 }
@@ -3025,7 +3091,7 @@ impl Check {
         let (mut c0, mut w0) = (0, 0);
         for (&c1, &w1) in cends.iter().zip(&wends) {
             let (c, wk) = (sorted(&rows[c0..c1]), sorted(&self.walked[w0..w1]));
-            assert!(c == wk, "a class's rows differ from the walk's ({shape}): {} against {} values", c.len(), wk.len());
+            assert!(c == wk, "a class's rows differ from the walk's ({shape}): {} against {} values, {:?} against {:?} (binding {} of {})", c.len(), wk.len(), &c[..c.len().min(24)], &wk[..wk.len().min(24)], cends.iter().position(|&e| e == c1).unwrap_or(0), cends.len());
             (c0, w0) = (c1, w1);
         }
         assert_eq!(class.counts.as_slice(), counts, "a class counts otherwise than the walk ({shape})");
