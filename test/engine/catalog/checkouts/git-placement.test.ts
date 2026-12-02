@@ -12,6 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
   writeSync,
+  type BigIntStats,
   type PathLike,
   type StatSyncOptions,
 } from "node:fs";
@@ -454,6 +455,23 @@ describe("a folder below a checkout's top level keeps Git's answer while what Gi
     expect(expectGitsAnswers(web)).toBe(1);
   });
 
+  // NTFS gives a file a 64-bit id; past 2^53 a number rounds it, so two Git folders made one after the other could read
+  // as one, as they did on a Windows runner where the case above failed.
+  it("asks Git again once another checkout whose Git folder's file ids a number reads as the first's is moved into its place", async () => {
+    const root = await temporaryRoot();
+    const top = repository(join(root, "top"));
+    const other = repository(join(root, "other"));
+    const web = join(top, "packages", "web");
+    for (const checkout of [top, other]) mkdirSync(join(checkout, "packages", "web"), { recursive: true });
+    idsPastANumbersPrecision([join(top, ".git"), join(top, ".git", "objects"), join(other, ".git"), join(other, ".git", "objects")]);
+    expect(expectGitsAnswers(top)).toBe(1);
+    expect(expectGitsAnswers(web, web)).toBe(1);
+
+    await rename(top, join(root, "moved"));
+    await rename(other, top);
+    expect(expectGitsAnswers(web)).toBe(1);
+  });
+
   it("asks Git again once a link the folder is reached through is pointed at another checkout", async () => {
     const root = await temporaryRoot();
     const first = repository(join(root, "first"));
@@ -880,6 +898,26 @@ function searchReadsFrom(before: number, folder: string): string[] {
   });
 }
 
+/**
+ * Has the lstat of each of `paths`, wherever it is moved, give a file id of its own past 2^53 (2^60 and its place among
+ * `paths`): each is exact as a bigint, and every one reads as the same number.
+ */
+function idsPastANumbersPrecision(paths: readonly string[]): void {
+  const ids = new Map(paths.map((path, index) => [String(lstatSync(path, { bigint: true }).ino), 2n ** 60n + BigInt(index)]));
+  expect(ids.size).toBe(paths.length);
+  expect(new Set([...ids.values()].map(Number)).size).toBe(1);
+  const actual = vi.mocked(lstatSync).getMockImplementation()!;
+  vi.mocked(lstatSync).mockImplementation(((path: PathLike, options?: StatSyncOptions) => {
+    const stats = actual(path, options);
+    const id = stats === undefined ? undefined : ids.get(String(stats.ino));
+    if (stats === undefined || id === undefined) return stats;
+    return Object.assign(Object.create(Object.getPrototypeOf(stats) as object) as typeof stats, stats, { ino: typeof stats.ino === "bigint" ? id : Number(id) });
+  }) as typeof lstatSync);
+  cleanups.push(async () => {
+    vi.mocked(lstatSync).mockImplementation(actual);
+  });
+}
+
 /** Has the lstat of `folder` give another device than the folders below it, as when a file system is mounted below it. */
 function onAnotherDevice(folder: string): void {
   const actual = vi.mocked(lstatSync).getMockImplementation()!;
@@ -1110,11 +1148,13 @@ async function relink(path: string, target: string): Promise<void> {
  * Has every lstat of the link `path` give the mode, device and file id of `kept`, the lstat of the link it replaced, as
  * when the file system gives a new link the freed file id of the old one (ext4 often does; NTFS never gives one again).
  */
-function sameFileId(path: string, kept: Stats): void {
+function sameFileId(path: string, kept: BigIntStats): void {
   const actual = vi.mocked(lstatSync).getMockImplementation()!;
   vi.mocked(lstatSync).mockImplementation(((target: PathLike, options?: StatSyncOptions) => {
     const stats = actual(target, options);
-    return stats instanceof Stats && resolve(String(target)) === path ? Object.assign(stats, { mode: kept.mode, dev: kept.dev, ino: kept.ino }) : stats;
+    if (stats === undefined || resolve(String(target)) !== path) return stats;
+    const as = typeof stats.ino === "bigint" ? (value: bigint) => value : Number;
+    return Object.assign(stats, { mode: as(kept.mode), dev: as(kept.dev), ino: as(kept.ino) });
   }) as typeof lstatSync);
   cleanups.push(async () => {
     vi.mocked(lstatSync).mockImplementation(actual);
@@ -2001,7 +2041,7 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
     // Unlinked and linked again at once, as a person or a tool points the link elsewhere; Rerail's lstat of the new link
     // gives the old link's mode, device and file id, whether or not the file system gave that id out again.
     const link = join(outer, ".git");
-    const old = lstatSync(link);
+    const old = lstatSync(link, { bigint: true });
     await relink(link, join(root, "other.git"));
     sameFileId(link, old);
     expectGitsRegistries(inner);
@@ -2017,7 +2057,7 @@ describe("the worktree registry keeps Git's acceptance of a checkout its files c
 
     // The same Git folder and objects folder behind the link: only the link's text tells Git's answer has moved.
     const link = join(outer, ".git");
-    const old = lstatSync(link);
+    const old = lstatSync(link, { bigint: true });
     const listed = gitsRegistry(inner);
     await rename(join(root, "outer.git"), join(root, "moved.git"));
     await relink(link, join(root, "moved.git"));
@@ -2168,7 +2208,7 @@ describe.skipIf(process.platform !== "win32")("a .git symbolic link on Windows, 
     expect(registryPlacements(inner)).toBe(1);
 
     const link = join(outer, ".git");
-    const old = lstatSync(link);
+    const old = lstatSync(link, { bigint: true });
     await unlink(link);
     symlinkSync(join(root, "other.git"), link, "dir");
     sameFileId(link, old);

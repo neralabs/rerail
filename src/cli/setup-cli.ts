@@ -64,7 +64,7 @@ import { DAEMON_PORT_FILE, DEFAULT_DAEMON_PORT, parseArguments, parsePort } from
 import { ACTIVE_PROFILE_FILE, PROFILES_DIR } from "../activation/customer-profile.js";
 import { DEVICE_SECRETS_DIR, deviceSecretStore } from "../activation/device-keystore.js";
 import { isDefaultStorageRoot, resolveSessionPaths } from "../runtime/session-paths.js";
-import { CLAUDE_STATUS_DATABASE_FILE } from "../setup/claude-status-store.js";
+import { CLAUDE_STATUS_DATABASE_FILE, claudeStatusDatabasePath } from "../setup/claude-status-store.js";
 import {
   detectHarnesses,
   registerHarnesses,
@@ -267,6 +267,7 @@ async function moveIntoBackup(from: string, to: string): Promise<void> {
 
 /** Rerail's databases in its home, with every file named after them: WAL, shared memory, journal, `.restoring`, copies. */
 const HOME_DATABASE = /^(?:rerail|harness)\.sqlite/u;
+const RECOVERY_RECORDS = "the coding agents' recovery records";
 
 /** A directory itself, never a link to one. */
 function isRealDirectory(path: string): boolean {
@@ -315,8 +316,11 @@ function sessionLedger(checkout: string): string | undefined {
 /**
  * What `--delete-data` deletes for good where the uninstall would back up, decided before anything goes so `--dry-run`
  * says the same as the real run: the session ledgers of every checkout the database records, the Rerail home's
- * databases, every `~/.rerail-clean-*` backup, and the content store `RERAIL_CONTENT_STORE_PATH` names. The machine-wide
- * cache folder goes with the installation (`removeInstallation`), unless another daemon holds it.
+ * databases, the coding agents' recovery records in `~/.rerail` when the home is elsewhere (unless that is another
+ * Rerail home), every `~/.rerail-clean-*`
+ * backup, and the content store `RERAIL_CONTENT_STORE_PATH` names. The machine-wide cache folder goes with the
+ * installation (`removeInstallation`), unless another daemon holds it. It runs after the coding agents are
+ * disconnected, which reads the recovery records.
  */
 function planDataDeletion(home: string, machine: DaemonMachine | undefined): DataDeletion {
   const ledgers = recordedLedgers(join(home, RERAIL_DATABASE_FILE));
@@ -324,14 +328,46 @@ function planDataDeletion(home: string, machine: DaemonMachine | undefined): Dat
   const backups = earlierBackups().map(path => ({ path, what: "a backup of rules and history" }));
   const databases = (existsSync(home) ? readdirSync(home).filter(name => HOME_DATABASE.test(name)).sort() : []).map(name => ({
     path: join(home, name),
-    what: name.startsWith("harness.") ? "the coding agents' recovery records" : "rules and every repository's history",
+    what: name.startsWith("harness.") ? RECOVERY_RECORDS : "rules and every repository's history",
   }));
-  return { remove: [...ledgers.remove, ...store.remove, ...backups, ...databases], notes: [...ledgers.notes, ...store.notes] };
+  const records = sharedRecoveryRecords(home);
+  const remove = [...ledgers.remove, ...store.remove, ...backups, ...databases, ...records.remove];
+  return { remove, notes: [...ledgers.notes, ...store.notes, ...records.notes] };
+}
+
+/** The recovery records' own files: the database, its WAL, shared memory and journal. */
+const RECOVERY_RECORDS_FILE = /^harness\.sqlite(?:-wal|-shm|-journal)?$/u;
+
+/**
+ * The coding agents' recovery records in `~/.rerail` (`claudeStatusDatabasePath`) when the Rerail home is elsewhere:
+ * set-up keeps them there whatever the home, so set-up with another home still finds them. Only their files go, and
+ * `~/.rerail` once they were all it held. A `~/.rerail` that is another Rerail home (it holds `rerail.sqlite` or
+ * `current`) keeps them, since its own uninstall reads them, and a `~/.rerail` that is a link is not followed.
+ */
+function sharedRecoveryRecords(home: string): DataDeletion {
+  const folder = dirname(claudeStatusDatabasePath(codingAgentHome()));
+  if (!isRealDirectory(folder) || sameFolder(folder, home)) return { remove: [], notes: [] };
+  const files = readdirSync(folder).filter(name => RECOVERY_RECORDS_FILE.test(name)).sort().map(name => join(folder, name));
+  if (files.length === 0) return { remove: [], notes: [] };
+  if (pathExists(join(folder, RERAIL_DATABASE_FILE)) || pathExists(join(folder, CURRENT_LINK))) {
+    return { remove: [], notes: [`Kept ${join(folder, CLAUDE_STATUS_DATABASE_FILE)} (${RECOVERY_RECORDS}): ${folder} is another Rerail home, whose uninstall reads them.`] };
+  }
+  return { remove: files.map(path => ({ path, what: RECOVERY_RECORDS, emptiedFolder: true as const })), notes: [] };
+}
+
+/** Whether `a` and `b` are one folder, whatever links or letter case lead to them. */
+function sameFolder(a: string, b: string): boolean {
+  try {
+    return realpathSync.native(a) === realpathSync.native(b);
+  } catch {
+    return resolve(a) === resolve(b);
+  }
 }
 
 /** What `--delete-data` deletes, each with what it is, and what it found but leaves, each said as a sentence. */
 interface DataDeletion {
-  remove: Array<{ path: string; what: string; ledger?: true }>;
+  /** `emptiedFolder`: the folder holding `path` goes too once that leaves it empty. */
+  remove: Array<{ path: string; what: string; emptiedFolder?: true }>;
   notes: string[];
 }
 
@@ -341,7 +377,8 @@ function recordedLedgers(database: string): DataDeletion {
   const notes = problem === undefined ? [] : [`Could not read the checkouts recorded in ${database} (${problem}); their .rerail/sessions folders stay.`];
   const remove = checkouts.flatMap(checkout => {
     const ledger = sessionLedger(checkout);
-    return ledger === undefined ? [] : [{ path: ledger, what: `the session ledgers of ${checkout}`, ledger: true as const }];
+    // Only an empty `.rerail` goes: anything else in it is not the ledgers.
+    return ledger === undefined ? [] : [{ path: ledger, what: `the session ledgers of ${checkout}`, emptiedFolder: true as const }];
   });
   return { remove, notes };
 }
@@ -403,10 +440,9 @@ async function deleteRulesAndHistory(home: string, dryRun: boolean, machine: Dae
 
 async function applyDataDeletion({ remove, notes }: DataDeletion): Promise<void> {
   const failed: FailedRemoval[] = [];
-  for (const { path, what, ledger } of remove) {
+  for (const { path, what, emptiedFolder } of remove) {
     if (!await deleteNaming(path, what, failed)) continue;
-    // Only an empty `.rerail` goes: anything else in it is not the ledgers.
-    if (ledger) await rmdir(dirname(path)).catch(() => undefined);
+    if (emptiedFolder) await rmdir(dirname(path)).catch(() => undefined);
   }
   if (remove.length === 0) process.stdout.write("No rules, history or backups to delete.\n");
   for (const note of notes) process.stdout.write(`${note}\n`);
