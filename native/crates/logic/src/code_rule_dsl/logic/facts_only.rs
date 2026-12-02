@@ -225,6 +225,10 @@ const STATE: &[(&str, &str)] = &[
     ("code_rule_dsl/logic/native/setfix.rs", "VARIANTS"),
     // The entry of the walk a caller starts (`RERAIL_PROF`): a switch the caller sets and the walk takes.
     ("code_rule_dsl/logic/native/setfix.rs", "WALK_ENTRY"),
+    // A thread's tables of a wave's rows seen and its scans' view buffers, given back for the next to reuse: storage,
+    // not a result kept.
+    ("code_rule_dsl/logic/native/setfix.rs", "SEEN_TABLES"),
+    ("code_rule_dsl/logic/native/setfix/class_site.rs", "VIEW_BUFS"),
     // A test process's own tape cache path (`corpus::test_tape_cache`): where the store is, not a result kept.
     ("code_rule_dsl/logic/plan/corpus/base.rs", "PATH"),
     ("code_rule_dsl/logic/native/setfix/device.rs", "LAST"),

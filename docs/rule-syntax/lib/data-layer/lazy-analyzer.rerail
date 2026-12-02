@@ -272,9 +272,23 @@ la_asg(s, x, v, "elt") :- la_stmt(_, _, s), asgstmt(a, s), assign_target(a, t),
 .decl la_site(n: node)
 la_site(c) :- la_call(_, c).
 la_site(s) :- la_asg(s, _, _, _).
-// la_vis(n, x, s, v, how): s comes before n in a walked block that holds n.
+// la_vq(n, e): an expression whose state at site n an ask may read; la_vn(n, x): the names among them. A superset of
+// every ask (la_need and each la_ask_*): its seeds are theirs with their callee tests dropped (la_callee reads la_rhs),
+// and where an ask follows a name's latest value (la_rhs) it follows every visible one (la_vis). So it reads no
+// aggregate, and la_vis, built for its names alone, is whole for each one asked: la_rhs's count over it is exact.
+// A seed of an `extensible` la_ask_* (lazy-architecture.rerail's) has its la_vq rule beside it.
+.decl la_vq(n: node, e: node) extensible
+la_vq(c, f) :- la_call(_, c), field(c, "function", f).
+la_vq(n, g) :- la_vq(n, e), kind(e, "call"), field(e, "function", g).
+la_vq(n, m) :- la_vq(n, e), kind(e, "parenthesized_expression"), unparen(e, m).
+la_vq(n, a) :- la_vq(n, e), la_cb_part(e, a).
+la_vq(n, v) :- la_vn(n, x), la_vis(n, x, _, v, _).
+la_vq(s, v) :- la_vn(n, x), la_vis(n, x, s, v, _).
+.decl la_vn(n: node, x: symbol)
+la_vn(n, x) :- la_vq(n, e), kind(e, "identifier"), text(e, x).
+// la_vis(n, x, s, v, how): s comes before n in a walked block that holds n; for the names asked at n (la_vn).
 .decl la_vis(n: node, x: symbol, s: node, v: node, how: symbol)
-la_vis(n, x, s, v, h) :- la_site(n), la_asg(s, x, v, h), la_stmt(_, b, s), within(n, b),
+la_vis(n, x, s, v, h) :- la_site(n), la_vn(n, x), la_asg(s, x, v, h), la_stmt(_, b, s), within(n, b),
     node(_, s, _, _, e), node(_, n, _, st, _), e <= st.
 // la_rhs(n, x, v): x's value at n: its latest visible plain assignment (local_rhs).
 .decl la_rhs(n: node, x: symbol, v: node)

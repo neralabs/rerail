@@ -4230,7 +4230,18 @@ impl<'a> Run<'a, '_> {
         let rels: Vec<&str> = scc.iter().collect();
         let ri: BTreeMap<String, usize> = rels.iter().enumerate().map(|(i, r)| ((*r).to_owned(), i)).collect();
         let name = format!("prog_{}", rels[0]);
-        let mut gates: Vec<(&str, &super::program_image::ArchivedGateRef)> = f.gates().iter().map(|g| (f.text(g.key), g)).filter(|(g, _)| scc.contains(g)).collect();
+        // A gate holds a negation or aggregate of its relation back until that relation is quiet in its component. One
+        // whose relation lies below the component waits for nothing: the relation is complete before the component runs,
+        // whatever its quiet relations (what the relation read where the rewrite made the gate). The rewrite gates a
+        // negation where the whole program puts its relation inside the reader's component; a stage's program can hold
+        // that relation in a lower stratum (the data layer's stage over Python's scopes: `cls_late` below `walk`, the
+        // gate's ask inlined into its `done`). Its rule (`done :- ask`) is then an ordinary one, kept and run as
+        // written. A gate with no relation is below when its asks and quiet relations are.
+        let below = |d: &super::program_image::ArchivedGateRef| match d.rel.as_ref() {
+            Some(&r) => !scc.contains(f.rel_name(r)),
+            None => d.src.is_some_and(|s| !scc.contains(f.text(s))) && d.quiet.iter().all(|&q| !scc.contains(f.rel_name(q))),
+        };
+        let mut gates: Vec<(&str, &super::program_image::ArchivedGateRef)> = f.gates().iter().map(|g| (f.text(g.key), g)).filter(|(g, d)| scc.contains(g) && !below(d)).collect();
         gates.sort_by(|a, b| (a.1.level, a.0).cmp(&(b.1.level, b.0)));
         // A gate's rule only placed it here.
         let rules: Vec<RuleKey> = rules.iter().copied().filter(|&r| !gates.iter().any(|(g, _)| *g == vs.head_at(r))).collect();

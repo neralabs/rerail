@@ -209,12 +209,19 @@ fn domains(name: &str) -> (&'static [usize], &'static [usize]) {
         _ => (&[], &[]),
     }
 }
-/// Relation `name`'s columns that hold nodes, a bit a column: its routed locations (`domains`) and the columns its
-/// batch makes nodes of the row's document (`syntax::source_node_columns`). A node leaves its part located
-/// (`Locate::out`).
+/// Whether column `c` (`column`) of a native relation holds nodes: located as its rows leave their files' batches
+/// (decision 0724 §9), and a family's lookup on it probes the one shard its value names. The producers' schemas above,
+/// and every column a base relation declares a node.
+pub fn located_column(name: &str, c: usize, column: &str) -> bool {
+    domains(name).0.contains(&c) || rerail_rr::code_rule_dsl::logic::rr::place_type::base_node_column(name, c, column)
+}
+/// Relation `name`'s columns that hold nodes, a bit a column: its place columns (`located_column`, the one definition)
+/// and the columns its batch makes nodes of the row's document (`syntax::source_node_columns`). A node leaves its part
+/// located (`Locate::out`).
 pub fn node_columns(name: &str, source: &dyn Source) -> u64 {
     let made = crate::code_rule_dsl::facts::vtab::syntax::source_node_columns(name, source);
-    domains(name).0.iter().chain(&made).filter(|&&c| c < 64).fold(0, |bits, &c| bits | 1 << c)
+    let placed = source.columns().iter().enumerate().filter(|(c, column)| located_column(name, *c, column)).map(|(c, _)| c).collect::<Vec<_>>();
+    placed.iter().chain(&made).filter(|&&c| c < 64).fold(0, |bits, &c| bits | 1 << c)
 }
 pub(super) struct Family {
     root: Link<u32, Arc<Part>>,
@@ -224,16 +231,18 @@ pub(super) struct Family {
     name: Arc<str>,
     /// Its node columns (`node_columns`): its template's and each part's (a batch of no documents names fewer).
     nodes: u64,
-    locations: &'static [usize],
+    locations: Vec<usize>,
     documents: &'static [usize],
     scan: OnceLock<Vec<Scan>>,
     probes: parking_lot::Mutex<Probes>,
 }
 impl Family {
     pub fn empty(name: &str, source: Arc<dyn Source>) -> Self {
-        let (locations, documents) = domains(name);
+        let columns = source.columns();
+        let locations = columns.iter().enumerate().filter(|(c, column)| located_column(name, *c, column)).map(|(c, _)| c).collect();
+        let documents = domains(name).1;
         Self {
-            columns: source.columns(),
+            columns,
             doc: source.doc_column(),
             nodes: node_columns(name, source.as_ref()),
             name: name.into(),
@@ -286,7 +295,7 @@ impl Family {
             doc: self.doc,
             name: self.name.clone(),
             nodes,
-            locations: self.locations,
+            locations: self.locations.clone(),
             documents: self.documents,
             scan: OnceLock::new(),
             probes: parking_lot::Mutex::new(Probes {
