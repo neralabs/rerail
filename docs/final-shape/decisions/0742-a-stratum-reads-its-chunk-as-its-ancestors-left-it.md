@@ -158,6 +158,15 @@ the hub alone. With items 3 and 8 as they are now, same host, load 6–15: 525 /
 time (about 2% over 504 G there); not profiled. With item 9, load 3–5: 527 / 527 G default, 514 / 514 G one chunk at
 a time; not profiled.
 
+The W head here, idc_0677, is older than decision 0729: it declares no relation `cross_file`, so since 0729 every
+relation of it is per file, and its reachability (`resolved_names` over re-exports, `flow0`) stops at each file's
+edge (15,028 findings before the merge, about 65,400 after). The two modes' findings differed there by 5 roots, each a
+dynamic import's (`dead_roots`), whose rule there joins a run-wide relation to per-file names; how the modes come to
+differ on it was not traced, as the program is not the workload. The same workload since 0729 is
+`idc_tree_new` (the tree's data-layer program, 69 `cross_file` declarations). On it, with item 9, M1 Max at load
+4–11: the two modes' outputs are the same row for row (14,668 findings), and the same as the hub alone's; 580 / 582 /
+581 G default against the hub's 577 / 573 / 574 G, 602 / 602 G one chunk at a time against 587 / 586 G. Not profiled.
+
 ## Tests
 
 The rungs, in `planner` `ordered_tests`:
