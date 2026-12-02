@@ -506,30 +506,47 @@ impl Within {
         if len > 0 {
             keys.put(0, 0, 0);
         }
-        // Each node row's id, read once a document in order (`global_near`, its tape read from the last node's), not
-        // its document searched and its tape position selected for each pair's two ends (`Batch::id`): 5.8 G of dead
-        // code's 8 G solves of `nearest` on `all`.
-        let mut ids: Vector<i64> = Vector::with_capacity(n);
-        let nodes = self.batch.nodes();
+        // A document at a time: a node's ancestors are its document's, so both ids are that document's, each node's
+        // read once in order (`Projected::nodes`), with no search of the batch's directory a row (`Batch::id`: the
+        // ancestor's search missed the memo the node's had set, 7.4 G of instructions a solve on the data layer's
+        // `idc_tree_new`) and no rank select a node (`Projected::global`: 171 of the solve's 535 samples there).
+        let mut at = 0u32;
+        let mut ids: Vec<i64> = Vec::new();
         for (doc, p) in self.batch.docs.iter().enumerate() {
-            let mut hint = 0u32;
-            for l in 0..(nodes.at(doc + 1) - nodes.at(doc)) as u32 {
-                ids.push(p.global_near(l, &mut hint));
+            let base = self.batch.nodes().at(doc);
+            let end = base + p.len() as usize;
+            if !found[base..end].iter().any(|&a| a != file_local::NONE) {
+                continue;
+            }
+            ids.clear();
+            if p.tape {
+                let mut next = 0u32;
+                ids.extend(p.nodes().map(|(local, x)| {
+                    debug_assert_eq!(local, next, "nodes in local order");
+                    next += 1;
+                    p.id_of_position(x)
+                }));
+            } else {
+                ids.extend((0..p.len()).map(|l| p.global(l)));
+            }
+            for v in base..end {
+                if found[v] == file_local::NONE {
+                    continue;
+                }
+                let id = ids[v - base];
+                chain(v, &mut |a| {
+                    let a = a as usize;
+                    let of = if (base..end).contains(&a) { ids[a - base] } else { self.batch.id(a, &mut memo) };
+                    // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
+                    unsafe {
+                        rows.put(at, 0, id);
+                        rows.put(at, 1, of);
+                    }
+                    at += 1;
+                });
             }
         }
-        debug_assert!(ids.len() == n && (0..n).step_by(n / 64 + 1).all(|v| ids[v] == self.batch.id(v, &mut memo)), "a node row's id read in order is its id");
-        let mut at = 0u32;
-        for v in 0..n {
-            let id = ids[v];
-            chain(v, &mut |a| {
-                // SAFETY: row `at` is below the `len` rows reserved, and nothing reads it before `written`.
-                unsafe {
-                    rows.put(at, 0, id);
-                    rows.put(at, 1, ids[a as usize]);
-                }
-                at += 1;
-            });
-        }
+        debug_assert_eq!(at, len, "every row written");
         // SAFETY: rows `0..len` are written.
         unsafe { rows.written(len) };
         Solved {

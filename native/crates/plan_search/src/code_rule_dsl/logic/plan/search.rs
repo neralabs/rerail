@@ -4072,7 +4072,10 @@ impl Model {
                         }
                     }
                     ShapeWaitView::Bound(vars) => {
-                        let vars: Vec<VarSlot> = vars.iter().filter_map(|v| b.slot(v)).filter(|&s| (0..b.len()).any(|l| b.vars(l).contains(s))).collect();
+                        // The variables this literal reads: a literal of the relation that reads none of them is not
+                        // held back (`public_candidate`'s two reads of `declarations`, the method's held back until its
+                        // `id` is bound; the class's, which has no `id`, not).
+                        let vars: Vec<VarSlot> = vars.iter().filter_map(|v| b.slot(v)).filter(|&s| b.vars(bi).contains(s)).collect();
                         if !vars.is_empty() {
                             waits.push((i, rerail_blocks::vector::Vector::new(), vars, shape.text));
                         }

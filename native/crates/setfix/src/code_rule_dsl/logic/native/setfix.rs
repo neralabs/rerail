@@ -16135,6 +16135,42 @@ pub mod fresh_tests {
         }
     }
 
+    /// A relation frozen with its first order unbuilt (no probe bound it, `Rel::defer_first`) keeps no order: the
+    /// close sorts none (`index_rest`). A reader's probe of its columns then builds its own order and finds each
+    /// key's rows; a probe of every column finds the one row.
+    #[test]
+    fn a_first_order_no_probe_bound_is_not_built_at_the_close() {
+        let row = |i: i64| [i % 13, (i * 7) % 29, i];
+        let mut rel = Rel::new("t", b"iii");
+        let mut f = Fresh::default();
+        for i in 0..500 {
+            f.offer(&row(i), &rel);
+        }
+        assert!(rel.push_fresh(f, false));
+        rel.set_delta(0, rel.n);
+        let mut f = Fresh::default();
+        for i in 300..800 {
+            f.offer(&row(i), &rel);
+        }
+        assert!(rel.push_fresh(f, false));
+        rel.set_delta(500, rel.n);
+        assert!(rel.idx[0].deferred, "no probe bound the first order");
+        let frozen = InRel::moved(rel);
+        assert!(frozen.chains.is_empty(), "no order built at the close: {:?}", frozen.chains.iter().map(|o| o.cols.clone()).collect::<Vec<_>>());
+        assert_eq!(frozen.len(), 800);
+        for key in 0..13i64 {
+            let mut got = 0;
+            frozen.probe_each(&[0], &[key], &mut |v| { assert_eq!(v(0), key); got += 1 });
+            assert_eq!(got, (0..800).filter(|i| i % 13 == key).count(), "key {key}'s rows");
+        }
+        for i in (0..800).step_by(37) {
+            let r = row(i);
+            let mut got = 0;
+            frozen.probe_each(&[0, 1, 2], &r, &mut |v| { assert_eq!([v(0), v(1), v(2)], r); got += 1 });
+            assert_eq!(got, 1, "row {i} by every column");
+        }
+    }
+
     /// Two writers' rows absorbed into one (a morsel's into its stratum's) keep each row's tag, and the relation's
     /// set, given the rows by their tags, holds each of them: the repeats across the writers dropped, and the rows the
     /// relation held before.

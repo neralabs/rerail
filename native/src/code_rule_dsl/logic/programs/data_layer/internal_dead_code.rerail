@@ -236,6 +236,10 @@ excluded_method("validate_legacy_delegates"). excluded_method("versioned_read").
 .decl public_candidate(owner: symbol, name: symbol, symbol: symbol, len: number, route: symbol) cross_file
 public_candidate(o, n, id, l, r) :- hierarchy(o, c, r), declarations(c, _, _, cn, _, cm, _), declarations(id, p, d, n, "method", cm, _),
     decl_class(id, cn), @substr(n, 0, 1) != "_", !excluded_method(n), !property_like(p, d), l = @length(r).
+// A method's declaration read by its id once `decl_class` gives it, not every method of the class's module first:
+// 160 K rows against 555 K on the data layer's idc_tree_new. The planner's own order, but for a runner-up a slow
+// line put on (fixed: Q80 measures an order by every cut it ran, 40bb2c2d9a); this holds it (decision 0137).
+.shape declarations bound id
 // row_number() OVER (PARTITION BY owner, name ORDER BY depth, route) = 1, as two aggregates.
 .decl public_len(owner: symbol, name: symbol, len: number) cross_file
 public_len(o, n, l) :- public_candidate(o, n, _, l, _).

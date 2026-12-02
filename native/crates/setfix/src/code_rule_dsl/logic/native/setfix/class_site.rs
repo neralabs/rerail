@@ -1564,8 +1564,9 @@ impl Sink for Heads<'_> {
         let st = &mut *self.st.borrow_mut();
         // The chunk's rows offered as one batch (`Fresh::offer_batch`: hashes made and the dedup tables' slots asked of
         // memory ahead of each offer), where every term is a slot or a constant and the rows go to the head: a row at a
-        // time, each offer waited on its slots' lines.
-        if st.error.is_none() && st.made.is_none() && st.aside.is_none() && st.collect.is_none() && let Some(rel) = st.rel {
+        // time, each offer waited on its slots' lines. Not a head of no terms: `offer_batch` reads rows of `k` values,
+        // and offered none of its one row (`emit_all` offers it); a guest's request (`string_annotation`'s) was lost.
+        if st.error.is_none() && st.made.is_none() && st.aside.is_none() && st.collect.is_none() && let Some(rel) = st.rel.filter(|r| r.k > 0) {
             let mut rows = std::mem::take(&mut st.batch);
             rows.clear();
             let mut n = 0u64;
