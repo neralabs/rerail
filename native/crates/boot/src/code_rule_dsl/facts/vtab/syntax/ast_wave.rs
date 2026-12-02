@@ -483,7 +483,7 @@ fn matched(
     let mut out = Vec::new();
     for (c, (m, found)) in matchers.list.iter().zip(found).enumerate() {
         let columns = crate::code_rule_dsl::logic::plan::corpus::ast_columns(&m.rel);
-        let mut r = Relation::new(columns);
+        let mut r = Relation::new(columns, rerail_blocks::order::Order::on(0, &[]));
         let mut rows = 0u64;
         // A tape where this matcher's program outran the work limit gave every candidate root: W confirms them there.
         let over: Vector<usize> = limited.iter().filter(|&&(at, _)| at == c).map(|&(_, t)| t).collect();

@@ -47,7 +47,8 @@ fn live(rel: &InRel) -> Vec<[i64; 2]> {
 
 /// A head made of rows in no order is frozen with none put in order at its close: the class put them in its first
 /// order, distinct, as it made them, and close moved them and that record. Its rows are the input's set, they lie in
-/// order on both columns, and that order is recorded over every row.
+/// its first order, the order its writer's rows arrive in (the design "Planned Row Orders", step 4: here the input's
+/// order turned, `(b, a)`), on both columns, and that order is recorded over every row.
 #[test]
 fn a_head_made_of_rows_in_no_order_is_frozen_with_none_ordered_at_its_close() {
     let db = connection();
@@ -63,9 +64,11 @@ fn a_head_made_of_rows_in_no_order_is_frozen_with_none_ordered_at_its_close() {
     set.dedup();
     assert_eq!(set, want, "the head holds the input's rows, turned");
     assert_eq!(got.len(), want.len(), "each row once");
-    assert!(got.windows(2).all(|w| w[0] < w[1]), "they lie in order on both columns, distinct");
     let n = rel.len() as u32;
-    let known: u32 = rel.sorted.within(&[0, 1], 0, n).iter().map(|(a, b)| b - a).sum();
+    let on = rel.sorted.lying(0, n).expect("one order over every row");
+    assert_eq!(on.len(), 2, "on both columns: {on:?}");
+    assert!(got.windows(2).all(|w| runs::cmp_vals(&on, &w[0], &w[1]).is_lt()), "they lie in order on {on:?}, distinct");
+    let known: u32 = rel.sorted.within(&on, 0, n).iter().map(|(a, b)| b - a).sum();
     assert_eq!(known, n, "that order recorded over every row");
 }
 
@@ -86,7 +89,9 @@ fn a_reader_probing_the_columns_a_relation_lies_in_builds_nothing() {
     let sorted = InRel::moved(sorted);
     assert_eq!(sorted.sorted.within(&[1], 0, sorted.n as u32), vec![(0, 2000)], "left in column 1's order, recorded");
     assert!(sorted.chains.is_empty(), "no order kept");
-    for (name, rel, probes) in [("derived", &*derived, vec![vec![0], vec![0, 1], vec![1, 0]]), ("sorted on one", &sorted, vec![vec![1]])] {
+    // The derived relation's order: its writer's (`plan_orders`), each probe by its leading columns.
+    let on = derived.sorted.lying(0, derived.n as u32).expect("one order over every row");
+    for (name, rel, probes) in [("derived", &*derived, vec![vec![on[0]], on.to_vec()]), ("sorted on one", &sorted, vec![vec![1]])] {
         let rows = live(rel);
         for cols in probes {
             let before = runs::ordered_here();

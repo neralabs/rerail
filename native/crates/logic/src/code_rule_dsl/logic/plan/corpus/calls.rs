@@ -83,7 +83,7 @@ impl Prepared {
 
 /// An empty source of `width` columns: a relation a holder has no rows of.
 fn empty(width: usize) -> Arc<dyn Source> {
-    component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(Vector::new()); width])
+    component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(Vector::new()); width], rerail_blocks::order::Order::on(0, &[]))
 }
 
 /// A callable's answers as the last run gave them (`Calls::keep`), read where its kept part holds them: its requests
@@ -279,7 +279,7 @@ impl Calls {
                 .iter()
                 .map(|(request, p)| {
                     let source = match keys.get(request.as_str()) {
-                        Some(rows) => component::columns_source((0..p.key).map(|c| format!("c{c}")).collect(), (0..p.key).map(|c| Some(rows.iter().map(|k| k[c]).collect())).collect()),
+                        Some(rows) => component::columns_source((0..p.key).map(|c| format!("c{c}")).collect(), (0..p.key).map(|c| Some(rows.iter().map(|k| k[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[])),
                         None => empty(p.key),
                     };
                     (request.clone(), source)
@@ -355,6 +355,10 @@ impl Flat {
 }
 
 impl Source for Flat {
+    /// Its entry's rows as the entry holds them, stated in order on every column, a run where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::stated(self.len() as u32, rerail_blocks::order::Order::every(self.width), &|r, c| self.value(r as usize, c))
+    }
     fn columns(&self) -> Vec<String> {
         (0..self.width).map(|c| format!("c{c}")).collect()
     }
@@ -444,6 +448,12 @@ impl Parts {
 }
 
 impl Source for Parts {
+    /// Its parts' runs, part after part.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut l = rerail_blocks::order::Laid::no_rows();
+        self.parts.iter().for_each(|p| l.extend(&p.laid()));
+        l
+    }
     fn columns(&self) -> Vec<String> {
         self.names.clone()
     }

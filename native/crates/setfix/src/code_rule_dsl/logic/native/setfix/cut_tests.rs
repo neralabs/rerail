@@ -440,6 +440,7 @@ fn a_make_inside_a_probe_is_its_spans_not_the_steps() {
         }
     }
     impl Source for Slow {
+        fn laid(&self) -> rerail_blocks::order::Laid { self.0.laid() }
         fn columns(&self) -> Vec<String> { self.0.columns() }
         fn len(&self) -> usize { self.0.len() }
         fn estimated_matches(&self, column: usize, batch: bool) -> usize { self.0.estimated_matches(column, batch) }
@@ -456,7 +457,7 @@ fn a_make_inside_a_probe_is_its_spans_not_the_steps() {
     }
     let _run = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
     profile::set(true);
-    let mut r = Relation::new(&["c0", "c1"]);
+    let mut r = Relation::new(&["c0", "c1"], rerail_blocks::order::Order::on(0, &[]));
     for i in 0..300i64 {
         r.push(&[i, i + 1]);
     }

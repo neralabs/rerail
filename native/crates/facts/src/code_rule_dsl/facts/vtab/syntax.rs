@@ -845,12 +845,27 @@ impl Source for LongTexts {
     fn value(&self, row: usize, column: usize) -> i64 {
         self.nodes.value(row, column)
     }
+    /// Its nodes' rows, as they lie.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.nodes.laid()
+    }
 }
 
 /// The batch's relation `name` as a source: `rr_long_text_node` with the batch (`LongTexts`), any other as rows.
 /// How a batch's relations are made of their rows: written into a block (`Relation::from_rows`), or staged
 /// (`Relation::staged`).
 pub(super) type Make = fn(&[&str], &mut dyn Iterator<Item = crate::code_rule_dsl::facts::vtab::Row>) -> Relation;
+
+/// A group's relation as its producers write it: a document at a time, each document's rows by its first column (a
+/// node or the document of the document, rising with its walk), a run a document (`Relation::new`'s runs).
+fn written(columns: &[&str], rows: &mut dyn Iterator<Item = crate::code_rule_dsl::facts::vtab::Row>) -> Relation {
+    Relation::from_rows(columns, rerail_blocks::order::Order::on(0, &[]), rows)
+}
+
+/// `written`, staged (`Relation::staged`): a value alone's rows, written once past the chunk's.
+fn written_staged(columns: &[&str], rows: &mut dyn Iterator<Item = crate::code_rule_dsl::facts::vtab::Row>) -> Relation {
+    Relation::staged(columns, rerail_blocks::order::Order::on(0, &[]), rows)
+}
 
 fn as_source(name: &str, rows: Arc<dyn Source>, batch: &Arc<Batch>) -> Arc<dyn Source> {
     if name == LONG_TEXT_NODES {
@@ -3437,6 +3452,10 @@ impl FamilySource {
 }
 
 impl Source for FamilySource {
+    /// Its family's rows, as they lie.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        Source::laid(self.rows())
+    }
     fn columns(&self) -> Vec<String> {
         families()[self.at].columns()[self.family].iter().map(|c| (*c).to_owned()).collect()
     }
@@ -5201,7 +5220,7 @@ impl Batch {
         let atom = |a: i64| a;
         let _relations_span = crate::code_rule_dsl::logic::profile::span(|| "relations".into());
         // A value alone's rows are staged: they are written once, past the chunk's relations' rows (`Grower::admit`).
-        let relation: Make = if first { Relation::from_rows } else { Relation::staged };
+        let relation: Make = if first { written } else { written_staged };
         let pairs = |columns: &[&str], rows: &[[i64; 2]], sym: [bool; 2]| {
             relation(columns, &mut rows.iter().map(|&[a, b]| rerail_facts_base::row![if sym[0] { atom(a) } else { a }, if sym[1] { atom(b) } else { b }])).with_atoms(&sym)
         };
@@ -5804,6 +5823,54 @@ impl Viewed {
             _ => None,
         }
     }
+    /// Document `doc`'s `n` rows, as they lie, onto `laid`. A row is a numbered item's, in the order the tape holds
+    /// them (local ids: nodes in preorder, which a node's id rises with, decision 0724 §1), so a view of nodes is in
+    /// order on its own column (`node`'s on its document, then the node). A `Loc` view's rows are its positions: its
+    /// nodes, then its tokens, then its spans, each part rising on `n` and each span slot's spans apart
+    /// (`granules::span_low`): a run each. `text`'s nodes with text, then its positions, and `op`'s tokens (each row
+    /// its token's parent, which falls where a token follows a nested node's) are split where `n` falls, walked off
+    /// the tape.
+    fn doc_runs(&self, doc: usize, n: u32, laid: &mut rerail_blocks::order::Laid) {
+        use rerail_blocks::order::Order;
+        let on = |c: usize, then: &[usize]| Order::on(c, then);
+        let walk = |laid: &mut rerail_blocks::order::Laid, lo: u32, hi: u32| {
+            let p = &self.batch.docs[doc];
+            let mut last: Option<i64> = None;
+            for i in lo..hi {
+                let v = self.value_at(p, i as usize, 0);
+                laid.push_joined(1, on(0, &[]), last.is_some_and(|l| l <= v));
+                last = Some(v);
+            }
+        };
+        match self.view {
+            View::Node | View::Core => laid.push(n, on(0, &[1])),
+            View::Line | View::Tape | View::Depth | View::Order | View::Unit | View::End | View::Spread => laid.push(n, on(0, &[])),
+            View::Child | View::Sibling => laid.push(n, on(1, &[])),
+            View::Field => laid.push(n, on(2, &[])),
+            View::Loc(_) => {
+                let p = &self.batch.docs[doc];
+                let (nodes, tokens) = (p.len().min(n), p.tokens().min(n.saturating_sub(p.len())));
+                laid.push(nodes, on(0, &[]));
+                laid.push(tokens, on(0, &[]));
+                let mut at = nodes + tokens;
+                while at < n {
+                    let k = (n - at).min(granules::INDEX - (at - nodes - tokens) % granules::INDEX);
+                    laid.push(k, on(0, &[]));
+                    at += k;
+                }
+            }
+            View::Text | View::Op => walk(laid, 0, n),
+        }
+        #[cfg(debug_assertions)]
+        {
+            let p = &self.batch.docs[doc];
+            let end = laid.len();
+            for (a, b, o) in laid.within(end - n, end) {
+                let row = |i: u32| move |c: usize| self.value_at(p, (i - (end - n)) as usize, c);
+                debug_assert!((a + 1..b).all(|i| o.le(&row(i - 1), &row(i))), "{:?}: document {doc}'s rows {a}..{b} not in {o:?}", Self::columns(self.view));
+            }
+        }
+    }
     /// The column holding the row's own node, which ranges and direct lookups address.
     fn own(&self) -> usize {
         match self.view {
@@ -5983,6 +6050,18 @@ impl Source for Viewed {
     }
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
+    }
+    /// Each document's rows, in its runs (`doc_runs`).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let firsts = self.batch.firsts(self.view);
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        for doc in 0..firsts.len() {
+            let n = firsts.range(doc).len() as u32;
+            if n > 0 {
+                self.doc_runs(doc, n, &mut laid);
+            }
+        }
+        laid
     }
     fn len(&self) -> usize {
         self.batch.firsts(self.view).total()
@@ -7558,7 +7637,7 @@ pub fn views(batch: &Arc<Batch>) -> Vec<(&'static str, Arc<dyn Source>)> {
     out.extend(tape_rows::views(batch));
     for (at, families) in families().iter().enumerate() {
         for (family, &name) in families.names().iter().enumerate() {
-            let empty = Relation::new(families.columns()[family]);
+            let empty = Relation::new(families.columns()[family], rerail_blocks::order::Order::on(0, &[]));
             out.push((name, Arc::new(FamilySource { batch: Arc::clone(batch), at, family, empty })));
         }
     }
@@ -8031,7 +8110,8 @@ impl Grower {
             .iter()
             .zip(tests.rows(|i| strings[i].as_str(), &symbols))
             .map(|((name, _), rows)| {
-                let mut r = Relation::new(&["s"]);
+                // Its passing strings as tested, in runs of rising atoms.
+                let mut r = Relation::new(&["s"], rerail_blocks::order::Order::on(0, &[]));
                 rows.into_iter().for_each(|s| r.push(&[s]));
                 (name.clone(), r)
             })
@@ -8069,7 +8149,7 @@ fn finish(mut out: Vec<(String, Arc<dyn Source>)>, batch: &Arc<Batch>, sets: &[(
             let mut rows: Vec<rerail_facts_base::code_rule_dsl::facts::vtab::Row> = Vec::with_capacity(source.len());
             source.for_rows(&all, &mut |_, row| rows.push(row.iter().copied().collect()));
             let names: Vec<&str> = columns.iter().map(String::as_str).collect();
-            *source = Arc::new(Relation::from_rows(&names, &mut rows.into_iter()));
+            *source = Arc::new(Relation::from_rows(&names, rerail_blocks::order::Order::on(0, &[]), &mut rows.into_iter()));
         }
     }
     let _nearest = crate::code_rule_dsl::logic::profile::span(|| "nearest".into());

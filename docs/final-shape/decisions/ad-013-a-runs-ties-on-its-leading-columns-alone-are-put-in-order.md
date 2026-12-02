@@ -1,7 +1,7 @@
 # AD-013: A run led by the first order's leading columns has its ties alone put in order
 
 **Status:** decided, 2026-12-02: step 4 ("price orders in the search") of the design "Planned Row Orders"
-(https://claude.ai/artifact/CyqcB76Xr5hyxFYLeayWg7), after AD-012. Step 4 is not done.
+(https://claude.ai/artifact/UFmeSg2XwNuTaaWgznjszZ), after AD-012. Step 4 is not done.
 
 ## The problem
 

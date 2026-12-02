@@ -1,0 +1,57 @@
+# AD-015: Every row is recorded in an order, and a scan's runs and probes plan its head's runs
+
+**Status:** decided, 2026-12-02: step 4 of the design "Planned Row Orders"
+(https://claude.ai/artifact/UFmeSg2XwNuTaaWgznjszZ, its section "Step 4, as agreed"), after AD-014. Step 4 is not
+done: this is its first part.
+
+## The problem
+
+A source said its order as an `Option`, a relation's record of its ranges (`runs::Sorted`) had gaps, and inputs were
+loaded in no order: every reader of such rows took them as in none, and the settle sorted what their writers made.
+A relation's first order was its readers' choice, made before any writer ran, so a writer whose rows arrive in
+another order had them sorted into it. A writer's scan over several recorded runs (a view's: a run a document) had
+no planned run at all, nor a walk whose first atom is probed by a key, nor a scan put in its next probe's key order.
+
+## The decision
+
+- **Every row stored is in an order** (`rerail_blocks::order`: `Order`, led by a column or a hash; `Laid`, runs back
+  to back, each in its order). Every source says how its rows lie (`Source::laid`, required); there is no value for
+  none. A relation's record (`Sorted::laid`) is an error where a row lies in no recorded run.
+- **Inputs are written in order by their loaders**: a stored table by `ORDER BY` every column, a SQL input and a
+  program's facts sorted where they come in none, each counted at its site (`input load: ...`). A held relation's
+  rows record the runs they lie in (`stated_sorted`).
+- **Pass 1 (`plan_orders`)**: at a component's open, each relation not yet holding rows is stored in the order its
+  writers' rows arrive in (`natural_arrives`, together on what every writer holds), its other columns after.
+  `Rel::want` no longer reorders that order, and it is not deferred.
+- **A scan over several recorded runs plans a run of the head for each** (`planned_arrives` gives each run's order):
+  the walk starts a planned run at the first row of each (`order_part`, a fused chunk ended there first), the class
+  reads its scan a window a run.
+- **A first atom probed by a key** plans the head's runs from its probe's order (`probed_arrives`), a run a probe, in
+  the walk and in the class (`First`). **A scan put in its next probe's key order** (`scan_order`) plans them from
+  that order (`scan_by`).
+
+## Measured
+
+`all` corpus, `idc_tree_new`, a Linux farm host, profiling build:
+
+- Findings: identical to 61af181ed8's (a `git archive` tree in its own target, run just before): 0 files differ.
+- `RERAIL_ORDER_VERIFY=1`: no row out of its plan's order.
+- Rows sorted in no planned run: 8,575,317 (AD-014's run: 10,411,312). In planned runs, merged: 22,642,938
+  (14,215,584). A led run's ties put in order (AD-013): 6,532,448 (2,884,782): more runs are planned, and more of
+  them led by the first order's leading columns alone.
+- Every site: 34,451,570 rows put in order (31,188,925): the inputs' loaders' sorts are counted now, and the ties.
+
+No time is claimed.
+
+What is left of step 4: writers whose plan derives no order (4.5 M rows offered), or one that leads with none of the
+head's first order (3.5 M), need the producer to write the order their scan reads (pass 2) or the planner to choose
+another driving scan; a class whose first part is a view's (2.3 M) and probes in no order known (1.9 M); the settle's
+unplanned path, `Arrives::none`, and `members`.
+
+## Tests
+
+- `plan::tests::a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing`: the producer alone sorts
+  nothing, a reader of its arrival order builds no index.
+- `block_index_tests::a_probe_skips_the_dead_rows_of_the_blocks_index`: a held relation's index on its first column is
+  its recorded order.
+- Every walk and class run in a debug build checks each head row against its planned run's order.

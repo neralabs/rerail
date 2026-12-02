@@ -107,6 +107,10 @@ impl RowCells for Cells {
     }
 }
 impl<A: Roots + 'static> Source for Rows<A> {
+    /// No rows (`len`): its rows are found by lookup alone.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::no_rows()
+    }
     fn columns(&self) -> Vec<String> {
         ["rr_state".into(), "rr_slot".into()]
             .into_iter()

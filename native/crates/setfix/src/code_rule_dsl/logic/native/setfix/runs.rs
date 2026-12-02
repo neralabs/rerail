@@ -267,6 +267,19 @@ impl Sorted {
             return;
         }
         debug_assert!((lo + 1..hi).all(|id| cmp_ids(data, k, cols, id - 1, id).is_le()), "rows {lo}..{hi} said sorted on {cols:?} are not");
+        // Rows recorded already (pushed one at a time, each in the relation's order) whose writer now says their
+        // order: its record replaces theirs.
+        while let Some(last) = self.own.last_mut() {
+            if last.1 <= lo {
+                break;
+            }
+            if last.0 >= lo {
+                self.own.pop();
+            } else {
+                last.1 = lo;
+                break;
+            }
+        }
         if let Some((_, end, c)) = self.own.last_mut()
             && *end == lo
             && **c == *cols
@@ -386,6 +399,34 @@ impl Sorted {
         out.sort_unstable_by_key(|r| r.0);
         out
     }
+    /// How rows `0..n` lie (the design "Planned Row Orders", step 4): its ranges back to back from row 0, each in its
+    /// order, a range read where it begins past the last one's end. Every row is in one: a row in none, or a range of
+    /// no columns, is a writer that recorded no order, and `Err` gives its rows.
+    pub(super) fn laid(&self, n: u32) -> std::result::Result<rerail_blocks::order::Laid, (u32, u32)> {
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        let mut at = 0;
+        for (a, b, c) in self.ranges(0, n) {
+            if b <= at {
+                continue;
+            }
+            if a > at {
+                return Err((at, a));
+            }
+            let order = rerail_blocks::order::Order::of_cols(&c).ok_or((at, b))?;
+            laid.push_joined(b - at, order, true);
+            at = b;
+        }
+        if at < n {
+            return Err((at, n));
+        }
+        Ok(laid)
+    }
+    /// The ranges of `laid`'s runs led by values, each on its value columns: what a query by columns reads (a hashed
+    /// run's order holds of no column's values alone, and is none of them).
+    pub(super) fn of_laid(laid: &rerail_blocks::order::Laid) -> Sorted {
+        let own = laid.runs().filter(|(_, _, o)| o.by_values()).map(|(a, b, o)| (a, b, o.value_cols().collect::<Vec<usize>>().into())).collect();
+        Sorted { base: None, own }
+    }
     /// Rows known sorted, over every range.
     pub(super) fn rows(&self) -> u64 {
         let mut n = 0;
@@ -460,6 +501,7 @@ pub(super) fn ordered_here() -> u64 {
 #[track_caller]
 pub(super) fn note_ordered(n: u64) {
     ORDERED_HERE.with(|c| c.set(c.get() + n));
+    super::run_counts().rows_ordered.fetch_add(n, AtomicOrdering::Relaxed);
     if crate::code_rule_dsl::prof::on() {
         let at = std::panic::Location::caller();
         crate::code_rule_dsl::prof::count("rows put in order, every site", n as usize);

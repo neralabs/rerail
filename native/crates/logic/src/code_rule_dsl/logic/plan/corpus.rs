@@ -480,7 +480,7 @@ fn atoms_source<'a>(store: &ContentStore, types: &[(String, String)], rows: impl
         }
     }
     let mut atoms = store.intern_atoms(&texts.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| Error::Plan(e.to_string()))?.into_iter().map(i64::from);
-    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols);
+    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols, rerail_blocks::order::Order::on(0, &[]));
     for row in rows {
         let mut out: Vector<i64> = Vector::with_capacity(row.len());
         for (c, v) in row.iter().enumerate() {
@@ -507,7 +507,7 @@ fn patched(old: &dyn crate::code_rule_dsl::facts::vtab::Source, plus: &dyn crate
     let row = |s: &dyn crate::code_rule_dsl::facts::vtab::Source, i: usize| (0..width).map(|c| s.value(i, c)).collect::<Vector<i64>>();
     let gone: std::collections::HashSet<Vector<i64>> = (0..minus.len()).map(|i| row(minus, i)).collect();
     let cols = old.columns();
-    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols.iter().map(String::as_str).collect::<Vec<_>>(), rerail_blocks::order::Order::on(0, &[]));
     for i in 0..old.len() {
         let r = row(old, i);
         if !gone.contains(&r) {
@@ -623,7 +623,7 @@ fn located_rows(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, ty
             Some((0..n).map(|r| if node { cells.located(rows.value(r, c)) } else { rows.value(r, c) }).collect::<Vector<i64>>())
         })
         .collect();
-    crate::code_rule_dsl::logic::native::component::columns_source(names, values)
+    crate::code_rule_dsl::logic::native::component::columns_source(names, values, rerail_blocks::order::Order::on(0, &[]))
 }
 
 /// The chunk's cells unbound from its connection as its evaluation ends.
@@ -1095,7 +1095,7 @@ fn value_entry(_memo: memo::Memo<'_>, grammar: &str, text: &str, key: i64) -> (m
 fn flat_source(width: usize, flat: &[i64]) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
     let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
     let cols: Vec<&str> = names.iter().map(String::as_str).collect();
-    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols);
+    let mut relation = crate::code_rule_dsl::facts::vtab::Relation::new(&cols, rerail_blocks::order::Order::on(0, &[]));
     for row in flat.chunks(width.max(1)) {
         relation.push(row);
     }
@@ -3910,7 +3910,7 @@ fn run_observed_within(
             // relation core does not shape by position.
             let names: Vec<String> = (0..cols.len()).map(|c| format!("c{c}")).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            let source: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::new(crate::code_rule_dsl::facts::vtab::Relation::new(&names));
+            let source: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = Arc::new(crate::code_rule_dsl::facts::vtab::Relation::new(&names, rerail_blocks::order::Order::on(0, &[])));
             let measured = syntax::statistics(source.as_ref());
             repository.push((rel.clone(), source, measured));
         }
@@ -4116,7 +4116,7 @@ fn run_observed_within(
             // Kept in the engine, or written to its table (a stratum the native engine declined): `held_rows`.
             let rows = held_rows(db, &got, rel, width)?;
             let values: Vec<Option<Vector<i64>>> = (0..width).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect();
-            let source = crate::code_rule_dsl::logic::native::component::columns_source(names, values);
+            let source = crate::code_rule_dsl::logic::native::component::columns_source(names, values, rerail_blocks::order::Order::on(0, &[]));
             let measured = syntax::statistics(source.as_ref());
             modules.bind(db, rel, Arc::clone(&source))?;
             cross_inputs.push((rel.clone(), Arc::clone(&source)));
@@ -6366,7 +6366,7 @@ fn run_observed_within(
             let Some(width) = local.version.columns_of(&rel).map(|c| c.len()) else { continue };
             let names: Vec<String> = (0..width).map(|c| super::sql_col(&rel, c)).collect();
             stats.measured(&rel, names.iter().map(|name| (name.clone(), [0, 0, 0, 0])), []);
-            let empty = crate::code_rule_dsl::logic::native::component::columns_source(names, vec![Some(Vector::new()); width]);
+            let empty = crate::code_rule_dsl::logic::native::component::columns_source(names, vec![Some(Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
             modules.bind(db, &rel, empty)?;
         }
         let running = crate::code_rule_dsl::logic::profile::span(|| "run".into());
@@ -6914,7 +6914,7 @@ fn run_observed_within(
                     }
                     for (rel, (inserted, cols)) in measured {
                         let types: Vec<&str> = pf.types(&rel);
-                        let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..cols.len()).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect());
+                        let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..cols.len()).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[]));
                         totals.add_rows(&rel, inserted, rows.as_ref(), &types);
                     }
                     // Of the hits' export rows: their own document's, another's, and of those another entry gave already
@@ -7441,7 +7441,7 @@ fn run_observed_within(
                 }
                 // Measured once over the chunk's partial hits, as a full hit's rows are over its batch.
                 for (inserted, cols) in measured.into_values() {
-                    let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect());
+                    let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), cols.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[]));
                     totals.add_rows(rel, inserted, rows.as_ref(), &types);
                 }
             }
@@ -7700,7 +7700,7 @@ fn run_observed_within(
     // cross-file part, each in place of the empty binding the repository gave its relations.
     if let Some(w) = &w_graph {
         let intern = |values: &[&str]| -> Result<Vec<i64>> { Ok(store.intern_atoms(values).map_err(|e| Error::Plan(e.to_string()))?.iter().map(|&a| i64::from(a)).collect()) };
-        w_relations = w.relations(&intern, &read)?.into_iter().map(|(rel, columns, values)| (rel.to_owned(), crate::code_rule_dsl::logic::native::component::columns_source(columns, values))).collect();
+        w_relations = w.relations(&intern, &read)?.into_iter().map(|(rel, columns, values)| (rel.to_owned(), crate::code_rule_dsl::logic::native::component::columns_source(columns, values, rerail_blocks::order::Order::on(0, &[])))).collect();
     }
     let w_relations = &w_relations;
     // The chunks' connections are closed beside the run once the loads' chunks are evaluated too: what follows runs
@@ -7870,7 +7870,7 @@ fn run_observed_within(
                 bind(&rel, source)?;
             }
             for (rel, width) in &world_in {
-                let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..*width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); *width]);
+                let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..*width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); *width], rerail_blocks::order::Order::on(0, &[]));
                 cone_inputs.push((rel.clone(), Arc::clone(&empty)));
                 bind(rel, empty)?;
             }
@@ -8986,7 +8986,7 @@ fn run_observed_within(
                 let (plus_rows, minus_rows) = RowHashes::apart(new.as_ref().map(|(s, h)| (s.as_ref(), h)), old.as_ref().map(|(s, h)| (s.as_ref(), h)), width);
                 let picked = |v: &Option<(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, RowHashes)>, rows: Vector<u32>, suffix: &str| match v {
                     Some((s, _)) => crate::code_rule_dsl::logic::native::component::InRel::picked(Arc::clone(s), rows, names(suffix)),
-                    None => crate::code_rule_dsl::logic::native::component::columns_source(names(suffix), vec![Some(rerail_blocks::vector::Vector::new()); width]),
+                    None => crate::code_rule_dsl::logic::native::component::columns_source(names(suffix), vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[])),
                 };
                 // The changed documents' rows now, through the batch's index of their documents; a relation with none
                 // is read through for them.
@@ -9080,7 +9080,7 @@ fn run_observed_within(
         if totals.rows(rel).is_none() {
             let width = pf.width(rel);
             let types: Vec<&str> = pf.types(rel);
-            let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); width]);
+            let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
             totals.add_rows(rel, 0, empty.as_ref(), &types);
         }
     }
@@ -9261,7 +9261,7 @@ fn run_observed_within(
                         // Read where they lie (0364 R2): the rows gained among the appended ones, those lost among the kept
                         // ones. Its versions, named as the relation is (`sql_col`).
                         let names = || (0..width).map(|c| super::sql_col(&rel, c)).collect::<Vec<_>>();
-                        let none = || crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector::Vector::new()); width]);
+                        let none = || crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
                         let plus = added.map_or_else(none, |a| crate::code_rule_dsl::logic::native::component::InRel::picked(a, patch.plus, names()));
                         let minus = crate::code_rule_dsl::logic::native::component::InRel::picked(Arc::clone(&k.source), patch.minus, names());
                         given_deltas.insert(rel.clone(), (plus, minus));
@@ -9297,7 +9297,7 @@ fn run_observed_within(
                                 continue;
                             }
                             let cols: Vec<Option<Vector<i64>>> = (0..*width).map(|c| Some(values.iter().skip(c).step_by(*width).copied().collect())).collect();
-                            let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..*width).map(|c| format!("c{c}")).collect(), cols);
+                            let rows = crate::code_rule_dsl::logic::native::component::columns_source((0..*width).map(|c| format!("c{c}")).collect(), cols, rerail_blocks::order::Order::on(0, &[]));
                             exports.borrow_mut().add(rel, *width, rows.as_ref());
                         }
                     }
@@ -9696,7 +9696,7 @@ fn run_observed_within(
             }
             let columns = projection.columns(rel).ok_or_else(|| Error::Plan(format!("no columns for {rel}")))?;
             let empty = crate::code_rule_dsl::logic::native::component::columns_source(
-                columns.iter().map(|name| (*name).to_owned()).collect(), vec![Some(rerail_blocks::vector::Vector::new()); columns.len()]);
+                columns.iter().map(|name| (*name).to_owned()).collect(), vec![Some(rerail_blocks::vector::Vector::new()); columns.len()], rerail_blocks::order::Order::on(0, &[]));
             cross_stats.measured(rel, columns.iter().map(|name| ((*name).to_owned(), [0, 0, 0, 0])), []);
             cross_inputs.push((rel.clone(), Arc::clone(&empty)));
             modules.bind(db, rel, empty)?;
@@ -9721,7 +9721,7 @@ fn run_observed_within(
                 continue;
             }
             let Some(columns) = projection.columns(rel) else { continue };
-            let empty = crate::code_rule_dsl::logic::native::component::columns_source(columns.iter().map(|name| (*name).to_owned()).collect(), vec![Some(rerail_blocks::vector::Vector::new()); columns.len()]);
+            let empty = crate::code_rule_dsl::logic::native::component::columns_source(columns.iter().map(|name| (*name).to_owned()).collect(), vec![Some(rerail_blocks::vector::Vector::new()); columns.len()], rerail_blocks::order::Order::on(0, &[]));
             base_sources.insert(rel.clone(), empty);
         }
     }
@@ -9803,7 +9803,7 @@ fn run_observed_within(
     for rel in &split.exports {
         if one_fixpoint && !kept_part_on {
             let width = pf.width(rel);
-            let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); width]);
+            let empty = crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
             modules.bind(db, rel, empty)?;
             continue;
         }
@@ -10149,7 +10149,7 @@ fn run_observed_within(
                                 eprintln!("RERAIL_STRATA_LIVE input delta {rel}: none, a text test (decision 0494)");
                             }
                             let none = || -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
-                                Arc::new(crate::code_rule_dsl::facts::vtab::Relation::from_rows(&[super::sql_col(rel, 0).as_str()], &mut std::iter::empty()))
+                                Arc::new(crate::code_rule_dsl::facts::vtab::Relation::from_rows(&[super::sql_col(rel, 0).as_str()], rerail_blocks::order::Order::on(0, &[]), &mut std::iter::empty()))
                             };
                             return Some((none(), none()));
                         }
@@ -10378,7 +10378,7 @@ fn run_observed_within(
                             if let Some((_, held)) = cross_inputs.iter_mut().find(|(r, _)| r == rel) {
                                 let columns = held.columns();
                                 let width = columns.len();
-                                *held = crate::code_rule_dsl::logic::native::component::columns_source(columns, vec![Some(rerail_blocks::vector::Vector::new()); width]);
+                                *held = crate::code_rule_dsl::logic::native::component::columns_source(columns, vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]));
                             }
                             exports.borrow_mut().release(rel);
                             unloaded.push(rel.clone());
@@ -11675,7 +11675,7 @@ fn held_into_entries<'o>(rel: &str, rows: &dyn crate::code_rule_dsl::facts::vtab
 fn rows_source(width: usize, rows: &[Vector<i64>]) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
     let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
     let columns = (0..width).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect();
-    crate::code_rule_dsl::logic::native::component::columns_source(names, columns)
+    crate::code_rule_dsl::logic::native::component::columns_source(names, columns, rerail_blocks::order::Order::on(0, &[]))
 }
 
 fn held_rows(db: &Connection, got: &Outcome, rel: &str, width: usize) -> Result<Vec<Vector<i64>>> {
@@ -12476,6 +12476,10 @@ impl Rows {
     }
 }
 impl crate::code_rule_dsl::facts::vtab::Source for Rows {
+    /// Its rows as read, stated in order on every column, a run where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::stated(self.len() as u32, rerail_blocks::order::Order::every(self.columns.len()), &|r, c| self.value(r as usize, c))
+    }
     fn columns(&self) -> Vec<String> {
         self.columns.clone()
     }
@@ -12764,7 +12768,7 @@ pub mod tests {
         use crate::code_rule_dsl::facts::vtab::Relation;
         use rustc_hash::FxHashSet;
         use std::sync::Arc;
-        let rel = |rows: &[[i64; 2]]| Arc::new(Relation::from_rows(&["d", "t"], &mut rows.iter().map(|r| r.iter().copied().collect())).counted_in_place());
+        let rel = |rows: &[[i64; 2]]| Arc::new(Relation::from_rows(&["d", "t"], rerail_blocks::order::Order::on(0, &[]), &mut rows.iter().map(|r| r.iter().copied().collect())).counted_in_place());
         // Two chunks: documents 1, 2 and 2, 3 (2 a guest both made, counted by the first), tapes 7 and 8 in both.
         let a = rel(&[[1, 7], [1, 8], [2, 7]]);
         let b = rel(&[[2, 7], [3, 7], [3, 8], [3, 9]]);
@@ -12799,7 +12803,7 @@ pub mod tests {
         let p = crate::code_rule_dsl::logic::plan::body::Placed::whole(crate::code_rule_dsl::logic::rr::parse_version(".decl e(a: number, b: number)\n.output e\n").unwrap());
         let many: rerail_blocks::vector::Vector<i64> = (0..1000).map(|i| 100 + i % 500).collect();
         let few: rerail_blocks::vector::Vector<i64> = (0..1000).map(|i| i % 3).collect();
-        let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(many), Some(few)]);
+        let source = crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(many), Some(few)], rerail_blocks::order::Order::on(0, &[]));
         let mut totals = super::Totals::new(&[107].into_iter().collect());
         // Two chunks holding the same values: each value's rows are its total over both.
         totals.add_rows("e", 1000, source.as_ref(), &["number", "number"]);
@@ -12935,7 +12939,7 @@ pub mod tests {
         let sum = rows.iter().map(|r| super::super::row_digest(r)).fold(0u64, u64::wrapping_add);
         let docs: retain::DocDigests = [(doc, (sum, 2))].into_iter().collect();
         let ranges: retain::Ranges = [(doc, (0u32, 2u32))].into_iter().collect();
-        let kept_of = |c1: Vector<i64>| retain::KeptInput::laid(crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![doc; 2]), Some(c1)]), docs.clone(), ranges.clone());
+        let kept_of = |c1: Vector<i64>| retain::KeptInput::laid(crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![doc; 2]), Some(c1)], rerail_blocks::order::Order::on(0, &[])), docs.clone(), ranges.clone());
         let evaluated: BTreeSet<i64> = [doc].into_iter().collect();
         let cells = super::super::Cells::plain(2);
         let other = kept_of(rerail_blocks::vector![9, 9]);
@@ -12965,7 +12969,7 @@ pub mod tests {
         let sum = kept_rows.iter().map(|r| super::super::row_digest(r)).fold(0u64, u64::wrapping_add);
         let docs: retain::DocDigests = [(doc, (sum, 3))].into_iter().collect();
         let ranges: retain::Ranges = [(doc, (0u32, 3u32))].into_iter().collect();
-        let kept = retain::KeptInput::laid(crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![doc; 3]), Some(rerail_blocks::vector![1, 2, 3])]), docs, ranges);
+        let kept = retain::KeptInput::laid(crate::code_rule_dsl::logic::native::component::columns_source(vec!["c0".into(), "c1".into()], vec![Some(rerail_blocks::vector![doc; 3]), Some(rerail_blocks::vector![1, 2, 3])], rerail_blocks::order::Order::on(0, &[])), docs, ranges);
         let evaluated: BTreeSet<i64> = [doc].into_iter().collect();
         let cells = super::super::Cells::plain(2);
         let holders = rustc_hash::FxHashMap::default();

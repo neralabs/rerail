@@ -1,7 +1,7 @@
 # AD-012: A probe's rows arrive in its read's order; the plan's orders are checked on the corpus
 
 **Status:** decided, 2026-12-02: the first part of step 4 ("price orders in the search") of the design "Planned Row
-Orders" (https://claude.ai/artifact/CyqcB76Xr5hyxFYLeayWg7). Follows AD-009 (a join's plan derives the order its rows
+Orders" (https://claude.ai/artifact/UFmeSg2XwNuTaaWgznjszZ). Follows AD-009 (a join's plan derives the order its rows
 arrive in) and AD-010 (a head is settled by its plan's order). Step 4 is not done: its target is no wave's rows sorted
 in no planned run.
 

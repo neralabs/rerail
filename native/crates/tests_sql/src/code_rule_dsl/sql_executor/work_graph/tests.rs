@@ -17,7 +17,7 @@ fn request(nodes: Vec<Node>, outputs: &[&str], max_submissions: usize) -> Reques
     }
 }
 fn sources() -> BTreeMap<String, Arc<dyn Source>> {
-    let mut edges = Relation::new(&["src", "dst"]);
+    let mut edges = Relation::new(&["src", "dst"], rerail_blocks::order::Order::on(0, &[]));
     for edge in [[1, 2], [2, 3], [3, 4], [4, 2], [2, 5], [5, 6]] {
         edges.push(&edge);
     }
@@ -489,7 +489,7 @@ fn overlapping_readers_child() {
 
 #[test]
 fn ten_thousand_regions_and_512_operators_fit_four_submissions() {
-    let mut regions = Relation::new(&["k", "v"]);
+    let mut regions = Relation::new(&["k", "v"], rerail_blocks::order::Order::on(0, &[]));
     for k in 0..10_000 {
         regions.push(&[k, k]);
     }

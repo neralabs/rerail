@@ -17,7 +17,7 @@ fn measured(docs: &[rerail_blocks::vector::Vector<i64>]) -> Vec<(String, i64, i6
             }
         }
     }
-    syntax::measured(columns_source(vec!["n".into(), "kind".into(), "name".into()], cols.into_iter().map(Some).collect()).as_ref())
+    syntax::measured(columns_source(vec!["n".into(), "kind".into(), "name".into()], cols.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[])).as_ref())
 }
 
 /// A base relation's documents counted where their rows lie (`documents_read`, decision 0458), at some of its
@@ -47,7 +47,7 @@ fn documents_read_where_they_lie_count_as_their_flat_rows() {
     fresh.documents_read(now.len() / 3, 3, &read(&now), &from, 1);
     assert_eq!(placed, fresh);
     // Read by the source's walk, a column at a time (`documents_scanned`): the same counts, in and out.
-    let source = |rows: &[i64]| crate::code_rule_dsl::facts::vtab::Relation::from_rows(&["n", "k", "name"], &mut rows.as_chunks::<3>().0.iter().map(|r| r.iter().copied().collect()));
+    let source = |rows: &[i64]| crate::code_rule_dsl::facts::vtab::Relation::from_rows(&["n", "k", "name"], rerail_blocks::order::Order::on(0, &[]), &mut rows.as_chunks::<3>().0.iter().map(|r| r.iter().copied().collect()));
     let mut scanned = RelStats::new(names());
     scanned.documents_scanned(&source(&all), &from, 1);
     assert_eq!(scanned, flat);
@@ -105,7 +105,7 @@ fn chunks_counts_merged_are_the_count_of_all_their_documents() {
     let docs: Vec<rerail_blocks::vector::Vector<i64>> = (1..=24).map(|d| doc(d, 20 + d * 5, d % 4)).collect();
     let names = || vec!["n".to_owned(), "kind".to_owned(), "name".to_owned()];
     let from = [0usize, 1, 2];
-    let source = |rows: &[i64]| crate::code_rule_dsl::facts::vtab::Relation::from_rows(&["n", "kind", "name"], &mut rows.as_chunks::<3>().0.iter().map(|r| r.iter().copied().collect()));
+    let source = |rows: &[i64]| crate::code_rule_dsl::facts::vtab::Relation::from_rows(&["n", "kind", "name"], rerail_blocks::order::Order::on(0, &[]), &mut rows.as_chunks::<3>().0.iter().map(|r| r.iter().copied().collect()));
     let mut whole = RelStats::new(names());
     whole.documents_scanned(&source(&docs.concat()), &from, 1);
     // Three chunks, each of every third document, its rows counted where they lie in a source of all of them.

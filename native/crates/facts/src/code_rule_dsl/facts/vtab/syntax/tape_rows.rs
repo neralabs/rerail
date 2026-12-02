@@ -253,6 +253,12 @@ pub(super) trait TapeRows: Send + Sync + 'static {
     fn columns(&self) -> &'static [&'static str];
     /// The column holding the row's own item's id, which a lookup addresses.
     fn own(&self) -> usize;
+    /// The order a document's rows lie in: by the row's own item's id (`own`), which rises with the tape position its
+    /// rows are read in (decision 0724 §1: a node's or a token's id is its tape position). A document's rows are a
+    /// run of its own; documents' ids lie apart, in no order of the batch's.
+    fn order(&self) -> rerail_blocks::order::Order {
+        rerail_blocks::order::Order::on(self.own(), &[])
+    }
     /// A column holding a node whose rows the tape lists (a parent's children: `under`), if any.
     fn parent(&self) -> Option<usize> {
         None
@@ -418,6 +424,15 @@ impl<R: TapeRows> Source for RowsView<R> {
     }
     fn columns(&self) -> Vec<String> {
         self.rows.columns().iter().map(|c| (*c).to_owned()).collect()
+    }
+    /// A run a document, in the rows' order (`TapeRows::order`).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let (firsts, order) = (self.firsts(), self.rows.order());
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        for doc in 0..firsts.len() {
+            laid.push(firsts.range(doc).len() as u32, order.clone());
+        }
+        laid
     }
     /// By what the column holds (`TapeRows::col_kind`), over the batch's documents: none of its rows read.
     fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
@@ -821,6 +836,12 @@ impl TapeRows for TokenNeighbour {
         if batch.shape == Shape::Core && batch.projection.wants(self.name()) { counts()[at] } else { 0 }
     }
     fn doc(&self, _: &At) {}
+    /// By its place's id, which rises with its tape position where a token's id is its tape position (the default);
+    /// under preorder ids a token's local id follows every node's, so its rows are in no order of their ids.
+    fn order(&self) -> rerail_blocks::order::Order {
+        assert!(matches!(super::node_ids(), super::NodeIds::Tape), "{}: its rows lie in order of their places' ids under tape ids alone", self.name());
+        rerail_blocks::order::Order::on(self.own(), &[])
+    }
     fn row(&self, at: &At, _: &(), x: u32, _: u32, out: &mut [i64]) {
         let p = at.p();
         let place = p.place_of(x);

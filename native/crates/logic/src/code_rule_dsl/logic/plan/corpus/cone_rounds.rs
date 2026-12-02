@@ -230,7 +230,7 @@ pub(in crate::code_rule_dsl) fn of_rows<'a>(width: usize, rows: impl Iterator<It
             columns[c].push(*v);
         }
     }
-    crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), columns.into_iter().map(Some).collect())
+    crate::code_rule_dsl::logic::native::component::columns_source((0..width).map(|c| format!("c{c}")).collect(), columns.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[]))
 }
 
 fn rows(source: &dyn Source) -> Vec<Vector<i64>> {

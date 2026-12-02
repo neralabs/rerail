@@ -1,7 +1,7 @@
 # AD-014: A native result and a kept relation carry the order their rows lie in
 
 **Status:** decided, 2026-12-02: step 4 of the design "Planned Row Orders"
-(https://claude.ai/artifact/CyqcB76Xr5hyxFYLeayWg7), after AD-013. Step 4 is not done.
+(https://claude.ai/artifact/UFmeSg2XwNuTaaWgznjszZ), after AD-013. Step 4 is not done.
 
 ## The problem
 

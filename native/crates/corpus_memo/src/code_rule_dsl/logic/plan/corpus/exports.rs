@@ -502,7 +502,7 @@ impl Exports {
             }
             _ => vec![Some(Vector::new()); width],
         };
-        crate::code_rule_dsl::logic::native::component::columns_source(names, values)
+        crate::code_rule_dsl::logic::native::component::columns_source(names, values, rerail_blocks::order::Order::on(0, &[]))
     }
 
     /// Export `rel`'s kept rows, read beside this run's until the kept inputs are patched (`Base`).
@@ -679,7 +679,7 @@ impl Exports {
         held.unset_docs.clear();
         let names: Vec<String> = (0..width).map(|c| format!("c{c}")).collect();
         let source = if n == 0 || rows.width() != width {
-            crate::code_rule_dsl::logic::native::component::columns_source(names, vec![Some(rerail_blocks::vector::Vector::new()); width])
+            crate::code_rule_dsl::logic::native::component::columns_source(names, vec![Some(rerail_blocks::vector::Vector::new()); width], rerail_blocks::order::Order::on(0, &[]))
         } else {
             let types = held.types.clone().unwrap_or_else(|| vec![b'i'; width]);
             crate::code_rule_dsl::logic::native::component::InRel::held(rows, n, types, dead).source(names)
@@ -720,7 +720,7 @@ pub mod tests {
     fn an_export_keeps_each_row_once_across_chunks() {
         let chunk = |rows: Vector<[i64; 2]>| {
             let names = vec!["c0".to_owned(), "c1".to_owned()];
-            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect())
+            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]))
         };
         let mut exports = Exports::default();
         assert_eq!(exports.add("e", 2, chunk(rerail_blocks::vector![[1, 2], [3, 4], [1, 2]]).as_ref()), 2);
@@ -746,7 +746,7 @@ pub mod tests {
         // Rows [3, 4] (given by `a` too), [5, 6], and [9, 9], dead in its relation.
         let b = InRel::held(Rows::frozen(2, rerail_blocks::vector![3, 4, 5, 6, 9, 9], 3), 3, vec![b'i', b'i'], dead).source(names());
         // Not an engine relation: its new row is written ([11, 12]); [5, 6], given already, is not written at all.
-        let c = crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector![5, 11]), Some(rerail_blocks::vector![6, 12])]);
+        let c = crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector![5, 11]), Some(rerail_blocks::vector![6, 12])], rerail_blocks::order::Order::on(0, &[]));
         let mut exports = Exports::default();
         assert_eq!(exports.add("e", 2, a.as_ref()), 3);
         assert_eq!(exports.add("e", 2, b.as_ref()), 1);
@@ -771,7 +771,7 @@ pub mod tests {
     fn a_documents_own_rows_are_appended_unchecked_and_still_kept_once() {
         let chunk = |rows: Vector<[i64; 2]>| {
             let names = vec!["c0".to_owned(), "c1".to_owned()];
-            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect())
+            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]))
         };
         let node = |doc: i64, i: i64| (doc << 32) | i;
         let mut exports = Exports::default();
@@ -805,7 +805,7 @@ pub mod tests {
         let second = [(node(1, 2), 1), (node(3, 0), 2), (node(3, 1), 0)];
         let a = InRel::from_flat_in_order(flat(&first), 3, vec![b'i', b'i'], &[0, 1]).source(names());
         let b = InRel::from_flat_in_order(flat(&second), 3, vec![b'i', b'i'], &[0, 1]).source(names());
-        let c = crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector![node(1, 9)]), Some(rerail_blocks::vector![3])]);
+        let c = crate::code_rule_dsl::logic::native::component::columns_source(names(), vec![Some(rerail_blocks::vector![node(1, 9)]), Some(rerail_blocks::vector![3])], rerail_blocks::order::Order::on(0, &[]));
         let mut exports = Exports::default();
         exports.add("e", 2, a.as_ref());
         exports.add("e", 2, b.as_ref());
@@ -821,7 +821,7 @@ pub mod tests {
     fn a_documents_own_rows_and_others_given_again_are_kept_once() {
         let chunk = |rows: Vector<[i64; 2]>| {
             let names = vec!["c0".to_owned(), "c1".to_owned()];
-            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect())
+            crate::code_rule_dsl::logic::native::component::columns_source(names, (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]))
         };
         let node = |doc: i64, i: i64| (doc << 32) | i;
         let mut exports = Exports::default();

@@ -767,6 +767,9 @@ struct HeadOrder {
     /// Planned runs of the head's fresh rows (AD-010), led by the first order's first `led` columns alone (AD-013).
     led: Option<usize>,
     runs: bool,
+    /// Each recorded run of its scan: its first place in the scan, the head's order from it, and its leading columns
+    /// (`led`). The scan is read a window a run, each window's head rows a planned run of their own.
+    parts: Vec<(u32, Vec<usize>, Option<usize>)>,
 }
 
 /// A head's made texts, as the walk's morsels defer theirs (`Deferred`, `settle_deferred`): each row held with its
@@ -2576,19 +2579,24 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
             let (_, _, lo, hi, _, _, _) = rows_of(j, store, src);
             let ranges = match src {
                 Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
-                Src::In(r, _) => { let r = j.bound(r); if r.view.is_some() { Vec::new() } else { r.sorted.ranges(lo, hi) } }
+                Src::In(r, _) => j.bound(r).orders().ranges(lo, hi),
             };
             match super::planned_arrives(j, store, true, spans[0].0, &ranges, lo, hi, &[]) {
-                Ok(a) => {
-                    let led = super::led_by(&a, &store.rels[head].idx[0].cols);
-                    let runs = led.is_some();
-                    if led != Some(None) && crate::code_rule_dsl::prof::on() {
-                        crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), (hi - lo) as usize);
-                    }
+                Ok(parts) => {
+                    let mut runs = true;
+                    let parts: Vec<(u32, Vec<usize>, Option<usize>)> = parts.into_iter().map(|(at, a)| {
+                        let led = super::led_by(&a, &store.rels[head].idx[0].cols);
+                        if led != Some(None) && crate::code_rule_dsl::prof::on() {
+                            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), (hi - lo) as usize);
+                        }
+                        runs &= led.is_some();
+                        (at - lo, a.cols, led.flatten())
+                    }).collect();
                     if !runs {
                         super::why_unplanned("its plan's order leads with none of the head's first order");
                     }
-                    Some(HeadOrder { runs, led: led.flatten(), cols: a.cols, last: None })
+                    let (_, cols, led) = parts[0].clone();
+                    Some(HeadOrder { runs, led, cols, last: None, parts })
                 }
                 Err(why) => {
                     super::why_unplanned(why);
@@ -2599,6 +2607,32 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                             Src::In(r, _) => { let r = j.bound(r); (if r.view.is_some() { "class, a view" } else { "class, a held relation" }, r.name.get().map_or("?".to_string(), |n| n.to_string())) }
                         };
                         crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: {why}: {what} {name}"), (hi - lo) as usize);
+                        if why == "its plan derives no order of its head" {
+                            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: class {:?} :: {} | {}", ranges.first().map(|r| r.2.clone()), super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0)), (hi - lo) as usize);
+                        }
+                    }
+                    None
+                }
+            }
+        }
+        // Its first scan probed by a key (`First`): each binding's probe's rows in its order (`probed_arrives`), the
+        // head's rows of each a planned run.
+        (Drive::Once | Drive::Bindings(..), Some(Part::Scan(_)), Step::Atom { .. }) if shift == 0 && first.is_some() && rel.is_some() && limit.is_none_or(|l| l.only.is_none()) => {
+            match super::probed_arrives(j, store, true, spans[0].0, &[]) {
+                Ok(a) => {
+                    let led = super::led_by(&a, &store.rels[head].idx[0].cols);
+                    if led != Some(None) && crate::code_rule_dsl::prof::on() {
+                        crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: class order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &store.rels[head].idx[0].cols[..], super::spec_line(j, store)), 1);
+                    }
+                    if led.is_none() {
+                        super::why_unplanned("its plan's order leads with none of the head's first order");
+                    }
+                    Some(HeadOrder { runs: led.is_some(), led: led.flatten(), cols: a.cols.clone(), last: None, parts: vec![(0, a.cols, led.flatten())] })
+                }
+                Err(why) => {
+                    super::why_unplanned(why);
+                    if crate::code_rule_dsl::prof::on() {
+                        crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: class, probed first: {why} :: {} | {}", super::spec_line(j, store), super::plan_detail(j, store, true, spans[0].0)), 1);
                     }
                     None
                 }
@@ -2665,6 +2699,17 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 }
             }
             runs += 1;
+            // Each binding's rows after the first: a planned run of their own.
+            if runs > 1 {
+                let st = &mut *heads.st.borrow_mut();
+                if let Some(o) = st.order.as_mut() {
+                    o.last = None;
+                    if o.runs {
+                        let led = o.led;
+                        st.fresh[st.head].plan_run_led(led);
+                    }
+                }
+            }
             // A scan's rows a window at a time; a view's scan's whole, once (`fits`).
             match &mut parts[0] {
                 Part::Scan(scan) => {
@@ -2706,7 +2751,27 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 } else {
                     window
                 };
-                let end = (at + window).min(total);
+                let mut end = (at + window).min(total);
+                // A planned run a recorded run of the scan: its window ends where the next run starts.
+                {
+                    let st = &mut *heads.st.borrow_mut();
+                    if let Some(o) = st.order.as_mut().filter(|o| o.parts.len() > 1) {
+                        let k = o.parts.partition_point(|p| p.0 <= at);
+                        if let Some(next) = o.parts.get(k) {
+                            end = end.min(next.0);
+                        }
+                        let (start, cols, led) = &o.parts[k - 1];
+                        if *start == at && at > 0 {
+                            o.cols.clone_from(cols);
+                            o.led = *led;
+                            o.last = None;
+                            if o.runs {
+                                let led = o.led;
+                                st.fresh[st.head].plan_run_led(led);
+                            }
+                        }
+                    }
+                }
                 match &parts[0] {
                     Part::Scan(scan) => {
                         scan.rel.from.set(at);
