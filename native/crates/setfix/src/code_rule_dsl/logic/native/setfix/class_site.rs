@@ -567,21 +567,6 @@ impl<'a> Grows<'a> {
 }
 
 impl Ordered<'_> {
-    /// Its form's name, as a profile's span names it: `Group` is the block's hashed index the join program read.
-    fn form_name(&self) -> &'static str {
-        match &self.form {
-            Form::Runs { .. } => "runs (sorted orders)",
-            Form::All(..) => "all rows",
-            Form::Keyed(..) => "keyed column",
-            Form::Group(..) => "group (block hashed index)",
-            Form::Source(..) => "source (a call a key)",
-            Form::Tested(..) => "tested (a view's test)",
-            Form::ByValue(..) => "by value",
-            Form::Ranged(..) => "ranged",
-            Form::Hashed(..) => "sorted hash",
-            Form::None => "none",
-        }
-    }
     /// Each of `n` keys' bucket of index `i` of `rel`: the keys' hashes made a column at a time over the chunk, then
     /// each bucket's rows of the key's tag (`Relation::group_of_tag`, decision 0671's marks), checked against the keys
     /// by the step.
@@ -664,8 +649,6 @@ impl Probed for Ordered<'_> {
         matches!(self.form, Form::Tested(..) | Form::Hashed(..))
     }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
-        // Profiled: each chunk's probe under its form's name, so a stratum's probe time splits by what it reads.
-        let _form = crate::code_rule_dsl::logic::profile::span(|| format!("class probe: {}", self.form_name()));
         match &self.form {
             Form::Runs { order, perm, wave, pending } => {
                 // The chunk's keys searched in the order's order: each run searched forward from where the key before
@@ -1776,7 +1759,7 @@ fn part_at(j: &JoinRule, i: usize, bound: &[usize], ts: &TextState) -> Result<(K
                 // are its view parts' (`DeviceRead::viewed`, `first_by_consts`).
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let viewed = match src {
-                    Src::In(rel, ix) => super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed(),
+                    Src::In(rel, ix) => super::device_viewed(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS),
                     _ => false,
                 };
                 let consts = keys.iter().all(|&(_, k)| matches!(k, Key::Const(_)));
@@ -3207,7 +3190,7 @@ pub struct DeviceClass {
 fn in_place(j: &JoinRule, step: &Step) -> bool {
     let Step::Atom { src: Src::In(rel, ix), keys, .. } = step else { return false };
     let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-    super::device_read(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS).viewed()
+    super::device_viewed(j.src_in(rel, ix).0, &kcols, true, super::STAGE_KEYS)
 }
 
 /// A probe's part `part` of `src` keyed by its first `nk` columns of `cols` (the relation's own), screened as the

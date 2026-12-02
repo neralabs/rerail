@@ -10724,6 +10724,25 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
     }
 }
 
+/// `device_read(..).viewed()`, asked without reading a row: a plan's question (a class's part reads a view in place
+/// or not). A view filtered by constants is not filtered for it (`device_read`'s `Empty` counts its rows, every row of
+/// its source read: 1.6 s of the class-reads workload's plans, `View::filtered` from `device_read`), nor is a source
+/// made on lookup made (`device_places`); a whole view's length is its source's, asked only of one the device views.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn device_viewed(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) -> bool {
+    if device_walked(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
+        return true;
+    }
+    if device_places(rel) {
+        return false;
+    }
+    let Some(view) = rel.view.as_ref().filter(|_| rel.ndead == 0) else { return false };
+    if !view.whole() {
+        return keyed && !view.eqs().is_empty() && view.arity() == rel.k && cols.len() + view.eqs().len() <= max_keys && view.src.device_view().is_some();
+    }
+    view.src.device_view().is_some_and(|d| d.rows == rel.len())
+}
+
 /// Whether a scan's walk may run in morsels (`run_join_in_each`'s `morsels`): `RERAIL_MORSELS=off` walks every join
 /// on its caller's thread, as before (to compare).
 /// Not under `walks_whole`.
