@@ -918,6 +918,29 @@ pub fn flag_slow(key: PlanKey, rule: u64, order: &[Step], est: f64, ran: f64) {
     write(Op::Slow { key, rule, order: steps(order), est, ran });
 }
 
+/// Q80's measure of a line's running order: the work and the lead rows of every cut it ran since it went on, not its
+/// last cut's alone. A line's lead rows may grow heavier towards their end (`public_candidate`'s `hierarchy` on the
+/// data layer: 17 rows of work a lead row at its first cut, 987 at its last); by its last cut alone the rows left were
+/// measured at the heaviest rows' rate, and a runner-up priced from the statistics, which run worse there, went on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UnderOrder {
+    work: f64,
+    done: u64,
+}
+
+impl UnderOrder {
+    /// A cut of the running order: its walk's `work` over its `done` lead rows. The order's work and lead rows so far.
+    pub fn cut(&mut self, work: u64, done: u64) -> (f64, u64) {
+        self.work += work as f64;
+        self.done += done;
+        (self.work, self.done)
+    }
+    /// Another order went on: its measure starts again.
+    pub fn placed(&mut self) {
+        *self = UnderOrder::default();
+    }
+}
+
 /// Q80: the order to put in place of a slow line's running order, where planning it again with the exact statistics
 /// found the order it runs. Of the search's runners-up `others` (each priced for the rows left), the least priced,
 /// where its price is under what the running order measured: `ran` rows of work over its first `done` lead rows, at

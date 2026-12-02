@@ -311,6 +311,8 @@ struct Driving {
     /// counts them (`units`): `counted` holds the current order's alone, so a step's counts are never another order's
     /// step at the same place.
     earlier: Vec<Vec<(Vec<Step>, Vec<(u64, u64)>)>>,
+    /// Per line, the work and lead rows its current order ran over its cuts (`joins::UnderOrder`, Q80's measure).
+    under: Vec<joins::UnderOrder>,
     timed: Vector<f64>,
     /// Profiled: per probe line, its current order's CPU seconds per step and last its head's rows made, over the
     /// walks `counted` counts (both start again when a replan changes the order).
@@ -4895,6 +4897,7 @@ impl<'a> Run<'a, '_> {
             counted,
             unwalked: Vec::new(),
             earlier: Vec::new(),
+            under: Vec::new(),
             timed,
             stepped: Vec::new(),
             chunk: 1,
@@ -4974,7 +4977,7 @@ impl<'a> Run<'a, '_> {
         let versions = Arc::clone(&self.versions);
         let pf = versions.whole(self.version);
         let fields = vs.whole(self.version);
-        let Driving { scc: scc_owned, solving, sources, name, spec, rels: rels_owned, ri, views, sql_views, sql_probe, mut orders, mut probes, order_rules, nseeds, seeds, ngates, mut explained, mut counted, mut unwalked, mut earlier, mut timed, mut stepped, mut chunk, mut replanned_at, mut searched, keys, started, placed, shape, cpu_own, lab, not_taken, mut unplanned, mut handoff, mut expected, mut walled, mut wholes, mut lazy } = *d;
+        let Driving { scc: scc_owned, solving, sources, name, spec, rels: rels_owned, ri, views, sql_views, sql_probe, mut orders, mut probes, order_rules, nseeds, seeds, ngates, mut explained, mut counted, mut unwalked, mut earlier, mut under, mut timed, mut stepped, mut chunk, mut replanned_at, mut searched, keys, started, placed, shape, cpu_own, lab, not_taken, mut unplanned, mut handoff, mut expected, mut walled, mut wholes, mut lazy } = *d;
         let scc = &scc_owned;
         let rels: Vec<&String> = rels_owned.iter().collect();
         // Each line's rule as the planner reads it: the seeds' orders, then the probes' (their rules fixed, their
@@ -5069,7 +5072,7 @@ impl<'a> Run<'a, '_> {
                     drop(rels);
                     Box::new(Driving {
                         scc: scc_owned, solving, sources, name, spec, rels: rels_owned, ri, views, sql_views, sql_probe, orders, probes, order_rules, nseeds, seeds, ngates,
-                        explained, counted, unwalked, earlier, timed, stepped, chunk, replanned_at, searched, keys, started, placed, shape, lab, not_taken, unplanned, handoff, expected, walled, wholes, lazy,
+                        explained, counted, unwalked, earlier, under, timed, stepped, chunk, replanned_at, searched, keys, started, placed, shape, lab, not_taken, unplanned, handoff, expected, walled, wholes, lazy,
                         cpu_own: if profiling { let (u, s) = crate::code_rule_dsl::prof::thread_usage(); u + s - cpu_at } else { 0.0 },
                     })
                 }};
@@ -5429,6 +5432,7 @@ impl<'a> Run<'a, '_> {
                 if let Some(c) = stepped.get_mut(line) { c.clear(); }
                 if ran.iter().any(|&(a, _)| a > 0) { earlier[line].push((std::mem::replace(&mut probes[k].2, new), units(&ran, unwalked.get(line)))); }
                 else { probes[k].2 = new; }
+                if let Some(u) = under.get_mut(line) { u.placed(); }
             }
             // Decision 0206, the handoff: a join cut at its check, then replaced, reads the rows of its first atom its
             // old order left, under a limit of `slow_factor` times its price for them. Cut again, the order with the
@@ -5445,6 +5449,9 @@ impl<'a> Run<'a, '_> {
                 let order_now = |orders: &Vec<(RuleKey, Vec<Step>)>, probes: &Vec<(RuleKey, usize, Vec<Step>)>, wholes: &HashMap<usize, Vec<Step>>| -> Vec<Step> {
                     if seed { orders[line].1.clone() } else if whole { wholes[&k].clone() } else { probes[k].2.clone() }
                 };
+                // Q80's measure of the order running: every cut of it so far, this one's too (`joins::UnderOrder`).
+                if under.len() <= line { under.resize(line + 1, joins::UnderOrder::default()); }
+                let (ran_order, done_order) = under[line].cut(c.work, c.done);
                 let mut old = if led { Some(order_now(&orders, &probes, &wholes)) } else { before.clone() };
                 let cut_lead = old.as_ref().map_or_else(|| order_now(&orders, &probes, &wholes)[0].at, |o| o[0].at);
                 // Puts `new` in the engine for the line, and in the driver's place for it; its counts so far stay
@@ -5452,6 +5459,7 @@ impl<'a> Run<'a, '_> {
                 macro_rules! place {
                     ($new:expr) => {{
                         let new: Vec<Step> = $new;
+                        if let Some(u) = under.get_mut(line) { u.placed(); }
                         let at = first.map(|ai| new.iter().position(|s| s.at == ai).expect("the delta atom"));
                         match self.whole_join_spec(&b, &new, at, &ri, scc, native_rels) {
                             Some(spec) => {
@@ -5540,7 +5548,7 @@ impl<'a> Run<'a, '_> {
                                     return Some((new, "planned again now"));
                                 }
                                 let others: Vec<(Vec<Step>, f64)> = cx.runners_up.into_iter().filter(|(o, _)| o.len() == b.len() && !same_order(o, &running)).collect();
-                                joins::over_measured(&others, ran, c.done, c.left).map(|o| (o, "planned again into the order it runs: a runner-up priced under what it measured goes on"))
+                                joins::over_measured(&others, ran_order, done_order, c.left).map(|o| (o, "planned again into the order it runs: a runner-up priced under what it measured goes on"))
                             });
                             if let Some((new, why)) = new {
                                 if joins::trials_on() {

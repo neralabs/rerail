@@ -406,6 +406,30 @@ fn a_slow_lines_measure_outlives_its_exact_statistics() {
     assert_eq!(over_measured(&[(other.clone(), 5e4)], 102_000.0, 0, 4_000), Some(other), "no row done: at least its work again");
 }
 
+/// Q80 measures the running order by every cut it ran, not its last. `public_candidate` on the data layer's
+/// `idc_tree_new`: its lead rows (`hierarchy`) heavier towards their end, its order cut eight times, 17 rows of work a
+/// lead row at the first cut and 987 at the last. By the last cut alone, its 7,112 rows left measured 7.0 M, and a
+/// runner-up priced 2.5 M (`declarations` by module before `decl_class`) went on, and ran worse; by every cut, 41 rows
+/// a lead row, 295 K for the rows left, under the runner-up's price: the order stays.
+#[test]
+fn a_slow_orders_measure_is_every_cut_it_ran() {
+    let order = |at: &[usize]| at.iter().map(|&a| Step { at: a, mode: None }).collect::<Vec<_>>();
+    let runner_up = order(&[0, 7, 1, 2, 4, 5, 6, 3]);
+    let cuts: [(u64, u64); 8] = [(102_789, 5_887), (89_302, 4_607), (76_266, 4_351), (121_337, 2_047), (51_525, 2_047), (46_310, 2_047), (193_852, 1_279), (251_649, 255)];
+    let mut under = UnderOrder::default();
+    let mut measured = (0.0, 0);
+    for (work, done) in cuts {
+        measured = under.cut(work, done);
+    }
+    assert_eq!(measured, (933_030.0, 22_520), "every cut's work and lead rows");
+    let left = 7_112;
+    assert_eq!(over_measured(&[(runner_up.clone(), 2_477_003.6)], measured.0, measured.1, left), None, "the order's measure over every cut stays");
+    assert_eq!(over_measured(&[(runner_up.clone(), 2_477_003.6)], 251_649.0, 255, left), Some(runner_up.clone()), "by the last cut alone the runner-up went on");
+    // An order put in place starts its own measure.
+    under.placed();
+    assert_eq!(under.cut(1_000, 10), (1_000.0, 10), "the new order's own cuts");
+}
+
 /// Decision 0274: trials follow the critical path as runs observe it. A line with a share of the measured path is
 /// trialled (once a process); a line off it is not, and one that leaves it stops being trialled within a few runs,
 /// as its moving share halves each run.
