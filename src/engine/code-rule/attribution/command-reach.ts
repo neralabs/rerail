@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { Shell } from "../../command-line.js";
 
@@ -49,19 +49,22 @@ export function commandReach(command: string, shell: Shell, folder: string): Com
  * branch`), each with the folder its Git runs in, named as the stash list was before the command ran: `stash@{0}` where
  * it names none, `stash@{N}` for `N`. The command's own stash commands move the list as Git does: a pop, drop or branch
  * takes an entry out, a push or store puts one on top, and a clear empties it, so `git stash pop && git stash pop` names
- * the first two entries. An entry the command itself made is left out, as is a Git run where Rerail cannot tell the
- * folder, a stash named any other way, and an entry deeper than `MAX_STASH_DEPTH`.
+ * the first two entries. Git keeps one list for a repository, its worktrees' included, so the list is followed per
+ * repository (`stashListOf`), whichever of its folders a command runs in. An entry the command itself made is left out,
+ * as is a Git run where Rerail cannot tell the folder, a stash named any other way, and an entry deeper than
+ * `MAX_STASH_DEPTH`.
  */
 export function stashesApplied(command: string, shell: Shell, folder: string): Array<{ readonly ref: string; readonly folder: string }> {
   const applied: Array<{ ref: string; folder: string }> = [];
-  // By folder, the stash list as the command moved it: each entry's index before the command, or null for one it made.
+  // By repository, the stash list as the command moved it: each entry's index before the command, or null for one it made.
   const lists = new Map<string, Array<number | null>>();
   for (const { name, words, runsIn } of placedParts(command, shell, folder)) {
     if (name !== "git" || runsIn === undefined) continue;
     const [subcommand, action, ...rest] = gitArguments(words).filter(word => !word.startsWith("-"));
     if (subcommand !== "stash") continue;
-    let list = lists.get(runsIn);
-    if (list === undefined) lists.set(runsIn, list = Array.from({ length: MAX_STASH_DEPTH }, (_, index) => index));
+    const repository = stashListOf(runsIn);
+    let list = lists.get(repository);
+    if (list === undefined) lists.set(repository, list = Array.from({ length: MAX_STASH_DEPTH }, (_, index) => index));
     if (action === "list" || action === "show" || action === "create") continue;
     if (action === "clear") {
       list.length = 0;
@@ -85,6 +88,30 @@ export function stashesApplied(command: string, shell: Shell, folder: string): A
 
 /** How deep in the stash list `stashesApplied` follows an entry. */
 const MAX_STASH_DEPTH = 64;
+
+/**
+ * Whose stash list a Git run in `folder` reads, as a key: the repository's common Git folder, which its worktrees share,
+ * found from the nearest `.git` above the folder (a folder, or a file naming a worktree's Git folder under the common
+ * one's `worktrees`). The folder itself where none is found or it cannot be read; Git's own lookup is not asked.
+ */
+function stashListOf(folder: string): string {
+  for (let at = resolve(folder); ; at = resolve(at, "..")) {
+    const dotGit = join(at, ".git");
+    try {
+      const entry = lstatSync(dotGit, { throwIfNoEntry: false });
+      if (entry?.isDirectory() === true) return dotGit;
+      if (entry?.isFile() === true) {
+        const named = /^gitdir: (.+?)\s*$/mu.exec(readFileSync(dotGit, "utf8"))?.[1];
+        if (named === undefined) return folder;
+        const gitFolder = resolve(at, named);
+        return basename(resolve(gitFolder, "..")) === "worktrees" ? resolve(gitFolder, "..", "..") : gitFolder;
+      }
+    } catch {
+      return folder;
+    }
+    if (resolve(at, "..") === at) return folder;
+  }
+}
 
 /** `git`'s words after its own options (`-C <folder>`, `-c <key=value>`, `--no-pager`): the subcommand and its words. */
 function gitArguments(words: readonly string[]): readonly string[] {

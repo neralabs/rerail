@@ -313,14 +313,22 @@ describe("Codex one-shot hook", () => {
     const next = untaken();
     await handleCodexEvent(cat, next, storageRoot);
     expect(next.events).toEqual([expect.objectContaining({ kind: "result", toolCallId: "patch-1" }), expect.objectContaining({ kind: "call", toolCallId: "cat-1" })]);
-    // Held by another hook of the session, the lock keeps an untaken hook from the patches file until it is let go of.
-    const released = Promise.withResolvers<void>();
-    const holding = withSessionLock(storageRoot, "codex", "codex-session", async () => await released.promise);
-    const waiting = handleCodexEvent({ ...cat, tool_use_id: "cat-2" }, untaken(), storageRoot);
-    const settled = await Promise.race([waiting.then(() => "answered"), new Promise(done => setImmediate(() => done("waiting")))]);
+    // Held by another hook of the session, the lock keeps an untaken hook from the patches file, and so from sending
+    // anything, until it is let go of. A real wait: without the lock the hook's whole run takes milliseconds, so after
+    // 300 ms it would have sent its events; with it, it sends none while the lock is held.
+    const [taken, released] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const holding = withSessionLock(storageRoot, "codex", "codex-session", async () => {
+      taken.resolve();
+      await released.promise;
+    });
+    await taken.promise;
+    const blocked = untaken();
+    const waiting = handleCodexEvent({ ...cat, tool_use_id: "cat-2" }, blocked, storageRoot);
+    await new Promise(done => setTimeout(done, 300));
+    const sentWhileHeld = [...blocked.events];
     released.resolve();
     await Promise.all([holding, waiting]);
-    expect(settled).toBe("waiting");
+    expect({ sentWhileHeld, sent: blocked.events }).toEqual({ sentWhileHeld: [], sent: [expect.objectContaining({ kind: "call", toolCallId: "cat-2" })] });
   });
 
   it("leaves a shell patch Codex ran as a command to its own PostToolUse", async () => {

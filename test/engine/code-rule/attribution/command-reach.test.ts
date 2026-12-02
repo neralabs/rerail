@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -111,5 +112,26 @@ describe("a command's reach", () => {
     ["a pop after a clear, none", "git stash clear; git stash pop", []],
   ] as const)("names the stash %s applies", (_name, command, applied) => {
     expect(stashesApplied(command, "posix", MAIN)).toEqual(applied);
+  });
+
+  // Git keeps one stash list for a repository, its subfolders and linked worktrees included.
+  it("follows one stash list across a repository's folders and worktrees", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-reach-")));
+    try {
+      const main = join(root, "main");
+      await mkdir(join(main, "src"), { recursive: true });
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: main, stdio: "ignore" });
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "-m", "first");
+      git("worktree", "add", "-q", "--detach", join(root, "linked"));
+      expect(stashesApplied("cd src && git stash pop && cd .. && git stash pop", "posix", main)).toEqual([
+        { ref: "stash@{0}", folder: join(main, "src") }, { ref: "stash@{1}", folder: main },
+      ]);
+      expect(stashesApplied("git stash pop && git -C ../linked stash pop", "posix", main)).toEqual([
+        { ref: "stash@{0}", folder: main }, { ref: "stash@{1}", folder: join(root, "linked") },
+      ]);
+    } finally {
+      await removeFolder(root);
+    }
   });
 });
