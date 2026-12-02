@@ -249,10 +249,14 @@ impl ThreadNumbers {
     #[cold]
     #[inline(never)]
     fn ask(&mut self, key: u32, number: &impl Fn(u32) -> Option<u32>) -> u32 {
-        let n = number(key).map_or(KEY_LACKS, |n| n + 1);
-        if let Some(slot) = self.table.get_mut(key as usize)
-            && *slot == 0
+        // Asked already where the key came before in the same keys (`of` reads them all before it asks).
+        if let Some(&n) = self.table.get(key as usize)
+            && n != 0
         {
+            return n;
+        }
+        let n = number(key).map_or(KEY_LACKS, |n| n + 1);
+        if let Some(slot) = self.table.get_mut(key as usize) {
             *slot = n;
             self.asked.push(key);
         }
@@ -494,20 +498,26 @@ pub struct KeyNames {
 }
 
 /// A lean parser's own sink (decision 0631): the tape in its language's table (tag `tag`), each key numbered by its
-/// names (`name`), the language's line `terminators`, in `RERAIL_TAPE`'s format (`Format::from_env`; `with_format`
-/// another), format 17's places counting the language's named codes. What the parser's crate writes its tapes with,
-/// without the grammar; the engine gives its own (its ids from the grammar), whose tapes are the same.
+/// names (`name`) once a process (`NAMED`), the language's line `terminators`, in `RERAIL_TAPE`'s format
+/// (`Format::from_env`; `with_format` another), format 17's places counting the language's named codes. What the
+/// parser's crate writes its tapes with, without the grammar; the engine gives its own (its ids from the grammar),
+/// whose tapes are the same.
 pub struct Named {
     target: Result<Sixteen, String>,
 }
 
+/// The keys' numbers of every `Named` sink in the process, a table a tag and naming (the engine's are its machine's,
+/// `KeyNumbers`): a key numbered by its names once, not once a document.
+static NAMED: std::sync::LazyLock<KeyNumbers> = std::sync::LazyLock::new(KeyNumbers::default);
+
 impl Named {
-    pub fn new(tag: u8, terminators: newlines::Terminators, name: impl Fn(u32) -> Option<KeyNames> + Send + Sync + 'static) -> Self {
+    pub fn new(tag: u8, terminators: newlines::Terminators, name: fn(u32) -> Option<KeyNames>) -> Self {
         Self::with_format(Format::from_env(), tag, terminators, name)
     }
 
     /// `new`, its tapes in `format`.
-    pub fn with_format(format: Format, tag: u8, terminators: newlines::Terminators, name: impl Fn(u32) -> Option<KeyNames> + Send + Sync + 'static) -> Self {
+    pub fn with_format(format: Format, tag: u8, terminators: newlines::Terminators, name: fn(u32) -> Option<KeyNames>) -> Self {
+        let keys = NAMED.of(tag, name);
         let target = f16::lang(tag).ok_or_else(|| format!("tape tag {tag} has no format 16 table")).map(|lang| Sixteen {
             room: None,
             lang,
@@ -517,7 +527,7 @@ impl Named {
             g17: format.g17(),
             named: None,
             blocks: true,
-            number: std::sync::Arc::new(move |key| lang.number_named(&name(key)?)),
+            number: std::sync::Arc::new(move |key| keys.number(key, || lang.number_named(&name(key)?))),
             writers: None,
             sha256: None,
             rooms: None,
