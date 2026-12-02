@@ -292,3 +292,43 @@ fn a_walks_rows_arrive_in_the_order_its_plan_derives() {
         }
     });
 }
+
+/// A head whose plan's order covers its first order (AD-010) is settled with no row put in order: each walk's rows a
+/// planned run of its fresh rows, none compared with the last, the runs merged and their repeats dropped as
+/// neighbours. Two rules write it here, from two inputs in order, with rows in common. The same rules over the same
+/// rows in no order compare each row offered with the last, and put them in order at the settle. The head's rows are
+/// the inputs' set, in order, and recorded so. Both by the walk and by the rule's join class.
+#[test]
+fn a_planned_heads_waves_are_settled_with_no_row_put_in_order() {
+    for class in [false, true] { with_join_classes(class, || {
+        let db = connection();
+        let n = 3000usize;
+        let rows = |off: i64| -> Vector<i64> { (0..n as i64).flat_map(|i| [(i + off) / 17, (i + off) % 17]).collect() };
+        adopt(&db, "plan_a", InRel::from_flat_in_order(rows(0), n, b"ii".to_vec(), &[0, 1]));
+        adopt(&db, "plan_b", InRel::from_flat_in_order(rows(1000), n, b"ii".to_vec(), &[0, 1]));
+        let shuffled = |off: i64| -> Vector<i64> { (0..n as i64).map(|i| (i * 7919) % n as i64).flat_map(|i| [(i + off) / 17, (i + off) % 17]).collect() };
+        adopt(&db, "loose_a", InRel::from_flat(shuffled(0), n, b"ii".to_vec()));
+        adopt(&db, "loose_b", InRel::from_flat(shuffled(1000), n, b"ii".to_vec()));
+        for (name, a, b, planned) in [("planned_head", "plan_a", "plan_b", true), ("loose_head", "loose_a", "loose_b", false)] {
+            let rule = |input: &str| hex(&format!("pos r:{} v0 v1\nhead v0 v1", hex(input)));
+            open(&db, &format!("name {name}\nrel {name} ii empty\nnowrite\nseed 0 {}\nseed 0 {}", rule(a), rule(b))).unwrap();
+            let (before, compared) = (runs::ordered_here(), ROWS_COMPARED.with(std::cell::Cell::get));
+            run(&db, name, 0).unwrap();
+            close(&db, name).unwrap();
+            let ordered = runs::ordered_here() - before;
+            let compared = ROWS_COMPARED.with(std::cell::Cell::get) - compared;
+            if planned {
+                assert_eq!((ordered, compared), (0, 0), "{name} (class {class}): rows put in order, and compared with the last");
+            } else {
+                assert!(ordered > 0 && compared > 0, "{name} (class {class}): its rows compared ({compared}) and put in order ({ordered})");
+            }
+            let rel = held(&db, name).expect("the head");
+            let got = live(&rel);
+            let want: Vec<[i64; 2]> = (0..n as i64 + 1000).map(|i| [i / 17, i % 17]).collect();
+            assert_eq!(got, want, "{name}: the inputs' rows, each once, in order");
+            let m = rel.len() as u32;
+            let known: u32 = rel.sorted.within(&[0, 1], 0, m).iter().map(|(a, b)| b - a).sum();
+            assert_eq!(known, m, "{name}: the order recorded over every row");
+        }
+    }) }
+}

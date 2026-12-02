@@ -2378,7 +2378,11 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    /// Its head's dedup (decision 0747, `rerail_join_classes::dedup`, `set_dedup`): `Proven` and `One`
                    /// keep no table of the wave's rows (`seen`), each row probed against the relation alone; `One`
                    /// takes its first row offered and no other (`one_taken`).
-                   dedup: rerail_join_classes::dedup::DedupMethod, one_taken: bool }
+                   dedup: rerail_join_classes::dedup::DedupMethod, one_taken: bool,
+                   /// In a planned run (`plan_run`): its writer's plan says the rows it offers come in the relation's
+                   /// first order (AD-010), so none is compared with the last. `unplanned`: a row since the last settle
+                   /// came outside one (its stretch's order is then the one `breaks` found).
+                   planning: bool, unplanned: bool }
 
 /// The slots of a wave's written rows by their values' hash, open addressing: each entry a row's hash's high 32 bits
 /// (its tag, which places it) and its slot plus one (0: free). Only a shortcut: a repeat it misses is dropped by
@@ -2845,6 +2849,22 @@ impl Fresh {
     }
     /// `offer`, of `row`'s hash `h` (`Seen::hash`'s) made.
     #[inline(always)]
+    /// A planned run starts (AD-010): the rows offered from here, until the next run's start or `plan_end`, come in
+    /// the relation's first order as its writer's plan derives it (`arrives::of_join`). Its start is a break; no row
+    /// in it is compared with the last, and the settle takes it as known in order, whatever its length.
+    pub(super) fn plan_run(&mut self) {
+        if self.breaks.last() != Some(&(self.end as u32)) {
+            self.breaks.push(self.end as u32);
+        }
+        self.planning = true;
+    }
+    /// The planned run ends: rows offered after it are in no order the plan knows.
+    pub(super) fn plan_end(&mut self) {
+        if self.planning && self.breaks.last() != Some(&(self.end as u32)) {
+            self.breaks.push(self.end as u32);
+        }
+        self.planning = false;
+    }
     fn offer_hashed(&mut self, row: &[i64], h: u64, rel: &Rel) {
         let k = rel.k;
         if self.n == 0 {
@@ -2892,7 +2912,9 @@ impl Fresh {
             },
             None => self.unchecked = true,
         }
-        if !self.lost && self.n > self.settled && runs::known_beyond_runs() {
+        if !self.planning && !self.lost && self.n > self.settled && runs::known_beyond_runs() {
+            #[cfg(any(test, feature = "test-hooks"))]
+            ROWS_COMPARED.with(|c| c.set(c.get() + 1));
             let cols = &rel.idx[0].cols;
             let last = self.slots().expect("its rows").row(self.end as u32 - 1, k);
             if runs::cmp_vals(cols, &last, row).is_gt() {
@@ -2909,6 +2931,7 @@ impl Fresh {
         } else {
             self.untagged = true;
         }
+        self.unplanned |= !self.planning;
         self.write(row, rel);
         // Within the wave, settled only where rows came unchecked (`unchecked`): those may repeat held rows. Rows
         // each found new as offered repeat none, so the wave's end settles them once.
@@ -2964,9 +2987,15 @@ impl Fresh {
         };
         let mut order = self.live_from(settled);
         runs::presorted::site(runs::presorted::FRESH, order.len(), |i| cmp(order[i - 1], order[i]).is_gt());
+        // A stretch in no order known is put in order (`runs::ordered_here` counts it).
         let sort = |v: &mut [u32]| {
+            runs::note_ordered(v.len() as u64);
+            crate::code_rule_dsl::prof::count("settle: a wave's rows sorted (in no planned run)", v.len());
+            crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a wave's rows sorted, of {}", rel.table), v.len());
             runs::sort_keyed(v, cols.len(), |q, i| data.value(q, k, cols[i]), cmp);
         };
+        // Every row since the last settle came in a planned run: each run is known in order, however short.
+        let planned = !self.unplanned;
         if self.lost || !runs::known_beyond_runs() {
             sort(&mut order);
         } else {
@@ -2975,20 +3004,24 @@ impl Fresh {
             let mut start = 0;
             for &b in self.breaks.iter() {
                 let b = order.partition_point(|&q| q < b);
-                if b - start >= IN_ORDER {
+                if b - start >= IN_ORDER || (planned && b > start) {
                     known.push((start, b));
                 }
                 start = b;
             }
-            if order.len() - start >= IN_ORDER {
+            if order.len() - start >= IN_ORDER || (planned && order.len() > start) {
                 known.push((start, order.len()));
             }
             let taken = runs::sort_pieces(&mut order, &known, sort, |a, b| cmp(a, b).is_le());
             runs::presorted::site_known(runs::presorted::FRESH, taken as u64);
+            if planned {
+                crate::code_rule_dsl::prof::count("settle: a wave's rows in planned runs, merged (AD-010)", taken);
+            }
         }
         let whole = self.lost || !runs::known_beyond_runs();
         self.breaks.clear();
         self.lost = false;
+        self.unplanned = false;
         let rows_in = order.len();
         // Each found not held as it was offered (`Rel::holds`), the relation as it stands: none tested again; and,
         // none absorbed, none a repeat of another (`seen`).
@@ -10530,12 +10563,13 @@ pub struct JoinRule {
     pub cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
     /// Its join class at setfix's site (`class_site::plan`), chosen at its first run: `None`, it walks.
     class: OnceLock<std::result::Result<class_site::Plan, &'static str>>,
-    /// Debug builds: the planner's spec it was made of, its slots bound before its walk and its item left out, which
-    /// the walk derives its head rows' order from (`arrives::of_join`) and checks its rows by (`OrderCheck`).
+    /// The planner's spec it was made of, its slots bound before its walk and its item left out, which the walk
+    /// derives its head rows' order from (`arrives::of_join`): its planned runs (AD-010), and debug builds' check of
+    /// its rows (`OrderCheck`).
     planned: Option<Arc<Planned>>,
 }
 
-/// A join's plan as the planner made it (debug builds, `JoinRule::planned`): its spec, its slots bound before its walk,
+/// A join's plan as the planner made it (`JoinRule::planned`): its spec, its slots bound before its walk,
 /// its item left out, and each step's item.
 pub(super) struct Planned {
     spec: spec::JoinSpec,
@@ -11644,11 +11678,10 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols }).collect();
     let plan = steps::Plan { steps, out, nslots: bound.len(), multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from, plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
     let mut j = JoinRule::encoded(analysed(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"), |c| syms.name(c) == ".", |c| syms.name(c).is_empty()));
-    if cfg!(debug_assertions) {
-        let items: Vec<usize> = (0..spec.items.len()).filter(|at| !dropped.contains(at) && !matches!(spec.items[*at], spec::ArchivedJoinItem::Head(_))).collect();
-        if items.len() == j.steps.len() {
-            j.planned = spec::JoinSpec::parse(&spec.to_text()).ok().map(|spec| Arc::new(Planned { spec, pre: pre.to_vec(), skip, items }));
-        }
+    let items: Vec<usize> = (0..spec.items.len()).filter(|at| !dropped.contains(at) && !matches!(spec.items[*at], spec::ArchivedJoinItem::Head(_))).collect();
+    if items.len() == j.steps.len() {
+        let spec = <spec::JoinSpec as rerail_section::Decode>::decode(spec, &rerail_section::Names::NONE);
+        j.planned = Some(Arc::new(Planned { spec, pre: pre.to_vec(), skip, items }));
     }
     Ok(j)
 }
@@ -12137,6 +12170,34 @@ pub(super) fn scan_order(j: &JoinRule, store: &Store, i: usize, rows: cands::Row
     Some(order.into_iter().map(|q| id_at(q as usize)).collect())
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    /// The rows this thread's fresh rows compared with the last offered to find their order (`breaks`): none in a
+    /// planned run (AD-010).
+    pub static ROWS_COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The order a join's head rows arrive in by its plan (`arrives::of_join`, AD-009), where its first atom (step `i`)
+/// scans the range `lo..hi` of rows recorded (`ranges`, `Sorted::ranges`) in one run of an order: from that order,
+/// the later atoms' rows in no order known, each step's bindings put in order by `regroups`' slot (a keyed batch's).
+/// `None`: no step before `i` may read rows (the scan is the first's), the range lies in no one recorded order, or the
+/// plan derives no order.
+pub(super) fn planned_arrives(j: &JoinRule, i: usize, ranges: &[(u32, u32, Vec<usize>)], lo: u32, hi: u32, regroups: &[Option<usize>]) -> Option<crate::code_rule_dsl::logic::plan::arrives::Arrives> {
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, of_join};
+    let Planned { spec, pre, skip, items } = &**j.planned.as_ref()?;
+    if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
+        return None;
+    }
+    let [(a, b, cols)] = ranges else { return None };
+    if (*a, *b) != (lo, hi) || cols.is_empty() {
+        return None;
+    }
+    let first = spec.items.iter().enumerate().position(|(at, item)| Some(at) != *skip && matches!(item, spec::JoinItem::Atom { neg: false, .. }))?;
+    let regroup = |at: usize| items.iter().position(|&x| x == at).and_then(|step| regroups.get(step).copied().flatten());
+    let arrives = of_join(spec, pre, *skip, &mut |at, _, _| (at == first).then(|| Arrives::on(cols)), &mut |at| regroup(at));
+    (!arrives.cols.is_empty()).then_some(arrives)
+}
+
 /// The head rows a walk made with its plan's order checked (`OrderCheck`, debug builds): its tests read that the check
 /// ran.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -12304,37 +12365,36 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                      clock: Option<Box<StepClock>>,
                      /// Checked against its class (`class_site::Check`): the rows the walk makes, kept.
                      check: Option<Box<class_site::Check>>,
-                     /// Debug builds: the order its plan says its head rows arrive in (`order_check`), checked as
-                     /// they are made; and whether its first atom was entered (a second scan of it ends the check).
+                     /// The order its plan says its head rows arrive in (`order_check`): its planned runs where it
+                     /// covers the head's first order (AD-010), and debug builds check each row made by it; and whether
+                     /// its first atom was entered (a second scan of it ends the plan's order).
                      order_check: Option<OrderCheck>, order_entered: bool }
     /// The head's order a walk's plan derives (`arrives::of_join`) from the order its first atom's rows lie in, and
     /// the last head row made: each row made is checked to come after it.
     /// `batch`: the last step whose keyed batch puts its bindings in order (`kinds::Keyed`): each of its batches is a
     /// run of the rows, so its batch's start starts the check again.
-    struct OrderCheck { cols: Vec<usize>, fixed: Vec<usize>, last: Option<Vector<i64>>, batch: Option<usize> }
+    /// `runs`: the order covers the head's first order, and the walk's rows are planned runs of its fresh rows
+    /// (`Fresh::plan_run`).
+    struct OrderCheck { cols: Vec<usize>, fixed: Vec<usize>, last: Option<Vector<i64>>, batch: Option<usize>, runs: bool }
+    /// The walk leaves its plan's order: its planned run, if any, ends.
+    fn leave_order(cx: &mut Ctx<'_, '_>) {
+        if cx.order_check.take().is_some_and(|c| c.runs) {
+            cx.fresh[cx.head].plan_end();
+        }
+    }
     /// Debug builds: the walk's check of its head rows' order, where its first atom (step `i`) scans the range
     /// `lo..hi` of `rows` as it lies, in one recorded run of an order: its plan's order of the head rows
     /// (`arrives::of_join`), from that order, the later atoms' rows in no order known. `None`: no order derived.
-    fn order_check(j: &JoinRule, i: usize, rows: Rows<'_>, lo: u32, hi: u32, regroups: &[Option<usize>]) -> Option<OrderCheck> {
-        let Planned { spec, pre, skip, items } = &**j.planned.as_ref()?;
-        // The first atom's step is the walk's first of its rows: no step before it elided or reading rows.
-        if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
-            return None;
-        }
+    fn order_check(j: &JoinRule, i: usize, rows: Rows<'_>, lo: u32, hi: u32, regroups: &[Option<usize>], first_order: &[usize]) -> Option<OrderCheck> {
         let ranges = match rows {
             Rows::In(r) => r.sorted.ranges(lo, hi),
             Rows::Comp(r) => r.sorted.ranges(lo, hi),
             Rows::Source(_) => return None,
         };
-        let [(a, b, cols)] = &ranges[..] else { return None };
-        if (*a, *b) != (lo, hi) || cols.is_empty() {
-            return None;
-        }
-        let first = spec.items.iter().enumerate().position(|(at, item)| Some(at) != *skip && matches!(item, spec::JoinItem::Atom { neg: false, .. }))?;
-        let regroup = |at: usize| items.iter().position(|&x| x == at).and_then(|step| regroups.get(step).copied().flatten());
-        let arrives = crate::code_rule_dsl::logic::plan::arrives::of_join(spec, pre, *skip, &mut |at, _, _| (at == first).then(|| crate::code_rule_dsl::logic::plan::arrives::Arrives::on(cols)), &mut |at| regroup(at));
+        let arrives = planned_arrives(j, i, &ranges, lo, hi, regroups)?;
         let batch = regroups.iter().rposition(Option::is_some);
-        (!arrives.cols.is_empty()).then_some(OrderCheck { cols: arrives.cols, fixed: arrives.fixed, last: None, batch })
+        let runs = arrives.holds(first_order);
+        Some(OrderCheck { cols: arrives.cols, fixed: arrives.fixed, last: None, batch, runs })
     }
     fn val(slots: &[i64], k: Key) -> i64 { match k { Key::Slot(s) => slots[s], Key::Const(c) => c } }
     use self::cands::Rows;
@@ -12617,9 +12677,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // The step's read and rows, out of the batch while they are read: a row probed as one row (`Answer::Probe`)
         // is entered at the step with no batch there, and no other row comes to it meanwhile (rows go forward only).
         let Some(Some((t, mut rows))) = cx.batch.get_mut(i).map(Option::take) else { return };
-        // Debug builds: the last ordering batch's batch is a run of the rows: the check starts again.
+        // The last ordering batch's batch is a run of the rows: a planned run starts, and the check starts again.
         if let Some(c) = &mut cx.order_check && c.batch == Some(i) {
             c.last = None;
+            if c.runs {
+                cx.fresh[cx.head].plan_run();
+            }
         }
         let w = cx.j.nslots.max(1);
         let mut n = rows.len() / w;
@@ -12960,7 +13023,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let rel = &store.rels[cx.head];
         if cx.fresh[cx.head].n + rel.n >= cx.cap { cx.error = Some(super::width::too_wide(&rel.table, cx.cap)); return; }
         cx.fresh[cx.head].emitted += 1;
-        if let Some(c) = &mut cx.order_check {
+        if cfg!(debug_assertions) && let Some(c) = &mut cx.order_check {
             if let Some(last) = &c.last {
                 debug_assert!(runs::cmp_vals(&c.cols, last, &cx.row).is_le(),
                     "{}: a head row out of the order its plan derives ({:?}, fixed {:?}): {:?} after {:?}\n{}", rel.table, c.cols, c.fixed, &cx.row[..], &last[..],
@@ -13003,11 +13066,11 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // was entered, and a batch run inside it makes other bindings' rows, which would end it before its own binding
         // reached the batch (one binding in a batch's rows lost, decision 0724 §9's units found it), as a spanning
         // batch is not past the tail either.
-        // Debug builds: a binding entering a batched step past its batch comes out of the batch's order.
-        if cfg!(debug_assertions) && cx.order_check.as_ref().is_some_and(|c| c.batch.is_some()) && i <= cx.cut_from && matches!(cx.batch.get(i), Some(Some(_)))
+        // A binding entering a batched step past its batch comes out of the batch's order: the plan's order ends.
+        if cx.order_check.as_ref().is_some_and(|c| c.batch.is_some()) && i <= cx.cut_from && matches!(cx.batch.get(i), Some(Some(_)))
             && !(cx.pending.is_empty() && cx.texts.is_empty())
         {
-            cx.order_check = None;
+            leave_order(cx);
         }
         if i <= cx.cut_from && let Some(Some((_, rows))) = cx.batch.get_mut(i) && cx.pending.is_empty() && cx.texts.is_empty() {
             rows.extend_from_slice(slots);
@@ -13103,7 +13166,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         cands = Cands::Owned(ids);
                     }
                 }
-                if cfg!(debug_assertions) && !handed && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
+                if !handed && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
                     cx.order_entered = true;
                     if let Cands::Range(lo, hi) = cands {
                         // The steps whose keyed batch puts the bindings in order by a slot (those up to the tail).
@@ -13111,10 +13174,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             Some(Some((kinds::Batched::Keyed(t), _))) if s <= cx.cut_from => Some(t.slot()),
                             _ => None,
                         }).collect();
-                        cx.order_check = order_check(j, i, rows, lo, hi, &regroups);
+                        cx.order_check = order_check(j, i, rows, lo, hi, &regroups, &store.rels[cx.head].idx[0].cols);
+                        if cx.order_check.as_ref().is_some_and(|c| c.runs) {
+                            cx.fresh[cx.head].plan_run();
+                        }
                     }
                 } else if cx.order_entered && keys.is_empty() && !handed {
-                    cx.order_check = None;
+                    leave_order(cx);
                 }
                 if i == 0 && cx.budget != u64::MAX {
                     let mut list = rerail_blocks::vector::Vector::new();
@@ -13989,6 +14055,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         }
         _ => if !morsels(&mut cx, &slots) { whole(&mut cx, &mut slots) },
     }
+    leave_order(&mut cx);
     // The walk's counts, into the join's, and its CPU by step.
     for (c, l) in j.counts.iter().zip(&cx.counts) { c[0].add(l[0].get()); c[1].add(l[1].get()); }
     if cx.clock.is_some() {

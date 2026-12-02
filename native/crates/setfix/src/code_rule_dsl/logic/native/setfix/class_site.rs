@@ -755,6 +755,16 @@ struct HeadState<'a> {
     collect: Option<&'a mut Vector<i64>>,
     /// The check's (`Mode::Check`): the rows made, kept here, none offered.
     aside: Option<Vec<i64>>,
+    /// The order its plan says its rows arrive in (`planned_arrives`, AD-010): its rows a planned run of the head's
+    /// fresh rows where it covers the head's first order, and debug builds check each row offered by it.
+    order: Option<HeadOrder>,
+}
+
+/// A class run's planned order: its columns, the last row offered, and whether its rows are a planned run.
+struct HeadOrder {
+    cols: Vec<usize>,
+    last: Option<Vec<i64>>,
+    runs: bool,
 }
 
 /// A head's made texts, as the walk's morsels defer theirs (`Deferred`, `settle_deferred`): each row held with its
@@ -827,6 +837,14 @@ impl HeadState<'_> {
             return;
         }
         self.fresh[self.head].emitted += 1;
+        if cfg!(debug_assertions) && let Some(o) = &mut self.order {
+            if let Some(last) = &o.last {
+                debug_assert!(runs::cmp_vals(&o.cols, last, &self.row).is_le(), "{}: a class's head row out of the order its plan derives ({:?}): {:?} after {:?}", rel.table, o.cols, self.row, last);
+            }
+            o.last = Some(self.row.clone());
+            #[cfg(any(test, feature = "test-hooks"))]
+            super::ORDER_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.fresh[self.head].offer(&self.row, rel);
     }
     /// The held rows (`MadeHead`) passed on, their texts interned in one batch.
@@ -2545,7 +2563,24 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }).collect();
     let rel = (collect.is_none() && !aside).then(|| &store.rels[head]);
     let made = (!plan.made_head.is_empty()).then(|| MadeHead { book: book.clone().expect("a made text's book"), index: Vec::new(), order: Vec::new(), atoms: Vec::new(), held: Vec::new(), syms });
-    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new) };
+    // The plan's order of the rows (AD-010): run once over a first scan of its whole range as it lies, rows offered.
+    let order = match (&drive, parts.first(), &j.steps[spans[0].0]) {
+        (Drive::Once, Some(Part::Scan(_)), Step::Atom { src, keys, .. }) if shift == 0 && keys.is_empty() && first.is_none() && ranged_first.is_none() && rel.is_some()
+            && limit.is_none_or(|l| l.only.is_none()) =>
+        {
+            let (_, _, lo, hi, _, _, _) = rows_of(j, store, src);
+            let ranges = match src {
+                Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].sorted.ranges(lo, hi),
+                Src::In(r, _) => { let r = j.bound(r); if r.view.is_some() { Vec::new() } else { r.sorted.ranges(lo, hi) } }
+            };
+            super::planned_arrives(j, spans[0].0, &ranges, lo, hi, &[]).map(|a| HeadOrder { runs: a.holds(&store.rels[head].idx[0].cols), cols: a.cols, last: None })
+        }
+        _ => None,
+    };
+    if order.as_ref().is_some_and(|o| o.runs) {
+        fresh[head].plan_run();
+    }
+    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), order };
     let heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
@@ -2706,6 +2741,10 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     let st = &mut *heads.st.borrow_mut();
     if st.error.is_none() {
         st.settle();
+    }
+    // Its planned run ends with it.
+    if st.order.take().is_some_and(|o| o.runs) {
+        st.fresh[st.head].plan_end();
     }
     match st.error.take() {
         Some(e) => Err(e),

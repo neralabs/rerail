@@ -185,6 +185,28 @@ pub fn of_join(spec: &JoinSpec, pre: &[usize], skip: Option<usize>, input: &mut 
     Arrives { cols: carried(&order, at_head), runs: runs.unwrap_or(Runs::One), fixed }
 }
 
+/// The order a relation's rows arrive in from all its writers (its rules, a recursion's seed and its waves): each
+/// writer's rows a run of their own, so in runs (`Many`, or one writer's own), on the longest of a writer's order's
+/// leading columns every writer's rows hold (`Arrives::holds`), fixed where every writer's are.
+pub fn together(writers: &[Arrives]) -> Arrives {
+    let Some(first) = writers.first() else { return Arrives { cols: Vec::new(), runs: Runs::One, fixed: Vec::new() } };
+    if writers.len() == 1 {
+        return first.clone();
+    }
+    let mut cols: Vec<usize> = Vec::new();
+    for w in writers {
+        let mut c = w.cols.clone();
+        while !writers.iter().all(|x| x.holds(&c)) {
+            c.pop();
+        }
+        if c.len() > cols.len() {
+            cols = c;
+        }
+    }
+    let fixed = first.fixed.iter().copied().filter(|c| writers.iter().all(|w| w.fixed.contains(c))).collect();
+    Arrives { cols, runs: Runs::Many, fixed }
+}
+
 /// `Arrives::carried` of bare columns: `order`'s leading columns as `to` carries them, up to the first it does not
 /// (a column carried twice is in order already, and is not repeated).
 pub fn carried(order: &[usize], to: impl Fn(usize) -> Option<usize>) -> Vec<usize> {
@@ -279,6 +301,27 @@ mod tests {
         let a = of_join(&spec, &[0, 1], Some(0), &mut |at, _, keyed| { keys.push((at, keyed.to_vec())); Some(Arrives::on(&[1])) }, &mut |_| None);
         assert_eq!(keys, vec![(1, vec![0])]);
         assert_eq!((a.cols, a.fixed), (vec![2], vec![0, 1]));
+    }
+
+    /// A recursion's waves: a rule reading its relation's delta, which arrives a run a wave, makes its rows a run a
+    /// wave in the delta's order carried; the relation's rows, its seed's and its waves', are runs on what both hold.
+    #[test]
+    fn a_recursions_waves_and_two_rules_give_their_relations_order() {
+        let step = JoinSpec::parse("pos d0 v0 v1\npos c1 v1 v2\nhead v0 v1 v2").expect("a join's text");
+        let wave = of_join(&step, &[], None, &mut |at, _, _| match at {
+            0 => Some(Arrives { cols: vec![0, 1, 2], runs: Runs::PerWave, fixed: Vec::new() }),
+            _ => Some(Arrives::on(&[1])),
+        }, &mut |_| None);
+        assert_eq!((wave.cols.clone(), wave.runs), (vec![0, 1, 2], Runs::PerWave));
+        let seed = JoinSpec::parse("pos r:00 v0 v1 i:5\nhead v0 v1 i:5").expect("a join's text");
+        let seed = of_join(&seed, &[], None, &mut |_, _, _| Some(Arrives::on(&[0, 1, 2])), &mut |_| None);
+        assert_eq!((seed.cols.clone(), seed.fixed.clone()), (vec![0, 1], vec![2]));
+        // Both writers' rows hold `[0, 1, 2]` (the seed's third column is one value): the relation's runs do too.
+        let all = together(&[seed.clone(), wave]);
+        assert_eq!((all.cols.clone(), all.runs, all.fixed.clone()), (vec![0, 1, 2], Runs::Many, Vec::new()));
+        // Two rules, one in order on `[1, 0]`: the relation's runs on nothing they share.
+        let other = Arrives::on(&[1, 0]);
+        assert_eq!(together(&[seed, other]).cols, Vec::<usize>::new());
     }
 
     /// A keyed batch (the walk's, E5) puts its bindings in order on its key's slot, their ties in the order they
