@@ -400,7 +400,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
     // owner wrote it, and past that its last user's bytes (a lease is not zeroed), which no launch reads.
     let mut unbound = 0u64;
     // Each region's, by the region it points into: its count and its first offsets (`unbound_in`).
-    let mut unbound_in: Vec<(usize, usize, u64, Vec<usize>)> = Vec::new();
+    let mut unbound_in: Vec<(usize, usize, u64, Vec<(usize, usize)>)> = Vec::new();
     for (i, r) in regions.iter().enumerate().filter(|(_, r)| r.sparse() && r.role != "lease" && r.role != "text" && r.role != "counts") {
         for (at, n) in r.runs() {
             for o in (at.next_multiple_of(8)..(at + n) / 8 * 8).step_by(8) {
@@ -410,7 +410,9 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
                 }
                 // In a pooled region (decision 0749), only a lease's bytes: its header and the room no lease holds are
                 // a block's (a pair of 32-bit values falls there: a size op's `op` and register 9).
-                if let Some(t) = regions.iter().position(|t| t.base != 0 && t.len <= 64 << 20 && t.sparse() && t.base <= a && a < t.base + t.len)
+                // Nor one at a multiple of 4 GB (the M3 maps blocks at `0xd_0000_0000`): a pair of 32-bit values, the
+                // high one its base's top half, falls in it as an address would, and the two cannot be told apart.
+                if let Some(t) = regions.iter().position(|t| t.base != 0 && t.base % (1 << 32) != 0 && t.len <= 64 << 20 && t.sparse() && t.base <= a && a < t.base + t.len)
                     && !(regions[t].role == "lease" && rerail_blocks::ledger::placed_at(a).is_some_and(|p| p.kind != 0))
                 {
                     unbound += 1;
@@ -418,10 +420,10 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
                         Some(u) => {
                             u.2 += 1;
                             if u.3.len() < 4 {
-                                u.3.push(o);
+                                u.3.push((o, a));
                             }
                         }
-                        None => unbound_in.push((i, t, 1, vec![o])),
+                        None => unbound_in.push((i, t, 1, vec![(o, a)])),
                     }
                 }
             }
@@ -449,7 +451,7 @@ fn write_before(cfg: &Config, id: u64, labels: &[Label], reach: &Reached<'_>) ->
         writeln!(w, "block {k} {} {off}", regions[i].name)?;
     }
     for (i, t, n, some) in &unbound_in {
-        let some: Vec<String> = some.iter().map(usize::to_string).collect();
+        let some: Vec<String> = some.iter().map(|(o, a)| format!("{o}:{a:#x}")).collect();
         writeln!(w, "unbound_in {} {} {n} {}", regions[*i].name, regions[*t].name, some.join(" "))?;
     }
     for l in labels {
