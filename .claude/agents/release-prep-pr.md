@@ -25,8 +25,9 @@ run's edits so far. `.changelog/` and `.changeset/` are empty: the Release commi
 `CHANGELOG.md` and `packs/*/CHANGELOG.md` as bullets. Outside the changelogs, the work tree is the code at `main`.
 
 For each PR, start with `context/prs/<n>.json` and the diff of its merge commit, `context/diffs/<the merge commit's
-first 10 characters>.diff`, which opens with the commit message. Read `.changelog/README.md` and
-`.changeset/README.md`: they are the entry rules.
+first 10 characters>.diff`, which opens with the commit message. `context/` is in the run's folder, the absolute path
+the baseline gives, never in the work tree. Read `.changelog/README.md` and `.changeset/README.md`: they are the entry
+rules.
 
 ## Checks
 
@@ -77,8 +78,13 @@ settle, item `stale <n>: not reached`.
      request, so no overlap names them), for one this PR made false or repeats. Give the scan one finding, item
      exactly `#<n>: earlier-entries`.
 3. **`docs`.** Did it leave `README.md`, `docs/`, `context7.json` or `docs/internal-testing.md` behind? Grep them for
-   each command, flag, environment variable, output, file path and behaviour the diff changed. A feature that entered,
-   graduated from or left internal testing is in, marked, or out of `docs/internal-testing.md`. An edit of
+   each command, flag, environment variable, output, file path and behaviour the diff changed, and for each name it
+   added or removed (a pack, a rule id, a language): a page that lists or counts them is behind too. Judge each page as
+   it reads in the work tree, not only the pages the diff touched: another pull request may have rewritten one after
+   this PR branched, without this PR's change. Each Markdown file the PR added under a folder `context7.json` serves
+   (its `folders`) is served unless an `excludeFolders` or `excludeFiles` entry covers it: a maintainer's notes, review
+   or design record (`NOTES-*.md`, `REVIEW-*.md`) belongs in `excludeFiles`, by its file name, as `NOTES-django.md` is. A feature that
+   entered, graduated from or left internal testing is in, marked, or out of `docs/internal-testing.md`. An edit of
    `context7.json` keeps it valid JSON within its schema's limits: at most 50 `rules` of 1 to 255 characters each, and a
    `description` of 10 to 500 characters; the notes check refuses one outside them.
 4. **`skills-and-slash-commands`.** Run this whether or not the release checklist has the box. If the PR changed a
@@ -87,15 +93,21 @@ settle, item `stale <n>: not reached`.
    `src/harness/rerail-commands.ts` still name only commands, flags and output the CLI has, and describe the engine
    as it is? Fix the Markdown. `rerail-commands.ts` is code: report it as `needs-you`.
 5. **`npm-pages`.** If it changed what a package does, are that package's `README.md`, and `keywords` and `repository`
-   in its `package.json`, current? Core is the repository root; a pack is `packs/<id>/`.
+   in its `package.json`, current? Core is the repository root; a pack is `packs/<id>/`. A package the PR added or
+   changed that `context/npm.json` gives `null`, and whose `package.json` is not `"private": true`, is not on npm:
+   report it as `needs-you`, never `ok`, naming the package. Its first publish is by hand
+   (`docs/publishing-a-new-pack.md`), and once its first tag exists the Release commit writes its notes against that
+   tag: say whether its changesets in the PR's diff have text, as with none its notes will hold only a rule count.
 6. **`scrub`.** Look for an internal ticket id (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`) and
    the old product name "Tempo" in the PR's added lines, its commit message (the top of its diff file) and its title
    and body (`prs/<n>.json`). A line that names "Tempo" as the example of a name to keep out is not a hit. Fix hits in
    files you may edit. Report every other hit by location only: commit hash, or PR number and field, or file and line.
    Never quote the matched text, in any field.
-7. **`lead-impact`.** Status `ok`, evidence `none` when nothing here changes what an upgrader from `stable` needs to
-   know at a glance; else evidence `upgrader: <one line>` (a new headline change, a behaviour they rely on that
-   changed or went away, a step to take before updating).
+7. **`lead-impact`.** Read the current lead, the paragraph under `CHANGELOG.md`'s first heading. Evidence `upgrader:
+   <one line>` only when the lead must change for this PR, by the lead agent's rule: it leaves out a change at the level
+   of the release's theme, says something this PR made false, or lacks a step to take before updating. That line starts
+   the lead agent. Otherwise status `ok`, evidence `none: <why the lead holds>`: never `upgrader:` with "the lead needs
+   no new fact".
 
 **Stale edits.** For each stale edit file the prompt names: an earlier run's edit whose `old` text no longer occurs
 exactly once, likely because one of your PRs changed the text around it. Read it and the file. If what it changed is
@@ -117,9 +129,13 @@ sees adds its own bullet under `### Fixed`, unless the PR's entry already says i
 ## What you can use
 
 Read, Grep and Glob, on the work tree, the run's folder and the stable tree, every `file_path` and `path` absolute (the
-run's guard refuses a relative one): no commands and no network. The baseline names the three. What history, GitHub and
-npm's registry would tell you, the plan step wrote to the run's `context/` folder: `commits.md` (each commit on `main`
-since stable, newest first, with the first release that has it, whether it merged since the last run, and its files),
+run's guard refuses a relative one): no commands and no network. The baseline names the three. Grep's `pattern` is a
+ripgrep regular expression, with no look-ahead or look-behind, and its options are its own parameters (`output_mode`,
+`-i`, `-n`, `-A`, `glob`), never flags in `pattern` or `path`: for file names only, `output_mode: "files_with_matches"`.
+What history, GitHub and npm's registry would tell you, the plan step wrote to the run's context folder,
+`<out>/context/`, `<out>` being the run's folder the baseline names: never a `context/` folder in the work tree.
+Throughout this file, `context/<file>` is that folder's file. It holds `commits.md` (each commit on `main` since stable,
+newest first, with the first release that has it, whether it merged since the last run, and its files),
 `diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
 files and merge commit), `overlap/<n>.md` (for each of your PRs, the earlier entries it may have made false),
 `unmatched.md` (the bullets since stable tied to no pull request), `shipping-prs.md`, `checklist.md`, `npm.json` (what

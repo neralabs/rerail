@@ -16,7 +16,8 @@ folder only; and you run exactly three commands, each in the form this skill giv
 you need from history, GitHub and npm's registry the plan step already wrote to the run's `context/` folder. The run's
 guard checks your subagents' tool calls as it checks yours, and lets them write only their answer files. Never copy a
 subagent's answer into a file, never Read an agent's output file (its completion notification carries its one-line
-reply), and read the answer files with Grep, not whole: a full pass does not fit in your context.
+reply), and read the answer files with Grep, not whole: a full pass does not fit in your context. Grep's `pattern` is a
+ripgrep regular expression, with no look-ahead or look-behind.
 
 ## 1. Plan
 
@@ -69,8 +70,9 @@ Write `<out>/baseline.md`, which every subagent reads:
 
 - `stable` (npm's `latest`, tag `v<stable>`); `watermark`, the commit on `main` the run checks through; `release`; the
   kind of run; and the **version released**: the first heading of `CHANGELOG.md`, `## <version> (<date>)`.
-- The run's **paths**: the work tree, the stable tree (or "none: compare against the entries and `commits.md`
-  instead"), and `<out>/context/` with the list above.
+- The run's **paths**, each spelled out as its absolute path, never as a placeholder: the work tree, the stable tree
+  (or "none: compare against the entries and `commits.md` instead"), and the context folder (`<out>` followed by
+  `/context/`) with the list above. Say that `context/` means that folder, never one in the work tree.
 - The **release candidates rolled in**: each dated section of `CHANGELOG.md` below the first and above
   `## <stable> (`.
 - The **entries since stable**: read `context/entries.md` and copy its numbered lines into the baseline verbatim, in
@@ -173,12 +175,12 @@ same item, evidence "not applied: <why>", to `<out>/findings/<name>-not-applied.
 ## 5. Lead
 
 Start one `release-prep-lead`, `lead-release` (mode `release`, for the version released), when there is no current lead,
-when a findings file holds a `lead-impact` finding whose evidence starts `upgrader:`, when `stale` holds a `{ lead }`,
-when `stableMoved` is true, or on a full pass or an entries run. Give it the baseline path, its two answer files, the
-current lead verbatim, and every `upgrader:` line (Grep `upgrader:` in `<out>/findings/`). It writes the new lead (a
-high-level summary: the release's one main idea and what it means for a user, never a list of its changes) to its edits
-file when it rewrites it, and no edit when it keeps it: apply that file as in step 4. Step 6's notes check counts its
-words.
+when a findings file holds a `lead-impact` finding whose evidence starts `upgrader:` (a PR agent writes one only when
+the lead must change), when `stale` holds a `{ lead }`, when `stableMoved` is true, or on a full pass or an entries run.
+Give it the baseline path, its two answer files, the current lead verbatim, and every `upgrader:` line (Grep `upgrader:`
+in `<out>/findings/`). It writes the new lead (a high-level summary: the release's one main idea and what it means for a
+user, never a list of its changes) to its edits file when it rewrites it, and no edit when it keeps it: apply that file
+as in step 4. Step 6's notes check counts its words.
 
 When the `promote` input in `plan.json` names a version, also start one `release-prep-lead`, `lead-promote`, in mode
 `promote <version>` with that version's dated lead (the paragraph under `## <version> (`), and apply its edits the same
@@ -211,12 +213,14 @@ internal ticket id".
 
 ## 7. Status
 
-Write `<out>/status.md` from `baseline.md`, the files in `findings/`, the last notes check and the previous status,
-not from memory. Read the findings with Grep: `"status":\s*"(needs-you|fixed)"` with the line after it (the
-evidence), `not reached` and `upgrader:`. For each checklist line, Grep the findings of the checks that cover it (the
-checklist or docs agent's on a full pass, else the PR agents' `docs`, `skills-and-slash-commands`, `npm-pages` and
-`scrub`) for `"status":\s*"ok"` too, with the line after it. A `not-checked` or `not-applied` finding outweighs the
-finding it names. Write the sections `## Checklist status`,
+Write `<out>/status.md` from `baseline.md`, the files in `findings/`, the last notes check and the previous status, not
+from memory. A number you write comes from a file: `plan.json` (`prs`, `entriesTotal`), a check's output, or the lines
+one Grep returned. Never a sum of your own across files: the overlap files list one entry under each pull request that
+touched it, so say "the earlier entries each pull request's overlap file lists", not a count. Read the findings with
+Grep: `"status":\s*"(needs-you|fixed)"` with the line after it (the evidence), `not reached` and `upgrader:`. For each
+checklist line, Grep the findings of the checks that cover it (the checklist or docs agent's on a full pass, else the PR
+agents' `docs`, `skills-and-slash-commands`, `npm-pages` and `scrub`) for `"status":\s*"ok"` too, with the line after
+it. A `not-checked` or `not-applied` finding outweighs the finding it names. Write the sections `## Checklist status`,
 `## Needs you` and `## Changes this run`, in that order, each a list, and nothing else. Plain Markdown: no title, no
 hand-edit note, no `<!--` marker, no HTML, and no "Needs you (push step)" heading; the push step writes those. It is
 public: no quoted scrub hit; keep it under 50,000 characters.
@@ -237,8 +241,9 @@ counts as none: build the status afresh.
   and field, or file and line. With none, write `- Nothing from the run's checks.`
 - **Changes this run:** one line per path in the last notes check's `changed`, ``- `<path>`: <what changed and why>``.
   What changed is the evidence of the `fixed` findings whose edits changed that path, copied, not paraphrased or summed
-  up. For each version in the last notes check's `published`, the `CHANGELOG.md` line says the run changes that
-  version's published notes ("changes 0.2.2's published notes"). Say when an entry or doc a PR author wrote was
-  corrected, retyped, shortened, merged or deleted. With none, write `- Nothing.`
+  up, with nothing of your own added: no "so ...", no conclusion about what an entry now covers. For each version in the
+  last notes check's `published`, the `CHANGELOG.md` line says the run changes that version's published notes ("changes
+  0.2.2's published notes"). Say when an entry or doc a PR author wrote was corrected, retyped, shortened, merged or
+  deleted. With none, write `- Nothing.`
 
 Then stop. Say in two lines what changed and what needs a person.

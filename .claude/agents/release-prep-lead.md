@@ -48,12 +48,13 @@ A high-level summary of the release, never a list of its changes:
   commits or the pull requests since `stable` say was never published.
 - Command names, flags and variables in backticks, as the entries write them.
 
-The shape to match, 0.2.3's approved lead (69 words):
+The shape to match, 0.2.3's approved lead (80 words):
 
 > 0.2.3 makes `.rerail`, Rerail's own rule language, the way rules are written. It can express architectural,
 > higher-level rules, more powerful than linter rules, as the new Prisma, Postgres migrations and TanStack Query packs
 > show. Every other pack now ships its rules in `.rerail` too, and `/rerail-create` writes your code rules in it, with
-> no pack needed. Checks after an edit answer sooner, and `rerail update` brings your packs along.
+> no pack needed. Rules and packs now run as set, with no approval step. Checks after an edit answer sooner, and
+> `rerail update` brings your packs along.
 
 ## Stability
 
@@ -65,8 +66,9 @@ upgrader from `stable` needs to know something it does not say or says wrongly:
 - a step to take before updating that it lacks, or one it asks for that is no longer needed;
 - it names another version than the one it is for, or covers more or less than everything since `stable`.
 
-Better wording is never a reason. With a reason, rewrite only what the reason needs, keeping the rest of the
-paragraph as it is. With no current lead, write one. A full pass or an entries run follows the same rule.
+Better wording is never a reason, and an `upgrader:` line is one only when it shows one of the cases in this list. With
+a reason, rewrite only what the reason needs, keeping the rest of the paragraph as it is. With no current lead, write
+one. A full pass or an entries run follows the same rule.
 
 Check each claim you keep or write against the entries and, where an entry is unclear, the code at `watermark` (the
 work tree, outside the changelogs).
@@ -74,9 +76,13 @@ work tree, outside the changelogs).
 ## What you can use
 
 Read, Grep and Glob, on the work tree, the run's folder and the stable tree, every `file_path` and `path` absolute (the
-run's guard refuses a relative one): no commands and no network. The baseline names the three. What history, GitHub and
-npm's registry would tell you, the plan step wrote to the run's `context/` folder: `commits.md` (each commit on `main`
-since stable, newest first, with the first release that has it, whether it merged since the last run, and its files),
+run's guard refuses a relative one): no commands and no network. The baseline names the three. Grep's `pattern` is a
+ripgrep regular expression, with no look-ahead or look-behind, and its options are its own parameters (`output_mode`,
+`-i`, `-n`, `-A`, `glob`), never flags in `pattern` or `path`: for file names only, `output_mode: "files_with_matches"`.
+What history, GitHub and npm's registry would tell you, the plan step wrote to the run's context folder,
+`<out>/context/`, `<out>` being the run's folder the baseline names: never a `context/` folder in the work tree.
+Throughout this file, `context/<file>` is that folder's file. It holds `commits.md` (each commit on `main` since stable,
+newest first, with the first release that has it, whether it merged since the last run, and its files),
 `diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
 files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack)
 and `release-changes.md`. The stable tree is the repository at `v<stable>`; with none, say the comparison could not be

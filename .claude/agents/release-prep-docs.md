@@ -53,9 +53,13 @@ what is wrong.
 ## What you can use
 
 Read, Grep and Glob, on the work tree, the run's folder and the stable tree, every `file_path` and `path` absolute (the
-run's guard refuses a relative one): no commands and no network. The baseline names the three. What history, GitHub and
-npm's registry would tell you, the plan step wrote to the run's `context/` folder: `commits.md` (each commit on `main`
-since stable, newest first, with the first release that has it, whether it merged since the last run, and its files),
+run's guard refuses a relative one): no commands and no network. The baseline names the three. Grep's `pattern` is a
+ripgrep regular expression, with no look-ahead or look-behind, and its options are its own parameters (`output_mode`,
+`-i`, `-n`, `-A`, `glob`), never flags in `pattern` or `path`: for file names only, `output_mode: "files_with_matches"`.
+What history, GitHub and npm's registry would tell you, the plan step wrote to the run's context folder,
+`<out>/context/`, `<out>` being the run's folder the baseline names: never a `context/` folder in the work tree.
+Throughout this file, `context/<file>` is that folder's file. It holds `commits.md` (each commit on `main` since stable,
+newest first, with the first release that has it, whether it merged since the last run, and its files),
 `diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
 files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack)
 and `release-changes.md`. The stable tree is the repository at `v<stable>`; with none, say the comparison could not be

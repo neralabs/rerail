@@ -48,8 +48,11 @@ Check only your item. Do what its text asks; for the items known today:
   `README.md`). Check every command and flag they name. Fix the Markdown; `rerail-commands.ts` is code: report it.
 - **npm package pages.** For core (the repository root) and every pack under `packs/` without `"private": true`: its
   `README.md` says what the package does at `watermark`, and `keywords` and `repository` in its `package.json` are
-  current (`repository.directory` is the pack's folder; keywords match what it covers). Compare with what npm's registry shows
-  (`context/npm.json`) where it helps.
+  current (`repository.directory` is the pack's folder; keywords match what it covers). Compare with what npm's registry
+  shows (`context/npm.json`) where it helps. A package `npm.json` gives `null`, and whose `package.json` is not
+  `"private": true`, is not on npm: a `needs-you` finding naming it, never `ok`, saying its first publish is by hand
+  (`docs/publishing-a-new-pack.md`) and whether its changesets have text, as once its first tag exists its notes are
+  written against that tag.
 - **Scrub.** Covers only internal ticket ids (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`: Grep
   with its source, case-insensitive) and the old product name "Tempo" (case-sensitive, a whole word). For a range of
   pull requests: each one's commit message (the top of `context/diffs/<sha>.diff`) and its title and body
@@ -79,9 +82,13 @@ the section has none.
 ## What you can use
 
 Read, Grep and Glob, on the work tree, the run's folder and the stable tree, every `file_path` and `path` absolute (the
-run's guard refuses a relative one): no commands and no network. The baseline names the three. What history, GitHub and
-npm's registry would tell you, the plan step wrote to the run's `context/` folder: `commits.md` (each commit on `main`
-since stable, newest first, with the first release that has it, whether it merged since the last run, and its files),
+run's guard refuses a relative one): no commands and no network. The baseline names the three. Grep's `pattern` is a
+ripgrep regular expression, with no look-ahead or look-behind, and its options are its own parameters (`output_mode`,
+`-i`, `-n`, `-A`, `glob`), never flags in `pattern` or `path`: for file names only, `output_mode: "files_with_matches"`.
+What history, GitHub and npm's registry would tell you, the plan step wrote to the run's context folder,
+`<out>/context/`, `<out>` being the run's folder the baseline names: never a `context/` folder in the work tree.
+Throughout this file, `context/<file>` is that folder's file. It holds `commits.md` (each commit on `main` since stable,
+newest first, with the first release that has it, whether it merged since the last run, and its files),
 `diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
 files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack)
 and `release-changes.md`. The stable tree is the repository at `v<stable>`; with none, say the comparison could not be

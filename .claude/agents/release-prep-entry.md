@@ -68,8 +68,9 @@ left, and for a stale edit file you did not settle, item `stale <n>: not reached
    shortened without losing a fact, leave it and report `needs-you`.
 7. **`scrub`.** No internal ticket id (the `TICKET` pattern in `scripts/check/check-internal-refs.mjs`) and no old
    product name ("Tempo") in the entry. Report a hit by file and line, never quoted.
-8. **`lead-impact`.** Status `ok`, evidence `none` when your fix changes nothing an upgrader needs to know at a
-   glance; else evidence `upgrader: <one line>`.
+8. **`lead-impact`.** Evidence `upgrader: <one line>` only when your fix means the lead in `CHANGELOG.md` must change:
+   it leaves out a change at the level of the release's theme, says something now false, or lacks a step to take
+   before updating. That line starts the lead agent. Otherwise status `ok`, evidence `none: <why the lead holds>`.
 
 **Stale edits.** For each stale edit file the prompt names: an earlier run's edit to your entry's changelog whose
 `old` text no longer occurs exactly once. Read it and the file. If what it changed is still needed, redo it against
@@ -88,9 +89,13 @@ wrong.
 ## What you can use
 
 Read, Grep and Glob, on the work tree, the run's folder and the stable tree, every `file_path` and `path` absolute (the
-run's guard refuses a relative one): no commands and no network. The baseline names the three. What history, GitHub and
-npm's registry would tell you, the plan step wrote to the run's `context/` folder: `commits.md` (each commit on `main`
-since stable, newest first, with the first release that has it, whether it merged since the last run, and its files),
+run's guard refuses a relative one): no commands and no network. The baseline names the three. Grep's `pattern` is a
+ripgrep regular expression, with no look-ahead or look-behind, and its options are its own parameters (`output_mode`,
+`-i`, `-n`, `-A`, `glob`), never flags in `pattern` or `path`: for file names only, `output_mode: "files_with_matches"`.
+What history, GitHub and npm's registry would tell you, the plan step wrote to the run's context folder,
+`<out>/context/`, `<out>` being the run's folder the baseline names: never a `context/` folder in the work tree.
+Throughout this file, `context/<file>` is that folder's file. It holds `commits.md` (each commit on `main` since stable,
+newest first, with the first release that has it, whether it merged since the last run, and its files),
 `diffs/<sha>.diff` (each one's message and diff against its first parent), `prs/<n>.json` (a pull request's title, body,
 files and merge commit), `shipping-prs.md`, `checklist.md`, `npm.json` (what npm's registry has for core and each pack)
 and `release-changes.md`. A pack's previous release is its `latest` in `npm.json` (tag `<name>@<version>`), and
