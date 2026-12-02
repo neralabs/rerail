@@ -7,10 +7,15 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv-provider.js";
 import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { publicHostSet, operations, presentationResponseSchema } from "../../src/api/index.js";
+import { operationInputShape } from "../../src/index.js";
 import {
   assertHostBindable,
   DEFAULT_DAEMON_PORT,
@@ -1331,6 +1336,41 @@ describe("Rerail daemon", () => {
     }
   });
 
+  /** A `tools/list` request to `url` as a coding agent's MCP client sends it. */
+  const toolsListRequest = (url: string | URL): Request =>
+    new Request(url, {
+      method: "POST",
+      headers: { accept: "application/json, text/event-stream", "content-type": "application/json", [ACCESS_HEADER]: ACCESS },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+
+  /** The tools an answer to a {@link toolsListRequest} lists. */
+  async function listedTools(answer: Response): Promise<Tool[]> {
+    expect(answer.status).toBe(200);
+    return ((await answer.json()) as { result: { tools: Tool[] } }).result.tools;
+  }
+
+  it("writes each MCP tool's schemas as JSON Schema once, not again for each agent that lists the tools", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const mcp = new URL("/mcp", daemon.url);
+    // zod looks a schema up in its metadata registry each time it writes that schema as JSON Schema.
+    const lookups = vi.spyOn(z.globalRegistry, "get");
+    const outputs = new Set<unknown>(operations.map(operation => operation.output));
+    const written = (): number => lookups.mock.calls.filter(([schema]) => outputs.has(schema)).length;
+    try {
+      const first = await listedTools(await globalThis.fetch(toolsListRequest(mcp)));
+      const afterFirst = written();
+      expect(await listedTools(await globalThis.fetch(toolsListRequest(mcp)))).toEqual(first);
+      expect(written()).toBe(afterFirst);
+      // The count moves when one of those schemas is written.
+      z.toJSONSchema(operations[0]!.output);
+      expect(written()).toBeGreaterThan(afterFirst);
+    } finally {
+      lookups.mockRestore();
+    }
+  });
+
   it("exposes the same operations as MCP tools over Streamable HTTP", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
@@ -1357,6 +1397,25 @@ describe("Rerail daemon", () => {
       expect(await getJson(daemon, `/api/library-rules/${conversationRule.id}`)).toMatchObject({ status: 200 });
     } finally {
       await client.close();
+    }
+  });
+
+  it("lists each MCP tool as the SDK itself writes it from the operation's schemas", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
+    const daemon = await start();
+    const tools = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+    const sdk = new McpServer({ name: "rerail", version: "0.0.0-test" });
+    for (const tool of tools) {
+      const operation = operations.find(candidate => candidate.id === tool.name)!;
+      const registration = { description: operation.summary, inputSchema: operationInputShape(operation), outputSchema: operation.output };
+      sdk.registerTool(tool.name, { ...registration, ...(tool.annotations === undefined ? {} : { annotations: tool.annotations }) }, () => ({ content: [] }));
+    }
+    const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+    await sdk.connect(transport);
+    try {
+      expect(tools).toEqual(await listedTools(await transport.handleRequest(toolsListRequest("http://127.0.0.1/mcp"))));
+    } finally {
+      await sdk.close();
     }
   });
 
