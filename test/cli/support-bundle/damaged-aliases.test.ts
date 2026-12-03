@@ -51,5 +51,6 @@ describe("rerail support-bundle with a repository whose stored aliases do not re
     expect(stderr).not.toContain("a-value-s");
     // The whole line, so it fails when the line loses the repository, what it reads or the reason.
     expect(stderr.split("\n")).toContain(`rerail: ${defaultRerailDatabasePath()}: repository ${repositoryKey} reads with no aliases: `
-      + "the aliases_json of its row is not a JSON array (it is no JSON), which only a damaged file or a hand edit leaves.");  });
+      + "the aliases_json of its row is not a JSON array (it is no JSON), which only a damaged file or a hand edit leaves.");
+  });
 });
