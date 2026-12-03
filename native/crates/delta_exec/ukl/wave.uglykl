@@ -185,6 +185,17 @@ UKL_INLINE uint32_t wv_next(UKL_PRIVATE const Rr* r, uint32_t mode, uint32_t x, 
     for (uint32_t n = wv_first(r, n##_m, n##_x); n != NONE; n = wv_next(r, n##_m, n##_x, n))                          \
         if (wv_fits(ch, r, module, fin, i, s, n))
 
+// An upper bound on `WV_MATCHES`' matches for tuple `i`, from the tape's links alone (no node's cells read): one node;
+// a parent's children, its child links followed; every node of the document (the twin's `match_bound`).
+UKL_INLINE uint32_t wv_match_bound(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t s) {
+    uint64_t q = wv_mode(ch, r, module, fin, i, s);
+    uint32_t x = (uint32_t)q, mode = (uint32_t)(q >> 32u), n = 0u;
+    if (mode == WV_ONE) return 1u;
+    if (mode == WV_ALL) return rr_nodes(r);
+    if (mode == WV_CHILDREN) RR_CHILDREN(r, x, c) n++;
+    return n;
+}
+
 // Whether a filter step holds for tuple `i`: its two terms compared by its code.
 UKL_INLINE bool wv_holds(CBlk ch, UKL_PRIVATE const Rr* r, int64_t module, CBlk fin, uint32_t i, uint32_t s) {
     int64_t a = wv_val(ch, r, module, fin, i, st_col(s, 0u)), b = wv_val(ch, r, module, fin, i, st_col(s, 1u));
@@ -918,11 +929,18 @@ UKL_INLINE uint32_t wv_outputs(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels,
 
 // An upper bound on tuple `i`'s outputs under kernel `k` at step `s`, what its write fills: the count phase's (the
 // twin's `bound`; the joins design pass's F6). A source's or a join's matches by its runs' lengths through the indexes,
-// no row visited (`wv_xbound`); a semi-join's or an anti-join's one; a filter's, a given row's and a chain's end, exact
-// (no row walked); a single-file chain's matches, exact (its document's nodes).
+// no row visited (`wv_xbound`), or a single-file step's by the tape's links (`wv_match_bound`); a semi-join's or an
+// anti-join's one; a filter's, a given row's and a chain's end, exact (no row walked).
 UKL_INLINE uint32_t wv_bound(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, CBlk cands, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t k) {
     uint32_t op = st_op(ch, s);
-    if (wv_is_end(op) || wv_wave(ch, FT(fin, i, T_CHAIN)) == CH_WAVE_SINGLE) return wv_outputs(t, ch, docs, lang, rels, cands, f, fin, i, s, k, 0, 0u);
+    if (wv_is_end(op)) return wv_outputs(t, ch, docs, lang, rels, cands, f, fin, i, s, k, 0, 0u);
+    if (wv_wave(ch, FT(fin, i, T_CHAIN)) == CH_WAVE_SINGLE) {
+        if (op == CH_OP_SEMI || op == CH_OP_ANTI) return 1u;
+        if (op != CH_OP_SOURCE && op != CH_OP_JOIN) return wv_outputs(t, ch, docs, lang, rels, cands, f, fin, i, s, k, 0, 0u);
+        uint32_t d = FT(fin, i, T_DOC);
+        Rr r = wv_doc(t, docs, d, lang);
+        return wv_match_bound(ch, &r, docs_module(docs, d), fin, i, s);
+    }
     if (op == CH_OP_SOURCE || op == CH_OP_JOIN) return wv_xbound(xt_of(t, ch, rels, fin, i, f), s);
     if (op == CH_OP_SEMI || op == CH_OP_ANTI) return 1u;
     return wv_outputs(t, ch, docs, lang, rels, cands, f, fin, i, s, k, 0, 0u);

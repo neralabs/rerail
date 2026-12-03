@@ -454,7 +454,8 @@ fn the_work_of_one_edit_does_not_grow_with_the_rest() {
         let load = b.read_ledger.iter().find(|w| w.op == "answer_load").map(|w| w.items);
         assert_eq!((load, b.asked.reads), (Some(1), 1), "{what}: the edit's read asks the load answer of the edited document alone (the journal names it): {:?}", b.asked);
         assert!(b.read_launches <= 8, "{what}: the edit's read: its load answer, its parse and intern (none of no new name) each with its blobs' house (AD-003 B4), the set's replace and commit, and a roll-up's merge when one is due: {}", b.read_launches);
-        assert!(b.step_ledger.iter().any(|w| w.op == "L1" && w.phase == "host"), "{what}: L1's own reads in the ledger");
+        // L1 is `FileGrain<K0>`: the ledger names an operator by its type (`contract::op_name`), not an alias.
+        assert!(b.step_ledger.iter().any(|w| w.op == "FileGrain" && w.phase == "host"), "{what}: L1's own reads in the ledger: {:?}", b.step_ledger.iter().map(|w| format!("{}.{}", w.op, w.phase)).collect::<Vec<_>>());
         for (r, n) in runs.iter().zip(sizes) {
             let m = crate::laws::merges(&r.read_ledger) + crate::laws::merges(&r.step_ledger);
             assert_eq!((&r.work, r.asked, r.launches + r.read_launches - m), (&b.work, b.asked, b.launches + b.read_launches), "{what}: {n} unchanged modules beside the edit");

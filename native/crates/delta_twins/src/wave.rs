@@ -774,6 +774,28 @@ pub fn each_match(chb: &[u8], d: &Doc<'_>, cols: &[u32], st: &Step, f: &mut dyn 
     }
 }
 
+/// An upper bound on `each_match`'s matches, from the tape's links alone (no node's cells read): a document's row
+/// one; a known node's one (none past the tape); a known parent's children, its child links followed (a view of a
+/// node's children, 2 or 3); else every node of the document, what the walk reads.
+pub fn match_bound(chb: &[u8], d: &Doc<'_>, cols: &[u32], st: &Step) -> u32 {
+    let v = st.view();
+    if known(chb, d, cols, st, 0).is_some_and(|x| x != d.module) {
+        return 0;
+    }
+    let len = d.t.len();
+    let inside = |x: i64| usize::try_from(x).ok().filter(|&x| x < len);
+    if v == VIEW_DOC {
+        return 1;
+    }
+    if let Some(n) = known(chb, d, cols, st, VIEW_NODE_COL[v as usize] as usize) {
+        return u32::from(inside(n).is_some());
+    }
+    if let (Some(p), 2 | 3) = (known(chb, d, cols, st, 1), v) {
+        return inside(p).map_or(0, |p| d.t.children(p).count() as u32);
+    }
+    len as u32
+}
+
 /// Each row of the cross-file step `st`'s relation that agrees with its known columns for tuple `t` and with its
 /// columns tested against its own row, with its sign, until `f` says stop: on its side, a probe of the state by the
 /// known columns a trace column holds; on its change, each row added (+1) then each gone (−1).
@@ -1403,8 +1425,8 @@ pub const HOLE: u32 = NONE32;
 
 /// An upper bound on tuple `t`'s outputs at position `p` under kernel `k`, what its write fills: the count phase's
 /// (the joins design pass's F6). A source's or a join's matches by its runs' lengths through the indexes, no row
-/// visited (`xmatch_bound`); a semi-join's or an anti-join's one; a filter's, a given row's and a chain's end, exact
-/// (no row walked); a single-file chain's matches, exact (its document's nodes).
+/// visited (`xmatch_bound`), or a single-file step's by the tape's links (`match_bound`); a semi-join's or an
+/// anti-join's one; a filter's, a given row's and a chain's end, exact (no row walked).
 fn bound(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32) -> u32 {
     let chb = env.chb;
     let Some(st) = step_of(chb, t[T_CHAIN], p) else { return 0 };
@@ -1419,8 +1441,16 @@ fn bound(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32) -> u32 {
         });
         n
     };
-    if is_end(&st) || wave_of(chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
+    if is_end(&st) {
         return exact();
+    }
+    if wave_of(chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
+        let cols = &t[T_COLS..T_COLS + word::<u32>(chb, ch::CH_WIDEST_AT) as usize];
+        return match st.op {
+            ch::OP_SOURCE | ch::OP_JOIN => match_bound(chb, &doc_at(env.table, env.docs, t[T_DOC] as usize), cols, &st),
+            ch::OP_SEMI | ch::OP_ANTI => 1,
+            _ => exact(),
+        };
     }
     match st.op {
         ch::OP_SOURCE | ch::OP_JOIN => xmatch_bound(env, t, &st, st.side()),

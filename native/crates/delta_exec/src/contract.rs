@@ -868,7 +868,9 @@ impl Instance {
 
 /// An operator's name in the validation mode's ledger: its type's, without its path.
 fn op_name<O>() -> &'static str {
+    // The type's own name: its path and its generic arguments cut (`L1<rerail::…::Schema>` is `L1`, not `Schema>`).
     let n = std::any::type_name::<O>();
+    let n = n.split('<').next().unwrap_or(n);
     n.rsplit("::").next().unwrap_or(n)
 }
 
