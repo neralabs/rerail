@@ -567,7 +567,33 @@ impl RowsIn for PutRows<'_> {
             }
         }
     }
+    /// A relation's rows a block at a time (`DECODE_BLOCK` rows, every column), each said written as it is: its
+    /// chunks are read while in cache (`packed::decode_stated`).
+    fn columns_into_telling(&self, out: &mut [i64], done: &mut dyn FnMut(&[i64], usize)) {
+        match self {
+            PutRows::Picked(rows) => {
+                rows.columns_into(out);
+                done(out, self.n());
+            }
+            PutRows::Rel { .. } => {
+                let n = self.n();
+                let mut i = 0;
+                while i < n {
+                    let e = (i + DECODE_BLOCK).min(n);
+                    for c in 0..self.arity() {
+                        self.read(c, rerail_blocks::packed::At::From(i), &mut out[c * n + i..c * n + e]);
+                    }
+                    done(out, e);
+                    i = e;
+                }
+            }
+        }
+    }
 }
+
+/// The rows of a relation decoded a block at a time where a put reads them as they are written
+/// (`columns_into_telling`): 16 chunks of every column, a range's decoder set up once for each.
+const DECODE_BLOCK: usize = 16 * rerail_blocks::col::CHUNK;
 
 /// `rows` with each atom column's ids mapped (a forked process's to the store's, `map`): each column's distinct ids
 /// mapped once, a value then read through its column's table.

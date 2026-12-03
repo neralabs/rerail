@@ -136,6 +136,45 @@ pub trait RowsIn: Sync {
             self.read(c, At::From(0), &mut out[c * n..(c + 1) * n]);
         }
     }
+    /// `columns_into`, saying as it goes how far it has written: `done(out, r)` once every column's rows `..r` are
+    /// in `out`, `r` rising to `n()`. A put reads each chunk then, while it is in cache (`decode_stated`). By default
+    /// once, at the end.
+    fn columns_into_telling(&self, out: &mut [i64], done: &mut dyn FnMut(&[i64], usize)) {
+        self.columns_into(out);
+        done(out, self.n());
+    }
+}
+
+/// `rows` decoded whole into `out` (`RowsIn::columns_into`), with each column's whole form's statistics (`Stats`,
+/// `plan_col`'s first pass) gathered a chunk at a time as the decode writes it, while it is in cache: rows that
+/// stay as they lie (`order_stated`) are planned with no pass over their columns for them. The statistics gathered
+/// are those `sorted_columns` gathers as it lays columns out (its sample's wants, `sampled_want`). `None` (and the
+/// rows decoded alone) for a few rows (`PLAN_FEW`), planned directly.
+pub fn decode_stated(rows: &dyn RowsIn, out: &mut [i64]) -> Option<Vec<crate::col::Stats>> {
+    let (n, a) = (rows.n(), rows.arity());
+    if n <= PLAN_FEW {
+        rows.columns_into(out);
+        return None;
+    }
+    let mut st: Vec<crate::col::Stats> = (0..a)
+        .map(|c| {
+            let (first, last) = (rows.get(0, c), rows.get(n - 1, c));
+            crate::col::Stats::piece(first, last, n, None).wanting(sampled_want(n, first, last, |i, o| rows.read(c, At::From(i), o)))
+        })
+        .collect();
+    // The rows whose statistics are gathered: a chunk's once it is written (the last, short, at the end).
+    let mut pushed = 0;
+    rows.columns_into_telling(out, &mut |out, r| {
+        while pushed < r && (r - pushed >= crate::col::CHUNK || r == n) {
+            let e = (pushed + crate::col::CHUNK).min(r);
+            for (c, st) in st.iter_mut().enumerate() {
+                st.push_chunk(pushed, &out[c * n + pushed..c * n + e]);
+            }
+            pushed = e;
+        }
+    });
+    assert_eq!(pushed, n, "a decode says it wrote every row");
+    Some(st)
 }
 
 /// The rows a chunked read reads (`RowsIn::read`): those from a position on, or those at the positions given (rows
@@ -415,6 +454,12 @@ fn sampled_want(n: usize, first: i64, last: i64, fill: impl Fn(usize, &mut [i64]
         m += e - a;
     }
     Stats::wants(st.expect("a column of rows has a sample").choice(m).tag)
+}
+
+/// `sampled_want` of a column as it lies.
+#[cfg(test)]
+pub fn sampled_want_of(col: &[i64]) -> u8 {
+    sampled_want(col.len(), col[0], col[col.len() - 1], |i, o| o.copy_from_slice(&col[i..i + o.len()]))
 }
 
 std::thread_local! {
@@ -1046,20 +1091,28 @@ pub fn prepare_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, level
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool) -> Prepared<'s> {
-    order_src(s, src, n, a, spec, levels, given, laid, par).plan(s)
+    order_src(s, src, n, a, spec, levels, given, laid, par, None).plan(s)
 }
 
 /// `n` rows of `a` columns (`raw`, column-major) put in their order and made distinct as `prepare` puts them, their
 /// encodings not yet chosen (`Ordered::plan`): a small kept put's, packed with others (`kept::KeptW`).
 #[allow(clippy::too_many_arguments)]
 pub fn order<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>) -> Ordered<'s> {
+    order_stated(s, raw, n, a, spec, levels, given, laid, None)
+}
+
+/// `order`, the columns' whole forms' statistics gathered already as they were decoded (`decode_stated`): the plan
+/// takes them where the rows stay as they lie (in order, none dropped), and gathers none.
+#[allow(clippy::too_many_arguments)]
+pub fn order_stated<'s>(s: &'s Scratch, raw: &'s [i64], n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, known: Option<Vec<crate::col::Stats>>) -> Ordered<'s> {
     assert_eq!(raw.len(), n * a);
-    order_src(s, Src::Cols { raw, n }, n, a, spec, levels, given, laid, false)
+    assert!(known.as_ref().is_none_or(|k| k.len() == a), "a column's statistics a column");
+    order_src(s, Src::Cols { raw, n }, n, a, spec, levels, given, laid, false, known)
 }
 
 /// `rows` put in their order as `order` puts columns, read where they lie (`prepare_rows`).
 pub fn order_rows<'s>(s: &'s Scratch, rows: &'s dyn RowsIn, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>) -> Ordered<'s> {
-    order_src(s, Src::Rows(rows), rows.n(), rows.arity(), spec, levels, given, laid, false)
+    order_src(s, Src::Rows(rows), rows.n(), rows.arity(), spec, levels, given, laid, false, None)
 }
 
 /// Rows each run of which (a small kept put's, `Ordered::col_into`) lies in order `lead` and is distinct already,
@@ -1112,6 +1165,12 @@ impl<'s> Ordered<'s> {
         &self.lead
     }
 
+    /// Whether its columns' whole forms' statistics were given (`sorted_columns`'s, or a decode's: `decode_stated`).
+    #[cfg(test)]
+    pub fn whole_given(&self) -> bool {
+        self.whole.is_some()
+    }
+
     /// Whether the rows came in canonical order and distinct, so were not sorted (`Prepared::in_order`).
     pub fn in_order(&self) -> bool {
         self.in_order
@@ -1153,12 +1212,12 @@ impl<'s> Ordered<'s> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn order_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool) -> Ordered<'s> {
+fn order_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, given: Order, laid: Option<&crate::order::Laid>, par: bool, known: Option<Vec<crate::col::Stats>>) -> Ordered<'s> {
     assert!(levels.is_none_or(|l| l.len() == n), "a level a row");
     assert!(laid.is_none_or(|l| l.len() as usize == n), "an order recorded for every row");
     if matches!(given, Order::Column | Order::Set | Order::Declared) {
         let laid = laid.filter(|_| given != Order::Declared);
-        return order_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set, laid, par);
+        return order_column(s, src, n, a, spec, levels, given != Order::Declared, given == Order::Set, laid, par, known);
     }
     let t0 = ticks();
     let key = canonical(spec, a);
@@ -1226,7 +1285,7 @@ fn order_src<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, 
 /// order recorded (no pass reads whether it is in order); two are merged on it (`sort::merge_runs`), more sorted on
 /// it (`MERGE_RUNS`). Else (runs led by several columns, or by a hash) as with none.
 #[allow(clippy::too_many_arguments)]
-fn order_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool, laid: Option<&crate::order::Laid>, par: bool) -> Ordered<'s> {
+fn order_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spec, levels: Option<&[u32]>, others: bool, set: bool, laid: Option<&crate::order::Laid>, par: bool, known: Option<Vec<crate::col::Stats>>) -> Ordered<'s> {
     let t0 = ticks();
     let led = laid.and_then(led_runs).filter(|(c, ..)| *c < a);
     let sort = led.as_ref().map(|(c, ..)| *c).or_else(|| spec.sort.map(|c| c as usize)).filter(|&c| c < a);
@@ -1280,7 +1339,17 @@ fn order_column<'s>(s: &'s Scratch, src: Src<'s>, n: usize, a: usize, spec: &Spe
         Some(raw) => (Src::Cols { raw, n: m }, None, whole),
         None => (src, order, None),
     };
+    // Rows that stay as they lie (in order, none dropped) are the source's: the statistics their decode gathered
+    // (`decode_stated`) are theirs.
+    let whole = whole.or_else(|| known.filter(|_| in_order));
     Ordered { src, order, m, a, lead, levels: lv, whole, in_order, ticks: [t1 - t0, t2 - t1], indexes: spec.indexes.clone(), par }
+}
+
+/// Whether rows put in order `given` lie as `laid` records them in the order they are put in, so stay as they lie
+/// (one run led by a column: `order_column` sorts none): their decode gathers their statistics (`decode_stated`).
+/// A row a put drops (a continuation's duplicate) leaves them unused.
+pub fn stays_as_laid(given: Order, laid: Option<&crate::order::Laid>) -> bool {
+    matches!(given, Order::Column | Order::Set) && laid.and_then(led_runs).is_some_and(|(_, ends, _)| ends.len() <= 1)
 }
 
 /// `laid`'s runs where each is led by the values of one column, the same for all (none hashed): that column, each

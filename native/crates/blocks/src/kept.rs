@@ -879,9 +879,15 @@ impl KeptW {
             let t0 = crate::packed::ticks();
             let (ordered, decode) = match decoded {
                 Some(cols) => {
-                    rows.columns_into(cols);
+                    // Rows that stay as they lie have their columns' statistics gathered as they are decoded.
+                    let known = if crate::packed::stays_as_laid(given, laid) {
+                        crate::packed::decode_stated(rows, cols)
+                    } else {
+                        rows.columns_into(cols);
+                        None
+                    };
                     let decode = crate::packed::ticks() - t0;
-                    (crate::packed::order(s, cols, n, a, &spec, levels, given, laid), decode)
+                    (crate::packed::order_stated(s, cols, n, a, &spec, levels, given, laid, known), decode)
                 }
                 None => (crate::packed::order_rows(s, rows, &spec, levels, given, laid), 0),
             };
@@ -1110,6 +1116,85 @@ mod tests {
         }
         assert!(chain.get(&FactKey { rel: "calls", ident: &B, part: 0 }).is_none());
         assert!(KeptFacts::open(&d.join("c1.blk"), 12).is_err(), "a file not the row's is refused");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Rows a source decodes whole, a block at a time (`RowsIn::columns_into_telling`).
+    struct Told {
+        cols: Vec<Vec<i64>>,
+        block: usize,
+    }
+
+    impl crate::packed::RowsIn for Told {
+        fn n(&self) -> usize {
+            self.cols[0].len()
+        }
+        fn arity(&self) -> usize {
+            self.cols.len()
+        }
+        fn get(&self, r: usize, c: usize) -> i64 {
+            self.cols[c][r]
+        }
+        fn decodes_whole(&self) -> bool {
+            true
+        }
+        fn columns_into_telling(&self, out: &mut [i64], done: &mut dyn FnMut(&[i64], usize)) {
+            let n = self.n();
+            let mut i = 0;
+            while i < n {
+                let e = (i + self.block).min(n);
+                for (c, col) in self.cols.iter().enumerate() {
+                    out[c * n + i..c * n + e].copy_from_slice(&col[i..e]);
+                }
+                done(out, e);
+                i = e;
+            }
+        }
+    }
+
+    /// Rows that stay as they lie (one recorded run on their sort column) have their columns' statistics gathered as
+    /// they are decoded (`packed::decode_stated`), told a block at a time (blocks no chunk's multiple): the statistics
+    /// a pass over the laid out columns gathers, chunk by chunk. The plan takes them where the rows stay as they lie,
+    /// not where they move; and the put's entry reads its rows either way.
+    #[test]
+    fn rows_that_stay_as_they_lie_are_planned_by_the_statistics_their_decode_gathered() {
+        use crate::col::{CHUNK, Stats};
+        let n = 5_000usize;
+        let cols = vec![(0..n as i64).map(|i| i / 3).collect::<Vec<_>>(), (0..n as i64).map(|i| (i * 7919) % 5_003).collect(), (0..n as i64).map(|i| i * 1_000_003 + i % 7).collect()];
+        let rows = Told { cols: cols.clone(), block: 1_000 };
+        let mut out = vec![0i64; 3 * n];
+        let known = crate::packed::decode_stated(&rows, &mut out).expect("past a few rows, statistics");
+        assert_eq!(out, cols.concat(), "the rows decoded");
+        for (c, col) in cols.iter().enumerate() {
+            let (first, last) = (col[0], col[n - 1]);
+            let mut want = Stats::piece(first, last, n, None).wanting(crate::packed::sampled_want_of(col));
+            for (k, ch) in col.chunks(CHUNK).enumerate() {
+                want.push_chunk(k * CHUNK, ch);
+            }
+            assert_eq!(format!("{:?}", known[c]), format!("{want:?}"), "column {c}'s statistics");
+        }
+        let laid = crate::order::Laid::one(n as u32, crate::order::Order::on(0, &[]));
+        assert!(crate::packed::stays_as_laid(crate::packed::Order::Set, Some(&laid)));
+        let spec = crate::relation::Spec { widths: Vec::new(), sort: Some(0), indexes: Vec::new(), min_log: 0 };
+        crate::scratch::with(|s| {
+            let o = crate::packed::order_stated(s, &out, n, 3, &spec, None, crate::packed::Order::Set, Some(&laid), Some(known.clone()));
+            assert!(o.in_order() && o.whole_given(), "rows as they lie: planned by the decode's statistics");
+        });
+        // Rows that move (column 0 reversed, sorted on it): their decode's statistics are not theirs.
+        let moved: Vec<i64> = cols.iter().flat_map(|c| c.iter().rev().copied()).collect();
+        crate::scratch::with(|s| {
+            let o = crate::packed::order_stated(s, &moved, n, 3, &spec, None, crate::packed::Order::Set, None, Some(known.clone()));
+            assert!(!o.in_order());
+        });
+        // Put whole: its entry reads its rows.
+        let d = dir("stated");
+        let mut w = KeptW::create(&d.join("c1.blk"), 11, 64 << 20).unwrap();
+        w.put_rows(Meta { types: b"iii", ..meta(FactKey { rel: "told", ident: &A, part: 0 }, 5) }, &rows, None, crate::packed::Order::Set, Some(&laid)).unwrap();
+        w.finish(Flush::Synced).unwrap();
+        let files = [KeptFacts::open(&d.join("c1.blk"), 11).unwrap()];
+        let chain = KeptChain { files: &files };
+        let got = chain.get(&FactKey { rel: "told", ident: &A, part: 0 }).unwrap();
+        assert_eq!(rows_of(&got), (0..n).map(|r| cols.iter().map(|c| c[r]).collect()).collect::<Vec<Vec<i64>>>());
         let _ = std::fs::remove_dir_all(&d);
     }
 
