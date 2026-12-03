@@ -174,6 +174,109 @@ pub fn pays(kind: &Kind, rows: u64, u: Use) -> bool {
     }
 }
 
+/// A form a keyed read of a derived input is served by (the design "The Order Planner"): each an option the planner
+/// prices for the read (`form_ns`), the one it chose today's shape among them. Every form finds the same rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Form {
+    /// The relation's rows lie in an order the key leads (its first order, recorded as written): read in place, nothing
+    /// made.
+    InPlace,
+    /// A hash index on the key's columns in the relation's block, made at the reader's open (`made_index`'s path 10).
+    Block,
+    /// An order led by the key's columns, made from the frozen rows ahead of the reader's walk (path 11, E5).
+    Order,
+    /// An order led by the key's columns, written by the relation's producer with each wave's rows.
+    WaveOrder,
+    /// An order led by the key's hash, written by the producer with each wave's rows.
+    WaveHashOrder,
+    /// Value bitmaps of each key column (`setfix::bitmaps`), made ahead: a probe intersects its values' bitmaps.
+    Bitmaps,
+}
+
+impl Form {
+    pub const ALL: [Form; 6] = [Form::InPlace, Form::Block, Form::Order, Form::WaveOrder, Form::WaveHashOrder, Form::Bitmaps];
+    /// Whether the relation's producer writes it (with its rows), not its reader's open.
+    pub fn written_by_producer(self) -> bool {
+        matches!(self, Form::WaveOrder | Form::WaveHashOrder)
+    }
+}
+
+/// A keyed read of a derived input, over a chunk (the run's chunks before, averaged): what its forms are priced by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Read {
+    /// The relation's rows.
+    pub rows: f64,
+    /// The key's columns.
+    pub cols: u32,
+    /// Its probes, by every reader of the key.
+    pub probes: f64,
+    /// The rows they found.
+    pub found: f64,
+    /// The distinct values of the key's columns, summed (the bitmaps' count; `rows` a column where unknown).
+    pub distinct: f64,
+    /// Whether the relation's rows lie in an order the key leads (`Form::InPlace` is an option).
+    pub lies: bool,
+    /// Whether its producer is one of the run's components, so it can write an order with its rows.
+    pub produced: bool,
+}
+
+// The forms' prices, in CPU ns (setfix's `block_index_tests::every_forms_make_and_probe_costs`, the profiling profile
+// on a Linux farm host: 1.1 M rows of 4 columns shaped as `rf_bind_rr_dk`'s, keys of 1 to 3 columns, 1 or 27,500 rows
+// a key; probes at random and in key order within 10% of each other, so a read is not priced by its probes' order).
+/// A block hash index's make, a row: 32 ns for one key column, 61 for two, 95 for three.
+pub const BLOCK_ROW_NS: f64 = 32.0;
+pub const BLOCK_COL_NS: f64 = 31.0;
+/// An order's make from the frozen rows, a row: 32 ns on one column, 134 on two or three.
+pub const ORDER_ONE_NS: f64 = 32.0;
+pub const ORDER_ROW_NS: f64 = 134.0;
+/// An order the producer writes with each wave's rows, merged as `settle` and `tier` merge (64 waves): led by the
+/// key's columns 35 to 60 ns a row, by its hash 66 to 98.
+pub const WAVE_ORDER_NS: f64 = 50.0;
+pub const WAVE_HASH_NS: f64 = 85.0;
+/// Value bitmaps' make: 31 ns a row a column, and 330 a distinct value (one bitmap each).
+pub const BITMAP_ROW_NS: f64 = 31.0;
+pub const BITMAP_VALUE_NS: f64 = 330.0;
+/// A probe of a key of one row, by form: an order 120 to 140 ns (in place the same), a block hash index 165 to 230, a
+/// wave's order 170 to 210, a hash-led one 245 to 330, bitmaps 220 (two columns) to 450 (three).
+pub const ORDER_PROBE_NS: f64 = 130.0;
+pub const BLOCK_PROBE_NS: f64 = 200.0;
+pub const WAVE_PROBE_NS: f64 = 190.0;
+pub const WAVE_HASH_PROBE_NS: f64 = 290.0;
+pub const BITMAP_PROBE_NS: f64 = 80.0;
+pub const BITMAP_COL_PROBE_NS: f64 = 120.0;
+/// A row found, read and checked, past a probe's first, by form (a key of 27,500 rows): an order's 10 to 18 ns, a
+/// block hash index's 31 (its bucket's rows checked), bitmaps' 26 to 44 (roaring's walk under the reader's checks).
+pub const ORDER_FOUND_NS: f64 = 14.0;
+pub const BLOCK_FOUND_NS: f64 = 31.0;
+pub const BITMAP_FOUND_NS: f64 = 35.0;
+
+/// The ns `form` costs `read` over a chunk: its make (a row, or a value) and its probes; `None` where it cannot serve
+/// the read (in place where the rows lie in no order the key leads, a wave's order where no producer of the run writes
+/// the relation).
+pub fn form_ns(form: Form, r: &Read) -> Option<f64> {
+    let cols = f64::from(r.cols.max(1));
+    let past = (r.found - r.probes).max(0.0);
+    let (make, probe, row) = match form {
+        Form::InPlace if r.lies => (0.0, ORDER_PROBE_NS, ORDER_FOUND_NS),
+        Form::InPlace => return None,
+        Form::Block => (r.rows * (BLOCK_ROW_NS + BLOCK_COL_NS * (cols - 1.0)), BLOCK_PROBE_NS, BLOCK_FOUND_NS),
+        Form::Order => (r.rows * if r.cols == 1 { ORDER_ONE_NS } else { ORDER_ROW_NS }, ORDER_PROBE_NS, ORDER_FOUND_NS),
+        Form::WaveOrder | Form::WaveHashOrder if !r.produced => return None,
+        Form::WaveOrder => (r.rows * WAVE_ORDER_NS, WAVE_PROBE_NS, ORDER_FOUND_NS),
+        Form::WaveHashOrder => (r.rows * WAVE_HASH_NS, WAVE_HASH_PROBE_NS, ORDER_FOUND_NS),
+        Form::Bitmaps => (r.rows * BITMAP_ROW_NS * cols + r.distinct * BITMAP_VALUE_NS, BITMAP_PROBE_NS + BITMAP_COL_PROBE_NS * cols, BITMAP_FOUND_NS),
+    };
+    Some(make + r.probes * probe + past * row)
+}
+
+/// The cheapest form of `read`, and its price (ties to the earlier in `Form::ALL`).
+pub fn cheapest(read: &Read) -> (Form, f64) {
+    Form::ALL
+        .into_iter()
+        .filter_map(|f| form_ns(f, read).map(|ns| (f, ns)))
+        .fold((Form::Block, f64::INFINITY), |best, c| if c.1 < best.1 { c } else { best })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +320,67 @@ mod tests {
         assert_eq!(a.cost(&k, 1_000), 1_000.0, "scheduled: its share");
         a.0.insert(k.clone(), State::Built);
         assert_eq!(a.cost(&k, 1_000), 0.0, "built");
+    }
+
+    /// The design "The Order Planner", P3: a read's cheapest form by its prices. A key one row a probe, over a million
+    /// rows of a relation the run produces, two columns but where said.
+    fn read(probes: f64, cols: u32) -> Read {
+        Read { rows: 1e6, cols, probes, found: probes, distinct: 1e6, lies: false, produced: true }
+    }
+
+    #[test]
+    fn a_reader_of_the_order_its_rows_lie_in_reads_them_in_place() {
+        for probes in [1e2, 1e6, 1e8] {
+            assert_eq!(cheapest(&Read { lies: true, ..read(probes, 2) }).0, Form::InPlace, "{probes} probes: nothing made, an order's probe");
+        }
+    }
+
+    #[test]
+    fn a_reader_probing_less_than_its_rows_has_the_producer_write_an_order_by_its_key() {
+        assert_eq!(cheapest(&read(1e5, 2)).0, Form::WaveOrder, "a wave's order costs less to write than a block hash index to make");
+        assert_eq!(cheapest(&read(1e5, 3)).0, Form::WaveOrder);
+        // Never one led by the key's hash: an order led by its columns is cheaper to write and to probe.
+        for probes in [1e2, 1e5, 1e7] {
+            assert_ne!(cheapest(&read(probes, 2)).0, Form::WaveHashOrder);
+        }
+    }
+
+    #[test]
+    fn a_reader_probing_more_than_its_rows_has_an_order_made_for_it() {
+        assert_eq!(cheapest(&read(2e6, 2)).0, Form::Order, "an order's probe is the cheapest, its make paid back");
+        // One key column: an order makes as cheaply as a block hash index and probes for less.
+        assert_eq!(cheapest(&read(1e3, 1)).0, Form::Order);
+    }
+
+    #[test]
+    fn a_relation_no_producer_writes_is_read_by_a_block_hash_index_or_bitmaps() {
+        let r = Read { produced: false, ..read(1e5, 2) };
+        assert_eq!(form_ns(Form::WaveOrder, &r), None);
+        assert_eq!(cheapest(&r).0, Form::Block, "a key of distinct values: a block hash index");
+        // Three columns of 40 values each, probed rarely: one bitmap each value, cheaper than a hash of every row.
+        let few = Read { produced: false, distinct: 120.0, ..read(1e3, 3) };
+        assert_eq!(cheapest(&few).0, Form::Bitmaps);
+    }
+
+    /// Today's shape is always an option: the cheapest form costs no more than the form a reader's open made before the
+    /// planner (in place where the rows lie so, else a block hash index), over every read.
+    #[test]
+    fn the_chosen_form_costs_no_more_than_todays() {
+        for lies in [false, true] {
+            for produced in [false, true] {
+                for cols in 1..=4 {
+                    for probes in [0.0, 1.0, 1e3, 1e5, 1e6, 1e8] {
+                        for per in [1.0, 30.0, 3e4] {
+                            for distinct in [10.0, 1e4, 1e6] {
+                                let r = Read { rows: 1e6, cols, probes, found: probes * per, distinct, lies, produced };
+                                let today = form_ns(if lies { Form::InPlace } else { Form::Block }, &r).expect("today's form serves every read");
+                                assert!(cheapest(&r).1 <= today, "{r:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Decision 0706 E3: a summary pays when its probes are not few against its relation's rows, whatever its size.

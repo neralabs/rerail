@@ -1,0 +1,172 @@
+//! The order planner's choice (the design "The Order Planner"): each keyed read of a derived input is served by the
+//! form its price over the run's earlier chunks makes cheapest (`access::cheapest`), today's shape among the options.
+//!
+//! The run's reads are a filed record (`Reads`, decision 0742): a chunk plans by the chunks filed when it began. Two
+//! places act on the choice, both reading the same record:
+//!
+//! - the relation's producer, at its component's open (`written`): the orders its readers' reads chose it to write
+//!   with its rows (`Form::WaveOrder`, `Form::WaveHashOrder`), never its first order;
+//! - the reader's open (`InRel::made_index`): the form made from the frozen rows (`planned`), built ahead of its walk.
+//!
+//! A read the record does not hold yet (the run's first chunks) takes today's shape, counted as unplanned.
+//!
+//! ```text
+//! chunk 1:  p's producer writes p          reader opens p by (1): no record, today's shape    observe: (p, [1]) read
+//! chunk 2:  producer: (p, [1]) cheapest a wave's order? writes it      reader: the order answers (1), read as written
+//!           else the reader's open makes the cheapest of the rest
+//! ```
+use super::{InRel, Rel};
+use crate::code_rule_dsl::logic::access::{self, Form, Read};
+use std::collections::BTreeMap;
+
+/// A relation's reads by one key set over the run's chunks: their probes and the rows they found, the rows it held
+/// when read, and the chunks they were in.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(super) struct Seen {
+    pub(super) probes: u64,
+    pub(super) found: u64,
+    pub(super) rows: u64,
+    pub(super) chunks: u32,
+}
+
+/// The run's keyed reads of derived inputs, by relation (name, width) and key set (sorted): filed in the chunks'
+/// order, a chunk's own read as one chunk.
+#[derive(Clone, Default)]
+pub(super) struct Reads(BTreeMap<(String, usize, Vec<usize>), Seen>);
+
+impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Reads {
+    fn absorb(&mut self, later: &Self) {
+        for (key, s) in &later.0 {
+            let e = self.0.entry(key.clone()).or_default();
+            e.probes += s.probes;
+            e.found += s.found;
+            e.rows += s.rows;
+            e.chunks += s.chunks;
+        }
+    }
+}
+
+/// A key set as the record keys it: its columns sorted.
+fn set_of(cols: &[usize]) -> Vec<usize> {
+    let mut set = cols.to_vec();
+    set.sort_unstable();
+    set.dedup();
+    set
+}
+
+/// A read of `name` (`k` columns) by `cols` ran: `probes` probes, `found` rows found, of `rows` it held. Several
+/// readers of one key in a chunk are one read; the rows it held are the chunk's.
+pub(super) fn note(name: &str, k: usize, cols: &[usize], probes: u64, found: u64, rows: u64) {
+    rerail_prof::code_rule_dsl::logic::profile::filed::write(|r: &mut Reads| {
+        let e = r.0.entry((name.to_owned(), k, set_of(cols))).or_default();
+        e.probes += probes;
+        e.found += found;
+        e.rows = rows;
+        e.chunks = 1;
+    });
+}
+
+/// The read of `name` (`k` columns) by `cols` over the chunks filed when this one began, a chunk's average: `None` where
+/// none read it so.
+fn recorded(name: &str, k: usize, cols: &[usize]) -> Option<Seen> {
+    let key = (name.to_owned(), k, set_of(cols));
+    rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Reads>, _own: Option<&Reads>| base.and_then(|b| b.0.get(&key).copied()))
+        .filter(|s| s.chunks > 0 && s.probes > 0)
+}
+
+/// `seen` as the planner prices it: a chunk's probes and finds, over the rows the relation held a chunk, with the
+/// key's columns' distinct values (`distinct`), whether its rows lie in an order the key leads, and whether a
+/// producer of the run writes it.
+fn read_of(seen: Seen, cols: usize, distinct: f64, lies: bool, produced: bool) -> Read {
+    let chunks = f64::from(seen.chunks.max(1));
+    Read {
+        rows: seen.rows as f64 / chunks,
+        cols: cols as u32,
+        probes: seen.probes as f64 / chunks,
+        found: seen.found as f64 / chunks,
+        distinct,
+        lies,
+        produced,
+    }
+}
+
+/// `RERAIL_FORMS=today` (a measurement aid): no read is planned, every one served as before the planner.
+pub(super) fn planner_on() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| !matches!(std::env::var("RERAIL_FORMS").as_deref(), Ok("today")))
+}
+
+/// Counts a read's form as served, by name (the run's profile).
+fn count(what: &str) {
+    crate::code_rule_dsl::prof::count_named_args(format_args!("a derived input's read served: {what}"), 1);
+}
+
+/// The form planned for the read of frozen relation `rel` by `cols` at its reader's open, and its price: `None` where
+/// the run's earlier chunks did not read it so, or the planner is off.
+pub(super) fn planned(rel: &InRel, cols: &[usize]) -> Option<(Form, f64)> {
+    if !planner_on() {
+        return None;
+    }
+    let name = rel.name.get()?;
+    let Some(seen) = recorded(name, rel.k, cols) else {
+        count("no read recorded (today's shape)");
+        return None;
+    };
+    let distinct = cols.iter().map(|&c| rel.sketches.get(c).map_or(rel.len() as f64, |s| s.ndv() as f64)).sum();
+    let read = read_of(seen, cols.len(), distinct, rel.lies_on(cols).is_some(), !rel.base);
+    let (form, ns) = access::cheapest(&read);
+    if crate::code_rule_dsl::logic::profile::on() {
+        crate::code_rule_dsl::logic::profile::decision("a derived input's read: its form (relation: k, key, form, its price and today's, a chunk)", || {
+            let today = access::form_ns(if read.lies { Form::InPlace } else { Form::Block }, &read).unwrap_or(f64::NAN);
+            format!("{name}: k {}, key {cols:?}, {form:?}, {:.2} ms against {:.2} ms ({:.0} probes, {:.0} found, {:.0} rows)", rel.k, ns / 1e6, today / 1e6, read.probes, read.found, read.rows)
+        });
+    }
+    Some((form, ns))
+}
+
+/// The orders each of `rels` writes with its rows for its later readers: those reads of it the run's earlier chunks
+/// made whose cheapest form is one its producer writes (`Form::written_by_producer`). Each an order past its first
+/// (`Rel::want_order`): its first order is its writers' and same-stratum readers' (`plan_orders`).
+pub(super) fn written(rels: &mut [Rel]) {
+    if !planner_on() {
+        return;
+    }
+    let wanted: Vec<(usize, Vec<usize>, bool)> = rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Reads>, _own: Option<&Reads>| {
+        let Some(base) = base else { return Vec::new() };
+        let mut out = Vec::new();
+        for (i, rel) in rels.iter().enumerate().filter(|(_, r)| r.k > 0) {
+            let from = (rel.table.clone(), rel.k, Vec::new());
+            for ((name, k, cols), seen) in base.0.range(from..).take_while(|((n, k, _), _)| *n == rel.table && *k == rel.k) {
+                let _ = (name, k);
+                if seen.probes == 0 {
+                    continue;
+                }
+                // Its rows not written yet, a column's distinct values unknown: as many as the rows it held.
+                let distinct = cols.iter().map(|&c| rel.sketches.get(c).map(|s| s.ndv()).filter(|&d| d > 0).map_or(seen.rows as f64, |d| d as f64)).sum();
+                let lies = rel.idx.first().is_some_and(|ix| ix.answers(cols));
+                let (form, _) = access::cheapest(&read_of(*seen, cols.len(), distinct, lies, true));
+                if form.written_by_producer() {
+                    out.push((i, cols.clone(), form == Form::WaveHashOrder));
+                }
+            }
+        }
+        out
+    });
+    for (i, cols, hashed) in wanted {
+        count(if hashed { "an order led by its hash, its producer's" } else { "an order led by its columns, its producer's" });
+        rels[i].want_order(&cols, hashed);
+    }
+}
+
+/// Counts the form a reader's open served a read by (`made_index`), against the form planned for it (`planned`: none
+/// where it was not asked, or had no record). A producer's order read where it was written was planned at its open.
+pub(super) fn served(form: Option<Form>, planned: Option<Form>) {
+    match (form, planned) {
+        (Some(f), _) if f.written_by_producer() => count(&format!("{f:?}, its producer's, as planned")),
+        (Some(Form::InPlace), _) => count("InPlace, its rows lying in the key's order"),
+        (Some(f), Some(p)) if f == p => count(&format!("{f:?}, as planned")),
+        (Some(f), Some(p)) if p.written_by_producer() => count(&format!("{f:?}, today's shape: {p:?} planned, its producer wrote none")),
+        (Some(f), Some(p)) => count(&format!("{f:?}, today's shape: {p:?} planned")),
+        (Some(f), None) => count(&format!("{f:?}, today's shape (unplanned)")),
+        (None, _) => count("none of the planner's forms"),
+    }
+}
