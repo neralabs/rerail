@@ -70,8 +70,17 @@ pub(super) fn note(name: &str, k: usize, cols: &[usize], probes: u64, found: u64
 /// none read it so.
 fn recorded(name: &str, k: usize, cols: &[usize]) -> Option<Seen> {
     let key = (name.to_owned(), k, set_of(cols));
-    rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Reads>, _own: Option<&Reads>| base.and_then(|b| b.0.get(&key).copied()))
-        .filter(|s| s.chunks > 0 && s.probes > 0)
+    rerail_prof::code_rule_dsl::logic::profile::filed::read_filed(|layers: &[&Reads]| {
+        layers.iter().filter_map(|r| r.0.get(&key)).fold(None, |all: Option<Seen>, s| {
+            let mut all = all.unwrap_or_default();
+            all.probes += s.probes;
+            all.found += s.found;
+            all.rows += s.rows;
+            all.chunks += s.chunks;
+            Some(all)
+        })
+    })
+    .filter(|s| s.chunks > 0 && s.probes > 0)
 }
 
 /// `seen` as the planner prices it: a chunk's probes and finds, over the rows the relation held a chunk, with the
@@ -130,8 +139,21 @@ pub(super) fn written(rels: &mut [Rel]) {
     if !planner_on() {
         return;
     }
-    let wanted: Vec<(usize, Vec<usize>, bool)> = rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Reads>, _own: Option<&Reads>| {
-        let Some(base) = base else { return Vec::new() };
+    let wanted: Vec<(usize, Vec<usize>, bool)> = rerail_prof::code_rule_dsl::logic::profile::filed::read_filed(|layers: &[&Reads]| {
+        // The layers as one record (`Filed::absorb`, in their order).
+        let merged;
+        let base: &Reads = match layers {
+            [] => return Vec::new(),
+            [one] => one,
+            [first, rest @ ..] => {
+                let mut all = (*first).clone();
+                for l in rest {
+                    rerail_prof::code_rule_dsl::logic::profile::filed::Filed::absorb(&mut all, l);
+                }
+                merged = all;
+                &merged
+            }
+        };
         let mut out = Vec::new();
         for (i, rel) in rels.iter().enumerate().filter(|(_, r)| r.k > 0) {
             let from = (rel.table.clone(), rel.k, Vec::new());
