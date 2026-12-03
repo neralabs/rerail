@@ -214,6 +214,10 @@ pub mod cache {
     pub const BYTES: i32 = 68;
     /// The first epoch of the batch reading it now (`begin`): a hit on an older generation's entry is carried.
     pub const FIRST: i32 = 76;
+    /// Where plain data is not shared between groups within a dispatch (WebGPU, `<ukl/msg.h>`'s `UKL_SHARE` 0): not 0
+    /// where a lookup found the head full. The cache turns only at a dispatch's end there (`clif_tc_turn`), and turns
+    /// then where this asks it to.
+    pub const TURN: i32 = 80;
     pub const HEAD: usize = 128;
     /// A lookup is sampled where its key's slot hash (`h`) has these bits zero: one of 16.
     pub const SAMPLE: u32 = 15;

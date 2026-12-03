@@ -768,6 +768,9 @@ enum Builtin {
     Lane,
     /// A subgroup's vote on a `bool` (`subgroupAll`, `subgroupAny`).
     Vote,
+    /// `__wgsl_invocation` (backend.h's `ukl_invocation`): the invocation's index in the dispatch, a private set at
+    /// the entry.
+    Invocation,
     /// `subgroupBallot`: a `vec4<u32>` of the lanes.
     Ballot,
     /// The thread's lane in its subgroup: `ukl/backend.h`'s name for it, which the entry's builtin sets (a private
@@ -795,6 +798,7 @@ fn builtin(f: &str) -> Option<Builtin> {
         "subgroupAll" | "subgroupAny" => Builtin::Vote,
         "subgroupBallot" => Builtin::Ballot,
         "subgroupInvocationId" => Builtin::LaneId,
+        "__wgsl_invocation" => Builtin::Invocation,
         _ => return None,
     })
 }
@@ -822,6 +826,8 @@ struct Writer<'u, 'a, 't> {
     /// Whether the kernel calls a subgroup builtin, and reads the thread's lane.
     subgroups: bool,
     lane: bool,
+    /// Whether a function reads the invocation's index in the dispatch (`__wgsl_invocation`).
+    invocation: bool,
     /// The 64-bit operations' functions the kernel calls (`HELPERS`).
     helpers: BTreeSet<&'static str>,
     /// The rows the function copy being written names directly (its pointer parameters' bases).
@@ -840,7 +846,7 @@ struct Writer<'u, 'a, 't> {
 
 impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn new(u: &'u Unit<'a, 't>, options: Options) -> Self {
-        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), row_elems: HashMap::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false, helpers: BTreeSet::new(), rows: HashSet::new(), pre: None, temps: 0, shapes: HashMap::new(), ret_shape: None, cas: BTreeSet::new() }
+        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), row_elems: HashMap::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false, invocation: false, helpers: BTreeSet::new(), rows: HashSet::new(), pre: None, temps: 0, shapes: HashMap::new(), ret_shape: None, cas: BTreeSet::new() }
     }
 
     /// A local's or a parameter's name in WGSL: in a function's copy, apart from the rows it names directly where C
@@ -1476,7 +1482,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         let rows = self.params(k)?;
         // Every name the kernel's text uses, so the builtins' are apart from them.
         let used: BTreeSet<&str> = (k..k + self.c.size(k)).filter(|&i| self.kind(i) == "identifier").map(|i| self.text(i)).collect();
-        for (b, n) in [("global", "global_id"), ("local", "local_id"), ("group", "group_id"), ("groups", "num_groups"), ("x", "group_x"), ("y", "group_y"), ("z", "group_z"), ("lane", "subgroup_lane"), ("lane_in", "subgroup_lane_in")] {
+        for (b, n) in [("global", "global_id"), ("local", "local_id"), ("group", "group_id"), ("groups", "num_groups"), ("x", "group_x"), ("y", "group_y"), ("z", "group_z"), ("lane", "subgroup_lane"), ("lane_in", "subgroup_lane_in"), ("invocation", "invocation")] {
             let mut n = n.to_string();
             while used.contains(n.as_str()) {
                 n.push('_');
@@ -1678,6 +1684,23 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             };
             lets.insert(0, format!("{} = {from};", self.names["lane"]));
         }
+        // The invocation's index in the dispatch, x fastest: its global position over the dispatch's threads.
+        if self.invocation {
+            for b in ["global", "groups"] {
+                if !params.iter().any(|p| p.contains(&format!(" {}: vec3u", self.names[b]))) {
+                    let builtin = if b == "global" { "global_invocation_id" } else { "num_workgroups" };
+                    params.push(format!("@builtin({builtin}) {}: vec3u", self.names[b]));
+                }
+            }
+            // The dispatch's width and height in threads: each axis's groups times its size (1 past the kernel's axes).
+            let (g, n) = (&self.names["global"], &self.names["groups"]);
+            let size = |k: usize, a: &str| if k < axes.len() { format!("{n}.{a} * {}", axes[k]) } else { format!("{n}.{a}") };
+            let at = match axes.len() {
+                1 => format!("{g}.x + {} * ({g}.y + {n}.y * {g}.z)", size(0, "x")),
+                _ => format!("{g}.x + {} * ({g}.y + {} * {g}.z)", size(0, "x"), size(1, "y")),
+            };
+            lets.insert(0, format!("{} = {at};", self.names["invocation"]));
+        }
         writeln!(text, "@compute @workgroup_size({})", axes.join(", ")).unwrap();
         writeln!(text, "fn {}({}) {{", name(&kname), params.join(", ")).unwrap();
         for l in &lets {
@@ -1701,7 +1724,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             self.structure(*d, s, &mut out)?;
             out.push('\n');
         }
-        let private = if self.lane { format!("var<private> {}: u32;\n", self.names["lane"]) } else { String::new() };
+        let mut private = if self.lane { format!("var<private> {}: u32;\n", self.names["lane"]) } else { String::new() };
+        if self.invocation {
+            writeln!(private, "var<private> {}: u32;", self.names["invocation"]).unwrap();
+        }
         for part in [decls, shared, private, overrides] {
             if !part.is_empty() {
                 out.push_str(&part);
@@ -3239,6 +3265,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             let first = a.first().map(|e| promote(e.clone()));
             return Ok(match b {
                 Builtin::Barrier => E::new(format!("{f}()"), T::Void, Form::Primary),
+                Builtin::Invocation => {
+                    self.invocation = true;
+                    E::new(self.names["invocation"].clone(), T::U32, Form::Primary)
+                }
                 Builtin::LaneId => {
                     self.lane = true;
                     E::new(self.names["lane"].clone(), T::U32, Form::Primary)

@@ -878,6 +878,9 @@ UKL_INLINE int64_t ukl_mulhi64(int64_t a, int64_t b)
 #define ukl_atomic_and(p, v) atomicAnd((p), (v))
 #define ukl_atomic_exchange(p, v) atomicExchange((p), (v))
 #define ukl_atomic_cas(p, e, n) __wgsl_cas((p), (e), (n))
+// The invocation's index in the dispatch (x fastest), for a protocol of its own where plain data is not shared within
+// a dispatch (`<ukl/msg.h>`'s `UKL_SHARE` 0): WebGPU's only.
+#define ukl_invocation() __wgsl_invocation()
 #define ukl_atomic_min(p, v) atomicMin((p), (v))
 #define ukl_atomic_max(p, v) atomicMax((p), (v))
 #define ukl_atomic_add_local(p, v) atomicAdd((p), (v))

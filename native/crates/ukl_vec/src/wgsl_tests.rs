@@ -1167,3 +1167,27 @@ fn handoff_as_metal() {
     assert!(made.entry_point_names.iter().all(Result::is_ok), "{:?}", made.entry_point_names);
     std::fs::write(format!("{dir}/handoff_wgsl.metal"), msl).unwrap();
 }
+
+/// The invocation's index in the dispatch (`ukl_invocation`): a private, set first at the entry from its global
+/// position over the dispatch's threads, read in a function the kernel calls (the rolling cache's own entries where
+/// plain data is not shared within a dispatch, `<ukl/reads/tape_f16z.h>`).
+#[test]
+fn invocation_as_wgsl() {
+    assert_eq!(written_at(&format!("{KERNELS}/invocation.uglykl")).wgsl, r#"@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+
+var<private> invocation_: u32;
+
+override group_x: u32;
+
+fn mark(x: u32) -> u32 {
+    return 0x80000000u | invocation_ | x;
+}
+
+@compute @workgroup_size(group_x)
+fn invocation(@builtin(global_invocation_id) global_id: vec3u, @builtin(num_workgroups) num_groups: vec3u) {
+    invocation_ = global_id.x + num_groups.x * group_x * (global_id.y + num_groups.y * global_id.z);
+    let i = global_id.x;
+    out[i] = mark(0u);
+}
+"#);
+}

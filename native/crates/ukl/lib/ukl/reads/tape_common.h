@@ -81,6 +81,9 @@
 #define CLIF_T_C_CARRIED 64u
 #define CLIF_T_C_BYTES 68u
 #define CLIF_T_C_FIRST 76u
+// Where plain data is not shared within a dispatch (`UKL_SHARE` 0): a lookup found the head full, and the dispatch's
+// turn (`clif_tc_turn`) turns it.
+#define CLIF_T_C_TURN 80u
 #define CLIF_T_C_SAMPLE 15u
 #define CLIF_T_C_HEAD 128u
 // A generation's words, then its index (u32 slots) and its entries' offsets (u32s) from INDEX.

@@ -54,6 +54,13 @@ pub const HELPERS: &str = "#pragma once\n#include <ukl/memory.h>\n#include <ukl/
 /// The reads `funcs` of `family` (by their user name's index, each with its name) as UKL functions, `prefix` before
 /// each name: declarations first, so a read may call one defined after it.
 pub fn translate_reads(funcs: &[(u32, ir::Function, &str)], prefix: &str, family: Family) -> Result<String, String> {
+    translate_reads_shared(funcs, &[], prefix, family)
+}
+
+/// `translate_reads`, with `alone` the reads built for a device that does not share plain data within a dispatch
+/// (`reads::build_shared`): a read whose text there differs is written twice, its shared body under `UKL_SHARE`
+/// (`<ukl/msg.h>`) and its other under `#else`.
+pub fn translate_reads_shared(funcs: &[(u32, ir::Function, &str)], alone: &[(u32, ir::Function)], prefix: &str, family: Family) -> Result<String, String> {
     // A read of another family (a view read's calls of the tape's and the numbering's) is named by its place in
     // `READS`, defined in its own family's source.
     let named = |id: u32| {
@@ -74,9 +81,17 @@ pub fn translate_reads(funcs: &[(u32, ir::Function, &str)], prefix: &str, family
         let hot = crate::reads::READS.get(*id as usize).is_none_or(|read| read.hot) && statements(&text) <= DEVICE_INLINE;
         let signature = signature(f, &format!("{prefix}{n}"), family, hot)?;
         writeln!(out, "{signature};").unwrap();
-        writeln!(bodies, "{signature}{{").unwrap();
-        bodies.push_str(&text);
-        bodies.push_str("}\n");
+        let mut other = String::new();
+        if let Some((_, g)) = alone.iter().find(|(k, _)| k == id) {
+            body(&mut other, g, &named, family).map_err(|e| format!("{n} (u0:{id}, not shared): {e}"))?;
+        }
+        if !other.is_empty() && other != text {
+            writeln!(bodies, "#if UKL_SHARE\n{signature}{{\n{text}}}\n#else\n{signature}{{\n{other}}}\n#endif").unwrap();
+        } else {
+            writeln!(bodies, "{signature}{{").unwrap();
+            bodies.push_str(&text);
+            bodies.push_str("}\n");
+        }
     }
     out.push_str(&bodies);
     Ok(out)
@@ -922,6 +937,9 @@ fn instruction(f: &ir::Function, inst: ir::Inst, name: &dyn Fn(ir::Value) -> Str
         Opcode::AtomicCas => set(format!("ukl_atomic_cas_at(t,{},((uint32_t)({})),((uint32_t)({})))", wide_addr(&args[0]), args[1], args[2])),
         // Plain data shared between groups within a dispatch (`<ukl/msg.h>`'s `ukl_share_*`: no form on WebGPU).
         Opcode::Fence => "ukl_share_fence();".to_owned(),
+        // The invocation's index in the dispatch, which only a device that does not share plain data within a
+        // dispatch reads (the rolling cache's own entries there: `reads::B::cache_mine`).
+        Opcode::GetPinnedReg => set("ukl_invocation()".to_owned()),
         Opcode::Call => {
             let InstructionData::Call { func_ref, .. } = data else { return Err("a call of no function".into()) };
             let callee = match &dfg.ext_funcs[*func_ref].name {
