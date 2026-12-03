@@ -3,10 +3,11 @@
  * one bounded child process, the macOS Seatbelt sandbox and its access-only credential imports, each harness's print-mode
  * command line, and the Rerail ledger and `dist/` checks. Nothing here runs on import.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { RerailHost } from "../../src/engine/index.js";
 import { removeAccessOnlyAuth } from "./host-auth.js";
 
@@ -414,6 +415,26 @@ function requiredEnvironment(name: string, purpose: string): string {
   return value;
 }
 
+/**
+ * The model whose metadata Codex is given for an Azure deployment its catalog does not list. Codex offers `apply_patch`
+ * only to a model its catalog describes, and a deployment is named by whoever made it: with the fallback metadata of an
+ * unknown name (`gpt-5` in CI) the model had no `apply_patch`, and the smoke's apply_patch case never patched. gpt-5.2 is
+ * the oldest GPT-5 the pinned Codex (ci.yml) lists that calls its tools as functions, as a deployment of gpt-5 does.
+ */
+const CODEX_METADATA_MODEL = "gpt-5.2";
+
+/** Codex's model catalog, with `deployment` described as {@link CODEX_METADATA_MODEL} when the catalog does not list it. */
+async function codexCatalog(codexHome: string, deployment: string): Promise<string> {
+  const env = { ...process.env, CODEX_HOME: codexHome };
+  const { stdout } = await promisify(execFile)(hostCli("codex"), ["debug", "models"], { env, maxBuffer: 64 * 1024 * 1024 });
+  const catalog = JSON.parse(stdout) as { models: Array<Record<string, unknown>> };
+  if (catalog.models.some(model => model.slug === deployment)) return stdout;
+  const metadata = catalog.models.find(model => model.slug === CODEX_METADATA_MODEL);
+  if (metadata === undefined) throw new Error(`FAILED prerequisite: Codex's model catalog lists no ${CODEX_METADATA_MODEL} to describe the deployment ${deployment}`);
+  catalog.models.push({ ...metadata, slug: deployment, display_name: deployment });
+  return JSON.stringify(catalog);
+}
+
 /** Points the harness at sandbox-local credentials and configuration; `timeoutMs` is how long an imported token must last. */
 export async function configureHostAuth(
   host: RerailHost,
@@ -433,13 +454,16 @@ export async function configureHostAuth(
     env.CODEX_HOME = join(sandbox, "codex");
     if (process.env.AZURE_OPENAI_API_KEY) {
       const baseUrl = requiredEnvironment("AZURE_OPENAI_BASE_URL", "the Codex Azure OpenAI provider (AZURE_OPENAI_API_KEY is set)");
-      requiredEnvironment("RERAIL_CODEX_MODEL", "the Azure OpenAI deployment Codex runs against");
+      const deployment = requiredEnvironment("RERAIL_CODEX_MODEL", "the Azure OpenAI deployment Codex runs against");
       env.AZURE_OPENAI_API_KEY = process.env.AZURE_OPENAI_API_KEY;
       await mkdir(env.CODEX_HOME, { recursive: true });
+      const catalog = join(env.CODEX_HOME, "models.json");
+      await writeFile(catalog, await codexCatalog(env.CODEX_HOME, deployment), { mode: 0o600 });
       await writeFile(
         join(env.CODEX_HOME, "config.toml"),
         [
           'model_provider = "azure"',
+          `model_catalog_json = ${JSON.stringify(catalog)}`,
           "",
           "[model_providers.azure]",
           'name = "Azure OpenAI"',
