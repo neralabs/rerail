@@ -616,6 +616,8 @@ impl RelRows for Scanned<'_> {
 pub(super) struct Ordered<'a> {
     data: Data<'a>,
     k: usize,
+    /// How many of `cols` are its keys.
+    nkeys: usize,
     /// The relation's columns the probe reads (its keys', then its binds' and tests').
     cols: Vec<usize>,
     form: Form<'a>,
@@ -686,6 +688,26 @@ impl Range {
     }
 }
 
+/// A derived input's sorted hash (`Form::Hashed`), made once its probe's keys have asked a quarter of its rows; till
+/// then, where an order on every key column is made already, each key searched in its runs. Made at the probe's
+/// setup, `look_rr_dk`'s for 11,381 tests was 87 ms of rf_seen_bind_rr_dk's 122 (the walk's runs: 58 in all).
+pub(super) struct LazyHash<'a> {
+    rel: &'a InRel,
+    ix: &'a Csr,
+    /// The made order on every key column, and each of its leading columns' key place.
+    runs: Option<(&'a Index, Vec<usize>)>,
+    asked: Cell<u64>,
+}
+
+impl<'a> LazyHash<'a> {
+    /// The hash, where it is made or the keys asked with these `n` repay it; else `None` (the runs read).
+    fn get(&self, n: usize) -> Option<&'a super::sorted_hash::SortedHash> {
+        let asked = self.asked.get() + n as u64;
+        self.asked.set(asked);
+        (self.runs.is_none() || self.ix.hashed_made() || asked * 4 >= self.rel.n as u64).then(|| self.ix.hashed(self.rel))
+    }
+}
+
 /// Where a probe finds a key's candidates.
 enum Form<'a> {
     /// A sorted order (`Index`): each run's rows of the key's values in the order's leading columns (`perm`, each
@@ -740,68 +762,28 @@ enum Form<'a> {
     /// its place among the probe's keys), their candidates found a word of keys at once (`candidates_word`), each
     /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
     /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
-    ///
-    /// Where the input has an order on the key's columns (`Merged`), its keys are first merged with that order while
-    /// they come in it, and the hash is built only once the keys out of it are many against the rows: built at the
-    /// first test, it was 790 instructions a row, 1.8 G over dead code's run (`public_route`'s 290,363 rows, tested by
-    /// keys that came sorted by the scan before it, 230 M).
-    Hashed(Hashing<'a>, Vec<usize>, &'a [usize]),
-    /// The rows of a derived input's whole key by its sorted hash, as the walk's probe reads them
-    /// (`cands::ask_derived_chunk`): the chunk's keys hashed in the index's columns' order, their candidates found a
-    /// word of keys at once (`candidates_word`), each candidate's key checked in place and its row given. Read by its
-    /// runs (a search a key, its columns decoded), `rf_local`'s probe of `rf_bind` made twice the walk's instructions.
-    HashedRows(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize]),
+    /// Made lazily (`LazyHash`): till its keys repay it, an order on every key column made already answers by its runs.
+    /// A lookup that binds (`.3`) gives each matching row's id as its span, as the walk's probe reads them
+    /// (`cands::ask_derived_chunk`); read by its runs (a search a key, its columns decoded), `rf_local`'s probe of
+    /// `rf_bind` made twice the walk's instructions. Else a test, a key's answer.
+    Hashed(LazyHash<'a>, Vec<usize>, &'a [usize], bool),
     /// A probe of every column of a component relation whose first order is unbuilt (`defer_first`): the relation's
     /// set (`members`) asked for the key's one row by its hash (`Rel::whole_id`, the walk's `probe_whole`), each
     /// column's value the key's `at[c]`th, its delta's alone where `delta`; and rows the set does not hold yet
     /// (`pending`). With no order to search, flow0's seed probe of `b0t0` read every row a key, 1.67 billion rows.
     Whole { rel: &'a Rel, at: Vec<usize>, delta: bool, pending: Option<(u32, u32)> },
     /// A lookup that binds, of a view never grown an index (`read_as_found`: an axis, a source made on lookup) or chosen
-    /// by constants (`field(p, #f, c)`) probed by one column, as the walk's probe reads it (`View::find_read`,
-    /// `cands::candidates`' `Probed::Read`): each key's matches read by the source with the columns the probe reads and
-    /// its keys (`need`, bit `c`: column `c`), a view's constants given to the source (which may keep its matches to
-    /// them), each row checked against the key as found. No list of the matches made first, each then read a value a
-    /// call (`Form::Source`'s: `rf_in`'s `rr_near_child_fdef` by `(n, f)`, 0.47 s against the walk's 0.14; `near_child
-    /// WHERE f = …`, twice the walk's CPU). Its rows are a batch of its own (`rows`, the probe's `Data::Batch`), a key's
-    /// repeat in a chunk its span again; a key the source has no such read of is listed (`each_keyed`).
-    Read { v: &'a View, cols: &'a [usize], lead: usize, need: u64, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, spare: RefCell<Option<Arc<Vec<(u32, [i64; super::READ])>>>>, rows: Rc<RefCell<Vec<i64>>> },
+    /// by constants (`field(p, #f, c)`) probed by one column, as the walk's probe reads it (`View::read_found`,
+    /// `cands::candidates`' `Probed::Read`): each key's matches streamed by the source with every column, a view's
+    /// constants given to the source (which may keep its matches to them), each row checked against the key as found
+    /// and its values put straight into the rows (no list of them first: `within`'s 1.1 M matches were listed, then
+    /// copied). By ids (`Form::Source`'s) each value was a source call: `rf_in`'s `rr_near_child_fdef` by `(n, f)`,
+    /// 0.47 s against the walk's 0.14; `near_child WHERE f = …`, twice the walk's CPU. Its rows are a batch of its own
+    /// (`rows`, the probe's `Data::Batch`), a key's repeat in a chunk its span again; a key the source has no such read
+    /// of is listed (`each_keyed`).
+    Read { v: &'a View, cols: &'a [usize], lead: usize, cursor: RefCell<crate::code_rule_dsl::facts::vtab::ProbeCursor>, rows: Rc<RefCell<Vec<i64>>> },
     /// No index and no rows.
     None,
-}
-
-/// The chunks out of an order a membership test merges before it takes the hash (`Merged`).
-const MERGE_BREAKS: u32 = 4;
-
-/// Whether a membership test merges its keys with an order before it builds a sorted hash (`Merged`), under
-/// `RERAIL_MERGE_TESTS=on`, a measurement aid. Off by default: placed by its hashes' top bits (8088b940f0), the hash
-/// costs less than the merge and the order it reads, which the sorted settle's rows (0750) rarely come in: dead code's
-/// six public strata 10.4 G against 11.6, its run 416–419 G against 421–425.
-fn merge_tests_on() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_MERGE_TESTS").is_ok_and(|v| v == "on"))
-}
-
-/// A membership test's sorted hash (`Form::Hashed`), made at its first use, and the input's order on the key's columns
-/// its keys are merged with until then (`Merged`).
-pub(super) struct Hashing<'a> {
-    ix: &'a Csr,
-    rel: &'a InRel,
-    merged: Option<Merged<'a>>,
-}
-
-/// A membership test merged with an order on its whole key (`Form::Hashed`): its keys searched forward from where the
-/// last ended (`find_at`'s hints, kept from chunk to chunk), while they come in the order's order. A chunk out of it
-/// (the scan's runs meeting) is sorted and searched; past `MERGE_BREAKS` of them the keys come in no order, and the
-/// test is the hash's. Searched to a quarter of the input's rows first, `public_route`'s and `public_methods`'s
-/// unsorted keys cost 2 G each more than the hash.
-struct Merged<'a> {
-    order: &'a Index,
-    /// Each order column's place among the probe's keys.
-    perm: Vec<usize>,
-    /// The last key searched, in the order's columns.
-    last: RefCell<Option<[i64; MAX_KEY]>>,
-    /// Chunks whose keys came out of the order's order.
-    out: Cell<u32>,
-    on: Cell<bool>,
 }
 
 /// A whole view probed by its source a key at a time (`Form::Source`, `Form::Tested`), until its keys are many against
@@ -886,7 +868,6 @@ impl Ordered<'_> {
             Form::ByValue(..) => "by value",
             Form::Ranged(..) => "ranged",
             Form::Hashed(..) => "sorted hash",
-            Form::HashedRows(..) => "sorted hash rows",
             Form::Holds(..) => "holds (a set's test)",
             Form::Own { .. } => "own (a node read)",
             Form::Read { .. } => "read (a view's values as found)",
@@ -929,60 +910,6 @@ impl Ordered<'_> {
             }
         }
     }
-    /// A membership test's `n` keys merged with the order (`Merged`): a held key's one span its answer, as the hash's.
-    /// `false` (nothing done) once the keys out of the order's order are too many: the hash's from then on.
-    fn merged_tests(&self, m: &Merged, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) -> bool {
-        let &Data::Rows(data) = &self.data else { unreachable!("an order of a relation's own rows") };
-        let w = m.perm.len();
-        let key_of = |j: usize| {
-            let mut key = [0i64; MAX_KEY];
-            for (t, &q) in m.perm.iter().enumerate() {
-                key[t] = kv[q * CHUNK + j];
-            }
-            key
-        };
-        // The chunk's keys in its order where they come in the order's, from the last chunk's last; else sorted.
-        let mut by = [0u16; CHUNK];
-        let by = &mut by[..n];
-        for (i, b) in by.iter_mut().enumerate() {
-            *b = i as u16;
-        }
-        let mut last = m.last.borrow_mut();
-        let in_order = (0..n).all(|j| {
-            let k = key_of(j);
-            let prev = if j == 0 { *last } else { Some(key_of(j - 1)) };
-            prev.is_none_or(|p| p[..w] <= k[..w])
-        });
-        if !in_order {
-            m.out.set(m.out.get() + 1);
-            if m.out.get() > MERGE_BREAKS {
-                m.on.set(false);
-                return false;
-            }
-            by.sort_unstable_by(|&a, &b| key_of(a as usize)[..w].cmp(&key_of(b as usize)[..w]));
-        }
-        counted(super::CLASS_MERGED);
-        let mut hints = self.hints.borrow_mut();
-        let mut held = [false; CHUNK];
-        for &j in by.iter() {
-            let j = j as usize;
-            let key = key_of(j);
-            let found = m.order.find_at(data, self.k, &key[..w], None, &mut hints);
-            held[j] = found.parts().any(|part| match part {
-                runs::Part::Rows(lo, hi) => (lo..hi).any(|id| !(self.some_dead && self.dead.of(id))),
-                runs::Part::Ids(ids) => ids.iter().any(|&id| !(self.some_dead && self.dead.of(id))),
-            });
-        }
-        if n > 0 {
-            *last = Some(key_of(by[n - 1] as usize));
-        }
-        for (j, &h) in held[..n].iter().enumerate() {
-            if h {
-                spans.push((j as u16, 0, 1));
-            }
-        }
-        true
-    }
     #[inline(always)]
     fn push_range(&self, j: u16, lo: u32, hi: u32, spans: &mut Vec<(u16, u32, u32)>) {
         if !self.some_dead {
@@ -1021,7 +948,14 @@ impl Probed for Ordered<'_> {
     }
     #[inline(always)]
     fn exact(&self) -> bool {
-        matches!(self.form, Form::Tested(..) | Form::Hashed(..) | Form::Holds(..) | Form::Own { .. })
+        // A sorted order whose leading columns are every key, with no rows past it (`pending`), and a value-keyed
+        // index, find the key's rows alone: no candidate compared again (`rf_site`'s 530,039 `kind` rows each read back
+        // and compared, 74 ms of the class's 196 where the walk's whole join took 144).
+        match &self.form {
+            Form::Tested(..) | Form::Hashed(..) | Form::Holds(..) | Form::Own { .. } | Form::ByValue(..) => true,
+            Form::Runs { perm, pending: None, .. } => perm.len() == self.nkeys,
+            _ => false,
+        }
     }
     fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         if self.repeat.is_empty() {
@@ -1093,7 +1027,7 @@ impl Ordered<'_> {
     fn repeating(mut self, cols: Vec<usize>) -> Self {
         // `RERAIL_CLASS_REPEATS=0`: every candidate taken (the skip's A/B).
         let on = crate::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_CLASS_REPEATS").is_none_or(|v| v != "0"));
-        if on && !cols.is_empty() && cols.len() < self.k && cols.len() <= MAX_KEY && !matches!(self.form, Form::Tested(..) | Form::Hashed(..) | Form::None) {
+        if on && !cols.is_empty() && cols.len() < self.k && cols.len() <= MAX_KEY && !matches!(self.form, Form::Tested(..) | Form::Hashed(.., false) | Form::None) {
             self.repeat = cols;
         }
         self
@@ -1222,11 +1156,13 @@ impl Ordered<'_> {
                     self.push_ids(j as u16, buf, spans);
                 }
             }
-            Form::Read { v, cols, lead, need, cursor, spare, rows } => {
+            Form::Read { v, cols, lead, cursor, rows } => {
                 let w = v.cols.len();
+                // Every column (`Form::Read`'s account says why).
+                let need = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
                 let mut rows = rows.borrow_mut();
                 rows.clear();
-                let (mut cursor, mut spare) = (cursor.borrow_mut(), spare.borrow_mut());
+                let mut cursor = cursor.borrow_mut();
                 let mut key = [0i64; MAX_KEY];
                 let mut last: Option<([i64; MAX_KEY], u32, u32)> = None;
                 for j in 0..n {
@@ -1243,25 +1179,20 @@ impl Ordered<'_> {
                     }
                     let keys = &key[..nkeys];
                     let at = (rows.len() / w) as u32;
-                    match v.find_read(cols, keys, *lead, *need, &mut cursor, &mut spare) {
-                        Some(found) => {
-                            // Each row found checked against its key, read with it (`need` holds the key's columns).
-                            for (_, vals) in found.rows() {
-                                if cols.iter().zip(keys).all(|(&c, &x)| vals[c] == x) {
-                                    rows.extend_from_slice(&vals[..w]);
-                                }
-                            }
-                            // Its list the next key's, nothing else holding it.
-                            if let super::Found::Many(list) = found {
-                                *spare = Some(list);
-                            }
+                    // Each match's values straight into the rows, as the source finds them (the walk's stream, no
+                    // list of them first: `within`'s 1.1 M matches were listed, then copied).
+                    let read = v.read_found(cols, keys, *lead, need, &mut cursor, &mut |_, vals| {
+                        if cols.iter().zip(keys).all(|(&c, &x)| vals[c] == x) {
+                            rows.extend_from_slice(&vals[..w]);
                         }
-                        // No read as found (the source's): its rows listed, each checked against its key, the columns
-                        // the probe reads read.
-                        None => v.each_keyed(cols, keys, *lead, &mut |r| {
+                    });
+                    match read {
+                        true => {}
+                        // No read as found (the source's): its rows listed, each one's values read.
+                        false => v.each_keyed(cols, keys, *lead, &mut |r| {
                             let val = |c: usize| v.src.value(r as usize, v.cols[c]);
                             if cols.iter().zip(keys).all(|(&c, &x)| val(c) == x) {
-                                rows.extend((0..w).map(|c| if *need >> c & 1 != 0 { val(c) } else { 0 }));
+                                rows.extend((0..w).map(val));
                             }
                         }),
                     }
@@ -1419,14 +1350,41 @@ impl Ordered<'_> {
                     self.push_ids(j as u16, &ids, spans);
                 }
             }
-            Form::Hashed(hashing, at, cols) => {
-                if let Some(m) = &hashing.merged
-                    && m.on.get()
-                    && self.merged_tests(m, kv, n, spans)
-                {
+            &Form::Hashed(ref lazy, ref at, cols, bind) => {
+                let Some(hashed) = lazy.get(n) else {
+                    // Each key's rows by the order's runs, given as the hash gives them: a binding's each its own span,
+                    // a test's a mark of the first live one.
+                    let (Some((order, perm)), &Data::Rows(data)) = (&lazy.runs, &self.data) else { unreachable!("a lazy hash's runs, of a relation's own rows") };
+                    let mut hints = self.hints.borrow_mut();
+                    let mut key = [0i64; MAX_KEY];
+                    for j in 0..n {
+                        for (t, &q) in perm.iter().enumerate() {
+                            key[t] = kv[q * CHUNK + j];
+                        }
+                        let found = order.find_at(data, self.k, &key[..perm.len()], None, &mut hints);
+                        let mut held = false;
+                        'parts: for part in found.parts() {
+                            let (ids, lo, hi): (&[u32], u32, u32) = match part {
+                                runs::Part::Rows(lo, hi) => (&[], lo, hi),
+                                runs::Part::Ids(ids) => (ids, 0, 0),
+                            };
+                            for id in (lo..hi).chain(ids.iter().copied()) {
+                                if self.some_dead && self.dead.of(id) {
+                                    continue;
+                                }
+                                if !bind {
+                                    held = true;
+                                    break 'parts;
+                                }
+                                spans.push((j as u16, id, id + 1));
+                            }
+                        }
+                        if held {
+                            spans.push((j as u16, 0, 1));
+                        }
+                    }
                     return;
-                }
-                let hashed = hashing.ix.hashed(hashing.rel);
+                };
                 counted(super::CLASS_HASHED);
                 // The chunk's keys asked by their hashes, a word at once (the walk's `cands::ask_derived_chunk`).
                 super::run_counts().chunk_asks[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1439,34 +1397,21 @@ impl Ordered<'_> {
                     }
                     let live = if m == 64 { u64::MAX } else { (1u64 << m) - 1 };
                     hashed.candidates_word(&hs, live, &mut out);
-                    for (t, &found) in out[..m].iter().enumerate() {
+                    for t in 0..m {
                         let j = w + t;
-                        let held = hashed.ids(found).iter().any(|&id| {
+                        if bind {
+                            for &id in hashed.ids(out[t]) {
+                                if !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j]) {
+                                    spans.push((j as u16, id, id + 1));
+                                }
+                            }
+                            continue;
+                        }
+                        let held = hashed.ids(out[t]).iter().any(|&id| {
                             !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j])
                         });
                         if held {
                             spans.push((j as u16, 0, 1));
-                        }
-                    }
-                }
-            }
-            Form::HashedRows(hashed, at, cols) => {
-                counted(super::CLASS_HASHED);
-                let mut hs = [0u64; 64];
-                let mut out = [(0u32, 0u32); 64];
-                for w in (0..n).step_by(64) {
-                    let m = (n - w).min(64);
-                    for (t, h) in hs[..m].iter_mut().enumerate() {
-                        *h = super::sorted_hash::hash_key(at.iter().map(|&q| kv[q * CHUNK + w + t]));
-                    }
-                    let live = if m == 64 { u64::MAX } else { (1u64 << m) - 1 };
-                    hashed.candidates_word(&hs, live, &mut out);
-                    for t in 0..m {
-                        let j = w + t;
-                        for &id in hashed.ids(out[t]) {
-                            if !(self.some_dead && self.dead.of(id)) && cols.iter().zip(at.iter()).all(|(&c, &q)| self.data.get(id, c) == kv[q * CHUNK + j]) {
-                                spans.push((j as u16, id, id + 1));
-                            }
                         }
                     }
                 }
@@ -2955,32 +2900,23 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 _ if test && ix.composite && ix.runs(rel).is_none() && !ix.keyed && cols_exact(&ix.cols, kcols) => Form::Holds(v, &ix.cols, ix.lead),
                 _ if test && ix.runs(rel).is_none() && !ix.keyed && !(kcols.len() == 1 && ix.by_value_kind()) && ix.source && !ix.composite && !ix.sorted && v.keys_tested(&ix.cols) => Form::Tested(v, &ix.cols, ix.lead, RefCell::new(Default::default()), Grows::new(rel, ix)),
                 // A lookup that binds, of a view never grown an index or chosen by constants by one column: its rows
-                // read as found (`View::find_read`, the walk's), a batch of the probe's own (`Form::Read`).
-                _ if batch && !test && read_as_found(v, &ix.cols, ix) => {
-                    // Every column, each row found checked against its key: read by the probe's columns and its key's
-                    // alone, `in_first_iter`'s `kind(c, k)` beside `comp_scope(k)` found no row (a5f3c23a0a).
-                    let need = (1u64 << v.cols.len()) - 1;
-                    Form::Read { v, cols: &ix.cols, lead: ix.lead, need, cursor: RefCell::default(), spare: RefCell::new(None), rows: Rc::new(RefCell::new(Vec::new())) }
-                }
+                // read as found, a batch of the probe's own (`Form::Read`). Every column read, each row found checked
+                // against its key: read by the probe's columns and its key's alone, `in_first_iter`'s `kind(c, k)`
+                // beside `comp_scope(k)` found no row (a5f3c23a0a).
+                _ if batch && !test && read_as_found(v, &ix.cols, ix) => Form::Read { v, cols: &ix.cols, lead: ix.lead, cursor: RefCell::default(), rows: Rc::new(RefCell::new(Vec::new())) },
                 _ => Form::Source(v, &ix.cols, ix.lead, RefCell::new((Vector::new(), None)), Grows::new(rel, ix)),
             }
         }
         (Src::In(rel, ix), _) => {
             let (rel, ix) = j.src_in(rel, ix);
-            // A test by the whole key: the input's sorted hash (`Form::Hashed`); a lookup by it, below
-            // (`Form::HashedRows`), as the walk's fused ask reads them (`cands::ask_derived_chunk`). Not a lookup with a
-            // range: the runs narrow a key's rows to it (`p0_cand(f, at, n, r, _), q < r`), the walk's count.
-            if test && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
+            // A test or a lookup by the whole key: its rows by the input's sorted hash, as the walk's fused ask reads
+            // them (`cands::ask_derived_chunk`). A lookup by sorted runs (`Form::Runs`) searched three columns a key:
+            // `home_rr_dk(0,1,2)` was 71 ms where the walk's whole step took 36. Not a lookup with a range: the runs
+            // narrow a key's rows to it (`p0_cand(f, at, n, r, _), q < r`), the walk's count.
+            if rel.view.is_none() && (test || range.is_none()) && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
-                // Merged first where an order leads with the whole key (`Merged`).
-                let merged = merge_tests_on().then(|| ix.runs(rel)).flatten().and_then(|index| {
-                    let m = index.cols.iter().take_while(|c| kcols.contains(c)).count();
-                    (m == kcols.len()).then(|| Merged { order: index, perm: perm(index, m), last: RefCell::new(None), out: Cell::new(0), on: Cell::new(true) })
-                });
-                Form::Hashed(Hashing { ix, rel, merged }, at, &ix.cols)
-            } else if !test && range.is_none() && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
-                let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
-                Form::HashedRows(ix.hashed(rel), at, &ix.cols)
+                let runs = ix.runs_made().then(|| ix.runs(rel)).flatten().map(|index| (index, perm(index, index.cols.iter().take_while(|c| ix.cols.contains(c)).count()))).filter(|(_, p)| p.len() == kcols.len());
+                Form::Hashed(LazyHash { rel, ix, runs, asked: Cell::new(0) }, at, &ix.cols, !test)
             } else if !test && kcols.len() == 1 && ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
                 // A lookup by one column's value: its rows by the value-keyed index, as the walk's probe reads them first
                 // (`cands::candidates`, `cands::ask_chunk`'s lookup).
@@ -3025,7 +2961,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
         Form::Own { v, rows: Some(rows), .. } | Form::Read { v, rows, .. } => Data::Batch(rows.clone(), v.cols.len()),
         _ => data,
     };
-    Ordered { data, k, cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
+    Ordered { data, k, nkeys: kcols.len(), cols, form, dead, some_dead, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), bufs: RefCell::default(), label: probe_label(j, store, src, kcols), range, cells: j.cells.as_deref(), repeat: Vec::new(), passed: RefCell::default() }
 }
 
 /// A test of whole view `v` keyed by `cols` (its columns, each a key in turn) as the walk's node read (`kinds::own_read`):
@@ -3224,9 +3160,10 @@ impl First<'_, '_> {
         if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("class: a first step's candidates ({})", self.probed.form_name()), spans.iter().map(|&(_, a, b)| (b - a) as usize).sum());
         }
+        let exact = self.probed.exact();
         ids.extend(
             spans.iter().flat_map(|&(_, a, b)| a..b)
-                .filter(|&id| key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
+                .filter(|&id| exact || key.iter().enumerate().all(|(q, &x)| self.probed.at(id, q) == x))
                 .filter(|&id| self.only.is_none_or(|o| o.has(id))),
         );
     }
@@ -3266,13 +3203,14 @@ impl First<'_, '_> {
                 self.probed.spans(nk, kv, m, spans);
             }
             taken.fill(0);
+            let exact = self.probed.exact();
             for &(jj, a, b) in spans.iter() {
                 let jj = jj as usize;
                 for id in a..b {
                     if tests && taken[jj / 64] >> (jj % 64) & 1 != 0 {
                         break;
                     }
-                    if (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + jj]) && self.only.is_none_or(|o| o.has(id)) {
+                    if (exact || (0..nk).all(|q| self.probed.at(id, q) == kv[q * CHUNK + jj])) && self.only.is_none_or(|o| o.has(id)) {
                         ids.push(id);
                         of.push((b0 + jj) as u32);
                         taken[jj / 64] |= 1 << (jj % 64);
@@ -3665,13 +3603,22 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                 let &Step::Scalar { ref src, ref keys, ref tests, col, kind, out, bind, bound: limit, .. } = step else { unreachable!("an aggregate's part") };
                 // Its probe's columns: its keys', its tests', then the value's.
                 let (mut cols, prog) = prog_of(keys, &[], tests);
+                let vcol = col;
                 let col = col.map(|c| cols.iter().position(|&x| x == c).unwrap_or_else(|| {
                     cols.push(c);
                     cols.len() - 1
                 }));
                 let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
                 let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(q, &(_, k))| (val(anti_key(&plan.anti, k)), q)).collect();
-                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, None), kv, prog);
+                // A bounded least or most: its key's rows narrowed to the bound where its order holds the value after
+                // the key (`indexed`'s), as an atom's range; the walk's fold read every row of the key and tested each
+                // (`rf_fn_seen_at`'s most below a read, 885,392 folds at 821 ns).
+                let range = limit.zip(vcol).map(|((_, strict), c)| {
+                    let end = Some((0, !strict));
+                    Range { col: c, lo: if kind == ScalarKind::Min { end } else { None }, hi: if kind == ScalarKind::Max { end } else { None }, doc: false }
+                });
+                let ends: Vec<Val> = limit.iter().map(|&(k, _)| val(anti_key(&plan.anti, k))).collect();
+                let probe = ProbeSetup::over(ordered(j, store, src, &kcols, cols, range), kv, prog).bounded(ends);
                 let kind = match kind {
                     ScalarKind::Count => 0,
                     ScalarKind::Sum => 1,

@@ -349,8 +349,8 @@ pub(super) fn orders_ahead<'a>(plans: impl Iterator<Item = &'a JoinRule>) -> usi
             let (rel, ix) = p.src_in(rel, ix);
             let ix: &super::Csr = ix;
             // An atom's probe by every column of the index, no range: read by the input's sorted hash, the walk's
-            // (`cands::ask_derived_chunk`) and a class's (`Form::Hashed`, `Form::HashedRows`); its order only where
-            // one falls back, made then. Built ahead, `public_route`'s was 94 M no probe read.
+            // (`cands::ask_derived_chunk`) and a class's (`Form::Hashed`); its order only where one falls back, made
+            // then. Built ahead, `public_route`'s was 94 M no probe read.
             if matches!(step, Step::Atom { .. })
                 && rel.view.is_none()
                 && keys.len() == ix.cols.len()
