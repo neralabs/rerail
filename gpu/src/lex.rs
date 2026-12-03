@@ -301,7 +301,7 @@ impl Lexer {
         let got_nodes = words_of(&rec[9], r + 1)[r] as usize;
         assert_eq!(got_nodes, nodes, "Part 2b in structural form: its nodes, Part 1's");
         // Events.
-        let ev: Vec<crate::device::Buffer> = ["s2 ekey", "s2 eval", "s2 erec", "s2 einfo", "s2 enode", "s2 nstart", "s2 gflag", "s2 nr", "s2 gpar", "s2 ghead"].iter().map(|n| kept.get(*n, w(e.max(nodes)))).collect();
+        let ev: Vec<crate::device::Buffer> = ["s2 ekey", "s2 eval", "s2 erec", "s2 einfo", "s2 enode", "s2 nstart", "s2 gflag", "s2 nr", "s2 gpar", "s2 ghead", "s2 inv"].iter().map(|n| kept.get(*n, w(e.max(nodes)))).collect();
         let (etk, etv) = (kept.get("s2 tmp ekeys", w(e)), kept.get("s2 tmp evalues", w(e)));
         let mut a = base;
         (a[2], a[3], a[4], a[5], a[6], a[7], a[14], a[15]) = (&ev[0], &ev[1], &ev[2], &ev[3], &ev[4], &ev[5], &rec[11], &rec[12]);
@@ -314,6 +314,7 @@ impl Lexer {
         };
         let mut a = base;
         (a[2], a[3], a[4], a[5], a[6], a[7], a[9], a[10], a[11], a[12]) = (ek, evs, &ev[2], &ev[3], &ev[4], &ev[5], &ev[6], &ev[7], &ev[8], &ev[9]);
+        a[14] = &ev[10];
         run(q, &a, 8, e);
         scan_exclusive_u32(q, &ev[6], &ev[6], e as u32).unwrap();
         scan_exclusive_u32(q, &ev[7], &ev[7], e as u32).unwrap();

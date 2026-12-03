@@ -65,6 +65,8 @@
 #define UKL_S2_NR 10u
 #define UKL_S2_GPAR 11u
 #define UKL_S2_GHEAD 12u
+// The sort's inverse: each event's place in the sorted order (EHEADS on).
+#define UKL_S2_INV 14u
 // The header's words: the records the places refused (a count), the rare tokens' entries past the room.
 #define UKL_S2_HD_BAD 0u
 
@@ -147,8 +149,26 @@ UKL_INLINE UklP2W ukl_s2_writer(UKL_GLOBAL const uint8_t* t, UKL_GLOBAL uint32_t
     w.i0 = 0u - (UKL_P2_IMG_ROWS + 1u);
     return w;
 }
+// A row's room (its block's), and a cell of it (column `r`, `w` bytes: `ukl_p2w_far`'s place, stored whole where
+// aligned).
+UKL_INLINE uint64_t ukl_s2_room(UKL_PRIVATE const UklP2W* d, uint32_t x) { return d->rooms + ukl_w_ld32(d->t, d->table + (uint64_t)(x / CLIF_W_Z) * CLIF_W_TABLE); }
+UKL_INLINE void ukl_s2_cell(UKL_GLOBAL const uint8_t* t, uint64_t room, uint32_t j, uint32_t r, uint32_t w, uint64_t v)
+{
+    uint64_t a = r == 0u ? room + j : r == 4u ? room + UKL_WMID_AT(4u) + (uint64_t)(j / CLIF_W_K) * w : room + UKL_WMID_AT(r) + (uint64_t)j * w;
+    ukl_wmid_store((UKL_GLOBAL uint8_t*)t, a, w, v);
+}
+// Row `x`'s value `v` in array `a`, `room` its room (`ukl_p2w_put`'s).
+UKL_INLINE void ukl_s2_put(UKL_PRIVATE UklP2W* d, uint64_t room, uint32_t a, uint32_t x, uint32_t v)
+{
+    uint32_t w = UKL_WMID_WA(a), esc = w >= 4u ? 0xffffffffu : (1u << (8u * w)) - 1u;
+    if (w <= 4u && v >= esc) {
+        ukl_wmid_entry_at(d->kept, x / CLIF_W_Z, a + 1u, x % CLIF_W_Z, v);
+        v = esc;
+    }
+    ukl_s2_cell(d->t, room, x % CLIF_W_Z, a + 1u, w, v);
+}
 // Row `x`'s code `number` (a side entry past the cut), gap from the row before's start, checkpoint.
-UKL_INLINE void ukl_s2_node(UKL_PRIVATE UklP2W* d, uint32_t x, uint32_t number, uint32_t start, uint32_t prev)
+UKL_INLINE void ukl_s2_row(UKL_PRIVATE UklP2W* d, uint64_t room, uint32_t x, uint32_t number, uint32_t start, uint32_t prev)
 {
     uint32_t c = number;
     if (number >= d->cut) {
@@ -156,10 +176,10 @@ UKL_INLINE void ukl_s2_node(UKL_PRIVATE UklP2W* d, uint32_t x, uint32_t number, 
         c = d->cut + past / d->per;
         ukl_wmid_entry_at(d->kept, x / CLIF_W_Z, 0u, x % CLIF_W_Z, past % d->per);
     }
-    ukl_p2w_far(d->t, d->rooms, d->table, x, 0u, 1u, c);
-    ukl_p2w_put(d, 1u, x, x == 0u ? 0u : start - prev);
+    ukl_s2_cell(d->t, room, x % CLIF_W_Z, 0u, 1u, c);
+    ukl_s2_put(d, room, 1u, x, x == 0u ? 0u : start - prev);
     if (x % CLIF_W_K == 0u)
-        ukl_p2w_far(d->t, d->rooms, d->table, x, 4u, d->cw, start);
+        ukl_s2_cell(d->t, room, x % CLIF_W_Z, 4u, d->cw, start);
 }
 
 UKL_INLINE void ukl_s2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_t* at, UKL_GLOBAL uint8_t* wt, UKL_GLOBAL uint32_t* aux,
@@ -370,6 +390,7 @@ UKL_INLINE void ukl_s2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
         bool node = k != UKL_S2_EV_CLOSE;
         a9[sx] = node && (e == 0u || (einfo[e - 1u] >> 2) == UKL_S2_EV_OPEN) ? 1u : 0u;
         a10[sx] = node ? 1u : 0u;
+        a14[e] = sx;
         return;
     }
     if (ph == UKL_S2_PH_EGRP) {
@@ -382,11 +403,13 @@ UKL_INLINE void ukl_s2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
         return;
     }
     if (ph == UKL_S2_PH_CELLS) {
-        uint32_t sx = j, e = ev[sx], info = einfo[e], kind = info >> 2;
+        // An event a thread in their order (the nodes' rows in order, stored together: in the sorted order, a depth's
+        // rows apart, 2.7 times the time on the M5), its place in the sorted order by the sort's inverse (`a14`).
+        uint32_t e = j, info = einfo[e], kind = info >> 2;
         if (kind == UKL_S2_EV_CLOSE)
             return;
         UKL_GLOBAL const uint32_t* nstart = a7;
-        uint32_t i = erec[e], o = info & 3u, x = enode[e], g = a9[sx + 1u] - 1u;
+        uint32_t sx = a14[e], i = erec[e], o = info & 3u, x = enode[e], g = a9[sx + 1u] - 1u;
         uint32_t p = ekey[sx] == 0u ? CLIF_W_NONE : a11[g], rank = a10[sx] - a10[a12[g]], last = CLIF_W_NONE;
         if (rank != 0u)
             last = (einfo[ev[sx - 1u]] >> 2) == UKL_S2_EV_CLOSE ? enode[ev[sx - 2u]] : enode[ev[sx - 1u]];
@@ -413,25 +436,27 @@ UKL_INLINE void ukl_s2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
             }
             return;
         }
+        uint64_t room = ukl_s2_room(&d, x);
         if (p != CLIF_W_NONE && x - 1u != p)
-            ukl_p2w_put(&d, 0u, x - 1u, rank % CLIF_W_K == 0u ? ((x - p) << 2) | 3u : ((x - last) << 2) | 1u);
-        ukl_s2_node(&d, x, code, sp, prev);
+            ukl_s2_put(&d, x % CLIF_W_Z == 0u ? ukl_s2_room(&d, x - 1u) : room, 0u, x - 1u, rank % CLIF_W_K == 0u ? ((x - p) << 2) | 3u : ((x - last) << 2) | 1u);
+        ukl_s2_row(&d, room, x, code, sp, prev);
         if (kind == UKL_S2_EV_LEAF) {
-            ukl_p2w_put(&d, 2u, x, (op == UKL_P1_T_OP_TOKEN ? r.te : r.pos + 1u) - sp);
+            ukl_s2_put(&d, room, 2u, x, (op == UKL_P1_T_OP_TOKEN ? r.te : r.pos + 1u) - sp);
         } else if (kind == UKL_S2_EV_LEAFIN) {
             uint32_t ci = x + 1u, cs = sp + 1u, ce = r.te - 1u;
-            ukl_p2w_put(&d, 2u, x, r.te - sp);
-            ukl_p2w_put(&d, 0u, x, 2u << 1);
-            ukl_p2w_far(d.t, d.rooms, d.table, ci, 0u, 1u, UKL_P2_CHILD);
-            ukl_p2w_put(&d, 1u, ci, cs - sp);
+            uint64_t croom = ci % CLIF_W_Z == 0u ? ukl_s2_room(&d, ci) : room;
+            ukl_s2_put(&d, room, 2u, x, r.te - sp);
+            ukl_s2_put(&d, room, 0u, x, 2u << 1);
+            ukl_s2_cell(t, croom, ci % CLIF_W_Z, 0u, 1u, UKL_P2_CHILD);
+            ukl_s2_put(&d, croom, 1u, ci, cs - sp);
             if (ci % CLIF_W_K == 0u)
-                ukl_p2w_far(d.t, d.rooms, d.table, ci, 4u, d.cw, cs);
-            ukl_p2w_put(&d, 2u, ci, ce - cs);
+                ukl_s2_cell(t, croom, ci % CLIF_W_Z, 4u, d.cw, cs);
+            ukl_s2_put(&d, croom, 2u, ci, ce - cs);
         } else {
             uint32_t ce = ev[sx + 1u], size = enode[ce] - x;
-            ukl_p2w_put(&d, 2u, x, erec[ce] - sp);
+            ukl_s2_put(&d, room, 2u, x, erec[ce] - sp);
             if (size > 1u)
-                ukl_p2w_put(&d, 0u, x, size << 1);
+                ukl_s2_put(&d, room, 0u, x, size << 1);
         }
     }
 }
