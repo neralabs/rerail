@@ -803,10 +803,19 @@ macro_rules! watched {
 }
 
 /// `$body` over the facts' tape `$t`, monomorphised per format.
+/// `$body` with `$t` the node's tape, lent (`DocTape::tape_ref`, a 16z tape in its batch's cache `z_in`): a reader
+/// is not copied a read.
 macro_rules! on_tape {
-    ($f:expr, |$t:ident| $body:expr) => {
-        rerail_tape_format::with_tape!($f.facts.doc_tape().tape_with($f.cache), |$t| $body)
-    };
+    ($f:expr, |$t:ident| $body:expr) => {{
+        let d = $f.facts.doc_tape();
+        match d.z_in($f.cache) {
+            Some(z) => {
+                let $t = &z;
+                $body
+            }
+            None => rerail_tape_format::with_tape!(d.tape_ref(), |$t| $body),
+        }
+    }};
 }
 
 use rerail_tape_format::tape::Tape as _;
@@ -981,24 +990,24 @@ impl<'a> FactsIn<'a> {
     /// The node's children, in order: on the stack (a node's children are few; past 16, on the heap). A caller that
     /// reads each once takes `each_child`.
     pub fn children(&self, id: u32) -> rerail_blocks::frame::InlineVec<u32, 16> {
-        on_tape!(self, |t| rerail_tape_format::tape::children(&t, id as usize).map(|c| c as u32).collect())
+        on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).map(|c| c as u32).collect())
     }
     /// `id`'s children in order, each handed to `f`, read off the tape with no list made (a probe's).
     pub fn each_child(&self, id: u32, mut f: impl FnMut(u32)) {
-        on_tape!(self, |t| rerail_tape_format::tape::children(&t, id as usize).for_each(|c| f(c as u32)))
+        on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32)))
     }
     /// `id`'s children in order, each handed to `f` with its field code (`field`), read in one pass of the tape: a
     /// probe of a field by its parent tests each child's field with no dispatch on the tape's format a child.
     pub fn each_child_field(&self, id: u32, mut f: impl FnMut(u32, u16)) {
         on_tape!(self, |t| {
             let table = t.table();
-            rerail_tape_format::tape::children(&t, id as usize).for_each(|c| f(c as u32, table.entry(t.code(c)).field))
+            rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32, table.entry(t.code(c)).field))
         })
     }
     /// `id`'s children in order, each handed to `f` with its tape code (`tape_code`): what its kind, field and flags
     /// are read from (`code_entry`, `code_flags`), once a code where a walk reads many nodes.
     pub fn each_child_code(&self, id: u32, mut f: impl FnMut(u32, u32)) {
-        on_tape!(self, |t| rerail_tape_format::tape::children(&t, id as usize).for_each(|c| f(c as u32, t.code(c))))
+        on_tape!(self, |t| rerail_tape_format::tape::children(t, id as usize).for_each(|c| f(c as u32, t.code(c))))
     }
     /// Whether `id` has no children.
     pub fn is_leaf(&self, id: u32) -> bool {
@@ -1031,7 +1040,7 @@ impl<'a> FactsIn<'a> {
     /// the document's index (`DocIndex::place_past_comments`).
     pub fn place_past_comments(&self, id: u32) -> u32 {
         let index = self.index();
-        on_tape!(self, |t| index.place_past_comments(&t, id))
+        on_tape!(self, |t| index.place_past_comments(t, id))
     }
     /// Node `id`'s code in its tape's table (what its index keys codes by).
     pub fn code(&self, id: u32) -> u32 {
@@ -1041,7 +1050,7 @@ impl<'a> FactsIn<'a> {
     /// document's index (`DocIndex::place`).
     pub fn place(&self, id: u32) -> u32 {
         let index = self.index();
-        on_tape!(self, |t| index.place(&t, id))
+        on_tape!(self, |t| index.place(t, id))
     }
     /// The nodes whose code is in the set `codes` makes of the tape's table, by id. The set is a kind's or a class's
     /// numbers from the table's index (`CodeTable::of_kind`), not a test of every entry: on format 16 the table is the

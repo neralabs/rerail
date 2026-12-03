@@ -1737,6 +1737,15 @@ impl TapeImage {
         }
     }
 
+    /// `tape_in`'s 16z reader, alone (`DocTape::z_in`): `None` for a tape of another format.
+    pub fn z_in<'a>(&'a self, cache: Option<&'a rerail_tape_format::f16::ZCache>) -> Option<rerail_tape_format::f16::F16Z<'a>> {
+        let lang = |tag: u8| rerail_tape_format::f16::lang(tag).expect("a format 16 tape is held with its language's table");
+        match &self.held {
+            Held::F16Z(t) => Some(t.reader(lang(t.tag()), cache).expect("checked when held")),
+            _ => None,
+        }
+    }
+
     /// Its code table, as the tape API numbers its codes: the language's.
     pub fn code_table(&self) -> &rerail_tape_format::tape::CodeTable {
         self.lang().expect("a format 16 tape is held with its language's table").table()
