@@ -601,6 +601,12 @@ impl<'a> Cx<'a> {
     pub fn v(&self) -> &'a Arc<Version> {
         self.v
     }
+    /// Analysis `A` of the version where it is cached already, computing nothing: for an analysis that can use another's
+    /// result when a reader made it, and makes its own part of it cheaper together otherwise (the whole split's
+    /// fixpoints, `FileLocal`).
+    pub fn held<A: Analysis>(&self) -> Option<Arc<A>> {
+        self.store.of.lock().get(&TypeId::of::<A>()).map(|e| e.value.clone().downcast::<A>().expect("an entry of its type"))
+    }
     /// Analysis `A` of the version: the one cached, else computed now and cached.
     pub fn get<A: Analysis>(&self) -> Result<Arc<A>> {
         if let Some(asked) = self.asked {
