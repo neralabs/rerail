@@ -1584,7 +1584,10 @@ describe("CodeRuleBridge", () => {
     }));
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
     baseline.release();
-    await vi.waitFor(() => expect(auditGeneratedEdits).toHaveBeenCalledTimes(1));
+    // The walk and the audit it queues, however long this machine takes: vi.waitFor's 1 s ran out on Windows runners.
+    await bridge.settleWalk();
+    await bridge.settle();
+    expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
     expect(auditGeneratedEdits.mock.calls).toEqual([["session-1", expect.objectContaining({
       edits: [expect.objectContaining({ path: "src/a.py", generatedText: "shell write\n" })],
     })]]);
@@ -1608,7 +1611,9 @@ describe("CodeRuleBridge", () => {
     expect(pending).toEqual(["command"]);
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
     baseline.release();
-    await vi.waitFor(() => expect(auditGeneratedEdits).toHaveBeenCalledTimes(1));
+    await bridge.settleWalk();
+    await bridge.settle();
+    expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
     expect(auditGeneratedEdits.mock.calls).toEqual([["session-1", expect.objectContaining({
       edits: [expect.objectContaining({ path: "src/a.py", generatedText: "shell write\n" })],
     })]]);
