@@ -6943,6 +6943,12 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await shell(bridge, () => writeFile(file, "old\nviolation\nmine\n"), worktree);
     await bridge.settleWorktreeWalk();
     await Promise.all(turns);
+    // The walk that shows this session the new worktree first may be one only the other session asked for: this
+    // session's turn asks for its own walk once its folder walk ends, and when that comes before the worktree is added
+    // again, its walk runs then and answers it. A settle waits only for the walks its session asked for
+    // (`WorktreeWatch.settled`), so the other session's settle waits for the walk that reads the new worktree, which
+    // hands this session its part as it ends, and this session's settle then waits for its take of it.
+    await other.settleWorktreeWalk();
     await bridge.settleWorktreeWalk();
     // Its first read is its baseline, as of any worktree new to the session (#534): the failed audit of the removed
     // worktree's change is not made of the new one's file, and a write there after is measured from the new one's text.

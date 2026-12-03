@@ -189,7 +189,7 @@ async function answerClaudeHook(
   // continuation (`stop_hook_active`) holds its steers, line and all, for the next context event, so writes the
   // turn-end walk keeps finding cannot loop it.
   if ((hook === "Stop" || hook === "SubagentStop") && input.stop_hook_active === true) {
-    await holdStopSteers(path, found);
+    await holdStopSteers(path, found, hook);
     return {};
   }
   // The runtime records no links; the rules point at this checkout's dashboard only here.

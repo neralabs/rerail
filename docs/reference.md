@@ -212,7 +212,7 @@ rerail feedback list [--rule <rule-id>]  # print the notes, oldest first, to att
 
 Rerail sends notes nowhere. To share them with Nera, attach `rerail feedback list --rule <rule-id>` output to a [Rule misfire](https://github.com/neralabs/rerail/issues/new?template=2-rule-misfire.yml) issue. Read the reasons first: each is the agent's own sentence about its work.
 
-The dashboard's History by session shows each note on the steer it answers: the card reads Declined beside Steered, with the agent's reason, and the session's row and header count declined steers. A note keeps no audit, so the steer is the latest audit in the note's session that steered the rule and started before the note. A steer with no note is not shown as followed: an agent can decline without recording why.
+The dashboard's History by session shows each note on the steer it answers: the card reads Declined beside Steered, with the agent's reason, and the session's row and header count declined steers. A note keeps no audit, so it goes on the last steer of its rule that reached the agent before the note: the latest audit in the note's session that steered the rule and had finished when that steer reached the agent. A check still running then, or finished after it, does not take the note. Where no steer receipt names the rule (an older Rerail's name none), the note's own time stands in for that steer's. A steer with no note is not shown as followed: an agent can decline without recording why.
 
 A card reads Steered, and the session's row and header count it as steered, only when a steer of its rule reached the agent after its check finished, as the session's own Steered count reads the receipts in its ledger, or when a note declined its steer. A card on Steer with no such steer reads Not sent: Rerail dropped its steer (a newer edit of its file, or the session's end, drops a steer still waiting to be sent) or has yet to send it. A receipt keeps no audit either, and one answer can carry the steers of several checks, so a receipt counts for every audit in its session that steered the rule and finished before it: a steer that a newer edit of its file dropped still reads Steered when a later steer of the same rule reached the agent.
 
@@ -858,9 +858,9 @@ own that each checkout keeps while a session works in it.
   Where the last check took longer than the agent's wait (the Django pack's check on a medium application takes about
   4 seconds, so a hook does not wait for it), the edit's answer goes on without it, so a slow check never keeps the
   session's answers from waiting for the JSON checks. The turn's end waits for such a check instead, unless it waits
-  behind a cold run: a hook's stop up to 15 seconds for all the turn's checks together, the end of an OMP or Pi
-  agent's run within its 10 seconds. A check that ends later steers at the session's next boundary, as a late steer
-  does. Findings of a rule in `log` mode are recorded only.
+  behind a cold run: a hook's stop, and the end of an OMP or Pi agent's run, up to 15 seconds for the turn's checks
+  together. A check that ends later steers at the session's next boundary, as a late steer does. Findings of a rule
+  in `log` mode are recorded only.
 - **The first run.** A checkout's rules wait to open for the session's first run, and the check that measures it, for
   at most 5 seconds; on a larger checkout it goes on after they open, and edits made meanwhile are checked once it
   ends, their steers late. After a change to the checkout's `.rerail` rules (a rule turned on or off, a pack updated)
