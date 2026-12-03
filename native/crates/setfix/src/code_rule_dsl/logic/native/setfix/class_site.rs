@@ -2453,7 +2453,18 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
                         (witness_reader(j, store, ps, pk, pt), wk, *neg)
                     })
                     .collect();
-                parts.push(Part::Witness(WitnessSetup::over(witness_reader(j, store, src, keys, tests), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes)));
+                let mut w = WitnessSetup::over(witness_reader(j, store, src, keys, tests), keys.iter().map(|&(_, k)| val(anti_key(&plan.anti, k))).collect(), probes);
+                // SPIKE (`RERAIL_ANSWERS`): a first atom of a held relation (fixed while its stratum runs) keeps its
+                // holding rows by key across chunks.
+                if let Src::In(r, x) = src
+                    && let rel = j.src_in(r, x).0
+                    && rel.view.is_none()
+                    && super::table_step(j, i)
+            && let Some(t) = j.witness.get(i).and_then(|p| p.for_rel(super::answers::Stamp::of(rel)))
+                {
+                    w = w.remembering(t);
+                }
+                parts.push(Part::Witness(w));
                 continue;
             }
             Kind::Agg => {
@@ -2565,7 +2576,18 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
         let kv: Vec<(Val, usize)> = keys.iter().enumerate().map(|(i, &(_, k))| (val(anti_key(&plan.anti, k)), i)).collect();
         let test = matches!(kind, Kind::Semi | Kind::Anti) && prog.tests.is_empty() && prog.binds.is_empty() && cols.len() == kcols.len() && range.is_none();
-        let probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test), kv, prog).bounded(ends);
+        let mut probe = ProbeSetup::over(ordered_as(j, store, src, &kcols, cols, range, test), kv, prog).bounded(ends);
+        // SPIKE (`RERAIL_ANSWERS`): a probe of a held relation (fixed while its stratum runs) keeps its held places by
+        // key across its chunks.
+        if kind == Kind::Probe && range.is_none()
+            && let Src::In(r, x) = src
+            && let rel = j.src_in(r, x).0
+            && rel.view.is_none()
+            && super::table_step(j, i)
+            && let Some(t) = j.places.get(i).and_then(|p| p.for_rel(super::answers::Stamp::of(rel)))
+        {
+            probe = probe.remembering(t);
+        }
         // A match carries the slots bound before its step: its steps' before it, and a binding's.
         let carry = before.iter().chain(ys).copied().filter(|&s| preset_of(s).is_none()).collect();
         parts.push(match kind {
