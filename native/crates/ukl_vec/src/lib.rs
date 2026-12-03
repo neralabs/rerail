@@ -266,8 +266,9 @@ fn par_map<T: Send, U: Send>(items: &mut [T], f: impl Fn(&mut T) -> U + Sync) ->
 /// The bytes of each module of the delta kernels' shared instances (`rs::share_parts`): a codegen unit each.
 const SHARED_PART_BYTES: usize = 120_000;
 
-/// A delta program's digest, by which the CPU device finds its kernels' Rust (`rerail_ukl_rust::digest` of its text
-/// and no defines: FNV-1a; rerail-delta-device's test holds the two to one).
+/// A program's digest with no defines, by which the CPU device finds its kernels' Rust (`rerail_ukl_rust::digest` of its
+/// text and no defines: FNV-1a; rerail-delta-device's test holds the two to one). The tests here take it, not
+/// rerail-ukl-rust's: writing the kernels' Rust builds none of it.
 pub fn delta_digest(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }

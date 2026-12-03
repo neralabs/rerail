@@ -21,18 +21,14 @@ const _: () = assert!(size_of::<ParentArgs>() == 16 && core::mem::offset_of!(Par
 
 /// `parent_group_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1r2r3r6gi_p(l: &Launch, lid0: u32, k: R<2>, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
+unsafe fn b0_r0r1r2r3r6gi_p_ph0(l: &Launch, lid0: u32, k: R<2>, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
     let a0: u32 = args.nodes;
 	let mut x10: u32 = 0;
 	let [mut x7, mut x8] = [Z2; 2];
 	let mut x9 = Z4;
 	let mut live = k;
-	if phase > 0 {
-		live = (st as *const R<2>).read_unaligned();
-		if !any(&live) { return; }
-	}
-	if phase == 0 {
+	{
 		'phase: {
 			let t0: R<2> = R([vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[0].as_ptr())), vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[1].as_ptr()))]);
 			let t1: R<2> = R([vaddq_u32(vdupq_n_u32(x6), vld1q_u32(LANE[0].as_ptr())), vaddq_u32(vdupq_n_u32(x6), vld1q_u32(LANE[1].as_ptr()))]);
@@ -87,7 +83,21 @@ unsafe fn b0_r0r1r2r3r6gi_p(l: &Launch, lid0: u32, k: R<2>, tape_: *const u8, vi
 		(st.add(128) as *mut R<2>).write_unaligned(x8);
 		(st.add(256) as *mut u32).write_unaligned(x10);
 	}
-	if phase == 1 {
+}
+/// `parent_group_inner`.
+#[inline(always)]
+unsafe fn b0_r0r1r2r3r6gi_p_ph1(l: &Launch, lid0: u32, k: R<2>, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
+	let gid0 = l.group[0] * l.block[0] + lid0;
+    let a0: u32 = args.nodes;
+	let mut x10: u32 = 0;
+	let [mut x7, mut x8] = [Z2; 2];
+	let mut x9 = Z4;
+	let mut live = k;
+	{
+		live = (st as *const R<2>).read_unaligned();
+		if !any(&live) { return; }
+	}
+	{
 		x7 = (st.add(64) as *const R<2>).read_unaligned();
 		x8 = (st.add(128) as *const R<2>).read_unaligned();
 		x10 = (st.add(256) as *const u32).read_unaligned();
@@ -209,18 +219,14 @@ unsafe fn b0_r0r1r2r3r6gi_p(l: &Launch, lid0: u32, k: R<2>, tape_: *const u8, vi
 
 /// `parent_group_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1r2r3r6gi_f(l: &Launch, lid0: u32, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
+unsafe fn b0_r0r1r2r3r6gi_f_ph0(l: &Launch, lid0: u32, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
     let a0: u32 = args.nodes;
 	let mut x10: u32 = 0;
 	let [mut x7, mut x8] = [Z2; 2];
 	let mut x9 = Z4;
 	let mut live = R([vdupq_n_u32(u32::MAX); 2]);
-	if phase > 0 {
-		live = (st as *const R<2>).read_unaligned();
-		if !any(&live) { return; }
-	}
-	if phase == 0 {
+	{
 		'phase: {
 			let t0: R<2> = R([vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[0].as_ptr())), vaddq_u32(vdupq_n_u32(gid0), vld1q_u32(LANE[1].as_ptr()))]);
 			let t1: R<2> = R([vaddq_u32(vdupq_n_u32(x6), vld1q_u32(LANE[0].as_ptr())), vaddq_u32(vdupq_n_u32(x6), vld1q_u32(LANE[1].as_ptr()))]);
@@ -288,7 +294,21 @@ unsafe fn b0_r0r1r2r3r6gi_f(l: &Launch, lid0: u32, tape_: *const u8, view: *cons
 		(st.add(128) as *mut R<2>).write_unaligned(x8);
 		(st.add(256) as *mut u32).write_unaligned(x10);
 	}
-	if phase == 1 {
+}
+/// `parent_group_inner`.
+#[inline(always)]
+unsafe fn b0_r0r1r2r3r6gi_f_ph1(l: &Launch, lid0: u32, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
+	let gid0 = l.group[0] * l.block[0] + lid0;
+    let a0: u32 = args.nodes;
+	let mut x10: u32 = 0;
+	let [mut x7, mut x8] = [Z2; 2];
+	let mut x9 = Z4;
+	let mut live = R([vdupq_n_u32(u32::MAX); 2]);
+	{
+		live = (st as *const R<2>).read_unaligned();
+		if !any(&live) { return; }
+	}
+	{
 		x7 = (st.add(64) as *const R<2>).read_unaligned();
 		x8 = (st.add(128) as *const R<2>).read_unaligned();
 		x10 = (st.add(256) as *const u32).read_unaligned();
@@ -1154,7 +1174,7 @@ pub unsafe fn parent_group_w8(argv: *const *const u8, l: &Launch) {
 			let mut live = R([vdupq_n_u32(u32::MAX); 2]);
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
-				b0_r0r1r2r3r6gi_f(l, lid0, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 8) as usize * 320));
+				b0_r0r1r2r3r6gi_f_ph0(l, lid0, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 8) as usize * 320));
 			}
 			lid0 += 8;
 		}
@@ -1164,7 +1184,7 @@ pub unsafe fn parent_group_w8(argv: *const *const u8, l: &Launch) {
 			let mut live = t532;
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
-				b0_r0r1r2r3r6gi_p(l, lid0, live, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 8) as usize * 320));
+				b0_r0r1r2r3r6gi_p_ph0(l, lid0, live, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 8) as usize * 320));
 			}
 		}
 	}
@@ -1175,7 +1195,7 @@ pub unsafe fn parent_group_w8(argv: *const *const u8, l: &Launch) {
 			let mut live = R([vdupq_n_u32(u32::MAX); 2]);
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
-				b0_r0r1r2r3r6gi_f(l, lid0, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 8) as usize * 320));
+				b0_r0r1r2r3r6gi_f_ph1(l, lid0, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 8) as usize * 320));
 			}
 			lid0 += 8;
 		}
@@ -1185,7 +1205,7 @@ pub unsafe fn parent_group_w8(argv: *const *const u8, l: &Launch) {
 			let mut live = t533;
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
-				b0_r0r1r2r3r6gi_p(l, lid0, live, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 8) as usize * 320));
+				b0_r0r1r2r3r6gi_p_ph1(l, lid0, live, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 8) as usize * 320));
 			}
 		}
 	}

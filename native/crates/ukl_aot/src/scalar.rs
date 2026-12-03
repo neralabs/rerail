@@ -140,3 +140,16 @@ pub fn exits(input: &[u32], table: &[u32], pairs: &[u32], block: u32) -> crate::
     }
     r
 }
+
+/// A slots kernel (`kernels/slots.uglykl`) as its items leave `mem`, whatever its form: each index word of the slots
+/// whose bits are set (slot 0's block at word `a`, slot 1's at `b`: its index's first word, then its words) zero.
+pub fn slots(mem: &[u32], bits: u32, a: u32, b: u32) -> Vec<u32> {
+    let mut out = mem.to_vec();
+    for (k, blk) in [a, b].into_iter().enumerate() {
+        if bits >> k & 1 != 0 {
+            let (at, n) = (mem[blk as usize] as usize, mem[blk as usize + 1] as usize);
+            out[at..at + n].fill(0);
+        }
+    }
+    out
+}

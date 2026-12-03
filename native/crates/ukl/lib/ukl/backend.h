@@ -463,6 +463,12 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 // one intrinsic its compiler knows by name, `__ukl_*`. A pointer has no address space; the SIMD group is the
 // vectorizer's, `UKL_SIMD_WIDTH` lanes; memory is the host's, coherent, so an atomic load is a load.
 #define UKL_INLINE static inline
+// A function on a kernel's hot path (`UKL_HOT`): inlined at every call, as CUDA's `__forceinline__`, and in the Rust
+// what it calls too, but a rare case (`UKL_COLD`; rerail-ukl-vec's lib_rs.rs). Every other
+// `UKL_INLINE` function is the Rust compiler's to inline or call, by the code it simplifies to: forced everywhere, a
+// kernel of 32 lanes was millions of lines of IR (past 25 minutes to build); forced nowhere, the label passes' reads
+// of a node's parent, each a loop of early exits long in code and short in a run, stayed calls (50% more instructions).
+#define UKL_HOT static inline __attribute__((always_inline))
 #define UKL_FUNC static
 // A rare case (`UKL_COLD`, and `UKL_RARE`'s body inlined): `cold`, so a call of it under lanes is each lane's call of
 // its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`; decision 0739), not the lanes' instance.
@@ -967,4 +973,10 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 // nvcc's take the pragma; a compiler that does not know it ignores it (C99 6.10.6), the loop as written.
 #ifndef UKL_UNROLL
 #define UKL_UNROLL _Pragma("unroll")
+#endif
+
+// A function on a kernel's hot path, inlined at every call: the vector path's own (above), else `UKL_INLINE` (CUDA's
+// `__forceinline__`; another backend's compiler's choice).
+#ifndef UKL_HOT
+#define UKL_HOT UKL_INLINE
 #endif

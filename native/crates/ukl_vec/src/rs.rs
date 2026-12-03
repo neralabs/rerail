@@ -450,10 +450,10 @@ struct Em<'a> {
     /// Each source function the libraries' Rust has (`Program::library`): its calls are the library's.
     lib: Vec<Option<crate::lib_rs::Entry>>,
     /// Each of the program's functions: whether it is declared `noinline` (`UKL_SHARED`, `UKL_LARGE`, `UKL_COLD`:
-    /// `lower::Func::called`). An instance of one longer than `CALLED_LINES` is the compiler's to inline or call
-    /// (`#[inline]`): inlined everywhere, `join_run`'s `clif_verdict_entry` and the like made its Rust 9.5 MB of
-    /// code. Every other instance is inlined: the label passes' reads (54 lines at most at 8 lanes), left to LLVM,
-    /// stayed calls, and `label_parents` and `label_leaves` each took 8% more instructions (decision 0567).
+    /// `lower::Func::called`). An instance of one longer than `CALLED_LINES` is a call (`Em::body`); every other
+    /// instance is inlined. The library's functions it calls are the compiler's to inline, but the hot path's
+    /// (`UKL_HOT`, `lib_rs`): left to LLVM, the label passes' reads stayed calls (decision 0567: 8% more
+    /// instructions; with the library's reads, 50%).
     called: Vec<bool>,
     /// Each function's name in the source.
     names: Vec<String>,
@@ -747,7 +747,7 @@ fn emit(prog: &crate::lower::Program, k: &crate::vector::Kernel, w: u32, t: Targ
         }
     }
     let wide = e.wide_ops.iter().map(|(f, site, op)| format!("{}: {f}: {op}", if site.is_empty() { "?" } else { site })).collect();
-    Ok((if one { outline_large(&out, GROUP_INLINED_LINES) } else { out }, joins, wide))
+    Ok((split_phases(&out), joins, wide))
 }
 
 /// A module's text as target `t` compiles it (decision 0747): NEON's as written; another target's with its registers'
@@ -1685,71 +1685,184 @@ fn module_items(out: &str) -> Vec<(Option<String>, String)> {
     items
 }
 
-/// `out`, a module's text, with each instance whose code inlined (its lines, and at each of its calls its callee's
-/// inlined, where that is inlined) passes `bound` lines the compiler's to inline or call (`#[inline]`), its callees
-/// first: a body of tens of thousands of lines in one function takes LLVM minutes (a delta operation's kernel of 9,800
-/// lines inlined to 67,000 built in 8 minutes; with its 15 largest so left, 36 s). The kernels of groups' (`kernel_group`).
-fn outline_large(out: &str, bound: usize) -> String {
+/// `out`, a module's text, with each function of phases (`phase: u32`, its code an `if phase == j` block a phase,
+/// `Em::phased_chunks`) written once for each phase it is called in: the instance `{name}_ph{j}` holds that phase's
+/// block alone. A call's phase is its literal (`{k}u32`: a called function's phase), or the kernel's own (`let phase
+/// = {j}u32;` before it), or its caller's (in an instance of one phase). A function called with a phase neither says
+/// stays as it is.
+///
+/// Written whole, each phase's call inlined every phase's code for the compiler to fold away: `label_parents`'
+/// phase function, 14 calls of 7 phases, each inlining 7 steps of 7 phases, was 92,000 lines inlined that the
+/// compiler built down to each phase's (minutes, gigabytes). Each instance is that phase's code, as the compiler made
+/// it, and nothing more.
+fn split_phases(out: &str) -> String {
     let items = module_items(out);
-    let names: HashMap<&str, usize> = items.iter().enumerate().filter_map(|(k, it)| it.0.as_deref().map(|n| (n, k))).collect();
-    let calls: Vec<Vec<usize>> = items
+    // Each function of phases: its name's item, and where `phase` lies in its parameters.
+    let params = |t: &str| -> Vec<String> {
+        let Some(sig) = t.lines().find(|l| l.starts_with("unsafe fn ")) else { return Vec::new() };
+        let Some(open) = sig.find('(') else { return Vec::new() };
+        split_args(&sig[open..]).into_iter().map(|a| a.split(':').next().unwrap_or("").trim().to_string()).collect()
+    };
+    let phased: HashMap<String, (usize, usize)> = items
         .iter()
-        .map(|(_, text)| {
-            let mut c = Vec::new();
-            let b = text.as_bytes();
-            let ident = |x: u8| x.is_ascii_alphanumeric() || x == b'_';
-            let body = text.find('{').unwrap_or(text.len());
-            let mut i = body;
-            while i < b.len() {
-                if b[i] == b'b' && (i == 0 || !ident(b[i - 1])) {
-                    let mut j = i;
-                    while j < b.len() && ident(b[j]) {
-                        j += 1;
-                    }
-                    if b.get(j) == Some(&b'(')
-                        && let Some(&k) = names.get(&text[i..j])
-                    {
-                        c.push(k);
-                    }
-                    i = j;
-                } else {
-                    i += 1;
-                }
-            }
-            c
+        .enumerate()
+        .filter_map(|(k, (n, t))| {
+            let n = n.as_ref()?;
+            let at = params(t).iter().position(|p| p == "phase")?;
+            t.lines().any(|l| l.starts_with("\tif phase == ")).then(|| (n.clone(), (k, at)))
         })
         .collect();
-    let always = |t: &str| t.lines().take_while(|l| !l.starts_with("unsafe fn ")).any(|l| l == "#[inline(always)]");
-    // Each item's inlined lines, callees first (the calls are a DAG: a function calls only those before it, or after).
-    let mut size: Vec<Option<usize>> = vec![None; items.len()];
-    let mut outlined = vec![false; items.len()];
-    fn inlined(k: usize, items: &[(Option<String>, String)], calls: &[Vec<usize>], size: &mut [Option<usize>], outlined: &mut [bool], bound: usize, always: &dyn Fn(&str) -> bool) -> usize {
-        if let Some(s) = size[k] {
-            return s;
-        }
-        let mut s = items[k].1.matches('\n').count();
-        for &c in &calls[k] {
-            if c != k {
-                let x = inlined(c, items, calls, size, outlined, bound, always);
-                if !outlined[c] && always(&items[c].1) {
-                    s += x;
+    if phased.is_empty() {
+        return out.to_string();
+    }
+    let mut order: Vec<(&String, &(usize, usize))> = phased.iter().collect();
+    order.sort();
+    // A text's calls of functions of phases renamed to their phase's instance, where its phase is known (`own`, the
+    // phase of the instance the text is); the instances it asks for, each once.
+    let rename = |t: &str, own: Option<u32>, asked: &mut Vec<(String, u32)>| -> String {
+        let mut o = String::with_capacity(t.len());
+        let mut kernel_phase: Option<u32> = None;
+        for line in t.split_inclusive('\n') {
+            if let Some(j) = line.trim().strip_prefix("let phase = ").and_then(|r| r.strip_suffix("u32;")).and_then(|d| d.parse::<u32>().ok()) {
+                kernel_phase = Some(j);
+            }
+            let mut l = line.to_string();
+            for &(name, &(_, at)) in &order {
+                let mut from = 0;
+                while let Some(i) = l[from..].find(&format!("{name}(")).map(|i| i + from) {
+                    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+                    if i > 0 && ident(l.as_bytes()[i - 1]) {
+                        from = i + name.len();
+                        continue;
+                    }
+                    let args = split_args(&l[i + name.len()..]);
+                    let phase = args.get(at).and_then(|a| match a.as_str() {
+                        "phase" => own.or(kernel_phase),
+                        a => a.strip_suffix("u32").and_then(|d| d.parse::<u32>().ok()),
+                    });
+                    match phase {
+                        Some(j) => {
+                            let inst = format!("{name}_ph{j}");
+                            if !asked.contains(&(name.clone(), j)) {
+                                asked.push((name.clone(), j));
+                            }
+                            l.replace_range(i..i + name.len(), &inst);
+                            from = i + inst.len();
+                        }
+                        None => from = i + name.len(),
+                    }
                 }
             }
+            o.push_str(&l);
         }
-        if items[k].0.is_some() && always(&items[k].1) && s > bound {
-            outlined[k] = true;
+        o
+    };
+    // Function `k`'s instance of phase `j`: its other phases' blocks gone, its own the body's.
+    let instance = |k: usize, j: u32| -> String {
+        let (name, t) = (items[k].0.as_ref().unwrap(), &items[k].1);
+        let mut o = String::with_capacity(t.len());
+        let mut skip = false;
+        for line in t.split_inclusive('\n') {
+            if skip {
+                if line == "\t}\n" {
+                    skip = false;
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("\tif phase == ") {
+                if rest.trim_end().strip_suffix(" {").and_then(|d| d.parse::<u32>().ok()) == Some(j) {
+                    o.push_str("\t{\n");
+                } else {
+                    skip = true;
+                }
+                continue;
+            }
+            if line == "\tif phase > 0 {\n" {
+                if j > 0 {
+                    o.push_str("\t{\n");
+                } else {
+                    skip = true;
+                }
+                continue;
+            }
+            // Inlined, whatever the function's hint: a phase's code, run once a chunk in that phase's loop of the
+            // chunks, is what the split is for. Left to LLVM, each stayed a call of some 20 arguments a chunk a phase
+            // (`label_parents`: 117 instructions a node, against 79 inlined).
+            if line.starts_with("#[inline") {
+                continue;
+            }
+            if line.starts_with("unsafe fn ") {
+                o.push_str("#[inline(always)]\n");
+                o.push_str(&line.replacen(&format!("unsafe fn {name}("), &format!("unsafe fn {name}_ph{j}("), 1));
+                continue;
+            }
+            o.push_str(line);
         }
-        size[k] = Some(s);
-        s
+        o
+    };
+    let mut asked: Vec<(String, u32)> = Vec::new();
+    let mut texts: Vec<String> = items.iter().map(|(n, t)| if n.as_ref().is_some_and(|n| phased.contains_key(n)) { t.clone() } else { rename(t, None, &mut asked) }).collect();
+    // The instances, each asked once, each renaming its own calls (a step's phase, its caller's).
+    let mut made: Vec<String> = Vec::new();
+    let mut done = 0;
+    while done < asked.len() {
+        let (name, j) = asked[done].clone();
+        done += 1;
+        let (k, _) = phased[&name];
+        made.push(rename(&instance(k, j), Some(j), &mut asked));
     }
-    for k in 0..items.len() {
-        inlined(k, &items, &calls, &mut size, &mut outlined, bound, &always);
+    // A function of phases every call of which is now an instance's goes; its instances follow it.
+    let called = |name: &str, texts: &[String], made: &[String]| {
+        let pat = format!("{name}(");
+        texts.iter().chain(made).any(|t| t.match_indices(&pat).any(|(i, _)| !t[..i].ends_with("fn ") && !t.as_bytes().get(i.wrapping_sub(1)).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')))
+    };
+    let mut out = String::with_capacity(out.len());
+    for (k, (n, _)) in items.iter().enumerate() {
+        let mut insts: Vec<(u32, &String)> = asked.iter().zip(&made).filter(|((m, _), _)| Some(m) == n.as_ref()).map(|((_, j), t)| (*j, t)).collect();
+        insts.sort_by_key(|&(j, _)| j);
+        if let Some(n) = n
+            && phased.contains_key(n)
+        {
+            let others: Vec<String> = texts.iter().enumerate().filter(|&(i, _)| i != k).map(|(_, t)| t.clone()).collect();
+            if !called(n, &others, &made) {
+                texts[k].clear();
+            }
+        }
+        out.push_str(&texts[k]);
+        for (_, t) in insts {
+            out.push_str(t);
+        }
     }
-    items.iter().enumerate().map(|(k, (_, t))| if outlined[k] { t.replacen("#[inline(always)]\n", "#[inline(never)]\n", 1) } else { t.clone() }).collect()
+    out
 }
 
-/// The inlined lines past which a group kernel's instance is the compiler's to inline (`outline_large`).
-const GROUP_INLINED_LINES: usize = 1500;
+/// A call's or a signature's arguments, from its opening parenthesis (`text` starts there): each, trimmed, split at
+/// its top level's commas.
+fn split_args(text: &str) -> Vec<String> {
+    let b = text.as_bytes();
+    let (mut depth, mut from, mut out) = (0i32, 1, Vec::new());
+    for (e, &c) in b.iter().enumerate() {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let a = text[from..e].trim();
+                    if !a.is_empty() {
+                        out.push(a.to_string());
+                    }
+                    break;
+                }
+            }
+            b',' if depth == 1 => {
+                out.push(text[from..e].trim().to_string());
+                from = e + 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
 
 /// `out`, a module's text, with each set of a function's instances whose text is one (but for their temporaries'
 /// numbers and their callees, each of which is one too) written once: instances are keyed by what a call knows of its
@@ -2971,7 +3084,8 @@ impl Em<'_> {
         // Of the kernels whose instances are shared (`sharing`, the delta operations'), whether a call is inlined is
         // Rust's: a function the source declares a call (`noinline`: `UKL_SHARED`, `UKL_LARGE`, `UKL_COLD`) one,
         // `#[inline(never)]`; another (`UKL_INLINE`) of `INLINE_LINES` lines or fewer `#[inline]`, a longer one no
-        // hint. Of other kernels, an instance is inlined, but one the source declares a call past `CALLED_LINES`.
+        // hint. Of other kernels, an instance is inlined (its own code, specialized by its shapes), but one the source
+        // declares a call past `CALLED_LINES`: the library's functions it calls are the compiler's (`lib_rs`).
         let lines = self.out[body..].matches('\n').count();
         let ind = "    ".repeat(self.ind);
         if self.sharing {

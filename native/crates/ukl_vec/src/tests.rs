@@ -1595,7 +1595,8 @@ fn f16_parent_rust(kernel: &str) -> Result<String, super::Error> {
 fn the_f16_parent_kernels_rust_is_the_checked_in_one() {
     let rust = f16_parent_rust("parent_group").unwrap_or_else(|e| panic!("{}", e.0));
     assert!(rust.contains("let mut tg = [0u64; 128];") && rust.contains("let phase = 1u32;") && !rust.contains("let phase = 2u32;"), "no group's memory, or not two phases:\n{rust}");
-    assert!(rust.contains("if phase == 0 {") && rust.contains("if phase == 1 {") && !rust.contains("Barrier"), "the phases:\n{rust}");
+    // Each phase an instance of its own (`rs::split_phases`).
+    assert!(rust.contains("_ph0(") && rust.contains("_ph1(") && !rust.contains("_ph2(") && !rust.contains("Barrier"), "the phases:\n{rust}");
     let at = format!("{}/../ukl_aot/src/parent_group_w8.rs", env!("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UKL_RS_WRITE").is_some() {
         std::fs::write(&at, &rust).unwrap();
@@ -1754,13 +1755,15 @@ fn the_label_parents_kernels_rust_is_the_checked_in_one() {
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("label_parents").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
-    assert!(rust.contains("if phase == 4 {") && !rust.contains("Barrier"), "not the kernel's phases:\n{rust}");
+    // Each phase an instance of its own (`rs::split_phases`).
+    assert!(rust.contains("_ph4(") && !rust.contains("if phase == ") && !rust.contains("Barrier"), "not the kernel's phases:\n{rust}");
     // What keeps it under the CPU device's c++ (rerail-ukl-label's `the_label_passes_parents_take_no_more_instructions`):
     // each round of the pointer jumps (phases 3 to 5, a loop whose `continue`s are some lanes') is rounds of one
     // condition; `up[lane * 32 + b]` is a load and a store of each lane at its step, not a gather of indexes; a
     // view's field at one file for all lanes is one load; and `/ 32` of lanes is a shift.
     for phase in 3..6 {
-        let at = rust.find(&format!("if phase == {phase} {{")).unwrap_or_else(|| panic!("no phase {phase}"));
+        // Its code: the first instance of that phase (`rs::split_phases`).
+        let at = rust.lines().scan(0, |at, l| { let here = *at; *at += l.len() + 1; Some((here, l)) }).find(|(_, l)| l.starts_with("unsafe fn ") && l.contains(&format!("_ph{phase}("))).map(|(at, _)| at).unwrap_or_else(|| panic!("no phase {phase}"));
         let first = rust[at..].find("loop {").map(|l| at + l).unwrap();
         assert!(rust[first..].lines().nth(1).is_some_and(|l| l.trim() == "// Rounds of one condition: every lane goes on."), "phase {phase}'s rounds are each lane's");
     }
@@ -1776,7 +1779,7 @@ fn the_label_parents_kernels_rust_is_the_checked_in_one() {
     // The digest of the source it was written from: the CPU device runs it for a program of that text and those
     // defines alone (`rerail_ukl_rust::kernels`), and the engine's test checks its label source has it. Its line
     // alone: the file holds the join program's digests too, which the engine's test keeps.
-    let line = format!("pub const LABEL_PASSES_16: u64 = {:#018x};", rerail_ukl_rust::digest(&label_passes_text(), &[]));
+    let line = format!("pub const LABEL_PASSES_16: u64 = {:#018x};", crate::delta_digest(&label_passes_text()));
     let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src/sources.rs");
     let kept = std::fs::read_to_string(at).unwrap();
     let old = kept.lines().find(|l| l.starts_with("pub const LABEL_PASSES_16: u64 = ")).unwrap_or_else(|| panic!("{at}: no LABEL_PASSES_16"));
@@ -2196,4 +2199,59 @@ fn rs_lowers_the_atomic_builtins_to_each_lanes_atomic() {
     assert!(own.lines().any(|l| l.contains(atomic) && l.contains("Rmw::Store") && l.contains("::rerail_ukl_lanes::of_mask::<8>(")), "no store of some lanes:\n{rust}");
     let blend: Vec<&str> = own.lines().filter(|l| l.contains("vbslq_u32(") && l.contains("vld1q_u32(") && l.contains("vst1q_u32(")).collect();
     assert!(blend.is_empty(), "a store of lanes that do not run: {blend:?}\n{rust}");
+}
+
+// ---- a ladder: an item's word handed to the slot whose words it falls in (the delta clear phase's chained forms) ----
+//
+// 64 lanes, each an item `w`; slot 0 holds the first 20 words (out[0..20)), slot 1 the next 30 (out[32..62)): an
+// item writes its own number plus one in its slot's word, and the items past both write nothing.
+
+/// The words each item writes, by slot (slot 0's at `w`, slot 1's at `32 + w - 20`).
+fn two_slots_want() -> Vec<u32> {
+    (0..64u32).map(|i| if i < 20 { i + 1 } else if (32..62).contains(&i) { i - 12 + 1 } else { 0 }).collect()
+}
+
+const TWO_SLOTS: &str = "UKL_INLINE uint32_t slot_words(uint32_t s) { return s == 0u ? 20u : 30u; }\n";
+
+/// Rung 1: an `else if` over two constant bounds.
+#[test]
+fn ladder_1_an_item_falls_in_one_of_two_constant_ranges() {
+    let out = ran("    uint32_t w = lid;\n    if (w < 20u) out[w] = w + 1u;\n    else if (w < 50u) out[32u + w - 20u] = w + 1u;");
+    assert_eq!(out, two_slots_want());
+}
+
+/// Rung 2: the bounds running sums of words a function gives (the committed chain's `from` offsets).
+#[test]
+fn ladder_2_an_item_falls_in_one_of_two_summed_ranges() {
+    let out = ran_with(TWO_SLOTS, "    uint32_t w = lid;\n    uint32_t from0 = 0u;\n    uint32_t from1 = from0 + slot_words(0u);\n    uint32_t from2 = from1 + slot_words(1u);\n    if (w < from1) out[w - from0] = w + 1u;\n    else if (w < from2) out[32u + w - from1] = w + 1u;");
+    assert_eq!(out, two_slots_want());
+}
+
+/// Rung 3: the first chained form: each slot's block returns the lanes it wrote for, and the rest take its words
+/// off their item.
+#[test]
+fn ladder_3_an_item_less_each_slots_words_after_the_lanes_that_return() {
+    let out = ran_with(TWO_SLOTS, "    uint32_t w = lid;\n    {\n        uint32_t n = slot_words(0u);\n        if (w < n) {\n            out[w] = lid + 1u;\n            return;\n        }\n        w -= n;\n    }\n    {\n        uint32_t n = slot_words(1u);\n        if (w < n) {\n            out[32u + w] = lid + 1u;\n            return;\n        }\n        w -= n;\n    }");
+    assert_eq!(out, two_slots_want());
+}
+
+/// `slots.uglykl` (rerail-ukl-aot's test kernel of the delta clear phase's forms: an item's word handed to the slot
+/// it falls in) as Rust at 8 lanes, each form's kernel checked in as `exits` is: its answers are the scalar ones
+/// there.
+#[test]
+fn the_slots_kernels_rust_is_the_checked_in_one() {
+    let text = include_str!("../../ukl_aot/kernels/slots.uglykl");
+    let src = super::source("/<kernels>/slots.uglykl", text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    for name in ["slots_ret", "slots_chain", "slots_each"] {
+        let k = super::vector::vectorize(&p, p.kernel(name).unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+        let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
+        let at = format!("{}/../ukl_aot/src/{name}_w8.rs", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("UKL_RS_WRITE").is_some() {
+            std::fs::write(&at, &rust).unwrap();
+        }
+        let kept = std::fs::read_to_string(&at).unwrap_or_default();
+        assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it):\n{rust}");
+    }
 }

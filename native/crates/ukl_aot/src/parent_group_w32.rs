@@ -21,18 +21,14 @@ const _: () = assert!(size_of::<ParentArgs>() == 16 && core::mem::offset_of!(Par
 
 /// `parent_group_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1r2r3r6gi_p(l: &Launch, lid0: u32, k: R<8>, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
+unsafe fn b0_r0r1r2r3r6gi_p_ph0(l: &Launch, lid0: u32, k: R<8>, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
     let a0: u32 = args.nodes;
 	let mut x10: u32 = 0;
 	let [mut x7, mut x8] = [Z8; 2];
 	let mut x9 = Z16;
 	let mut live = k;
-	if phase > 0 {
-		live = (st as *const R<8>).read_unaligned();
-		if !any(&live) { return; }
-	}
-	if phase == 0 {
+	{
 		'phase: {
 			let t0 = iota(gid0);
 			let t1 = iota(x6);
@@ -79,7 +75,21 @@ unsafe fn b0_r0r1r2r3r6gi_p(l: &Launch, lid0: u32, k: R<8>, tape_: *const u8, vi
 		(st.add(512) as *mut R<8>).write_unaligned(x8);
 		(st.add(1024) as *mut u32).write_unaligned(x10);
 	}
-	if phase == 1 {
+}
+/// `parent_group_inner`.
+#[inline(always)]
+unsafe fn b0_r0r1r2r3r6gi_p_ph1(l: &Launch, lid0: u32, k: R<8>, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
+	let gid0 = l.group[0] * l.block[0] + lid0;
+    let a0: u32 = args.nodes;
+	let mut x10: u32 = 0;
+	let [mut x7, mut x8] = [Z8; 2];
+	let mut x9 = Z16;
+	let mut live = k;
+	{
+		live = (st as *const R<8>).read_unaligned();
+		if !any(&live) { return; }
+	}
+	{
 		x7 = (st.add(256) as *const R<8>).read_unaligned();
 		x8 = (st.add(512) as *const R<8>).read_unaligned();
 		x10 = (st.add(1024) as *const u32).read_unaligned();
@@ -191,18 +201,14 @@ unsafe fn b0_r0r1r2r3r6gi_p(l: &Launch, lid0: u32, k: R<8>, tape_: *const u8, vi
 
 /// `parent_group_inner`.
 #[inline(always)]
-unsafe fn b0_r0r1r2r3r6gi_f(l: &Launch, lid0: u32, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
+unsafe fn b0_r0r1r2r3r6gi_f_ph0(l: &Launch, lid0: u32, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
 	let gid0 = l.group[0] * l.block[0] + lid0;
     let a0: u32 = args.nodes;
 	let mut x10: u32 = 0;
 	let [mut x7, mut x8] = [Z8; 2];
 	let mut x9 = Z16;
 	let mut live = splat(u32::MAX);
-	if phase > 0 {
-		live = (st as *const R<8>).read_unaligned();
-		if !any(&live) { return; }
-	}
-	if phase == 0 {
+	{
 		'phase: {
 			let t0 = iota(gid0);
 			let t1 = iota(x6);
@@ -266,7 +272,21 @@ unsafe fn b0_r0r1r2r3r6gi_f(l: &Launch, lid0: u32, tape_: *const u8, view: *cons
 		(st.add(512) as *mut R<8>).write_unaligned(x8);
 		(st.add(1024) as *mut u32).write_unaligned(x10);
 	}
-	if phase == 1 {
+}
+/// `parent_group_inner`.
+#[inline(always)]
+unsafe fn b0_r0r1r2r3r6gi_f_ph1(l: &Launch, lid0: u32, tape_: *const u8, view: *const u32, out: *mut u32, args: &ParentArgs, shared: *const u8, x6: u32, phase: u32, st: *mut u8) {
+	let gid0 = l.group[0] * l.block[0] + lid0;
+    let a0: u32 = args.nodes;
+	let mut x10: u32 = 0;
+	let [mut x7, mut x8] = [Z8; 2];
+	let mut x9 = Z16;
+	let mut live = splat(u32::MAX);
+	{
+		live = (st as *const R<8>).read_unaligned();
+		if !any(&live) { return; }
+	}
+	{
 		x7 = (st.add(256) as *const R<8>).read_unaligned();
 		x8 = (st.add(512) as *const R<8>).read_unaligned();
 		x10 = (st.add(1024) as *const u32).read_unaligned();
@@ -1083,7 +1103,7 @@ pub unsafe fn parent_group_w32(argv: *const *const u8, l: &Launch) {
 			let mut live = splat(u32::MAX);
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
-				b0_r0r1r2r3r6gi_f(l, lid0, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 32) as usize * 1280));
+				b0_r0r1r2r3r6gi_f_ph0(l, lid0, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 32) as usize * 1280));
 			}
 			lid0 += 32;
 		}
@@ -1093,7 +1113,7 @@ pub unsafe fn parent_group_w32(argv: *const *const u8, l: &Launch) {
 			let mut live = t470;
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
-				b0_r0r1r2r3r6gi_p(l, lid0, live, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 32) as usize * 1280));
+				b0_r0r1r2r3r6gi_p_ph0(l, lid0, live, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 32) as usize * 1280));
 			}
 		}
 	}
@@ -1104,7 +1124,7 @@ pub unsafe fn parent_group_w32(argv: *const *const u8, l: &Launch) {
 			let mut live = splat(u32::MAX);
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
-				b0_r0r1r2r3r6gi_f(l, lid0, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 32) as usize * 1280));
+				b0_r0r1r2r3r6gi_f_ph1(l, lid0, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 32) as usize * 1280));
 			}
 			lid0 += 32;
 		}
@@ -1114,7 +1134,7 @@ pub unsafe fn parent_group_w32(argv: *const *const u8, l: &Launch) {
 			let mut live = t471;
 			let gid0 = l.group[0] * l.block[0] + lid0;
 			'chunk: {
-				b0_r0r1r2r3r6gi_p(l, lid0, live, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 32) as usize * 1280));
+				b0_r0r1r2r3r6gi_p_ph1(l, lid0, live, tape_, view, out, args, shared, lid0, phase, st.add((lid0 / 32) as usize * 1280));
 			}
 		}
 	}
