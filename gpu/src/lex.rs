@@ -236,6 +236,13 @@ impl Lexer {
     /// events' count read back. Returns the events.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn part2_struct(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, count: usize, len: usize, nodes: usize, room: usize) -> usize {
+        // The host's view of a buffer's words (`crate::lex::words_of`'s contract): each step here is awaited before the
+        // host reads or writes a buffer, and no two views of one buffer are live at once.
+        #[allow(clippy::mut_from_ref)]
+        fn words_of(b: &crate::device::Buffer, n: usize) -> &mut [u32] {
+            // SAFETY: as above.
+            unsafe { crate::lex::words_of(b, n) }
+        }
         use crate::library::{radix_sort_pairs, scan_exclusive_u32, Sorted};
         let file = kept.get("Part 2's file", 24);
         words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
@@ -359,6 +366,13 @@ impl Lexer {
     /// chunk's start, pass B (the cells), the rare walk. Each step awaited.
     #[allow(clippy::too_many_arguments)]
     pub fn part2_chunk(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, count: usize, len: usize, room: usize) {
+        // The host's view of a buffer's words (`crate::lex::words_of`'s contract): each step here is awaited before the
+        // host reads or writes a buffer, and no two views of one buffer are live at once.
+        #[allow(clippy::mut_from_ref)]
+        fn words_of(b: &crate::device::Buffer, n: usize) -> &mut [u32] {
+            // SAFETY: as above.
+            unsafe { crate::lex::words_of(b, n) }
+        }
         let sw = crate::device::simd_width() as usize;
         let file = kept.get("Part 2's file", 24);
         words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
@@ -420,7 +434,7 @@ impl Lexer {
         c2(q, 0);
         done(q, "pass A");
         p2(q, lex.rchunks.div_ceil(sw), PART2_STARTS);
-        q.barrier();
+        q.memory_barrier();
         p2(q, lex.rchunks.clamp(1, REWALK_GROUPS), PART2_OPENERS);
         done(q, "starts");
         c2(q, 1);
