@@ -2400,6 +2400,18 @@ pub(super) unsafe fn i48841945a05f40a5(l: &Launch, lid0: u32, k: R<1>, x0: R<2>,
 	}
 }
 
+/// `cd_n`.
+#[inline]
+#[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
+pub(super) unsafe fn i48d9789a765007c4(l: &Launch, lid0: u32, k: R<1>, x0: R<2>) -> R<1> {
+	let mut live = k;
+	let mut res = Z1;
+	if !any(&live) { return res; }
+	let t0 = x0 + splat64(320u64);
+	res = lda_u32(t0, live);
+	return res;
+}
+
 /// `atom_hash`.
 #[target_feature(enable = "avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i491930a5d542dba6(l: &Launch, lid0: u32, k: R<1>, x0b: *const u8, x0i: u32) -> R<2> {

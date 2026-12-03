@@ -252,8 +252,8 @@ fn r8_a_closure_over_a_40_edge_chain() {
     let (mut bench, atoms) = bench();
     let steps = super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
     assert_eq!(steps.len(), 2);
-    // C11: the same launches whatever the rounds left (a batch's), and one word read back after each batch of 32 rounds:
-    // the first edit's 40 rounds two batches, the second's 2 rounds one.
+    // C11: no turn launched past the fixpoint. On the CPU a turn of the rounds' loop (UglyCL's, the wave's program) reads
+    // its guard and its park's word, the run its words once at its end: the first edit's 40 rounds, the second's 2.
     let st = super::staged::<true>(&mut bench, atoms, &prog).unwrap();
     let wide: crate::contract::Chain = chain.iter().map(|s| s.iter().cloned().chain(std::iter::repeat_n(Vec::new(), super::OUTPUTS.len())).collect()).collect();
     let (ins, heads) = crate::contract::inputs_of(&mut bench, &super::staged_shapes::<true>(), &wide).unwrap();
@@ -270,12 +270,26 @@ fn r8_a_closure_over_a_40_edge_chain() {
         reads.push(after.iter().map(|&(op, n)| (op, n - before.iter().find(|b| b.0 == op).map_or(0, |b| b.1))).filter(|r| r.1 > 0).collect::<Vec<_>>());
     }
     // An attempt reads its runs' counters once (AD-004's room check); one that stops for room (Δfix's FIX_STOP) runs
-    // again. The first edit's last attempt takes two batches, any before it one; the second edit's, one.
+    // again. Each attempt reads the candidates' header once, after its run; its control words twice a turn and once at
+    // its end, its turns its rounds and one.
     let of = |k: usize, op: &str| reads[k].iter().find(|r| r.0 == op).map_or(0, |r| r.1);
     let attempts = |k: usize| of(k, "a runs block's counters") / of(1, "a runs block's counters");
     assert_eq!(attempts(1), 1, "{reads:?}");
-    assert_eq!(of(1, "a wave's candidates"), 1, "one batch, one word: {reads:?}");
-    assert_eq!(of(0, "a wave's candidates"), attempts(0) + 1, "a word a batch, an attempt's: {reads:?}");
+    assert_eq!(of(1, "a wave's candidates"), 1, "one word after the run: {reads:?}");
+    assert_eq!(of(0, "a wave's candidates"), attempts(0), "one word an attempt: {reads:?}");
+    assert_eq!(of(1, "a program's control words"), 2 * 3 + 1, "2 rounds, 3 turns: {reads:?}");
+    assert!(of(0, "a program's control words") <= attempts(0) * (2 * 41 + 1), "40 rounds at most, 41 turns: {reads:?}");
+}
+
+/// R8: the recursion depth limit. Reach from 0 over a path of 1,030 edges takes a round an edge; past
+/// `MAX_ROUNDS` (1,024) the gate refuses the run by name (`WHY_DEPTH`), on the device, after its last round.
+#[test]
+fn r8_a_recursion_past_the_depth_limit_is_refused() {
+    let prog = parse("p(y) :- e(0, y).\np(y) :- p(x), e(x, y).").unwrap();
+    let chain = e_adds(&[(0..1030).map(|i| (i, i + 1)).collect()]);
+    let (mut bench, atoms) = bench();
+    let b = super::check::strata_run(&mut bench, atoms, &prog, &chain).expect_err("a run past the depth limit");
+    assert!(b.what.contains(rerail_delta_twins::wave::WHY[rerail_delta_twins::wave::WHY_DEPTH as usize]), "{}: {}", b.id, b.what);
 }
 
 /// R8: an edge that joins two closed parts: every row from the first part's nodes to the second's comes at once, each

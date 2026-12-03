@@ -2400,38 +2400,6 @@ pub(super) unsafe fn i9aadf7d144cc37b5(l: &Launch, lid0: u32, k: R<1>, x0: u32, 
 	return res;
 }
 
-/// `wave_gate_lowest_items_n`.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i9ab70f978ad283b8(l: &Launch, lid0: u32, k: R<1>, arg0: *const u8, x1: *const u8, x2: *const u8, x3: *const u8, x4: *const u8, x5: *const u8) -> u32 {
-	let mut x6: *const u8 = core::ptr::null();
-	let mut x7: bool = false;
-	let mut live = k;
-	let mut res: u32 = 0;
-	if !any(&live) { return res; }
-	x6 = i23fa898e87babca6(l, lid0, live, arg0, (x1.wrapping_add(1u64.wrapping_mul(4u64) as usize) as *const u32).read_unaligned());
-	let mut t0: bool = (x6.wrapping_add(352usize) as *const u32).read_unaligned() != 0u32;
-	if t0 {
-		t0 = (x6.wrapping_add(356usize) as *const u32).read_unaligned() == 0u32;
-	}
-	let mut t1: bool = t0;
-	if t1 {
-		t1 = (x6.wrapping_add(364usize) as *const u32).read_unaligned() == 1u32;
-	}
-	x7 = t1;
-	let mut t2: bool = (x2.wrapping_add(8usize) as *const u32).read_unaligned() == 4u32;
-	if t2 {
-		t2 = x7;
-	}
-	let t3: u32;
-	if t2 {
-		t3 = i95883d5f5c3defea(l, lid0, live, x6);
-	} else {
-		t3 = 0u32;
-	}
-	res = t3;
-	return res;
-}
-
 /// `clif_f16_end_stated`.
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]

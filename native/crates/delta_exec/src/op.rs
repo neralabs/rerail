@@ -60,6 +60,9 @@ pub enum Mode {
     ReadWrite,
     /// Written and read inside the operation; nothing in it is kept after.
     Scratch,
+    /// An UglyCL program's control words (decision 0731's `WORD` row): read and written, the word's place among them
+    /// in a params field the program passes (`(at w)`).
+    Word,
 }
 
 impl Mode {
@@ -68,7 +71,7 @@ impl Mode {
         match self {
             Mode::Read => "ROBUFFER",
             Mode::Write => "WOBUFFER",
-            Mode::ReadWrite | Mode::Scratch => "RWBUFFER",
+            Mode::ReadWrite | Mode::Scratch | Mode::Word => "RWBUFFER",
         }
     }
 
@@ -970,6 +973,7 @@ impl Runner {
         crate::refs::register(&mut reg)?;
         crate::chains::register(&mut reg)?;
         crate::wave::register(&mut reg)?;
+        crate::program::register(&mut reg)?;
         Ok(Runner { reg, device: None, mix: None, launched: 0.into(), costs: Default::default() })
     }
 
@@ -1013,6 +1017,11 @@ impl Runner {
         if let Some(d) = &self.device {
             dir.open_batch(std::rc::Rc::clone(d));
         }
+    }
+
+    /// Whether it runs on the CPU alone (its twins): no device, so a read of a block's words costs no flush.
+    pub fn on_cpu(&self) -> bool {
+        self.device.is_none()
     }
 
     /// Its launches so far, wherever each ran: what a test counts a run's launches by (L4: an identity run's are its

@@ -55,6 +55,7 @@ pub mod kform;
 pub mod op;
 pub mod place;
 pub mod plan;
+pub mod program;
 pub mod refs;
 pub mod residency;
 pub mod semi;

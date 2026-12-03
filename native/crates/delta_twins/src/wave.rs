@@ -59,6 +59,16 @@ crate::params! {
     }
 }
 
+crate::params! {
+    /// `gate`'s: the wave's mode and the component's group of outputs, as `WaveP`'s; and where the run's word `more`
+    /// lies among its control words (an UglyCL program's `(at more)`), which the gate writes: whether rounds are left.
+    pub struct WaveGateP {
+        pub mode: u32,
+        pub group: u32,
+        pub more_at: u32,
+    }
+}
+
 /// `seed`'s modes: the single-file chains over the documents; the cross-file wave's cold chains, its terms, or its
 /// recheck chains over the candidates (0328's, every candidate's outside a recursive component); or a round's check
 /// of its component's candidates (Δfix's removal: those of the level decided, capped below it; then the rows gone for
@@ -222,14 +232,20 @@ pub const WHY_NEG_TERM: u32 = 2;
 pub const WHY_COUNT_BELOW: u32 = 3;
 pub const WHY_COUNTS_GROUP: u32 = 4;
 pub const WHY_FIX_PATTERNS: u32 = 5;
-pub const WHY: [&str; 6] = [
+pub const WHY_DEPTH: u32 = 6;
+pub const WHY: [&str; 7] = [
     "",
     "a cross-file head whose relation the run binds no output",
     "a term whose source is a negation",
     "a counted row whose derivations went below none",
     "a counted head whose counts the run binds in another group of outputs",
     "a recursive component its bodies probe by more than PX_MAX patterns",
+    "a recursion past MAX_ROUNDS (1024) rounds",
 ];
+
+/// A run's recursion depth limit: its rounds past the first pass, at most. The gate refuses a round past it
+/// (`WHY_DEPTH`), on the device, whatever bounds the language puts on recursion.
+pub const MAX_ROUNDS: u32 = 1024;
 
 /// The output relations a `head` or `retract` launch writes: a runs slot each.
 pub const OUTS: usize = KFORM;
@@ -274,6 +290,8 @@ pub const G_CANDS: usize = 1;
 pub const G_RUNS: usize = 2;
 /// The pick list: the round's candidates to check (`pick`'s), their count then their places among the candidates.
 pub const G_PICK: usize = G_RUNS + OUTS;
+/// The run's control words (an UglyCL program's), where the gate writes `more` (`WaveGateP::more_at`).
+pub const G_MORE: usize = G_PICK + 1;
 pub const PK_N_AT: usize = BODY_AT;
 pub const PK_AT: usize = BODY_AT + 64;
 /// The slots of `retract`.
@@ -2347,7 +2365,11 @@ pub const RETRACT_PHASES: &[TwinPhase] = &[
 fn gate_items(c: &Ctx<'_, '_, '_>) -> u32 {
     let cands = c.read(G_CANDS);
     let on = word::<u32>(cands, CD_ROUND_AT) != 0 && word::<u32>(cands, CD_DONE_AT) == 0 && word::<u32>(cands, CD_PHASE_AT) == PH_REMOVE;
-    if wave_p(c).mode == MODE_LEVEL && on { cands_len(cands) as u32 } else { 0 }
+    if gate_p(c).mode == MODE_LEVEL && on { cands_len(cands) as u32 } else { 0 }
+}
+
+fn gate_p(c: &Ctx<'_, '_, '_>) -> WaveGateP {
+    <WaveGateP as crate::Params>::read(c.params)
 }
 
 /// `lowest`: a lane a candidate. A component's candidate pending: its level into the lowest pending (`CD_LOWEST_AT`,
@@ -2371,7 +2393,18 @@ fn gate_lowest(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
 /// (`MODE_TERMS`): each recursive output's source moves on to the rows written since the last (`LO` its rows then, `N`
 /// its rows now). Every operation of the round reads these words: none is a host param.
 fn gate(c: &mut Ctx<'_, '_, '_>, _: Tile) {
-    let w = wave_p(c);
+    gate_round(c);
+    // Whether rounds are left, in the run's word `more`: what its loop of rounds ends on.
+    let more_at = BODY_AT + 4 * gate_p(c).more_at as usize;
+    let ([cands], [ctl]) = c.views([G_CANDS], [G_MORE]);
+    let more = word::<u32>(cands, CD_ROUND_AT) != 0 && word::<u32>(cands, CD_DONE_AT) == 0;
+    if more_at + 4 <= ctl.len() {
+        set_word::<u32>(ctl, more_at, u32::from(more));
+    }
+}
+
+fn gate_round(c: &mut Ctx<'_, '_, '_>) {
+    let w = gate_p(c);
     let g = w.group;
     // A check's start (a round's, or 0328's recheck's in a run of rounds): its pick list emptied, its room the
     // candidates' (reached first, so a gate run again for room moves no word twice). 0328's moves no word.
@@ -2435,7 +2468,14 @@ fn gate(c: &mut Ctx<'_, '_, '_>, _: Tile) {
             }
         }
     }
-    set_word::<u32>(cands, CD_ROUND_AT, word::<u32>(cands, CD_ROUND_AT) + 1);
+    // The depth limit: a round past MAX_ROUNDS is refused, and the rounds end.
+    let round = word::<u32>(cands, CD_ROUND_AT);
+    if round >= MAX_ROUNDS {
+        set_word::<u32>(cands, CD_DONE_AT, FIX_DONE);
+        refuse(c, G_CANDS, WHY_DEPTH);
+        return;
+    }
+    set_word::<u32>(cands, CD_ROUND_AT, round + 1);
 }
 
 /// The candidates `pick` reads: a round's start, in its removal or the adds' first round, while its rounds are on; or
@@ -2443,7 +2483,7 @@ fn gate(c: &mut Ctx<'_, '_, '_>, _: Tile) {
 fn pick_items(c: &Ctx<'_, '_, '_>) -> u32 {
     let cands = c.read(G_CANDS);
     let on = word::<u32>(cands, CD_ROUND_AT) != 0 && word::<u32>(cands, CD_DONE_AT) == 0;
-    let picks = match wave_p(c).mode {
+    let picks = match gate_p(c).mode {
         MODE_LEVEL => word::<u32>(cands, CD_PHASE_AT) != PH_ADDS,
         MODE_RECHECK => true,
         _ => false,
@@ -2455,7 +2495,7 @@ fn pick_items(c: &Ctx<'_, '_, '_>) -> u32 {
 /// at the level decided; gone for now in the adds' first round) into the pick list (the device's by an atomic count),
 /// which the check seeds from.
 fn gate_pick(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
-    let mode = wave_p(c).mode;
+    let mode = gate_p(c).mode;
     let ([cands], [pick]) = c.views([G_CANDS], [G_PICK]);
     let fix = Fix { phase: word::<u32>(cands, CD_PHASE_AT), level: word::<u32>(cands, CD_LEVEL_AT), pass: mode, ..Fix::NONE };
     for k in tile.items() {

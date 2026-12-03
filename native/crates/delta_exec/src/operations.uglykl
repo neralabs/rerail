@@ -339,4 +339,12 @@ DECLARE_KERNEL2(delta_exec, wave_gate,
     ROBUFFER, ukl_facts_block, run6, "[block]",
     ROBUFFER, ukl_facts_block, run7, "[block]",
     RWBUFFER, ukl_control_block, pick, "[block]",
-    ARGS, WaveP, p, )
+    WORD, ukl_control_block, more, "[block]",
+    ARGS, WaveGateP, p, )
+
+// rerail_delta_exec::program
+// An UglyCL program's gate (decision 0731): its code over the run's control words.
+DECLARE_KERNEL2(delta_exec, uglycl_gate,
+    RWBUFFER, ukl_control_block, ctl, "[block]",
+    ROBUFFER, ukl_control_block, code, "[block]",
+    ARGS, GateP, p, )

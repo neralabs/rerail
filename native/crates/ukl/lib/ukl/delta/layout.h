@@ -437,6 +437,8 @@
 #define G_CANDS 1u
 #define G_RUNS 2u
 #define G_PICK 10u
+#define G_MORE 11u
+#define MAX_ROUNDS 1024u
 #define S_PICK 5u
 #define PK_N_AT 320u
 #define PK_AT 384u
@@ -504,5 +506,6 @@
 #define WHY_NEG_TERM 2u
 #define WHY_COUNT_BELOW 3u
 #define WHY_COUNTS_GROUP 4u
+#define WHY_DEPTH 6u
 #define CACHE_DEAD 4294967295u
 #define NO_DOC ((int64_t)0x8000000000000000ull)
