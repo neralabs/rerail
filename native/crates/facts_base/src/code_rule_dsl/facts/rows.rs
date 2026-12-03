@@ -2420,6 +2420,20 @@ impl Part {
         }
     }
 
+    /// The offset in its block of its chain's far link (`link`: the relation whose base lies in another block,
+    /// `FAR_BASE`), which a kernel reads the far base through (`<ukl/rel_far.h>`): none when its chain lies in its
+    /// block alone. A chain has one far link at most (`Rows::links`, `far_link`), in its own block.
+    pub fn far_link_at(&self) -> Option<usize> {
+        let mut p = self;
+        loop {
+            if p.rel().far_base() {
+                debug_assert!(Arc::ptr_eq(&p.facts, &self.facts), "a far link in another block than its chain's top");
+                return Some(p.rel_at());
+            }
+            p = p.base.as_ref()?;
+        }
+    }
+
     /// Whether it continues `base`'s rows, all it reads (`continuing`).
     fn continues_of(&self, base: &Part) -> bool {
         self.base.as_ref().is_some_and(|b| Arc::ptr_eq(&b.held, &base.held) && b.len() == base.len()) && self.rel().base_rows == base.reads()
@@ -2631,6 +2645,11 @@ impl InBlock {
     /// `facts`' (the kernels' `far`): none when it reads only its block.
     pub fn far(&self) -> Option<Arc<Facts>> {
         self.part.as_ref().and_then(Part::far_facts)
+    }
+
+    /// Its chain's far link's offset in its block (`Part::far_link_at`): none when it reads only its block.
+    pub fn far_link_at(&self) -> Option<usize> {
+        self.part.as_ref().and_then(Part::far_link_at)
     }
 
     /// The relation it binds, where it lies.
