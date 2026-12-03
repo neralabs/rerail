@@ -227,7 +227,7 @@ UKL_INLINE void micro_run(uint32_t FRAMES,UKL_GLOBAL const DocView* docs,TapeBlo
   uint64_t mask=0ul;uint32_t pass=0u,file=0u,group=0u;
   SimdRoots r=simd_roots(0ul,lane __UKL_ARGS);
   bool walking=true,fresh=true;
-  UklWorkQueue wq={q.slots,q.control,q.capacity,0u,0u};
+  UklWorkQueue wq={q.slots,q.control,q.capacity,0u,0u,q.control+5u};
   uint32_t turn=0u;
   while(true){
     uint32_t p=0u,f=0u,start=0u,depth0=0u;
@@ -256,7 +256,7 @@ UKL_INLINE void micro_run(uint32_t FRAMES,UKL_GLOBAL const DocView* docs,TapeBlo
       if(ukl_atomic_load(&flags[2])!=0u)return;
       uint32_t at;
       if(!ukl_wq_take(wq,&at))return;
-      ukl_share_acquire();
+      ukl_wq_acquire();
       UKL_GLOBAL uint32_t* spilled=q.items+at*MICRO_ITEM;
       uint32_t w[MICRO_ITEM];
       for(uint32_t k=0u;k<MICRO_ITEM;k++)w[k]=ukl_atomic_load(&spilled[k]);
@@ -295,14 +295,17 @@ UKL_INLINE uint32_t scan_cut(Tree t,MicroFrame f,WalkRead r){
   return cut>f.next&&cut<f.end?cut:MICRO_NONE;
 }
 // A frame given to the dispatch's work queue, as its walk's start, pass and document; false where the queue is full.
+// Where plain data is not shared within a dispatch (`UKL_SHARE` 0: WebGPU), none: a take reaches only what earlier
+// dispatches pushed, and the queue is fresh each dispatch, so the frame stays with its walker.
 UKL_INLINE bool spill_give(MicroQ q,MicroFrame give,uint32_t start){
+  if(!UKL_SHARE)return false;
   uint32_t at=ukl_atomic_add(&q.control[4],1u);
   if(at>=q.capacity)return false;
   UKL_GLOBAL uint32_t* item=q.items+at*MICRO_ITEM;
   uint32_t w[MICRO_ITEM]={give.pc,give.node,give.resume,give.named,give.next,give.end,give.cursors[0],give.cursors[1],give.cursors[2],give.cursors[3],give.cursors[4],give.cursors[5],give.cursors[6],give.cursors[7],give.capture0,give.capture1,give.captured,start,q.pass,q.doc};
   for(uint32_t k=0u;k<MICRO_ITEM;k++)ukl_atomic_store(&item[k],w[k]);
-  ukl_share_release();
-  UklWorkQueue wq={q.slots,q.control,q.capacity,0u,0u};
+  ukl_wq_release();
+  UklWorkQueue wq={q.slots,q.control,q.capacity,0u,0u,q.control+5u};
   return ukl_wq_push(wq,at);
 }
 
@@ -628,7 +631,7 @@ UKL_DEFINE_KERNEL(label_passes, label_micro,
                   RWBUFFER, MicroFrame, stacks,   "[threads * shape.frames]",
                   ARGS,     Shape,      shape,    ,
                   RWBUFFER, uint32_t,   qslots,   "[shape.queue]",
-                  RWBUFFER, uint32_t,   qcontrol, "[5]",
+                  RWBUFFER, uint32_t,   qcontrol, "[6]",
                   RWBUFFER, uint32_t,   qitems,   "[shape.queue * 20]",
                   RWBUFFER, uint32_t,   wstats,   "[3 * passes]",
                   UKL_BLOCKS8,
@@ -1283,7 +1286,7 @@ UKL_DEFINE_KERNEL(label_passes, label_phase,
                   RWBUFFER, uint32_t,      flags,        "[4]",
                   ROBUFFER, uint32_t,      parents,      "[32 * shape.recursive]",
                   UKL_BLOCKS8,
-                  RWBUFFER, uint32_t,      phasequeue,   "[6 + 3 * formulas + capacity]",
+                  RWBUFFER, uint32_t,      phasequeue,   "[7 + 3 * formulas + capacity]",
                   SHARED,   uint32_t,      part,         64,
                   SHARED,   uint32_t,      took,         2,
                   LID0,     uint32_t,      lane,         )
@@ -1296,7 +1299,7 @@ UKL_DEFINE_KERNEL(label_passes, label_phase,
   UKL_GLOBAL uint32_t* left=done+count;
   UKL_GLOBAL uint32_t* again=left+count;
   UklWorkQueue q;
-  q.control=phasequeue;q.slots=phasequeue+6u+3u*count;q.capacity=phasequeue[5];q.ring=0u;q.budget=0u;
+  q.control=phasequeue;q.slots=phasequeue+6u+3u*count;q.capacity=phasequeue[5];q.ring=0u;q.budget=0u;q.limit=q.slots+q.capacity;
   // Bounded: each turn does an item or ends the group.
   for(uint32_t turn=0u;turn<UKL_WQ_TURNS;turn++){
     if(lane==0u){
@@ -1308,7 +1311,7 @@ UKL_DEFINE_KERNEL(label_passes, label_phase,
       }
       if(got==0u&&ukl_wq_take(q,&item))got=2u;
       // What the phase before wrote, seen after the take (the pusher's release before its push).
-      ukl_share_acquire();
+      ukl_wq_acquire();
       took[0]=got;took[1]=item;
     }
     ukl_tg_barrier();
@@ -1322,7 +1325,7 @@ UKL_DEFINE_KERNEL(label_passes, label_phase,
     // the blocks). After a loop's phase, the next is its first again while a member is left.
     ukl_tg_barrier_device();
     if(lane==0u){
-      ukl_share_release();
+      ukl_wq_release();
       uint32_t finished=ukl_atomic_add(&done[y],1u)+1u,next=0u;
       if(finished%blocks==0u){
         uint32_t at=program[4u*y],instructions=program[4u*y+1u],phases=program[4u*y+3u];
@@ -1338,7 +1341,7 @@ UKL_DEFINE_KERNEL(label_passes, label_phase,
         next=next<phases?next+1u:0u;
       }
       took[0]=next;
-      ukl_share_fence();
+      ukl_wq_fence();
     }
     ukl_tg_barrier();
     if(took[0]!=0u){

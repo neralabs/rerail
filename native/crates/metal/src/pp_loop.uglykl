@@ -154,11 +154,13 @@
 // read by their caller while another group read them too), its slots, then each piece's (by its start) holes pending (and 1 while it reads),
 // flags (1: read again) and first chunk (`LpOut`'s).
 #define LPQ_CTL (16u)
+// The takes' reach (`<ukl/workqueue.h>`'s `limit`): a word of the control's, the host's before each launch.
+#define LPQ_REACH (15u)
 UKL_INLINE uint32_t lpq_cap(Ar a) { return 3u * a.lpq_top + 64u + a.tok_cap / 3u; }
 UKL_INLINE UklWorkQueue lp_wq(Ar a) {
     UklWorkQueue q;
     q.slots = (UKL_GLOBAL uint32_t*)(a.lpq + LPQ_CTL); q.control = (UKL_GLOBAL uint32_t*)a.lpq;
-    q.capacity = lpq_cap(a); q.ring = 0u; q.budget = 0u;
+    q.capacity = lpq_cap(a); q.ring = 0u; q.budget = 0u; q.limit = (UKL_GLOBAL uint32_t*)(a.lpq + LPQ_REACH);
     return q;
 }
 UKL_INLINE PP_GLOBAL uint32_t* lp_preq(Ar a) { return a.lpq + LPQ_CTL + lpq_cap(a); }
@@ -1738,7 +1740,7 @@ UKL_INLINE void lp_args_post(UKL_GLOBAL LpRun* r, Ux u, Ar a, UKL_GLOBAL LpCall*
         a.psrc[rq + 5u] = d0; a.pst[rq + 5u] = nd; a.pn[rq + 5u] = lb; a.pexp[rq + 5u] = r->rq_lvl + 1u;
         a.psrc[rq + 6u] = r->s0; a.pst[rq + 6u] = 0u; a.pn[rq + 6u] = 0u; a.pexp[rq + 6u] = 0u;
         a.psrc[rq + 7u] = 0u; a.pst[rq + 7u] = 0u;
-        ukl_share_release();
+        ukl_wq_release();
         if (!ukl_wq_push(lp_wq(a), LQ_REQ | rq)) return;
         a.pexp[e] = rq | LP_HOLDRQ;
         ukl_atomic_add(&a.lpq[5], 1u);
@@ -2533,7 +2535,7 @@ UKL_INLINE bool lp_rq_post(UKL_GLOBAL LpRun* r, UKL_PRIVATE LpOut* o, Ux u, Ar a
         }
         lp_hold_add(a, me);
         ukl_atomic_add(&a.lpq[5], 1u);
-        ukl_share_release();
+        ukl_wq_release();
         if (!ukl_wq_push(lp_wq(a), LQ_REQ | rq)) { px_refuse(a.ctl, X_ROOM); r->stop = LP_REFUSED; return false; }
         rid = rq;
     }
@@ -3817,7 +3819,7 @@ UKL_INLINE void lp_run(Ux u, Ar a, PP_GLOBAL const uint32_t* ops, PP_GLOBAL uint
         if (ln == 0u) (void)lp_spend(a, trn, LP_ITEM_WORK);
         // What its poster wrote before the push (a request's record, its arguments' entries; a piece read again,
         // its requests' results) seen by every lane: the take's acquire.
-        ukl_share_acquire();
+        ukl_wq_acquire();
         item = ukl_sg_shuffle(item, 0u __UKL_ARGS);
         uint32_t kind = item & LQ_KIND, x = item & ~LQ_KIND;
         uint32_t s0 = kind == LQ_REQ ? (ln == 0u ? a.psrc[x + 6u] : 0u) : x;

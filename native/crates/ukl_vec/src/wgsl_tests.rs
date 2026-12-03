@@ -899,6 +899,7 @@ fn queue_as_wgsl() {
     capacity: u32,
     ring: u32,
     budget: u32,
+    limit: u32,
 }
 
 @group(0) @binding(0) var<storage, read_write> words: array<atomic<u32>>;
@@ -921,6 +922,14 @@ fn ukl_wq_end(q: UklWorkQueue) -> u32 {
     } else {
         return q.capacity;
     }
+}
+
+fn ukl_wq_reach(q: UklWorkQueue) -> u32 {
+    var tail = atomicLoad(&words[q.control + 1]);
+    let end = ukl_wq_end(q);
+    let limit = atomicLoad(&words[q.limit]);
+    tail = select(limit, tail, tail < limit);
+    return select(end, tail, tail < end);
 }
 
 fn ukl_wq_slot(q: UklWorkQueue, p: u32) -> u32 {
@@ -948,9 +957,7 @@ fn ukl_wq_take(q: UklWorkQueue, item: ptr<function, u32>) -> bool {
     var head = atomicLoad(&words[q.control]);
     var claimed = false;
     for (var attempt = 0u; attempt < 100000000u && !claimed; attempt++) {
-        var tail = atomicLoad(&words[q.control + 1]);
-        let end = ukl_wq_end(q);
-        tail = select(end, tail, tail < end);
+        let tail = ukl_wq_reach(q);
         if (head >= tail) {
             return false;
         }
@@ -976,6 +983,7 @@ fn queue_of(cap: u32) -> UklWorkQueue {
     q.capacity = cap;
     q.ring = 0u;
     q.budget = 0u;
+    q.limit = 7u;
     return q;
 }
 

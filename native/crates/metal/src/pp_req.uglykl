@@ -322,10 +322,13 @@ UKL_INLINE void rx_publish(Ar a, uint32_t i, uint32_t rec) {
 // The queue (`LPQ`): its control words, then its slots, the rest of the store. An item: a request to run (or go on
 // from where it waited), an occurrence to make (`rx_occ_make`), a range of an occurrence to write out (`rx_emit`).
 #define RXQ_CTL (16u)
+// The takes' reach (`<ukl/workqueue.h>`'s `limit`): a word of the control's, the host's before each launch.
+#define RXQ_REACH (15u)
 UKL_INLINE UklWorkQueue rx_wq(Ar a) {
     UklWorkQueue q;
     q.slots = (UKL_GLOBAL uint32_t*)(a.lpq + RXQ_CTL); q.control = (UKL_GLOBAL uint32_t*)a.lpq;
     q.capacity = 8u * a.lpq_top + 64u + a.tok_cap / 3u; q.ring = 0u; q.budget = 0u;
+    q.limit = (UKL_GLOBAL uint32_t*)(a.lpq + RXQ_REACH);
     return q;
 }
 // The queue's counts (`LPQ` 5 on): the requests made, the memo's hits, the waits, the waits resumed, the steps.
@@ -339,7 +342,7 @@ UKL_INLINE UklWorkQueue rx_wq(Ar a) {
 #define QI_EMIT (3u << 30)
 #define QI_KIND (3u << 30)
 UKL_INLINE void rx_push(Ar a, uint32_t item) {
-    ukl_share_release();
+    ukl_wq_release();
     if (!ukl_wq_push(rx_wq(a), item)) px_refuse(a.ctl, X_ROOM);
 }
 // Adds `item` to request `r`'s waiters: false where it is done already (the waiter goes on at once).
@@ -2585,7 +2588,7 @@ UKL_INLINE void rx_work(Ux u, Ar a, RxIn in, uint32_t ln, uint32_t idle __UKL_PA
         ukl_mask_t mask = ukl_sg_ballot(got __UKL_ARGS);
         // What the items' pushers wrote before their pushes (each released, `rx_push`), seen here: another group's
         // records are read after this fence, never from a line this group's cache held before it (CUDA's L1).
-        if (mask != 0u) ukl_share_acquire();
+        if (mask != 0u) ukl_wq_acquire();
         for (uint32_t j = 0u; j < RX_W; j++) {
             if ((((uint64_t)mask >> j) & 1ul) == 0ul) continue;
             uint32_t it = ukl_sg_shuffle(item, j __UKL_ARGS);

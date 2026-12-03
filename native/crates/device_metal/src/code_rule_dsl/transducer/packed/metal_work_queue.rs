@@ -22,7 +22,9 @@ const ITEMS: u64 = 1 << 20;
 /// A worker's budget is this many shares: one that finishes its items sooner takes more.
 const SHARES: u64 = 4;
 
-/// A linear queue: `slots` (an item + 1 per slot), `control` (head, tail, active, overflow).
+/// A linear queue: `slots` (an item + 1 per slot), `control` (head, tail, active, overflow, and the takes' reach:
+/// `<ukl/workqueue.h>`'s `limit`, the tail before each launch, read only where a backend does not share plain data
+/// within a launch).
 pub(in crate::code_rule_dsl) struct Queue {
     pub(in crate::code_rule_dsl) slots: super::blocks::Block,
     pub(in crate::code_rule_dsl) control: super::blocks::Block,
@@ -43,7 +45,7 @@ impl Queue {
         let count = initial.len() as u32;
         Ok(Self {
             slots: super::blocks::upload(&slots)?,
-            control: super::blocks::upload(&[0, count, count, 0_u32])?,
+            control: super::blocks::upload(&[0, count, count, 0_u32, count])?,
             capacity: capacity as u32,
         })
     }
@@ -58,6 +60,13 @@ impl Queue {
         let words = self.control.read::<u32>(4);
         [words[0], words[1], words[2], words[3]]
     }
+
+    /// The takes' reach for the next launch: the tail (what the launches before pushed).
+    fn reach(&self) {
+        let tail = self.control()[1];
+        // SAFETY: the control's five words; no launch runs while the host writes.
+        unsafe { self.control.host().cast::<u32>().add(4).write(tail) };
+    }
 }
 
 /// A worker's items in a launch at most (`ukl_wq_spent`) for `groups` worker groups.
@@ -66,9 +75,10 @@ pub(in crate::code_rule_dsl) fn budget(groups: u64) -> u32 {
 }
 
 /// The launches of a queue at most: a launch that leaves items had a worker that spent its
-/// budget, so each takes `budget` items at least, and a linear queue holds `capacity`.
+/// budget, so each takes `budget` items at least, and a linear queue holds `capacity`. Where a take reaches only what
+/// the launches before pushed (`<ukl/workqueue.h>`'s `limit`), a launch takes one at least.
 fn launches(capacity: u32, budget: u32) -> usize {
-    capacity.div_ceil(budget.max(1)) as usize + 1
+    capacity.div_ceil(budget.max(1)).max(capacity) as usize + 1
 }
 
 /// The worker groups for `items` initial items.
@@ -103,6 +113,7 @@ pub(in crate::code_rule_dsl) fn run(
     let mut gpu = 0.0;
     for launch in 1..=launches(queue.capacity, budget) {
         let at = host_seconds();
+        queue.reach();
         let mut command = lane::Command::new(label);
         bind(command.launch(kernel, label)).groups([groups, 1, 1], [WIDTH, 1, 1]);
         phases[2] += host_seconds() - at;

@@ -490,6 +490,8 @@ const PQ_CAP: usize = 3;
 const PQ_CTL: usize = 4;
 const PQ_BUDGET: usize = 9;
 const PQ_LAYS: usize = 16;
+/// The takes' reach (`pp_grid.uglykl`'s `PQ_REACH`, `<ukl/workqueue.h>`'s `limit`): the tail before a launch.
+const PQ_REACH: usize = 15;
 /// An item's tile bits (`PP_TILE_BITS`): an item is a unit's index above them.
 const PP_TILE_BITS: u32 = 12;
 
@@ -514,6 +516,7 @@ impl Queue {
         // Head 0, tail and active the units' first tiles, no overflow, the ring's base 0.
         w[PQ_CTL + 1] = n as u32;
         w[PQ_CTL + 2] = n as u32;
+        w[PQ_REACH] = n as u32;
         w[PQ_BUDGET] = crate::pp_arena::BUDGET;
         w[PQ_LAYS..PQ_LAYS + n].copy_from_slice(lays); // copy: not block data (the units' layouts' offsets)
         let slots = PQ_LAYS + n;

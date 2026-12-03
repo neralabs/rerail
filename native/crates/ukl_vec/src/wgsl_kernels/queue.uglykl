@@ -10,6 +10,8 @@ UKL_INLINE UklWorkQueue queue_of(UKL_GLOBAL uint32_t* words, uint32_t cap)
     q.capacity = cap;
     q.ring = 0u;
     q.budget = 0u;
+    // The takes' reach (the host's before each launch, `<ukl/workqueue.h>`'s `limit`): a free control word.
+    q.limit = words + 7u;
     return q;
 }
 

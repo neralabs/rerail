@@ -91,6 +91,9 @@ enum Arg {
     Local(String, u64),
     /// A buffer reached through an address another holds, and whether the kernel writes it.
     Uses(Buffer, bool),
+    /// The launch's work queue (`Launch::queue`): its buffer, its control's word, its takes' reach's word, and its
+    /// launches at most.
+    Queue(Buffer, u64, u64, u64),
 }
 
 enum Grid {
@@ -203,6 +206,8 @@ fn bind_and_run(queue: &ComputeQueue, kernel: &ComputeFunction, args: &[Arg], gr
             Arg::Local(name, bytes) => ctx.set_thread_group_memory(index(kernel, name)?, *bytes),
             Arg::Uses(b, true) => ctx.use_buffer(b),
             Arg::Uses(b, false) => ctx.use_buffer_read(b),
+            // Every device here shares plain data within a launch: one launch does the queue's items.
+            Arg::Queue(..) => {}
         }
     }
     match grid {
@@ -296,6 +301,16 @@ impl Launch<'_> {
             self = self.buffer(&format!("blk{k}"), blocks.get(k).unwrap_or(&blocks[0]));
         }
         self.buffer("blkd", row)
+    }
+
+    /// The launch runs a work queue (`<ukl/workqueue.h>`) whose control is at word `control` of `buffer` and whose
+    /// takes' reach (`limit`) at word `reach`. A device that shares plain data between groups within a launch (every
+    /// device here: `<ukl/msg.h>`'s `UKL_SHARE`) launches it once, and its workers do every item. One that does not
+    /// (WebGPU) launches it again, the reach the tail first (copied on the device), while the queue has items active,
+    /// `most` launches at most: a take there reaches only what earlier launches pushed.
+    pub fn queue(mut self, buffer: &Buffer, control: u64, reach: u64, most: u64) -> Self {
+        self.args.push(Arg::Queue(buffer.clone(), control, reach, most));
+        self
     }
 
     /// A buffer the kernel only reads through an address another holds (a slab's blocks).

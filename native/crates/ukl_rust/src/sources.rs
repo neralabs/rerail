@@ -2,4 +2,4 @@
 //! with the kernels (`UKL_RS_WRITE=1`), and fail if they differ.
 
 /// `label_passes.uglykl` as the engine assembles it for a batch of format 16 (`label_parents_w8`, `label_leaves_w8`).
-pub const LABEL_PASSES_16: u64 = 0xbe0bad0d6b9a85a8;
+pub const LABEL_PASSES_16: u64 = 0x3fbf590f53295fd2;

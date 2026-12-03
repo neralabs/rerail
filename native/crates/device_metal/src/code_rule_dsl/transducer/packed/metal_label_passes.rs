@@ -3115,12 +3115,13 @@ impl Runner<'_> {
             let dispatched = groups * formulas;
             let again = |program: &PhaseProgram| program.loops.iter().map(|&(last, first)| u64::from(last - first + 1) * u64::from(PHASE_CHAIN_MOST - 1)).sum::<u64>();
             let capacity = own.iter().map(|program| (u64::from(program.phases.max(1) - 1) + again(program)) * groups).sum::<u64>() + dispatched;
-            if u64::from(phases) * formulas * groups >= u64::from(u32::MAX - 2) || 6 + 3 * formulas + capacity > u64::from(u32::MAX) {
+            if u64::from(phases) * formulas * groups >= u64::from(u32::MAX - 2) || 7 + 3 * formulas + capacity > u64::from(u32::MAX) {
                 return Err(Error::BackendCapacity);
             }
             // Not an upload: the queue's control, its seeds' count and each formula's items done, loop word and runs
-            // again, all zero, and its capacity (word 5), written once here; its slots, empty.
-            let queue = HostMapped::zeroed::<u32>((6 + 3 * formulas + capacity) as usize)?;
+            // again, all zero, and its capacity (word 5), written once here; its slots, empty; then the takes' reach
+            // (`<ukl/workqueue.h>`'s `limit`: none pushed before the first launch).
+            let queue = HostMapped::zeroed::<u32>((7 + 3 * formulas + capacity) as usize)?;
             unsafe { queue.host().cast::<u32>().add(5).write(capacity as u32) };
             let queue_buffer = queue.buffer().clone();
             self.phase_queues.push(queue);
@@ -3142,6 +3143,7 @@ impl Runner<'_> {
                 .slot(13, &flags, 0)
                 .slot(14, &parents, 0)
                 .slot(queue_slot, &queue_buffer, 0)
+                .queue(&queue_buffer, 0, 6 + 3 * formulas + capacity, capacity + 1)
                 .groups([dispatched, 1, 1], [PHASE_WORDS, 1, 1]);
             let _ = self.split(KERNELS[PHASE_KERNEL]);
         }
