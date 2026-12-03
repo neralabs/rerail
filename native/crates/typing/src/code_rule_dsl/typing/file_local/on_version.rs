@@ -149,9 +149,10 @@ impl FileLocal {
         if p.given_split().is_some() {
             return Ok(crate::code_rule_dsl::logic::program_image::manager::analysis::<FileLocal>(v)?.locations.clone());
         }
-        let in_scope: Vec<bool> = (0..p.rels.n as u32).map(|r| p.rels.is_derived(r)).collect();
-        let (_, real, _) = p.columns(&Forms::new(&p), &in_scope, None);
-        Ok((0..p.rels.n as u32).filter(|&r| p.rels.is_derived(r)).map(|r| (p.name(r).to_owned(), real[r as usize].clone())).collect())
+        // The whole split's fixpoints, held by the version: its whole split, made next where nothing is read through an
+        // existence relation (`stage`'s later layers), finds them made.
+        let c = crate::code_rule_dsl::logic::program_image::manager::analysis::<SplitColumns>(v)?;
+        Ok((0..p.rels.n as u32).filter(|&r| p.rels.is_derived(r)).map(|r| (p.name(r).to_owned(), c.real[r as usize].clone())).collect())
     }
 
     pub fn staging(v: &std::sync::Arc<Version>, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> Result<Staging, String> {
@@ -290,7 +291,7 @@ impl FileLocal {
                         return Err(format!("{} break(s) of decision 0729's rules (placement is declared):\n{}", unseen.len(), unseen.join("\n")));
                     }
                 }
-                refuse(Program::without(v, f, &names).split(None, None))?
+                refuse(Program::without(v, f, &names).split_without(&whole, &taken))?
             }
         };
         for (r, c) in &refused {
@@ -299,6 +300,28 @@ impl FileLocal {
             *e = if e.is_empty() { c.clone() } else { format!("{e}; {c}") };
         }
         Ok(Staging { staged: names, refused, split })
+    }
+}
+
+/// The whole split's fixpoints (`Program::columns` over every derived relation, by relation id): the placing columns,
+/// the location columns and the nullable ones. Held by the version for a reader of them alone (`FileLocal::locations_of`,
+/// before each layer's staging), so the version's whole split made after it finds them (`FileLocal::compute`).
+#[derive(Debug, PartialEq)]
+pub struct SplitColumns {
+    locs: Vec<Vector<usize>>,
+    real: Vec<Vector<usize>>,
+    nulls: Vec<Vector<usize>>,
+}
+
+impl Analysis for SplitColumns {
+    const NAME: &'static str = "file-local split's columns";
+    const READS: Reads = FileLocal::READS;
+    fn compute(cx: &Cx<'_>) -> Result<SplitColumns, String> {
+        let d = cx.get::<FieldsData>()?;
+        let p = Program::of(cx.v(), Fields::over(cx.v(), &d));
+        let in_scope: Vec<bool> = (0..p.rels.n as u32).map(|r| p.rels.is_derived(r)).collect();
+        let (locs, real, nulls) = p.columns(&Forms::new(&p), &in_scope, None);
+        Ok(SplitColumns { locs, real, nulls })
     }
 }
 
@@ -315,7 +338,9 @@ impl Analysis for FileLocal {
         // A part's split (decision 0345 stage 2): its own relations, the ones another part derives read as given.
         let split = match p.given_split() {
             Some((scope, given)) => p.split(Some(&scope), Some(&given)),
-            None => p.split(None, None),
+            // Its fixpoints where a reader of them alone made them (`locations_of`); else made here, with the rule forms
+            // the rest of the split reads.
+            None => p.split_over(None, None, cx.held::<SplitColumns>().as_deref()),
         };
         refuse(split)
     }
@@ -579,6 +604,49 @@ impl<'v> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !staged.contains(v.rel_name(r.head().rel())) && !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, staged);
         Program { v, f, rules, rels, holds: Default::default() }
+    }
+
+    /// `self`, a program without staged relations `staged` (`Program::without`), split from `whole`, the whole split of
+    /// the program with them: a relation's place follows its declaration and what it reads (decision 0729), so only the
+    /// cone of the staged relations' readers is split again, each with its component, as `FileLocal::maintain` splits
+    /// an edit's. Whole past half the relations. Made whole each time, it was a layer's second whole split of a program
+    /// of the 50-file data layer's 2,700 relations, the main thread's alone.
+    fn split_without(&self, whole: &FileLocal, staged: &BTreeSet<u32>) -> FileLocal {
+        let comp = self.components();
+        let mut members: std::collections::HashMap<u32, Vector<u32>> = std::collections::HashMap::new();
+        for r in (0..self.rels.n as u32).filter(|&r| self.rels.is_derived(r)) {
+            members.entry(comp[r as usize]).or_default().push(r);
+        }
+        let mut scope: BTreeSet<u32> = BTreeSet::new();
+        let mut todo: Vec<u32> = staged.iter().copied().collect();
+        while let Some(x) = todo.pop() {
+            for &k in self.rels.reading(x) {
+                let h = self.rels.head[k];
+                if self.rels.is_derived(h) && !scope.contains(&h) {
+                    for &m in members.get(&comp[h as usize]).map_or(&[][..], |m| m.as_slice()) {
+                        if scope.insert(m) {
+                            todo.push(m);
+                        }
+                    }
+                }
+            }
+        }
+        if scope.len() * 2 > self.rels.derived_count {
+            return self.split(None, None);
+        }
+        let split = {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: {} of {} relations below a stage's", scope.len(), self.rels.derived_count));
+            self.split(Some(&scope), Some(whole))
+        };
+        if cfg!(debug_assertions) || std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
+            let made = self.split(None, None);
+            if made != split {
+                let (a, b) = (split.rows(self.v).unwrap_or_default(), made.rows(self.v).unwrap_or_default());
+                let only = |x: &[crate::code_rule_dsl::logic::program_image::manager::Row], y: &[crate::code_rule_dsl::logic::program_image::manager::Row]| x.iter().filter(|r| !y.contains(r)).take(8).map(|r| format!("{r:?}")).collect::<Vec<_>>();
+                panic!("the split below a stage's ({} of {} relations) is not the whole split: its own rows {:?}, the whole's {:?}", scope.len(), self.rels.derived_count, only(&a, &b), only(&b, &a));
+            }
+        }
+        split
     }
 
     /// Each relation's columns that may hold a position (`POSITIONS`' values, decision 0649), to their fixed point: a
@@ -1196,6 +1264,11 @@ impl<'v> Program<'v> {
     /// `prev` and every relation that reads one, transitively (`maintain`): a relation outside reads none inside, so its
     /// place in each fixpoint is what it was, and each fixpoint inside starts from the top with that boundary fixed.
     fn split(&self, scope: Option<&BTreeSet<u32>>, prev: Option<&FileLocal>) -> FileLocal {
+        self.split_over(scope, prev, None)
+    }
+
+    /// `split`, its fixpoints `made` where they are (a whole split's, `SplitColumns`: `scope` and `prev` none).
+    fn split_over(&self, scope: Option<&BTreeSet<u32>>, prev: Option<&FileLocal>, made: Option<&SplitColumns>) -> FileLocal {
         let rels = &self.rels;
         let n = rels.n;
         let in_scope: Vec<bool> = (0..n as u32).map(|r| rels.is_derived(r) && scope.is_none_or(|s| s.contains(&r))).collect();
@@ -1203,7 +1276,14 @@ impl<'v> Program<'v> {
         let forms = Forms::new(self);
         let constant = self.constants(&forms, &in_scope, prev.map(|p| &p.constants));
         let placeless: Vec<bool> = (0..n).map(|r| rels.fact[r] || constant[r] || rels.placeless_input[r] || rels.chunk_value[r] || rels.test[r]).collect();
-        let (locs, real, nulls) = self.columns(&forms, &in_scope, prev);
+        let own;
+        let (locs, real, nulls) = match made.filter(|_| scope.is_none() && prev.is_none()) {
+            Some(c) => (&c.locs, &c.real, &c.nulls),
+            None => {
+                own = self.columns(&forms, &in_scope, prev);
+                (&own.0, &own.1, &own.2)
+            }
+        };
         let derived = || (0..n as u32).filter(|&r| rels.is_derived(r));
         // The split places by the placing columns; it publishes those filled from a location (decision 0665).
         let locations: BTreeMap<String, Vector<usize>> = derived().map(|r| (self.name(r).to_owned(), real[r as usize].clone())).collect();

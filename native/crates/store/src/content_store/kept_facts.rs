@@ -379,8 +379,20 @@ struct StagedFile {
     _held: std::sync::Arc<std::fs::File>,
 }
 
-/// Where a gather's stage job leaves its files for the gather's commit job: `None` until it ran.
-type StagedSlot = std::sync::Arc<std::sync::Mutex<Option<Result<Vec<StagedFile>, String>>>>;
+/// A gather's stage job until one takes it: the cores (`cores_spawn`), its wave's commit, or a reader of its files,
+/// whichever comes first, so none waits for a core that never takes it.
+type StageTask = Arc<std::sync::Mutex<Option<KeptStage>>>;
+
+/// Runs `task`'s stage job if no one has taken it.
+fn run_stage(task: &StageTask) {
+    let stage = task.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(stage) = stage {
+        stage.run();
+    }
+}
+
+/// Where a gather's stage job leaves its files for the gather's commit job: `None` until it ran, the commit waiting.
+type StagedSlot = std::sync::Arc<(std::sync::Mutex<Option<Result<Vec<StagedFile>, String>>>, std::sync::Condvar)>;
 
 /// Whether `p` is written ahead of its wave (`KeptStage`): its rows are columns as they are, no atom column that a
 /// forked process maps to the store's ids at its commit, and no documents' places the commit's transaction finds.
@@ -394,23 +406,149 @@ fn stages(p: &KeptPut, forked: bool) -> bool {
     p.rel != READERS && matches!(p.what, KeptWhat::Rows(_) | KeptWhat::Picked(_)) && (!forked || !p.types.iter().any(|t| matches!(t, b's' | b'p')))
 }
 
-/// A kept gather's rows, written as it closes (`Gather::close`'s `now`): each space's in a file of its own, on the
-/// writer's thread, outside any transaction, and let go. Its wave's commit (`KeptWrite`) only links the files into
-/// their chains. Held until the wave sealed, a cold run's kept puts were 2.3 GB of the writer's queue at the cross
-/// part's peak (3,089 files).
+/// A kept gather's rows, written as it closes (`Gather::close`): each space's in a file of its own, on a job of the
+/// cores, outside any transaction, and let go. Its wave's commit (`KeptWrite`) only links the files into their chains.
+/// Held until the wave sealed, a cold run's kept puts were 2.3 GB of the writer's queue at the cross part's peak
+/// (3,089 files). On the cores, not the writer's lane: a reader of the space reads the files as soon as they are made
+/// (`PendingWave`), not once every wave sealed before has committed.
 pub(super) struct KeptStage {
     spaces: Vec<([u8; 32], Vec<KeptPut>)>,
+    waves: Vec<PendingOf>,
     slot: StagedSlot,
+    path: PathBuf,
+    flush: rerail_blocks::block::Flush,
+}
+
+/// A space's queued wave, as its stage job makes it readable: the keys the commit writes other than in its staged file
+/// (`hidden`: a retag, a gone entry, a documents' table, rows a forked process maps at the commit), and whether the
+/// commit does what no file shows (a held partition's other entries gone: `unreadable`).
+struct PendingOf {
+    space: [u8; 32],
+    wave: Arc<PendingWave>,
+    hidden: Vec<(String, [u8; 32], i64)>,
+    unreadable: bool,
 }
 
 impl KeptStage {
-    pub(super) fn run(&mut self, store: &super::ContentStore) -> StoreResult<()> {
+    fn run(mut self) {
+        // A panic is the stage's failure: its commit fails, its readers wait for the commit, none waits for ever.
         let spaces = std::mem::take(&mut self.spaces);
-        let flush = store.connection.lock().map_or(rerail_blocks::block::Flush::Os, |c| super::connection::flush_of(&c));
-        let made = spaces.into_iter().map(|(space, puts)| stage_space(&store.database_path, &space, &puts, flush)).collect::<StoreResult<Vec<_>>>();
-        let outcome = made.as_ref().map(|_| ()).map_err(|e| StoreError::Invalid(format!("kept facts staged: {e}")));
-        *self.slot.lock().expect("the staged slot") = Some(made.map_err(|e| e.to_string()));
-        outcome
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spaces.into_iter().map(|(space, puts)| stage_space(&self.path, &space, &puts, self.flush)).collect::<StoreResult<Vec<_>>>()))
+            .unwrap_or_else(|_| Err(StoreError::Invalid("staging a kept gather's rows panicked".into())));
+        for p in &self.waves {
+            let files = match &made {
+                Ok(files) if !p.unreadable => {
+                    let mut out = Vec::new();
+                    let mut held = Vec::new();
+                    if let Some(f) = files.iter().find(|f| f.space == p.space) {
+                        out.push((f.name.clone(), f.tag));
+                        held.push(Arc::clone(&f._held));
+                    }
+                    match (!p.hidden.is_empty()).then(|| gone_file(&self.path, &p.space, &p.hidden, self.flush)).transpose() {
+                        Ok(gone) => {
+                            if let Some(g) = gone {
+                                out.push((g.name.clone(), g.tag));
+                                held.push(Arc::clone(&g._held));
+                            }
+                            Some((out, held))
+                        }
+                        Err(_) => None,
+                    }
+                }
+                _ => None,
+            };
+            p.wave.made(files);
+        }
+        let (slot, ready) = &*self.slot;
+        *slot.lock().expect("the staged slot") = Some(made.map_err(|e| e.to_string()));
+        ready.notify_all();
+    }
+}
+
+/// A file of `space`'s directory naming `keys` gone, read after a queued wave's staged file (`PendingWave`): never
+/// linked into the chain, swept as a staged file is once no run stages in the space.
+fn gone_file(store: &Path, space: &[u8; 32], keys: &[(String, [u8; 32], i64)], flush: rerail_blocks::block::Flush) -> StoreResult<StagedFile> {
+    let io = |e: std::io::Error| StoreError::Io(e);
+    let dir = space_dir(store, space);
+    private_dir(&dir).map_err(io)?;
+    let tag = loop {
+        let t = new_tag();
+        if t != 0 {
+            break t;
+        }
+    };
+    let name = format!("{STAGED_PREFIX}{tag:016x}.blk");
+    let path = dir.join(&name);
+    let held = staging_lock(&dir, true).map_err(io)?;
+    held.lock_shared().map_err(io)?;
+    let mut w = KeptW::create(&path, tag, 1 << 20).map_err(io)?;
+    for (rel, ident, part) in keys {
+        w.gone(FactKey { rel, ident, part: *part });
+    }
+    w.finish(flush).map_err(io)?;
+    Ok(StagedFile { space: *space, name, tag, bytes: 0, _held: std::sync::Arc::new(held) })
+}
+
+/// A kept wave queued for a space and not committed yet, as the space's readers see it meanwhile (decisions 0102 §2
+/// and 0764: a queued write is read from memory until it is written): the files its stage job made, the staged rows
+/// its commit links and the keys its commit writes otherwise, gone. A reader binds what the commit will hold, or
+/// misses a key whose entry the commit writes, and never waits for the writer's commits. Registered as the wave's
+/// gather closes, in the order the waves close; let go by the wave's commit, after the process holds its chain's rows.
+pub(super) struct PendingWave {
+    order: u64,
+    /// Its stage job, which a reader runs where no one has yet (`StageTask`); set as its gather closes.
+    stage: std::sync::OnceLock<StageTask>,
+    /// `None` while its files are made; then the files (name, tag), oldest first, with their locks (a sweep keeps
+    /// them while held), or `None` where they show the commit wrongly (the reader waits for the commit, as before).
+    made: std::sync::Mutex<Option<Option<(Vec<(String, u64)>, Vec<Arc<std::fs::File>>)>>>,
+}
+
+impl PendingWave {
+    fn made(&self, files: Option<(Vec<(String, u64)>, Vec<Arc<std::fs::File>>)>) {
+        *self.made.lock().expect("a pending wave") = Some(files);
+    }
+
+    /// Its files once made (`Some`), `Some(None)` where it is not readable ahead of its commit.
+    fn files(&self) -> Option<Option<Vec<(String, u64)>>> {
+        self.made.lock().expect("a pending wave").as_ref().map(|m| m.as_ref().map(|(files, _)| files.clone()))
+    }
+}
+
+/// The kept waves queued and not committed, by store and space (`PendingWave`), for the shared object (decision 0442),
+/// as its writers are.
+#[derive(Default)]
+struct PendingKept {
+    waves: std::sync::Mutex<HashMap<(PathBuf, [u8; 32]), Vec<Arc<PendingWave>>>>,
+    next: std::sync::atomic::AtomicU64,
+}
+
+fn pending_kept() -> Arc<PendingKept> {
+    rerail_prof::code_rule_dsl::logic::profile::shared::<PendingKept>()
+}
+
+impl PendingKept {
+    fn register(&self, store: &Path, space: [u8; 32]) -> Arc<PendingWave> {
+        let wave = Arc::new(PendingWave { order: self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed), stage: Default::default(), made: Default::default() });
+        self.waves.lock().expect("the pending kept waves").entry((store.to_owned(), space)).or_default().push(Arc::clone(&wave));
+        wave
+    }
+
+    fn remove(&self, store: &Path, space: &[u8; 32], wave: &Arc<PendingWave>) {
+        let mut all = self.waves.lock().expect("the pending kept waves");
+        let key = (store.to_owned(), *space);
+        if let Some(list) = all.get_mut(&key) {
+            list.retain(|w| !Arc::ptr_eq(w, wave));
+            if list.is_empty() {
+                all.remove(&key);
+            }
+        }
+    }
+
+    /// `space`'s queued waves, in the order they closed.
+    fn of(&self, store: &Path, space: &[u8; 32]) -> Vec<Arc<PendingWave>> {
+        let mut list = self.waves.lock().expect("the pending kept waves").get(&(store.to_owned(), *space)).cloned().unwrap_or_default();
+        list.sort_by_key(|w| w.order);
+        list
     }
 }
 
@@ -1067,16 +1205,43 @@ pub(super) struct KeptWrite {
     spaces: Vec<([u8; 32], Vec<KeptPut>)>,
     /// The files its gather's rows were staged in (`KeptStage`), linked before its own puts are written.
     staged: Option<StagedSlot>,
+    /// Its stage job, where no core has taken it yet: run here, so the commit never waits for a core.
+    stage: Option<StageTask>,
+    /// Its spaces' waves as readers see them until it commits (`PendingWave`).
+    pending: Vec<([u8; 32], Arc<PendingWave>)>,
 }
 
 impl KeptWrite {
     pub(super) fn run(&mut self, store: &super::ContentStore) -> StoreResult<()> {
+        let outcome = self.commit(store);
+        // Committed (the process holds its chains' rows) or failed: its readers read the store's chain from here.
+        let registry = pending_kept();
+        for (space, wave) in std::mem::take(&mut self.pending) {
+            registry.remove(&store.database_path, &space, &wave);
+        }
+        outcome
+    }
+
+    fn commit(&mut self, store: &super::ContentStore) -> StoreResult<()> {
         let spaces = std::mem::take(&mut self.spaces);
-        let staged: Vec<StagedFile> = match self.staged.as_ref().map(|s| s.lock().expect("the staged slot").clone()) {
+        let staged: Vec<StagedFile> = match self.staged.as_ref() {
             None => Vec::new(),
-            Some(Some(Ok(files))) => files,
-            Some(Some(Err(e))) => return Err(StoreError::Invalid(format!("kept facts staged: {e}"))),
-            Some(None) => return Err(StoreError::Invalid("kept facts: the gather's rows were not staged before its wave".into())),
+            Some(slot) => {
+                // Its stage job, on the cores, made its files as its gather closed: run here where no core has taken
+                // it, waited for where one runs it.
+                if let Some(task) = self.stage.take() {
+                    run_stage(&task);
+                }
+                let (made, ready) = &**slot;
+                let mut made = made.lock().expect("the staged slot");
+                while made.is_none() {
+                    made = ready.wait(made).expect("the staged slot");
+                }
+                match made.clone().expect("made") {
+                    Ok(files) => files,
+                    Err(e) => return Err(StoreError::Invalid(format!("kept facts staged: {e}"))),
+                }
+            }
         };
         let path = store.database_path.clone();
         let written = store.immediate_transaction_once(|t| {
@@ -1149,6 +1314,9 @@ struct KeptGather {
     packing: usize,
     /// The process is forked (decision 0170): its atom columns are mapped at the commit, not staged (`stages`).
     forked: bool,
+    /// The store its files are staged beside, and how they are flushed (`KeptStage`).
+    path: PathBuf,
+    flush: Option<rerail_blocks::block::Flush>,
 }
 
 /// The bytes a put holds until written: a flat put's rows, and a little for the rest (a relation is lent, not held).
@@ -1249,16 +1417,21 @@ impl super::write_back::Gather for KeptGather {
     }
     fn close(self: Box<Self>) -> Option<super::write_back::Closed> {
         let forked = self.forked;
+        let (path, flush) = (self.path.clone(), self.flush.unwrap_or(rerail_blocks::block::Flush::Os));
         let spaces: Vec<([u8; 32], Vec<KeptPut>)> = self.spaces.into_iter().map(|(s, (puts, _))| (s, puts)).filter(|(_, p)| !p.is_empty()).collect();
         if spaces.is_empty() {
             return None;
         }
         let keys = spaces.iter().map(|(s, _)| (space_key(s), None)).collect();
-        // Its rows staged now (`KeptStage`); the rest, and the links, at its wave's commit.
-        let (mut staged, mut rest, mut staged_bytes) = (Vec::new(), Vec::new(), 0);
+        // Its rows staged now (`KeptStage`, on the cores); the rest, and the links, at its wave's commit. Each space's
+        // wave readable by its readers once staged (`PendingWave`), in the order the waves close.
+        let registry = pending_kept();
+        let (mut staged, mut rest, mut waves) = (Vec::new(), Vec::new(), Vec::new());
         for (space, puts) in spaces {
             let (now, later): (Vec<KeptPut>, Vec<KeptPut>) = puts.into_iter().partition(|p| stages(p, forked));
-            staged_bytes += now.iter().map(held_bytes).sum::<usize>();
+            let hidden = later.iter().filter(|p| p.rel != READERS).map(|p| (p.rel.clone(), p.ident, p.part)).collect();
+            let unreadable = later.iter().any(|p| p.rel == HOLDER && !matches!(p.what, KeptWhat::Gone));
+            waves.push(PendingOf { space, wave: registry.register(&path, space), hidden, unreadable });
             if !now.is_empty() {
                 staged.push((space, now));
             }
@@ -1266,15 +1439,23 @@ impl super::write_back::Gather for KeptGather {
                 rest.push((space, later));
             }
         }
-        let slot = (!staged.is_empty()).then(StagedSlot::default);
-        let now = slot.clone().map(|slot| (staged_bytes, super::write_back::Work(super::write_back::Kind::KeptStage(Box::new(KeptStage { spaces: staged, slot })))));
+        let slot = StagedSlot::default();
+        let pending = waves.iter().map(|p| (p.space, Arc::clone(&p.wave))).collect();
+        let pending_waves: Vec<Arc<PendingWave>> = waves.iter().map(|p| Arc::clone(&p.wave)).collect();
+        let stage: StageTask = Arc::new(std::sync::Mutex::new(Some(KeptStage { spaces: staged, waves, slot: StagedSlot::clone(&slot), path, flush })));
+        // The waves hold their stage job until it runs: a reader's own (the cycle ends as the job is taken).
+        for w in &pending_waves {
+            let _ = w.stage.set(Arc::clone(&stage));
+        }
+        let on_cores = Arc::clone(&stage);
+        rerail_prof::code_rule_dsl::logic::profile::cores_spawn(move || run_stage(&on_cores));
         Some(super::write_back::Closed {
             what: "kept facts",
-            bytes: self.bytes - staged_bytes,
+            bytes: self.bytes,
             keys,
             syms: super::write_back::Syms::Mapped,
-            job: super::write_back::Work(super::write_back::Kind::Kept(Box::new(KeptWrite { spaces: rest, staged: slot }))),
-            now,
+            job: super::write_back::Work(super::write_back::Kind::Kept(Box::new(KeptWrite { spaces: rest, staged: Some(slot), stage: Some(stage), pending }))),
+            now: None,
         })
     }
 }
@@ -1300,7 +1481,14 @@ impl super::ContentStore {
         let forked = self.atoms.forked();
         // The puts the gather's replace are dropped here, once the writer's state is let go (`KeptGather::add`).
         let mut gone = Vec::new();
-        if self.gather("kept facts", || KeptGather { forked, ..Default::default() }, |g| gone = g.add(space, puts.take().expect("the puts"))) {
+        let make = || KeptGather {
+            forked,
+            path: self.database_path.clone(),
+            // The store's flush mode as it configures its connections (`store_flush`): no SQL inside the waves.
+            flush: Some(super::connection::store_flush().unwrap_or(rerail_blocks::block::Flush::Os)),
+            ..Default::default()
+        };
+        if self.gather("kept facts", make, |g| gone = g.add(space, puts.take().expect("the puts"))) {
             drop(gone);
             return;
         }
@@ -1308,7 +1496,7 @@ impl super::ContentStore {
         // replaces an earlier one, `KeptGather::add`), as the writer refuses a key put twice.
         let puts = KeptGather::folded(space, puts.take().expect("the puts"));
         let held: usize = puts.iter().map(held_bytes).sum();
-        let write = KeptWrite { spaces: vec![(space, puts)], staged: None };
+        let write = KeptWrite { spaces: vec![(space, puts)], staged: None, stage: None, pending: Vec::new() };
         self.write_back_syms(super::write_back::Syms::Mapped, "kept facts", held, vec![(space_key(&space), None)], super::write_back::Work(super::write_back::Kind::Kept(Box::new(write))));
     }
 
@@ -1323,7 +1511,7 @@ impl super::ContentStore {
         }
         let puts = KeptGather::folded(space, puts);
         let held: usize = puts.iter().map(held_bytes).sum();
-        let write = KeptWrite { spaces: vec![(space, puts)], staged: None };
+        let write = KeptWrite { spaces: vec![(space, puts)], staged: None, stage: None, pending: Vec::new() };
         self.write_back_syms(super::write_back::Syms::Mapped, what, held, vec![(space_key(&space), None)], super::write_back::Work(super::write_back::Kind::Kept(Box::new(write))));
     }
 
@@ -1337,7 +1525,53 @@ impl super::ContentStore {
     /// run reads before its first wave (decision 0104), its own earlier runs' writes included. `None` when it keeps
     /// none.
     pub fn kept_row(&self, space: &[u8; 32]) -> StoreResult<Option<ChainRows>> {
+        if let Some(rows) = self.pending_row(space)? {
+            return Ok(rows);
+        }
         self.settle(&space_key(space));
+        self.committed_row(space)
+    }
+
+    /// `space`'s chain with the waves this process queued for it and has not committed, read ahead of their commits
+    /// (`PendingWave`): the committed chain's rows, then each wave's files, in the order the waves closed. A gather
+    /// still gathering the space is closed first (into its run's wave, not sealed). `None` where a queued write is not
+    /// readable so: a job not of a gather (`queue_kept_as`, a write outside a run's waves), or a wave whose commit
+    /// does what its files do not show; the caller then waits for the commits (`settle`).
+    fn pending_row(&self, space: &[u8; 32]) -> StoreResult<Option<Option<ChainRows>>> {
+        let jobs = self.queued_for_read(&space_key(space));
+        if jobs == 0 {
+            return Ok(None);
+        }
+        let waves = pending_kept().of(&self.database_path, space);
+        if waves.len() < jobs {
+            return Ok(None);
+        }
+        let mut files = Vec::new();
+        for w in &waves {
+            // Made by its stage job: run here where no one has taken it, else waited for as whoever took it runs it.
+            if let Some(task) = w.stage.get() {
+                run_stage(task);
+            }
+            match rerail_accel::exec::help_until_as("a queued kept wave's files", || w.files()) {
+                Some(made) => files.extend(made),
+                None => return Ok(None),
+            }
+        }
+        // The committed chain read after the waves: a wave committed meanwhile is in it, its staged file named once.
+        let mut rows = self.committed_row(space)?.unwrap_or_default();
+        let mut seq = rows.last().map_or(0, |r| r.0);
+        for (name, tag) in files {
+            if rows.iter().any(|r| r.1 == name) {
+                continue;
+            }
+            seq += 1;
+            rows.push((seq, name, tag));
+        }
+        Ok(Some((!rows.is_empty()).then_some(rows)))
+    }
+
+    /// `space`'s chain's rows as the store's last commit has them, this process's commits included.
+    fn committed_row(&self, space: &[u8; 32]) -> StoreResult<Option<ChainRows>> {
         // Once the snapshot holds the store's rows (read before the first wave, kept current by this process's
         // writer), a space it holds none of keeps none: answered with no SQL inside the waves (decision 0104).
         if let Some(Some(held)) = super::held::snapshot_kept(&self.database_path, |kept| kept.as_ref().map(|rows| rows.get(space).cloned())) {
@@ -1395,8 +1629,14 @@ impl super::ContentStore {
         let mut done = 0;
         for space in spaces {
             // A space with neither holders nor, while plans are dead, reader records has nothing to collect: no write
-            // transaction for it.
-            if let Some(kept) = self.kept_space(&space)? {
+            // transaction for it. Its chain as committed, never a queued wave's (`pending_row`): the collection
+            // writes the chain again from what it reads.
+            self.settle(&space_key(&space));
+            let committed = match self.committed_row(&space)? {
+                Some(rows) => self.open_kept(&space, rows)?.map(|(_, kept)| Arc::new(kept)),
+                None => None,
+            };
+            if let Some(kept) = committed {
                 let chain = kept.view();
                 if chain.of(HOLDER).next().is_none() && (dead.is_empty() || chain.of(READERS).next().is_none()) {
                     continue;
