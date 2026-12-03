@@ -247,7 +247,8 @@ impl Lexer {
         let meet = kept.meet(names[1], ends[5] / 4);
         let table = kept.get(names[2], 24 * files.len());
         let epoch = kept.next_epoch();
-        let rows = words_of(&table, 6 * files.len());
+        // SAFETY: the table is this batch's, no launch submitted yet; `rows` is its one view.
+        let rows = unsafe { &mut *words_of(&table, 6 * files.len()) };
         let mut out = Vec::new();
         for (f, (&(buf, n, records), &(chunks, _, _))) in files.iter().zip(&shapes).enumerate() {
             let a = at[f];
@@ -416,11 +417,12 @@ impl Kept {
     }
 }
 
-/// A buffer's first `n` words, written in place (the host's view of the device's memory).
-pub fn words_of(b: &crate::device::Buffer, n: usize) -> &mut [u32] {
+/// A buffer's first `n` words, for the host to write or read in place (the host's view of the device's memory): a
+/// pointer, which a caller makes its one view of (`&mut *`) where no launch reads or writes the buffer and no other
+/// view of its words is live, as a shared handle (`&Buffer`) cannot keep two views apart.
+pub fn words_of(b: &crate::device::Buffer, n: usize) -> *mut [u32] {
     assert!(n * 4 <= b.length() as usize);
-    // SAFETY: the buffer holds `n` words; no launch runs while the host writes them.
-    unsafe { std::slice::from_raw_parts_mut(b.contents().cast::<u32>(), n) }
+    std::ptr::slice_from_raw_parts_mut(b.contents().cast::<u32>(), n)
 }
 
 impl Lex {

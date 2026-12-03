@@ -89,8 +89,15 @@ pub fn rooms(nodes: usize, lines_held: bool, places: bool, words: usize, blocks:
 }
 
 impl State {
-    fn vars(&self) -> &mut Vars17 {
+    /// Format 17's variables, read.
+    fn vars(&self) -> &Vars17 {
         // SAFETY: the VARS17 part holds a `Vars17` (`begin`), the state's alone.
+        unsafe { &*(self.part(part::VARS17) as *const Vars17) }
+    }
+    /// Format 17's variables, written: through the state's one `&mut`, so no two are live at once (it was a `&mut`
+    /// from `&self`, which nothing kept from aliasing another).
+    fn vars_mut(&mut self) -> &mut Vars17 {
+        // SAFETY: the VARS17 part holds a `Vars17` (`begin`), the state's alone, borrowed as the state is.
         unsafe { &mut *(self.part(part::VARS17) as *mut Vars17) }
     }
 
@@ -375,11 +382,11 @@ impl State {
         unsafe {
             if i == 0 {
                 let next_line = self.next_of(0);
-                *self.vars() = Vars17 { next_line, ..Vars17::default() };
+                *self.vars_mut() = Vars17 { next_line, ..Vars17::default() };
             }
             if k == 0 {
                 zero(g, LINE as u64);
-                self.vars().family_direct = 0;
+                self.vars_mut().family_direct = 0;
             }
             if i % 64 == 0 {
                 zero(self.mask_word(0, i), MASK_WORDS);
@@ -417,7 +424,7 @@ impl State {
                     let step = line.wrapping_sub(self.vars().prev_line);
                     self.put17(SIDE_LINES, lg + LINE_STEPS + lk, i, step, ESCAPE)?;
                 }
-                self.vars().prev_line = line;
+                self.vars_mut().prev_line = line;
             }
             self.present17(i, number)?;
             self.prev_start = u64::from(start);
@@ -465,7 +472,7 @@ impl State {
                 }
             }
         }
-        let v = self.vars();
+        let v = self.vars_mut();
         v.family_parent[k] = parent;
         v.family_place[k] = place;
         if same.is_none() {
@@ -477,7 +484,7 @@ impl State {
     }
 
     /// The cursor moved to `start` (starts only rise in preorder; one before the cursor's line searched): its line.
-    fn advance17(&self, start: u32) -> u32 {
+    fn advance17(&mut self, start: u32) -> u32 {
         let index_line = |x| r16::line(self.newline_index(), &TapeView::default(), x);
         let v = *self.vars();
         let (mut line_at, mut line_from, mut next_line) = (v.line_at, v.line_from, v.next_line);
@@ -489,7 +496,7 @@ impl State {
             line_at += 1;
             (line_from, next_line) = (next_line, self.next_of(line_at));
         }
-        let v = self.vars();
+        let v = self.vars_mut();
         (v.line_at, v.line_from, v.next_line) = (line_at, line_from, next_line);
         line_at
     }
@@ -571,7 +578,7 @@ impl State {
         unsafe {
             if i0 == 0 {
                 let next_line = self.next_of(0);
-                *self.vars() = Vars17 { next_line, ..Vars17::default() };
+                *self.vars_mut() = Vars17 { next_line, ..Vars17::default() };
             }
             for g in i0.div_ceil(gn)..=last / gn {
                 zero(self.part(part::OUT) + HEAD + g as usize * LINE, LINE as u64);
@@ -633,13 +640,15 @@ impl State {
         let (places, lines) = (self.holds_places(), self.holds_lines());
         let nn = n as usize;
         // 1. Parents and places. The outer node: the innermost open before the run (none at the document's first).
+        // The thread's columns keep their length from run to run: grown (its new part zeroed) only past the longest run
+        // so far, not cleared and zeroed each run. Pass 1 writes every node's parent and place (each node is its
+        // parent's child, or the outer one's), pass 2 every node's line, before they are read. They were made of
+        // reserved room (`set_len`): a `&mut [u32]` over bytes never written, which Rust does not allow.
         let mut cols = RUN_COLUMNS.take();
-        cols.clear();
-        cols.reserve(3 * nn);
-        // SAFETY: room for `3n`; pass 1 writes every node's parent and place (each node is its parent's child, or the
-        // outer one's), pass 2 every node's line before they are read; a `u32` is any bits.
-        unsafe { cols.set_len(3 * nn) };
-        let (parent_of, rest) = cols.split_at_mut(nn);
+        if cols.len() < 3 * nn {
+            cols.resize(3 * nn, 0);
+        }
+        let (parent_of, rest) = cols[..3 * nn].split_at_mut(nn);
         let (place_of, line_of) = rest.split_at_mut(nn);
         let (named_at, named_len) = (self.part(part::NAMED17), self.len(part::NAMED17));
         // SAFETY: the named codes' words, `named_len` bytes of them.
@@ -750,7 +759,7 @@ impl State {
                 let i = i0 + j as u32;
                 let (start, size) = (starts[j], sizes[j]);
                 if k == 0 {
-                    self.vars().family_direct = 0;
+                    self.vars_mut().family_direct = 0;
                 }
                 if k == 0 {
                     st32(g + START, start);
@@ -774,17 +783,17 @@ impl State {
                         if places {
                             st8(g + places_f + k, u32::from(STEP_SAME) + place - v.family_place[q]);
                         }
-                        v.family_direct &= !(1 << k);
+                        self.vars_mut().family_direct &= !(1 << k);
                     }
                     None => {
                         self.put_new(SIDE_STEPS, g + steps_f + k, i, step, STEP_SAME)?;
                         if places {
                             self.put_new(SIDE_PLACES, g + places_f + k, i, place, STEP_SAME)?;
                         }
-                        self.vars().family_direct |= 1 << k;
+                        self.vars_mut().family_direct |= 1 << k;
                     }
                 }
-                let v = self.vars();
+                let v = self.vars_mut();
                 v.family_parent[k] = parent;
                 v.family_place[k] = place;
                 // A closed node's size and length (`end17`'s), known at its open: its bounds the run's, checked.
@@ -811,7 +820,7 @@ impl State {
                         let step = line.wrapping_sub(self.vars().prev_line);
                         self.put_new(SIDE_LINES, lg + LINE_STEPS + lk, i, step, ESCAPE)?;
                     }
-                    self.vars().prev_line = line;
+                    self.vars_mut().prev_line = line;
                     line_of[j] = line;
                 }
             }
@@ -1020,7 +1029,7 @@ impl State {
                 }
                 let (number, start, size) = (numbers[j], starts[j], sizes[j]);
                 if k == 0 {
-                    self.vars().family_direct = 0;
+                    self.vars_mut().family_direct = 0;
                 }
                 // Its code byte, its code list's entry where it is past the cutoff (a new node: no mark to clear).
                 if number < cut {
@@ -1066,17 +1075,17 @@ impl State {
                         if places {
                             st8(g + places_f + k, u32::from(STEP_SAME) + place - v.family_place[q]);
                         }
-                        v.family_direct &= !(1 << k);
+                        self.vars_mut().family_direct &= !(1 << k);
                     }
                     None => {
                         self.put_new(SIDE_STEPS, g + steps_f + k, i, step, STEP_SAME)?;
                         if places {
                             self.put_new(SIDE_PLACES, g + places_f + k, i, place, STEP_SAME)?;
                         }
-                        self.vars().family_direct |= 1 << k;
+                        self.vars_mut().family_direct |= 1 << k;
                     }
                 }
-                let v = self.vars();
+                let v = self.vars_mut();
                 v.family_parent[k] = parent;
                 v.family_place[k] = place;
                 if lines {
@@ -1088,7 +1097,7 @@ impl State {
                         let step = line.wrapping_sub(self.vars().prev_line);
                         self.put_new(SIDE_LINES, lg + LINE_STEPS + lk, i, step, ESCAPE)?;
                     }
-                    self.vars().prev_line = line;
+                    self.vars_mut().prev_line = line;
                 }
                 self.present17(i, number)?;
                 prev = start;
@@ -1194,7 +1203,7 @@ impl State {
                 return Ok(());
             }
             self.code17(i, number)?;
-            self.vars().dirty |= PRESENCE_DIRTY;
+            self.vars_mut().dirty |= PRESENCE_DIRTY;
             if self.holds_places() && self.named17(old) != self.named17(number) {
                 let opens = self.part(part::OPEN);
                 match (0..self.open_len).rev().find(|&k| ld32(opens + k as usize * OPEN as usize) == i) {
@@ -1205,7 +1214,7 @@ impl State {
                         st32(t + 4, if self.named17(number) { count + 1 } else { count.wrapping_sub(1) });
                     }
                     Some(_) => {}
-                    None => self.vars().dirty |= PLACES_DIRTY,
+                    None => self.vars_mut().dirty |= PLACES_DIRTY,
                 }
             }
         }
@@ -1278,7 +1287,7 @@ impl State {
                     None => {
                         let next_line = self.next_of(line);
                         let line_from = r16::line_start(self.newline_index(), &TapeView::default(), line);
-                        let v = self.vars();
+                        let v = self.vars_mut();
                         (v.line_at, v.line_from, v.next_line, v.prev_line) = (line, line_from, next_line, line);
                     }
                 }
@@ -1422,7 +1431,7 @@ impl State {
             for i in 0..n {
                 let (g, k) = self.group(i);
                 if k == 0 {
-                    self.vars().family_direct = 0;
+                    self.vars_mut().family_direct = 0;
                 }
                 while open.last().is_some_and(|&(_, e, _)| e <= i) {
                     open.pop();

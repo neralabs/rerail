@@ -846,12 +846,14 @@ fn json_tier2_brackets() {
             }
             qs[0] = want.len() as u32;
             let qb = kept.get("B's queries", 4 * qs.len());
-            crate::lex::words_of(&qb, qs.len()).copy_from_slice(&qs);
+            // SAFETY: no launch runs until the levels' below; one view of each buffer at a time.
+            unsafe { &mut *crate::lex::words_of(&qb, qs.len()) }.copy_from_slice(&qs);
             let rows = kept.get("B's row", 24);
-            crate::lex::words_of(&rows, 6).copy_from_slice(&crate::lex::words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+            unsafe { (&mut *crate::lex::words_of(&rows, 6)).copy_from_slice(&(&*crate::lex::words_of(&lex.table, 6 * (lex.row + 1)))[6 * lex.row..]) };
             crate::kernels::launch(&mut q, p.function("json_t2_test_levels").unwrap()).buffer("blk", &lex.src).buffer("files", &rows).buffer("q", &qb).run(&[want.len().div_ceil(64) as u64], &[64]).unwrap();
             q.flush().await_().unwrap();
-            let got = crate::lex::words_of(&qb, qs.len());
+            // SAFETY: the queue flushed: no launch runs; the queries' one view.
+            let got = unsafe { &*crate::lex::words_of(&qb, qs.len()) };
             for (j, &w) in want.iter().enumerate() {
                 assert_eq!(got[3 + 3 * j], w, "{}", at(&format!("span {}'s level {}", got[1 + 3 * j], got[2 + 3 * j])));
             }
@@ -1396,7 +1398,8 @@ impl Phs {
         let meet = kept.meet(names[1], ends[1] / 4);
         let (ab, rb, tb, fb, zb) = (kept.get(names[2], ends[2]), kept.get(names[3], ends[3]), kept.get(names[4], ends[4]), kept.get(names[5], ends[5]), kept.get(names[6], ends[6]));
         let table = kept.get("phases files", 28 * lexes.len());
-        let rows = words_of(&table, 7 * lexes.len());
+        // SAFETY: no launch runs while the host writes the table; its one view.
+        let rows = unsafe { &mut *words_of(&table, 7 * lexes.len()) };
         let mut files = Vec::new();
         for (f, ((sh, off), mw)) in shapes.iter().zip(&offs).zip(ms.iter_mut()).enumerate() {
             // SAFETY: the buffer holds the region from its place; no launch runs while the host writes it.
@@ -1514,7 +1517,8 @@ fn f_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &re
     qs[0] = want.len() as u32;
     let p = program("json_tier2_frames.uglykl", &format!("{}{}", rerail_json_aot::TIER2_UKL, F_LEVELS_UKL)).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let qb = kept.get("the frame walk's queries", 4 * qs.len());
-    words_of(&qb, qs.len()).copy_from_slice(&qs);
+    // SAFETY: no launch runs; the queries' one view.
+    unsafe { &mut *words_of(&qb, qs.len()) }.copy_from_slice(&qs);
     launch(q, p.function("json_t2_test_frames").unwrap())
         .buffer_at("pool", &dev.pb, dev.off[0])
         .buffer_at("arrays", &dev.ab, dev.off[2])
@@ -1570,7 +1574,8 @@ fn b_on_the_device(q: &mut crate::device::ComputeQueue, kept: &mut Kept, ph: &re
     qs[0] = want.len() as u32;
     let p = program("json_tier2_levels.uglykl", &format!("{}{}", rerail_json_aot::TIER2_UKL, B_LEVELS_UKL)).unwrap_or_else(|e| panic!("{}: {e}", crate::device::backend()));
     let qb = kept.get("B's queries", 4 * qs.len());
-    words_of(&qb, qs.len()).copy_from_slice(&qs);
+    // SAFETY: no launch runs; the queries' one view.
+    unsafe { &mut *words_of(&qb, qs.len()) }.copy_from_slice(&qs);
     launch(q, p.function("json_t2_test_levels").unwrap())
         .buffer_at("pool", &dev.pb, dev.off[0])
         .buffer_at("arrays", &dev.ab, dev.off[2])
