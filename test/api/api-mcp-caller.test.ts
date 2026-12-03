@@ -276,6 +276,22 @@ describe("MCP callers and the agent guard", () => {
       .toMatchObject({ rule: { revision: copy.revision + 1 } });
   });
 
+  it("lets an agent add packs to its own set-up repository, alone, and to no other", async () => {
+    const caller = from(join(parent, "web"));
+    setUpRepository(stores.database(), parentKey, { packs: [] });
+    setUpRepository(stores.database(), nestedKey, { packs: [] });
+    const pack = { sourceKind: "pack", sourceId: "complexity" };
+
+    expect((await call("repository_attachments_set", { add: [pack] }, caller)).result)
+      .toMatchObject({ attachments: [{ sourceKind: "pack", sourceId: "complexity", folder: "" }] });
+    // Settings or a removal in the same call, and any other repository, stay refused.
+    expect((await call("repository_attachments_set", { add: [{ ...pack, folder: "web" }], settings: [{ folder: "web", targetKind: "pack", targetId: "complexity", on: false }] }, caller)).result)
+      .toMatch(/^agent-not-permitted/u);
+    expect((await call("repository_attachments_set", { remove: [pack] }, caller)).result).toMatch(/^agent-not-permitted/u);
+    expect((await call("repository_attachments_set", { repository: nestedKey, add: [pack] }, caller)).result)
+      .toMatch(/^agent-not-permitted: a coding agent changes rules and settings only in the repository it works in/u);
+  });
+
   it("folds attachment settings for one target and folder before writing them, and writes them with the attachments", async () => {
     const app = createRerailApi(stores, operations, { version: "0.0.0-test" });
     const response = await app.request("/api/repository/attachments", {

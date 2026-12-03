@@ -577,7 +577,8 @@ Repository and rule operations take a target in the query or body: `repository` 
 `repositories_list` shows an agent only its own repository. Naming another, or calling without a caller folder, is `403 agent-not-permitted`. Within its reach, an agent may:
 
 - start, stop and change settings in its checkout and those inside it;
-- change attachments and settings only before set-up, or to add a rule it creates in the same call, or its copy of a By Rerail rule;
+- add rule packs to its repository, set up or not, with no settings or removals in the same call;
+- change attachments and settings otherwise only before set-up, or to add a rule it creates in the same call, or its copy of a By Rerail rule;
 - edit or delete your rule only where no other repository runs it;
 - turn Follow `.gitignore` on, never off, set up or not: reading ignored files is the person's choice.
 

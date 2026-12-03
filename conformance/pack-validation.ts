@@ -1429,7 +1429,10 @@ function checkPackage(validation: Validation, read: ReadPack, sources: Sources):
   if (manifest !== undefined) {
     checkPublishing(validation, manifest);
     checkPublishedFiles(validation, manifest);
-    const failure = packageLicenceFailure(manifest.license, sources.recorded);
+    // Core loads a pack without a licence (a team's own); one Rerail publishes names every licence its files carry.
+    const failure = manifest.license === undefined
+      ? "package.json: license is missing; a pack Rerail publishes names every licence its files carry"
+      : packageLicenceFailure(manifest.license, sources.recorded);
     if (failure !== undefined) fail("package", failure);
     checkCoreRange(validation, manifest, read);
   }

@@ -1,7 +1,8 @@
 /**
  * Whether a CLI command runs in a coding agent's session, read from the variable each coding agent sets for the commands
- * its shell tool runs. `rules import`, which replaces the person's rules, and `packs add` to the whole of a repository that is
- * set up are a person's, as the API's are for an MCP caller: from an agent session they are refused.
+ * its shell tool runs. `rules import`, which replaces the person's rules, is a person's, as the API's is for an MCP
+ * caller, and is refused from an agent session; there `rules add` changes only the repository the agent runs in, and
+ * `packs add` no other set-up repository.
  *
  * It holds a coding agent to the path it is given, as the API's check does. It is no boundary: the agent runs as the
  * person, and can unset a variable before it runs a command. OMP sets none of these for its shell, so it is not seen.
