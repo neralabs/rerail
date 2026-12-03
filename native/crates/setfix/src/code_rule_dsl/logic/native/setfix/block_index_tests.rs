@@ -4,7 +4,8 @@
 use rerail_blocks::vector::Vector;
 use super::InRel;
 
-/// `n` rows of two columns: `(id % 7, id)`.
+/// `n` rows of two columns: `(id % 7, id)`, which lie in order on column 1 (`from_flat_in_order(.., &[1])`): a probe
+/// of column 0 is one their recorded order does not serve.
 fn rows(n: usize) -> Vector<i64> {
     (0..n as i64).flat_map(|id| [id % 7, id]).collect()
 }
@@ -30,7 +31,7 @@ fn a_cpu_probe_builds_its_index_in_the_relations_block() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 1000;
-    let rel = InRel::from_flat(rows(n), n, vec![b'i'; 2]);
+    let rel = InRel::from_flat_in_order(rows(n), n, vec![b'i'; 2], &[1]);
     assert_eq!(built(&rel), 0);
     assert_eq!(probed(&rel, 3), (0..n as i64).filter(|id| id % 7 == 3).collect::<Vec<_>>());
     let ib = rel.in_block().unwrap();
@@ -46,7 +47,7 @@ fn a_cpu_probe_reads_the_index_the_device_built() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 1000;
-    let rel = InRel::from_flat(rows(n), n, vec![b'i'; 2]);
+    let rel = InRel::from_flat_in_order(rows(n), n, vec![b'i'; 2], &[1]);
     let ib = rel.in_block().unwrap();
     let i = ib.own_index(&[0]).expect("room for an index");
     assert_eq!(built(&rel), 1);
@@ -81,7 +82,7 @@ fn a_relations_index_holds_no_table_of_its_own() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 4096;
-    let rel = InRel::from_flat(rows(n), n, vec![b'i'; 2]);
+    let rel = InRel::from_flat_in_order(rows(n), n, vec![b'i'; 2], &[1]);
     let _ = probed(&rel, 1);
     let ix = rel.index(&[0]);
     assert!(ix.block.is_some() && ix.order.get().is_none(), "its block's index; no order");
@@ -89,8 +90,9 @@ fn a_relations_index_holds_no_table_of_its_own() {
 
 /// A relation `Rel` derived of `n` rows `(id % 7, id)`, asked for an order on column 1 too, frozen into an input.
 fn frozen(n: usize) -> std::sync::Arc<InRel> {
-    let mut rel = super::Rel::new("edge", b"ii");
-    rel.want(&[1]);
+    let mut rel = super::Rel::new("edge", b"ii", &[0, 1]);
+    // Its reader's key planned before its rows (pass 1): the first order leads with it.
+    rel.want_planning(&[1]);
     for r in rows(n).as_chunks::<2>().0 {
         rel.push(r);
     }
@@ -144,7 +146,7 @@ fn a_frozen_relations_known_sorted_ranges_are_in_its_block() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 4000;
-    let mut rel = super::Rel::new("edge", b"ii");
+    let mut rel = super::Rel::new("edge", b"ii", &[0, 1]);
     let cols = rel.idx[0].cols.clone();
     for id in 0..n as i64 {
         rel.push(&[0, id]);
@@ -152,11 +154,12 @@ fn a_frozen_relations_known_sorted_ranges_are_in_its_block() {
     // Its rows (one value of column 0, then ascending) were written in the order on its first order's columns (a wave's, `Fresh::settle`).
     let data = rel.data.shared(n);
     rel.sorted.note(&data, 2, &cols, 0, (n / 2) as u32);
+    rel.sorted.note(&data, 2, &[1], (n / 2) as u32, n as u32);
     let rel = InRel::moved(rel);
     assert!(rel.sorted.in_block(), "no ranges of its own");
     let ib = directory(&rel);
     let known = ib.relation().known();
-    assert_eq!(known.iter().map(|kn| (kn.lo, kn.hi)).collect::<Vec<_>>(), vec![(0, (n / 2) as u32)]);
+    assert_eq!(known.iter().map(|kn| (kn.lo, kn.hi)).collect::<Vec<_>>(), vec![(0, (n / 2) as u32), ((n / 2) as u32, n as u32)]);
     assert_eq!(rel.sorted.within(&cols, 100, 200), vec![(100, 200)], "read from the block");
 }
 
@@ -167,7 +170,7 @@ fn a_frozen_relations_dead_rows_are_its_blocks_and_the_devices() {
     // A run of its own (decision 0442): its open blocks and counts are the run's.
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 1000;
-    let mut rel = super::Rel::new("edge", b"ii");
+    let mut rel = super::Rel::new("edge", b"ii", &[0, 1]);
     for r in rows(n).as_chunks::<2>().0 {
         rel.push(r);
     }
@@ -247,7 +250,7 @@ fn an_inputs_value_counts_and_statistics_are_in_a_block() {
     use crate::code_rule_dsl::facts::rows::InRelations;
     use crate::code_rule_dsl::facts::vtab::Source;
     let n = 700;
-    let rel = std::sync::Arc::new(InRel::from_flat(rows(n), n, vec![b'i'; 2]));
+    let rel = std::sync::Arc::new(InRel::from_flat_in_order(rows(n), n, vec![b'i'; 2], &[1]));
     let src = super::Derived::source(std::sync::Arc::clone(&rel), None);
     let want = |v: i64| (0..n as i64).filter(|id| id % 7 == v).count() as i64;
     assert_eq!(src.value_counts(&[(0, 3), (0, 6), (0, 9)]), Some(rerail_blocks::vector![want(3), want(6), 0]));
@@ -321,7 +324,9 @@ fn a_test_by_two_columns_reads_the_filter_built_ahead() {
     let (mut absent, mut rejected) = (0, 0);
     for a in 0..1_200i64 {
         for b in 0..15i64 {
-            let r = ix.filter_rejects(&rel, &[b, a]);
+            // The key in the index's column order (its relation's recorded order, `lies_on`).
+            let key: Vec<i64> = ix.cols.iter().map(|&c| if c == 0 { a } else { b }).collect();
+            let r = ix.filter_rejects(&rel, &key);
             if held.contains(&(a, b)) {
                 assert!(!r, "held ({a}, {b}) rejected");
             } else {

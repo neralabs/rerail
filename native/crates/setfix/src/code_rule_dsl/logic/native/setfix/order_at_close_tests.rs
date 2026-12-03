@@ -15,7 +15,7 @@ fn connection() -> Connection {
 }
 
 fn rel_of(rows: &[[i64; 2]]) -> InRel {
-    let mut r = Rel::new("x", b"ii");
+    let mut r = Rel::new("x", b"ii", &[0, 1]);
     for row in rows {
         r.push(row);
     }
@@ -81,7 +81,7 @@ fn a_head_made_of_rows_in_no_order_is_frozen_with_none_ordered_at_its_close() {
 fn a_reader_probing_the_columns_a_relation_lies_in_builds_nothing() {
     let db = connection();
     let (derived, _) = derived(&db, "open_lying", &shuffled());
-    let mut sorted = Rel::new("on_one", b"ii");
+    let mut sorted = Rel::new("on_one", b"ii", &[0, 1]);
     sorted.ordered = true;
     for i in 0..2000i64 {
         assert!(sorted.push(&[(i * 7919) % 1500, i / 3]));
@@ -301,9 +301,9 @@ fn a_walks_rows_arrive_in_the_order_its_plan_derives() {
 /// A head whose plan's order covers its first order (AD-010) is settled with no row put in order: each walk's rows a
 /// planned run of its fresh rows, none compared with the last, the runs merged and their repeats dropped as
 /// neighbours. Two rules write it here, from two inputs in order, with rows in common. The same rules over the same
-/// rows in no order they carry are planned to write their rows sorted (AD-015, `JoinRule::write_sorted`): none is
-/// compared with the last, and the settle sorts each writer's run as its plan chose. The head's rows are the inputs'
-/// set, in order, and recorded so. Both by the walk and by the rule's join class.
+/// rows shuffled: an input given flat is recorded as its rows lie (`stated_sorted`, AD-015: no row in no order), in
+/// short runs, and each writer writes in its input's runs: none is compared with the last, none put in order. The
+/// head's rows are the inputs' set, in order, and recorded so. Both by the walk and by the rule's join class.
 #[test]
 fn a_planned_heads_waves_are_settled_with_no_row_put_in_order() {
     for class in [false, true] { with_join_classes(class, || {
@@ -323,11 +323,8 @@ fn a_planned_heads_waves_are_settled_with_no_row_put_in_order() {
             close(&db, name).unwrap();
             let ordered = runs::ordered_here() - before;
             let compared = ROWS_COMPARED.with(std::cell::Cell::get) - compared;
-            if planned {
-                assert_eq!((ordered, compared), (0, 0), "{name} (class {class}): rows put in order, and compared with the last");
-            } else {
-                assert!(ordered > 0 && compared == 0, "{name} (class {class}): its rows compared ({compared}), and put in order by its plan's sort ({ordered})");
-            }
+            let _ = planned;
+            assert_eq!((ordered, compared), (0, 0), "{name} (class {class}): rows put in order, and compared with the last");
             let rel = held(&db, name).expect("the head");
             let got = live(&rel);
             let want: Vec<[i64; 2]> = (0..n as i64 + 1000).map(|i| [i / 17, i % 17]).collect();
@@ -409,7 +406,7 @@ fn a_made_heads_held_rows_start_their_planned_runs_in_place() {
         crate::code_rule_dsl::logic::native::register_symbols(&db).unwrap();
         let syms = symbols(&db).unwrap();
         // Five runs, each in order, each starting below the last one's end (`Rel::push` records a run so).
-        let mut r = Rel::new("x", b"is");
+        let mut r = Rel::new("x", b"is", &[0, 1]);
         for run in 0..5i64 {
             for i in 0..40i64 {
                 let a = (4 - run) * 100 + i;
