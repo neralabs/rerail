@@ -991,9 +991,9 @@ impl<'a> Reader<'a> {
     ) -> Option<((u32, usize), &'a Binding)> {
         let reference = self.reference_at(name)?;
         let (scope, index) = resolve_index(self.table, reference, text)?;
-        let binding = self.table.scopes[scope as usize]
+        let binding = self.table
             .bindings
-            .get(text)?
+            .of(scope, text)?
             .get(index)?;
         Some(((scope, index), binding))
     }

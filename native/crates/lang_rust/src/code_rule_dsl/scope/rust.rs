@@ -35,10 +35,8 @@ pub(crate) fn visit_source_file<D: Doc>(
 
 /// Orders each name's bindings by offset (`ScopeRules::finish`).
 pub(crate) fn finish<D: Doc>(table: &mut ScopeTable, _: &Node<'_, D>) {
-    for scope in &mut table.scopes {
-        for chain in scope.bindings.values_mut() {
-            chain.sort_by_key(|binding| binding.offset);
-        }
+    for chain in table.bindings.every_mut() {
+        chain.sort_by_key(|binding| binding.offset);
     }
 }
 
@@ -70,7 +68,7 @@ fn resolve_except(
     while let Some(index) = current {
         let scope = &table.scopes[index as usize];
         let generics = associated && scope.kind == ScopeKind::TypeParams;
-        if let Some(chain) = scope.bindings.get(name) {
+        if let Some(chain) = table.bindings.of(index, name) {
             let found = chain
                 .iter()
                 .enumerate()
@@ -174,7 +172,7 @@ pub fn use_path<'t>(
 ) -> Option<UsePath<'t>> {
     let mut current = at;
     let mut current_name = name.to_owned();
-    let binding = table.scopes[at.0 as usize].bindings.get(name)?.get(at.1)?;
+    let binding = table.bindings.of(at.0, name)?.get(at.1)?;
     let Some(Import::Qualified(path)) = &binding.import else {
         return None;
     };
@@ -221,7 +219,7 @@ pub fn use_path<'t>(
                 head: UseHead::Unbound,
             });
         };
-        let binding = &table.scopes[found.0 as usize].bindings[first.as_str()][found.1];
+        let binding = &table.bindings.of(found.0, first.as_str())?[found.1];
         let path = match &binding.import {
             Some(Import::Qualified(path)) if binding.site.form == Form::Import => path,
             _ => {
@@ -1040,7 +1038,7 @@ impl Visitor<'_, '_> {
             access: super::Access::Load,
         };
         resolve_index(&self.builder.table, &probe, name).is_some_and(|(scope, index)| {
-            let binding = &self.builder.table.scopes[scope as usize].bindings[name][index];
+            let binding = self.builder.table.binding_at((scope, index), name);
             let start = self.builder.table.scopes[scope as usize].range.start;
             match binding.site.form {
                 Form::Static => true,
@@ -1058,9 +1056,9 @@ impl Visitor<'_, '_> {
     /// alternative).
     fn bound_here(&self, name: &str, offset: usize) -> bool {
         self.builder
-            .scope(self.builder.current)
+            .table
             .bindings
-            .get(name)
+            .of(self.builder.current, name)
             .is_some_and(|chain| {
                 chain.iter().any(|binding| {
                     binding.offset == offset && binding.site.form != Form::Definition
@@ -1075,9 +1073,9 @@ impl Visitor<'_, '_> {
         }
         let name = pattern.text();
         let current = self.builder.current;
-        if let Some(binding) = self.builder.table.scopes[current as usize]
+        if let Some(binding) = self.builder.table
             .bindings
-            .get_mut(name.as_ref())
+            .of_mut(current, name.as_ref())
             .and_then(|chain| chain.last_mut())
         {
             binding.site.annotation = Some(NodeRef::of(annotation));

@@ -486,10 +486,8 @@ impl<'r, D: Doc> Reader<'_, 'r, D> {
             .map(|(scope, index)| {
                 let binding = self
                     .table
-                    .scopes
-                    .get(*scope as usize)?
                     .bindings
-                    .get(read.name.as_ref())?
+                    .of(*scope, read.name.as_ref())?
                     .get(*index)?;
                 binding.site.value?.find_near(self.root.clone(), variable)
             })
@@ -594,8 +592,8 @@ impl<'r, D: Doc> Reader<'_, 'r, D> {
         let name = left.text();
         let start = left.range().start;
         // The binding the assignment makes: its scope and index among the variable's bindings.
-        let made = |(scope, entry): (usize, &Scope)| {
-            let bindings = entry.bindings.get(name.as_ref())?;
+        let made = |(scope, _): (usize, &Scope)| {
+            let bindings = self.table.bindings.of(scope as u32, name.as_ref())?;
             let index = bindings.iter().position(|binding| {
                 binding
                     .name

@@ -325,11 +325,7 @@ fn python_del_unbinds_unconditionally_and_reads_its_own_scope() {
     ] {
         let table = table(GrammarDialect::Python, source);
         assert!(
-            !table.scopes.iter().any(|scope| scope
-                .bindings
-                .values()
-                .flatten()
-                .any(Binding::is_deletion)),
+            !table.bindings.every().flat_map(|(_, _, chain)| chain).any(Binding::is_deletion),
             "no deletion in:\n{source}"
         );
     }
@@ -354,7 +350,7 @@ fn python_bindings_carry_names_branches_and_import_flags() {
     let source = "import os.path\nimport a as b\nimport q as q\nfrom m import x\nfrom m import y as z\nfrom m import w as w\nfrom n import *\nif c:\n    import k\nelif d:\n    import k\nelse:\n    k = 1\ntry:\n    t = 1\nexcept E:\n    t = 2\nelse:\n    t = 3\nfinally:\n    t = 4\nwith f() as u:\n    u = 1\nmatch v:\n    case [g]:\n        g = 1\ndef h():\n    global G\n    G = 1\n    def inner():\n        nonlocal s\n        s = 2\n    s = 1\n";
     let table = table(GrammarDialect::Python, source);
     let find = |scope: usize, name: &str, index: usize| -> &Binding {
-        &table.scopes[scope].bindings[name][index]
+        &table.bindings.of(scope as u32, name).unwrap()[index]
     };
     let text = |binding: &Binding| &source[binding.name.expect("a name").range()];
     assert_eq!(text(find(0, "os", 0)), "os.path");
@@ -382,9 +378,9 @@ fn python_bindings_carry_names_branches_and_import_flags() {
         .iter()
         .position(|scope| scope.kind == ScopeKind::Function)
         .expect("h");
-    let globals = &table.scopes[function].bindings["G"];
+    let globals = &table.bindings.of(function as u32, "G").unwrap();
     assert!(globals.iter().all(|binding| binding.outer) && globals.len() == 2);
-    let s = &table.scopes[function].bindings["s"];
+    let s = &table.bindings.of(function as u32, "s").unwrap();
     assert_eq!(
         s.iter().map(|binding| binding.outer).collect::<Vec<_>>(),
         [false, true],
@@ -1406,7 +1402,7 @@ fn oracle_differences(
                 .filter_map(|(scope, entry)| {
                     // A class scope's own binding of its declaration's name has no name node.
                     let index =
-                        entry.bindings.get(name)?.iter().position(|binding| {
+                        table.bindings.of(scope as u32, name)?.iter().position(|binding| {
                             match binding.name {
                                 Some(node) => node.start as usize == start,
                                 None => {

@@ -244,10 +244,8 @@ pub(crate) fn visit<'r, S: Syntax<'r>>(builder: &mut Builder, root: &S, reading:
 /// Orders each name's bindings as Ruff adds them: the body in order, then what function bodies
 /// bind into the scope (`nonlocal`, placeholders). Marks what a nested `nonlocal` rebinds.
 pub(crate) fn finish<'r, S: Syntax<'r>>(table: &mut ScopeTable, root: &S) {
-    for scope in &mut table.scopes {
-        for bindings in scope.bindings.values_mut() {
-            bindings.sort_by_key(|binding| (binding.deferred, binding.offset));
-        }
+    for bindings in table.bindings.every_mut() {
+        bindings.sort_by_key(|binding| (binding.deferred, binding.offset));
     }
     if table
         .references
@@ -273,9 +271,9 @@ pub(super) fn visit_module<'r, S: Syntax<'r>>(
     for name in std::mem::take(&mut visitor.deferred_globals) {
         if !visitor
             .builder
-            .scope(0)
+            .table
             .bindings
-            .get(name.as_str())
+            .of(0, name.as_str())
             .is_some_and(|bindings| {
                 bindings
                     .iter()
@@ -726,9 +724,11 @@ impl Visitor<'_, '_> {
         let offset = statement.range().end;
         let declared = self.builder.scope(scope);
         if declared.nonlocals.contains(text.as_ref())
-            || declared
+            || self
+                .builder
+                .table
                 .bindings
-                .get(text.as_ref())
+                .of(scope, text.as_ref())
                 .is_some_and(|bindings| {
                     bindings
                         .iter()
@@ -847,7 +847,7 @@ impl Visitor<'_, '_> {
             (scope, false)
         };
         // A name its scope declares `global` stays marked (Ruff copies the flag down the chain).
-        let global = declared.bindings.get(text).is_some_and(|bindings| {
+        let global = self.builder.table.bindings.of(scope, text).is_some_and(|bindings| {
             bindings
                 .iter()
                 .any(|earlier| earlier.origin == Origin::Global && earlier.offset <= binding.offset)
@@ -1357,9 +1357,9 @@ impl Visitor<'_, '_> {
         let text = identifier(head);
         [self.builder.current, 0].iter().any(|scope| {
             self.builder
-                .scope(*scope)
+                .table
                 .bindings
-                .get(text.as_ref())
+                .of(*scope, text.as_ref())
                 .is_some_and(|bindings| {
                     bindings.iter().any(|binding| match &binding.import {
                         Some(Import::Qualified(qualified)) => {
@@ -1495,9 +1495,9 @@ impl Visitor<'_, '_> {
         for name in declared {
             let bound = self
                 .builder
-                .scope(0)
+                .table
                 .bindings
-                .get(name.as_str())
+                .of(0, name.as_str())
                 .is_some_and(|bindings| {
                     bindings.iter().any(|binding| {
                         !binding.deferred

@@ -75,7 +75,7 @@ fn rust_usedness_agrees_with_rustc_unused_lints() {
             .dfs()
             .any(|node| node.kind() == "mod_item" && node.field("body").is_none());
         for (scope_index, scope) in table.scopes.iter().enumerate() {
-            for (name, chain) in &scope.bindings {
+            for (name, chain) in table.bindings.in_scope(scope_index as u32) {
                 for (index, binding) in chain.iter().enumerate() {
                     let Some(name_node) = binding.name else {
                         continue;
@@ -117,7 +117,7 @@ fn rust_usedness_agrees_with_rustc_unused_lints() {
                         || (import && site.text().starts_with("pub"));
                     let judged_by_rustc = !exempt
                         && !name.starts_with('_')
-                        && name.as_ref() != "self"
+                        && name != "self"
                         && !allowed
                         && (local
                             || import
@@ -175,10 +175,10 @@ fn repeated_or_pattern_binders_are_no_reads() {
             .scopes
             .iter()
             .enumerate()
-            .find_map(|(scope, entry)| {
-                entry
+            .find_map(|(scope, _)| {
+                table
                     .bindings
-                    .get("x")
+                    .of(scope as u32, "x")
                     .map(|chain| (scope, chain.len() - 1))
             })
             .expect("a binding of x");
@@ -219,7 +219,7 @@ fn usage_of(text: &str) -> (crate::code_rule_dsl::scope::ScopeTable, Usage) {
 /// Whether the file-level binding `name` of `text` is used.
 fn module_binding_used(text: &str, name: &str) -> Option<bool> {
     let (table, usage) = usage_of(text);
-    let index = table.scopes[0].bindings[name].len() - 1;
+    let index = table.bindings.of(0 as u32, name).unwrap().len() - 1;
     usage
         .facts(BindingId {
             scope: 0,

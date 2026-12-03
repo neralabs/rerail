@@ -997,7 +997,7 @@ fn register<'a, 'r, S: Syntax<'a>, R: Syntax<'r>>(
         let globals = |name: &str| {
             let current = &builder.table.scopes[scope as usize];
             (current.kind != ScopeKind::Module)
-                .then(|| current.bindings.get(name))
+                .then(|| builder.table.bindings.of(scope, name))
                 .flatten()
                 .and_then(|bindings| {
                     bindings

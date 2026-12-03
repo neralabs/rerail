@@ -273,9 +273,9 @@ impl ScopeRules for Rust {
         lookup: Lookup,
     ) -> Option<(&'t Binding, Option<NodeRef>)> {
         let (scope, _) = scope_rust::resolve_index(table, reference, name)?;
-        let single = table.scopes[scope as usize]
+        let single = table
             .bindings
-            .get(name)
+            .of(scope, name)
             .is_some_and(|bindings| bindings.len() == 1);
         Self::binding(table, reference, name).filter(|_| !lookup.only || single)
     }

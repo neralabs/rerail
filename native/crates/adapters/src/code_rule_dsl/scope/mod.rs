@@ -10,6 +10,8 @@
 
 // cratify: `ecma` is rerail-lang-ecma's (it mounts it)
 pub mod lookup;
+/// A table's bindings, flat: names numbered once per file, chains by (scope, name).
+pub mod flat;
 pub mod options;
 // cratify: `php` is rerail-lang-php's (it mounts it)
 // cratify: `php_names` is rerail-lang-php's (it mounts it)
@@ -341,7 +343,6 @@ pub struct Scope {
     #[allow(dead_code)]
     pub range: Range<usize>,
     pub parent: Option<u32>,
-    pub bindings: HashMap<Box<str>, Chain>,
     /// Python `nonlocal` declarations of this scope.
     pub nonlocals: BTreeSet<Box<str>>,
     /// Python: where each `from m import *` of this scope takes effect, in order. Rust: where each
@@ -503,6 +504,8 @@ pub struct ScopeTable {
     /// The family of `language`, whose `ScopeRules` read the table.
     pub family: Family,
     pub scopes: Vec<Scope>,
+    /// The scopes' bindings, by (scope, name) (`flat::Bindings`).
+    pub bindings: flat::Bindings,
     /// Sorted by start byte; at most one reference starts at a byte.
     pub references: Vec<Reference>,
     pub directives: Directives,
@@ -630,12 +633,12 @@ impl ScopeTable {
 
     /// The binding a `usage::BindingId` names.
     pub fn binding_of(&self, id: usage::BindingId<'_>) -> &Binding {
-        &self.scopes[id.scope as usize].bindings[id.name][id.index]
+        &self.chain(id)[id.index]
     }
 
     /// The bindings of `id`'s name in its scope, in Ruff's order.
     pub fn chain(&self, id: usage::BindingId<'_>) -> &[Binding] {
-        &self.scopes[id.scope as usize].bindings[id.name]
+        self.bindings.of(id.scope, id.name).expect("a binding id names a bound name")
     }
 
     /// Builds the table of `root`'s file under `reading`, visiting at most `cap` nodes.
@@ -682,6 +685,7 @@ impl ScopeTable {
                 language,
                 family,
                 scopes: Vec::new(),
+                bindings: flat::Bindings::default(),
                 references: Vec::new(),
                 directives: Directives::default(),
                 cost: 0,
@@ -757,9 +761,9 @@ impl ScopeTable {
             }
         }
         for (scope, name, index) in rebound {
-            if let Some(binding) = self.scopes[scope as usize]
+            if let Some(binding) = self
                 .bindings
-                .get_mut(name.as_str())
+                .of_mut(scope, name.as_str())
                 .and_then(|bindings| bindings.get_mut(index))
             {
                 binding.rebound = true;
@@ -865,9 +869,9 @@ impl ScopeTable {
             }
         }
         for (scope, name, index, write, mutates) in charges {
-            if let Some(binding) = self.scopes[scope as usize]
+            if let Some(binding) = self
                 .bindings
-                .get_mut(name.as_str())
+                .of_mut(scope, name.as_str())
                 .and_then(|bindings| bindings.get_mut(index))
             {
                 binding.writes += u32::from(write);
@@ -1030,7 +1034,7 @@ impl ScopeTable {
         if reference.access == Access::Del {
             let scope = &self.scopes[reference.scope as usize];
             if !scope.nonlocals.contains(name) {
-                return Self::visible(scope, name, reference.deferred, reference.at)
+                return Self::visible(self.bindings.of(reference.scope, name), reference.deferred, reference.at)
                     .map(|index| (reference.scope, index));
             }
         }
@@ -1038,7 +1042,7 @@ impl ScopeTable {
     }
 
     pub fn binding_at(&self, (scope, index): (u32, usize), name: &str) -> &Binding {
-        &self.scopes[scope as usize].bindings[name][index]
+        &self.bindings.of(scope, name).expect("a bound name")[index]
     }
 
     /// Ruff's `resolve_del`: the binding of the reference's own scope so far. A `nonlocal` name
@@ -1104,25 +1108,29 @@ impl ScopeTable {
         let mut current = Some(reference.scope);
         let mut previous: Option<ScopeKind> = None;
         let mut first = true;
+        // The name's number, hashed once: each scope is then an integer probe.
+        let id = self.bindings.names.id(name);
         while let Some(index) = current {
             let scope = &self.scopes[index as usize];
-            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ResolveProbe, 1, u64::from(scope.bindings.contains_key(name)));
+            let chain = id.and_then(|id| self.bindings.of_id(index, id));
+            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ResolveProbe, 1, u64::from(chain.is_some()));
             let hidden =
                 scope.kind == ScopeKind::Class && !first && previous != Some(ScopeKind::TypeParams);
             let function = matches!(scope.kind, ScopeKind::Function | ScopeKind::Lambda);
             // Ruff binds a nested `nonlocal` name in the nested scope, so the statement reads the
             // enclosing function's own bindings only.
             let found = if reference.access == Access::Nonlocal {
-                Self::own(scope, name)
+                Self::own(chain)
             } else {
-                Self::visible(scope, name, crossed, reference.at)
+                Self::visible(chain, crossed, reference.at)
             };
             if !hidden
                 && !scope.nonlocals.contains(name)
                 && let Some(found) = found
             {
                 let mut found = found;
-                let mut binding = &scope.bindings[name][found];
+                let chain = chain.expect("a binding was found");
+                let mut binding = &chain[found];
                 // A stub hides a name from re-export with `del` yet reads it before: a read
                 // written before the `del` resolves to the binding it removed (Ruff's stub rule).
                 if self.reading.stub
@@ -1132,7 +1140,7 @@ impl ScopeTable {
                         .name
                         .is_some_and(|node| self.source_start(reference) < node.start as usize)
                 {
-                    let previous = &scope.bindings[name][found - 1];
+                    let previous = &chain[found - 1];
                     if !previous.is_annotation()
                         && !previous.is_deletion()
                         && previous.until.is_none()
@@ -1156,10 +1164,11 @@ impl ScopeTable {
                 } else {
                     // Ruff's `Global(Some(id))` reads resolve to the module's binding, but the
                     // placeholder or no binding leaves the `global` binding, which is no builtin.
+                    let module_chain = id.and_then(|id| self.bindings.of_id(0, id));
                     let module =
-                        Self::visible(&self.scopes[0], name, crossed || function, reference.at)
+                        Self::visible(module_chain, crossed || function, reference.at)
                             .filter(|module| {
-                                let binding = &self.scopes[0].bindings[name][*module];
+                                let binding = &module_chain.expect("found")[*module];
                                 binding.shadows() && !binding.is_annotation()
                             })
                             .map(|module| (0, module));
@@ -1182,7 +1191,7 @@ impl ScopeTable {
         if !reference.forward || reference.access != Access::Load {
             return None;
         }
-        let bindings = self.scopes[0].bindings.get(name)?;
+        let bindings = self.bindings.of(0, name)?;
         let last = bindings.last()?;
         (!last.is_annotation() && !last.is_deletion() && last.until.is_none())
             .then(|| bindings.len() - 1)
@@ -1203,7 +1212,7 @@ impl ScopeTable {
                 scope.kind == ScopeKind::Class && !first && previous != Some(ScopeKind::TypeParams);
             if !hidden
                 && !scope.nonlocals.contains(name)
-                && scope.bindings.get(name).is_some_and(|bindings| {
+                && self.bindings.of(index, name).is_some_and(|bindings| {
                     bindings.iter().any(|binding| {
                         binding.until.is_some_and(|until| {
                             crossed || (!binding.deferred && until <= reference.at)
@@ -1222,15 +1231,15 @@ impl ScopeTable {
     }
 
     /// The latest binding of `name` that `scope`'s own body makes (none redirected into it).
-    fn own(scope: &Scope, name: &str) -> Option<usize> {
-        latest(scope.bindings.get(name)?, |binding| {
+    fn own(chain: Option<&[Binding]>) -> Option<usize> {
+        latest(chain?, |binding| {
             !binding.deferred && binding.until.is_none()
         })
     }
 
     /// The latest binding of `name` in `scope` a read at `at` sees.
-    fn visible(scope: &Scope, name: &str, crossed: bool, at: usize) -> Option<usize> {
-        latest(scope.bindings.get(name)?, |binding| {
+    pub(crate) fn visible(chain: Option<&[Binding]>, crossed: bool, at: usize) -> Option<usize> {
+        latest(chain?, |binding| {
             if crossed {
                 binding.until.is_none()
             } else {
@@ -1254,7 +1263,7 @@ impl ScopeTable {
         name: &str,
     ) -> Option<(u32, &Binding)> {
         let (scope, index) = self.resolve_lexical_index(reference, name)?;
-        Some((scope, &self.scopes[scope as usize].bindings[name][index]))
+        Some((scope, &self.bindings.of(scope, name).expect("a bound name")[index]))
     }
 
     /// The scope holding the binding `name` resolves to at a TypeScript `reference`, and the
@@ -1263,7 +1272,7 @@ impl ScopeTable {
         let mut current = Some(reference.scope);
         while let Some(index) = current {
             let scope = &self.scopes[index as usize];
-            if let Some(found) = scope.bindings.get(name).and_then(|bindings| {
+            if let Some(found) = self.bindings.of(index, name).and_then(|bindings| {
                 bindings
                     .iter()
                     .position(|binding| binding.spaces & reference.spaces != 0)
@@ -1480,7 +1489,6 @@ impl Builder<'_> {
             kind,
             range,
             parent,
-            bindings: HashMap::new(),
             nonlocals: BTreeSet::new(),
             stars: Vec::new(),
         });
@@ -1497,16 +1505,9 @@ impl Builder<'_> {
     }
 
     pub fn bind(&mut self, scope: u32, name: &str, binding: Binding) {
-        let bindings = &mut self.table.scopes[scope as usize].bindings;
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::ScopeBind, 1, 1);
-        // Most names are bound once: a chain starts with room for one binding, and a name already
-        // bound allocates no key.
-        match bindings.get_mut(name) {
-            Some(chain) => chain.push(binding),
-            None => {
-                bindings.insert(name.into(), Chain::One(binding));
-            }
-        }
+        // Most names are bound once: a chain starts with room for one binding, and a name is held once a file.
+        self.table.bindings.push(scope, name, binding);
     }
 
     pub fn reference(&mut self, range: Range<usize>, spaces: u8) {

@@ -333,8 +333,7 @@ impl<'t> Extractor<'t> {
                                 let name = python_identifier(&expression);
                                 table.resolve_python_index(reference, &name).is_some_and(
                                     |(scope, index)| {
-                                        let binding = &table.scopes[scope as usize].bindings
-                                            [name.as_ref()][index];
+                                        let binding = table.binding_at((scope, index), &name);
                                         (scope != 0 || binding.deferred || binding.outer)
                                             && !matches!(binding.site.form, Form::Definition)
                                             && !(binding.site.form == Form::Parameter
@@ -736,7 +735,7 @@ impl<'t> Extractor<'t> {
         let mut reference_aliases = Vec::new();
         let mut opaque = Vec::new();
         for (index, scope) in table.scopes.iter().enumerate() {
-            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Members, scope.bindings.len() as u64, 0);
+            rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Members, table.bindings.in_scope(index as u32).count() as u64, 0);
             let prefix = if index == 0 {
                 self.module.clone()
             } else if scope.kind == ScopeKind::Class {
@@ -745,7 +744,7 @@ impl<'t> Extractor<'t> {
             } else {
                 None
             };
-            for (name, bindings) in &scope.bindings {
+            for (name, bindings) in table.bindings.in_scope(index as u32) {
                 if scope.kind == ScopeKind::Class
                     && let Some(prefix) = &prefix
                     && let Some(annotation) = bindings
@@ -846,8 +845,8 @@ impl<'t> Extractor<'t> {
             }
             let mut imports =
                 std::collections::BTreeMap::<(String, String), (usize, String)>::new();
-            for scope in &table.scopes {
-                for (name, bindings) in &scope.bindings {
+            for scope in 0..table.scopes.len() as u32 {
+                for (name, bindings) in table.bindings.in_scope(scope) {
                     for binding in bindings {
                         if !matches!(
                             binding.import,
@@ -927,7 +926,7 @@ impl<'t> Extractor<'t> {
             .map(|(index, def)| (def.name, index))
             .collect::<HashMap<_, _>>();
         let mut aliases = Vec::new();
-        for scope in &table.scopes {
+        for (scope_index, scope) in table.scopes.iter().enumerate() {
             if scope.kind != ScopeKind::Function {
                 continue;
             }
@@ -961,7 +960,7 @@ impl<'t> Extractor<'t> {
             if !method {
                 continue;
             }
-            for (name, bindings) in &scope.bindings {
+            for (name, bindings) in table.bindings.in_scope(scope_index as u32) {
                 let Some(binding) = bindings
                     .iter()
                     .find(|binding| binding.site.form == Form::Parameter)
@@ -999,7 +998,7 @@ impl<'t> Extractor<'t> {
                             && (child.kind() == "keyword_separator" || splat(&child))
                     })
                 });
-                if !keyword && matches!(name.as_ref(), "self" | "cls") {
+                if !keyword && matches!(name, "self" | "cls") {
                     continue;
                 }
                 let target = match binding.site.annotation {
@@ -1199,7 +1198,7 @@ fn follow<D: Doc>(
         // A builtin is outside every workspace; an unbound name a star import may bind.
         return (!PythonOptions::new(DEFAULT_PYTHON_MINOR).declares(&name)).then_some(Found::Open);
     };
-    let bindings = &table.scopes[scope as usize].bindings[name.as_ref()];
+    let bindings = table.bindings.of(scope, &name)?;
     let binding = &bindings[index];
     if binding.is_deletion() {
         return None;
@@ -1301,9 +1300,9 @@ fn follow_reference<D: Doc>(
         if let Some(reference) = table.reference(&object.range())
             && let Some((scope, _)) =
                 table.resolve_python_index(reference, &python_identifier(&object))
-            && let Some(binding) = table.scopes[scope as usize]
+            && let Some(binding) = table
                 .bindings
-                .get(python_identifier(&object).as_ref())
+                .of(scope, python_identifier(&object).as_ref())
                 .and_then(|chain| {
                     chain
                         .iter()
@@ -1413,7 +1412,7 @@ fn declared_type<D: Doc>(
     let text = annotation.text();
     let name = text.split(['[', '|']).next()?.trim();
     // A forward string or qualified expression does not declare a module binding.
-    let chain = table.scopes[0].bindings.get(name)?;
+    let chain = table.bindings.of(0, name)?;
     let ty = chain.last()?;
     if !matches!(
         ty.import,
