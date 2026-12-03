@@ -54,7 +54,7 @@ impl Fx {
 
     /// Where blob `id` lies.
     pub fn place(&self, id: &BlobId) -> Placed {
-        self.blobs.get(&self.dir, id).unwrap().expect("a blob housed")
+        self.blobs.place_now(&self.dir, id).unwrap().expect("a blob housed")
     }
 
     /// `f` given document `d`'s reads, its symbols block's bytes and the language's names, each read where it lies.
@@ -194,7 +194,6 @@ fn k0_pass_rows_by_hand() {
 fn k_form_rows_are_stored_in_32_bits() {
     use crate::op::Tiling;
     use rerail_blocks::layer::{ColType, RunsW};
-    use rerail_blocks::region::pin_block;
     let mut fx = Fx::new();
     let doc = fx.doc("e(1, 2).\np(x, z) :- e(x, y), e(y, z), !q(y), x != z.\nq(\"s\") :- e(_, -3).\n", "k.rerail");
     let rows = fx.rows(&doc, 7).expect("K0");
@@ -207,17 +206,16 @@ fn k_form_rows_are_stored_in_32_bits() {
         let want: Rows = rows[i].iter().map(|r| r.to_vec()).collect();
         let runs = tr.open(dir, want.len().max(1));
         {
-            let b = dir.block(runs).unwrap();
-            let pin = pin_block(&b, "k0", true).unwrap();
+            let pin = dir.runs_pin(runs, tr.shape(), "k0").unwrap();
             let w = RunsW::new(&pin);
             for r in &want {
                 w.push(r, 1).unwrap();
             }
         }
-        let h = tr.commit(reg, dir, runs, Tiling::WHOLE).unwrap();
-        let l = tr.read(dir, &[Some(h)]).unwrap();
+        let h = tr.consolidate(reg, dir, runs, Tiling::WHOLE).unwrap();
+        let l = tr.read(dir, &[h]).unwrap();
         let table = l.table();
-        let st = tr.state(&table, Some(h)).unwrap();
+        let st = tr.state(&table, h).unwrap();
         let got: Rows = st.scan().map(|id| ColumnIndex::all(*arity).map(|c| Read::get(&st, id, c)).collect()).collect();
         assert_eq!(got, want, "{name}");
     }
@@ -365,15 +363,17 @@ fn k0_doc(fx: &Fx, d: &D, module: i64) -> crate::k0::K0Doc {
 /// `k0_pass`'s rows over `docs`, one call, by relation: each `(row, diff)`, sorted.
 fn k0_rows(fx: &mut Fx, docs: &[crate::k0::K0Doc]) -> Result<Vec<Vec<Vec<i64>>>, crate::kform::Refused> {
     let runs: Vec<crate::dir::BlockId> = (0..RELATIONS.len()).map(|k| Trace::new(&crate::kform::shape(k)).unwrap().open(&mut fx.dir, 4096)).collect();
-    let d = crate::k0::DocsIn::of(&mut fx.dir, docs).map_err(|why| crate::kform::Refused { module: -1, rule: -1, why })?;
-    let ran = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, None, 1, &runs, None);
+    let d = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, docs).map_err(|why| crate::kform::Refused { module: -1, rule: -1, why })?;
+    let none = crate::drop::Parts::write(&mut fx.dir, 0, |_| {}).map_err(|why| crate::kform::Refused { module: -1, rule: -1, why })?;
+    let ran = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, &none, 1, &runs, None);
+    none.release(&mut fx.dir);
     d.release(&mut fx.dir);
     let got = runs
         .iter()
         .enumerate()
         .map(|(k, &r)| {
             let l = fx.dir.read("t", &[r]).unwrap();
-            crate::k0::k0_facts(&l.table(), rerail_delta_twins::k0::RUNS + k, l.block(0))
+            crate::k0::k0_facts(&l.table(), rerail_delta_twins::k0::RUNS + k, l.block(0), None)
         })
         .collect();
     runs.into_iter().for_each(|r| fx.dir.release(r));
@@ -396,8 +396,9 @@ fn k0_pass_grows_control_past_its_first_room() {
     assert_eq!(one[0].len(), four[0].len());
 }
 
-/// One `k0_pass` launch over 20 documents (their blocks past one block's references, bound by holders): its rows are those of each
-/// document read alone, its phases launched once each, and a refusal names its own document.
+/// One `k0_pass` launch over 20 documents (their blocks past one block's references, named by the docs block: AD-003
+/// B7): its rows are those of each document read alone, its phases launched once each, and a refusal names its own
+/// document.
 #[test]
 fn one_k0_pass_launch_reads_every_document() {
     let mut fx = Fx::new();
@@ -405,7 +406,7 @@ fn one_k0_pass_launch_reads_every_document() {
     assert!(3 * docs.len() > rerail_blocks::gens::MAX_REFS, "past one block's references");
     let all: Vec<crate::k0::K0Doc> = docs.iter().enumerate().map(|(i, d)| k0_doc(&fx, d, i as i64 + 1)).collect();
     let one = k0_rows(&mut fx, &all).unwrap();
-    assert_eq!(fx.dir.launches(), 4, "count, scan, place, keep: one launch");
+    assert_eq!(fx.dir.launches(), 5, "its header (its runs blocks begun: AD-003 A4), count, scan, place, keep: one launch");
     let mut each = vec![Vec::new(); RELATIONS.len()];
     for d in &all {
         for (k, r) in k0_rows(&mut fx, std::slice::from_ref(d)).unwrap().into_iter().enumerate() {
@@ -435,9 +436,9 @@ fn k0_pass_keeps_each_documents_sizes_and_a_gone_one_takes_its_entry() {
     let cache = crate::cache::OpCache::new(&mut fx.dir).0;
     let runs: Vec<crate::dir::BlockId> = (0..RELATIONS.len()).map(|k| Trace::new(&crate::kform::shape(k)).unwrap().open(&mut fx.dir, 4096)).collect();
     let pass = |fx: &mut Fx, docs: &[crate::k0::K0Doc], gone: &[i64]| {
-        let d = crate::k0::DocsIn::of(&mut fx.dir, docs).unwrap();
+        let d = crate::k0::DocsIn::of(&fx.ops, &mut fx.dir, docs).unwrap();
         let g = crate::drop::Parts::write(&mut fx.dir, gone.len(), |put| gone.iter().copied().for_each(put)).unwrap();
-        let n = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, Some(&g), 1, &runs, Some(cache)).unwrap();
+        let n = crate::k0::k0_pass(&fx.ops, &mut fx.dir, fx.atoms.0, &d, &g, 1, &runs, Some(cache)).unwrap();
         d.release(&mut fx.dir);
         g.release(&mut fx.dir);
         n

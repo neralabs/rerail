@@ -69,7 +69,9 @@ fn the_evaluator_copies_no_tape() {
     for line in rust.lines().filter(|l| !l.trim_start().starts_with("//")) {
         let copies = ["copy_nonoverlapping", "copy_from_slice", "extend_from_slice", "MappedBuffer::from_slice(&device, &data", "fn load("];
         if copies.iter().any(|c| line.contains(c)) {
-            assert!(line.contains("copy: not block data"), "pp_eval.rs copies: {line}");
+            for read in ["tape", "src", "source"] {
+                assert!(!line.contains(read), "pp_eval.rs copies its {read}: {line}");
+            }
         }
     }
     for gone in ["HEADER_BYTES", "rd32(", "px_newlines", "px_line_blocks", "LINE_BLOCK"] {

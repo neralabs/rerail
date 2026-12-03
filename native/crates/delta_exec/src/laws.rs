@@ -57,14 +57,14 @@ pub struct Composed {
 /// the last version touched (its bytes unchanged, a new modification time) is loaded, found the same content and not
 /// parsed, and L1, given the identity, does checks alone.
 pub fn composition_and_cutoff(bench: &mut Bench, base: &Path, versions: &[&str]) -> Result<Composed, String> {
-    let mut all: Vec<&str> = versions.to_vec(); // copy: not block data (the chain's versions)
+    let mut all: Vec<&str> = versions.to_vec();
     let last = versions.last().ok_or("a version")?;
     all.extend([last, last]);
     let mut runs = crate::boot::boot_chain_touched(bench, &base.join("chain"), &all, &[versions.len() + 1])?;
     let touched = runs.pop().expect("the touched run");
     let unchanged = runs.pop().expect("the unchanged run");
     let atoms = Atoms(runs[0].after.atoms.block);
-    let mut same_as_cold = Vec::with_capacity(runs.len()); // copy: not block data (the test's verdicts)
+    let mut same_as_cold = Vec::with_capacity(runs.len());
     for (k, (r, v)) in runs.iter().zip(versions).enumerate() {
         same_as_cold.push(r.kform == cold_on(bench, atoms, &base.join(format!("cold-{k}")), v)?);
     }
@@ -134,9 +134,9 @@ impl PartialEq for EditAmong {
 
 impl Eq for EditAmong {}
 
-/// The merges' launches in a ledger (the geometric roll-up's, `work_grows`).
+/// The merges' launches in a ledger (the geometric roll-up's, `Trace::roll_up`; `work_grows`).
 pub fn merges(l: &[PhaseWork]) -> u64 {
-    l.iter().filter(|w| w.op == "merge" && w.phase == "sort").map(|w| w.launches).sum()
+    l.iter().filter(|w| w.op == "merge" && w.phase == "rolled up").map(|w| w.launches).sum()
 }
 
 /// P1 operation by operation, from the validation mode's ledgers: one edit's work beside `2^doublings` times the
@@ -216,9 +216,11 @@ fn edit_among_in(bench: &mut Bench, base: &Path, others: usize, edit: Edit) -> R
     };
     read_all(bench, &mut docs, first, &[]).map_err(|e| format!("the cold read: {e}"))?;
     step(bench, &docs, &mut inst, (None, None)).map_err(|e| format!("the cold step: {e}"))?;
+    // The cold run's end (`boot::run`'s): the set's folds due by size (AD-004).
+    docs.tape.roll_up_run(&bench.ops, &mut bench.dir, crate::op::Tiling::WHOLE)?;
     let (h1, c1, o1) = (docs.tape.head(), u64::from(atoms.count(&bench.dir)), inst.heads());
-    // The outputs' befores, held as a reader holds a generation: the step may roll them up.
-    let _held: Vec<_> = o1.iter().flatten().filter_map(|&h| bench.dir.block(h)).collect();
+    // The outputs' befores, held (`Trace::hold`): no fold reaches below them.
+    inst.outs.iter_mut().zip(&o1).for_each(|(t, b)| t.hold(*b));
     let rows1 = outs(bench, &inst)?;
     // The edit.
     match edit {
@@ -240,12 +242,12 @@ fn edit_among_in(bench: &mut Bench, base: &Path, others: usize, edit: Edit) -> R
     let step_ledger = bench.dir.take_work();
     bench.dir.validate(false);
     // L7: only the edited module's partitions changed, in every output.
-    let e = docs.key(&bench.dir, atoms, "e.rerail")?;
+    let e = docs.key(bench, atoms, "e.rerail")?;
     for (k, (t, before)) in inst.outs.iter().zip(&o1).enumerate() {
         let l = t.read(&bench.dir, &[*before, t.head()])?;
         let table = l.table();
         let b = t.change(&table, *before, t.head())?;
-        let mut parts = Vec::new(); // copy: derived (the changed partitions, the answer)
+        let mut parts = Vec::new();
         b.changed_parts(&mut |p| parts.push(p));
         if parts.iter().any(|&p| p != e) {
             return Err(format!("L7: {}'s changed partitions {parts:?}, not the edited module's ({e}) alone", RELATIONS[k].0));
@@ -294,7 +296,7 @@ pub fn coalescing(bench: &mut Bench, base: &Path) -> Result<Coalesced, String> {
     let world = World::new(root.clone(), Store::open(&base.join("store"))?, &bench.dir, [None; 3])?;
     let mut docs = DocSet::new(world, &bench.dir, None, None)?;
     let [added, changed, _] = crate::boot::chain_edits();
-    let mut heads = vec![(None, None)]; // copy: not block data (the set's states)
+    let mut heads = vec![(None, None)];
     for (k, text) in [crate::L0, added.as_str(), changed.as_str(), crate::L0].into_iter().enumerate() {
         write(&root.join(PATH), text, 600 - 10 * k as u64)?;
         let mut leaves = docs.world.leaves_w(&mut bench.dir);
@@ -323,7 +325,7 @@ pub fn coalescing(bench: &mut Bench, base: &Path) -> Result<Coalesced, String> {
     let mut undo = Instance::new(&L1, &mut bench.dir)?;
     step(bench, &mut undo, 0, 1)?;
     let o = undo.heads();
-    let _held: Vec<_> = o.iter().flatten().filter_map(|&h| bench.dir.block(h)).collect();
+    undo.outs.iter_mut().zip(&o).for_each(|(t, b)| t.hold(*b));
     let undo_work = step(bench, &mut undo, 1, 4)?;
     let undo_rows_same = outs(bench, &undo)? == at_l0;
     let mut undo_out_identity = true;
@@ -366,9 +368,9 @@ pub fn demand_moves(bench: &mut Bench, base: &Path) -> Result<(), String> {
         Ok(())
     };
     let (pins, ..) = crate::boot::run(&L1, &mut inst, L0, "bootstrap-l0", atoms, &mut docs, bench, None)?;
-    let (reads, l0) = (docs.world.asked.reads, docs.key(&bench.dir, atoms, L0)?);
+    let (reads, l0) = (docs.world.asked.reads, docs.key(bench, atoms, L0)?);
     let (pins, doc, _) = crate::boot::run(&L1, &mut inst, "other.rerail", "other", atoms, &mut docs, bench, Some(&pins))?;
-    let other = docs.key(&bench.dir, atoms, "other.rerail")?;
+    let other = docs.key(bench, atoms, "other.rerail")?;
     if doc.is_identity() || other == l0 {
         return Err("the other document read as a new one".into());
     }
@@ -419,7 +421,9 @@ pub fn let_go_among(bench: &mut Bench, base: &Path, others: usize) -> Result<Vec
     docs.read_all(bench, &mut leaves, atoms, &named)?;
     docs.world.commit_leaves(&bench.ops, &mut bench.dir, leaves)?;
     docs.world.end();
-    let keys: Vec<i64> = paths.iter().map(|(p, _)| docs.key(&bench.dir, atoms, p)).collect::<Result<_, _>>()?;
+    // The run's end (`boot::run`'s): the set's folds due by size (AD-004).
+    docs.tape.roll_up_run(&bench.ops, &mut bench.dir, crate::op::Tiling::WHOLE)?;
+    let keys: Vec<i64> = paths.iter().map(|(p, _)| docs.key(bench, atoms, p)).collect::<Result<_, _>>()?;
     // The asks: every document, then every one but `e`.
     let mut asks = Trace::new(&asks_shape())?.with_roll_up(RollUp::Never);
     let all: Vec<(Vec<i64>, i32)> = keys.iter().map(|&k| (vec![k], 1)).collect();

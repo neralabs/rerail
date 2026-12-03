@@ -50,19 +50,19 @@ pub unsafe fn merge_digests_w16(argv: *const *const u8, l: &Launch) {
 	let __ukl_groups_at: u32 = (*argv.add(28) as *const u32).read_unaligned();
 	let mut tg = [0u64; 546];
 	let shared: *const u8 = tg.as_mut_ptr() as *const u8;
-	let mut t2411: bool = !__ukl_groups.is_null();
-	if t2411 {
-		let mut t2412: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t2412 {
-			t2412 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t3983: bool = !__ukl_groups.is_null();
+	if t3983 {
+		let mut t3984: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t3984 {
+			t3984 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t2413: bool = t2412;
-		if !t2413 {
-			t2413 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t3985: bool = t3984;
+		if !t3985 {
+			t3985 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t2411 = t2413;
+		t3983 = t3985;
 	}
-	if t2411 {
+	if t3983 {
 		return;
 	}
 	{
@@ -70,7 +70,7 @@ pub unsafe fn merge_digests_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ie5152e37f67315a8(l, lid0, tab, arg1, arg2, ph, arg4, arg5, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd, shared, shared.wrapping_add(272), l.group[0], lid0, l.block[0]);
+			if24a2e3059be5ef3(l, lid0, tab, arg1, arg2, ph, arg4, arg5, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd, shared, shared.wrapping_add(272), l.group[0], lid0, l.block[0]);
 		}
 	}
 }

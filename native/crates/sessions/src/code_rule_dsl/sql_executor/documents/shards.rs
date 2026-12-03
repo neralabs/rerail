@@ -483,7 +483,7 @@ impl Source for Family {
         } else if self.is_node(c) {
             // A node column no document routes (a guest's node may be in its host's part): each part's own cells.
             self.collect(|p| {
-                let cells: Vec<i64> = values.iter().map(|&v| p.cell(v)).collect(); // copy: not block data (a probe's keys)
+                let cells: Vec<i64> = values.iter().map(|&v| p.cell(v)).collect(); // A probe's keys
                 p.source.lookup(c, &cells)
             })
         } else {
@@ -499,7 +499,7 @@ impl Source for Family {
         };
         let cells: Vec<i64>;
         let values = if self.is_node(c) {
-            cells = values.iter().map(|&v| p.cell(v)).collect(); // copy: not block data (a probe's keys)
+            cells = values.iter().map(|&v| p.cell(v)).collect(); // A probe's keys
             &cells[..]
         } else {
             values

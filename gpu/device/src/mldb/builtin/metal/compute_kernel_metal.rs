@@ -750,7 +750,7 @@ pub fn copy_to_host_sync(queue: &metal::CommandQueueRef, buffer: &metal::BufferR
         unsafe { std::ptr::copy_nonoverlapping(buffer.contents().cast::<u8>().add(offset as usize), dst.as_mut_ptr(), dst.len()) };
         return Ok(());
     }
-    let staging = buffer.device().new_buffer(n, metal::MTLResourceOptions::StorageModeShared); // copy: memory hierarchy (a device's range on its way to the host's bytes, 0440 §7.2)
+    let staging = buffer.device().new_buffer(n, metal::MTLResourceOptions::StorageModeShared); // A device's range on its way to the host's bytes, 0440 §7.2
     let cb = queue.new_command_buffer();
     let blit = cb.new_blit_command_encoder();
     blit.copy_from_buffer(buffer, offset, &staging, 0, n);

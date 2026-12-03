@@ -44,7 +44,7 @@ pub unsafe fn delta_batch_in_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i3f6897676574b2ae(l, lid0, bp, meter, batch);
+			i28ad23e90381cefb(l, lid0, bp, meter, batch);
 		}
 	}
 }

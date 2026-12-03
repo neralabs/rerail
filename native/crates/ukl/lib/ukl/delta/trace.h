@@ -5,50 +5,131 @@
 //
 // Rows are read by the relation reads written once in CLIF (`<ukl/reads/relation.h>`, decision 0310). Only the Open
 // encoding is read here (`Shape::run`'s, every executor trace's): a layer's encoded rows have no reads here yet.
+//
+// A chain's newest members may be deltas (AD-004): δ runs blocks as their writers left them, each naming the member
+// below it (its reference table's first entry), above every layer. A delta's ids continue the member below it, pair
+// `k` its id `start + k`. Pair `k` is a row when it is its value's first and its value's net is positive; a delta
+// kills a row below it whose value's net in it is negative (`<ukl/delta/runs.h>`'s value index). Nothing in a delta is
+// sorted: a probe scans it, and a fold (merge) makes the deltas a layer when they are due.
 #pragma once
 #include <ukl/delta/op.h>
+#include <ukl/delta/runs.h>
 #include <ukl/reads/relation.h>
 
 // A layer, read in place: its three relations, its shape's order columns, its own ids `start..end`, the block below
-// (NONE: none), its arity and its partition column (NONE: none).
+// (NONE: none), its arity and its partition column (NONE: none); its own rows' encoded form (`enc`, 0: its relation's
+// rows) and its encoding (AD-005 step 4).
 typedef struct Layer {
-    CBlk rows, parts, gone, order;
+    CBlk rows, parts, gone, order, enc;
+    uint32_t encoding;
     uint32_t start, end, below, arity, pcol;
+    // A delta (AD-004): `rows` is its runs block; `parts` and `gone` are unread.
+    bool delta;
     // Where its reads are counted (`delta_work`; 0: nowhere): a value, and each step of a kill search, as the twins'.
     CLIF_BLOCK_SPACE uint32_t* work;
 } Layer;
 
-// Ids `lo..hi`.
-typedef struct Span {
-    uint32_t lo, hi;
-} Span;
+// Its encoded rows' reads, and `Span` (ids `lo..hi`).
+#include <ukl/delta/packed.h>
 
 // Relation `rel`'s own row `id` in column `c`.
 UKL_INLINE int64_t rel_get(CBlk rel, uint32_t id, uint32_t c) { return (int64_t)clif_rel_get(rel, 0u, id, c, 0u); }
 UKL_INLINE uint32_t rel_start(CBlk rel) { return U32(rel, REL_BASE_ROWS_AT); }
 UKL_INLINE uint32_t rel_end(CBlk rel) { return rel_start(rel) + clif_rel_len(rel, 0u); }
 
-// The layer in block `id`.
+// Whether block `b` is a delta: a runs block on a chain.
+UKL_INLINE bool is_delta(CBlk b) { return U32(b, RUNS_MAGIC_AT) == RUNS_MAGIC; }
+
+// The first id past layer block `b`'s own rows: its encoded form's count when it has one (`OwnRows::n`: its relation
+// may hold none), else its relation's.
+UKL_INLINE uint32_t layer_end(CBlk b) {
+    CBlk rows = b + U64(b, LAYER_ROWS_AT);
+    uint32_t encoding = U32(b, LAYER_SHAPE_AT + SHAPE_ENCODING_AT);
+    if (encoding == ENC_OPEN || U64(b, LAYER_ENC_AT) == 0u) return rel_end(rows);
+    return rel_start(rows) + U32(b + U64(b, LAYER_ENC_AT), encoding == ENC_RANGED ? RANGED_N_AT : PACKED_N_AT);
+}
+
+// A delta's member below: its reference table's first entry (NONE: none).
+UKL_INLINE uint32_t delta_below(CBlk b) { return U32(b, REFS_AT) == REFS_MAGIC && U32(b, REFS_AT + 4u) > 0u ? U32(b, REFS_AT + 8u) : NONE; }
+
+// The first id of a delta whose member below is `below`: the ids below it, the deltas between it and the newest layer
+// (each its pairs) and that layer's.
+UKL_INLINE uint32_t delta_start(DT t, uint32_t below) {
+    uint32_t s = 0u, k = below;
+    while (k != NONE) {
+        CBlk b = blk(t, k);
+        if (!is_delta(b)) return s + layer_end(b);
+        s += runs_len(b);
+        k = delta_below(b);
+    }
+    return s;
+}
+
+// The member in block `id`: a layer, or a delta.
 UKL_INLINE Layer layer_of(DT t, uint32_t id) {
     CBlk b = blk(t, id);
     Layer l;
+    l.work = delta_work(t);
+    if (is_delta(b)) {
+        l.delta = true;
+        l.rows = b;
+        l.parts = b;
+        l.gone = b;
+        l.below = delta_below(b);
+        l.start = delta_start(t, l.below);
+        l.end = l.start + runs_len(b);
+        l.arity = U32(b, RUNS_SHAPE_AT + SHAPE_ARITY_AT);
+        l.pcol = U32(b, RUNS_SHAPE_AT + SHAPE_PARTITION_AT);
+        l.order = b + RUNS_SHAPE_AT + SHAPE_ORDER_AT;
+        l.enc = (CBlk)0;
+        l.encoding = ENC_OPEN;
+        return l;
+    }
+    l.delta = false;
     l.rows = b + U64(b, LAYER_ROWS_AT);
     l.parts = b + U64(b, LAYER_PARTS_AT);
     l.gone = b + U64(b, LAYER_GONE_AT);
     l.start = rel_start(l.rows);
-    l.end = rel_end(l.rows);
+    l.encoding = U32(b, LAYER_SHAPE_AT + SHAPE_ENCODING_AT);
+    l.enc = l.encoding != ENC_OPEN && U64(b, LAYER_ENC_AT) != 0u ? b + U64(b, LAYER_ENC_AT) : (CBlk)0;
+    l.end = layer_end(b);
     l.below = (U32(l.rows, REL_FLAGS_AT) & REL_FAR_BASE) != 0u ? U32(l.rows, REL_BASE_BLOCK_AT) : NONE;
     l.arity = U32(b, LAYER_SHAPE_AT + SHAPE_ARITY_AT);
     l.pcol = U32(b, LAYER_SHAPE_AT + SHAPE_PARTITION_AT);
     l.order = b + LAYER_SHAPE_AT + SHAPE_ORDER_AT;
-    l.work = delta_work(t);
     return l;
 }
 
 // Own row `id`'s value in column `c`.
 UKL_INLINE int64_t layer_get(Layer l, uint32_t id, uint32_t c) {
     delta_touch(l.work, 1u);
-    return rel_get(l.rows, id, c);
+    if (l.delta) return runs_get(l.rows, id - l.start, c);
+    if (l.enc == (CBlk)0) return rel_get(l.rows, id, c);
+    return l.encoding == ENC_RANGED ? ranged_get(l.enc, id - l.start, c) : packed_get(l.enc, id - l.start, c);
+}
+
+// Whether own id `id` is a row of its member: every layer's; a delta's pair, when it is its value's first and its
+// value's net is positive.
+UKL_INLINE bool own_alive(Layer l, uint32_t id) {
+    if (!l.delta) return true;
+    uint32_t k = id - l.start;
+    return runs_first(l.rows, k) && runs_net(l.rows, k) > 0;
+}
+
+// The net of own row `id` of `own`'s value in delta `d`: 0 when no pair of `d` holds it.
+UKL_INLINE int32_t delta_net_of(Layer d, Layer own, uint32_t id) {
+    uint64_t h = KEY_SEED;
+    for (uint32_t c = 0u; c < own.arity; c++) h = clif_rel_key_mix((CLIF_BLOCK_SPACE const uint8_t*)0, 0u, h, (uint64_t)layer_get(own, id, c));
+    h = clif_rel_key_mix((CLIF_BLOCK_SPACE const uint8_t*)0, 0u, h, 0x5eedu);
+    UKL_GLOBAL uint32_t* keys = runs_keys(d.rows);
+    uint32_t mask = U32(d.rows, RUNS_MASK_AT);
+    for (uint32_t s = (uint32_t)h & mask;; s = (s + 1u) & mask) {
+        uint32_t key = ukl_atomic_load(keys + s);
+        if (key == 0u) return 0;
+        bool same = true;
+        for (uint32_t c = 0u; c < own.arity && same; c++) same = runs_get(d.rows, key - 1u, c) == layer_get(own, id, c);
+        if (same) return runs_net_at(d.rows, s);
+    }
 }
 
 // Partition `p`'s entry in the layer's `parts`, or NONE when the layer did not change it.
@@ -61,10 +142,11 @@ UKL_INLINE uint32_t layer_part(Layer l, int64_t p) {
     return lo < end && rel_get(l.parts, lo, 0u) == p ? lo : NONE;
 }
 
-// Partition `p`'s own rows: every own row when the trace has no partition.
+// Partition `p`'s own rows: every own row when the trace has no partition, and every pair of a delta (whose rows lie
+// in no order: its reader takes those of the partition).
 UKL_INLINE Span layer_part_rows(Layer l, int64_t p) {
     Span s = {l.start, l.end};
-    if (l.pcol == NONE) return s;
+    if (l.pcol == NONE || l.delta) return s;
     uint32_t e = layer_part(l, p);
     if (e == NONE) { s.hi = s.lo; return s; }
     s.lo = l.start + (uint32_t)rel_get(l.parts, e, 4u);
@@ -86,6 +168,12 @@ UKL_INLINE bool layer_kills(Layer l, int64_t p, uint32_t id) {
     return lo < at + n && (uint32_t)rel_get(l.gone, lo, 1u) == id;
 }
 
+// Whether member `a`, above `own`, kills `own`'s row `id` of partition `p`: a layer by its kills, a delta by its
+// value's net.
+UKL_INLINE bool member_kills(Layer a, Layer own, int64_t p, uint32_t id) {
+    return a.delta ? delta_net_of(a, own, id) < 0 : layer_kills(a, p, id);
+}
+
 // The state at layer `head`: its layers, newest first, into `ls` (at most MAX_LAYERS, as its state was checked when
 // made); how many.
 UKL_INLINE uint32_t state_layers(DT t, uint32_t head, UKL_PRIVATE Layer* ls) {
@@ -94,10 +182,12 @@ UKL_INLINE uint32_t state_layers(DT t, uint32_t head, UKL_PRIVATE Layer* ls) {
     return n;
 }
 
-// Whether row `id` of partition `p`, an own row of layer `k` of `ls`, is killed by a layer above it.
+// Whether row `id` of partition `p`, an own row of layer `k` of `ls`, is not a row of its member or is killed by a
+// member above it.
 UKL_INLINE bool killed_above(UKL_PRIVATE const Layer* ls, uint32_t k, int64_t p, uint32_t id) {
+    if (!own_alive(ls[k], id)) return true;
     for (uint32_t j = 0u; j < k; j++)
-        if (layer_kills(ls[j], p, id)) return true;
+        if (member_kills(ls[j], ls[k], p, id)) return true;
     return false;
 }
 
@@ -135,67 +225,207 @@ UKL_INLINE int64_t state_get(DT t, uint32_t head, uint32_t id, uint32_t c) {
     return layer_get(layer_of(t, state_owner(t, head, id)), id, c);
 }
 
-// Whether row `id` is live: an own row of a layer, killed by no layer above it.
-UKL_INLINE bool state_live(DT t, uint32_t head, uint32_t id) {
-    uint32_t own = state_owner(t, head, id);
-    if (own == NONE) return false;
-    int64_t p = layer_part_of(layer_of(t, own), id);
-    for (uint32_t k = head; k != own;) {
-        Layer l = layer_of(t, k);
-        if (layer_kills(l, p, id)) return false;
-        k = l.below;
-    }
-    return true;
-}
-
-// Whether own row `id` of layer `l` (in block `own`) is live in the state at `head`: killed by no layer above it.
+// Whether own row `id` of layer `l` (in block `own`) is live in the state at `head`: a row of its member, killed by
+// no member above it.
 UKL_INLINE bool own_live(DT t, uint32_t head, uint32_t own, Layer l, uint32_t id) {
+    if (!own_alive(l, id)) return false;
     int64_t p = layer_part_of(l, id);
     for (uint32_t k = head; k != own;) {
         Layer a = layer_of(t, k);
-        if (layer_kills(a, p, id)) return false;
+        if (member_kills(a, l, p, id)) return false;
         k = a.below;
     }
     return true;
 }
 
-// The layer's rows' hashed index on column `c` alone, or NONE (`Relation::find_index` of `[c]`).
-UKL_INLINE uint32_t layer_index_on(Layer l, uint32_t c) {
-    uint32_t f = REL_INDEXES_AT, at = (uint32_t)((int64_t)(f & ~7u) + (int64_t)I32(l.rows, f) * 8);
-    for (uint32_t x = 0u, n = U32(l.rows, REL_NINDEX_AT); x < n; x++) {
-        CBlk ix = l.rows + at + x * INDEX_BYTES;
-        if (U32(ix, INDEX_NCOLS_AT) == 1u && U32(ix, INDEX_ORDERED_AT) == 0u && *(CLIF_BLOCK_SPACE const uint16_t*)(ix + INDEX_KEY_AT) == c) return x;
-    }
-    return NONE;
+// Whether row `id` is live: an own row of a member, killed by no member above it.
+UKL_INLINE bool state_live(DT t, uint32_t head, uint32_t id) {
+    uint32_t own = state_owner(t, head, id);
+    return own != NONE && own_live(t, head, own, layer_of(t, own), id);
 }
 
-// A probe of the state at `head` for the live rows whose column `c` is `v`, as `trace::ProbeIter` reads them: each
-// layer in turn, newest first, by its indexes: a range by binary search when `c` leads the canonical order (its rows
-// lie in that order), a hashed index's bucket on `c` alone, else its rows. `probe_next` gives each match once, NONE
-// past the last.
+// The layer's rows' index entry `x`, and the entries there are: its relation's directory (none for a delta).
+UKL_INLINE CBlk layer_entry(Layer l, uint32_t x) { return l.rows + span_at(l.rows, REL_INDEXES_AT, 8u) + x * INDEX_BYTES; }
+UKL_INLINE uint32_t layer_entries(Layer l) { return l.delta ? 0u : U32(l.rows, REL_NINDEX_AT); }
+UKL_INLINE uint32_t entry_col(CBlk ix, uint32_t t) { return *(CLIF_BLOCK_SPACE const uint16_t*)(ix + INDEX_KEY_AT + 2u * t); }
+
+// A probe of the state at `head` for the live rows whose key's `n` columns (at most `MAX_COLS`; none: every row)
+// hold its values, as `trace::ProbeIter` reads them: each member in turn, newest first, by its indexes.
+// A delta by its key index on the key's first column (`runs::key_cols`), else its pairs. A layer by the first that
+// serves the key: the canonical order when the key is its first columns (a range by binary search); an `Order` whose
+// key begins with the key's columns (`order::find`: its fences, then its prints; `Layer::order_range`); a packed
+// layer's permutation index on the key's one column (`Layer::perm_range`); a hashed index
+// on exactly the key's columns (its bucket); the canonical order's range on the key's columns it begins with; else
+// its rows; none of a layer whose Bloom filter on the key's columns rules the key out. Every candidate is checked
+// against the whole key. `probe_next` gives each match once, NONE past the last.
 #define PROBE_RANGE 0u
 #define PROBE_BUCKET 1u
 #define PROBE_ROWS 2u
+#define PROBE_KEYED 3u
+#define PROBE_LISTED 4u
+#define PROBE_PERM 5u
+// The key lies where it was given, in no private array: its columns 4 bits each in one word, its values in the row
+// they were taken from (row `gk` of runs `g`, its column `from`'s field), or one value or two (`v`, `v1`). With the
+// key as private arrays of `MAX_COLS` (16) entries, indexed by its loops, the M5's Metal back end died compiling
+// `replace_rows` and `anti_rows` (XPC_ERROR_CONNECTION_INTERRUPTED), as the M3's miscompiles private arrays (decision
+// 0540).
 typedef struct Probe {
     DT t;
+    CBlk g;
     Layer l;
-    int64_t v;
-    uint32_t head, own, next, c, kind, x, i, end;
+    int64_t v, v1;
+    uint64_t cols, from;
+    uint32_t gk;
+    // `ranged`: the key's columns a `PROBE_RANGE` lies in (past them, the range ends); `ids`: a `PROBE_LISTED`'s
+    // order's ids, in its layer's rows, or a `PROBE_PERM`'s positions (`PIndex::perm`), in its encoded form; `x`: a
+    // bucket's entry.
+    uint32_t n, head, own, next, kind, x, i, end, ranged, ids;
+    // A delta's key index: where its places' nexts lie (`PROBE_KEYED`: `i` its next place plus one).
+    uint64_t kn;
 } Probe;
 
-UKL_INLINE Probe probe_of(DT t, uint32_t head, uint32_t c, int64_t v) {
+UKL_INLINE Probe probe_none(DT t, uint32_t head) {
     Probe p;
     p.t = t;
     p.head = head;
     p.own = NONE;
     p.next = head;
-    p.c = c;
-    p.v = v;
+    p.n = 0u;
     p.kind = PROBE_ROWS;
     p.x = NONE;
     p.i = 0u;
     p.end = 0u;
+    p.ranged = 0u;
+    p.ids = 0u;
+    p.kn = 0u;
+    p.g = (CBlk)0;
+    p.gk = 0u;
+    p.v = 0;
+    p.v1 = 0;
+    p.cols = 0u;
+    p.from = 0u;
     return p;
+}
+
+// The probe's key's column `j`, and its value.
+UKL_INLINE uint32_t probe_col(UKL_PRIVATE const Probe* p, uint32_t j) { return (uint32_t)(p->cols >> (4u * j)) & (MAX_COLS - 1u); }
+UKL_INLINE int64_t probe_val(UKL_PRIVATE const Probe* p, uint32_t j) {
+    return p->g == (CBlk)0 ? (j == 0u ? p->v : p->v1) : runs_get(p->g, p->gk, (uint32_t)(p->from >> (4u * j)) & (MAX_COLS - 1u));
+}
+
+// A probe of column `c` for `v`.
+UKL_INLINE Probe probe_of(DT t, uint32_t head, uint32_t c, int64_t v) {
+    Probe p = probe_none(t, head);
+    p.n = 1u;
+    p.cols = (uint64_t)c;
+    p.v = v;
+    return p;
+}
+
+// A probe of columns `c0` and `c1` for `v0` and `v1` (`chains`' rows of a rule, of a term: a range of the canonical
+// order when they are its first columns).
+UKL_INLINE Probe probe_of2(DT t, uint32_t head, uint32_t c0, int64_t v0, uint32_t c1, int64_t v1) {
+    Probe p = probe_none(t, head);
+    p.n = 2u;
+    p.cols = (uint64_t)c0 | (uint64_t)c1 << 4u;
+    p.v = v0;
+    p.v1 = v1;
+    return p;
+}
+
+// A probe of the key row `gk` of runs `g` holds in its `n` columns `cols` (4 bits a column).
+UKL_INLINE Probe probe_of_cols(DT t, uint32_t head, CBlk g, uint32_t gk, uint64_t cols, uint32_t n) {
+    Probe p = probe_none(t, head);
+    p.n = n;
+    p.g = g;
+    p.gk = gk;
+    p.cols = cols;
+    p.from = cols;
+    return p;
+}
+
+// A probe of the key the first `keyn` columns of row `gk` of runs `g` hold (none: every row).
+UKL_INLINE Probe probe_of_key(DT t, uint32_t head, CBlk g, uint32_t gk, uint32_t keyn) {
+    uint64_t cols = 0u;
+    for (uint32_t j = 0u; j < keyn; j++) cols |= (uint64_t)j << (4u * j);
+    return probe_of_cols(t, head, g, gk, cols, keyn);
+}
+
+// Row `id` of `l` against the probe's key on its first `m` columns: negative before it, 0 at it, positive past it.
+UKL_INLINE int32_t probe_cmp(UKL_PRIVATE const Probe* p, Layer l, uint32_t id, uint32_t m) {
+    for (uint32_t j = 0u; j < m; j++) {
+        int64_t a = layer_get(l, id, probe_col(p, j)), b = probe_val(p, j);
+        if (a != b) return a < b ? -1 : 1;
+    }
+    return 0;
+}
+
+// An order's id at position `i`, and its position compared on the key's first `m` columns.
+UKL_INLINE uint32_t probe_id(UKL_PRIVATE const Probe* p, uint32_t i) { return U32(p->l.rows, p->ids + 4u * i); }
+UKL_INLINE int32_t probe_cmp_at(UKL_PRIVATE const Probe* p, uint32_t i, uint32_t m) { return probe_cmp(p, p->l, probe_id(p, i), m); }
+
+// The order at entry `ix` of the probe's layer: the positions whose rows hold the key (`order::find`): the span its
+// fences give the key's lead (all of it, with none), then within it the span of the key's print among its prints
+// when the key is its whole key (`print_span`), else a bisection.
+UKL_INLINE void probe_order(UKL_PRIVATE Probe* p, CBlk ix) {
+    CBlk r = p->l.rows;
+    uint32_t base = (uint32_t)(ix - r), n = span_len(r, base + INDEX_ROWS_AT), nf = span_len(r, base + INDEX_FENCES_AT);
+    p->ids = span_at(r, base + INDEX_ROWS_AT, 4u);
+    uint32_t lo = 0u, hi = n;
+    if (nf != 0u) {
+        uint32_t fa = span_at(r, base + INDEX_FENCES_AT, 8u), a = 0u, b;
+        while (a < nf && I64(r, fa + 8u * a) < probe_val(p, 0u)) a++;
+        b = a;
+        while (b < nf && I64(r, fa + 8u * b) == probe_val(p, 0u)) b++;
+        lo = (a > 0u ? a - 1u : 0u) * ORDER_FENCE;
+        hi = b * ORDER_FENCE < n ? b * ORDER_FENCE : n;
+    }
+    uint32_t printed = U32(ix, INDEX_NCOLS_AT), np = span_len(r, base + INDEX_PRINTS_AT);
+    if (np != 0u && p->n >= printed) {
+        uint64_t h = ORDER_PRINT_SEED;
+        for (uint32_t t = 0u; t < printed; t++) h = (h ^ (uint64_t)probe_val(p, t)) * ORDER_PRINT_MUL;
+        uint32_t pa = span_at(r, base + INDEX_PRINTS_AT, 1u), pr = (uint32_t)(h >> 56), s = hi;
+        for (uint32_t q = lo; q < hi; q++)
+            if (r[pa + q] == pr && probe_cmp_at(p, q, printed) == 0) { s = q; break; }
+        uint32_t e = s;
+        if (s < hi) {
+            e = s + 1u;
+            while (e < hi && r[pa + e] == pr) e++;
+            while (e > s + 1u && probe_cmp_at(p, e - 1u, printed) != 0) e--;
+        }
+        p->i = s;
+        p->end = e;
+        return;
+    }
+    while (lo < hi) {
+        uint32_t m = (lo + hi) / 2u;
+        if (probe_cmp_at(p, m, p->n) < 0) lo = m + 1u; else hi = m;
+    }
+    uint32_t e = lo;
+    while (e < n && probe_cmp_at(p, e, p->n) == 0) e++;
+    p->i = lo;
+    p->end = e;
+}
+
+// Whether layer `k`'s rows may hold the probe's key (`Layer::may_hold`): false only when a Bloom index on exactly the
+// key's columns rules it out (`blocks::bloom`: the key's value, or its digest for several, hashed).
+UKL_INLINE bool probe_may(UKL_PRIVATE const Probe* p, uint32_t k) {
+    CBlk b = blk(p->t, k), sh = b + LAYER_SHAPE_AT;
+    for (uint32_t x = 0u, nx = U32(sh, SHAPE_NIDX_AT); x < nx; x++) {
+        uint32_t at = SHAPE_INDEXES_AT + x * SHAPE_INDEX_BYTES, nk = U32(sh, at + 4u);
+        uint64_t desc = U64(b, LAYER_BLOOMS_AT + 8u * x);
+        bool same = (U32(sh, at) & IX_BLOOM) != 0u && nk == p->n && desc != 0u;
+        for (uint32_t t = 0u; t < nk && same; t++) same = sh[at + 8u + t] == probe_col(p, t);
+        if (!same) continue;
+        int64_t key = probe_val(p, 0u);
+        if (p->n > 1u) {
+            uint64_t h = KEY_SEED;
+            for (uint32_t t = 0u; t < p->n; t++) h = clif_rel_key_mix((CBlk)0, 0u, h, (uint64_t)probe_val(p, t));
+            key = (int64_t)clif_rel_key_mix((CBlk)0, 0u, h, 0x5eedu);
+        }
+        if (clif_bloom_may(b, (uint32_t)desc, clif_bloom_hash((CBlk)0, 0u, (uint64_t)key)) == 0u) return false;
+    }
+    return true;
 }
 
 // The probe's layer `k` opened: its candidates.
@@ -207,36 +437,92 @@ UKL_INLINE void probe_open(UKL_PRIVATE Probe* p, uint32_t k) {
     p->i = l.start;
     p->end = l.end;
     p->kind = PROBE_ROWS;
-    if (l.end == l.start) return;
-    if (l.order[0] == p->c) {
-        uint32_t lo = l.start, hi = l.end;
-        while (lo < hi) {
-            uint32_t m = (lo + hi) / 2u;
-            if (layer_get(l, m, p->c) < p->v) lo = m + 1u; else hi = m;
-        }
-        p->kind = PROBE_RANGE;
-        p->i = lo;
+    if (l.end == l.start || p->n == 0u) return;
+    if (l.delta) {
+        // A delta's key index's bucket, on a key column (`runs::key_cols`), else its pairs.
+        uint64_t kix = probe_col(p, 0u) < MAX_COLS ? U64(l.rows, RUNS_KIX_AT + 8u * probe_col(p, 0u)) : 0u;
+        if (kix == 0u) return;
+        uint32_t mask = U32(l.rows, RUNS_MASK_AT);
+        p->kind = PROBE_KEYED;
+        p->kn = delta_key_next_at(kix, mask);
+        p->i = U32(l.rows, kix + 4u * delta_key_slot(probe_val(p, 0u), mask));
+        p->end = 0u;
         return;
     }
-    uint32_t x = layer_index_on(l, p->c);
-    if (x == NONE) return;
-    uint64_t g = clif_rel_group(l.rows, 0u, x, clif_rel_key_mix(l.rows, 0u, KEY_SEED, (uint64_t)p->v));
-    p->kind = PROBE_BUCKET;
-    p->x = x;
-    p->i = (uint32_t)(g >> 32);
-    p->end = p->i + (uint32_t)g;
+    if (!probe_may(p, k)) {
+        p->end = p->i;
+        return;
+    }
+    // The key's columns the canonical order begins with.
+    uint32_t m = 0u;
+    while (m < p->n && m < l.arity && l.order[m] == probe_col(p, m)) m++;
+    // An order first, then a packed layer's permutation index on the key's one column, then a hashed index (each pass
+    // in the directory's order).
+    for (uint32_t pass = 0u; pass < 2u && m < p->n; pass++) {
+        if (pass == 1u && p->n == 1u && l.enc != (CBlk)0 && l.encoding != ENC_RANGED) {
+            CBlk ix = packed_perm(l.enc, probe_col(p, 0u));
+            if (ix != (CBlk)0) {
+                Span s = perm_span(ix, probe_val(p, 0u));
+                p->kind = PROBE_PERM;
+                p->ids = (uint32_t)(ix + PIX_PERM_AT - l.enc);
+                p->i = s.lo;
+                p->end = s.hi;
+                return;
+            }
+        }
+        for (uint32_t x = 0u, ne = layer_entries(l); x < ne; x++) {
+            CBlk ix = layer_entry(l, x);
+            uint32_t nk = U32(ix, INDEX_NCOLS_AT), ord = U32(ix, INDEX_ORDERED_AT);
+            bool same = pass == 0u ? ord == INDEX_ORDER && nk >= p->n : ord == 0u && nk == p->n;
+            for (uint32_t t = 0u; t < p->n && same; t++) same = entry_col(ix, t) == probe_col(p, t);
+            if (!same) continue;
+            if (pass == 0u) {
+                p->kind = PROBE_LISTED;
+                probe_order(p, ix);
+                return;
+            }
+            uint64_t h = KEY_SEED;
+            for (uint32_t t = 0u; t < p->n; t++) h = clif_rel_key_mix(l.rows, 0u, h, (uint64_t)probe_val(p, t));
+            uint64_t g = clif_rel_group(l.rows, 0u, x, h);
+            p->kind = PROBE_BUCKET;
+            p->x = x;
+            p->i = (uint32_t)(g >> 32);
+            p->end = p->i + (uint32_t)g;
+            return;
+        }
+    }
+    if (m == 0u) return;
+    // The range of the key's columns the order begins with, by its lower bound (as `Read::matching`).
+    uint32_t lo = l.start, hi = l.end;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2u;
+        if (probe_cmp(p, l, mid, m) < 0) lo = mid + 1u; else hi = mid;
+    }
+    p->kind = PROBE_RANGE;
+    p->ranged = m;
+    p->i = lo;
 }
 
 UKL_INLINE uint32_t probe_next(UKL_PRIVATE Probe* p) {
     for (;;) {
+        while (p->kind == PROBE_KEYED && p->i != 0u) {
+            uint32_t k = p->i - 1u, id = p->l.start + k;
+            p->i = U32(p->l.rows, p->kn + 4u * k);
+            if (probe_cmp(p, p->l, id, p->n) != 0) continue;
+            if (own_live(p->t, p->head, p->own, p->l, id)) return id;
+        }
         while (p->i < p->end) {
-            uint32_t id = p->kind == PROBE_BUCKET ? clif_rel_group_row(p->l.rows, 0u, p->x, p->i) : p->i;
+            uint32_t id = p->kind == PROBE_BUCKET ? clif_rel_group_row(p->l.rows, 0u, p->x, p->i)
+                        : p->kind == PROBE_LISTED ? probe_id(p, p->i)
+                        : p->kind == PROBE_PERM ? p->l.start + (uint32_t)ic_get(p->l.enc + p->ids, p->i)
+                        : p->i;
             p->i++;
             if (id < p->l.start || id >= p->l.end) continue;
-            if (layer_get(p->l, id, p->c) != p->v) {
-                if (p->kind == PROBE_RANGE) p->i = p->end;
+            if (p->kind == PROBE_RANGE && probe_cmp(p, p->l, id, p->ranged) != 0) {
+                p->i = p->end;
                 continue;
             }
+            if (probe_cmp(p, p->l, id, p->n) != 0) continue;
             if (own_live(p->t, p->head, p->own, p->l, id)) return id;
         }
         if (p->next == NONE) return NONE;
@@ -250,6 +536,24 @@ UKL_INLINE uint32_t state_first(DT t, uint32_t head, uint32_t c, int64_t v) {
     return probe_next(&p);
 }
 UKL_INLINE bool state_has(DT t, uint32_t head, uint32_t c, int64_t v) { return state_first(t, head, c, v) != NONE; }
+
+// A member's candidates for a change past a state below it (`semi_change`'s): a layer's kills, a delta's pairs.
+UKL_INLINE uint32_t member_kills_n(Layer l) { return l.delta ? l.end - l.start : rel_end(l.gone) - rel_start(l.gone); }
+
+// The id member `l` kills as its candidate `i`, or NONE: a layer's `i`th kill; for a delta's pair `i` that is its
+// value's first with a negative net, the live row of the state below it that holds the value (a probe of its key,
+// each match compared on every column).
+UKL_INLINE uint32_t member_kill(DT t, Layer l, uint32_t i) {
+    if (!l.delta) return (uint32_t)rel_get(l.gone, rel_start(l.gone) + i, 1u);
+    if (!runs_first(l.rows, i) || runs_net(l.rows, i) >= 0) return NONE;
+    Probe p = probe_of_key(t, l.below, l.rows, i, l.arity);
+    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
+        bool same = true;
+        for (uint32_t c = 0u; c < l.arity && same; c++) same = layer_get(p.l, id, c) == runs_get(l.rows, i, c);
+        if (same) return id;
+    }
+    return NONE;
+}
 
 // A trace between two states (`before` NONE: cold): row `id` gone, added, or kept.
 typedef struct Bi {

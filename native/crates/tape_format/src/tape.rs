@@ -152,7 +152,7 @@ impl CodeTable {
     /// The table of `entries`, its words where the engine places tables (`place_tables_with`), else the heap's.
     pub fn new(entries: Vec<Entry>) -> Self {
         let words = Self::encode(&entries);
-        // copy: derived: the table encoded once, then placed where the engine keeps tables
+        // The table encoded once, then placed where the engine keeps tables
         CodeTable::of_words(match PLACE.get() { Some(place) => place(&words), None => std::sync::Arc::new(words.into_boxed_slice()) })
     }
 

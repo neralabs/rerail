@@ -14,10 +14,14 @@ pub const FENCE: usize = 64;
 /// The widest span `within` reads by its prints (four fences, 32 words of prints); a wider one is bisected.
 pub const PRINTED_SPAN_MOST: usize = 4 * FENCE;
 
+/// A print's hash: its seed, and the multiplier each value is mixed in by (the device's prints too).
+pub const PRINT_SEED: u64 = 0x2545_F491_4F6C_DD1D;
+pub const PRINT_MUL: u64 = 0xD6E8_FEB8_6659_FD93;
+
 /// A key's print: 8 bits of a hash of its values in order.
 #[inline]
 pub fn print_vals(vals: impl Iterator<Item = i64>) -> u8 {
-    let h = vals.fold(0x2545_F491_4F6C_DD1Du64, |h, v| (h ^ v as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    let h = vals.fold(PRINT_SEED, |h, v| (h ^ v as u64).wrapping_mul(PRINT_MUL));
     (h >> 56) as u8
 }
 
@@ -41,7 +45,7 @@ fn word(prints: &[u8], at: usize, to: usize, pad: u8) -> u64 {
         return u64::from_le_bytes(prints[at..at + 8].try_into().expect("eight prints"));
     }
     let mut b = [pad; 8];
-    // copy: memory hierarchy: eight prints into a register.
+    // Eight prints into a register.
     b[..to - at].copy_from_slice(&prints[at..to]);
     u64::from_le_bytes(b)
 }
@@ -125,9 +129,12 @@ pub fn split_at_pos(mut lo: usize, mut hi: usize, less: impl Fn(usize) -> bool) 
 }
 
 /// The positions of an order of `n` ids that hold leading value `lead`, by its fences: from the block before the
-/// first fence at or past it, to the block of the first fence past it.
+/// first fence at or past it, to the block of the first fence past it. An order that keeps no fences: all of them.
 #[inline]
 pub fn fence_span(fences: &[i64], n: usize, lead: i64) -> (usize, usize) {
+    if fences.is_empty() {
+        return (0, n);
+    }
     let a = fences.partition_point(|&f| f < lead);
     let b = a + fences[a..].partition_point(|&f| f == lead);
     (a.saturating_sub(1) * FENCE, (b * FENCE).min(n))

@@ -2691,7 +2691,6 @@ fn run_observed_within(
     // The last run's, found through the root's newest manifest, which named them.
     // Under the root the manifests are recorded under (`manifest_root`): a Git view's are its fact root's.
     let last_named: Vector<[u8; 32]> = if durable.is_some() {
-        // copy: not block data (the plans' digests a manifest names)
         store.corpus_run_also(&manifest_root(root)).map_err(|e| Error::Plan(e.to_string()))?.into_iter().collect()
     } else {
         rerail_blocks::vector::Vector::new()
@@ -4826,7 +4825,7 @@ fn run_observed_within(
                             continue;
                         };
                         if let Some((w, rows)) = e.rows.get(&rel) && *w == width {
-                            // copy: not block data (an entry's few rows of a document not its own, gathered to add).
+                            // An entry's few rows of a document not its own, gathered to add.
                             flat.extend(rows.chunks_exact(width).filter(|r| retain::owner_of(r, g) == o).flatten());
                         }
                     }
@@ -13723,7 +13722,7 @@ fn gather_measured(measured: &mut BTreeMap<String, (usize, Vec<Vector<i64>>)>, r
     let (n, cols) = measured.entry(rel.to_owned()).or_insert_with(|| (0, (0..width).map(|_| Vector::new()).collect()));
     *n += inserted;
     for row in values.chunks_exact(width.max(1)) {
-        // copy: not block data: a measurement's scratch columns, dropped once measured.
+        // A measurement's scratch columns, dropped once measured.
         for (c, v) in row.iter().enumerate() {
             cols[c].push(*v);
         }

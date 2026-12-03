@@ -108,6 +108,8 @@ pub const LIBRARY: &[(&str, &str)] = &[
     ("ukl/delta/op.h", include_str!("../lib/ukl/delta/op.h")),
     ("ukl/delta/runs.h", include_str!("../lib/ukl/delta/runs.h")),
     ("ukl/delta/parts.h", include_str!("../lib/ukl/delta/parts.h")),
+    ("ukl/delta/packed.h", include_str!("../lib/ukl/delta/packed.h")),
+    ("ukl/delta/packw.h", include_str!("../lib/ukl/delta/packw.h")),
     ("ukl/delta/trace.h", include_str!("../lib/ukl/delta/trace.h")),
     ("ukl/delta/docs.h", include_str!("../lib/ukl/delta/docs.h")),
     ("ukl/delta/cache.h", include_str!("../lib/ukl/delta/cache.h")),

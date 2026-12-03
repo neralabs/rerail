@@ -24,11 +24,11 @@
 //! heap; this module is its parallel driver (`Par`, the engine's cores) and the writers that place a column in a block.
 use crate::block::Block;
 // The format and its reads: the floor's one definition (`rerail_delta_core::col`).
-pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES};
+pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUP_LOG, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES, WIDTH_BITS};
 // The encoder: the floor's (*Flat Views and Lifecycles* step 4).
 pub use rerail_delta_core::flat::encode::{CHUNK, Choice, Line, RUNS_FOR_READS, Stats, Vals, each_in};
 use rerail_delta_core::flat::encode::{self as enc, Pieces, Serial};
-use rerail_delta_core::col::{GROUP, WIDTH_BITS, rd_bit};
+use rerail_delta_core::col::{GROUP, rd_bit};
 
 /// Measurement aid: every read of a column's values, counted by the kind it reads (a sealed chunk's `IntCol` tag, or
 /// a chunk not sealed: 4 bytes, 4 bytes under key runs, 8 bytes) and by how (a value alone, a gather's values, a
@@ -448,8 +448,8 @@ impl Pieces for Par {
             each(0..n, 0);
             return;
         }
-        let counts = over_pieces(true, n, count); // copy: not block data (the host's sums of its pieces' counts)
-        let first: Vec<usize> = counts.iter().scan(0, |at, &k| Some(std::mem::replace(at, *at + k))).collect(); // copy: not block data (as `counts`)
+        let counts = over_pieces(true, n, count);
+        let first: Vec<usize> = counts.iter().scan(0, |at, &k| Some(std::mem::replace(at, *at + k))).collect();
         over_pieces(true, n, |r| each(r.clone(), first[r.start / PIECE]));
     }
 }
@@ -545,13 +545,13 @@ pub trait IntColW {
             (*this).rmin = e.rmin;
             if e.tag != CONST {
                 let d: *mut u64 = block.alloc_t(e.data.len());
-                // copy: derived: the column's encoding, as `encode` made it, written once into its block.
+                // The column's encoding, as `encode` made it, written once into its block.
                 std::ptr::copy_nonoverlapping(e.data.as_ptr(), d, e.data.len());
                 block.span(&raw const (*this).data, d, e.data.len());
             }
             if !e.runs.is_empty() {
                 let r: *mut u64 = block.alloc_t(e.runs.len());
-                // copy: derived: its runs, the same.
+                // Its runs, the same.
                 std::ptr::copy_nonoverlapping(e.runs.as_ptr(), r, e.runs.len());
                 block.span(&raw const (*this).runs, r, e.runs.len());
             }

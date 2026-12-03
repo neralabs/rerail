@@ -1,0 +1,202 @@
+//! The delta join ladder (the design *Delta Join Ladder*): an oracle (`spec`), generators of programs and edit chains
+//! (`draw`) and the invariants' checkers (`check`), over one schema of relations (`Schema`), so that every rung's tests
+//! are written in one harness and run on any bench: the CPU's twins here, a device or a mixed runner in
+//! `rerail-delta-device`'s tests.
+
+pub mod check;
+pub mod draw;
+pub mod spec;
+
+#[cfg(test)]
+mod tests;
+
+use crate::contract::{Bench, Port, PortSet, Ports};
+use crate::sym::Atoms;
+use crate::trace::Trace;
+use crate::wave::Cross;
+use rerail_blocks::layer::{ColType, Shape};
+
+/// The schema's input relations and their arities: every generated program reads these.
+pub const INPUTS: [(&str, usize); 4] = [("e", 2), ("f", 2), ("g", 1), ("h", 3)];
+/// The schema's derived relations and their arities, each with a counts port after them (its columns and a count).
+pub const OUTPUTS: [(&str, usize); 4] = [("p", 1), ("q", 2), ("r", 2), ("s", 3)];
+
+/// A run's shape of `n` 64-bit columns, ordered by each in turn.
+pub fn cols(n: usize) -> Shape {
+    Shape::run(vec![ColType::I64; n], (0..n as u16).collect(), None)
+}
+
+/// An input's shape (R12): partitioned by its first column, the document its row is in (a document's id, 32 bits),
+/// the rest `cols`'. The cross-file wave reads it across documents: its columns are values, no id local to a document
+/// (L9).
+pub fn doc_cols(n: usize) -> Shape {
+    Shape::run([vec![ColType::I32], vec![ColType::I64; n - 1]].concat(), (0..n as u16).collect(), Some(0))
+}
+
+/// A recursive relation's shape (0364): `cols(n)`, then its level, 32 bits, its last column.
+pub fn levelled(n: usize) -> Shape {
+    let mut s = Shape::run([vec![ColType::I64; n], vec![ColType::I32]].concat(), (0..=n as u16).collect(), None);
+    s.levels = true;
+    s
+}
+
+/// Output `n`'s shape: levelled (`LV`, a program with recursion: every head's) or not.
+fn out_shape<const LV: bool>(n: usize) -> Shape {
+    if LV { levelled(n) } else { cols(n) }
+}
+
+/// The ladder's ports: `INPUTS` in; `OUTPUTS`, then their counts, out (eight: one group of the wave's outputs).
+pub struct Schema;
+
+impl PortSet for Schema {
+    const INS: usize = INPUTS.len();
+    const GLOBALS: usize = 0;
+    const OUTS: usize = 2 * OUTPUTS.len();
+
+    fn ports() -> Ports {
+        let ins = INPUTS.iter().map(|&(name, n)| Port { name, shape: doc_cols(n) }).collect();
+        let mut outs: Vec<Port> = OUTPUTS.iter().map(|&(name, n)| Port { name, shape: cols(n) }).collect();
+        const COUNTS: [&str; 4] = ["p#counts", "q#counts", "r#counts", "s#counts"];
+        outs.extend(OUTPUTS.iter().zip(COUNTS).map(|(&(_, n), name)| Port { name, shape: cols(n + 1) }));
+        Ports { ins, globals: Vec::new(), outs }
+    }
+}
+
+/// The input shapes, in the schema's order.
+pub fn input_shapes() -> Vec<Shape> {
+    INPUTS.iter().map(|&(_, n)| doc_cols(n)).collect()
+}
+
+/// A symbol no rule names: a port the run does not read or write (each its own, below this one).
+const UNNAMED: u32 = u32::MAX - 1;
+
+/// The chains of documents `docs` (each one module's rule text and its stratum, `k_order`'s; `None`: none), lowered
+/// on `bench` once, as the bootstrap does: L1's K-form of every document, then `chains`. A refused program is an
+/// error naming the refusal.
+pub fn lower(bench: &mut Bench, atoms: Atoms, docs: &[(String, Option<i64>)]) -> Result<crate::chains::Chains, String> {
+    let mut tape = Trace::new(&crate::l1::tape_shape())?.with_roll_up(crate::trace::RollUp::Never);
+    let mut rows = Vec::new();
+    for (i, (text, _)) in docs.iter().enumerate() {
+        let d = i as i64 + 1;
+        let ids = crate::files::doc_of(&bench.ops, &mut bench.dir, &mut bench.blobs, text)?;
+        let place = |bench: &Bench, id: &crate::files::BlobId| bench.blobs.place_now(&bench.dir, id).and_then(|p| p.ok_or_else(|| "a blob not housed".to_string()));
+        let (s, t) = (place(bench, &ids.source)?, place(bench, &ids.tape)?);
+        let syms = crate::intern::intern(&bench.ops, &mut bench.dir, &mut bench.blobs, atoms, s, t, &format!("ladder{d}.rerail"), &format!("ladder{d}"))?;
+        bench.blobs.commit(&bench.ops, &mut bench.dir)?;
+        rows.push(crate::l1::tape_row(d, d, 0, &ids, &syms));
+    }
+    let pairs: Vec<(&[i64], i32)> = rows.iter().map(|r| (&r[..], 1)).collect();
+    let ht = crate::contract::push_layer(&bench.ops, &mut bench.dir, &mut tape, &pairs)?;
+    let g = crate::contract::Global { block: atoms.0, count: u64::from(atoms.count(&bench.dir)) };
+    let mut kform = crate::contract::apply(&crate::l1::L1, &mut bench.cx(), &[(&tape, Some(ht))], &[g])?;
+    // Each document's stratum, as the bootstrap's `k_order(d, k)` gives it.
+    let order = crate::kform::RELATIONS.iter().position(|r| r.0 == "k_order").expect("k_order");
+    kform[order] = docs.iter().enumerate().filter_map(|(i, (_, k))| k.map(|k| vec![i as i64 + 1, k])).collect();
+    let mut heads = [None; 8];
+    for (k, rs) in kform.iter().enumerate().filter(|(_, rs)| !rs.is_empty()) {
+        let mut tr = Trace::new(&crate::kform::shape(k))?;
+        let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
+        heads[k] = Some(crate::contract::push_layer(&bench.ops, &mut bench.dir, &mut tr, &pairs)?);
+    }
+    crate::chains::chains(&bench.ops, &mut bench.dir, &heads, atoms.0)
+}
+
+/// `prog` lowered on `bench` as one module, as the cross-file wave's operator over the schema: every rule's body
+/// reads inputs alone (one stratum; `staged` for more).
+pub fn op(bench: &mut Bench, atoms: Atoms, prog: &spec::Program) -> Result<Cross<Schema>, String> {
+    let chains = lower(bench, atoms, &[(prog.to_string(), None)])?;
+    let sym = |name: &str, k: usize| atoms.find(&bench.dir, name).map_or(UNNAMED - 1 - k as u32, |s| s as u32);
+    let ins = INPUTS.iter().enumerate().map(|(k, &(name, _))| sym(name, k)).collect();
+    let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(k, &(name, _))| sym(name, INPUTS.len() + k)).collect();
+    outs.extend([UNNAMED; 4]);
+    let counts = OUTPUTS.iter().enumerate().map(|(k, &(name, _))| prog.counted(name).then_some(OUTPUTS.len() + k)).collect();
+    Ok(Cross { chains, ins, outs, docs: None, counts, stratum: None, ports: core::marker::PhantomData })
+}
+
+/// A stratum's ports: `INPUTS`, then `OUTPUTS` (the lower strata's heads), in; `Schema`'s outputs out. With `LV` (a
+/// program with recursion), every head is levelled (0364): a recursive one's level is its rows' own, any other's 1.
+pub struct Layered<const LV: bool = false>;
+
+impl<const LV: bool> PortSet for Layered<LV> {
+    const INS: usize = INPUTS.len() + OUTPUTS.len();
+    const GLOBALS: usize = 0;
+    const OUTS: usize = Schema::OUTS;
+
+    fn ports() -> Ports {
+        let mut ins: Vec<Port> = INPUTS.iter().map(|&(name, n)| Port { name, shape: doc_cols(n) }).collect();
+        ins.extend(OUTPUTS.iter().map(|&(name, n)| Port { name, shape: out_shape::<LV>(n) }));
+        let mut outs = Schema::ports().outs;
+        for (o, &(_, n)) in outs.iter_mut().zip(&OUTPUTS) {
+            o.shape = out_shape::<LV>(n);
+        }
+        Ports { ins, globals: Vec::new(), outs }
+    }
+}
+
+/// A program staged by strata (Δphase): each stratum's wave over the one lowering, in `k_order`, its ports wired to
+/// the pipeline's inputs and the lower strata's outputs.
+pub struct Strata<const LV: bool = false> {
+    pub waves: Vec<Cross<Layered<LV>>>,
+    /// Each stage's wires (`contract::Wire`): the pipeline's inputs are `INPUTS`, then an empty trace of each port's
+    /// shape (`Layered`'s inputs, in order), read for a port the stage does not read.
+    pub wires: Vec<Vec<crate::contract::Wire>>,
+    /// Each output's stage (`None`: no rule derives it).
+    pub producer: [Option<usize>; OUTPUTS.len()],
+}
+
+/// The pipeline's input shapes: `INPUTS`, then an empty input of each of `Layered`'s input shapes.
+pub fn staged_shapes<const LV: bool>() -> Vec<Shape> {
+    input_shapes().into_iter().chain(Layered::<LV>::ports().ins.into_iter().map(|p| p.shape)).collect()
+}
+
+/// `prog` staged by strata on `bench`: a head's stratum one past the highest of the heads its rules read outside its
+/// own recursive part (0: inputs alone), a part's heads one stratum (Δfix's rounds run it), each stratum a document of
+/// its rules with that stratum in `k_order`, lowered once, a wave each. A part that negates itself is refused by the
+/// lowering, by name (not stratified: `WHY_NEG_RECURSIVE`).
+pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Program) -> Result<Strata<LV>, String> {
+    let heads: Vec<&str> = OUTPUTS.iter().map(|o| o.0).collect();
+    let mut level: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for part in prog.strata() {
+        let rules = || prog.rules.iter().filter(|r| part.contains(&r.head));
+        let reads = rules().flat_map(|r| &r.body).filter_map(|l| if let spec::Lit::Atom { rel, .. } = l { level.get(rel).map(|l| l + 1) } else { None }).max().unwrap_or(0);
+        for h in part.iter() {
+            level.insert(h.clone(), reads);
+        }
+    }
+    let n = level.values().max().map_or(0, |m| m + 1);
+    let docs: Vec<(String, Option<i64>)> = (0..n)
+        .map(|k| (spec::Program { rules: prog.rules.iter().filter(|r| level[&r.head] == k).cloned().collect() }.to_string(), Some(k as i64)))
+        .collect();
+    let chains = lower(bench, atoms, &docs)?;
+    let mut producer = [None; OUTPUTS.len()];
+    for (j, h) in heads.iter().enumerate() {
+        producer[j] = level.get(*h).copied();
+    }
+    let reads = |k: usize, rel: &str| prog.rules.iter().filter(|r| level[&r.head] == k).flat_map(|r| &r.body).any(|l| matches!(l, spec::Lit::Atom { rel: x, .. } if x == rel));
+    let sym = |name: &str| atoms.find(&bench.dir, name).map(|s| s as u32);
+    let (mut waves, mut wires) = (Vec::new(), Vec::new());
+    for k in 0..n {
+        use crate::contract::Wire;
+        let unnamed = |p: usize| UNNAMED - 1 - p as u32;
+        let mut ins = Vec::new();
+        let mut w = Vec::new();
+        for (i, &(name, _)) in INPUTS.iter().enumerate() {
+            let read = reads(k, name);
+            ins.push(if read { sym(name).ok_or(format!("{name} not interned"))? } else { unnamed(i) });
+            w.push(if read { Wire::Input(i) } else { Wire::Input(INPUTS.len() + i) });
+        }
+        for (j, &(name, _)) in OUTPUTS.iter().enumerate() {
+            let p = INPUTS.len() + j;
+            let from = producer[j].filter(|&t| t < k && reads(k, name));
+            ins.push(if from.is_some() { sym(name).ok_or(format!("{name} not interned"))? } else { unnamed(p) });
+            w.push(from.map_or(Wire::Input(INPUTS.len() + p), |t| Wire::Stage(t, j)));
+        }
+        let mine = |j: usize| producer[j] == Some(k);
+        let mut outs: Vec<u32> = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| if mine(j) { sym(name).unwrap_or(UNNAMED) } else { unnamed(Layered::<LV>::INS + j) }).collect();
+        outs.extend([UNNAMED; 4]);
+        let counts = OUTPUTS.iter().enumerate().map(|(j, &(name, _))| (mine(j) && prog.counted(name)).then_some(OUTPUTS.len() + j)).collect();
+        waves.push(Cross { chains: crate::chains::Chains { block: chains.block, answer: chains.answer }, ins, outs, docs: None, counts, stratum: Some(k as u32), ports: core::marker::PhantomData });
+        wires.push(w);
+    }
+    Ok(Strata { waves, wires, producer })
+}

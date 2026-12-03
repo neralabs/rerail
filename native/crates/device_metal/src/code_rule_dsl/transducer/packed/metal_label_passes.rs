@@ -3258,15 +3258,13 @@ impl Runner<'_> {
         let (state, flags) = (self.tapes.supertypes.buffer().clone(), self.flags.buffer().clone());
         let (scratch, counts) = ((&state, self.tapes.scratch_at), (&state, self.tapes.counts_at));
         // The level's constraints, once for its pattern kernels (each group's binds them): the patterns' (variable,
-        // label) pairs and each fact item's file and slots' labels. copy: not block data (the level's task
-        // description). The facts' findings are read in their block (`facts`, Q289).
+        // label) pairs and each fact item's file and slots' labels. The facts' findings are read in their block (`facts`, Q289).
         let constraints = if matches.iter().any(|matches| !matches.is_empty()) { Some(self.upload(&constraints)?) } else { None };
         for (group, (matches, pattern_threads)) in matches.iter().zip(pattern_threads).enumerate() {
             if matches.is_empty() {
                 continue;
             }
             let task_count = (matches.len() / 6) as u32;
-            // copy: not block data (the group's task list).
             let (items, constraints) = (self.upload(matches)?, constraints.clone().ok_or(Error::BackendFailure)?);
             let docs = self.tapes.docs.clone();
             let root_words = self.root_words.as_ref().ok_or(Error::BackendFailure)?.buffer().clone();

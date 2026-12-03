@@ -48,19 +48,19 @@ pub unsafe fn k0_pass_place_w16(argv: *const *const u8, l: &Launch) {
 	let blkd: *const u32 = (*argv.add(26) as *const *const u32).read_unaligned();
 	let __ukl_groups: *const u32 = (*argv.add(27) as *const *const u32).read_unaligned();
 	let __ukl_groups_at: u32 = (*argv.add(28) as *const u32).read_unaligned();
-	let mut t2407: bool = !__ukl_groups.is_null();
-	if t2407 {
-		let mut t2408: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t2408 {
-			t2408 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t2914: bool = !__ukl_groups.is_null();
+	if t2914 {
+		let mut t2915: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t2915 {
+			t2915 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t2409: bool = t2408;
-		if !t2409 {
-			t2409 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t2916: bool = t2915;
+		if !t2916 {
+			t2916 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t2407 = t2409;
+		t2914 = t2916;
 	}
-	if t2407 {
+	if t2914 {
 		return;
 	}
 	{
@@ -68,7 +68,7 @@ pub unsafe fn k0_pass_place_w16(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i184dcc3896abbae1(l, lid0, tab, arg1, arg2, ph, arg4, arg5, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd, l.group[0], lid0);
+			icc86cbc7ba5251d6(l, lid0, tab, arg1, arg2, ph, arg4, arg5, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd, l.group[0], lid0);
 		}
 	}
 }

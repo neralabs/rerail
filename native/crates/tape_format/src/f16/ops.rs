@@ -495,19 +495,16 @@ impl Writer {
                     if self.g17.is_some() {
                         line_up(new.as_mut());
                     }
-                    // copy: growth
                     new.free()[..had].copy_from_slice(&old.free()[..had]);
                 }
                 None if self.g17.is_some() => {
                     let mut own = super::g17::aligned_room(cap);
-                    // copy: growth
                     own[..had].copy_from_slice(old.free());
                     self.parts[k as usize] = own;
                 }
                 None => {
                     let mut own = std::mem::take(&mut self.parts[k as usize]);
                     own.clear();
-                    // copy: growth
                     own.extend_from_slice(old.free());
                     own.resize(cap, FRESH);
                     self.parts[k as usize] = own;
@@ -525,7 +522,6 @@ impl Writer {
             // Format 17's tape part grown at a cache line (`g17::aligned_room_in`), in its room, its bytes moved there.
             let mut grown = super::g17::aligned_room_in(cap, self.parts[k as usize].room().cloned());
             let old = &self.parts[k as usize];
-            // copy: growth
             grown[..old.len()].copy_from_slice(old);
             #[cfg(test)]
             grown[old.len()..].fill(FRESH);
@@ -743,7 +739,7 @@ impl Writer {
         }
         let mut bytes = vec![0u8; end];
         for (k, &at) in ats.iter().enumerate() {
-            // copy: not block data: a test's region handed to the device (the product's parts are the device's memory).
+            // A test's region handed to the device (the product's parts are the device's memory).
             bytes[at..at + self.parts[k].len()].copy_from_slice(&self.parts[k]);
             self.part_mut(&mut state, k).at = at as i64;
         }
@@ -772,7 +768,7 @@ impl Writer {
         for k in 0..part::COUNT {
             let used = self.len_of(k as u32).min(self.parts[k].len());
             assert!(at + self.parts[k].len() <= dst.len(), "the device's region is too small");
-            // copy: not block data: a test's region handed to the device (the product's parts are the device's memory).
+            // A test's region handed to the device (the product's parts are the device's memory).
             dst[at..at + used].copy_from_slice(&self.parts[k][..used]);
             self.part_mut(&mut state, k).at = at as i64;
             at = (at + self.parts[k].len()).next_multiple_of(64);
@@ -791,7 +787,7 @@ impl Writer {
         for k in 0..part::COUNT {
             let at = self.part_mut(&mut state.clone(), k).at as usize;
             let len = self.parts[k].len();
-            // copy: not block data: a test's region read back from the device.
+            // A test's region read back from the device.
             self.parts[k].copy_from_slice(&bytes[at..at + len]);
         }
         *self.state = state;
@@ -1147,7 +1143,6 @@ impl Writer {
                         Some(region) => {
                             let free = region.free();
                             free[len..at].fill(0);
-                            // copy: derived (the index built from the tape, written once into its home, as `lay_aux` does)
                             free[at..at + bytes.len()].copy_from_slice(&bytes);
                             home = at + bytes.len();
                         }
@@ -1233,7 +1228,7 @@ impl Writer {
                 None => &mut self.parts[part::OUT as usize][..],
             };
             out[home..at].fill(0);
-            // copy: derived (the index built from the record, written once into the tape's home, as `lay_aux` does)
+            // The index built from the record, written once into the tape's home, as `lay_aux` does
             out[at..at + bytes.len()].copy_from_slice(&bytes);
             home = at + bytes.len();
         }
@@ -1555,10 +1550,8 @@ fn lay_presence(out: &mut [u8], end: usize, presence: &[u8], (kind_words, field_
     }
     let n = 8 * (kind_words + field_words) * count;
     let words = at + super::presence::HEAD;
-    // copy: derived (the presence the writer accumulated, written once into the tape's home, as `lay_words` does)
     out[words..words + n].copy_from_slice(&presence[..n]);
     let f = faults.len() / 4 * 4;
-    // copy: derived (the faults the writer listed, written once into the tape's home, as `lay_words` does)
     out[words + n..words + n + f].copy_from_slice(&faults[..f]);
     words + n + f
 }
@@ -1821,7 +1814,7 @@ pub(super) mod device {
                     let (at, len) = (state.out.at as usize, state.out.len as usize);
                     let count = (state.n as usize).div_ceil(Z);
                     let presence = &bytes[state.presence.at as usize..][..w.host.parts[part::PRESENCE as usize].len()];
-                    // copy: not block data: a test's faults read back from the device's region, sorted where they lie.
+                    // A test's faults read back from the device's region, sorted where they lie.
                     let mut faults = bytes[state.errors.at as usize..][..state.errors.len as usize].to_vec();
                     finished(crate::Vector::from(&bytes[at..at + len]), presence, &mut faults, w.made.presence_words, w.made.keep_blocks.then_some(count), w.made.z)
                 })

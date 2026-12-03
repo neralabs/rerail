@@ -612,39 +612,40 @@ UKL_INLINE uint64_t sk_add_shared(Sk w, int64_t v) {
     return 2u * n + 1u;
 }
 
-// The rows `from..to` of column `c` of relation `rel` of `b` added in order (one thread: a call, so that in vector
-// code its one lane runs the function's scalar version).
-UKL_INLINE void sk_add_rows(Sk w, CBlk b, uint32_t rel, uint32_t c, uint32_t from, uint32_t to) {
-    for (uint32_t i = from; i < to; i++) sk_add(w, rel_own(b, rel, i, c), 1u);
-}
-
-// The rows of column `c` of relation `rel` of `b` added (`sk_add` of each, in order), by the group.
-UKL_INLINE void sk_group_add(Sk w, CBlk b, uint32_t rel, uint32_t c, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) {
-    uint32_t n = rel_own_len(b, rel);
-    for (uint32_t base = 0u; base < n; base += lsz) {
-        uint32_t i = base + lid, form = (uint32_t)w->form;
-        int64_t v = i < n ? rel_own(b, rel, i, c) : 0;
-        bool fits = form == SK_RANKS_FORM || (form == SK_PAGE_FORM && (i >= n || sk_page_at(w, v) != NONE));
-        bool all = ukl_tg_agree(ukl_tg_min(fits ? 1u : 0u, lid, lsz, scratch __UKL_ARGS), lid, scratch) != 0u;
-        if (all) {
-            uint64_t sq = i < n ? sk_add_shared(w, v) : 0u;
-            // A square's growth is under 2^33: its low 16 bits and the rest summed apart, each under 32 bits.
-            uint32_t lo = ukl_tg_sum((uint32_t)(sq & 0xFFFFu), lid, lsz, scratch __UKL_ARGS);
-            uint32_t hi = ukl_tg_sum((uint32_t)(sq >> 16), lid, lsz, scratch __UKL_ARGS);
-            uint32_t fresh = ukl_tg_sum(sq == 1u ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);
-            if (lid == 0u) {
-                w->rows += (n - base < lsz ? n - base : lsz);
-                if (form == SK_PAGE_FORM) {
-                    w->page_sq += (uint64_t)lo + ((uint64_t)hi << 16);
-                    w->page_ndv += fresh;
-                }
-            }
-        } else if (lid == 0u) {
-            sk_add_rows(w, b, rel, c, base, n - base < lsz ? n : base + lsz);
-        }
-        ukl_tg_barrier_device();
+// The rows of column `c` a reader `R` reads (`len(o)` of them, row `i`'s value `get(o, i, c)`) added (`sk_add` of each,
+// in order), by the group: `name` (`name##_rows`, one thread, adds the rows `from..to` in order: a call, so that in
+// vector code its one lane runs the function's scalar version). A layer's rows are its relation's, or its encoded
+// form's (AD-005 step 4), so the operation says how they are read.
+#define SK_GROUP_ADD(name, R, len, get)                                                                             \
+    UKL_INLINE void name##_rows(Sk w, R o, uint32_t c, uint32_t from, uint32_t to) {                                \
+        for (uint32_t i = from; i < to; i++) sk_add(w, get(o, i, c), 1u);                                           \
+    }                                                                                                               \
+    UKL_INLINE void name(Sk w, R o, uint32_t c, uint32_t lid, uint32_t lsz, UKL_LOCAL uint32_t* scratch __UKL_PARAMS) { \
+        uint32_t n = len(o);                                                                                        \
+        for (uint32_t base = 0u; base < n; base += lsz) {                                                           \
+            uint32_t i = base + lid, form = (uint32_t)w->form;                                                      \
+            int64_t v = i < n ? get(o, i, c) : 0;                                                                   \
+            bool fits = form == SK_RANKS_FORM || (form == SK_PAGE_FORM && (i >= n || sk_page_at(w, v) != NONE));    \
+            bool all = ukl_tg_agree(ukl_tg_min(fits ? 1u : 0u, lid, lsz, scratch __UKL_ARGS), lid, scratch) != 0u;  \
+            if (all) {                                                                                              \
+                uint64_t sq = i < n ? sk_add_shared(w, v) : 0u;                                                     \
+                /* a square's growth is under 2^33: its low 16 bits and the rest summed apart, each under 32 bits */ \
+                uint32_t lo = ukl_tg_sum((uint32_t)(sq & 0xFFFFu), lid, lsz, scratch __UKL_ARGS);                  \
+                uint32_t hi = ukl_tg_sum((uint32_t)(sq >> 16), lid, lsz, scratch __UKL_ARGS);                      \
+                uint32_t fresh = ukl_tg_sum(sq == 1u ? 1u : 0u, lid, lsz, scratch __UKL_ARGS);                     \
+                if (lid == 0u) {                                                                                    \
+                    w->rows += (n - base < lsz ? n - base : lsz);                                                   \
+                    if (form == SK_PAGE_FORM) {                                                                     \
+                        w->page_sq += (uint64_t)lo + ((uint64_t)hi << 16);                                          \
+                        w->page_ndv += fresh;                                                                       \
+                    }                                                                                               \
+                }                                                                                                   \
+            } else if (lid == 0u) {                                                                                 \
+                name##_rows(w, o, c, base, n - base < lsz ? n : base + lsz);                                        \
+            }                                                                                                       \
+            ukl_tg_barrier_device();                                                                                \
+        }                                                                                                           \
     }
-}
 
 // The kills `from..to` of `gone` (their ids at column 1 of relation `rel` of `b`) taken from column `c` of the state
 // `below` of `t`, in order (one thread).

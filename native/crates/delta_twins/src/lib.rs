@@ -30,19 +30,26 @@
 // The twins' rules (`clippy.toml`) refuse, not warn.
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
+// A check's reading of facts allocates its rows (`trace::facts_of`): with `facts` only, never in a kernel's code.
+#[cfg(any(test, feature = "facts"))]
+extern crate alloc;
 use rerail_blocks::gens::Table;
 use rerail_blocks::block::Block;
 use rerail_blocks::region::BlockPin;
 
 pub mod cache;
+pub mod chains;
+pub mod house;
 pub mod drop;
 pub mod intern;
 pub mod k0;
+pub mod refs;
 pub mod samples;
 pub mod semi;
 pub mod sort;
 pub mod tape;
 pub mod trace;
+pub mod wave;
 
 /// One slot's block as a twin sees it: pinned by the executor, to read or to write (`BlockPin`). A twin reads a
 /// block's structures through `Ctx::block` and its bytes through `pin.bytes()`, and writes only a `Write` slot's.
@@ -128,6 +135,10 @@ pub struct Meter {
     /// (`<ukl/delta/op.h>`'s `claim`) and its block takes back after them (`Block::claimed_to`). A twin claims through
     /// its pin, and leaves these 0.
     pub fronts: [usize; MAX_SLOTS],
+    /// Each slot's used body bytes as the launch ended, as the operation that filled it said them (`Ctx::seal`, AD-003
+    /// A4; the UKL's `DELTA_SEAL`), which a block's freeze keeps; 0 where it said none (a block it sizes exactly).
+    /// Read back with the meter, so the host reads no block for it.
+    pub sealed: [usize; MAX_SLOTS],
 }
 
 impl Meter {
@@ -184,6 +195,12 @@ pub struct Ctx<'c, 'p, 't> {
 }
 
 impl<'p> Ctx<'_, 'p, '_> {
+    /// Slot `slot`'s block holds `used` body bytes as the launch ends (AD-003 A4: the operation that fills a block says
+    /// how much of it it used; its freeze keeps that much): the UKL's `DELTA_SEAL`.
+    pub fn seal(&mut self, slot: usize, used: usize) {
+        self.meter.sealed[slot] = used;
+    }
+
     /// An item has taken `n` steps: false past its phase's bound on steps (the item stops; the launch fails).
     pub fn steps(&mut self, n: u32) -> bool {
         let b = self.meter.steps;

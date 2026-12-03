@@ -61,6 +61,10 @@ fn traces(reg: &crate::op::Runner, dir: &mut Directory) -> (Trace, Vec<Option<Bl
 
 fn written(dir: &Directory, rows: BlockId, parts: BlockId, keys: Option<BlockId>) -> Written {
     let runs = |id: BlockId| {
+        // Runs nothing began: their operation wrote none (AD-003 A4).
+        if !dir.begun(id) {
+            return Vec::new();
+        }
         let l = dir.read("t", &[id]).unwrap();
         let r = Runs::new(l.block(0));
         assert_eq!(r.needed(), 0);
@@ -157,8 +161,7 @@ fn replace_rows_changes_each_key_whose_row_differs() {
     let mut t = Trace::new(&Shape::run(vec![ColType::I32, ColType::I64, ColType::I64], vec![0, 1, 2], Some(0))).unwrap().with_roll_up(RollUp::Never);
     let given = |dir: &mut Directory, t: &Trace, rows: &[[i64; 3]]| {
         let g = t.open(dir, rows.len());
-        let b = dir.block(g).unwrap();
-        let pin = rerail_blocks::region::pin_block(&b, "t", true).unwrap();
+        let pin = dir.runs_pin(g, t.shape(), "t").unwrap();
         for r in rows {
             rerail_blocks::layer::RunsW::new(&pin).push(r, 1).unwrap();
         }
@@ -168,7 +171,7 @@ fn replace_rows_changes_each_key_whose_row_differs() {
     let opened = t.open(&mut dir, 4);
     assert_eq!(replace(&reg, &mut dir, None, 3, 1, g, opened).unwrap(), g);
     dir.release(opened);
-    t.commit(&reg, &mut dir, g, crate::op::Tiling::WHOLE).unwrap();
+    t.consolidate(&reg, &mut dir, g, crate::op::Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     let g = given(&mut dir, &t, &[[1, 10, 100], [2, 21, 200], [3, 30, 300]]);
     let runs = t.open(&mut dir, 8);
     assert_eq!(replace(&reg, &mut dir, t.head(), 3, 1, g, runs).unwrap(), runs);

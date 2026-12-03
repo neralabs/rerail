@@ -36,25 +36,33 @@
 pub mod answer;
 pub mod boot;
 pub mod cache;
+pub mod chains;
 pub mod contract;
 pub mod dir;
 pub mod drop;
 pub mod files;
+pub mod house;
 pub mod intern;
 pub mod k0;
 pub mod l1;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod ladder;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod laws;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod toys;
 pub mod kform;
 pub mod op;
+pub mod place;
+pub mod plan;
+pub mod refs;
 pub mod residency;
 pub mod semi;
 pub mod sym;
 pub mod tape;
 pub mod trace;
 pub mod ukl;
+pub mod wave;
 
 #[cfg(test)]
 mod heap_watch;

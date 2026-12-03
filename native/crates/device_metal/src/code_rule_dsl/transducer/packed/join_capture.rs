@@ -506,7 +506,7 @@ fn within_budget(cfg: &Config, written: u64, more: u64) -> std::io::Result<()> {
 /// (0 where it was there). The bytes are read once, the digest the copy's: a block another thread writes meanwhile
 /// is named by what was written.
 fn write_block(cfg: &Config, bytes: &[u8]) -> std::io::Result<(String, u64)> {
-    // copy: not block data (a capture's frozen image of a block, for the lab alone)
+    // A capture's frozen image of a block, for the lab alone
     let mut copy = bytes.to_vec();
     let d = digest(&copy);
     let source = format!("blocks/{d:016x}.blk");

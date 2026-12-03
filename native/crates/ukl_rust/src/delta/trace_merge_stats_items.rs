@@ -47,19 +47,19 @@ pub unsafe fn merge_stats_items_w8(argv: *const *const u8, l: &Launch) {
 	let blkd: *const u32 = (*argv.add(26) as *const *const u32).read_unaligned();
 	let __ukl_groups: *const u32 = (*argv.add(27) as *const *const u32).read_unaligned();
 	let __ukl_groups_at: u32 = (*argv.add(28) as *const u32).read_unaligned();
-	let mut t176: bool = !__ukl_groups.is_null();
-	if t176 {
-		let mut t177: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t177 {
-			t177 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t210: bool = !__ukl_groups.is_null();
+	if t210 {
+		let mut t211: bool = l.group[0] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t211 {
+			t211 = l.group[1] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t178: bool = t177;
-		if !t178 {
-			t178 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t212: bool = t211;
+		if !t212 {
+			t212 = l.group[2] >= ((__ukl_groups as *const u8).wrapping_add((__ukl_groups_at.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t176 = t178;
+		t210 = t212;
 	}
-	if t176 {
+	if t210 {
 		return;
 	}
 	{
@@ -67,7 +67,7 @@ pub unsafe fn merge_stats_items_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			ifc0e4de7f664dcd0(l, lid0, tab, slots, p_, ph, ctl, meter, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd);
+			i85baa0f48069a682(l, lid0, tab, slots, p_, ph, ctl, meter, blk0, blk1, blk2, blk3, blk4, blk5, blk6, blk7, blk8, blk9, blk10, blk11, blk12, blk13, blk14, blk15, blk16, blk17, blk18, blk19, blkd);
 		}
 	}
 }

@@ -63,11 +63,10 @@ fn the_reference_is_both_sides_run_and_diffed() {
     let mut t = Trace::new(&in_shape()).unwrap().with_roll_up(RollUp::Never);
     let commit = |dir: &mut Directory, t: &mut Trace, pairs: &[(Vec<i64>, i32)]| {
         let id = t.open(dir, pairs.len());
-        let b = dir.block(id).unwrap();
-        let pin = pin_block(&b, "test", true).unwrap();
+        let pin = dir.runs_pin(id, t.shape(), "test").unwrap();
         pairs.iter().for_each(|(r, d)| assert!(RunsW::new(&pin).push(r, *d).is_some()));
         drop(pin);
-        t.commit(&reg, dir, id, Tiling::WHOLE).unwrap()
+        t.consolidate(&reg, dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()
     };
     let h1 = commit(&mut dir, &mut t, &[(vec![1, 10], 1), (vec![2, 20], 1), (vec![3, 30], 1)]);
     let h2 = commit(&mut dir, &mut t, &[(vec![1, 10], -1), (vec![4, 40], 1), (vec![6, 60], 1)]);
@@ -85,19 +84,18 @@ fn an_identity_run_is_its_checks_alone() {
     let mut t = Trace::new(&in_shape()).unwrap().with_roll_up(RollUp::Never);
     let id = t.open(&mut dir, 2);
     {
-        let b = dir.block(id).unwrap();
-        let pin = pin_block(&b, "test", true).unwrap();
+        let pin = dir.runs_pin(id, t.shape(), "test").unwrap();
         assert!(RunsW::new(&pin).push(&[1, 10], 1).is_some());
     }
-    let h = t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap();
+    let h = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     let mut cx = Cx { ops: &reg, dir: &mut dir, blobs: &crate::files::BlobRows::new() };
     let mut inst = Instance::new(&Toy(Flaw::None), cx.dir).unwrap();
     inst.step(&Toy(Flaw::None), &mut cx, &[(&t, None, Some(h))], &[], None).unwrap();
-    let (heads, cache) = (inst.heads(), crate::op::Facts::of(cache_facts(&cx.dir.read("t", &[inst.cache.0]).unwrap().table(), 0, cx.dir.read("t", &[inst.cache.0]).unwrap().block(0))));
+    let (heads, cache) = (inst.heads(), crate::op::Facts::of(cache_facts(&cx.dir.read("t", &[inst.cache.0]).unwrap().table(), 0, cx.dir.read("t", &[inst.cache.0]).unwrap().block(0), None)));
     let w = inst.step(&Toy(Flaw::None), &mut cx, &[(&t, Some(h), Some(h))], &[], None).unwrap();
     assert!(w.is_checks_only(), "{w:?}");
     assert_eq!(inst.heads(), heads);
-    assert_eq!(crate::op::Facts::of(cache_facts(&cx.dir.read("t", &[inst.cache.0]).unwrap().table(), 0, cx.dir.read("t", &[inst.cache.0]).unwrap().block(0))), cache);
+    assert_eq!(crate::op::Facts::of(cache_facts(&cx.dir.read("t", &[inst.cache.0]).unwrap().table(), 0, cx.dir.read("t", &[inst.cache.0]).unwrap().block(0), None)), cache);
 }
 
 /// A run's cache reads as ∅ when its header was left open (a run that died part-way) or names another state than the
@@ -108,12 +106,12 @@ fn a_runs_cache_left_open_or_of_another_state_reads_as_empty() {
     let mut dir = Directory::default();
     let c = OpCache::new(&mut dir);
     let cx = Cx { ops: &reg, dir: &mut dir, blobs: &crate::files::BlobRows::new() };
-    c.open(cx.ops, cx.dir, 0).unwrap();
-    c.commit(cx.ops, cx.dir, 7).unwrap();
-    assert_eq!(CacheW::<()>::new(c, 7).read(&cx).unwrap(), Some(c.0));
-    assert_eq!(CacheW::<()>::new(c, 8).read(&cx).unwrap(), None, "another state");
-    c.open(cx.ops, cx.dir, 7).unwrap();
-    assert_eq!(CacheW::<()>::new(c, 7).read(&cx).unwrap(), None, "left open");
+    c.open(cx.ops, cx.dir, &CacheKey::state(0)).unwrap();
+    c.commit(cx.ops, cx.dir, &CacheKey::state(7)).unwrap();
+    assert_eq!(CacheW::<()>::new(c, CacheKey::state(7)).read(&cx).unwrap(), Some(c.0));
+    assert_eq!(CacheW::<()>::new(c, CacheKey::state(8)).read(&cx).unwrap(), None, "another state");
+    c.open(cx.ops, cx.dir, &CacheKey::state(7)).unwrap();
+    assert_eq!(CacheW::<()>::new(c, CacheKey::state(7)).read(&cx).unwrap(), None, "left open");
 }
 
 /// A port set whose declared ports are not its counts (P§12's `type Ports`): its operator's instance is refused.
@@ -280,7 +278,9 @@ fn a_toy_that_writes_past_its_want_fails_d1() {
 fn a_per_partition_step_changing_another_partition_is_refused_in_the_validation_mode() {
     l9_as_it_runs(&mut Bench::new().unwrap(), false).unwrap();
     let e = l9_as_it_runs(&mut Bench::new().unwrap(), true).unwrap_err();
-    assert!(e.contains("L9") && e.contains("[99]") && e.contains("{2}"), "{e}");
+    // The partition beyond, as the check's own answer gives it (AD-003 A3: the partitions the inputs named are no longer
+    // gathered on the host to print).
+    assert!(e.contains("L9") && e.contains("[99]"), "{e}");
 }
 
 /// The harness passes the per-partition toy, L9 by meaning among its laws, and fails the one whose plain function

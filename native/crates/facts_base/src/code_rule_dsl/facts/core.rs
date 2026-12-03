@@ -381,7 +381,6 @@ fn queued_image(stored: &crate::content_store::ObjectBytes, grammar: &Arc<crate:
         return Ok(image.0.clone());
     }
     crate::code_rule_dsl::prof::count("tape.queued_read_apart", 1);
-    // copy (0353 step 4a): a queued tape in no room (a gathered segment's entry, mapped or decompressed) written into
     // the room a device reads it in. It goes when a segment's load writes its frames there.
     const APART: rerail_prof::copies::Site = rerail_prof::copies::Site::new(17, "4a", "a queued tape in no room written into one (queued_image)");
     let home = APART.time(|| {
@@ -1060,7 +1059,7 @@ impl<'a> FactsIn<'a> {
             let set: CodeSet<'_> = match codes {
                 Codes::Kind(code) if code == ERROR_SYMBOL => {
                     for s in [table.of_kind(code), table.errors(), table.of_kind(0)] {
-                        // copy: derived: the union of three of the table's sets, written once as ERROR's.
+                        // The union of three of the table's sets, written once as ERROR's.
                         made.extend_from_slice(s.numbers().unwrap_or_default());
                     }
                     made.sort_unstable();
