@@ -2893,7 +2893,6 @@ impl Fresh {
     #[allow(clippy::too_many_arguments)]
     fn offer_columns(&mut self, cols: &[&[i64]], n: usize, hashes: &mut Vec<u64>, kept: &mut Vec<u32>, rel: &Rel, cap: usize) -> bool {
         use rerail_join_classes::dedup::DedupMethod;
-        const AHEAD: usize = 16;
         let k = rel.k;
         debug_assert_eq!(cols.len(), k, "a head column a term");
         if n == 0 {
@@ -2912,12 +2911,37 @@ impl Fresh {
             rerail_join_classes::parts::mix_lanes(&mut hashes[..n], &c[..n]);
         }
         debug_assert_eq!(hashes[0], Seen::hash(cols.iter().map(|c| c[0])), "a chunk's hash the row's");
-        let tabled = matches!(self.dedup, DedupMethod::Whole | DedupMethod::BitmapSort);
-        if tabled {
+        // The dedup's form chosen once a chunk: its first row alone (`One`), or each row asked of the wave's table
+        // (`Whole`, `BitmapSort`) or not (`Proven`), a loop each.
+        let n = match self.dedup {
+            DedupMethod::One if self.one_taken => 0,
+            DedupMethod::One => {
+                self.one_taken = true;
+                1
+            }
+            _ => n,
+        };
+        let full = if matches!(self.dedup, DedupMethod::Whole | DedupMethod::BitmapSort) {
             self.seen.reserve(n);
+            self.keep::<true>(cols, n, hashes, kept, rel, cap)
+        } else {
+            self.keep::<false>(cols, n, hashes, kept, rel, cap)
+        };
+        self.write_columns(cols, kept, rel);
+        if self.unchecked && self.n - self.settled >= FRESH_BATCH.max(self.settled) {
+            self.settle(rel);
         }
+        !full
+    }
+    /// `offer_columns`' rows `0..n` kept or not, `TABLED` where the wave's table is asked of each: true where the
+    /// wave's rows and the relation's reached `cap`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn keep<const TABLED: bool>(&mut self, cols: &[&[i64]], n: usize, hashes: &[u64], kept: &mut Vec<u32>, rel: &Rel, cap: usize) -> bool {
+        const AHEAD: usize = 16;
+        let k = rel.k;
         for &h in &hashes[..n.min(AHEAD)] {
-            if tabled {
+            if TABLED {
                 self.seen.prefetch(h);
             }
             rel.prefetch_holds(h);
@@ -2928,7 +2952,7 @@ impl Fresh {
         let mut full = false;
         for i in 0..n {
             if i + AHEAD < n {
-                if tabled {
+                if TABLED {
                     self.seen.prefetch(hashes[i + AHEAD]);
                 }
                 rel.prefetch_holds(hashes[i + AHEAD]);
@@ -2937,15 +2961,10 @@ impl Fresh {
                 full = true;
                 break;
             }
-            match self.dedup {
-                DedupMethod::One if self.one_taken => break,
-                DedupMethod::One => self.one_taken = true,
-                _ => {}
-            }
             let h = hashes[i];
             row.clear();
             row.extend(cols.iter().map(|c| c[i]));
-            if tabled {
+            if TABLED {
                 let q = q0 + kept.len() as u32;
                 let Fresh { seen, room, spans, span_cols, .. } = &mut *self;
                 let kept_now = &*kept;
@@ -2968,7 +2987,7 @@ impl Fresh {
             }
             match rel.holds(&row, h) {
                 Some(true) => {
-                    if tabled {
+                    if TABLED {
                         self.seen.forget_last();
                     }
                     continue;
@@ -2987,11 +3006,7 @@ impl Fresh {
             }
             kept.push(i as u32);
         }
-        self.write_columns(cols, kept, rel);
-        if self.unchecked && self.n - self.settled >= FRESH_BATCH.max(self.settled) {
-            self.settle(rel);
-        }
-        !full
+        full
     }
     /// Rows `kept` of `cols` (`offer_columns`') written at the next slots, a column at a time where a span's columns
     /// lie resolved (`SpanCol`), else a row at a time (`write`).
@@ -3030,42 +3045,6 @@ impl Fresh {
             }
             j += len;
         }
-    }
-    /// Rows `rows` (`rel.k` values each) offered in order, as `offer` offers each, while the wave's rows and the
-    /// relation's stay under `cap` (`false`: stopped there). Their hashes are made `OFFER_BATCH` at a time and the
-    /// slots the wave's table and the relation's set read first for them asked of memory before the first is
-    /// probed: the misses of a batch overlap, where each offer alone waited on two.
-    fn offer_batch(&mut self, rows: &[i64], rel: &Rel, cap: usize) -> bool {
-        const OFFER_BATCH: usize = 16;
-        let k = rel.k;
-        if self.seen.stale {
-            self.reseen(k);
-        }
-        // Pipelined: row `i + OFFER_BATCH`'s hash made and its slots (this wave's `Seen`, the relation's set)
-        // prefetched as row `i` is offered, so a slot's line has had OFFER_BATCH rows' work to arrive. Prefetched a
-        // batch at a time, the batch's first rows were offered as their lines were asked for: the profile's hottest
-        // instruction was the compare after `Seen`'s slot load.
-        let n = if k == 0 { 0 } else { rows.len() / k };
-        let mut h = [0u64; 2 * OFFER_BATCH];
-        let row = |i: usize| &rows[i * k..i * k + k];
-        for (i, x) in h.iter_mut().enumerate().take(n.min(OFFER_BATCH)) {
-            *x = Seen::hash(row(i).iter().copied());
-            self.seen.prefetch(*x);
-            rel.prefetch_holds(*x);
-        }
-        for i in 0..n {
-            if i + OFFER_BATCH < n {
-                let a = Seen::hash(row(i + OFFER_BATCH).iter().copied());
-                self.seen.prefetch(a);
-                rel.prefetch_holds(a);
-                h[(i + OFFER_BATCH) % (2 * OFFER_BATCH)] = a;
-            }
-            if self.n + rel.n >= cap {
-                return false;
-            }
-            self.offer_hashed(row(i), h[i % (2 * OFFER_BATCH)], rel);
-        }
-        true
     }
     /// `offer`, of `row`'s hash `h` (`Seen::hash`'s) made.
     #[inline(always)]

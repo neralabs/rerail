@@ -1538,18 +1538,30 @@ impl HeadState<'_> {
         let Some(mut m) = self.made.take() else { return };
         m.intern();
         let w = self.terms.len();
-        // Offered together where nothing sets them aside or collects them (`Fresh::offer_batch`, as `Heads::take`).
+        // Offered together where nothing sets them aside or collects them: the emit form `Emit<Columns>`, as
+        // `Heads::take`'s, the held rows made a column at a time (a made text's column its atoms).
         if self.aside.is_none() && self.collect.is_none() && self.error.is_none() {
             let rel = self.rel.expect("a head relation where nothing collects");
-            self.row.clear();
-            for r in m.held.chunks_exact(w) {
-                self.row.extend(r.iter().zip(&self.terms).map(|(&v, t)| if matches!(t, Out::Made(_)) { m.atoms[v as usize] } else { v }));
+            let n = m.held.len() / w.max(1);
+            let mut buf = std::mem::take(&mut self.batch);
+            buf.clear();
+            for (q, t) in self.terms.iter().enumerate() {
+                let col = m.held.iter().skip(q).step_by(w.max(1)).take(n);
+                if matches!(t, Out::Made(_)) {
+                    buf.extend(col.map(|&v| m.atoms[v as usize]));
+                } else {
+                    buf.extend(col.copied());
+                }
             }
+            let cols: Vec<&[i64]> = (0..w).map(|q| &buf[q * n..q * n + n]).collect();
+            let (mut hashes, mut kept) = (std::mem::take(&mut self.hashes), std::mem::take(&mut self.kept));
             let fresh = &mut self.fresh[self.head];
-            fresh.emitted += (m.held.len() / w.max(1)) as u64;
-            if !fresh.offer_batch(&self.row, rel, self.cap) {
+            fresh.emitted += n as u64;
+            if !fresh.offer_columns(&cols, n, &mut hashes, &mut kept, rel, self.cap) {
                 self.error = Some(super::super::width::too_wide(&rel.table, self.cap));
             }
+            drop(cols);
+            (self.hashes, self.kept, self.batch) = (hashes, kept, buf);
             m.held.clear();
             self.made = Some(m);
             return;
@@ -1603,9 +1615,7 @@ enum Out {
 impl Sink for Heads<'_> {
     fn take<const S: usize>(&self, _slots: &[usize], c: &Chunk<S>) {
         let st = &mut *self.st.borrow_mut();
-        // The chunk's rows offered as one batch (`Fresh::offer_batch`: hashes made and the dedup tables' slots asked of
-        // memory ahead of each offer), where every term is a slot or a constant and the rows go to the head: a row at a
-        // time, each offer waited on its slots' lines.
+        // The chunk's rows offered as one batch, where every term is a slot or a constant and the rows go to the head.
         if st.error.is_none() && st.made.is_none() && st.aside.is_none() && st.collect.is_none() && let Some(rel) = st.rel {
             // The emit form `Emit<Columns>` (`Fresh::offer_columns`): the head's columns a term each, read where they
             // lie in the chunk where every row is live, else gathered at its live rows a column at a time; their
