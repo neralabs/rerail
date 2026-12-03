@@ -495,10 +495,10 @@ pub(super) fn built_at_open(name: &str, cols: &[usize], what: &str) {
     static SPIKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
     if *SPIKE {
         eprintln!("O125 built at open: {name} by {cols:?}, {what} (forms built ahead {}, read {}, built at open {})", n[0], n[1], n[2]);
-        // `RERAIL_SPIKE_OPEN_BT=name`: where an open of `name` builds (the first 6).
-        static BT: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| std::env::var("RERAIL_SPIKE_OPEN_BT").ok());
+        // `RERAIL_SPIKE_OPEN_BT=name`: where an open of `name` builds (the first 6). Read at each such open (under
+        // the spike alone), not kept.
         static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if BT.as_deref() == Some(name) && SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+        if std::env::var("RERAIL_SPIKE_OPEN_BT").is_ok_and(|bt| bt == name) && SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
             eprintln!("O125 open bt {name} {cols:?}\n{}", std::backtrace::Backtrace::force_capture());
         }
     }

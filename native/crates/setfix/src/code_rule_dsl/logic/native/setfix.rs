@@ -417,7 +417,7 @@ pub use cands::value_bit_tests_for_tests as value_bit_tests;
 pub mod access;
 mod sorted_hash;
 mod bitmaps;
-mod serving;
+pub mod serving;
 pub mod table;
 pub mod level;
 // cratify: `device` is rerail-device-metal's (it mounts it)
@@ -10941,6 +10941,15 @@ impl InRel {
     /// The order on `cols`' columns (in the order their rows lie in) that every row is recorded to lie in (`sorted`:
     /// the ranges its writer noted, a frozen relation's in its block): the order a reader's probe of `cols` reads
     /// them in place by. `None` where some row is not known so.
+    /// The longest column list its rows lie in order on whole (`lies_on` answers a key whose columns are a prefix of
+    /// it): what the join search prices a key's read in place by (`serving::Shapes`).
+    fn lying_lead(&self) -> Vec<usize> {
+        let n = self.n as u32;
+        let Some(lying) = (n > 0).then(|| self.sorted.lying(0, n)).flatten() else { return Vec::new() };
+        let whole = |len: usize| self.sorted.within(&lying[..len], 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum::<u64>() == u64::from(n);
+        let len = (1..=lying.len()).take_while(|&len| whole(len)).last().unwrap_or(0);
+        lying[..len].to_vec()
+    }
     fn lies_on(&self, cols: &[usize]) -> Option<Vector<usize>> {
         let n = self.n as u32;
         if n == 0 || cols.is_empty() {
