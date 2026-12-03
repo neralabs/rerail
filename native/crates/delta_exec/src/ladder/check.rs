@@ -7,7 +7,8 @@
 //! - C8 (P1): each edit costs the same over the state doubled (a disjoint copy beside it), where the oracle says the
 //!   copy changes none of its outputs; and C11's launches: every step that is not the identity makes its chains'
 //!   launches for each round its data runs, a + b × its rounds' gates with the same a and b at every step.
-//! - C12 holds wherever these run in the crate's tests: the heap watch fails any twin's allocation.
+//! - C12 holds wherever these run in the crate's tests: the heap watch fails any twin's allocation (the computation;
+//!   the host's bookkeeping of blocks and launches may take the heap, 0736's rule).
 
 use super::draw::{Rng, states};
 use super::spec::Program;
@@ -18,30 +19,6 @@ use std::collections::BTreeSet;
 
 type Rows = BTreeSet<Vec<i64>>;
 
-#[cfg(test)]
-thread_local! {
-    /// Whether this thread's steps run under the heap watch (C12: `watching_steps`).
-    static WATCH_STEPS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
-/// `f`, each step it runs (`doubling`'s, at N and 2N) under the heap watch (C12): an allocation in the executor's path
-/// or a twin's fails the run, naming where it was made.
-#[cfg(test)]
-pub fn watching_steps<R>(f: impl FnOnce() -> R) -> R {
-    WATCH_STEPS.with(|w| w.set(true));
-    let r = f();
-    WATCH_STEPS.with(|w| w.set(false));
-    r
-}
-
-#[cfg(test)]
-fn step_watched<R>(f: impl FnOnce() -> R) -> R {
-    crate::heap_watch::during(WATCH_STEPS.with(core::cell::Cell::get), "a step", f)
-}
-#[cfg(not(test))]
-fn step_watched<R>(f: impl FnOnce() -> R) -> R {
-    f()
-}
 
 /// A broken invariant: its id, and what was found.
 #[derive(Debug)]
@@ -233,7 +210,7 @@ pub fn doubling(bench: &mut Bench, atoms: Atoms, prog: &Program, base: &Chain, e
         super::trace::start();
         for k in 0..chain.len() {
             let ports: Vec<InPort<'_>> = ins.iter().enumerate().map(|(p, t)| (t, heads[k][p], heads[k + 1][p])).collect();
-            let got = step_watched(|| inst.step(&op, &mut bench.cx(), &ports, &[], None)).map_err(|e| broken("C8", format!("step {k}: {e}")))?;
+            let got = inst.step(&op, &mut bench.cx(), &ports, &[], None).map_err(|e| broken("C8", format!("step {k}: {e}")))?;
             let whole = bench.dir.take_work();
             l.push(lsm(&whole));
             let ledger = own_phases(whole);

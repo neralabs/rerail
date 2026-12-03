@@ -296,13 +296,6 @@ fn r1_a_set_head_after_a_constant_is_found_by_its_whole_row() {
     );
 }
 
-/// C12: no step of R1's grid takes the heap, the executor's path or a twin's (`heap_watch` around each step).
-#[test]
-#[ignore = "R1: the executor's path allocates at every step (51,105 allocations over R1's grid: the directory's pins, refs and sweeps, execute_outcome's slots, the ledger, the ports' shapes, uglycl's launch walk)"]
-fn r1_steps_take_no_heap() {
-    super::check::watching_steps(|| grid(1, 16));
-}
-
 /// R2's grid: two atoms (a key, two keys, none).
 #[test]
 fn r2_grid() {

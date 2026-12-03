@@ -1,7 +1,6 @@
 # AD-020: R1, one atom, held to the ladder's text
 
-Status: built (2026-12-03) on the CPU's twins, the CPU's vector device and Metal, except C12's executor path
-(`r1_steps_take_no_heap`, ignored "R1: …"), which is being built next.
+Status: built (2026-12-03) on the CPU's twins, the CPU's vector device and Metal.
 
 ## Why
 
@@ -42,8 +41,13 @@ Ladder*'s text, it fell short in these ways:
 - **C7** (S2, `live_twice`): every output's state is a set, each key live once.
 - **C10** (`r1_holds_on_the_device_or_mixed`): R1's grid at a quarter of its seeds, on the device and on a mixed
   runner.
-- **C12:**
-  - `check::watching_steps` puts each step under the heap watch. It now holds in the twins.
+- **C12, as the user ruled (2026-12-03):** the computation takes no heap, and no block is copied.
+  - The ladder's text said no heap in a step's twins or executor path. The user chose 0736's rule: "Rust
+    heap-allocated objects may be used to keep track of the actual operation graph, etc but not to perform the actual
+    computation."
+  - The computation is every twin's phase, which the heap watch already fails on any allocation in every run.
+  - The host's bookkeeping of blocks and launches may use the heap: the directory, pins, slot lists, the ledger and
+    the walk of the wave's program. A watch around each whole step found about 500 allocations a step there.
   - The block-copy check is the rule pack's `engine-block-copies-kept` (0353's amendment).
 - **C14** (`r1_each_refusal_names_its_reason`): a program refused for each reason a rule's text over the schema can
   have, each refusal naming its reason. Three reasons have no such text, as the test says: too wide, no known
