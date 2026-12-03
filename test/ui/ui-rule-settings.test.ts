@@ -151,6 +151,25 @@ describe("the page's rule setting writes", () => {
     expect(stored("eslint:no-var").rule.mode).toBe("log");
   });
 
+  it("keeps a later mode when an earlier mode write fails after it was chosen", async () => {
+    const first = page().setMode(["eslint:no-var"], "log", "Log only.");
+    const second = page().setMode(["eslint:no-var"], "steer", "Steer.");
+    expect(stored("eslint:no-var").rule.mode).toBe("steer");
+
+    await vi.waitFor(() => expect(writes()).toHaveLength(1));
+    writes()[0]!.answer(503, { error: "daemon restarting" });
+    await first;
+    expect(stored("eslint:no-var").rule.mode).toBe("steer");
+
+    await vi.waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]!.body).toMatchObject({ folder: "", mode: "steer" });
+    writes()[1]!.answer(200, {});
+    await vi.waitFor(() => expect(writes()).toHaveLength(3));
+    writes()[2]!.answer(200, {});
+    await second;
+    expect(stored("eslint:no-var").rule.mode).toBe("steer");
+  });
+
   // Review finding F6: a write the daemon never answers fails after a while, so later clicks for the repository go out.
   it("gives up on a write the daemon never answers and sends the next one", async () => {
     vi.useFakeTimers();

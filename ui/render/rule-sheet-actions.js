@@ -3,22 +3,26 @@
  * agent sees" hand-off and the two-step Delete. At most one of the three boxes is open; opening one closes the others.
  */
 import { data, ui, panelRuleId, titleOf } from "../state.js";
-import { modeLabel, ruleMode, scopeText } from "../derive.js";
+import { modeLabel, scopeText } from "../derive.js";
 import { copyText, invalidate, renderNow, writes } from "../shell.js";
 import { removeRule } from "../rule-remove.js";
 import { askPrompt, agentSeesPrompt } from "./rule-sheet-model.js";
-import { MODE_CHOICES } from "./enforcement.js";
+import { MODE_CHOICES, shownMode } from "./enforcement.js";
 
 /** What the toast says once rule `title` is set to `mode`. */
 export const modeSetText = (title, mode) => (mode === "log"
   ? `${title} is Log only: Rerail records its violations and doesn’t tell your coding agent.`
   : `${title} steers: Rerail tells your coding agent from its next edit.`);
 
-/** Set the open rule's mode, at every folder it is added at; choosing the mode it is set to changes nothing. */
+/**
+ * Set the open rule's mode, at every folder it is added at. Choosing the chip already pressed changes nothing: a rule
+ * set to Block shows Steer pressed (`shownMode`), so its Steer keeps Block, which could not be written back while
+ * Block is experimental.
+ */
 function setMode(mode) {
   const stored = openRuleStored();
   const label = MODE_CHOICES.find(([value]) => value === mode)?.[1];
-  if (!stored || label === undefined || ruleMode(stored) === mode) return;
+  if (!stored || label === undefined || shownMode(stored) === mode) return;
   const title = titleOf(stored);
   return writes.setMode([stored.rule.id], mode, modeSetText(title, mode), `Couldn’t set ${title} to ${label}`);
 }

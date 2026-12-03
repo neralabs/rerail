@@ -13,6 +13,9 @@ export const MODE_CHANGE_HINT = "Open the rule to change it.";
 /** The modes the sheet offers, by the setting each writes: Block is not offered until it ships. */
 export const MODE_CHOICES = [["steer", "Steer"], ["log", "Log only"]];
 
+/** The choice pressed for `stored`: Block, which steers for now, shows as Steer. */
+export const shownMode = stored => (ruleMode(stored) === "log" ? "log" : "steer");
+
 /**
  * What a rule does as it runs: a rule switched on that runs nowhere (`notRunningReason`) does nothing, and its hover
  * says why; otherwise {@link modeEnforcementOf}.
@@ -50,9 +53,9 @@ export function updateEnforcementTag(el, stored, hint = MODE_CHANGE_HINT) {
 export const modeChoice = () => h("div.modechoice", { role: "group", "aria-label": "Mode" },
   MODE_CHOICES.map(([mode, label]) => h("button.chip", { "data-act": "setmode", "data-i": mode, "aria-pressed": "false" }, label)));
 
-/** Mark the mode `stored` is set to; Block, which steers for now, marks Steer. */
+/** Mark the choice `stored` shows (`shownMode`). */
 export function updateModeChoice(el, stored) {
-  const set = ruleMode(stored) === "log" ? "log" : "steer";
+  const set = shownMode(stored);
   for (const button of el.children) setAttr(button, "aria-pressed", String(button.dataset.i === set));
 }
 

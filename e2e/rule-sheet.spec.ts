@@ -98,14 +98,19 @@ test("the sheet's Steer · Log only choice saves the rule's mode across a reload
   await expect(tag).toHaveText("Log only");
   await expect(choice("log")).toHaveAttribute("aria-pressed", "true");
 
-  // Put it back: the scenario is shared with the worker's later tests.
+  // Put it back, once saved: the scenario is shared with the worker's later tests.
   await choice("steer").click();
   await expect(tag).toHaveText("Steer");
+  await expect(page.locator("#toast")).toContainText("steers");
 
+  // A Block rule shows Steer pressed, and pressing it keeps Block.
   await page.goto(await rerail.dashboard("mature", { hash: `rule/${BLOCK_LIBRARY_RULE}` }));
   await expect(tag).toHaveText("Steer");
   await expect(tag).toHaveAttribute("title", /^Set to Block, which steers for now\.$/u);
   await expect(choice("steer")).toHaveAttribute("aria-pressed", "true");
+  await choice("steer").click();
+  await page.reload();
+  await expect(tag).toHaveAttribute("title", /^Set to Block, which steers for now\.$/u);
 });
 
 test("Source shows when a rule created by you was added, with the year", async ({ page, rerail }) => {
