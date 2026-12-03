@@ -2214,3 +2214,82 @@ fn rs_lowers_the_atomic_builtins_to_each_lanes_atomic() {
     let blend: Vec<&str> = own.lines().filter(|l| l.contains("vbslq_u32(") && l.contains("vld1q_u32(") && l.contains("vst1q_u32(")).collect();
     assert!(blend.is_empty(), "a store of lanes that do not run: {blend:?}\n{rust}");
 }
+
+/// Shifts of each lane by its own lane's count (`ishl_lanes`, `ushr_lanes`, `sshr_lanes`, decision 0757) at 128 bits,
+/// each against the lane's own shift: of 32-bit lanes all three, of 64-bit lanes the left and the unsigned right (and
+/// the signed right where the target has it: NEON, not AVX2).
+#[test]
+fn lane_shifts_shift_each_lane_by_its_own_count() {
+    use cranelift_codegen::ir::types::{I32X4, I64X2};
+    use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlags, Signature, UserFuncName};
+    use cranelift_codegen::settings::Configurable;
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+    use cranelift_module::{Linkage, Module};
+    #[cfg(target_arch = "x86_64")]
+    if !std::arch::is_x86_feature_detected!("avx2") {
+        return;
+    }
+    let signed64 = cfg!(target_arch = "aarch64");
+    let mut flags = cranelift_codegen::settings::builder();
+    for (k, v) in [("opt_level", "speed"), ("enable_verifier", "true")] {
+        flags.set(k, v).unwrap();
+    }
+    let isa = cranelift_native::builder().unwrap().finish(cranelift_codegen::settings::Flags::new(flags)).unwrap();
+    let mut m = cranelift_jit::JITModule::new(cranelift_jit::JITBuilder::with_isa(isa, cranelift_module::default_libcall_names()));
+    let ptr = m.target_config().pointer_type();
+    let mut sig = Signature::new(m.isa().default_call_conv());
+    for _ in 0..3 {
+        sig.params.push(AbiParam::new(ptr));
+    }
+    let id = m.declare_function("f", Linkage::Local, &sig).unwrap();
+    let mut ctx = m.make_context();
+    ctx.func.signature = sig;
+    ctx.func.name = UserFuncName::user(0, 0);
+    let mut fc = FunctionBuilderContext::new();
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fc);
+        let e = b.create_block();
+        b.append_block_params_for_function_params(e);
+        b.switch_to_block(e);
+        let (pa, pb, po) = (b.block_params(e)[0], b.block_params(e)[1], b.block_params(e)[2]);
+        let fl = MemFlags::trusted();
+        let (x, n) = (b.ins().load(I32X4, fl, pa, 0), b.ins().load(I32X4, fl, pb, 0));
+        let r = [b.ins().ishl_lanes(x, n), b.ins().ushr_lanes(x, n), b.ins().sshr_lanes(x, n)];
+        for (k, v) in r.into_iter().enumerate() {
+            b.ins().store(fl, v, po, 16 * k as i32);
+        }
+        let (x, n) = (b.ins().load(I64X2, fl, pa, 16), b.ins().load(I64X2, fl, pb, 16));
+        let mut r = vec![b.ins().ishl_lanes(x, n), b.ins().ushr_lanes(x, n)];
+        if signed64 {
+            r.push(b.ins().sshr_lanes(x, n));
+        }
+        for (k, v) in r.into_iter().enumerate() {
+            b.ins().store(fl, v, po, 48 + 16 * k as i32);
+        }
+        b.ins().return_(&[]);
+        b.seal_all_blocks();
+        b.finalize();
+    }
+    m.define_function(id, &mut ctx).unwrap_or_else(|e| panic!("{e:?}"));
+    m.finalize_definitions().unwrap();
+    let f = m.get_finalized_function(id);
+    // SAFETY: the function's signature: three pointers, to 32, 32 and 96 bytes.
+    let f = unsafe { std::mem::transmute::<*const u8, extern "C" fn(*const u32, *const u32, *mut u32)>(f) };
+    let a: [u32; 8] = [0x8000_0001, 0x1234_5678, 0xffff_fff0, 7, 0x8765_4321, 0x8000_0000, 0x0000_00f0, 0x1234_5678];
+    let n: [u32; 8] = [0, 1, 17, 31, 5, 0, 63, 0];
+    let mut out = [0u32; 24];
+    f(a.as_ptr(), n.as_ptr(), out.as_mut_ptr());
+    let want32: Vec<u32> = [|x: u32, k: u32| x << k, |x: u32, k: u32| x >> k, |x: u32, k: u32| ((x as i32) >> k) as u32]
+        .iter()
+        .flat_map(|op| (0..4).map(move |i| op(a[i], n[i])))
+        .collect();
+    assert_eq!(out[..12], want32[..], "32-bit lanes: shl, ushr, sshr");
+    let x = [u64::from(a[4]) | u64::from(a[5]) << 32, u64::from(a[6]) | u64::from(a[7]) << 32];
+    let k = [u64::from(n[4]), u64::from(n[6])];
+    let got = |o: usize| [0, 1].map(|i| u64::from(out[o + 2 * i]) | u64::from(out[o + 2 * i + 1]) << 32);
+    assert_eq!(got(12), [x[0] << k[0], x[1] << k[1]], "64-bit lanes: shl");
+    assert_eq!(got(16), [x[0] >> k[0], x[1] >> k[1]], "64-bit lanes: ushr");
+    if signed64 {
+        assert_eq!(got(20), [((x[0] as i64) >> k[0]) as u64, ((x[1] as i64) >> k[1]) as u64], "64-bit lanes: sshr");
+    }
+}

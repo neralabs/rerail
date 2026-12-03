@@ -50,6 +50,8 @@ fn whole(func: &ir::Function, inst: ir::Inst) -> bool {
         Opcode::Imul => lane == 16 || lane == 32,
         Opcode::Smin | Opcode::Smax | Opcode::Umin | Opcode::Umax => lane <= 32,
         Opcode::Ishl | Opcode::Ushr => lane >= 16,
+        Opcode::IshlLanes | Opcode::UshrLanes => lane >= 32,
+        Opcode::SshrLanes => lane == 32,
         Opcode::Sshr => lane == 16 || lane == 32,
         Opcode::FcvtFromSint => lane == 32 && ty.is_float() && arg_lane == 32,
         Opcode::VhighBits => arg_lane != 16,

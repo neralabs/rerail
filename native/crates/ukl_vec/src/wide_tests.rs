@@ -302,6 +302,43 @@ fn lanes_loaded_into_either_half_are_each_its_own() {
     assert_eq!(out[..8], idx.map(|i| a[i as usize]), "32-bit lanes at indexes");
 }
 
+/// Shifts of each lane by its own lane's count at 256 bits (AVX2's `vpsllv*`, `vpsrlv*`, `vpsravd`, decision 0757),
+/// each lane against its own shift.
+#[test]
+fn lane_shifts_of_256_bits_shift_each_lane_by_its_own_count() {
+    if !avx2() {
+        return;
+    }
+    let (a, _) = inputs();
+    let n: [u32; 8] = [5, 0, 63, 0, 17, 0, 1, 0];
+    let out = run(&a, &n, &|b, [pa, pb, po]| {
+        let fl = MemFlags::trusted();
+        let (x, k) = (b.ins().load(I32X8, fl, pa, 0), b.ins().load(I32X8, fl, pb, 0));
+        let c = b.ins().iconst(I32, 31);
+        let c = b.ins().splat(I32X8, c);
+        let k = b.ins().band(k, c);
+        let r = [b.ins().ishl_lanes(x, k), b.ins().ushr_lanes(x, k), b.ins().sshr_lanes(x, k)];
+        for (i, v) in r.into_iter().enumerate() {
+            b.ins().store(fl, v, po, 32 * i as i32);
+        }
+        let (x, k) = (b.ins().load(I64X4, fl, pa, 0), b.ins().load(I64X4, fl, pb, 0));
+        let v = b.ins().ushr_lanes(x, k);
+        b.ins().store(fl, v, po, 96);
+    });
+    let k32 = n.map(|k| k & 31);
+    let want: Vec<u32> = (0..8)
+        .map(|i| a[i] << k32[i])
+        .chain((0..8).map(|i| a[i] >> k32[i]))
+        .chain((0..8).map(|i| ((a[i] as i32) >> k32[i]) as u32))
+        .collect();
+    assert_eq!(out[..24], want[..], "32-bit lanes: shl, ushr, sshr");
+    let x: Vec<u64> = (0..4).map(|i| u64::from(a[2 * i]) | u64::from(a[2 * i + 1]) << 32).collect();
+    let k: Vec<u64> = (0..4).map(|i| u64::from(n[2 * i]) | u64::from(n[2 * i + 1]) << 32).collect();
+    let got: Vec<u64> = (0..4).map(|i| u64::from(out[24 + 2 * i]) | u64::from(out[25 + 2 * i]) << 32).collect();
+    let want64: Vec<u64> = (0..4).map(|i| x[i] >> k[i]).collect();
+    assert_eq!(got, want64, "64-bit lanes: ushr");
+}
+
 /// Unsigned comparisons and a select by their mask; each lane's high bit (`vhigh_bits`); a widening of the high
 /// half (`swiden_high`, `uwiden_high`).
 #[test]

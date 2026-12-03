@@ -2649,6 +2649,28 @@ pub(crate) fn define(
         .operands_out(vec![Operand::new("a", Int)]),
     );
 
+    // rerail's patch (decision 0757): shifts of each lane by its own lane's amount.
+    for (name, doc) in [
+        ("ishl_lanes", "``x``'s lanes each shifted left by ``y``'s lane"),
+        ("ushr_lanes", "``x``'s lanes each shifted right, unsigned, by ``y``'s lane"),
+        ("sshr_lanes", "``x``'s lanes each shifted right, signed, by ``y``'s lane"),
+    ] {
+        ig.push(
+            Inst::new(
+                name,
+                &format!(
+                    "{doc} (rerail's patch, decision 0757).\n\nEach amount is below the lane's bits: the caller masks it (a larger one's result is the target's)."
+                ),
+                &formats.binary,
+            )
+            .operands_in(vec![
+                Operand::new("x", Int).with_doc("Vector to shift"),
+                Operand::new("y", Int).with_doc("Each lane's amount"),
+            ])
+            .operands_out(vec![Operand::new("a", Int)]),
+        );
+    }
+
     ig.push(
         Inst::new(
             "ishl",

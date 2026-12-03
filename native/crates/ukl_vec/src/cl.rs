@@ -195,6 +195,20 @@ fn isa(remat: bool, wide: bool) -> R<cranelift_codegen::isa::OwnedTargetIsa> {
         .map_err(|e| Error(format!("the compiler's target: {e}")))
 }
 
+/// Whether the target shifts each lane of `m`'s by its own count (`ishl_lanes` and the right shifts): NEON's
+/// `ushl`/`sshl` at every lane size; AVX2's at 32- and 64-bit lanes, but no signed right shift of 64-bit lanes.
+fn lane_shifts(m: M, op: Op) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2") && !(wide(m) && op == Op::Shr && m.signed())
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _ = (m, op);
+        true
+    }
+}
+
 fn mf() -> MemFlags {
     MemFlags::new().with_notrap()
 }
@@ -1236,6 +1250,7 @@ impl<'a, 'b> Cg<'a, 'b> {
         }
         if !wide(m) {
             let (_, t) = self.r.parts(M::U32);
+            let zero = self.is_zero(a.base);
             let b = self.b.ins().ireduce(I32, a.base);
             let b = self.b.ins().splat(t, b);
             let s = a.scale as u32;
@@ -1253,12 +1268,13 @@ impl<'a, 'b> Cg<'a, 'b> {
                         let k = self.b.ins().splat(t, k);
                         self.b.ins().imul(i, k)
                     };
-                    let v = self.b.ins().iadd(b, o);
+                    let v = if zero { o } else { self.b.ins().iadd(b, o) };
                     self.norm32(m, v)
                 })
                 .collect();
         }
         let (n, t) = self.r.parts(m);
+        let zero = self.is_zero(a.base);
         let b = self.b.ins().splat(t, a.base);
         let signed = a.from.signed();
         (0..n)
@@ -1279,9 +1295,15 @@ impl<'a, 'b> Cg<'a, 'b> {
                     let k = self.b.ins().splat(t, k);
                     self.b.ins().imul(o, k)
                 };
-                self.b.ins().iadd(b, o)
+                if zero { o } else { self.b.ins().iadd(b, o) }
             })
             .collect()
+    }
+
+    /// Whether `v` is the constant 0 (an `At`'s base of a widened integer, nothing to add).
+    fn is_zero(&self, v: Value) -> bool {
+        let dfg = &self.b.func.dfg;
+        matches!(dfg.value_def(v), ir::ValueDef::Result(i, _) if matches!(dfg.insts[i], ir::InstructionData::UnaryImm { opcode: ir::Opcode::Iconst, imm } if imm.bits() == 0))
     }
 
     /// Lane `j`'s integer of `Rp::At` `a`: its base plus its integer extended, times the scale (a scalar's).
@@ -3663,6 +3685,27 @@ impl<'a, 'b> Cg<'a, 'b> {
                 _ => self.b.ins().ushr(pa[0], px[0]),
             };
             return (vec![r], None);
+        }
+        // A shift by each lane's own count: the vector's shift of each lane by its count's lane (decision 0757), the
+        // count masked to the value's bits as the kernel's language does.
+        if matches!(op, Op::Shl | Op::Shr) && !m.float() && !m.is_agg() && lane_shifts(m, op) {
+            let (_, t) = self.r.parts(m);
+            let k = self.b.ins().iconst(t.lane_type(), i64::from(m.bits().max(1) - 1));
+            let k = self.b.ins().splat(t, k);
+            let r: Vec<Value> = pa
+                .iter()
+                .zip(&px)
+                .map(|(&p, &q)| {
+                    let q = self.b.ins().band(q, k);
+                    match (op, m.signed()) {
+                        (Op::Shl, _) => self.b.ins().ishl_lanes(p, q),
+                        (_, true) => self.b.ins().sshr_lanes(p, q),
+                        _ => self.b.ins().ushr_lanes(p, q),
+                    }
+                })
+                .collect();
+            let r = if wide(m) { r } else { r.into_iter().map(|v| self.norm32(m, v)).collect() };
+            return (r, None);
         }
         let r = self.per_lane(&[(pa, m), (px, m)], m, &mut |g, xs| g.u_bin(op, m, xs[0], xs[1]));
         (r, None)

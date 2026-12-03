@@ -557,6 +557,20 @@
         (if-let x (val_minus_one y))
         (x64_blsmsk ty x))
 
+;;;; Rules for `ishl_lanes`, `ushr_lanes`, `sshr_lanes` (rerail's patch) ;;;;;;;;;;;;;;
+;; AVX2's `vpsllv*`, `vpsrlv*`, `vpsravd`: 32- and 64-bit lanes (no signed 64-bit one before AVX-512).
+
+(rule (lower (has_type $I32X4 (ishl_lanes x y))) (if-let true (use_avx2)) (x64_vpsllvd_b x y))
+(rule (lower (has_type $I64X2 (ishl_lanes x y))) (if-let true (use_avx2)) (x64_vpsllvq_b x y))
+(rule (lower (has_type $I32X4 (ushr_lanes x y))) (if-let true (use_avx2)) (x64_vpsrlvd_b x y))
+(rule (lower (has_type $I64X2 (ushr_lanes x y))) (if-let true (use_avx2)) (x64_vpsrlvq_b x y))
+(rule (lower (has_type $I32X4 (sshr_lanes x y))) (if-let true (use_avx2)) (x64_vpsravd_b x y))
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 32 8)) (ishl_lanes x y))) (x64_vpsllvd_by x y))
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 64 4)) (ishl_lanes x y))) (x64_vpsllvq_by x y))
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 32 8)) (ushr_lanes x y))) (x64_vpsrlvd_by x y))
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 64 4)) (ushr_lanes x y))) (x64_vpsrlvq_by x y))
+(rule 40 (lower (has_type (ty_vec256 (multi_lane 32 8)) (sshr_lanes x y))) (x64_vpsravd_by x y))
+
 ;;;; Rules for `ishl` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ;; `i64` and smaller.
