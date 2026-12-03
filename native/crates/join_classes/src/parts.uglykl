@@ -671,50 +671,59 @@ UKL_INLINE bool cp_exists(CPP p, CPB b, UKL_PRIVATE const int64_t* s CPX_PARAMS 
     return false;
 }
 
+// An `Agg`'s fold so far (`cp_agg`): its matches' count, sum (`over` past 64 bits), least and most.
+typedef struct {
+    int64_t cnt, sum, mn, mx;
+    bool any, over;
+} CPFold;
+
+// Row `row` folded in, where it holds the binding's keys (not `CP_NONE`) and passes the part's tests.
+UKL_INLINE void cp_fold(CPP p, CPB b, uint32_t row, UKL_PRIVATE CPFold* f CPV_PARAMS) {
+    if (row == CP_NONE || !cp_tested(p, b, row CPV_ARGS)) return;
+    f->cnt++;
+    if (p->agg_kind == 0u) return;
+    int64_t x = cp_col(p, b, row, p->agg_col CPV_ARGS);
+    int64_t y = (int64_t)((uint64_t)f->sum + (uint64_t)x);
+    f->over = f->over || ((f->sum ^ y) & (x ^ y)) < 0;
+    f->sum = y;
+    f->mn = f->any && f->mn < x ? f->mn : x;
+    f->mx = f->any && f->mx > x ? f->mx : x;
+    f->any = true;
+}
+
 // `Agg`: the binding's matches (its keys held, its tests passed) folded, as `Agg` folds them: their count, sum,
 // least or most of a column. Bound into its slot, or its slot tested equal to it; a least or most of none, or a sum
 // past 64 bits (`CTL_OVER` set), no row.
+//
+// Its bucket's walk ends with a step that reads nothing (`k == n`). Without it the M5 (macOS 26.4) lost the fold of
+// the walk's last step now and then: the match at a bucket's last place and there alone, a different few lanes each
+// launch over the same rows at the same addresses, while a second walk of the same places in the same lane found it
+// (idc's `last_start`, 1 to 16 keys of its 79,694 a launch; never on the M1). Written with the step inside the body and
+// a `continue`, or counted to `n`, it lost them alike; ending in a step of no read, 360 launches lost none. Test:
+// `a_keys_greatest_value_each_launch_is_every_keys`.
 UKL_INLINE bool cp_agg(CPP p, CPB b, UKL_PRIVATE int64_t* s, UKL_GLOBAL uint32_t* ctl, bool screened CPX_PARAMS CPV_PARAMS) {
     // Its keys its screen refuses (`cp_screen`): no match, its fold of none. Its candidates: its bucket's places, each
-    // a row by `cp_holds`; a view's, its walk's (`how` 0: the places `lo..hi` themselves).
-    uint32_t lo = 0u, hi = 0u, how = 0u;
+    // a row by `cp_holds`; a view's, its walk's.
+    CPFold f = {0, 0, 0, 0, false, false};
     bool view = false;
 #ifdef CP_VIEWS
     view = p->vdir != 0ul;
-    if (view && screened) cp_vcands(p, s, &lo, &hi, &how CPV_ARGS);
-#endif
-    if (!view) {
-        uint64_t g = screened ? cp_bucket(p, b, s CPX_ARGS) : 0ul;
-        lo = (uint32_t)(g >> 32);
-        hi = lo + (uint32_t)g;
-    }
-    int64_t cnt = 0, sum = 0, mn = 0, mx = 0;
-    bool any = false, over = false;
-    for (uint32_t q = lo; q < hi;) {
-        uint32_t row;
-#ifdef CP_VIEWS
-        if (view) {
-            row = cp_vrow(p, how, q CPV_ARGS);
-            row = cp_vmatch(p, s, row CPV_ARGS) ? row : CP_NONE;
-            q = cp_vnext(p, s, how, q CPV_ARGS);
-        } else
-#endif
-        {
-            row = cp_holds(p, b, q, s CPX_ARGS CPV_ARGS);
-            q++;
-        }
-        if (row == CP_NONE || !cp_tested(p, b, row CPV_ARGS)) continue;
-        cnt++;
-        if (p->agg_kind != 0u) {
-            int64_t x = cp_col(p, b, row, p->agg_col CPV_ARGS);
-            int64_t y = (int64_t)((uint64_t)sum + (uint64_t)x);
-            over = over || ((sum ^ y) & (x ^ y)) < 0;
-            sum = y;
-            mn = any && mn < x ? mn : x;
-            mx = any && mx > x ? mx : x;
-            any = true;
+    if (view && screened) {
+        uint32_t lo, hi, how;
+        cp_vcands(p, s, &lo, &hi, &how CPV_ARGS);
+        for (uint32_t q = lo; q < hi; q = cp_vnext(p, s, how, q CPV_ARGS)) {
+            uint32_t row = cp_vrow(p, how, q CPV_ARGS);
+            cp_fold(p, b, cp_vmatch(p, s, row CPV_ARGS) ? row : CP_NONE, &f CPV_ARGS);
         }
     }
+#endif
+    if (!view && screened) {
+        uint64_t g = cp_bucket(p, b, s CPX_ARGS);
+        uint32_t at = (uint32_t)(g >> 32), n = (uint32_t)g;
+        for (uint32_t k = 0u; k <= n; k++) cp_fold(p, b, k < n ? cp_holds(p, b, at + k, s CPX_ARGS CPV_ARGS) : CP_NONE, &f CPV_ARGS);
+    }
+    int64_t cnt = f.cnt, sum = f.sum, mn = f.mn, mx = f.mx;
+    bool any = f.any, over = f.over;
     int64_t v;
     if (p->agg_kind == 1u && over) {
         ukl_atomic_store(&ctl[CTL_OVER], 1u);

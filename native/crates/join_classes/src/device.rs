@@ -2539,6 +2539,151 @@ mod tests {
         probe_through_far_base(false);
     }
 
+    /// The index a launch builds (`class_index`) over 80,000 rows shaped as idc's `inventory_start` (ids ascending
+    /// with gaps, about 1% of them twice), probed by each distinct id (`T(x, y) :- Q(x), L(x, y)`), 20 launches:
+    /// every launch finds every row. idc_dbg's `last_start` on Metal lost 1 to 23 keys of one row each.
+    #[test]
+    fn an_index_the_classes_build_finds_every_row_each_launch() {
+        if !gpu() {
+            return;
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let (mut rows, mut id) = (Vec::new(), 1_000i64);
+        // `RERAIL_INDEX_ROWS`: a file of rows (two integers a line, idc's captured `inventory_start`) in their place.
+        if let Some(path) = std::env::var_os("RERAIL_INDEX_ROWS") {
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                rows.extend(line.split(' ').map(|v| v.parse::<i64>().unwrap()));
+            }
+        } else {
+            for i in 0..80_000i64 {
+                if i % 100 != 99 {
+                    id += 1 + (next() % 12) as i64;
+                }
+                rows.extend([id, i]);
+            }
+        }
+        let n = (rows.len() / 2) as u32;
+        let mut keys: Vec<i64> = rows.iter().step_by(2).copied().collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut want: Vec<Vec<i64>> = rows.chunks(2).map(<[i64]>::to_vec).collect();
+        want.sort_unstable();
+        want.dedup();
+        let mut lost = Vec::new();
+        for launch in 0..20 {
+            let lb = Block::anon(kind::FACTS, 16 << 20);
+            let l = relation(&lb, 2, &rows, false);
+            let qb = Block::anon(kind::FACTS, 16 << 20);
+            let q = relation(&qb, 1, &keys, false);
+            let tb = Block::anon(kind::FACTS, 16 << 20);
+            let t = head(&tb, 2);
+            // SAFETY: one thread; the rows are written.
+            let room = unsafe { l.try_reserve_index_from(&lb, &[0], 0, n) }.expect("room");
+            let builds = [IndexBuild { block: 1, rel: offset(&lb, l) as u32, first: 0, n, key: vec![0], mask: room.mask as u32, offs: room.offs as u32, rows: room.rows as u32, marks: room.marks as u32 }];
+            let col = |c| Bind::Read(Read { src: Src::Col(c), doc: false });
+            let bind = |c: usize, slot: usize| RowProg { binds: vec![(col(c), slot)], ..RowProg::default() };
+            let parts = [
+                ClassPart::scan(offset(&qb, q), &[0], &bind(0, 0)).unwrap(),
+                ClassPart::probe(offset(&lb, l), room.index, &[(Val::Slot(0), 0)], &[1], &bind(1, 1)).unwrap(),
+                ClassPart::emit(offset(&tb, t), &[0, 1]).unwrap(),
+            ];
+            let rule = RuleRun { chain: &["Scan", "Probe"], parts: &parts, blocks: vec![&qb, &lb], fars: vec![None, None], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &builds, screens: Vec::new(), views: None };
+            run_stratum(&[rule], &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+            let got = device_rows(t, 2);
+            if got != want {
+                let missing: Vec<&Vec<i64>> = want.iter().filter(|r| got.binary_search(r).is_err()).take(4).collect();
+                lost.push(format!("launch {launch}: {} rows of {}, missing {missing:?}", got.len(), want.len()));
+            }
+        }
+        assert!(lost.is_empty(), "launches that lost rows: {lost:?}");
+    }
+
+    /// idc's `last_start` as its class runs it (`Scan, Agg, Emit`: `m(x, v) :- l(x, _), v = max t : { l(x, t) }`) over
+    /// 80,000 rows shaped as its `inventory_start` (ids ascending with gaps, about 1% twice; `RERAIL_INDEX_ROWS`: a file
+    /// of rows, two integers a line, in their place), its index on the key built in the launch or by the host before
+    /// it: 20 launches each, each every key's greatest value. On the M5 the aggregate's walk lost the match at a
+    /// bucket's last place, a different few keys each launch (`cp_agg`).
+    #[test]
+    fn a_keys_greatest_value_each_launch_is_every_keys() {
+        if !gpu() {
+            return;
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut rows = Vec::new();
+        if let Some(path) = std::env::var_os("RERAIL_INDEX_ROWS") {
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                rows.extend(line.split(' ').map(|v| v.parse::<i64>().unwrap()));
+            }
+        } else {
+            let mut id = 1_000i64;
+            for i in 0..80_000i64 {
+                if i % 100 != 99 {
+                    id += 1 + (next() % 12) as i64;
+                }
+                rows.extend([id, (next() % 100_000) as i64 + i]);
+            }
+        }
+        let n = (rows.len() / 2) as u32;
+        let mut most = std::collections::BTreeMap::new();
+        for r in rows.chunks(2) {
+            let m = most.entry(r[0]).or_insert(r[1]);
+            *m = (*m).max(r[1]);
+        }
+        let want: Vec<Vec<i64>> = most.into_iter().map(|(k, v)| vec![k, v]).collect();
+        let mut lost = Vec::new();
+        for built in [true, false] {
+            for launch in 0..20 {
+                let lb = Block::anon(kind::FACTS, 16 << 20);
+                let l = relation(&lb, 2, &rows, !built);
+                let tb = Block::anon(kind::FACTS, 16 << 20);
+                let t = head(&tb, 2);
+                let mut builds = Vec::new();
+                let index = if built {
+                    // SAFETY: one thread; the rows are written.
+                    let room = unsafe { l.try_reserve_index_from(&lb, &[0], 0, n) }.expect("room");
+                    builds.push(IndexBuild { block: 1, rel: offset(&lb, l) as u32, first: 0, n, key: vec![0], mask: room.mask as u32, offs: room.offs as u32, rows: room.rows as u32, marks: room.marks as u32 });
+                    room.index
+                } else {
+                    0
+                };
+                let scan = RowProg { binds: vec![(Bind::Read(Read { src: Src::Col(0), doc: false }), 0)], ..RowProg::default() };
+                let parts = [
+                    ClassPart::scan(offset(&lb, l), &[0], &scan).unwrap(),
+                    ClassPart::agg(offset(&lb, l), index, &[(Val::Slot(0), 0)], &[1], &RowProg::default(), 3, Some(1), true, 1).unwrap(),
+                    ClassPart::emit(offset(&tb, t), &[0, 1]).unwrap(),
+                ];
+                let rule = RuleRun { chain: &["Scan", "Agg"], parts: &parts, blocks: vec![&lb, &lb], fars: vec![None, None], head: 0, guess: 0, atoms: None, automata: None, kept: None, indexes: &builds, screens: Vec::new(), views: None };
+                run_stratum(&[rule], &[HeadRun { block: &tb, rel: t, held: None, rows: 0, sort: None, lat: None }]).expect("runs");
+                let got = device_rows(t, 2);
+                if got != want {
+                    // Each wrong key's greatest row: its place in its bucket, of the bucket's places.
+                    let ix = l.index_at(index);
+                    let (ixr, ixo) = (ix.rows.as_slice(), ix.offs.as_slice());
+                    let at: Vec<String> = want.iter().filter(|r| got.binary_search(r).is_err()).take(8).map(|r| {
+                        let row = (0..n as usize).filter(|&i| rows[2 * i] == r[0]).max_by_key(|&i| rows[2 * i + 1]).unwrap() as u32;
+                        let place = ixr.iter().position(|&x| x == row).unwrap();
+                        let k = ixo.windows(2).position(|w| (w[0] as usize) <= place && place < w[1] as usize).unwrap();
+                        format!("{r:?} at {} of {}", place - ixo[k] as usize, ixo[k + 1] - ixo[k])
+                    }).collect();
+                    lost.push(format!("index built {}, launch {launch}: {} rows of {}, wrong {at:?}", if built { "in the launch" } else { "by the host" }, got.len(), want.len()));
+                }
+            }
+        }
+        assert!(lost.is_empty(), "launches that lost rows: {lost:?}");
+    }
+
     fn probe_through_far_base(far_first: bool) {
         let (n, k) = (3_000i64, 1_800usize);
         let rows: Vec<i64> = (0..n).flat_map(|i| [i, i % 97]).collect();
