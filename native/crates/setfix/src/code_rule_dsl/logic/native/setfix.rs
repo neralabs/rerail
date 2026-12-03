@@ -3511,9 +3511,14 @@ impl Fresh {
             pieces.push((start, order.len(), from));
             {
                 let _planned = crate::code_rule_dsl::logic::profile::span(|| "settle (sorted): planned runs' sorts (AD-013, AD-015)".into());
-                for &(a, b, from) in &pieces {
-                    if b > a {
-                        ties(&mut order[a..b], from);
+                // The runs their writers sort whole, then the led runs' ties: each kind's cost a span of its own.
+                let whole_runs: Vec<bool> = pieces.iter().map(|&(_, _, from)| self.led.iter().find(|l| l.0 == from).is_none_or(|l| l.1 == 0)).collect();
+                for pass in [true, false] {
+                    let _kind = crate::code_rule_dsl::logic::profile::span(|| if pass { "planned sorts: runs sorted whole (AD-015)".into() } else { "planned sorts: led runs' ties (AD-013)".into() });
+                    for (&(a, b, from), _) in pieces.iter().zip(&whole_runs).filter(|(_, w)| **w == pass) {
+                        if b > a {
+                            ties(&mut order[a..b], from);
+                        }
                     }
                 }
             }
