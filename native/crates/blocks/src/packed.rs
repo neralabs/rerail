@@ -1268,7 +1268,7 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
             let (lo, sh, bits) = f[a];
             let out: &'s mut [i64] = scratch.take(n);
             for (o, &w) in out.iter_mut().zip(ws.iter()) {
-                *o = lo.wrapping_add(((w >> sh) & ((1u64 << bits) - 1)) as i64);
+                *o = lo.wrapping_add(word_field(w, sh, bits) as i64);
             }
             &*out
         })
@@ -1294,7 +1294,7 @@ fn sorted_columns<'s>(scratch: &'s Scratch, src: Src<'s>, a: usize, want: Option
                 let keys = sorted.filter(|_| moved && k == c);
                 let word = words.as_ref().map(|(ws, f)| (*ws, f[k]));
                 // The field's value less its least fits its bits, so its least added back wraps to the value.
-                let unpack = |(lo, sh, bits): (i64, u32, u32), w: u64| lo.wrapping_add(((w >> sh) & ((1u64 << bits) - 1)) as i64);
+                let unpack = |(lo, sh, bits): (i64, u32, u32), w: u64| lo.wrapping_add(word_field(w, sh, bits) as i64);
                 // Rows `i..` of the column in the rows' order, into `o`.
                 let fill = |i: usize, o: &mut [i64]| match (word, keys) {
                     (Some((ws, f)), _) => {
@@ -1356,6 +1356,13 @@ const WORD_SORT_BITS: u32 = 22;
 /// `sorted_columns`'s result: the rows kept, the column they lie sorted on, their columns, the whole forms'
 /// statistics, and the levels in the rows' order where the rows were sorted as words.
 type Sorted<'s> = (usize, Option<usize>, &'s [i64], Option<Vec<crate::col::Stats>>, Option<Option<&'s [i64]>>);
+
+/// The field of `bits` bits at `sh` of word `w` (`rows_as_words`'s): 0 where it has none (a constant column, which
+/// lies at 64 where the columns before it fill the word).
+#[inline]
+fn word_field(w: u64, sh: u32, bits: u32) -> u64 {
+    if bits == 0 { 0 } else { (w >> sh) & (u64::MAX >> (64 - bits)) }
+}
 
 /// Rows sorted as words (`rows_as_words`), and each field's least, shift and bits.
 type Words<'s> = (&'s [u64], Vec<(i64, u32, u32)>);
@@ -1913,6 +1920,43 @@ mod tests {
             assert_eq!(words.1.is_some(), lv.is_some());
             assert_eq!(words, by_ids);
         }
+    }
+
+    /// Columns that fill the word (8 bits sorted on, 56 beside) and a constant one past them, at bit 64, are sorted as
+    /// words and read back whole (`word_field`: the constant's field had been read by a shift of 64).
+    #[test]
+    fn columns_filling_the_word_beside_a_constant_one_are_sorted_as_words() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let n = 3000;
+        let rows: Vec<[i64; 3]> = (0..n)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let wide = match i {
+                    0 => 0,
+                    1 => (1i64 << 56) - 1,
+                    _ => ((x >> 8) & ((1u64 << 56) - 1)) as i64,
+                };
+                [(x % 256) as i64, wide, 42]
+            })
+            .collect();
+        let block = Block::anon(kind::KEPT, 16 << 20);
+        let [words, by_ids] = [false, true].map(|par| {
+            crate::scratch::with(|s| {
+                let c = s.take::<i64>(3 * n);
+                c.copy_from_slice(&columns(&rows));
+                let p = prepare(s, c, n, 3, &spec(3), None, Order::Set, None, par);
+                read_rows::<3>(p.place_in(&block).0)
+            })
+        });
+        assert_eq!(words.len(), n);
+        assert_eq!(words, by_ids);
+        let mut sorted = rows.clone();
+        sorted.sort_unstable();
+        let mut got = words.clone();
+        got.sort_unstable();
+        assert_eq!(got, sorted, "every row read back whole");
     }
 
     /// A set's rows (`Order::Set`: distinct already) are laid out as `Order::Column` lays them out, sorted where they
