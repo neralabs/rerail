@@ -9,6 +9,5 @@ pack's rule document of that name under `packs/rerail/rules/`:
 - `rerail-ui-color-tokens`: CSS (`rules/rerail-ui-color-tokens.rerail`), HTML and JavaScript (`.html` and
   `.javascript` parts), each including core's `rr/rerail-ui-colours.rerail`.
 
-The pack is never published: its core range stays `>=0.2.2-0` (its rules give `dimensions`) beside the
-`rerail.core` it states, as a pack's range does until core is at the release it states, so this checkout's core loads
-it.
+The pack is never published: its core range is `>=0.2.3-0`, the `rerail.core` it states, as a pack's range is once
+core is at the release it states.

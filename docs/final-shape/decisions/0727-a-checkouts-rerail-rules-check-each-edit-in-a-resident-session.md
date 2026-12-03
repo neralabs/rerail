@@ -216,4 +216,5 @@ the Django pack 4.7–5.1 s, the Python pack 13–17 s in 2.4 GB.
   rule across files at each edit, in the file written and in the view whose model the edit changed, its steer in the
   answer or a step later (above); and with the session lost at its deadline, the runs after edits record the rules'
   failure. `integration/claude-hook-rules.test.ts` and `integration/daemon/hook-write-lock.test.ts` run the shipped
-  `.rerail` complexity pack again, and steer at each edit's own answer.
+  `.rerail` complexity pack again: the first reads each edit's steer in every hook answer to the agent that made the
+  edit, from the edit's to its turn's Stop, the second at each edit's own answer.
