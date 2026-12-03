@@ -1388,8 +1388,8 @@ describe("Rerail daemon", () => {
 
   // Set-up, not what a case checks: the first tools/list in a process writes every tool's schemas as JSON Schema, about
   // a quarter of a second at rest and over 3 s on a fifth of one core, and an SDK client compiles a check of each
-  // answer against its tool's output schema, the largest of them for the two tools the MCP case checks, whose answers
-  // hold the rule document. The file lists the tools once before its cases, through an SDK client that compiles those
+  // answer against its tool's output schema, the largest those of the tools whose answers hold the rule document, the
+  // two the MCP case checks among them. The file lists the tools once before its cases, through an SDK client that compiles those
   // two checks, so each case's listing is a later one whichever of them runs first, the MCP case's client finds the
   // checks by their schema's text, and a case's limit holds only what that case checks.
   beforeAll(async () => {
