@@ -13,7 +13,7 @@ fn connection() -> Connection {
 }
 
 fn rel_of(rows: &[&[i64]], types: &[u8]) -> InRel {
-    let mut r = Rel::new("x", types);
+    let mut r = Rel::new("x", types, &(0..types.len()).collect::<Vec<_>>());
     for row in rows {
         r.push(row);
     }
@@ -43,7 +43,8 @@ fn a_join_probes_an_input_through_an_index_made_for_its_columns_in_another_order
     assert_eq!(got, vec![1, 3], "the rows of `want` that `pair` holds");
 }
 
-/// The rows of a relation derived from `rows` through a run (`copy`), so that it holds the chains its wave kept.
+/// The rows of a relation derived from `rows` through a run (`copy`), so that it holds the chains its wave kept (its
+/// first order built at its first wave, AD-015).
 fn derived(db: &Connection, name: &str, rows: &[[i64; 2]]) -> Arc<InRel> {
     let refs: Vec<&[i64]> = rows.iter().map(|r| r.as_slice()).collect();
     let input = format!("{name}_in");
@@ -68,6 +69,32 @@ fn a_probe_leads_with_a_column_only_where_its_values_hold_few_rows_each() {
     assert!(!skewed.chains.is_empty() && !even.chains.is_empty(), "the waves kept their chains");
     assert_eq!(skewed.chain_lead(&[0, 1]).map(|(_, j)| j), None, "the skewed column does not lead");
     assert_eq!(even.chain_lead(&[0, 1]).map(|(_, j)| j), Some(0), "the even column leads");
+}
+
+/// A derived relation whose first order no probe of its run read is frozen with that order all the same (AD-015: no
+/// first order is left unbuilt, built at its first wave as its rows lie), and a later run's probe of it finds its rows.
+#[test]
+fn a_first_order_nothing_read_is_built_and_a_reader_finds_its_rows() {
+    let db = connection();
+    let rows: Vec<[i64; 2]> = (0..3000).map(|i| [(i * 7919) % 3001, i % 13]).collect();
+    let refs: Vec<&[i64]> = rows.iter().map(|r| r.as_slice()).collect();
+    adopt(&db, "unread_in", Arc::new(rel_of(&refs, b"ii")));
+    let body = format!("pos r:{} v0 v1\nhead v0 v1", hex("unread_in"));
+    open(&db, &format!("name unread\nrel unread ii empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
+    run(&db, "unread", 0).unwrap();
+    close(&db, "unread").unwrap();
+    let unread = held(&db, "unread").expect("the derived relation");
+    assert!(!unread.chains.is_empty(), "its first order built, though nothing read it");
+    adopt(&db, "unread_want", Arc::new(rel_of(&[&[7919 % 3001, 1], &[5, 5], &[(2 * 7919) % 3001, 2]], b"ii")));
+    let r = |t: &str| format!("r:{}", hex(t));
+    let body = format!("pos {} v0 v1\npos {} v0 v1\nhead v0", r("unread_want"), r("unread"));
+    open(&db, &format!("name unread_hit\nrel unread_hit i empty\nnowrite\nseed 0 {}", hex(&body))).unwrap();
+    run(&db, "unread_hit", 0).unwrap();
+    close(&db, "unread_hit").unwrap();
+    let hit = held(&db, "unread_hit").expect("the derived relation");
+    let mut got: Vector<i64> = (0..hit.len()).filter(|&i| !is_dead(&hit.dead, i as u32)).map(|i| hit.at(i).at(0)).collect();
+    got.sort_unstable();
+    assert_eq!(got, vec![(2 * 7919) % 3001, 7919 % 3001].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vector<i64>>(), "the rows of `want` it holds");
 }
 
 /// Decision 0742 §3 item 9: a seed run from its level's pairs (`level::prefetch`) counts its steps as its walk of the

@@ -15,7 +15,7 @@
 
 #define CP_NONE 0xffffffffu
 // A class's slots (`class::SLOTS`), and a queue item's longs: the slots, then the candidate's place.
-#define CP_SLOTS 12u
+#define CP_SLOTS 16u
 #define CP_ITEM (CP_SLOTS + 1u)
 // The keys' hash's seed (`rerail_blocks::SEED`).
 #define CP_SEED 0x243F6A8885A308D3ul
@@ -2538,8 +2538,10 @@ UKL_INLINE bool cp_strjoin(CPP p, CPB b, bool live, UKL_PRIVATE int64_t* s CPT_P
 // classes, each state's at the end of the text, the verdicts), where the automata block `autos` holds it, walked a
 // byte at a time by the lane: the binding kept where the verdict is `twant`. A symbol's verdict is read from and kept
 // in the store's one rolling cache `vc` (decision 0478 step 2d), the CPU's too, where the test has an id there
-// (`ttest`): only a symbol an atom is keeps one. Every lane of the group calls it (`live` its row's).
-UKL_INLINE bool cp_func(CPP p, CPB b, bool live, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* rxs CPX_PARAMS __UKL_PARAMS) {
+// (`ttest`): only a symbol an atom is keeps one. Every lane of the group calls it (`live` its row's). A large body at a
+// site a Func part (`UKL_LARGE`, a call): inlined, a chain of three on the Apple G13 numbered its loops' exits to 369
+// in one function (decision 0672).
+UKL_LARGE bool cp_func(CPP p, CPB b, bool live, UKL_PRIVATE int64_t* s CPT_PARAMS, CPB autos, CPB vc, uint32_t l, uint32_t lane, UKL_LOCAL uint32_t* rxs CPX_PARAMS __UKL_PARAMS) {
     // A string join reads its relation in block `b` (a function of none is bound its chain's first block, unread).
     if (p->tfn == CPF_JOIN) return cp_strjoin(p, b, live, s CPT_ARGS, lane CPX_ARGS __UKL_ARGS);
     if (p->tfn == CPF_TEXT && p->top == 14u) {

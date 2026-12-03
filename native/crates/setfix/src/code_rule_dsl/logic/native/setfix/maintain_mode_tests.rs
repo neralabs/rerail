@@ -13,7 +13,7 @@ fn connection() -> Connection {
 }
 
 fn rel_of(rows: &[&[i64]], types: &[u8]) -> InRel {
-    let mut r = Rel::new("x", types);
+    let mut r = Rel::new("x", types, &(0..types.len()).collect::<Vec<_>>());
     for row in rows {
         r.push(row);
     }
@@ -22,7 +22,7 @@ fn rel_of(rows: &[&[i64]], types: &[u8]) -> InRel {
 
 /// `rows`, and 40 more no rule here reads (from 1,000 on): a start from it keeps few enough dead to be in place.
 fn padded(rows: &[&[i64]], types: &[u8]) -> InRel {
-    let mut r = Rel::new("x", types);
+    let mut r = Rel::new("x", types, &(0..types.len()).collect::<Vec<_>>());
     for row in rows {
         r.push(row);
     }

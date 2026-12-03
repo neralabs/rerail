@@ -1,9 +1,11 @@
 //! A grammar's tier 1, its token pass and its long pass on the device (decision 0726): the programs Bitlex generates
 //! (`bitlex_lex_rust`'s UKL), run from a file's bytes alone, in buffers kept from file to file.
 //!
-//! A run is seven launches in one command buffer (`PHASES`): tier 1's three (in the masks' shape CARRY, WRITE_G and
+//! A run is nine launches in one command buffer (`PHASES`): tier 1's three (in the masks' shape CARRY, WRITE_G and
 //! BASES), then the token pass and the long pass at once, with no barrier between them (`TOKENS_PHASE`), then tier 2's
-//! B, the brackets (`<ukl/brackets.h>`: COUNT, CHECK; a thread a span). The host
+//! B, the brackets (`<ukl/brackets.h>`: COUNT, CHECK; a thread a run of `Options::run` records), and Part 1, the walk
+//! from every place (`<ukl/part1_run.h>`: WALK, SUM; a SIMD group a chunk of runs, a lane a run, by the step's
+//! table). Runs are of records, never of bytes. The host
 //! waits for the run and reads its pool's header: a file past its records' room, or its long tokens', runs again with
 //! the room it says it needs (`Lex::done`). Every buffer a file uses is a part of one block (`Lexer::lay`); a batch's
 //! files share it, each its row in the batch's table of places.
@@ -36,6 +38,10 @@ pub struct Grammar {
     /// Tier 1's lane carries' bits for "in a region" and "escaped" (the long pass's state at a chunk's start).
     pub lane_escaped: u32,
     pub lane_inside: u32,
+    /// Tier 2's walk's places (`STEP_PLACES`): Part 1's lanes (`<ukl/part1_run.h>`).
+    pub places: usize,
+    /// The places a run is walked from at most (`STEP_REACH_MAX`): WALK's slots, each span's rows stored for SUM.
+    pub reach: usize,
 }
 
 impl Grammar {
@@ -56,6 +62,8 @@ pub struct Options {
     pub lane_bytes: usize,
     /// A tier 1 thread's blocks of 64 bytes: a SIMD group's spans a chunk.
     pub span: usize,
+    /// Tier 2's spans' records (B's and Part 1's, `<ukl/brackets.h>`'s `UKL_B_RUN`): a SIMD group's spans a chunk.
+    pub run: usize,
     /// The size past which a record is long: the grammar's where `None`.
     pub long: Option<u32>,
     /// The long pass's form: the file's where `None` (`Lexer::long_group`), else a SIMD group a piece (`true`) or a
@@ -72,17 +80,20 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { shape: 2, lane_bytes: 16, span: 2, long: None, group: None, write: "write", by_type: true, defines: Vec::new() }
+        Options { shape: 2, lane_bytes: 16, span: 2, run: 32, long: None, group: None, write: "write", by_type: true, defines: Vec::new() }
     }
 }
 
 impl Options {
     /// The default, each knob a measurement's where its variable is set: `RERAIL_T1_SHAPE`, `RERAIL_T1_BITS`,
-    /// `RERAIL_T1_SPAN`, `RERAIL_T1_LONG`, `RERAIL_T1_WRITE` (`g`, `l`), `RERAIL_T2_BY_TYPE`; and tier 1's defines
+    /// `RERAIL_T1_SPAN`, `RERAIL_T2_RUN`, `RERAIL_T1_LONG`, `RERAIL_T1_WRITE` (`g`, `l`), `RERAIL_T2_BY_TYPE`; and tier 1's defines
     /// `RERAIL_T1_RESIDENT` (the threads resident on a core), `RERAIL_T1_SMEM_SPILL` (CUDA's spills into shared
     /// memory), `RERAIL_T1_UNI` (WRITE_G's uniform words: 0 registers, 1 the group's block, 2 packed across the
     /// lanes), `RERAIL_T1_RC` (those recomputed), `RERAIL_T1_WG_WRITE=0` (its stores off), `RERAIL_T1_BALLOT` (the
-    /// classes a byte a lane, by ballots), `RERAIL_T1_STAGE=0` (its stores each lane's in place).
+    /// classes a byte a lane, by ballots), `RERAIL_T1_STAGE=0` (its stores each lane's in place); and tier 2's
+    /// `RERAIL_P2D_KW` and `RERAIL_P2D_ROOM` (Part 2b's deferred cells' words of children's bits, and words used: fewer
+    /// walks runs again, the tests' way to reach the re-walk), `RERAIL_P2_IMG_ROWS` (the walk's write image's rows: 0
+    /// stores each cell where it lies).
     pub fn from_env() -> Options {
         let var = |v: &str| std::env::var(v).ok();
         let num = |v: &str| var(v).and_then(|x| x.parse().ok());
@@ -90,6 +101,7 @@ impl Options {
         o.shape = num("RERAIL_T1_SHAPE").unwrap_or(o.shape as usize) as u32;
         o.lane_bytes = num("RERAIL_T1_BITS").unwrap_or(o.lane_bytes);
         o.span = num("RERAIL_T1_SPAN").unwrap_or(o.span);
+        o.run = num("RERAIL_T2_RUN").unwrap_or(o.run);
         o.long = num("RERAIL_T1_LONG").map(|l| l as u32);
         o.write = match var("RERAIL_T1_WRITE").as_deref() {
             Some("g") => "write_g",
@@ -97,7 +109,7 @@ impl Options {
             _ => "write",
         };
         o.by_type = var("RERAIL_T2_BY_TYPE").is_none_or(|v| v != "0");
-        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE")] {
+        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE"), ("RERAIL_P1_PROBE", "UKL_P1_PROBE"), ("RERAIL_P1_LOOKBACK", "UKL_P1_LOOKBACK"), ("RERAIL_C2_PROBE", "UKL_C2_PROBE"), ("RERAIL_P2D_KW", "UKL_P2D_KW"), ("RERAIL_P2D_ROOM", "UKL_P2D_ROOM"), ("RERAIL_P2_IMG_ROWS", "UKL_P2_IMG_ROWS")] {
             if let Some(v) = var(env) {
                 o.defines.push((define, v));
             }
@@ -120,17 +132,386 @@ pub struct Lexer {
     kernels: [String; 3],
 }
 
+/// Part 2's phases (`<ukl/part2_run.h>`'s `UKL_P2_PH_*`): Part 2b, then Part 2c's two.
+pub const PART2_PHASES: u32 = 3;
+/// Part 2b's rare tokens' phase (`UKL_P2_PH_RARE`), launched after its rows in phase 0.
+const PART2_RARE: u32 = 3;
+/// Part 2b's fix-up (`UKL_P2_PH_FIX`), a thread a run, after the walk in phase 0.
+const PART2_FIX: u32 = 4;
+/// The re-walk's SIMD groups at most (the groups the fix-up lists, `ukl_p2_groups`): more than a GPU holds of the
+/// walk's kernel at once (the GB10 768: 16 an SM, 48 SMs), so a file with many runs over walks them all at once.
+const REWALK_GROUPS: usize = 4096;
+/// The frames open at each chunk's start, found once before the walk (`UKL_P2_PH_STARTS`, `UKL_P2_PH_OPENERS`): each
+/// chunk's levels placed, a thread a chunk; then each level's opener, a thread a level over a launch of at most
+/// `REWALK_GROUPS`.
+const PART2_STARTS: u32 = 5;
+const PART2_OPENERS: u32 = 6;
+/// Part 2b's lists' words (`<ukl/part2_run.h>`'s `UKL_P2_*`): the re-walk's count, the levels placed, their room, where
+/// the chunks' rows and the levels start; the re-walk's groups from `REDO_LIST`; then the chunks' rows (`S_CW` words
+/// each), the levels (`S_EW` each).
+const REDO_LIST: usize = 5;
+const S_CW: usize = 3;
+const S_EW: usize = 3;
+/// The levels' room, a chunk's: a chunk past it reads the tree for its levels, as without. 200 MB of ordinary JSON
+/// places 2.7 a chunk (149,721 for 55,300 chunks), of short strings 1 (54,614).
+const START_LEVELS: usize = 4;
+
 impl Lexer {
-    pub fn new(grammar: Grammar, opts: Options) -> Result<Lexer, String> {
+    /// Part 2b and 2c (`<ukl/part2_run.h>`) of `lex`, its Part 1 run: its rows written into the writer's region `wt`
+    /// (its state at the row's byte, its blocks made: `f16::Writer::make_blocks`), its side entries kept in the scratch
+    /// `aux` from the row's word (`writer16::kept_init`'s, room for `room` entries), then placed; `rows` its row
+    /// (`UKL_P2_ROW` words: the state's byte, the scratch's word, its nodes). Three launches: a thread a span, a thread
+    /// a block (its side area made), a thread an entry kept (placed). A scratch past its room fails the writer
+    /// (`writer16::kept_count` says the room the next run needs).
+    #[allow(clippy::too_many_arguments)]
+    pub fn part2(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, nodes: usize, room: usize) {
+        for phase in 0..PART2_PHASES {
+            self.part2_phase(q, kept, lex, wt, aux, rows, nodes, room, phase);
+        }
+    }
+
+    /// Part 2's phase `phase` (0: Part 2b, 1 and 2: Part 2c), as `part2`; a barrier after.
+    #[allow(clippy::too_many_arguments)]
+    pub fn part2_phase(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, nodes: usize, room: usize, phase: u32) {
+        let sw = crate::device::simd_width() as usize;
+        // `lex`'s tier 1 row alone, as a batch of one.
+        let file = kept.get("Part 2's file", 24);
+        // SAFETY: no launch runs on these buffers while the host writes or reads them, and no other slice of them is live.
+        unsafe { words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]) };
+        // Part 2b's lists: the SIMD groups the fix-up lists to be walked again, their count then each one (the re-walk
+        // a launch of at most `REWALK_GROUPS`, each taking every so many of those listed); the frames open at each
+        // chunk's start, a row a chunk and its levels.
+        let (chunks, levels, level_room) = (REDO_LIST + lex.rchunks, REDO_LIST + lex.rchunks + S_CW * lex.rchunks, START_LEVELS * lex.rchunks);
+        let redo = kept.get("Part 2b's lists", 4 * (levels + S_EW * level_room));
+        if phase == 0 {
+            // SAFETY: no launch runs on these buffers while the host writes or reads them, and no other slice of them is live.
+            unsafe { words_of(&redo, REDO_LIST).copy_from_slice(&[0, 0, level_room as u32, chunks as u32, levels as u32]) };
+        }
+        // Part 2b a SIMD group 32 runs, its cells gathered and stored together (`<ukl/part2_walk.h>`), then its fix-up a
+        // thread a run, the runs it lists walked again, its rare tokens a thread an entry kept (`UKL_P2_PH_RARE`); Part
+        // 2c a thread a block, then a thread an entry.
+        let launch = |q: &mut crate::device::ComputeQueue, kernel: &str, groups: usize, phase: u32| {
+            crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_{kernel}", self.grammar.name)).unwrap())
+                .value("args", &BArgs { n: groups as u32, phase })
+                .buffer("blk", &lex.src)
+                .buffer("files", &file)
+                .buffer("wt", wt)
+                .buffer("aux", aux)
+                .buffer("rows", rows)
+                .buffer("redo", &redo)
+                .run(&[groups as u64, 1], &[sw as u64, 1])
+                .unwrap();
+        };
+        let rewalk = lex.rchunks.clamp(1, REWALK_GROUPS);
+        match phase {
+            // The frames open at each chunk's start, the walk (each run's cells but those on frames open at its start),
+            // the fix-up (those, from the chunks' frames), the runs it listed walked again, the rare tokens.
+            0 => {
+                launch(q, "p2", lex.rchunks.div_ceil(sw), PART2_STARTS);
+                q.memory_barrier();
+                // The walk reads none of the chunks' frames: no barrier between.
+                launch(q, "p2", rewalk, PART2_OPENERS);
+                launch(q, "p2w", lex.rchunks, 0);
+                q.memory_barrier();
+                launch(q, "p2", lex.rchunks, PART2_FIX);
+                q.memory_barrier();
+                launch(q, "p2w", rewalk, 1);
+                q.memory_barrier();
+                launch(q, "p2", room.div_ceil(sw).max(1), PART2_RARE);
+            }
+            1 => launch(q, "p2", nodes.div_ceil(1024).max(1).div_ceil(sw), 1),
+            _ => launch(q, "p2", room.div_ceil(sw).max(1), phase),
+        }
+        // Part 2c reads every run's marks and kept entries, each phase the one before's: the queue may run launches at
+        // once.
+        q.memory_barrier();
+    }
+
+    /// Tier 2's finish on the device (`<ukl/finish_run.h>`) for a file whose writer's region holds `region` bytes and
+    /// whose tape has at most `most` blocks: its pool (the runner's header and the program's, the blocks' and the
+    /// pieces' trees), arrivals, arrays and 16z's tape laid, the header set for a new run.
+    /// Part 2b in structural form (`<ukl/part2_struct.h>`, decision 0726 §48), in place of phase 0's walk: the same
+    /// cells and kept entries from the records' places by their siblings, sorts and scans, then the rare walk. `count`
+    /// the file's records, `len` its bytes. Each step awaited (the library's launches keep no order of their own): the
+    /// events' count read back. Returns the events.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn part2_struct(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, count: usize, len: usize, nodes: usize, room: usize) -> usize {
+        // The host's view of a buffer's words (`crate::lex::words_of`'s contract): each step here is awaited before the
+        // host reads or writes a buffer, and no two views of one buffer are live at once.
+        #[allow(clippy::mut_from_ref)]
+        fn words_of(b: &crate::device::Buffer, n: usize) -> &mut [u32] {
+            // SAFETY: as above.
+            unsafe { crate::lex::words_of(b, n) }
+        }
+        use crate::library::{radix_sort_pairs, scan_exclusive_u32, Sorted};
+        let file = kept.get("Part 2's file", 24);
+        words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+        let r = count + 1;
+        let w = |n: usize| 4 * (n + 1);
+        let mut rec: Vec<crate::device::Buffer> = Vec::new();
+        const NAMES: [&str; 16] = ["s2 rpos", "s2 rtok", "s2 lv", "s2 skey", "s2 sval", "s2 flag", "s2 segk", "s2 segh", "s2 rx", "s2 nn", "s2 ne", "s2 fd", "s2 ea", "s2 evv", "s2 tmp", "s2 hd"];
+        for name in NAMES {
+            rec.push(kept.get(name, w(r)));
+        }
+        words_of(&rec[15], 4).fill(0);
+        let (tk, tv) = (kept.get("s2 tmp keys", w(r)), kept.get("s2 tmp values", w(r)));
+        let run = |q: &mut crate::device::ComputeQueue, a: &[&crate::device::Buffer; 16], phase: u32, n: usize| {
+            let mut l = crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_s2", self.grammar.name)).unwrap())
+                .value("args", &BArgs { n: n as u32, phase })
+                .buffer("blk", &lex.src)
+                .buffer("files", &file)
+                .buffer("wt", wt)
+                .buffer("aux", aux)
+                .buffer("rows", rows);
+            for (k, b) in a.iter().enumerate() {
+                l = l.buffer(&format!("a{k}"), b);
+            }
+            l.run(&[n.div_ceil(64).max(1) as u64, 1], &[64, 1]).unwrap();
+            let g = crate::device::gpu_seconds_awaited();
+            q.flush().await_().unwrap_or_else(|e| panic!("Part 2b in structural form, phase {phase}: {e}"));
+            if std::env::var_os("RERAIL_S2_STEPS").is_some() {
+                eprintln!("    s2 phase {phase:2}: {:7.3} ms", 1e3 * (crate::device::gpu_seconds_awaited() - g));
+            }
+        };
+        let done = |q: &mut crate::device::ComputeQueue| {
+            let g = crate::device::gpu_seconds_awaited();
+            q.flush().await_().unwrap_or_else(|e| panic!("Part 2b in structural form: {e}"));
+            if std::env::var_os("RERAIL_S2_STEPS").is_some() {
+                eprintln!("    s2 scan/sort: {:7.3} ms", 1e3 * (crate::device::gpu_seconds_awaited() - g));
+            }
+        };
+        let base: [&crate::device::Buffer; 16] = std::array::from_fn(|k| &rec[k]);
+        // Records, levels, the sort by level.
+        run(q, &base, 0, len / 16 + 2);
+        run(q, &base, 1, r);
+        scan_exclusive_u32(q, &rec[2], &rec[3], r as u32).unwrap();
+        done(q);
+        run(q, &base, 11, r);
+        // The keys' bits: an 8-bit pass a byte of the deepest level's.
+        let bits = |v: u32| (32 - v.leading_zeros()).max(1).next_multiple_of(8);
+        // The brackets alone, sorted by level: each one's kind after it; the records' places by the two before each.
+        scan_exclusive_u32(q, &rec[5], &rec[5], r as u32).unwrap();
+        done(q);
+        let nb = words_of(&rec[5], r + 1)[r] as usize;
+        run(q, &base, 12, r);
+        let sorted = radix_sort_pairs::<u32>(q, &rec[7], &rec[9], &tk, &tv, nb as u32, bits(words_of(&rec[15], 4)[1])).unwrap();
+        done(q);
+        let sv = match sorted {
+            Sorted::InPlace => &rec[9],
+            _ => &tv,
+        };
+        let mut a = base;
+        a[9] = sv;
+        run(q, &a, 13, nb);
+        scan_exclusive_u32(q, &rec[10], &rec[10], nb as u32).unwrap();
+        done(q);
+        run(q, &a, 14, nb);
+        run(q, &a, 15, nb);
+        run(q, &base, 16, r);
+        if std::env::var_os("RERAIL_S2_STEPS").is_some() {
+            eprintln!("    s2 brackets: {nb} of {r} records");
+        }
+        // Ops, their scans, the last ends.
+        run(q, &base, 5, r);
+        for k in 9..=12 {
+            scan_exclusive_u32(q, &rec[k], &rec[k], r as u32).unwrap();
+        }
+        done(q);
+        run(q, &base, 6, r);
+        let e = words_of(&rec[10], r + 1)[r] as usize;
+        let got_nodes = words_of(&rec[9], r + 1)[r] as usize;
+        assert_eq!(got_nodes, nodes, "Part 2b in structural form: its nodes, Part 1's");
+        // Events.
+        let ev: Vec<crate::device::Buffer> = ["s2 ekey", "s2 eval", "s2 erec", "s2 einfo", "s2 enode", "s2 nstart", "s2 gflag", "s2 nr", "s2 gpar", "s2 ghead", "s2 inv"].iter().map(|n| kept.get(*n, w(e.max(nodes)))).collect();
+        let (etk, etv) = (kept.get("s2 tmp ekeys", w(e)), kept.get("s2 tmp evalues", w(e)));
+        let mut a = base;
+        (a[2], a[3], a[4], a[5], a[6], a[7]) = (&ev[0], &ev[1], &ev[2], &ev[3], &ev[4], &ev[5]);
+        run(q, &a, 7, r);
+        let sorted = radix_sort_pairs::<u32>(q, &ev[0], &ev[1], &etk, &etv, e as u32, bits(words_of(&rec[15], 4)[2])).unwrap();
+        done(q);
+        let (ek, evs) = match sorted {
+            Sorted::InPlace => (&ev[0], &ev[1]),
+            _ => (&etk, &etv),
+        };
+        let mut a = base;
+        (a[2], a[3], a[4], a[5], a[6], a[7], a[9], a[10], a[11], a[12]) = (ek, evs, &ev[2], &ev[3], &ev[4], &ev[5], &ev[6], &ev[7], &ev[8], &ev[9]);
+        a[14] = &ev[10];
+        run(q, &a, 8, e);
+        scan_exclusive_u32(q, &ev[6], &ev[6], e as u32).unwrap();
+        scan_exclusive_u32(q, &ev[7], &ev[7], e as u32).unwrap();
+        done(q);
+        run(q, &a, 9, e);
+        run(q, &a, 10, e);
+        let bad = words_of(&rec[15], 1)[0];
+        assert_eq!(bad, 0, "Part 2b in structural form: records whose places refused them");
+        // The rare walk.
+        let sw = crate::device::simd_width() as usize;
+        let redo = kept.get("Part 2b's lists", 4 * (REDO_LIST + lex.rchunks + S_CW * lex.rchunks + S_EW * START_LEVELS * lex.rchunks));
+        crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_p2", self.grammar.name)).unwrap())
+            .value("args", &BArgs { n: room.div_ceil(sw).max(1) as u32, phase: PART2_RARE })
+            .buffer("blk", &lex.src)
+            .buffer("files", &file)
+            .buffer("wt", wt)
+            .buffer("aux", aux)
+            .buffer("rows", rows)
+            .buffer("redo", &redo)
+            .run(&[room.div_ceil(sw).max(1) as u64, 1], &[sw as u64, 1])
+            .unwrap();
+        done(q);
+        e
+    }
+
+    /// Part 2b by chunks (`<ukl/part2_chunk.h>`, decision 0726 §49), in place of phase 0's walk: the records' starts
+    /// and tokens' words (the structural form's REC), pass A (the frames each run leaves open), the frames open at each
+    /// chunk's start, pass B (the cells), the rare walk. Each step awaited.
+    #[allow(clippy::too_many_arguments)]
+    pub fn part2_chunk(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, count: usize, len: usize, room: usize) {
+        // The host's view of a buffer's words (`crate::lex::words_of`'s contract): each step here is awaited before the
+        // host reads or writes a buffer, and no two views of one buffer are live at once.
+        #[allow(clippy::mut_from_ref)]
+        fn words_of(b: &crate::device::Buffer, n: usize) -> &mut [u32] {
+            // SAFETY: as above.
+            unsafe { crate::lex::words_of(b, n) }
+        }
+        let sw = crate::device::simd_width() as usize;
+        let file = kept.get("Part 2's file", 24);
+        words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+        let (chunks, levels, level_room) = (REDO_LIST + lex.rchunks, REDO_LIST + lex.rchunks + S_CW * lex.rchunks, START_LEVELS * lex.rchunks);
+        let redo = kept.get("Part 2b's lists", 4 * (levels + S_EW * level_room));
+        words_of(&redo, REDO_LIST).copy_from_slice(&[0, 0, level_room as u32, chunks as u32, levels as u32]);
+        let r = count + 1;
+        let (rpos, rtok, hd) = (kept.get("s2 rpos", 4 * (r + 1)), kept.get("s2 rtok", 4 * (r + 1)), kept.get("s2 hd", 16));
+        words_of(&hd, 4).fill(0);
+        let steps = std::env::var_os("RERAIL_S2_STEPS").is_some();
+        let done = |q: &mut crate::device::ComputeQueue, what: &str| {
+            let g = crate::device::gpu_seconds_awaited();
+            q.flush().await_().unwrap_or_else(|e| panic!("Part 2b by chunks, {what}: {e}"));
+            if steps {
+                eprintln!("    c2 {what:10}: {:7.3} ms", 1e3 * (crate::device::gpu_seconds_awaited() - g));
+            }
+        };
+        let mut l = crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_s2", self.grammar.name)).unwrap())
+            .value("args", &BArgs { n: (len / 16 + 2) as u32, phase: 0 })
+            .buffer("blk", &lex.src)
+            .buffer("files", &file)
+            .buffer("wt", wt)
+            .buffer("aux", aux)
+            .buffer("rows", rows)
+            .buffer("a0", &rpos)
+            .buffer("a1", &rtok);
+        for k in 2..16 {
+            l = l.buffer(&format!("a{k}"), &hd);
+        }
+        l.run(&[(len / 16 + 2).div_ceil(64) as u64, 1], &[64, 1]).unwrap();
+        done(q, "records");
+        let c2 = |q: &mut crate::device::ComputeQueue, pass: u32| {
+            crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_c2", self.grammar.name)).unwrap())
+                .value("args", &BArgs { n: lex.rchunks as u32, phase: pass })
+                .buffer("blk", &lex.src)
+                .buffer("files", &file)
+                .buffer("wt", wt)
+                .buffer("aux", aux)
+                .buffer("rows", rows)
+                .buffer("redo", &redo)
+                .buffer("rpos", &rpos)
+                .buffer("rtok", &rtok)
+                .buffer("hd", &hd)
+                .run(&[lex.rchunks as u64, 1], &[sw as u64, 1])
+                .unwrap();
+        };
+        let p2 = |q: &mut crate::device::ComputeQueue, groups: usize, phase: u32| {
+            crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_p2", self.grammar.name)).unwrap())
+                .value("args", &BArgs { n: groups as u32, phase })
+                .buffer("blk", &lex.src)
+                .buffer("files", &file)
+                .buffer("wt", wt)
+                .buffer("aux", aux)
+                .buffer("rows", rows)
+                .buffer("redo", &redo)
+                .run(&[groups as u64, 1], &[sw as u64, 1])
+                .unwrap();
+        };
+        c2(q, 0);
+        done(q, "pass A");
+        p2(q, lex.rchunks.div_ceil(sw), PART2_STARTS);
+        q.memory_barrier();
+        p2(q, lex.rchunks.clamp(1, REWALK_GROUPS), PART2_OPENERS);
+        done(q, "starts");
+        c2(q, 1);
+        done(q, "pass B");
+        p2(q, room.div_ceil(sw).max(1), PART2_RARE);
+        done(q, "rare");
+        assert_eq!(words_of(&hd, 1)[0], 0, "Part 2b by chunks: chunks refused");
+    }
+
+    pub fn fin_lay(&self, kept: &mut Kept, most: usize, region: usize) -> Fin {
+        let most = most.max(1);
+        // A tree's nodes of `n` leaves (`UKL_PH_NODES`).
+        let nodes = |n: usize| 2 * n + 40;
+        let (tbv, tzv) = (FIN_H, FIN_H + 5 * nodes(most) + 10 * most);
+        let (tbs, tzs) = (FIN_H + 5 * nodes(most), tzv + nodes(4 * most));
+        let words = tzs + 8 * most;
+        let ms = nodes(4 * most);
+        let zroom = region + 9 * 4 * most + 256;
+        let pool = kept.get("the finish's pool", 4 * words);
+        let meet = kept.meet("the finish's arrivals", 2 * ms);
+        let arrays = kept.get("the finish's arrays", 4 * 40 * most);
+        let z = kept.get("the finish's 16z tape", zroom);
+        let row = kept.get("the finish's row", 4 * FIN_ROW);
+        // SAFETY: no launch runs on these buffers while the host writes or reads them, and no other slice of them is live.
+        unsafe { words_of(&row, FIN_ROW).fill(0) };
+        // SAFETY: no launch runs on these buffers while the host writes or reads them, and no other slice of them is live.
+        let h = unsafe { words_of(&pool, FIN_H) };
+        h.fill(0);
+        (h[0], h[1]) = (kept.next_epoch(), ms as u32);
+        h[PH_H..PH_H + 6].copy_from_slice(&[most as u32, zroom as u32, tbv as u32, tbs as u32, tzv as u32, tzs as u32]);
+        Fin { pool, meet, arrays, z, row, most, zroom }
+    }
+
+    /// The finish's phase `phase` (`UKL_FIN_PH_*`) for `lex`'s file, its writer's region `wt`; a barrier after.
+    pub fn fin(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, fin: &Fin, phase: u32) {
+        let sw = crate::device::simd_width() as u64;
+        let file = kept.get("the finish's file", 24);
+        // SAFETY: no launch runs on these buffers while the host writes or reads them, and no other slice of them is live.
+        unsafe { words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]) };
+        // Each phase's items by ticket: any grid is right; 16z's a SIMD group a piece.
+        let group = phase >= FIN_ZKEY;
+        let (name, groups, width) = if group { ("zfin", (4 * fin.most as u64 + 64).min(1024), sw) } else { ("fin", 256, 64) };
+        crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_{name}", self.grammar.name)).unwrap())
+            .value("args", &BArgs { n: groups as u32, phase })
+            .buffer("blk", &lex.src)
+            .buffer("files", &file)
+            .buffer("wt", wt)
+            .buffer("pool", &fin.pool)
+            .buffer("meet", &fin.meet)
+            .buffer("arrays", &fin.arrays)
+            .buffer("z", &fin.z)
+            .buffer("rows", &fin.row)
+            .run(&[groups, 1], &[width, 1])
+            .unwrap();
+        q.memory_barrier();
+    }
+
+    /// Each tier's defines under `opts`: tier 1's, then tier 2's.
+    pub fn tier_defines(opts: &Options) -> [Vec<(&'static str, String)>; 2] {
         // A lane block's bytes are its masks' bits (`UKL_LANE_BITS`).
         let (shape, bits) = (opts.shape.to_string(), opts.lane_bytes.to_string());
-        let mut d1: Vec<(&str, &str)> = vec![("UKL_LANE_BITS", bits.as_str()), ("UKL_T1_SHAPE", shape.as_str())];
-        d1.extend(opts.defines.iter().map(|(k, v)| (*k, v.as_str())));
-        let tier1 = crate::kernels::program_with(&format!("{}_tier1.uglykl", grammar.name), grammar.tier1, &d1)?;
+        let mut d1 = vec![("UKL_LANE_BITS", bits.clone()), ("UKL_T1_SHAPE", shape.clone())];
+        d1.extend(opts.defines.iter().map(|(k, v)| (*k, v.clone())));
         let by = if opts.by_type { "1" } else { "0" };
-        // B's stacks hold a span's bytes.
-        let span = format!("{}u", 64 * opts.span);
-        let tier2 = crate::kernels::program_with(&format!("{}_tier2.uglykl", grammar.name), grammar.tier2, &[("UKL_T1_SHAPE", shape.as_str()), ("UKL_T2_BY_TYPE", by), ("UKL_B_SPAN_MAX", span.as_str())])?;
+        // Tier 2's spans' records (B's stacks hold a span's opens).
+        let mut d2 = vec![("UKL_T1_SHAPE", shape), ("UKL_T2_BY_TYPE", by.to_string()), ("UKL_B_RUN", format!("{}u", opts.run)), ("UKL_LANE_BITS", bits)];
+        d2.extend(opts.defines.iter().map(|(k, v)| (*k, v.clone())));
+        [d1, d2]
+    }
+
+    pub fn new(grammar: Grammar, opts: Options) -> Result<Lexer, String> {
+        let [d1, d2] = Self::tier_defines(&opts);
+        fn borrowed<'a>(d: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+            d.iter().map(|(k, v)| (*k, v.as_str())).collect()
+        }
+        let tier1 = crate::kernels::program_with(&format!("{}_tier1.uglykl", grammar.name), grammar.tier1, &borrowed(&d1))?;
+        let tier2 = crate::kernels::program_with(&format!("{}_tier2.uglykl", grammar.name), grammar.tier2, &borrowed(&d2))?;
         let n = grammar.name;
         let kernels = if opts.shape == 2 { [format!("{n}_t1_carry"), format!("{n}_t1_write_g"), format!("{n}_t1_bases")] } else { [format!("{n}_t1_carry"), format!("{n}_t1_count"), format!("{n}_t1_{}", opts.write)] };
         Ok(Lexer { grammar, opts, tier1, tier2, kernels })
@@ -201,27 +582,29 @@ impl Lexer {
         let (sw, k, blocks, lb) = (crate::device::simd_width() as usize, g.types + 2, o.span, o.lane_bytes);
         // The masks' shape numbers a chunk's records, newlines and tokens in 16 bits: a chunk of 64 KB at most.
         assert!(o.shape != 2 || 64 * blocks * sw <= 1 << 16, "a chunk of {} bytes: the masks' 16-bit ranks reach 64 KB", 64 * blocks * sw);
-        // B's stack holds a span's opens: 1024 bytes at most (`<ukl/brackets.h>`'s `UKL_B_SPAN_MAX`).
-        assert!(64 * blocks <= B_SPAN_MAX, "a span of {} bytes: B's stacks hold {B_SPAN_MAX}", 64 * blocks);
+        assert!(o.run > 0, "tier 2's spans of no records");
         let span = k + 2;
         let up = |x: usize| x.next_multiple_of(256);
         // Each file's chunks, tree nodes and parts' bytes.
         let shapes: Vec<(usize, usize, [usize; 6])> = files
             .iter()
             .map(|&(buf, n, records)| {
-                // A span a thread, a SIMD group's spans a chunk.
+                // A span a thread, a SIMD group's spans a chunk: tier 1's of bytes, tier 2's of records (the room's).
                 let chunks = n.div_ceil(64).div_ceil(blocks).div_ceil(sw).max(1);
                 let tn = 2 * chunks + 64;
-                // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node); B's area.
-                let pool = b_at(chunks, sw, k) + b_words(chunks, sw, records);
+                let rtn = 2 * r_chunks(records, o.run, sw) + 64;
+                // The maps' tree (a word a node), the spans' words, the counts' tree (`K` words a node); B's area,
+                // Part 1's.
+                let rc = r_chunks(records, o.run, sw);
+                let pool = b_at(chunks, sw, k) + b_words(rc, sw, records) + p1_words(rc, sw, g.places, kept.frames_room(records)) + slot_rows_words(rc * sw, g.reach);
                 // The records' list (and its three words after), or the masks' shape's lane blocks' words.
                 let recs = if o.shape == 2 { (4 * (records + 3)).max(2 * g.slots * n.div_ceil(lb)) } else { 4 * (records + 3) };
                 // The tokens: a word a record, the long tokens' area (`<ukl/token.h>`), the long records' work, the
                 // pieces' map and summaries (`<ukl/lex_pool.h>`).
                 let lr = long_room(kept, records);
                 let tokens = 4 * records + 4 * rerail_simd8::token::LONG_WORDS * lr + 4 * self.long_state_words(chunks, lr);
-                // The arrivals: tier 1's two trees', B's (its chunks', as tier 1's).
-                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, tokens, 12 * tn])
+                // The arrivals: tier 1's two trees', B's and Part 1's (their chunks').
+                (chunks, tn, [buf.len(), 4 * pool, recs, 4 * records, tokens, 4 * (2 * tn + 2 * rtn)])
             })
             .collect();
         let mut ends = [0usize; 6];
@@ -247,7 +630,8 @@ impl Lexer {
         let meet = kept.meet(names[1], ends[5] / 4);
         let table = kept.get(names[2], 24 * files.len());
         let epoch = kept.next_epoch();
-        let rows = words_of(&table, 6 * files.len());
+        // SAFETY: no launch runs on the table while its rows are read here.
+        let rows = unsafe { words_of(&table, 6 * files.len()) };
         let mut out = Vec::new();
         for (f, (&(buf, n, records), &(chunks, _, _))) in files.iter().zip(&shapes).enumerate() {
             let a = at[f];
@@ -270,6 +654,15 @@ impl Lexer {
                 pool[25] = lr as u32;
                 // B's area, its refusal (none yet), its kinds' room (a record's each).
                 (pool[26], pool[27], pool[28]) = (b_at(chunks, sw, k) as u32, u32::MAX, records as u32);
+                // Part 1's area, after B's.
+                pool[29] = (b_at(chunks, sw, k) + b_words(r_chunks(records, o.run, sw), sw, records)) as u32;
+            }
+            {
+                // Part 2a's frames' room, and the frames pushed (none yet: SUM's).
+                let at = a[1] as usize + 4 * (b_at(chunks, sw, k) + b_words(r_chunks(records, o.run, sw), sw, records) + p1_words(r_chunks(records, o.run, sw), sw, g.places, 0) - 2);
+                // SAFETY: the pool holds Part 1's area from its place; no launch runs.
+                let h = unsafe { std::slice::from_raw_parts_mut(blk.contents().cast::<u8>().add(at).cast::<u32>(), 2) };
+                h.copy_from_slice(&[kept.frames_room(records) as u32, 0]);
             }
             {
                 // The long records' state's header (`<ukl/lex_pool.h>`'s `UKL_LONG_*`), after the long tokens' area.
@@ -289,7 +682,9 @@ impl Lexer {
             for k in 1..6 {
                 rows[6 * f + k] = (a[k] / 4) as u32;
             }
-            out.push(Lex { pool: blk.clone(), src: blk.clone(), starts: blk.clone(), types: blk.clone(), tokens: blk.clone(), meet: meet.clone(), at: a, n, chunks, records, table: table.clone(), row: f, shape: o.shape, bears: g.bears });
+            let rchunks = r_chunks(records, o.run, sw);
+            let frames = kept.frames_room(records);
+            out.push(Lex { pool: blk.clone(), src: blk.clone(), starts: blk.clone(), types: blk.clone(), tokens: blk.clone(), meet: meet.clone(), at: a, n, chunks, rchunks, records, frames, places: g.places, table: table.clone(), row: f, shape: o.shape, bears: g.bears });
         }
         Lexes { files: out, table }
     }
@@ -311,8 +706,13 @@ pub struct Lex {
     pub at: [u64; 6],
     pub n: usize,
     pub chunks: usize,
+    /// Tier 2's chunks (B's and Part 1's: spans of records) as its areas are laid out, by the records' room.
+    pub rchunks: usize,
     /// The records' room.
     pub records: usize,
+    /// Part 2a's frames' room, and the walk's places (Part 1's area is laid out by them).
+    pub frames: usize,
+    pub places: usize,
     /// Its batch's table of places (`Lexes`'), and its row in it.
     pub table: crate::device::Buffer,
     pub row: usize,
@@ -345,6 +745,8 @@ pub struct Kept {
     pub bails: Vec<(&'static str, usize)>,
     /// The long tokens' room a file needed (`<ukl/token.h>`): at least that many a file after.
     pub longs: usize,
+    /// Part 2a's frames' room a record (`<ukl/part1_run.h>`): raised past what a file needed.
+    pub frames: f64,
     /// A new buffer's bytes all 0xa5 (`RERAIL_T2_POISON` where set): the tests' check that the device writes before it
     /// reads.
     pub poison: bool,
@@ -353,7 +755,7 @@ pub struct Kept {
 impl Default for Kept {
     fn default() -> Kept {
         // Before any file, JSON's average: 0.3 records a byte.
-        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0, poison: std::env::var_os("RERAIL_T2_POISON").is_some() }
+        Kept { bufs: Default::default(), made: 0, bytes: 0, epoch: 0, seen: [1e6, 3e5], bails: Vec::new(), longs: 0, frames: 0.25, poison: std::env::var_os("RERAIL_T2_POISON").is_some() }
     }
 }
 
@@ -410,16 +812,61 @@ impl Kept {
         (2.0 * n as f64 * self.seen[1] / self.seen[0]) as usize + 1024
     }
 
+    /// Part 2a's frames' room for a file of `records` records' room.
+    pub fn frames_room(&self, records: usize) -> usize {
+        (records as f64 * self.frames) as usize + 64
+    }
+
     /// The bytes of the buffers held now.
     pub fn held(&self) -> usize {
         self.bufs.values().map(|b| b.length() as usize).sum()
     }
 }
 
+/// The phases runner's header words (`UKL_PH_H`), and the finish's (`UKL_FIN_H`, `UKL_FIN_ROW`, its first 16z phase).
+const PH_H: usize = 200;
+const FIN_H: usize = PH_H + 40;
+const FIN_ROW: usize = 5;
+pub const FIN_ZKEY: u32 = 4;
+
+/// A file's finish on the device (`Lexer::fin_lay`): its pool, arrivals, arrays and 16z tape, its row, its blocks'
+/// room and 16z's.
+pub struct Fin {
+    pub pool: crate::device::Buffer,
+    pub meet: crate::device::Buffer,
+    pub arrays: crate::device::Buffer,
+    pub z: crate::device::Buffer,
+    row: crate::device::Buffer,
+    pub most: usize,
+    pub zroom: usize,
+}
+
+impl Fin {
+    /// The pool's header: the first failure (0 none), whether the tape finished, 16z's end.
+    pub fn verdict(&self) -> (u32, u32, u32) {
+        // SAFETY: no launch runs while the host reads the pool's header, and no other slice of it is live.
+        let h = unsafe { words_of(&self.pool, FIN_H) };
+        (h[2], h[PH_H + 15], h[PH_H + 17])
+    }
+
+    /// 16z's tape, its first `end` bytes.
+    pub fn z_bytes(&self, end: usize) -> Vec<u8> {
+        assert!(end <= self.zroom);
+        // SAFETY: the buffer holds `zroom` bytes; no launch runs while the host reads them.
+        unsafe { std::slice::from_raw_parts(self.z.contents().cast::<u8>(), end).to_vec() }
+    }
+}
+
 /// A buffer's first `n` words, written in place (the host's view of the device's memory).
-pub fn words_of(b: &crate::device::Buffer, n: usize) -> &mut [u32] {
+///
+/// # Safety
+/// No launch reads or writes `b` while the slice lives, and no other slice of its words is live at once.
+// The device's memory, which a shared handle writes (`contents`): the contract above, not the borrow, keeps it one
+// writer's.
+#[allow(clippy::mut_from_ref)]
+pub unsafe fn words_of(b: &crate::device::Buffer, n: usize) -> &mut [u32] {
     assert!(n * 4 <= b.length() as usize);
-    // SAFETY: the buffer holds `n` words; no launch runs while the host writes them.
+    // SAFETY: the buffer holds `n` words; the caller's contract keeps the slice the only access.
     unsafe { std::slice::from_raw_parts_mut(b.contents().cast::<u32>(), n) }
 }
 
@@ -534,6 +981,13 @@ impl Lex {
             kept.longs = kept.longs.max(h[24].max(lh[2]) as usize);
             return Some(self.records);
         }
+        // Past Part 2a's frames' room: again with room for them all.
+        let [room, need] = self.p1_frames_head();
+        if need > room {
+            kept.bails.push(("Part 2a's frames", need as usize));
+            kept.frames = kept.frames.max(1.25 * need as f64 / self.records.max(1) as f64);
+            return Some(self.records);
+        }
         kept.seen[0] += self.n as f64;
         kept.seen[1] += self.said().1 as f64;
         None
@@ -550,13 +1004,13 @@ impl Lex {
         Some(self.pool_words(32)[27]).filter(|&b| b != u32::MAX)
     }
 
-    /// B's spans (tier 1's: a SIMD group's a chunk), and span `s`'s words (its start depth, its first anti-open's and
-    /// first open's places among the kinds pushed, its own anti-opens and opens).
+    /// B's spans as its area is laid out (a SIMD group's a chunk, `run` records a span), and span `s`'s words (its start
+    /// depth, its first record's place, its own anti-opens and opens, its peak, its first record's byte).
     pub fn b_spans(&self, sw: usize) -> usize {
-        self.chunks * sw
+        self.rchunks * sw
     }
     pub fn b_span(&self, s: usize) -> [u32; B_SW] {
-        let at = self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.chunks as u64 + 64) + (B_SW * s) as u64;
+        let at = self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.rchunks as u64 + 64) + (B_SW * s) as u64;
         Lex::part(&self.pool, self.at[1] + 4 * at, B_SW).try_into().unwrap()
     }
 
@@ -564,10 +1018,61 @@ impl Lex {
     /// anti-opens' kinds, then its opens'.
     pub fn b_kinds(&self, sw: usize, records: usize) -> Vec<u8> {
         let spans = self.b_spans(sw) as u64;
-        let at = self.at[1] + 4 * (self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.chunks as u64 + 64) + B_SW as u64 * spans);
+        let at = self.at[1] + 4 * (self.pool_words(32)[26] as u64 + B_W as u64 * (2 * self.rchunks as u64 + 64) + B_SW as u64 * spans);
         assert!(records <= self.records && at as usize + records <= self.pool.length() as usize);
         // SAFETY: the buffer holds `records` bytes from `at`; no launch runs while the host reads them.
         unsafe { std::slice::from_raw_parts(self.pool.contents().cast::<u8>().add(at as usize), records).to_vec() }
+    }
+
+    /// Part 1's area (bytes in the block), its chunks' tree's nodes.
+    fn p1_at(&self) -> u64 {
+        self.at[1] + 4 * self.pool_words(32)[29] as u64
+    }
+
+    /// Part 2a's frames (`<ukl/part1_run.h>`'s `ukl_p1_frames`): their room and the frames the file pushed, then the
+    /// frames (the node, its children so far, its last child, its start), as many as were pushed (within the room).
+    fn p1_frames_at(&self) -> u64 {
+        let sw = crate::device::simd_width() as usize;
+        self.p1_at() + 4 * (p1_words(self.rchunks, sw, self.places, 0) - 2) as u64
+    }
+    pub fn p1_frames_head(&self) -> [u32; 2] {
+        Lex::part(&self.pool, self.p1_frames_at(), 2).try_into().unwrap()
+    }
+    pub fn p1_frames(&self) -> Vec<[u32; P1_FW]> {
+        let [room, need] = self.p1_frames_head();
+        let w = Lex::part(&self.pool, self.p1_frames_at() + 8, P1_FW * need.min(room) as usize);
+        w.chunks(P1_FW).map(|f| f.try_into().unwrap()).collect()
+    }
+
+    /// Part 1's sum before chunk `c` (`<ukl/part1_run.h>`; the file's after its last chunk, `c` its chunks): its place
+    /// (or past the walk's end: `places` refused, `places + 1` ended), the nodes before it, the frame summary (depth,
+    /// low point, children at it, the last of them), the last node's start.
+    pub fn p1_sum(&self, c: usize, places: usize) -> [u32; P1_W] {
+        let at = self.p1_at() + 4 * (P1_W * places * (2 * self.rchunks + 64) + P1_W * c) as u64;
+        Lex::part(&self.pool, at, P1_W).try_into().unwrap()
+    }
+
+    /// Part 1's place of each span (`spans` of them).
+    pub fn p1_places(&self, spans: usize, places: usize) -> Vec<u32> {
+        Lex::part(&self.pool, self.p1_span_places(places), spans)
+    }
+    fn p1_span_places(&self, places: usize) -> u64 {
+        self.p1_at() + 4 * (P1_W * places * (2 * self.rchunks + 64) + P1_W * (self.rchunks + 1)) as u64
+    }
+
+    /// The byte the file's walk is refused at, as Part 1 found it (the walk again in the span it is refused in).
+    pub fn p1_err(&self, sw: usize, places: usize) -> Option<u32> {
+        let spans = self.rchunks * sw;
+        let at = self.p1_span_places(places) + 4 * (spans + places.div_ceil(4) * spans + P1_RUNW * spans) as u64;
+        Some(Lex::part(&self.pool, at, 1)[0]).filter(|&b| b != u32::MAX)
+    }
+
+    /// Span `s`'s own record (Part 2a's): its start depth, its low point, the children it starts there, the last of
+    /// them, its frames' place, its first node, the start of the node before it.
+    pub fn p1_run(&self, s: usize, places: usize) -> [u32; P1_RUNW] {
+        let spans = self.rchunks * crate::device::simd_width() as usize;
+        let at = self.p1_span_places(places) + 4 * (spans + places.div_ceil(4) * spans + P1_RUNW * s) as u64;
+        Lex::part(&self.pool, at, P1_RUNW).try_into().unwrap()
     }
 
     /// The token pass's tokens' nodes, summed.
@@ -601,9 +1106,22 @@ impl Lexes {
                 .unwrap();
             return;
         }
+        if phase >= P1_PHASE {
+            // Part 1: a threadgroup a chunk (one SIMD group: WALK a lane a span, then a place; SUM a lane a span), the
+            // widest file's chunks (its records' room's) by the files.
+            let (sw, widest) = (crate::device::simd_width() as usize, self.files.iter().map(|f| f.rchunks).max().unwrap_or(1));
+            launch(q, lx.tier2.function(&format!("{name}_t2_p1")).unwrap())
+                .value("args", &BArgs { n: widest as u32, phase: phase - P1_PHASE })
+                .buffer("blk", &l.src)
+                .buffer("meet", &l.meet)
+                .buffer("files", &self.table)
+                .run(&[widest as u64, self.files.len() as u64], &[sw as u64, 1])
+                .unwrap();
+            return;
+        }
         if phase >= B_PHASE {
-            // B: a thread a span (tier 1's), the widest file's spans, the grid by the files.
-            let threads = (self.files.iter().map(|f| f.chunks).max().unwrap_or(1) * crate::device::simd_width() as usize).next_multiple_of(64);
+            // B: a thread a span (of records), the widest file's spans (its records' room's), the grid by the files.
+            let threads = (self.files.iter().map(|f| f.rchunks).max().unwrap_or(1) * crate::device::simd_width() as usize).next_multiple_of(64);
             launch(q, lx.tier2.function(&format!("{name}_t2_b")).unwrap())
                 .value("args", &BArgs { n: threads as u32, phase: phase - B_PHASE })
                 .buffer("blk", &l.src)
@@ -658,17 +1176,48 @@ fn b_at(chunks: usize, sw: usize, k: usize) -> usize {
 }
 
 /// B's area's words (`<ukl/brackets.h>`): its chunks' tree (`B_W` words a node), each span's `B_SW` words, the kinds
-/// pushed (a byte a record).
+/// pushed (a byte a record); its chunks tier 2's (`r_chunks`).
 fn b_words(chunks: usize, sw: usize, records: usize) -> usize {
     B_W * (2 * chunks + 64) + B_SW * chunks * sw + records.div_ceil(4)
 }
 
+/// Part 1's area's words (`<ukl/part1_run.h>`): its chunks' tree (a record a place a node), each chunk's sum (a
+/// record) and the file's, each span's place, each span's end places (a byte a place), each span's own record (Part
+/// 2a's), the byte refused at; Part 2a's
+/// frames' room and the frames pushed, then `frames` frames (`P1_FW` words each).
+fn p1_words(chunks: usize, sw: usize, places: usize, frames: usize) -> usize {
+    P1_W * places * (2 * chunks + 64) + P1_W * (chunks + 1) + chunks * sw * (1 + places.div_ceil(4) + P1_RUNW) + 1 + 2 + P1_FW * frames
+}
+
+/// WALK's slots' rows' words (`<ukl/part1_run.h>`'s `UKL_P1_SRW` a span: its places' mask, a row of `P1_RW` words a
+/// slot), which SUM reads; Part 2b's deferred cells (`<ukl/part2_walk.h>`'s `UKL_P2D_W`, as many a run) after, in the
+/// same words.
+fn slot_rows_words(spans: usize, reach: usize) -> usize {
+    spans * (1 + reach * P1_RW)
+}
+
+/// A slot's row's words in WALK (`<ukl/part1_run.h>`'s `UKL_P1_RW`).
+const P1_RW: usize = 5;
+
+
+/// A span's own record's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_RUNW`).
+pub const P1_RUNW: usize = 7;
+
+/// A frame's words in Part 2a (`<ukl/part1_run.h>`'s `UKL_P1_FW`).
+pub const P1_FW: usize = 4;
+
+/// A place's record's words in Part 1 (`<ukl/part1_run.h>`'s `UKL_P1_W`).
+pub const P1_W: usize = 8;
+
+/// Tier 2's chunks (B's and Part 1's) as their areas are laid out: spans of `run` records of the room's `records`, a
+/// SIMD group's a chunk, one at least (`<ukl/brackets.h>`'s `ukl_b_file`).
+fn r_chunks(records: usize, run: usize, sw: usize) -> usize {
+    records.div_ceil(run).div_ceil(sw).max(1)
+}
+
 /// A node's words and a span's in B's area (`<ukl/brackets.h>`'s `UKL_B_W`, `UKL_B_SW`).
 const B_W: usize = 2;
-const B_SW: usize = 5;
-
-/// A span's bytes at most, for B's stacks (`<ukl/brackets.h>`'s `UKL_B_SPAN_MAX`).
-const B_SPAN_MAX: usize = 1024;
+const B_SW: usize = 6;
 
 /// A long record's words in its work (`<ukl/lex_pool.h>`'s `UKL_LONG_WORK_WORDS`): its start, its bound, its pieces
 /// claimed, its pieces done.
@@ -680,8 +1229,10 @@ fn long_room(kept: &Kept, records: usize) -> usize {
     (records / 64).max(64).max(kept.longs)
 }
 
-/// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass, B's two.
-pub const PHASES: u32 = 7;
+/// Tier 1's three phases (its carries, its counts, its writes), the token pass and the long pass, B's two, Part 1's two.
+pub const PHASES: u32 = 9;
+/// Part 1's first phase (`<ukl/part1_run.h>`'s `UKL_P1_PH_WALK`).
+pub const P1_PHASE: u32 = 7;
 /// B's first phase (`<ukl/brackets.h>`'s `UKL_B_PH_COUNT`).
 pub const B_PHASE: u32 = 5;
 /// The token pass's phase: no barrier after it, so the long pass (the next) runs at once with it (their tokens apart).

@@ -76,6 +76,25 @@ pub fn moved() -> (u64, u64) {
     (m.0[0].load(std::sync::atomic::Ordering::Relaxed), m.0[1].load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// Indexes the host built into a block (`Rows::own_index` and its kin), by form: a keyed index, a view's hashed one,
+/// a node index with rows, a node index of bits; and the rows each indexed. Per run, for the profile and the tests of
+/// which index a plan's probes built.
+#[derive(Default)]
+struct IndexesBuilt([std::sync::atomic::AtomicU64; 5]);
+
+fn count_index(form: usize, rows: u32) {
+    let m = crate::code_rule_dsl::logic::profile::local::<IndexesBuilt>();
+    m.0[form].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    m.0[4].fetch_add(u64::from(rows), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The indexes this run built into blocks so far (`count_index`): keyed, hashed, node rows, node bits; then the rows
+/// they indexed.
+pub fn indexes_built() -> [u64; 5] {
+    let m = crate::code_rule_dsl::logic::profile::local::<IndexesBuilt>();
+    std::array::from_fn(|i| m.0[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Room a block keeps past a new relation's: what its other relations' tails may take meanwhile.
 const MARGIN: usize = 1 << 20;
 
@@ -751,7 +770,7 @@ fn lease_room(bytes: usize) -> Result<Block, String> {
 /// below the blocks, places a table it makes in (`place_tables_with`).
 pub fn place_table(words: &[u32]) -> rerail_tape_format::tape::Words {
     let mut v = rerail_blocks::vector::Vector::with_capacity_in(rerail_blocks::maps::default_room(), words.len());
-    // copy: derived: a code table's words, encoded once, placed in a block
+    // A code table's words, encoded once, placed in a block
     v.extend_from_slice(words);
     Arc::new(v)
 }
@@ -775,6 +794,20 @@ pub fn install_sources_held(held: fn() -> Vec<(usize, String, usize, usize, u32,
 
 /// A new block for relations of `life` with room for `need` bytes and its others' margin: the chunk's, if a chunk's
 /// evaluation runs, counted while it lives.
+/// Whether every relation frozen is sealed (`RERAIL_SEAL=all`), as before decision 0622's amendment (2026-12-01):
+/// else only those a run keeps long and holds many bytes of (setfix's close), and none read in (`Rows::frozen`, a
+/// kept relation's rows).
+pub fn seal_all() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("RERAIL_SEAL").is_ok_and(|v| v == "all"))
+}
+
+/// `rows` frozen at `n` as rows read in are (a source relation grown from, `Rows::frozen`): sealed only under
+/// `RERAIL_SEAL=all` (decision 0622, amended).
+pub fn frozen_in(rows: Rows, n: usize) -> Rows {
+    if seal_all() { rows.freeze(n) } else { rows.freeze_raw(n) }
+}
+
 /// Whether a relation's chunks are sealed (decision 0622); `RERAIL_SEAL_CHUNKS=off` leaves them raw.
 fn seal_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2012,6 +2045,24 @@ impl Part {
         unsafe { self.cols[c].run(self.skip + i) }
     }
 
+    /// Column `c`'s rows `i..i + vals.len()` written from `vals`, low 32 bits a value, a chunk at a time where they lie
+    /// (`ColRead::run4`): a 4-byte column's stretch, not a `put` a value (an axis's solve, each column's ids at once).
+    ///
+    /// # Safety
+    /// The rows are reserved, no reader or other writer touches them meanwhile, the column is 4 bytes wide and
+    /// unsealed, and each value's high bits are its row's run's (a column with runs) or none.
+    pub unsafe fn put_column4(&self, c: usize, i: u32, vals: &[u32]) {
+        let mut done = 0usize;
+        while done < vals.len() {
+            // SAFETY: the caller's: rows reserved, a 4-byte column, its chunks unsealed.
+            let (p, left) = unsafe { self.cols[c].run4(self.skip + i + done as u32) }.expect("a 4-byte column's unsealed chunk");
+            let n = (left as usize).min(vals.len() - done);
+            // SAFETY: `n` values from `p` lie in one chunk of the column, reserved, no one else touching them.
+            unsafe { core::ptr::copy_nonoverlapping(vals[done..].as_ptr(), p, n) };
+            done += n;
+        }
+    }
+
     /// An empty relation of `k` columns in a run's block, with room for `rows` rows that a writer other than the
     /// host fills (decision 0325 step 4: the device writes a head's rows in place, through the reads written once,
     /// `rows_at`), then says how many it wrote (`written`).
@@ -2275,7 +2326,7 @@ impl Part {
         };
         count_move(rows + pre, k);
         if let Some(base) = &self.base {
-            // copy: growth: a continuation moved out of a full block takes the rows of its chain with it, once.
+            // A continuation moved out of a full block takes the rows of its chain with it, once.
             moved.copy_reads(base, pre);
         }
         if crate::code_rule_dsl::prof::on() {
@@ -2284,7 +2335,7 @@ impl Part {
             crate::code_rule_dsl::prof::count_named_args(format_args!("facts.moved for growth: from {from} block, {:?}, {k} columns, bytes", self.life), bytes);
             crate::code_rule_dsl::prof::count_named_args(format_args!("facts.moved for growth: from {from} block, {:?}, {k} columns, moves", self.life), 1);
         }
-        // copy: growth: a relation moved out of a full block, once, as a vector's growth moves it.
+        // A relation moved out of a full block, once, as a vector's growth moves it.
         moved.copy_from(self, 0, rows);
         Arc::get_mut(&mut moved.held).expect("a new relation's one holder").absorbed = pre;
         moved
@@ -2576,13 +2627,13 @@ impl InBlock {
         part.held.keys_held.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(c, m)| *m == n && c.iter().all(|x| cols.contains(x)))
     }
 
-    /// The relation it binds, where it lies.
     /// The block its relation's chain reaches past its own (a far base, `Part::link`), which a reader binds beside
     /// `facts`' (the kernels' `far`): none when it reads only its block.
     pub fn far(&self) -> Option<Arc<Facts>> {
         self.part.as_ref().and_then(Part::far_facts)
     }
 
+    /// The relation it binds, where it lies.
     pub fn relation(&self) -> &Relation {
         // SAFETY: `at` is a relation's descriptor in `facts`' block, whose pages `own` keeps.
         unsafe { &*self.facts.block.ptr::<Relation>(self.at) }
@@ -2623,6 +2674,7 @@ impl InBlock {
             let room = r.try_reserve_index_buckets(&self.facts.block, key, self.rows, self.rows as usize)?;
             r.build_index_hashed(&room, hash);
             r.index_built(&room);
+            count_index(1, self.rows);
             Some(room.index)
         }
     }
@@ -2639,7 +2691,9 @@ impl InBlock {
             return Some(i);
         }
         // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, true) }
+        let i = unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, true) }?;
+        count_index(2, self.rows);
+        Some(i)
     }
 
     /// The relation's node-keyed index on column `col` over its rows (decision 0694 step 1): found, or built now into
@@ -2656,7 +2710,9 @@ impl InBlock {
             return Some(i);
         }
         // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, false) }
+        let i = unsafe { r.try_add_node_index(&self.facts.block, col, self.rows, false) }?;
+        count_index(3, self.rows);
+        Some(i)
     }
 
     /// The relation's membership filter on `cols` over its rows (decision 0706 E2): found, or built now into its
@@ -2686,22 +2742,38 @@ impl InBlock {
         if self.dead != 0 || (r.base_rows != 0 && !r.continues()) || cols.is_empty() || cols.len() > rerail_blocks::relation::MAX_KEY || self.far().is_some() {
             return None;
         }
-        let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = r.find_index(cols, self.rows) {
-            return Some(i);
-        }
         if !build {
-            return None;
+            let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            return r.find_index(cols, self.rows);
         }
-        // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
-        let room = unsafe { r.try_reserve_index_buckets(&self.facts.block, cols, self.rows, keys) }?;
-        // SAFETY: the room was just reserved under the lock, and nothing reads it until it is marked built.
+        // The block's lock is held to find the index and reserve its room, not while it is built: built under it, every
+        // other relation of the block waited for the build (the 50-file data layer's strata, 96 samples). Its
+        // relation's build lock keeps a second reader of the same relation from building it again meanwhile.
+        let _b = building(r).lock();
+        let room = {
+            let _g = self.facts.ix.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = r.find_index(cols, self.rows) {
+                return Some(i);
+            }
+            // SAFETY: under the block's index lock; the relation's rows `0..rows` are written.
+            unsafe { r.try_reserve_index_buckets(&self.facts.block, cols, self.rows, keys) }?
+        };
+        // SAFETY: the room was reserved under the lock and is this caller's: no reader finds it until it is marked
+        // built (`find_index` skips it), and no other builder of the relation runs (its build lock).
         unsafe {
             r.build_index(&room);
             r.index_built(&room);
         }
+        count_index(0, self.rows);
         Some(room.index)
     }
+}
+
+/// The build lock of relation `r`'s indexes (`InBlock::own_index_if`), one of a few shared by address: held while
+/// its index is built outside its block's lock, so that one relation's index is built once.
+fn building(r: &Relation) -> &'static parking_lot::Mutex<()> {
+    static LOCKS: [parking_lot::Mutex<()>; 64] = [const { parking_lot::Mutex::new(()) }; 64];
+    &LOCKS[(std::ptr::from_ref(r) as usize >> 6) % LOCKS.len()]
 }
 
 impl Clone for Rows {
@@ -2751,7 +2823,9 @@ impl Rows {
             r.hint = n;
             r.extend_from_slice(&rows);
         }
-        r.freeze(n)
+        // Read in, these rows are sealed only under `RERAIL_SEAL=all` (decision 0622, amended): their reads decode
+        // what they would have read raw, for memory the run seldom holds at its peak.
+        frozen_in(r, n)
     }
 
     /// No rows yet, of `k` values each, living `life` long, with room for `rows` rows alone in a block, and past them
@@ -3255,14 +3329,53 @@ impl Rows {
         self.segs.iter().map(|(_, p)| p).chain(self.tail.iter().filter(|t| t.len() > 0))
     }
 
-    /// Rows `lo..hi`, part by part in id order: each part, the rows of it (its own row numbers `from..to`), and the
-    /// id of row `from`. A sequential reader finds each part once, not each row's (rows gathered from many relations,
-    /// `append_part`, lie in many parts).
     /// Column `c`'s values at ids `lo..lo + out.len()`, each part's run read as a range of it (`Part::read_range`).
     pub fn read_range(&self, c: usize, lo: u32, out: &mut [i64]) {
         self.each_run(lo, lo + out.len() as u32, |p, i, j, id| p.read_range(c, i, &mut out[(id - lo) as usize..(id - lo + j - i) as usize]));
     }
 
+    /// Rows `range`'s values of `columns`, row after row, until `each` returns false (`Source::for_rows_in`), read a
+    /// column chunk at a time where they lie (`read_range`: each part found once a run), not a value a call.
+    pub fn for_rows_in(&self, range: core::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        const K: usize = 256;
+        const W: usize = 16;
+        if columns.len() > W {
+            let mut row = vec![0i64; columns.len()];
+            for r in range {
+                for (v, &c) in row.iter_mut().zip(columns) {
+                    *v = self.get(r as u32, c);
+                }
+                if !each(r, &row) {
+                    return;
+                }
+            }
+            return;
+        }
+        let w = columns.len();
+        // A chunk of each column read (`w` of them, not `W`: the buffer is written before it is read).
+        let (mut buf, mut row) = (std::vec![0i64; w * K.min(range.len())], [0i64; W]);
+        let k_max = K.min(range.len());
+        let mut r = range.start;
+        while r < range.end {
+            let k = (range.end - r).min(K);
+            for (b, &c) in buf.chunks_mut(k_max).zip(columns) {
+                self.read_range(c, r as u32, &mut b[..k]);
+            }
+            for i in 0..k {
+                for (v, b) in row[..w].iter_mut().zip(buf.chunks(k_max)) {
+                    *v = b[i];
+                }
+                if !each(r + i, &row[..w]) {
+                    return;
+                }
+            }
+            r += k;
+        }
+    }
+
+    /// Rows `lo..hi`, part by part in id order: each part, the rows of it (its own row numbers `from..to`), and the
+    /// id of row `from`. A sequential reader finds each part once, not each row's (rows gathered from many relations,
+    /// `append_part`, lie in many parts).
     pub fn each_run(&self, lo: u32, hi: u32, mut f: impl FnMut(&Part, u32, u32, u32)) {
         let mut id = lo;
         while id < hi {
@@ -3764,6 +3877,55 @@ mod tests {
         }
     }
 
+    /// Rows read a chunk of columns at a time across their parts (`for_rows_in`) are the rows `get` reads, in
+    /// order, ranges crossing parts and chunks, stopped where `each` says, and wider rows than its chunk holds.
+    #[test]
+    fn rows_read_in_chunks_are_the_rows_got() {
+        for k in [3usize, 18] {
+            let kept = Rows::frozen(k, (0..(600 * k) as i64).collect(), 600);
+            let (mut rows, mut n) = (kept, 600);
+            for e in 0..5 {
+                let mut s = rows.shared(n);
+                s.extend_from_slice(&(0..(100 * k) as i64).map(|v| 10_000 * (e + 1) + v).collect::<Vec<_>>());
+                n += 100;
+                rows = s.freeze(n);
+            }
+            let cols: Vec<usize> = (0..k).rev().step_by(2).collect();
+            for range in [0..n, 0..0, 5..6, 250..900, 599..601, 1000..n] {
+                let mut got = Vec::new();
+                rows.for_rows_in(range.clone(), &cols, &mut |r, row| {
+                    got.push((r, row.to_vec()));
+                    true
+                });
+                let want: Vec<_> = range.clone().map(|r| (r, cols.iter().map(|&c| rows.get(r as u32, c)).collect::<Vec<_>>())).collect();
+                assert_eq!(got, want, "width {k}, rows {range:?}");
+                // The same rows laid out as columns (`Source::columns_in` of rows), past a gap of 3 at a stride.
+                let (len, stride) = (range.len(), range.len() + 5);
+                let mut out = vec![-1i64; cols.len() * stride];
+                crate::code_rule_dsl::facts::vtab::columns_by_ranges(&rows, range.clone(), &cols, &mut out, stride, 3);
+                for j in 0..cols.len() {
+                    let col: Vec<i64> = want.iter().map(|(_, row)| row[j]).collect();
+                    assert_eq!(out[j * stride + 3..j * stride + 3 + len], col[..], "width {k}, rows {range:?}, column {j}");
+                }
+            }
+            // Rows by id, scattered across the parts and repeated (`Source::gather_in` of rows), as columns.
+            let ids: Vec<u32> = (0..n as u32).rev().step_by(7).chain([3, 3, 650, 0]).collect();
+            let stride = ids.len() + 2;
+            let mut out = vec![-1i64; cols.len() * stride];
+            crate::code_rule_dsl::facts::vtab::gather_by_columns(&rows, &ids, &cols, &mut out, stride, 2);
+            for (j, &c) in cols.iter().enumerate() {
+                let want: Vec<i64> = ids.iter().map(|&id| rows.get(id, c)).collect();
+                assert_eq!(out[j * stride + 2..j * stride + 2 + ids.len()], want[..], "width {k}, column {c}, gathered");
+            }
+            let mut seen = 0;
+            rows.for_rows_in(0..n, &cols, &mut |_, _| {
+                seen += 1;
+                seen < 300
+            });
+            assert_eq!(seen, 300, "width {k}: stopped where told");
+        }
+    }
+
     /// A copy of rows still being written shares their tail, not a copy of it: it reads the rows the tail held when
     /// it was made, the writer's later rows are not among them, and its own pushes start a tail of its own.
     #[test]
@@ -3805,7 +3967,7 @@ mod tests {
     #[test]
     fn the_dead_rows_bound_are_those_given_now() {
         let mut rows = Rows::new(1);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let bits = |b: &InBlock| unsafe { (*b.facts.block.ptr::<Relation>(b.dead)).dead.as_slice().to_vec() };
         let first = rows.in_block_dead(&[0b0101]).expect("a delta");
@@ -3823,7 +3985,7 @@ mod tests {
     #[test]
     fn a_dead_rows_delta_replaced_goes_back_to_its_block() {
         let mut rows = Rows::new(1);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&(0..256).collect::<Vector<i64>>());
         let words = |i: u64| [i, !i, i << 1, i >> 1];
         let mut at = std::collections::BTreeSet::new();
@@ -3843,7 +4005,7 @@ mod tests {
         // In a chunk of its own: the run's open block is shared with the tests beside it, which take a chunk given back.
         in_chunk(|| {
             let mut rows = Rows::new(1);
-            // copy: not block data: a test's rows
+            // A test's rows
             rows.extend_from_slice(&[1, 2, 3]);
             let home = rows.home().expect("a relation with rows has a home");
             let mut v = collect_in(Some(&home), 0..100u32);
@@ -3900,7 +4062,7 @@ mod tests {
             SEAL_TAILS_HERE.set(Some(on));
             let mut rows = Rows::new(k);
             for lo in (0..40_000i64).step_by(1000) {
-                // copy: not block data: a test's rows
+                // A test's rows
                 let batch: Vec<i64> = (lo..lo + 1000).flat_map(row).collect();
                 rows.extend_from_slice(&batch);
             }
@@ -3921,14 +4083,14 @@ mod tests {
     fn a_tail_moved_past_its_rows_holds_every_row_once() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
         let rows = rows.sealed();
         let end = rows.chain().expect("one relation").clone();
         let mut next = Rows { segs: rows.segs.clone(), from: rows.from, tail: Some(end.moved_all(4)), k, life: rows.life, ..Rows::default() };
         next.absorbed();
         assert_eq!((next.parts().count(), next.from), (1, 0), "the segment absorbed");
-        // copy: not block data: a test's rows
+        // A test's rows
         next.extend_from_slice(&[7, 8]);
         for (i, want) in [[1i64, 2], [3, 4], [5, 6], [7, 8]].iter().enumerate() {
             assert_eq!(&*next.row(i as u32, k), &want[..], "row {i}, read where it lies");
@@ -3944,12 +4106,12 @@ mod tests {
         let n = 3_000u32;
         let row = |i: u32| [i64::from(i) * 7, i64::from(i) % 13];
         let mut kept = Rows::living(k, Life::Kept);
-        // copy: not block data: a test's rows
+        // A test's rows
         kept.extend_from_slice(&(0..1_000).flat_map(row).collect::<Vec<i64>>());
         let mut rows = kept.freeze(1_000);
         for (lo, hi) in [(1_000, 1_800), (1_800, n)] {
             let mut run = Rows::living(k, Life::Run);
-            // copy: not block data: a test's rows
+            // A test's rows
             run.extend_from_slice(&(lo..hi).flat_map(row).collect::<Vec<i64>>());
             rows.append_part(run.last_in_block().unwrap().part.unwrap());
         }
@@ -3975,14 +4137,14 @@ mod tests {
     fn a_fork_goes_on_in_a_continuation_of_its_rows() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let kept = rows.freeze(2);
         let mut first = kept.shared(2);
         let mut fork = kept.shared(2);
-        // copy: not block data: a test's rows
+        // A test's rows
         first.extend_from_slice(&[5, 6]);
-        // copy: not block data: a test's rows
+        // A test's rows
         fork.extend_from_slice(&[7, 8, 9, 10]);
         assert!(fork.tail.as_ref().is_some_and(|t| t.rel().continues()), "the second goes on in a continuation");
         let b = fork.in_block().expect("bound");
@@ -3995,7 +4157,7 @@ mod tests {
         let kept2 = fork.freeze(4);
         assert_eq!(kept2.in_block().expect("bound").rows, 4);
         let mut next = kept2.shared(4);
-        // copy: not block data: a test's rows
+        // A test's rows
         next.extend_from_slice(&[11, 12]);
         let b = next.in_block().expect("bound");
         assert_eq!((b.rows, b.relation().get(4, 1), b.relation().get(1, 0)), (5, 12, 3));
@@ -4010,7 +4172,7 @@ mod tests {
         }
         drop(lent);
         assert_eq!((next.parts().count(), next.from), (1, 0), "the base's segment absorbed");
-        // copy: not block data: a test's rows
+        // A test's rows
         let all: Vec<Vec<i64>> = (0..6).map(|i| next.row(i, k).to_vec()).collect();
         assert_eq!(all, [[1, 2], [3, 4], [7, 8], [9, 10], [11, 12], [13, 14]].map(|r| r.to_vec()));
         assert!(!next.in_block().expect("bound").relation().continues());
@@ -4030,7 +4192,7 @@ mod tests {
             (0..b.rows).map(|id| b.relation().get(id, 0)).collect()
         };
         let mut start = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         start.extend_from_slice(&[0, 1]);
         let mut kept = start.freeze(2);
         let mut want = vec![0, 1];
@@ -4038,10 +4200,10 @@ mod tests {
         for level in 0..10 {
             let n = kept.rows();
             let mut taker = kept.shared(n);
-            // copy: not block data: a test's rows
+            // A test's rows
             taker.extend_from_slice(&[-1]);
             let mut fork = kept.shared(n);
-            // copy: not block data: a test's rows
+            // A test's rows
             fork.extend_from_slice(&[10 * level + 2, 10 * level + 3]);
             want.extend([10 * level + 2, 10 * level + 3]);
             assert!(fork.tail.as_ref().is_some_and(|t| t.rel().continues()), "level {level}: a continuation");
@@ -4053,7 +4215,7 @@ mod tests {
         // A copy's first row past the rows it shares: a continuation too.
         let mut copy = kept.clone();
         let taker = kept.shared(kept.rows());
-        // copy: not block data: a test's rows
+        // A test's rows
         copy.extend_from_slice(&[99]);
         assert!(copy.tail.as_ref().is_some_and(|t| t.rel().continues()));
         assert_eq!(read(&copy).last(), Some(&99));
@@ -4126,7 +4288,7 @@ mod tests {
     fn a_tail_moved_for_another_writers_rows_stays_one_relation() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let write = |lent: &Lent, vals: &[[i64; 2]]| {
             for (i, v) in vals.iter().enumerate() {
@@ -4156,11 +4318,11 @@ mod tests {
         drop((lent, next, old));
         assert_eq!(rows.parts().count(), 1, "one relation");
         assert_eq!(rows.in_block().expect("bound whole").rows, 5);
-        // copy: not block data: a test's rows
+        // A test's rows
         let all: Vec<Vec<i64>> = (0..5).map(|i| rows.row(i, k).to_vec()).collect();
         assert_eq!(all, [[1, 2], [3, 4], [10, 20], [11, 21], [12, 22]].map(|r| r.to_vec()));
         // Pushes go on in it.
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[5, 6]);
         assert_eq!(rows.parts().count(), 1);
         assert_eq!(*rows.row(5, k), [5, 6]);
@@ -4172,7 +4334,7 @@ mod tests {
     fn a_part_written_elsewhere_becomes_the_tail() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let part = Part::for_writes(k, 3);
         // SAFETY: rows 0..3 are reserved, and nothing else writes this part.
@@ -4185,7 +4347,7 @@ mod tests {
         }
         let place = part.rel() as *const _;
         rows.append_part(part);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[5, 6]);
         assert_eq!(rows.rows(), 6);
         let all: Vec<Vec<i64>> = (0..6).map(|i| rows.row(i, k).to_vec()).collect();
@@ -4204,7 +4366,7 @@ mod tests {
     fn rows_written_into_the_tails_room_keep_one_relation() {
         let k = 2;
         let mut rows = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[1, 2, 3, 4]);
         let write = |lent: &Lent, vals: &[[i64; 2]]| {
             for (i, v) in vals.iter().enumerate() {
@@ -4232,7 +4394,7 @@ mod tests {
         assert_eq!(rows.parts().count(), 1, "one relation");
         let b = rows.in_block().expect("bound whole");
         assert_eq!(b.rows, 5);
-        // copy: not block data: a test's rows
+        // A test's rows
         let all: Vec<Vec<i64>> = (0..5).map(|i| rows.row(i, k).to_vec()).collect();
         assert_eq!(all, [[1, 2], [3, 4], [10, 20], [11, 21], [12, 22]].map(|r| r.to_vec()));
         // Lent again once given back; read, not claimed, and the room the next push's.
@@ -4241,7 +4403,7 @@ mod tests {
         // SAFETY: the row is written.
         assert_eq!(*unsafe { Rows::unclaimed(&lent, 0, k) }, [7, 8]);
         drop(lent);
-        // copy: not block data: a test's rows
+        // A test's rows
         rows.extend_from_slice(&[5, 6]);
         assert_eq!((rows.rows(), &*rows.row(5, k)), (6, &[5, 6][..]));
     }
@@ -4254,12 +4416,12 @@ mod tests {
     fn a_relation_started_from_frozen_rows_goes_on_in_their_relation() {
         let k = 1;
         let mut first = Rows::new(k);
-        // copy: not block data: a test's rows
+        // A test's rows
         first.extend_from_slice(&[1, 2, 3]);
         let kept = first.freeze(3);
         let mut next = kept.shared(3);
         assert!(next.segs.is_empty() && next.from == 0, "the writer taken as the tail, from row 0");
-        // copy: not block data: a test's rows
+        // A test's rows
         next.extend_from_slice(&[4]);
         assert_eq!((kept.rows(), next.rows()), (3, 4), "the frozen rows read their own");
         assert!(next.shares(&kept));
@@ -4268,7 +4430,7 @@ mod tests {
         // The writer is the first's: a second's first row opens a continuation of the kept rows' relation (step 7).
         let mut other = kept.shared(3);
         assert!(other.segs.len() == 1 && other.tail.is_none());
-        // copy: not block data: a test's rows
+        // A test's rows
         other.extend_from_slice(&[9]);
         assert!(other.tail.as_ref().is_some_and(|t| t.rel().continues()));
         drop(other);
@@ -4305,7 +4467,6 @@ mod tests {
 
     fn some_rows() -> Rows {
         let mut r = Rows::new(2);
-        // copy: not block data (a test's literal rows)
         r.extend_from_slice(&[1, 2, 3, 4]);
         r
     }
@@ -4337,7 +4498,6 @@ mod tests {
     fn a_large_relations_growth_keeps_room_for_its_indexes() {
         let mut r = Rows::with_index_room(2, Life::Run, 8192);
         for b in 0..40i64 {
-            // copy: not block data (a test's literal rows)
             r.extend_from_slice(&(0..2 * 3000).map(|v| b * 6000 + v).collect::<Vec<i64>>());
         }
         assert_eq!(r.rows(), 120_000);
@@ -4357,7 +4517,6 @@ mod tests {
     fn a_chunk_measures_what_its_blocks_wrote_the_same_every_time() {
         let fill = |n: i64| {
             let mut r = Rows::new(2);
-            // copy: not block data (a test's literal rows)
             r.extend_from_slice(&(0..2 * n).collect::<Vector<i64>>());
             r
         };
@@ -4389,7 +4548,6 @@ mod tests {
         in_chunk(|| {
             let before = moved().0;
             let mut r = Rows::new(1);
-            // copy: not block data (a test's literal rows)
             let lot: Vector<i64> = (0..1 << 20).collect();
             r.extend_from_slice(&lot);
             let facts = block_of(&r);
@@ -4421,7 +4579,6 @@ mod tests {
         in_chunk(|| {
             let fill = |base: i64| {
                 let mut r = Rows::new(2);
-                // copy: not block data (a test's literal rows)
                 r.extend_from_slice(&(0..2 * 100_000).map(|v| base + v).collect::<Vec<i64>>());
                 r
             };
@@ -4449,7 +4606,6 @@ mod tests {
         let made: Vec<Rows> = (0..1000i64)
             .map(|i| {
                 let mut r = Rows::new(2);
-                // copy: not block data (a test's literal rows)
                 r.extend_from_slice(&[i, i + 1, i + 2, i + 3]);
                 r
             })
@@ -4466,7 +4622,6 @@ mod tests {
         in_chunk(|| {
             let fill = |base: i64| {
                 let mut r = Rows::new(3);
-                // copy: not block data (a test's literal rows)
                 r.extend_from_slice(&(0..90_000).map(|v| base + v).collect::<Vector<i64>>());
                 r
             };
@@ -4487,7 +4642,6 @@ mod tests {
     fn a_reader_in_place_keeps_the_relation() {
         in_chunk(|| {
             let mut r = Rows::new(2);
-            // copy: not block data (a test's literal rows)
             r.extend_from_slice(&[5, 6, 7, 8]);
             let reading = r.in_block().unwrap();
             let free = reading.facts.block.free_bytes();

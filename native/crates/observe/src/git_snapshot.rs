@@ -1285,7 +1285,6 @@ pub fn read_placed(path: impl AsRef<Path>, place: Placer<'_>) -> io::Result<rera
     v.with_repo(|repo, _, _| {
         let blob = verified_blob(repo, id)?;
         place(blob.data.len(), &mut |out| {
-            // copy: load (the object decoded into the bytes its readers read)
             out.copy_from_slice(&blob.data);
             Ok(())
         })

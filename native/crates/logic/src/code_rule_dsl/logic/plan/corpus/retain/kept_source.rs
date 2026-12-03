@@ -115,6 +115,50 @@ impl Source for KeptSource {
         self.part(i).get(at, column)
     }
 
+    /// Rows a chunk at a time, each chunk's columns decoded first (`columns_in`), then handed on row by row.
+    fn for_rows_in(&self, range: Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        const K: usize = 256;
+        let w = columns.len();
+        let (mut buf, mut row) = (vec![0i64; w * K.min(range.len())], vec![0i64; w]);
+        let mut r = range.start;
+        while r < range.end {
+            let k = (range.end - r).min(K);
+            self.columns_in(r..r + k, columns, &mut buf, k, 0);
+            for i in 0..k {
+                for (j, v) in row.iter_mut().enumerate() {
+                    *v = buf[j * k + i];
+                }
+                if !each(r + i, &row) {
+                    return;
+                }
+            }
+            r += k;
+        }
+    }
+
+    /// Each column's range, part by part, decoded a run of `FILL` at a time (`ColDec::fill`), where a value read
+    /// alone finds its part and resolves its column again.
+    fn columns_in(&self, range: Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        use rerail_blocks::packed::FILL;
+        let mut r = range.start;
+        while r < range.end {
+            let (i, pos) = self.at(r);
+            let m = range.end.min(self.starts[i + 1]) - r;
+            let part = self.part(i);
+            for (k, &c) in columns.iter().enumerate() {
+                let d = part.col(c).dec();
+                let o = k * stride + at + (r - range.start);
+                let mut done = 0;
+                while done < m {
+                    let q = (m - done).min(FILL);
+                    d.fill(pos + done, &mut out[o + done..o + done + q]);
+                    done += q;
+                }
+            }
+            r += m;
+        }
+    }
+
     fn indexed(&self, _column: usize) -> bool {
         true
     }
@@ -187,9 +231,18 @@ impl Source for KeptSource {
 
     /// A single entry's order: the columns it records (`Packed::okey`: a relation's one sort column, a store table's
     /// leading columns); an entry put as given, or granules one after another, record none.
-    fn order(&self) -> Option<rerail_blocks::vector::Vector<usize>> {
-        let rows = self.single()?;
-        let key = &rows.okey[..rows.nokey as usize];
-        (!key.is_empty()).then(|| key.iter().map(|&c| c as usize).collect())
+    /// Each part's rows in its kept order (`Packed::okey`), a part with none stated in order on every column, a run
+    /// where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let mut l = rerail_blocks::order::Laid::no_rows();
+        for i in 0..self.parts.len() {
+            let p = self.part(i);
+            let key: Vec<usize> = p.okey[..p.nokey as usize].iter().map(|&c| c as usize).collect();
+            match rerail_blocks::order::Order::of_cols(&key) {
+                Some(o) => l.push(p.len() as u32, o),
+                None => l.extend(&rerail_blocks::order::Laid::stated(p.len() as u32, rerail_blocks::order::Order::every(self.names.len()), &|r, c| p.get(r as usize, c))),
+            }
+        }
+        l
     }
 }

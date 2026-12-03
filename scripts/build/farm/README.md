@@ -60,7 +60,7 @@ instead, and only that run's output is shown.
 | `status` | what the farm can use now: each host probed, and why one is not usable; each host's compile benchmark |
 | `features` | each host's CPU: its model, vector units and lengths, every feature by one set of names; which hosts have given features ("CPU features") |
 | `bench` | the compile benchmark: a clean `gix` build at 1, 4 and 8 jobs and at its own cores on each host, kept in the farm's state for `status` ("How fast each host compiles") |
-| `dashboard` | a live page of every host and this Mac: CPU (farm, fleet, the machine's own, idle), GPU, memory, disk, jobs, reachability, round trip, traffic ("Dashboard") |
+| `dashboard` | a live page of every host and this Mac: CPU (farm, fleet, the machine's own, idle), GPU, memory, disk, the compile cache's hit rate and problems, jobs, reachability, round trip, traffic ("Dashboard") |
 | `sampler` | the dashboard's end on each machine: one JSON line of its state every 3 seconds |
 | `free-local` | this Mac's disk floor: the trash, then Rerail's least recently built builds go under `local_min_free_gb` |
 | `host-sccache` | installs the patched sccache on the hosts for their own compile cache, a Linux architecture's built once on a host of it ("A host's compile cache") |
@@ -487,7 +487,10 @@ A cloud guest bills while it runs, so four things keep that known and bounded (2
   a hand start or stop included (the watcher sees it within a minute). A start is refused once
   today's or this month's spend reaches its budget, and a guest the farm started is stopped when
   either is reached. The limits are the configuration's `"cloud"`: `budget_day_usd` (20),
-  `budget_month_usd` (200), `max_hours` (4) and `deadman_minutes` (30).
+  `budget_month_usd` (200), `max_hours` (4) and `deadman_minutes` (30). Each provider's budget is
+  its own (farm 71): its guests' spend against its limits, `"cloud": {"providers": {"ec2": {...}}}`
+  over the defaults, so an AWS benchmark lease never refuses a GCE start. The dashboard's header shows
+  each provider's.
 - **The provider's own limit.** Before each start the farm sets the VM's scheduling (`gcloud
   compute instances set-scheduling`): stopped `max_hours` after a start (`--max-run-duration`,
   `--instance-termination-action=STOP`), and never restarted by the provider after a host's
@@ -614,12 +617,18 @@ compiled the whole tree there, about 400 s for the engine's tests on the M3, tho
 checkout had built the same crates there an hour before.
 
 Now each host has a shared cache of its own: the farm's patched sccache (`host-sccache` installs it,
-`setup` runs that), its server on port 4229 apart from any sccache of the host's owner, its cache in
+`setup` runs that), its server on port 4229 apart from any sccache of the host's owner (4230 on Linux:
+Lima forwards a guest's listening ports to its Mac's localhost, and until farm 69 a Mac mini's
+compiles went to its Linux guest's server, which could not run them), its cache in
 the farm's directory there (`sccache-cache`), at most 30 GB or a tenth of the host's disk, whichever is
 less, least recently used entries going first. The job carries the wrapper (`farm.host_wrapper` and
 the functions it uses, sent as they are, written to `bin/rustc-wrapper`) and this Mac's worktrees;
-the agent makes their copies under the root the server's basedirs, and restarts the server when a
-worktree is new to it. The wrapper keeps a crate's outputs the same in every checkout as this Mac's
+the agent makes their copies under the root, and their target directories on the host
+(`targets.noindex/<key of the checkout>`), the server's basedirs, and restarts the server when a
+worktree is new to it. The target directories are outside the copies, and a build script's remaps
+and OUT_DIR, which serde's compile and many others read, name them: until farm 69 those crates keyed
+apart in each checkout, and every crate above them with them, so most compiles of a checkout's first
+build on a host missed. The wrapper keeps a crate's outputs the same in every checkout as this Mac's
 does (`same_in_every_checkout`, the basedirs' remaps), so a crate one checkout compiled is a hit in
 every other. A crate being edited compiles as here: a miss compiles incrementally, the crate is
 then hot for 2 hours, and a hot crate compiles incrementally outside the cache, with the remaps
@@ -820,6 +829,17 @@ A live page of each enabled host and this Mac, with five minutes of history:
   important write can have (what macOS purges for it); a disk under 50 GB free shows red.
 - The farm's jobs on each machine (command, checkout, cores, memory), compiles, the fleet's jobs,
   and whether someone is at it (a Mac's input idle time).
+- The compile cache: this Mac's shared one, and a host's own (farm 68). Its Rust hits and misses
+  over the last hour, its size against its cap, and its problems, each in words, on the card and
+  named in the page's header: another server on its port (its compiles do not reach the cache; a
+  Lima guest's forwarded port did that to a Mac mini's), 5 or more cache errors, and fewer than half of 50 or
+  more compiles hitting (red under a quarter). The sampler reads the server's statistics every 15
+  seconds, only when its port is open, with the environment the agent started it with
+  (`sccache.env` in the farm's directory on a host); a server's counts start again when it does
+  (after 10 idle minutes), and the sampler adds them up across restarts. Its first read takes the
+  running server's whole count, of unknown age: the card then says "since its server started".
+  A low rate right after a change of the cache's keys (a new farm version that changes them, a
+  toolchain) is the cache filling, and passes within the hour.
 - Reachability: the dashboard's own connection (and why it failed), and the farm's last health
   probe (usable or why not, its round trip and the link's measured MB/s); the round trip now,
   one line each way every 2 seconds over the open connection; the network traffic.
@@ -910,14 +930,31 @@ What follows from it:
   stopped as `Trojan:Win32/PowExcEnv`.
 - So a command that does not need Windows or macOS goes fastest to a Linux side.
 
-## No benchmark leases
+## Benchmark hosts: leases
 
-Farm 9 to 19 had `scripts/dev/quiet-run`: a lease on a machine for a benchmark, with fair turns, a
-drain of the farm's work, a 10-minute cap and warnings to checkouts that loaded a leased machine.
-Removed in farm 20 (2026-11-16): the turns, drains and refusals stalled every agent's work, and
-nothing waits on a lease any more. `quiet-run` now runs its COMMAND at once, through `test-remote`
-(or here with `--here`), so existing scripts still work. A benchmark is an ordinary command; its
-result says how loaded the machine was.
+The shared hosts take whatever comes, so a benchmark there is an ordinary command and its result says
+how loaded the machine was. For repeatable numbers, the farm has lease hosts (farm 71, 2026-12-02):
+cloud machines no other work reaches, each held by one checkout for hours.
+
+- **Their entry** has `"lease": true`. A lease host runs only commands that name it (`--host`, as
+  `by_name`), and while one checkout holds its lease, only that checkout's. It takes no compiles of
+  this Mac's and no other checkout's commands, and with `"test_slots": 1` its holder's commands run
+  one at a time, so a benchmark never shares the machine with another command.
+- **Taking one.** A command that names a free lease host (`test-remote --host HOST`,
+  `live-test-remote --host HOST`) takes its lease for 4 hours and says until when. `scripts/build/farm/lease
+  HOST --hours H` takes it or extends this checkout's to H hours from now (at most 12); `lease` alone
+  lists who holds what; `lease --release HOST` gives it back. A command of another checkout is
+  refused at once and told who holds the host until when: nothing waits for a lease (farm 9 to 19's
+  `quiet-run` waited, with turns and drains, and stalled every agent's work; farm 20 removed it).
+- **Idle stops still apply.** A lease host is an ordinary cloud guest: it stops after its idle minutes
+  and at its provider's `max_hours`, under its provider's budget. Its lease outlives the stop, and the
+  holder's next command starts it again (about a minute; its disk keeps the checkout's copy and
+  target, so the build stays warm).
+- **The machines** are compute-optimized EC2 types whose vCPUs are each a whole core (no SMT siblings),
+  one x86_64 and one arm64, 32 cores each; `status` and `features` show each one's CPU.
+
+`quiet-run` still runs its COMMAND at once, through `test-remote` (or here with `--here`), so existing
+scripts still work.
 
 ## No shared volume, no copy mode
 

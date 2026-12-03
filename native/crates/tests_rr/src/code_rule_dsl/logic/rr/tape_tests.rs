@@ -374,6 +374,115 @@ fn a_text_made_only_for_strlen_is_found_in_a_rule_file() {
     assert_eq!(lines, [2, 10, 14], "w1, w5 and w7: {report:#}");
 }
 
+/// A regex over a file's whole text is found in a rule file (`packs/rr/rr-whole-file-regex.rerail`): RR105, a regex
+/// over a root node's text made a string (2), over a root found through a relation (5), over a whole text handed on
+/// through one (8); RR106, dead code's dynamic imports as they were (11, a matcher on `module` and a capturing regex
+/// beside it). Fine: `match_all` over `source` (9, spans read in place), a module regex that captures nothing (12, the
+/// cheapest test of a mention), a regex over a call's own text (13), a matcher on calls with a regex (14) and one on
+/// modules whose regex is a child's (15).
+#[test]
+fn a_regex_over_a_whole_file_is_found_in_a_rule_file() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("rr-whole-file-regex");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let rules = [
+        ".decl w1(d: doc)",
+        "w1(d) :- node(d, n, \"module\", _, _), text(n, t), @rx_matches(t, \"import_module\") = 1.",
+        ".decl root(d: doc, n: node)",
+        "root(d, n) :- node(d, n, \"module\", _, _).",
+        "w2(d) :- root(d, n), text(n, s), @rx_matches(s, \"filter_query_results\") = 1.",
+        ".decl module_text(d: doc, t: symbol)",
+        "module_text(d, t) :- root(d, n), text(n, t).",
+        "w3(d, m) :- module_text(d, t), m = @rx_extract(t, \"import (\\\\w+)\", 1).",
+        "w4(d, x) :- source(d, sp), match_all(\"(?<x>import_module)\", sp).",
+        ".decl w5(d: doc, e: symbol)",
+        "w5(d, e) :- ast(d, x, {\"language\": \"python\", \"rule\": {\"all\": [{\"kind\": \"module\"}, {\"regex\": \"(?P<ENTRY>\\\\bimport_module\\\\(\\\\s*['\\\\\\\"][^'\\\\\\\"]+)\"}]}}, ENTRY: e), docof(x, d).",
+        "w6(d) :- ast(d, x, {\"language\": \"python\", \"rule\": {\"regex\": \"a\\\\\\\"b\", \"kind\": \"module\"}}), docof(x, d).",
+        "w7(c) :- kind(c, \"call\"), text(c, t), @rx_matches(t, \"^import_module\\\\(\") = 1.",
+        "w8(c) :- ast(_, c, {\"language\": \"python\", \"rule\": {\"kind\": \"call\", \"regex\": \"^import_module\"}}).",
+        "w9(m) :- ast(_, m, {\"language\": \"python\", \"rule\": {\"kind\": \"module\", \"has\": {\"kind\": \"identifier\", \"regex\": \"^x$\"}}}).",
+    ];
+    std::fs::write(root.join("a.rerail"), rules.join("\n") + "\n").unwrap();
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/rr/rr-whole-file-regex.rerail");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &root, &root.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let mut found: Vec<(i64, String)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1), d["code"].as_str().or(d["rule"].as_str()).unwrap_or("").to_owned()))
+        .collect();
+    found.sort();
+    let want: Vec<(i64, String)> = [(2, "RR105"), (5, "RR105"), (8, "RR105"), (11, "RR106")].iter().map(|(l, c)| (*l, (*c).to_owned())).collect();
+    assert_eq!(found, want, "{report:#}");
+}
+
+/// Over the data-layer programs as shipped there is none: their tests of a module's text are module matchers, and dead
+/// code's dynamic imports are read from the syntax (949f5759ca). A program that made a module's text a string again
+/// (`legacy_execution_surfaces`' rules did) is found.
+#[test]
+fn the_data_layer_programs_have_no_regexes_over_whole_files() {
+    let tree = crate::source_tree::native().join("src/code_rule_dsl/logic/programs/data_layer");
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/rr/rr-whole-file-regex.rerail");
+    let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-whole-file-regex-shipped");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &tree, &out, &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    let files: Vec<String> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["file"].as_str().or(d["path"].as_str()).unwrap_or("").to_owned()).collect();
+    assert!(files.is_empty(), "{report:#}");
+}
+
+/// A relation reached only through part of a name its recursion binds is found in a rule file
+/// (`packs/rr/rr-join-by-part-of-a-name.rerail`, RR107): python/names' `res` as it was, each new prefix `c` scanning
+/// every definition, and every symbol for each new prefix `k0` (2, at both); a recursion reaching names by `prefix(cat(c, "."), p)` (6). Not reported: the definitions keyed
+/// by their prefix (4); a split no recursion drives (8); both parts read, so the name is made (10); a few asks each
+/// pairing once with the aliases (12); a prefix joined by a variable too (14).
+#[test]
+fn a_relation_reached_through_part_of_a_name_is_found_in_a_rule_file() {
+    let root = crate::code_rule_dsl::fixtures::temp().with_extension("rr-join-by-part-of-a-name");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let rules = [
+        ".decl res(k: symbol, q: symbol)",
+        "res(k, q) :- sym_at(_, _, k), split_dot(k, k0, a), res(k0, c), c != k0, defined(_, _, q), split_dot(q, c, a).",
+        ".decl res2(k: symbol, q: symbol)",
+        "res2(k, q) :- sym_at(_, _, k), split_dot(k, k0, a), res2(k0, c), c != k0, defined_in(c, a, q).",
+        ".decl up(q: symbol, p: symbol)",
+        "up(q, p) :- up(q, c), names(p), prefix(cat(c, \".\"), p).",
+        ".decl typed(e: node, x: symbol)",
+        "typed(e, x) :- pyi_sym(e, q), split_dot(q, m, x), typing_mod(m).",
+        ".decl field_of(e: node)",
+        "field_of(e) :- pyi_sym(e, q), split_dot(q, m, x), dj_module(m), dj_field(x).",
+        ".decl seen(d: number, m: symbol)",
+        "seen(d, m) :- ask(m), alias(i, q), prefix(cat(m, \".\"), q), docof(i, d).",
+        ".decl up2(q: symbol, p: symbol)",
+        "up2(q, p) :- up2(q, c), names(p, c), prefix(cat(c, \".\"), p).",
+        ".decl sym_at(d: number, p: symbol, k: symbol)",
+        ".decl defined(d: number, m: symbol, q: symbol)",
+        ".decl defined_in(c: symbol, a: symbol, q: symbol)",
+    ];
+    std::fs::write(root.join("a.rerail"), rules.join("\n") + "\n").unwrap();
+    let rule = crate::source_tree::native().join("../docs/rule-syntax/packs/rr/rr-join-by-part-of-a-name.rerail");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &root, &root.join("out"), &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let mut lines: Vec<i64> = report["diagnostics"].as_array().unwrap().iter().map(|d| d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1)).collect();
+    lines.sort();
+    assert_eq!(lines, [2, 2, 6], "res (defined and sym_at) and up: {report:#}");
+}
+
+/// No shipped rule reaches a relation through part of a name its recursion binds: `rr-join-by-part-of-a-name` over
+/// every rule file of the repository (python/names' `res` scanned every definition for each new prefix: 83 M rows of
+/// PostHog's 11).
+#[test]
+fn no_shipped_rule_reaches_a_relation_through_part_of_a_name() {
+    let tree = crate::source_tree::native().join("../docs/rule-syntax");
+    let rule = tree.join("packs/rr/rr-join-by-part-of-a-name.rerail");
+    let out = crate::code_rule_dsl::fixtures::temp().with_extension("rr-join-by-part-shipped");
+    let report = crate::code_rule_dsl::tools::run_rr(&rule, &tree, &out, &serde_json::Value::Null).unwrap();
+    let _ = std::fs::remove_dir_all(&out);
+    let found: Vec<String> = report["diagnostics"].as_array().unwrap().iter().map(|d| format!("{}:{}", d["file"].as_str().or(d["path"].as_str()).unwrap_or(""), d["line"].as_i64().or(d["start"]["line"].as_i64()).unwrap_or(-1))).collect();
+    assert!(found.is_empty(), "relations reached through part of a name; key them by the part: {found:#?}");
+}
+
 /// No shipped rule makes a text only to measure it: `rr-strlen-of-a-text` over every rule file of the repository.
 #[test]
 fn no_shipped_rule_makes_a_text_only_for_strlen() {

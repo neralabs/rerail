@@ -255,6 +255,29 @@ pub fn state_options(v: &mut std::sync::Arc<Version>, option: &[(String, String)
     Ok(stated)
 }
 
+/// The program's `.references` setting stated on the run's whole program (decision 0483 R5), as its options are
+/// (`state_options`): its facts (`lower::findings::reference_setting_rows`) replace the stated, empty relations of
+/// `python/references-defs.rerail`. That file is a module of the run's library (decision 0639 §1), lowered once for
+/// every program and with no setting of the program's, so the lowering's own statement of them reached no rule: the
+/// rules' graph had no sibling-link or constructor-field edge, which W's Rust's had (2,400 on the data layer's
+/// `all`, 69 dead-code findings of the rules' alone). Nothing without the setting, or where the program does not
+/// declare them.
+pub fn state_references(v: &mut std::sync::Arc<Version>) -> Result<()> {
+    use crate::code_rule_dsl::logic::rr::lower::findings::{reference_setting_rows, REFERENCE_SETTING};
+    let settings: Vec<String> = crate::code_rule_dsl::logic::program_image::fields::ProgramFields::settings(&**v).into_iter().filter(|(k, _)| k == "references").map(|(_, t)| t).collect();
+    if settings.is_empty() || !v.declares(REFERENCE_SETTING[0]) {
+        return Ok(());
+    }
+    let rows = reference_setting_rows(&settings).map_err(|e| super::super::Error::Plan(e.to_string()))?;
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
+    for rel in REFERENCE_SETTING.into_iter().filter(|r| v.declares(r)) {
+        let of: Vec<crate::code_rule_dsl::logic::front::List<Value>> = rows.iter().filter(|(r, _)| *r == rel).map(|(_, row)| row.clone().into()).collect();
+        b.fields().set_facts(rel, &of);
+    }
+    *v = b.finish().map(|(v, _)| v).map_err(super::super::Error::Plan)?;
+    Ok(())
+}
+
 /// The constants' run's program: its outputs are a copy of each wanted relation, made by a rule of its own. The copy
 /// reads the relation as any rule outside the requests' cone does, so the cone hands it on wherever it is made.
 pub fn as_outputs_of(v: &std::sync::Arc<Version>, wanted: &[String]) -> Result<std::sync::Arc<Version>> {
@@ -307,7 +330,7 @@ pub fn fold(
     chunk_nodes: usize,
     typing: &Typing,
     options: &serde_json::Value,
-) -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>, Option<[u8; 32]>)> {
+) -> Result<(Vec<(String, String, String)>, Vector<[u8; 32]>, Option<[u8; 32]>, usize)> {
     if options.get(OWN).is_some() {
         return Ok(Default::default());
     }
@@ -327,10 +350,13 @@ pub fn fold(
     let reused = was_kept.is_some();
     // The plans the constants' run used, for the outer run's record (`Report::plans`): kept with the constants, so a
     // run that reuses them names the plans the run that derived them did, and records the same manifest (0252).
+    // The components the fold's own run solved natively (none where its rows were kept): the run's, as its program's.
+    let mut native = 0;
     let ((image, consulted), plans) = match was_kept {
         Some(kept) => kept,
         None => {
-            let (mut derived, mut plans) = derive(programs, read, root, modes, binding, chunk_nodes, typing, options, &wanted)?;
+            let (mut derived, mut plans, solved) = derive(programs, read, root, modes, binding, chunk_nodes, typing, options, &wanted)?;
+            native = solved;
             match &frame {
                 Some(frame) => keep(frame, &derived, &plans),
                 None => {
@@ -374,7 +400,7 @@ pub fn fold(
     crate::code_rule_dsl::logic::profile::decision("the run's constants (decision 0094 §6)", || {
         format!("{} relations made from no document, {} and given as facts: {}", wanted.len(), if reused { "kept from an earlier run (what they read is as it was)" } else { "derived first" }, wanted.iter().cloned().collect::<Vec<_>>().join(", "))
     });
-    Ok((consulted, plans, frame))
+    Ok((consulted, plans, frame, native))
 }
 
 /// The constants' outputs (one base image of the wanted relations' copies) and what their run
@@ -394,17 +420,20 @@ fn derive(
     typing: &Typing,
     options: &serde_json::Value,
     wanted: &BTreeSet<String>,
-) -> Result<(Derived, Vector<[u8; 32]>)> {
+) -> Result<(Derived, Vector<[u8; 32]>, usize)> {
     let mut own = if options.is_object() { options.clone() } else { serde_json::json!({}) };
     own[OWN] = serde_json::Value::Array(wanted.iter().map(|r| serde_json::Value::String(r.clone())).collect());
     own["inputFiles"] = serde_json::json!([]);
     let mut captured = Vec::new();
+    // Not the phase's own run, where one is under way or prepared ahead (`phases::Ahead::apart`): run whole, its
+    // program neither the phase's prepared ahead nor put in its place.
+    let _apart = super::phases::Ahead::apart();
     let report: Report = super::run_handed(programs, read, None, root, None, Path::new(""), modes, binding,
         chunk_nodes, typing, &own, Some(&mut captured), Default::default())?;
     let copies: Vec<String> = wanted.iter().map(|rel| copy(rel)).collect();
     let stack = super::output::Image::stack(&captured).map_err(super::Error::Plan)?;
     let image = super::output::selected_base(&stack, copies.iter().map(String::as_str));
-    Ok(((image, report.consulted), report.plans))
+    Ok(((image, report.consulted), report.plans, report.native))
 }
 
 /// What the constants are keyed by, beside what their run consulted.

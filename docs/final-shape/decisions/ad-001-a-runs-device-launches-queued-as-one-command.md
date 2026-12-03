@@ -7,7 +7,7 @@ one command, the needs and refusals read at its end, is the next step").
 
 A launch is one command (0736, Step 4), and every launch waited for its own: `on_device` bound it, ran its phases,
 waited, read its meter, moved the blocks' tops (`claimed_to`) and let its fence go. l0's cold boot run is 12 device
-launches, about 39 ms on Metal (m1max), each about a command's floor plus its wait.
+launches, about 39 ms on Metal (the M1 Max), each about a command's floor plus its wait.
 
 ## The decision
 

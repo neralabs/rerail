@@ -19,12 +19,12 @@ fn lanes(name: &'static str, found: Found, across: Across, output: Output, bound
 }
 
 /// A values block's facts: `(position, value)`.
-fn values(_: &Table<'_>, _: usize, b: &[u8]) -> Vec<Vec<i64>> {
+fn values(_: &Table<'_>, _: usize, b: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     samples::vals(b).iter().enumerate().map(|(i, &v)| vec![i as i64, v]).collect()
 }
 
 /// A visited set's facts: the nodes marked.
-fn marked(_: &Table<'_>, _: usize, b: &[u8]) -> Vec<Vec<i64>> {
+fn marked(_: &Table<'_>, _: usize, b: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     samples::vals(b).iter().enumerate().filter(|&(_, &v)| v == 1).map(|(i, _)| vec![i as i64]).collect()
 }
 
@@ -251,21 +251,33 @@ fn a_slot_takes_its_kind_of_block_and_the_params_their_size() {
 }
 
 /// Operations §2: a block refers only to a frozen block; reading a block read-pins what it refers to, transitively,
-/// and its launch's descriptor table gives each of them by id, where it lies; the pins go with the launch.
+/// and its launch's descriptor table gives each of them by id, where it lies; the pins go with the launch. AD-003 A4:
+/// a block's reference table is written by an operation (`refs` here), where the block lies; the directory's `refer`
+/// writes nothing in it, and holds.
 #[test]
 fn references_are_to_frozen_blocks_and_reading_one_pins_what_it_refers_to() {
     let mut dir = Directory::default();
+    let ops = Runner::new().unwrap();
     let a = values_block(&mut dir, &[1, 2, 3]);
     let open = dir.make(kind::FACTS, 64);
     let b = dir.make(kind::FACTS, 64);
-    let e = dir.refer(b, open, BODY_AT).unwrap_err();
+    let e = ops.refer(&mut dir, b, &[(open, BODY_AT)]).unwrap_err();
     assert!(e.contains("not frozen"), "{e}");
-    dir.refer(b, a, BODY_AT).unwrap();
+    ops.refer(&mut dir, b, &[(a, BODY_AT)]).unwrap();
     dir.freeze(b).unwrap();
     let c = dir.make(kind::FACTS, 64);
-    dir.refer(c, b, BODY_AT).unwrap();
-    let e = dir.refer(b, a, BODY_AT).unwrap_err();
+    // The directory's side alone: held, and nothing written in c.
+    let d = dir.make(kind::FACTS, 64);
+    dir.refer(d, b, BODY_AT).unwrap();
+    assert!(rerail_blocks::gens::refs(dir.read("probe", &[d]).unwrap().block(0)).is_none(), "the directory writes no reference table");
+    dir.release(d);
+    ops.refer(&mut dir, c, &[(b, BODY_AT)]).unwrap();
+    let e = ops.refer(&mut dir, b, &[(a, BODY_AT)]).unwrap_err();
     assert!(e.contains("a block frozen"), "a frozen block's references are fixed: {e}");
+    let many: Vec<(BlockId, usize)> = (0..=rerail_blocks::gens::MAX_REFS).map(|_| (a, BODY_AT)).collect();
+    let f = dir.make(kind::FACTS, 64);
+    let e = ops.refer(&mut dir, f, &many).unwrap_err();
+    assert!(e.contains("at most 30"), "a block refers to at most MAX_REFS blocks: {e}");
 
     let ab = dir.block(a).unwrap();
     {
@@ -273,7 +285,7 @@ fn references_are_to_frozen_blocks_and_reading_one_pins_what_it_refers_to() {
         let t = l.table();
         assert_eq!(t.rows().iter().map(|d| d.id).collect::<Vec<_>>(), vec![a.0, b.0, c.0], "the table: c and what it reaches");
         assert_eq!(samples::vals(t.block(a.0).unwrap()), &[1, 2, 3], "a reached block read by id, in place");
-        assert_eq!(rerail_blocks::gens::refs(t.block(c.0).unwrap()), &[Ref { id: b.0, at: BODY_AT as u32 }], "c's reference table names b, and where in it");
+        assert_eq!(rerail_blocks::gens::refs(t.block(c.0).unwrap()).expect("refs wrote its table"), &[Ref { id: b.0, at: BODY_AT as u32 }], "c's reference table names b, and where in it");
         assert_eq!(whole(&ab).region().cpu_reads(), 1, "reading c read-pinned a, which b refers to");
     }
     assert_eq!(whole(&ab).region().cpu_reads(), 0, "the launch's pins went with it");
@@ -286,7 +298,7 @@ fn references_are_to_frozen_blocks_and_reading_one_pins_what_it_refers_to() {
     assert_eq!(t.rows().iter().map(|d| d.id).collect::<Vec<_>>(), vec![a.0, b.0, c.0, out.0], "the table: its slots and what they reach");
     assert!(t.is_written(out.0) && !t.is_written(c.0));
     assert!(t.block(out.0).is_none(), "a written slot is read through its pin");
-    assert_eq!(rerail_blocks::gens::refs(t.block(c.0).unwrap())[0].id, b.0, "a slot read, by id");
+    assert_eq!(rerail_blocks::gens::refs(t.block(c.0).unwrap()).expect("refs wrote its table")[0].id, b.0, "a slot read, by id");
     assert_eq!(t.row(out.0).unwrap().addr, l.slots[1].addr() as u64, "the written slot's row is its pin's");
 }
 
@@ -297,6 +309,8 @@ fn a_thirty_first_slot_is_refused() {
     let s: &'static Signature = Box::leak(Box::new(Signature {
         name: "wide",
         slots,
+        refers: &[],
+        runs: &[],
         params: NONE_P,
         shape: Box::leak(vec![lanes("map", Found::Fixed, Across::Nothing, Output::ByIndex, &[])].into_boxed_slice()),
         independent: Independence::Not("a test"),
@@ -384,7 +398,7 @@ fn a_twin_fits_its_signature() {
 #[test]
 fn params_give_ukl_their_layout() {
     let u = ParamsLayout::of::<rerail_delta_twins::trace::MergeP>().ukl();
-    assert!(u.contains("typedef struct MergeP {\n    uint32_t head;\n    uint32_t count;\n    uint32_t below;\n    uint32_t pad;\n} MergeP;"), "{u}");
+    assert!(u.contains("typedef struct MergeP {\n    uint32_t head;\n    uint32_t count;\n    uint32_t below;\n    uint32_t below_at;\n} MergeP;"), "{u}");
     assert!(u.contains("UKL_OFFSETOF(MergeP, below) == 8"), "{u}");
     assert_eq!(Mode::Read.ukl(), "ROBUFFER");
     assert_eq!(Mode::Scratch.ukl(), "RWBUFFER");
@@ -549,9 +563,10 @@ fn a_block_a_device_wrote_stays_there_until_a_host_use_names_it() {
     assert_eq!(r.bytes(), &41u64.to_le_bytes());
     drop(r);
     assert_eq!((dir.moved(), dev.down.load(SeqCst)), ((1, 8), 8));
-    // The freeze: the length word alone comes back, and the copy stays the frozen block's.
+    // The freeze: nothing comes back (AD-003 A4: its trim is what the launch's seal reported, none here: the whole
+    // body), and the copy stays the frozen block's.
     dir.freeze(out).unwrap();
-    assert_eq!((dir.moved(), dev.down.load(SeqCst)), ((2, 16), 16), "the body's length word, 8 bytes");
+    assert_eq!((dir.moved(), dev.down.load(SeqCst)), ((1, 8), 8), "no read at the freeze");
     assert!(dir.has_copy_in(out, 1) && dir.block(out).unwrap().is_host_stale());
     let l = dir.launch_device("step", &[(out, false)]).unwrap();
     let g = Fence::new();
@@ -561,12 +576,13 @@ fn a_block_a_device_wrote_stays_there_until_a_host_use_names_it() {
     // A host launch naming it: the block comes back whole (all its copy holds: its capacity), once.
     let whole = dir.capacity(out);
     let l = dir.launch("on the host", &[(out, false)]).unwrap();
-    assert_eq!(dir.moved(), (3, 16 + whole as u64));
+    assert_eq!(dir.moved(), (2, 8 + whole as u64));
+    assert_eq!(dir.moves_by_use(), vec![("a result", 1, 8), ("on the host", 1, whole as u64)], "each move by the host use that named it");
     drop(l);
     assert_eq!(dir.block(out).unwrap().bytes(BODY_AT + 8, BODY_AT + 16), &41u64.to_le_bytes());
     assert!(!dir.block(out).unwrap().is_host_stale());
     assert!(dir.launch("again", &[(out, false)]).is_ok());
-    assert_eq!(dir.moved().0, 3, "nothing behind: no move");
+    assert_eq!(dir.moved().0, 2, "nothing behind: no move");
 }
 
 /// AD-003's R6: a device domain's copies held within its budget. Placing one past it evicts the copy no launch
@@ -618,8 +634,10 @@ fn a_device_domains_copies_stay_within_its_budget() {
 /// E1 on a device: a launch handed to its fence (`Launch::to_fence`) holds every slot by its mode and every block it
 /// reaches to read until the fence completes: another launch that writes a slot it reads, or reads the slot it writes,
 /// is refused until then. On a discrete GPU's domain each block reached is the directory's replica there
-/// (`Directory::replicate`): a launch with a block not placed there is refused and given back as it was, and the
-/// device's table rows name each replica's address (`gens::device_rows_in`).
+/// (`Directory::replicate`): a launch with a block not placed there is refused and given back as it was. The device's
+/// table rows hold each block's reference with its slot bound to the replica's buffer (decision 0749,
+/// `gens::device_rows_in`): a replica of no device buffer is refused there, and the binding on a device is
+/// rerail-delta-device's (`a_ukl_version_runs_on_replicas_in_a_device_domain`).
 #[test]
 fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     use rerail_blocks::ledger::Fence;
@@ -640,7 +658,7 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     f.complete();
     assert!(dir.launch("next", &[(out, true)]).is_ok(), "the device's pins end with its fence");
 
-    /// A discrete GPU's copy of a block (no buffer of a device: the rows are refused once each block has one).
+    /// A discrete GPU's copy of a block, in memory of its own (no device buffer: this crate opens no device).
     struct Copy(Mutex<Vec<u8>>, Arc<AtomicU64>);
     impl Mirror for Copy {
         fn upload(&self, host: &[u8], _: &Fence) {
@@ -667,8 +685,7 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     dir.replicate(a, 1, copy()).unwrap();
     let l = dir.launch("k", &[(out, true)]).unwrap();
     let rows = l.table().rows().to_vec();
-    // A row binds its replica's buffer, never an address (decision 0749): a replica with no device buffer is refused.
-    let e = rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).err().expect("a replica with no buffer");
+    let e = rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).err().expect("a replica of no device buffer is bound by none");
     assert!(e.contains("has no buffer"), "{e}");
     let g = Fence::new();
     assert!(l.to_fence(&g, "k", 1).is_ok());
@@ -676,6 +693,52 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     assert!(dir.launch("rival", &[(out, false)]).is_err(), "held until the fence completes");
     g.mark_committed();
     g.complete();
+}
+
+/// 0749 on a device: the device's table binds each row's descriptor to its replica's buffer (`gens::device_rows_in`;
+/// the device layer gives no address). The replicas' buffers are the process's device's, on any backend; with none
+/// there is nothing to bind them to.
+#[test]
+fn a_launchs_device_rows_bind_each_descriptor_to_its_replicas_buffer() {
+    use rerail_blocks::ledger::Fence;
+    use rerail_blocks::region::Mirror;
+    use std::sync::Mutex;
+    let Some(shared) = rerail_device::shared::get() else { return };
+    let mut dir = Directory::default();
+    let a = values_block(&mut dir, &(0..100).collect::<Vec<_>>());
+    let out = dir.make(kind::FACTS, 64);
+    dir.refer(out, a, BODY_AT).unwrap();
+    /// A discrete GPU's copy of a block, in a buffer of its own.
+    struct Copy(Mutex<Vec<u8>>, rerail_device::device::Buffer);
+    impl Mirror for Copy {
+        fn upload(&self, host: &[u8], _: &Fence) {
+            *self.0.lock().unwrap() = host.to_vec();
+        }
+        fn download(&self, at: usize, host: &mut [u8]) {
+            let m = self.0.lock().unwrap();
+            let n = host.len().min(m.len().saturating_sub(at));
+            host[..n].copy_from_slice(&m[at..at + n]);
+        }
+        fn device_buffer(&self) -> Option<rerail_device::device::Buffer> {
+            Some(self.1.clone())
+        }
+    }
+    let buffer = || rerail_device::device::alloc_private(&shared.device, 4096);
+    let copy = |b: &rerail_device::device::Buffer| Box::new(Copy(Mutex::new(Vec::new()), b.clone()));
+    let (out_buf, a_buf) = (buffer(), buffer());
+    dir.replicate(out, 1, copy(&out_buf)).unwrap();
+    dir.replicate(a, 1, copy(&a_buf)).unwrap();
+    let l = dir.launch("k", &[(out, true)]).unwrap();
+    let rows = l.table().rows().to_vec();
+    let (dev, slots) = rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).unwrap();
+    // A row's reference names its descriptor (its high word); the slot bound to that descriptor holds the replica.
+    let bound = |id: BlockId| {
+        let d = (dev.iter().find(|d| d.id == id.0)?.addr >> 32) as u32;
+        let k = (0..slots.buffers.len()).find(|&k| slots.row[2 * k] == d)?;
+        Some(slots.buffers[k].clone())
+    };
+    assert!(bound(out).is_some_and(|b| b.same(&out_buf)) && bound(a).is_some_and(|b| b.same(&a_buf)), "each row's slot is its replica's buffer");
+    assert!(dev.iter().zip(&rows).all(|(d, r)| (d.id, d.kind, d.version, d.len) == (r.id, r.kind, r.version, r.len)));
 }
 
 // ---- Bounds (Operations §4, the bounds axis): each held by the executor ---------------------------------------------
@@ -727,7 +790,7 @@ fn append(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     rerail_blocks::gens::set_word::<u64>(b, BODY_AT + 8, n as u64);
 }
 
-fn appended(_: &Table<'_>, _: usize, b: &[u8]) -> Vec<Vec<i64>> {
+fn appended(_: &Table<'_>, _: usize, b: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     let (at, n) = (word::<u64>(b, BODY_AT) as usize, word::<u64>(b, BODY_AT + 8) as usize);
     (0..n).map(|k| vec![k as i64, i64::from_ne_bytes(b[at + 8 * k..at + 8 * k + 8].try_into().unwrap())]).collect()
 }
@@ -835,7 +898,7 @@ fn a_slot_past_its_capacity_is_refused_grown_or_run_again() {
                 r.unwrap();
                 assert!(dir.capacity(o) > 16_000, "{over:?}: grown to {}", dir.capacity(o));
                 let l = dir.read("t", &[o]).unwrap();
-                assert_eq!(appended(&l.table(), 1, l.block(0)), want, "{over:?}");
+                assert_eq!(appended(&l.table(), 1, l.block(0), None), want, "{over:?}");
             }
         }
         // Past the reservation: refused, naming it.
@@ -870,7 +933,7 @@ fn every_launch_counts_in_the_evaluation_and_one_past_its_budget_fails() {
 /// A twin that takes the heap in a phase: the run fails, naming it (`heap_watch`: a device has no heap, so a twin's
 /// phase holds what it holds in its slots or fixed working memory). A host version's phases are not watched.
 fn heaped(c: &mut Ctx<'_, '_, '_>, t: Tile) {
-    let held: Vec<i64> = samples::vals(c.read(0)).iter().map(|x| x + 1).collect(); // copy: not block data (the test's heap use)
+    let held: Vec<i64> = samples::vals(c.read(0)).iter().map(|x| x + 1).collect();
     let ([_], [out]) = c.views([0], [1]);
     let dst = samples::vals_mut(out, held.len());
     for i in t.items() {

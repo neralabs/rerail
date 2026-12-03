@@ -17,7 +17,7 @@ fn request(nodes: Vec<Node>, outputs: &[&str], max_submissions: usize) -> Reques
     }
 }
 fn sources() -> BTreeMap<String, Arc<dyn Source>> {
-    let mut edges = Relation::new(&["src", "dst"]);
+    let mut edges = Relation::new(&["src", "dst"], rerail_blocks::order::Order::on(0, &[]));
     for edge in [[1, 2], [2, 3], [3, 4], [4, 2], [2, 5], [5, 6]] {
         edges.push(&edge);
     }
@@ -406,6 +406,12 @@ fn overlapping_readers_child() {
         overlap: bool,
     }
     impl Source for Observed {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            // A run a row: its values are read only as a scan counts them.
+            let mut l = rerail_blocks::order::Laid::no_rows();
+            (0..4).for_each(|_| l.push(1, rerail_blocks::order::Order::every(1)));
+            l
+        }
         fn columns(&self) -> Vec<String> {
             vec!["v".into()]
         }
@@ -489,7 +495,7 @@ fn overlapping_readers_child() {
 
 #[test]
 fn ten_thousand_regions_and_512_operators_fit_four_submissions() {
-    let mut regions = Relation::new(&["k", "v"]);
+    let mut regions = Relation::new(&["k", "v"], rerail_blocks::order::Order::on(0, &[]));
     for k in 0..10_000 {
         regions.push(&[k, k]);
     }
@@ -552,6 +558,9 @@ fn released_successors_child() {
         wait: bool,
     }
     impl Source for Gate {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::one(1, rerail_blocks::order::Order::every(1))
+        }
         fn columns(&self) -> Vec<String> {
             vec!["v".into()]
         }

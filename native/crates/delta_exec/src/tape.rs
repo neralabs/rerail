@@ -23,14 +23,14 @@ use crate::sym::Names;
 use rerail_delta_twins::intern as syms;
 use rerail_blocks::bistate::{ColumnIndex, ColumnRead, Read, RowId, WordIndex, below};
 use rerail_blocks::table::{Run, Runs, Table};
-use rerail_rr_syntax::tape_format::f16::Tape16;
+use rerail_rr_syntax::tape_format::f16::Written;
 use rerail_rr_syntax::tape_format::home;
 
 /// A document's text: its source, where the file layer's read placed it, and its tape, as the rr parser wrote it, both
 /// in the document's tape block (`files`). Neither is copied: a view reads both where they lie.
 pub struct Text {
     pub src: home::Text,
-    pub tape: Tape16,
+    pub tape: Written,
 }
 
 /// The views, by name.

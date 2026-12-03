@@ -1,7 +1,7 @@
 //! The text parts: a text a row makes, read where its atom's bytes lie, and the tests of it.
 
 use crate::chunk::{CHUNK, Chunk};
-use crate::parts::{Next, Step, Val};
+use crate::parts::{Rest, Step, Val};
 
 /// Atom `v`'s bytes in the atoms' directory `atoms`: none for a value no run of them holds.
 #[inline(always)]
@@ -121,7 +121,7 @@ pub struct SubTextSetup {
 impl<const S: usize> Step<S> for SubText {
     type Setup<'a> = SubTextSetup;
     #[inline(never)]
-    fn run(s: &SubTextSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &SubTextSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         for &r in &at[..n] {
@@ -146,7 +146,7 @@ impl<const S: usize> Step<S> for SubText {
             };
             c.cols[s.to][r] = packed(x, a, b);
         }
-        next(c);
+        next.take(c);
     }
 }
 
@@ -188,7 +188,7 @@ impl TextIsSetup {
 impl<const S: usize> Step<S> for TextIs {
     type Setup<'a> = TextIsSetup;
     #[inline(never)]
-    fn run(s: &TextIsSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &TextIsSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         // A site of atoms' ids: a `y` no atom is equals no text (the walk compares the ids).
@@ -232,7 +232,7 @@ impl<const S: usize> Step<S> for TextIs {
                 c.live[r / 64] &= !(1 << (r % 64));
             }
         }
-        next(c);
+        next.take(c);
     }
 }
 
@@ -507,7 +507,7 @@ pub fn lit_replace(x: &[u8], y: &[u8], z: &[u8]) -> Vec<u8> {
 impl<const S: usize> Step<S> for MadeText {
     type Setup<'a> = MadeTextSetup;
     #[inline(never)]
-    fn run(s: &MadeTextSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &MadeTextSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let mut buf = s.buf.borrow_mut();
@@ -570,7 +570,7 @@ impl<const S: usize> Step<S> for MadeText {
             }
             c.cols[s.to][r] = s.book.borrow_mut().made(&buf);
         }
-        next(c);
+        next.take(c);
     }
 }
 
@@ -591,7 +591,7 @@ pub struct TextCmpSetup {
 impl<const S: usize> Step<S> for TextCmp {
     type Setup<'a> = TextCmpSetup;
     #[inline(never)]
-    fn run(s: &TextCmpSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &TextCmpSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let (mut x, mut y) = (Vec::new(), Vec::new());
@@ -611,7 +611,7 @@ impl<const S: usize> Step<S> for TextCmp {
                 x.cmp(&y) as i64
             };
         }
-        next(c);
+        next.take(c);
     }
 }
 
@@ -633,7 +633,7 @@ pub struct TextTestSetup {
 impl<const S: usize> Step<S> for TextTest {
     type Setup<'a> = TextTestSetup;
     #[inline(never)]
-    fn run(s: &TextTestSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &TextTestSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let mut x = Vec::new();
@@ -653,7 +653,7 @@ impl<const S: usize> Step<S> for TextTest {
                 c.live[r / 64] &= !(1 << (r % 64));
             }
         }
-        next(c);
+        next.take(c);
     }
 }
 
@@ -677,7 +677,7 @@ pub struct TextOpSetup {
 impl<const S: usize> Step<S> for TextOp {
     type Setup<'a> = TextOpSetup;
     #[inline(never)]
-    fn run(s: &TextOpSetup, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &TextOpSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let (mut x, mut y) = (Vec::new(), Vec::new());
@@ -718,7 +718,7 @@ impl<const S: usize> Step<S> for TextOp {
                 c.live[r / 64] &= !(1 << (r % 64));
             }
         }
-        next(c);
+        next.take(c);
     }
 }
 
@@ -756,12 +756,22 @@ pub struct FuncSetup<'a> {
     call: FuncCall<'a>,
     /// The last row's values and its value (none before the first row).
     last: core::cell::RefCell<(Vec<i64>, Option<Option<i64>>)>,
+    /// Told a chunk's rows' first values before their calls, where it has two or more (`ahead`).
+    ahead: Option<Box<dyn Fn(&[i64]) + 'a>>,
 }
 
 impl<'a> FuncSetup<'a> {
     /// A function of `reads` by the site's `call`, its value `into`, a text made into `book`.
     pub fn new(reads: Vec<Val>, call: FuncCall<'a>, into: FuncInto, book: Texts) -> Self {
-        FuncSetup { reads, into, book, found: None, call, last: Default::default() }
+        FuncSetup { reads, into, book, found: None, call, last: Default::default(), ahead: None }
+    }
+
+    /// Its site told each chunk's live rows' values of its first read before they are called (`ahead`), where the
+    /// chunk has two or more: a read its source makes together (setfix's `Source::node_reads_ahead`, `@node_path`'s
+    /// paths), as the walk's fused call tells it.
+    pub fn ahead(mut self, ahead: Box<dyn Fn(&[i64]) + 'a>) -> Self {
+        self.ahead = Some(ahead);
+        self
     }
 
     /// Its text the atom it is, found in the atoms' directory `atoms` by the store's hash `hash`, no row where none is.
@@ -788,11 +798,17 @@ impl<'a> FuncSetup<'a> {
 impl<const S: usize> Step<S> for Func {
     type Setup<'a> = FuncSetup<'a>;
     #[inline(never)]
-    fn run(s: &FuncSetup<'_>, c: &mut Chunk<S>, next: &mut Next<'_, S>) {
+    fn run<N: Rest<S>>(s: &FuncSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
         let mut buf = Vec::new();
         let mut vals = Vec::with_capacity(s.reads.len());
+        if let (Some(ahead), Some(&first)) = (&s.ahead, s.reads.first())
+            && n >= 2
+        {
+            let firsts: Vec<i64> = at[..n].iter().map(|&r| val(first, c, r as usize)).collect();
+            ahead(&firsts);
+        }
         let last = &mut *s.last.borrow_mut();
         for &r in &at[..n] {
             let r = r as usize;
@@ -814,6 +830,6 @@ impl<const S: usize> Step<S> for Func {
                 _ => c.live[r / 64] &= !(1 << (r % 64)),
             }
         }
-        next(c);
+        next.take(c);
     }
 }

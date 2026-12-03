@@ -402,9 +402,10 @@ fn edits_of_nodes_passed_reach_the_ops() {
             }
         }
         let lang = rerail_tape_format::f16::Lang::new(rerail_tape_format::tape::CodeTable::new(entries), [1, 1, 1], 1).expect("a language");
-        for z in [false, true] {
-            let (got, want) = compiled.against_in(src, &t1, Ok(nodes.clone()), &lang, z);
-            assert!(got.is_ok() && got == want, "{src:?} 16z {z}: the writer's tape of the interpreter's nodes: {:?}", got.as_ref().map(Vec::len));
+        // Every format: 17's retags by the CLIF ops' calls of the host's (`rerail_clif::writer::OPS17`).
+        for format in rerail_tape_format::Format::ALL {
+            let (got, want) = compiled.against_in(src, &t1, Ok(nodes.clone()), &lang, format);
+            assert!(got.is_ok() && got == want, "{src:?} {}: the writer's tape of the interpreter's nodes: {:?}", format.name(), got.as_ref().map(Vec::len));
         }
     }
 }

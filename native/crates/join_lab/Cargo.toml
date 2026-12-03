@@ -7,7 +7,7 @@ description = "The join lab (2026-11-27): a launch of the join program the engin
 
 [features]
 # The tests' variant of the blocks it maps (one compile of each workspace crate: `check_dev_features`).
-test-hooks = ["rerail-blocks/test-hooks", "rerail-join-classes/test-hooks", "rerail-tape-format/test-hooks", "rerail-context/test-hooks", "rerail-device-metal?/test-hooks", "rerail-accel-gpu?/test-hooks", "rerail-setfix?/test-hooks", "rerail-engine?/test-hooks", "rerail-ukl-rust/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-join-classes/test-hooks", "rerail-tape-format/test-hooks", "rerail-context/test-hooks", "rerail-device-metal?/test-hooks", "rerail-accel-gpu?/test-hooks", "rerail-setfix?/test-hooks", "rerail-engine?/test-hooks"]
 # The `metal` engine (`src/metal.rs`): the program's kernel on the device, as the engine's launch chains it. Built on
 # a Mac with Metal (a farm host), as it links the engine's device code.
 metal = ["dep:rerail-device-metal", "dep:rerail-accel-gpu", "dep:rerail-device"]
@@ -28,6 +28,8 @@ rerail-tape-format = { path = "../tape_format" }
 # The views' directories a replay checks (`Loaded::views`).
 rerail-reads = { path = "../reads" }
 rustc-hash = "=2.1.3"
+# The engine's dumps of its walked joins (`RERAIL_CLASS_DUMP`, `walked`), read as JSON lines.
+serde_json = "1.0"
 # The shapes' parts and their classes (`parts`), which `list` and the page name.
 rerail-join-shapes = { path = "../join_shapes" }
 # The classes' parts, named from a capture's stage records (`class::form_names`), which `generate` writes.

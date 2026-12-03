@@ -29,6 +29,19 @@ const SCHEMA: u32 = 8;
 /// takes more of them kept over it (`identities_of`, decision 0280).
 pub const COVERED: &str = "own:covered";
 
+/// The entry's key for a stage's held relations a guest's rows reach in it (decision 0734, the run's `guest_rows`): each
+/// relation's name's words (`guest_words`). A hit decodes it with its `own:` rows, where its other rows are not
+/// decoded, so its stage's run drops those relations as an evaluated chunk's does. By name, not identity: a held
+/// relation has none of its own (`COVERED` names exports and outputs), and a hit's plan is the program that named it.
+pub const GUESTS: &str = "own:guests";
+
+/// The words relation `rel` is held by in `GUESTS`: its name's SHA-256, two words.
+pub fn guest_words(rel: &str) -> [i64; 2] {
+    use sha2::Digest as _;
+    let d: [u8; 32] = sha2::Sha256::digest(rel.as_bytes()).into();
+    covered_words(&d)
+}
+
 /// What a hit read for its outputs alone decodes besides its outputs (decision 0117 step 1): its `own:` rows (its tree
 /// counts and `COVERED`), not its export or base rows, which the kept inputs hold. An entry is one image (decision
 /// 0240 §4), so it is held whole and only these are decoded; `Found::whole` decodes the rest if the kept inputs fail.

@@ -155,6 +155,39 @@ impl ColDir {
         }
     }
 
+    /// Rows `first..`'s low bits `low` into `out` with their runs' high bits: the run of row `first` searched once
+    /// (`high`'s search), then the runs walked as the rows pass each next run's first row, not a search a value.
+    ///
+    /// # Safety
+    /// The column has runs, the first from row 0.
+    #[inline]
+    pub unsafe fn with_high(&self, first: u32, low: &[u32], out: &mut [i64]) {
+        // SAFETY: the caller's, as `high`'s: the count, then each run's high bits and the next run's first row.
+        let (t, count) = unsafe { self.runs_table() };
+        let at = |k: usize| unsafe { *t.add(k) };
+        let (mut lo, mut hi) = (0u32, count);
+        while lo < hi {
+            let m = lo + (hi - lo) / 2;
+            if at(2 + 2 * m as usize) <= first { lo = m + 1 } else { hi = m }
+        }
+        let next = |m: u32| if m < count { at(2 + 2 * m as usize) } else { u32::MAX };
+        let (mut bound, mut high) = (next(lo), i64::from(at(2 * lo as usize + 1)) << 32);
+        let mut j = 0usize;
+        let n = low.len().min(out.len());
+        while j < n {
+            // The rows of this run in one span, then the next run's.
+            let end = (bound.saturating_sub(first) as usize).clamp(j, n);
+            for (o, &v) in out[j..end].iter_mut().zip(&low[j..end]) {
+                *o = high | i64::from(v);
+            }
+            j = end;
+            if j < n {
+                lo += 1;
+                (bound, high) = (next(lo), i64::from(at(2 * lo as usize + 1)) << 32);
+            }
+        }
+    }
+
     /// The key runs' table: its count, and run `m`'s first row and high bits (`high`'s table), where the column has
     /// runs.
     ///
@@ -330,6 +363,25 @@ impl ColRead {
         }
         let left = chunk_rows(chunk, self.min_log) - place as u64;
         Some((d.at(self.min_log, i).cast::<i64>(), left.min(u64::from(u32::MAX)) as u32))
+    }
+
+    /// `run` of a column 4 bytes wide: where row `i`'s low 32 bits lie and the rows of its chunk from it on, each next
+    /// 4 bytes on. `None` for a column of another width, or a sealed chunk. A column with runs holds each value's low
+    /// bits alone: its writer writes values whose high bits are their rows' run's (`put` checks it a value; a writer
+    /// of a stretch, its runs').
+    ///
+    /// # Safety
+    /// Row `i` is reserved: its chunk is made.
+    #[inline]
+    pub unsafe fn run4(&self, i: u32) -> Option<(*mut u32, u32)> {
+        let (chunk, place) = chunk_of(i, self.min_log);
+        // SAFETY: the caller's; the directory is its relation's, which outlives the reader.
+        let d = unsafe { &*self.dir };
+        if self.width != 4 || d.sealed(chunk).is_some() {
+            return None;
+        }
+        let left = chunk_rows(chunk, self.min_log) - place as u64;
+        Some((d.at(self.min_log, i).cast::<u32>(), left.min(u64::from(u32::MAX)) as u32))
     }
 
     /// Rows `lo..hi`' values in turn, as `get` reads each: a chunk's place found once, then its values where they
@@ -538,9 +590,11 @@ impl Rows {
                     // SAFETY: the chunk holds its rows' 4-byte values from `p`, `place + len` of them reserved.
                     let s = unsafe { core::slice::from_raw_parts((p as *const u32).add(place), len) };
                     if d.has_runs() {
-                        for (j, (o, &v)) in o.iter_mut().zip(s).enumerate() {
-                            // SAFETY: the column's runs are set (`set_runs`).
-                            *o = i64::from(unsafe { d.high(i + j as u32) }) << 32 | i64::from(v);
+                        // SAFETY: the column's runs are set (`set_runs`).
+                        unsafe { d.with_high(i, s, o) };
+                    } else if d.is_signed() {
+                        for (o, &v) in o.iter_mut().zip(s) {
+                            *o = i64::from(v as i32);
                         }
                     } else {
                         for (o, &v) in o.iter_mut().zip(s) {
@@ -549,7 +603,7 @@ impl Rows {
                     }
                 } else {
                     // SAFETY: as above, 8-byte values.
-                    // copy: memory hierarchy: a chunk of a column read into the caller's buffer, as the reads above do.
+                    // A chunk of a column read into the caller's buffer, as the reads above do.
                     o.copy_from_slice(unsafe { core::slice::from_raw_parts((p as *const i64).add(place), len) });
                 }
             }
@@ -600,10 +654,8 @@ impl Rows {
             } else if w == 4 {
                 let s = unsafe { core::slice::from_raw_parts(p as *const u32, len) };
                 if d.has_runs() {
-                    for (j, (o, &v)) in o.iter_mut().zip(s).enumerate() {
-                        // SAFETY: the column's runs are set (`set_runs`).
-                        *o = i64::from(unsafe { d.high(first as u32 + j as u32) }) << 32 | i64::from(v);
-                    }
+                    // SAFETY: the column's runs are set (`set_runs`).
+                    unsafe { d.with_high(first as u32, s, o) };
                 } else if d.is_signed() {
                     for (o, &v) in o.iter_mut().zip(s) {
                         *o = i64::from(v as i32);
@@ -614,7 +666,7 @@ impl Rows {
                     }
                 }
             } else {
-                // copy: not block data: into a computation's scratch, a freeze's or a packer's (`read_col`'s callers), never a reader's.
+                // Into a computation's scratch, a freeze's or a packer's (`read_col`'s callers), never a reader's.
                 o.copy_from_slice(unsafe { core::slice::from_raw_parts(p as *const i64, len) });
             }
             k += 1;
@@ -635,7 +687,7 @@ impl Rows {
                     *d = x as u32;
                 }
             } else {
-                // copy: derived: the values the caller computed, written once into the column's chunk.
+                // The values the caller computed, written once into the column's chunk.
                 unsafe { core::slice::from_raw_parts_mut(p as *mut i64, len) }.copy_from_slice(v);
             }
             k += 1;
@@ -666,7 +718,7 @@ impl Rows {
                 }
             } else {
                 // SAFETY: as above, 8-byte values.
-                // copy: derived: the values the caller computed, written once into the column's chunk.
+                // The values the caller computed, written once into the column's chunk.
                 unsafe { core::slice::from_raw_parts_mut((p as *mut i64).add(place), len) }.copy_from_slice(v);
             }
             done += len;

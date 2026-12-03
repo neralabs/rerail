@@ -427,9 +427,31 @@ CLOUD = {"budget_day_usd": 20, "budget_month_usd": 200, "max_hours": 4, "deadman
 HEARTBEAT = "/var/tmp/rerail-farm-heartbeat"
 
 
-def cloud_limits():
-    """The configuration's `cloud` limits over CLOUD's defaults."""
-    return dict(CLOUD, **(farm.config().get("cloud") or {}))
+def cloud_limits(g=None):
+    """The configuration's `cloud` limits over CLOUD's defaults; for a cloud guest `g`, its provider's
+    own (`cloud.providers.<kind>`: "ec2", "gce") over those. Each provider's budget is its own: an
+    AWS lease's spend never refuses a GCE start (2026-12-02)."""
+    c = dict(farm.config().get("cloud") or {})
+    providers = c.pop("providers", None) or {}
+    out = dict(CLOUD, **c)
+    if g:
+        out.update(providers.get(g.get("kind")) or {})
+    return out
+
+
+def provider(name):
+    """The cloud provider (its guest's kind) of guest `name`, or None (not a cloud guest, or gone
+    from the configuration: its ledger lines then count for no provider's budget)."""
+    for h in farm.hosts():
+        g = h.get("guest")
+        if h["name"] == name and is_cloud(g):
+            return g["kind"]
+    return None
+
+
+def providers():
+    """The cloud providers the configuration has guests of."""
+    return sorted({h["guest"]["kind"] for h in farm.hosts() if is_cloud(h.get("guest"))})
 
 
 def is_cloud(g):
@@ -476,13 +498,23 @@ def month_start():
     return time.mktime((t.tm_year, t.tm_mon, 1, 0, 0, 0, 0, 0, -1))
 
 
-def budget():
-    """{"day": spent, "month": spent, "day_limit", "month_limit", "over": why or None}."""
-    lim = cloud_limits()
-    day, month = sum(spend(day_start()).values()), sum(spend(month_start()).values())
-    over = (f"US${day:.2f} spent today, the day's budget is US${lim['budget_day_usd']}" if day >= lim["budget_day_usd"] else
-            f"US${month:.2f} spent this month, the month's budget is US${lim['budget_month_usd']}" if month >= lim["budget_month_usd"] else None)
-    return {"day": round(day, 2), "month": round(month, 2), "day_limit": lim["budget_day_usd"],
+def budget(g=None):
+    """For cloud guest `g`, its provider's: {"provider", "day": spent, "month": spent, "day_limit",
+    "month_limit", "over": why or None}. Without one, the whole cloud's: the sums, "over" when a
+    provider is, and each provider's in "providers"."""
+    if g is None:
+        each = {p: budget({"kind": p}) for p in providers()}
+        over = "; ".join(f"{p}: {b['over']}" for p, b in each.items() if b["over"]) or None
+        return {"day": round(sum(b["day"] for b in each.values()), 2), "month": round(sum(b["month"] for b in each.values()), 2),
+                "day_limit": sum(b["day_limit"] for b in each.values()), "month_limit": sum(b["month_limit"] for b in each.values()),
+                "over": over, "providers": each}
+    kind_ = g["kind"]
+    lim = cloud_limits(g)
+    mine = lambda spent: sum(v for n, v in spent.items() if provider(n) == kind_)  # noqa: E731
+    day, month = mine(spend(day_start())), mine(spend(month_start()))
+    over = (f"US${day:.2f} spent on {kind_} today, its day's budget is US${lim['budget_day_usd']}" if day >= lim["budget_day_usd"] else
+            f"US${month:.2f} spent on {kind_} this month, its month's budget is US${lim['budget_month_usd']}" if month >= lim["budget_month_usd"] else None)
+    return {"provider": kind_, "day": round(day, 2), "month": round(month, 2), "day_limit": lim["budget_day_usd"],
             "month_limit": lim["budget_month_usd"], "over": over}
 
 
@@ -518,8 +550,8 @@ GPU_COUNTERS = (
 def arm(base, g):
     """The VM's own drop-dead switch (cloud-deadman), installed and armed, and the heartbeat
     touched: None, or why it could not be."""
-    minutes = int(cloud_limits()["deadman_minutes"])
-    most = int(cloud_limits()["max_hours"] * 60)
+    minutes = int(cloud_limits(g)["deadman_minutes"])
+    most = int(cloud_limits(g)["max_hours"] * 60)
     script = open(os.path.join(HERE, "cloud-deadman")).read()
     unit = ("[Unit]\nDescription=Rerail farm: power off when the farm is gone\n[Service]\nType=oneshot\n"
             f"ExecStart=/usr/local/sbin/rerail-farm-deadman {minutes} {most}\n")
@@ -635,12 +667,12 @@ def start(name, why="a command needs it"):
             return gb
         cloud = is_cloud(g)
         if cloud:
-            b = budget()
+            b = budget(g)
             if b["over"]:
                 update(base["name"], state="stopped", why="not started: " + b["over"], failed_at=time.time())
                 notify(f"{base['name']} not started: {b['over']}")
                 return b["over"]
-            hours = cloud_limits()["max_hours"]
+            hours = cloud_limits(g)["max_hours"]
             why_not = k.prepare(hours)
             if why_not:
                 update(base["name"], state="stopped", why=f"not started: its stop after {hours} h could not be set ({why_not})", failed_at=time.time())
@@ -673,9 +705,9 @@ def start(name, why="a command needs it"):
         update(base["name"], state="running", since=now, last_busy=now, boot_s=round(now - started), why=None, checked=now)
         if cloud:
             armed = arm(base, g)
-            b = budget()
+            b = budget(g)
             notify(f"{base['name']} started ({why}): US${g.get('cost_per_hour', 0)}/h; stops when idle "
-                   f"{g.get('idle_minutes', IDLE_MINUTES)} min, and at {cloud_limits()['max_hours']} h whatever. "
+                   f"{g.get('idle_minutes', IDLE_MINUTES)} min, and at {cloud_limits(g)['max_hours']} h whatever. "
                    f"Today US${b['day']} of US${b['day_limit']}."
                    + ("" if armed is None else f" ITS DROP-DEAD SWITCH IS NOT ARMED: {armed}"))
         log(f"{base['name']}: guest started on {g['on']} ({cpus} CPUs, {gb} GB) in {round(now - started)} s"
@@ -730,7 +762,7 @@ def stop(name, why):
         log(f"{base['name']}: guest stopped ({why})")
         if is_cloud(g):
             ledger("stop", base["name"], g.get("cost_per_hour", 0))
-            notify(f"{base['name']} stopped ({why}); today US${budget()['day']}")
+            notify(f"{base['name']} stopped ({why}); today US${budget(g)['day']}")
     finally:
         for h in held:
             h.release()
@@ -772,11 +804,11 @@ def watch_once():
             if cloud and not ours:
                 ledger("start", name, g.get("cost_per_hour", 0))
                 notify(f"{name} is running, started outside the farm: US${g.get('cost_per_hour', 0)}/h until it is stopped "
-                       f"(its own limit stops it {cloud_limits()['max_hours']} h after its start)")
+                       f"(its own limit stops it {cloud_limits(g)['max_hours']} h after its start)")
         if cloud:
             # Its drop-dead switch hears the farm; and the farm keeps to its budget and its hours.
             beat(base)
-            b = budget()
+            b = budget(g)
             hours = (now - (r.get("since") or now)) / 3600
             if b["over"] and r.get("ours") is not False:
                 stop(name, "over budget: " + b["over"])
@@ -784,8 +816,8 @@ def watch_once():
             if b["over"] and time.time() - r.get("told_over", 0) > 3600:
                 update(name, told_over=time.time())
                 notify(f"{name} runs over budget ({b['over']}), started outside the farm: stop it, or it stops at its own limit")
-            if hours >= cloud_limits()["max_hours"]:
-                stop(name, f"ran {hours:.1f} h, the limit is {cloud_limits()['max_hours']} h")
+            if hours >= cloud_limits(g)["max_hours"]:
+                stop(name, f"ran {hours:.1f} h, the limit is {cloud_limits(g)['max_hours']} h")
                 continue
         held = take_all(base)
         busy = held is None

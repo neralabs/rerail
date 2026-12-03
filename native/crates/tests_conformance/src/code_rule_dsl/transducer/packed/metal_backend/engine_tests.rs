@@ -17,6 +17,9 @@ fn production_entry_preserves_the_outer_budget_and_fails_past_it() {
     for _ in 0..KERNEL_LAUNCH_LIMIT {
         attempt(1, "the outer evaluation's", [1; 3], [1; 3], false, Vec::new());
     }
+    // A run bound to the device, so the document lies where the device reads it: a CPU run's tapes take no device room
+    // (t57 step 3), and the Metal backend refuses a document held apart (`admit_docs`).
+    let _device = crate::code_rule_dsl::logic::plan::placement::set_device(true);
     let source = "name\n";
     let grammar = Grammar::new(GrammarDialect::Python).unwrap();
     let native = StrDoc::new(source, GrammarDialect::Python);

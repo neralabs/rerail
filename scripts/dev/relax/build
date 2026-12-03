@@ -31,7 +31,7 @@
 # Usage: scripts/dev/relax/build [--now]
 set -eu
 COMMIT=5b2d68c26a51a24376eb367f052b913e57fd3db9
-SERIAL=23
+SERIAL=25
 now=
 [ "${1:-}" = "--now" ] && now=1
 here=$(cd "$(dirname "$0")" && pwd)

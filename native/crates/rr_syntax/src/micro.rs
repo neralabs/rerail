@@ -138,7 +138,7 @@ const SECOND_HI: [u8; 16] = {
 };
 
 /// A lexer's window: the 64 bytes from `base`, as masks a bit a byte.
-pub(crate) struct Window {
+pub(crate) struct Window<'a> {
     pub base: usize,
     pub space: u64,
     pub word: u64,
@@ -148,35 +148,35 @@ pub(crate) struct Window {
     /// A two-byte punctuation's first byte: the byte after it is its second.
     pub pair: u64,
     /// The bytes: the 64, and 16 after (zeros past the text), so a token's first bytes are
-    /// read without a bounds check.
-    pub bytes: [u8; 80],
+    /// read without a bounds check. The text's own where it holds them: a copy's stores, loaded
+    /// again a token at a time, would stall each load on them.
+    pub bytes: &'a [u8; 80],
 }
 
-impl Window {
+impl<'a> Window<'a> {
+    /// The window at `base`; at the text's end its bytes are `pad`'s, the text's padded with zeros.
     #[inline(always)]
-    pub(crate) fn at(b: &[u8], base: usize) -> Self {
-        // The masks from the text itself where it holds the 80 bytes (not from the copy: its
-        // stores would be loaded again).
+    pub(crate) fn at(b: &'a [u8], base: usize, pad: &'a mut [u8; 80]) -> Self {
         match b.get(base..base + 80) {
             Some(s) => {
                 let s: &[u8; 80] = s.try_into().expect("80 bytes");
                 let [space, word, rare, pair] = lexer_masks(s);
-                Window { base, space, word, rare, pair, bytes: *s }
+                Window { base, space, word, rare, pair, bytes: s }
             }
-            None => Self::padded(b, base),
+            None => Self::padded(b, base, pad),
         }
     }
 
-    /// The window at the text's end, its bytes padded with zeros: once a text, so called (the
-    /// lexer's loop holds one copy of the kernel).
+    /// The window at the text's end: once a text, so called (the lexer's loop holds one copy of
+    /// the kernel).
     #[cold]
     #[inline(never)]
-    fn padded(b: &[u8], base: usize) -> Self {
-        let mut bytes = [0u8; 80];
+    fn padded(b: &[u8], base: usize, pad: &'a mut [u8; 80]) -> Self {
         let s = &b[base..];
-        bytes[..s.len()].copy_from_slice(s);
-        let [space, word, rare, pair] = lexer_masks(&bytes);
-        Window { base, space, word, rare, pair, bytes }
+        pad[..s.len()].copy_from_slice(s);
+        pad[s.len()..].fill(0);
+        let [space, word, rare, pair] = lexer_masks(pad);
+        Window { base, space, word, rare, pair, bytes: pad }
     }
 }
 
@@ -260,7 +260,8 @@ mod tests {
                 (0..150).map(|_| b":-=>!<a\"#/`0 \xc3\x80"[(r.next() % 14) as usize]).collect()
             };
             let base = (r.next() % 100) as usize;
-            let w = Window::at(&t, base);
+            let mut tail = [0u8; 80];
+            let w = Window::at(&t, base, &mut tail);
             let mut pad = [0u8; 80];
             let s = &t[base..(base + 80).min(t.len())];
             pad[..s.len()].copy_from_slice(s);

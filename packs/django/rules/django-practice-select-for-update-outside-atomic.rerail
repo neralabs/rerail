@@ -234,7 +234,7 @@ sfu_method_of(d, fq, kq) :- kind(f, "function_definition"), nearest(f, k, scope)
 // sfu_model_side(k): class k is a model, or a base of one of the run's models.
 .decl sfu_model_side(d: doc, k: symbol) staged
 sfu_model_side(d, kq) :- dj_model(k), class_def(k, kq), docof(k, d).
-sfu_model_side(d, kq) :- sfu_model_side_of(d, mq), subclass(mq, kq).
+sfu_model_side(d, kq) :- sfu_model_side_of(d, mq), subclass(_, mq, kq).
 .decl sfu_model_side_of(d: doc, m: symbol) staged
 sfu_model_side_of(d, mq) :- dj_model(m), class_def(m, mq), docof(m, d).
 // sfu_atomic_view(f): the project wraps requests in transactions (python/django's dj_atomic_requests) and f is a

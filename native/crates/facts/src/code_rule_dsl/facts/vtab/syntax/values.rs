@@ -578,6 +578,10 @@ impl Source for Slice {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
+    /// Its rows as they lie in the relation that holds them.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.whole.laid().slice(self.from as u32, (self.from + self.len) as u32)
+    }
     fn columns(&self) -> Vec<String> {
         self.whole.columns()
     }
@@ -984,9 +988,40 @@ impl Layered {
         dv
     }
 
+    /// A view's rows on the host, as `view_over` reads them on the device: the batch's and its values', numbered as
+    /// this source numbers them, through their directory (`views_over`) at the host's addresses. A view of a batch
+    /// with values admitted was read a value a call by a join class (data layer, 50 files: `node`, `child`, `field`
+    /// and `docof` of 58,000 to 87,000 rows, "host view none"), where the batch's alone is read in place.
+    fn host_over(&self) -> Option<crate::code_rule_dsl::facts::vtab::HostView> {
+        let base = self.base.host_view()?;
+        let viewed = self.base.as_any()?.downcast_ref::<super::Viewed>()?;
+        let view = super::device_chunk::device_view(viewed.view)?;
+        let dir = self.values.dir(&viewed.batch)?;
+        // Each value's batch's entries hold what the view's read reads (`doc`'s atoms), as the chunk's do.
+        if !dir.batches.iter().all(|b| super::tape_rows::entries_hold(view, b)) {
+            return None;
+        }
+        let host = dir.views.host;
+        let loc = (super::device_chunk::VIEW_LOC_LINE..=super::device_chunk::VIEW_LOC_DOCOF).contains(&view) || (super::device_chunk::VIEW_TOK_LINE..=super::device_chunk::VIEW_TOK_DOCOF).contains(&view);
+        if (view == super::device_chunk::VIEW_LINE && !host.lines) || (loc && !host.locs) {
+            return None;
+        }
+        Some(crate::code_rule_dsl::facts::vtab::HostView { dir: host.dir, kind: base.kind, rows: self.len(), keep: dir as Arc<dyn std::any::Any + Send + Sync> })
+    }
+
     /// An axis's rows on the device (a base made on lookup): the device's solve of the batch and of its values', off
     /// their tapes, in one relation, made again when values are admitted after it. Its rows are more than the source
     /// numbers (a value's are made on lookup, `MADE_AT`): a reader that binds it reads every pair.
+    /// `solved_in_block`'s solve where it is made for the values admitted now, nothing made (`Source::in_block` and
+    /// `in_block_made`, as `Within::in_block` answers its batch's solve only once made).
+    fn made_in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        let parts = self.values.parts.load();
+        let p = parts.get(self.name.as_str())?;
+        let solved = self.values.solved.lock();
+        let (n, made) = solved.get(self.name.as_str())?;
+        (*n == p.list.len()).then(|| made.as_ref().map(|w| w.in_block(w.len()))).flatten()
+    }
+
     fn solved_in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
         let base = self.base.as_any()?.downcast_ref::<super::within::Within>()?;
         let parts = self.values.parts.load();
@@ -1027,6 +1062,10 @@ impl Source for Layered {
         let parts = self.values.parts.load();
         let p = parts.get(self.name.as_str())?;
         self.values.key_of(n).into_iter().flat_map(|k| p.by_key.parts(k, p.list.len())).find_map(|i| p.list[i].src.node_read(name, n, more))
+    }
+    /// The base's reads made ahead (a part's are read one at a time).
+    fn node_reads_ahead(&self, name: &str, ns: &[i64]) {
+        self.base.node_reads_ahead(name, ns)
     }
     /// `node_read`, the base's text lent; a part's is made (the parts are read under their list's guard).
     fn node_read_ref(&self, name: &str, n: i64, more: &[i64]) -> Option<super::super::NodeRead<'_>> {
@@ -1100,6 +1139,31 @@ impl Source for Layered {
         };
         Some([lo.min(alo), hi.max(ahi)])
     }
+    /// The base's rows as they lie, then each admitted value's part's as its rows do, in the order admitted (a scan
+    /// of a base made on lookup: the base's rows to where the scan numbers the values', then the parts it made whole).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let parts = |n: Option<usize>| {
+            self.parts(|p| {
+                let mut l = rerail_blocks::order::Laid::no_rows();
+                for part in (&p.list).into_iter().take(n.unwrap_or(usize::MAX)) {
+                    l.extend(&part.src.laid());
+                }
+                l
+            })
+            .unwrap_or_else(rerail_blocks::order::Laid::no_rows)
+        };
+        let (upto, n) = if self.made.is_some() {
+            match self.scanned(|s| s.parts) {
+                Some(n) => (self.scan_at(), Some(n)),
+                None => return self.base.laid(),
+            }
+        } else {
+            (self.base_len(), None)
+        };
+        let mut laid = self.base.laid().slice(0, upto as u32);
+        laid.extend(&parts(n));
+        laid
+    }
     fn len(&self) -> usize {
         // Made on lookup, the base's rows grow as it is read; a scan's are every one of them, then the values' made
         // whole past them (`Scan`). A lookup's of a value not scanned are at `MADE_AT`.
@@ -1147,6 +1211,11 @@ impl Source for Layered {
     fn made_on_lookup(&self) -> bool {
         self.base.made_on_lookup()
     }
+    /// The base's: a node the base has no row of, while the chunk has admitted parts, is read as one to probe
+    /// (`read_own_batch`).
+    fn reads_own_whenever(&self) -> bool {
+        self.base.reads_own_whenever()
+    }
     fn text_matcher(&self) -> Option<std::sync::Arc<crate::code_rule_dsl::logic::strings::Matcher>> {
         self.base.text_matcher()
     }
@@ -1170,6 +1239,9 @@ impl Source for Layered {
     }
     fn complete_rows(&self) -> bool {
         self.base.complete_rows()
+    }
+    fn can_complete_rows(&self) -> bool {
+        self.base.can_complete_rows()
     }
     fn expect_lookups(&self, column: usize, keys: f64) {
         self.base.expect_lookups(column, keys)
@@ -1668,10 +1740,27 @@ impl Source for Layered {
         if !self.has_parts() {
             return self.base.in_block();
         }
+        // A made layering's solve where it is made: asking makes none (a class's plan asks of every view it reads;
+        // the solve is `in_block_whole`'s to make).
         if self.made.is_some() {
-            return self.solved_in_block();
+            return self.made_in_block();
         }
         self.values.whole(&self.name).filter(|w| w.len() == self.len()).and_then(|w| w.in_block())
+    }
+    /// The base's (`Source::in_block_made`) where only it holds rows; a made layering's solve where a whole read made
+    /// it for the values admitted (`made_in_block`), never made by the asking; else `in_block`. Asked of a made
+    /// layering, `in_block` solved its axis over the batch and every value's batch (`Within::solved_with`) once a chunk
+    /// for each class that read it, 1.7 s of the classes' CPU on `all` (`cls_early`, `gbefore`, `ann_host`: 1.1 s
+    /// against the walk's 0.13 s), and the class never read it: its rows are more than the source numbers.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn in_block_made(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
+        if !self.has_parts() {
+            return self.base.in_block_made();
+        }
+        if self.made.is_some() {
+            return self.made_in_block();
+        }
+        self.in_block()
     }
     /// `has` and containment off the tape (`Within::has_walk`): the chunk's, or with values admitted one walk over the
     /// layered directory of the batch and its values (`views_over`), each value's axis the base's (its mode and set). A
@@ -1723,6 +1812,9 @@ impl Source for Layered {
         if !self.has_parts() {
             return self.base.in_block_whole();
         }
+        if self.made.is_some() {
+            return self.solved_in_block();
+        }
         self.in_block()
     }
     /// `in_block_whole`'s answer, nothing made: the base's alone; a made layering's, its base axis's solve over every
@@ -1744,6 +1836,22 @@ impl Source for Layered {
         }
         self.view_over()
     }
+    /// Its rows where they lie, as the host reads them: the base's, with no value admitted; else the batch's and its
+    /// values' through their directory (`host_over`). A base made on lookup has none (its rows grow as it is read).
+    fn host_view(&self) -> Option<crate::code_rule_dsl::facts::vtab::HostView> {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        {
+            if !self.has_parts() {
+                return self.base.host_view();
+            }
+            if self.made.is_some() {
+                return None;
+            }
+            return self.host_over();
+        }
+        #[allow(unreachable_code)]
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1754,6 +1862,10 @@ mod tests {
     /// A source whose rows are made when counted, as `within`'s are, counting its counts.
     struct Counted(AtomicUsize, bool);
     impl Source for Counted {
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            // Row `r` holds `r` in every column: in order on each (its length not asked, which counts).
+            rerail_blocks::order::Laid::one(3, rerail_blocks::order::Order::every(2))
+        }
         fn columns(&self) -> Vec<String> {
             vec!["n".into(), "a".into()]
         }
@@ -1795,7 +1907,7 @@ mod tests {
         let values = Values::default();
         let id = located;
         let (host, a, b) = (|l| id(5, l), |l| id(10, l), |l| id(11, l));
-        let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
+        let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], rerail_blocks::order::Order::on(0, &[]), &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
         values.add(&[10], &[5], vec![("guest_of".to_owned(), rel(vec![vec![a(1), host(7)], vec![a(2), host(7)]]))]);
         values.add(&[11], &[5], vec![("guest_of".to_owned(), rel(vec![vec![b(1), host(9)]]))]);
         let parts = values.parts.load().get("guest_of").cloned().expect("guest_of's parts");
@@ -1823,7 +1935,7 @@ mod tests {
         let values = Arc::new(Values::default());
         let id = located;
         let (host, a) = (|l| id(5, l), |l| id(10, l));
-        let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
+        let rel = |rows: Vec<Vec<i64>>| Arc::new(super::super::Relation::from_rows(&["n", "s"], rerail_blocks::order::Order::on(0, &[]), &mut rows.into_iter().map(|r| r.into_iter().collect()))) as Arc<dyn Source>;
         let base = rel(vec![vec![host(1), 3], vec![host(7), 4], vec![host(7), 5]]);
         values.add(&[10], &[5], vec![("r".to_owned(), rel(vec![vec![a(1), host(7)], vec![host(7), 6]]))]);
         let layered = Layered::new("r", base, Arc::clone(&values));
@@ -1879,6 +1991,10 @@ mod tests {
         read: bool,
     }
     impl Source for Table {
+        /// Its rows as they lie: runs in order on both columns.
+        fn laid(&self) -> rerail_blocks::order::Laid {
+            rerail_blocks::order::Laid::stated(self.rows.len() as u32, rerail_blocks::order::Order::every(2), &|r, c| self.rows[r as usize][c])
+        }
         fn columns(&self) -> Vec<String> {
             vec!["n".into(), "d".into()]
         }
@@ -1995,7 +2111,7 @@ mod tests {
         let id = located;
         let nodes = Arc::new(Counted(AtomicUsize::new(0), false)) as Arc<dyn Source>;
         // Another relation's row of the value's node and its host's node 3.
-        let r = Arc::new(super::super::Relation::from_rows(&["n", "s"], &mut [[id(7, 1), id(1, 3)]].iter().map(|row| row.iter().copied().collect()))) as Arc<dyn Source>;
+        let r = Arc::new(super::super::Relation::from_rows(&["n", "s"], rerail_blocks::order::Order::on(0, &[]), &mut [[id(7, 1), id(1, 3)]].iter().map(|row| row.iter().copied().collect()))) as Arc<dyn Source>;
         values.add(&[7], &[1], vec![(super::super::LONG_TEXT_NODES.to_owned(), nodes), ("r".to_owned(), r)]);
         assert!(values.source_of(super::super::LONG_TEXT_NODES, id(7, 0)).is_some(), "the value's own node");
         assert!(values.source_of(super::super::LONG_TEXT_NODES, id(1, 3)).is_none(), "its host's node is the batch's");

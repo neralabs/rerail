@@ -24,11 +24,11 @@
 //! heap; this module is its parallel driver (`Par`, the engine's cores) and the writers that place a column in a block.
 use crate::block::Block;
 // The format and its reads: the floor's one definition (`rerail_delta_core::col`).
-pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES};
+pub use rerail_delta_core::col::{CONST, DICT, Dec, GROUP_LOG, GROUPS, IntCol, LINE, PACK, RUNS, TAG_NAMES, WIDTH_BITS};
 // The encoder: the floor's (*Flat Views and Lifecycles* step 4).
 pub use rerail_delta_core::flat::encode::{CHUNK, Choice, Line, RUNS_FOR_READS, Stats, Vals, each_in};
 use rerail_delta_core::flat::encode::{self as enc, Pieces, Serial};
-use rerail_delta_core::col::{GROUP, WIDTH_BITS, rd_bit};
+use rerail_delta_core::col::{GROUP, rd_bit};
 
 /// Measurement aid: every read of a column's values, counted by the kind it reads (a sealed chunk's `IntCol` tag, or
 /// a chunk not sealed: 4 bytes, 4 bytes under key runs, 8 bytes) and by how (a value alone, a gather's values, a
@@ -435,6 +435,10 @@ pub(crate) struct Par;
 
 impl Pieces for Par {
     fn fold<T: Send>(&self, n: usize, f: impl Fn(std::ops::Range<usize>) -> T + Sync, join: impl Fn(T, T) -> T) -> T {
+        // One piece: run here, nothing collected.
+        if n <= PIECE {
+            return f(0..n);
+        }
         over_pieces(true, n, f).into_iter().reduce(join).expect("a pass has a piece")
     }
 
@@ -444,8 +448,8 @@ impl Pieces for Par {
             each(0..n, 0);
             return;
         }
-        let counts = over_pieces(true, n, count); // copy: not block data (the host's sums of its pieces' counts)
-        let first: Vec<usize> = counts.iter().scan(0, |at, &k| Some(std::mem::replace(at, *at + k))).collect(); // copy: not block data (as `counts`)
+        let counts = over_pieces(true, n, count);
+        let first: Vec<usize> = counts.iter().scan(0, |at, &k| Some(std::mem::replace(at, *at + k))).collect();
         over_pieces(true, n, |r| each(r.clone(), first[r.start / PIECE]));
     }
 }
@@ -541,13 +545,13 @@ pub trait IntColW {
             (*this).rmin = e.rmin;
             if e.tag != CONST {
                 let d: *mut u64 = block.alloc_t(e.data.len());
-                // copy: derived: the column's encoding, as `encode` made it, written once into its block.
+                // The column's encoding, as `encode` made it, written once into its block.
                 std::ptr::copy_nonoverlapping(e.data.as_ptr(), d, e.data.len());
                 block.span(&raw const (*this).data, d, e.data.len());
             }
             if !e.runs.is_empty() {
                 let r: *mut u64 = block.alloc_t(e.runs.len());
-                // copy: derived: its runs, the same.
+                // Its runs, the same.
                 std::ptr::copy_nonoverlapping(e.runs.as_ptr(), r, e.runs.len());
                 block.span(&raw const (*this).runs, r, e.runs.len());
             }
@@ -812,6 +816,17 @@ mod tests {
             vec![1, 2],
             vec![5],
         ];
+        // A few values (a small put's columns, `packed::plan_col`'s few): every length to 16, in each shape.
+        let mut cols = cols;
+        for n in 1..=16i64 {
+            cols.push((0..n).map(|_| 42).collect());
+            cols.push((0..n).map(|i| i / 3 * 1000).collect());
+            cols.push((0..n).map(|i| 7 * i - 3).collect());
+            cols.push((0..n).map(|i| 5 * i + (rnd() % 3) as i64).collect());
+            cols.push((0..n).map(|_| (rnd() % 100_000) as i64).collect());
+            cols.push((0..n).map(|_| rnd() as i64).collect());
+            cols.push((0..n).map(|i| (i << 40) - (rnd() % 9) as i64).collect());
+        }
         for v in &cols {
             let n = v.len();
             let parts = over_pieces(true, n, |r| {
@@ -823,6 +838,25 @@ mod tests {
             });
             let got = parts.into_iter().reduce(Stats::join).unwrap().choice(n);
             assert_eq!(format!("{got:?}"), format!("{:?}", choose(&v[..])), "a column of {n} from {}", v[0]);
+            // Gathering only what that encoding takes (`Stats::wants`), a value or a chunk at a time, takes it too;
+            // gathering the range alone takes PACK (or the constant).
+            for (want, tag) in [(Stats::wants(got.tag), got.tag), (0, if got.tag == CONST { CONST } else { PACK })] {
+                let mut by_value = Stats::piece(v[0], v[n - 1], n, None).wanting(want);
+                let mut by_chunk = by_value;
+                for (i, &x) in v.iter().enumerate() {
+                    by_value.push(i, x);
+                }
+                for (k, c) in v.chunks(100).enumerate() {
+                    by_chunk.push_chunk(k * 100, c);
+                }
+                for st in [by_value, by_chunk] {
+                    let c = st.choice(n);
+                    assert_eq!(c.tag, tag, "a column of {n} from {}, gathering {want}", v[0]);
+                    if tag == got.tag {
+                        assert_eq!(c, got, "a column of {n} from {}, gathering {want}", v[0]);
+                    }
+                }
+            }
         }
     }
 

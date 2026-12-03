@@ -439,11 +439,11 @@ pub struct Run<'a, 'b> {
 /// rows each produced relation gains.
 /// A request's answerer: given a request relation's rows (read where they lie, `component::Asked`), the rows each
 /// produced relation gains.
-pub type Answer<'a> = &'a mut dyn FnMut(&str, &super::native::component::Asked) -> Result<Vec<(String, Vec<Vector<i64>>)>>;
+pub type Answer<'a> = &'a mut dyn FnMut(&str, &super::native::component::Asked) -> Result<Vec<(String, super::native::component::Given)>>;
 
 /// Answers several requests at once (`Hooks::answer_together`): each request relation with its rows, to the rows each
 /// produced relation gains, of them all.
-pub type AnswerTogether<'a> = &'a mut dyn FnMut(&[(String, super::native::component::Asked)]) -> Result<Vec<(String, Vec<Vector<i64>>)>>;
+pub type AnswerTogether<'a> = &'a mut dyn FnMut(&[(String, super::native::component::Asked)]) -> Result<Vec<(String, super::native::component::Given)>>;
 
 /// A request relation's rows where they are: the engine's (a relation it holds, read where its rows lie, decision
 /// 0353 step 8), none (one still to be made: no table, no rows), or its table's (SQL's rows, a relation the engine
@@ -488,7 +488,7 @@ fn request_asked(run: &mut Run<'_, '_>, db: &Connection, f0: Fields<'_>, req: &s
 /// that come meanwhile for strata suspended on their own requests are kept for them (`arrived`).
 /// `asks` answered together by `answer` (`Hooks::answer_together`), the rows an answer held back asked again until
 /// none is: the rows each produced relation gains.
-fn answered_together(answer: &mut dyn FnMut(&[(String, super::native::component::Asked)]) -> Result<Vec<(String, Vec<Vector<i64>>)>>, mut asks: Vec<(String, super::native::component::Asked)>) -> Result<BTreeMap<String, Vec<Vector<i64>>>> {
+fn answered_together(answer: &mut dyn FnMut(&[(String, super::native::component::Asked)]) -> Result<Vec<(String, super::native::component::Given)>>, mut asks: Vec<(String, super::native::component::Asked)>) -> Result<BTreeMap<String, Vec<Vector<i64>>>> {
     let mut produced: BTreeMap<String, Vec<Vector<i64>>> = BTreeMap::new();
     while !asks.is_empty() {
         let mut held: BTreeMap<String, Vec<Vector<i64>>> = BTreeMap::new();
@@ -507,7 +507,7 @@ fn answered_together(answer: &mut dyn FnMut(&[(String, super::native::component:
     Ok(produced)
 }
 
-fn posted_together(run: &mut Run<'_, '_>, asks: Vec<(String, super::native::component::Asked)>, arrived: &mut HashMap<u64, Vec<(String, Vec<Vector<i64>>)>>) -> Result<BTreeMap<String, Vec<Vector<i64>>>> {
+fn posted_together(run: &mut Run<'_, '_>, asks: Vec<(String, super::native::component::Asked)>, arrived: &mut HashMap<u64, Vec<(String, super::native::component::Given)>>) -> Result<BTreeMap<String, Vec<Vector<i64>>>> {
     use super::native::component::Asked;
     let asking = run.asking.as_deref_mut().ok_or_else(|| Error::Plan("requests posted, and no one to answer them".into()))?;
     let mut mine: HashSet<u64> = HashSet::new();
@@ -573,7 +573,7 @@ pub trait Asking {
     fn post(&mut self, rel: &str, rows: &super::native::component::Asked) -> Result<u64>;
     /// The answers that have come, each with its ticket; when none has, waits up to `wait` for one. The rows
     /// each produced relation gains, as `Answer` gives them.
-    fn arrived(&mut self, wait: std::time::Duration) -> Result<Vec<(u64, Vec<(String, Vec<Vector<i64>>)>)>>;
+    fn arrived(&mut self, wait: std::time::Duration) -> Result<Vec<(u64, Vec<(String, super::native::component::Given)>)>>;
 }
 
 fn answer_pending(db: &Connection, direct: bool, answer: &mut Option<Answer<'_>>, answered: &mut BTreeMap<String, Vec<Vector<i64>>>, log: Option<&mut BTreeMap<String, BTreeSet<Vector<i64>>>>, name: &str, scc: &super::front::Comp) -> Result<()> {
@@ -595,10 +595,11 @@ fn answer_pending(db: &Connection, direct: bool, answer: &mut Option<Answer<'_>>
 
 /// Adds a component's answers to its produced relations; rows for a produced relation outside it are kept for the
 /// stratum that holds that relation.
-fn add_answers(db: &Connection, answered: &mut BTreeMap<String, Vec<Vector<i64>>>, log: Option<&mut BTreeMap<String, BTreeSet<Vector<i64>>>>, name: &str, scc: &super::front::Comp, given: Vec<(String, Vec<Vector<i64>>)>) -> Result<()> {
-    let mut by: BTreeMap<String, Vec<Vector<i64>>> = BTreeMap::new();
+fn add_answers(db: &Connection, answered: &mut BTreeMap<String, Vec<Vector<i64>>>, log: Option<&mut BTreeMap<String, BTreeSet<Vector<i64>>>>, name: &str, scc: &super::front::Comp, given: Vec<(String, super::native::component::Given)>) -> Result<()> {
+    // Each relation's answers one after another, each keeping its runs' orders (AD-008).
+    let mut by: BTreeMap<String, super::native::component::Given> = BTreeMap::new();
     for (p, got) in given {
-        by.entry(p).or_default().extend(got);
+        by.entry(p).or_default().append(got);
     }
     if let Some(log) = log {
         // The log lives the run: its rows made in the thread's long room (decision 0342, amended 2026-11-24).
@@ -610,7 +611,7 @@ fn add_answers(db: &Connection, answered: &mut BTreeMap<String, Vec<Vector<i64>>
     }
     for (p, rows) in by {
         if let Some(req) = p.strip_prefix(super::answers::HELD_BACK) {
-            super::native::component::defer(db, name, req, rows)?;
+            super::native::component::defer(db, name, req, rows.into_rows())?;
         } else if scc.contains(&p) {
             super::native::component::add(db, name, &p, &rows)?;
         } else {
@@ -2655,7 +2656,7 @@ impl<'a> Run<'a, '_> {
     /// request, and runs no native operator. The relations `held_too` (a component's earlier members', decision 0113
     /// §2) are taken as held. `Err`: why it runs here.
     fn strand_reads_with(&self, scc: &super::front::Comp, rules: &[RuleKey], held_too: &BTreeSet<String>) -> std::result::Result<BTreeSet<String>, &'static str> {
-        if std::env::var_os("RERAIL_RELATIONAL_LAB").is_some() {
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_RELATIONAL_LAB").is_some()) {
             return Err("the relational lab");
         }
         if self.model.inputs.atoms.is_none() {
@@ -4229,7 +4230,18 @@ impl<'a> Run<'a, '_> {
         let rels: Vec<&str> = scc.iter().collect();
         let ri: BTreeMap<String, usize> = rels.iter().enumerate().map(|(i, r)| ((*r).to_owned(), i)).collect();
         let name = format!("prog_{}", rels[0]);
-        let mut gates: Vec<(&str, &super::program_image::ArchivedGateRef)> = f.gates().iter().map(|g| (f.text(g.key), g)).filter(|(g, _)| scc.contains(g)).collect();
+        // A gate holds a negation or aggregate of its relation back until that relation is quiet in its component. One
+        // whose relation lies below the component waits for nothing: the relation is complete before the component runs,
+        // whatever its quiet relations (what the relation read where the rewrite made the gate). The rewrite gates a
+        // negation where the whole program puts its relation inside the reader's component; a stage's program can hold
+        // that relation in a lower stratum (the data layer's stage over Python's scopes: `cls_late` below `walk`, the
+        // gate's ask inlined into its `done`). Its rule (`done :- ask`) is then an ordinary one, kept and run as
+        // written. A gate with no relation is below when its asks and quiet relations are.
+        let below = |d: &super::program_image::ArchivedGateRef| match d.rel.as_ref() {
+            Some(&r) => !scc.contains(f.rel_name(r)),
+            None => d.src.is_some_and(|s| !scc.contains(f.text(s))) && d.quiet.iter().all(|&q| !scc.contains(f.rel_name(q))),
+        };
+        let mut gates: Vec<(&str, &super::program_image::ArchivedGateRef)> = f.gates().iter().map(|g| (f.text(g.key), g)).filter(|(g, d)| scc.contains(g) && !below(d)).collect();
         gates.sort_by(|a, b| (a.1.level, a.0).cmp(&(b.1.level, b.0)));
         // A gate's rule only placed it here.
         let rules: Vec<RuleKey> = rules.iter().copied().filter(|&r| !gates.iter().any(|(g, _)| *g == vs.head_at(r))).collect();
@@ -4242,7 +4254,7 @@ impl<'a> Run<'a, '_> {
         // 0094 §4). Only a positive atom counts: a negation of it holds, and an aggregate over no rows is a row.
         // A relation a request may fill during the stratum is never taken as empty. `RERAIL_KEEP_EMPTY_JOINS` runs
         // them all (to measure what leaving them out saves).
-        let rules: Vec<RuleKey> = if std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_some() { rules } else {
+        let rules: Vec<RuleKey> = if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_some()) { rules } else {
             let fillable: BTreeSet<&str> = f.answers().iter().map(|&(_, p)| f.rel_name(p)).flat_map(|p| [Some(p), f.request_of(p)]).flatten().collect();
             // A program that answers no request grows no source while it runs (a tape value's rows are admitted as a
             // request asks, decision 0431 §8): an input it has bound already holds all its rows. The cross-file part's
@@ -4309,7 +4321,7 @@ impl<'a> Run<'a, '_> {
         // `RERAIL_KEEP_EMPTY_JOINS` opens it as before.
         let asks = scc.iter().any(|r| f.request(r) || f.produced(r));
         let facts = scc.iter().any(|r| f.has_facts(r));
-        if rules.is_empty() && gates.is_empty() && !asks && !facts && std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_none() {
+        if rules.is_empty() && gates.is_empty() && !asks && !facts && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEEP_EMPTY_JOINS").is_none()) {
             for r in &rels {
                 super::native::component::hold_empty(self.db, r, types(r).into_bytes());
             }
@@ -4335,7 +4347,7 @@ impl<'a> Run<'a, '_> {
             // first reads them (`InPlaceView`, `SourceView`), unless its base's are held.
             let n = self.hold_view_in_place(&base, rel, &src, &cols, types(rel).into_bytes());
             let form = "held in place";
-            if std::env::var_os("RERAIL_SHAPE_TRACE").is_some() {
+            if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SHAPE_TRACE").is_some()) {
                 let (v, rule) = vs.rule_at(*r);
                 let body: Vec<&str> = rule.body().filter_map(|l| l.atom()).map(|a| v.rel_name(a.rel())).collect();
                 eprintln!("RERAIL_SHAPE_TRACE {rel}: a view of {base}{cols:?} ({form}; its rule reads {body:?}, {n} rows)");
@@ -4395,7 +4407,7 @@ impl<'a> Run<'a, '_> {
         // marked dead in place (`Rel::based`); its other rules add to it. Its readers read it in one literal, and no
         // row of `x` is copied or derived again.
         let based: Option<(String, String, String, RuleKey)> = (rels.len() == 1 && !f.has_facts(rels[0]) && !f.produced(rels[0])
-            && std::env::var_os("RERAIL_NO_BASED").is_none())
+            && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_NO_BASED").is_none()))
             .then(|| seeds.iter().find_map(|&r| based_rule(&vs, r, &|rel: &str| native_rels.contains(rel) && !scc.contains(rel), &|rel: &str| super::native::component::held(self.db, rel).map(|h| h.rows()))))
             .flatten();
         let seeds: Vec<RuleKey> = seeds.into_iter().filter(|&r| based.as_ref().is_none_or(|b| b.3 != r)).collect();
@@ -4466,7 +4478,7 @@ impl<'a> Run<'a, '_> {
                 Some(got) => got,
                 None => self.model.plan_rule_reused(pf, b, None)?,
             };
-            if std::env::var("RERAIL_PLAN_SHOW").is_ok_and(|w| scc.iter().any(|r| w.split(',').any(|n| n == r))) {
+            if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_PLAN_SHOW").ok()).is_some_and(|w| scc.iter().any(|r| w.split(',').any(|n| n == r))) {
                 eprintln!("plan show seed of {scc:?} head {}: work {work:.1} rows {rows:.1}: {}", b.show_head(), b.shown(&order).join(" , "));
             }
             let took = if profiling { super::profile::now() - t0 } else { 0.0 };
@@ -4738,7 +4750,7 @@ impl<'a> Run<'a, '_> {
         let mut spec = ComponentSpec { name: name.clone(), lines };
         drop(spec_span);
         // The O125 spike (`RERAIL_SPIKE_SPECS=<dir>`): each stratum named as it starts, its spec written out.
-        if let Some(dir) = std::env::var_os("RERAIL_SPIKE_SPECS") {
+        if let Some(dir) = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SPIKE_SPECS")) {
             let cpu = { let (u, s) = crate::code_rule_dsl::prof::thread_usage(); u + s };
             eprintln!("O125 stratum {name} ({} relations, {} rules) at {:.1} s CPU", rels.len(), rules.len(), cpu);
             let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{name}.spec")), format!("{}\n\n{}", rules.iter().map(|&r| { let (v, rule) = self.versions.rule_at(r); v.show_rule(rule) }).collect::<Vec<_>>().join("\n"), spec.to_text()));
@@ -4823,7 +4835,7 @@ impl<'a> Run<'a, '_> {
         // Members that start with rows (a maintained stratum's survivors, rows SQL wrote): the whole plans run in the
         // first wave, before the first chunk's live counts replan them, so they are planned again here from the
         // members' rows as the component opened (`Stats::sized`). `RERAIL_SIZED_AT_OPEN=off` plans them as before.
-        if !(placed.gpu && not_taken.is_none()) && std::env::var("RERAIL_SIZED_AT_OPEN").map_or(true, |v| v != "off") {
+        if !(placed.gpu && not_taken.is_none()) && rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SIZED_AT_OPEN").map_or(true, |v| v != "off")) {
             let text_symbols = |i: usize, c: usize| self.model.inputs.atoms.is_none() && f.types(rels[i]).get(c) == Some(&"sym");
             let live = self.fx().stats(&name, &text_symbols)?;
             let started: Vec<(String, LiveRel)> = rels.iter().zip(live).filter(|(_, l)| l.n > 0).map(|(r, l)| ((*r).to_owned(), l)).collect();
@@ -4867,7 +4879,7 @@ impl<'a> Run<'a, '_> {
         // One wave first: the seeds' rows give live statistics before the next wave, the first in which most
         // relations' deltas are all their rows and the probes run their whole plans.
         // RDL_WAVE_TRACE: the component's planned joins, in probe order, before it runs (a stalled probe is named).
-        if std::env::var_os("RDL_WAVE_TRACE").is_some() {
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RDL_WAVE_TRACE").is_some()) {
             let line_bodies: Vec<Body<'_>> = orders.iter().map(|(r, _)| vs.at(*r)).chain(probes.iter().map(|p| vs.at(p.0))).collect();
             for (k, o) in orders.iter().map(|(_, o)| o).chain(probes.iter().map(|p| &p.2)).zip(&line_bodies).map(|(o, b)| Order::new(b, o)).enumerate() {
                 eprintln!("    {name} probe {k}: {}", shown(o).join(" , "));
@@ -8187,16 +8199,19 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 }
             }
             let types: Vec<u8> = cols.iter().map(|t| sym_char(&run.model.inputs, t) as u8).collect();
-            let mut set: rustc_hash::FxHashSet<&[i64]> = rustc_hash::FxHashSet::default();
+            // The facts written in an order (the design "Planned Row Orders", step 4: inputs are loaded in one): on
+            // every column, the loader's sort counted, a repeat dropped beside the row it repeats.
             let mut unique: Vector<i64> = rerail_blocks::vector::Vector::with_capacity(rows.len());
             if cols.is_empty() {
                 // A relation of no columns holds its one fact or none.
             } else {
-                for row in rows.chunks_exact(cols.len()) {
-                    if set.insert(row) {
-                        unique.extend_from_slice(row);
-                    }
+                let mut sorted: Vec<&[i64]> = rows.chunks_exact(cols.len()).collect();
+                if sorted.windows(2).any(|w| w[0] > w[1]) {
+                    crate::code_rule_dsl::prof::count("input load: a program's facts written sorted", sorted.len());
+                    sorted.sort_unstable();
                 }
+                sorted.dedup();
+                sorted.into_iter().for_each(|row| unique.extend_from_slice(row));
             }
             let n = if cols.is_empty() { usize::from(!facts.is_empty()) } else { unique.len() / cols.len() };
             for c in 0..cols.len() {
@@ -8280,6 +8295,20 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
         pinned.extend(more);
     }
+    // Decision 0622, amended: the relations sealed at their close, those that stay to the run's end or whose last
+    // reader is at least SEAL_SPAN strata after their own (`setfix::seal_only`). One read by the next few strata alone
+    // is gone soon after: its seal's decoding, paid on every read, bought nothing at the peak.
+    {
+        let span = seal_span();
+        let sealed: HashSet<String> = sccs
+            .iter()
+            .enumerate()
+            .flat_map(|(j, scc)| scc.iter().map(move |r| (j, r)))
+            .filter(|&(j, r)| pinned.contains(r) || last.get(r).is_some_and(|&l| l >= j + span))
+            .map(|(_, r)| r.to_owned())
+            .collect();
+        super::native::setfix::seal_only(sealed);
+    }
     // Kept relations given to the caller (`hand_off`) and dropped once no later stratum reads them.
     let mut handed: BTreeSet<String> = BTreeSet::new();
     let mut unindexed: BTreeSet<String> = BTreeSet::new();
@@ -8350,7 +8379,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // The produced relations whose requests were posted together (`posted_together`): asked once, their answers taken
     // by their own strata (`Run::answered`), never asked again by a later stratum.
     let mut produced_asked: HashSet<String> = HashSet::new();
-    let mut arrived: HashMap<u64, Vec<(String, Vec<Vector<i64>>)>> = HashMap::new();
+    let mut arrived: HashMap<u64, Vec<(String, super::native::component::Given)>> = HashMap::new();
     // Relations no stratum reads, of strata that finished after the stratum following them ran: released or read
     // out at the next stratum, as they would have been at the one following them.
     let mut carry: Vec<String> = Vec::new();
@@ -10091,7 +10120,7 @@ struct Asked {
 fn take_answers<'a>(
     run: &mut Run<'a, '_>,
     asked: &mut Vec<Asked>,
-    arrived: &mut HashMap<u64, Vec<(String, Vec<Vector<i64>>)>>,
+    arrived: &mut HashMap<u64, Vec<(String, super::native::component::Given)>>,
     waiting: &mut Vec<(usize, String, Box<Driving>)>,
     outcome: &mut Outcome,
     carry: &mut Vec<String>,
@@ -10117,7 +10146,7 @@ fn take_answers<'a>(
         let a = asked.remove(k);
         run_counts().ask_suspensions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         run_counts().ask_suspended.fetch_add(a.since.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        let given: Vec<(String, Vec<Vector<i64>>)> = a.tickets.iter().flat_map(|t| arrived.remove(t).unwrap_or_default()).collect();
+        let given: Vec<(String, super::native::component::Given)> = a.tickets.iter().flat_map(|t| arrived.remove(t).unwrap_or_default()).collect();
         let _stratum = super::profile::span(|| format!("stratum {} (after its answers)", if a.key.len() > 80 { format!("{}…", &a.key[..80]) } else { a.key.clone() }));
         let log = run.logs_posted.then(|| run.answer_logs.entry(a.at).or_default());
         add_answers(&run.db, &mut run.answered, log, &a.d.name, &a.d.scc, given)?;
@@ -10317,6 +10346,12 @@ fn release_unread(db: &Connection, run: &mut Run<'_, '_>, gone: Vec<String>, pin
         }
     }
     early.released += done.len();
+}
+
+/// The strata a relation's last reader is past its own for it to be sealed at its close (`setfix::seal_only`):
+/// `RERAIL_SEAL_SPAN`, else 8.
+fn seal_span() -> usize {
+    super::profile::setting(|| std::env::var("RERAIL_SEAL_SPAN").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
 }
 
 /// Per relation, the last stratum (an index into `sccs`) whose rules read it (`first_reads`' reading).
@@ -11453,7 +11488,7 @@ mod ordered_tests {
     fn a_changed_reads_rows_that_agree_on_the_read_columns_are_no_change() {
         use crate::code_rule_dsl::facts::vtab::Source;
         let cols = || ["a", "b", "c"].map(String::from).to_vec();
-        let rel = |rows: &[[i64; 3]]| crate::code_rule_dsl::logic::native::component::columns_source(cols(), (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect());
+        let rel = |rows: &[[i64; 3]]| crate::code_rule_dsl::logic::native::component::columns_source(cols(), (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
         let minus = rel(&[[1, 10, 5], [2, 20, 6], [3, 30, 7], [2, 20, 1]]);
         let plus = rel(&[[1, 10, 9], [2, 21, 6], [4, 40, 7], [1, 10, 8]]);
         let rows = |s: &Arc<dyn Source>| (0..s.len()).map(|r| (0..3).map(|c| s.value(r, c)).collect::<Vec<i64>>()).collect::<Vec<_>>();
@@ -11862,7 +11897,7 @@ mod ordered_tests {
                 self.0.extend(&later.0);
             }
         }
-        let read = || filed::read(|base: Option<&Probed>, own: Option<&Probed>| base.into_iter().chain(own).flat_map(|p| p.0.clone()).collect::<Vec<u32>>());
+        let read = || filed::read(|layers: &[&Probed]| layers.iter().flat_map(|p| p.0.clone()).collect::<Vec<u32>>());
         let _run = rerail_prof::code_rule_dsl::logic::profile::test_run();
         let _plans = KeepPlans::start();
         let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
@@ -12023,6 +12058,42 @@ struct Past {
 }
 
 impl crate::code_rule_dsl::facts::vtab::Source for Past {
+    /// Its relation's runs, each read past the columns it skips: a run whose order leads with them (the document) is a
+    /// run each stretch of rows they hold equal, in the order of the columns after them; one ordered by no column it
+    /// reads past them is in order on all its columns, a run where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        use rerail_blocks::order::{Laid, Order};
+        let k = self.columns().len();
+        let every = Order::on(0, &(1..k).collect::<Vec<_>>());
+        let mut out = Laid::no_rows();
+        for (a, b, o) in self.of.laid().runs() {
+            let lead: Vec<usize> = if o.by_values() { o.value_cols().take_while(|&c| c < self.skip).collect() } else { Vec::new() };
+            let rest: Vec<usize> = o.value_cols().skip(lead.len()).map_while(|c| c.checked_sub(self.skip)).collect();
+            let rest = match o.hash_cols() {
+                None => Order::of_cols(&rest),
+                Some(h) => {
+                    let h: Option<Vec<usize>> = h.map(|c| c.checked_sub(self.skip)).collect();
+                    h.map(|h| Order::hashed(h[0], &h[1..], &rest))
+                }
+            };
+            let mut lo = a;
+            for r in a..=b {
+                let ends = r == b || r > a && lead.iter().any(|&c| self.of.value(r as usize, c) != self.of.value(r as usize - 1, c));
+                if !ends {
+                    continue;
+                }
+                match &rest {
+                    Some(order) => out.push(r - lo, order.clone()),
+                    None => {
+                        let stretch = Laid::stated(r - lo, every.clone(), &|i, c| self.value((lo + i) as usize, c));
+                        out.extend(&stretch);
+                    }
+                }
+                lo = r;
+            }
+        }
+        out
+    }
     fn columns(&self) -> Vec<String> {
         self.of.columns().split_off(self.skip.min(self.of.columns().len()))
     }

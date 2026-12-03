@@ -76,8 +76,19 @@ mn_control(w) :- raw_module_name(w, d, _), ast(d, w, {"language": "python", "rul
 // raw_modules projects `file.module`, which needs the package roots: the missing `module_of` facts.
 .decl raw_module(d: number, module: symbol)
 raw_module(d, m) :- ast(d, x, {"language": "python", "syntax": "valid", "rule": {"kind": "module"}}), module_of(d, m).
-.decl raw_dynamic_import(d: doc, entry: symbol)
-raw_dynamic_import(d, e) :- ast(d, x, {"language": "python", "syntax": "valid", "rule": {"all": [{"kind": "module"}, {"regex": "(?P<ENTRY>(?:\\bimport_module|\\bload_python_module|\\bimportlib\\.import_module)\\(\\s*['\\\"](?P<module>[^'\\\"]+)['\\\"]\\s*\\)\\.(?P<attr>[A-Za-z_][A-Za-z0-9_]*))"}]}}, ENTRY: e), docof(x, d).
+// `import_module("pkg.mod").attr`, `load_python_module(…)`, by name or as an attribute (`importlib.import_module`):
+// the call's one argument a plain quoted string, its result's attribute read at once. Read from the syntax, where each
+// call is, with a regex over its argument list's text alone; the rule's SQL matched one regex over every module's
+// whole text (`(?:\bimport_module|\bload_python_module|…)\(\s*['"]([^'"]+)['"]\s*\)\.(…)`).
+// The calls, found by the matcher from their callee's name (rare), before any join: a join from the names paired them
+// with every attribute of a call first (2.4 G of joins on `all`).
+.decl dynamic_import_call(c: node)
+dynamic_import_call(c) :- ast(d, c, {"language": "python", "syntax": "valid", "rule": {"kind": "call", "has": {"field": "function", "stopBy": "neighbor", "any": [{"kind": "identifier", "regex": "^(?:import_module|load_python_module)$"}, {"kind": "attribute", "has": {"field": "attribute", "stopBy": "neighbor", "regex": "^(?:import_module|load_python_module)$"}}]}}}).
+.decl raw_dynamic_import(d: doc, module: symbol, attr: symbol)
+raw_dynamic_import(d, m, a) :- dynamic_import_call(c), field(c, "function", f), field(c, "arguments", al),
+    node(d, f, _, _, fe), node(d, al, _, fe, ae), text(al, t), @rx_matches(t, "^\\(\\s*['\"][^'\"]+['\"]\\s*\\)$") = 1,
+    m = @rx_extract(t, "['\"]([^'\"]+)['\"]", 1),
+    field(x, "object", c), kind(x, "attribute"), field(x, "attribute", an), node(d, an, _, s, _), @sub(s, ae) = 1, text(an, a).
 
 // ---- inventory, declarations ----
 // Placement is declared (decision 0729): a relation over one file's nodes is that file's, handing a definition on
@@ -327,10 +338,7 @@ imported_modules(q) :- imported_module(m), m = @dot(q, x).
 dead_roots(s) :- exported_roots(s).
 dead_roots(s) :- public_methods(o, _, s), exported_roots(o).
 dead_roots(s) :- imported_modules(m), s = @concat("@module:", m).
-dead_roots(s) :- raw_dynamic_import(_, e), resolved_names(fq, s),
-    mod = @rx_extract(e, "(?:\\bimport_module|\\bload_python_module|\\bimportlib\\.import_module)\\(\\s*['\"](?P<module>[^'\"]+)['\"]\\s*\\)\\.(?P<attr>[A-Za-z_][A-Za-z0-9_]*)", 1),
-    attr = @rx_extract(e, "(?:\\bimport_module|\\bload_python_module|\\bimportlib\\.import_module)\\(\\s*['\"](?P<module>[^'\"]+)['\"]\\s*\\)\\.(?P<attr>[A-Za-z_][A-Za-z0-9_]*)", 2),
-    fq = @concat(mod, ".", attr).
+dead_roots(s) :- raw_dynamic_import(_, mod, attr), fq = @concat(mod, ".", attr), resolved_names(fq, s).
 
 // ---- reach_edges ----
 // A definition's reference graph symbol by its node path and document (per file).
@@ -350,6 +358,10 @@ reach_edges(id, s) :- declarations(id, _, _, _, _, m, _), s = @concat("@module:"
 reach_edges(s, id) :- module_names(_, m, n), declarations(id, _, _, n, _, m, _), s = @concat("@module:", m).
 reach_edges(s, id) :- module_names(_, m, n), imports(_, m, n, t, "symbol"), declarations(id, _, _, _, _, _, t), !local_name(m, n), s = @concat("@module:", m).
 reach_edges(mid, oid) :- structural_protocol(c), class_id(mid, c), dead_traits(mid, _, _, n, _, _, _), dead_traits(oid, _, _, n, "method", _, _), class_id(oid, oc), oc != c.
+// The join by method name starts from the protocols' members (about 1.9 K rows), never from every class's methods.
+// Method names are skewed (`__init__`, …: 536 methods a name where 102 were priced); the two orders priced near even,
+// and a run led by the methods did 20 M rows of work for 3.15 s without being flagged slow (Q607).
+.shape dead_traits after structural_protocol
 .decl constructor_hook(name: symbol)
 constructor_hook("__new__"). constructor_hook("__init__"). constructor_hook("__init_subclass__"). constructor_hook("__post_init__").
 constructor_hook("__set_name__"). constructor_hook("__class_getitem__").

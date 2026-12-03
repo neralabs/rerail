@@ -1,10 +1,10 @@
 //! A `.rerail` tape's reads (decision 0736): a node's kind, field, children, span and text, read where the tape and
-//! its source lie, a slot's bytes in a twin, a document's home on the host. Format 16's reads (`read_in_place`,
-//! `F16`) with the rr language's table; nothing is copied.
+//! its source lie, a slot's bytes in a twin, a document's home on the host. Its format's reads (`AnyTape::in_place`:
+//! format 16's or 17's) with the rr language's table; nothing is copied.
 
 use rerail_rr_syntax::tape::{FIRST_ANONYMOUS, Kind, entry_kind_field};
 use rerail_rr_syntax::syntax::unescape_each;
-use rerail_rr_syntax::tape_format::f16::{F16, read_checked};
+use rerail_rr_syntax::tape_format::tape::AnyTape;
 use rerail_rr_syntax::tape_format::tape::Tape as _;
 
 /// A string literal's value, read where its body lies in the source: the body itself when it has no escape, else its
@@ -47,7 +47,7 @@ impl<'t> Str<'t> {
     pub fn write(&self, to: &mut [u8]) {
         let mut at = 0;
         self.each_utf8(|b| {
-            // copy: derived: a text interned: its value written once into the atoms block.
+            // A text interned: its value written once into the atoms block.
             to[at..at + b.len()].copy_from_slice(b);
             at += b.len();
         });
@@ -58,20 +58,20 @@ impl<'t> Str<'t> {
 /// A tape's reads: a node's kind, field, children and text, where the tape lies.
 #[derive(Clone, Copy)]
 pub struct Reads<'t> {
-    r: F16<'t>,
+    r: AnyTape<'t>,
     src: &'t str,
 }
 
 impl<'t> Reads<'t> {
     /// A tape's reads over its reader and its source.
-    pub fn new(r: F16<'t>, src: &'t str) -> Reads<'t> {
+    pub fn new(r: AnyTape<'t>, src: &'t str) -> Reads<'t> {
         Reads { r, src }
     }
 
     /// The reads of a tape's bytes and its source where they lie (a slot's), with the rr language's table: `None` when
-    /// they are not a tape of it (`read_in_place` says why).
+    /// they are not a tape of it (`AnyTape::in_place` says why).
     pub fn in_place(tape: &'t [u8], src: &'t str) -> Option<Reads<'t>> {
-        Some(Reads { r: read_checked(tape, rerail_rr_syntax::tape::lang())?, src })
+        Some(Reads { r: AnyTape::in_place(tape, rerail_rr_syntax::tape::lang()).ok()?, src })
     }
 
     pub fn len(&self) -> usize {

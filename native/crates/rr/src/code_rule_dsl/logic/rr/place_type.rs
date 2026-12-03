@@ -84,6 +84,20 @@ pub(crate) fn core_column_type(rel: &str, i: usize) -> Option<&'static str> {
     core_decls().get(rel).and_then(|c| c.get(i)).map(String::as_str)
 }
 
+/// Whether column `i` (named `column`) of the batch's base relation `rel` holds a place (a node, line, match or
+/// token: one of its file's cells): core.rerail's type where core declares `rel`; a typed read's (`line_start_column`)
+/// its place first, then its counterpart's (`col`'s); else as the batch's makers name a node's column
+/// (`syntax::node_column_name`: T's `intval(n, v)`).
+pub fn base_node_column(rel: &str, i: usize, column: &str) -> bool {
+    if let Some(t) = core_column_type(rel, i) {
+        return is_place(t);
+    }
+    if let Some((_, _, counterpart)) = crate::code_rule_dsl::facts::core::TYPED_READS.iter().find(|(r, _, _)| *r == rel) {
+        return i == 0 || core_column_type(counterpart, i).is_some_and(is_place);
+    }
+    !core_decls().contains_key(rel) && crate::code_rule_dsl::facts::vtab::syntax::node_column_name(column)
+}
+
 const CORE: &str = include_str!("../../../../../../../docs/rule-syntax/lib/core.rerail");
 
 /// core.rerail's declarations, their column types as written (the engine's reads' `place` read as a node's), read
@@ -203,9 +217,11 @@ impl<F: Reads> Seen<'_, F> {
             }
             // `match(re, s)` and `match_all(re, s, …)` over a symbol: checked once the subject's types are known.
             ("match" | "match_all", None) => {}
-            // `ast(d, n, {…})`: a pattern's match, its document and its node (`Lit::Ast`); no declaration types it.
+            // `ast(d, n, {…})`: a pattern's match, its document and its node (`Lit::Ast`); no declaration types it. The
+            // translator's `ast(n, {…})` names the node alone.
             ("ast", None) if !self.own.contains(written) => {
-                for (a, ty) in args.iter().zip(["doc", "node"]) {
+                let types: &[&str] = if args.len() >= 3 { &["doc", "node"] } else { &["node"] };
+                for (a, ty) in args.iter().zip(types.iter().copied()) {
                     if let Some(x) = self.var(a) {
                         self.add(&x, ty);
                     }

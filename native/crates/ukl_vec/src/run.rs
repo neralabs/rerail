@@ -151,26 +151,8 @@ fn first(m: u32) -> usize {
 /// The lanes of `v` that are not 0.
 #[inline(always)]
 fn tomask(v: &V32) -> u32 {
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: NEON is every aarch64 CPU's; the loads are within `v` and the constant.
-    unsafe {
-        use std::arch::aarch64::*;
-        let bits = vld1q_u32([1u32, 2, 4, 8].as_ptr());
-        let mut m = 0u32;
-        for k in 0..W / 4 {
-            let x = vld1q_u32(v.as_ptr().add(4 * k));
-            m |= vaddvq_u32(vandq_u32(vtstq_u32(x, x), bits)) << (4 * k);
-        }
-        m
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        let mut m = 0u32;
-        for (l, x) in v.iter().enumerate() {
-            m |= u32::from(*x != 0) << l;
-        }
-        m
-    }
+    use rerail_simd::prelude::*;
+    Simd::<u32, W>::from_array(*v).simd_ne(Simd::splat(0)).to_bitmask() as u32
 }
 
 /// `o`'s lanes of `mask` set to `x`'s.

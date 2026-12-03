@@ -57,6 +57,8 @@ pub mod ids;
 pub const RELATION_READS: &str = "#include <ukl/reads/relation.h>\n";
 pub mod journal;
 pub mod kept;
+#[cfg(test)]
+mod kept_lab;
 pub mod ledger;
 pub mod located;
 pub mod node_id;
@@ -105,7 +107,7 @@ pub use rerail_delta_core::structure;
 /// Structures in flat memory: offsets, arenas and the working forms over them (`rerail_delta_core::flat`).
 pub use rerail_delta_core::flat;
 /// The hash every index and every kernel uses for a key: the floor's (`rerail_delta_core::hash`).
-pub use rerail_delta_core::hash::{SEED, key_hash, mix};
+pub use rerail_delta_core::hash::{SEED, key_hash, mix, row_digest};
 
 /// The UKL declarations of `T` and of everything it nests: structs in dependency order, each followed by its size and
 /// offset assertions against the Rust layout.

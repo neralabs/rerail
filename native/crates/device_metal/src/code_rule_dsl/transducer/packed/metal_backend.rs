@@ -306,7 +306,6 @@ impl PreparedAnchorScan {
         if hit_count > self.table.nodes {
             return Err(Error::BackendFailure);
         }
-        // copy: not block data (the kernel's hits, sorted for the files' order)
         let mut hits = unsafe { std::slice::from_raw_parts(self.hits.contents().cast::<[u32; 2]>(), hit_count) }.to_vec();
         // Atomic append order is undefined. Global node order is file order plus preorder order.
         hits.sort_unstable_by_key(|hit| hit[0]);

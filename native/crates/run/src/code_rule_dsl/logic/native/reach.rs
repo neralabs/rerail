@@ -457,6 +457,10 @@ impl Source for Closed {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
+    /// By start, then by node: the starts sorted (`starts`), each one's bitmap read in id order over a sorted domain.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::one(self.len() as u32, rerail_blocks::order::Order::on(0, &[1]))
+    }
     fn columns(&self) -> Vec<String> {
         vec!["c0".into(), "c1".into()]
     }

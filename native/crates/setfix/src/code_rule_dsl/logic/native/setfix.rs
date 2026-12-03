@@ -97,6 +97,8 @@ mod key_tests;
 #[cfg(test)]
 mod index_order_tests;
 #[cfg(test)]
+mod order_at_close_tests;
+#[cfg(test)]
 mod loop_lab_tests;
 // `bounded_tests` reads the language (`rr::parse_version`), and `retain_tests` the planner's retention: `rerail-logic`'s
 // facade of this module mounts them.
@@ -120,6 +122,7 @@ pub use forms::executor_names;
 mod cands;
 mod class_site;
 mod keysort;
+mod walked;
 /// The relational lab's write-back over the run's setting (`set_write_back`): 0 the run's, 1 on, 2 off.
 #[cfg(any(test, feature = "test-hooks"))]
 static TEST_WRITE_BACK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -155,21 +158,77 @@ pub fn set_settle_sorted(sorted: Option<bool>) {
     TEST_SETTLE.set(match sorted { None => 0, Some(false) => 1, Some(true) => 2 });
 }
 
-/// Whether a wave's rows are sorted into their relation's first order as they settle (`RERAIL_SETTLE=sorted`), not
-/// kept in the order they came with that order recorded (`Fresh::settle_as_came`).
+/// Whether a wave's rows are sorted into their relation's first order as they settle, in the run that made them (the
+/// classes order and dedup a head's rows: its close and its readers' open order none), not kept in the order they
+/// came with that order recorded (`Fresh::settle_as_came`, `RERAIL_SETTLE=came`, a measurement's other side): kept
+/// so, the first order was built at the relation's close (`index_rest`), 1.75 s of the `all` corpus's 3.5 s of closes.
 fn settle_sorted() -> bool {
     match TEST_SETTLE.get() {
         1 => return false,
         2 => return true,
         _ => {}
     }
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SETTLE").as_deref() == Ok("sorted"))
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SETTLE").as_deref() != Ok("came"))
 }
 
-/// Whether a relation's first order is built when nothing reads it (`RERAIL_FIRST_ORDER=built`), not left unbuilt
-/// until a probe binds it (`Rel::defer_first`).
-fn first_order_built() -> bool {
-    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_FIRST_ORDER").as_deref() == Ok("built"))
+/// The relations a run seals at their close (decision 0622, amended 2026-12-01): those its planner keeps to the run's
+/// end or whose last reader is strata later (`seal_only`). `None`: no planner said (a test's run, or SQL's), and every
+/// relation is sealed, as before.
+#[derive(Default)]
+struct SealOnly(std::sync::Mutex<Option<std::sync::Arc<std::collections::HashSet<String>>>>);
+
+/// The relations this run seals at their close (`SealOnly`), the planner's.
+pub fn seal_only(rels: std::collections::HashSet<String>) {
+    *crate::code_rule_dsl::logic::run::local::<SealOnly>().0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::new(rels));
+}
+
+/// The least bytes of raw columns a relation is sealed at (`seals_at_close`): 32 MB, so that nearly nothing is (dead
+/// code on `all` seals no relation at its close), only a very large relation a run keeps long.
+/// `RERAIL_SEAL_BYTES` sets it.
+fn seal_bytes() -> usize {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_SEAL_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(32 << 20))
+}
+
+/// Whether relation `table`, of `bytes` raw, is sealed as it is frozen (decision 0622): where it lives long enough for
+/// the memory to matter, its readers' decoding paid for by it. Sealed at every close, dead code on `all` took 24 G
+/// (5%) more instructions, the peak no lower beyond the runs' spread: most relations were gone soon after their
+/// close. `RERAIL_SEAL=all` seals every one, as before.
+fn seals_at_close(table: &str, bytes: usize) -> bool {
+    if crate::code_rule_dsl::facts::rows::seal_all() {
+        return true;
+    }
+    let only = crate::code_rule_dsl::logic::run::local_if_any::<SealOnly>().and_then(|s| s.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+    seals(only.as_deref(), table, bytes, seal_bytes())
+}
+
+/// `seals_at_close`'s rule: every relation where no planner named those to seal, else a named one of at least `floor`
+/// bytes.
+fn seals(only: Option<&std::collections::HashSet<String>>, table: &str, bytes: usize, floor: usize) -> bool {
+    only.is_none_or(|only| bytes >= floor && only.contains(table))
+}
+
+#[cfg(test)]
+#[test]
+fn a_rows_hash_read_a_column_at_a_time_is_its_hash_read_a_row_at_a_time() {
+    let k = 3;
+    let flat: Vec<i64> = (0..3 * 700).map(|x| (x * 7919) % 1013 - 400).collect();
+    let rows: &[i64] = &flat;
+    // Runs of consecutive ids, longer and shorter than a window, and gaps.
+    let ids: Vec<u32> = (0..300).chain(305..306).chain(310..700).collect();
+    let got = row_hashes(rows, k, &ids);
+    for (&q, &h) in ids.iter().zip(&got) {
+        assert_eq!(h, Seen::hash((0..k).map(|c| runs::RowData::value(rows, q, k, c))), "row {q}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_relation_is_sealed_at_close_where_its_planner_keeps_it_and_it_is_large() {
+    let only: std::collections::HashSet<String> = ["kept".to_owned()].into();
+    assert!(seals(None, "any", 0, 1 << 20), "no planner's list: every relation, as before");
+    assert!(seals(Some(&only), "kept", 1 << 20, 1 << 20));
+    assert!(!seals(Some(&only), "kept", (1 << 20) - 1, 1 << 20), "below the floor");
+    assert!(!seals(Some(&only), "gone_soon", 1 << 30, 1 << 20), "not one the planner keeps");
 }
 
 /// Rows settled as they came (`Fresh::settle_as_came`), over the process: what a test asserts reached that path.
@@ -193,71 +252,25 @@ pub fn take_settle_orders() -> Vec<(Vec<usize>, Vec<usize>, u64)> {
 /// The order rows `lo..hi` of `d` lie in, as they came: the column they are most in order on (the first order's
 /// first, on a tie), then each next column that keeps the rows equal on those before it in order; and the stretches
 /// of at least `IN_ORDER` rows between the rows out of that order, each in it. `first`: the relation's first order.
-/// `f` on each row `i` of `lo + 1..hi` that orders before the row before it on `cols` (as `runs::cmp_ids`
-/// compares them), until `f` returns `true`: the columns read a window of 256 rows at a time where they lie
-/// (`RowData::values`), each row compared with the one before it in the window, not two value searches a compare.
-/// `false` (nothing done) where `cols` are none or past 8.
-fn each_break<D: runs::RowData + ?Sized>(d: &D, k: usize, cols: &[usize], lo: u32, hi: u32, mut f: impl FnMut(u32) -> bool) -> bool {
-    const W: usize = 256;
-    let m = cols.len();
-    if m == 0 || m > 8 {
-        return false;
-    }
-    let mut buf = [[0i64; W]; 8];
-    let mut prev = [0i64; 8];
-    let mut at = lo;
-    while at < hi {
-        let n = ((hi - at) as usize).min(W);
-        for (j, &c) in cols.iter().enumerate() {
-            d.values(at, k, c, &mut buf[j][..n]);
-        }
-        // Row `x` of the window across its columns' buffers.
-        #[allow(clippy::needless_range_loop)]
-        for x in 0..n {
-            let i = at + x as u32;
-            if i > lo {
-                let mut ord = std::cmp::Ordering::Equal;
-                for j in 0..m {
-                    ord = prev[j].cmp(&buf[j][x]);
-                    if ord.is_ne() {
-                        break;
-                    }
-                }
-                if ord.is_gt() && f(i) {
-                    return true;
-                }
-            }
-            for j in 0..m {
-                prev[j] = buf[j][x];
-            }
-        }
-        at += n as u32;
-    }
-    true
-}
-
+///
+/// Each column is read once, a window of 256 rows at a time where it lies (`RowData::values`), into two bits a row:
+/// equal to the row before, and after it (`Steps`). A row is out of order on columns `cols + c` where it is on `cols`,
+/// or equal there and after on `c`: each column tried is then a pass over words of those bits, not over the rows.
+/// Tried by reading the rows again for each column and each prefix, the search was 2.4 G of dead code's run on
+/// `all`, a third of its settles.
 fn lying_order<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32, first: &[usize]) -> Vec<(u32, u32, Vector<usize>)> {
     if hi <= lo || k == 0 {
         return Vec::new();
     }
-    // The rows out of order on `cols`, counted to `stop` at most.
-    let breaks = |cols: &[usize], stop: usize| {
-        let mut n = 0;
-        if each_break(d, k, cols, lo, hi, |_| {
-            n += 1;
-            n > stop
-        }) {
-            return n;
-        }
-        for i in lo + 1..hi {
-            if runs::cmp_ids(d, k, cols, i - 1, i).is_gt() {
-                n += 1;
-                if n > stop {
-                    break;
-                }
-            }
-        }
-        n
+    let steps = Steps::of(d, k, lo, hi);
+    let words = steps.words;
+    // The rows out of order on the columns chosen (`after`), and those equal on them all (`same`).
+    let mut after = vec![0u64; words];
+    let mut same = vec![u64::MAX; words];
+    steps.clear_past(&mut same);
+    let breaks_with = |after: &[u64], same: &[u64], c: usize| -> usize {
+        let (_, gt) = steps.col(c);
+        after.iter().zip(same).zip(gt).map(|((&a, &s), &g)| (a | (s & g)).count_ones() as usize).sum()
     };
     let tries: Vec<usize> = first.iter().copied().chain((0..k).filter(|c| !first.contains(c))).collect();
     let mut cols: Vec<usize> = Vec::new();
@@ -265,15 +278,18 @@ fn lying_order<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32, fir
     loop {
         let mut pick: Option<(usize, usize)> = None;
         for &c in tries.iter().filter(|c| !cols.contains(c)) {
-            let mut t = cols.clone();
-            t.push(c);
-            let b = breaks(&t, pick.map_or(best, |p| p.1).min(hi as usize));
+            let b = breaks_with(&after, &same, c);
             // A next column only where it puts no row out of the order the columns before it keep.
             if (cols.is_empty() || b <= best) && pick.is_none_or(|p| b < p.1) {
                 pick = Some((c, b));
             }
         }
         let Some((c, b)) = pick else { break };
+        let (eq, gt) = steps.col(c);
+        for ((a, s), (&e, &g)) in after.iter_mut().zip(same.iter_mut()).zip(eq.iter().zip(gt)) {
+            *a |= *s & g;
+            *s &= e;
+        }
         cols.push(c);
         best = b;
     }
@@ -285,22 +301,103 @@ fn lying_order<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32, fir
         }
         start = i;
     };
-    let mut at: Vec<u32> = Vec::new();
-    if each_break(d, k, &cols, lo, hi, |i| {
-        at.push(i);
-        false
-    }) {
-        at.into_iter().chain([hi]).for_each(&mut cut);
-    } else {
-        for i in lo + 1..=hi {
-            if i == hi || runs::cmp_ids(d, k, &cols, i - 1, i).is_gt() {
-                cut(i);
+    for (w, &bits) in after.iter().enumerate() {
+        let mut b = bits;
+        while b != 0 {
+            cut(lo + (w * 64) as u32 + b.trailing_zeros());
+            b &= b - 1;
+        }
+    }
+    cut(hi);
+    out
+}
+
+/// Each of rows `ids`' hash (`Seen::hash`), read a column at a time, a window of rows of each contiguous run of `ids`
+/// at a time where they lie (`RowData::values`), not a value at a time.
+fn row_hashes<D: runs::RowData + ?Sized>(d: &D, k: usize, ids: &[u32]) -> Vec<u64> {
+    const W: usize = 256;
+    let mut out = vec![rerail_blocks::SEED; ids.len()];
+    let mut buf = [0i64; W];
+    let mut i = 0;
+    while i < ids.len() {
+        // The run of consecutive ids from `i`, at most a window.
+        let mut j = i + 1;
+        while j < ids.len() && j - i < W && ids[j] == ids[j - 1] + 1 {
+            j += 1;
+        }
+        for c in 0..k {
+            d.values(ids[i], k, c, &mut buf[..j - i]);
+            for (h, &v) in out[i..j].iter_mut().zip(&buf[..j - i]) {
+                *h = rerail_blocks::mix(*h, v);
             }
         }
+        i = j;
     }
     out
 }
+
+/// Each column's steps from row to row over rows `lo..hi`, two bits a row (bit `i - lo` of a column's words): the row
+/// equal to the row before on the column, and after it. The first row is neither (it has no row before).
+struct Steps {
+    words: usize,
+    n: usize,
+    /// Per column: its `words` equal bits, then its `words` after bits.
+    bits: Vec<u64>,
+}
+
+impl Steps {
+    fn of<D: runs::RowData + ?Sized>(d: &D, k: usize, lo: u32, hi: u32) -> Steps {
+        // A window of rows a read, a whole number of words: each word's 64 bits made in one loop of compares, its
+        // row before it the window's slot before it (`buf[0]`: the last row of the window before).
+        const W: usize = 256;
+        let n = (hi - lo) as usize;
+        let words = n.div_ceil(64);
+        let mut bits = vec![0u64; 2 * words * k];
+        let mut buf = [0i64; W + 1];
+        for c in 0..k {
+            let (eq, gt) = bits[2 * words * c..2 * words * (c + 1)].split_at_mut(words);
+            let mut at = 0usize;
+            while at < n {
+                let m = (n - at).min(W);
+                d.values(lo + at as u32, k, c, &mut buf[1..=m]);
+                // The first row has no row before it: its own value, neither equal nor after.
+                if at == 0 {
+                    buf[0] = buf[1];
+                }
+                for (j, (e, g)) in eq[at / 64..(at + m).div_ceil(64)].iter_mut().zip(&mut gt[at / 64..(at + m).div_ceil(64)]).enumerate() {
+                    let from = j * 64;
+                    let len = (m - from).min(64);
+                    let (mut we, mut wg) = (0u64, 0u64);
+                    for x in 0..len {
+                        let (p, v) = (buf[from + x], buf[from + x + 1]);
+                        we |= u64::from(p == v) << x;
+                        wg |= u64::from(p > v) << x;
+                    }
+                    *e = we;
+                    *g = wg;
+                }
+                if at == 0 {
+                    eq[0] &= !1;
+                }
+                buf[0] = buf[m];
+                at += m;
+            }
+        }
+        Steps { words, n, bits }
+    }
+    /// Column `c`'s equal bits and after bits.
+    fn col(&self, c: usize) -> (&[u64], &[u64]) {
+        self.bits[2 * self.words * c..2 * self.words * (c + 1)].split_at(self.words)
+    }
+    /// `bits`' bits past the last row cleared.
+    fn clear_past(&self, bits: &mut [u64]) {
+        if self.n % 64 != 0 && let Some(last) = bits.last_mut() {
+            *last &= (1u64 << (self.n % 64)) - 1;
+        }
+    }
+}
 pub use class_site::{CompRows, DeviceClass, Inputs};
+pub use class_site::take_repeats as take_class_repeats;
 mod kinds;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use kinds::{batched_rows_for_tests as kind_batched_rows, force_for_tests as kind_batches_forced};
@@ -320,6 +417,8 @@ pub use access::value_indexes_built_for_tests as value_indexes_built;
 pub use cands::value_bit_tests_for_tests as value_bit_tests;
 pub mod access;
 mod sorted_hash;
+mod bitmaps;
+mod serving;
 pub mod table;
 pub mod level;
 // cratify: `device` is rerail-device-metal's (it mounts it)
@@ -594,7 +693,7 @@ pub struct OnConn {
     /// Its open components, by name.
     components: parking_lot::Mutex<HashMap<String, Arc<Mutex<Component>>>>,
     /// The relations of components run with `nowrite`, by table, until they are materialized.
-    derived: parking_lot::Mutex<HashMap<String, Arc<InRel>>>,
+    derived: parking_lot::RwLock<HashMap<String, Arc<InRel>>>,
     /// The relations `adopt`ed into its next run.
     adopted: parking_lot::Mutex<std::collections::BTreeSet<String>>,
     /// Input relations loaded for joins, by spec, for the run that loaded them (`INPUTS` before: see `forget_inputs`).
@@ -648,7 +747,7 @@ pub fn held_on(conn: impl Scoped) -> Vec<(String, usize, usize, [usize; 3])> {
         let (values, levels, index) = r.held_bytes();
         (name, rows_held(r), r.k, [values, levels, index])
     };
-    let mut out: Vec<_> = on.derived.lock().iter().map(|(n, r)| row(n.clone(), r)).collect();
+    let mut out: Vec<_> = on.derived.read().iter().map(|(n, r)| row(n.clone(), r)).collect();
     out.extend(on.inputs.lock().iter().map(|(key, r)| row(format!("input: {}", key.sql.chars().take(80).collect::<String>()), r)));
     out
 }
@@ -668,7 +767,7 @@ pub fn held_by_name() -> Vec<(String, usize, usize, usize, usize, usize, usize)>
         e.5 += r.rows.index_resident_bytes();
     };
     for c in &conns {
-        for (name, r) in c.derived.lock().iter() {
+        for (name, r) in c.derived.read().iter() {
             add(name.clone(), r);
         }
         for (key, r) in c.inputs.lock().iter() {
@@ -914,6 +1013,11 @@ pub struct Rel { table: String, types: Vec<u8>,
              /// sorted or merged (on flow0, 2.17M derived for 567k kept). Filled to `n` as each wave's rows land
              /// (`push_fresh`); read only while it holds every row (`members_n == n`).
              members: keys::RowSet, members_n: usize,
+             /// Rows written one at a time (`push`), not by a wave's settle or a device's lot: the profile's count of
+             /// rows whose writer noted no order.
+             pushed_one: u64,
+             /// Where those rows were pushed from, each site's count (`push`'s caller).
+             pushed_at: Vec<(&'static std::panic::Location<'static>, u64)>,
              /// The last wave's rows written for it (its `Seen`'s): the next wave's table sized for them at once.
              seen_rows: usize }
 
@@ -1010,7 +1114,7 @@ fn sketches_of(syms: &[bool], rows: &Rows, k: usize, n: usize, dead: &[u64]) -> 
 }
 
 fn find_row<D: RowData + ?Sized>(orders: &[Index], data: &D, k: usize, row: &[i64], skip: impl Fn(u32) -> bool) -> Option<u32> {
-    let o = orders.first().filter(|o| !o.deferred)?;
+    let o = orders.first()?;
     let mut key = [0i64; MAX_KEY];
     let key = permuted(&o.cols, |c| row[c], &mut key);
     o.find(data, k, key, None).ids().find(|&id| !skip(id) && data.row(id, k) == row)
@@ -1224,8 +1328,11 @@ impl Rel {
             return false;
         }
         self.ndead += 1;
+        // Its kills since its start ascending (`Since`'s flips), each in its place as it is made: its close orders none.
         if let Some(o) = &mut self.from {
-            o.killed().push(id);
+            let killed = o.killed();
+            let at = killed.partition_point(|&x| x < id);
+            killed.insert(at, id);
         }
         self.uncount_row(id);
         true
@@ -1247,14 +1354,20 @@ impl Rel {
             stats.0.delta(&[], &row, k);
         }
     }
-    pub fn new(table: &str, types: &[u8]) -> Rel {
+    /// A relation of no rows yet, stored in `order` (AD-015: every column once, its first order; no default). Its
+    /// writers write each row in it, and its first order never changes once it holds a row: a reader's other key is
+    /// another order (`want`).
+    pub fn new(table: &str, types: &[u8], order: &[usize]) -> Rel {
         let k = types.len();
         assert!(k <= MAX_KEY, "{table}: {k} columns, past the {MAX_KEY} an order is probed with");
+        let mut each = order.to_vec();
+        each.sort_unstable();
+        assert!(each.iter().copied().eq(0..k), "{table}: its order {order:?} is not its {k} columns, each once");
         let (types, syms) = split_types(types);
         Rel { table: table.to_string(), types, syms, k, n: 0, data: Rows::new(k), stored: 0, lo: 0, hi: 0, wave: 0,
-              idx: vec![Index::led((0..k).collect())], serves: vec![Vec::new()], indexed: 0, pending: keys::RowSet::default(),
-              sketches: vec![Sketch::default(); k], ranges: vec![[i64::MAX, i64::MIN]; k], dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), sorted: Default::default(), from: None,
-              level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, seen_rows: 0 }
+              idx: vec![Index::led(order.iter().copied().collect())], serves: vec![Vec::new()], indexed: 0, pending: keys::RowSet::default(),
+              sketches: vec![Sketch::default(); k], ranges: vec![[i64::MAX, i64::MIN]; k], dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), sorted: runs::Sorted::no_rows(), from: None,
+              level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), lbase: 0, leveled: true, stats: None, lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, pushed_one: 0, pushed_at: Vec::new(), seen_rows: 0 }
     }
     /// Its columns of symbols (its type `s`): where a device's made texts are named (`fixpoint_classes`).
     pub fn symbol_cols(&self) -> Vec<usize> {
@@ -1272,7 +1385,7 @@ impl Rel {
             return Err(err(format!("{}: a lattice of {keys} key columns over {} columns", self.table, self.k)));
         }
         let rows = self.data.to_vec(0, self.n, self.k);
-        let mut fresh = Rel::new(&self.table, &self.types.clone());
+        let mut fresh = Rel::new(&self.table, &self.types.clone(), &self.idx[0].cols.clone());
         fresh.syms = self.syms.clone();
         fresh.stored = 0;
         fresh.lat = Some(Box::new(Lat { name: name.to_owned(), keys, lattice, widen, map: keys::KeyMap::new(None, 0) }));
@@ -1459,11 +1572,17 @@ impl Rel {
                    // Its rows' bounds as its kept relation's (read once there); a relation it cannot read so, none.
                    ranges: (0..k).map(|c| old.col_range(c).unwrap_or(if old.n > 0 { [i64::MIN, i64::MAX] } else { [i64::MAX, i64::MIN] })).collect(),
                    dead, ndead, summaries: Default::default(), sorted: old.sorted.clone(), from, level,
-                   lbase: 0, leveled: true, stats, lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, seen_rows: 0 })
+                   lbase: 0, leveled: true, stats, lat: None, cap: u32::MAX, ordered: false, keyed: Vec::new(), broke: Vec::new(), room: std::sync::OnceLock::new(), members: keys::RowSet::default(), members_n: 0, pushed_one: 0, pushed_at: Vec::new(), seen_rows: 0 })
     }
     /// `based`'s relation, made from `old`'s rows less those of `gone` rather than in place (compacted).
     fn compacted(table: &str, types: &[u8], old: &InRel, gone: Option<&InRel>) -> Rel {
-        let mut rel = Rel::new(table, types);
+        // Its rows pushed in `old`'s order: stored in the order `old`'s rows lie in (its runs' most rows'), its
+        // other columns after.
+        let lying = old.orders().lying(0, old.len() as u32).unwrap_or_default();
+        let mut order: Vec<usize> = lying.into_iter().filter(|&c| c < types.len()).collect();
+        let rest: Vec<usize> = (0..types.len()).filter(|c| !order.contains(c)).collect();
+        order.extend(rest);
+        let mut rel = Rel::new(table, types, &order);
         rel.syms = syms_or(types, old);
         let k = rel.k;
         let mut gone_rows: rustc_hash::FxHashSet<Vector<i64>> = Default::default();
@@ -1546,38 +1665,38 @@ impl Rel {
         if let Some(id) = self.pending.find(data, k, row, &skip) {
             return Some(id);
         }
-        if self.idx[0].deferred {
-            // The first order not built (`defer_first`): its set holds every row before `pending`'s.
-            debug_assert!(self.members_n >= self.indexed, "{}: a deferred first order with rows its set lacks", self.table);
-            return self.members.find_hashed(data, k, row, Seen::hash(row.iter().copied()), skip);
-        }
         find_row(&self.idx, data, k, row, skip)
     }
     pub fn contains(&self, row: &[i64]) -> bool {
         self.find(row, |id| is_dead(&self.dead, id)).is_some()
     }
     /// Probes will bind the key set `keys` (columns): an order whose leading columns are that set answers them. An
-    /// order whose key sets are a chain with it is reordered to answer it too (re-sorted, as rarely as a probe is
-    /// planned); otherwise a new order is made, 4 bytes a row.
+    /// order past the first whose key sets are a chain with it is reordered to answer it too (re-sorted, as rarely as
+    /// a probe is planned); otherwise a new order is made, 4 bytes a row. The first order is never reordered: it is
+    /// the order its rows are stored in (AD-015).
     fn want(&mut self, keys: &[usize]) {
+        self.want_from(keys, 1);
+    }
+    /// `want`, while the component's orders are planned (`open`, before `plan_orders`): the first order of a relation
+    /// holding no row yet may be reordered to answer it too, the readers' choice the plan weighs (nothing is sorted).
+    fn want_planning(&mut self, keys: &[usize]) {
+        let first = usize::from(self.n > 0 || self.indexed > 0);
+        self.want_from(keys, first);
+    }
+    fn want_from(&mut self, keys: &[usize], first: usize) {
+        self.want_shaped(keys, first, true);
+    }
+    /// An extra order answering `keys`, written with the relation's rows from now (the order planner's forms): led by
+    /// the key's hash (`hashed`) or by its columns; none where an order answers them already.
+    fn want_order(&mut self, keys: &[usize], hashed: bool) {
+        self.want_shaped(keys, 1, hashed);
+    }
+    fn want_shaped(&mut self, keys: &[usize], first: usize, hashed: bool) {
         let _reads_for = rerail_blocks::col::reads::tag(2);
         let mut set: Vector<usize> = keys.iter().copied().collect();
         set.sort_unstable();
         set.dedup();
         if set.is_empty() || set.len() > self.k {
-            // A probe binds it: the first order built, whatever it then serves.
-            self.build_first();
-            return;
-        }
-        // A set of every column while the first order is unbuilt: its probes ask the relation's set for their one row
-        // (`probe_whole`); the order stays unbuilt.
-        if self.idx[0].deferred && set.len() == self.k && self.k <= MAX_KEY {
-            return;
-        }
-        // The first order unbuilt (`defer_first`) serves no set: it takes this one, its columns as the rows lie.
-        if self.idx[0].deferred {
-            self.serves[0].push(set);
-            self.build_first();
             return;
         }
         // Answered already: the order keeps answering it (a later reorder keeps every set it serves a prefix).
@@ -1587,15 +1706,17 @@ impl Rel {
         }
         let chain = |sets: &[Vector<usize>]| sets.iter().all(|t| t.iter().all(|c| set.contains(c)) || set.iter().all(|c| t.contains(c)));
         let (data, k) = (&self.data, self.k);
-        if let Some(i) = (0..self.idx.len()).find(|&i| chain(&self.serves[i])) {
-            self.serves[i].push(set);
-            let cols = chained(&self.serves[i], k);
-            charge(Unit::IndexEntry, self.idx[i].rows() as u64);
-            self.idx[i].reorder(data, k, cols, &self.sorted);
+        // The first order, holding no row yet (pass 1, `want_planning`), may lead with a reader's key: the rows are
+        // then written in it. No order holding rows is reordered.
+        if first == 0 && self.n == 0 && self.indexed == 0 && chain(&self.serves[0]) {
+            self.serves[0].push(set);
+            let cols = chained(&self.serves[0], k);
+            self.idx[0].reorder(data, k, cols, &self.sorted);
         } else {
-            let lying = self.sorted.lying(0, self.indexed as u32).unwrap_or_default();
-            let cols = chained_as(std::slice::from_ref(&set), k, &lying);
-            let mut ix = Index::led(cols);
+            // A reader's key no order answers: an order of its own led by the key's hash, then the key, then the first
+            // order's other columns (`Index::hashed`), written with every wave's rows (`set_delta`).
+            let rest: Vec<usize> = self.idx[0].cols.iter().copied().filter(|c| !set.contains(c)).collect();
+            let mut ix = if hashed { Index::hashed(&set, rest) } else { Index::led(set.iter().copied().chain(rest).collect()) };
             charge(Unit::IndexEntry, self.indexed as u64);
             // The rows already in runs: those before the delta as of wave 0, the delta's as of its wave; the rest are
             // indexed with the others' at the next `set_delta`.
@@ -1621,6 +1742,13 @@ impl Rel {
     fn push_leveled(&mut self, row: &[i64], round: u32) -> bool {
         let before = self.n;
         let any = if self.lat.is_some() { self.fold(row) } else { self.push(row) };
+        // A row folded in: recorded in the first order, as `push_row` records one.
+        if self.lat.is_some() && self.n > before {
+            let cols = self.idx[0].cols.clone();
+            for id in before as u32..self.n as u32 {
+                self.sorted.note(&self.data, self.k, &cols, id, id + 1);
+            }
+        }
         if self.n > before && self.leveled && self.level.len() == self.n {
             *self.level.last_mut().expect("a level pushed") = self.lbase + round + 1;
         }
@@ -1678,7 +1806,7 @@ impl Rel {
         let (dead, cap, level, data) = (&self.dead, self.cap, &self.level, &self.data);
         let gone = |id: u32| is_dead(dead, id) || (cap != u32::MAX && level.get(id as usize).is_some_and(|&l| l >= cap));
         let check = &mut self.keyed[i];
-        // copy: not block data: one key's values at a time, what the map's hash reads.
+        // One key's values at a time, what the map's hash reads.
         let mut key = [0i64; MAX_KEY];
         let mut broken = false;
         // The key's columns of rows `from..to` read in place, each resolved once where they lie in one part.
@@ -1725,13 +1853,36 @@ impl Rel {
         }
     }
     /// Adds a row (of the next wave, its delta) unless it is there.
+    #[track_caller]
     pub fn push(&mut self, row: &[i64]) -> bool {
         let from = self.n;
         let new = self.push_row(row);
+        if new && crate::code_rule_dsl::logic::profile::on() {
+            let at = std::panic::Location::caller();
+            match self.pushed_at.iter_mut().find(|p| std::ptr::eq(p.0, at)) {
+                Some(p) => p.1 += 1,
+                None => self.pushed_at.push((at, 1)),
+            }
+        }
         if new && !self.keyed.is_empty() {
             self.check_keys(from);
         }
         new
+    }
+    /// Rows a loader read (a table's, a query's), written in the relation's order (the design "Planned Row Orders",
+    /// step 4: inputs are loaded in an order): as they came where they lie in it, else sorted into it, the loader's
+    /// sort counted by its relation.
+    fn load(&mut self, mut rows: Vec<Vector<i64>>) {
+        let cols = self.idx[0].cols.clone();
+        let cmp = |a: &Vector<i64>, b: &Vector<i64>| runs::cmp_vals(&cols, a, b);
+        if rows.windows(2).any(|w| cmp(&w[0], &w[1]).is_gt()) {
+            crate::code_rule_dsl::prof::count("input load: rows written sorted by their loader", rows.len());
+            crate::code_rule_dsl::prof::count_named_args(format_args!("input load: rows written sorted, of {}", self.table), rows.len());
+            rows.sort_unstable_by(cmp);
+        }
+        for row in rows {
+            self.push(&row);
+        }
     }
     fn push_row(&mut self, row: &[i64]) -> bool {
         assert!(self.room.get().is_none(), "{}: a row pushed while its wave's rows are written past its rows", self.table);
@@ -1745,6 +1896,11 @@ impl Rel {
             self.level.push(self.lbase + self.wave + 1);
         }
         self.n += 1;
+        self.pushed_one += 1;
+        // Its row recorded in the relation's order (the design "Planned Row Orders", step 4): the last run goes on
+        // where it is not below that run's last row, else it starts one.
+        let cols = self.idx[0].cols.clone();
+        self.sorted.note(&self.data, k, &cols, id, id + 1);
         self.pending.insert(&self.data, k, id);
         true
     }
@@ -1755,6 +1911,7 @@ impl Rel {
     fn push_fresh(&mut self, f: Fresh, pend: bool) -> bool {
         let (from, placed) = (self.n, !f.placed.is_empty());
         let new = self.push_fresh_rows(f, pend);
+        let _s = crate::code_rule_dsl::logic::profile::span(|| "push: members to n, keys checked".into());
         self.members_to_n();
         // A declared key's check over the rows written (decision 0361 step 6). Rows a GPU placed are not read on the
         // host (decision 0384: no host work on the Metal path): their key's check is the device's, left open.
@@ -1806,7 +1963,21 @@ impl Rel {
             let mut any = false;
             if let Some(slots) = f.slots() {
                 let ids: Vec<u32> = (0..f.n as u32).collect();
+                let from = self.n as u32;
                 any |= self.fold_rows(&slots, &ids);
+                // Settled into the first order (its keys lead it), and folded a key at a time in the order the keys
+                // first came (`Lat::group`): the rows it adds lie in the first order, recorded so (the design
+                // "Planned Row Orders", step 4: every row is recorded in an order).
+                // That holds where the first order leads with the keys (a key's row is one, its value the fold's).
+                let cols = self.idx[0].cols.clone();
+                let keys = self.lat.as_ref().map_or(0, |l| l.keys);
+                if cols.len() >= keys && (0..keys).all(|c| cols[..keys].contains(&c)) {
+                    self.sorted.note(&self.data, self.k, &cols, from, self.n as u32);
+                } else {
+                    for id in from..self.n as u32 {
+                        self.sorted.note(&self.data, self.k, &cols, id, id + 1);
+                    }
+                }
             }
             for (p, _) in &placed {
                 let ids: Vec<u32> = (0..p.len()).collect();
@@ -1816,7 +1987,11 @@ impl Rel {
             drop(self.room.take());
             return any;
         }
-        f.settle(self);
+        {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "push: settle".into());
+            f.settle(self);
+        }
+        let _s0 = crate::code_rule_dsl::logic::profile::span(|| "push: slots each row comes from".into());
         let from = self.n;
         // The CPU's rows: slots `0..n`, sorted, distinct, none held. Those a device's lot holds too are dropped (each
         // lot distinct, none held), the lots read where they lie in the first order.
@@ -1870,6 +2045,8 @@ impl Rel {
         drop(f);
         // Each lot by its place in `placed` (`in_order` names them so).
         let lots: Vec<(usize, (Placed, Option<Vector<u32>>))> = placed.into_iter().enumerate().filter(|(_, (p, _))| !matches!(p, Placed::Wave { .. })).collect();
+        drop(_s0);
+        let _s1 = crate::code_rule_dsl::logic::profile::span(|| "push: laid out into the relation".into());
         if let Some(room) = room {
             let room = Arc::try_unwrap(room).unwrap_or_else(|_| panic!("{}: a wave's room still held past its end", self.table));
             // SAFETY: every writer of the room is done (its last holder is this), and wrote the slots `src` names.
@@ -1878,6 +2055,8 @@ impl Rel {
                 room.finish(&mut self.data, src.len() as u32);
             }
         }
+        drop(_s1);
+        let _s2 = crate::code_rule_dsl::logic::profile::span(|| "push: members tagged, orders noted".into());
         if let Some(tags) = tags {
             self.members_tagged(from, &tags);
         }
@@ -1981,43 +2160,10 @@ impl Rel {
         self.indexed = self.n;
         self.pending = keys::RowSet::default();
     }
-    /// The first order left unbuilt (`Index::deferred`) where nothing reads it: no probe binds it (it serves no key
-    /// set), and the relation's set (`members`, brought to its rows here) answers which rows it holds, where the
-    /// order was the dedup test. Only an order never built is left so; `RERAIL_FIRST_ORDER=built` builds it always.
-    fn defer_first(&mut self) {
-        let unbuilt = self.idx[0].deferred || (self.idx[0].runs() == 0 && self.indexed == 0);
-        let deferred = unbuilt && self.lat.is_none() && self.serves[0].is_empty() && !first_order_built();
-        if deferred {
-            self.members_to_n();
-        } else {
-            self.build_first();
-        }
-        self.idx[0].deferred = deferred;
-    }
-    /// The first order built, where it was left unbuilt (`defer_first`): its runs as the waves' would be, rows before
-    /// the delta's of no wave and the delta's of this one, each taken in place where its rows are known to lie in it.
-    fn build_first(&mut self) {
-        let _reads_for = rerail_blocks::col::reads::tag(2);
-        if !self.idx[0].deferred {
-            return;
-        }
-        let (k, n, w) = (self.k, self.indexed, self.wave);
-        let split = self.lo.min(n);
-        // Its columns: the sets it serves first (none, or the probe's that builds it), the rest as the rows lie.
-        let lying = self.sorted.lying(0, n as u32).unwrap_or_default();
-        let cols = chained_as(&self.serves[0], k, &lying);
-        let ix = &mut self.idx[0];
-        debug_assert_eq!(ix.runs(), 0, "a deferred order with runs");
-        ix.cols = cols;
-        ix.add_run_known(&self.data, k, 0, split, 0, &self.sorted);
-        ix.add_run_known(&self.data, k, split, n, w, &self.sorted);
-        ix.deferred = false;
-    }
     /// The next wave: its delta is rows `lo..hi`. The rows pushed since the last wave become each order's runs: those
     /// before `lo` as of the wave ending, the rest as the new wave's (its delta). First, each order's older runs merge
     /// if its probes paid for it (`Index::settle`).
     fn set_delta(&mut self, lo: usize, hi: usize) {
-        self.defer_first();
         let w = self.wave + 1;
         let (from, n, k) = (self.indexed, self.n, self.k);
         let split = lo.clamp(from, n);
@@ -2026,18 +2172,18 @@ impl Rel {
         // every read of the delta through an order (`find_at`'s `delta`: a delta's probe, a delta scan's range read)
         // found none of them, while its scan of `lo..hi` read them all.
         if lo < from {
-            for ix in self.idx.iter_mut().filter(|ix| !ix.deferred) {
+            for ix in self.idx.iter_mut() {
                 if lo == 0 {
                     ix.restamp(w);
                 } else {
-                    let mut fresh = Index::led(ix.cols.clone());
+                    let mut fresh = ix.emptied();
                     fresh.add_run_known(&self.data, k, 0, lo, 0, &self.sorted);
                     fresh.add_run_known(&self.data, k, lo, from, w, &self.sorted);
                     *ix = fresh;
                 }
             }
         }
-        for ix in self.idx.iter_mut().filter(|ix| !ix.deferred) {
+        for ix in self.idx.iter_mut() {
             ix.settle(&self.data, k, w);
             ix.add_run_known(&self.data, k, from, split, self.wave, &self.sorted);
             ix.add_run_known(&self.data, k, split, n, w, &self.sorted);
@@ -2055,8 +2201,7 @@ impl Rel {
         if from >= n {
             return;
         }
-        self.defer_first();
-        for ix in self.idx.iter_mut().filter(|ix| !ix.deferred) {
+        for ix in self.idx.iter_mut() {
             ix.add_run_known(&self.data, k, from, n, self.wave, &self.sorted);
         }
         self.indexed_to_n();
@@ -2064,20 +2209,26 @@ impl Rel {
     /// The rows pushed since the last wave as runs of no wave's delta (a relation frozen, `InRel::moved`), then at
     /// most `FROZEN_RUNS` runs an order: its probes cannot merge them later.
     fn index_rest(&mut self) {
-        // Frozen: a first order no probe bound (`defer_first`) is dropped, not built: a reader that probes its columns
-        // builds its own order then (`Csr::runs`), and a kept relation's next version its dedup order (`based`). Built
-        // here, every relation's close sorted an order most never read: the data layer's `idc_tree_new`, the closes
-        // 8.6 G of instructions before the deferral (b45f114508), 12.2 G after.
-        if self.idx.first().is_some_and(|o| o.deferred) {
-            self.idx.remove(0);
-            self.serves.remove(0);
-        }
         let (from, n, k) = (self.indexed, self.n, self.k);
-        for ix in &mut self.idx {
-            ix.settle(&self.data, k, u32::MAX);
-            ix.add_run_known(&self.data, k, from, n, 0, &self.sorted);
+        for ix in self.idx.iter_mut() {
+            {
+                let _span = crate::code_rule_dsl::logic::profile::span(|| "close: an order's runs settled".into());
+                ix.settle(&self.data, k, u32::MAX);
+            }
+            {
+                let _span = crate::code_rule_dsl::logic::profile::span(|| "close: an order's last rows added".into());
+                ix.add_run_known(&self.data, k, from, n, 0, &self.sorted);
+            }
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "close: an order's runs tiered".into());
             ix.tier(&self.data, k, FROZEN_RUNS);
         }
+        // `RERAIL_HASH_ORDERS=1` (a measurement aid): each hash-led order a relation closes with, and its rows.
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_HASH_ORDERS").is_some()) {
+            for ix in self.idx.iter().filter(|ix| ix.is_hashed()) {
+                eprintln!("RERAIL_HASH_ORDERS {} key {:?} rows {}", self.table, ix.hash_key(), ix.rows());
+            }
+        }
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "close: rows sketched and counted".into());
         self.indexed_to_n();
     }
     /// The rows whose columns `keys` hold the values `key` (in that order), in the delta only or in all:
@@ -2087,16 +2238,13 @@ impl Rel {
     /// `probe`, each run of the order searched from where this sequence of probes last was in it (`hints`).
     /// `within`: a range of a column (`Ranged`), read as such where the order's column after the key's is that column.
     fn probe_at(&self, keys: &[usize], key: &[i64], delta: bool, hints: &mut [u32; runs::HINTS], within: Within) -> (Cands<'_>, usize) {
-        if let Some(found) = self.probe_whole(keys, key, delta) {
-            return found;
-        }
         let Some((ix, m)) = best_order(&self.idx, keys) else { return self.probe(keys, key, delta) };
         let mut buf = [0i64; MAX_KEY];
         let at = |c: usize| key[keys.iter().position(|&x| x == c).expect("a key column")];
-        let mut found = ix.find_at(&self.data, self.k, permuted(&ix.cols[..m], at, &mut buf), delta.then_some(self.wave), hints);
+        let mut found = ix.find_at(&self.data, self.k, permuted(&ix.key_cols()[..m], at, &mut buf), delta.then_some(self.wave), hints);
         if let Some((c, lo, hi)) = within
             && m == keys.len()
-            && ix.cols.get(m) == Some(&c)
+            && ix.key_cols().get(m) == Some(&c)
         {
             found = found.within(&self.data, self.k, c, lo, hi);
             if probed::on() { probed::note(&format!("{} range", self.table), std::iter::once(c)); }
@@ -2112,7 +2260,7 @@ impl Rel {
     /// (`probe_at`). `None` where no order leads with `c`.
     fn scan_within(&self, delta: bool, hints: &mut [u32; runs::HINTS], within: Within) -> Option<(Cands<'_>, usize)> {
         let (c, lo, hi) = within?;
-        let ix = self.idx.iter().find(|ix| !ix.deferred && ix.cols.first() == Some(&c))?;
+        let ix = self.idx.iter().find(|ix| ix.cols.first() == Some(&c))?;
         let found = ix.find_at(&self.data, self.k, &[], delta.then_some(self.wave), hints).within(&self.data, self.k, c, lo, hi);
         let n = found.len();
         if !delta && self.indexed < self.n {
@@ -2120,44 +2268,14 @@ impl Rel {
         }
         Some((Cands::Runs(found), n))
     }
-    /// A probe that binds every column, while the first order is unbuilt (`defer_first`): one row, the relation's set
-    /// (`members`) asked for it by its hash, no order built or searched for it. Its delta's when `delta` (ids
-    /// `lo..hi`); rows the set does not hold yet (pushed since it was brought to the rows) stay candidates, as
-    /// `probe_at`'s pending rows do. `None` where an order answers it.
-    fn probe_whole(&self, keys: &[usize], key: &[i64], delta: bool) -> Option<(Cands<'_>, usize)> {
-        let k = self.k;
-        if !self.idx[0].deferred || keys.len() != k || k > MAX_KEY || self.lat.is_some() || (delta && self.members_n < self.hi) {
-            return None;
-        }
-        PROBED_WHOLE.fetch_add(1, AtomicOrdering::Relaxed);
-        let mut row = [0i64; MAX_KEY];
-        for (&c, &v) in keys.iter().zip(key) {
-            row[c] = v;
-        }
-        let row = &row[..k];
-        let id = self.members.find_hashed(&self.data, k, row, Seen::hash(row.iter().copied()), |id| self.dead(id)).filter(|&id| !delta || (self.lo..self.hi).contains(&(id as usize)));
-        let one = |id: Option<u32>| id.map_or(Cands::Range(0, 0), |id| Cands::Range(id, id + 1));
-        if !delta && self.members_n < self.n {
-            let mut found = runs::Found::default();
-            if let Some(id) = id {
-                found.add(runs::Part::Rows(id, id + 1));
-            }
-            let n = usize::from(id.is_some()) + self.n - self.members_n;
-            return Some((Cands::Pending(found, self.members_n as u32, self.n as u32), n));
-        }
-        Some((one(id), usize::from(id.is_some())))
-    }
     fn probe(&self, keys: &[usize], key: &[i64], delta: bool) -> (Cands<'_>, usize) {
-        if let Some(found) = self.probe_whole(keys, key, delta) {
-            return found;
-        }
         let Some((ix, m)) = best_order(&self.idx, keys) else {
             let (lo, hi) = if delta { (self.lo, self.hi) } else { (0, self.n) };
             return (Cands::Range(lo as u32, hi as u32), hi - lo);
         };
         let mut buf = [0i64; MAX_KEY];
         let at = |c: usize| key[keys.iter().position(|&x| x == c).expect("a key column")];
-        let found = ix.find(&self.data, self.k, permuted(&ix.cols[..m], at, &mut buf), delta.then_some(self.wave));
+        let found = ix.find(&self.data, self.k, permuted(&ix.key_cols()[..m], at, &mut buf), delta.then_some(self.wave));
         let n = found.len();
         if !delta && self.indexed < self.n {
             return (Cands::Pending(found, self.indexed as u32, self.n as u32), n + self.n - self.indexed);
@@ -2166,18 +2284,13 @@ impl Rel {
     }
 }
 
-/// Probes the relation's set answered (`Rel::probe_whole`), every relation of the process.
-static PROBED_WHOLE: OrderCount = OrderCount::new(0);
 
-/// `PROBED_WHOLE`, since the last take, which zeroes it.
-pub fn take_probed_whole() -> u64 {
-    PROBED_WHOLE.swap(0, AtomicOrdering::Relaxed)
-}
 
 /// The order of `orders` whose leading columns hold the most of the columns `keys` (all of them leading), with how
 /// many: `None` when none leads with one of them.
 fn best_order<'a>(orders: &'a [Index], keys: &[usize]) -> Option<(&'a Index, usize)> {
-    orders.iter().filter(|ix| !ix.deferred).map(|ix| (ix, ix.cols.iter().take_while(|c| keys.contains(c)).count())).filter(|&(_, m)| m > 0).max_by_key(|&(_, m)| m)
+    // A hash-led order answers a key holding every column it hashes (`Index::hashed`), its key columns counted.
+    orders.iter().map(|ix| (ix, ix.key_cols().iter().take_while(|c| keys.contains(c)).count())).filter(|&(ix, m)| m > 0 && m >= ix.hash_key().len()).max_by_key(|&(_, m)| m)
 }
 
 /// A frozen relation's runs an index at most (`Rel::index_rest`): one, as its probes cannot merge it later, and
@@ -2546,7 +2659,9 @@ enum Cands<'a> { Range(u32, u32), Slice(&'a [u32]), Owned(Vector<u32>),
     /// Rows with the values a step reads, read as the probe found them (`View::find_read`).
     Read(Found),
     /// A probe of a view read into the step as it finds its rows (`Rows::each`).
-    Stream(Stream<'a>) }
+    Stream(Stream<'a>),
+    /// The rows holding the key's values in its columns' value bitmaps (the bitmap form), ascending.
+    Bits(bitmaps::Bits<'a>) }
 
 /// A probe of a view whose rows the step reads as the source finds them (`Rows::each`): the join goes on inside the
 /// source's walk of its matches, which are kept only for the step's next probe of the same key (`LastProbe::memo`,
@@ -2577,6 +2692,7 @@ impl Cands<'_> {
                 s.view.each_keyed(s.cols, &s.key[..s.len], s.lead, &mut |r| hit = hit || f(r));
                 hit
             }
+            Cands::Bits(b) => b.any(f),
         }
     }
 }
@@ -2592,15 +2708,14 @@ impl Cands<'_> {
 /// `breaks`: the slots past `settled` whose rows come before the row derived just before them in the first order
 /// (decision 0187: the writer records what it knows), so `settle` sorts only the stretches out of order and merges
 /// the rest.
-/// `lost`: rows came that were not checked so (`add`), or so many breaks that the whole batch is sorted.
 /// `levels`: per slot, the device fixpoint's round that made its row (decision 0311), where its relation keeps
 /// levels; else empty.
 #[derive(Default)]
 pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end: usize, holes: Vec<(u32, u32)>,
-                   n: usize, emitted: u64, settled: usize, breaks: Vector<u32>, lost: bool, levels: Vector<u32>,
+                   n: usize, emitted: u64, settled: usize, breaks: Vector<u32>, levels: Vector<u32>,
                    /// The relation's first order when its first row came, or as of its last settle: the order its
-                   /// settled rows are in and `breaks` were noted in. An order a relation reorders (`Rel::want` chains
-                   /// a new set into it) leaves them in no order known.
+                   /// settled rows are in and `breaks` were noted in. A relation's first order never changes once it
+                   /// holds a row (AD-015).
                    order: Vector<usize>,
                    /// Its settled rows' stretches in an order, as `Sorted` keeps them (`lying_order`): the order they
                    /// came in, where they were kept so (`settle_as_came`), else the first order.
@@ -2636,7 +2751,22 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
                    /// Its head's dedup (decision 0747, `rerail_join_classes::dedup`, `set_dedup`): `Proven` and `One`
                    /// keep no table of the wave's rows (`seen`), each row probed against the relation alone; `One`
                    /// takes its first row offered and no other (`one_taken`).
-                   dedup: rerail_join_classes::dedup::DedupMethod, one_taken: bool }
+                   dedup: rerail_join_classes::dedup::DedupMethod, one_taken: bool,
+                   /// A run is open (`plan_open`, `plan_run_led`): every row is offered in one (AD-015), its writer's,
+                   /// in the order its plan derives or one it sorts. A row offered with none open is an error.
+                   planning: bool,
+                   /// The open run's leading columns (`plan_run_led`'s), its run opened again after a settle within it.
+                   run_led: usize,
+                   /// The planned runs (`plan_run_led`): each its start (a break) and how many of the first order's
+                   /// columns lead its order (`usize::MAX`: all of them; 0: none, a run its writer sorts). The settle
+                   /// takes each as known in order, and puts the ties of one led by fewer in order.
+                   led: Vec<(u32, usize)>,
+                   /// Its writer's plan writes its rows sorted (`JoinRule::write_sorted`): where a planned run of its
+                   /// own ends, its rows after are a run it sorts, not rows in no planned run.
+                   sorting: bool,
+                   /// Checked (`order_verify`, debug builds): each row written in a planned run against the last before it
+                   /// in that run, on the columns its claim names (`run_led`); the run's last row written so far.
+                   verify: bool, verify_last: Option<Vector<i64>> }
 
 /// The slots of a wave's written rows by their values' hash, open addressing: each entry a row's hash's high 32 bits
 /// (its tag, which places it) and its slot plus one (0: free). Only a shortcut: a repeat it misses is dropped by
@@ -2644,6 +2774,20 @@ pub struct Fresh { room: Option<Arc<rows::WaveRoom>>, spans: Vec<(u8, u32)>, end
 /// changes them: then `stale`, made again from the rows at the next offer.
 #[derive(Default)]
 struct Seen { table: Vector<u64>, n: usize, stale: bool, last: usize }
+
+/// The tables a thread's `Seen`s let go, for its next waves' (`Seen::table_of`).
+const SEEN_KEPT: usize = 8;
+/// The largest table kept (512 KB).
+const SEEN_KEPT_MAX: usize = 1 << 16;
+thread_local! {
+    static SEEN_TABLES: std::cell::RefCell<Vec<Vector<u64>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Drop for Seen {
+    fn drop(&mut self) {
+        Self::let_go(std::mem::take(&mut self.table));
+    }
+}
 
 impl Seen {
     /// A row's hash: the key map's (`rerail_blocks::key_hash`), so the relation's set (`keys::RowSet`) is asked
@@ -2678,22 +2822,54 @@ impl Seen {
     /// Room for `rows` rows without growing (an empty table's: a wave's first offer sizes it by the last wave's).
     fn presize(&mut self, rows: usize) {
         if self.table.is_empty() && rows > 512 {
-            self.table = rerail_blocks::vector![0u64; (rows * 2).next_power_of_two()];
+            self.table = Self::table_of((rows * 2).next_power_of_two());
         }
     }
     /// Twice the room (at least 1024 entries), its entries placed again by their tags: no row read.
     fn grow(&mut self) {
         let old = std::mem::take(&mut self.table);
         let cap = (old.len() * 2).max(1024);
-        self.table = rerail_blocks::vector![0u64; cap];
+        self.table = Self::table_of(cap);
         let mask = cap - 1;
-        for e in old.into_iter().filter(|&e| e != 0) {
+        for &e in old.iter().filter(|&&e| e != 0) {
             let mut i = Self::place(e >> 32) & mask;
             while self.table[i] != 0 {
                 i = (i + 1) & mask;
             }
             self.table[i] = e;
         }
+        Self::let_go(old);
+    }
+    /// A table of `cap` free entries: one of the thread's let go (`let_go`) of that size, zeroed, or a new one. A
+    /// wave's `Fresh` lives a wave: a region made and freed for each wave's table cost more than its rows (data
+    /// layer, 50 files: 98 samples of `grow`, nearly all the region's making, `madvise` and its freeing).
+    fn table_of(cap: usize) -> Vector<u64> {
+        let kept = SEEN_TABLES.with(|t| {
+            let mut t = t.borrow_mut();
+            let i = t.iter().position(|v| v.len() == cap)?;
+            Some(t.swap_remove(i))
+        });
+        match kept {
+            Some(mut v) => {
+                v.as_mut_slice().fill(0);
+                v
+            }
+            None => rerail_blocks::vector![0u64; cap],
+        }
+    }
+    /// `table` kept for the thread's next `table_of` of its size, up to `SEEN_KEPT` tables of at most
+    /// `SEEN_KEPT_MAX` entries; else freed.
+    fn let_go(table: Vector<u64>) {
+        if table.is_empty() || table.len() > SEEN_KEPT_MAX {
+            return;
+        }
+        SEEN_TABLES.with(|t| {
+            if let Ok(mut t) = t.try_borrow_mut()
+                && t.len() < SEEN_KEPT
+            {
+                t.push(table);
+            }
+        });
     }
     /// The entry `find_or_add` reads first for hash `h`, asked of memory (`keys::prefetch`).
     #[inline(always)]
@@ -2776,6 +2952,10 @@ impl RowData for Placed {
 /// The shortest stretch of a wave's batch taken as in order (`Fresh::settle`): shorter ones are sorted with their
 /// neighbours, as merging them costs about what sorting them does.
 const IN_ORDER: usize = 64;
+
+/// The stretch of a settle's planned sort (a led run's ties, or a run its writer's plan sorts whole) from which its
+/// values are held beside its ids to sort it (`runs::sort_keyed`); a shorter one is compared through its rows.
+const KEYED_TIES: usize = 32;
 
 /// Rows a wave's derived tuples hold before they are checked against their relation (`Fresh::offer`): a wave that
 /// derives many rows already held keeps at most about this many more.
@@ -2921,6 +3101,30 @@ impl RowData for SlotRuns<'_> {
             None => self.slots.value(q, k, c),
         }
     }
+    /// Slots `lo..`'s values in column `c`: each span's stretch below and above its split copied where it lies, a
+    /// stretch not resolved read a value at a time.
+    fn values(&self, lo: u32, k: usize, c: usize, out: &mut [i64]) {
+        let mut q = lo;
+        let mut done = 0;
+        while done < out.len() {
+            let span = self.runs[(q / rows::WAVE_SPAN) as usize * self.k + c];
+            let o = q % rows::WAVE_SPAN;
+            // This stretch: to the span's split, else to its end, and no further than `out`.
+            let (base, end) = if o < span.split { (span.p0, span.split) } else if !span.p1.is_null() { (span.p1, rows::WAVE_SPAN) } else { (std::ptr::null_mut(), rows::WAVE_SPAN) };
+            let m = ((end - o) as usize).min(out.len() - done);
+            let dst = &mut out[done..done + m];
+            if base.is_null() {
+                for (j, d) in dst.iter_mut().enumerate() {
+                    *d = self.slots.value(q + j as u32, k, c);
+                }
+            } else {
+                // SAFETY: written slots `o..o + m` of the span's stretch, contiguous where it lies (`SpanCol`).
+                dst.copy_from_slice(unsafe { std::slice::from_raw_parts(base.wrapping_add(o as usize), m) });
+            }
+            done += m;
+            q += m as u32;
+        }
+    }
 }
 
 impl RowData for Slots<'_> {
@@ -3041,11 +3245,14 @@ impl Fresh {
         self.end += 1;
         self.n += 1;
     }
-    /// A row in no known order (its batch is sorted whole).
+    /// A row its writer writes sorted (the device's decode: its rows in no order it carries), in a run of its own
+    /// the settle sorts.
     pub fn add(&mut self, row: &[i64], rel: &Rel) {
+        if !self.planning || self.run_led != 0 {
+            self.plan_run_led(Some(0));
+        }
         self.write(row, rel);
         self.seen.stale = true;
-        self.lost = true;
         self.unchecked = true;
         self.untagged = true;
     }
@@ -3079,7 +3286,7 @@ impl Fresh {
         // prefetched as row `i` is offered, so a slot's line has had OFFER_BATCH rows' work to arrive. Prefetched a
         // batch at a time, the batch's first rows were offered as their lines were asked for: the profile's hottest
         // instruction was the compare after `Seen`'s slot load.
-        let n = if k == 0 { 0 } else { rows.len() / k };
+        let n = rows.len().checked_div(k).unwrap_or(0);
         let mut h = [0u64; 2 * OFFER_BATCH];
         let row = |i: usize| &rows[i * k..i * k + k];
         for (i, x) in h.iter_mut().enumerate().take(n.min(OFFER_BATCH)) {
@@ -3103,11 +3310,74 @@ impl Fresh {
     }
     /// `offer`, of `row`'s hash `h` (`Seen::hash`'s) made.
     #[inline(always)]
+    /// A planned run starts (AD-010): the rows offered from here, until the next run's start or `plan_end`, come in
+    /// the relation's first order as its writer's plan derives it (`arrives::of_join`). Its start is a break; no row
+    /// in it is compared with the last, and the settle takes it as known in order, whatever its length.
+    pub(super) fn plan_run(&mut self) {
+        self.plan_run_led(None);
+    }
+    /// `plan_run`, its rows in the first order's leading `m` columns' order alone (`Some(m)`, AD-013): rows equal on
+    /// them come in no order the plan knows. The settle puts each such tie in order, nothing else.
+    pub(super) fn plan_run_led(&mut self, m: Option<usize>) {
+        if self.breaks.last() != Some(&(self.end as u32)) {
+            self.breaks.push(self.end as u32);
+        }
+        // In the whole first order: led by every column (`usize::MAX`), no tie to put in order.
+        let m = m.unwrap_or(usize::MAX);
+        match self.led.last_mut() {
+            Some(l) if l.0 == self.end as u32 => l.1 = m,
+            _ => self.led.push((self.end as u32, m)),
+        }
+        self.run_led = m;
+        self.planning = true;
+        self.verify_last = None;
+    }
+    /// A writer starts: its rows a run it sorts (`plan_run_led(Some(0))`) until its plan starts a run of an order it
+    /// derives.
+    pub(super) fn plan_open(&mut self) {
+        self.plan_run_led(Some(0));
+    }
+    /// A writer ends: no run is open; the next writer opens its own.
+    pub(super) fn plan_close(&mut self) {
+        self.planning = false;
+    }
+    /// `order_verify`: a row written in a planned run, after the run's last, out of the order the run claims (its
+    /// first order's leading `run_led` columns) is a violation (`order_violated`).
+    #[cold]
+    fn verify_row(&mut self, row: &[i64], rel: &Rel) {
+        let on = &rel.idx[0].cols[..self.run_led.min(rel.k)];
+        if let Some(last) = &self.verify_last
+            && runs::cmp_vals(on, last, row).is_gt()
+        {
+            order_violated(&rel.table, on, last, row, "a planned run as offered (`Fresh::offer`)");
+        }
+        match &mut self.verify_last {
+            Some(l) => l.copy_from_slice(row),
+            None => self.verify_last = Some(row.iter().copied().collect()),
+        }
+    }
+    /// The planned run ends within its writer: the rows it offers after are a run it sorts.
+    pub(super) fn plan_end(&mut self) {
+        self.plan_run_led(Some(0));
+    }
+    /// A writer whose plan writes its rows sorted (`JoinRule::write_sorted`) starts (`on`) or ends: its rows a run
+    /// of their own, sorted whole by the settle (a run led by none of the first order's columns, `plan_run_led`),
+    /// counted as its plan's sort.
+    pub(super) fn plan_sorted(&mut self, on: bool) {
+        if on {
+            self.sorting = true;
+            self.plan_run_led(Some(0));
+        } else {
+            self.sorting = false;
+            self.plan_close();
+        }
+    }
     fn offer_hashed(&mut self, row: &[i64], h: u64, rel: &Rel) {
         let k = rel.k;
         if self.n == 0 {
             self.order.clone_from(&rel.idx[0].cols);
             self.seen.presize(rel.seen_rows);
+            self.verify = cfg!(debug_assertions) || order_verify();
         }
         // A row written already this wave is not written again (`Seen`).
         if self.seen.stale {
@@ -3150,17 +3420,12 @@ impl Fresh {
             },
             None => self.unchecked = true,
         }
-        if !self.lost && self.n > self.settled && runs::known_beyond_runs() {
-            let cols = &rel.idx[0].cols;
-            let last = self.slots().expect("its rows").row(self.end as u32 - 1, k);
-            if runs::cmp_vals(cols, &last, row).is_gt() {
-                self.breaks.push(self.end as u32);
-                // Out of order throughout: sorted whole, the breaks no longer kept.
-                if self.breaks.len() * IN_ORDER > self.n - self.settled + IN_ORDER * IN_ORDER {
-                    self.lost = true;
-                    self.breaks = rerail_blocks::vector::Vector::new();
-                }
-            }
+        // Every row in a run (AD-015): its writer's plan's order, or one it sorts.
+        assert!(self.planning, "a row of {} offered in no run: its writer opens one (`plan_open`, `plan_run_led`)", rel.table);
+        // The run's claim checked where the settle takes it (AD-010, AD-013): every writer's rows, whatever path made
+        // them (a walk's or a class's own check sees only its head rows as it makes them).
+        if self.verify && self.run_led > 0 {
+            self.verify_row(row, rel);
         }
         if !self.untagged && self.tags.len() == q as usize {
             self.tags.push(keys::RowSet::tag(h));
@@ -3174,22 +3439,49 @@ impl Fresh {
             self.settle(rel);
         }
     }
-    /// Each row's values changed in place by `f` (a deferred text made its atom); then in no order known.
-    fn map_rows(&mut self, k: usize, mut f: impl FnMut(&mut [i64])) {
+    /// Each row's values changed in place by `f` (a deferred text made its atom, in the head's columns that may hold
+    /// one): its writer's plan writing its rows sorted (`plan_sorted`), one run it sorts; else each planned run in
+    /// the order it was planned in, its rows outside planned runs in no order known. A plan orders a made column only
+    /// as a function of columns before it in the order, or as one value a run (`arrives`'s `deps` and `fixed`): its
+    /// atom is a function of the same columns, so the planned order holds with the atoms in place.
+    fn map_rows(&mut self, k: usize, made: &[bool], cols: &[usize], mut f: impl FnMut(&mut [i64])) {
         let Some(slots) = self.slots() else { return };
         let mut row = vec![0i64; k];
+        // Each row tagged again by its new values' hash, as it is written: the relation's set takes the rows by their
+        // tags (`members_tagged`), not hashing each again. A hole's slots' tags are never read.
+        let mut tags: Vector<u32> = Vector::new();
+        tags.resize(self.end, 0);
         for q in self.live_from(0) {
             row.copy_from_slice(&slots.row(q, k));
             f(&mut row);
+            tags[q as usize] = keys::RowSet::tag(Seen::hash(row.iter().copied()));
             // SAFETY: the slot is this writer's, and it alone writes them now.
             unsafe { slots.put(q, &row) };
         }
-        self.settled = 0;
-        self.lost = true;
-        self.breaks.clear();
+        self.tags = tags;
+        self.untagged = false;
+        if self.sorting {
+            self.settled = 0;
+            self.breaks.clear();
+            self.led.clear();
+            self.led.push((0, 0));
+            self.planning = true;
+        } else if self.settled > 0 {
+            // The rows settled in the first order by their deferred values: in order still on its columns before the
+            // first made one, a run led by them (none: a run its writer sorts); the rows after, in their runs.
+            let lead = cols.iter().take_while(|&&c| !made.get(c).copied().unwrap_or(false)).count();
+            let m = if lead == cols.len() { usize::MAX } else { lead };
+            self.settled = 0;
+            if self.breaks.first() != Some(&0) {
+                self.breaks.insert(0, 0);
+            }
+            match self.led.first_mut() {
+                Some(l) if l.0 == 0 => l.1 = l.1.min(m),
+                _ => self.led.insert(0, (0, m)),
+            }
+        }
         self.seen.stale = true;
         self.unchecked = true;
-        self.untagged = true;
     }
     /// Drops the rows `rel` holds and the repeats: the rest, distinct, sorted by `rel`'s first order (so a wave's rows
     /// are checked against it as one sorted batch, each run searched once in order, not row by row), laid out in
@@ -3200,12 +3492,20 @@ impl Fresh {
         if self.settle_as_came(rel) {
             return;
         }
-        // Settled and noted in an order the relation has since changed: sorted whole.
+        // Its settled rows are in the relation's first order, which never changes once it holds a row (AD-015); or,
+        // kept as they came (`settle_as_came`, `RERAIL_SETTLE=came`, a measurement aid), they are a run its writer
+        // sorts.
         if self.order != rel.idx[0].cols {
-            if self.n > 0 {
+            assert!(self.order.is_empty(), "{}: rows settled in {:?}, its first order now {:?}: a relation's first order never changes (AD-015)", rel.table, &self.order[..], &rel.idx[0].cols[..]);
+            if self.settled > 0 {
                 self.settled = 0;
-                self.lost = true;
-                self.breaks.clear();
+                if self.breaks.first() != Some(&0) {
+                    self.breaks.insert(0, 0);
+                }
+                match self.led.first_mut() {
+                    Some(l) if l.0 == 0 => l.1 = 0,
+                    _ => self.led.insert(0, (0, 0)),
+                }
             }
             self.order.clone_from(&rel.idx[0].cols);
         }
@@ -3220,33 +3520,92 @@ impl Fresh {
         let cmp = |a: u32, b: u32| -> std::cmp::Ordering {
             runs::cmp_ids(&data, k, cols, a, b)
         };
+        let sorting = crate::code_rule_dsl::logic::profile::span(|| "settle (sorted): rows sorted".into());
         let mut order = self.live_from(settled);
         runs::presorted::site(runs::presorted::FRESH, order.len(), |i| cmp(order[i - 1], order[i]).is_gt());
-        let sort = |v: &mut [u32]| {
-            runs::sort_keyed(v, cols.len(), |q, i| data.value(q, k, cols[i]), cmp);
-        };
-        if self.lost || !runs::known_beyond_runs() {
-            sort(&mut order);
+        if !runs::known_beyond_runs() {
+            // Known runs set aside (`RERAIL_KNOWN_SORTED`, a measurement aid): sorted whole.
+            if crate::code_rule_dsl::prof::on() {
+                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a wave's rows sorted whole, known runs set aside (a measurement aid): {}", rel.table), order.len());
+            }
+            runs::note_ordered(order.len() as u64);
+            runs::sort_keyed(&mut order, cols.len(), |q, i| data.value(q, k, cols[i]), cmp);
         } else {
-            // The stretches between breaks, as derived, are in order: the long ones merged, not sorted again.
+            // Every row came in a run (AD-015): each stretch between breaks is one, known in its order, merged with the
+            // others, not sorted again.
             let mut known: Vec<(usize, usize)> = Vec::new();
-            let mut start = 0;
-            for &b in self.breaks.iter() {
-                let b = order.partition_point(|&q| q < b);
-                if b - start >= IN_ORDER {
-                    known.push((start, b));
+            // The run each piece starts, led by the first order's first `m` columns alone (`led`): its ties on them
+            // put in order here (all its rows where `m` is 0, a run its writer sorts): sorted by their values held
+            // beside the ids (`runs::sort_keyed`) where a stretch is long enough to repay holding them, compared
+            // through the rows (two scattered rows of the wave's slots a comparison) where it is not.
+            let (mut tied, mut whole) = (0usize, 0usize);
+            let mut ties = |v: &mut [u32], from: u32| {
+                let m = self.led.iter().find(|l| l.0 == from).unwrap_or_else(|| panic!("{}: rows from slot {from} in no run", rel.table)).1;
+                if m >= cols.len() {
+                    return;
                 }
-                start = b;
+                let mut i = 0;
+                while i < v.len() {
+                    let mut j = i + 1;
+                    while j < v.len() && runs::cmp_ids(&data, k, &cols[..m], v[i], v[j]).is_eq() {
+                        j += 1;
+                    }
+                    if j - i > 1 {
+                        if m == 0 { whole += j - i } else { tied += j - i }
+                        runs::note_ordered((j - i) as u64);
+                        if j - i >= KEYED_TIES {
+                            runs::sort_keyed(&mut v[i..j], cols.len() - m, |q, x| data.value(q, k, cols[m + x]), cmp);
+                        } else {
+                            v[i..j].sort_unstable_by(|&a, &b| cmp(a, b));
+                        }
+                    }
+                    i = j;
+                }
+            };
+            // The pieces between breaks, each with the run it starts.
+            let mut pieces: Vec<(usize, usize, u32)> = Vec::new();
+            let (mut start, mut from) = (0, settled as u32);
+            for &b in self.breaks.iter() {
+                let bi = order.partition_point(|&q| q < b);
+                pieces.push((start, bi, from));
+                start = bi;
+                from = b;
             }
-            if order.len() - start >= IN_ORDER {
-                known.push((start, order.len()));
+            pieces.push((start, order.len(), from));
+            {
+                let _planned = crate::code_rule_dsl::logic::profile::span(|| "settle (sorted): planned runs' sorts (AD-013, AD-015)".into());
+                // The runs their writers sort whole, then the led runs' ties: each kind's cost a span of its own.
+                let whole_runs: Vec<bool> = pieces.iter().map(|&(_, _, from)| self.led.iter().find(|l| l.0 == from).is_none_or(|l| l.1 == 0)).collect();
+                for pass in [true, false] {
+                    let _kind = crate::code_rule_dsl::logic::profile::span(|| if pass { "planned sorts: runs sorted whole (AD-015)".into() } else { "planned sorts: led runs' ties (AD-013)".into() });
+                    for (&(a, b, from), _) in pieces.iter().zip(&whole_runs).filter(|(_, w)| **w == pass) {
+                        if b > a {
+                            ties(&mut order[a..b], from);
+                        }
+                    }
+                }
             }
-            let taken = runs::sort_pieces(&mut order, &known, sort, |a, b| cmp(a, b).is_le());
+            for &(a, b, _) in &pieces {
+                if b > a {
+                    known.push((a, b));
+                }
+            }
+            if whole > 0 {
+                crate::code_rule_dsl::prof::count("settle: a writer's run sorted, as its plan chose (AD-015)", whole);
+                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a writer's run sorted, as its plan chose, of {}", rel.table), whole);
+            }
+            if tied > 0 {
+                crate::code_rule_dsl::prof::count("settle: a led run's ties put in order (AD-013)", tied);
+                crate::code_rule_dsl::prof::count_named_args(format_args!("settle: a led run's ties put in order, of {}", rel.table), tied);
+            }
+            let taken = runs::sort_pieces(&mut order, &known, |_| unreachable!("every row in a run (AD-015)"), |a, b| cmp(a, b).is_le());
             runs::presorted::site_known(runs::presorted::FRESH, taken as u64);
+            crate::code_rule_dsl::prof::count("settle: a wave's rows in planned runs, merged (AD-010)", taken);
         }
-        let whole = self.lost || !runs::known_beyond_runs();
+        drop(sorting);
+        let whole = !runs::known_beyond_runs();
         self.breaks.clear();
-        self.lost = false;
+        self.led.clear();
         let rows_in = order.len();
         // Each found not held as it was offered (`Rel::holds`), the relation as it stands: none tested again; and,
         // none absorbed, none a repeat of another (`seen`).
@@ -3255,6 +3614,7 @@ impl Fresh {
             order.dedup_by(|a, b| cmp(*a, *b).is_eq());
         }
         // The new rows' check: rows pushed since the last wave (in no order yet), then the first order.
+        let checking = crate::code_rule_dsl::logic::profile::span(|| "settle (sorted): rows held found".into());
         let mut held = vec![false; order.len()];
         let one_by_one = if !checked && rel.indexed < rel.n { order.len() } else { 0 };
         if !checked {
@@ -3263,17 +3623,13 @@ impl Fresh {
                     *h = rel.contains(&data.row(q, k));
                 }
             }
-            if rel.idx[0].deferred {
-                for (h, &q) in held.iter_mut().zip(&order) {
-                    *h |= rel.contains(&data.row(q, k));
-                }
-            } else {
-                rel.idx[0].held_sorted(&rel.data, k, &data, &order, |id| !rel.dead(id), &mut held);
-            }
+            rel.idx[0].held_sorted(&rel.data, k, &data, &order, |id| !rel.dead(id), &mut held);
         }
         self.checked = None;
         self.unchecked = false;
         self.absorbed = false;
+        drop(checking);
+        let _moving = crate::code_rule_dsl::logic::profile::span(|| "settle (sorted): merged with the settled, moved".into());
         let nheld = held.iter().filter(|&&h| h).count();
         // Merged with the settled rows (sorted, distinct, not held), less those the new rows repeat: the slots each
         // kept row comes from, in order.
@@ -3310,6 +3666,7 @@ impl Fresh {
         self.end = self.n;
         self.holes.clear();
         self.known = if self.n > 0 { vec![(0, self.n as u32, rel.idx[0].cols.clone())] } else { Vec::new() };
+        self.reopen();
         // Its rows moved: their slots by hash made again at the next offer.
         self.seen.stale = true;
         if !self.levels.is_empty() {
@@ -3340,11 +3697,13 @@ impl Fresh {
         let mut row = vec![0i64; k];
         // Rows another writer wrote (`absorb`) may repeat these: each writer's `seen` was its own.
         if self.absorbed {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "settle: repeats of rows absorbed dropped".into());
             let mut seen = Seen::default();
             seen.presize(self.end);
             let at = |q: u32| live.binary_search(&q).ok();
-            for q in self.live_from(0) {
-                let h = Seen::hash((0..k).map(|c| data.value(q, k, c)));
+            let all = self.live_from(0);
+            let hashes = row_hashes(&data, k, &all);
+            for (&q, &h) in all.iter().zip(&hashes) {
                 if seen.find_or_add(h, q, |p| (0..k).all(|c| data.value(p, k, c) == data.value(q, k, c))).is_some()
                     && let Some(i) = at(q)
                 {
@@ -3353,6 +3712,7 @@ impl Fresh {
             }
         }
         if !checked {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "settle: rows the relation holds dropped".into());
             for (d, &q) in drop.iter_mut().zip(&live) {
                 if *d {
                     continue;
@@ -3376,6 +3736,7 @@ impl Fresh {
             self.untagged = true;
         }
         if moved {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "settle: rows moved up".into());
             let levels = (!self.levels.is_empty()).then_some(&mut self.levels);
             rows::permute(&src, |q| data.row(q, k), |q, row| {
                 // SAFETY: its slots are this writer's, and it alone reads and writes them now.
@@ -3383,7 +3744,13 @@ impl Fresh {
             }, levels);
         }
         let n = src.len();
-        let found = lying_order(&data, k, settled as u32, n as u32, &rel.idx[0].cols);
+        let found = {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "settle: the order rows lie in (lying_order)".into());
+            lying_order(&data, k, settled as u32, n as u32, &rel.idx[0].cols)
+        };
+        // What the lab prints (`take_settle_orders`), recorded in its builds alone: a lock of the process's and its
+        // keys made on every settle of every thread.
+        #[cfg(any(test, feature = "test-hooks"))]
         {
             let mut m = SETTLE_ORDERS.lock().unwrap_or_else(|e| e.into_inner());
             let m = m.get_or_insert_with(Default::default);
@@ -3411,7 +3778,8 @@ impl Fresh {
         // Its rows lie as they came: a sorted settle after (`settle`) sorts them all.
         self.order = Vector::new();
         self.breaks.clear();
-        self.lost = false;
+        self.led.clear();
+        self.reopen();
         self.checked = None;
         self.unchecked = false;
         self.absorbed = false;
@@ -3427,23 +3795,23 @@ impl Fresh {
             return;
         }
         self.absorbed = true;
-        self.untagged = true;
+        // Each row's tag (its hash's, `RowSet::tag`) kept where both writers kept theirs: the relation's set takes the
+        // rows by them (`members_tagged`), not hashing each again (`members_to_n`).
+        let tagged = !self.untagged && self.tags.len() == self.end && !o.untagged && o.tags.len() == o.end;
         debug_assert_eq!(o.settled, o.n, "a morsel's rows are settled");
-        if self.n == 0 {
+        // The morsels of one walk settle in their relation's first order, which never changes (AD-015).
+        if self.settled == 0 {
             self.order = o.order.clone();
-        } else if o.order != self.order {
-            // Settled in another order than these: none of them is in a known order.
-            self.settled = 0;
-            self.lost = true;
-            self.breaks.clear();
+        } else {
+            assert!(o.order == self.order, "a morsel settled in {:?}, the rows it joins in {:?}: a relation's first order never changes (AD-015)", &o.order[..], &self.order[..]);
         }
         let base = self.spans.len() * rows::WAVE_SPAN as usize;
-        if !self.lost && self.n > self.settled {
-            self.breaks.push(base as u32);
-            if self.breaks.len() * IN_ORDER > self.n - self.settled + o.n + IN_ORDER * IN_ORDER {
-                self.lost = true;
-                self.breaks = rerail_blocks::vector::Vector::new();
+        // Its rows settled are in the first order (`settle`): a run known in it, merged with the others.
+        if !(self.n == 0 && base == 0) {
+            if self.breaks.last() != Some(&(base as u32)) {
+                self.breaks.push(base as u32);
             }
+            self.led.push((base as u32, usize::MAX));
         }
         match (&self.room, &o.room) {
             (Some(a), Some(b)) => assert!(Arc::ptr_eq(a, b), "a morsel's rows in another wave's room"),
@@ -3452,6 +3820,13 @@ impl Fresh {
         }
         if self.end < base {
             self.holes.push((self.end as u32, base as u32));
+        }
+        if tagged {
+            // A hole's slots' tags are never read: no row lies there.
+            self.tags.resize(base, 0);
+            self.tags.extend_from_slice(&o.tags);
+        } else {
+            self.untagged = true;
         }
         if !o.levels.is_empty() || !self.levels.is_empty() {
             self.levels.resize(base, 0);
@@ -3471,6 +3846,21 @@ impl Fresh {
         self.span_cols.append(&mut o.span_cols);
         self.end = base + o.end;
         self.n += o.n;
+        self.reopen();
+    }
+    /// The open run (`planning`), its rows offered from here on: opened again where it is (after a settle, or another
+    /// writer's rows absorbed, ended the stretch it began).
+    fn reopen(&mut self) {
+        if self.planning {
+            let m = self.run_led;
+            if self.breaks.last() != Some(&(self.end as u32)) {
+                self.breaks.push(self.end as u32);
+            }
+            match self.led.last_mut() {
+                Some(l) if l.0 == self.end as u32 => l.1 = m,
+                _ => self.led.push((self.end as u32, m)),
+            }
+        }
     }
 }
 
@@ -3938,12 +4328,16 @@ fn restricted(j: &JoinRule, of: RowsOf, named: Option<usize>) -> Option<usize> {
 /// An atom's rows still to read: a bitset over `lo..`.
 #[derive(Clone)]
 /// `order`: the rows in the order a cut walk was to read them (`Rows0::left`), which a walk going on from the cut
-/// reads them in where its scan's key orders them so (`scan_order`).
-struct Rows0 { of: RowsOf, lo: u32, bits: Vector<u64>, n: u64, order: Option<Vector<u32>> }
+/// reads them in where its scan's key orders them so (`scan_order`). `by`: the columns that order is on, where the cut
+/// walk put its scan in its next probe's key order (`scan_by`).
+struct Rows0 { of: RowsOf, lo: u32, bits: Vector<u64>, n: u64, order: Option<Vector<u32>>, by: Option<Vector<usize>> }
 impl Rows0 {
-    /// A cut walk's rows left, in the order it was to read them.
-    fn left(of: RowsOf, ids: &[u32]) -> Rows0 {
-        Rows0 { order: Some(ids.iter().copied().collect::<rerail_blocks::vector::Vector<_>>()), ..Rows0::of(of, ids) }
+    /// A cut walk's rows left, in the order it was to read them, that order on `by` where known.
+    fn left(of: RowsOf, ids: &[u32], by: Option<Vector<usize>>) -> Rows0 {
+        if by.is_none() && crate::code_rule_dsl::prof::on() && !ids.is_sorted() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("cut: rows left in no recorded order, {}", WHY_UNPLANNED.with(std::cell::Cell::get)), ids.len());
+        }
+        Rows0 { order: Some(ids.iter().copied().collect::<rerail_blocks::vector::Vector<_>>()), by, ..Rows0::of(of, ids) }
     }
     #[inline]
     fn has(&self, id: u32) -> bool {
@@ -3951,6 +4345,22 @@ impl Rows0 {
         self.bits.get(at / 64).is_some_and(|w| w >> (at % 64) & 1 == 1)
     }
     fn of(of: RowsOf, ids: &[u32]) -> Rows0 {
+        // A run of consecutive ids (a scan's rows as they lie, cut at a row): its words set whole, not a bit an id.
+        if let (Some(&lo), Some(&last)) = (ids.first(), ids.last())
+            && last >= lo
+            && (last - lo) as usize + 1 == ids.len()
+            && ids.windows(2).all(|w| w[0] < w[1])
+        {
+            let n = ids.len();
+            let mut bits = rerail_blocks::vector![0u64; n / 64 + 1];
+            for w in &mut bits[..n / 64] {
+                *w = !0;
+            }
+            if n % 64 != 0 {
+                bits[n / 64] = (1u64 << (n % 64)) - 1;
+            }
+            return Rows0 { of, lo, bits, n: n as u64, order: None, by: None };
+        }
         let lo = ids.iter().copied().min().unwrap_or(0);
         let hi = ids.iter().copied().max().map_or(lo, |h| h + 1);
         let mut bits = rerail_blocks::vector![0u64; (hi - lo) as usize / 64 + 1];
@@ -3960,7 +4370,7 @@ impl Rows0 {
             if bits[at / 64] >> (at % 64) & 1 == 0 { n += 1; }
             bits[at / 64] |= 1 << (at % 64);
         }
-        Rows0 { of, lo, bits, n, order: None }
+        Rows0 { of, lo, bits, n, order: None, by: None }
     }
 }
 
@@ -4049,7 +4459,7 @@ pub fn forget_scope(_at: usize, data: &crate::code_rule_dsl::facts::vtab::ConnDa
 pub fn forget_engine(data: &crate::code_rule_dsl::facts::vtab::ConnData) {
     let Some(on) = data.get_if_any::<OnConn>() else { return };
     let gone: (Vec<Arc<Mutex<Component>>>, Vec<Arc<InRel>>) =
-        (std::mem::take(&mut *on.components.lock()).into_values().collect(), std::mem::take(&mut *on.derived.lock()).into_values().collect());
+        (std::mem::take(&mut *on.components.lock()).into_values().collect(), std::mem::take(&mut *on.derived.write()).into_values().collect());
     on.adopted.lock().clear();
     on.given.lock().clear();
     if !gone.0.is_empty() || !gone.1.is_empty() {
@@ -4169,7 +4579,9 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     for line in spec.lines.iter() {
         match line {
             Line::Rel { name: table, types, start } => {
-                let mut rel = Rel::new(table, types.as_bytes());
+                // Stored in its columns in turn: a loaded relation's rows are written so by their loader (`load`); one
+                // holding no row at open takes the plan's order before any row lands (`want_planning`, `plan_orders`).
+                let mut rel = Rel::new(table, types.as_bytes(), &(0..types.len()).collect::<Vec<_>>());
                 if kept_rows.contains(&rels.len()) {
                     rel.data = Rows::living(rel.k, rows::Life::Kept);
                 }
@@ -4182,7 +4594,7 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                 let _rows = crate::code_rule_dsl::logic::profile::span(move || what.into());
                 match start {
                     Start::Base { old, gone, seeded } => {
-                        let (o, g) = { let on = on(conn); let d = on.derived.lock(); (d.get(old.as_str()).cloned(), if gone == "-" { None } else { d.get(gone.as_str()).cloned() }) };
+                        let (o, g) = { let on = on(conn); let d = on.derived.read(); (d.get(old.as_str()).cloned(), if gone == "-" { None } else { d.get(gone.as_str()).cloned() }) };
                         // `-`: no rows gone (a copy of the kept relation, its levels with it).
                         let o = o.ok_or_else(|| err(format!("rel: no native relation {old}")))?;
                         // The rows gone, from the stratum that made them: a native relation, or a table where a SQL
@@ -4202,18 +4614,18 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
                         kept_n.push(rel.n);
                         if *seeded {
                             let rows = read_rows(conn, &rel.table, &rel.types.clone(), &mut syms)?;
-                            for row in rows { rel.push(&row); }
+                            rel.load(rows);
                         }
                     }
                     Start::From(sql) => {
                         let rows = match bound_rows(conn, sql, rel.types.as_slice(), &mut syms)? { Some(rows) => rows, None => read_sql(conn, sql, &rel.types.clone(), &mut syms)? };
                         rel.reserve(rows.len());
-                        for row in rows { rel.push(&row); }
+                        rel.load(rows);
                     }
                     Start::Rows => {
                         let rows = read_rows(conn, &rel.table, &rel.types.clone(), &mut syms)?;
                         rel.reserve(rows.len());
-                        for row in rows { rel.push(&row); }
+                        rel.load(rows);
                     }
                     Start::Empty => {}
                 }
@@ -4467,15 +4879,20 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
         }
         r.set_delta(kept, n);
     }
+    // Its readers' keys, while the orders are planned (`want_planning`): a relation holding no row yet may take the
+    // first's columns from them, which `plan_orders` weighs against its writers'.
     for p in &probes {
-        if let Body::Join(j) = &p.body { for m in j.multi.iter() { rels[m.rel].want(&m.cols); } }
-        if let Some(j) = &p.whole { for m in j.multi.iter() { rels[m.rel].want(&m.cols); } }
+        if let Body::Join(j) = &p.body { for m in j.multi.iter() { rels[m.rel].want_planning(&m.cols); } }
+        if let Some(j) = &p.whole { for m in j.multi.iter() { rels[m.rel].want_planning(&m.cols); } }
     }
+    // The orders its later readers' reads chose it to write with its rows (the design "The Order Planner",
+    // `serving::written`), priced over the run's earlier chunks against the forms their opens make.
+    serving::written(&mut rels);
     // The maintain mode's joins probe the component's relations too (decision 0364): a recheck by its head's
     // values, a level's readers by the row gone. Without their orders, each probe read every row (t43, step 1).
     let mode_joins = maint.removes.iter().chain(&maint.adds).chain(&maint.rechecks).map(|(_, j)| j).chain(maint.drivers.iter().map(|d| &d.2));
     for j in mode_joins {
-        for m in j.multi.iter() { rels[m.rel].want(&m.cols); }
+        for m in j.multi.iter() { rels[m.rel].want_planning(&m.cols); }
     }
     // Each relation's columns whose values its rules keep within 32 bits unsigned, held 4 bytes a row (the column
     // bounds, `bounds::written`). Not where the device writes the heads (its writers' rows are 8 bytes a value).
@@ -4509,7 +4926,9 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     }
     // The join lab's: the stratum known across runs, by its name, its relations and its batch's documents.
     let stratum = replay::opened(&name, rels.iter().map(|r| r.table.as_str()), || batch_paths(conn));
-    let store = Arc::new(RwLock::new(Store { rels, syms: symbols, stratum }));
+    let mut store = Store { rels, syms: symbols, stratum };
+    plan_orders(&mut store, &probes);
+    let store = Arc::new(RwLock::new(store));
     forgotten_on_close();
     let mut comp = Component { store, edges, probes, gates, seeded: false, write, done: false, requests, produced, inner, form: None, waiting: None, device_wait: None,
                                device: device_plans, seed_specs, deferred: Vec::new(), presenting: false, cut: None, last_cut: None, trial_rows: None, maint };
@@ -4529,6 +4948,43 @@ fn build_component(conn: impl Scoped, section: &Spec) -> Result<(String, Compone
     Ok((name, comp))
 }
 
+/// `RERAIL_CLASS_DUMP`'s records of component `name`'s joins that walked with classes on (`walked`): of probe `only`'s
+/// plans, as a replan replaces them, else of all its joins, as its close drops them (its probes, wholes, drivers and
+/// form's).
+fn dump_walked(comp: &Component, name: &str, only: Option<usize>) {
+    let store = comp.store.read().unwrap();
+    let table = |h: usize| store.rels.get(h).map_or_else(|| format!("r{h}"), |r| r.table.to_string());
+    let mut records = Vec::new();
+    for (_, p) in comp.probes.iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i)) {
+        if let Body::Join(j) = &p.body {
+            records.extend(walked::record(j, name, &table(p.head), &if p.delta == usize::MAX { "seed".to_owned() } else { format!("delta at {}", p.delta) }));
+        }
+        if let Some(j) = &p.whole {
+            records.extend(walked::record(j, name, &table(p.head), "whole"));
+        }
+    }
+    if only.is_none() {
+        for (head, _, j, _, _) in &comp.maint.drivers {
+            records.extend(walked::record(j, name, &table(*head), "driver"));
+        }
+        let forms = comp.form.iter().chain(comp.waiting.iter().map(|(f, _)| f));
+        for f in forms {
+            for (j, head, what) in f.joins() {
+                records.extend(walked::record(j, name, &table(head), what));
+            }
+        }
+    }
+    drop(store);
+    walked::write(records);
+}
+
+/// `RERAIL_CLASS_DUMP`'s record of a trial's join `j` of component `name` (`trial_over`'s, `trial_own`'s): dropped
+/// when the trial ends, its walks with it. `head`: the relation it makes, where known.
+fn dump_trial(comp: &Component, name: &str, j: &JoinRule, head: Option<usize>) {
+    let table = head.and_then(|h| comp.store.read().unwrap().rels.get(h).map(|r| r.table.to_string())).unwrap_or_else(|| "-".to_owned());
+    walked::write(walked::record(j, name, &table, "trial").into_iter().collect());
+}
+
 /// At the fixpoint the component's relations move to `DERIVED`, the input of later strata (`r:` sources), with the
 /// hash indexes the waves kept (`InRel::chains`): nothing is copied or indexed again.
 pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
@@ -4538,18 +4994,30 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
     let mut reg = on.components.lock();
     let Some(comp) = reg.remove(name) else { return Ok(()) };
     drop(reg);
-    let comp = comp.lock().unwrap();
-    if comp.done {
-        let rels = std::mem::take(&mut comp.store.write().unwrap().rels);
-        forgotten_on_close();
-        let mut derived = on.derived.lock();
-        for rel in rels {
-            let moved = InRel::moved(rel);
-            let table = moved.name.get().cloned().unwrap_or_default();
-            crate::code_rule_dsl::logic::profile::author_joins::observe(&table, || moved.rows());
-            derived.insert(table, Arc::new(moved));
-        }
+    let comp_guard = comp.lock().unwrap();
+    if walked::on() {
+        dump_walked(&comp_guard, name, None);
     }
+    if comp_guard.done {
+        let rels = std::mem::take(&mut comp_guard.store.write().unwrap().rels);
+        forgotten_on_close();
+        // Each relation sealed before the run's relations are locked, then filed at once: sealed under the lock,
+        // every other stratum's read of a relation (`held`) and close waited for it (the 50-file data layer's
+        // third most contended lock, 616 samples blocked here and 600 in `held`).
+        let moved: Vec<(String, Arc<InRel>)> = rels
+            .into_iter()
+            .map(|rel| {
+                let moved = InRel::moved(rel);
+                let table = moved.name.get().cloned().unwrap_or_default();
+                crate::code_rule_dsl::logic::profile::author_joins::observe(&table, || moved.rows());
+                (table, Arc::new(moved))
+            })
+            .collect();
+        on.derived.write().extend(moved);
+    }
+    drop(comp_guard);
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "close: the component dropped".into());
+    drop(comp);
     Ok(())
 }
 
@@ -4841,6 +5309,8 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         }
         for (head, got) in raw {
             let types = store.rels[head].types.clone();
+            // Its rows in the order the SQL gave them, none it carries: a run its writer sorts.
+            fresh[head].plan_open();
             for vals in got {
                 visits += 1;
                 row.clear();
@@ -4852,6 +5322,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
                 fresh[head].emitted += 1;
                 fresh[head].offer(&row, &store.rels[head]);
             }
+            fresh[head].plan_close();
         }
         // The seed joins on the device, in one batch, when the stratum was placed there (decision 0095, step 4).
         let dev = solver();
@@ -5037,6 +5508,8 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
         for rule in &comp.edges {
             slots.clear();
             slots.resize(rule.nslots, 0);
+            // An edge rule's rows: a run its writer sorts.
+            fresh[rule.head].plan_open();
             let (lo, hi) = (store.rels[rule.src].lo, store.rels[rule.src].hi);
             for ti in lo..hi {
                 if store.rels[rule.src].dead(ti as u32) { continue; }
@@ -5073,6 +5546,7 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
                     }
                 }
             }
+            fresh[rule.head].plan_close();
         }
         if let Some(h) = edge_full {
             let table = &store.rels[h].table;
@@ -5130,9 +5604,19 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
             let quiet = g.quiet.iter().all(|&r| store.rels[r].lo == store.rels[r].hi) && g.after.iter().all(|&a| !busy[a]);
             busy[gi] = n > g.passed;
             if !quiet || n <= g.passed { continue; }
+            let lo = store.rels[g.done].n as u32;
+            let mut from: Vec<u32> = Vec::new();
             for id in g.passed..n {
                 let row: Vector<i64> = match g.src { Some(s) => store.rels[s].row(id).iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), None => rerail_blocks::vector![0] };
-                any |= store.rels[g.done].push(&row);
+                if store.rels[g.done].push(&row) {
+                    any = true;
+                    from.push(id as u32);
+                }
+            }
+            // Its rows are its source's, in their order: the source's record carried as it is (AD-005).
+            if let (Some(s), Some(&a), Some(&b)) = (g.src, from.first(), from.last()) && s != g.done {
+                let ranges = store.rels[s].sorted.ranges(a, b + 1);
+                closure::note_mapped(&mut store.rels[g.done], &ranges, lo, &from, Some);
             }
             gates[gi].passed = n;
         }
@@ -5231,6 +5715,97 @@ fn run_one(conn: impl Scoped, name: &str, max_waves: u32) -> Result<String> {
 /// answered, read through a handle on its rows (`Rows::clone` shares them; a row the engine killed is skipped), then
 /// the rows held back from an earlier answer (`defer`), or an answer's held-back rows asked again (`Asked::rows`),
 /// which are rows the answers made.
+/// An answer's rows of one relation (decision 0114), with the order they arrive in (AD-008): its runs, each ending
+/// at a row and in order on its columns (none: no order known), as the answerer read them where they lay. They read as
+/// the rows (`Deref`); nothing reorders them in place, so the runs stay true. `add` notes them as the rows land.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Given {
+    rows: Vec<Vector<i64>>,
+    runs: Vec<(usize, Vec<usize>)>,
+}
+
+impl Given {
+    /// Rows in no order known.
+    pub fn new(rows: Vec<Vector<i64>>) -> Given {
+        let n = rows.len();
+        Given { rows, runs: if n == 0 { Vec::new() } else { vec![(n, Vec::new())] } }
+    }
+    /// Rows in order on `cols`, as their maker made or read them (debug builds check it).
+    pub fn in_order(rows: Vec<Vector<i64>>, cols: Vec<usize>) -> Given {
+        debug_assert!(rows.windows(2).all(|w| cols.iter().map(|&c| w[0][c]).le(cols.iter().map(|&c| w[1][c]))), "rows said in order on {cols:?} are not");
+        let n = rows.len();
+        Given { rows, runs: if n == 0 { Vec::new() } else { vec![(n, cols)] } }
+    }
+    /// `other`'s rows after these, its runs after these.
+    pub fn append(&mut self, other: Given) {
+        let at = self.rows.len();
+        self.rows.extend(other.rows);
+        self.runs.extend(other.runs.into_iter().map(|(e, c)| (e + at, c)));
+    }
+    /// A copy of the rows `keep` holds, in their order: each run keeps its order over the rows it keeps.
+    pub fn filtered(&self, mut keep: impl FnMut(&Vector<i64>) -> bool) -> Given {
+        let (mut rows, mut runs) = (Vec::new(), Vec::new());
+        let mut from = 0;
+        for (end, cols) in &self.runs {
+            // An answer's rows of one request, out of the rows its callee made for every request.
+            rows.extend(self.rows[from..*end].iter().filter(|r| keep(r)).cloned());
+            from = *end;
+            if runs.last().is_none_or(|r: &(usize, Vec<usize>)| r.0 < rows.len()) {
+                runs.push((rows.len(), cols.clone()));
+            }
+        }
+        Given { rows, runs }
+    }
+    /// Its runs: each `(lo, hi, cols)`, the rows `lo..hi` in order on `cols` (empty: none known).
+    pub fn runs(&self) -> impl Iterator<Item = (usize, usize, &[usize])> + '_ {
+        let mut lo = 0;
+        self.runs.iter().map(move |(e, c)| {
+            let r = (lo, *e, c.as_slice());
+            lo = *e;
+            r
+        })
+    }
+    /// The rows, their order dropped.
+    pub fn into_rows(self) -> Vec<Vector<i64>> {
+        self.rows
+    }
+}
+
+impl std::ops::Deref for Given {
+    type Target = Vec<Vector<i64>>;
+    fn deref(&self) -> &Vec<Vector<i64>> {
+        &self.rows
+    }
+}
+
+impl From<Vec<Vector<i64>>> for Given {
+    fn from(rows: Vec<Vector<i64>>) -> Given {
+        Given::new(rows)
+    }
+}
+
+impl FromIterator<Vector<i64>> for Given {
+    fn from_iter<I: IntoIterator<Item = Vector<i64>>>(it: I) -> Given {
+        Given::new(it.into_iter().collect())
+    }
+}
+
+impl IntoIterator for Given {
+    type Item = Vector<i64>;
+    type IntoIter = std::vec::IntoIter<Vector<i64>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Given {
+    type Item = &'a Vector<i64>;
+    type IntoIter = std::slice::Iter<'a, Vector<i64>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.iter()
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Asked {
     data: Option<(Rows, usize, AskedIds)>,
@@ -5360,7 +5935,7 @@ pub fn defer(conn: impl Scoped, name: &str, table: &str, rows: Vec<Vector<i64>>)
 
 /// Adds an answer's rows to a produced relation (by table), as its delta for the next wave: once per relation per
 /// pause. Returns how many were new.
-pub fn add(conn: &Connection, name: &str, table: &str, rows: &[Vector<i64>]) -> Result<usize> {
+pub fn add(conn: &Connection, name: &str, table: &str, rows: &Given) -> Result<usize> {
     let comp = component(conn, name)?;
     let comp = comp.lock().unwrap();
     let mut store = comp.store.write().unwrap();
@@ -5370,7 +5945,18 @@ pub fn add(conn: &Connection, name: &str, table: &str, rows: &[Vector<i64>]) -> 
     if rel.lo != rel.hi { return Err(err(format!("{name}: {table} was added to twice in one pause"))); }
     let lo = rel.n;
     rel.reserve(rows.len());
-    let new = rows.iter().filter(|row| rel.push(row)).count();
+    // Each run of the answer's rows lands in its order, noted as it lands (AD-008): the rows it keeps (a row held
+    // already is not pushed) keep it.
+    let mut new = 0;
+    for (a, b, cols) in rows.runs() {
+        let from = rel.n as u32;
+        new += rows[a..b].iter().filter(|row| rel.push(row)).count();
+        let to = rel.n as u32;
+        if !cols.is_empty() && from < to {
+            let cols: Vector<usize> = cols.iter().copied().collect();
+            rel.sorted.note(&rel.data, rel.k, &cols, from, to);
+        }
+    }
     let hi = rel.n;
     rel.set_delta(lo, hi);
     Ok(new)
@@ -5561,6 +6147,32 @@ fn back_at_extreme(j: &JoinRule, i: usize) -> bool {
         && tests.iter().all(|t| t2.iter().any(|u| u == t))
 }
 
+/// Whether a bounded min or max (decision 0511) of `src` by `nkeys` keys finds a key's rows in runs ordered by its
+/// value column `c` after the keys (`index_then`'s order, or the order its rows lie in): its extreme is then at an end
+/// of each run.
+fn extreme_at_ends(j: &JoinRule, src: &Src, nkeys: usize, c: usize) -> bool {
+    let Src::In(rel, ix) = src else { return false };
+    let (rel, ix) = j.src_in(rel, ix);
+    ix.runs(rel).is_some_and(|o| {
+        let m = o.cols.iter().take_while(|x| ix.cols.contains(x)).count();
+        m == nkeys && o.cols.get(m) == Some(&c)
+    })
+}
+
+/// Per probe, its bounded min or max steps (decision 0511): whether each reads its extreme at the ends of its key's
+/// runs (`extreme_at_ends`), not by folding the group.
+pub fn extremes_at_ends(conn: impl Scoped, name: &str) -> Result<Vec<Vec<bool>>> {
+    let comp = component(conn.db(), name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.body {
+        Body::Join(j) => j.steps.iter().filter_map(|st| match st {
+            Step::Scalar { src, keys, col: Some(c), bound: Some(_), .. } => Some(extreme_at_ends(j, src, keys.len(), *c)),
+            _ => None,
+        }).collect(),
+        Body::Sql(_) | Body::Unplanned => Vec::new(),
+    }).collect())
+}
+
 /// Per probe, per plan step, whether it is walked as no step of its own (`JoinRule::plan_unwalked`): its plan's, not a
 /// run's, so read as often as asked.
 pub fn unwalked_steps(conn: impl Scoped, name: &str) -> Result<Vec<Vec<bool>>> {
@@ -5590,10 +6202,10 @@ pub fn name_reads(conn: impl Scoped, name: &str) -> Result<()> {
         }
     }
     for (key, rel) in on.inputs.lock().iter() {
-        let table = key.sql.split(|c: char| c.is_whitespace() || c == '"' || c == '`').filter(|w| !w.is_empty()).last().unwrap_or("?");
+        let table = key.sql.split(|c: char| c.is_whitespace() || c == '"' || c == '`').rfind(|w| !w.is_empty()).unwrap_or("?");
         name_rows(&rel.rows, &format!("input {table}"));
     }
-    for (table, rel) in on.derived.lock().iter() {
+    for (table, rel) in on.derived.read().iter() {
         name_rows(&rel.rows, &format!("derived {table}"));
     }
     Ok(())
@@ -5635,8 +6247,8 @@ pub fn step_counts(conn: impl Scoped, name: &str) -> Result<Vec<Vec<(i64, i64)>>
 pub fn ahead_items(conn: impl Scoped, reads: &std::collections::BTreeSet<String>, wants: &std::collections::BTreeSet<(String, Vector<usize>)>, specs: &[&Join], device: bool) -> Result<Vec<crate::code_rule_dsl::logic::device::Ahead>> {
     let conn = conn.db();
     let on = on(conn);
-    let mut items = access::items(reads, |name| on.derived.lock().get(name).cloned(), |name| crate::code_rule_dsl::facts::vtab::bound_source(conn, name));
-    items.extend(table::items(wants, |name| on.derived.lock().get(name).cloned()));
+    let mut items = access::items(reads, |name| on.derived.read().get(name).cloned(), |name| crate::code_rule_dsl::facts::vtab::bound_source(conn, name));
+    items.extend(table::items(wants, |name| on.derived.read().get(name).cloned()));
     if !device {
         return Ok(items);
     }
@@ -6194,7 +6806,11 @@ pub fn trial_over(conn: impl Scoped, name: &str, probe: usize, spec: Option<&Arc
     let store = comp.store.read().unwrap();
     // The rows: those the cut left, else all the first step reads; a sample at a stride.
     let (of, ids): (RowsOf, Vector<u32>) = match cut.and_then(|c| c.left.as_ref()) {
-        Some(left) => (left.of, (0..left.bits.len() * 64).filter(|&b| left.bits[b / 64] >> (b % 64) & 1 == 1).map(|b| left.lo + b as u32).collect()),
+        // Its set bits, a word at a time.
+        Some(left) => (left.of, left.bits.iter().enumerate().flat_map(|(w, &word)| {
+            let mut m = word;
+            std::iter::from_fn(move || (m != 0).then(|| { let b = m.trailing_zeros(); m &= m - 1; (64 * w) as u32 + b }))
+        }).map(|b| left.lo + b).collect()),
         None => {
             let Some(Step::Atom { src, .. }) = own.steps.first() else { return Ok(None) };
             let range = match src {
@@ -6235,7 +6851,9 @@ pub fn trial_over(conn: impl Scoped, name: &str, probe: usize, spec: Option<&Arc
     // O169: the first trial to finish over the rows a cut left keeps its rows, to be the wave's (`keep_trial_rows`).
     if from_cut && run.as_ref().is_some_and(|r| !r.cut) && comp.trial_rows.as_ref().is_none_or(|t| t.0 != probe) {
         comp.trial_rows = Some((probe, kept, out));
-        let _ = head;
+    }
+    if walked::on() && let Some(m) = &made {
+        dump_trial(&comp, name, m, Some(head));
     }
     Ok(run)
 }
@@ -6281,6 +6899,10 @@ pub fn trial_own(conn: impl Scoped, name: &str, spec: &ArchivedJoinSpec, size: &
     let made = got?;
     syms.check()?;
     run_counts().cuts[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    drop(store);
+    if walked::on() {
+        dump_trial(&comp, name, &j, None);
+    }
     Ok(spent.map(|s| (TrialRun { work: s.work, rows: n, done: if s.left.is_some() { s.done.min(n) } else { n }, made, cut: s.left.is_some(), steps }, all, picked)))
 }
 
@@ -6296,10 +6918,14 @@ pub fn keep_trial_rows(conn: impl Scoped, name: &str) -> Result<u64> {
     let Some(cut) = comp.cut.as_mut().filter(|c| c.next == probe) else { return Ok(0) };
     let Some(left) = cut.left.as_mut().filter(|l| l.of == sample.of) else { return Ok(0) };
     let k = store.rels[head].k.max(1);
+    // Collected by the trial (`run_join_in_each`'s `collect`), in no order its plan carried: its writer writes them
+    // sorted, a run of their own (the design "Planned Row Orders", step 4, item 2).
+    cut.fresh[head].plan_sorted(true);
     for row in rows.chunks_exact(k) {
         cut.fresh[head].emitted += 1;
         cut.fresh[head].offer(row, &store.rels[head]);
     }
+    cut.fresh[head].plan_sorted(false);
     for (w, b) in sample.bits.iter().enumerate() {
         let mut m = *b;
         while m != 0 {
@@ -6311,6 +6937,15 @@ pub fn keep_trial_rows(conn: impl Scoped, name: &str) -> Result<u64> {
                 left.n -= 1;
             }
         }
+    }
+    // Its order too: the rows left, in their order, are those its bits hold. A reader of the order alone (a class's
+    // scan going on from the cut, the walk's morsels) read the sample's rows again, and made their rows twice.
+    let Rows0 { lo, bits, order, .. } = left;
+    if let Some(order) = order {
+        order.retain(|&id| {
+            let at = id.wrapping_sub(*lo) as usize;
+            bits.get(at / 64).is_some_and(|w| w >> (at % 64) & 1 == 1)
+        });
     }
     Ok((rows.len() / k) as u64)
 }
@@ -6395,6 +7030,17 @@ pub fn class_work(conn: &Connection, name: &str) -> Result<Vector<u64>> {
     }).collect())
 }
 
+/// Per probe, the candidates its join class's runs passed over as repeats since it was last asked
+/// (`JoinRule::class_repeats`): where some were, its counts per step past them are fewer than a walk's.
+pub fn class_repeats(conn: &Connection, name: &str) -> Result<Vector<u64>> {
+    let comp = component(conn, name)?;
+    let comp = comp.lock().unwrap();
+    Ok(comp.probes.iter().map(|p| match &p.body {
+        Body::Join(j) => j.class_repeats.replace(0),
+        Body::Sql(_) | Body::Unplanned => 0,
+    }).collect())
+}
+
 pub fn steps(conn: &Connection, name: &str) -> Result<String> {
     let comp = component(conn, name)?;
     let comp = comp.lock().unwrap();
@@ -6445,13 +7091,18 @@ pub fn reprobe_spec(conn: impl Scoped, name: &str, i: usize, new: &Reprobe) -> R
     let conn = conn.db();
     let comp = component(conn, name)?;
     let mut comp = comp.lock().unwrap();
-    reprobe_into(conn, &mut comp, i, new)
+    reprobe_into(conn, &mut comp, i, new, name)
 }
 
 /// `reprobe_spec` of one instance.
-fn reprobe_into(conn: impl Scoped, comp: &mut Component, i: usize, new: &Reprobe) -> Result<()> {
+fn reprobe_into(conn: impl Scoped, comp: &mut Component, i: usize, new: &Reprobe, name: &str) -> Result<()> {
     let conn = conn.db();
     let n = comp.probes.len();
+    // The plans it replaces, dumped first: a replan drops them, and their walks with them (`walked`).
+    if walked::on() {
+        dump_walked(comp, name, Some(i));
+    }
+    let head = comp.probes.get(i).map(|p| p.head);
     let joined = |comp: &Component, spec: &ArchivedJoinSpec| -> Result<JoinRule> {
         let symbols = Arc::clone(&comp.store.read().unwrap().syms);
         let mut syms = Interner::for_loading(&symbols);
@@ -6459,14 +7110,18 @@ fn reprobe_into(conn: impl Scoped, comp: &mut Component, i: usize, new: &Reprobe
         syms.check()?;
         let mut store = comp.store.write().unwrap();
         for m in j.multi.iter() { store.rels[m.rel].want(&m.cols); }
+        // Its write planned as every writer's is (pass 1).
+        if let Some(h) = head {
+            plan_write(&j, &store, h);
+        }
         Ok(j)
     };
     let body = match new {
         Reprobe::Sql(sql) => Body::Sql(sql.clone()),
-        Reprobe::Join(spec) => Body::Join(Box::new(joined(&comp, spec)?)),
+        Reprobe::Join(spec) => Body::Join(Box::new(joined(comp, spec)?)),
         // The probe's whole plan (`ProbeRule::whole`), planned again from live statistics.
         Reprobe::Whole(spec) => {
-            let j = joined(&comp, spec)?;
+            let j = joined(comp, spec)?;
             let p = comp.probes.get_mut(i).ok_or_else(|| err(format!("no probe {i} of {n}")))?;
             p.whole = Some(j);
             p.wkey = Some(spec.clone());
@@ -6722,6 +7377,11 @@ fn loaded(i: usize, cpu: f64, rows: u64) {
     });
 }
 
+/// The run's rows put in an order, at every site (`SetfixCounts::rows_ordered`).
+pub fn rows_ordered() -> u64 {
+    run_counts().rows_ordered.load(AtomicOrdering::Relaxed)
+}
+
 pub fn orders_counted() -> (u64, u64) {
     (run_counts().orders_opened.load(AtomicOrdering::Relaxed), run_counts().orders_made.load(AtomicOrdering::Relaxed))
 }
@@ -6733,6 +7393,9 @@ pub fn loads() -> String {
     format!("{:.1} {} {:.1} {}", l[0].0 * 1e3, l[0].1, l[1].0 * 1e3, l[1].1)
 }
 
+/// An index of a relation (`InRel::index`): made once, by its first reader.
+type IndexCell = Arc<OnceLock<Arc<Csr>>>;
+
 /// An input relation: `n` rows flat (`k` columns each), and hash indexes by key-column bitmask. `base`: read from
 /// the facts (or a view of them), not from a derived relation.
 /// `set`, `dead`, `ndead`: a moved relation's dedup set and dead rows (`Rel`), kept so a later run's relation can
@@ -6740,7 +7403,7 @@ pub fn loads() -> String {
 pub struct InRel { pub k: usize, n: usize, rows: Rows, pub view: Option<View>, base: bool, types: Vec<u8>,
                    /// Its columns of symbols held as atoms (`Rel::syms`).
                    syms: Vec<bool>,
-                   stored: usize, idx: Mutex<HashMap<u64, Arc<Csr>>>, chains: Vec<Index>,
+                   stored: usize, idx: Mutex<HashMap<u64, IndexCell>>, chains: Vec<Index>,
                    /// Its row ranges known to be in an order already (decision 0180): its relation's, when moved.
                    sorted: runs::Sorted,
                    /// Its columns' statistics and its orders' key sets, as its relation had them (`Rel`).
@@ -6763,6 +7426,9 @@ pub struct InRel { pub k: usize, n: usize, rows: Rows, pub view: Option<View>, b
                    /// Its count tables by key columns (decision 0098 §1, `table`), built when a count step's walks have
                    /// cost as much, or ahead in a level's device wave; shared by every step that counts it so.
                    tables: Mutex<HashMap<Vector<usize>, Arc<table::Table>>>,
+                   /// Its value bitmaps by column (`bitmaps::ValueBitmaps`, the order planner's bitmap form), made
+                   /// where a plan serves a read by them (`InRel::bitmaps_of`), shared by every read of the column.
+                   bitmaps: Mutex<HashMap<usize, Arc<bitmaps::ValueBitmaps>>>,
                    /// Indexes the level's builds ahead made in its block (decision 0706, `access::items`): a reader
                    /// that found none looks again only when this has moved.
                    ahead: std::sync::atomic::AtomicU32,
@@ -6813,8 +7479,74 @@ pub enum Ver {
 /// (`eqs`) finds them on its first scan (`View::ids`), not when it is opened: its probes check the filters
 /// themselves (`find`), so a source made on lookup (a batch's relation, decision 0494) makes only the documents
 /// its probes name.
-pub struct View { pub src: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, cols: Vector<usize>, ids: Option<OnceLock<Vector<u32>>>, eqs: Vec<(usize, i64)>, of: Option<Arc<str>> }
+pub struct View { pub src: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, cols: Vector<usize>, ids: Option<OnceLock<Vector<u32>>>, eqs: Vec<(usize, i64)>, of: Option<Arc<str>>,
+                  /// Its rows' runs by value as a query reads them (`runs::Sorted::of_laid` of `laid`), made on first use.
+                  orders: OnceLock<runs::Sorted> }
+/// `order`, an order of a source's columns, as one of a view's (`cols`, the source's column each view column reads):
+/// its value columns each where the view reads it, a column the view holds to one value (`eqs`) passed over, cut at
+/// the first it does not read; a hashed lead's columns all read. `None` where the view reads none of what leads it.
+fn order_through(order: &rerail_blocks::order::Order, cols: &[usize], eqs: &[(usize, i64)]) -> Option<rerail_blocks::order::Order> {
+    let at = |c: usize| cols.iter().position(|&x| x == c);
+    let held = |c: &usize| eqs.iter().any(|e| e.0 == *c);
+    let then: Vec<usize> = order.value_cols().filter(|c| !held(c)).map_while(at).collect();
+    match order.hash_cols() {
+        Some(hs) => {
+            let hs: Vec<usize> = hs.map(at).collect::<Option<_>>()?;
+            Some(rerail_blocks::order::Order::hashed(hs[0], &hs[1..], &then))
+        }
+        None => rerail_blocks::order::Order::of_cols(&then),
+    }
+}
+
 impl View {
+    /// How its rows lie (the design "Planned Row Orders", step 4): each in its source's run, in that run's order as
+    /// the view's columns read it (`order_through`), rows of one run joined while their places in the source rise. A
+    /// run whose order the view's columns do not carry is its rows in order on every view column, split where a row
+    /// falls below the last: a comparison a row, counted (`view: rows compared for an order its source's does not
+    /// carry`).
+    pub fn laid(&self) -> rerail_blocks::order::Laid {
+        use rerail_blocks::order::{Laid, Order};
+        let src = self.src.laid();
+        let runs: Vec<(u32, u32, Option<Order>)> = src.runs().map(|(a, b, o)| (a, b, order_through(o, &self.cols, &self.eqs))).collect();
+        let k = self.cols.len();
+        let every = Order::on(0, &(1..k).collect::<Vec<_>>());
+        let val = |id: u32| move |c: usize| self.src.value(id as usize, self.cols[c]);
+        let mut out = Laid::no_rows();
+        let mut compared = 0usize;
+        // Each row of the view by its place in the source: its run, and whether it goes on from the row before.
+        let mut last: Option<(usize, u32)> = None;
+        let each = |id: u32, last: &mut Option<(usize, u32)>, out: &mut Laid, compared: &mut usize| {
+            let r = runs.partition_point(|&(_, b, _)| b <= id);
+            let goes_on = last.is_some_and(|(lr, lid)| lr == r && lid < id);
+            match &runs[r].2 {
+                Some(o) => out.push_joined(1, o, goes_on),
+                None => {
+                    *compared += 1;
+                    let joins = goes_on && last.is_some_and(|(_, lid)| every.le(&val(lid), &val(id)));
+                    out.push_joined(1, &every, joins);
+                }
+            }
+            *last = Some((r, id));
+        };
+        match self.ids() {
+            None => {
+                for (a, b, o) in &runs {
+                    match o {
+                        Some(o) => {
+                            out.push(b - a, o.clone());
+                            last = None;
+                        }
+                        None => (*a..*b).for_each(|id| each(id, &mut last, &mut out, &mut compared)),
+                    }
+                }
+            }
+            Some(ids) => ids.iter().for_each(|&id| each(id, &mut last, &mut out, &mut compared)),
+        }
+        if compared > 0 {
+            crate::code_rule_dsl::prof::count("view: rows compared for an order its source's does not carry", compared);
+        }
+        out
+    }
     /// The relation it is a view of, by name, where it was made for one (a measurement aid's label).
     pub fn of(&self) -> Option<&str> {
         self.of.as_deref()
@@ -6881,10 +7613,11 @@ impl View {
     }
     /// Whether a node's row may be read by its own id (`Source::read_own_batch`), its filters (`eqs`) checked on the row
     /// read: a whole view, or one its constants filter of a source whose rows are all there while it is read (not made
-    /// on lookup, so none the first scan's `ids` left out appears later: decision 0706 step 2's record).
+    /// on lookup, so none the first scan's `ids` left out appears later: decision 0706 step 2's record), or whose own
+    /// reads give a node's row whenever it is made (`Source::reads_own_whenever`: `NearestChild`, made on lookup).
     /// `rr_near_child_fdef WHERE f = body`, `rf_in`'s read of a site's function, walked 1,168 sites a step of its own.
     fn read_by_own(&self) -> bool {
-        self.ids.is_none() || (self.by_constants() && !self.src.made_on_lookup())
+        self.ids.is_none() || (self.by_constants() && self.src.reads_own_whenever())
     }
     /// Whether constants chose its rows (a statement's `WHERE c = v`), not a version's or a pick's ids.
     pub fn by_constants(&self) -> bool {
@@ -6942,6 +7675,71 @@ impl View {
             return;
         }
         self.each_one(cols[lead], key[lead], each)
+    }
+    /// `each_keyed`'s rows of `n` keys at once (key `d`'s `q`th value at `kv[q * CHUNK + d]`), each `(d, row)` into
+    /// `out`, key by key in `d`'s order and each key's in `each_keyed`'s: one lookup of the source by the keys' lead
+    /// values together (`Source::lookup_each`, the walk's lookup of one value given them all), each row given to
+    /// every key whose lead value it holds (read back, `Source::value`). Where a key keeps the lookup to its document
+    /// (`lookup_in`), its document's keys' values together. `false` (nothing written) where the view's lookup is not
+    /// one of its lead column's values (constants of its own, several columns looked up together): its keys are then
+    /// looked up one at a time (`each_keyed`).
+    pub(super) fn keyed_batch(&self, cols: &[usize], kv: &[i64], n: usize, lead: usize, out: &mut Vec<(u16, u32)>, scratch: &mut Vec<(i64, i64, u16)>) -> bool {
+        const CHUNK: usize = rerail_join_classes::chunk::CHUNK;
+        if !self.eqs.is_empty() || (cols.len() >= 2 && self.src.looks_up_columns()) {
+            return false;
+        }
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        let lc = self.cols[cols[lead]];
+        // A document-kept lookup (`each_keyed`'s first branch): its keys by document, each document's values at once.
+        let kept = self.src.doc_column().and_then(|dc| {
+            let j = cols.iter().position(|&k| self.cols[k] == dc)?;
+            let i = cols.iter().position(|&k| self.src.kept_to_doc(self.cols[k]))?;
+            Some((j, i))
+        });
+        let base = out.len();
+        // (document or 0, lead value, key): sorted, so a document's and a value's keys lie together.
+        scratch.clear();
+        let by = kept.map_or(lead, |(_, i)| i);
+        scratch.extend((0..n).map(|d| (kept.map_or(0, |(j, _)| kv[j * CHUNK + d]), kv[by * CHUNK + d], d as u16)));
+        scratch.sort_unstable();
+        let col = kept.map_or(lc, |(_, i)| self.cols[cols[i]]);
+        let mut values: Vec<i64> = Vec::new();
+        let mut at = 0;
+        while at < scratch.len() {
+            let doc = scratch[at].0;
+            let end = at + scratch[at..].partition_point(|x| x.0 == doc);
+            values.clear();
+            values.extend(scratch[at..end].iter().map(|x| x.1));
+            values.dedup();
+            let group = &scratch[at..end];
+            let mut give = |r: usize| {
+                let v = self.src.value(r, col);
+                let lo = group.partition_point(|x| x.1 < v);
+                for x in group[lo..].iter().take_while(|x| x.1 == v) {
+                    out.push((x.2, r as u32));
+                }
+            };
+            match kept {
+                Some(_) => match self.src.lookup_in(col, &values, doc) {
+                    Some(rows) => rows.iter().for_each(|&r| give(r)),
+                    // Its lookup by document refused: the walk's other branches, by its key's lead alone.
+                    None => {
+                        out.truncate(base);
+                        return false;
+                    }
+                },
+                None => {
+                    if !self.src.lookup_each(col, &values, &mut give) {
+                        out.truncate(base);
+                        return false;
+                    }
+                }
+            }
+            at = end;
+        }
+        // Key by key, each key's rows in the source's order.
+        out[base..].sort_by_key(|x| x.0);
+        true
     }
     /// The rows of a probe binding several key columns, where the source keeps it to the rows they name together
     /// (`Source::lookup_columns`: a made relation's documents every column routes to, none made for the others).
@@ -7041,80 +7839,13 @@ impl View {
         read
     }
     fn find_read(&self, cols: &[usize], key: &[i64], lead: usize, need: u64, cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor, spare: &mut Option<Arc<Vec<(u32, [i64; READ])>>>) -> Option<Found> {
-        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
-        // A version's or a pick's rows (`ids` with no constants) are refused; a view chosen by constants has its
-        // constants' rows as its ids (`filtered`), which the checks below find as `find` does, in the source's rows.
-        if (self.ids.is_some() && self.eqs.is_empty()) || self.cols.len() > READ {
-            return None;
-        }
-        // A view chosen by constants (`field(p, #f, c)`): probed by one column, each match's constant columns read
-        // with its others and checked here, and one constant given to the source (`ProbeCursor::also`), which may
-        // keep its matches to it (a field's children under that field alone): no row list of the matches, each row
-        // then found again by number (`find`), and no list of the constants' rows made first.
-        if !self.eqs.is_empty() && (cols.len() > 1 || self.eqs.len() > 2) {
-            return None;
-        }
-        // `find_keyed`'s probe of several columns goes first where the source keeps it to them.
-        if cols.len() > 1 {
-            let src: Vec<usize> = cols.iter().map(|&k| self.cols[k]).collect();
-            if let Some(rows) = self.src.lookup_columns(&src, key) {
-                let all: &[usize] = &self.cols;
-                let mut got = vec![0i64; all.len()];
-                let mut found: Vec<(u32, [i64; READ])> = rows
-                    .into_iter()
-                    .map(|row| {
-                        self.src.row_at(row, all, &mut got);
-                        let mut vals = [0i64; READ];
-                        for c in 0..all.len() {
-                            if need >> c & 1 != 0 {
-                                vals[c] = got[c];
-                            }
-                        }
-                        (row as u32, vals)
-                    })
-                    .collect();
-                return Some(match found.len() {
-                    0 => Found::None,
-                    1 => Found::One(found.pop().expect("one row")),
-                    _ => Found::Many(Arc::new(found)),
-                });
-            }
-        }
-        // `find_keyed`'s document-kept lookup goes first where it applies.
-        if let Some(dc) = self.src.doc_column()
-            && cols.iter().any(|&k| self.cols[k] == dc)
-            && cols.iter().any(|&k| self.src.kept_to_doc(self.cols[k]))
-        {
-            return None;
-        }
-        let (mut src, mut at, mut m) = ([0usize; READ + 2], [0usize; READ], 0);
-        for c in 0..self.cols.len() {
-            if need >> c & 1 != 0 {
-                src[m] = self.cols[c];
-                at[m] = c;
-                m += 1;
-            }
-        }
-        let (mut eq, k) = ([0i64; 2], self.eqs.len());
-        for (j, &(c, v)) in self.eqs.iter().enumerate() {
-            src[m + j] = c;
-            eq[j] = v;
-        }
         // The step's list of the probe before, when nothing else holds it now; else a new one, on a second match.
         let mut list = spare.take().filter(|l| Arc::strong_count(l) == 1);
         let (mut first, mut n) = (None, 0usize);
-        cursor.also = self.eqs.first().copied();
-        let read = self.src.lookup_read_at(self.cols[cols[lead]], key[lead], &src[..m + k], cursor, &mut |row, got| {
-            if got[m..m + k] != eq[..k] {
-                return;
-            }
-            let mut vals = [0i64; READ];
-            for j in 0..m {
-                vals[at[j]] = got[j];
-            }
+        let read = self.read_found(cols, key, lead, need, cursor, &mut |row, vals| {
             n += 1;
             if n == 1 {
-                first = Some((row as u32, vals));
+                first = Some((row, *vals));
                 return;
             }
             let rows = Arc::get_mut(list.get_or_insert_with(|| Arc::new(Vec::new()))).expect("the step's own list");
@@ -7122,9 +7853,8 @@ impl View {
                 rows.clear();
                 rows.extend(first);
             }
-            rows.push((row as u32, vals));
+            rows.push((row, *vals));
         });
-        cursor.also = None;
         if !read {
             *spare = list;
             return None;
@@ -7140,6 +7870,75 @@ impl View {
             }
             _ => Found::Many(list.expect("a list of several matches")),
         })
+    }
+    /// `find_read`'s matches, each given to `each` with its values of view columns `need` as the source finds it, no
+    /// list of them (a class's read into its own rows); `false` where the source has no such read (before any match).
+    pub(super) fn read_found(&self, cols: &[usize], key: &[i64], lead: usize, need: u64, cursor: &mut crate::code_rule_dsl::facts::vtab::ProbeCursor, each: &mut dyn FnMut(u32, &[i64; READ])) -> bool {
+        let _kind = rerail_prof::work::doing(rerail_prof::work::VIEW);
+        // A version's or a pick's rows (`ids` with no constants) are refused; a view chosen by constants has its
+        // constants' rows as its ids (`filtered`), which the checks below find as `find` does, in the source's rows.
+        if (self.ids.is_some() && self.eqs.is_empty()) || self.cols.len() > READ {
+            return false;
+        }
+        // A view chosen by constants (`field(p, #f, c)`): probed by one column, each match's constant columns read
+        // with its others and checked here, and one constant given to the source (`ProbeCursor::also`), which may
+        // keep its matches to it (a field's children under that field alone): no row list of the matches, each row
+        // then found again by number (`find`), and no list of the constants' rows made first.
+        if !self.eqs.is_empty() && (cols.len() > 1 || self.eqs.len() > 2) {
+            return false;
+        }
+        // `find_keyed`'s probe of several columns goes first where the source keeps it to them.
+        if cols.len() > 1 {
+            let src: Vec<usize> = cols.iter().map(|&k| self.cols[k]).collect();
+            if let Some(rows) = self.src.lookup_columns(&src, key) {
+                let all: &[usize] = &self.cols;
+                let mut got = vec![0i64; all.len()];
+                for row in rows {
+                    self.src.row_at(row, all, &mut got);
+                    let mut vals = [0i64; READ];
+                    for c in 0..all.len() {
+                        if need >> c & 1 != 0 {
+                            vals[c] = got[c];
+                        }
+                    }
+                    each(row as u32, &vals);
+                }
+                return true;
+            }
+        }
+        // `find_keyed`'s document-kept lookup goes first where it applies.
+        if let Some(dc) = self.src.doc_column()
+            && cols.iter().any(|&k| self.cols[k] == dc)
+            && cols.iter().any(|&k| self.src.kept_to_doc(self.cols[k]))
+        {
+            return false;
+        }
+        let (mut src, mut at, mut m) = ([0usize; READ + 2], [0usize; READ], 0);
+        for c in 0..self.cols.len() {
+            if need >> c & 1 != 0 {
+                src[m] = self.cols[c];
+                at[m] = c;
+                m += 1;
+            }
+        }
+        let (mut eq, k) = ([0i64; 2], self.eqs.len());
+        for (j, &(c, v)) in self.eqs.iter().enumerate() {
+            src[m + j] = c;
+            eq[j] = v;
+        }
+        cursor.also = self.eqs.first().copied();
+        let read = self.src.lookup_read_at(self.cols[cols[lead]], key[lead], &src[..m + k], cursor, &mut |row, got| {
+            if got[m..m + k] != eq[..k] {
+                return;
+            }
+            let mut vals = [0i64; READ];
+            for j in 0..m {
+                vals[at[j]] = got[j];
+            }
+            each(row as u32, &vals);
+        });
+        cursor.also = None;
+        read
     }
     fn find(&self, c: usize, v: i64) -> Vector<u32> {
         let mut out = Vector::new();
@@ -7279,8 +8078,16 @@ pub struct Csr { cols: Vector<usize>, source: bool, sorted: bool, chain: Option<
                  /// A view's index on its columns in a block (`InRel::view_index`), made once a join class's probes of
                  /// it by its source (`source`, a lead's) are many against its rows (decision 0724): the chunk's keys'
                  /// buckets read at once, none looked up a key at a time. `None` where it has none.
-                 grouped: OnceLock<Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>> }
+                 grouped: OnceLock<Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>>,
+                 /// The key's columns served by value bitmaps (the bitmap form, `bitmaps`), each with its place in
+                 /// `cols`: a probe's candidates are the rows holding each of their values (`bitmaps::holding`), the
+                 /// other key columns checked by the reader. Empty for any other form.
+                 value_bits: Vec<(usize, Arc<bitmaps::ValueBitmaps>)> }
 impl Csr {
+    /// A read of `cols` with no index of its own (as `InRel::made_index` starts from).
+    fn bare(cols: &[usize]) -> Csr {
+        Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new() }
+    }
     /// The rows of `rel` whose one key column holds `v`, by its value-keyed index (`node_rows`), `hint` where the last
     /// probe ended: `None` when it has none (a view, dead rows, rows in several parts, a key of several columns).
     pub(super) fn by_value<'a>(&'a self, rel: &InRel, v: i64, hint: &mut u32) -> Option<&'a [u32]> {
@@ -7366,7 +8173,7 @@ impl Csr {
             let Some(index) = self.runs(rel) else {
                 return !self.keyed && rel.block_index(&self.cols, true).is_some_and(|(ib, i)| kept(&ib, i));
             };
-            let m = index.cols.iter().take_while(|c| self.cols.contains(c)).count();
+            let m = index.served(|c| self.cols.contains(c));
             if m == 0 {
                 return false;
             }
@@ -7420,13 +8227,28 @@ impl Csr {
         self.hashed.get_or_init(|| {
             let _kind = rerail_prof::work::doing(rerail_prof::work::BUILD);
             let _span = crate::code_rule_dsl::logic::profile::span(|| "probe: sorted hash of a derived input".into());
-            let h = sorted_hash::SortedHash::new(rel.n, |id| {
-                let row = rel.at(id as usize);
-                sorted_hash::hash_key(self.cols.iter().map(|&c| row.at(c)))
-            });
+            let h = match rel.view {
+                // A derived relation's rows: read by column, a range at a time.
+                None => sorted_hash::SortedHash::of_columns(&rel.rows, rel.n, rel.k, &self.cols),
+                Some(_) => sorted_hash::SortedHash::new(rel.n, |id| {
+                    let row = rel.at(id as usize);
+                    sorted_hash::hash_key(self.cols.iter().map(|&c| row.at(c)))
+                }),
+            };
             crate::code_rule_dsl::prof::count("setfix.sorted_hash.bytes", h.bytes());
             h
         })
+    }
+    /// Whether its sorted hash (`hashed`) is made.
+    pub(super) fn hashed_made(&self) -> bool {
+        self.hashed.get().is_some()
+    }
+    /// Whether its runs (`runs`) are there to read without a sort: a kept chain, or its own order made already.
+    pub(super) fn runs_made(&self) -> bool {
+        match self.ordered {
+            Some(_) => self.order.get().is_some(),
+            None => self.chain.is_some(),
+        }
     }
     /// Whether a probe of it walks an index's runs (`runs`): a derived input's order, or its kept chain.
     pub(super) fn runs_kind(&self) -> bool {
@@ -7468,6 +8290,11 @@ impl Csr {
             }))),
             None => self.chain.map(|i| &rel.chains[i]),
         }
+    }
+    /// Whether a probe of a view by it reads `get`'s places among the view's rows (`cands::candidates`' last branch):
+    /// no order, keyed rows, composite or sorted read, and not its source's index. A join class reads them so too.
+    pub(super) fn walks_places(&self, rel: &InRel) -> bool {
+        rel.view.is_some() && !self.source && !self.composite && !self.sorted && !self.keyed && self.runs(rel).is_none()
     }
     /// `key` holds the values of `cols`, in order. Its rows of the key; for an index in the block (`block`), its
     /// bucket's rows, a key's candidates, which the reader checks (`exact`).
@@ -7524,7 +8351,11 @@ fn in_block_orders(idx: Vec<Index>, rows: &Rows, k: usize, n: usize) -> Vec<Inde
     let part = ib.part.as_ref().expect("a part's relation");
     let mut out = Vec::with_capacity(idx.len());
     for ix in idx {
-        if ix.rows() != n || ix.cols.is_empty() || ix.cols.len() > rerail_blocks::relation::MAX_KEY {
+        if ix.is_hashed() && order_verify() && let Some(at) = ix.first_unsorted(rows, k) {
+            eprintln!("RERAIL_ORDER_VERIFY: a hash-led order {:?} out of its order at (run, place, runs) {at:?}", &ix.cols[..]);
+        }
+        // A hash-led order (`Index::hashed`) stays the relation's own: a block's orders are on its columns.
+        if ix.rows() != n || ix.cols.is_empty() || ix.cols.len() > rerail_blocks::relation::MAX_KEY || ix.is_hashed() {
             run_counts().orders_kept[2].fetch_add(1, AtomicOrdering::Relaxed);
             out.push(ix);
             continue;
@@ -7575,7 +8406,7 @@ fn in_block_orders(idx: Vec<Index>, rows: &Rows, k: usize, n: usize) -> Vec<Inde
 pub fn release(conn: &Connection, tables: &[String]) {
     forgotten_on_close();
     let on = on(conn);
-    let mut derived = on.derived.lock();
+    let mut derived = on.derived.write();
     for t in tables {
         derived.remove(t);
     }
@@ -7605,7 +8436,7 @@ fn made_text_columns(j: &JoinRule) -> Vec<usize> {
 pub fn unindex(conn: &Connection, tables: &[String]) {
     forgotten_on_close();
     let on = on(conn);
-    let mut derived = on.derived.lock();
+    let mut derived = on.derived.write();
     for t in tables {
         if let Some(rel) = derived.get_mut(t).and_then(Arc::get_mut) {
             rel.chains = Vec::new();
@@ -7628,7 +8459,7 @@ pub fn forget_inputs_of(conn: &Connection, tables: &[String]) {
 /// Drops every native relation of `conn`'s runs: a chunk's, once its exports are written to the cross-file part.
 pub fn forget_derived(conn: &Connection) {
     let on = on(conn);
-    on.derived.lock().clear();
+    on.derived.write().clear();
     on.histograms.lock().clear();
 }
 
@@ -7636,7 +8467,7 @@ pub fn forget_derived(conn: &Connection) {
 /// relations, decision 0090 step 3).
 pub fn held(conn: impl Scoped, table: &str) -> Option<Arc<InRel>> {
     let conn = conn.db();
-    on(conn).derived.lock().get(table).cloned()
+    on(conn).derived.read().get(table).cloned()
 }
 
 /// A native relation of `conn`'s run as the caller reads an output: each live row, its columns `text` gives as the
@@ -7741,7 +8572,7 @@ pub fn adopt(conn: &Connection, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     let on = on(conn);
-    on.derived.lock().insert(table.to_owned(), rel);
+    on.derived.write().insert(table.to_owned(), rel);
     on.adopted.lock().insert(table.to_owned());
 }
 
@@ -7756,9 +8587,10 @@ pub fn hold_as(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
 /// rows an earlier snapshot left, which the profile does not count as this run's (the component's close does).
 pub fn hold_maintained(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
     crate::code_rule_dsl::logic::run::shape::held(table);
+    let _ = rel.name.set(table.to_owned());
     let conn = conn.db();
     forgotten_on_close();
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
 /// A native fact operator's completed set. No rows are published until a SQL consumer materializes it.
@@ -7768,7 +8600,7 @@ pub fn hold_maintained(conn: impl Scoped, table: &str, rel: Arc<InRel>) {
 /// drop the answers it holds; none is copied. A relation it holds as a view, or of another width, is replaced.
 pub fn retain_with(conn: impl Scoped, table: &str, rows: Vec<Vector<i64>>, types: Vec<u8>) -> Result<()> {
     let db = conn.db();
-    let old = on(db).derived.lock().get(table).cloned().filter(|o| o.view.is_none() && o.k == types.len() && o.k > 0);
+    let old = on(db).derived.read().get(table).cloned().filter(|o| o.view.is_none() && o.k == types.len() && o.k > 0);
     let Some(old) = old else { return retain(db, table, rows, types) };
     if rows.iter().any(|r| r.len() != types.len()) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     let mut new: std::collections::HashSet<Vec<i64>> = rows.iter().map(|r| r.to_vec()).collect();
@@ -7791,7 +8623,7 @@ pub fn retain_with(conn: impl Scoped, table: &str, rows: Vec<Vector<i64>>, types
     Arc::get_mut(&mut rel).unwrap().stored = 0;
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(db).derived.lock().insert(table.to_owned(), rel);
+    on(db).derived.write().insert(table.to_owned(), rel);
     Ok(())
 }
 
@@ -7803,15 +8635,28 @@ pub fn retain_cells(conn: impl Scoped, table: &str, mut cells: Vector<i64>, type
     if k == 0 || !cells.len().is_multiple_of(k) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     let n = sort_cells(cells.as_mut_slice(), k);
     cells.truncate(n * k);
-    let mut rel = InRel::of_cells(cells, n, types);
-    Arc::get_mut(&mut rel).unwrap().stored = 0;
-    forgotten_on_close();
-    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    holds_sorted(conn, table, InRel::of_cells(cells, n, types));
     Ok(())
 }
 
 /// Sorts `cells`' rows of `k` cells and moves each row once to the front: the rows kept.
+/// A native result `rel` of `table`, its rows sorted whole and distinct (`sort_cells`, `retain`, `retain_flat`),
+/// held under its name with that order recorded: its readers read it in place, not sorting it again (AD-014).
+fn holds_sorted(conn: impl Scoped, table: &str, mut rel: Arc<InRel>) {
+    let n = rel.len();
+    runs::note_ordered(n as u64);
+    let r = Arc::get_mut(&mut rel).expect("a new relation");
+    r.stored = 0;
+    if n > 0 {
+        let cols: Vector<usize> = (0..r.k).collect();
+        r.sorted.note(&r.rows, r.k, &cols, 0, n as u32);
+    }
+    let _ = rel.name.set(table.to_owned());
+    forgotten_on_close();
+    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
+    on(conn.db()).derived.write().insert(table.to_owned(), rel);
+}
+
 fn sort_cells(cells: &mut [i64], k: usize) -> usize {
     fn sorted<const K: usize>(cells: &mut [i64]) -> usize {
         let (rows, _) = cells.as_chunks_mut::<K>();
@@ -7849,11 +8694,7 @@ pub fn retain(conn: impl Scoped, table: &str, mut rows: Vec<Vector<i64>>, types:
     if rows.iter().any(|r| r.len() != types.len()) { return Err(err(format!("{table}: native result width differs from its declaration"))); }
     rows.sort_unstable();
     rows.dedup();
-    let mut rel = InRel::flat(&rows, types);
-    Arc::get_mut(&mut rel).unwrap().stored = 0;
-    forgotten_on_close();
-    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    holds_sorted(conn, table, InRel::flat(&rows, types));
     Ok(())
 }
 
@@ -7871,10 +8712,7 @@ pub fn retain_flat(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<u8>)
     order.dedup_by(|a, b| row(*a) == row(*b));
     let n = order.len();
     let rows: Vector<i64> = order.iter().flat_map(|&i| row(i).iter().copied()).collect();
-    let rel = InRel::from_flat(rows, n, types);
-    forgotten_on_close();
-    crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    holds_sorted(conn, table, InRel::from_flat(rows, n, types));
     Ok(())
 }
 
@@ -7890,7 +8728,7 @@ pub fn retain_distinct(conn: impl Scoped, table: &str, flat: &[i64], types: Vec<
     let rel = InRel::from_flat(rows, flat.len() / k, types);
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    on(conn).derived.write().insert(table.to_owned(), rel);
     Ok(())
 }
 
@@ -7906,7 +8744,7 @@ pub fn hold_view_in_place(conn: impl Scoped, table: &str, src: Arc<dyn crate::co
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
 /// A changed read's versions given, not marked (0364 R1, R2): an input's old rows, its rows gone, its rows added and
@@ -7920,8 +8758,8 @@ pub fn give_versions(conn: impl Scoped, table: &str, types: Vec<u8>, given: [(Ar
     let k = types.len();
     let view = |(src, cols): (Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, Option<rerail_blocks::vector::Vector<usize>>)| -> Arc<InRel> {
         let viewed = cols.is_some();
-        let view = View { src, cols: cols.unwrap_or_else(|| (0..k).collect()), ids: None, eqs: Vec::new(), of: None };
-        Arc::new(InRel { vers: Default::default(), viewed, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types: types.clone(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        let view = View { src, cols: cols.unwrap_or_else(|| (0..k).collect()), ids: None, eqs: Vec::new(), of: None, orders: OnceLock::new() };
+        Arc::new(InRel { vers: Default::default(), viewed, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types: types.clone(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     };
     forgotten_on_close();
     let given = given.map(view);
@@ -7949,13 +8787,13 @@ pub fn hold_source(conn: impl Scoped, table: &str, src: Arc<dyn crate::code_rule
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
 /// The source a relation of `conn`'s run is held as (`hold_source`), for a caller that reads the index itself.
 pub fn held_source(conn: impl Scoped, table: &str) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
     let conn = conn.db();
-    let rel = on(conn).derived.lock().get(table).cloned()?;
+    let rel = on(conn).derived.read().get(table).cloned()?;
     rel.held_source()
 }
 
@@ -7965,7 +8803,7 @@ pub fn hold_empty(conn: impl Scoped, table: &str, types: Vec<u8>) {
     let conn = conn.db();
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || 0);
-    on(conn).derived.lock().insert(table.to_owned(), InRel::flat(&[], types));
+    on(conn).derived.write().insert(table.to_owned(), InRel::flat(&[], types));
 }
 
 /// Holds `table` in `conn`'s run as a relation of `rows` (flat, `types.len()` values each): the program's stated facts
@@ -7978,7 +8816,7 @@ pub fn hold_rows(conn: &Connection, table: &str, types: Vec<u8>, rows: Vector<i6
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     crate::code_rule_dsl::logic::profile::author_joins::observe(table, || rel.rows());
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
 /// `rel`, an earlier run's kept relation bound where it lies (decision 0401 F3), held as `conn`'s run's `table`.
@@ -7987,20 +8825,20 @@ pub fn hold_bound(conn: &Connection, table: &str, rel: Arc<InRel>) {
     let _ = rel.name.set(table.to_owned());
     forgotten_on_close();
     // Not observed (`author_joins::observe`): an earlier run's set, which this run's maintenance changes, not its own.
-    on(conn).derived.lock().insert(table.to_owned(), rel);
+    on(conn).derived.write().insert(table.to_owned(), rel);
 }
 
 /// A native relation of `conn`'s run with rows of its own (not a view), as a reader that keeps it reads it: where its
 /// rows lie (decision 0353 step 8).
 pub fn kept_rel(conn: &Connection, table: &str) -> Option<Arc<InRel>> {
-    on(conn).derived.lock().get(table).filter(|rel| rel.view.is_none()).cloned()
+    on(conn).derived.read().get(table).filter(|rel| rel.view.is_none()).cloned()
 }
 
 /// Holds `table` in `conn`'s run as relation `of` (`hold_as`) where every live row of `of` passes `keep` (t52 step 3:
 /// a filter every row passes is its relation), read where they lie to check. The rows held; `None` where `of` is not
 /// held as rows, or a row fails `keep`.
 pub fn hold_as_where_all(conn: &Connection, table: &str, of: &str, keep: impl Fn(&dyn crate::code_rule_dsl::facts::vtab::Source, usize) -> bool) -> Option<usize> {
-    let rel = on(conn).derived.lock().get(of).cloned()?;
+    let rel = on(conn).derived.read().get(of).cloned()?;
     if rel.view.is_some() {
         return None;
     }
@@ -8016,7 +8854,7 @@ pub fn hold_as_where_all(conn: &Connection, table: &str, of: &str, keep: impl Fn
 /// A native relation of `conn`'s run as it can be kept and held again (`hold_rows`): its columns' types and its live
 /// rows where they lie, as a source (`Derived`). Not a view.
 pub fn kept_source(conn: &Connection, table: &str) -> Option<(Vec<u8>, Arc<dyn crate::code_rule_dsl::facts::vtab::Source>)> {
-    let rel = on(conn).derived.lock().get(table).cloned()?;
+    let rel = on(conn).derived.read().get(table).cloned()?;
     if rel.view.is_some() {
         return None;
     }
@@ -8048,6 +8886,29 @@ impl Drop for InRel {
 }
 
 impl InRel {
+    /// How its rows lie (the design "Planned Row Orders", step 4): a view's as it reads its source's (`View::laid`);
+    /// its own rows' runs as their writers recorded them (`Sorted::laid`), dead rows too, every row in one. A row in
+    /// none is a writer that recorded no order, and the panic names its relation and rows.
+    pub fn laid(&self) -> rerail_blocks::order::Laid {
+        if let Some(v) = &self.view {
+            return v.laid();
+        }
+        let n = self.n as u32;
+        self.sorted.laid(n).unwrap_or_else(|(a, b)| panic!("relation {:?}: its rows {a}..{b} of {n} were written in no order recorded", self.name.get()))
+    }
+    /// The record of the orders its rows lie in, by value (`runs::Sorted`): its own rows' as their writers noted them;
+    /// a view's, its laid's runs led by values (`View::laid`), made when first asked.
+    pub(super) fn orders(&self) -> &runs::Sorted {
+        match &self.view {
+            Some(v) => v.orders.get_or_init(|| runs::Sorted::of_laid(&v.laid())),
+            None => &self.sorted,
+        }
+    }
+    /// The ranges of its rows known in an order, each `(lo, hi, cols)`, in row order (`Sorted::ranges`): what a reader
+    /// taking its rows in row order carries to what it makes of them (AD-008).
+    pub fn runs(&self) -> Vec<(u32, u32, Vec<usize>)> {
+        self.orders().ranges(0, self.len() as u32)
+    }
     /// Column `c`'s least and greatest value over its rows (dead ones too), each column's read once when first asked
     /// (`[MAX, MIN]` with no rows); a view's from its source, where its source knows them (`Source::col_bounds`).
     pub fn col_range(&self, c: usize) -> Option<[i64; 2]> {
@@ -8087,7 +8948,9 @@ impl InRel {
     /// A relation of `rows` (flat, `types.len()` values each) an earlier run kept (decision 0077 §4), in no table.
     pub fn kept(types: Vec<u8>, rows: Vector<i64>, n: usize) -> Arc<InRel> {
         let k = types.len();
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        let rows = Rows::frozen(k, rows, n);
+        let sorted = stated_sorted(&rows, k, n);
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// Its columns' value types (the engine's codes).
     /// Its table's name, once the run holds it by name.
@@ -8105,7 +8968,9 @@ impl InRel {
     /// A relation of `n` rows given flat, `types.len()` cells each, held where they lie.
     pub fn of_cells(flat: Vector<i64>, n: usize, types: Vec<u8>) -> Arc<InRel> {
         let k = types.len();
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, flat, n), view: None, base: false, types, syms: Vec::new(), stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        let rows = Rows::frozen(k, flat, n);
+        let sorted = stated_sorted(&rows, k, n);
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: n, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// `src`'s columns `cols`, filtered by `eqs` (each a column of `src` and its value), as `view` opens a
     /// `SELECT cols ... WHERE c = v` input (`cols` empty: `SELECT 1`, a gate's, its one column no source column).
@@ -8113,8 +8978,8 @@ impl InRel {
     pub fn over_filtered(src: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, cols: Vector<usize>, eqs: Vec<(usize, i64)>, types: Vec<u8>) -> Arc<InRel> {
         let k = types.len();
         debug_assert!(cols.len() == k || cols.is_empty());
-        let view = View { src, cols, ids: Some(OnceLock::new()), eqs, of: None };
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        let view = View { src, cols, ids: Some(OnceLock::new()), eqs, of: None, orders: OnceLock::new() };
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// A view of `src`'s columns `cols`, read in place (`hold_view_in_place`): its rows the source's, row for row, a
     /// row found by a column the source keys (`Keyed`).
@@ -8122,19 +8987,31 @@ impl InRel {
         let k = types.len();
         debug_assert_eq!(cols.len(), k);
         let keyed = Keyed::of(&src, &cols);
-        let view = View { src, cols, ids: None, eqs: Vec::new(), of: None };
-        Arc::new(InRel { vers: Default::default(), viewed: true, keyed, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        let view = View { src, cols, ids: None, eqs: Vec::new(), of: None, orders: OnceLock::new() };
+        Arc::new(InRel { vers: Default::default(), viewed: true, keyed, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// A relation of `n` rows, flat (`types.len()` values each), as a stored frame gives them (t33 K4): read as a
     /// relation the run derived.
+    /// `from_flat`, its rows recorded in order on `cols` (debug builds check it): a test's relation made in an order.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn from_flat_in_order(rows: Vector<i64>, n: usize, types: Vec<u8>, cols: &[usize]) -> Arc<InRel> {
+        let mut rel = Arc::try_unwrap(Self::from_flat(rows, n, types)).ok().expect("a new relation");
+        let cols: Vector<usize> = cols.iter().copied().collect();
+        rel.sorted.note(&rel.rows, rel.k, &cols, 0, n as u32);
+        Arc::new(rel)
+    }
+    /// A relation of `rows` as they are given, recorded as they lie (`stated_sorted`: a run where a row falls below
+    /// the one before it, AD-015).
     pub fn from_flat(rows: Vector<i64>, n: usize, types: Vec<u8>) -> Arc<InRel> {
         let k = types.len();
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::frozen(k, rows, n), view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        let rows = Rows::frozen(k, rows, n);
+        let sorted = stated_sorted(&rows, k, n);
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     /// A kept recursive relation (`packed`, an entry that keeps its rows' levels) read in for a run that maintains it
     /// (`Rel::based`), its types the engine's `types`: `None` when it keeps no levels or is not of `types`' width.
     ///
-    /// copy: load: the rows and their levels into the run's relation, which maintains a recursive stratum by them.
+    /// The rows and their levels into the run's relation, which maintains a recursive stratum by them.
     /// One pass over its columns decoded where they lie, a chunk of rows at a time (`ColDec::fill`): each chunk's rows
     /// written once into the relation's part, raw (`freeze_raw`). When its rows lie strictly sorted on every column in
     /// turn (packed with its first columns as its order key, `KeptW::put_rows`), the same pass counts its columns'
@@ -8152,12 +9029,16 @@ impl InRel {
             return None;
         }
         let key = &packed.okey[..packed.nokey as usize];
-        let lex = !key.is_empty() && key.iter().enumerate().all(|(i, &c)| c as usize == i);
+        // Sorted on every column in turn only where the order recorded is all of them (`Order::Rows`, its first
+        // `MAX_KEY`): a relation's rows are kept sorted on one column (`Order::Column`, decision 0678 step 8), which
+        // records that column alone, its ties as they came. Taken as every column's order, a find of a row through
+        // the dedup order missed a row among ties: a maintained stratum's removal found no row to remove.
+        let lex = !key.is_empty() && key.len() >= k.min(rerail_blocks::relation::MAX_KEY) && key.iter().enumerate().all(|(i, &c)| c as usize == i);
         let ordered = lex && k >= 2;
         let cols: Vec<_> = (0..k).map(|c| packed.col(c).dec()).collect();
         let mut rows = Rows::with_hint(k, n);
         let mut sketches: Vec<Sketch> = if ordered { (0..k).map(|_| Sketch::expecting(n)).collect() } else { Vec::new() };
-        // copy: not block data: a chunk of decoded values, written into the relation and never kept.
+        // A chunk of decoded values, written into the relation and never kept.
         let mut chunk: Vector<i64> = Vector::with_capacity(FILL * k);
         let mut col = [0i64; FILL];
         for at in (0..n).step_by(FILL) {
@@ -8173,7 +9054,7 @@ impl InRel {
                     col[..m].iter().for_each(|&v| sk.add(v));
                 }
             }
-            // copy: load: the chunk's rows written once into the relation's part.
+            // The chunk's rows written once into the relation's part.
             rows.extend_from_slice(&chunk);
         }
         for (sk, d) in sketches.iter_mut().zip(&cols) {
@@ -8189,8 +9070,14 @@ impl InRel {
         let home = rel.rows.home();
         // Each row's level, written once in its rows' block (decision 0478 R5).
         rel.level = crate::code_rule_dsl::facts::rows::collect_in(home.as_ref(), level);
-        if lex && n > 0 {
-            rel.sorted = runs::Sorted::whole(n as u32, &(0..k).collect::<Vec<_>>());
+        // Its rows lie in its sort key's order (`Packed::okey`), as its view's source says (`KeptSource::order`): the
+        // whole row's where the key is every column in turn, else its leading columns'.
+        if !key.is_empty() && n > 0 {
+            let on: Vec<usize> = if lex { (0..k).collect() } else { key.iter().map(|&c| c as usize).collect() };
+            rel.sorted = runs::Sorted::whole(n as u32, &on);
+        } else {
+            // No sort key: its rows recorded as they lie (AD-015).
+            rel.sorted = stated_sorted(&rel.rows, k, n);
         }
         if ordered && n > 0 {
             rel.chains = vec![Index::of_lex(&rel.rows, k, n as u32)];
@@ -8226,7 +9113,8 @@ impl InRel {
         let k = types.len();
         debug_assert!(level.is_empty() || level.len() == n, "{} levels of {n} rows", level.len());
         let ndead = dead.iter().map(|w| w.count_ones() as usize).sum();
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None })
+        let sorted = stated_sorted(&rows, k, n);
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead, ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level, stats: None })
     }
     /// Its rows, as a source of columns `names`.
     pub fn source(self: &Arc<Self>, names: Vec<String>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
@@ -8284,11 +9172,11 @@ impl InRel {
         let delta_offers: usize = offers.iter().enumerate().filter(|(i, _)| in_delta(*i)).map(|(_, o)| o.len()).sum();
         // Today: a fresh relation with the kept one's composite chains, the engine's own push.
         let t = Instant::now();
-        let mut now = Rel::new(name, &self.types);
+        let mut now = Rel::new(name, &self.types, &(0..self.types.len()).collect::<Vec<_>>());
         now.syms = self.syms.clone();
         now.leveled = false;
         for ix in &self.chains {
-            now.want(&ix.cols);
+            now.want(if ix.is_hashed() { ix.hash_key() } else { &ix.cols });
         }
         let mut held_now = 0usize;
         let (mut now_delta, mut now_copy) = (0.0f64, 0.0f64);
@@ -8663,7 +9551,7 @@ impl InRel {
     pub fn index_detail(&self) -> (usize, usize, Vec<(Vector<usize>, usize, usize)>, Vec<(Vector<usize>, usize)>) {
         let set = self.sketches.iter().map(Sketch::bytes).sum::<usize>() + self.dead.capacity() * 8;
         let chains = self.chains.iter().map(|ix| (ix.cols.clone(), ix.runs(), ix.bytes())).collect();
-        let csr = self.idx.lock().map(|m| m.values().map(|c| (c.cols.clone(), c.order.get().map_or(0, Index::bytes))).collect()).unwrap_or_default();
+        let csr = self.idx.lock().map(|m| m.values().filter_map(|c| c.get()).map(|c| (c.cols.clone(), c.order.get().map_or(0, Index::bytes))).collect()).unwrap_or_default();
         (self.k, set, chains, csr)
     }
     pub fn held_bytes(&self) -> (usize, usize, usize) {
@@ -8727,8 +9615,24 @@ const SEED: usize = usize::MAX;
 /// `c0`, `c1`, ….
 pub fn derived(conn: impl Scoped, table: &str) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
     let conn = conn.db();
-    let rel = on(conn).derived.lock().get(table).cloned()?;
+    let rel = on(conn).derived.read().get(table).cloned()?;
     Some(Derived::source(rel, None))
+}
+/// A derived relation's ranges of rows known in an order, each `(lo, hi, cols)` in row order, the order carried to
+/// the first `width` columns (`arrives::carried`; a range with none left is not given): what a reader taking those
+/// columns of its rows in row order gives with them (AD-008).
+pub fn derived_runs(conn: impl Scoped, table: &str, width: usize) -> Vec<(u32, u32, Vec<usize>)> {
+    let conn = conn.db();
+    let Some(rel) = on(conn).derived.read().get(table).cloned() else { return Vec::new() };
+    rel.runs().into_iter().filter_map(|(a, b, c)| {
+        let cols = crate::code_rule_dsl::logic::plan::arrives::carried(&c, |x| (x < width).then_some(x));
+        (!cols.is_empty()).then_some((a, b, cols))
+    }).collect()
+}
+/// A derived relation's source's ranges of rows known in an order (`InRel::runs`; none for another source or a
+/// view): a reader taking its rows where they lie (an export's segment) keeps them with it (AD-008).
+pub fn held_runs(src: &dyn crate::code_rule_dsl::facts::vtab::Source) -> Vec<(u32, u32, Vec<usize>)> {
+    src.as_any().and_then(|a| a.downcast_ref::<Derived>()).filter(|d| d.0.view.is_none()).map_or_else(Vec::new, |d| d.0.runs())
 }
 /// A derived relation's rows where they lie (a `Derived` source, not a view): its rows, how many, its dead bits
 /// (empty when none) and its columns' types. For a reader that keeps them rather than copying them (an export).
@@ -8787,6 +9691,17 @@ impl Derived {
 }
 impl crate::code_rule_dsl::facts::vtab::Source for Derived {
     fn as_any(&self) -> Option<&dyn std::any::Any> { Some(self) }
+    /// Its relation's runs (`InRel::laid`), each cut to its live rows where some are dead (a dead row is no row of it).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let all = self.0.laid();
+        let Some(live) = &self.2 else { return all };
+        let mut out = rerail_blocks::order::Laid::no_rows();
+        for (a, b, o) in all.runs() {
+            let (lo, hi) = (live.partition_point(|&x| x < a), live.partition_point(|&x| x < b));
+            out.push((hi - lo) as u32, o.clone());
+        }
+        out
+    }
     // Its relation's rows where they lie (decision 0353 step 6: nothing is uploaded): in their block, or a whole view's
     // source's, which the device reads in place as the relation's own readers do. None for some of its rows (`live`).
     fn in_block(&self) -> Option<crate::code_rule_dsl::facts::rows::InBlock> {
@@ -8857,6 +9772,64 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
     }
     fn sorted_rows(&self, c: usize, v: i64) -> Option<&[u32]> { (c < self.0.k && self.0.held_source().is_none()).then(|| self.rows_of(c, v)) }
     fn value(&self, row: usize, column: usize) -> i64 { self.0.at(self.2.as_ref().map_or(row, |l| l[row] as usize)).at(column) }
+    /// A range of its rows, every one live: rows held flat read a column chunk at a time where they lie
+    /// (`Rows::read_range`), and a view of every row of its source handed to the source's own walk, its columns
+    /// mapped; else a row at a time, as `value` reads. A row read a value at a time paid the row's place and the
+    /// column's reader again each value (the kept writer's decode of a file's input, `RowsIn::columns_into`).
+    fn for_rows_in(&self, range: std::ops::Range<usize>, columns: &[usize], each: &mut dyn FnMut(usize, &[i64]) -> bool) {
+        match &self.0.view {
+            _ if self.2.is_some() => {}
+            None => {
+                self.0.rows.for_rows_in(range, columns, each);
+                return;
+            }
+            Some(v) if v.ids().is_none() => {
+                let cols: Vec<usize> = columns.iter().map(|&c| v.cols[c]).collect();
+                v.src.for_rows_in(range, &cols, each);
+                return;
+            }
+            _ => {}
+        }
+        let mut row = vec![0i64; columns.len()];
+        for r in range {
+            for (v, &c) in row.iter_mut().zip(columns) {
+                *v = self.value(r, c);
+            }
+            if !each(r, &row) {
+                return;
+            }
+        }
+    }
+    /// Its own rows (no view, nothing held): each column's range read where it lies; else `for_rows_in`'s rows.
+    fn columns_in(&self, range: std::ops::Range<usize>, columns: &[usize], out: &mut [i64], stride: usize, at: usize) {
+        match &self.0.view {
+            _ if self.2.is_some() => {}
+            None => return crate::code_rule_dsl::facts::vtab::columns_by_ranges(&self.0.rows, range, columns, out, stride, at),
+            // A view of every row of its source: the source's own columns read, its columns mapped.
+            Some(v) if v.ids().is_none() => {
+                let cols: Vec<usize> = columns.iter().map(|&c| v.cols[c]).collect();
+                return v.src.columns_in(range, &cols, out, stride, at);
+            }
+            _ => {}
+        }
+        crate::code_rule_dsl::facts::vtab::columns_by_rows(self, range, columns, out, stride, at)
+    }
+    /// Its own rows (no view, nothing held): each column's rows gathered where they lie; a view's, through its
+    /// source where it views every row.
+    fn gather_in(&self, ids: &[u32], columns: &[usize], out: &mut [i64], stride: usize, at: usize) -> bool {
+        match &self.0.view {
+            _ if self.2.is_some() => false,
+            None => {
+                crate::code_rule_dsl::facts::vtab::gather_by_columns(&self.0.rows, ids, columns, out, stride, at);
+                true
+            }
+            Some(v) if v.ids().is_none() => {
+                let cols: Vec<usize> = columns.iter().map(|&c| v.cols[c]).collect();
+                v.src.gather_in(ids, &cols, out, stride, at)
+            }
+            _ => false,
+        }
+    }
     fn value_counts(&self, wanted: &[(usize, i64)]) -> Option<Vector<i64>> {
         // The held index counts dead rows too: with dead rows, the live ones are counted here.
         if self.2.is_none() && let Some(src) = self.0.held_source() { return src.value_counts(wanted); }
@@ -8913,7 +9886,7 @@ impl crate::code_rule_dsl::facts::vtab::Source for Derived {
 /// `set_fixpoint_materialize(table)`: inserts a native relation's rows (those not already in its table) into the
 /// table, for SQL that reads it. Returns the rows written.
 pub fn materialize(conn: &Connection, table: &str) -> Result<i64> {
-    let Some(rel) = on(conn).derived.lock().get(table).cloned() else { return Err(err(format!("no native relation {table}"))) };
+    let Some(rel) = on(conn).derived.read().get(table).cloned() else { return Err(err(format!("no native relation {table}"))) };
     if rel.k > DERIVED_COLUMNS {
         return Err(err(format!("{table}: more than {DERIVED_COLUMNS} columns")));
     }
@@ -8960,7 +9933,7 @@ pub struct DerivedCursor { base: ffi::sqlite3_vtab_cursor, on: Arc<OnConn>, rel:
 unsafe impl VTabCursor for DerivedCursor {
     fn filter(&mut self, _: c_int, _: Option<&str>, args: &Filters<'_>) -> Result<()> {
         let table: String = args.get(0)?;
-        let rel = self.on.derived.lock().get(table.as_str()).cloned().ok_or_else(|| Error::ModuleError(format!("no native relation {table}")))?;
+        let rel = self.on.derived.read().get(table.as_str()).cloned().ok_or_else(|| Error::ModuleError(format!("no native relation {table}")))?;
         self.id = rel.stored;
         while self.id < rel.len() && is_dead(&rel.dead, self.id as u32) { self.id += 1; }
         self.rel = Some(rel);
@@ -9025,28 +9998,54 @@ impl InRel {
         out
     }
     fn moved_rows(mut rel: Rel) -> InRel {
-        rel.index_rest();
+        {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its rows' orders finished (index_rest)".into());
+            rel.index_rest();
+        }
+        // A maintained relation's kills lie ascending as `kill_row` placed them, each once.
         if let Some(o) = &mut rel.from {
-            let killed = o.killed();
-            killed.sort_unstable();
-            killed.dedup();
+            debug_assert!(o.killed().windows(2).all(|w| w[0] < w[1]), "{}: its kills ascending, each once", rel.table);
         }
         // Declared sorted (decision 0456 K7): laid out sorted on column 0, or on the column its rows came in order on,
         // unless its rows are numbered as the kept relation it started from numbers them (its versions are read by
         // id, decision 0364).
         if rel.ordered && rel.from.is_none() && rel.lat.is_none() && rel.k > 0 {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "close: laid out sorted on one column (sorted_on_one)".into());
             return InRel::sorted_on_one(rel);
         }
-        let rows = rel.data.freeze(rel.n);
-        let chains = in_block_orders(rel.idx, &rows, rel.k, rel.n);
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "close: frozen into its block, its orders with it".into());
+        let rows = if seals_at_close(&rel.table, rel.n * rel.k * 8) { rel.data.freeze(rel.n) } else { rel.data.freeze_raw(rel.n) };
+        drop(_span);
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its orders into its block".into());
+        // Its orders, each with the sets it serves (every first order is built, AD-015).
+        let (mut idx, mut serves) = (Vec::with_capacity(rel.idx.len()), Vec::with_capacity(rel.serves.len()));
+        let paired = rel.serves.len() == rel.idx.len();
+        let mut given = rel.serves.into_iter();
+        for ix in rel.idx {
+            let s = if paired { given.next() } else { None };
+            idx.push(ix);
+            serves.extend(s);
+        }
+        if !paired {
+            serves = given.collect();
+        }
+        rel.serves = serves;
+        let chains = in_block_orders(idx, &rows, rel.k, rel.n);
+        drop(_span);
+        let _span = crate::code_rule_dsl::logic::profile::span(|| "close: its sorted ranges and dead rows into its block".into());
         // Its known-sorted ranges in its block too (decision 0478 step 5c).
         let mut sorted = rel.sorted;
+        // Every row is in a range its writer noted (AD-015): a row in none is a writer that recorded no order. (A
+        // relation of no columns has no order to state.)
+        if rel.k > 0 && let Err((a, b)) = sorted.laid(rel.n as u32) {
+            panic!("{}: its rows {a}..{b} of {} were written in no order recorded", rel.table, rel.n);
+        }
         if let Some(p) = rows.parts().last() {
             run_counts().sorted_kept[usize::from(!sorted.move_into_block(p))].fetch_add(1, AtomicOrdering::Relaxed);
         }
         let dead = in_block_dead(rel.dead, &rows);
         InRel { vers: Default::default(), viewed: false, keyed: None, k: rel.k, n: rel.n, rows, view: None, base: false, types: rel.types, syms: rel.syms, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains, sorted,
-                sketches: rel.sketches, serves: rel.serves, dead, ndead: rel.ndead, summaries: rel.summaries, measured: Default::default(), ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: rel.from, uid: Default::default(), level: rel.level, stats: rel.stats }
+                sketches: rel.sketches, serves: rel.serves, dead, ndead: rel.ndead, summaries: rel.summaries, measured: Default::default(), ranges: std::sync::OnceLock::from(rel.ranges), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: rel.from, uid: Default::default(), level: rel.level, stats: rel.stats }
     }
     /// `rel`'s live rows sorted on one column, stably (decision 0678 step 8; as the keep sorts a kept relation):
     /// column 0, unless they lie in order on it or on another column already (a join's output, in its probe side's
@@ -9059,6 +10058,7 @@ impl InRel {
         let sorted = |c: usize| ids.windows(2).all(|w| rel.data.value(w[0], k, c) <= rel.data.value(w[1], k, c));
         let on = (0..k).find(|&c| sorted(c));
         if on.is_none() {
+            runs::note_ordered(ids.len() as u64);
             ids.sort_by_key(|&id| rel.data.value(id, k, 0));
         }
         let on = on.unwrap_or(0);
@@ -9068,7 +10068,7 @@ impl InRel {
             flat.extend((0..k).map(|c| rel.data.value(id, k, c)));
         }
         let level = if rel.level.len() == rel.n { ids.iter().map(|&id| rel.level[id as usize]).collect() } else { Vec::new() };
-        let mut sorted = runs::Sorted::default();
+        let mut sorted = runs::Sorted::no_rows();
         let lead: Vector<usize> = [on].into_iter().collect();
         sorted.note(&flat[..], k, &lead, 0, n as u32);
         let rows = Rows::frozen(k, flat, n);
@@ -9078,7 +10078,7 @@ impl InRel {
         }
         let level = crate::code_rule_dsl::facts::rows::collect_in(rows.home().as_ref(), level);
         InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows, view: None, base: false, types: rel.types, syms: rel.syms, stored: rel.stored, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted,
-                sketches: rel.sketches, serves: rel.serves, dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: rel.summaries, measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(), level, stats: rel.stats }
+                sketches: rel.sketches, serves: rel.serves, dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: rel.summaries, measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: std::sync::OnceLock::from(rel.table), from: None, uid: Default::default(), level, stats: rel.stats }
     }
     /// What `delta_since_mark` needs of this relation later, without holding it: its address, rows and dead rows.
     /// The rows whose columns `cols` hold `key`, each given to `f` (a row: its value of a column), read as a join
@@ -9086,7 +10086,10 @@ impl InRel {
     /// and kept with the joins' (`index`). A probe neither scans nor sorts the relation; every key column is checked.
     /// The per-key sampling of decision 0232 probes with it.
     pub fn probe_each(&self, cols: &[usize], key: &[i64], f: &mut dyn FnMut(&dyn Fn(usize) -> i64)) {
-        let ix = self.index(cols);
+        self.probe_each_in(&self.index(cols), cols, key, f);
+    }
+    /// `probe_each` through the read `ix` (a form of the read of `cols`).
+    fn probe_each_in(&self, ix: &Csr, cols: &[usize], key: &[i64], f: &mut dyn FnMut(&dyn Fn(usize) -> i64)) {
         // The index is kept by its set of columns: the key in the index's own column order.
         let mut buf = [0i64; MAX_KEY];
         for (j, c) in ix.cols.iter().enumerate() { buf[j] = key[cols.iter().position(|x| x == c).expect("a key column")]; }
@@ -9094,16 +10097,20 @@ impl InRel {
         let mut give = |row: RowRef<'_>| if cols.iter().zip(key).all(|(&c, &v)| row.at(c) == v) { f(&|c| row.at(c)) };
         if cols.is_empty() {
             for id in 0..self.len() { if !is_dead(&self.dead, id as u32) { give(self.at(id).read()) } }
+        } else if !ix.value_bits.is_empty() {
+            // The bitmap form: the rows holding each bitmapped column's value, the key's other columns checked.
+            let keyed: Vec<(&bitmaps::ValueBitmaps, i64)> = ix.value_bits.iter().map(|(at, b)| (&**b, key[*at])).collect();
+            bitmaps::holding(&keyed).any(|id| { if !is_dead(&self.dead, id) { give(self.at(id as usize).read()) } false });
         } else if let Some(ids) = ix.by_value(self, key[0], &mut 0) {
             // A one-column key's rows by its value-keyed index, the order built ahead for it (`access::build_orders`),
             // as the walker's probe reads them (`cands::candidates`).
             for &id in ids { if !is_dead(&self.dead, id) { give(self.at(id as usize).read()) } }
         } else if let Some(index) = ix.runs(self) {
-            let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+            let m = index.served(|c| ix.cols.contains(c));
             let mut buf = [0i64; MAX_KEY];
             let at = |c: usize| key[ix.cols.iter().position(|&x| x == c).expect("a key column")];
             let mut hints = [0u32; runs::HINTS];
-            Cands::Runs(index.find_at(&self.rows, self.k, permuted(&index.cols[..m], at, &mut buf), None, &mut hints))
+            Cands::Runs(index.find_at(&self.rows, self.k, permuted(&index.key_cols()[..m], at, &mut buf), None, &mut hints))
                 .any(|id| { if !is_dead(&self.dead, id) { give(self.at(id as usize).read()) } false });
         } else if ix.keyed {
             for id in self.keyed_rows(key[ix.lead]) { if !is_dead(&self.dead, id) { give(self.at(id as usize).read()) } }
@@ -9141,12 +10148,12 @@ impl InRel {
             return Some((0..self.len() as u32).all(f));
         }
         if let Some(index) = ix.runs(self) {
-            let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+            let m = index.served(|c| ix.cols.contains(c));
             let mut kb = [0i64; MAX_KEY];
             let at = |c: usize| key[ix.cols.iter().position(|&x| x == c).expect("a key column")];
             let mut hints = [0u32; runs::HINTS];
             let mut go = true;
-            Cands::Runs(index.find_at(&self.rows, self.k, permuted(&index.cols[..m], at, &mut kb), None, &mut hints)).any(|id| {
+            Cands::Runs(index.find_at(&self.rows, self.k, permuted(&index.key_cols()[..m], at, &mut kb), None, &mut hints)).any(|id| {
                 go = f(id);
                 !go
             });
@@ -9182,11 +10189,11 @@ impl InRel {
         if icols.is_empty() {
             run(self.len(), &|i| live(i as u32))
         } else if let Some(index) = ix.runs(self) {
-            let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+            let m = index.served(|c| ix.cols.contains(c));
             let mut pbuf = [0i64; MAX_KEY];
             let at = |c: usize| ikey[ix.cols.iter().position(|&x| x == c).expect("a key column")];
             let mut hints = [0u32; runs::HINTS];
-            let found = index.find_at(&self.rows, self.k, permuted(&index.cols[..m], at, &mut pbuf), None, &mut hints);
+            let found = index.find_at(&self.rows, self.k, permuted(&index.key_cols()[..m], at, &mut pbuf), None, &mut hints);
             run(found.len(), &|i| live(found.nth(i)))
         } else if ix.keyed {
             let rows = self.keyed_rows(ikey[ix.lead]);
@@ -9199,6 +10206,12 @@ impl InRel {
                 let rows = v.src.sorted_rows(c, k).unwrap_or(&[]);
                 run(rows.len(), &|i| Some(RowRef::Source(v, rows[i] as usize).read()))
             }
+        } else if !ix.exact() {
+            // A bucket of the block's index holds other keys too: drawn among the key's own rows, as `probe_size`
+            // counts them. Drawn from the bucket, a check (`e(n, j)`, every column bound) found its one row in a draw
+            // of 2 of a call's 30 bucket-mates a third of the time, and a walk of the triangle read 193 of its 290.
+            let ids: Vec<u32> = ix.get(self, ikey).iter().copied().filter(|&id| icols.iter().zip(ikey).all(|(&c, &v)| self.at(id as usize).at(c) == v)).collect();
+            run(ids.len(), &|i| live(ids[i]))
         } else if (ix.composite || ix.source) && let Some(v) = &self.view {
             // A source's lookup: its candidates, as `probe_each` finds them, drawn by position where the source holds
             // them (`View::find_seq`) as an index's are. Read whole, each match read and kept by the walk, one search at
@@ -9227,11 +10240,11 @@ impl InRel {
         if icols.is_empty() {
             self.len() as f64
         } else if let Some(index) = ix.runs(self) {
-            let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+            let m = index.served(|c| ix.cols.contains(c));
             let mut pbuf = [0i64; MAX_KEY];
             let at = |c: usize| ikey[ix.cols.iter().position(|&x| x == c).expect("a key column")];
             let mut hints = [0u32; runs::HINTS];
-            index.find_at(&self.rows, self.k, permuted(&index.cols[..m], at, &mut pbuf), None, &mut hints).len() as f64
+            index.find_at(&self.rows, self.k, permuted(&index.key_cols()[..m], at, &mut pbuf), None, &mut hints).len() as f64
         } else if ix.keyed {
             self.keyed_rows(ikey[ix.lead]).len() as f64
         } else if !ix.composite && ix.sorted && let Some(v) = &self.view {
@@ -9283,7 +10296,7 @@ impl InRel {
     /// a version. Only a frame's delta is made from it (`plan::Delta::rows`): the rows are that frame's bytes, written
     /// to the store, not a change kept in memory, so they are not counted as copied (0364 R2).
     pub fn version_delta(&self) -> Option<(Vector<i64>, Vector<i64>)> {
-        // copy: derived: a frame's delta rows, written to the store, not kept (0364 R2)
+        // A frame's delta rows, written to the store, not kept (0364 R2)
         let rows_of = |ids: Vector<u32>| ids.into_iter().fold(Vector::new(), |mut v, id| { v.extend_from_slice(&self.row(id as usize)); v });
         Some((rows_of(self.version_ids(Ver::Plus)?), rows_of(self.version_ids(Ver::Minus)?)))
     }
@@ -9399,12 +10412,12 @@ impl InRel {
     fn delta_from(&self, at: usize, n: usize) -> Option<(Vector<i64>, Vector<i64>)> {
         match &self.from {
             Some(Origin::Based { at: a, n: n0, .. }) if *a == at && *n0 == n => {
-                // copy: derived: a test's delta rows (0364)
+                // A test's delta rows (0364)
                 let rows_of = |ids: Vector<u32>| { crate::code_rule_dsl::logic::run::shape::rows_copied(ids.len()); ids.into_iter().fold(rerail_blocks::vector::Vector::new(), |mut v, id| { v.extend_from_slice(&self.row(id as usize)); v }) };
                 Some((rows_of(self.version_ids(Ver::Plus)?), rows_of(self.version_ids(Ver::Minus)?)))
             }
             Some(Origin::Compacted { at: a, old_n, kept, removed, .. }) if *a == at && *old_n == n => {
-                // copy: derived: a test's delta, the rows added since (0364)
+                // A test's delta, the rows added since (0364)
                 let added = (*kept..self.n).filter(|&id| !is_dead(&self.dead, id as u32)).fold(rerail_blocks::vector::Vector::new(), |mut v, id| { v.extend_from_slice(&self.row(id)); v });
                 crate::code_rule_dsl::logic::run::shape::rows_copied(added.len() / self.k.max(1) + removed.len() / self.k.max(1));
                 Some((added, removed.clone()))
@@ -9421,7 +10434,7 @@ impl InRel {
             return false;
         }
         if probed::on() { probed::note(&format!("{} [postings]", self.name.get().map_or("?", String::as_str)), std::iter::once(c)); }
-        let Some(ix) = self.chains.iter().find(|ix| ix.cols.first() == Some(&c)).filter(|ix| ix.rows() >= self.n) else { return false };
+        let Some(ix) = self.chains.iter().find(|ix| ix.groups_on(c)).filter(|ix| ix.rows() >= self.n) else { return false };
         let (k, data) = (self.k, &self.rows);
         let mut firsts: Vector<i64> = rerail_blocks::vector::Vector::new();
         ix.each_group(data, k, 1, |ids| {
@@ -9437,7 +10450,7 @@ impl InRel {
     /// Whether every column has its postings (`each_posting`): what its statistics are counted from without reading
     /// its rows (decision 0123: else they are counted from its rows, not begun from postings and then dropped).
     pub fn posts_all(&self) -> bool {
-        self.view.is_none() && (0..self.k).all(|c| self.chains.iter().any(|ix| ix.cols.first() == Some(&c) && ix.rows() >= self.n))
+        self.view.is_none() && (0..self.k).all(|c| self.chains.iter().any(|ix| ix.groups_on(c) && ix.rows() >= self.n))
     }
     /// Its live rows of ids `lo..hi`, row-major, read where they lie a batch at a time into one scratch of at most
     /// `LIVE_BATCH` rows (`f` per batch): a frame's digest and bytes are made from these, with no copy of the relation
@@ -9448,7 +10461,7 @@ impl InRel {
         // A view's rows read through it where they lie (a kept relation bound in place, decision 0456 step 6).
         if self.view.is_some() {
             let hi = hi.min(self.len());
-            // copy: not block data: a batch of a view's values handed to the reader, never kept.
+            // A batch of a view's values handed to the reader, never kept.
             let mut buf: Vector<i64> = rerail_blocks::vector::Vector::with_capacity(LIVE_BATCH.min(hi.saturating_sub(lo)) * k);
             let mut id = lo;
             while id < hi {
@@ -9486,7 +10499,7 @@ impl InRel {
     pub fn live_rows(&self) -> Option<Vector<i64>> {
         if self.view.is_some() {
             let mut out = rerail_blocks::vector::Vector::with_capacity(self.len() * self.k);
-            // copy: load: a view's rows for a caller that takes them flat.
+            // A view's rows for a caller that takes them flat.
             self.each_live_batch(0, self.len(), |b| out.extend_from_slice(b))?;
             return Some(out);
         }
@@ -9503,7 +10516,7 @@ impl InRel {
     }
     /// No rows, `k` columns.
     fn empty(k: usize) -> InRel {
-        InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: None, base: false, types: vec![b'i'; k], syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }
+        InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: None, base: false, types: vec![b'i'; k], syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }
     }
     /// Rows, levels held, and whether it is a view (`RERAIL_LEVELS_WHY`).
     pub fn levels_shape(&self) -> (usize, usize, bool) {
@@ -9626,9 +10639,9 @@ impl InRel {
                 // Over its rows with no dead marks (shared, not copied), so a view's ids are the relation's own: a
                 // source of it would number its live rows, and a row gone is not among them.
                 let every = InRel::held(self.rows.shared(self.n), self.n, self.types.clone(), rerail_blocks::vector::Vector::new());
-                let view = View { src: every.source(names), cols: (0..k).collect(), ids: Some(OnceLock::from(ids)), eqs: Vec::new(), of: None };
+                let view = View { src: every.source(names), cols: (0..k).collect(), ids: Some(OnceLock::from(ids)), eqs: Vec::new(), of: None, orders: OnceLock::new() };
                 let n = view.len();
-                Some(Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: self.types.clone(), syms: self.syms.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }))
+                Some(Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: self.types.clone(), syms: self.syms.clone(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None }))
             }
         }
     }
@@ -9637,8 +10650,8 @@ impl InRel {
     pub fn picked(src: Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, ids: Vector<u32>, names: Vec<String>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
         let k = names.len();
         let n = ids.len();
-        let view = View { src, cols: (0..k).collect(), ids: Some(OnceLock::from(ids)), eqs: Vec::new(), of: None };
-        let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: vec![b'i'; k], syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+        let view = View { src, cols: (0..k).collect(), ids: Some(OnceLock::from(ids)), eqs: Vec::new(), of: None, orders: OnceLock::new() };
+        let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n, rows: Rows::new(k), view: Some(view), base: false, types: vec![b'i'; k], syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
         rel.source(names)
     }
     /// A relation read in place from every row of `src`, its columns in order (`hold_source`).
@@ -9646,9 +10659,9 @@ impl InRel {
         let k = types.len();
         // Rows that lie in an order (a kept relation's canonical one) are known sorted: a scan of them for the next
         // step's probes is not sorted again (decision 0187).
-        let sorted = src.order().map_or_else(runs::Sorted::default, |cols| runs::Sorted::whole(src.len() as u32, &cols));
-        let view = View { src, cols: (0..k).collect(), ids: None, eqs: Vec::new(), of: None };
-        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
+        let sorted = runs::Sorted::no_rows();
+        let view = View { src, cols: (0..k).collect(), ids: None, eqs: Vec::new(), of: None, orders: OnceLock::new() };
+        Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k, n: 0, rows: Rows::new(k), view: Some(view), base: false, types, syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), counted: Default::default(), tables: Default::default(), ranges: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None })
     }
     pub fn in_block(&self) -> Option<InBlock> {
         if self.view.is_some() || self.k == 0 {
@@ -9728,7 +10741,7 @@ impl InRel {
         cols.iter()
             .enumerate()
             .filter_map(|(j, &c)| {
-                let i = self.chains.iter().position(|ix| ix.cols.first() == Some(&c))?;
+                let i = self.chains.iter().position(|ix| ix.groups_on(c))?;
                 let ix = &self.chains[i];
                 let sketch = self.sketches.get(c)?;
                 let ndv = sketch.ndv();
@@ -9772,7 +10785,7 @@ impl InRel {
         let mut out = rerail_blocks::vector::Vector::with_capacity(k);
         let mut docs: Vector<i64> = rerail_blocks::vector::Vector::new();
         for c in 0..k {
-            let ix = self.chains.iter().find(|ix| ix.cols.first() == Some(&c))?;
+            let ix = self.chains.iter().find(|ix| ix.groups_on(c))?;
             if ix.rows() < self.n {
                 return None;
             }
@@ -9813,11 +10826,11 @@ impl InRel {
             return plain;
         }
         let mask = cols.iter().fold(0u64, |m, &x| m | 1 << x) | (c as u64 + 1) << 56;
-        let mut idx = self.idx.lock().unwrap();
-        idx.entry(mask).or_insert_with(|| {
+        let cell = self.index_cell(mask);
+        Arc::clone(cell.get_or_init(|| {
             run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
-            Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new() })
-        }).clone()
+            Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new() })
+        }))
     }
     /// Its rows' index on `cols` in their block (decision 0478 step 5, R2): the one the device finds and builds, over
     /// every row, dead ones too (a reader skips them by its dead bits, as the device reads a delta's). Built now when
@@ -9846,6 +10859,24 @@ impl InRel {
         let i = r.find_node_index(NODE_ROWS, col as u16, ib.rows).or_else(|| r.find_node_index(NODE_BITS, col as u16, ib.rows))?;
         Some((ib, i))
     }
+    /// Column `c`'s value bitmaps (the bitmap form), made at their first ask over its rows (dead ones too: a
+    /// reader skips them, as in every index), then shared by every read of the column.
+    fn bitmaps_of(&self, c: usize) -> Arc<bitmaps::ValueBitmaps> {
+        let mut held = self.bitmaps.lock().unwrap();
+        Arc::clone(held.entry(c).or_insert_with(|| {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| "a form made: value bitmaps".into());
+            charge(Unit::IndexEntry, self.len() as u64);
+            Arc::new(bitmaps::ValueBitmaps::of(self.len() as u32, c, |id| self.at(id as usize).at(c)))
+        }))
+    }
+    /// A read of `cols` served by value bitmaps on `on` (columns of `cols`; the rest checked by the reader).
+    fn index_by_bitmaps(&self, cols: &[usize], on: &[usize]) -> Arc<Csr> {
+        Arc::new(self.bitmapped(cols, on))
+    }
+    fn bitmapped(&self, cols: &[usize], on: &[usize]) -> Csr {
+        let value_bits = on.iter().map(|&c| (cols.iter().position(|&x| x == c).expect("a bitmapped key column"), self.bitmaps_of(c))).collect();
+        Csr { value_bits, ..Csr::bare(cols) }
+    }
     fn block_index(&self, cols: &[usize], build: bool) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
         if self.view.is_some() || self.k == 0 || cols.is_empty() || cols.len() > rerail_blocks::relation::MAX_KEY {
             return None;
@@ -9871,12 +10902,18 @@ impl InRel {
         charge(Unit::IndexEntry, n as u64);
         let v = self.view.as_ref().expect("a view");
         let i = if v.whole() {
-            // Every row of the source, its keys' hashes read in row order (`Source::for_rows`: a view of the tape walks
-            // each document once), as the index's build takes them.
+            // Every row of the source, its keys' hashes each at its row's number (`Source::for_rows`: a view of the
+            // tape walks each document once, its rows in its items' order, which is not the rows' where they are
+            // ranked: `child`'s by parent), as the index's build takes them.
             let src_cols: Vec<usize> = cols.iter().map(|&c| v.column(c)).collect();
             let mut hashes: Vector<u64> = Vector::with_capacity(n);
-            v.src.for_rows(&src_cols, &mut |_, vals| hashes.push(vals.iter().fold(rerail_blocks::SEED, |h, &x| rerail_blocks::mix(h, x))));
-            debug_assert_eq!(hashes.len(), n);
+            hashes.resize(n, 0);
+            let mut given = 0usize;
+            v.src.for_rows(&src_cols, &mut |r, vals| {
+                hashes[r] = vals.iter().fold(rerail_blocks::SEED, |h, &x| rerail_blocks::mix(h, x));
+                given += 1;
+            });
+            debug_assert_eq!(given, n);
             ib.own_index_hashed(&key, &|i: u32| hashes[i as usize])
         } else {
             let hash = |i: u32| {
@@ -9902,10 +10939,33 @@ impl InRel {
             })
             .as_ref()
     }
+    /// The order on `cols`' columns (in the order their rows lie in) that every row is recorded to lie in (`sorted`:
+    /// the ranges its writer noted, a frozen relation's in its block): the order a reader's probe of `cols` reads
+    /// them in place by. `None` where some row is not known so.
+    fn lies_on(&self, cols: &[usize]) -> Option<Vector<usize>> {
+        let n = self.n as u32;
+        if n == 0 || cols.is_empty() {
+            return None;
+        }
+        let lying = self.sorted.lying(0, n)?;
+        let head = lying.get(..cols.len())?;
+        if !cols.iter().all(|c| head.contains(c)) {
+            return None;
+        }
+        let known: u64 = self.sorted.within(head, 0, n).iter().map(|&(a, b)| u64::from(b - a)).sum();
+        (known == u64::from(n)).then(|| head.iter().copied().collect())
+    }
     fn index(&self, cols: &[usize]) -> Arc<Csr> {
         let mask = cols.iter().fold(0u64, |m, &c| m | 1 << c);
-        let mut idx = self.idx.lock().unwrap();
-        idx.entry(mask).or_insert_with(|| self.made_index(cols)).clone()
+        Arc::clone(self.index_cell(mask).get_or_init(|| self.made_index(cols)))
+    }
+
+    /// The cell of its index of `mask` (`index`, `index_then`), made empty the first time it is asked for. The map is
+    /// locked only to find the cell: an index is made in its cell, so a reader of another index of the relation does
+    /// not wait for it (made under the map's lock, the 50-file data layer's strata waited 177 samples), and a reader
+    /// of the same one waits for the one build.
+    fn index_cell(&self, mask: u64) -> IndexCell {
+        Arc::clone(self.idx.lock().unwrap().entry(mask).or_default())
     }
 
     /// `index` in the column order `cols` gives: the one kept for their set where it is in that order, else one made
@@ -9925,8 +10985,11 @@ impl InRel {
             let _index = crate::code_rule_dsl::logic::profile::span(move || (if base { "open: index of a base input" } else { "open: index of a derived input" }).into());
             let (t0, c0) = (Instant::now(), thread_cpu());
             // No key columns: the step reads every row, not an index.
-            let path = |i: usize| { run_counts().index_paths[i].fetch_add(1, AtomicOrdering::Relaxed); };
-            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new() };
+            let took = std::cell::Cell::new(0usize);
+            // The order planner's form for the read, where it was asked (`serving::planned`).
+            let planned = std::cell::Cell::new(None::<crate::code_rule_dsl::logic::access::Form>);
+            let path = |i: usize| { took.set(i); run_counts().index_paths[i].fetch_add(1, AtomicOrdering::Relaxed); };
+            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new() };
             let m = if cols.is_empty() {
                 path(0); empty(false, false)
             } else if let Some(b) = self.block_index(cols, false) {
@@ -9967,7 +11030,23 @@ impl InRel {
                 // table of before decision 0112's derived-input order.
                 // 0: prints (the default), 1: `off`, 2: `hash`.
                 let mode = rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_KEY_PRINTS").as_deref() { Ok("off") => 1, Ok("hash") => 2, _ => 0 });
-                if let Some(b) = self.block_index(cols, true).filter(|_| mode == 0) {
+                if let Some(order) = self.view.is_none().then(|| self.lies_on(cols)).flatten() {
+                    // Its rows lie in an order on the key's columns, recorded where they were made (`Sorted`, its
+                    // block's known ranges): that order, its runs the rows in place (`Csr::runs`, `add_run_known`),
+                    // nothing sorted and no index built. The classes ordered them; a reader's open orders none.
+                    path(15); Csr { cols: order, ordered: Some(mode != 1), ..empty(false, false) }
+                } else if mode == 0 && !self.base && let Some((form, _)) = { let p = serving::planned(self, cols); planned.set(p.map(|p| p.0)); p }
+                    && matches!(form, crate::code_rule_dsl::logic::access::Form::Bitmaps | crate::code_rule_dsl::logic::access::Form::Order)
+                {
+                    // The form the order planner chose for this read, made from the frozen rows (`serving::planned`):
+                    // value bitmaps of every key column, or an order built ahead of the walk (E5, `Csr::runs`).
+                    if form == crate::code_rule_dsl::logic::access::Form::Bitmaps {
+                        path(16); self.bitmapped(cols, cols)
+                    } else {
+                        path(11); run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
+                        Csr { ordered: Some(true), ..empty(false, false) }
+                    }
+                } else if let Some(b) = self.block_index(cols, true).filter(|_| mode == 0) {
                     // A derived relation's rows in their block: its index built there, the one the device finds
                     // (decision 0478 step 5), not an order or table of its own.
                     path(10); Csr { block: Some(b), ..empty(false, false) }
@@ -10001,7 +11080,26 @@ impl InRel {
             if env_set!("RERAIL_SPIKE_INDEX") {
                 eprintln!("O125 index base={} took {:.3} ms rows={} cols={cols:?} chain={} source={} sorted={} lead={} view={} of {:?}", self.base, (thread_cpu() - c0) * 1e3, self.len(), m.chain.is_some(), m.source, m.sorted, m.lead, self.view.is_some(), self.view.as_ref().map(|v| (v.src.columns(), v.cols.clone())));
             }
+            // A derived input's read by the form its open made (the run's profile): as the order planner planned it, or
+            // today's shape where it had no record of the read; a wave's order planned and not written is today's shape.
+            if self.view.is_none() && !self.base && !cols.is_empty() {
+                let form = match took.get() {
+                    15 => Some(crate::code_rule_dsl::logic::access::Form::InPlace),
+                    10 => Some(crate::code_rule_dsl::logic::access::Form::Block),
+                    11 => Some(crate::code_rule_dsl::logic::access::Form::Order),
+                    16 => Some(crate::code_rule_dsl::logic::access::Form::Bitmaps),
+                    2 => self.chains.iter().find(|ix| ix.answers(cols)).map(|ix| if ix.is_hashed() { crate::code_rule_dsl::logic::access::Form::WaveHashOrder } else { crate::code_rule_dsl::logic::access::Form::WaveOrder }),
+                    _ => None,
+                };
+                serving::served(form, planned.get());
+            }
+            if self.view.is_none() && crate::code_rule_dsl::logic::profile::on() {
+                crate::code_rule_dsl::logic::profile::decision("a derived relation's index at a reader's open (relation: k, key, path)", || {
+                    format!("{}: k {}, key {cols:?}, path {}", self.name.get().map_or("?", String::as_str), self.k, took.get())
+                });
+            }
             loaded(usize::from(!self.base), thread_cpu() - c0, 0);
+            run_counts().index_path_ns[took.get()].fetch_add(((thread_cpu() - c0) * 1e9) as u64, AtomicOrdering::Relaxed);
             if env_set!("RDL_PROFILE") {
                 eprintln!("      index on {cols:?} of {} rows in {:.1} ms", self.len(), t0.elapsed().as_secs_f64() * 1e3);
             }
@@ -10045,6 +11143,17 @@ fn input(conn: &Connection, spec: &str, syms: &mut Interner) -> Result<Arc<InRel
     input_of(conn, &spec::InputKey::parse(spec).map_err(err)?, syms)
 }
 
+/// The record of rows `0..n` of `rows` (`k` columns) as their loader wrote them, stated in order on every column: a
+/// run where a row falls below the one before it (`Laid::stated`; the design "Planned Row Orders", step 4: every row
+/// is recorded in an order).
+fn stated_sorted(rows: &Rows, k: usize, n: usize) -> runs::Sorted {
+    if k == 0 || n == 0 {
+        return runs::Sorted::no_rows();
+    }
+    let laid = rerail_blocks::order::Laid::stated(n as u32, rerail_blocks::order::Order::every(k), &|r, c| rows.value(r, k, c));
+    runs::Sorted::of_laid(&laid)
+}
+
 fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Result<Arc<InRel>> {
     let conn = conn.db();
     let on = on(conn);
@@ -10072,7 +11181,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
                     keep(&rel);
                     return Ok(rel);
                 }
-                let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: held.k, n: held.n, rows: held.rows.clone(), view: None, base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: held.dead.clone(), ndead: held.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+                let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: held.k, n: held.n, rows: held.rows.clone(), view: None, base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: held.sorted.clone(), sketches: Vec::new(), serves: Vec::new(), dead: held.dead.clone(), ndead: held.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
                 loaded(0, thread_cpu() - c0, 0);
                 let _ = rel.name.set(table.clone());
                 keep(&rel);
@@ -10080,7 +11189,7 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
             }
             // A filtered view's rows are counted on its first scan (`InRel::len`), not here.
             let n = 0;
-            let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::new(types.len()), view: Some(view), base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+            let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::new(types.len()), view: Some(view), base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: runs::Sorted::no_rows(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
             loaded(0, thread_cpu() - c0, 0);
             let _ = rel.name.set(table.clone());
             if env_set!("RDL_PROFILE") {
@@ -10096,7 +11205,19 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
         for (i, &t) in types.iter().enumerate() { rows.push(read_value(r.get_ref(i)?, t, syms).map_err(|e| err(format!("{table}: {e}")))?); }
         n += 1;
     }
-    let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::frozen(types.len(), rows, n), view: None, base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: Default::default(), sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
+    // Its rows in an order (the design "Planned Row Orders", step 4): as the table gave them where they lie in order on
+    // every column, else written so, the loader's sort, counted by its table.
+    let k = types.len();
+    let mut rows = rows;
+    if k > 0 && n > 1 && rows.chunks_exact(k).zip(rows.chunks_exact(k).skip(1)).any(|(a, b)| a > b) {
+        let mut sorted: Vec<&[i64]> = rows.chunks_exact(k).collect();
+        sorted.sort_unstable();
+        crate::code_rule_dsl::prof::count("input load: rows written sorted (a table in no order)", n);
+        crate::code_rule_dsl::prof::count_named_args(format_args!("input load: rows written sorted, of {table}"), n);
+        rows = sorted.into_iter().flatten().copied().collect();
+    }
+    let sorted = if k > 0 && n > 0 { runs::Sorted::whole(n as u32, &(0..k).collect::<Vec<_>>()) } else { runs::Sorted::no_rows() };
+    let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: types.len(), n, rows: Rows::frozen(types.len(), rows, n), view: None, base, types: types.to_vec(), syms: Vec::new(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted, sketches: Vec::new(), serves: Vec::new(), dead: crate::code_rule_dsl::facts::rows::vector_in(None, 0), ndead: 0, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
     loaded(usize::from(!base), thread_cpu() - c0, rel.len() as u64);
     if env_set!("RDL_PROFILE") {
         eprintln!("      input {} rows in {:.1} ms: SELECT {cols} FROM {table}", rel.len(), t0.elapsed().as_secs_f64() * 1e3);
@@ -10166,7 +11287,7 @@ fn view(conn: impl Scoped, table: &str, cols: &str) -> Option<View> {
     }
     // A filtered view's rows are found on its first scan (`View::ids`).
     let ids = (!eqs.is_empty()).then(OnceLock::new);
-    Some(View { src, cols, ids, eqs, of: Some(Arc::from(name)) })
+    Some(View { src, cols, ids, eqs, of: Some(Arc::from(name)), orders: OnceLock::new() })
 }
 
 /// A table of integer columns in an attached schema (the cross-file pass's `x`), read in place: the columns an input
@@ -10252,7 +11373,10 @@ impl Stored {
         if missing.is_empty() { return true; }
         let names: Vec<&str> = missing.iter().map(|&c| self.columns[c].as_str()).collect();
         let read = || -> rusqlite::Result<Option<Vec<Vector<i64>>>> {
-            let mut st = conn.prepare(&format!("SELECT {} FROM {} NOT INDEXED", names.join(", "), crate::code_rule_dsl::logic::sql::table(table)))?;
+            // Its rows in an order (the design "Planned Row Orders", step 4): its loader writes them in order on every
+            // column, each load in the same order, its sort counted.
+            let every: Vec<String> = self.columns.iter().map(|c| crate::code_rule_dsl::logic::sql::ident(c).into_owned()).collect();
+            let mut st = conn.prepare(&format!("SELECT {} FROM {} ORDER BY {}", names.join(", "), crate::code_rule_dsl::logic::sql::table(table), every.join(", ")))?;
             let mut values = vec![Vector::new(); missing.len()];
             let mut q = st.query([])?;
             while let Some(r) = q.next()? {
@@ -10265,6 +11389,7 @@ impl Stored {
             Ok(Some(values))
         };
         let Ok(Some(values)) = read() else { return false };
+        crate::code_rule_dsl::prof::count("input load: a stored table's rows written sorted by its loader", values.first().map_or(0, |v| v.len()));
         for (c, v) in missing.into_iter().zip(values) {
             let _ = self.n.set(v.len());
             let _ = self.values[c].set(v);
@@ -10340,6 +11465,10 @@ impl Sorted {
 }
 impl crate::code_rule_dsl::facts::vtab::Source for Stored {
     fn as_any(&self) -> Option<&dyn std::any::Any> { Some(self) }
+    /// Its rows as its loader wrote them (`load`): in order on every column.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::one(self.len() as u32, rerail_blocks::order::Order::every(self.columns.len()))
+    }
     fn columns(&self) -> Vec<String> { self.columns.clone() }
     fn len(&self) -> usize { self.n.get().copied().unwrap_or(0) }
     fn estimated_matches(&self, c: usize, batch: bool) -> usize {
@@ -10392,13 +11521,14 @@ impl crate::code_rule_dsl::facts::vtab::Source for Stored {
     fn sorts_rows(&self, c: usize) -> bool { self.values[c].get().is_some() }
 }
 /// A relation held in memory as columns (`None`: a column no rule reads, which reads as 0), read in place: a
-/// probe on a column is a slice of its sorted index, built on first use.
-pub fn columns_source(columns: Vec<String>, values: Vec<Option<Vector<i64>>>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
-    Arc::new(held::Held::new(columns, values, None))
+/// probe on a column is a slice of its sorted index, built on first use. Its holder gives its rows in `order`, a run
+/// at a time (`Held::new`).
+pub fn columns_source(columns: Vec<String>, values: Vec<Option<Vector<i64>>>, order: rerail_blocks::order::Order) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
+    Arc::new(held::Held::new(columns, values, order, None))
 }
 /// `columns_source`, its statistics given (kept by delta, decision 0096): read as they are, never measured.
-pub fn columns_source_measured(columns: Vec<String>, values: Vec<Option<Vector<i64>>>, statistics: Vec<(String, i64, i64, i64, i64)>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
-    Arc::new(held::Held::new(columns, values, Some(statistics)))
+pub fn columns_source_measured(columns: Vec<String>, values: Vec<Option<Vector<i64>>>, order: rerail_blocks::order::Order, statistics: Vec<(String, i64, i64, i64, i64)>) -> Arc<dyn crate::code_rule_dsl::facts::vtab::Source> {
+    Arc::new(held::Held::new(columns, values, order, Some(statistics)))
 }
 /// The table `schema.name` read once into memory, every column (`None`: not a table of integers).
 pub fn table_source(conn: &Connection, schema: &str, name: &str) -> Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Source>> {
@@ -10533,25 +11663,33 @@ pub fn makes_distinct_rows(j: &JoinRule, store: &Store) -> bool {
         Step::Atom { neg: true, .. } => true,
         Step::Atom { src, keys, binds, tests, .. } => {
             let k = match src {
-                Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r as usize].k,
+                Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].k,
                 Src::In(..) => return false,
             };
             let mut read = vec![false; k];
+            let mut mark = |c: usize| {
+                if let Some(r) = read.get_mut(c) {
+                    *r = true;
+                }
+            };
             for &(c, _) in keys.iter() {
-                read.get_mut(c as usize).map(|r| *r = true);
+                mark(c);
             }
             for &(c, s) in binds.iter() {
-                if !head.contains(&(s as usize)) {
+                if !head.contains(&s) {
                     return false;
                 }
-                read.get_mut(c as usize).map(|r| *r = true);
+                mark(c);
             }
             // A test's column equal to one read.
             for &(a, b) in tests.iter() {
-                let (a, b) = (a as usize, b as usize);
                 if read.get(a).copied().unwrap_or(false) || read.get(b).copied().unwrap_or(false) {
-                    read.get_mut(a).map(|r| *r = true);
-                    read.get_mut(b).map(|r| *r = true);
+                    if let Some(r) = read.get_mut(a) {
+                        *r = true;
+                    }
+                    if let Some(r) = read.get_mut(b) {
+                        *r = true;
+                    }
                 }
             }
             read.iter().all(|&r| r)
@@ -10598,7 +11736,7 @@ fn dedup_methods(probes: &[ProbeRule], store: &Store) -> Vec<(usize, rerail_join
 pub struct JoinRule {
     pub plan: Section<steps::Plan>,
     pub counts: Vector<[Count; 2]>,
-    // copy: not block data: per step, its count table's run state (flags, the table once built), no plan data.
+    // Per step, its count table's run state (flags, the table once built), no plan data.
     forms: Vec<table::StepForm>,
     /// Rows passed over by a factored step (`factored`): counted in `counts` as joined, not walked.
     pub passed_over: Count,
@@ -10607,6 +11745,10 @@ pub struct JoinRule {
     /// The work its class's runs in place of its walk did (`class_site::class_work`, decision 0206's budget spent):
     /// taken with `class_work`.
     pub class_work: Count,
+    /// Candidates its class's runs passed over as repeats (`class_site::Made::repeats`, `Ordered::repeat`): a run
+    /// that passed some made fewer bindings at its later steps than its walk, its rows the same. Taken with
+    /// `class_repeats`.
+    pub class_repeats: Count,
     /// Profiled: per step, and last the head's rows made, the CPU nanoseconds its walks spent there, the source's
     /// lookups included (`StepClock`); added as `counts` are, and taken with them.
     pub step_ns: Vector<Count>,
@@ -10620,12 +11762,22 @@ pub struct JoinRule {
     pub class_parts: std::sync::Mutex<Vec<(&'static str, usize, usize)>>,
     /// Profiled, classes on: why its last run walked, where it did (`step_profile`).
     pub walk_why: std::sync::Mutex<Option<&'static str>>,
+    /// `RERAIL_CLASS_DUMP`: what its walks with classes on came to, written at its component's close (`walked`).
+    walked: std::sync::Mutex<Option<walked::Walked>>,
+    /// Profiled: the stage its walks' CPU is added to where it walks for want of a class of its chain (`class::UNFIT`,
+    /// `class::UNBUILT`, the chain's parts): what `join-lab gen-classes --unfit` reads, each chain with its runs and
+    /// their CPU. Set at its first such run.
+    pub unbuilt: OnceLock<String>,
     /// Profiled: its id in the CPU sampler's words (`rerail_prof::work::join`), its steps named as `shape_key` names
     /// them; made at its first profiled walk.
     pub work_id: OnceLock<u16>,
     /// The rows the planner expects after each plan step, every row walked (`JoinSpec::est`); empty where it did not
     /// price the rule.
     pub est: Vector<f64>,
+    /// Its write's plan (the design "Planned Row Orders", step 4, pass 1, `plan_orders`): its rows arrive in no order
+    /// its head's first order leads with, so it writes them sorted into it, a run its own, priced and counted by
+    /// its relation (`Fresh::plan_sorted`).
+    pub write_sorted: std::sync::atomic::AtomicBool,
     /// Nonzero once a device has run it (`setfix::device`'s counts): its steps are then walked as the device's
     /// stages walk them (`in_stage`), not as the CPU's row programs fuse them.
     pub on_device: Count,
@@ -10637,6 +11789,19 @@ pub struct JoinRule {
     pub cells: Option<Arc<dyn crate::code_rule_dsl::facts::vtab::Cells>>,
     /// Its join class at setfix's site (`class_site::plan`), chosen at its first run: `None`, it walks.
     class: OnceLock<std::result::Result<class_site::Plan, &'static str>>,
+    /// The planner's spec it was made of, its slots bound before its walk and its item left out, which the walk
+    /// derives its head rows' order from (`arrives::of_join`): its planned runs (AD-010), and debug builds' check of
+    /// its rows (`OrderCheck`).
+    planned: Option<Arc<Planned>>,
+}
+
+/// A join's plan as the planner made it (`JoinRule::planned`): its spec, its slots bound before its walk,
+/// its item left out, and each step's item.
+pub(super) struct Planned {
+    spec: spec::JoinSpec,
+    pre: Vec<usize>,
+    skip: Option<usize>,
+    items: Vec<usize>,
 }
 
 impl std::ops::Deref for JoinRule {
@@ -10654,14 +11819,18 @@ impl JoinRule {
             counts: (0..n).map(|_| Default::default()).collect(),
             forms: (0..n).map(|_| table::StepForm::default()).collect(),
             passed_over: Default::default(),
+            write_sorted: Default::default(),
             class_runs: Default::default(),
             class_work: Default::default(),
+            class_repeats: Default::default(),
             step_ns: (0..=n).map(|_| Default::default()).collect(),
             repeats: (0..n).map(|_| Default::default()).collect(),
             shapes: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             step_lookups: (0..n).map(|_| std::array::from_fn(|_| Default::default())).collect(),
             class_parts: Default::default(),
             walk_why: Default::default(),
+            walked: Default::default(),
+            unbuilt: OnceLock::new(),
             work_id: OnceLock::new(),
             est: Vector::new(),
             on_device: Count::default(),
@@ -10669,16 +11838,14 @@ impl JoinRule {
             plan,
             cells: None,
             class: Default::default(),
+            planned: None,
         }
     }
     /// The document of node cell `v` (`Step::Doc`, `Step::DocOf`, a fused test's `doc` columns and parameters): the
     /// chunk's cells' (`cells`), the one read of a cell's document in the evaluator. A cell's key where none is bound.
     #[inline]
     pub(super) fn document(&self, v: i64) -> i64 {
-        match &self.cells {
-            Some(c) if rerail_blocks::located::is_based_cell(v) => c.document(v).unwrap_or(-1),
-            _ => rerail_blocks::located::Located::key_wide(v),
-        }
+        document_in(self.cells.as_deref(), v)
     }
 
     /// The row program step `i` is fused into, if it is one's atom.
@@ -10781,6 +11948,7 @@ impl JoinRule {
         plan.steps.iter_mut().for_each(&mut f);
         let mut j = JoinRule::encoded(plan.encode());
         j.cells = self.cells.clone();
+        j.planned.clone_from(&self.planned);
         j
     }
 }
@@ -10808,8 +11976,8 @@ impl JoinRule {
             .enumerate()
             .filter_map(|(i, (st, r))| match st {
                 Step::Atom { src: Src::In(rel, ix), .. } | Step::Scalar { src: Src::In(rel, ix), .. } | Step::StrJoin { src: Src::In(rel, ix), .. } => {
-                    // A ranged probe is an atom's (`ranges`).
-                    let atom = matches!(st, Step::Atom { .. });
+                    // A ranged probe is an atom's or a bounded min or max's (`ranges`).
+                    let atom = matches!(st, Step::Atom { .. } | Step::Scalar { .. });
                     let (rel, ix) = self.src_in(rel, ix);
                     let ix = rel.index(&ix.cols);
                     // A ranged probe reads the order on its key then the range's column, as `join_rule` gives it.
@@ -10925,14 +12093,17 @@ pub const WITNESS_PROBES: usize = 3;
 
 /// Why the device cannot read `rel` by `keys` keys (`device::readable`): a kind-set axis or containment is made whole
 /// by the batch's solve, and read so (decision 0277); a `has` axis probed by one key is read off the tape (decision
-/// 0353 step 5, `device_read`): nothing is made.
-pub fn device_readable(rel: &InRel, keys: usize) -> Result<(), &'static str> {
+/// 0353 step 5, `device_read`): nothing is made. `choose`: the device reads it so now, and a source made on lookup
+/// chooses its solve for its later lookups too (`complete_rows`). A plan that only weighs where an atom could be read
+/// (a join class's, `class_site::witness_at`) asks without choosing (`can_complete_rows`): asking chose the solve,
+/// and every later lookup of the axis, the walk's too, read it and built its index by the outer node.
+pub fn device_readable(rel: &InRel, keys: usize, choose: bool) -> Result<(), &'static str> {
     match &rel.view {
         // A walked axis (`has`, `inside`, `nearest`, containment) probed by either key or both is read off the tape
         // (decision 0353 step 5, `device_read`): nothing is made. Asked first: `complete_rows` chooses the batch's solve.
         Some(v) if (1..=2).contains(&keys) && rel.ndead == 0 && v.src.has_walk().is_some() => Ok(()),
         // A kind-set axis or containment is made whole by the batch's solve, and read so (decision 0277).
-        Some(v) if keys > 0 && v.src.made_on_lookup() && !v.src.complete_rows() => Err("an atom read by keys over a relation made on lookup"),
+        Some(v) if keys > 0 && v.src.made_on_lookup() && !(if choose { v.src.complete_rows() } else { v.src.can_complete_rows() }) => Err("an atom read by keys over a relation made on lookup"),
         // A source whose scan reads more than the rows it gives (`Source::scan_cost`: a text test before its batch is
         // made whole tests every string, every document made, where a lookup tests the keys alone).
         Some(v) if keys > 0 && v.src.scan_cost() > 1.0 => Err("an atom read by keys over a relation whose scan makes more than its rows"),
@@ -10979,6 +12150,48 @@ pub fn device_placed(rel: &InRel) -> Option<(InBlock, usize)> {
     }
 }
 
+/// Whether `device_placed` answers a block for `rel`, asked without making one: a whole view's source made on lookup
+/// says so from what it is (`Source::whole_in_block`), its rows made when a reader places it. Asking `device_placed`
+/// made them: the CPU's class site, naming a step's part (`viewed`), solved every `nearest` axis it probes by a few
+/// nodes over its whole batch (dead code's rf_qn, rf_nested and raw_function_class: 12 G on `all`).
+pub fn placed_whole(rel: &InRel) -> bool {
+    match &rel.view {
+        Some(view) if view.whole() && rel.ndead == 0 && view.src.made_on_lookup() => view.src.whole_in_block(),
+        _ => device_placed(rel).is_some(),
+    }
+}
+
+/// `device_read(rel, cols, keyed, max_keys).viewed()`, asked without making a row: a join class's plan names its parts
+/// before any read (`class_site::part_at`), and a source made on lookup answers `device_read`'s placement by its whole
+/// solve (`in_block_whole`: `within`'s axis, 11 s of a run's CPU asked by plans alone). Its placement is asked as
+/// `placed_whole` (`Source::whole_in_block`), which makes nothing; a filtered view's block (`FilteredBlock`, not viewed) is not asked.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub fn device_viewed(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) -> bool {
+    if device_walked(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
+        return true;
+    }
+    if placed_whole(rel) {
+        return false;
+    }
+    // `device_read`'s `Unread` of a source whose scan reads more than the rows it gives, read by keys.
+    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
+        return false;
+    }
+    // A source whose scan reads more than the rows it gives, read by keys: not viewed, and its rows not counted, which
+    // would make them (`device_read`'s answer, f3cadf5679: a text test's `len` makes every document of the batch).
+    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
+        return false;
+    }
+    if let Some(view) = rel.view.as_ref().filter(|v| rel.ndead == 0 && !v.whole() && !v.eqs().is_empty() && v.arity() == rel.k && cols.len() + v.eqs().len() <= max_keys)
+        && keyed
+    {
+        return view.src.device_view().is_some();
+    }
+    // A whole view's length is its source's; a filtered one is not filtered to answer (its count listed every row's
+    // place, every source row tested: 1.6 s of a run's plans).
+    matches!(&rel.view, Some(view) if view.whole() && rel.ndead == 0 && view.src.device_view().is_some_and(|d| d.rows == rel.len()))
+}
+
 /// Column `c` of `rel` as its owner holds it: a whole view's source's column, else its own.
 /// A column the view reads none of (`SELECT 1`'s): no place (`usize::MAX`, the device's `NONE` as a `u32`), as no
 /// stage reads it.
@@ -11004,8 +12217,14 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
     if device_walked(rel, cols) && rel.view.as_ref().is_some_and(|v| v.src.has_walk().is_some()) {
         return DeviceRead::Axis;
     }
-    if device_placed(rel).is_some() {
+    if placed_whole(rel) {
         return DeviceRead::Block;
+    }
+    // A source whose scan reads more than the rows it gives, read by keys (`device_readable`'s refusal): its rows are
+    // not counted here, which would make them (a text test's `len` tests every string of the batch, every document
+    // made: `a_text_test_bound_by_an_input_is_probed_not_scanned`, asked by a class's chain).
+    if !cols.is_empty() && rel.view.as_ref().is_some_and(|v| v.src.scan_cost() > 1.0) {
+        return DeviceRead::Unread;
     }
     // A view filtered by constants, where its stage checks keys and they fit with the constants (decision 0353 step 4):
     // in place, or in its source's block (step 6).
@@ -11015,7 +12234,9 @@ pub fn device_read(rel: &InRel, cols: &[usize], keyed: bool, max_keys: usize) ->
         if view.src.device_view().is_some() {
             return DeviceRead::FilteredView;
         }
-        if view.src.in_block().is_some_and(|b| b.rows as usize == view.src.len()) {
+        // A source made on lookup (an axis) is not asked for its block: asking solves the whole batch (and a layered
+        // one's every value), where the walk reads it a node at a time.
+        if !view.src.made_on_lookup() && view.src.in_block().is_some_and(|b| b.rows as usize == view.src.len()) {
             return DeviceRead::FilteredBlock;
         }
     }
@@ -11123,6 +12344,8 @@ fn cands_kind(c: &Cands<'_>) -> usize {
         Cands::Pending(..) => 5,
         Cands::Read(_) => 6,
         Cands::Stream(_) => 7,
+        // Counted with the lists: `SHAPES` holds eight kinds.
+        Cands::Bits(_) => 2,
     }
 }
 
@@ -11316,6 +12539,7 @@ impl StepClock {
         if own_span == 0 || own_cpu <= 0.0 { return; }
         let ns = own_cpu * 1e9 / own_span as f64;
         for (k, c) in j.step_ns.iter().enumerate().take(self.ticks.len()) { c.add((self.own(k) * ns) as u64); }
+        if by == "walk" && walked::on() { walked::cpu(j, (0..self.ticks.len()).map(|k| (self.own(k) * ns) as u64)); }
         // Each place's time as a stage of the run (`rerail_prof::stages`), by who ran the join (`by`: the walk or
         // its class) and the step: a test's and a profile's measure of where a join's time goes.
         let steps = j.steps.len();
@@ -11324,6 +12548,12 @@ impl StepClock {
         for k in 0..self.ticks.len() {
             let what = if k < steps { format!("{k} {}", names.get(k).copied().unwrap_or("?")) } else if k == steps { "head".into() } else { "outside".into() };
             rerail_prof::add_time(format!("join step ({by}): [{key}] {what}"), std::time::Duration::from_nanos((self.own(k) * ns) as u64));
+        }
+        // A walk for want of a class of its chain: its CPU, every place's, under the chain's count of runs (its morsels'
+        // too, each ending its own clock).
+        if by == "walk" && let Some(stage) = j.unbuilt.get() {
+            let all: f64 = (0..self.ticks.len()).map(|k| self.own(k)).sum();
+            rerail_prof::add_time_only(stage.clone(), std::time::Duration::from_nanos((all * ns) as u64));
         }
     }
 }
@@ -11438,7 +12668,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     use steps::{Src, Step};
     use rerail_section::Bound;
     let conn = conn.db();
-    let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new() });
+    let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new() });
     let mut bound: Vec<bool> = Vec::new();
     for &s in pre {
         if bound.len() <= s { bound.resize(s + 1, false) }
@@ -11470,7 +12700,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
         }
         let is_bound = |b: &Vec<bool>, k: Key| match k { Key::Slot(s) => b.get(s).copied().unwrap_or(false), Key::Const(_) => true };
         if let JoinItem::Atom { neg: true, src: Source::Native(table), .. } = item
-            && on(conn).derived.lock().get(table.as_str()).is_some_and(|r| r.len() == 0)
+            && on(conn).derived.read().get(table.as_str()).is_some_and(|r| r.len() == 0)
         {
             dropped.push(at);
             continue;
@@ -11514,7 +12744,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                     }
                     Source::Full(r) => Src::Full(*r as usize),
                     Source::Native(table) => {
-                        let rel = on(conn).derived.lock().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?;
+                        let rel = on(conn).derived.read().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?;
                         let cols: Vector<usize> = keys.iter().map(|&(c, _)| c).collect();
                         let ix = if index { rel.index(&cols) } else { unindexed(&cols) };
                         Src::In(Bound(rel), Bound(ix))
@@ -11528,7 +12758,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
                         let rel = if let Some([old, minus, plus, now]) = given {
                             Some(match ver { spec::ArchivedVer::Old => old, spec::ArchivedVer::Minus => minus, spec::ArchivedVer::Plus => plus, spec::ArchivedVer::New => now })
                         } else {
-                        let held = on.derived.lock().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?;
+                        let held = on.derived.read().get(table.as_str()).cloned().ok_or_else(|| err(format!("no native relation {table}")))?;
                         match ver {
                             spec::ArchivedVer::New => Some(held),
                             spec::ArchivedVer::Old => held.version_view(Ver::Old),
@@ -11709,7 +12939,18 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     };
     let multi = multi.into_iter().map(|(rel, cols)| steps::Multi { rel, cols }).collect();
     let plan = steps::Plan { steps, out, nslots: bound.len(), multi, probes: Vec::new(), fused: Vec::new(), spans: Vec::new(), spec: level::digest(spec), from, plan_steps, ranges: Vec::new(), lookups: Vec::new(), one: Vec::new() };
-    Ok(JoinRule::encoded(analysed(plan, !env_set!("RERAIL_NO_ROW_PROGRAMS"), |c| syms.name(c) == ".", |c| syms.name(c).is_empty())))
+    // The two texts' atoms, found once: each constant's text read from the shared atoms instead (`name`, a copy under
+    // their lock) waited on the threads interning (the 50-file data layer, 240 samples blocked). A deferred atom's
+    // text may have a stored atom too: read as before.
+    let (dot, empty) = (syms.get("."), syms.get(""));
+    let is = |c: i64, atom: Option<i64>, text: &str| Some(c) == atom || (c >= DEFERRED && syms.with_name(c, |t| t == text));
+    let mut j = JoinRule::encoded(analysed(plan, !rerail_prof::code_rule_dsl::logic::profile::setting(|| rerail_prof::code_rule_dsl::logic::profile::var_os("RERAIL_NO_ROW_PROGRAMS").is_some()), |c| is(c, dot, "."), |c| is(c, empty, "")));
+    let items: Vec<usize> = (0..spec.items.len()).filter(|at| !dropped.contains(at) && !matches!(spec.items[*at], spec::ArchivedJoinItem::Head(_))).collect();
+    if items.len() == j.steps.len() {
+        let spec = <spec::JoinSpec as rerail_section::Decode>::decode(spec, &rerail_section::Names::NONE);
+        j.planned = Some(Arc::new(Planned { spec, pre: pre.to_vec(), skip, items }));
+    }
+    Ok(j)
 }
 
 /// `plan`'s section, its analyses made on its view and their edits on its steps (`steps::Edit`): the splits at the
@@ -11749,7 +12990,7 @@ fn analysed(mut plan: steps::Plan, fuse: bool, is_dot: impl Fn(i64) -> bool, is_
     }
     // A ranged probe of a derived input reads the order on its key then the range's column (`index_then`).
     let ordered: Vec<Edit> = s.steps.iter().zip(&plan.ranges).enumerate().filter_map(|(i, (st, r))| match (st, r) {
-        (Step::Atom { src: Src::In(rel, ix), .. }, Some(r)) => {
+        (Step::Atom { src: Src::In(rel, ix), .. } | Step::Scalar { src: Src::In(rel, ix), .. }, Some(r)) => {
             let (rel, ix) = (s.bound(rel), s.bound(ix));
             ((ix.ordered.is_some() || ix.cols.is_empty()) && ix.then.is_none()).then(|| Edit::Index(i, rel.index_then(&ix.cols, r.col)))
         }
@@ -11933,14 +13174,6 @@ fn run_join_collect(j: &JoinRule, store: &Store, syms: &mut Interner, preset: &[
     run_join_in(j, 0, store, syms, &mut [], preset, Some(out), None)
 }
 
-/// The join's rows for each value of slot `y` in turn, collected: `next` is handed the previous value's rows (empty
-/// the first time) and gives the next value, or `None` to stop. One context for every value (a closure's search of
-/// its edges, node after node), not one per value.
-fn run_join_each(j: &JoinRule, store: &Store, syms: &mut Interner, y: usize, next: &mut dyn FnMut(&mut Vector<i64>) -> Option<i64>) -> Result<u64> {
-    let mut one = |out: &mut Vector<i64>, v: &mut [i64]| next(out).map(|x| v[0] = x).is_some();
-    run_join_each_row(j, store, syms, &[y], &mut one)
-}
-
 /// The join's rows for each binding of slots `ys` in turn, collected: `next` is handed the previous binding's rows
 /// (empty the first time) and writes the next binding's values, one per slot of `ys`, or returns false to stop. One
 /// context for every binding (a keyed closure's steps, row after row: decision 0570).
@@ -11948,6 +13181,103 @@ fn run_join_each_row(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usi
     let mut out = rerail_blocks::vector::Vector::new();
     walk_entry("each binding");
     run_join_in_each(j, 0, store, syms, &mut [], &[], Some(&mut out), None, Some((ys, next)), None)
+}
+
+/// The join's rows for each of `n` bindings of slots `ys` (their values `vals`, a row of `ys.len()` each), into
+/// `rows` (`j.out.len()` values a row) by binding: binding `b`'s rows are `spans[b]`, a range of row numbers. Where
+/// the rule's class runs, it runs them all at once (`class_site::Drive::Batch`: a chunk of many bindings' rows
+/// through each part), its rows taken apart by the binding values each carries; else a binding at a time, as
+/// `run_join_each_row`. Bindings with the same values have the same rows. A closure's adjacency and a keyed closure's
+/// steps each have every binding of a round at hand.
+fn run_join_batch(j: &JoinRule, store: &Store, syms: &mut Interner, ys: &[usize], vals: &[i64], rows: &mut Vector<i64>, spans: &mut Vec<(u32, u32)>) -> Result<u64> {
+    let ny = ys.len();
+    let n = if ny == 0 { 0 } else { vals.len() / ny };
+    let w = j.out.len();
+    rows.clear();
+    spans.clear();
+    let empty = n == 0 || reads_empty_input(j) || j.steps.iter().any(|step| match step {
+        Step::Atom { src, neg: false, .. } => match src {
+            Src::Delta(r) => store.rels[*r].lo == store.rels[*r].hi,
+            Src::Full(r) | Src::FullMulti(r, _) => store.rels[*r].n == 0,
+            Src::In(..) => false,
+        },
+        _ => false,
+    });
+    if empty {
+        spans.resize(n, (0, 0));
+        return Ok(0);
+    }
+    let plan = (ny > 0 && class_site::mode() == class_site::Mode::On && class_site::takes(None))
+        .then(|| j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| class_site::fits(p, true, false, false)))
+        .flatten();
+    let screen = plan.map(|_| class_site::screen_of(j, store, true)).filter(|s| s.1);
+    let (Some(plan), Some((screen, _))) = (plan, screen) else {
+        // A binding at a time (the walk's, or a class's where its plan is checked or not taken).
+        let mut i = 0usize;
+        let got = run_join_each_row(j, store, syms, ys, &mut |out: &mut Vector<i64>, v: &mut [i64]| {
+            if i > 0 {
+                let at = (rows.len() / w.max(1)) as u32;
+                rows.extend_from_slice(out);
+                spans.push((at, (rows.len() / w.max(1)) as u32));
+            }
+            if i == n {
+                return false;
+            }
+            v.copy_from_slice(&vals[i * ny..(i + 1) * ny]);
+            i += 1;
+            true
+        })?;
+        return Ok(got);
+    };
+    // The class's rows, each with its binding's values after the head's (`Drive::Batch`).
+    let mut made: Vector<i64> = Vector::new();
+    walk_entry("batch");
+    let (c0, runs0) = (thread_cpu(), j.class_runs.get());
+    let got = class_site::run(plan, class_site::Args { j, head: 0, store, fresh: &mut [], preset: &[], collect: Some(&mut made), paired: None, syms, screen: screen.as_ref() }, None, None, class_site::Drive::Batch(ys, vals, n as u64))
+        .map(|n| n.expect("a collecting class has no sum (`class_site::fits`)"));
+    let by = usize::from(j.class_runs.get() != runs0);
+    run_counts().join_ns[by].fetch_add(((thread_cpu() - c0) * 1e9) as u64, std::sync::atomic::Ordering::Relaxed);
+    let got = got?;
+    // Each binding's number by its values (the first of equal ones), then its rows counted and placed in binding
+    // order, each in the order made.
+    use std::hash::BuildHasher as _;
+    let hasher = foldhash::fast::FixedState::with_seed(0);
+    let key = |b: u32| &vals[b as usize * ny..(b as usize + 1) * ny];
+    let mut by_vals: hashbrown::HashTable<u32> = hashbrown::HashTable::with_capacity(n);
+    let mut first_of: Vec<u32> = Vec::with_capacity(n);
+    for b in 0..n as u32 {
+        let h = hasher.hash_one(key(b));
+        let f = match by_vals.find(h, |&x| key(x) == key(b)) {
+            Some(&x) => x,
+            None => {
+                by_vals.insert_unique(h, b, |&x| hasher.hash_one(key(x)));
+                b
+            }
+        };
+        first_of.push(f);
+    }
+    let rw = w + ny;
+    let nrows = made.len() / rw.max(1);
+    let mut of: Vec<u32> = Vec::with_capacity(nrows);
+    let mut count = vec![0u32; n + 1];
+    for r in made.chunks_exact(rw) {
+        let tail = &r[w..];
+        let b = *by_vals.find(hasher.hash_one(tail), |&x| key(x) == tail).expect("a batch's row carries a binding's values");
+        of.push(b);
+        count[b as usize + 1] += 1;
+    }
+    for b in 0..n {
+        count[b + 1] += count[b];
+    }
+    rows.resize(nrows * w, 0);
+    let mut put = count.clone();
+    for (r, &b) in made.chunks_exact(rw).zip(&of) {
+        let at = put[b as usize] as usize;
+        rows[at * w..(at + 1) * w].copy_from_slice(&r[..w]);
+        put[b as usize] += 1;
+    }
+    spans.extend(first_of.iter().map(|&f| (count[f as usize], count[f as usize + 1])));
+    Ok(got)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11965,13 +13295,13 @@ pub fn reads_empty_input(j: &JoinRule) -> bool {
 /// Measurement: whether each join runs under frames that name it (`RERAIL_JOIN_FRAMES`, a file), so a profiler's
 /// samples split by rule: `framed`, and the `join-frame` lines `open_spec_within` writes to that file.
 pub(crate) fn join_frames() -> bool {
-    env_set!("RERAIL_JOIN_FRAMES")
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| rerail_prof::code_rule_dsl::logic::profile::var_os("RERAIL_JOIN_FRAMES").is_some())
 }
 
 /// Appends a `join-frame` line to the file `RERAIL_JOIN_FRAMES` names (a profiler's launch may drop the run's stderr).
 pub(crate) fn join_frame_line(line: String) {
     use std::io::Write;
-    let Some(path) = std::env::var_os("RERAIL_JOIN_FRAMES") else { return };
+    let Some(path) = rerail_prof::code_rule_dsl::logic::profile::var_os("RERAIL_JOIN_FRAMES") else { return };
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) { let _ = f.write_all(format!("{line}\n").as_bytes()); }
 }
 
@@ -12079,7 +13409,23 @@ fn run_join_in_each(j: &JoinRule, head: usize, store: &Store, syms: &mut Interne
                     paired: Option<&level::Paired>, each: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, limited: Option<&mut Limited>) -> Result<u64> {
     // The join's thread CPU, the walk's or the class's (`SetfixCounts::join_ns`).
     let (c0, runs0) = (thread_cpu(), j.class_runs.get());
+    why_unplanned(if each.is_some() { "walk: for each value" } else if paired.is_some() { "walk: a level's pairs" } else { "walk: no first scan of a range" });
+    // Its plan writes its rows sorted (pass 1, `plan_orders`): a run of their own, sorted as planned.
+    // Else its rows a run it sorts until its plan starts one of an order it derives (`plan_open`).
+    let writes = collect.is_none() && head < fresh.len();
+    let sorted = writes && j.write_sorted.load(std::sync::atomic::Ordering::Relaxed);
+    if sorted {
+        fresh[head].plan_sorted(true);
+    } else if writes {
+        fresh[head].plan_open();
+    }
     let out = run_join_in_each_framed(j, head, store, syms, fresh, preset, collect, paired, each, limited);
+    if sorted {
+        fresh[head].plan_sorted(false);
+    } else if writes {
+        fresh[head].plan_close();
+    }
+    why_unplanned("another writer");
     let by = usize::from(j.class_runs.get() != runs0);
     run_counts().join_ns[by].fetch_add(((thread_cpu() - c0) * 1e9) as u64, std::sync::atomic::Ordering::Relaxed);
     out
@@ -12096,6 +13442,33 @@ fn run_join_in_each_framed(j: &JoinRule, head: usize, store: &Store, syms: &mut 
         });
     }
     run_join_in_each_unframed(j, head, store, syms, fresh, preset, collect, paired, each, limited)
+}
+
+/// The columns of step `i`'s scan that `scan_order` puts its rows in order on, in turn: those of the next step's key
+/// its probe's order leads with (constants hold no order).
+pub(super) fn scan_by(j: &JoinRule, store: &Store, i: usize, binds: &[(usize, usize)]) -> Option<Vector<usize>> {
+    let Some(Step::Atom { src, keys, .. }) = j.steps.get(i + 1) else { return None };
+    let cols: Vector<usize> = keys.iter().map(|&(c, _)| c).collect();
+    let (index, m) = match src {
+        Src::Delta(r) | Src::Full(r) => best_order(&store.rels[*r].idx, &cols)?,
+        Src::FullMulti(r, mc) => best_order(&store.rels[*r].idx, mc)?,
+        Src::In(rel, ix) => { let (rel, ix) = j.src_in(rel, ix); let index = ix.runs(rel)?; let m = index.served(|c| ix.cols.contains(c)); (index, m) }
+    };
+    // A hash-led order's keys in no order of their columns: no scan's order serves its probes.
+    if index.is_hashed() {
+        return None;
+    }
+    let mut by: Vector<usize> = rerail_blocks::vector::Vector::new();
+    for c in &index.key_cols()[..m] {
+        let &(_, key) = keys.iter().find(|(kc, _)| kc == c)?;
+        if let Key::Slot(s) = key {
+            let col = binds.iter().find(|&&(_, b)| b == s)?.0;
+            if !by.contains(&col) {
+                by.push(col);
+            }
+        }
+    }
+    (!by.is_empty()).then_some(by)
 }
 
 /// The rows of step `i`'s scan (`cands`, a range of at least `SCAN_SORTED` rows) in the order of the key step
@@ -12121,15 +13494,16 @@ pub(super) fn scan_order(j: &JoinRule, store: &Store, i: usize, rows: cands::Row
     let (index, m) = match src {
         Src::Delta(r) | Src::Full(r) => best_order(&store.rels[*r].idx, &cols)?,
         Src::FullMulti(r, mc) => best_order(&store.rels[*r].idx, mc)?,
-        Src::In(rel, ix) => { let (rel, ix) = j.src_in(rel, ix); let index = ix.runs(rel)?; let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count(); (index, m) }
+        Src::In(rel, ix) => { let (rel, ix) = j.src_in(rel, ix); let index = ix.runs(rel)?; let m = index.served(|c| ix.cols.contains(c)); (index, m) }
     };
-    if m == 0 {
+    // A hash-led order's keys in no order of their columns: the scan's rows are not sorted for its probes.
+    if m == 0 || index.is_hashed() {
         return None;
     }
     // Each of the order's key columns, from this step's row: a column it binds, or a constant.
     enum From { Col(usize), Const(i64) }
     let mut from = Vec::with_capacity(m);
-    for c in &index.cols[..m] {
+    for c in &index.key_cols()[..m] {
         let &(_, key) = keys.iter().find(|(kc, _)| kc == c)?;
         from.push(match key {
             Key::Const(v) => From::Const(v),
@@ -12145,7 +13519,7 @@ pub(super) fn scan_order(j: &JoinRule, store: &Store, i: usize, rows: cands::Row
         }
     }
     let known: Vec<(usize, usize)> = if left.is_some() || !runs::known_beyond_runs() { Vec::new() } else { match rows {
-        Rows::In(r) => r.sorted.within(&by, lo, hi),
+        Rows::In(r) => r.orders().within(&by, lo, hi),
         Rows::Comp(r) => r.sorted.within(&by, lo, hi),
         Rows::Source(_) => Vec::new(),
     }.into_iter().map(|(a, b)| ((a - lo) as usize, (b - lo) as usize)).collect() };
@@ -12196,6 +13570,453 @@ pub(super) fn scan_order(j: &JoinRule, store: &Store, i: usize, rows: cands::Row
     Some(order.into_iter().map(|q| id_at(q as usize)).collect())
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    /// The rows this thread's fresh rows compared with the last offered to find their order (`breaks`): none in a
+    /// planned run (AD-010).
+    pub static ROWS_COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
+    /// Profiled: why the writer running on this thread plans no run of an order it derives (AD-010), its rows a run it
+    /// sorts: read by a cut leaving rows in no recorded order.
+    static WHY_UNPLANNED: std::cell::Cell<&'static str> = const { std::cell::Cell::new("another writer") };
+}
+
+/// Profiled: a join's spec as one line, its component relations named (`d<i>`/`c<i>` as `d<i>=<table>`), for the
+/// profile's details of a writer with no planned run.
+pub(super) fn spec_line(j: &JoinRule, store: &Store) -> String {
+    let Some(p) = j.planned.as_ref() else { return String::new() };
+    let mut t = p.spec.to_text().replace('\n', " ; ");
+    for (i, r) in store.rels.iter().enumerate().rev() {
+        t = t.replace(&format!(" d{i} "), &format!(" d{i}={} ", r.table)).replace(&format!(" c{i} "), &format!(" c{i}={} ", r.table));
+    }
+    t
+}
+
+/// Whether a planned order is checked against the rows made in a release build too (`RERAIL_ORDER_VERIFY=1`): a
+/// corpus run's check of the plans' orders (AD-012). Debug builds always check.
+pub(super) fn order_verify() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_ORDER_VERIFY").as_deref() == Ok("1"))
+}
+
+/// A row made out of the order its plan says (`order_verify`): a debug build stops; a release build counts it by
+/// relation and says the first one of each.
+pub(super) fn order_violated(table: &str, on: &[usize], last: &[i64], row: &[i64], spec: &str) {
+    if cfg!(debug_assertions) {
+        panic!("{table}: a head row out of the order its plan derives ({on:?}): {row:?} after {last:?}\n{spec}");
+    }
+    static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    if SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(Default::default).insert(table.to_string()) {
+        eprintln!("RERAIL_ORDER_VERIFY: {table}: a head row out of the order its plan derives ({on:?}): {row:?} after {last:?} :: {spec}");
+    }
+    crate::code_rule_dsl::prof::count_named_args(format_args!("order verify: rows out of their plan's order, of {table}"), 1);
+}
+
+/// How a writer whose plan's order is `arrives` writes a head whose first order is `first` (AD-010, AD-013): in planned
+/// runs in that order (`Some(None)`), in runs led by its first `m` columns alone (`Some(Some(m))`: the longest leading
+/// part the order holds), or in none (`None`).
+pub(super) fn led_by(arrives: &crate::code_rule_dsl::logic::plan::arrives::Arrives, first: &[usize]) -> Option<Option<usize>> {
+    if arrives.holds(first) {
+        return Some(None);
+    }
+    (1..first.len()).rev().find(|&m| arrives.holds(&first[..m])).map(Some)
+}
+
+/// A walk's or a class's plan as `order_violated` says it: its first scan's step, the slots bound before, the item
+/// left out, each step's item and its probe's order (`probe_order`).
+pub(super) fn plan_detail(j: &JoinRule, store: &Store, class: bool, first: usize) -> String {
+    let Some(p) = j.planned.as_ref() else { return "no plan kept".into() };
+    let probes: Vec<String> = j.steps.iter().enumerate().map(|(k, st)| format!("{k}@{}:{:?}", p.items[k], probe_order(j, store, class, st))).collect();
+    format!("{} first step {first}, pre {:?}, skip {:?}, steps {}", if class { "class" } else { "walk" }, p.pre, p.skip, probes.join(" "))
+}
+
+/// Profiled: the reason the writer on this thread writes no planned run.
+pub(super) fn why_unplanned(why: &'static str) {
+    WHY_UNPLANNED.with(|c| c.set(why));
+}
+
+/// The order a join's head rows arrive in by its plan (`arrives::of_join`, AD-009), where its first atom (step `i`)
+/// scans the range `lo..hi` of rows recorded (`ranges`, `Sorted::ranges`) in runs of orders back to back: for each run,
+/// its first row and the head's order from it, each later atom's rows for a key in its probe's order (`probe_order`,
+/// the walk's or the class's, `class`), each step's bindings put in order by `regroups`' slot (a keyed batch's). Each
+/// run's head rows are a run of their own (a document's, a write's); where several runs feed one keyed batch, its
+/// bindings come from several, so the order after its key is not carried. `unknown`: a step whose rows for a key come
+/// in no order known (a level's pairs' right rows, in row order). `Err`, why not: a step before `i` may read rows (the
+/// scan is not the first's), the range lies in no recorded order, or the plan derives no order.
+pub(super) fn planned_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, ranges: &[(u32, u32, Vec<usize>)], lo: u32, hi: u32, regroups: &[Option<usize>], unknown: Option<usize>) -> std::result::Result<Vec<(u32, crate::code_rule_dsl::logic::plan::arrives::Arrives)>, &'static str> {
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join};
+    let Planned { spec, pre, skip, items } = &**j.planned.as_ref().ok_or("no plan kept")?;
+    if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
+        return Err("a step before its scan reads rows");
+    }
+    if ranges.is_empty() {
+        return Err("its scan's range in no recorded order");
+    }
+    // The runs tile the range, each in an order.
+    let mut at = lo;
+    for (a, b, cols) in ranges {
+        if *a != at || cols.is_empty() {
+            return Err("its scan's range partly in a recorded order");
+        }
+        at = *b;
+    }
+    if at != hi {
+        return Err("its scan's range partly in a recorded order");
+    }
+    let first = spec.items.iter().enumerate().position(|(at, item)| Some(at) != *skip && matches!(item, spec::JoinItem::Atom { neg: false, .. })).ok_or("no first atom")?;
+    let regroup = |at: usize| items.iter().position(|&x| x == at).and_then(|step| regroups.get(step).copied().flatten());
+    let runs = if ranges.len() == 1 { Runs::One } else { Runs::Many };
+    let mut out: Vec<(u32, Arrives)> = Vec::with_capacity(ranges.len());
+    for (a, _, cols) in ranges {
+        // Runs of one order give one head order: found once.
+        if let Some(k) = ranges[..out.len()].iter().position(|r| r.2 == *cols) {
+            let prev = out[k].1.clone();
+            out.push((*a, prev));
+            continue;
+        }
+        let arrives = of_join(spec, pre, *skip, &mut |at, _, _| {
+            if at == first {
+                return Arrives::on(cols).map(|a| Arrives { runs, ..a });
+            }
+            let step = items.iter().position(|&x| x == at)?;
+            if Some(step) == unknown {
+                return None;
+            }
+            probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
+        }, &mut |at| regroup(at)).ok_or("its plan derives no order of its head")?;
+        out.push((*a, arrives));
+    }
+    Ok(out)
+}
+
+/// The order a join's head rows arrive in by its plan (`arrives::of_join`), where its first atom (step `i`) is probed
+/// by a key (its constants, or slots bound before the walk): one probe's rows, in its probe's order (`probe_order`,
+/// the walk's or the class's, `class`), each later atom's for a key in its own. `Err`, why not.
+pub(super) fn probed_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, regroups: &[Option<usize>]) -> std::result::Result<crate::code_rule_dsl::logic::plan::arrives::Arrives, &'static str> {
+    let first = probe_order(j, store, class, &j.steps[i]).ok_or("its first atom's probe in no order known")?;
+    arrives_from(j, store, class, i, &first, regroups)
+}
+
+/// The order a join's head rows arrive in by its plan (`arrives::of_join`), its first atom's (step `i`) rows read in
+/// order on `first` (one run), each later atom's for a key in its probe's order (`probe_order`). `Err`, why not.
+pub(super) fn arrives_from(j: &JoinRule, store: &Store, class: bool, i: usize, first: &[usize], regroups: &[Option<usize>]) -> std::result::Result<crate::code_rule_dsl::logic::plan::arrives::Arrives, &'static str> {
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, of_join};
+    let Planned { spec, pre, skip, items } = &**j.planned.as_ref().ok_or("no plan kept")?;
+    if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
+        return Err("a step before its scan reads rows");
+    }
+    let at_first = items[i];
+    let regroup = |at: usize| items.iter().position(|&x| x == at).and_then(|step| regroups.get(step).copied().flatten());
+    let arrives = of_join(spec, pre, *skip, &mut |at, _, _| {
+        if at == at_first {
+            return Arrives::on(first);
+        }
+        let step = items.iter().position(|&x| x == at)?;
+        probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
+    }, &mut |at| regroup(at));
+    arrives.ok_or("its plan derives no order of its head")
+}
+
+/// The order a join's head rows arrive in by its plan, ahead of any wave (the design "Planned Row Orders", step 4,
+/// pass 1): its first atom's rows as they are stored (a scan: its source's one recorded order over every row, a
+/// component relation's its first order; a probe: `probe_order`), each later atom's rows for a key in its probe's
+/// order. `None` where it derives no order: a step before its first atom reads rows, or its first atom's rows lie in
+/// no one order.
+pub(super) fn natural_arrives(j: &JoinRule, store: &Store, class: bool) -> Option<crate::code_rule_dsl::logic::plan::arrives::Arrives> {
+    natural_arrives_why(j, store, class).ok()
+}
+
+/// `natural_arrives`, `Err` saying why its rows carry no order, with the item its plan reads first (the profile's
+/// decision on writers that write their rows sorted).
+pub(super) fn natural_arrives_why(j: &JoinRule, store: &Store, class: bool) -> std::result::Result<crate::code_rule_dsl::logic::plan::arrives::Arrives, String> {
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join};
+    let Planned { spec, pre, skip, items } = &**j.planned.as_ref().ok_or("no plan kept")?;
+    let i = j.steps.iter().position(|s| matches!(s, Step::Atom { neg: false, .. })).ok_or("no atom it reads")?;
+    if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
+        return Err(format!("a step before its scan (item {}) reads rows", items[i]));
+    }
+    let Step::Atom { src, keys, .. } = &j.steps[i] else { return Err("no atom it reads".into()) };
+    let at = items[i];
+    // A component's scan narrowed by a range reads its rows through its order that leads with the range's column
+    // (`ranged_order`, `Rel::scan_within`).
+    let ranged = |r: usize| j.ranges.get(i).copied().flatten().and_then(|g| store.rels[r].idx.iter().find(|ix| ix.cols.first() == Some(&g.col))).map_or(&store.rels[r].idx[0].cols, |ix| &ix.cols);
+    let first: Arrives = if !keys.is_empty() {
+        Arrives::on(&probe_order(j, store, class, &j.steps[i]).ok_or(format!("its first read (item {at}) a probe in no order"))?).ok_or("no columns")?
+    } else {
+        match src {
+            Src::Delta(r) => Arrives { runs: Runs::PerWave, ..Arrives::on(ranged(*r)).ok_or("no columns")? },
+            Src::Full(r) => Arrives { runs: Runs::Many, ..Arrives::on(ranged(*r)).ok_or("no columns")? },
+            Src::FullMulti(r, _) => Arrives { runs: Runs::Many, ..Arrives::on(&store.rels[*r].idx[0].cols).ok_or("no columns")? },
+            Src::In(r, _) => {
+                let rel = j.bound(r);
+                let runs = rel.runs();
+                let cols = runs.first().map(|r| r.2.clone()).ok_or(format!("its scan (item {at}) of an input with no recorded run"))?;
+                // Every row in a run of one order (a view's: a run a document).
+                if cols.is_empty() || runs.iter().any(|r| r.2 != cols) || runs.iter().map(|r| (r.1 - r.0) as usize).sum::<usize>() != rel.len() {
+                    return Err(format!("its scan (item {at}) of an input in no one order"));
+                }
+                Arrives { runs: if runs.len() == 1 { Runs::One } else { Runs::Many }, ..Arrives::on(&cols).ok_or("no columns")? }
+            }
+        }
+    };
+    let why = format!("its scan (item {at}, on {:?}) carries no column its head leads with", &first.cols);
+    let at_first = items[i];
+    of_join(spec, pre, *skip, &mut |at, _, _| {
+        if at == at_first {
+            return Some(first.clone());
+        }
+        let step = items.iter().position(|&x| x == at)?;
+        probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
+    }, &mut |_| None).ok_or(why)
+}
+
+/// Pass 1 of the design "Planned Row Orders", step 4: each relation of a component not yet holding rows stores them
+/// in the order that costs its writers least to write in: each writer's rows arrive in an order (`natural_arrives`),
+/// and a writer whose order leads with none of the relation's first order sorts its rows into it (priced at its
+/// rows, as its plan estimates them, by their logarithm). The candidates are each writer's order and the one every
+/// writer holds (`arrives::together`), each completed by the relation's other columns in turn. The key sets its
+/// readers' probes asked of its first order (`want`) go to an order of their own where that order does not answer
+/// them. A writer reading its relation's delta carries the relation's order, so the plan is found again until it
+/// holds (three times at most). Then every writer of the component whose rows lead with none of its relation's first
+/// order is planned to write them sorted (`JoinRule::write_sorted`).
+fn plan_orders(store: &mut Store, probes: &[ProbeRule]) {
+    use crate::code_rule_dsl::logic::plan::arrives::{Arrives, together};
+    let writers_of = |r: usize| probes.iter().filter(move |p| p.head == r).flat_map(|p| {
+        let body = match &p.body { Body::Join(j) => Some(&**j), _ => None };
+        body.into_iter().chain(p.whole.as_ref())
+    });
+    // A writer's rows as its plan estimates them (at least one).
+    let rows = |j: &JoinRule| j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
+    // What a writer of `rows` rows arriving in `arrives` costs to write in `cols`: nothing in it, its ties' sort
+    // where it leads with some of it, a sort where it leads with none.
+    let price = |arrives: Option<&Arrives>, rows: f64, cols: &[usize]| match arrives.and_then(|a| led_by(a, cols)) {
+        Some(None) => 0.0,
+        Some(Some(_)) => rows,
+        None => rows * rows.log2().max(1.0),
+    };
+    let complete = |order: &[usize], k: usize| -> Vector<usize> {
+        let mut cols: Vector<usize> = order.iter().copied().filter(|&c| c < k).collect();
+        for c in 0..k {
+            if !cols.contains(&c) {
+                cols.push(c);
+            }
+        }
+        cols
+    };
+    for _ in 0..3 {
+        let mut planned: Vec<(usize, Vector<usize>, f64)> = Vec::new();
+        for (r, rel) in store.rels.iter().enumerate() {
+            if rel.n > 0 || rel.lat.is_some() || rel.ordered || rel.k == 0 {
+                continue;
+            }
+            let writers: Vec<(Option<Arrives>, f64)> = writers_of(r).map(|j| (natural_arrives(j, store, j.class_runs.get() > 0), rows(j))).collect();
+            if writers.iter().all(|w| w.0.is_none()) {
+                continue;
+            }
+            let mut candidates: Vec<Vector<usize>> = vec![rel.idx[0].cols.clone()];
+            let known: Vec<Arrives> = writers.iter().filter_map(|w| w.0.clone()).collect();
+            let all = known.split_first().and_then(|(first, rest)| together(first, rest));
+            for a in all.iter().chain(known.iter()) {
+                candidates.push(complete(&a.cols, rel.k));
+            }
+            let cost = |cols: &[usize]| writers.iter().map(|(a, n)| price(a.as_ref(), *n, cols)).sum::<f64>();
+            // The cheapest; of equal ones, the first (the readers' choice, then the order every writer holds).
+            let mut best = (cost(&candidates[0]), 0);
+            for (i, c) in candidates.iter().enumerate().skip(1) {
+                let x = cost(c);
+                if x < best.0 {
+                    best = (x, i);
+                }
+            }
+            if best.1 != 0 {
+                planned.push((r, candidates[best.1].clone(), best.0));
+            }
+        }
+        if planned.is_empty() {
+            break;
+        }
+        for (r, cols, cost) in planned {
+            let rel = &mut store.rels[r];
+            let asked = std::mem::take(&mut rel.serves[0]);
+            if crate::code_rule_dsl::logic::profile::on() {
+                crate::code_rule_dsl::logic::profile::decision("relations stored in their writers' order (Planned Row Orders, step 4, pass 1)", || format!("{}: {:?}, was {:?}, its writers' sorts priced {cost:.0}", rel.table, &cols[..], &rel.idx[0].cols[..]));
+            }
+            rel.idx[0] = runs::Index::led(cols);
+            for set in asked {
+                rel.want(&set);
+            }
+        }
+    }
+    // Each writer whose rows lead with none of its relation's first order writes them sorted.
+    for (r, rel) in store.rels.iter().enumerate() {
+        if rel.k == 0 {
+            continue;
+        }
+        for j in writers_of(r) {
+            plan_write(j, store, r);
+        }
+    }
+}
+
+/// Pass 1's plan of writer `j`'s write into relation `head` (the design "Planned Row Orders", step 4): where its rows
+/// lead with none of the relation's first order (`natural_arrives`, `led_by`), it writes them sorted
+/// (`JoinRule::write_sorted`). Made for each writer at its component's open (`plan_orders`), and again for a writer
+/// planned again (`Reprobe`).
+fn plan_write(j: &JoinRule, store: &Store, head: usize) {
+    let Some(rel) = store.rels.get(head).filter(|r| r.k > 0) else { return };
+    let a = natural_arrives_why(j, store, j.class_runs.get() > 0);
+    let sorted = a.as_ref().ok().and_then(|a| led_by(a, &rel.idx[0].cols)).is_none();
+    j.write_sorted.store(sorted, std::sync::atomic::Ordering::Relaxed);
+    if sorted && crate::code_rule_dsl::logic::profile::on() {
+        let rows = j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
+        let order = match &a {
+            Ok(a) => format!("its order {:?}, fixed {:?}, the relation's {:?}", &a.cols, &a.fixed, &rel.idx[0].cols[..]),
+            Err(why) => format!("no order: {why}"),
+        };
+        crate::code_rule_dsl::logic::profile::decision("writers that write their rows sorted (Planned Row Orders, step 4, pass 1)", || format!("{}: {rows:.0} rows, {order} :: {}", rel.table, spec_line(j, store)));
+    }
+}
+
+/// The order a later atom's rows come in for one key (step 4 of "Planned Row Orders"): its relation's columns, the
+/// key's among them or not (`arrives::of_join` passes over those it binds). By the read the walk's probe
+/// (`cands::candidates`) or the class's (`class_site::ordered_as`, `class`) makes of it:
+/// - an index's runs (`runs::Index`): one run (of the wave's, for a delta) gives a key's rows on its columns past the
+///   key, then by id; several runs, or rows pushed since it was made (`Cands::Pending`), none;
+/// - a derived input's rows by value (`Csr::by_value`) or a lattice's keyed row: by id, at most one for the latter;
+/// - ids in row order are the input's own order where it lies in one recorded run whole (`InRel::runs`);
+/// - a view's probes, a block's group, a probe of a component with no order: none.
+pub(super) fn probe_order(j: &JoinRule, store: &Store, class: bool, step: &Step) -> Option<Vec<usize>> {
+    let Step::Atom { src, keys, neg: false, .. } = step else { return None };
+    let kcols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
+    match src {
+        Src::In(r, x) => {
+            let (rel, ix) = j.src_in(r, x);
+            let all = || (0..rel.k).collect::<Vec<usize>>();
+            if ix.keyed {
+                // One row a key (`InRel::keyed_rows`): in every order.
+                return Some(all());
+            }
+            if rel.view.is_some() || rel.ndead != 0 {
+                return None;
+            }
+            let lying = || match rel.runs().as_slice() {
+                [(0, n, c)] if *n as usize == rel.len() => Some(c.clone()),
+                _ => None,
+            };
+            if kcols.is_empty() {
+                return lying();
+            }
+            // The walk reads a one-column key by value first, the class by the index's runs first: both by id within
+            // the key where the index holds the key's column alone.
+            let by_value = kcols.len() == 1 && ix.by_value_kind();
+            if ix.runs_kind() && !(by_value && !class) {
+                let index = ix.runs(rel)?;
+                if index.runs_held() != 1 {
+                    return None;
+                }
+                let m = index.served(|c| kcols.contains(c));
+                let mut cols: Vec<usize> = index.key_cols()[m..].to_vec();
+                let rest: Vec<usize> = lying()?.into_iter().filter(|c| !cols.contains(c)).collect();
+                cols.extend(rest);
+                return Some(cols);
+            }
+            if by_value && (!class || ix.block.is_none()) {
+                return lying();
+            }
+            None
+        }
+        Src::Delta(r) | Src::Full(r) | Src::FullMulti(r, _) => {
+            let rel = &store.rels[*r];
+            let delta = matches!(src, Src::Delta(_));
+            let cols: Vec<usize> = match src { Src::FullMulti(_, c) => c.to_vec(), _ => kcols };
+            if cols.is_empty() {
+                return None;
+            }
+            let (index, m) = best_order(&rel.idx, &cols)?;
+            if !delta && rel.indexed < rel.n {
+                return None;
+            }
+            if index.runs_of(delta.then_some(rel.wave)) != 1 {
+                return None;
+            }
+            Some(index.key_cols()[m..].to_vec())
+        }
+    }
+}
+
+/// The order a first scan (step `i`, no key) narrowed by a later comparison's range (`j.ranges`, `Ranged`) reads its
+/// rows in, as `cands::candidates` reads them under the range (`within`): a component relation's through its order
+/// that leads with the range's column (`Rel::scan_within`), in that order where it is one run over every row; an
+/// input's as they lie where every row lies in one recorded run that leads with it (`cands::scan_within`, two
+/// searches). `None`: none known (an order of several runs, rows not yet in it, a view's source's range lookup).
+pub(super) fn ranged_order(j: &JoinRule, store: &Store, i: usize) -> Option<Vec<usize>> {
+    let Step::Atom { src, keys, neg: false, .. } = &j.steps[i] else { return None };
+    let c = j.ranges.get(i).copied().flatten()?.col;
+    if !keys.is_empty() {
+        return None;
+    }
+    match src {
+        Src::Delta(r) | Src::Full(r) => {
+            let rel = &store.rels[*r];
+            let delta = matches!(src, Src::Delta(_));
+            let ix = rel.idx.iter().find(|ix| ix.cols.first() == Some(&c))?;
+            if !delta && rel.indexed < rel.n {
+                return None;
+            }
+            (ix.runs_of(delta.then_some(rel.wave)) == 1).then(|| ix.cols.to_vec())
+        }
+        Src::In(r, ix) => {
+            // Read through its step's order on the range's column (`index_then`, `cands::candidates`): that order.
+            if j.bound(ix).then == Some(c) {
+                return Some(vec![c]);
+            }
+            let rel = j.bound(r);
+            match rel.runs().as_slice() {
+                [(0, n, cols)] if *n as usize == rel.len() && cols.first() == Some(&c) => Some(cols.clone()),
+                _ => None,
+            }
+        }
+        Src::FullMulti(..) => None,
+    }
+}
+
+/// A first scan (step `i`, no key) narrowed by a range whose rows `cands::candidates` reads from its range as they lie
+/// (`Cands::Range`, the rows the range holds among them): a component's with no order that leads with the range's
+/// column (`Rel::scan_within`'s none), an input's but a view's whose source reads the range itself
+/// (`cands::scan_within`'s `range_lookup`). Its source, and whether it is.
+pub(super) fn ranged_as_lies<'a>(j: &'a JoinRule, store: &Store, i: usize) -> Option<(&'a Src, bool)> {
+    let Step::Atom { src, keys, neg: false, .. } = &j.steps[i] else { return None };
+    let c = j.ranges.get(i).copied().flatten()?.col;
+    if !keys.is_empty() {
+        return None;
+    }
+    let lies = match src {
+        Src::Delta(r) | Src::Full(r) => !store.rels[*r].idx.iter().any(|ix| ix.cols.first() == Some(&c)),
+        // Read through its step's order on the range's column (`index_then`): not as it lies (`ranged_order`).
+        Src::In(_, ix) if j.bound(ix).then == Some(c) => false,
+        Src::In(r, _) => {
+            let rel = j.bound(r);
+            let n = rel.len() as u32;
+            rel.orders().within(&[c], 0, n) == [(0, n)] || !rel.view.as_ref().is_some_and(|v| v.ids.is_none() && v.eqs.is_empty() && v.src.range_indexed(v.cols[c]))
+        }
+        Src::FullMulti(..) => false,
+    };
+    Some((src, lies))
+}
+
+/// The order a join's head rows arrive in by its plan where its first scan (step `i`) is narrowed by a range
+/// (`ranged_order`): each binding's rows in that order, one run.
+pub(super) fn ranged_arrives(j: &JoinRule, store: &Store, class: bool, i: usize, regroups: &[Option<usize>]) -> std::result::Result<crate::code_rule_dsl::logic::plan::arrives::Arrives, &'static str> {
+    let first = ranged_order(j, store, i).ok_or("its first scan's range in no order known")?;
+    arrives_from(j, store, class, i, &first, regroups)
+}
+
+/// The head rows a walk made with its plan's order checked (`OrderCheck`, debug builds): its tests read that the check
+/// ran.
+#[cfg(any(test, feature = "test-hooks"))]
+pub static ORDER_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[allow(clippy::too_many_arguments)]
 fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
                     paired: Option<&level::Paired>, each: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, mut limited: Option<&mut Limited>) -> Result<u64> {
@@ -12237,30 +14058,59 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     let mode = class_site::mode();
     let each_ys: Option<&[usize]> = each.as_ref().map(|e| e.0);
     let fits = |p: &class_site::Plan| !(each.is_some() && paired.is_some()) && class_site::fits(p, collect.is_some(), paired.is_some(), each.is_none() && limit.is_none());
-    if mode != class_site::Mode::Off && class_site::takes(limit.as_ref())
-        && let Some(plan) = j.class.get_or_init(|| class_site::plan(j)).as_ref().ok().filter(|p| fits(p))
-    {
+    let plan = if mode != class_site::Mode::Off && class_site::takes(limit.as_ref()) {
+        j.class.get_or_init(|| {
+            let _plan = crate::code_rule_dsl::logic::profile::span(|| "class: plan".to_owned());
+            class_site::plan(j)
+        }).as_ref().ok().filter(|p| fits(p))
+    } else {
+        None
+    };
+    // The walk's screen (decision 0488), chosen as the walk chooses it, for a rule with a class: the class takes one
+    // that selects its first step's rows (`class_site::screen_of`).
+    let (screen, screen_fits) = match plan {
+        Some(_) => class_site::screen_of(j, store, limit.is_some() || each.is_some() || paired.is_some() || !preset.is_empty()),
+        None => (None, true),
+    };
+    if let Some(plan) = plan.filter(|_| screen_fits) {
         if mode == class_site::Mode::On {
-            let drive = match each {
-                Some((ys, next)) => class_site::Drive::Each(ys, next),
-                None => class_site::Drive::Once,
-            };
-            return class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms }, limit.as_ref(), limited, drive);
-        }
-        if each.is_some() {
+            if crate::code_rule_dsl::prof::on() {
+                crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: by head: class @ {}", store.rels.get(head).map_or("-", |r| r.table.as_str())), 1);
+            }
+            // A class with a sum runs offering, not from a level's pairs (`class_site::fits`: so once); a sum past
+            // 64 bits it leaves to the walk after it under the same budget (`class_site::run`'s `None`), which makes
+            // the rule's rows again, those the class made dropped as repeats by the head's dedup.
+            if plan.sums() {
+                let args = class_site::Args { j, head, store, fresh: &mut *fresh, preset, collect: None, paired: None, syms: &mut *syms, screen: screen.as_ref() };
+                if let Some(n) = class_site::run(plan, args, limit.as_ref(), limited.as_deref_mut(), class_site::Drive::Once)? {
+                    return Ok(n);
+                }
+            } else {
+                let drive = match each {
+                    Some((ys, next)) => class_site::Drive::Each(ys, next),
+                    None => class_site::Drive::Once,
+                };
+                let n = class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms, screen: screen.as_ref() }, limit.as_ref(), limited, drive)?;
+                return Ok(n.expect("a class with no sum leaves no rows to the walk"));
+            }
+        } else if each.is_some() {
             check = Some(Box::new(class_site::Check { class: None, walked: Vec::new(), each: Some((Vec::new(), 0, Vec::new())), class_ns: 0, walk_t0: thread_cpu() }));
         } else {
             // Checked, the class runs aside over the rows the walk reads (a cut's left, `only`), its budget unspent:
             // a walk that cuts makes some of them, and is not compared.
             let only = limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| &o.1);
             let t0 = thread_cpu();
-            let class = class_site::run_aside(plan, class_site::Args { j, head, store, fresh: &mut [], preset, collect: None, paired, syms: &mut *syms }, collect.is_some(), only, class_site::Drive::Once)?;
+            let class = class_site::run_aside(plan, class_site::Args { j, head, store, fresh: &mut [], preset, collect: None, paired, syms: &mut *syms, screen: screen.as_ref() }, collect.is_some(), only, class_site::Drive::Once)?;
             let t1 = thread_cpu();
             check = Some(Box::new(class_site::Check { class: Some(class), walked: Vec::new(), each: None, class_ns: ((t1 - t0) * 1e9) as u64, walk_t0: t1 }));
         }
-    } else if mode != class_site::Mode::Off && (crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on()) {
+    } else if mode != class_site::Mode::Off && (crate::code_rule_dsl::prof::on() || crate::code_rule_dsl::logic::profile::on() || walked::on()) {
+        // Profiled alone (a walk with classes off has none): why it walks, counted.
+        let _why = crate::code_rule_dsl::logic::profile::span(|| "class: why a rule walks (profiled)".to_owned());
         let why = match j.class.get_or_init(|| class_site::plan(j)) {
             Err(why) => why,
+            Ok(_) if !screen_fits => "a screen asked a binding at a time",
+            Ok(p) if p.sums() && (collect.is_some() || paired.is_some()) => "a sum, in a walk that collects or from a level's pairs",
             Ok(_) if each.is_some() && paired.is_some() => "a walk for each value of a level's pairs",
             Ok(_) if paired.is_some() && !class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), true, true) => "a walk of a level's pairs",
             Ok(_) if (each.is_some() || limit.is_some()) && class_site::fits(j.class.get().and_then(|p| p.as_ref().ok()).expect("a plan"), collect.is_some(), paired.is_some(), true) => "a view's scan first, run for each value or under a budget",
@@ -12271,22 +14121,36 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         if crate::code_rule_dsl::logic::profile::on() {
             *j.walk_why.lock().unwrap() = Some(why);
         }
+        if walked::on() {
+            walked::why(j, why);
+        }
         // A run whose shape's chain has no class built, by the chain's parts: what `join-lab gen-classes --unfit`
         // builds the classes of (`class::UNFIT`, `class::UNBUILT`).
         if crate::code_rule_dsl::prof::on()
             && matches!(j.class.get(), Some(Err(_)))
-            && let Ok(names) = class_site::shape_parts(j)
+            && let Ok(names) = class_site::wanted_parts(j)
             && !rerail_join_classes::class::built(&names)
         {
             use rerail_join_classes::class::{UNBUILT, UNFIT};
-            crate::code_rule_dsl::prof::count_named_args(format_args!("{UNFIT}{UNBUILT}{}", names.join(",")), 1);
+            // Its runs here, and its walk's CPU where the step clock ends it (`StepClock::end`).
+            let stage = j.unbuilt.get_or_init(|| format!("{UNFIT}{UNBUILT}{}", names.join(",")));
+            crate::code_rule_dsl::prof::count_named_args(format_args!("{stage}"), 1);
         }
-        if mode == class_site::Mode::Check && crate::code_rule_dsl::prof::on() {
+        // Profiled, on or checked: why a shape walks, and the steps of one with no class.
+        if crate::code_rule_dsl::prof::on() {
             crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks with no class: {why}"), 1);
-            if matches!(j.class.get(), Some(Err(_))) {
-                let steps: Vec<String> = j.steps.iter().map(shape_token).collect();
-                crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}", steps.join(" , ")), 1);
-            }
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: by head: walk @ {}: {why}", store.rels.get(head).map_or("-", |r| r.table.as_str())), 1);
+            // Its steps, with the tail (`tail`: from where the body binds no slot the head reads) marked `|`.
+            let tail = tail(j);
+            let steps: Vec<String> = j.steps.iter().enumerate().map(|(i, s)| if i == tail { format!("| {}", shape_token(s)) } else { shape_token(s) }).collect();
+            // And its plan's parts, each with the steps it spans (`class_site::Plan::parts`), where it has one.
+            let parts = j.class.get().and_then(|p| p.as_ref().ok()).map_or(String::new(), |p| format!(" => {}", p.parts()));
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: {why}: {}{parts}", steps.join(" , ")), 1);
+            // And by its shape (`shape_key`), whatever its plan.
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks, by shape: {why}: {}", shape_key(j)), 1);
+            // And by the join as the step profile names it (`StepClock::end`'s key), so a walk's reason weighs by its
+            // CPU there; with its plan's parts, which `no class of its parts built` names the chain of.
+            crate::code_rule_dsl::prof::count_named_args(format_args!("setfix class: walks, by join: {why} => {parts} @@ {}", shape_key(j)), 1);
         }
     }
     struct Ctx<'a, 'c> { j: &'a JoinRule, head: usize, store: &'a Store, syms: &'a mut Interner, fresh: &'a mut [Fresh], n: u64,
@@ -12343,6 +14207,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                      /// The step whose rows are restricted, the rows it may still read (others are passed over), and
                      /// the first step's candidates in the order read, under a budget.
                      only_step: usize, only: Option<Rows0>, list0: Option<(RowsOf, Vector<u32>)>,
+                     /// The columns `list0` is in order on, where the first step put its scan in its next probe's key
+                     /// order (`scan_by`).
+                     list0_by: Option<Vector<usize>>,
                      /// The first step from which the body binds nothing the head reads (`tail`), or `usize::MAX` for
                      /// a walk that collects: from it on, a row made ends its step's loop (one witness is enough).
                      cut_from: usize,
@@ -12357,7 +14224,175 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                      /// Profiled: the CPU per step (`StepClock`).
                      clock: Option<Box<StepClock>>,
                      /// Checked against its class (`class_site::Check`): the rows the walk makes, kept.
-                     check: Option<Box<class_site::Check>> }
+                     check: Option<Box<class_site::Check>>,
+                     /// The order its plan says its head rows arrive in (`order_check`): its planned runs where it
+                     /// covers the head's first order (AD-010), and debug builds check each row made by it; and whether
+                     /// its first atom was entered (a second scan of it ends the plan's order).
+                     order_check: Option<OrderCheck>, order_entered: bool,
+                     /// The step of its first atom where no step before it reads rows (`usize::MAX`: none such).
+                     first_atom: usize }
+    /// The head's order a walk's plan derives (`arrives::of_join`) from the order its first atom's rows lie in, and
+    /// the last head row made: each row made is checked to come after it.
+    /// `batch`: the last step whose keyed batch puts its bindings in order (`kinds::Keyed`): each of its batches is a
+    /// run of the rows, so its batch's start starts the check again.
+    /// `runs`: the order covers the head's first order, and the walk's rows are planned runs of its fresh rows
+    /// (`Fresh::plan_run`).
+    /// `parts`: each recorded run of the scan, its first row, the head's order from it and its leading columns
+    /// (`led`); `next`, the next one the scan reaches (`order_part`).
+    /// `sorted`: its plan derives no order of the head from this scan, or one that leads with none of the head's first
+    /// order: the writer writes its run sorted (the design "Planned Row Orders", step 4, item 2), and the scan is not
+    /// read as it lies for it (`as_lies`).
+    struct OrderCheck { cols: Vec<usize>, last: Option<Vector<i64>>, batch: Option<usize>, runs: bool, led: Option<usize>, first: usize,
+                        parts: Vec<(u32, Vec<usize>, Option<usize>)>, next: usize, sorted: bool }
+    /// A run its writer writes sorted, its plan deriving no order of its head from the scan from row `at` (`OrderCheck::sorted`).
+    fn sorted_check(i: usize, at: u32, cols: Vec<usize>) -> OrderCheck {
+        OrderCheck { cols: cols.clone(), last: None, batch: None, runs: true, led: Some(0), first: i, parts: vec![(at, cols, Some(0))], next: 1, sorted: true }
+    }
+    /// The walk leaves its plan's order: its planned run, if any, ends.
+    fn leave_order(cx: &mut Ctx<'_, '_>) {
+        if cx.order_check.take().is_some_and(|c| c.runs) {
+            cx.fresh[cx.head].plan_end();
+        }
+    }
+    /// Debug builds: the walk's check of its head rows' order, where its first atom (step `i`) scans the range
+    /// `lo..hi` of `rows` as it lies, in one recorded run of an order: its plan's order of the head rows
+    /// (`arrives::of_join`), from that order, the later atoms' rows in no order known. `None`: no order derived.
+    fn order_check(j: &JoinRule, store: &Store, i: usize, rows: Rows<'_>, lo: u32, hi: u32, regroups: &[Option<usize>], first_order: &[usize], unknown: Option<usize>) -> Option<OrderCheck> {
+        let ranges = match rows {
+            Rows::In(r) => r.orders().ranges(lo, hi),
+            Rows::Comp(r) => r.sorted.ranges(lo, hi),
+            Rows::Source(_) => { why_unplanned("its scan a source's rows"); return None; }
+        };
+        let arrives = match planned_arrives(j, store, false, i, &ranges, lo, hi, regroups, unknown) {
+            Ok(a) => a,
+            Err(why) => {
+                let what = match (rows, &j.steps[i]) {
+                    (Rows::Comp(_), Step::Atom { src: Src::Delta(_), .. }) => "walk, a delta",
+                    (Rows::Comp(_), _) => "walk, a component's whole",
+                    (Rows::In(r), _) if r.view.is_some() => "walk, a view",
+                    _ => "walk, a held relation",
+                };
+                why_unplanned(why);
+                if crate::code_rule_dsl::prof::on() {
+                    let name = match rows { Rows::In(r) => r.name.get().map_or_else(|| format!("? :: {}", spec_line(j, store)), |n| n.to_string()), Rows::Comp(r) => r.table.to_string(), Rows::Source(_) => "?".into() };
+                    crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: {why}: {what} {name}"), (hi - lo) as usize);
+                    if why == "its plan derives no order of its head" {
+                        crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: walk {:?} :: {} | {}", ranges.first().map(|r| r.2.clone()), spec_line(j, store), plan_detail(j, store, false, i)), (hi - lo) as usize);
+                    }
+                }
+                // Its plan derives no order of the head: the writer writes the run sorted.
+                if why == "its plan derives no order of its head" {
+                    return Some(sorted_check(i, lo, Vec::new()));
+                }
+                return None;
+            }
+        };
+        let batch = regroups.iter().rposition(Option::is_some);
+        let mut parts: Vec<(u32, Vec<usize>, Option<usize>)> = Vec::with_capacity(arrives.len());
+        let mut runs = true;
+        for (at, a) in arrives {
+            let led = led_by(&a, first_order);
+            if led != Some(None) && crate::code_rule_dsl::prof::on() {
+                crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: walk order {:?} fixed {:?}, first {:?} :: {}", a.cols, a.fixed, &first_order[..], spec_line(j, store)), (hi - lo) as usize);
+            }
+            runs &= led.is_some();
+            // Leading with none of the head's first order: the writer writes that run sorted.
+            parts.push((at, a.cols, led.unwrap_or(Some(0))));
+        }
+        let (_, cols, led) = parts[0].clone();
+        Some(OrderCheck { cols, last: None, batch, runs: true, led, first: i, parts, next: 1, sorted: !runs })
+    }
+    /// The step of `j`'s first atom, where no step before it reads rows.
+    fn first_atom(j: &JoinRule) -> usize {
+        match j.steps.iter().position(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
+            Some(i) if matches!(j.steps[i], Step::Atom { neg: false, .. }) => i,
+            _ => usize::MAX,
+        }
+    }
+    /// `order_check` of a first atom probed by a key (`probed_arrives`).
+    fn probed_check(j: &JoinRule, store: &Store, i: usize, regroups: &[Option<usize>], first_order: &[usize]) -> Option<OrderCheck> {
+        first_check(j, store, i, probed_arrives(j, store, false, i, regroups), "probed first", regroups, first_order)
+    }
+    /// `order_check` of the walk's first scan put in order on `by` (`scan_order`: its next probe's key).
+    fn reordered_check(j: &JoinRule, store: &Store, i: usize, by: &[usize], regroups: &[Option<usize>], first_order: &[usize]) -> Option<OrderCheck> {
+        first_check(j, store, i, arrives_from(j, store, false, i, by, regroups), "reordered scan", regroups, first_order)
+    }
+    /// `order_check` of the head's order `arrives` its first atom's rows give.
+    fn first_check(j: &JoinRule, store: &Store, i: usize, arrives: std::result::Result<crate::code_rule_dsl::logic::plan::arrives::Arrives, &'static str>, what: &str, regroups: &[Option<usize>], first_order: &[usize]) -> Option<OrderCheck> {
+        let arrives = match arrives {
+            Ok(a) => a,
+            Err(why) => {
+                why_unplanned(why);
+                if crate::code_rule_dsl::prof::on() {
+                    crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned plan: walk, {what}: {why} :: {} | {}", spec_line(j, store), plan_detail(j, store, false, i)), 1);
+                }
+                // Its plan derives no order of the head: the writer writes the run sorted.
+                if why == "its plan derives no order of its head" {
+                    return Some(sorted_check(i, 0, Vec::new()));
+                }
+                return None;
+            }
+        };
+        let led = led_by(&arrives, first_order);
+        if led != Some(None) && crate::code_rule_dsl::prof::on() {
+            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: walk order {:?} fixed {:?}, first {:?} :: {}", arrives.cols, arrives.fixed, first_order, spec_line(j, store)), 1);
+        }
+        let batch = regroups.iter().rposition(Option::is_some);
+        // Leading with none of the head's first order: the writer writes the run sorted.
+        let (sorted, led) = (led.is_none(), led.unwrap_or(Some(0)));
+        Some(OrderCheck { cols: arrives.cols.clone(), last: None, batch, runs: true, led, first: i, parts: vec![(0, arrives.cols, led)], next: 1, sorted })
+    }
+    /// Whether row `id` of step `i` starts the next of its scan's recorded runs (`order_part`).
+    #[inline]
+    fn order_crosses(cx: &Ctx<'_, '_>, i: usize, id: u32) -> bool {
+        cx.order_check.as_ref().is_some_and(|c| c.first == i && c.next < c.parts.len() && id >= c.parts[c.next].0)
+    }
+    /// The walk's first step reads row `id`: where it starts the next of the scan's recorded runs, the head's rows
+    /// start a planned run of their own, in that run's order.
+    #[inline]
+    fn order_part(cx: &mut Ctx<'_, '_>, i: usize, id: u32) {
+        let Some(c) = &mut cx.order_check else { return };
+        if c.first != i || c.next >= c.parts.len() || id < c.parts[c.next].0 {
+            return;
+        }
+        while c.next < c.parts.len() && id >= c.parts[c.next].0 {
+            c.next += 1;
+        }
+        let (_, cols, led) = &c.parts[c.next - 1];
+        c.cols.clone_from(cols);
+        c.led = *led;
+        c.last = None;
+        if c.runs {
+            cx.fresh[cx.head].plan_run_led(c.led);
+        }
+    }
+    /// Step `i`'s fused program where the walk runs it over the step's candidates: a fused test is asked of its input
+    /// whole, so not one whose rows are restricted (a delta's, `only`), and not past the tail, where the first row made
+    /// ends the step and a chunk would ask its tests of rows after the witness (the walk asks them row by row, up to it).
+    fn fused_run<'j>(cx: &Ctx<'_, '_>, j: &'j JoinRule, i: usize) -> Option<&'j rowcode::Fused> {
+        j.fused_at(i).filter(|f| f.tests.is_empty() || (i < cx.cut_from && !f.tests.iter().any(|t| i + 1 + t.at == cx.only_step)))
+    }
+    /// Step `i`'s spanning form where its keyed batch runs it (`rowcode::spanning`): a probe of an input the walker does
+    /// not restrict (a delta's step, a factored or screened one), not past the tail (the first row made ends a binding's
+    /// loop) nor where a fused test reads a delta's step: those are walked as the walker walks them.
+    fn span_run<'j>(cx: &Ctx<'_, '_>, j: &'j JoinRule, i: usize) -> Option<&'j rowcode::Fused> {
+        let spans = matches!(&j.steps[i], Step::Atom { src: Src::In(..), neg: false, .. })
+            && i != cx.only_step && cx.factor[i].is_none() && cx.screen.is_none_or(|f| f.step != i) && i > 0;
+        j.span_at(i).filter(|f| spans && i < cx.cut_from && !f.tests.iter().any(|t| i + 1 + t.at == cx.only_step))
+    }
+    /// The steps whose keyed batch puts the bindings in order by a slot (those up to the tail): each its slot. A step
+    /// an earlier step's row program takes in (`Fused::steps`, its own or its spanning form's) is never entered: its
+    /// batch never runs. Only where the walk runs that program (`fused_run`, `span_run`): where it does not (a fused
+    /// test past the tail or of a delta's step, a step the walker restricts), the step is entered and its batch
+    /// regroups.
+    fn regroups_of(cx: &Ctx<'_, '_>, j: &JoinRule) -> Vec<Option<usize>> {
+        let keyed = |k: usize| matches!(cx.batch.get(k), Some(Some((kinds::Batched::Keyed(_), _))));
+        let absorbed = |s: usize| (0..s).any(|k| fused_run(cx, j, k).or_else(|| span_run(cx, j, k).filter(|_| keyed(k))).is_some_and(|f| k + f.steps >= s));
+        (0..j.steps.len()).map(|s| match cx.batch.get(s) {
+            Some(Some((kinds::Batched::Keyed(t), _))) if s <= cx.cut_from && !absorbed(s) => Some(t.slot()),
+            _ => None,
+        }).collect()
+    }
     fn val(slots: &[i64], k: Key) -> i64 { match k { Key::Slot(s) => slots[s], Key::Const(c) => c } }
     use self::cands::Rows;
     /// A scan of a whole view put in the next step's key order (`scan_order`, decision 0112), its rows read in one walk
@@ -12365,7 +14400,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
     /// each row read alone twice, its keys to sort by and then its values (Q220: `kind`, a view of `node`, scanned at
     /// 61 ns a row against 13 when it was a relation of its own). `None` where the walk does not serve: a range a
     /// `Rows::each` walk reads as it is, or one past `WALKED_ROWS`.
-    fn walked_in_order<'b>(j: &JoinRule, store: &Store, i: usize, rows: Rows<'_>, cands: &Cands<'_>, binds: &[(usize, usize)], need: u64) -> Option<Cands<'b>> {
+    /// `reordered`: the columns the scan was put in order on, where `scan_order` did.
+    fn walked_in_order<'b>(j: &JoinRule, store: &Store, i: usize, rows: Rows<'_>, cands: &Cands<'_>, binds: &[(usize, usize)], need: u64, reordered: &mut Option<Vector<usize>>) -> Option<Cands<'b>> {
         let (Rows::In(r), &Cands::Range(lo, hi)) = (rows, cands) else { return None };
         let v = r.view.as_ref().filter(|v| v.ids.is_none() && v.cols.len() <= READ)?;
         let n = (hi - lo) as usize;
@@ -12394,7 +14430,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         });
         debug_assert!(read.len() == n && read.iter().enumerate().all(|(p, &(id, _))| id == lo + p as u32), "the walk reads the range's rows in order");
         let read = match scan_order(j, store, i, rows, cands, binds, None, Some(&read)) {
-            Some(order) => order.into_iter().map(|id| read[(id - lo) as usize]).collect(),
+            Some(order) => {
+                *reordered = scan_by(j, store, i, binds);
+                order.into_iter().map(|id| read[(id - lo) as usize]).collect()
+            }
             None => read,
         };
         Some(Cands::Read(Found::Many(Arc::new(read))))
@@ -12509,6 +14548,31 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             None => if cx.syms.with_name(val(slots, *kb), |t| t == y) { 0 } else { return None },
         };
         Some([va, vb])
+    }
+
+    /// A fused call of a node read its source makes together (`Source::node_reads_ahead`: `@node_path`), made for
+    /// the chunk's rows that reach it (`rows`), its node argument read from their columns.
+    fn reads_ahead(j: &JoinRule, at: usize, call: &rowcode::Call, rows: &[usize], columns: &[Vector<i64>], params: &[i64]) {
+        const AHEAD: &[&str] = &["node_path"];
+        if call.part.is_some() || rows.len() < 2 {
+            return;
+        }
+        let Step::Func { name, args, texts, .. } = &j.steps[at] else { return };
+        let Some(h) = texts.as_ref() else { return };
+        if !AHEAD.contains(&name.as_str()) {
+            return;
+        }
+        let Some(&Key::Slot(slot)) = args.first() else { return };
+        let Some(&(_, bind)) = call.args.iter().find(|&&(s, _)| s == slot) else { return };
+        let ns: Vec<i64> = rows.iter().map(|&r| match bind { rowcode::Bind::Column(k) => columns[k][r], rowcode::Bind::Param(k) => params[k] }).collect();
+        match &**j.bound(h) {
+            NodeTexts::Held(nodes) => nodes.node_reads_ahead(name, &ns),
+            NodeTexts::At(at) => {
+                if let Some(nodes) = at.upgrade().and_then(|d| crate::code_rule_dsl::facts::vtab::bound_source_in(&d, crate::code_rule_dsl::facts::vtab::syntax::LONG_TEXT_NODES)) {
+                    nodes.node_reads_ahead(name, &ns);
+                }
+            }
+        }
     }
 
     fn func_value(cx: &mut Ctx<'_, '_>, i: usize, slots: &[i64]) -> Option<i64> {
@@ -12639,6 +14703,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // The step's read and rows, out of the batch while they are read: a row probed as one row (`Answer::Probe`)
         // is entered at the step with no batch there, and no other row comes to it meanwhile (rows go forward only).
         let Some(Some((t, mut rows))) = cx.batch.get_mut(i).map(Option::take) else { return };
+        // The last ordering batch's batch is a run of the rows: a planned run starts, and the check starts again.
+        if let Some(c) = &mut cx.order_check && c.batch == Some(i) {
+            c.last = None;
+            if c.runs {
+                cx.fresh[cx.head].plan_run_led(c.led);
+            }
+        }
         let w = cx.j.nslots.max(1);
         let mut n = rows.len() / w;
         if n == 0 || cx.error.is_some() {
@@ -12737,7 +14808,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 // own, taken as the walker takes it.
                 let spans = matches!(&j.steps[i], Step::Atom { src: Src::In(..), neg: false, .. })
                     && i != cx.only_step && cx.factor[i].is_none() && cx.screen.is_none_or(|f| f.step != i) && i > 0;
-                let span = j.span_at(i).filter(|f| spans && i < cx.cut_from && !f.tests.iter().any(|t| i + 1 + t.at == cx.only_step));
+                let span = span_run(cx, j, i);
                 if crate::code_rule_dsl::prof::on() && j.span_at(i).is_some() {
                     let why = if span.is_some() { "spanned" } else if !spans {
                         match &j.steps[i] {
@@ -12878,21 +14949,35 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let ask = |mut a: rowcode::Ask<'_>| {
             let t = a.test;
             let at = i + 1 + f.tests[t].at;
-            let Some((none, one)) = cands::ask_chunk(j, &j.steps[at], &f.tests[t], &mut a, &mut asked.borrow_mut()[t]) else { return false };
+            let step = &j.steps[at];
+            let Some((none, one)) = cands::ask_chunk(j, step, &f.tests[t], &mut a, &mut asked.borrow_mut()[t]) else {
+                // Asked row by row (`held`): counted by why (`cands::CHUNK_REFUSALS`), as `enter`'s chunk counts it.
+                if profiled && let Some(c) = j.shapes.get(at) {
+                    let live: u32 = a.alive.iter().map(|w| w.count_ones()).sum();
+                    c[27 + cands::chunk_refusal(j, step)].add(u64::from(live));
+                }
+                return false;
+            };
             if profiled { count_asks(j, at, none, one); }
             true
         };
         let held = |t: usize, r: usize, columns: &[rerail_blocks::vector::Vector<i64>], params: &[i64], vals: &mut [i64]| {
             let test = &f.tests[t];
+            let at = i + 1 + test.at;
             let b = from[r] as usize;
+            // The row's binding's slots, the walk's scratch.
             out.copy_from_slice(&rows[b * w..(b + 1) * w]);
             for &(slot, bd) in &test.slots {
                 out[slot] = match bd { rowcode::Bind::Column(k) => columns[k][r], rowcode::Bind::Param(k) => params[k] };
             }
-            if j.lookups.get(i + 1 + test.at).copied().unwrap_or(false) {
-                return cands::look(j, &j.steps[i + 1 + test.at], store, out, &mut asked.borrow_mut()[t], vals);
-            }
-            cands::holds(j, &j.steps[i + 1 + test.at], store, out, &mut asked.borrow_mut()[t])
+            let found = if j.lookups.get(at).copied().unwrap_or(false) {
+                cands::look(j, &j.steps[at], store, out, &mut asked.borrow_mut()[t], vals)
+            } else {
+                cands::holds(j, &j.steps[at], store, out, &mut asked.borrow_mut()[t])
+            };
+            // Each row's ask a lookup of its own (`LOOKUPS`), as a chunk's asks are counted.
+            if profiled { count_asks(j, at, u64::from(!found), u64::from(found)); }
+            found
         };
         let words: rerail_blocks::frame::InlineVec<u64, { rowcode::CHUNK / 64 }> =
             { let _kind = rerail_prof::work::doing(rerail_prof::work::CHUNK); f.run(s, |m, n| if m + 1 < f.steps { bump(m + 1, n); added.set(added.get() + n) }, ask, held) }.iter().copied().collect();
@@ -12978,6 +15063,19 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let rel = &store.rels[cx.head];
         if cx.fresh[cx.head].n + rel.n >= cx.cap { cx.error = Some(super::width::too_wide(&rel.table, cx.cap)); return; }
         cx.fresh[cx.head].emitted += 1;
+        if (cfg!(debug_assertions) || order_verify()) && let Some(c) = &mut cx.order_check {
+            if let Some(last) = &c.last {
+                // Its planned run's claim, the head's first order (AD-010) or its leading columns (AD-013); else the
+                // plan's order.
+                let on: &[usize] = if c.runs { &rel.idx[0].cols[..c.led.unwrap_or(rel.k)] } else { &c.cols };
+                if runs::cmp_vals(on, last, &cx.row).is_gt() {
+                    order_violated(&rel.table, on, last, &cx.row, &format!("{} | {}", spec_line(cx.j, cx.store), plan_detail(cx.j, cx.store, false, c.first)));
+                }
+            }
+            c.last = Some(cx.row.clone());
+            #[cfg(any(test, feature = "test-hooks"))]
+            ORDER_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         cx.fresh[cx.head].offer(&cx.row, rel);
     }
     fn enter<'a>(cx: &mut Ctx<'a, '_>, i: usize, slots: &mut [i64]) {
@@ -13011,6 +15109,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // was entered, and a batch run inside it makes other bindings' rows, which would end it before its own binding
         // reached the batch (one binding in a batch's rows lost, decision 0724 §9's units found it), as a spanning
         // batch is not past the tail either.
+        // A binding entering a batched step past its batch comes out of the batch's order: the plan's order ends.
+        if cx.order_check.as_ref().is_some_and(|c| c.batch.is_some()) && i <= cx.cut_from && matches!(cx.batch.get(i), Some(Some(_)))
+            && !(cx.pending.is_empty() && cx.texts.is_empty())
+        {
+            why_unplanned("walk: a binding past its keyed batch");
+            leave_order(cx);
+        }
         if i <= cx.cut_from && let Some(Some((_, rows))) = cx.batch.get_mut(i) && cx.pending.is_empty() && cx.texts.is_empty() {
             rows.extend_from_slice(slots);
             cx.deep = j.steps.len();
@@ -13078,15 +15183,96 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 // reads the rows it left, in their order where that is the key's (`scan_order`).
                 let reads_delta = i == cx.only_step;
                 let only = if reads_delta { cx.only.take().filter(|o| o.of == RowsOf::of(j, src)) } else { None };
-                if keys.is_empty() && !handed {
+                // The plan's order of the head from the scan's rows as they lie (`order_check`), asked before the scan
+                // is put in its next probe's key order: where it plans the head's runs, whole or led (AD-010, AD-013),
+                // the rows are read as they lie, the scan's sort and the settle's both left out (AD-015, the design's
+                // "the scan that drives each join so its output arrives in the order its readers need").
+                let mut early: Option<Option<OrderCheck>> = None;
+                // A screened scan's rows are chosen from the range in its order (`Screening::select`): they lie in its
+                // runs still.
+                // A morsel's range (`morsels`) is the scan's rows as they lie too: its head rows a planned run each.
+                // A morsel's rows listed (`Cands::Slice`) ascending lie in the range's runs as well; listed in another
+                // order, they are in its next probe's key order (`scan_order`).
+                let handed_slice = match &cands { Cands::Slice(ids) if handed && keys.is_empty() && !ids.is_empty() => Some(*ids), _ => None };
+                let handed_range = handed && (matches!(cands, Cands::Range(..)) || handed_slice.is_some());
+                // A cut's rows left in the order they lie (`Rows0::left`, read as they lie) are in the range's
+                // recorded runs: the range's plan holds for them (its runs start by row id, `order_crosses`).
+                if keys.is_empty() && (!handed || handed_range) && !cx.order_entered && cx.collect.is_none()
+                    && only.as_ref().is_none_or(|o| o.order.as_ref().is_none_or(|v| v.is_sorted()))
+                    && let Cands::Range(lo, hi) = cands
+                {
+                    early = Some(order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None));
+                }
+                // A component's scan narrowed by a range, read through its order that leads with the range's column
+                // (`Cands::Runs`, one run): its rows in that order (`ranged_order`), planned from it.
+                if keys.is_empty() && !handed && only.is_none() && !cx.order_entered && cx.collect.is_none() && j.ranges.get(i).copied().flatten().is_some()
+                    && matches!(cands, Cands::Runs(_)) && ranged_order(j, store, i).is_some()
+                {
+                    early = Some(first_check(j, store, i, ranged_arrives(j, store, false, i, &regroups_of(cx, j)), "ranged scan", &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols));
+                }
+                let ranged_lies = matches!(cands, Cands::Runs(_)) && early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs && !c.sorted));
+                let as_lies = early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs && !c.sorted));
+                // The columns the scan was put in order on (`scan_order`), if it was; the range a screen chose its rows
+                // from as they lie, if one did.
+                let mut screened: Option<(u32, u32)> = None;
+                // Why the scan is read in no order its plan derives, where it is not (the profile's).
+                let mut scan_why = "walk: its scan reordered or screened";
+                // A cut's rows left in place, read as they lie: the range they lie in, planned as it is.
+                let mut left_in_place: Option<(u32, u32)> = handed_slice.filter(|v| v.is_sorted()).map(|v| (v[0], v[v.len() - 1] + 1));
+                let mut reordered: Option<Vector<usize>> = if handed_slice.is_some_and(|v| !v.is_sorted()) { scan_by(j, store, i, binds) } else { None };
+                if as_lies && keys.is_empty() && !handed
+                    && let Some((ids, (lo, hi))) = only.as_ref().and_then(|o| o.order.as_deref()).zip(match cands { Cands::Range(lo, hi) => Some((lo, hi)), _ => None })
+                {
+                    cands = Cands::Owned(ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect());
+                    left_in_place = Some((lo, hi));
+                }
+                // Its plan over the rows as they lie writes the run sorted (`OrderCheck::sorted`), and its next probe
+                // names no key order to put the scan in (`scan_by`): read as they lie, under that plan.
+                let sorted_lies = !as_lies && keys.is_empty() && !handed && early.as_ref().is_some_and(|c| c.as_ref().is_some_and(|c| c.runs && c.sorted))
+                    && scan_by(j, store, i, binds).is_none();
+                if sorted_lies && let Some((ids, (lo, hi))) = only.as_ref().and_then(|o| o.order.as_deref()).zip(match cands { Cands::Range(lo, hi) => Some((lo, hi)), _ => None }) {
+                    cands = Cands::Owned(ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect());
+                    left_in_place = Some((lo, hi));
+                }
+                if as_lies && crate::code_rule_dsl::prof::on() && let Cands::Range(lo, hi) = cands {
+                    crate::code_rule_dsl::prof::count("walk: a scan read as it lies for its plan's order (AD-015)", (hi - lo) as usize);
+                }
+                if keys.is_empty() && !handed && !as_lies && !sorted_lies {
                     let left = only.as_ref().and_then(|o| o.order.as_deref()).zip(match cands { Cands::Range(lo, hi) => Some((lo, hi)), _ => None });
-                    if let Some((ids, (lo, hi))) = left {
+                    let left_by = only.as_ref().and_then(|o| o.by.clone());
+                    if let Some((ids, (lo, hi))) = left && left_by.is_some() {
+                        // In the order the cut walk put them in (`Rows0::by`): read so, planned by it.
+                        cands = Cands::Owned(ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect());
+                        reordered = left_by;
+                        scan_why = "walk: a cut's rows in its order";
+                    } else if let Some((ids, (lo, hi))) = left {
                         let ids: Vector<u32> = ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect();
-                        cands = Cands::Owned(scan_order(j, store, i, rows, &cands, binds, Some(&ids), None).unwrap_or(ids));
-                    } else if let Some(read) = walked_in_order(j, store, i, rows, &cands, binds, need) {
+                        scan_why = "walk: a cut's rows in its order";
+                        if crate::code_rule_dsl::prof::on() {
+                            let e = match &early { None => "no early", Some(None) => "early none", Some(Some(c)) if c.sorted => "early sorted", Some(Some(c)) if c.runs => "early runs", Some(Some(_)) => "early no runs" };
+                            crate::code_rule_dsl::prof::count_named_args(format_args!("unplanned detail: a cut's rows, no by: sorted {} {e}, scan_by {:?} :: {}", ids.is_sorted(), scan_by(j, store, i, binds), spec_line(j, store)), ids.len());
+                        }
+                        cands = Cands::Owned(match scan_order(j, store, i, rows, &cands, binds, Some(&ids), None) {
+                            Some(order) => {
+                                reordered = scan_by(j, store, i, binds);
+                                order
+                            }
+                            None => {
+                                // Kept as the cut left them: where they lie in place (ascending), the range's plan holds
+                                // for them (`early`).
+                                if early.is_some() && ids.is_sorted() {
+                                    left_in_place = Some((lo, hi));
+                                }
+                                ids
+                            }
+                        });
+                    } else if let Some(read) = walked_in_order(j, store, i, rows, &cands, binds, need, &mut reordered) {
+                        scan_why = if reordered.is_some() { "walk: its scan read in its probe's order" } else { "walk: its scan read as it lies, no order derived" };
                         cands = read;
                     } else if let Some(order) = scan_order(j, store, i, rows, &cands, binds, None, None) {
                         cands = Cands::Owned(order);
+                        reordered = scan_by(j, store, i, binds);
+                        scan_why = if reordered.is_some() { "walk: its scan put in its probe's order" } else { "walk: its scan put in an order not known" };
                     }
                 }
                 // A screened scan (decision 0488): its candidates selected by the screen a block of keys at a time
@@ -13102,8 +15288,97 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         _ => None,
                     };
                     if let Some(ids) = selected {
+                        if let Cands::Range(lo, hi) = cands && as_lies {
+                            screened = Some((lo, hi));
+                        }
                         cands = Cands::Owned(ids);
                     }
+                }
+                if !cx.order_entered && (i == 0 || i == cx.first_atom) {
+                    if handed && !handed_range { why_unplanned("walk: a morsel's rows"); } else if !keys.is_empty() { why_unplanned("walk: its first atom probed by a key"); }
+                }
+                if (!handed || handed_range) && keys.is_empty() && !cx.order_entered && cx.collect.is_none() {
+                    cx.order_entered = true;
+                    if !matches!(cands, Cands::Range(..)) && screened.is_none() && left_in_place.is_none() && !ranged_lies {
+                        // Its candidates' kind where no branch named another reason (the profile's).
+                        const KINDS: [&str; 8] = ["walk: its scan's candidates a range", "walk: its scan's candidates a slice", "walk: its scan's candidates a list", "walk: its scan's candidates shared", "walk: its scan's candidates an order's runs", "walk: its scan's candidates pending", "walk: its scan's candidates a view's read", "walk: its scan's candidates streamed"];
+                        why_unplanned(if scan_why == "walk: its scan reordered or screened" && cx.screen.is_none() { KINDS[cands_kind(&cands)] } else { scan_why });
+                    }
+                    if ranged_lies {
+                        cx.order_check = early.take().flatten();
+                        if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                            cx.fresh[cx.head].plan_run_led(c.led);
+                        }
+                    }
+                    if let Some((lo, hi)) = screened.or(left_in_place) {
+                        cx.order_check = match early.take() {
+                            Some(c) => c,
+                            None => order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None),
+                        };
+                        if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                            cx.fresh[cx.head].plan_run_led(c.led);
+                        }
+                    }
+                    if let (Some(by), Cands::Owned(_) | Cands::Read(_) | Cands::Slice(_)) = (&reordered, &cands) {
+                        cx.order_check = reordered_check(j, store, i, by, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols);
+                        if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                            cx.fresh[cx.head].plan_run_led(c.led);
+                        }
+                    }
+                    if let Cands::Range(lo, hi) = cands {
+                        cx.order_check = match early.take() {
+                            Some(c) => c,
+                            None => order_check(j, store, i, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None),
+                        };
+                        // A batched step after the last ordering batch holds one of its runs' last rows and the next
+                        // run's first rows together: they reach the head as runs still (`Runs::Many`), but not where
+                        // the check starts again (`run_batch`). `dc_col_at`'s rows, keyed by the node text before a
+                        // batched `kind` test: 276 after 16937, a run's start after the last one's end.
+                        if let Some(b) = cx.order_check.as_ref().and_then(|c| c.batch)
+                            && (b + 1..j.steps.len()).any(|s| matches!(cx.batch.get(s), Some(Some(_))))
+                        {
+                            cx.order_check = None;
+                        }
+                        if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                            cx.fresh[cx.head].plan_run_led(c.led);
+                        }
+                    }
+                } else if !handed && !keys.is_empty() && !cx.order_entered && cx.collect.is_none() && i == cx.first_atom {
+                    // Its first atom probed by a key: the probe's rows in its order, the head's a planned run of
+                    // the order its plan derives from it.
+                    cx.order_entered = true;
+                    cx.order_check = probed_check(j, store, i, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols);
+                    if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                        cx.fresh[cx.head].plan_run_led(c.led);
+                    }
+                } else if !handed && !keys.is_empty() && cx.order_entered && i == cx.first_atom {
+                    // Probed again (the next binding before the walk): its rows a planned run of their own.
+                    if let Some(c) = cx.order_check.as_mut() {
+                        c.last = None;
+                        if c.runs {
+                            let led = c.led;
+                            cx.fresh[cx.head].plan_run_led(led);
+                        }
+                    }
+                } else if cx.order_entered && keys.is_empty() && !handed && i == cx.first_atom && cx.order_check.is_some()
+                    && only.is_none() && matches!(cands, Cands::Runs(_)) && ranged_order(j, store, i).is_some()
+                {
+                    // A ranged scan entered again (the next binding's range): its rows a planned run of their own.
+                    if let Some(c) = cx.order_check.as_mut() {
+                        c.last = None;
+                        if c.runs {
+                            let led = c.led;
+                            cx.fresh[cx.head].plan_run_led(led);
+                        }
+                    }
+                } else if cx.order_entered && keys.is_empty() && !handed && i != cx.first_atom
+                    && (probe_order(j, store, false, &j.steps[i]).is_none() || (matches!(cands, Cands::Range(..)) && reordered.is_none()))
+                {
+                    // A later atom with no key, scanned for each binding: its rows in the order the plan takes them
+                    // in (`probe_order`: as they lie in one recorded run, read so; else none known).
+                } else if cx.order_entered && keys.is_empty() && !handed {
+                    why_unplanned(if i == cx.first_atom { "walk: its first atom scanned again" } else { "walk: a later scan put in another order" });
+                    leave_order(cx);
                 }
                 if i == 0 && cx.budget != u64::MAX {
                     let mut list = rerail_blocks::vector::Vector::new();
@@ -13111,12 +15386,14 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     cands.any(|id| { if only.as_ref().is_none_or(|o| o.has(id)) { list.push(id) } false });
                     if cx.clock.is_some() && let Some(s) = j.shapes.get(i) { s[3 + SITE_LIST0].add(list.len() as u64); }
                     cx.list0 = Some((RowsOf::of(j, src), list.clone()));
+                    // The order it reads them in: its probe's key (`scan_by`), or a ranged scan's through its order.
+                    cx.list0_by = if ranged_lies { ranged_order(j, store, i).map(|c| c.into_iter().collect()) } else { reordered.clone() };
                     cands = Cands::Owned(list);
                 }
                 // A fused test is asked of its input whole: not one whose rows are restricted (a delta's, `only`), and
                 // not past the tail, where the first row made ends the step and a chunk would ask its tests of rows
                 // after the witness (the walk asks them row by row, up to it).
-                if let Some(f) = j.fused_at(i).filter(|f| f.tests.is_empty() || (i < cx.cut_from && !f.tests.iter().any(|t| i + 1 + t.at == cx.only_step))) {
+                if let Some(f) = fused_run(cx, j, i) {
                     // Fused with the filters after it: the candidates a chunk at a time, the filters one row program
                     // over each chunk, and only its rows go on (`rowcode`).
                     // Its filters run inside the row program, not through `go`: they count as reached (`factored`).
@@ -13194,6 +15471,11 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                 let _kind = rerail_prof::work::doing(rerail_prof::work::CHUNK);
                                 f.tests(s, ask, held);
                                 s.asked = asked.into_inner();
+                                // A node read the source makes together for the chunk's rows (`@node_path`: its new
+                                // bases interned in one batch), made before the rows read it one at a time.
+                                for (c, call) in f.calls.iter().enumerate() {
+                                    reads_ahead(j, i + 1 + call.at, call, &f.reaching(s, c), &s.columns, &s.params);
+                                }
                                 // The fused calls (`rowcode::Word::Call`), each row's as the walk's step evaluates it:
                                 // its texts kept until the chunk's rows have run (`mark`).
                                 f.calls(s, |c, r, columns, params| {
@@ -13211,12 +15493,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             }.iter().copied().collect();
                         // The chunk's filter work is charged after its rows run (below): charged first, a chunk
                         // whose filters alone spend the budget cut before its first row, every run (no progress).
+                        let mut stopped = false;
                         'rows: for (w, &word) in words.iter().enumerate() {
                             let mut m = word;
                             while m != 0 {
                                 // Cut (decision 0206): the rows from here on are left, so the row the cut stopped at
                                 // (`at0`) is the last one run, not one of these never run.
-                                if cx.stop { break 'rows; }
+                                if cx.stop { stopped = true; break 'rows; }
                                 let r = 64 * w + m.trailing_zeros() as usize;
                                 m &= m - 1;
                                 for &(slot, b) in &f.binds {
@@ -13228,8 +15511,16 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                     c[if next >= j.steps.len() { 24 } else if j.lookups.get(next).copied().unwrap_or(false) { 25 } else { 26 }].add(1);
                                 }
                                 go(cx, i + 1 + f.steps, slots);
-                                if cut.is_some_and(|made| cx.n > made) { break 'rows; }
+                                if cut.is_some_and(|made| cx.n > made) { stopped = true; break 'rows; }
                             }
+                        }
+                        // Every row of the chunk run, those its tests failed included: a cut from here on leaves the
+                        // rows after its last (that row included, a set's). Set by passing rows alone, a run whose
+                        // chunks passed nothing until its budget was spent left every row, and each run after it read
+                        // the same chunks and was cut there again (UP034's `attempt`: 153,543 runs, none done).
+                        if i == 0 && !stopped && let Some(&last) = s.ids.last() {
+                            cx.at0 = last;
+                            cx.seen0 = true;
                         }
                         cx.texts.truncate(mark);
                         cx.work += added.get();
@@ -13248,6 +15539,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                         if rows.dead(id) || only.as_ref().is_some_and(|o| !o.has(id)) { return false; }
                         if !keys.iter().all(|&(c, k)| exact >> c & 1 != 0 || row.at(c) == val(slots, k)) || !tests.iter().all(|&(c, c0)| row.at(c) == row.at(c0)) { return false; }
                         matched += 1;
+                        // A row starting the scan's next recorded run: the chunk before it runs first, its head rows
+                        // the last run's.
+                        if order_crosses(cx, i, id) {
+                            if s.rows > 0 { flush(cx, i, f, &mut s, slots, cut); }
+                            order_part(cx, i, id);
+                        }
                         for &(k, c) in &f.gather { s.columns[k].push(row.at(c)); }
                         if i == 0 { s.ids.push(id); }
                         s.rows += 1;
@@ -13288,6 +15585,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     if exists { return true; }
                     for &(c, s) in binds { slots[s] = row.at(c); }
                     if i == 0 { cx.at0 = id; cx.seen0 = true; }
+                    order_part(cx, i, id);
                     if let Some(Factor { read, n, upto }) = factor {
                         let mut key = [0i64; FACTOR_MAX];
                         for (x, &s) in read[..n].iter().enumerate() { key[x] = slots[s]; }
@@ -13331,12 +15629,68 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 let (limit, max) = (val(slots, *limit), *kind == ScalarKind::Max);
                 let Some(c) = *col else { return };
                 cx.tally[3] += 1;
-                let (rows, cands) = candidates(j, src, store, &cx.key, keys, &mut cx.hints[i], cx.last[i].as_deref_mut().expect("the step's probe state"), 0, None, false);
+                // Its bound read as a range (`ranges`): only the group's rows on the bound's side are candidates.
+                let within: Within = j.ranges[i].and_then(|r| r.within(slots, j.cells.as_deref()));
+                let (rows, cands) = candidates(j, src, store, &cx.key, keys, &mut cx.hints[i], cx.last[i].as_deref_mut().expect("the step's probe state"), 0, within, false);
                 let mut best: Option<i64> = None;
                 let mut inspected = 0;
                 // Joined back at the extreme (`back_at_extreme`): the rows at it, kept as they are read.
                 let mut at = cx.extreme[i].take();
                 if let Some(a) = &mut at { a.clear(); }
+                let ok = |id: u32| {
+                    if rows.dead(id) { return None; }
+                    let row = rows.row(id);
+                    if !(keys.iter().all(|&(k, v)| row.at(k) == val(slots, v)) && tests.iter().all(|&(a, b)| row.at(a) == row.at(b))) { return None; }
+                    let v = row.at(c);
+                    let inside = match (max, *strict) {
+                        (true, true) => v < limit,
+                        (true, false) => v <= limit,
+                        (false, true) => v > limit,
+                        (false, false) => v >= limit,
+                    };
+                    inside.then_some(v)
+                };
+                // A key's runs in the value column's order (`extreme_at_ends`): each run's extreme is at its end (a max's)
+                // or its start (a min's), read from there inward past the rows that fail; the group is not folded.
+                if let Cands::Runs(found) = &cands && extreme_at_ends(j, src, keys.len(), c) {
+                    let id_at = |p: runs::Part, k: usize| match p { runs::Part::Ids(v) => v[k], runs::Part::Rows(lo, _) => lo + k as u32 };
+                    let from_end = |p: runs::Part, n: usize| if max { p.len() - 1 - n } else { n };
+                    let beyond = |v: i64, b: i64| if max { v > b } else { v < b };
+                    for p in found.parts() {
+                        for n in 0..p.len() {
+                            inspected += 1;
+                            if let Some(v) = ok(id_at(p, from_end(p, n))) {
+                                if best.is_none_or(|b| beyond(v, b)) { best = Some(v); }
+                                break;
+                            }
+                        }
+                    }
+                    if let (Some(b), Some(a)) = (best, &mut at) {
+                        for p in found.parts() {
+                            let start = a.len();
+                            for n in 0..p.len() {
+                                let id = id_at(p, from_end(p, n));
+                                let Some(v) = ok(id) else { continue };
+                                if v != b {
+                                    if beyond(v, b) { continue; }
+                                    break;
+                                }
+                                inspected += 1;
+                                a.push(id);
+                            }
+                            // In the run's order, as the fold keeps them.
+                            if max { a[start..].reverse(); }
+                        }
+                    }
+                    charge(Unit::Value, inspected);
+                    let fused = at.is_some();
+                    cx.extreme[i] = at;
+                    let Some(v) = best else { return };
+                    if *bind { slots[*out] = v } else if slots[*out] != v { return }
+                    if fused { return at_extreme(cx, i, slots, rows); }
+                    go(cx, i + 1, slots);
+                    return;
+                }
                 cands.any(|id| {
                     inspected += 1;
                     if rows.dead(id) { return false; }
@@ -13690,7 +16044,18 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         // The rows a cut left, in their order where that is the key's; else the range's in the key's order (then
         // restricted to the rows left).
         let left: Option<Vector<u32>> = only.as_ref().and_then(|o| o.order.as_ref()).map(|ids| ids.iter().copied().filter(|id| (lo..hi).contains(id)).collect());
-        let order = { let _s = crate::code_rule_dsl::logic::profile::span(|| "the morsels' scan order (scan_order)".into()); scan_order(j, store, 0, rows, &Cands::Range(lo, hi), binds, left.as_deref(), None) };
+        // Read as they lie where its plan derives the head's runs from that order (`order_check`, as the walk asks it,
+        // AD-015): no scan order made; the rows a cut left then those it left in place.
+        let as_lies = cx.collect.is_none() && left.as_ref().is_none_or(|l| l.is_sorted())
+            && order_check(j, store, 0, rows, lo, hi, &regroups_of(cx, j), &store.rels[cx.head].idx[0].cols, None).is_some_and(|c| c.runs && !c.sorted);
+        let order = if as_lies {
+            None
+        } else {
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "the morsels' scan order (scan_order)".into());
+            scan_order(j, store, 0, rows, &Cands::Range(lo, hi), binds, left.as_deref(), None)
+        };
+        // The columns the list is in order on, where it was put in the probe's key order, or the cut's were.
+        let list_by = if order.is_some() { scan_by(j, store, 0, binds) } else if left.is_some() { only.as_ref().and_then(|o| o.by.clone()) } else { None };
         let list: Option<Vector<u32>> = match (order, &only, left) {
             (o, _, Some(left)) => Some(o.unwrap_or(left)),
             (o, Some(only), None) => Some(o.map_or_else(|| (lo..hi).filter(|&id| only.has(id)).collect(), |o| o.into_iter().filter(|&id| only.has(id)).collect())),
@@ -13719,6 +16084,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         struct Out { n: u64, fresh: Fresh, rows: Vector<i64>, counts: Vector<[u64; 2]>, skipped: u64, work: u64, failed: Option<String>, error: Option<Error>,
                      left: Option<Vector<u32>>, texts: Vec<String>, tally: [u64; 10] }
         let (head, collecting, cut_from, cap) = (cx.head, cx.collect.is_some(), cx.cut_from, cx.cap);
+        // Its writer's planned sort holds for each morsel's rows (`JoinRule::write_sorted`).
+        let sorting = !collecting && cx.fresh.get(head).is_some_and(|f| f.sorting);
         let screen = cx.screen;
         let atoms = Arc::clone(&cx.syms.atoms);
         let mut outs: Vec<Option<Out>> = (0..parts).map(|_| None).collect();
@@ -13728,6 +16095,11 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 jobs.spawn("a join's morsel", move |_| {
                     let mut syms = Interner { atoms, buf: String::new(), failed: Mutex::new(None), deferred: defer.then(Default::default) };
                     let mut fresh: Vec<Fresh> = if collecting { Vec::new() } else { vec![Fresh::default(); head + 1] };
+                    if sorting {
+                        fresh[head].plan_sorted(true);
+                    } else if !collecting {
+                        fresh[head].plan_open();
+                    }
                     let mut rows = rerail_blocks::vector::Vector::new();
                     let factor = factored(j);
                     let failed = factor.iter().map(|_| Default::default()).collect();
@@ -13737,7 +16109,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                       factor, screen, batch: kinds::batches(j, share == u64::MAX || !collecting, screen.map(|f| f.step), None), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0, work: 0, budget: share, stop: false,
                                       only_step: usize::MAX, only: None, list0: None, cut_from,
                                       counts: j.counts.iter().map(|_| Default::default()).collect(), first: Some((rows_of_first(j, src, store), first)),
-                                      left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| &*r.table)), extreme: extremes(j), check: None };
+                                      list0_by: None, left0: None, clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| &*r.table)), extreme: extremes(j), check: None, order_check: None, order_entered: false, first_atom: first_atom(j) };
                     let mut slots = slots.to_vec();
                     go(&mut w, 0, &mut slots);
                     flush_batches(&mut w);
@@ -13762,6 +16134,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         });
         if limited {
             cx.list0 = Some((RowsOf::of(j, src), list.unwrap_or_default()));
+            cx.list0_by = list_by;
         }
         if outs.iter().flatten().any(|o| !o.texts.is_empty()) {
             settle_deferred(cx, &mut outs.iter_mut().flatten().map(|o| (&mut o.texts, &mut o.fresh, &mut o.rows)).collect::<Vec<_>>());
@@ -13813,6 +16186,12 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let (head, collecting) = (cx.head, cx.collect.is_some());
         let from = cx.collect.as_ref().map_or(0, |c| c.len());
         let before = if collecting { None } else { Some(std::mem::take(&mut cx.fresh[head])) };
+        // Its writer's planned sort holds for the walk's own rows too.
+        if before.as_ref().is_some_and(|f| f.sorting) {
+            cx.fresh[head].plan_sorted(true);
+        } else if !collecting {
+            cx.fresh[head].plan_open();
+        }
         go(cx, 0, slots);
         flush_batches(cx);
         let mut texts = cx.syms.deferred.take().map_or_else(Vec::new, |d| d.texts);
@@ -13873,7 +16252,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     } else {
                         assert_eq!(store.rels[head].k, width, "a head row is its terms");
                         // In place, where the rows lie; then sorted whole: the atoms' order is not the deferred values'.
-                        fresh.map_rows(width, swap_row);
+                        fresh.map_rows(width, made, &store.rels[head].idx[0].cols, swap_row);
                         fresh.settle(&store.rels[head]);
                     }
                     texts.clear();
@@ -13941,8 +16320,8 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                        factor, screen: screen.as_ref(), batch: kinds::batches(j, limit.is_none() || no_collect, screen.as_ref().map(|f| f.step), limit.as_ref().and_then(|l| l.only.as_ref()).map(|o| o.0)), screening: Default::default(), tally: [0; 10], failed, snap: rerail_blocks::vector::Vector::new(), skipped: 0, deep: 0,
                        work: 0, budget: limit.as_ref().map_or(u64::MAX, |l| l.budget), stop: false,
                        only_step: limit.as_ref().and_then(|l| l.only.as_ref()).map_or(usize::MAX, |o| o.0), only: limit.and_then(|l| l.only).map(|o| o.1), list0: None,
-                       cut_from: usize::MAX, counts: j.counts.iter().map(|_| Default::default()).collect(), first: None, left0: None,
-                       clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| &*r.table)), extreme: extremes(j), check };
+                       cut_from: usize::MAX, counts: j.counts.iter().map(|_| Default::default()).collect(), first: None, list0_by: None, left0: None,
+                       clock: StepClock::start(j, store.rels.get(head).map_or("?", |r| &*r.table)), extreme: extremes(j), check, order_check: None, order_entered: false, first_atom: first_atom(j) };
     if cx.collect.is_none() { cx.cut_from = tail(j); }
     let t_setup = t_call.map(|t| t.elapsed());
     let mut slots = vec![0i64; j.nslots];
@@ -13979,6 +16358,18 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
             add(&cx, 0, 0, 1);
             add(&cx, 0, 1, p.lids.len() as u64);
             add(&cx, 1, 0, p.lids.len() as u64);
+            // The pairs are in left row order, then right row order (`Kernel::Join`): left rows ascending are the
+            // first atom's as they lie, its recorded runs planning the head's (the right rows for one left row in no
+            // order known), a planned run a run of them.
+            if cx.collect.is_none() && !p.lids.is_empty() && p.lids.is_sorted() {
+                let (lo, hi) = (p.lids[0], p.lids[p.lids.len() - 1] + 1);
+                cx.order_entered = true;
+                cx.order_check = order_check(j, cx.store, 0, rows0, lo, hi, &regroups_of(&cx, j), &cx.store.rels[cx.head].idx[0].cols, Some(1));
+                if let Some(c) = cx.order_check.as_ref().filter(|c| c.runs) {
+                    let led = c.led;
+                    cx.fresh[cx.head].plan_run_led(led);
+                }
+            }
             let mut last = u32::MAX;
             for (li, rid) in p.pairs.iter() {
                 // At a cut the pairs after it are left: `at0` stays at the row it stopped at.
@@ -13986,6 +16377,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                 if li != last {
                     last = li;
                     let id0 = p.lids[li as usize];
+                    order_part(&mut cx, 0, id0);
                     let row = rows0.row(id0);
                     for &(c, s) in b0 { slots[s] = row.at(c); }
                     cx.at0 = id0;
@@ -14001,8 +16393,10 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         }
         _ => if !morsels(&mut cx, &slots) { whole(&mut cx, &mut slots) },
     }
+    leave_order(&mut cx);
     // The walk's counts, into the join's, and its CPU by step.
     for (c, l) in j.counts.iter().zip(&cx.counts) { c[0].add(l[0].get()); c[1].add(l[1].get()); }
+    if walked::on() { walked::rows(j, cx.counts.iter().map(|l| [l[0].get(), l[1].get()])); }
     if cx.clock.is_some() {
         for (l, x) in cx.last.iter_mut().zip(j.step_lookups.iter()) {
             if let Some(l) = l { x[5].add(std::mem::take(&mut l.hits)); }
@@ -14014,7 +16408,7 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         if c.class.is_none() && let Some((vals, n, _)) = &c.each {
             let plan = j.class.get().and_then(|p| p.as_ref().ok()).expect("a checked walk's plan");
             let ys = each_ys.expect("a walk for each value's slots");
-            c.class = Some(class_site::run_aside(plan, class_site::Args { j, head: cx.head, store: cx.store, fresh: &mut [], preset, collect: None, paired: None, syms: &mut *cx.syms }, true, None, class_site::Drive::Bindings(ys, vals, *n))?);
+            c.class = Some(class_site::run_aside(plan, class_site::Args { j, head: cx.head, store: cx.store, fresh: &mut [], preset, collect: None, paired: None, syms: &mut *cx.syms, screen: None }, true, None, class_site::Drive::Bindings(ys, vals, *n))?);
         }
         // A class capture (`RERAIL_CLASS_CAPTURE`) of a walk run once, not for each value.
         if c.each.is_none() && let Some(Ok(plan)) = j.class.get() {
@@ -14036,9 +16430,9 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
         let total = cx.list0.as_ref().map_or(0, |l| l.1.len() as u64);
         // Cut: the first step's rows from the one it stopped at; with no rows known, all (`None`).
         let left = cx.stop.then(|| cx.list0.as_ref().map(|(of, list)| {
-            if let Some(l) = &cx.left0 { return Rows0::left(*of, l); }
+            if let Some(l) = &cx.left0 { return Rows0::left(*of, l, cx.list0_by.clone()); }
             let at = if cx.seen0 { list.iter().rposition(|&x| x == cx.at0).unwrap_or(0) } else { 0 };
-            Rows0::left(*of, &list[at..])
+            Rows0::left(*of, &list[at..], cx.list0_by.clone())
         }));
         let done = match &left { Some(Some(l)) => total - l.n.min(total), Some(None) => 0, None => total };
         if let Some(l) = limited {
@@ -14179,6 +16573,14 @@ fn ranges_from(steps: &[Step], bound: &[usize]) -> Vec<Option<Ranged>> {
                 }
                 found
             }
+            // A bounded min or max (decision 0511) of a keyed group: its bound is the range of its value column, read
+            // as a ranged probe's (`Found::within`) where its index orders a key's rows by that column after the keys
+            // (`index_then`); its extreme is then at an end of each run (`extreme_at_ends`). rf_fn_seen's latest
+            // binding before a read folded its whole scope's bindings for each of 886,905 reads, 1.1 s.
+            Step::Scalar { keys, col: Some(c), kind, bound: Some((limit, strict)), .. } if !keys.is_empty() && matches!(kind, ScalarKind::Max | ScalarKind::Min) => {
+                let end = Some((*limit, !*strict));
+                Some(if *kind == ScalarKind::Max { Ranged { col: *c, lo: None, hi: end, doc: false } } else { Ranged { col: *c, lo: end, hi: None, doc: false } })
+            }
             _ => None,
         };
         before.extend(bound_by(st));
@@ -14253,7 +16655,7 @@ pub mod posted_tests {
     /// a row (an id and its fences; the full-row order 6.5, with its tags).
     #[test]
     fn indexes_are_orders_shared_by_a_maintained_relation() {
-        let mut rel = Rel::new("t", b"iii");
+        let mut rel = Rel::new("t", b"iii", &[0, 1, 2]);
         // (0, 1) and (0) chain into the first order; (1) needs its own.
         rel.want(&[1, 0]);
         rel.want(&[0]);
@@ -14279,8 +16681,10 @@ pub mod posted_tests {
         let old = InRel::moved(rel);
         assert!(old.chains.iter().all(|ix| ix.runs() <= FROZEN_RUNS), "a frozen order holds a few runs");
         for ix in &old.chains {
-            // Each order an id and a print of its lead an id (`Index::led`, t56 step 7 C), and its fences.
-            assert!((ix.bytes() as f64) < 5.5 * old.n as f64, "{:?}: {} bytes a row", ix.cols, ix.bytes() as f64 / old.n as f64);
+            // Each order an id and a print of its lead an id (`Index::led`, t56 step 7 C), and its fences; a hash-led
+            // one its rows' hashes too (`Index::hashes`, 4 bytes a row).
+            let held = if ix.is_hashed() { 9.5 } else { 5.5 };
+            assert!((ix.bytes() as f64) < held * old.n as f64, "{:?}: {} bytes a row", ix.cols, ix.bytes() as f64 / old.n as f64);
         }
         let based = Rel::based("t", b"iii", &old, None).expect("a kept relation to start from");
         for (ix, kept) in based.idx.iter().zip(&old.chains) {
@@ -14296,11 +16700,11 @@ pub mod posted_tests {
     /// served the other's: its numbers were hashed as atoms, by id where no atom held them, at the threads' timing.)
     #[test]
     fn a_relations_symbol_columns_are_its_own_layouts_never_its_names() {
-        let (mut chunk, other) = (Rel::new("dead_traits", b"aiaai"), Rel::new("dead_traits", b"aaaaa"));
+        let (mut chunk, other) = (Rel::new("dead_traits", b"aiaai", &[0, 1, 2, 3, 4]), Rel::new("dead_traits", b"aaaaa", &[0, 1, 2, 3, 4]));
         assert_eq!(chunk.types, b"iiiii", "a symbol held as an atom is read as an integer");
         assert_eq!(chunk.syms, [true, false, true, true, false]);
         assert_eq!(other.syms, [true; 5], "the other layout keeps its own");
-        assert!(Rel::new("t", b"ii").syms.is_empty() && Rel::new("t", b"si").syms.is_empty(), "no column held as an atom");
+        assert!(Rel::new("t", b"ii", &[0, 1]).syms.is_empty() && Rel::new("t", b"si", &[0, 1]).syms.is_empty(), "no column held as an atom");
         for i in 0..50i64 {
             chunk.push(&[i, 1 << 33, i % 7, i % 3, 600_000 + i]);
         }
@@ -14313,13 +16717,12 @@ pub mod posted_tests {
         assert_eq!(Rel::compacted("dead_traits", old.types(), &old, None).syms, old.syms, "compacted");
     }
 
-    /// A wave's derived rows partly in the first order already (decision 0187: the batch notes where its rows leave
-    /// it): stretches in order, rows out of order between them, repeats and rows held from earlier waves, checked in
-    /// batches as they come. The relation then holds the same rows in the same places as when every row was sorted
-    /// (`add`: in no known order), and an order re-sorted on other columns (`reorder`, its runs' ranges known
-    /// sorted) answers as the other's does.
+    /// A wave's derived rows in runs (AD-015): runs its writer planned in the first order, and between them runs its
+    /// writer sorts, with repeats and rows held from earlier waves, checked in batches as they come. The relation then
+    /// holds the same rows in the same places as when every row was in one run its writer sorts, and an order
+    /// re-sorted on other columns (`reorder`, its runs' ranges known sorted) answers as the other's does.
     #[test]
-    fn a_waves_rows_in_order_are_merged_not_sorted() {
+    fn a_waves_planned_runs_are_merged_not_sorted() {
         // The sorted settle's merge (a lattice's, `RERAIL_SETTLE=sorted`).
         set_settle_sorted(Some(true));
         let mut x: u64 = 5;
@@ -14327,32 +16730,33 @@ pub mod posted_tests {
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((x >> 33) % m) as i64
         };
-        let (mut known, mut plain) = (Rel::new("t", b"iii"), Rel::new("t", b"iii"));
+        let (mut known, mut plain) = (Rel::new("t", b"iii", &[0, 1, 2]), Rel::new("t", b"iii", &[0, 1, 2]));
         for rel in [&mut known, &mut plain] {
             rel.want(&[2]);
         }
         for w in 0..4 {
             let (mut f, mut g) = (Fresh::default(), Fresh::default());
+            g.plan_open();
             let rows = if w == 2 { 2 * FRESH_BATCH + 999 } else { 6000 };
             let mut made = 0;
             while made < rows {
-                // A stretch in the first order (the columns in turn), then a few rows
-                // as they come.
+                // A planned run in the first order (the columns in turn), then a few rows its writer sorts.
                 let mut stretch: Vec<Vector<i64>> = (0..100 + next(400)).map(|_| rerail_blocks::vector![next(60), next(30), next(25)]).collect();
                 let first = known.idx[0].cols.clone();
                 stretch.sort_by(|a, b| runs::cmp_vals(&first, a, b));
+                let planned = stretch.len();
                 stretch.extend((0..next(4)).map(|_| rerail_blocks::vector![next(60), next(30), next(25)]));
-                for row in stretch.into_iter().take(rows - made) {
+                for (i, row) in stretch.into_iter().take(rows - made).enumerate() {
+                    if i == 0 {
+                        f.plan_run();
+                    } else if i == planned {
+                        f.plan_open();
+                    }
                     f.offer(&row, &known);
                     g.offer(&row, &plain);
-                    g.lost = true;
                     made += 1;
                 }
             }
-            assert!(!f.lost, "wave {w}: the batch kept its breaks");
-            // Few against the rows offered: a row the relation holds is dropped as it is offered (`Rel::holds`), so
-            // by the last waves most are never written, while each stretch's few rows out of order still break it.
-            assert!(f.breaks.len() * 20 < rows + 20, "wave {w}: few breaks");
             assert!(w == 0 || f.n < rows, "wave {w}: rows the relation holds are not written");
             known.push_fresh(f, false);
             plain.push_fresh(g, false);
@@ -14362,12 +16766,12 @@ pub mod posted_tests {
                 rel.set_delta(lo, hi);
             }
         }
-        // An order re-sorted on other columns (a chain of key sets), its runs over ranges known sorted or not.
+        // An order of a reader's key (led by its hash), its runs over ranges known sorted or not.
         for rel in [&mut known, &mut plain] {
             rel.want(&[2, 1]);
         }
         let ids = |rel: &Rel, key: &[i64]| {
-            let ix = rel.idx.iter().find(|ix| ix.cols[..2] == [2, 1]).expect("an order on (2, 1)");
+            let ix = rel.idx.iter().find(|ix| ix.key_cols()[..2] == [2, 1] || ix.key_cols()[..2] == [1, 2]).expect("an order on (2, 1)");
             let mut v: Vector<u32> = ix.find(&rel.data, 3, key, None).ids().collect();
             v.sort_unstable();
             v
@@ -14380,17 +16784,42 @@ pub mod posted_tests {
         }
     }
 
+    /// Every planned run is checked as its rows are offered (`Fresh::verify_row`, debug builds and `order_verify`),
+    /// whatever writer offers them: the native CPU path's runs had no check (a run of `rf_def_rr_dk` whose document
+    /// fell within it, from a plan that took any node's `docof` as one value a run, changed the findings unseen). A
+    /// led run is checked on its leading columns alone, and each run from its own first row.
+    #[test]
+    fn a_planned_runs_rows_are_checked_against_its_claim_as_offered() {
+        let rel = Rel::new("t", b"iii", &[0, 1, 2]);
+        let mut f = Fresh::default();
+        f.plan_run_led(Some(1));
+        for row in [[1, 9, 0], [1, 2, 0], [2, 0, 0]] {
+            f.offer(&row, &rel);
+        }
+        // A new run starts from its own first row; a run its writer sorts claims nothing.
+        f.plan_run();
+        f.offer(&[0, 0, 1], &rel);
+        f.plan_open();
+        f.offer(&[0, 0, 0], &rel);
+        f.plan_run();
+        f.offer(&[5, 5, 5], &rel);
+        let late = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.offer(&[5, 4, 9], &rel)));
+        let said = late.expect_err("a row before the last in its planned run").downcast::<String>().map(|s| *s).unwrap_or_default();
+        assert!(said.contains("out of the order its plan derives"), "{said}");
+    }
+
     /// A settle's reader of its slots (`SlotRuns`) reads and writes each slot's value where `Slots` does: over a
     /// relation's own tail (lent, its chunks small and many), the room's next regions, and spans across a chunk's end.
     #[test]
     fn a_settles_resolved_slots_are_the_slots_values() {
         for held in [0usize, 3, 700, 5000] {
-            let mut rel = Rel::new("t", b"iii");
+            let mut rel = Rel::new("t", b"iii", &[0, 1, 2]);
             for i in 0..held as i64 {
                 rel.push(&[i, -i, 7]);
             }
             rel.set_delta(0, rel.n);
             let mut f = Fresh::default();
+            f.plan_open();
             let n = 3 * rows::WAVE_SPAN as i64 + 517;
             for i in 0..n {
                 f.offer(&[n - i, i * 3, i % 5], &rel);
@@ -14420,11 +16849,12 @@ pub mod posted_tests {
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             ((x >> 33) % m) as i64
         };
-        let mut rel = Rel::new("t", b"iii");
+        let mut rel = Rel::new("t", b"iii", &[0, 1, 2]);
         rel.want(&[2]);
         let mut set: std::collections::BTreeSet<Vector<i64>> = Default::default();
         for w in 0..5 {
             let mut f = Fresh::default();
+            f.plan_open();
             // Few values a column: many repeats in the wave and many rows held from earlier waves.
             let rows = if w == 3 { 3 * FRESH_BATCH } else { 5000 };
             let mut new = std::collections::BTreeSet::new();
@@ -14494,16 +16924,15 @@ pub mod posted_tests {
     #[test]
     fn a_views_mark_finds_it_unchanged_over_its_source() {
         let source = |rows: i64| {
-            let mut input = Rel::new("kind", b"ii");
-            for i in 0..rows { input.push(&[i, i % 5]); } // copy: not block data (a test's input rows)
+            let mut input = Rel::new("kind", b"ii", &[0, 1]);
+            for i in 0..rows { input.push(&[i, i % 5]); }
             Derived::source(Arc::new(InRel::moved(input)), None)
         };
         let viewing = |src: &Arc<dyn crate::code_rule_dsl::facts::vtab::Source>| {
-            // copy: not block data (the test's relation under the view, its source's rows).
             let flat: Vector<i64> = (0..src.len()).flat_map(|r| [0, 1].map(|c| src.value(r, c))).collect();
             let n = flat.len() / 2;
             let mut v = Arc::into_inner(InRel::from_flat(flat, n, vec![b'i'; 2])).expect("a new relation");
-            v.view = Some(View { src: Arc::clone(src), cols: rerail_blocks::vector![0, 1], ids: None, eqs: Vec::new(), of: None });
+            v.view = Some(View { src: Arc::clone(src), cols: rerail_blocks::vector![0, 1], ids: None, eqs: Vec::new(), of: None, orders: OnceLock::new() });
             v
         };
         let a: Arc<dyn crate::code_rule_dsl::facts::vtab::Source> = source(40);
@@ -14512,7 +16941,7 @@ pub mod posted_tests {
         assert_eq!(view.delta_ids_since_mark(&mark).map(|d| d.counts()), Some((0, 0)), "the same view: unchanged");
         assert!(viewing(&a).delta_ids_since_mark(&mark).is_none(), "another relation over the source");
         // The same relation, rows and address, now over another source: its change is not known.
-        view.view = Some(View { src: source(40), cols: rerail_blocks::vector![0, 1], ids: None, eqs: Vec::new(), of: None });
+        view.view = Some(View { src: source(40), cols: rerail_blocks::vector![0, 1], ids: None, eqs: Vec::new(), of: None, orders: OnceLock::new() });
         assert!(view.delta_ids_since_mark(&mark).is_none(), "another source");
     }
 
@@ -14520,6 +16949,7 @@ pub mod posted_tests {
     /// a row found by a map of the node column.
     struct NodeKeyed(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>, HashMap<i64, usize>);
     impl crate::code_rule_dsl::facts::vtab::Source for NodeKeyed {
+        fn laid(&self) -> rerail_blocks::order::Laid { self.0.laid() }
         fn columns(&self) -> Vec<String> { self.0.columns() }
         fn len(&self) -> usize { self.0.len() }
         fn estimated_matches(&self, column: usize, batch: bool) -> usize { self.0.estimated_matches(column, batch) }
@@ -14538,7 +16968,7 @@ pub mod posted_tests {
     fn a_views_probes_by_its_key_are_its_copys() {
         let node = |d: i64, i: i64| (d << 32) | i;
         for by_source in [false, true] {
-            let mut input = Rel::new("node", b"iiii");
+            let mut input = Rel::new("node", b"iiii", &[0, 1, 2, 3]);
             for d in [3, 2, 1] {
                 for i in 0..200 {
                     // Ids out of row order within a document.
@@ -14595,9 +17025,36 @@ pub mod posted_tests {
     /// done: its live rows (a dead one left out) sorted on that column alone, stably (decision 0678 step 8), known
     /// sorted on it for the whole of them, so an order on it is its rows in place; rows that came in order on another
     /// column are left in it instead.
+    /// A kept relation with levels, kept as a relation's rows are (sorted on column 0 alone, its ties as they came,
+    /// decision 0678 step 8), read in by `kept_leveled`: known sorted on column 0 only, so a maintained run that starts
+    /// from it finds each of its rows, a tie's second row too. Taken as sorted on every column, the find of
+    /// `[5, 9]` among `[5, 9], [5, 1]` searched as if `[5, 1]` came first and missed it (K4's removal found no row).
+    #[test]
+    fn a_kept_leveled_relation_sorted_on_column_0_finds_its_ties() {
+        use rerail_blocks::packed::{Order, prepare};
+        let rows: [[i64; 2]; 3] = [[5, 9], [5, 1], [7, 0]];
+        let block = rerail_blocks::block::Block::anon(rerail_blocks::block::kind::KEPT, 1 << 20);
+        let spec = rerail_blocks::relation::Spec { widths: vec![8; 2], sort: Some(0), indexes: Vec::new(), min_log: 0 };
+        let levels = [0u32, 1, 2];
+        let packed = rerail_blocks::scratch::with(|s| {
+            let c = s.take::<i64>(6);
+            for (i, v) in (0..2).flat_map(|c| rows.iter().map(move |r| r[c])).enumerate() {
+                c[i] = v;
+            }
+            prepare(s, c, 3, 2, &spec, Some(&levels[..]), Order::Column, None, false).place_in(&block).0
+        });
+        assert_eq!((0..3).map(|i| [packed.get(i, 0), packed.get(i, 1)]).collect::<Vec<_>>(), rows, "ties as they came");
+        let old = InRel::kept_leveled(packed, b"ii".to_vec()).expect("kept with levels");
+        assert!(old.sorted.within(&[0, 1], 0, 3).is_empty(), "not known sorted on both columns");
+        let rel = Rel::based("t", b"ii", &old, None).expect("started from its kept rows");
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(rel.find(row, |_| false), Some(i as u32), "row {row:?}");
+        }
+    }
+
     #[test]
     fn a_relation_declared_sorted_is_laid_out_in_order() {
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         rel.ordered = true;
         for row in [[5, 1], [2, 9], [5, 0], [1, 1], [2, 3]] {
             assert!(rel.push(&row));
@@ -14609,7 +17066,7 @@ pub mod posted_tests {
         assert_eq!(rows, [[1, 1], [2, 3], [5, 1], [5, 0]], "on column 0, ties as they came");
         assert_eq!((r.ndead, r.sorted.within(&[0], 0, r.n as u32)), (0, vec![(0, 4)]));
         // Rows that come in order on column 1 (a join's output, in its probe side's order) stay so, known sorted on it.
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         rel.ordered = true;
         for row in [[5, 0], [2, 1], [9, 1], [1, 4]] {
             assert!(rel.push(&row));
@@ -14633,15 +17090,17 @@ pub mod posted_tests {
             fn indexed(&self, _: usize) -> bool { false }
             fn lookup(&self, _: usize, _: &[i64]) -> Option<rerail_blocks::vector::Vector<usize>> { None }
             fn value(&self, row: usize, c: usize) -> i64 { self.0.value(row, c) }
-            fn order(&self) -> Option<rerail_blocks::vector::Vector<usize>> { Some(rerail_blocks::vector![0, 1]) }
+            fn laid(&self) -> rerail_blocks::order::Laid { rerail_blocks::order::Laid::one(self.len() as u32, rerail_blocks::order::Order::on(0, &[1])) }
         }
         let cols = vec![Some(rerail_blocks::vector![1, 1, 2, 5]), Some(rerail_blocks::vector![3, 4, 0, 9])];
-        let src = super::columns_source(vec!["a".into(), "b".into()], cols);
+        let src = super::columns_source(vec!["a".into(), "b".into()], cols, rerail_blocks::order::Order::on(0, &[]));
         let r = InRel::over_source(Arc::new(InOrder(src.clone())), b"ii".to_vec());
-        assert_eq!(r.sorted.within(&[0], 0, 4), vec![(0, 4)], "a scan by its first column");
-        assert_eq!(r.sorted.within(&[0, 1], 0, 4), vec![(0, 4)], "in the order on both columns");
-        assert!(r.sorted.within(&[1], 0, 4).is_empty(), "not by its second alone");
-        assert!(InRel::over_source(src, b"ii".to_vec()).sorted.within(&[0], 0, 4).is_empty(), "a source with no order");
+        assert_eq!(r.orders().within(&[0], 0, 4), vec![(0, 4)], "a scan by its first column");
+        assert_eq!(r.orders().within(&[0, 1], 0, 4), vec![(0, 4)], "in the order on both columns");
+        assert!(r.orders().within(&[1], 0, 4).is_empty(), "not by its second alone");
+        let first = InRel::over_source(src, b"ii".to_vec());
+        assert_eq!(first.orders().within(&[0], 0, 4), vec![(0, 4)], "a source stated in order on its first column");
+        assert!(first.orders().within(&[0, 1], 0, 4).is_empty(), "and on that alone");
     }
 
 
@@ -14649,7 +17108,7 @@ pub mod posted_tests {
     #[test]
     fn statistics_from_postings_are_the_measured_ones() {
         let node = |d: i64, i: i64| (d << 32) | i;
-        let mut rel = Rel::new("t", b"iii");
+        let mut rel = Rel::new("t", b"iii", &[0, 1, 2]);
         // Each column's statistics are read from an order leading with it.
         for c in 0..3 { rel.want(&[c]); }
         // Column 0 a node (a key), column 1 a value shared within and across documents, column 2 another document's
@@ -14660,7 +17119,7 @@ pub mod posted_tests {
             }
         }
         let old = InRel::moved(rel);
-        let mut gone = Rel::new("g", b"iii");
+        let mut gone = Rel::new("g", b"iii", &[0, 1, 2]);
         for (d, i) in [(1, 0), (1, 1), (2, 3), (3, 9), (3, 12)] {
             gone.push(&[node(d, i), i % 3, if i % 2 == 0 { node(4 - d, i % 5) } else { i % 4 }]);
         }
@@ -14679,7 +17138,7 @@ pub mod posted_tests {
     fn statistics_counted_from_postings_are_those_of_the_rows() {
         use crate::code_rule_dsl::logic::plan::statkeep::RelStats;
         let node = |d: i64, i: i64| (d << 32) | i;
-        let mut rel = Rel::new("t", b"iiii");
+        let mut rel = Rel::new("t", b"iiii", &[0, 1, 2, 3]);
         // Each column's postings are read from an order leading with it.
         for c in 0..4 { rel.want(&[c]); }
         for i in 0..900 {
@@ -14690,7 +17149,7 @@ pub mod posted_tests {
             rel.push(&[first, i % 4, (i * 37) % 300, if i % 3 == 0 { node(6 - d, i % 9) } else { node(d, i % 13) }]);
         }
         let old = InRel::moved(rel);
-        let mut gone = Rel::new("g", b"iiii");
+        let mut gone = Rel::new("g", b"iiii", &[0, 1, 2, 3]);
         for id in [3usize, 40, 41, 300] {
             let r = old.row(id).to_vec();
             gone.push(&r);
@@ -14716,13 +17175,13 @@ pub mod posted_tests {
             out
         };
         let rel_of = |rows: &[[i64; 2]]| {
-            let mut r = Rel::new("g", b"ii");
+            let mut r = Rel::new("g", b"ii", &[0, 1]);
             for row in rows {
                 r.push(row);
             }
             InRel::moved(r)
         };
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         for i in 0..40 {
             rel.push(&[i, i % 3]);
         }
@@ -14764,14 +17223,14 @@ pub mod posted_tests {
         use rerail_blocks::table::{self, Access, Agg, Table};
         let c = |i: u16| ColumnIndex::new(i);
         let rel_of = |name: &str, rows: &[[i64; 2]]| {
-            let mut r = Rel::new(name, b"ii");
+            let mut r = Rel::new(name, b"ii", &[0, 1]);
             for row in rows {
                 r.push(row);
             }
             InRel::moved(r)
         };
         let maintained = |name: &str, first: &[[i64; 2]], gone: &[[i64; 2]], add: &[[i64; 2]]| {
-            let mut r = Rel::new(name, b"ii");
+            let mut r = Rel::new(name, b"ii", &[0, 1]);
             for row in first {
                 r.push(row);
             }
@@ -14834,12 +17293,12 @@ pub mod posted_tests {
     /// its rows added and those of them killed again leave each column's sketch as one made from its live rows alone.
     #[test]
     fn a_maintained_relations_sketches_are_its_live_rows() {
-        let mut r = Rel::new("s", b"ii");
+        let mut r = Rel::new("s", b"ii", &[0, 1]);
         for i in 0..400 {
             r.push(&[i % 50, i]);
         }
         let kept = Arc::new(InRel::moved(r));
-        let mut gone = Rel::new("g", b"ii");
+        let mut gone = Rel::new("g", b"ii", &[0, 1]);
         for i in (0..400).filter(|i| i % 9 == 0) {
             gone.push(&[i % 50, i]);
         }
@@ -14853,7 +17312,7 @@ pub mod posted_tests {
             assert!(new.kill_row(id));
         }
         let new = InRel::moved(new);
-        let mut fresh = Rel::new("f", b"ii");
+        let mut fresh = Rel::new("f", b"ii", &[0, 1]);
         for id in (0..new.len()).filter(|&id| !is_dead(&new.dead, id as u32)) {
             fresh.push(&[new.value(id, 0), new.value(id, 1)]);
         }
@@ -14870,7 +17329,7 @@ pub mod posted_tests {
     /// "no version after its maintain mode").
     #[test]
     fn a_relation_started_from_a_view_has_its_version() {
-        let src = crate::code_rule_dsl::logic::native::component::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![1, 2, 3]), Some(rerail_blocks::vector![10, 20, 30])]);
+        let src = crate::code_rule_dsl::logic::native::component::columns_source(vec!["a".into(), "b".into()], vec![Some(rerail_blocks::vector![1, 2, 3]), Some(rerail_blocks::vector![10, 20, 30])], rerail_blocks::order::Order::on(0, &[]));
         let old = InRel::over_source(src, b"ii".to_vec());
         let mut new = Rel::compacted("t", b"ii", &old, None);
         new.push(&[4, 40]);
@@ -14882,7 +17341,7 @@ pub mod posted_tests {
         let change = new.delta_ids_since_mark(&mark).expect("started from the view");
         assert_eq!(change.counts(), (0, 1), "since its mark: one row added, none gone");
         let mut added = Vec::new();
-        change.each(1, &mut |r| added.extend_from_slice(r)); // copy: not block data (the test's expected rows)
+        change.each(1, &mut |r| added.extend_from_slice(r));
         assert_eq!(added, vec![4, 40]);
     }
 
@@ -14898,7 +17357,7 @@ pub mod posted_tests {
             out
         };
         let derived = |rows: &mut dyn Iterator<Item = [i64; 2]>| {
-            let mut rel = Rel::new("t", b"ii");
+            let mut rel = Rel::new("t", b"ii", &[0, 1]);
             for r in rows {
                 rel.push(&r);
             }
@@ -14906,7 +17365,7 @@ pub mod posted_tests {
         };
         // In place (no row dead), and compacted first (half its rows dead: past `based`'s eighth).
         for dead in [0usize, 20] {
-            let mut kept = Rel::new("t", b"ii");
+            let mut kept = Rel::new("t", b"ii", &[0, 1]);
             for i in 0..40 {
                 kept.push(&[i, i % 3]);
             }
@@ -14931,12 +17390,12 @@ pub mod posted_tests {
     /// (a row deleted and derived again in both); none from a relation it did not start as.
     #[test]
     fn a_maintained_relation_gives_its_delta_from_the_one_it_started_as() {
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         for i in 0..40 {
             rel.push(&[i, i % 3]);
         }
         let old = Arc::new(InRel::moved(rel));
-        let mut gone = Rel::new("g", b"ii");
+        let mut gone = Rel::new("g", b"ii", &[0, 1]);
         for i in [2, 5, 30] {
             gone.push(&[i, i % 3]);
         }
@@ -14956,7 +17415,7 @@ pub mod posted_tests {
         assert_eq!(new.live_rows().expect("flat").len(), (40 - 3 + 2) * 2);
         assert!(new.delta_since(&gone).is_none() && old.delta_since(&old) == Some((rerail_blocks::vector::Vector::new(), rerail_blocks::vector::Vector::new())));
         // Too many dead to keep in place: made from the survivors, the same delta.
-        let mut most = Rel::new("g", b"ii");
+        let mut most = Rel::new("g", b"ii", &[0, 1]);
         for i in 0..20 {
             most.push(&[i, i % 3]);
         }
@@ -14975,14 +17434,14 @@ pub mod posted_tests {
     /// keeps through `based` and compaction.
     #[test]
     fn a_kept_relation_keeps_and_counts_its_levels() {
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         for i in 0..40 {
             rel.push(&[i, i % 3]);
         }
         let old = Arc::new(InRel::moved(rel));
         assert!(old.has_levels());
         assert_eq!(old.bytes(), 40 * 2 * 8 + 40 * 4);
-        let mut most = Rel::new("g", b"ii");
+        let mut most = Rel::new("g", b"ii", &[0, 1]);
         for i in 0..20 {
             most.push(&[i, i % 3]);
         }
@@ -15008,8 +17467,8 @@ pub mod posted_tests {
             c.push(if i % 2 == 0 { node(1, i % 5) } else { 3 });
         }
         let names: Vec<String> = ["a", "b", "c", "x"].iter().map(|s| (*s).to_owned()).collect();
-        let held = columns_source(names.clone(), vec![Some(a.clone()), Some(b.clone()), Some(c.clone()), None]);
-        let plain = columns_source(Vec::from(&names[..3][..]), vec![Some(a), Some(b), Some(c)]);
+        let held = columns_source(names.clone(), vec![Some(a.clone()), Some(b.clone()), Some(c.clone()), None], rerail_blocks::order::Order::on(0, &[]));
+        let plain = columns_source(Vec::from(&names[..3][..]), vec![Some(a), Some(b), Some(c)], rerail_blocks::order::Order::on(0, &[]));
         let mut want = crate::code_rule_dsl::facts::vtab::syntax::measured(&Unknown(plain));
         want.push(("x".to_owned(), 60, 60, 60, 60));
         assert_eq!(held.statistics().expect("held rows keep statistics"), want);
@@ -15018,7 +17477,7 @@ pub mod posted_tests {
     #[test]
     fn omitted_columns_obey_zero_semantics_in_indexed_probes() {
         for values in [rerail_blocks::vector![3], rerail_blocks::vector![3, 1, 3], rerail_blocks::vector![]] {
-            let source = columns_source(vec!["key".into(), "omitted".into()], vec![Some(values), None]);
+            let source = columns_source(vec!["key".into(), "omitted".into()], vec![Some(values), None], rerail_blocks::order::Order::on(0, &[]));
             for equal in [vec![], vec![(1, 0)], vec![(1, 7)], vec![(0, 3), (1, 0)], vec![(0, 3), (1, 7)]] {
                 let want: Vector<usize> = source.filter_eq(&equal).into_iter().map(|r| r as usize).collect();
                 assert_eq!(source.lookup_all(&equal), Some(want), "{equal:?}");
@@ -15061,8 +17520,8 @@ pub mod posted_tests {
     #[test]
     fn a_derived_inputs_key_of_one_row_is_measured() {
         let made = |rows: &[[i64; 3]]| {
-            let mut r = Rel::new("r", b"iii");
-            for row in rows { r.push(row); } // copy: not block data (a test's input rows)
+            let mut r = Rel::new("r", b"iii", &[0, 1, 2]);
+            for row in rows { r.push(row); }
             Arc::new(InRel::moved(r))
         };
         let unique = made(&[[1, 10, 100], [2, 20, 200], [3, 30, 300]]);
@@ -15076,6 +17535,7 @@ pub mod posted_tests {
     /// A source with no statistics of its own, so `measured` measures it.
     struct Unknown(Arc<dyn crate::code_rule_dsl::facts::vtab::Source>);
     impl crate::code_rule_dsl::facts::vtab::Source for Unknown {
+        fn laid(&self) -> rerail_blocks::order::Laid { self.0.laid() }
         fn columns(&self) -> Vec<String> { self.0.columns() }
         fn len(&self) -> usize { self.0.len() }
         fn estimated_matches(&self, c: usize, batch: bool) -> usize { self.0.estimated_matches(c, batch) }
@@ -15087,7 +17547,7 @@ pub mod posted_tests {
     impl InRel {
         fn clone_rows(&self) -> InRel {
             InRel { vers: Default::default(), viewed: false, keyed: self.keyed.clone(), k: self.k, n: self.n, rows: self.rows.clone(), view: None, base: false, types: self.types.clone(), syms: self.syms.clone(), stored: self.stored, idx: Mutex::new(HashMap::default()), chains: self.chains.clone(), sorted: self.sorted.clone(),
-                    sketches: self.sketches.clone(), serves: self.serves.clone(), dead: self.dead.clone(), ndead: self.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: self.level.clone(), stats: self.stats.clone() }
+                    sketches: self.sketches.clone(), serves: self.serves.clone(), dead: self.dead.clone(), ndead: self.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: self.level.clone(), stats: self.stats.clone() }
         }
     }
 }
@@ -15302,13 +17762,19 @@ pub struct SetfixCounts {
     /// Derived inputs' orders opened (an index asked for at a join's compile) and made (first probed), decision 0186.
     pub orders_opened: OrderCount,
     pub orders_made: OrderCount,
+    /// Rows put in an order, at every site (`runs::note_ordered`): sorted, or merged from runs into one.
+    pub rows_ordered: std::sync::atomic::AtomicU64,
     /// Rows a cut left that a walk going on from it read in their order, unsorted (`scan_order`, decision 0294).
     pub left_in_order: std::sync::atomic::AtomicU64,
     /// How a derived input's probes of a column set were answered (`InRel::index`), by path: no key, a block index
     /// found, a kept order, a keyed column, a sorted view, a source's own block index, a source's lookup, a composite
     /// source, a selective lead column, a selective chain, a block index built, a lazily sorted order of its own, a
     /// source's block index (filtered view), a view's index in a home of its own (0478 step 5e), an empty view.
-    pub index_paths: [std::sync::atomic::AtomicU64; 15],
+    /// ... and (15) the order its rows are recorded to lie in, read in place (`InRel::lies_on`); (16) value bitmaps the
+    /// order planner chose (`serving::planned`).
+    pub index_paths: [std::sync::atomic::AtomicU64; 17],
+    /// The thread CPU, in ns, `index_paths`' each path took to answer (its build, where it builds).
+    pub index_path_ns: [std::sync::atomic::AtomicU64; 17],
     /// Frozen relations' dead rows handed to their block relation (`in_block_dead`), and those not (they lay in
     /// another block, or it had some).
     pub dead_kept: [std::sync::atomic::AtomicU64; 2],
@@ -15371,7 +17837,7 @@ pub struct TestLattice(Rel);
 impl TestLattice {
     /// A relation of two columns, `min` by its first.
     pub fn min() -> TestLattice {
-        let mut rel = Rel::new("t", b"ii");
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
         rel.set_lattice("min", 1, Arc::new(super::Min), None).expect("a lattice");
         TestLattice(rel)
     }
@@ -15420,14 +17886,16 @@ pub mod fresh_tests {
         use rerail_join_classes::dedup::DedupMethod;
         let held: Vec<[i64; 2]> = (0..50).map(|i| [i, i * 3]).collect();
         let wave = |rows: &[[i64; 2]], method: DedupMethod| {
-            let mut rel = Rel::new("t", b"ii");
+            let mut rel = Rel::new("t", b"ii", &[0, 1]);
             let mut f = Fresh::default();
+            f.plan_open();
             for r in &held {
                 f.offer(r, &rel);
             }
             assert!(rel.push_fresh(f, false));
             rel.set_delta(0, rel.n);
             let mut f = Fresh::default();
+            f.plan_open();
             f.set_dedup(method);
             for r in rows {
                 f.offer(r, &rel);
@@ -15454,40 +17922,127 @@ pub mod fresh_tests {
     /// A wave's rows come in an order of their own (here on column 2, not the first order's column 0), with repeats
     /// and rows the relation holds: they are kept as they came, the repeats and the held ones dropped, the order they
     /// lie in recorded (column 2), and the relation holds what the sorted settle gives, its orders answering alike.
-    /// A relation frozen with its first order unbuilt (no probe bound it, `Rel::defer_first`) keeps no order: the
-    /// close sorts none (`index_rest`). A reader's probe of its columns then builds its own order and finds each
-    /// key's rows; a probe of every column finds the one row.
+    /// The order rows lie in (`lying_order`), by each column's step bits (`Steps`), is the one the search over the rows
+    /// finds: the greedy pick of each next column by its rows out of order (`runs::cmp_ids`), the first order's columns
+    /// first on a tie, and the stretches between the rows out of it.
     #[test]
-    fn a_first_order_no_probe_bound_is_not_built_at_the_close() {
-        let row = |i: i64| [i % 13, (i * 7) % 29, i];
-        let mut rel = Rel::new("t", b"iii");
+    fn the_order_rows_lie_in_is_the_search_over_the_rows() {
+        let reference = |d: &[i64], k: usize, lo: u32, hi: u32, first: &[usize]| -> Vec<(u32, u32, Vec<usize>)> {
+            let breaks = |cols: &[usize]| (lo + 1..hi).filter(|&i| runs::cmp_ids(d, k, cols, i - 1, i).is_gt()).collect::<Vec<u32>>();
+            let tries: Vec<usize> = first.iter().copied().chain((0..k).filter(|c| !first.contains(c))).collect();
+            let (mut cols, mut best) = (Vec::<usize>::new(), usize::MAX);
+            loop {
+                let mut pick: Option<(usize, usize)> = None;
+                for &c in tries.iter().filter(|c| !cols.contains(c)) {
+                    let mut t = cols.clone();
+                    t.push(c);
+                    let b = breaks(&t).len();
+                    if (cols.is_empty() || b <= best) && pick.is_none_or(|p| b < p.1) {
+                        pick = Some((c, b));
+                    }
+                }
+                let Some((c, b)) = pick else { break };
+                cols.push(c);
+                best = b;
+            }
+            let mut out = Vec::new();
+            let mut start = lo;
+            for i in breaks(&cols).into_iter().chain([hi]) {
+                if (i - start) as usize >= IN_ORDER.min((hi - lo) as usize) {
+                    out.push((start, i, cols.clone()));
+                }
+                start = i;
+            }
+            out
+        };
+        let k = 3;
+        // Rows in order on column 1 in long stretches, column 0 in runs of ties, column 2 noise; and a few cases of
+        // their own: in order throughout, reversed, all equal.
+        let mut x = 12345u64;
+        let mut noise = || {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (x >> 40) as i64 % 50
+        };
+        let mixed: Vec<i64> = (0..3000i64).flat_map(|i| [i / 7 % 40, (i % 900) / 3, noise()]).collect();
+        let sorted: Vec<i64> = (0..700i64).flat_map(|i| [i, i / 2, 0]).collect();
+        let reversed: Vec<i64> = (0..700i64).flat_map(|i| [700 - i, 3, i % 5]).collect();
+        let same: Vec<i64> = (0..300).flat_map(|_| [4, 4, 4]).collect();
+        for (d, name) in [(&mixed, "mixed"), (&sorted, "sorted"), (&reversed, "reversed"), (&same, "same")] {
+            let n = (d.len() / k) as u32;
+            for (lo, hi) in [(0, n), (5, n - 3), (64, 128), (63, 200), (n - 1, n)] {
+                for first in [vec![0, 1], vec![1], vec![2, 0]] {
+                    let got: Vec<(u32, u32, Vec<usize>)> = lying_order(&d[..], k, lo, hi, &first).into_iter().map(|(a, b, c)| (a, b, c.iter().copied().collect())).collect();
+                    assert_eq!(got, reference(&d[..], k, lo, hi, &first), "{name} {lo}..{hi} first {first:?}");
+                }
+            }
+        }
+    }
+
+    /// A wave's rows read a column's stretch at a time (`SlotRuns::values`, each span's stretch copied where it lies)
+    /// are those read a value at a time, across spans and the chunks within them.
+    #[test]
+    fn a_waves_rows_read_a_stretch_at_a_time_are_those_read_a_value_at_a_time() {
+        let rel = Rel::new("t", b"iii", &[0, 1, 2]);
         let mut f = Fresh::default();
-        for i in 0..500 {
+        // Its writer's rows a run it sorts (AD-015).
+        f.plan_open();
+        let n = 5 * rows::WAVE_SPAN as i64 + 77;
+        for i in 0..n {
+            f.offer(&[i, (i * 37) % 101, -i], &rel);
+        }
+        let room = Arc::clone(f.room.as_ref().expect("rows in a room"));
+        let data = SlotRuns { slots: Slots { room: &room, spans: &f.spans }, k: 3, runs: std::mem::take(&mut f.span_cols) };
+        let end = f.end as u32;
+        for (lo, len) in [(0u32, end as usize), (1, 255), (1000, 300), (rows::WAVE_SPAN - 3, 7), (2 * rows::WAVE_SPAN + 500, 2000), (end - 5, 5)] {
+            for c in 0..3 {
+                let mut got = vec![0i64; len];
+                data.values(lo, 3, c, &mut got);
+                let want: Vec<i64> = (lo..lo + len as u32).map(|q| data.value(q, 3, c)).collect();
+                assert_eq!(got, want, "rows {lo}.. column {c}");
+            }
+        }
+    }
+
+    /// Two writers' rows absorbed into one (a morsel's into its stratum's) keep each row's tag, and the relation's
+    /// set, given the rows by their tags, holds each of them: the repeats across the writers dropped, and the rows the
+    /// relation held before.
+    #[test]
+    fn an_absorbed_writers_rows_keep_their_tags_and_the_set_holds_them() {
+        let row = |i: i64| [i % 1500, i / 3];
+        let mut rel = Rel::new("t", b"ii", &[0, 1]);
+        let mut f = Fresh::default();
+        // Each writer's rows a run it sorts (AD-015).
+        f.plan_open();
+        for i in (0..9000).step_by(7) {
             f.offer(&row(i), &rel);
         }
         assert!(rel.push_fresh(f, false));
         rel.set_delta(0, rel.n);
-        let mut f = Fresh::default();
-        for i in 300..800 {
-            f.offer(&row(i), &rel);
+        let from = rel.n;
+        let (mut a, mut b) = (Fresh::default(), Fresh::default());
+        a.plan_open();
+        b.plan_open();
+        for i in 0..3000 {
+            a.offer(&row(i), &rel);
         }
-        assert!(rel.push_fresh(f, false));
-        rel.set_delta(500, rel.n);
-        assert!(rel.idx[0].deferred, "no probe bound the first order");
-        let frozen = InRel::moved(rel);
-        assert!(frozen.chains.is_empty(), "no order built at the close: {:?}", frozen.chains.iter().map(|o| o.cols.clone()).collect::<Vec<_>>());
-        assert_eq!(frozen.len(), 800);
-        for key in 0..13i64 {
-            let mut got = 0;
-            frozen.probe_each(&[0], &[key], &mut |v| { assert_eq!(v(0), key); got += 1 });
-            assert_eq!(got, (0..800).filter(|i| i % 13 == key).count(), "key {key}'s rows");
+        for i in 2000..6000 {
+            b.offer(&row(i), &rel);
         }
-        for i in (0..800).step_by(37) {
-            let r = row(i);
-            let mut got = 0;
-            frozen.probe_each(&[0, 1, 2], &r, &mut |v| { assert_eq!([v(0), v(1), v(2)], r); got += 1 });
-            assert_eq!(got, 1, "row {i} by every column");
+        a.settle(&rel);
+        b.settle(&rel);
+        a.absorb(b);
+        assert!(!a.untagged && a.tags.len() == a.end, "the writers' tags kept");
+        assert!(rel.push_fresh(a, false));
+        let want: std::collections::BTreeSet<[i64; 2]> = (0..6000).map(row).filter(|r| !(0..9000).step_by(7).map(row).any(|h| h == *r)).collect();
+        let got: Vec<[i64; 2]> = (from..rel.n).map(|id| { let r = rel.row(id); [r[0], r[1]] }).collect();
+        assert_eq!(got.len(), want.len(), "each new row once");
+        assert_eq!(got.iter().copied().collect::<std::collections::BTreeSet<_>>(), want);
+        assert_eq!(rel.members_n, rel.n, "the set holds every row");
+        for id in 0..rel.n {
+            let r = rel.row(id);
+            assert_eq!(rel.holds(&r, Seen::hash(r.iter().copied())), Some(true), "row {id} held");
         }
+        assert_eq!(rel.holds(&[-1, -1], Seen::hash([-1i64, -1].into_iter())), Some(false));
     }
 
     #[test]
@@ -15497,8 +18052,9 @@ pub mod fresh_tests {
         let mut sides = Vec::new();
         for sorted in [false, true] {
             set_settle_sorted(Some(sorted));
-            let mut rel = Rel::new("t", b"iii");
+            let mut rel = Rel::new("t", b"iii", &[0, 1, 2]);
             let mut f = Fresh::default();
+            f.plan_open();
             for r in &held {
                 f.offer(r, &rel);
             }
@@ -15507,6 +18063,7 @@ pub mod fresh_tests {
             let from = rel.n;
             take_settled_as_came();
             let mut f = Fresh::default();
+            f.plan_open();
             for i in 0..1000 {
                 f.offer(&row(i), &rel);
                 f.offer(&row(i / 2), &rel);
@@ -15535,13 +18092,14 @@ pub mod fresh_tests {
                 assert!(rel.contains(&row(i)), "row {i} held");
             }
             assert!(!rel.contains(&[5, 5, 5000]));
-            // No probe binds its first order: left unbuilt, its set answering (`Rel::defer_first`); a probe's order
-            // wanted builds it from the orders the rows lie in, and it answers the same.
-            assert!(rel.idx[0].deferred, "the first order left unbuilt");
-            // A probe of every column: the relation's set answers it (`probe_whole`), the first order left unbuilt;
-            // each row found by itself, its delta's only in the delta, and no row of values not held.
+            // Its first order the one it was made in (`Rel::new`: column 0 first, AD-015), every row recorded in it from
+            // the first wave on.
+            assert_eq!(rel.idx[0].rows(), rel.n, "the first order holds every row from the first wave on");
+            assert_eq!(rel.idx[0].cols[0], 0, "the first order leads with the column the first rows came in");
+            // A probe of every column: the first order answers it; each row found by itself, its delta's only in the
+            // delta, and no row of values not held.
             rel.want(&[2, 0, 1]);
-            assert!(rel.idx[0].deferred, "a probe of every column builds no order");
+            assert_eq!(rel.idx.len(), 1, "a probe of every column builds no order");
             for i in (0..1000).step_by(7) {
                 let r = row(i);
                 let (key, keys) = ([r[2], r[0], r[1]], [2usize, 0, 1]);
@@ -15556,15 +18114,16 @@ pub mod fresh_tests {
             }
             let (none, _) = rel.probe(&[0, 1, 2], &[5, 5, 5000], false);
             assert!(!none.any(|id| rel.row(id as usize).iter().eq([5i64, 5, 5000].iter())), "no row of values not held");
-            // A probe of columns 1 and 2: the first order takes them, as the rows lie (column 2, then 1), and sorts
-            // only the ties on column 2 of the rows that came after the held ones.
+            // A probe of columns 1 and 2: another order led by their hash, then them; the first, its rows' order,
+            // never changes (AD-015).
+            let first = rel.idx[0].cols.clone();
             rel.want(&[1, 2]);
-            if !sorted {
-                assert_eq!(&rel.idx[0].cols[..], &[2, 1, 0], "the order leads with the column the rows came in");
-            }
-            assert_eq!(rel.idx.len(), 1, "the first order serves the probe");
+            assert_eq!(rel.idx[0].cols, first, "the first order is the one its rows are stored in");
+            assert!(rel.idx[1].is_hashed(), "another order, led by the key's hash");
+            let mut lead = rel.idx[1].hash_key().to_vec();
+            lead.sort_unstable();
+            assert_eq!(lead, [1, 2], "another order hashes the probe's columns");
             rel.want(&[0]);
-            assert!(!rel.idx.iter().any(|ix| ix.deferred), "built once a probe binds it");
             assert_eq!(rel.idx.iter().map(|ix| ix.rows()).max(), Some(rel.n), "every row in its runs");
             for i in 0..1000 {
                 assert!(rel.contains(&row(i)), "row {i} held, the order built");
@@ -15576,16 +18135,20 @@ pub mod fresh_tests {
         assert_eq!(sides[0], sides[1], "the same rows as the sorted settle's");
     }
 
+    /// A reader's key wanted while a wave's rows are in hand, settled or not, never reorders the relation's first
+    /// order (AD-015): the rows land in it, in the run their writer planned, and the key is another order.
     #[test]
-    fn rows_settled_before_a_reorder_are_sorted_again() {
+    fn a_readers_key_never_reorders_the_first_order() {
         // The sorted settle (a lattice's, `RERAIL_SETTLE=sorted`): rows kept as they came are not sorted at all.
         set_settle_sorted(Some(true));
         for settle_first in [false, true] {
-            let mut rel = Rel::new("t", b"iiii");
+            let mut rel = Rel::new("t", b"iiii", &[0, 1, 2, 3]);
             let old = rel.idx[0].cols.clone();
             let mut rows: Vector<[i64; 4]> = (0..500i64).map(|i| [i, (i * 7919) % 211, i % 3, 0]).collect();
             rows.sort_by(|a, b| runs::cmp_vals(&old, a, b));
+            // Its writer's run planned in the old first order.
             let mut f = Fresh::default();
+            f.plan_run();
             for (i, r) in rows.iter().enumerate() {
                 f.offer(r, &rel);
                 if settle_first && i == 300 {
@@ -15594,7 +18157,8 @@ pub mod fresh_tests {
             }
             rel.want(&[1]);
             let cols = rel.idx[0].cols.clone();
-            assert_ne!(cols, old, "the first order changed");
+            assert_eq!(cols, old, "the first order never changes");
+            assert_eq!(rel.idx[1].hash_key(), [1], "the reader's key another order, led by its hash");
             assert!(rel.push_fresh(f, false));
             assert_eq!(rel.n, 500);
             for id in 1..rel.n as u32 {
@@ -15655,4 +18219,14 @@ pub fn register(db: &rusqlite::Connection) -> rusqlite::Result<()> {
     const DERIVED: Module<DerivedTab> = Module::eponymous_only_module();
     db.create_module(c"set_derived", &DERIVED, None)?;
     Ok(())
+}
+
+/// The document of node cell `v` read by `cells`, the chunk's the rule is made in (`JoinRule::document`, and a join
+/// class's document reads, `class_site::docs_of`): a based cell's by its page, else a located id's key.
+#[inline]
+pub(super) fn document_in(cells: Option<&dyn crate::code_rule_dsl::facts::vtab::Cells>, v: i64) -> i64 {
+    match cells {
+        Some(c) if rerail_blocks::located::is_based_cell(v) => c.document(v).unwrap_or(-1),
+        _ => rerail_blocks::located::Located::key_wide(v),
+    }
 }

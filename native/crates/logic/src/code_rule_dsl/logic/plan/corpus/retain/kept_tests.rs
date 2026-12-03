@@ -51,7 +51,7 @@ fn fixture(store: &ContentStore, count: usize) -> (V, HashMap<String, u64>, InKe
         let input = format!("input{i}");
         let result = format!("result{i}");
         let rows: Vector<i64> = (1..=3).map(|d| (d << 32) | i as i64).collect();
-        let source = component::columns_source(vec!["c0".into()], vec![Some(rows.clone())]);
+        let source = component::columns_source(vec!["c0".into()], vec![Some(rows.clone())], rerail_blocks::order::Order::on(0, &[]));
         let docs = docs_of(source.as_ref(), 0, &crate::code_rule_dsl::logic::plan::Cells::plain(1));
         let d = digest(source.as_ref(), &crate::code_rule_dsl::logic::plan::Cells::plain(1));
         assert_eq!(digest_of_docs(&docs), d);
@@ -367,7 +367,7 @@ fn a_frames_digests_are_of_content_whichever_ids_its_atoms_have() {
     assert_ne!(ra, rb, "the same rows, held under other ids");
     let digest = crate::code_rule_dsl::logic::plan::rows_digest;
     assert_eq!(digest(&ca, &ra, 2), digest(&cb, &rb, 2), "the same rows' digest in either");
-    let source = |r: &[i64]| component::columns_source(vec!["m".into(), "x".into(), "k".into()], (0..3).map(|c| Some(r.chunks(3).map(|row| row[c]).collect())).collect());
+    let source = |r: &[i64]| component::columns_source(vec!["m".into(), "x".into(), "k".into()], (0..3).map(|c| Some(r.chunks(3).map(|row| row[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
     assert_eq!(super::digest(source(&ra).as_ref(), &ca), super::digest(source(&rb).as_ref(), &cb), "a source's too");
     assert_eq!(super::digest(source(&ra).as_ref(), &ca), digest(&ca, &ra, 2), "a source's digest is its rows'");
     // Other rows, other digests: `len` and `os.path` swapped in one row.
@@ -381,4 +381,43 @@ fn a_frames_digests_are_of_content_whichever_ids_its_atoms_have() {
     // By id, as before, the two differed.
     let plain = crate::code_rule_dsl::logic::plan::Cells::plain(3);
     assert_ne!(digest(&plain, &ra, 2), digest(&plain, &rb, 2), "ids are no content");
+}
+
+/// A changed granule's rows (`picked_ids`: an owner's rows in short runs, owners interleaved over the source) read by
+/// the store's writer as columns (`PickedRows::columns_into`) are its rows, whether read by ranges and gathers or
+/// copied from the source's columns decoded once for all its granules (`PickedRows::whole`), and the decode is
+/// shared: every granule of either read alike.
+#[test]
+fn a_picked_granules_columns_are_its_rows_by_ranges_or_the_whole_decode() {
+    use rerail_blocks::packed::RowsIn as _;
+    // Owners' rows in runs of 1 to 13, 40 owners taking turns; column 0 the owner's node ids (document << 32).
+    let mut rows: Vec<[i64; 3]> = Vec::new();
+    let mut i = 0i64;
+    while rows.len() < 5_000 {
+        let doc = (i * 7) % 40 + 1;
+        for j in 0..(i % 13 + 1) {
+            rows.push([doc << 32 | j, i * 31 - j, (i ^ j) % 5 - 2]);
+        }
+        i += 1;
+    }
+    let source = component::columns_source(vec!["n".into(), "a".into(), "b".into()], (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
+    let gr = |d: i64| granule(d, None);
+    for every in [true, false] {
+        // Granules by the rows' owners, as `picked_ids` finds them (`document_of`).
+        let changed: BTreeSet<i64> = rows.iter().map(|r| gr(super::super::memo::document_of(r[0]))).filter(|g| every || g % 2 == 0).collect();
+        let (ids, ranges) = picked_ids(source.as_ref(), 0, &changed, &gr);
+        assert!(!ranges.is_empty(), "some granule changed");
+        let whole = Arc::new(std::sync::OnceLock::new());
+        for (_, (lo, hi)) in &ranges {
+            let picked = |whole: Option<Arc<std::sync::OnceLock<Vec<i64>>>>| PickedRows { source: Arc::clone(&source), ids: Arc::clone(&ids), lo: *lo, hi: *hi, width: 3, memo: std::sync::atomic::AtomicU32::new(crate::code_rule_dsl::facts::vtab::NO_MEMO), whole };
+            let n = (hi - lo) as usize;
+            let want: Vec<i64> = (0..3).flat_map(|c| (0..n).map(move |r| (r, c))).map(|(r, c)| rows[ids.get(lo + r as u32, 0) as usize][c]).collect();
+            for (how, p) in [("by ranges", picked(None)), ("whole", picked(Some(Arc::clone(&whole))))] {
+                let mut got = vec![0i64; n * 3];
+                p.columns_into(&mut got);
+                assert_eq!(got, want, "granule rows {lo}..{hi} read {how} (every granule changed: {every})");
+            }
+        }
+        assert_eq!(whole.get().map(Vec::len), Some(rows.len() * 3), "the source decoded once, whole");
+    }
 }

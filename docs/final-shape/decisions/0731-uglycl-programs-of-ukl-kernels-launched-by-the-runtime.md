@@ -959,3 +959,21 @@ refuses `RERAIL_MAX_BARRIER_WIDTH` at another (`max_barrier_width`). On the GB10
 emulated and on the warps, `RERAIL_MAX_BARRIER_WIDTH=256` emulated refused with its message, the ukl crate's OpenCL
 headers' checks 4 of 4.
 
+### Loops the device ends, launched in batches (2026-12-02)
+
+The user, of the delta wave's Δfix rounds (abstraction-design, 2026-12-02): "Do you think 2700 kernel launches, most of
+which are wasted, and waiting for all of the launches, is competent?", then "do 1": the wave's run as an UglyCL
+program, UglyCL's device loops no longer launched to their most.
+
+- A loop whose end, or a break, the device decides was launched its most turns, those after the end running no
+  groups. It is now launched in batches (`Launcher::batch`, by default 1, 1, 2, 4, ... turns: as many as so far),
+  and after each the lowering parks (`Launcher::park`) and reads every guard the loop runs under: its flag, cleared
+  first where its `until` holds now, and each condition of the device's around it. It ends once one fails. A loop of
+  `R` turns launches at most `2R + 1` and parks `O(log R)` times; a launcher whose park costs nothing (the host's
+  memory) can park each turn (`batch` 1). `Report::polls` counts these parks.
+- `(at w)`: word `w`'s first control word's index, a host value, for a kernel that writes the word in a buffer of
+  the control words and is told where.
+- Tests: `rerail-uglycl`'s `a_loop_until_a_word_ends_on_the_device` (8 launches for 3 turns, at a most of 10 and of
+  100,000; 6 with a park each turn), `a_long_loop_launches_twice_its_turns_at_most` (1 to 1,000 turns),
+  `at_gives_a_words_control_index`, and the break and drain tests' counts; `rerail-gpu`'s 9 `uglycl_tests` on the
+  CPU device and Metal (the M5).

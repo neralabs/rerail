@@ -52,10 +52,19 @@ struct Entry {
     /// Its whole-block region's handle, kept while it has a replica (`replicate`, `place`): the region holds the
     /// replica. Set through `&self`, as a launch places the blocks it reaches (AD-003's residency).
     placed: RefCell<Option<rerail_blocks::region::Shared<u8>>>,
+    /// Its whole-block region's handle, kept from its first pin while the directory holds the block (`keep_whole`):
+    /// a pin then finds it, and does not make it again (its access lists, its locks) each launch.
+    whole: RefCell<Option<rerail_blocks::region::Shared<u8>>>,
     /// The blocks it refers to, each held while it does.
     held: Vec<(BlockId, Held)>,
     /// A slab's (`slab_room`): how far its rooms are sealed, each written once and never again (0: no slab).
     sealed: Cell<usize>,
+    /// Its body's used bytes, as the last launch that wrote it reported them (the meter's `sealed`: AD-003 A4), what
+    /// its freeze keeps; none before an operation wrote it.
+    used: Cell<Option<usize>>,
+    /// Whether a δ runs block has been begun: by the launch that wrote it first (its header phase, `op::with_begins`), or
+    /// by the host filling it with its own rows (`runs_pin`). A block nothing began is not read.
+    begun: Cell<bool>,
     weak: Weak<Block>,
     /// Its body's bytes, as made: what a freeze trims to the body's used length.
     body: usize,
@@ -158,7 +167,84 @@ pub struct Directory {
     clock: Cell<u64>,
     /// The copies evicted past the budget, and their bytes (`evicted`).
     evictions: Cell<(u64, u64)>,
+    /// The moves to the host by the host use that named them (`moves_by_use`).
+    moves_by: RefCell<Vec<(&'static str, u64, u64)>>,
+    /// The blocks made in a device's memory (`made_in_memory`).
+    in_memory: Cell<u64>,
+    /// The host's range reads of blocks so far, by what read them (`range_reads`).
+    range_reads: std::cell::RefCell<Vec<(&'static str, u64)>>,
+    /// Whether its small blocks are chunks of regions (`with_regions`).
+    regions: bool,
+    /// Its regions, oldest first, each with its group, while a chunk of each lives (`region_block`; decision 0749
+    /// 3'a).
+    regions_made: RefCell<Vec<(u64, Weak<DirRegion>)>>,
+    /// The group its new blocks are made in (`set_group`): 0, the shared regions.
+    group: Cell<u64>,
+    /// The launches' descriptor tables' blocks kept for the next launches (`table_block`): each with where its table
+    /// starts and the bytes it holds.
+    tables: RefCell<Vec<(Arc<Block>, usize, usize)>>,
+    /// The blocks let go and not yet gone (`sweep`'s): what it visits, its cost the blocks live, not every block made.
+    released: Vec<BlockId>,
 }
+
+/// The group of the blocks that become traces' layers (`Directory::set_group`): long-lived, they lie in regions apart
+/// from the blocks an operation makes and lets go, so the regions they keep alive hold the layers, not one layer each
+/// among the dead blocks of the time it was made.
+pub const LAYERS: u64 = 1;
+
+/// A region's bytes: the directory's blocks of at most a quarter of it are chunks of one. A directory that keeps
+/// copies in a device's domain (`with_device_budget`) copies a region whole there (`region_copy`): its regions are
+/// smaller, so the copies fit the domain's budget.
+const REGION_BYTES: usize = 64 << 20;
+const REGION_BYTES_COPIED: usize = 16 << 20;
+
+/// A region (decision 0749 3'a, as the device pool's `rerail_accel::gpu::shared::Region`): one block of `REGION_BYTES`
+/// whose chunks are the directory's small blocks, so that a launch binds a few regions however many blocks it reaches
+/// (a reference to a block in one names the region: `Ledger::named`). A chunk let go is taken again by the next block
+/// of its size, and a block takes the first room in the oldest region: the long-lived small blocks (a trace's layers)
+/// gather in a few regions, not one each of the times they were made. It goes with its last chunk. Its pages go back as each chunk is let go, and it goes with its
+/// last chunk.
+struct DirRegion {
+    block: Block,
+    /// Its copies in device domains (`Directory::region_copy`): each its chunks' copies there are ranges of.
+    copies: std::sync::Mutex<Vec<(u32, Arc<dyn rerail_blocks::region::Mirror>)>>,
+}
+
+/// A block's memory: `len` bytes at `at` of its region.
+struct Chunk {
+    region: Arc<DirRegion>,
+    at: usize,
+    len: usize,
+    /// Whether its bytes read zero (its region's do, unless the directory's memory's slab held earlier bytes).
+    fresh: bool,
+}
+
+impl rerail_blocks::block::Backing for Chunk {
+    fn base(&self) -> *mut u8 {
+        // SAFETY: the chunk lies in its region's reservation, which it keeps alive.
+        unsafe { self.region.block.base_ptr().add(self.at) }
+    }
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn reads_zero(&self) -> bool {
+        self.fresh
+    }
+    fn outer(&self) -> Option<(&Block, usize)> {
+        Some((&self.region.block, self.at))
+    }
+}
+
+impl Drop for Chunk {
+    /// Back to its region's free list, for the next block of its size (its pages to the OS, where they are the
+    /// host's): its block is let go, its GPU work done (`Block`'s drop).
+    fn drop(&mut self) {
+        self.region.block.free_chunk(self.at, self.len);
+    }
+}
+
+/// The descriptor tables' blocks a directory keeps for its launches: a run of launches one after another reuses one.
+const TABLES: usize = 8;
 
 /// An open batch (AD-001): its device, the launches queued (in order) and every block they pin, and the checks of
 /// what they wrote (AD-002), each after the launches queued before it.
@@ -236,10 +322,83 @@ impl Directory {
     /// A new block of `kind` reserving `bytes`: in the device's memory where the directory has a source of it
     /// (`with_memory`, a managed device's: AD-003's residency), else the host's.
     fn new_block(&self, kind: u32, bytes: usize) -> Block {
+        if let Some(b) = self.region_block(kind, bytes) {
+            return b;
+        }
+        self.own_block(kind, bytes)
+    }
+
+    /// A new block of `bytes` with memory of its own: the directory's memory's (`with_memory`), or the host's.
+    fn own_block(&self, kind: u32, bytes: usize) -> Block {
         match self.memory.as_ref().and_then(|m| m(bytes)) {
-            Some(back) => Block::over(kind, back),
+            Some(back) => {
+                self.in_memory.set(self.in_memory.get() + 1);
+                Block::over(kind, back)
+            }
             None => Block::anon(kind, bytes),
         }
+    }
+
+    /// A new block of `bytes` as a chunk of the directory's region (decision 0749 3'a), a new region made when it has
+    /// no room: `None` for a block past a quarter of a region, and unless the directory makes regions
+    /// (`with_regions`).
+    fn region_block(&self, kind: u32, bytes: usize) -> Option<Block> {
+        let len = bytes.max(rerail_blocks::block::PAGE).next_multiple_of(rerail_blocks::block::PAGE);
+        let group = self.group.get();
+        let region_bytes = if self.budget.is_some() { REGION_BYTES_COPIED } else { REGION_BYTES };
+        if !self.regions || len > region_bytes / 4 {
+            return None;
+        }
+        let mut all = self.regions_made.borrow_mut();
+        all.retain(|w| w.1.strong_count() > 0);
+        let found = all.iter().filter(|w| w.0 == group).filter_map(|w| w.1.upgrade()).find_map(|r| r.block.try_alloc_chunk_fresh(len, rerail_blocks::block::PAGE).map(|c| (r, c)));
+        let (region, (at, fresh)) = match found {
+            Some(got) => got,
+            None => {
+                let block = self.own_block(kind::SCRATCH, region_bytes).with_free_list();
+                let r = Arc::new(DirRegion { block, copies: Default::default() });
+                let c = r.block.try_alloc_chunk_fresh(len, rerail_blocks::block::PAGE)?;
+                all.push((group, Arc::downgrade(&r)));
+                (r, c)
+            }
+        };
+        Some(Block::over(kind, Box::new(Chunk { region, at, len, fresh })))
+    }
+
+    /// Makes its new blocks in group `g` (`LAYERS`; 0: the others) until set again: the group before.
+    pub fn set_group(&self, g: u64) -> u64 {
+        self.group.replace(g)
+    }
+
+    /// Block `id`'s copy in device domain `domain`, made by `make` (a device's `replica`, of the bytes asked): a block
+    /// of its own memory, a copy of its capacity; a chunk of a region (decision 0749 3'a), its range of the region's
+    /// copy there, made whole once a region and domain.
+    pub fn copy_for(&self, id: BlockId, domain: u32, make: &dyn Fn(usize) -> Option<Box<dyn rerail_blocks::region::Mirror>>) -> Option<Box<dyn rerail_blocks::region::Mirror>> {
+        let b = self.block(id)?;
+        let Some((outer, at)) = b.outer() else { return make(self.capacity(id)) };
+        let region = self.region_of(outer)?;
+        let mut copies = region.copies.lock().unwrap_or_else(|e| e.into_inner());
+        let copy = match copies.iter().find(|c| c.0 == domain) {
+            Some(c) => c.1.clone(),
+            None => {
+                let c: Arc<dyn rerail_blocks::region::Mirror> = Arc::from(make(region.block.reserved())?);
+                copies.push((domain, c.clone()));
+                c
+            }
+        };
+        Some(Box::new(rerail_blocks::region::MirrorRange::new(copy, at, b.reserved())))
+    }
+
+    /// The region whose block is `outer`, while any of its chunks lives.
+    fn region_of(&self, outer: &Block) -> Option<Arc<DirRegion>> {
+        self.regions_made.borrow().iter().filter_map(|w| w.1.upgrade()).find(|r| std::ptr::eq(&r.block, outer))
+    }
+
+    /// The directory with its small blocks made as chunks of a few regions (decision 0749 3'a: a launch binds a few
+    /// descriptors however many blocks it reaches): for a directory whose blocks no device copies into a domain of its
+    /// own (`place`), as a chunk's descriptor is its region's.
+    pub fn with_regions(self) -> Directory {
+        Directory { regions: true, ..self }
     }
 
     /// The directory with `memory` the source of every block it makes (AD-003's residency, R5): a device's memory that
@@ -343,12 +502,8 @@ impl Directory {
 
     /// The validation mode's word for a device launch's state reads, set to 0 (none when the mode is off).
     pub(crate) fn work_word(&self) -> Result<Option<BlockId>, String> {
-        let Some(id) = self.work.word.filter(|_| self.validating()) else { return Ok(None) };
-        let mut l = self.launch("the validation mode's count", &[(id, true)])?;
-        let w = l.parts().0[0].bytes_mut().ok_or("a write pin")?;
-        // Written before its kernels add to it.
-        rerail_blocks::gens::set_word(w, BODY_AT, 0u32);
-        Ok(Some(id))
+        // Zeroed by the launch's first kernel before its kernels add to it (AD-003 A4: `delta_work_reset`).
+        Ok(self.work.word.filter(|_| self.validating()))
     }
 
     /// The state reads a device launch's kernels counted into the validation mode's word.
@@ -409,7 +564,7 @@ impl Directory {
             let b = Block::map_file(path, kind, true).map_err(|e| format!("{}: {e}", path.display()))?;
             let b = Arc::new(b);
             let weak = Arc::downgrade(&b);
-            self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), weak, body: body.max(8), file: None, cap: Cell::new(0), noted: Cell::new(0) });
+            self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file: None, cap: Cell::new(0), noted: Cell::new(0) });
             return Ok((BlockId(self.entries.len() as u32 - 1), false));
         }
         let b = Block::file(path, kind, reserve.max(BODY_AT + body + rerail_blocks::block::PAGE)).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -452,7 +607,7 @@ impl Directory {
         let found = rerail_blocks::kept::trace_folder::blocks(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         let n = found.iter().map(|&(id, _)| id as usize + 1).max().unwrap_or(0);
         let mut dir = Directory::default().with_kept(folder);
-        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
+        dir.entries = (0..n).map(|_| Entry { own: Own::Released, placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak: Weak::new(), body: 8, file: None, cap: Cell::new(0), noted: Cell::new(0) }).collect();
         for (id, p) in &found {
             let f = Block::open_file(p, kind)?;
             let e = &mut dir.entries[*id as usize];
@@ -462,7 +617,8 @@ impl Directory {
         }
         for (id, _) in &found {
             let Own::Frozen(f) = &dir.entries[*id as usize].own else { unreachable!("opened") };
-            let to: Vec<BlockId> = gens::refs(f.bytes(0, f.used())).iter().map(|r| BlockId(r.id)).collect();
+            // Its references, A4's reference table as its writer wrote it (AD-003 A6).
+            let to: Vec<BlockId> = gens::refs(f.bytes(0, f.used())).unwrap_or_default().iter().map(|r| BlockId(r.id)).collect(); // a block its writer gave no table refers to nothing
             for t in to {
                 let Some(Own::Frozen(g)) = dir.entries.get(t.0 as usize).map(|e| &e.own) else {
                     return Err(format!("{}: block {id} refers to {t}, which is not kept there", folder.display()));
@@ -479,6 +635,11 @@ impl Directory {
         (0..self.entries.len() as u32).map(BlockId).filter(|id| !matches!(self.entries[id.0 as usize].own, Own::Released)).collect()
     }
 
+    /// The first block `id` refers to (a delta's member below, AD-004): the directory's record, no read.
+    pub fn below(&self, id: BlockId) -> Option<BlockId> {
+        self.entries.get(id.0 as usize).and_then(|e| e.held.first()).map(|(b, _)| *b)
+    }
+
     /// The frozen blocks no other block refers to: a kept trace's head among them.
     pub fn unreferred(&self) -> Vec<BlockId> {
         let referred: Vec<BlockId> = self.entries.iter().flat_map(|e| e.held.iter().map(|(r, _)| *r)).collect();
@@ -486,16 +647,38 @@ impl Directory {
     }
 
     fn adopt_new(&mut self, b: Block, body: usize, file: Option<PathBuf>) -> BlockId {
-        assert_eq!(b.alloc(BODY_AT - gens::REFS_AT, 64), gens::REFS_AT, "a new block's first allocation is its reference table");
-        assert_eq!(b.alloc(body.max(8), 64), BODY_AT, "and its body follows");
-        let b = Arc::new(b);
-        {
-            let mut w = pin_block(&b, "make", true).expect("a new block is unused");
-            gens::init_refs(w.bytes_mut().expect("a write pin"));
+        let (refs, fresh) = b.try_alloc_fresh(BODY_AT - gens::REFS_AT, 64).expect("a new block's reference table");
+        assert_eq!(refs, gens::REFS_AT, "a new block's first allocation is its reference table");
+        let (at, fresh_body) = b.try_alloc_fresh(body.max(8), 64).expect("a new block's body");
+        assert_eq!(at, BODY_AT, "and its body follows");
+        // Its reference table is its filler's (AD-003 A4): a new block's bytes are zero, which refers to nothing. A
+        // backing that may hold earlier bytes (a pool's slab) is made so where it does.
+        // SAFETY: the bytes just taken, the new block's alone.
+        unsafe {
+            b.zero_where_used(refs, BODY_AT - gens::REFS_AT, fresh);
+            b.zero_where_used(at, body.max(8), fresh_body);
         }
+        let b = Arc::new(b);
         let weak = Arc::downgrade(&b);
-        self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
+        self.entries.push(Entry { own: Own::Open(b), placed: RefCell::new(None), whole: RefCell::new(None), held: Vec::new(), sealed: Cell::new(0), used: Cell::new(None), begun: Cell::new(false), weak, body: body.max(8), file, cap: Cell::new(0), noted: Cell::new(0) });
         BlockId(self.entries.len() as u32 - 1)
+    }
+
+    /// Block `id`'s body grown to `body` bytes, within its reservation (made zero as a new body is): a runs block's,
+    /// whose writer lays its arrays over the room the reservation gives (`runs_cap`), so that its freeze keeps them.
+    pub fn grow_body(&mut self, id: BlockId, body: usize) -> Result<(), String> {
+        let was = self.entry(id)?.body;
+        if body > was {
+            let b = self.block(id).ok_or_else(|| format!("{id} is held by nothing"))?;
+            let (at, fresh) = b.try_alloc_fresh(body - was, 1).ok_or_else(|| format!("{id}'s body grown to {body} bytes: past its reservation"))?;
+            if at != BODY_AT + was {
+                return Err(format!("{id}'s body grown at {at}, not after its body"));
+            }
+            // SAFETY: the bytes just taken, past the body, this directory's block's alone: clear where not fresh.
+            unsafe { b.zero_where_used(at, body - was, fresh) };
+            self.entries[id.0 as usize].body = body;
+        }
+        Ok(())
     }
 
     fn entry(&self, id: BlockId) -> Result<&Entry, String> {
@@ -519,9 +702,38 @@ impl Directory {
         }
     }
 
+    /// Whether δ runs block `id` has been begun (by its first writer).
+    pub fn begun(&self, id: BlockId) -> bool {
+        self.entries.get(id.0 as usize).is_some_and(|e| e.begun.get())
+    }
+
+    /// δ runs block `id` begun by a launch this launch's params name its first writer (`op::with_begins`).
+    pub(crate) fn set_begun(&self, id: BlockId) {
+        if let Some(e) = self.entries.get(id.0 as usize) {
+            e.begun.set(true);
+        }
+    }
+
+    /// A δ runs block of rows of `shape` the host fills with its own inputs (AD-003 rule 4: the rows it originates),
+    /// pinned to write: begun in that write when nothing has begun it, the host its first writer.
+    pub fn runs_pin(&self, id: BlockId, shape: &rerail_blocks::layer::ShapeW, what: &'static str) -> Result<BlockPin, String> {
+        let b = self.block(id).ok_or_else(|| format!("{what}: a runs block, held by nothing"))?;
+        let mut w = pin_block(&b, what, true)?;
+        if !self.begun(id) {
+            rerail_blocks::layer::begin_runs(w.bytes_mut().expect("a write pin"), shape);
+            self.set_begun(id);
+        }
+        Ok(w)
+    }
+
     /// What `note` noted of block `id` (0: nothing).
     pub fn noted(&self, id: BlockId) -> usize {
         self.entries.get(id.0 as usize).map_or(0, |e| e.noted.get())
+    }
+
+    /// The blocks held now, in id order (the directory's own record, listed as it lies: nothing sorted).
+    pub fn alive_ids(&self) -> impl Iterator<Item = BlockId> + '_ {
+        self.entries.iter().enumerate().filter(|(_, e)| e.weak.strong_count() > 0).map(|(i, _)| BlockId(i as u32))
     }
 
     /// Whether block `id` is still held by anything.
@@ -566,6 +778,7 @@ impl Directory {
         // The residency holds it, not the directory: retired, or dropped, it goes once no reader holds it.
         let e = &mut self.entries[id.0 as usize];
         let Own::Open(held) = std::mem::replace(&mut e.own, Own::Released) else { unreachable!("just made") };
+        self.released.push(id);
         self.residency.hold(id, held);
         self.slab = Some(id);
         Ok((id, b))
@@ -637,6 +850,27 @@ impl Directory {
         touched || ids.iter().any(|&id| self.later.iter().any(|l| l.names(id)))
     }
 
+    /// Whether a read of `ids` now would wait for the open batch: a queued launch writes one of them.
+    pub fn waits(&self, ids: &[BlockId]) -> bool {
+        self.puts_off(ids)
+    }
+
+    /// The bytes block `id` and every block it holds, by reference, reach: the directory's own record of what it
+    /// made (a bound on the rows of a state at `id`, B2), nothing read from the blocks.
+    pub fn held_bytes(&self, id: BlockId) -> usize {
+        let (mut seen, mut todo, mut n) = (std::collections::HashSet::new(), vec![id], 0usize);
+        while let Some(b) = todo.pop() {
+            if !seen.insert(b) {
+                continue;
+            }
+            n += self.block(b).map_or(0, |x| x.used());
+            if let Some(e) = self.entries.get(b.0 as usize) {
+                todo.extend(e.held.iter().map(|(r, _)| *r));
+            }
+        }
+        n
+    }
+
     /// The steps put off (AD-002) made, in order, once the batch is flushed: every one is made (a release among them),
     /// and the first refusal returned.
     pub fn make_put_off(&mut self) -> Result<(), String> {
@@ -661,16 +895,31 @@ impl Directory {
         err.map_or(Ok(()), Err)
     }
 
-    /// Block `from` refers to what lies at `at` in block `to` from now on (O§2: by block id and offset): written in
-    /// `from`'s reference table, and `to` held while `from` is. Refused for a `to` whose bytes at `at` are not fixed
-    /// (a block not frozen, or a slab's room not sealed), or a `from` that is frozen.
+    /// Block `id`'s body used `bytes` as a launch that wrote it ended (its meter's `sealed`: AD-003 A4).
+    pub(crate) fn sealed_at(&self, id: BlockId, bytes: usize) {
+        if let Some(e) = self.entries.get(id.0 as usize) {
+            e.used.set(Some(bytes));
+        }
+    }
+
+    /// Block `id`'s body bytes as its last writer's seal reported them (`sealed_at`), within its body: none before an
+    /// operation wrote it.
+    pub fn sealed_len(&self, id: BlockId) -> Option<usize> {
+        self.entries.get(id.0 as usize).and_then(|e| e.used.get().map(|u| u.min(e.body)))
+    }
+
+    /// Block `from` refers to what lies at `at` in block `to` from now on (O§2: by block id and offset): `to` held
+    /// while `from` is. Refused for a `to` whose bytes at `at` are not fixed (a block not frozen, or a slab's room not
+    /// sealed), or a `from` that is frozen. The directory's side alone (AD-003 A4): `from`'s reference table is
+    /// written where `from` lies, by the operation that fills it (its header phase: a `REFERS` row), or by `refs`
+    /// (`Runner::refer`) for a block no operation fills.
     pub fn refer(&mut self, from: BlockId, to: BlockId, at: usize) -> Result<(), String> {
         if self.block(to).is_none() {
             return Err(format!("a reference to {to}, which nothing holds"));
         }
-        // A reference from a block a queued launch writes (or a step put off names) is made once the batch is done,
-        // in order (AD-002); `refs` names it meanwhile, so a launch reaches the block it refers to. Nothing holds `to`
-        // meanwhile: its release, a step that names it, waits too.
+        // A reference from a block a queued launch writes (or a step put off names) is held once the batch is done,
+        // in order (AD-002); its table names it meanwhile, written by a launch queued before, so a launch reaches the
+        // block it refers to. Nothing holds `to` meanwhile: its release, a step that names it, waits too.
         if self.puts_off(&[from]) {
             self.later.push(Later::Refer(from, to, at));
             return Ok(());
@@ -678,17 +927,41 @@ impl Directory {
         if !self.is_fixed(to, at + 1) {
             return Err(format!("a reference from {from} to {to}, a block not frozen"));
         }
-        let Own::Open(src) = &self.entry(from)?.own else {
+        let Own::Open(_) = &self.entry(from)?.own else {
             return Err(format!("a reference from {from}, a block frozen: its references are written while it is open"));
         };
-        let mut w = pin_block(src, "refer", true).map_err(|e| format!("a reference from {from}: {e}"))?;
-        gens::add_ref(w.bytes_mut().expect("a write pin"), to.0, at).map_err(|e| format!("{from}: {e}"))?;
-        drop(w);
-        // A `to` a queued launch writes, or whose freeze waits, is held once the batch is done (AD-002): its
-        // reference is written now, in `from`'s own bytes, so a read of `from` sees it.
+        if self.entry(from)?.held.len() == gens::MAX_REFS {
+            return Err(format!("{from}: a block refers to at most {} blocks", gens::MAX_REFS));
+        }
+        if u32::try_from(at).is_err() {
+            return Err(format!("a reference from {from} to {to} at {at}, past 32 bits"));
+        }
+        // A `to` a queued launch writes, or whose freeze waits, is held once the batch is done (AD-002).
         if self.puts_off(&[to]) {
             self.later.push(Later::Hold(from, to));
             return Ok(());
+        }
+        self.hold(from, to)
+    }
+
+    /// Block `from` names block `to` (AD-003 B7): a relation in `from` names it by id, its readers resolve it through the
+    /// launch's descriptor table, so a launch that reaches `from` reaches `to`, held while `from` is. The directory's
+    /// own record, beyond the references a block's table holds (no bound of `MAX_REFS`, no table written): for a block
+    /// never kept, whose relation's rows name the blocks a run's operations write them from.
+    pub fn name(&mut self, from: BlockId, to: BlockId) -> Result<(), String> {
+        if self.block(to).is_none() {
+            return Err(format!("{from} names {to}, which nothing holds"));
+        }
+        if from == to || self.refs(from).contains(&to) {
+            return Ok(());
+        }
+        // A `to` a queued launch writes, or whose freeze waits, is held once the batch is done (AD-002).
+        if self.puts_off(&[to]) {
+            self.later.push(Later::Hold(from, to));
+            return Ok(());
+        }
+        if !self.is_fixed(to, BODY_AT + 1) {
+            return Err(format!("{from} names {to}, a block not frozen"));
         }
         self.hold(from, to)
     }
@@ -718,21 +991,22 @@ impl Directory {
         }
         self.flush_for("freeze", &[id])?;
         let body = self.entry(id)?.body;
-        // The body's length its writer left in its first word: read where it lies, the 8 bytes alone when a device
-        // holds the block (AD-003's residency: the rest stays there).
-        let written = {
+        // The body's length its last writer reported (AD-003 A4: the launch's seal, read back with its meter); a block
+        // no operation wrote keeps its body whole.
+        let written = self.entry(id)?.used.get().unwrap_or(body).max(8);
+        {
             let b = self.block(id).ok_or_else(|| format!("{id} is held by nothing"))?;
             if b.is_host_stale() && b.is_file() {
                 // A kept block's file is the host's: its bytes come back whole.
-                self.to_host(id);
+                self.to_host("freeze", id);
             }
-            let r = self.read_range("freeze", id, BODY_AT, 8)?;
-            (u64::from_le_bytes(r.bytes().try_into().expect("8 bytes")) as usize).max(8)
-        };
+        }
         // Its copies in device domains are carried to the frozen block's region (0440 §7.2: a frozen version's
         // replicas are never invalidated), so a frozen layer is not brought back to be frozen, nor sent again.
         let carried = self.entries[id.0 as usize].placed.borrow_mut().take().map(|w| w.region().carry());
         let e = &mut self.entries[id.0 as usize];
+        // Its open region goes: a frozen block's is its own.
+        e.whole.borrow_mut().take();
         let Own::Open(b) = std::mem::replace(&mut e.own, Own::Released) else {
             return Err(format!("{id} is not open"));
         };
@@ -829,7 +1103,7 @@ impl Directory {
             }
             // The copy reached longest ago goes first: each turn takes the oldest not tried (no sort: the host never
             // sorts), a copy still in use after its launches are done passed over.
-            let mut tried: Vec<BlockId> = Vec::new(); // copy: not block data (the copies passed over)
+            let mut tried: Vec<BlockId> = Vec::new();
             let mut freed = false;
             loop {
                 let oldest = self.resident.borrow().iter().filter(|r| !keep.contains(&r.0) && !tried.contains(&r.0)).min_by_key(|r| r.2).map(|r| r.0);
@@ -841,9 +1115,8 @@ impl Directory {
                 if w.region().drop_copy_ready().is_err() {
                     self.flush_for("room in a device domain", &[id])?;
                 }
-                // host point: a move (an evicted copy that alone holds its block's latest version: 0440 §7.3)
                 let Ok(moved) = w.region().drop_copy(domain) else { continue };
-                self.count_move(moved);
+                self.count_move("eviction", moved);
                 if w.region().copy_domains().is_empty() {
                     *e.placed.borrow_mut() = None;
                 }
@@ -868,18 +1141,32 @@ impl Directory {
 
     /// Brings block `id`'s latest bytes to the host for a host use of them (a CPU-placed launch, a host read): only a
     /// block whose host bytes are behind a device's copy moves, counted (`moved`).
-    fn to_host(&self, id: BlockId) {
-        if let Some(b) = self.block(id).filter(|b| b.is_host_stale()) {
-            // host point: a move (the runner placed a reader on the host; AD-003's residency)
-            let n = rerail_blocks::region::whole(&b).region().sync_host();
-            self.count_move(n);
+    /// A block a device holds the latest of comes back whole, all its copy holds, for a read too: a block's own
+    /// structures may lie past what its kernels claim (an operator's cache, its entries at its own cursor), and its
+    /// host readers read them there. Until those claim their bytes, its used bytes are not all a read reads.
+    fn to_host(&self, op: &'static str, id: BlockId) {
+        let Some(w) = self.entries.get(id.0 as usize).and_then(|e| e.placed.borrow().clone()) else { return };
+        // Nothing behind (a device's write still queued is the pin's to refuse): nothing moves.
+        if w.region().owner() == 0 {
+            return;
         }
+        let n = w.region().sync_host();
+        self.count_move(op, n);
     }
 
-    fn count_move(&self, bytes: usize) {
+    /// A move of `bytes` to the host for host use `op`, counted in all and by the use that named it.
+    fn count_move(&self, op: &'static str, bytes: usize) {
         if bytes > 0 {
             let (n, b) = self.moved.get();
             self.moved.set((n + 1, b + bytes as u64));
+            let mut by = self.moves_by.borrow_mut();
+            match by.iter_mut().find(|m| m.0 == op) {
+                Some(m) => {
+                    m.1 += 1;
+                    m.2 += bytes as u64;
+                }
+                None => by.push((op, 1, bytes as u64)),
+            }
         }
     }
 
@@ -888,18 +1175,50 @@ impl Directory {
         self.moved.get()
     }
 
+    /// The moves to the host so far by the host use that named them (an operation placed on the host, a read, a
+    /// freeze's length word, an eviction), each its moves and bytes, in the order each first moved: the host reads the
+    /// B steps of AD-003 remove, one by one.
+    pub fn moves_by_use(&self) -> Vec<(&'static str, u64, u64)> {
+        self.moves_by.borrow().clone()
+    }
+
+    /// The blocks made in a device's memory (`with_memory`) so far.
+    pub fn made_in_memory(&self) -> u64 {
+        self.in_memory.get()
+    }
+
+    /// The host's range reads of blocks so far (`read_range`), by what read them: the words a run reads back to
+    /// decide (C11).
+    pub fn range_reads(&self) -> Vec<(&'static str, u64)> {
+        self.range_reads.borrow().clone()
+    }
+
     /// Bytes `at..at + len` of block `id`, read on the host: only that range comes from a device that holds the
     /// block's latest version (a result code: the user, 2026-11-30, "It needs to be possible to read back only a part
     /// of a block to the host"). The rest of the block stays where it lies.
     pub fn read_range(&self, op: &'static str, id: BlockId, at: usize, len: usize) -> Result<rerail_blocks::region::RangePin, String> {
         self.flush_for(op, &[id])?;
+        {
+            let mut r = self.range_reads.borrow_mut();
+            match r.iter_mut().find(|e| e.0 == op) {
+                Some(e) => e.1 += 1,
+                None => r.push((op, 1)),
+            }
+        }
         let b = self.block(id).ok_or_else(|| format!("{op}: {id} is held by nothing"))?;
         if b.is_host_stale() {
-            // host point: a move (the range a host read names, alone)
             let n = rerail_blocks::region::whole(&b).region().sync_host_range(at, len);
-            self.count_move(n);
+            self.count_move(op, n);
         }
         rerail_blocks::region::pin_range(&b, op, at, len).map_err(|e| format!("{op}: {e}"))
+    }
+
+    /// The `N` words at `at` of block `id`, read on the host by one range read (`read_range`): a control's or a
+    /// header's words, and nothing else of the block.
+    pub fn words<const N: usize>(&self, op: &'static str, id: BlockId, at: usize) -> Result<[u64; N], String> {
+        let r = self.read_range(op, id, at, 8 * N)?;
+        let b = r.bytes();
+        Ok(std::array::from_fn(|i| u64::from_le_bytes(b[8 * i..8 * i + 8].try_into().expect("a word"))))
     }
 
     /// Lets the directory's own handle of `id` go: it lives on while a block refers to it, or a launch reads it.
@@ -910,8 +1229,11 @@ impl Directory {
         }
         if let Some(e) = self.entries.get_mut(id.0 as usize) {
             e.own = Own::Released;
-            *e.placed.borrow_mut() = None;
+            e.whole.borrow_mut().take();
+            self.released.push(id);
         }
+        // Its copies go with its last holder (`sweep`): a check or a queued launch that still holds it may read what
+        // only a device's copy has (a launch's writes not yet brought to the host).
         self.sweep();
     }
 
@@ -921,8 +1243,18 @@ impl Directory {
     pub fn sweep(&mut self) {
         loop {
             let mut gone = false;
-            for e in &mut self.entries {
-                if matches!(e.own, Own::Released) && e.weak.strong_count() == 0 {
+            let mut left = Vec::with_capacity(self.released.len());
+            for id in std::mem::take(&mut self.released) {
+                let e = &mut self.entries[id.0 as usize];
+                if !matches!(e.own, Own::Released) {
+                    continue;
+                }
+                if e.weak.strong_count() != 0 {
+                    left.push(id);
+                    continue;
+                }
+                {
+                    *e.placed.borrow_mut() = None;
                     // A kept block gone: its file too (the trace's folder holds the blocks it reaches, and no others).
                     if let Some(p) = e.file.take() {
                         let _ = rerail_blocks::kept::trace_folder::remove_block(&p);
@@ -933,6 +1265,8 @@ impl Directory {
                     }
                 }
             }
+            // A block whose referrer went may be gone now: those left are visited again.
+            self.released = left;
             if !gone {
                 return;
             }
@@ -943,15 +1277,30 @@ impl Directory {
     /// a launch's descriptor table is the table's to order, `gens::write_table`).
     pub fn reach(&self, ids: &[BlockId]) -> Vec<BlockId> {
         let mut seen: Vec<BlockId> = Vec::new();
+        let mut met: std::collections::HashSet<BlockId> = std::collections::HashSet::with_capacity(ids.len() * 2);
         let mut todo: Vec<BlockId> = ids.to_vec();
         while let Some(id) = todo.pop() {
-            if seen.contains(&id) {
+            if !met.insert(id) {
                 continue;
             }
             seen.push(id);
             todo.extend(self.refs(id));
         }
         seen
+    }
+
+    /// How many of a kernel's slots a launch on `ids` takes, before it is pinned: the descriptors of the blocks it
+    /// reaches (`reach`), each once, as `Launch::slots_taken` counts them (decision 0749).
+    pub fn slots_reached(&self, ids: &[BlockId]) -> usize {
+        let mut ds: Vec<u64> = Vec::new(); // The host's count of descriptors
+        for id in self.reach(ids) {
+            if let Some(d) = self.block(id).and_then(|b| rerail_blocks::descriptor::of_address(b.base_ptr() as usize)).map(|r| r >> 32)
+                && !ds.contains(&d)
+            {
+                ds.push(d);
+            }
+        }
+        ds.len()
     }
 
     /// Pins a launch of `op` on `slots`, each by `(id, write)`: every slot by its mode, every block they refer to
@@ -1041,8 +1390,13 @@ impl Directory {
     }
 
     /// Keeps a queued launch's record in the open batch.
-    pub(crate) fn queue(&self, q: crate::op::Queued) {
-        self.batch.borrow_mut().as_mut().expect("a batch open").queued.push(q);
+    /// Queues launch `q` in the open batch, which then holds the blocks it reaches (`ids`) as touched: a flush between
+    /// its pins and its queueing forgot them.
+    pub(crate) fn queue(&self, q: crate::op::Queued, ids: &[BlockId]) {
+        let mut b = self.batch.borrow_mut();
+        let b = b.as_mut().expect("a batch open");
+        b.touched.extend(ids.iter().copied());
+        b.queued.push(q);
     }
 
     /// The open batch's queued launches, taken (the batch stays open, empty), with its device.
@@ -1064,7 +1418,7 @@ impl Directory {
         }
         if std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
             let b = self.batch.borrow();
-            let names: Vec<&str> = b.as_ref().map_or(Vec::new(), |b| b.queued.iter().map(|q| q.name()).collect()); // copy: not block data (a log line's names)
+            let names: Vec<&str> = b.as_ref().map_or(Vec::new(), |b| b.queued.iter().map(|q| q.name()).collect());
             eprintln!("delta-flush by {why}: {}", names.join(", "));
         }
         crate::op::flush(self)
@@ -1087,14 +1441,24 @@ impl Directory {
         // beside a reader). The host reaching a block a queued launch uses waits for the batch (AD-001).
         let from: Vec<BlockId> = slots.iter().map(|s| s.0).chain(read.iter().copied()).collect();
         let all = self.reach(&from);
+        // A slot written: its used bytes are its writer's next report (the launch's seal), none until then.
+        for &(id, _) in slots.iter().filter(|s| s.1) {
+            if let Some(e) = self.entries.get(id.0 as usize) {
+                e.used.set(None);
+            }
+        }
         if !queued {
             self.flush_for(op, &all)?;
         }
         if how == Pins::Host {
             // A host use reads the host's bytes: a block a device holds the latest of comes back, counted.
             for &id in &all {
-                self.to_host(id);
+                self.to_host(op, id);
             }
+        }
+        // Each block's region kept from its first pin (`keep_whole`).
+        for &id in &all {
+            self.keep_whole(id);
         }
         // A device's pins are its uses' (`pin_block_queued`): its bytes need not be the host's.
         let pin_one = |b: &Arc<Block>, write: bool| if how == Pins::Host { pin_block(b, op, write) } else { rerail_blocks::region::pin_block_queued(b, op, write) };
@@ -1103,7 +1467,7 @@ impl Directory {
             let b = self.block(id).ok_or_else(|| format!("{op} could not start: slot {i}: {id} is held by nothing"))?;
             pins.push(pin_one(&b, write).map_err(|e| format!("{op} could not start: slot {i} ({id}): {e}"))?);
         }
-        let ids = all.clone(); // copy: not block data (the blocks the launch pins, ids)
+        let ids = all.clone();
         let mut reach = Vec::with_capacity(all.len());
         let mut rows = Vec::with_capacity(all.len());
         let mut written = Vec::new();
@@ -1119,17 +1483,53 @@ impl Directory {
             rows.push(Desc { id: id.0, kind: b.header().kind, version: p.version(), addr: p.addr() as u64, len: p.len() as u64 });
             reach.push(p);
         }
-        // The table: a block of its own, written, then read by the launch.
-        let table = Arc::new(Block::anon(kind::DESC, BODY_AT + gens::table_bytes(&rows) + rerail_blocks::block::PAGE));
-        let at = table.alloc(gens::table_bytes(&rows), 64);
+        // The table: a block of its own (one no launch holds now, kept from an earlier launch), written, then read by
+        // the launch.
+        let (table, at) = self.table_block(gens::table_bytes(&rows));
         {
-            // host point: launch (the table the launch binds its blocks by)
             let mut w = pin_block(&table, "descriptor table", true).expect("a new block is unused");
-            // host point: launch
             gens::write_table(&mut w.bytes_mut().expect("a write pin")[at..], &rows);
         }
-        let table_pin = pin_block(&table, op, false).expect("the table is the launch's"); // host point: launch
+        let table_pin = pin_block(&table, op, false).expect("the table is the launch's");
         Ok(Launch { slots: pins, reach, written, table: table_pin, at, read: read.to_vec(), ids })
+    }
+}
+
+impl Directory {
+    /// Block `id`'s whole region kept in its entry while the directory holds the block (open or frozen), so that its
+    /// pins find it (`region::whole`) and do not make it again each launch; it goes when the directory lets the block
+    /// go (`release`), or freezes it.
+    fn keep_whole(&self, id: BlockId) {
+        let Some(e) = self.entries.get(id.0 as usize) else { return };
+        if e.whole.borrow().is_some() {
+            return;
+        }
+        let b = match &e.own {
+            Own::Open(b) => Arc::clone(b),
+            Own::Frozen(f) => Arc::clone(f.arc()),
+            Own::Released => return,
+        };
+        *e.whole.borrow_mut() = Some(rerail_blocks::region::whole(&b));
+    }
+
+    /// A block for a launch's descriptor table of `bytes`, and where the table starts in it: the smallest kept one no
+    /// launch holds that has room (none holds it: its only reference is the directory's), else a new one (its room
+    /// `bytes` to the next power of two, kept while fewer than `TABLES` are). A table's block is made and let go once a
+    /// run, not once a launch: a launch's cost is its rows, not a mapping of its own.
+    fn table_block(&self, bytes: usize) -> (Arc<Block>, usize) {
+        let mut kept = self.tables.borrow_mut();
+        if let Some(t) = kept.iter().filter(|t| Arc::strong_count(&t.0) == 1 && t.2 >= bytes).min_by_key(|t| t.2) {
+            return (Arc::clone(&t.0), t.1);
+        }
+        let room = bytes.next_power_of_two().max(4096);
+        let table = Arc::new(Block::anon(kind::DESC, BODY_AT + room + rerail_blocks::block::PAGE));
+        let at = table.alloc(room, 64);
+        if kept.len() < TABLES {
+            kept.push((Arc::clone(&table), at, room));
+        } else if let Some(k) = kept.iter().position(|t| Arc::strong_count(&t.0) == 1 && t.2 < room) {
+            kept[k] = (Arc::clone(&table), at, room);
+        }
+        (table, at)
     }
 }
 

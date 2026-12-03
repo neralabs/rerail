@@ -734,6 +734,8 @@ impl ABIMachineSpec for X64ABIMachineSpec {
             let r_reg = reg.to_reg();
             let ty = match r_reg.class() {
                 RegClass::Int => types::I64,
+                // A vector register whole: 256 bits with `wide_vectors` (rerail's patch).
+                RegClass::Float if flags.wide_vectors() => types::I8X32,
                 RegClass::Float => types::I8X16,
                 RegClass::Vector => unreachable!(),
             };
@@ -764,7 +766,7 @@ impl ABIMachineSpec for X64ABIMachineSpec {
 
     fn gen_clobber_restore(
         _call_conv: isa::CallConv,
-        _flags: &settings::Flags,
+        flags: &settings::Flags,
         frame_layout: &FrameLayout,
     ) -> SmallVec<[Self::I; 16]> {
         let mut insts = SmallVec::new();
@@ -772,12 +774,16 @@ impl ABIMachineSpec for X64ABIMachineSpec {
         // Restore regs by loading from offsets of RSP. We compute the offset from
         // the same base as above in clobber_save, as RSP won't change between the
         // prologue and epilogue.
-        let mut cur_offset =
-            frame_layout.fixed_frame_storage_size + frame_layout.outgoing_args_size;
+        //
+        // rerail's patch: each offset aligned within the clobber area, as `gen_clobber_save` places it, not
+        // from RSP: a 32-byte vector's alignment (`wide_vectors`) is not the area's base's, and the two differ.
+        let clobber_offset = frame_layout.fixed_frame_storage_size + frame_layout.outgoing_args_size;
+        let mut cur_offset = 0;
         for reg in &frame_layout.clobbered_callee_saves {
             let rreg = reg.to_reg();
             let ty = match rreg.class() {
                 RegClass::Int => types::I64,
+                RegClass::Float if flags.wide_vectors() => types::I8X32,
                 RegClass::Float => types::I8X16,
                 RegClass::Vector => unreachable!(),
             };
@@ -787,7 +793,7 @@ impl ABIMachineSpec for X64ABIMachineSpec {
 
             insts.push(Inst::load(
                 ty,
-                Amode::imm_reg(cur_offset.try_into().unwrap(), regs::rsp()),
+                Amode::imm_reg((cur_offset + clobber_offset).try_into().unwrap(), regs::rsp()),
                 Writable::from_reg(rreg.into()),
                 ExtKind::None,
             ));
@@ -952,7 +958,7 @@ impl ABIMachineSpec for X64ABIMachineSpec {
         regs.sort_unstable();
 
         // Compute clobber size.
-        let clobber_size = compute_clobber_size(&regs);
+        let clobber_size = compute_clobber_size(&regs, flags.wide_vectors());
 
         // Compute setup area size.
         let setup_area_size = 16; // RBP, return address
@@ -1191,7 +1197,9 @@ fn is_callee_save_fastcall(r: RealReg, enable_pinned_reg: bool) -> bool {
     }
 }
 
-fn compute_clobber_size(clobbers: &[Writable<RealReg>]) -> u32 {
+fn compute_clobber_size(clobbers: &[Writable<RealReg>], wide: bool) -> u32 {
+    // A vector register's bytes: 32 with `wide_vectors` (rerail's patch).
+    let vector = if wide { 32 } else { 16 };
     let mut clobbered_size = 0;
     for reg in clobbers {
         match reg.to_reg().class() {
@@ -1199,8 +1207,8 @@ fn compute_clobber_size(clobbers: &[Writable<RealReg>]) -> u32 {
                 clobbered_size += 8;
             }
             RegClass::Float => {
-                clobbered_size = align_to(clobbered_size, 16);
-                clobbered_size += 16;
+                clobbered_size = align_to(clobbered_size, vector);
+                clobbered_size += vector;
             }
             RegClass::Vector => unreachable!(),
         }

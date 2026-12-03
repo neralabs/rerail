@@ -1294,6 +1294,18 @@ impl OldInput {
 }
 
 impl Source for OldInput {
+    /// `new`'s runs of the unchanged documents' rows, each run cut to them, then the changed documents' rows as they
+    /// lie in `changed` (`Laid::picked`).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let new = self.new.laid();
+        let mut l = rerail_blocks::order::Laid::no_rows();
+        for (i, &(from, here)) in self.runs.iter().enumerate() {
+            let next = self.runs.get(i + 1).map_or(self.kept as u32, |r| r.1);
+            l.extend(&new.slice(from, from + (next - here)));
+        }
+        l.extend(&self.changed.laid().picked(&self.pick));
+        l
+    }
     fn columns(&self) -> Vec<String> {
         self.names.clone()
     }
@@ -1337,6 +1349,9 @@ impl Source for OldInput {
     }
 }
 impl Source for Renamed {
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.0.laid()
+    }
     fn columns(&self) -> Vec<String> {
         self.1.clone()
     }
@@ -1400,6 +1415,9 @@ impl Source for Renamed {
     }
     fn complete_rows(&self) -> bool {
         self.0.complete_rows()
+    }
+    fn can_complete_rows(&self) -> bool {
+        self.0.can_complete_rows()
     }
     fn rows_owned(&self, g: usize, owned: &dyn Fn(i64) -> bool) -> Option<rerail_blocks::vector::Vector<usize>> {
         self.0.rows_owned(g, owned)
@@ -1513,7 +1531,7 @@ impl Layered {
             }
             appended.insert(owner, (start, rows.len() as u32));
         }
-        let added = crate::code_rule_dsl::logic::native::component::columns_source(names.clone(), columns.into_iter().map(Some).collect());
+        let added = crate::code_rule_dsl::logic::native::component::columns_source(names.clone(), columns.into_iter().map(Some).collect(), rerail_blocks::order::Order::on(0, &[]));
         Layered { names, kept, ranges, dead, before, added, appended, now: std::sync::OnceLock::new() }
     }
 
@@ -1597,6 +1615,13 @@ impl Layered {
 }
 
 impl Source for Layered {
+    /// `kept`'s runs less the changed owners' rows, then `added`'s.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let gone: Vec<u32> = self.dead.iter().flat_map(|&(s, n)| s..s + n).collect();
+        let mut l = self.kept.laid().without(&gone);
+        l.extend(&self.added.laid());
+        l
+    }
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -1655,7 +1680,7 @@ pub mod tests {
     fn a_layered_input_reads_its_kept_rows_less_the_changed_owners_with_their_new_rows() {
         let node = |d: i64, i: i64| d << 32 | i;
         let rows = [[node(1, 0), 10], [node(1, 1), 11], [node(2, 0), 20], [node(2, 1), 21], [node(3, 0), 30], [node(4, 0), 40]];
-        let kept = crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".into(), "v".into()], (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect());
+        let kept = crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".into(), "v".into()], (0..2).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
         let ranges: Ranges = [(1, (0, 2)), (2, (2, 2)), (3, (4, 1)), (4, (5, 1))].into_iter().collect();
         // Owner 2 edited, 3 gone, 5 new.
         let l = Layered::new(vec!["n".into(), "v".into()], kept, Arc::new(ranges), vec![(2, vec![rerail_blocks::vector![node(2, 0), 22]]), (3, Vec::new()), (5, vec![rerail_blocks::vector![node(5, 0), 50]])]);
@@ -1681,7 +1706,7 @@ pub mod tests {
     fn a_document_delta_is_the_diff_of_the_documents_that_changed() {
         let node = |d: i64, i: i64| d << 32 | i;
         let source = |rows: &[[i64; 2]]| {
-            crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".into(), "v".into()], vec![Some(rows.iter().map(|r| r[0]).collect()), Some(rows.iter().map(|r| r[1]).collect())])
+            crate::code_rule_dsl::logic::native::component::columns_source(vec!["n".into(), "v".into()], vec![Some(rows.iter().map(|r| r[0]).collect()), Some(rows.iter().map(|r| r[1]).collect())], rerail_blocks::order::Order::on(0, &[]))
         };
         // Document 1 unchanged (its rows in another order), 2 edited, 3 gone, 4 new.
         let old = source(&[[node(1, 0), 10], [node(1, 1), 11], [node(2, 0), 20], [node(2, 1), 21], [node(3, 0), 30]]);
@@ -2579,6 +2604,9 @@ impl Drop for Traced {
     }
 }
 impl Source for Traced {
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.inner.laid()
+    }
     fn columns(&self) -> Vec<String> {
         self.inner.columns()
     }
@@ -2679,6 +2707,9 @@ impl Source for Traced {
     }
     fn complete_rows(&self) -> bool {
         self.inner.complete_rows()
+    }
+    fn can_complete_rows(&self) -> bool {
+        self.inner.can_complete_rows()
     }
     fn rows_owned(&self, g: usize, owned: &dyn Fn(i64) -> bool) -> Option<rerail_blocks::vector::Vector<usize>> {
         self.inner.rows_owned(g, owned)
@@ -3524,9 +3555,13 @@ pub(in crate::code_rule_dsl) fn write_input_kept(store: &ContentStore, was: &InK
             }
             None if !changed.is_empty() => {
                 let (ids, ranges) = picked_ids(source.as_ref(), g, &changed, &granule);
+                // Where the picked rows are most of the source's (a cold run's every granule), its columns decoded
+                // once, whole, for all its granules' puts (`PickedRows::whole`).
+                let picked: usize = ranges.iter().map(|(_, (lo, hi))| (hi - lo) as usize).sum();
+                let whole = (2 * picked >= source.len()).then(|| Arc::new(std::sync::OnceLock::new()));
                 for (part, (lo, hi)) in ranges {
                     written += (hi - lo) as usize;
-                    let picked = PickedRows { source: Arc::clone(source), ids: Arc::clone(&ids), lo, hi, width, memo: std::sync::atomic::AtomicU32::new(crate::code_rule_dsl::facts::vtab::NO_MEMO) };
+                    let picked = PickedRows { source: Arc::clone(source), ids: Arc::clone(&ids), lo, hi, width, memo: std::sync::atomic::AtomicU32::new(crate::code_rule_dsl::facts::vtab::NO_MEMO), whole: whole.clone() };
                     kept.push(kept_picked(name, part, types.clone(), Box::new(picked)));
                 }
             }
@@ -3641,6 +3676,11 @@ struct PickedRows {
     hi: u32,
     width: usize,
     memo: std::sync::atomic::AtomicU32,
+    /// The source's columns decoded whole, column `c`'s rows at `[c * len..][..len]`, shared by the relation's
+    /// granules and decoded by the first of them written, where they pick most of its rows: a granule's rows lie in
+    /// short runs (about 10 rows) scattered over the source, and read as ranges each run cost every column a chunk
+    /// found and a decoder set up, about 40 cycles a value; one sequential decode and a copy a value instead.
+    whole: Option<Arc<std::sync::OnceLock<Vec<i64>>>>,
 }
 
 impl crate::content_store::kept_facts::KeptPicked for PickedRows {}
@@ -3685,6 +3725,88 @@ impl rerail_blocks::packed::RowsIn for PickedRows {
             self.memo.store(memo, Relaxed);
         }
     }
+    /// `GranuleRows::columns_into`'s walk over the ids' runs of consecutive rows (an owner's rows lie together,
+    /// `picked_ids`), each read by `Source::for_rows_in`.
+    fn decodes_whole(&self) -> bool {
+        true
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        let (n, cols): (usize, Vec<usize>) = (self.n(), (0..self.width).collect());
+        assert_eq!(out.len(), n * self.width, "a value a row and column");
+        // The ids read once, a range of their column (`Part::read_range`), not each twice by `get`.
+        let mut idv = vec![0i64; n];
+        self.ids.read_range(0, self.lo, &mut idv);
+        // `RERAIL_KEPT_GATHER_CHECK` (a check, not a mode): every granule gathered, or copied from the whole decode,
+        // and read by ranges too, the two asserted equal.
+        static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let check = *CHECK.get_or_init(|| std::env::var_os("RERAIL_KEPT_GATHER_CHECK").is_some());
+        if let Some(whole) = &self.whole {
+            let len = self.source.len();
+            // Not cleared first (a large allocation's clearing was half the decode's time, m3): `columns_in` writes
+            // each of the `width` columns' `len` values (its range `0..len` at stride `len`) before any is read.
+            let w = whole.get_or_init(|| written(len * self.width, |w| self.source.columns_in(0..len, &cols, w, len, 0)));
+            for (c, o) in out.chunks_exact_mut(n).enumerate() {
+                let col = &w[c * len..][..len];
+                for (o, &id) in o.iter_mut().zip(&idv) {
+                    *o = col[id as usize];
+                }
+            }
+            if check {
+                let mut by_ranges = vec![0i64; out.len()];
+                self.by_ranges(&idv, &cols, &mut by_ranges);
+                assert!(out == &by_ranges[..], "a granule copied from the whole decode reads as by ranges ({n} rows)");
+            }
+            return;
+        }
+        // Rows in runs of a few consecutive ids (a granule's rows scattered among the relation's, an owner's few
+        // together): every row at once by its id, where the source's rows lie as columns (`Source::gather_in`), for
+        // a range read of a run of one or two rows found its part and decoded its chunk again for each. Longer runs
+        // read as ranges (below), a chunk decoded once for many rows.
+        const FEW: usize = 4;
+        let runs = 1 + idv.windows(2).filter(|w| w[1] != w[0] + 1).count();
+        if n < FEW * runs || check {
+            let ids32: Vec<u32> = idv.iter().map(|&i| i as u32).collect();
+            if self.source.gather_in(&ids32, &cols, out, n, 0) {
+                if check {
+                    let mut by_ranges = vec![0i64; out.len()];
+                    self.by_ranges(&idv, &cols, &mut by_ranges);
+                    assert!(out == &by_ranges[..], "a granule gathered by id reads as by ranges ({n} rows, {runs} runs)");
+                }
+                return;
+            }
+        }
+        self.by_ranges(&idv, &cols, out);
+    }
+}
+
+/// `m` values, not cleared first: `fill` writes every one of them before anything reads them (its contract).
+fn written(m: usize, fill: impl FnOnce(&mut [i64])) -> Vec<i64> {
+    let mut w: Vec<std::mem::MaybeUninit<i64>> = Vec::with_capacity(m);
+    // SAFETY: room for `m`; a `MaybeUninit` needs no value.
+    unsafe { w.set_len(m) };
+    // SAFETY: the room's `m` values as `i64`s (one layout), each written by `fill` before any read.
+    fill(unsafe { std::slice::from_raw_parts_mut(w.as_mut_ptr().cast::<i64>(), m) });
+    let mut w = std::mem::ManuallyDrop::new(w);
+    // SAFETY: the same allocation, its `m` values written; `MaybeUninit<i64>` has `i64`'s layout.
+    unsafe { Vec::from_raw_parts(w.as_mut_ptr().cast::<i64>(), m, w.capacity()) }
+}
+
+impl PickedRows {
+    /// Rows `idv` (ids) into `out`'s columns, each run of consecutive ids a range of the source
+    /// (`Source::columns_in`: where they lie, a column a range, for a source of rows; a walk of its rows for a view).
+    fn by_ranges(&self, idv: &[i64], cols: &[usize], out: &mut [i64]) {
+        let n = idv.len();
+        let id = |j: usize| idv[j] as usize;
+        let mut j = 0;
+        while j < n {
+            let (first, mut e) = (id(j), j + 1);
+            while e < n && id(e) == first + (e - j) {
+                e += 1;
+            }
+            self.source.columns_in(first..first + (e - j), cols, out, n, j);
+            j = e;
+        }
+    }
 }
 
 /// A derived relation lent to the keep (decision 0401 F6): its rows as one relation in its block, its dead bits and
@@ -3703,6 +3825,9 @@ impl KeptRows for LentRel {
     }
     fn levels(&self) -> &[u32] {
         self.rel.levels()
+    }
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.rel.laid()
     }
 }
 
@@ -3889,6 +4014,22 @@ impl rerail_blocks::packed::RowsIn for GranuleRows {
             self.memos[k].store(memo, Relaxed);
         }
         x
+    }
+    /// Its runs walked once each (`Source::for_rows_in`: a view of the tape walks the documents a range holds, each
+    /// row's node found once for all its columns), where a value read alone searches the runs, then its document,
+    /// then its node: 6,000 to 11,000 instructions a row of a file's input on its put (idc_db28n on all, m3).
+    fn decodes_whole(&self) -> bool {
+        true
+    }
+    fn columns_into(&self, out: &mut [i64]) {
+        let (n, cols): (usize, Vec<usize>) = (self.n, (0..self.width).collect());
+        assert_eq!(out.len(), n * self.width, "a value a row and column");
+        // Each run into the columns (`Source::columns_in`: a relation's rows a column range at a time where they
+        // lie; a view's walked once for every column).
+        for (&(w, at, m), &start) in self.runs.iter().zip(&self.starts) {
+            let (at, start) = (at as usize, start as usize);
+            self.sources[w as usize].columns_in(at..at + m as usize, &cols, out, n, start);
+        }
     }
 }
 

@@ -731,3 +731,31 @@ fn a_walk_form_gives_its_rules_rows() {
     assert_eq!(at("self").iter().filter(|k| *k == "module").count(), 0, "{:?}", ruled[0]);
     assert!(at("os").contains(&"module".to_owned()) && at("os").contains(&"function_definition".to_owned()), "{:?}", ruled[0]);
 }
+
+/// python/scopes' PEP 695 type parameters, read from the library itself: each definition's (`tp_name`: by name,
+/// `tp_site`: by identifier, as byte offsets), every declaring form and none of an annotation's generic types (a
+/// `type_parameter` too: `list[int]`), which tp_list and tp_ident no longer read (`tp_owner`).
+#[test]
+fn type_parameters_are_their_definitions_and_no_annotations() {
+    const SRC: &str = "def f[T](x: T) -> list[int]: ...\nclass C[S: int, *Ts](list[S]): ...\ntype A[V, **P] = dict[V, P]\n\
+                       def g[U = int](y: dict[str, U]): ...\nz: list[tuple[int, str]] = []\n";
+    const PROGRAM: &str = r#"#include "python/scopes.rerail"
+.decl tp_names(b: number, x: symbol)
+tp_names(b, x) :- tp_name(o, x), node(_, o, _, b, _).
+.decl tp_sites(b: number, i: number)
+tp_sites(b, i) :- tp_site(o, d), node(_, o, _, b, _), node(_, d, _, i, _).
+.output tp_names
+.output tp_sites
+"#;
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("type-params");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.py"), SRC).unwrap();
+    let out = dir.join("out");
+    crate::code_rule_dsl::logic::plan::corpus::run(PROGRAM, &dir, None, &out, "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap_or_else(|e| panic!("{e}"));
+    let names = crate::code_rule_dsl::logic::plan::output::shown(&out, "tp_names").unwrap();
+    let sites = crate::code_rule_dsl::logic::plan::output::shown(&out, "tp_sites").unwrap();
+    let rows = |r: &[(&str, &str)]| r.iter().map(|(a, b)| vec![a.to_string(), b.to_string()]).collect::<Vec<_>>();
+    // `def f` at 0, `class C` at 33, `type A` at 68, `def g` at 96 (its `U = int` a PEP 696 default).
+    assert_eq!(names, rows(&[("0", "T"), ("33", "S"), ("33", "Ts"), ("68", "P"), ("68", "V"), ("96", "U")]));
+    assert_eq!(sites, rows(&[("0", "6"), ("33", "41"), ("33", "50"), ("68", "75"), ("68", "80"), ("96", "102")]));
+}

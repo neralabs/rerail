@@ -18,9 +18,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::*, fence};
 /// Apple Silicon's page: chunks of a page or more are page-aligned, so a part never written is never resident.
 pub const PAGE: usize = 16384;
 pub const MAGIC: u64 = u64::from_le_bytes(*b"RRBLOCK1");
-/// The layout a block's bytes are in. A block of another is not read (it is made again): 2, the key hash in 32-bit
-/// multiplies (`crate::mix`), so an index or map a block of 1 holds is placed by a hash no reader computes.
-pub const FORMAT: u32 = 2;
+/// The layout a block's bytes are in. A block of another is not read (it is made again): 3, its references 32-bit
+/// offsets and lengths (`RelSpan`, 8 bytes, 0686 flat 1), so a root of 2 (16-byte references) holds its fields where
+/// no reader reads them; 2, the key hash in 32-bit multiplies (`crate::mix`), so an index or map a block of 1 holds
+/// is placed by a hash no reader computes.
+pub const FORMAT: u32 = 3;
 pub const OPEN: u32 = 1;
 pub const FROZEN: u32 = 2;
 
@@ -46,6 +48,9 @@ pub mod kind {
     /// A device launch's count of its state reads, in the executor's validation mode (0736): a word its kernels add
     /// to, found by the table's last row (`gens::WORK_ROW`).
     pub const WORK: u32 = 13;
+    /// Not a block's kind: a slot's that takes a block of any kind (an operation over every block alike, as `refs`,
+    /// which writes a block's reference table).
+    pub const ANY: u32 = u32::MAX;
 }
 
 structure! {
@@ -77,9 +82,20 @@ pub trait Backing: Send + Sync {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Whether it reads zero as it is handed over (a device's memory its device zeroed): a block over it is not dirty.
+    fn reads_zero(&self) -> bool {
+        false
+    }
     /// The device buffer over the whole of it, made once by its owner.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn buffer(&self) -> Option<rerail_device::device::Buffer> {
+        None
+    }
+    /// The block whose memory it is a chunk of, and the chunk's offset there (a directory's region, decision 0749): a
+    /// block over it is named by that block's descriptor (`Ledger::named`), and a device binds that block's one buffer
+    /// at the chunk's offset, never a wrap of the chunk's own pages (on Metal two wraps of the same pages are two
+    /// resources, which no hazard orders).
+    fn outer(&self) -> Option<(&Block, usize)> {
         None
     }
 }
@@ -152,10 +168,10 @@ pub fn freeze_copy(bytes: &mut [u8]) {
     }
     let n = bytes.len() as u64;
     let len = std::mem::offset_of!(Header, length);
-    // copy: derived (the copy's header field, written once here)
+    // The copy's header field, written once here
     bytes[len..len + 8].copy_from_slice(&n.to_ne_bytes());
     let state = std::mem::offset_of!(Header, state);
-    // copy: derived (the copy's header field, written once here)
+    // The copy's header field, written once here
     bytes[state..state + 4].copy_from_slice(&FROZEN.to_ne_bytes());
 }
 
@@ -500,7 +516,8 @@ impl Block {
     /// A block in memory it does not own: `backing`'s, which may be dirty. Freezing it does not protect it (a
     /// slab's pages are the pool's); its owner gets it back when the block is dropped.
     pub fn over(kind: u32, backing: Box<dyn Backing>) -> Block {
-        Block::over_with(kind, backing, true)
+        let dirty = !backing.reads_zero();
+        Block::over_with(kind, backing, dirty)
     }
 
     /// `over`, saying whether the backing may hold earlier bytes (`dirty`): a backing known to read zero (a new
@@ -524,7 +541,7 @@ impl Block {
         let used = self.used();
         assert!(backing.len() >= used, "a backing of {} bytes for a block of {used}", backing.len());
         let base = backing.base();
-        // copy: growth: an open block that outgrew its room, moved whole once (`grow_block`).
+        // An open block that outgrew its room, moved whole once (`grow_block`).
         unsafe { std::ptr::copy_nonoverlapping(self.base, base, used) };
         let b = Block::make(base, backing.len(), used, None, true, Some(backing));
         unsafe { b.header_mut().reserved = b.reserved as u64 };
@@ -543,7 +560,7 @@ impl Block {
     /// bound before the block grew, for a remap to find again (decision 0603).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn kept_device_buffer(&self, device: &rerail_device::device::Device) -> Option<(rerail_device::device::Buffer, usize)> {
-        if device.is_cpu() || self.backing.as_ref().is_some_and(|b| b.buffer().is_some()) {
+        if device.is_cpu() || self.backing.as_ref().is_some_and(|b| b.buffer().is_some() || b.outer().is_some()) {
             return None;
         }
         self.gpu.lock().unwrap().clone()
@@ -561,6 +578,11 @@ impl Block {
     /// launch whose kernels claim room past the used bytes, up to the capacity it gives them (decision 0736 D6).
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn device_buffer_reaching(&self, device: &rerail_device::device::Device, reach: usize) -> Result<rerail_device::device::Buffer, String> {
+        // A chunk of another block (a directory's region): that block's buffer, all of it, wrapped once, at the chunk's
+        // offset.
+        if let Some((o, at)) = self.backing.as_ref().and_then(|b| b.outer()) {
+            return Ok(o.device_buffer_reaching(device, o.reserved())?.range(at as u64, self.reserved as u64));
+        }
         // A CPU device's: its whole reservation by its address,
         // which it never outgrows, its used pages committed
         // (decision 0353: the block's own bytes, read in place).
@@ -596,7 +618,7 @@ impl Block {
     /// The bytes from its start that `device_buffer`'s last buffer covers: a kernel running with it reads no further.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub fn device_extent(&self) -> usize {
-        if self.backing.as_ref().and_then(|b| b.buffer()).is_some() {
+        if self.backing.as_ref().is_some_and(|b| b.buffer().is_some() || b.outer().is_some()) {
             return self.reserved;
         }
         self.gpu.lock().unwrap().as_ref().map_or(0, |k| k.1)
@@ -611,6 +633,12 @@ impl Block {
         h.state = OPEN;
         h.reserved = self.reserved as u64;
         self.ext.kind.store(kind, Relaxed);
+    }
+
+    /// The block whose memory it is a chunk of, and the chunk's offset there (`Backing::outer`): none for a block of
+    /// its own memory.
+    pub fn outer(&self) -> Option<(&Block, usize)> {
+        self.backing.as_ref().and_then(|b| b.outer())
     }
 
     /// Whether it lies in a slab of a pool's (`rerail_accel::gpu::shared::lease_block`), not memory of its own.

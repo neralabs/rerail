@@ -275,3 +275,135 @@ fn the_kernels_declarations_are_the_layouts() {
     // Each span declared once, before the structure that holds it.
     assert!(s.find("RelSpan_i32_u32 {").unwrap() < s.find("typedef struct Refs").unwrap());
 }
+
+/// `Stats::push_chunk` gathers what `push` a value at a time does: chunks starting inside a group and across group
+/// ends, a piece started past position 0 with the value before it, values whose residuals need 128 bits and values
+/// that fit 64, runs across chunk edges.
+#[test]
+fn a_chunk_pushed_is_its_values_pushed() {
+    use super::encode::Stats;
+    use std::format;
+    let n = 3_000usize;
+    let mut z = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        z
+    };
+    let cases: Vec<Vec<i64>> = std::vec![
+        (0..n).map(|i| (i / 5) as i64 * 3).collect(),
+        (0..n).map(|_| (next() % 1000) as i64 - 500).collect(),
+        (0..n).map(|i| (i as i64) << 40 | (next() % 7) as i64).collect(),
+        (0..n).map(|_| next() as i64).collect(),
+        (0..n).map(|i| if i % 3 == 0 { i64::MIN + i as i64 } else { i64::MAX - i as i64 }).collect(),
+        // Narrow values far from 0 on a falling line, a steep line near the narrow pass's bound, and narrow values
+        // off a line whose first value is far from them.
+        (0..n).map(|i| (1i64 << 50) - (i as i64) * 37 + (next() % 11) as i64).collect(),
+        (0..n).map(|i| i as i64 * 350_000 + (next() % 3) as i64).collect(),
+        (0..n).map(|i| if i == 0 { -(1i64 << 45) } else { (next() % 5000) as i64 + (1 << 20) }).collect(),
+    ];
+    for (k, xs) in cases.iter().enumerate() {
+        for start in [0usize, 128, 640] {
+            let before = (start > 0).then(|| xs[start - 1]);
+            let (first, last) = (xs[0], xs[n - 1]);
+            let mut one = Stats::piece(first, last, n, before);
+            for (j, &x) in xs[start..].iter().enumerate() {
+                one.push(start + j, x);
+            }
+            for chunk in [1usize, 7, 100, 128, 300, 1024] {
+                let mut many = Stats::piece(first, last, n, before);
+                let mut i = start;
+                while i < n {
+                    let e = (i + chunk).min(n);
+                    many.push_chunk(i, &xs[i..e]);
+                    i = e;
+                }
+                assert_eq!(format!("{many:?}"), format!("{one:?}"), "case {k}, start {start}, chunk {chunk}");
+            }
+        }
+    }
+}
+
+/// A `GROUPS` column whose groups take every width from 0 to 64 bits, whole groups packed by `pack_group` and the
+/// last, short one a value at a time, across pieces: each value read back as written.
+#[test]
+fn groups_of_every_width_read_back() {
+    use super::encode::{Serial, choose, write};
+    use crate::col::{Dec, Fields, GROUP, GROUPS};
+    let n = super::encode::PIECE + 3 * GROUP + 77;
+    let mut z = 0x0bad_5eed_1234_5678u64;
+    let mut next = || {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        z
+    };
+    // Group g's values: a base far from the others' (so no one encoding fits them all), plus `g % 65` bits.
+    let xs: Vec<i64> = (0..n)
+        .map(|i| {
+            let g = i / GROUP;
+            let w = (g % 65) as u32;
+            let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+            if w == 64 { next() as i64 } else { ((g as i64 * 7919) << 40) + (next() & mask) as i64 }
+        })
+        .collect();
+    let c = choose(&xs[..], usize::MAX, &Serial, None);
+    assert_eq!(c.tag, GROUPS, "the column is one of groups");
+    let (mut data, mut runs) = (std::vec![0u64; c.data_words], std::vec![0u64; c.runs_words]);
+    write(&c, &xs[..], &mut data, &mut runs, &[], &Serial);
+    let f = Fields { tag: c.tag, bits: c.bits, rbits: c.rbits, n: c.n, nruns: c.nruns as usize, base: c.base, slope: c.slope, rmin: c.rmin };
+    let dec = Dec::of(f, &data, &runs);
+    let mut out = std::vec![0i64; n];
+    dec.fill(0, &mut out);
+    assert_eq!(out, xs);
+}
+
+/// `Dec::fill` reads a range as `get` reads each value, for every encoding (each a range a pass: a group's or
+/// the line's terms once, the residuals unpacked), ranges starting and ending inside groups.
+#[test]
+fn a_range_filled_is_its_values_got() {
+    use super::encode::{choose, write, Serial};
+    use crate::col::{Dec, Fields};
+    let n = 5_000usize;
+    let mut z = 0x2545_f491_4f6c_dd1du64;
+    let mut next = || {
+        z ^= z << 13;
+        z ^= z >> 7;
+        z ^= z << 17;
+        z
+    };
+    let cases: Vec<Vec<i64>> = std::vec![
+        (0..n).map(|i| (i as i64) * 37 + (next() % 5) as i64 + (1 << 40)).collect(),
+        (0..n).map(|i| ((i / 128) as i64) * 1_000_000 + (next() % (1 << (i / 128 % 9))) as i64).collect(),
+        (0..n).map(|_| [7i64 << 50, -3, 99_999_999, 42][(next() % 4) as usize]).collect(),
+        (0..n).map(|i| (i / 40) as i64).collect(),
+        (0..n).map(|_| (next() % 1_000_000) as i64 - 500_000).collect(),
+        (0..n).map(|i| -(i as i64) * 1_000_003 + (next() % 3) as i64).collect(),
+        std::vec![5i64; n],
+    ];
+    let mut tags = std::collections::BTreeSet::new();
+    for (k, xs) in cases.iter().enumerate() {
+        let mut dict: Vec<i64> = xs.clone();
+        dict.sort_unstable();
+        dict.dedup();
+        let d = dict.len();
+        let c = choose(&xs[..], usize::MAX, &Serial, Some(&mut |limit: usize| (d <= limit).then_some(d)));
+        let dict = if c.tag == crate::col::DICT { dict } else { Vec::new() };
+        let (mut data, mut runs) = (std::vec![0u64; c.data_words], std::vec![0u64; c.runs_words]);
+        write(&c, &xs[..], &mut data, &mut runs, &dict, &Serial);
+        tags.insert(c.tag);
+        let f = Fields { tag: c.tag, bits: c.bits, rbits: c.rbits, n: c.n, nruns: c.nruns as usize, base: c.base, slope: c.slope, rmin: c.rmin };
+        let dec = Dec::of(f, &data, &runs);
+        for (lo, len) in [(0, n), (5, 300), (127, 2), (1000, 1), (n - 77, 77), (130, 1000)] {
+            let mut out = std::vec![0i64; len];
+            dec.fill(lo, &mut out);
+            let got: Vec<i64> = (lo..lo + len).map(|i| dec.get(i)).collect();
+            assert_eq!(out, got, "case {k}, tag {}, {lo}..+{len}", c.tag);
+            assert_eq!(out[..], xs[lo..lo + len], "case {k}, tag {}, {lo}..+{len}", c.tag);
+        }
+    }
+    for t in [crate::col::PACK, crate::col::RUNS, crate::col::LINE, crate::col::GROUPS, crate::col::DICT, crate::col::CONST] {
+        assert!(tags.contains(&t), "tag {t} among {tags:?}");
+    }
+}

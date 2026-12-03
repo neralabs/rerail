@@ -128,7 +128,6 @@ fn stream_probe<'a>(v: &'a View, cols: &'a [usize], lead: usize, key: &[i64], la
     match &mut last.memo {
         Some((mk, q)) => {
             mk.clear();
-            // copy: not block data (a probe key's values, kept to compare the next probe with)
             mk.extend_from_slice(key);
             Probed::put(q, Probed::Pending, &mut last.spare_ids);
         }
@@ -153,8 +152,12 @@ pub(super) fn exact_cols(j: &JoinRule, src: &Src, membership: bool) -> u64 {
     if ix.by_value_kind() && ix.by_value(rel, 0, &mut 0).is_some() {
         return 1 << ix.cols[0];
     }
+    // The bitmap form's candidates hold each bitmapped column's value.
+    if !ix.value_bits.is_empty() {
+        return ix.value_bits.iter().fold(0, |m, &(at, _)| m | 1 << ix.cols[at]);
+    }
     if let Some(index) = ix.runs(rel) {
-        return index.cols.iter().take_while(|c| ix.cols.contains(c)).fold(0, |m, &c| m | 1 << c);
+        return index.key_cols()[..index.served(|c| ix.cols.contains(c))].iter().fold(0, |m, &c| m | 1 << c);
     }
     if rel.view.is_none() {
         0
@@ -326,15 +329,23 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
             {
                 (Rows::In(rel), Cands::Slice(ids))
             }
+            // The bitmap form: the rows holding each bitmapped column's value, the other key columns checked by the step.
+            else if !ix.value_bits.is_empty() {
+                let mut keyed = [(&*ix.value_bits[0].1, 0i64); MAX_KEY];
+                for (j, (at, b)) in ix.value_bits.iter().enumerate() {
+                    keyed[j] = (&**b, key[*at]);
+                }
+                (Rows::In(rel), Cands::Bits(bitmaps::holding(&keyed[..ix.value_bits.len()])))
+            }
             else if let Some(index) = ix.runs(rel) {
                 // An order answering the key's columns, or leading with some of them (`chain_lead`: every key
                 // is checked): the key's values in the order's column order.
-                let m = index.cols.iter().take_while(|c| ix.cols.contains(c)).count();
+                let m = index.served(|c| ix.cols.contains(c));
                 let mut buf = [0i64; MAX_KEY];
                 let at = |c: usize| key[ix.cols.iter().position(|&x| x == c).expect("a key column")];
-                let found = index.find_at(&rel.rows, rel.k, permuted(&index.cols[..m], at, &mut buf), None, hints);
+                let found = index.find_at(&rel.rows, rel.k, permuted(&index.key_cols()[..m], at, &mut buf), None, hints);
                 let found = match within {
-                    Some((c, lo, hi)) if m == keys.len() && index.cols.get(m) == Some(&c) => {
+                    Some((c, lo, hi)) if m == keys.len() && index.key_cols().get(m) == Some(&c) => {
                         if settings.noted { probed::note(&format!("{} range", rel.name.get().map_or("?input", String::as_str)), std::iter::once(c)); }
                         found.within(&rel.rows, rel.k, c, lo, hi)
                     }
@@ -416,7 +427,6 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
                         match &mut last.memo {
                             Some((k, q)) => {
                                 k.clear();
-                                // copy: not block data (a probe key's values, kept to compare the next probe with)
                                 k.extend_from_slice(key);
                                 Probed::put(q, p.clone(), &mut last.spare_ids);
                             }
@@ -466,7 +476,8 @@ pub(super) fn scan_within<'a>(rows: Rows<'a>, lo: u32, hi: u32, within: Within) 
     if hi <= lo {
         return (rows, Cands::Range(lo, hi));
     }
-    if r.sorted.within(&[c], lo, hi) == [(lo, hi)] {
+    // Its recorded order (`InRel::orders`: a view's, its rows as they are laid).
+    if r.orders().within(&[c], lo, hi) == [(lo, hi)] {
         let at = |p: usize| rows.row(p as u32).at(c);
         let s = a.map_or(lo as usize, |(x, eq)| rerail_blocks::order::split_at_pos(lo as usize, hi as usize, |p| if eq { at(p) < x } else { at(p) <= x }));
         let e = b.map_or(hi as usize, |(x, eq)| rerail_blocks::order::split_at_pos(s, hi as usize, |p| if eq { at(p) <= x } else { at(p) < x }));

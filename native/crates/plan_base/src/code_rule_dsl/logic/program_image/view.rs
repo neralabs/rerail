@@ -247,6 +247,11 @@ impl ViewRel {
 }
 
 impl Source for ViewRel {
+    /// Its rows as the image's walk wrote them, in order on column 0 (a rule's id, an atom's), a run where it falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let t = self.table();
+        rerail_blocks::order::Laid::stated(self.len() as u32, rerail_blocks::order::Order::on(0, &[]), &|r, c| t.columns[c][r as usize])
+    }
     fn columns(&self) -> Vec<String> {
         (0..self.table().columns.len()).map(|c| crate::code_rule_dsl::logic::sql::select::sql_col(self.name, c)).collect()
     }
@@ -294,6 +299,10 @@ struct Given {
 }
 
 impl Source for Given {
+    /// The pass's kind sets as it gave them, in order on their one column, a run where it falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::stated(self.sets.len() as u32, rerail_blocks::order::Order::on(0, &[]), &|r, _| self.sets[r as usize])
+    }
     fn columns(&self) -> Vec<String> {
         vec![crate::code_rule_dsl::logic::sql::select::sql_col("img_kindset", 0)]
     }

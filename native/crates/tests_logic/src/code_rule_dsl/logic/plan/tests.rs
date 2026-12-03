@@ -384,6 +384,22 @@ fn renamed_head(p: &Version, to: &str) -> Arc<Version> {
     b.finish().unwrap().0
 }
 
+/// `p` with each body read of `from` read from `to` instead (an existence read's relation, `rr_any_…`, as preparation
+/// writes it, decision 0709 §1).
+fn renamed_reads(p: &Version, from: &str, to: &str) -> Arc<Version> {
+    struct Reads<'s>(&'s Version, &'s str, &'s str);
+    impl crate::code_rule_dsl::logic::program_image::Rewrite for Reads<'_> {
+        fn atom_as(&mut self, a: crate::code_rule_dsl::logic::program_image::AtomRef<'_>) -> Option<(String, bool, bool)> {
+            (self.0.rel_name(a.rel()) == self.1).then(|| (self.2.to_owned(), a.neg(), a.gated()))
+        }
+    }
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::derive(p);
+    for r in p.rules() {
+        b.rewrite(p, r, &mut Reads(p, from, to)).finish().unwrap();
+    }
+    b.finish().unwrap().0
+}
+
 /// T's `rdl.py sql` front over `v`: prune, demand (`.demand`'s magic sets, or the adornment of every derived relation
 /// for `.demand *`), prune.
 fn front_of(v: Arc<Version>) -> Arc<Version> {
@@ -1361,15 +1377,15 @@ e(a, b, o) :- e0(a, b, o), a > 0.
 t(x) :- e0(_, x, _), x = 30.
 .decl roots(r: number, k: symbol)
 roots(r, k) :- e0(r, _, _), (r = 40, k = "a" ; r = 10, k = "b" ; r = 50, k = "c").
-.decl hit(r: number, h: number, f: number)
+.decl hit(r: number, h: number, f: number) cross_file
 hit(r, h, f) :- dfs_first(r, h, f, e, t).
-.decl hm(r: number, h: number, f: number)
+.decl hm(r: number, h: number, f: number) cross_file
 hm(r, h, f) :- dfs_first_memo(r, h, f, e, t, roots).
 .decl s0(s: symbol)
 s0("é xx xx"). s0("x"). s0("none").
 .decl s(s: symbol)
 s(x) :- s0(x), x != "".
-.decl found(s: symbol, i: number, a: number, b: number, c: symbol)
+.decl found(s: symbol, i: number, a: number, b: number, c: symbol) cross_file
 found(x, i, a, b, c) :- s(x), match_all("(?<c>x+)", x, i, a, b).
 .output hit, hm, found
 "#;
@@ -3954,6 +3970,25 @@ fn a_join_shape_directive_holds_a_join_back_in_its_rule() {
         assert!(made.iter().any(|(t, x)| t.contains("no longer needed") && x.contains("pv after posarg")), "{made:?}");
         assert!(made.iter().any(|(t, x)| t.starts_with("join shape directives") && x.contains("retparam bound f")), "{made:?}");
     }
+    // A relation read with wildcards is read from its existence read (`rr_any_retparam_0_1_2`, decision 0709 §1), and
+    // the directive, naming the relation as written, holds that read back too (Q607: it held nothing back).
+    {
+        const ANY: &str = "rr_any_retparam_0_1_2";
+        let any_sizes: Vec<(&str, f64, Vector<f64>)> = sizes.iter().map(|s| if s.0 == "retparam" { (ANY, s.1, s.2.clone()) } else { s.clone() }).collect();
+        let any_order = |text: &str| -> Vec<String> {
+            let p = renamed_reads(&parse_version(text).unwrap(), "retparam", ANY);
+            let model = model_for(&p, &any_sizes);
+            let _plans = KeepPlans::start();
+            let (order, _, _) = model.plan_rule(body::Placed::whole(p.clone()).fields().unwrap(), &body::nth(&p, 0), None).unwrap();
+            order.iter().filter_map(|s| rel_at(&p, 0, s.at)).collect()
+        };
+        let free = any_order(rule);
+        assert!(at(&free, ANY) < at(&free, "cfn"), "without the directive the existence read crosses in early: {free:?}");
+        let o = any_order(&shaped);
+        assert!(at(&o, ANY) > at(&o, "cfn"), "the existence read waits for f: {o:?}");
+        let o = any_order(&format!("{rule}.shape retparam after cfn\n"));
+        assert!(at(&o, ANY) > at(&o, "cfn"), "{o:?}");
+    }
     let after = order_of(&format!("{rule}.shape retparam after cfn\n"), &sizes, None, None);
     assert!(at(&after, "retparam") > at(&after, "cfn"), "{after:?}");
     // The directive names what its rule reads.
@@ -4939,7 +4974,8 @@ scope("function_definition").
 .decl pre(s:symbol)
 .decl suf(s:symbol)
 .decl val(d:number, v:number, s:symbol)
-roots(1). targets(2). docof(2, 1). p(2). q(1). name("a.b"). pre("a"). suf("b"). val(1, 2, "s").
+.decl twice(a:node, b:node)
+roots(1). targets(2). docof(2, 1). p(2). q(1). name("a.b"). pre("a"). suf("b"). val(1, 2, "s"). twice(2, 2).
 .decl seen(f:node,n:node)
 seen(f,n) :- roots(f), nearest(n,f,scope).
 .decl wanted(f:node,n:node)
@@ -4971,7 +5007,7 @@ cmp(a, b) :- q(a), q(b), a < b, a != 3, b >= a, b > 1, a <= 9, c = a + b, c = 5.
 .decl str(s:symbol, t:symbol, n:number)
 str(s, t, n) :- name(s), t = @to_string(s), n = @to_number(s), s = "x" .
 .decl dup(v:node)
-dup(v) :- docof(v, v), p(v), q(3), name("a").
+dup(v) :- twice(v, v), p(v), q(3), name("a").
 .output seen,wanted,early,rng,rngc,sp,ss,se,sk,sk2,ng,ag,agb,cmp,str,dup
 "#;
 
@@ -5150,7 +5186,7 @@ fn issued_ahead_child() {
     super::super::native::register(&db).unwrap();
     super::super::native::register_symbols(&db).unwrap();
     let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
-    let rows = |rel: &str, v: Vec<i64>| super::super::native::component::columns_source(vec![sql_col(rel, 0)], vec![Some(v.into_iter().collect::<Vector<i64>>())]);
+    let rows = |rel: &str, v: Vec<i64>| super::super::native::component::columns_source(vec![sql_col(rel, 0)], vec![Some(v.into_iter().collect::<Vector<i64>>())], rerail_blocks::order::Order::on(0, &[]));
     let mut stats = Stats::empty_of_lowered(&lowered).unwrap();
     // `b`'s 60,000 rows put `p`'s estimate past a component's (8 fixed costs of 136 µs, at 20 ns a row).
     for (rel, v) in [("b", (0..60_000).collect()), ("s", vec![1, 2, 3]), ("e", vec![])] {
@@ -5193,4 +5229,54 @@ fn heavy_values_counted_by_rows_are_those_of_each_value() {
         }).collect())
     }).collect();
     assert_eq!(table::heavy_batch(reqs), want);
+}
+
+/// The design "Planned Row Orders", step 4: a relation is stored in the order its writer's rows arrive in, and a reader
+/// in a later stratum that probes it by that order builds no index and puts no row in order: the producer's rows are
+/// read where they lie. `p(a,b) :- x(a,b), y(b)` is driven by `y`, so its rows arrive, and are stored, in order on
+/// `(b, a)`. A reader that probes it by another key (`a`) builds one index, and a second reader of that key, in
+/// another stratum, builds none: the index is kept. Each case against the run of the producer alone, which puts no
+/// row in order either: its inputs are loaded in order, and its rows written in the order they arrive.
+#[test]
+fn a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing() {
+    use crate::code_rule_dsl::logic::native::setfix;
+    let mut facts = String::new();
+    for i in 0..400 {
+        facts.push_str(&format!("x({}, {}).\ny({}).\n", i % 50, (i * 37) % 400, (i * 37) % 400));
+    }
+    for i in 0..20 {
+        facts.push_str(&format!("s({}).\n", i * 3));
+    }
+    let decls = ".decl x(a:number,b:number)\n.decl y(b:number)\n.decl s(a:number)\n.decl p(a:number,b:number)\np(a,b) :- x(a,b), y(b).\n";
+    // (rows put in order, indexes built: a relation's own orders, then each form built into a block) of a run of
+    // `rules` after the producer.
+    let run = |rules: &str, outputs: &str| -> (u64, [u64; 5]) {
+        let p = parse_version(&format!("{decls}{facts}{rules}.output {outputs}\n")).unwrap();
+        let _one = crate::code_rule_dsl::logic::run::scope(crate::code_rule_dsl::logic::native::width::Settings::from_env);
+        let path = crate::code_rule_dsl::fixtures::temp();
+        let store = ContentStore::open(&path).unwrap();
+        let python = crate::code_rule_dsl::language::dialect_by_label("python").unwrap();
+        let lowered = lower::lowered(p, python, &mut |s| store.intern_atoms(s).map_err(|e| Error::Plan(e.to_string()))).unwrap();
+        let db = Connection::open(&path).unwrap();
+        super::super::native::register(&db).unwrap();
+        super::super::native::register_symbols(&db).unwrap();
+        let built = || {
+            let b = crate::code_rule_dsl::facts::rows::indexes_built();
+            [setfix::orders_counted().1, b[0], b[1], b[2], b[3]]
+        };
+        let (o0, b0) = (setfix::rows_ordered(), built());
+        run_atoms_native_over(&lowered, &db, "main", Stats::empty_of_lowered(&lowered).unwrap(), BTreeSet::new(), "program").unwrap();
+        let b1 = built();
+        (setfix::rows_ordered() - o0, std::array::from_fn(|i| b1[i] - b0[i]))
+    };
+    let indexes = |r: (u64, [u64; 5])| r.1.iter().sum::<u64>();
+    let alone = run("", "p");
+    let by_order = run(".decl r1(a:number,b:number)\nr1(a,b) :- s(b), p(a,b).\n", "p, r1");
+    let by_other = run(".decl r2(a:number,b:number)\nr2(a,b) :- s(a), p(a,b).\n", "p, r2");
+    let twice = run(".decl r2(a:number,b:number)\nr2(a,b) :- s(a), p(a,b).\n.decl r3(a:number,b:number)\nr3(a,b) :- r2(a,b), p(a,b), s(a).\n", "p, r2, r3");
+    eprintln!("ORDERS alone {alone:?} by_order {by_order:?} by_other {by_other:?} twice {twice:?}");
+    assert_eq!(alone.0, 0, "the producer alone: rows put in order");
+    assert_eq!((by_order.0 - alone.0, indexes(by_order) - indexes(alone)), (0, 0), "a reader of p's arrival order: rows put in order, indexes built");
+    assert_eq!(indexes(by_other) - indexes(alone), 1, "a reader of another key: one index built");
+    assert_eq!(indexes(twice) - indexes(alone), 1, "two readers of another key in two strata: one index built, kept");
 }

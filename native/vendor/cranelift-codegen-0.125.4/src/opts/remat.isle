@@ -29,3 +29,9 @@
       (remat x))
 (rule (simplify x @ (f64const _ _))
       (remat x))
+;; A vector constant (a splat of a constant among them), in each block where it is used, loops too, where the
+;; `remat_vector_constants` flag asks (rerail's patch, `remat` in opts.rs): held across a loop it takes a vector
+;; register, and where registers run short a spill, a load each time round; made again it is a `movi` or a load
+;; from the constant pool, and frees the register.
+(rule (simplify x @ (vconst _ _))
+      (remat x))

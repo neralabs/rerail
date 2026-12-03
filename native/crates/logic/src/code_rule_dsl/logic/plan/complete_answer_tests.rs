@@ -18,14 +18,14 @@
             let _store = crate::content_store::ContentStore::open(&path).unwrap();
             let db = Connection::open(&path).unwrap();
             let mut batches = Vec::new();
-            let mut answer = |rel: &str, keys: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, Vec<Vector<i64>>)>> {
+            let mut answer = |rel: &str, keys: &crate::code_rule_dsl::logic::native::component::Asked| -> Result<Vec<(String, crate::code_rule_dsl::logic::native::component::Given)>> {
                 assert_eq!(rel, "req");
                 let keys = &keys.to_vec()[..];
                 batches.push(keys.to_vec());
                 if batches.len() == 1 {
-                    Ok(vec![("got".into(), keys[..immediate].to_vec()),
-                        (format!("{}req", super::super::answers::HELD_BACK), keys[immediate..].to_vec())])
-                } else { Ok(vec![("got".into(), keys.to_vec())]) }
+                    Ok(vec![("got".into(), keys[..immediate].to_vec().into()),
+                        (format!("{}req", super::super::answers::HELD_BACK), keys[immediate..].to_vec().into())])
+                } else { Ok(vec![("got".into(), keys.to_vec().into())]) }
             };
             let result = run_atoms_native_answering(&lowered, &db, "main", Stats::empty_of_lowered(&lowered).unwrap(), BTreeSet::new(), "program", &mut answer, None, None, None).unwrap();
             assert_eq!(result.outputs["shown"].len(), 1000, "later consumers must see all deferred positives");

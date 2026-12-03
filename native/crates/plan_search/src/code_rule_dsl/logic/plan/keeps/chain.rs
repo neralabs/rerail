@@ -24,8 +24,14 @@ pub fn chains(v: &Version, keys: &dyn Fn(RelId) -> Vec<Vec<usize>>, recursive: &
         if recursive.contains(&rel) || kept(rel) {
             continue;
         }
+        // The rules that read `rel`, from the version's index of its readers (an aggregate's read among them), each
+        // once; then each one's literals that read it as an atom. Every rule's body scanned for each relation made
+        // this pass quadratic in the program.
+        let mut seen = BTreeSet::new();
         let reads: Vec<(RuleRef<'_>, usize)> = v
-            .rules()
+            .readers(rel)
+            .map(|(r, _)| r)
+            .filter(|r| seen.insert(r.id()))
             .flat_map(|r| r.body().enumerate().filter(move |(_, l)| matches!(l.view(), Lit::Atom(a) if a.rel() == rel)).map(move |(i, _)| (r, i)))
             .collect();
         if reads.is_empty() {

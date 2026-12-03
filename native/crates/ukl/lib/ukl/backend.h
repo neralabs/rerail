@@ -465,7 +465,7 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 #define UKL_INLINE static inline
 #define UKL_FUNC static
 // A rare case (`UKL_COLD`, and `UKL_RARE`'s body inlined): `cold`, so a call of it under lanes is each lane's call of
-// its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`), not the lanes' instance.
+// its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`; decision 0739), not the lanes' instance.
 #ifndef UKL_COLD
 #define UKL_COLD static __attribute__((noinline, cold))
 #endif
@@ -573,6 +573,15 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __uk
 #define UKL_RARE UKL_INLINE
 #define UKL_GLOBAL __global
 #define UKL_COHERENT volatile __global
+// A group's plain writes seen by another group of the same dispatch, after both fence (`ukl_fence_device`): OpenCL
+// 1.2 promises it nowhere. NVIDIA's gives it (volatile loads miss its L1), measured on the GB10; AMD's, a device with
+// sub-groups, is taken to (the Radeon's run was lost with its host). A device whose sub-groups the shim emulates
+// (Apple's) does not: on the M1 Max a
+// join program's group read zeros where the other groups of its dispatch had written an index's keys (decision 0749
+// step 6). There `UKL_DISPATCH_INCOHERENT`: a kernel's groups read what other groups wrote only in a later dispatch.
+#if defined(UKL_OPENCL_EMULATED_SG)
+#define UKL_DISPATCH_INCOHERENT 1
+#endif
 #define UKL_LOCAL __local
 #define UKL_PRIVATE
 #define UKL_TABLE __constant
@@ -618,6 +627,15 @@ UKL_INLINE float ukl_dot2_f16_native(uint32_t a, uint32_t b, float acc) { return
 #define UKL_NATIVE_DOT4 1
 UKL_INLINE int32_t ukl_dot4_i8_native(uint32_t a, uint32_t b, int32_t acc) { return (int32_t)((uint32_t)acc + (uint32_t)dot(as_char4(a), as_char4(b))); }
 UKL_INLINE uint32_t ukl_dot4_u8_native(uint32_t a, uint32_t b, uint32_t acc) { return acc + dot(as_uchar4(a), as_uchar4(b)); }
+#endif
+
+// A function NVIDIA's OpenCL keeps a call (`UKL_OPENCL_NV_APART`; inlined on every other backend, below): the join
+// program's `phase_enter`, on the GB10 (the driver's of 580.95.05). Inlined into `prog_finish`, its optimizer broke
+// `join_run` (-36, then -9999 on every launch after); called, or with `prog_finish` alone not optimized, it passes, as
+// the same source does under NVIDIA's CUDA compiler (decision 0749 step 6; decision 0731 met this driver's optimizer on
+// the join program before).
+#if defined(UKL_OPENCL_NVIDIA)
+#define UKL_OPENCL_NV_APART static __attribute__((noinline))
 #endif
 
 #if defined(UKL_OPENCL_NVIDIA)
@@ -938,4 +956,15 @@ UKL_INLINE uint64_t ukl_clock_ns(void) { uint64_t t; asm volatile("mov.u64 %0, %
 // the counts.
 #ifndef ukl_tail_launch
 #define ukl_tail_launch(Counts) ((void)(Counts), 0)
+#endif
+
+// `UKL_OPENCL_NV_APART` (above) on every backend but NVIDIA's OpenCL: inlined.
+#ifndef UKL_OPENCL_NV_APART
+#define UKL_OPENCL_NV_APART UKL_INLINE
+#endif
+
+// A loop of a constant count unrolled whole (its arrays indexed by constants: registers, not a stack): clang's and
+// nvcc's take the pragma; a compiler that does not know it ignores it (C99 6.10.6), the loop as written.
+#ifndef UKL_UNROLL
+#define UKL_UNROLL _Pragma("unroll")
 #endif

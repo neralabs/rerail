@@ -27,6 +27,12 @@ impl KeptRows for Lent {
     fn levels(&self) -> &[u32] {
         &[]
     }
+    /// Its rows as they lie: runs in order on every column.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let rel = self.relation();
+        let view = if rel.continues() { rerail_blocks::relation::View::new(rel.base(), rel) } else { rerail_blocks::relation::View::full(rel) };
+        rerail_blocks::order::Laid::stated(rel.len_all(), rerail_blocks::order::Order::every(rel.arity as usize), &|r, c| view.get(r, c))
+    }
 }
 
 fn lent(rows: &[(i64, i64)]) -> Box<dyn KeptRows> {
@@ -675,12 +681,11 @@ fn rows_another_writer_replaced_open_as_the_last_commit() {
 #[test]
 fn a_reader_inside_a_transaction_whose_files_a_commit_swept_reads_the_last_commits() {
     let (path, c) = store("swept-in-transaction");
-    write(&path, &c, vec![put("p", 0, 1, flat(&[1, 10]))]);
+    write(&path, &c, vec![put("p", 0, 1, flat(&[1, 10])), put("q", 0, 9, flat(&big_rows()))]);
     let reader = Connection::open(&path).unwrap();
     reader.execute_batch("BEGIN").unwrap();
     let stale = chain_rows(&reader, &SPACE).unwrap();
-    let big: Vec<i64> = (0..100_000i64).flat_map(|i| [(i * 7919) % 100_003, (i * 104_729) % 150_001]).collect();
-    write(&path, &c, vec![put("q", 0, 2, flat(&big))]);
+    write(&path, &c, vec![put("q", 0, 2, flat(&[3, 30]))]);
     write(&path, &c, vec![put("r", 0, 3, flat(&[2, 20]))]);
     assert!(stale.iter().all(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "the stale rows' file swept");
     assert_eq!(chain_rows(&reader, &SPACE).unwrap(), stale, "the reader's snapshot names the swept file still");
@@ -722,6 +727,11 @@ fn a_file_staged_under_one_object_is_kept_by_a_sweep_under_another() {
     assert!(!file.exists(), "a linked file no row names, swept");
 }
 
+/// Rows that pack to more than `ROLL_FLOOR`: replaced, they roll the chain up into one file.
+fn big_rows() -> Vec<i64> {
+    (0..400_000i64).flat_map(|i| [(i * 7919) % 400_009, (i * 104_729) % 600_011]).collect()
+}
+
 /// A reader's rows can name a file a later commit swept: read before a write merged the chain into one file, and the
 /// write after removed the file they name. The space is read by the rows read again (`KeptSpace::settle`), as the
 /// store's last commit names its files; a file gone from the rows the store names still is corruption. Before, a
@@ -730,11 +740,12 @@ fn a_file_staged_under_one_object_is_kept_by_a_sweep_under_another() {
 #[test]
 fn a_reader_whose_files_a_commit_swept_reads_the_last_commits() {
     let (path, c) = store("swept");
-    write(&path, &c, vec![put("p", 0, 1, flat(&[1, 10]))]);
+    // `q`'s rows past `ROLL_FLOOR`, then replaced: the replaced rows outweigh the rest, so the chain rolls up into one
+    // file (a write merges nothing while the chain keeps within `MAX_FILES`), and the next write sweeps the one
+    // `stale` names.
+    write(&path, &c, vec![put("p", 0, 1, flat(&[1, 10])), put("q", 0, 9, flat(&big_rows()))]);
     let stale = chain_rows(&c, &SPACE).unwrap();
-    // As big as the chain: every file merged into one, and the next write sweeps the one `stale` names.
-    let big: Vec<i64> = (0..100_000i64).flat_map(|i| [(i * 7919) % 100_003, (i * 104_729) % 150_001]).collect();
-    write(&path, &c, vec![put("q", 0, 2, flat(&big))]);
+    write(&path, &c, vec![put("q", 0, 2, flat(&[3, 30]))]);
     write(&path, &c, vec![put("r", 0, 3, flat(&[2, 20]))]);
     assert!(stale.iter().all(|(_, name, _)| !space_dir(&path, &SPACE).join(name).exists()), "the stale rows' file swept");
     assert!(KeptSpace::open(&path, &SPACE, &stale).is_err(), "the stale rows name a file that is gone");

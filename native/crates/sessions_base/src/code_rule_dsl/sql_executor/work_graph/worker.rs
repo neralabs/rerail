@@ -35,6 +35,10 @@ impl Rows {
     }
 }
 impl Source for Rows {
+    /// Its rows as given, stated in order on every column, a run where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::stated(self.rows.len() as u32, rerail_blocks::order::Order::every(self.width), &|r, c| self.value(r as usize, c))
+    }
     fn columns(&self) -> Vec<String> {
         (0..self.width).map(|c| format!("c{c}")).collect()
     }
