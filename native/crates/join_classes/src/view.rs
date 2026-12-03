@@ -501,10 +501,6 @@ pub struct WitnessSetup<'a, D: Site = Program> {
     distinct: core::cell::RefCell<Distinct>,
     /// A batched witness's (`batched`): the first atom's candidates, a probe's, and a probe's keys (`CHUNK` a key).
     spans: core::cell::RefCell<(Vec<(u16, u32, u32)>, Vec<(u16, u32, u32)>, Vec<i64>)>,
-    /// SPIKE (`remembering`): the first atom's rows that hold each key, each with its columns the probes read
-    /// (`cols`), kept across chunks: `(row, cols...)` a row.
-    remember: core::cell::RefCell<Option<crate::parts::Remembering<std::sync::Arc<[i64]>>>>,
-    cols: Vec<u32>,
 }
 
 impl<'a, D: Site> WitnessSetup<'a, D> {
@@ -523,20 +519,7 @@ impl<'a, D: Site> WitnessSetup<'a, D> {
             }
         }
         let kvs = core::cell::RefCell::new(vec![0; reads.len() * CHUNK]);
-        let mut cols = Vec::new();
-        for (_, ks, _) in &probes {
-            for k in ks {
-                if let WKey::Col(c) = *k && !cols.contains(&c) { cols.push(c) }
-            }
-        }
-        WitnessSetup { main, keys, probes, passed, lookups, reads, kvs, distinct: Default::default(), spans: core::cell::RefCell::new((Vec::new(), Vec::new(), vec![0; 8 * CHUNK])), remember: Default::default(), cols }
-    }
-
-    /// SPIKE: it, its first atom's holding rows by key kept across chunks in `to`'s way (`parts::Remember`). Only a
-    /// witness whose first atom's relation is fixed while `to` is kept; its probes are read each time.
-    pub fn remembering(self, to: std::sync::Arc<crate::parts::Remembered<std::sync::Arc<[i64]>>>) -> Self {
-        *self.remember.borrow_mut() = Some(crate::parts::Remembering::new(to, self.keys.len()));
-        self
+        WitnessSetup { main, keys, probes, passed, lookups, reads, kvs, distinct: Default::default(), spans: core::cell::RefCell::new((Vec::new(), Vec::new(), vec![0; 8 * CHUNK])) }
     }
 }
 
@@ -571,9 +554,7 @@ impl<const S: usize, D: Site> Step<S> for Witness<D> {
         let mut found = [0u64; WORDS];
         let mut counts = vec![0u64; nd * np];
         // SAFETY: the readers' relations are live (`new`).
-        if s.remember.borrow().as_ref().is_some_and(crate::parts::Remembering::on) && s.main.batched() && s.probes.iter().all(|p| p.0.batched()) {
-            unsafe { s.batched_remembered(&kvs, nd, &slot, &mut found, &mut counts) };
-        } else if s.main.batched() && s.probes.iter().all(|p| p.0.batched()) {
+        if s.main.batched() && s.probes.iter().all(|p| p.0.batched()) {
             unsafe { s.batched(&kvs, nd, &slot, &mut found, &mut counts) };
         } else {
             s.one_by_one(&kvs, nd, &slot, &mut found, &mut counts);
@@ -636,133 +617,6 @@ impl<D: Site> WitnessSetup<'_, D> {
             }
             s.lookups[0].note_key(&kv[..s.keys.len()], tally[0]);
             found[d / 64] |= u64::from(any) << (d % 64);
-        }
-    }
-
-    /// SPIKE: `batched`, each key's first-atom rows that hold it (and their columns the probes read) from the table where
-    /// it holds the key, else searched (`spans_n`, `holds`, `get`) and kept; then the rounds as `batched`'s, over those
-    /// rows: the same rows tried in the same order, so the same answers.
-    ///
-    /// # Safety
-    ///
-    /// The readers' relations are live (`new`).
-    unsafe fn batched_remembered(&self, kvs: &[i64], nd: usize, slot: &dyn Fn(usize, usize) -> i64, found: &mut [u64; WORDS], counts: &mut [u64]) {
-        let s = self;
-        let np = 1 + s.probes.len();
-        let nk = s.keys.len();
-        let stride = 1 + s.cols.len();
-        let mut rb = s.remember.borrow_mut();
-        let rm = rb.as_mut().expect("a remembering witness");
-        let mut sp = s.spans.borrow_mut();
-        let (ms, ps, pk) = &mut *sp;
-        let key = |d: usize| {
-            let mut kv = [0i64; 8];
-            for (q, x) in kv[..nk].iter_mut().enumerate() {
-                *x = kvs[q * CHUNK + d];
-            }
-            kv
-        };
-        // Each key's rows: held, or its key gathered to search (`miss_kv`, the `u`th at `miss_of[u]`).
-        rm.got.clear();
-        rm.miss_of.clear();
-        for d in 0..nd {
-            s.lookups[0].add(1, 0, 0);
-            let k = key(d);
-            let hit = rm.get(&k[..nk]);
-            if hit.is_none() {
-                let u = rm.miss_of.len();
-                for q in 0..nk { rm.miss_kv[q * CHUNK + u] = kvs[q * CHUNK + d]; }
-                rm.miss_of.push(d as u16);
-            }
-            rm.got.push(hit);
-        }
-        let nm = rm.miss_of.len();
-        if nm > 0 {
-            ms.clear();
-            // SAFETY: the caller's.
-            unsafe { s.main.spans_n(&rm.miss_kv, nm, ms) };
-            let mut rows: Vec<Vec<i64>> = vec![Vec::new(); nm];
-            for &(u, lo, hi) in ms.iter() {
-                let u = u as usize;
-                for r in lo..hi {
-                    // SAFETY: the caller's; `r` a candidate `spans_n` gave.
-                    if unsafe { s.main.holds(r, &rm.miss_kv, u) } {
-                        rows[u].push(i64::from(r));
-                        for &c in &s.cols {
-                            // SAFETY: as above.
-                            rows[u].push(unsafe { s.main.get(r, c) });
-                        }
-                    }
-                }
-            }
-            for (u, r) in rows.into_iter().enumerate() {
-                let mut k = [0i64; 8];
-                for (q, x) in k[..nk].iter_mut().enumerate() { *x = rm.miss_kv[q * CHUNK + u]; }
-                let a: std::sync::Arc<[i64]> = r.into();
-                let d = rm.miss_of[u] as usize;
-                rm.got[d] = Some(a.clone());
-                rm.put(&k[..nk], a);
-            }
-        }
-        // The rounds: each key's next holding row (`next[d]`, of its `got`), then each probe of them.
-        let col_at = |c: u32| s.cols.iter().position(|&x| x == c).expect("a column the probes read");
-        let mut next = [0u32; CHUNK];
-        let mut live: Vec<u16> = (0..nd as u16).filter(|&d| rm.got[d as usize].as_ref().is_some_and(|g| !g.is_empty())).collect();
-        let mut tried: Vec<(u16, u32)> = Vec::with_capacity(live.len());
-        while !live.is_empty() {
-            tried.clear();
-            live.retain(|&d| {
-                let g = rm.got[d as usize].as_ref().expect("a key's rows");
-                let i = next[d as usize] as usize;
-                if i * stride >= g.len() { return false }
-                next[d as usize] += 1;
-                tried.push((d, i as u32));
-                true
-            });
-            for &(d, _) in &tried {
-                counts[d as usize * np] += 1;
-                s.lookups[0].found.set(s.lookups[0].found.get() + 1);
-            }
-            for (p, ((v, keys, anti), l)) in s.probes.iter().zip(&s.lookups[1..]).enumerate() {
-                if tried.is_empty() {
-                    break;
-                }
-                for (i, &(d, t)) in tried.iter().enumerate() {
-                    let g = rm.got[d as usize].as_ref().expect("a key's rows");
-                    for (q, k) in keys.iter().enumerate() {
-                        pk[q * CHUNK + i] = match *k {
-                            WKey::Slot(x) => slot(d as usize, x),
-                            WKey::Col(col) => g[t as usize * stride + 1 + col_at(col)],
-                            WKey::Const(x) => x,
-                        };
-                    }
-                }
-                ps.clear();
-                // SAFETY: the caller's.
-                unsafe { v.spans_n(pk, tried.len(), ps) };
-                let mut has = [0u64; WORDS];
-                for &(i, lo, hi) in ps.iter() {
-                    let i = i as usize;
-                    // SAFETY: the caller's; each a candidate `spans_n` gave.
-                    if has[i / 64] >> (i % 64) & 1 == 0 && (lo..hi).any(|r| unsafe { v.holds(r, pk, i) }) {
-                        has[i / 64] |= 1 << (i % 64);
-                    }
-                }
-                let mut i = 0;
-                tried.retain(|&(d, _)| {
-                    let held = (has[i / 64] >> (i % 64) & 1 == 1) != *anti;
-                    i += 1;
-                    l.add(1, 0, u64::from(held));
-                    counts[d as usize * np + 1 + p] += u64::from(held);
-                    held
-                });
-            }
-            for &(d, _) in &tried {
-                let d = d as usize;
-                found[d / 64] |= 1 << (d % 64);
-            }
-            // A key answered (a row held every probe) or out of rows leaves the rounds.
-            live.retain(|&d| found[d as usize / 64] >> (d as usize % 64) & 1 == 0);
         }
     }
 
