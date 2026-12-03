@@ -111,4 +111,55 @@ Findings identical in every run. What each step found, by deterministic accounts
 - At the run's prices: builds 2.00 s against today's 2.10, 0.6 M more class keys and 0.2 M more walk probes by an
   order, about +0.1 s in all, within the runs' spread.
 
+## P4: freeze builds the planned forms (in progress)
+
+- **Freeze builds them.** At its producer's close (`setfix::close`), and at the load of a relation the SQL derived
+  (`input_of`, which now names it so its reads are recorded), each read the earlier chunks recorded is opened as its
+  reader's open would and kept, and an order's runs made (`serving::build_at_freeze`, in parallel). The readers' opens
+  find them made. A first attempt built them as the reader level's items (`ahead_items`); 10,846 of those reads found
+  their relation not yet frozen when the level made its items, so freeze is where they are built.
+- **A membership step's read is recorded too** (`access::observe`): its open opened the read's index like any step,
+  and 363 opens (2.2 M rows) built a block hash index each chunk for a key never recorded.
+- **An unplanned read builds nothing at its open.** With no record, its block hash index is made at its first probe
+  (`Csr::block_of`, path 10 `lazy`), in its rows' block or, where that block has no room, in a home of its own
+  (`InRel::home_index`, as a view's).
+- **Every open that builds is counted and named** (`access::built_at_open`: the profile's count, `O125 built at open`
+  under `RERAIL_SPIKE_INDEX`), as is each form built ahead and its first read (`access::forms_ahead`).
+- Test: `block_index_tests::a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open`.
+
+On the all corpus (planned, one run): forms built at freeze 3,878, read 3,013; reads whose form their reader still
+built 2,187: block hash indexes at their first probe 1,368 (chunks that began before any chunk filed its reads: the
+chunks run at once, and about 16 of 65 begin with no record), and orders made in a walk 819 (`at_most_one`'s measure
+at the plan, `setfix.rs` `at_most_one` → `Csr::at_most_one` → `runs`, on relations frozen outside `close` and
+`input_of`; ranged orders `index_then`, 141). Findings identical to today's. User CPU, three runs each, pinned: today
+113.46 to 114.03 s, planned 114.58 to 115.12 s: 1.2 s slower. Not yet done: the 865 forms built at freeze that no
+reader opened; the early chunks' reads, planned from no record; the relations frozen on other paths and their
+`at_most_one`; ranged orders.
+
+## Integration with the sync-integration-hub-tape branch
+
+A trial merge of that branch (9ea18a8cde) into this one (53ff93c8cc) builds, and setfix's 243 tests pass (this
+branch's 194 and that one's); the merge audit's findings are all resolved below. Each contested resolution and the
+invariant it keeps:
+
+- `InRel`, `Rel`: both sides' fields (that branch's `syms`, this one's `bitmaps` and `later`).
+- `class_site::Form`: that branch's `Hashed(Hashing)`, `HashedRows`, `Read` and `Places`, and this one's `Bits`
+  (`form_name` names it). `Ordered`'s probe is that branch's (`spans` = `found`, then `pass_repeats`); the class
+  probe spike (`spike_probe`) times the whole of it and names every form. The form's choice: that branch's `Hashed`
+  first, then `Bits` where the planner made the read value bitmaps, then that branch's `HashedRows` and `ByValue`.
+- `context::filed`: that branch's records are layers (aaaafd46a0). This branch's readers must not see their own
+  chunk's writes (a chunk's plan is the chunks' before it), so the merge adds `filed::read_parts` (the layers it began
+  from, and its own writes apart); `serving::recorded` and `written` absorb the layers in order (`filed_reads`), and
+  `unread` reads its own writes alone.
+- The ranged probe's `index_then` edit: one, where this branch moved it (before the key is measured), with that
+  branch's `Step::Scalar` arm.
+- `arrives`: both (this branch's binding given again ends the order; that branch's `docof` fixes the lead's
+  document). `Rel::index_rest`: this branch's (profiled order writes, `RERAIL_HASH_ORDERS`), that branch's span name.
+- Decision numbers used twice (0724, 0736, 0741, 0742, 0747) are each side's own, from before the merge base.
+
+After the merge, the prices must be measured again with the labs and the run's spikes: that branch's class probe
+(Group asked a chunk's hashes at once, `HashedRows`, repeats passed over) changes what a class's read costs by form.
+That branch's first-order planning (`plan_orders`, priced in rows · log2 rows) and this record's prices (ns) meet at
+P4's first-order choice, which is to be priced in this record's units.
+
 Pending: P6, against f72c9f8328 (before AD-015's producer rule).

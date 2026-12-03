@@ -4430,12 +4430,14 @@ pub fn close(conn: impl Scoped, name: &str) -> Result<()> {
     if comp.done {
         let rels = std::mem::take(&mut comp.store.write().unwrap().rels);
         forgotten_on_close();
+        let moved: Vec<Arc<InRel>> = rels.into_iter().map(|rel| Arc::new(InRel::moved(rel))).collect();
+        // Freeze builds the forms its readers' recorded reads were planned (the design "The Order Planner", P4).
+        serving::build_at_freeze(&moved);
         let mut derived = on.derived.lock();
-        for rel in rels {
-            let moved = InRel::moved(rel);
+        for moved in moved {
             let table = moved.name.get().cloned().unwrap_or_default();
             crate::code_rule_dsl::logic::profile::author_joins::observe(&table, || moved.rows());
-            derived.insert(table, Arc::new(moved));
+            derived.insert(table, moved);
         }
     }
     Ok(())
@@ -7352,11 +7354,30 @@ pub struct Csr { cols: Vector<usize>, source: bool, sorted: bool, chain: Option<
                  /// The key's columns served by value bitmaps (the bitmap form, `bitmaps`), each with its place in
                  /// `cols`: a probe's candidates are the rows holding each of their values (`bitmaps::holding`), the
                  /// other key columns checked by the reader. Empty for any other form.
-                 value_bits: Vec<(usize, Arc<bitmaps::ValueBitmaps>)> }
+                 value_bits: Vec<(usize, Arc<bitmaps::ValueBitmaps>)>,
+                 /// A block hash index whose read had no planned form (`InRel::made_index`, path 10): built in the
+                 /// relation's block at its first probe (`block_of`, into `made`), never at its open (the design "The
+                 /// Order Planner", P4); an open no probe reaches builds nothing.
+                 lazy: bool,
+                 made: OnceLock<Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)>> }
 impl Csr {
+    /// Its block hash index (`block`), or the one its read makes at its first probe (`lazy`), built now if this is it:
+    /// counted and named as a read whose form its reader built (P4).
+    fn block_of(&self, rel: &InRel) -> Option<&(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
+        self.block.as_ref().or_else(|| {
+            self.lazy.then(|| self.made.get_or_init(|| {
+                access::built_at_open(rel.name.get().map_or("?", String::as_str), &self.cols, &format!("a block hash index, at its first probe, {} rows", rel.len()));
+                rel.block_index(&self.cols, true).or_else(|| rel.home_index(&self.cols))
+            }).as_ref()).flatten()
+        })
+    }
+    /// Whether its form is a block hash index, made or made at its first probe.
+    pub(super) fn blocked(&self) -> bool {
+        self.block.is_some() || self.lazy
+    }
     /// A read of `cols` with no index of its own (as `InRel::made_index` starts from).
     fn bare(cols: &[usize]) -> Csr {
-        Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new() }
+        Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new() }
     }
     /// The rows of `rel` whose one key column holds `v`, by its value-keyed index (`node_rows`), `hint` where the last
     /// probe ended: `None` when it has none (a view, dead rows, rows in several parts, a key of several columns).
@@ -7433,7 +7454,7 @@ impl Csr {
             };
             // Measured once a key of the relation where it lies (`InBlock::keys_one`): each chunk's open probes it again.
             let kept = |ib: &crate::code_rule_dsl::facts::rows::InBlock, i: usize| ib.keys_one(i, rel.n as u32, rel.ndead as u32, || distinct(ib, i));
-            if let Some((ib, i)) = &self.block {
+            if let Some((ib, i)) = self.block_of(rel) {
                 return kept(ib, *i);
             }
             // No order of it to read: a device-bound rule's probe (`join_rule_bound`, `index` false), its stage's
@@ -7517,7 +7538,7 @@ impl Csr {
     }
     /// Whether `get` gives a key's rows alone (not a bucket's candidates).
     fn exact(&self) -> bool {
-        self.block.is_none()
+        !self.blocked()
     }
     /// The sorted order a probe walks: the relation's kept chain (`chain`) or this index's own order, made now if
     /// this is its first probe.
@@ -7533,6 +7554,9 @@ impl Csr {
                 let _index = crate::code_rule_dsl::logic::profile::span(|| "probe: order of a derived input".into());
                 // A reader's (decision 0706 E5: its component's plans' orders are built ahead, `access::orders_ahead`).
                 let by_reader = access::count_order_made();
+                if by_reader && !rel.base && rel.view.is_none() {
+                    access::order_made_by_reader(rel.name.get().map_or("?", String::as_str), &self.cols);
+                }
                 if by_reader && env_set!("RERAIL_SPIKE_ORDER_BT") {
                     static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
                     if SHOWN.fetch_add(1, AtomicOrdering::Relaxed) < 12 {
@@ -7565,7 +7589,7 @@ impl Csr {
     fn get<'a>(&'a self, rel: &InRel, key: &[i64]) -> &'a [u32] {
         let _ = rel;
         // Its index is its block's (decision 0478 step 5e); without one (an empty view) no row has the key.
-        self.block.as_ref().map_or(&[], |(ib, i)| ib.relation().group(*i, key.iter().fold(rerail_blocks::SEED, |h, &v| rerail_blocks::mix(h, v))))
+        self.block_of(rel).map_or(&[], |(ib, i)| ib.relation().group(*i, key.iter().fold(rerail_blocks::SEED, |h, &v| rerail_blocks::mix(h, v))))
     }
 }
 
@@ -10008,7 +10032,7 @@ impl InRel {
         let mut idx = self.idx.lock().unwrap();
         idx.entry(mask).or_insert_with(|| {
             run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
-            Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new() })
+            Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: Some(false), order: OnceLock::new(), block: None, then: Some(c), hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new() })
         }).clone()
     }
     /// Its rows' index on `cols` in their block (decision 0478 step 5, R2): the one the device finds and builds, over
@@ -10089,13 +10113,27 @@ impl InRel {
             debug_assert_eq!(hashes.len(), n);
             ib.own_index_hashed(&key, &|i: u32| hashes[i as usize])
         } else {
-            let hash = |i: u32| {
-                let row = self.at(i as usize);
-                cols.iter().fold(rerail_blocks::SEED, |h, &c| rerail_blocks::mix(h, row.at(c)))
-            };
-            ib.own_index_hashed(&key, &hash)
+            return self.home_index(cols);
         }
         .expect("room for its one index");
+        Some((ib, i))
+    }
+    /// An index on `cols` of its rows (or its view's) in a home of its own in a block (as `view_index`'s), each row's
+    /// key hashed where it lies: where its rows' block has no room for it (`block_index`). Dead rows are in it.
+    fn home_index(&self, cols: &[usize]) -> Option<(crate::code_rule_dsl::facts::rows::InBlock, usize)> {
+        if cols.is_empty() || self.len() == 0 || cols.len() > rerail_blocks::relation::MAX_KEY {
+            return None;
+        }
+        let n = self.len();
+        let home = crate::code_rule_dsl::facts::rows::Part::for_host(0, n).unwrap_or_else(|e| panic!("an index home of {n} rows: {e}"));
+        let ib = home.in_block(n as u32);
+        let key: Vector<u16> = cols.iter().map(|&c| c as u16).collect();
+        charge(Unit::IndexEntry, n as u64);
+        let hash = |i: u32| {
+            let row = self.at(i as usize);
+            cols.iter().fold(rerail_blocks::SEED, |h, &c| rerail_blocks::mix(h, row.at(c)))
+        };
+        let i = ib.own_index_hashed(&key, &hash).expect("room for its one index");
         Some((ib, i))
     }
     /// Its view's index on `ix`'s columns in a block (`view_index`), made at the first ask and kept with `ix`: the
@@ -10131,7 +10169,14 @@ impl InRel {
     fn index(&self, cols: &[usize]) -> Arc<Csr> {
         let mask = cols.iter().fold(0u64, |m, &c| m | 1 << c);
         let mut idx = self.idx.lock().unwrap();
-        idx.entry(mask).or_insert_with(|| self.made_index(cols)).clone()
+        match idx.get(&mask) {
+            Some(ix) => {
+                // A form built ahead of its readers, read (P4).
+                access::form_opened(ix);
+                ix.clone()
+            }
+            None => idx.entry(mask).or_insert_with(|| self.made_index(cols)).clone(),
+        }
     }
 
     /// `index` in the column order `cols` gives: the one kept for their set where it is in that order, else one made
@@ -10155,7 +10200,7 @@ impl InRel {
             // The order planner's form for the read, where it was asked (`serving::planned`).
             let planned = std::cell::Cell::new(None::<crate::code_rule_dsl::logic::access::Form>);
             let path = |i: usize| { took.set(i); run_counts().index_paths[i].fetch_add(1, AtomicOrdering::Relaxed); };
-            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new() };
+            let empty = |source, sorted| Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source, sorted, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new() };
             let m = if cols.is_empty() {
                 path(0); empty(false, false)
             } else if let Some(b) = self.block_index(cols, false) {
@@ -10213,6 +10258,12 @@ impl InRel {
                         path(11); run_counts().orders_opened.fetch_add(1, AtomicOrdering::Relaxed);
                         Csr { ordered: Some(true), ..empty(false, false) }
                     }
+                } else if mode == 0 && planned.get().is_none() && serving::planner_on() && cols.len() <= rerail_blocks::relation::MAX_KEY
+                    && self.rows.in_one_block().is_some_and(|b| b.rows as usize == self.n)
+                {
+                    // No planned form (no record of the read: an early chunk's, or a read never probed): today's
+                    // shape, a block hash index, made at its first probe (`Csr::block_of`), not at its open (P4).
+                    path(10); Csr { lazy: true, ..empty(false, false) }
                 } else if let Some(b) = self.block_index(cols, true).filter(|_| mode == 0) {
                     // A derived relation's rows in their block: its index built there, the one the device finds
                     // (decision 0478 step 5), not an order or table of its own.
@@ -10266,6 +10317,13 @@ impl InRel {
                     _ => None,
                 };
                 serving::served(form, planned.get());
+                // A form a reader's open builds (P4: built ahead of it, never at its open).
+                if matches!(took.get(), 10 | 16) && !m.lazy {
+                    let mask = cols.iter().fold(0u64, |m, &c| m | 1 << c);
+                    let kept = match self.idx.try_lock() { Ok(idx) => if idx.contains_key(&mask) { "kept another order" } else { "none kept" }, Err(_) => "at its first open" };
+                    let what = format!("{}, {kept}, {} rows, at {:p}", if took.get() == 10 { "a block hash index" } else { "value bitmaps" }, self.len(), self as *const InRel);
+                    access::built_at_open(self.name.get().map_or("?", String::as_str), cols, &what);
+                }
             }
             if self.view.is_none() && crate::code_rule_dsl::logic::profile::on() {
                 crate::code_rule_dsl::logic::profile::decision("a derived relation's index at a reader's open (relation: k, key, path)", || {
@@ -10358,6 +10416,10 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
                 let rel = Arc::new(InRel { vers: Default::default(), viewed: false, keyed: None, k: held.k, n: held.n, rows: held.rows.clone(), view: None, base, types: types.to_vec(), stored: 0, idx: Mutex::new(HashMap::default()), chains: Vec::new(), sorted: held.sorted.clone(), sketches: Vec::new(), serves: Vec::new(), dead: held.dead.clone(), ndead: held.ndead, summaries: Default::default(), measured: Default::default(), ranges: Default::default(), counted: Default::default(), tables: Default::default(), bitmaps: Default::default(), ahead: Default::default(), name: Default::default(), from: None, uid: Default::default(), level: crate::code_rule_dsl::facts::rows::vector_in(None, 0), stats: None });
                 loaded(0, thread_cpu() - c0, 0);
                 let _ = rel.name.set(table.clone());
+                // Held rows bound here are frozen here: the forms its recorded reads were planned (P4).
+                if !base {
+                    serving::build_at_freeze(std::slice::from_ref(&rel));
+                }
                 keep(&rel);
                 return Ok(rel);
             }
@@ -10395,6 +10457,12 @@ fn input_of(conn: impl Scoped, spec: &spec::InputKey, syms: &mut Interner) -> Re
     loaded(usize::from(!base), thread_cpu() - c0, rel.len() as u64);
     if env_set!("RDL_PROFILE") {
         eprintln!("      input {} rows in {:.1} ms: SELECT {cols} FROM {table}", rel.len(), t0.elapsed().as_secs_f64() * 1e3);
+    }
+    // A relation the SQL derived is frozen at its load: named, so its reads are recorded (`serving::note`), and the
+    // forms they were planned built (P4).
+    if !base {
+        let _ = rel.name.set(table.clone());
+        serving::build_at_freeze(std::slice::from_ref(&rel));
     }
     keep(&rel);
     Ok(rel)
@@ -11800,7 +11868,7 @@ fn join_rule_whole(conn: impl Scoped, spec: &ArchivedJoinSpec, syms: &mut Intern
     use steps::{Src, Step};
     use rerail_section::Bound;
     let conn = conn.db();
-    let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new() });
+    let unindexed = |cols: &[usize]| Arc::new(Csr { cols: cols.iter().copied().collect::<rerail_blocks::vector::Vector<_>>(), source: false, sorted: false, chain: None, lead: 0, composite: false, keyed: false, ordered: None, order: OnceLock::new(), block: None, then: None, hashed: OnceLock::new(), bits: OnceLock::new(), by_value: OnceLock::new(), filter: OnceLock::new(), seen: Default::default(), one: OnceLock::new(), grouped: OnceLock::new(), value_bits: Vec::new(), lazy: false, made: OnceLock::new() });
     let mut bound: Vec<bool> = Vec::new();
     for &s in pre {
         if bound.len() <= s { bound.resize(s + 1, false) }
@@ -12952,7 +13020,7 @@ pub(super) fn probe_order(j: &JoinRule, store: &Store, class: bool, step: &Step)
                 cols.extend(rest);
                 return Some(cols);
             }
-            if by_value && (!class || ix.block.is_none()) {
+            if by_value && (!class || !ix.blocked()) {
                 return lying();
             }
             None

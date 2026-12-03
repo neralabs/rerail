@@ -196,6 +196,57 @@ pub(super) fn planned(rel: &InRel, cols: &[usize]) -> Option<(Form, f64)> {
     Some((form, ns))
 }
 
+/// The design "The Order Planner", P4: freeze builds the planned forms. Each of `rels`, frozen at its producer's close
+/// (`close`) before any reader opens it, has each read the run's earlier chunks recorded of it opened as its reader's
+/// open would (`InRel::index`, the planner's form chosen there: `planned`) and kept, and what that open left to the
+/// walk made (an order's runs); every reader's open then finds it made. In parallel, a read a job. A read whose form
+/// is free (its rows in place, a kept order) costs its job nothing. The number of forms made.
+pub(super) fn build_at_freeze(rels: &[std::sync::Arc<InRel>]) -> usize {
+    if !planner_on() || !super::access::on() {
+        return 0;
+    }
+    let jobs: Vec<(&std::sync::Arc<InRel>, Vec<usize>)> = rerail_prof::code_rule_dsl::logic::profile::filed::read(|base: Option<&Reads>, _own: Option<&Reads>| {
+        let Some(base) = base else { return Vec::new() };
+        let mut out = Vec::new();
+        for rel in rels.iter().filter(|r| r.view.is_none() && !r.base && r.k > 0) {
+            let Some(name) = rel.name.get() else { continue };
+            let from = (name.clone(), rel.k, Vec::new());
+            for ((_, _, cols), _) in base.0.range(from..).take_while(|((n, k, _), _)| n == name && *k == rel.k).filter(|((_, _, cols), s)| s.probes > 0 && !cols.is_empty()) {
+                out.push((rel, cols.clone()));
+            }
+        }
+        out
+    });
+    static SPIKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
+    if *SPIKE {
+        for rel in rels {
+            let cols: Vec<&Vec<usize>> = jobs.iter().filter(|(r, _)| std::sync::Arc::ptr_eq(r, rel)).map(|(_, c)| c).collect();
+            eprintln!("O125 freeze {} k {} at {:p}: builds {cols:?}", rel.name.get().map_or("?", String::as_str), rel.k, std::sync::Arc::as_ptr(rel));
+        }
+    }
+    if jobs.is_empty() {
+        return 0;
+    }
+    let _span = crate::code_rule_dsl::logic::profile::span(|| "freeze: the reads' planned forms built (P4)".into());
+    use rayon::prelude::*;
+    let made: Vec<std::sync::Arc<super::Csr>> = rerail_context::on_cores(|| jobs.par_iter().filter_map(|(rel, cols)| super::access::as_ahead(|| {
+        let ix = rel.index(cols);
+        if ix.ordered.is_some() {
+            let _ = ix.runs(rel);
+        }
+        (ix.block.is_some() || ix.ordered.is_some() || !ix.value_bits.is_empty()).then_some(ix)
+    })).collect());
+    for ix in &made {
+        super::access::form_built_ahead(ix);
+    }
+    if *SPIKE {
+        for ix in &made {
+            eprintln!("O125 form built by {:?} at {:p}", ix.cols, std::sync::Arc::as_ptr(ix));
+        }
+    }
+    made.len()
+}
+
 /// The orders each of `rels` writes with its rows for its later readers: those reads of it the run's earlier chunks
 /// made whose cheapest form is one its producer writes (`Form::written_by_producer`). Each an order past its first
 /// (`Rel::want_order`): its first order is its writers' and same-stratum readers' (`plan_orders`).

@@ -1838,7 +1838,7 @@ fn probed_by(j: &JoinRule, src: &Src, keys: &[(usize, Key)]) -> Result<(), &'sta
             if rel.view.is_some() && rel.ndead > 0 {
                 return Err("a view with dead rows");
             }
-            if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && ix.block.is_none() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
+            if rel.view.is_none() && !keys.is_empty() && ix.ordered.is_none() && ix.chain.is_none() && !ix.keyed && !ix.blocked() && !(keys.len() == 1 && ix.by_value_kind()) && rel.len() > 0 {
                 return Err("an input's probe by another index");
             }
             Ok(())
@@ -2036,7 +2036,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 Form::Runs { order: index, perm: perm(index, m), wave: None, pending: None }
             } else if ix.keyed {
                 Form::Keyed(rel, ix.lead)
-            } else if let Some((ib, i)) = &ix.block {
+            } else if let Some((ib, i)) = ix.block_of(rel) {
                 Form::Group(ib.relation(), *i)
             } else if kcols.len() == 1 && ix.by_value_kind() {
                 Form::ByValue(rel, ix)

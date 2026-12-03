@@ -36,7 +36,7 @@ fn a_cpu_probe_builds_its_index_in_the_relations_block() {
     assert_eq!(probed(&rel, 3), (0..n as i64).filter(|id| id % 7 == 3).collect::<Vec<_>>());
     let ib = rel.in_block().unwrap();
     assert!(ib.relation().find_index(&[0], n as u32).is_some(), "the index is in the block, for the device");
-    assert!(rel.index(&[0]).block.is_some(), "the CPU probes the block's index");
+    assert!(rel.index(&[0]).block_of(&rel).is_some(), "the CPU probes the block's index");
     assert_eq!(built(&rel), 1);
 }
 
@@ -85,7 +85,7 @@ fn a_relations_index_holds_no_table_of_its_own() {
     let rel = InRel::from_flat_in_order(rows(n), n, vec![b'i'; 2], &[1]);
     let _ = probed(&rel, 1);
     let ix = rel.index(&[0]);
-    assert!(ix.block.is_some() && ix.order.get().is_none(), "its block's index; no order");
+    assert!(ix.block_of(&rel).is_some() && ix.order.get().is_none(), "its block's index; no order");
 }
 
 /// A relation `Rel` derived of `n` rows `(id % 7, id)`, asked for an order on column 1 too, frozen into an input.
@@ -374,7 +374,7 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
     // The first chunk: no record, no order of `p` on the key; its reader's open makes today's shape.
     let first = produced(None);
     let ix = first.index(&[1, 2]);
-    assert!(ix.chain.is_none() && ix.block.is_some(), "the first chunk's reader: a block hash index, as before the planner");
+    assert!(ix.chain.is_none() && ix.blocked(), "the first chunk's reader: a block hash index, as before the planner");
     super::serving::note("p", 3, &[2, 1], n as u64 / 100, n as u64 / 100, false, false, n as u64);
     super::serving::note("p", 3, &[0, 2], 10 * n as u64, 10 * n as u64, false, false, n as u64);
     // The next chunk: the few probes' read an order made ahead of its walk, the many's a block hash index; the
@@ -401,6 +401,64 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
         }
     }
     assert_eq!(written.chains.len(), 2, "its first order and the producer's");
+}
+
+/// The design "The Order Planner", P4: a read's form is built ahead of its readers, never at a reader's open. The
+/// first chunk has no record: its reader's open builds today's shape, counted and named as built at its open. Its reads
+/// recorded, the next chunk's freeze builds each read's planned form (`serving::build_at_freeze`, a job a read): an
+/// order made from the frozen rows for the read probing few of its rows, a block hash index for the one probing many.
+/// The readers' opens (two strata's) find them made: none built at an open, none in a walk, each form read.
+#[test]
+fn a_reads_planned_form_is_built_ahead_of_its_readers_and_none_at_an_open() {
+    let _run = crate::code_rule_dsl::logic::profile::test_run();
+    let n = 3000usize;
+    let all: Vector<i64> = (0..n as i64).flat_map(|id| [id % 7, id, id % 5]).collect();
+    let produced = || {
+        let mut rels = vec![super::Rel::new("q", b"iii", &[0, 1, 2])];
+        super::serving::written(&mut rels);
+        let mut rel = rels.pop().expect("q");
+        for r in all.as_chunks::<3>().0 {
+            rel.push(r);
+        }
+        let rel = InRel::moved(rel);
+        let _ = rel.name.set("q".to_owned());
+        std::sync::Arc::new(rel)
+    };
+    let counts = |since: [usize; 3]| {
+        let now = super::access::forms_for_tests();
+        [now[0] - since[0], now[1] - since[1], now[2] - since[2]]
+    };
+    let probe = |rel: &InRel, cols: &[usize]| {
+        let key: Vec<i64> = cols.iter().map(|&c| all[3 * 17 + c]).collect();
+        let mut found = false;
+        rel.probe_ids(cols, &key, &mut |id| {
+            found |= id == 17;
+            true
+        });
+        assert!(found, "{cols:?}: the row of its key found");
+        rel.index(cols)
+    };
+    // The first chunk: no record; the reader's open builds today's shape.
+    let first = produced();
+    let since = super::access::forms_for_tests();
+    assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&first)), 0, "no read recorded: nothing built at its freeze");
+    probe(&first, &[1, 2]);
+    assert_eq!(counts(since), [0, 0, 1], "the first chunk's read: its form built at its open");
+    super::serving::note("q", 3, &[2, 1], n as u64 / 100, n as u64 / 100, false, false, n as u64);
+    super::serving::note("q", 3, &[0, 2], 10 * n as u64, 10 * n as u64, false, false, n as u64);
+    // The next chunk: its freeze builds both reads' forms; two strata's readers open them, building none.
+    let next = produced();
+    let since = super::access::forms_for_tests();
+    let made_by_readers = super::access::orders_made_by_readers_for_tests();
+    assert_eq!(super::serving::build_at_freeze(std::slice::from_ref(&next)), 2, "both forms built at its freeze");
+    for _stratum in 0..2 {
+        let ix = probe(&next, &[1, 2]);
+        assert!(ix.ordered.is_some() && ix.order.get().is_some(), "the read by [1, 2]: its order, made ahead");
+        let ix = probe(&next, &[2, 0]);
+        assert!(ix.block.is_some(), "the read by [2, 0]: its block hash index, made ahead");
+    }
+    assert_eq!(counts(since), [2, 2, 0], "two forms built ahead, both read, none built at an open");
+    assert_eq!(super::access::orders_made_by_readers_for_tests(), made_by_readers, "no order made in a walk");
 }
 
 /// Measurement aid (the design "The Order Planner", P1): every form of a read, made and probed through the reader's

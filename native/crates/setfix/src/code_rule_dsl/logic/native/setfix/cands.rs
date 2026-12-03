@@ -280,7 +280,7 @@ pub(super) fn candidates<'a>(j: &'a JoinRule, src: &'a Src, store: &'a Store, ke
     let t0 = std::time::Instant::now();
     let out = candidates_of(j, src, store, key, keys, hints, last, need, within, stream);
     let (rel, ix) = match src { Src::In(r, x) => j.src_in(r, x), _ => unreachable!() };
-    let form = if ix.block.is_some() { 0 } else if ix.ordered.is_some() { 1 } else if ix.chain.is_some() { 2 } else if !ix.value_bits.is_empty() { 3 } else { 4 };
+    let form = if ix.blocked() { 0 } else if ix.ordered.is_some() { 1 } else if ix.chain.is_some() { 2 } else if !ix.value_bits.is_empty() { 3 } else { 4 };
     spike_walk::add(form + if rel.view.is_some() { 5 } else { 0 }, t0.elapsed().as_nanos() as u64);
     out
 }
@@ -672,7 +672,7 @@ fn ask_derived_chunk(rel: &InRel, ix: &Csr, step: &Step, test: &rowcode::Test, c
         return None;
     }
     let sorted = ix.runs_kind() && sorted_hash_on();
-    let block = ix.block.as_ref().filter(|_| !sorted);
+    let block = if sorted { None } else { ix.block_of(rel) };
     if !sorted && block.is_none() {
         return None;
     }

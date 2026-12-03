@@ -83,10 +83,10 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
             continue;
         }
         // A keyed read of a derived input (the order planner's record, `serving::note`): its probes and the rows they
-        // found, by the key's columns, whatever form served it.
+        // found, by the key's columns, whatever form served it. A membership step's too (`needs`): its open opens the
+        // read's index as any step's does, so its form is planned and built at freeze (P4).
         if let Step::Atom { src: Src::In(rel, ix), keys, .. } | Step::Scalar { src: Src::In(rel, ix), keys, .. } = &j.steps[i]
             && !keys.is_empty()
-            && needs(j, i).is_none()
         {
             let (rel, _) = j.src_in(rel, ix);
             if rel.view.is_none() && !rel.base && let Some(name) = rel.name.get() {
@@ -404,12 +404,99 @@ pub(super) fn count_order_made() -> bool {
     }
     reader
 }
+
+/// A reader made `name`'s order by `cols` in its walk (`count_order_made`): its form built at its open (P4).
+pub(super) fn order_made_by_reader(name: &str, cols: &[usize]) {
+    built_at_open(name, cols, "an order")
+}
+/// Runs `f` as a build ahead of its readers (the level's, `serving::ahead_items`): what it makes is not a reader's.
+pub(super) fn as_ahead<R>(f: impl FnOnce() -> R) -> R {
+    let was = AHEAD.with(|a| a.replace(true));
+    let r = f();
+    AHEAD.with(|a| a.set(was));
+    r
+}
+
+/// The design "The Order Planner", P4: the forms built ahead of their readers that no reader has opened yet (by
+/// address), and the run's counts: forms built ahead, those a reader opened, and reads whose open built their form.
+#[derive(Default)]
+struct Forms(Mutex<(std::collections::HashSet<usize>, [u64; 3])>);
+
+/// `ix`, built ahead of its readers (`serving::ahead_items`): its first open is counted as its read.
+pub(super) fn form_built_ahead(ix: &Arc<super::Csr>) {
+    let f = crate::code_rule_dsl::logic::run::local::<Forms>();
+    let mut f = f.0.lock().unwrap();
+    if f.0.insert(Arc::as_ptr(ix) as usize) {
+        f.1[0] += 1;
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    FORMS_AHEAD.with(|c| c.set(c.get() + 1));
+}
+
+/// A reader opened `ix` where its relation kept it (`InRel::index`): the read of a form built ahead, the first time.
+pub(super) fn form_opened(ix: &Arc<super::Csr>) {
+    let Some(f) = crate::code_rule_dsl::logic::run::local_if_any::<Forms>() else { return };
+    let mut f = f.0.lock().unwrap();
+    if f.0.remove(&(Arc::as_ptr(ix) as usize)) {
+        f.1[1] += 1;
+        static SPIKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
+        if *SPIKE {
+            eprintln!("O125 form read at {:p}", Arc::as_ptr(ix));
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        FORMS_READ.with(|c| c.set(c.get() + 1));
+    }
+}
+
+/// A reader's open of `name` by `cols` built its form (`what`): a read the level did not build ahead, a planning
+/// failure (P4). Counted; named in the profile and on stderr under `RERAIL_SPIKE_INDEX`. A build ahead is not one.
+pub(super) fn built_at_open(name: &str, cols: &[usize], what: &str) {
+    if AHEAD.with(std::cell::Cell::get) {
+        return;
+    }
+    let n = {
+        let f = crate::code_rule_dsl::logic::run::local::<Forms>();
+        let mut f = f.0.lock().unwrap();
+        f.1[2] += 1;
+        f.1
+    };
+    #[cfg(any(test, feature = "test-hooks"))]
+    BUILT_AT_OPEN.with(|c| c.set(c.get() + 1));
+    if crate::code_rule_dsl::prof::on() {
+        crate::code_rule_dsl::prof::count_named_args(format_args!("a read's form built at its open (P4): {name} by {cols:?}, {what}"), 1);
+    }
+    static SPIKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some());
+    if *SPIKE {
+        eprintln!("O125 built at open: {name} by {cols:?}, {what} (forms built ahead {}, read {}, built at open {})", n[0], n[1], n[2]);
+        // `RERAIL_SPIKE_OPEN_BT=name`: where an open of `name` builds (the first 6).
+        static BT: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| std::env::var("RERAIL_SPIKE_OPEN_BT").ok());
+        static SHOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if BT.as_deref() == Some(name) && SHOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+            eprintln!("O125 open bt {name} {cols:?}\n{}", std::backtrace::Backtrace::force_capture());
+        }
+    }
+}
+
+/// The run's forms built ahead of their readers, those read, and the reads whose open built their form (P4).
+pub fn forms_ahead() -> [u64; 3] {
+    crate::code_rule_dsl::logic::run::local_if_any::<Forms>().map(|f| f.0.lock().unwrap().1).unwrap_or_default()
+}
+
 // Counted on the thread that made the order (a reader's) or asked for the build (`build_orders`): a test's own,
 // not those of tests running beside it.
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     static READERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static AHEAD_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FORMS_AHEAD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FORMS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static BUILT_AT_OPEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Tests: this thread's forms built ahead of their readers, those its readers opened, and its reads whose open built
+/// their form (P4).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn forms_for_tests() -> [usize; 3] {
+    [FORMS_AHEAD.with(std::cell::Cell::get), FORMS_READ.with(std::cell::Cell::get), BUILT_AT_OPEN.with(std::cell::Cell::get)]
 }
 /// Tests: the orders this thread built ahead of their readers.
 #[cfg(any(test, feature = "test-hooks"))]
