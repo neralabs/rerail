@@ -13494,31 +13494,39 @@ pub(super) fn arrives_from(j: &JoinRule, store: &Store, class: bool, i: usize, f
 /// order. `None` where it derives no order: a step before its first atom reads rows, or its first atom's rows lie in
 /// no one order.
 pub(super) fn natural_arrives(j: &JoinRule, store: &Store, class: bool) -> Option<crate::code_rule_dsl::logic::plan::arrives::Arrives> {
+    natural_arrives_why(j, store, class).ok()
+}
+
+/// `natural_arrives`, `Err` saying why its rows carry no order, with the item its plan reads first (the profile's
+/// decision on writers that write their rows sorted).
+pub(super) fn natural_arrives_why(j: &JoinRule, store: &Store, class: bool) -> std::result::Result<crate::code_rule_dsl::logic::plan::arrives::Arrives, String> {
     use crate::code_rule_dsl::logic::plan::arrives::{Arrives, Runs, of_join};
-    let Planned { spec, pre, skip, items } = &**j.planned.as_ref()?;
-    let i = j.steps.iter().position(|s| matches!(s, Step::Atom { neg: false, .. }))?;
+    let Planned { spec, pre, skip, items } = &**j.planned.as_ref().ok_or("no plan kept")?;
+    let i = j.steps.iter().position(|s| matches!(s, Step::Atom { neg: false, .. })).ok_or("no atom it reads")?;
     if j.steps[..i].iter().any(|s| matches!(s, Step::Atom { .. } | Step::Scalar { .. } | Step::StrJoin { .. } | Step::Unused { .. })) {
-        return None;
+        return Err(format!("a step before its scan (item {}) reads rows", items[i]));
     }
-    let Step::Atom { src, keys, .. } = &j.steps[i] else { return None };
+    let Step::Atom { src, keys, .. } = &j.steps[i] else { return Err("no atom it reads".into()) };
+    let at = items[i];
     let first: Arrives = if !keys.is_empty() {
-        Arrives::on(&probe_order(j, store, class, &j.steps[i])?)?
+        Arrives::on(&probe_order(j, store, class, &j.steps[i]).ok_or(format!("its first read (item {at}) a probe in no order"))?).ok_or("no columns")?
     } else {
         match src {
-            Src::Delta(r) => Arrives { runs: Runs::PerWave, ..Arrives::on(&store.rels[*r].idx[0].cols)? },
-            Src::Full(r) | Src::FullMulti(r, _) => Arrives { runs: Runs::Many, ..Arrives::on(&store.rels[*r].idx[0].cols)? },
+            Src::Delta(r) => Arrives { runs: Runs::PerWave, ..Arrives::on(&store.rels[*r].idx[0].cols).ok_or("no columns")? },
+            Src::Full(r) | Src::FullMulti(r, _) => Arrives { runs: Runs::Many, ..Arrives::on(&store.rels[*r].idx[0].cols).ok_or("no columns")? },
             Src::In(r, _) => {
                 let rel = j.bound(r);
                 let runs = rel.runs();
-                let cols = runs.first().map(|r| r.2.clone())?;
+                let cols = runs.first().map(|r| r.2.clone()).ok_or(format!("its scan (item {at}) of an input with no recorded run"))?;
                 // Every row in a run of one order (a view's: a run a document).
                 if cols.is_empty() || runs.iter().any(|r| r.2 != cols) || runs.iter().map(|r| (r.1 - r.0) as usize).sum::<usize>() != rel.len() {
-                    return None;
+                    return Err(format!("its scan (item {at}) of an input in no one order"));
                 }
-                Arrives { runs: if runs.len() == 1 { Runs::One } else { Runs::Many }, ..Arrives::on(&cols)? }
+                Arrives { runs: if runs.len() == 1 { Runs::One } else { Runs::Many }, ..Arrives::on(&cols).ok_or("no columns")? }
             }
         }
     };
+    let why = format!("its scan (item {at}, on {:?}) carries no column its head leads with", &first.cols);
     let at_first = items[i];
     of_join(spec, pre, *skip, &mut |at, _, _| {
         if at == at_first {
@@ -13526,7 +13534,7 @@ pub(super) fn natural_arrives(j: &JoinRule, store: &Store, class: bool) -> Optio
         }
         let step = items.iter().position(|&x| x == at)?;
         probe_order(j, store, class, &j.steps[step]).and_then(|c| Arrives::on(&c))
-    }, &mut |_| None)
+    }, &mut |_| None).ok_or(why)
 }
 
 /// Pass 1 of the design "Planned Row Orders", step 4: each relation of a component not yet holding rows stores them
@@ -13624,12 +13632,16 @@ fn plan_orders(store: &mut Store, probes: &[ProbeRule]) {
 /// planned again (`Reprobe`).
 fn plan_write(j: &JoinRule, store: &Store, head: usize) {
     let Some(rel) = store.rels.get(head).filter(|r| r.k > 0) else { return };
-    let a = natural_arrives(j, store, j.class_runs.get() > 0);
-    let sorted = a.as_ref().and_then(|a| led_by(a, &rel.idx[0].cols)).is_none();
+    let a = natural_arrives_why(j, store, j.class_runs.get() > 0);
+    let sorted = a.as_ref().ok().and_then(|a| led_by(a, &rel.idx[0].cols)).is_none();
     j.write_sorted.store(sorted, std::sync::atomic::Ordering::Relaxed);
     if sorted && crate::code_rule_dsl::logic::profile::on() {
         let rows = j.est.last().copied().filter(|r| r.is_finite()).unwrap_or(1.0).max(1.0);
-        crate::code_rule_dsl::logic::profile::decision("writers that write their rows sorted (Planned Row Orders, step 4, pass 1)", || format!("{}: {rows:.0} rows, its order {:?} :: {}", rel.table, a.as_ref().map(|a| &a.cols), spec_line(j, store)));
+        let order = match &a {
+            Ok(a) => format!("its order {:?}, fixed {:?}, the relation's {:?}", &a.cols, &a.fixed, &rel.idx[0].cols[..]),
+            Err(why) => format!("no order: {why}"),
+        };
+        crate::code_rule_dsl::logic::profile::decision("writers that write their rows sorted (Planned Row Orders, step 4, pass 1)", || format!("{}: {rows:.0} rows, {order} :: {}", rel.table, spec_line(j, store)));
     }
 }
 
