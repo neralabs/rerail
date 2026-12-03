@@ -2831,9 +2831,13 @@ DEFINE_KERNEL2(tier2, {p}b,
             print_fn_via(&lines, f, &format!("{p}{f}_P1"), "UklP1", via, p, &names, &returns, &mut fns)?;
         }
         out.push_str(&fns);
+        // The sibling tables before Part 1 (which starts each run at its place by them, `UKL_P1_LOOKBACK`), Part 2b in
+        // structural form's kernel with Part 2's.
+        let s2 = sibling_tables(&lines, p)?;
+        let (s2t, s2) = s2.split_at(s2.find("#include <ukl/part2_struct.h>").ok_or("as UKL: the sibling tables")?);
         let _ = write!(
             out,
-            r#"
+            r#"{s2t}
 // Part 1's run (`<ukl/part1_run.h>`): a SIMD group a chunk, a lane a run of records walked from every place by the
 // step's table, then a lane a place composing the chunk's runs; its phases (`UKL_P1_PH_*`) a launch each, the grid
 // the widest file's chunks by the files. `run_step` refinds the byte where a run is refused.
@@ -2875,7 +2879,6 @@ DEFINE_KERNEL2(tier2, {p}p1,
             print_fn_via(&lines, f, &format!("{p}{f}_P2"), "UklP2", via, p, &names2, &returns, &mut fns)?;
         }
         out.push_str(&fns);
-        let s2 = sibling_tables(&lines, p)?;
         let (s_child, s_end_e, s_end_token, s_end_record) = (konst("STEP_TOKEN_CHILD")?, konst("STEP_END_E")?, konst("STEP_END_TOKEN")?, konst("STEP_END_RECORD")?);
         let (s_e_keep, s_e_token, s_e_record) = (konst("STEP_E_KEEP")?, konst("STEP_E_TOKEN")?, konst("STEP_E_RECORD")?);
         let _ = write!(

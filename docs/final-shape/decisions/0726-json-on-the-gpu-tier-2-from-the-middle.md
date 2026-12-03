@@ -1753,6 +1753,89 @@ Part 2b 17.17; Part 2c 0.09 and 0.05.
 - **§39 to §46 compare the structural form with Part 2b alone.** Part 1 and B run before Part 2b, and their figures
   are not in those comparisons.
 
+### 48. The structural form on tier 1's real output; a run's place by its siblings (2026-12-02)
+
+**A record's place is fixed by its level's kind and the two records before it among its siblings.** A level opened
+between two siblings is one step: its opener's, to its kind's return place (`STEP_CONT`), whatever came before it.
+The generator derives this from the step table (`sibling_tables`, `bitlex_lex_rust/ukl.rs`) and refuses a grammar
+where two records do not fix a place:
+- a record's label is its byte's class, the next record's, and whether it bears a token (only `TOKEN_FIRSTS`' classes
+  can);
+- labels that step every place of every kind alike share an id: JSON has 11 ids from 128 labels;
+- `S2_LB` is the place after two ids from any place of the kind, or after one from the kind's first place: 396 bytes
+  for JSON's three kinds (array, object, root);
+- each kind's first place: array 7, object 2, root 0.
+
+In an array the place follows from one record before; in an object from two (a `"` is a key or a value by the
+record before it).
+
+**Part 2b in structural form** (`<ukl/part2_struct.h>`, the kernel `json_t2_s2`, `RERAIL_P2_STRUCT=1` in
+`json_tier1_pathological`) writes the cells and kept entries Part 2b's walk writes, from tier 1's masks and token
+words, with no walk:
+- the records' starts and token words (a lane block a thread), their levels (a scan);
+- each record's place by the two before it in the text (a closer stands for its level), its level's kind from the
+  brackets alone sorted by level;
+- its step's ops; nodes, events, frames and the last end by scans in the text's order;
+- the events sorted by frame depth: a node is a first child where the event before it opens, an open's close is the
+  next event at its depth, a node's rank its count among its depth's run;
+- the cells, an event a thread in the text's order, through the walk's writer's layout.
+
+The rare walk, Part 2c and the finish run unchanged after it. On the 200 MB ordinary file its tape is the serial
+one, byte for byte (258,578,612 bytes), on the M5 Max, M3 Max, GB10 and V100.
+
+**Its time against the walk's** (200 MB ordinary; Part 2b in place of Part 2b's phase 0 and Part 1 both, which it
+does not need; the faster of the runs; the version of commit 869d36d109):
+
+| GPU | structural form | Part 2b | Part 1 | Part 2b and Part 1 |
+|---|---|---|---|---|
+| M5 Max | 68.5 | 17.3 | 9.6 | 26.9 |
+| M3 Max | 103.7 | 32.7 | 15.1 | 47.8 |
+| GB10 | 210.4 | 17.9 | 12.5 | 30.4 |
+| V100 | 68.8 | 34.6 | 14.5 | 49.1 |
+
+**Its steps on the M5 Max** (each awaited alone; the current version, 60.9 to 61.6 ms a run):
+
+| step | ms |
+|---|---|
+| records' starts and token words | 1.9 |
+| levels, their scan, the deepest | 2.4 + 1.3 + 1.1 |
+| the brackets (9,138,918 of 56,627,066 records): compacted, sorted, runs, kinds | 1.3 + 2.4 + 0.5 + 2.0 + 0.2 + 0.9 + 2.1 |
+| places | 3.5 |
+| ops; nodes, events, frames, last ends scanned; the last ends | 3.6 + 5.3 + 2.5 |
+| events written | 6.9 |
+| events sorted by depth | 3.0 |
+| first children, the sort's inverse; two scans; each run's parent | 8.0 + 2.8 + 2.4 |
+| cells | 7.4 |
+
+**What changed its time** (M5 Max, 200 MB):
+- **The cells stored a row's cells whole, its room looked up once, in the rows' order:** 21.2 -> 7.4 ms, and 5.3 ms
+  for the sort's inverse. In the depth-sorted order, stored whole, 20.2 ms. Each node's four facts (parent, last
+  sibling, rank, close) stored in the events' order in place of the inverse: 24.0 ms.
+- **The sorts' keys sized to the deepest level and frame:** one 8-bit pass each, 6.0 -> 3.0 ms a sort.
+- **The places by the text's two records before each, the kinds from the brackets alone,** in place of the records
+  sorted by level: 16.2 -> 12.8 ms.
+
+The current version on the GB10: 175.9 and 177.6 ms (Part 2b 17.6 and 17.7). There every step that gathers or
+scatters by record took 10 to 25 ms (§42: its random reads are latency-bound).
+
+**Part 1 from a run's own place** (`UKL_P1_LOOKBACK`, `RERAIL_P1_LOOKBACK=1`): each run walked from the place its
+siblings give, one slot, in place of every place its first record can be at (`UKL_P1_REACH`, up to 6). The tape is
+the serial one. Part 1's walk (200 MB ordinary, two runs each):
+
+| GPU | from every place | from its own |
+|---|---|---|
+| M5 Max | 8.96 | 6.82 |
+| GB10 | 10.85, 11.05 | 10.57, 9.86 |
+
+**What this shows.**
+- **The structural form is 2.3 to 7 times the walk's time,** Part 1 counted with the walk. Each of its phases reads
+  and writes 4 bytes a record or an event at least once, and its sorts' inverse and runs' gathers are random; the
+  walk reads the source and tier 1's words once and writes the cells.
+- **A sibling's rank needs its siblings counted,** which the sort by depth gives: a leaf's parent and last sibling
+  follow from the frame event before it, its rank does not.
+- **Part 1's time is not its six places.** Walked from one, it is 76% of its time on the M5 Max and about 93% on the
+  GB10.
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

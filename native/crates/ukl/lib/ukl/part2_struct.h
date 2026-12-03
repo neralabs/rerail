@@ -35,6 +35,12 @@
 #define UKL_S2_PH_EGRP 9u
 #define UKL_S2_PH_CELLS 10u
 #define UKL_S2_PH_LMAX 11u
+// Places with no sort of the records (§48, spike B): the brackets alone, by level.
+#define UKL_S2_PH_BCOMP 12u
+#define UKL_S2_PH_BHEAD 13u
+#define UKL_S2_PH_BSEG 14u
+#define UKL_S2_PH_BAFTER 15u
+#define UKL_S2_PH_PLACE2 16u
 
 // The arrays' slots. Records: their starts, tokens' words, levels (scanned), the sort's keys and numbers, the heads'
 // flags (scanned), each run's kind and first place, places; nodes, events, frames, last-end setters (each scanned),
@@ -243,6 +249,77 @@ UKL_INLINE void ukl_s2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
         }
         a2[i] = d;
         a4[i] = i;
+        a5[i] = d != 0u ? 1u : 0u;
+        return;
+    }
+    // The brackets (a record that opens or ends a level): `a3` the records' levels, `a5` the brackets before each record
+    // (scanned), `a6` each bracket's record, `a7` its level (an opener's, a closer's after it: a pair one level's), `a9`
+    // its number (the two sorted by level), `a10` the first of a run of siblings (scanned), `a11` each run's kind, `a12`
+    // each bracket's kind after it (an opener's own, a closer's its level's).
+    if (ph == UKL_S2_PH_BCOMP) {
+        uint32_t i = j;
+        if (a5[i + 1u] == a5[i])
+            return;
+        uint32_t g = a5[i], code = UKL_B_BRACKET(s.b.src[rpos[i]]);
+        a6[g] = i;
+        a7[g] = ukl_s2_opener(code) ? a3[i] : a3[i] - 1u;
+        a9[g] = g;
+        return;
+    }
+    if (ph == UKL_S2_PH_BHEAD) {
+        // A bracket starts a run of siblings where the bracket before it opens (a closer follows its opener).
+        uint32_t sx = j, g = a9[sx];
+        bool head = g == 0u || ukl_s2_opener(UKL_B_BRACKET(s.b.src[rpos[a6[g - 1u]]]));
+        a10[sx] = head && ukl_s2_opener(UKL_B_BRACKET(s.b.src[rpos[a6[g]]])) ? 1u : 0u;
+        return;
+    }
+    if (ph == UKL_S2_PH_BSEG) {
+        uint32_t sx = j, h = a10[sx];
+        if (a10[sx + 1u] == h)
+            return;
+        uint32_t g = a9[sx];
+        a11[h] = g == 0u ? UKL_P1_ROOT : (UKL_B_BRACKET(s.b.src[rpos[a6[g - 1u]]]) - 1u) >> 1;
+        return;
+    }
+    if (ph == UKL_S2_PH_BAFTER) {
+        uint32_t sx = j, g = a9[sx], code = UKL_B_BRACKET(s.b.src[rpos[a6[g]]]);
+        a12[g] = ukl_s2_opener(code) ? (code - 1u) >> 1 : a10[sx + 1u] == 0u ? UKL_P1_ROOT : a11[a10[sx + 1u] - 1u];
+        return;
+    }
+    if (ph == UKL_S2_PH_PLACE2) {
+        // A record's place by the two records before it (a level opened between them its opener's step: its kind's
+        // return place), its level's kind the bracket before it's kind after it.
+        uint32_t i = j, p;
+        uint32_t k = a5[i] == 0u ? UKL_P1_ROOT : a12[a5[i] - 1u];
+        if (i == 0u) {
+            p = UKL_S2_START(UKL_P1_ROOT);
+        } else {
+            UklS2R r1 = ukl_s2_rec(&s, rpos, rtok, i - 1u);
+            uint32_t c1 = UKL_B_BRACKET(r1.byte), c0 = UKL_B_BRACKET(r1.nbyte);
+            bool open1 = ukl_s2_opener(c1) && c0 + 1u != c1, end1 = ukl_s2_ends(&s, rpos, i - 1u);
+            if (open1) {
+                p = UKL_S2_START((c1 - 1u) >> 1);
+            } else if (end1) {
+                p = UKL_P1_CONT(k);
+            } else {
+                uint32_t id1 = UKL_S2_ID(ukl_s2_label(&r1)), id2 = UKL_S2_START_ID;
+                p = UKL_P1_PLACES;
+                if (i >= 2u) {
+                    UklS2R r2 = ukl_s2_rec(&s, rpos, rtok, i - 2u);
+                    uint32_t c2 = UKL_B_BRACKET(r2.byte);
+                    if (ukl_s2_ends(&s, rpos, i - 2u)) {
+                        uint32_t e = UKL_P1_TABLE(UKL_P1_CONT(k) * UKL_P1_CLASSES * UKL_P1_CLASSES + UKL_P1_CLASS(r1.byte) * UKL_P1_CLASSES + UKL_P1_CLASS(r1.nbyte));
+                        p = (e & 63u) < UKL_P1_PLACES ? e & 63u : UKL_P1_PLACES;
+                        id2 = UKL_S2_IDS + 1u;
+                    } else if (!(ukl_s2_opener(c2) && c1 + 1u != c2)) {
+                        id2 = UKL_S2_ID(ukl_s2_label(&r2));
+                    }
+                }
+                if (id2 <= UKL_S2_START_ID)
+                    p = UKL_S2_LB(k, id2, id1);
+            }
+        }
+        a8[i] = p;
         return;
     }
     UKL_GLOBAL const uint32_t* skey = a3;
@@ -416,7 +493,8 @@ UKL_INLINE void ukl_s2_thread(UKL_GLOBAL uint32_t* blk, UKL_GLOBAL const uint32_
     }
     if (ph == UKL_S2_PH_CELLS) {
         // An event a thread in their order (the nodes' rows in order, stored together: in the sorted order, a depth's
-        // rows apart, 2.7 times the time on the M5), its place in the sorted order by the sort's inverse (`a14`).
+        // rows apart, 2.7 times the time on the M5), its place in the sorted order by the sort's inverse (`a14`; each
+        // node's facts stored in the events' order instead, 4 words, 24.0 ms against the inverse's 5.3 on the M5).
         uint32_t e = j, info = einfo[e], kind = info >> 2;
         if (kind == UKL_S2_EV_CLOSE)
             return;

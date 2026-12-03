@@ -109,7 +109,7 @@ impl Options {
             _ => "write",
         };
         o.by_type = var("RERAIL_T2_BY_TYPE").is_none_or(|v| v != "0");
-        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE"), ("RERAIL_P1_PROBE", "UKL_P1_PROBE"), ("RERAIL_P2D_KW", "UKL_P2D_KW"), ("RERAIL_P2D_ROOM", "UKL_P2D_ROOM"), ("RERAIL_P2_IMG_ROWS", "UKL_P2_IMG_ROWS")] {
+        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE"), ("RERAIL_P1_PROBE", "UKL_P1_PROBE"), ("RERAIL_P1_LOOKBACK", "UKL_P1_LOOKBACK"), ("RERAIL_P2D_KW", "UKL_P2D_KW"), ("RERAIL_P2D_ROOM", "UKL_P2D_ROOM"), ("RERAIL_P2_IMG_ROWS", "UKL_P2_IMG_ROWS")] {
             if let Some(v) = var(env) {
                 o.defines.push((define, v));
             }
@@ -280,26 +280,35 @@ impl Lexer {
         run(q, &base, 11, r);
         // The keys' bits: an 8-bit pass a byte of the deepest level's.
         let bits = |v: u32| (32 - v.leading_zeros()).max(1).next_multiple_of(8);
-        let sorted = radix_sort_pairs::<u32>(q, &rec[3], &rec[4], &tk, &tv, r as u32, bits(words_of(&rec[15], 4)[1])).unwrap();
-        done(q);
-        let (sk, sv) = match sorted {
-            Sorted::InPlace => (&rec[3], &rec[4]),
-            _ => (&tk, &tv),
-        };
-        let mut a = base;
-        (a[3], a[4]) = (sk, sv);
-        run(q, &a, 2, r);
+        // The brackets alone, sorted by level: each one's kind after it; the records' places by the two before each.
         scan_exclusive_u32(q, &rec[5], &rec[5], r as u32).unwrap();
         done(q);
-        run(q, &a, 3, r);
-        run(q, &a, 4, r);
+        let nb = words_of(&rec[5], r + 1)[r] as usize;
+        run(q, &base, 12, r);
+        let sorted = radix_sort_pairs::<u32>(q, &rec[7], &rec[9], &tk, &tv, nb as u32, bits(words_of(&rec[15], 4)[1])).unwrap();
+        done(q);
+        let sv = match sorted {
+            Sorted::InPlace => &rec[9],
+            _ => &tv,
+        };
+        let mut a = base;
+        a[9] = sv;
+        run(q, &a, 13, nb);
+        scan_exclusive_u32(q, &rec[10], &rec[10], nb as u32).unwrap();
+        done(q);
+        run(q, &a, 14, nb);
+        run(q, &a, 15, nb);
+        run(q, &base, 16, r);
+        if std::env::var_os("RERAIL_S2_STEPS").is_some() {
+            eprintln!("    s2 brackets: {nb} of {r} records");
+        }
         // Ops, their scans, the last ends.
-        run(q, &a, 5, r);
+        run(q, &base, 5, r);
         for k in 9..=12 {
             scan_exclusive_u32(q, &rec[k], &rec[k], r as u32).unwrap();
         }
         done(q);
-        run(q, &a, 6, r);
+        run(q, &base, 6, r);
         let e = words_of(&rec[10], r + 1)[r] as usize;
         let got_nodes = words_of(&rec[9], r + 1)[r] as usize;
         assert_eq!(got_nodes, nodes, "Part 2b in structural form: its nodes, Part 1's");
