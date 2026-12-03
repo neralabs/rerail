@@ -24,8 +24,14 @@ pub mod replay;
 pub mod rowprog {
     pub use rerail_jp_rowprog::*;
 }
-pub mod text;
-pub mod view;
+/// The text parts (`rerail-jp-text`), at their old path.
+pub mod text {
+    pub use rerail_jp_text::*;
+}
+/// The view parts (`rerail-jp-nodes`), at their old path.
+pub mod view {
+    pub use rerail_jp_nodes::*;
+}
 
 pub use chunk::{CHUNK, Chunk};
 pub use parts::{Anti, At, Emit, Filter, InPlace, Map, Pass, Join, Probe, ProbeSetup, Probed, Program, STEPS_MOST, Scan, Semi, Site, Source, Step, TextLen, Val};

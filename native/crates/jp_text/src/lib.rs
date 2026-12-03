@@ -1,7 +1,8 @@
 //! The text parts: a text a row makes, read where its atom's bytes lie, and the tests of it.
 
-use crate::chunk::{CHUNK, Chunk};
-use crate::parts::{Rest, Step, Val};
+use rerail_join_chunk::{CHUNK, Chunk};
+use rerail_join_site::Val;
+use rerail_jp_chain::{Rest, Step};
 
 /// Atom `v`'s bytes in the atoms' directory `atoms`: none for a value no run of them holds.
 #[inline(always)]
@@ -228,6 +229,47 @@ impl<const S: usize> Step<S> for TextIs {
                 c.live[r / 64] &= !(1 << (r % 64));
             }
         }
+        next.take(c);
+    }
+}
+
+
+
+
+/// Slot `to` of each live row: the characters of the atom slot `from` names (`strlen` of a symbol, the program's
+/// `names` stage). An id no run of the atoms holds has none: its row's value is 0 and the setup's `unheld` counts it
+/// (the program's stage then runs on the host).
+pub struct TextLen;
+pub struct TextLenSetup {
+    /// The atoms' directory (`rerail_blocks::atoms::str_in`'s), as the launch holds it.
+    pub atoms: *const u8,
+    pub from: usize,
+    pub to: usize,
+    pub unheld: core::cell::Cell<u64>,
+}
+
+impl<const S: usize> Step<S> for TextLen {
+    type Setup<'a> = TextLenSetup;
+    #[inline(never)]
+    fn run<N: Rest<S>>(s: &TextLenSetup, c: &mut Chunk<S>, next: &mut N) {
+        let mut unheld = 0;
+        for r in 0..c.n {
+            let v = c.cols[s.from][r];
+            let t = if (0..=u32::MAX as i64).contains(&v) {
+                // SAFETY: the launch's atoms directory, its blocks mapped while the class runs (its setup's maker's).
+                unsafe { rerail_blocks::atoms::str_in(s.atoms, v as u32) }
+            } else {
+                None
+            };
+            c.cols[s.to][r] = match t {
+                Some(t) => t.iter().filter(|&&b| b & 0xc0 != 0x80).count() as i64,
+                None => {
+                    unheld += c.is_live(r) as u64;
+                    0
+                }
+            };
+        }
+        s.unheld.set(s.unheld.get() + unheld);
         next.take(c);
     }
 }
@@ -847,7 +889,7 @@ pub struct SplitSetup<'a, const S: usize> {
     binds: Vec<(usize, usize)>,
     pub carry: Vec<usize>,
     call: SplitCall<'a>,
-    prog: crate::rowprog::RowProg,
+    prog: rerail_jp_rowprog::RowProg,
     /// A chunk's splits, each its parts' values, and each its row's place and its split's place (`give`'s pairs).
     flat: core::cell::RefCell<Vec<[i64; 2]>>,
     pairs: core::cell::RefCell<Vec<(u16, u32)>>,
@@ -891,8 +933,8 @@ impl<const S: usize> Step<S> for Split {
             pairs.extend((from..to).map(|p| (r, p as u32)));
         }
         let mut out = s.out.borrow_mut();
-        let x = crate::parts::Flat { t: flat.as_flattened(), w: 2 };
-        crate::parts::give(&s.carry, Some(&s.binds), &s.prog, &x, c, &pairs, &mut out, next);
+        let x = rerail_join_site::Flat { t: flat.as_flattened(), w: 2 };
+        rerail_join_site::give(&s.carry, Some(&s.binds), &s.prog, &x, c, &pairs, &mut out, next);
     }
 
     fn end<N: Rest<S>>(s: &SplitSetup<'_, S>, next: &mut N) {

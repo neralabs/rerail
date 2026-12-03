@@ -4,10 +4,11 @@
 //! work after: each match's columns read once into a table, its row program a batch at a time, its rows out a column
 //! at a time (`parts::kept`, `parts::give`).
 
-use crate::chunk::{CHUNK, Chunk, WORDS};
-use crate::parts::{Distinct, Flat, Lookups, Program, Rest, Site, Source, Step, Val, give, kept};
-use crate::rowprog::{BATCH, Bind, Read, RowProg, Src};
-use crate::text::Texts;
+use rerail_join_chunk::{CHUNK, Chunk, WORDS};
+use rerail_join_site::{Distinct, Flat, Lookups, Program, Site, Val, give, kept};
+use rerail_jp_chain::{Rest, Source, Step};
+use rerail_jp_rowprog::{BATCH, Bind, Read, RowProg, Src};
+use rerail_jp_text::Texts;
 pub use rerail_join_site::{NoView, ViewRead};
 
 
@@ -382,7 +383,7 @@ impl<'a> NodeTextSetup<'a> {
         if let Some((atoms, hash)) = self.found {
             // SAFETY: the run's atoms' directory, its blocks mapped while the class runs (`found`'s caller's).
             let a = unsafe { rerail_blocks::atoms::find_through(atoms, b, hash(b)) }.map(i64::from);
-            return if self.or_none { Some(a.unwrap_or(crate::text::NO_ATOM)) } else { a };
+            return if self.or_none { Some(a.unwrap_or(rerail_jp_text::NO_ATOM)) } else { a };
         }
         Some(if lent {
             // SAFETY: a lent text lies where its source holds it while the run is, and the book is read no longer.
@@ -758,8 +759,8 @@ mod tests {
     struct Test;
     impl Site for Test {
         type Rows<'a> = &'a rerail_blocks::relation::Relation;
-        type Probed<'a> = crate::parts::InPlace<'a>;
-        type Sink<'a> = crate::parts::Out;
+        type Probed<'a> = rerail_join_site::InPlace<'a>;
+        type Sink<'a> = rerail_join_site::Out;
         type View<'a> = &'a Held;
     }
 
@@ -787,7 +788,7 @@ mod tests {
         c.cols[0][300] = 1_000;
         // The chain's rest past the witness: each chunk it passes, its live rows kept.
         struct Kept(Vec<i64>);
-        impl crate::parts::Rest<1> for Kept {
+        impl rerail_jp_chain::Rest<1> for Kept {
             fn take(&mut self, c: &mut Chunk<1>) {
                 self.0 = (0..c.n).filter(|&r| c.is_live(r)).map(|r| c.cols[0][r]).collect();
             }

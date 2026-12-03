@@ -5613,8 +5613,14 @@ dependencies = [
  "rerail-join-chunk",
  "rerail-join-classes",
  "rerail-join-site",
+ "rerail-jp-agg",
  "rerail-jp-chain",
+ "rerail-jp-emit",
+ "rerail-jp-keyed",
+ "rerail-jp-nodes",
  "rerail-jp-rowprog",
+ "rerail-jp-scan",
+ "rerail-jp-text",
  "rerail-ukl-rust",
 ]
 
@@ -5658,6 +5664,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-jp-agg"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-keyed",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
 name = "rerail-jp-chain"
 version = "0.1.0"
 dependencies = [
@@ -5665,10 +5685,76 @@ dependencies = [
 ]
 
 [[package]]
+name = "rerail-jp-emit"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-keyed"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-nodes"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-jp-text",
+ "rerail-ukl-rust",
+]
+
+[[package]]
 name = "rerail-jp-rowprog"
 version = "0.1.0"
 dependencies = [
  "rerail-join-chunk",
+]
+
+[[package]]
+name = "rerail-jp-scan"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
+]
+
+[[package]]
+name = "rerail-jp-text"
+version = "0.1.0"
+dependencies = [
+ "foldhash",
+ "rerail-blocks",
+ "rerail-join-chunk",
+ "rerail-join-site",
+ "rerail-jp-chain",
+ "rerail-jp-rowprog",
+ "rerail-ukl-rust",
 ]
 
 [[package]]
