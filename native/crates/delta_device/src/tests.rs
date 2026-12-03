@@ -52,31 +52,7 @@ fn square() -> &'static Signature {
     Box::leak(Box::new(Signature::new("square", Box::leak(slots.into_boxed_slice()), ParamsLayout::of::<NoParams>(), Box::leak(shape.into_boxed_slice()), Independence::Along("items"), values)))
 }
 
-/// `square`'s UKL version: `square_map_items`, the input's count; `square_map`, an item's square, read and written
-/// through the device table where the blocks lie. `power` 3 is a broken one, the cube.
-fn square_ukl(power: u32) -> &'static str {
-    let (n_at, vals_at) = (BODY_AT + 8, BODY_AT + 16);
-    let v = if power == 3 { "v * v * v" } else { "v * v" };
-    Box::leak(
-        format!(
-            r#"
-#include <ukl/delta/op.h>
-DELTA_COUNT(square_map_items) {{ return (uint32_t)U64(SLOT(0), {n_at}u); }}
-DELTA_LANES(square_map)
-{{
-    DELTA_ITEM(k);
-    Blk src = SLOT(0), o = SLOT(1);
-    uint64_t n = U64(src, {n_at}u);
-    U64(o, {BODY_AT}u) = 16u + 8u * n;
-    U64(o, {n_at}u) = n;
-    int64_t v = ((CLIF_BLOCK_SPACE const int64_t*)(src + {vals_at}u))[k];
-    ((CLIF_BLOCK_SPACE int64_t*)(o + {vals_at}u))[k] = {v};
-}}
-"#
-        )
-        .into_boxed_str(),
-    )
-}
+use rerail_delta_exec::ukl::square_ukl;
 
 const EVERY_BACKEND: Devices = Devices(Devices::CPU.0 | Devices::METAL.0 | Devices::CUDA.0 | Devices::HIP.0 | Devices::OPENCL.0);
 
@@ -552,12 +528,10 @@ fn l9_as_it_runs_on_the_device_or_mixed() {
 fn the_cpu_programs_rust_is_the_checked_in_one() {
     use rerail_ukl_vec::rs::Target;
     let write = std::env::var_os("UKL_RS_WRITE").is_some();
-    // The operations' modules, and the tests' samples (`square_ukl`'s square and cube).
-    let mut sources = rerail_delta_exec::ukl::sources();
-    sources.extend([("square", square_ukl(2).to_string()), ("cube", square_ukl(3).to_string())]);
+    // The operations' modules and the tests' samples, as `ukl-sources` writes them (`ukl::cpu_programs`).
     for (target, module, group) in [(Target::Neon, "delta", 8), (Target::Avx2, "delta_avx2", 8), (Target::Avx512, "delta_avx512", 16)] {
         let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_rust/src")).join(module);
-        let programs: Vec<(String, String)> = sources.iter().map(|(m, source)| (m.to_string(), super::program_text(source, group))).collect();
+        let programs = rerail_delta_exec::ukl::cpu_programs(group);
         for (_, text) in &programs {
             assert_eq!(rerail_ukl_vec::delta_digest(text), rerail_ukl_rust::digest(text, &[]), "the digest the files name a program by is the one its device finds it by");
         }

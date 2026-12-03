@@ -93,6 +93,65 @@ pub fn sources() -> Vec<(&'static str, String)> {
     MODULES.iter().map(|&(module, text)| (module, module_source(module, text))).collect()
 }
 
+/// What every version's source starts with, after the backend and the descriptor table's reads: a kernel's phase
+/// argument (its index, and whether an item is a threadgroup's: `<ukl/delta/op.h>`'s count kernels size the dispatch).
+pub const PRELUDE: &str = r#"
+typedef struct PhaseP { uint32_t k; uint32_t group; uint32_t w; uint32_t ns; uint32_t ps; uint32_t pad; } PhaseP;
+UKL_REFLECT_STRUCT(PhaseP, k, group, w, ns, ps, pad)
+typedef struct BatchP { uint32_t w; uint32_t ns; uint32_t launch; uint32_t map_at; } BatchP;
+UKL_REFLECT_STRUCT(BatchP, w, ns, launch, map_at)
+"#;
+
+/// A GPU's group, the library's own (`<ukl/delta/op.h>`'s `DELTA_TG`): 64.
+pub const GPU_GROUP: u32 = 64;
+
+/// The program of a version's `source` as a device of `group` threads a group runs it: the backend, the descriptor
+/// table's reads, `PRELUDE`, then the source; the group's threads defined where they are not the library's own (64).
+/// The text is the program's whole: its headers are included, never copied in, so a header's edit changes no text.
+pub fn program_text(source: &str, group: u32) -> String {
+    // A CPU group is one SIMD group: its width the group's.
+    let tg = if group == GPU_GROUP { String::new() } else { format!("#define DELTA_TG {group}u\n#define UKL_SIMD_WIDTH {group}u\n") };
+    format!("{tg}#include <ukl/backend.h>\n{}{PRELUDE}{source}", rerail_blocks::gens::DESC_READS)
+}
+
+/// The device tests' sample `square`'s UKL version: `square_map_items`, the input's count; `square_map`, an item's
+/// square, read and written through the device table where the blocks lie. `power` 3 is a broken one, the cube.
+pub fn square_ukl(power: u32) -> &'static str {
+    let (n_at, vals_at) = (BODY_AT + 8, BODY_AT + 16);
+    let v = if power == 3 { "v * v * v" } else { "v * v" };
+    Box::leak(
+        format!(
+            r#"
+#include <ukl/delta/op.h>
+DELTA_COUNT(square_map_items) {{ return (uint32_t)U64(SLOT(0), {n_at}u); }}
+DELTA_LANES(square_map)
+{{
+    DELTA_ITEM(k);
+    Blk src = SLOT(0), o = SLOT(1);
+    uint64_t n = U64(src, {n_at}u);
+    U64(o, {BODY_AT}u) = 16u + 8u * n;
+    U64(o, {n_at}u) = n;
+    int64_t v = ((CLIF_BLOCK_SPACE const int64_t*)(src + {vals_at}u))[k];
+    ((CLIF_BLOCK_SPACE int64_t*)(o + {vals_at}u))[k] = {v};
+}}
+"#
+        )
+        .into_boxed_str(),
+    )
+}
+
+/// The CPU's targets (decision 0747): each one's name (`ukl-delta-rust`'s), its module in rerail-ukl-rust, and its
+/// group (one SIMD group: NEON's two registers, AVX2's ymm, AVX-512's zmm).
+pub const CPU_TARGETS: [(&str, &str, u32); 3] = [("neon", "delta", 8), ("avx2", "delta_avx2", 8), ("avx512", "delta_avx512", 16)];
+
+/// The CPU device's programs for groups of `group`: each operation module's source, then the tests' samples (`square`,
+/// `cube`), each as `program_text` makes it. What rerail-ukl-rust's files are the Rust of (`ukl-sources`).
+pub fn cpu_programs(group: u32) -> Vec<(String, String)> {
+    let mut s: Vec<(String, String)> = sources().into_iter().map(|(m, t)| (m.to_string(), t)).collect();
+    s.extend([("square".to_string(), square_ukl(2).to_string()), ("cube".to_string(), square_ukl(3).to_string())]);
+    s.into_iter().map(|(m, t)| (m, program_text(&t, group))).collect()
+}
+
 /// Each operation's UKL version checked on `device` against its twin, at `TILINGS`, and registered as the device's
 /// default.
 pub(crate) fn register_on(reg: &mut Registry, device: &dyn Kernels) -> Result<(), String> {
