@@ -1430,8 +1430,12 @@ struct HeadState<'a> {
     collect: Option<&'a mut Vector<i64>>,
     /// The check's (`Mode::Check`): the rows made, kept here, none offered.
     aside: Option<Vec<i64>>,
-    /// A chunk's rows, offered as one batch (`take`).
+    /// A chunk's head columns where gathered (`take`), its live rows' places, their hashes and the rows kept
+    /// (`Fresh::offer_columns`'s): kept between chunks.
     batch: Vec<i64>,
+    live: Vec<u16>,
+    hashes: Vec<u64>,
+    kept: Vec<u32>,
     /// The order its plan says its rows arrive in (`planned_arrives`, AD-010): its rows a planned run of the head's
     /// fresh rows where it covers the head's first order, and debug builds check each row offered by it.
     order: Option<HeadOrder>,
@@ -1603,32 +1607,58 @@ impl Sink for Heads<'_> {
         // memory ahead of each offer), where every term is a slot or a constant and the rows go to the head: a row at a
         // time, each offer waited on its slots' lines.
         if st.error.is_none() && st.made.is_none() && st.aside.is_none() && st.collect.is_none() && let Some(rel) = st.rel {
-            let mut rows = std::mem::take(&mut st.batch);
-            rows.clear();
-            let mut n = 0u64;
-            c.each_live(|r| {
-                let r = r & (CHUNK - 1);
+            // The emit form `Emit<Columns>` (`Fresh::offer_columns`): the head's columns a term each, read where they
+            // lie in the chunk where every row is live, else gathered at its live rows a column at a time; their
+            // hashes made a column at a time, the wave's table sized once, the rows kept written a column at a time.
+            let mut live = std::mem::take(&mut st.live);
+            live.clear();
+            c.each_live(|r| live.push((r & (CHUNK - 1)) as u16));
+            let n = live.len();
+            let whole = n == CHUNK;
+            let mut buf = std::mem::take(&mut st.batch);
+            buf.clear();
+            if !whole {
                 for t in &st.terms {
-                    rows.push(match *t {
-                        Out::Slot(s) => c.cols[s][r],
-                        Out::Const(v) => v,
+                    match *t {
+                        Out::Slot(s) => buf.extend(live.iter().map(|&r| c.cols[s][r as usize])),
+                        Out::Const(v) => buf.extend(core::iter::repeat_n(v, n)),
                         Out::Made(_) => unreachable!("a made text's head holds its rows"),
-                    });
+                    }
                 }
-                n += 1;
-            });
-            st.n += n;
-            if (cfg!(debug_assertions) || super::order_verify()) && st.order.is_some() && !st.terms.is_empty() {
-                for r in rows.chunks_exact(st.terms.len()) {
-                    check_order(&mut st.order, rel, r);
+            } else {
+                // A constant's column alone is made, every slot's read in place.
+                for t in &st.terms {
+                    if let Out::Const(v) = *t {
+                        buf.extend(core::iter::repeat_n(v, n));
+                    }
                 }
             }
+            let mut consts = 0;
+            let cols: Vec<&[i64]> = st.terms.iter().enumerate().map(|(q, t)| match *t {
+                Out::Slot(s) if whole => &c.cols[s][..],
+                Out::Const(_) if whole => {
+                    consts += 1;
+                    &buf[(consts - 1) * n..consts * n]
+                }
+                _ => &buf[q * n..q * n + n],
+            }).collect();
+            st.n += n as u64;
+            if (cfg!(debug_assertions) || super::order_verify()) && st.order.is_some() && !st.terms.is_empty() {
+                let mut row = Vec::with_capacity(cols.len());
+                for i in 0..n {
+                    row.clear();
+                    row.extend(cols.iter().map(|col| col[i]));
+                    check_order(&mut st.order, rel, &row);
+                }
+            }
+            let (mut hashes, mut kept) = (std::mem::take(&mut st.hashes), std::mem::take(&mut st.kept));
             let fresh = &mut st.fresh[st.head];
-            fresh.emitted += n;
-            if !fresh.offer_batch(&rows, rel, st.cap) {
+            fresh.emitted += n as u64;
+            if !fresh.offer_columns(&cols, n, &mut hashes, &mut kept, rel, st.cap) {
                 st.error = Some(super::super::width::too_wide(&rel.table, st.cap));
             }
-            st.batch = rows;
+            drop(cols);
+            (st.hashes, st.kept, st.live, st.batch) = (hashes, kept, live, buf);
             return;
         }
         // Its live rows read off its mask (`each_live`): a chunk's places listed into an array made zeroed, 2 KB a
@@ -4298,7 +4328,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     if let Some(c) = &chain {
         *j.class_chain.lock().unwrap() = Some(format!("{CHAIN}{c}"));
     }
-    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), batch: Vec::new(), order };
+    let st = HeadState { terms, made, fresh, head, rel, cap: super::super::width::Limits::here().cap, n: 0, error: None, row: Vec::new(), collect, aside: aside.then(Vec::new), batch: Vec::new(), live: Vec::new(), hashes: Vec::new(), kept: Vec::new(), order };
     heads = Heads { st: RefCell::new(st) };
     let counts: [Cell<u64>; STEPS_MOST] = Default::default();
     let steps = j.steps.len();
