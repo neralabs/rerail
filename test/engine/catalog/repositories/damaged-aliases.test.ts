@@ -52,7 +52,8 @@ function lines(): { log: { write: (line: string) => boolean }; written: string[]
 
 describe("the repository list with a repository whose stored aliases do not read", () => {
   it.each([
-    ["does not parse", '{"x":', "Unexpected end of JSON input"],
+    // The quote before an alias changed to `#`: the parser's message quotes the characters on each side of it.
+    ["does not parse", '["clone:git:api",#a-value-stored-beside-the-damage"]', "it is no JSON"],
     ["is another JSON value", '{"x":1}', "it parses to another JSON value"],
   ])("lists every repository, in order, when one's aliases_json %s: that one with no aliases, each other as stored, and the log names it once", async (_, text, why) => {
     const database = await threeRepositories();
