@@ -1,15 +1,19 @@
 //! A call graph's own names (design "Reference Graph in One Sweep", P3 step 3a): the names its files' summaries and
 //! its links use, numbered densely, made by (family, parent, last segment) and dropped with the graph, not the shared
 //! object's `Names`. The links run on all cores and derive names, so the table takes new names through `&self`:
-//! entries in chunks that never move (each a `OnceLock`, set once), found through sharded open-addressed tables of
+//! entries in chunks that never move (allocated, not written, until an entry is placed), found through sharded
+//! open-addressed tables of
 //! integers (`(hash << 32) | id + 1`, 0 empty). A reader takes no lock: a shard's table is atomics behind a pointer;
 //! a writer holds the shard's mutex, publishes a slot with a release store, and swaps in a grown table, keeping the
 //! old one until the names drop (a reader may still be probing it). Readers had queued behind the writers' locks: 540
-//! of `link_python`'s 1,533 samples on idc_db28n were `lock_shared_slow` and yields.
+//! of `link_python`'s 1,533 samples on idc_db28n were `lock_shared_slow` and yields. A writer holds its shard's lock
+//! only to probe, number and place: the text is built before, and a chunk is an uninitialized allocation installed by
+//! a swap (each entry a `OnceLock`, chunks made under the lock, had writers queue: 1,800 samples as every file's names
+//! were made at once).
 
 use crate::code_rule_dsl::language::Family;
 use parking_lot::Mutex;
-use std::sync::OnceLock;
+use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 /// A name of a graph's table.
@@ -37,7 +41,7 @@ struct Entry {
 /// The first chunk's entries; chunk `b` holds `BASE << b`.
 const BASE: usize = 1024;
 const CHUNKS: usize = 22;
-const SHARDS: usize = 64;
+const SHARDS: usize = 256;
 
 /// A shard's table of slots: published whole behind a pointer, never written but by its shard's writer.
 struct Table {
@@ -75,8 +79,22 @@ impl Shard {
     }
 }
 
+// The entries and tables are the names' own (raw pointers they free on drop).
+unsafe impl Send for LinkNames {}
+unsafe impl Sync for LinkNames {}
+
 impl Drop for LinkNames {
     fn drop(&mut self) {
+        let len = *self.next.get_mut();
+        for id in 0..len {
+            let (chunk, at) = chunk_of(id);
+            unsafe { (*self.chunks[chunk].get_mut().add(at)).assume_init_drop() };
+        }
+        for (chunk, first) in self.chunks.iter_mut().enumerate() {
+            if !first.get_mut().is_null() {
+                drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(*first.get_mut(), BASE << chunk)) });
+            }
+        }
         for shard in self.shards.iter_mut() {
             let (_, retired) = &mut *shard.write.lock();
             for table in retired.drain(..).chain([*shard.table.get_mut()]) {
@@ -87,7 +105,9 @@ impl Drop for LinkNames {
 }
 
 pub struct LinkNames {
-    chunks: [OnceLock<Box<[OnceLock<Entry>]>>; CHUNKS],
+    /// Chunk `b`'s first entry (`BASE << b` of them), null until made. An entry is written once, before the slot that
+    /// gives its id is published; ids below `next` are all written once no writer runs.
+    chunks: [AtomicPtr<MaybeUninit<Entry>>; CHUNKS],
     next: AtomicU32,
     shards: Box<[Shard]>,
 }
@@ -95,7 +115,7 @@ pub struct LinkNames {
 impl Default for LinkNames {
     fn default() -> Self {
         Self {
-            chunks: std::array::from_fn(|_| OnceLock::new()),
+            chunks: std::array::from_fn(|_| AtomicPtr::new(std::ptr::null_mut())),
             next: AtomicU32::new(0),
             shards: (0..SHARDS).map(|_| Shard::new()).collect(),
         }
@@ -136,7 +156,26 @@ impl LinkNames {
     #[inline]
     fn entry(&self, id: LinkId) -> &Entry {
         let (chunk, at) = chunk_of(id.0);
-        self.chunks[chunk].get().and_then(|chunk| chunk[at].get()).expect("a name of this table")
+        let first = self.chunks[chunk].load(Ordering::Acquire);
+        debug_assert!(!first.is_null() && id.0 < self.next.load(Ordering::Acquire), "a name of this table");
+        // An id is only had once its entry is written (published by its slot's release store, or by its writer).
+        unsafe { (*first.add(at)).assume_init_ref() }
+    }
+
+    /// Chunk `chunk`'s first entry, made if no writer has.
+    fn chunk(&self, chunk: usize) -> *mut MaybeUninit<Entry> {
+        let first = self.chunks[chunk].load(Ordering::Acquire);
+        if !first.is_null() {
+            return first;
+        }
+        let made = Box::into_raw(Box::<[Entry]>::new_uninit_slice(BASE << chunk)) as *mut MaybeUninit<Entry>;
+        match self.chunks[chunk].compare_exchange(std::ptr::null_mut(), made, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => made,
+            Err(held) => {
+                drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(made, BASE << chunk)) });
+                held
+            }
+        }
     }
 
     #[inline]
@@ -232,13 +271,6 @@ impl LinkNames {
         if let Some(id) = self.find(shard, h, family, parent_id, segment) {
             return LinkId(id);
         }
-        let mut write = shard.write.lock();
-        // Under the lock the table is not replaced.
-        let (_, slots) = shard.current();
-        let at = match self.probe(slots, h, family, parent_id, segment) {
-            Ok(id) => return LinkId(id),
-            Err(at) => at,
-        };
         let (text, start, root) = match parent {
             Some(parent) => {
                 let held = self.entry(parent);
@@ -250,17 +282,26 @@ impl LinkNames {
             }
             None => (segment.to_owned(), 0, NONE),
         };
+        let text = text.into_boxed_str();
+        let mut write = shard.write.lock();
+        // Under the lock the table is not replaced.
+        let (_, slots) = shard.current();
+        let at = match self.probe(slots, h, family, parent_id, segment) {
+            Ok(id) => return LinkId(id),
+            Err(at) => at,
+        };
         let id = self.next.fetch_add(1, Ordering::AcqRel);
         let (chunk, offset) = chunk_of(id);
-        let chunk = self.chunks[chunk].get_or_init(|| (0..BASE << chunk).map(|_| OnceLock::new()).collect());
-        let set = chunk[offset].set(Entry {
-            family,
-            parent: parent_id,
-            root: if root == NONE { id } else { root },
-            segment: start,
-            text: text.into_boxed_str(),
-        });
-        debug_assert!(set.is_ok(), "each id is set once");
+        let first = self.chunk(chunk);
+        unsafe {
+            (*first.add(offset)).write(Entry {
+                family,
+                parent: parent_id,
+                root: if root == NONE { id } else { root },
+                segment: start,
+                text,
+            });
+        }
         // The entry is set before the slot that finds it is published.
         slots[at].store((u64::from(h) << 32) | u64::from(id + 1), Ordering::Release);
         write.0 += 1;
@@ -342,5 +383,21 @@ mod tests {
             assert_eq!(names.text(id), format!("m{}.x{i}", i % 7));
         }
         assert_eq!(names.intern(Family::Python, "a.b.c"), abc);
+    }
+
+    /// Threads making the same names at once get one id each, and every name reads back.
+    #[test]
+    fn names_made_at_once() {
+        let names = LinkNames::default();
+        let made: Vec<Vec<LinkId>> = std::thread::scope(|scope| {
+            let workers = (0..8)
+                .map(|_| scope.spawn(|| (0..20_000).map(|i| names.intern(Family::Python, &format!("p{}.q{}.r{i}", i % 13, i % 101))).collect()))
+                .collect::<Vec<_>>();
+            workers.into_iter().map(|worker| worker.join().unwrap()).collect()
+        });
+        assert!(made.iter().all(|ids| *ids == made[0]));
+        for (i, id) in made[0].iter().enumerate() {
+            assert_eq!(names.text(*id), format!("p{}.q{}.r{i}", i % 13, i % 101));
+        }
     }
 }
