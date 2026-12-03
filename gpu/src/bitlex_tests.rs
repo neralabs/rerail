@@ -641,6 +641,7 @@ fn json_tier1_pathological() {
             continue;
         }
         let lang = json_lang();
+        let structural = std::env::var_os("RERAIL_P2_STRUCT").is_some();
         let mut best = [f64::MAX; 10];
         let (mut sizes, mut checked) = ((0usize, 0usize), false);
         // The scratch's room for side entries: a guess, then a run's count where it ran past it; the faults' room a
@@ -668,6 +669,10 @@ fn json_tier1_pathological() {
                 let g = crate::device::gpu_seconds_awaited();
                 match k {
                     0 => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, 0),
+                    // Part 2b in structural form in place of its walk (decision 0726 §48): `RERAIL_P2_STRUCT=1`.
+                    1 if structural => {
+                        lx.part2_struct(&mut q, &mut kept, &lex, &wt, &aux, &rows, count, fs[0].len(), nodes, room);
+                    }
                     1..=3 => lx.part2_phase(&mut q, &mut kept, &lex, &wt, &aux, &rows, nodes, room, k as u32 - 1),
                     _ => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, k as u32 - 3),
                 }

@@ -228,6 +228,117 @@ impl Lexer {
     /// Tier 2's finish on the device (`<ukl/finish_run.h>`) for a file whose writer's region holds `region` bytes and
     /// whose tape has at most `most` blocks: its pool (the runner's header and the program's, the blocks' and the
     /// pieces' trees), arrivals, arrays and 16z's tape laid, the header set for a new run.
+    /// Part 2b in structural form (`<ukl/part2_struct.h>`, decision 0726 §48), in place of phase 0's walk: the same
+    /// cells and kept entries from the records' places by their siblings, sorts and scans, then the rare walk. `count`
+    /// the file's records, `len` its bytes. Each step awaited (the library's launches keep no order of their own): the
+    /// events' count read back. Returns the events.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn part2_struct(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, count: usize, len: usize, nodes: usize, room: usize) -> usize {
+        use crate::library::{radix_sort_pairs, scan_exclusive_u32, Sorted};
+        let file = kept.get("Part 2's file", 24);
+        words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+        let r = count + 1;
+        let w = |n: usize| 4 * (n + 1);
+        let mut rec: Vec<crate::device::Buffer> = Vec::new();
+        const NAMES: [&str; 16] = ["s2 rpos", "s2 rtok", "s2 lv", "s2 skey", "s2 sval", "s2 flag", "s2 segk", "s2 segh", "s2 rx", "s2 nn", "s2 ne", "s2 fd", "s2 ea", "s2 evv", "s2 tmp", "s2 hd"];
+        for name in NAMES {
+            rec.push(kept.get(name, w(r)));
+        }
+        words_of(&rec[15], 4).fill(0);
+        let (tk, tv) = (kept.get("s2 tmp keys", w(r)), kept.get("s2 tmp values", w(r)));
+        let run = |q: &mut crate::device::ComputeQueue, a: &[&crate::device::Buffer; 16], phase: u32, n: usize| {
+            let mut l = crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_s2", self.grammar.name)).unwrap())
+                .value("args", &BArgs { n: n as u32, phase })
+                .buffer("blk", &lex.src)
+                .buffer("files", &file)
+                .buffer("wt", wt)
+                .buffer("aux", aux)
+                .buffer("rows", rows);
+            for (k, b) in a.iter().enumerate() {
+                l = l.buffer(&format!("a{k}"), b);
+            }
+            l.run(&[n.div_ceil(64).max(1) as u64, 1], &[64, 1]).unwrap();
+            let g = crate::device::gpu_seconds_awaited();
+            q.flush().await_().unwrap_or_else(|e| panic!("Part 2b in structural form, phase {phase}: {e}"));
+            if std::env::var_os("RERAIL_S2_STEPS").is_some() {
+                eprintln!("    s2 phase {phase:2}: {:7.3} ms", 1e3 * (crate::device::gpu_seconds_awaited() - g));
+            }
+        };
+        let done = |q: &mut crate::device::ComputeQueue| {
+            let g = crate::device::gpu_seconds_awaited();
+            q.flush().await_().unwrap_or_else(|e| panic!("Part 2b in structural form: {e}"));
+            if std::env::var_os("RERAIL_S2_STEPS").is_some() {
+                eprintln!("    s2 scan/sort: {:7.3} ms", 1e3 * (crate::device::gpu_seconds_awaited() - g));
+            }
+        };
+        let base: [&crate::device::Buffer; 16] = std::array::from_fn(|k| &rec[k]);
+        // Records, levels, the sort by level.
+        run(q, &base, 0, len / 16 + 2);
+        run(q, &base, 1, r);
+        scan_exclusive_u32(q, &rec[2], &rec[3], r as u32).unwrap();
+        done(q);
+        let sorted = radix_sort_pairs::<u32>(q, &rec[3], &rec[4], &tk, &tv, r as u32, 16).unwrap();
+        done(q);
+        let (sk, sv) = match sorted {
+            Sorted::InPlace => (&rec[3], &rec[4]),
+            _ => (&tk, &tv),
+        };
+        let mut a = base;
+        (a[3], a[4]) = (sk, sv);
+        run(q, &a, 2, r);
+        scan_exclusive_u32(q, &rec[5], &rec[5], r as u32).unwrap();
+        done(q);
+        run(q, &a, 3, r);
+        run(q, &a, 4, r);
+        // Ops, their scans, the last ends.
+        run(q, &a, 5, r);
+        for k in 9..=12 {
+            scan_exclusive_u32(q, &rec[k], &rec[k], r as u32).unwrap();
+        }
+        done(q);
+        run(q, &a, 6, r);
+        let e = words_of(&rec[10], r + 1)[r] as usize;
+        let got_nodes = words_of(&rec[9], r + 1)[r] as usize;
+        assert_eq!(got_nodes, nodes, "Part 2b in structural form: its nodes, Part 1's");
+        // Events.
+        let ev: Vec<crate::device::Buffer> = ["s2 ekey", "s2 eval", "s2 erec", "s2 einfo", "s2 enode", "s2 nstart", "s2 gflag", "s2 nr", "s2 gpar", "s2 ghead"].iter().map(|n| kept.get(*n, w(e.max(nodes)))).collect();
+        let (etk, etv) = (kept.get("s2 tmp ekeys", w(e)), kept.get("s2 tmp evalues", w(e)));
+        let mut a = base;
+        (a[2], a[3], a[4], a[5], a[6], a[7], a[14], a[15]) = (&ev[0], &ev[1], &ev[2], &ev[3], &ev[4], &ev[5], &rec[11], &rec[12]);
+        run(q, &a, 7, r);
+        let sorted = radix_sort_pairs::<u32>(q, &ev[0], &ev[1], &etk, &etv, e as u32, 16).unwrap();
+        done(q);
+        let (ek, evs) = match sorted {
+            Sorted::InPlace => (&ev[0], &ev[1]),
+            _ => (&etk, &etv),
+        };
+        let mut a = base;
+        (a[2], a[3], a[4], a[5], a[6], a[7], a[9], a[10], a[11], a[12]) = (ek, evs, &ev[2], &ev[3], &ev[4], &ev[5], &ev[6], &ev[7], &ev[8], &ev[9]);
+        run(q, &a, 8, e);
+        scan_exclusive_u32(q, &ev[6], &ev[6], e as u32).unwrap();
+        scan_exclusive_u32(q, &ev[7], &ev[7], e as u32).unwrap();
+        done(q);
+        run(q, &a, 9, e);
+        run(q, &a, 10, e);
+        let bad = words_of(&rec[15], 1)[0];
+        assert_eq!(bad, 0, "Part 2b in structural form: records whose places refused them");
+        // The rare walk.
+        let sw = crate::device::simd_width() as usize;
+        let redo = kept.get("Part 2b's lists", 4 * (REDO_LIST + lex.rchunks + S_CW * lex.rchunks + S_EW * START_LEVELS * lex.rchunks));
+        crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_p2", self.grammar.name)).unwrap())
+            .value("args", &BArgs { n: room.div_ceil(sw).max(1) as u32, phase: PART2_RARE })
+            .buffer("blk", &lex.src)
+            .buffer("files", &file)
+            .buffer("wt", wt)
+            .buffer("aux", aux)
+            .buffer("rows", rows)
+            .buffer("redo", &redo)
+            .run(&[room.div_ceil(sw).max(1) as u64, 1], &[sw as u64, 1])
+            .unwrap();
+        done(q);
+        e
+    }
+
     pub fn fin_lay(&self, kept: &mut Kept, most: usize, region: usize) -> Fin {
         let most = most.max(1);
         // A tree's nodes of `n` leaves (`UKL_PH_NODES`).
