@@ -26,20 +26,29 @@ async function temporaryDatabase(): Promise<string> {
   return path;
 }
 
-/** Opens the file at `path` as a writer, with what the open wrote on this thread's stderr: the lines that name a damaged row. */
+/**
+ * The lines an open wrote on this thread's stderr that name a damaged row. It leaves out the line every upgrade starts
+ * with, that it runs (`database-open-beside-writer.test.ts` covers that one).
+ */
+function damagedRowLines(stderr: { mock: { calls: unknown[][] } }): string[] {
+  return stderr.mock.calls.map(([chunk]) => String(chunk)).filter(line => !line.startsWith("rerail: upgrading "));
+}
+
+/** Opens the file at `path` as a writer, with the lines the open wrote on this thread's stderr that name a damaged row. */
 function openSaying(path: string): { database: RerailDatabase; said: string[] } {
   const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   try {
     const database = openRerailDatabase(path);
-    return { database, said: stderr.mock.calls.map(([chunk]) => String(chunk)) };
+    return { database, said: damagedRowLines(stderr) };
   } finally {
     stderr.mockRestore();
   }
 }
 
 /**
- * What an open of `path` wrote on this thread's stderr when a step right after this build's `step` failed it. Failing
- * there, it skips the later steps and the DDL, which a second whole upgrade would add to the case's time.
+ * The lines an open of `path` wrote on this thread's stderr that name a damaged row, when a step right after this
+ * build's `step` failed it. Failing there, it skips the later steps and the DDL, which a second whole upgrade would add
+ * to the case's time.
  */
 function saidByFailedOpen(path: string, step: string): string[] {
   const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -49,7 +58,7 @@ function saidByFailedOpen(path: string, step: string): string[] {
     const fails: Migration = { id: "a-later-step-fails", up() { throw new Error("a later step failed"); } };
     const migrations = [...RERAIL_MIGRATIONS.slice(0, after), fails, ...RERAIL_MIGRATIONS.slice(after)];
     expect(() => openRerailDatabase(path, { migrations })).toThrow("a later step failed");
-    return stderr.mock.calls.map(([chunk]) => String(chunk));
+    return damagedRowLines(stderr);
   } finally {
     stderr.mockRestore();
   }
