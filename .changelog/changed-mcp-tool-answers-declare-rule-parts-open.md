@@ -1,0 +1,1 @@
+A coding agent's MCP client that lists Rerail's tools compiles its checks of their answers in less than half the time: the five tools whose answers hold code rules now declare the rule's AST rules, predicates and queries open there, which the daemon still checks before it answers.

@@ -11,6 +11,7 @@ import { placementRanToLimit } from "../engine/catalog/repository-identity.js";
 import { locationNow, recordedCheckoutsVersion, resolverPlaced, stillPlaces, type KeptLocation } from "../engine/catalog/repository-registry.js";
 import { allowedHost, type PublicHosts } from "./http.js";
 import { ApiError, invokeOperation, operationAvailable, type Operation, type RerailApiStores } from "./operation.js";
+import { toolOutputJsonSchema } from "./mcp-output-schema.js";
 import { operationInputShape } from "./operations.js";
 import { within } from "./repository-operations.js";
 
@@ -38,14 +39,15 @@ const listings = new WeakMap<Operation, Tool>();
 /**
  * The operation's tool as the SDK's own `tools/list` writes it from the same registration: the input and output schemas
  * as draft-7 JSON Schema in their input and output forms, an output schema only for an object, and the task support
- * `registerTool` gives.
+ * `registerTool` gives; but in an output schema the code rule document's recursive parts are declared open
+ * ({@link toolOutputJsonSchema}), since an MCP client compiles a check of every tool's output schema as it lists them.
  */
 function toolListing(operation: Operation): Tool {
   let listing = listings.get(operation);
   if (listing !== undefined) return listing;
   const { description, inputSchema, outputSchema, annotations } = mcpToolRegistration(operation);
   const input = z.toJSONSchema(z.object(inputSchema), { target: "draft-7", io: "input" });
-  const output = outputSchema instanceof z.ZodObject ? z.toJSONSchema(outputSchema, { target: "draft-7", io: "output" }) : undefined;
+  const output = outputSchema instanceof z.ZodObject ? toolOutputJsonSchema(outputSchema) : undefined;
   // Both are written from object schemas, so each is the object JSON Schema a tool's listing declares.
   listing = {
     name: operation.id,
