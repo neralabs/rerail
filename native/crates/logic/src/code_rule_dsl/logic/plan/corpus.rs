@@ -1988,10 +1988,6 @@ fn run_label(given: &Texts<'_>) -> String {
 
 /// `run_observed`, within the run's own state (`run::scope`).
 #[allow(clippy::too_many_arguments)]
-/// A corpus run under way in this run's context (`run_observed_within`): a run started inside it is nested.
-#[derive(Clone, Copy, Default)]
-struct RunUnderWay(bool);
-
 fn run_observed_within(
     given: &Texts<'_>,
     root: &Path,
@@ -2011,8 +2007,8 @@ fn run_observed_within(
     let _waves = crate::content_store::write_back::run_waves();
     // A run inside another (phase 0's answers, the constants' run): its writes left queued, as a phase's are, for the
     // outer run's end to wait for (its waves are sealed as it ends, `run_waves`).
-    let nested = crate::code_rule_dsl::logic::profile::bound::<RunUnderWay>().0;
-    let _under_way = crate::code_rule_dsl::logic::profile::bind(RunUnderWay(true));
+    let nested = phases::RunUnderWay::nested();
+    let _under_way = phases::RunUnderWay::enter();
     let programs = given.programs;
     let process_cpu = || { let u = usage(); u.0 + u.1 };
     let process_started = process_cpu();
@@ -2187,6 +2183,8 @@ fn run_observed_within(
         }
         declared = d;
     }
+    // The phases' programs read beside the stages' cut, kept for the plan of the run's phases (below).
+    let phases_read = (!nested).then(|| phases::read_ahead(&v, &shape, options)).flatten();
     let git_metadata_only = crate::git_workspace::snapshot::contains(root) && git::metadata_only(&v);
     drop(combining);
     // The cross-file relations of names its per-file rules read are staged (decision 0709): a phase cut from the
@@ -2227,6 +2225,8 @@ fn run_observed_within(
     // borrows them.
     let own_sources = texts::Sources::default();
     let source_texts = texts::Given { own: &own_sources, handed: given.sources };
+    // Phase 1's waves read the store: no run reading ahead writes beside them (`phases::read_ahead`).
+    drop(phases_read);
     let phase_one = (|| {
         let prog: &crate::code_rule_dsl::logic::program_image::Version = &v;
         Ok::<_, Error>(if t_facts.is_none()

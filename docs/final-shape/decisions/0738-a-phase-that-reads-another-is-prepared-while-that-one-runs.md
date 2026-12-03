@@ -90,3 +90,16 @@ run, a preparation ahead and the constants' run take theirs inline, as before.
 
 Measured on the 50-file data layer, cold, fresh stores, both engines at once, a profiling build: the whole run 15.07
 to 13.74 s, 13.19 to 11.84 s, 13.38 to 12.18 s; the csv the same, cold and warm.
+
+### The phases' programs, read ahead
+
+The plan of the run's phases (`start`) lowered each phase's program where it first met it: a phase 0 run each, one
+after another on the main thread, 1.2 s of the 50-file data layer's after phase 1. `phases::read_ahead` plans them on
+a thread of its own (`rerail-phases-read`) from the moment the run's program is combined, beside the stages' cut, and
+drops the plan: each program is kept for the process (`lowered_entry`), and `start` reads it kept. The run waits for
+the read before phase 1: phase 1's waves read the store, and the read's own runs wait for their writes
+(`RunUnderWay(false)`), so no write is queued beside a wave. Run inside the outer run's context without that, a
+read-ahead run left its writes queued (the nested-run rule above) and phase 1's SQL-strict waves failed on them.
+
+Measured as above, against the engine of the previous section: the whole run 11.51 to 10.27 s, 11.53 to 10.16 s,
+15.74 to 13.18 s; phase 1 starts 0.2 s later, the run's preparation ends 1.3 s sooner; the csv the same, cold and warm.

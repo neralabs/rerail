@@ -2298,6 +2298,62 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
     Ok((facts, runs))
 }
 
+/// A corpus run under way in this run's context (`corpus::run_observed_within`): a run started inside it is nested,
+/// and leaves its writes queued for the outer run's end, as a phase's run does.
+#[derive(Clone, Copy, Default)]
+pub struct RunUnderWay(bool);
+
+impl RunUnderWay {
+    /// Whether a run is under way in this context: one starting now is nested in it.
+    pub fn nested() -> bool {
+        crate::code_rule_dsl::logic::profile::bound::<RunUnderWay>().0
+    }
+    /// A run under way, until dropped.
+    pub fn enter() -> crate::code_rule_dsl::logic::profile::Bound {
+        crate::code_rule_dsl::logic::profile::bind(RunUnderWay(true))
+    }
+}
+
+/// The phases' programs read on a thread of their own (`read_ahead`), until dropped: the drop waits for the read.
+pub struct ReadAhead(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+/// The programs of the phases `prog` reads, and of those they read, lowered on a thread of their own (`plan`, its
+/// result dropped): each is kept for the process (`lowered_entry`), so the run's plan of its phases (`start`, after
+/// its stages are cut and phase 1 has run) reads them kept. Read there, each phase's program was a phase 0 run of its
+/// own, one after another on the main thread: 1.2 s of the 50-file data layer's, nothing else running. Read beside the
+/// stages' cut, which runs no waves; the run waits for it before phase 1, whose waves read the store. `None` where
+/// `start` would plan nothing: a phase's own run, a preparation ahead, the constants' run.
+pub fn read_ahead(prog: &std::sync::Arc<Version>, shape: &std::sync::Arc<super::shape::Shape>, options: &serde_json::Value) -> Option<ReadAhead> {
+    if declared(&**prog).is_some() || in_phase() || Ahead::only() || options.get(super::constants::OWN).is_some() {
+        return None;
+    }
+    let done: std::sync::Arc<std::sync::atomic::AtomicBool> = Default::default();
+    let (prog, shape, dir, flag) = (std::sync::Arc::clone(prog), std::sync::Arc::clone(shape), options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from), std::sync::Arc::clone(&done));
+    let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
+    let started = rerail_accel::exec::service("rerail-phases-read", Some(rerail_accel::exec::POOL_STACK), move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _in = carry.enter("the phases' programs, read ahead");
+            let _state = state_here.enter();
+            // Its runs wait for their own writes, here: the run's next waves read the store, and a write still
+            // queued there was a wait inside them.
+            let _own = crate::code_rule_dsl::logic::profile::bind(RunUnderWay(false));
+            let _s = crate::code_rule_dsl::logic::profile::span(|| "the phases' programs, read ahead".into());
+            let _ = plan(&*prog, &shape, dir.as_deref(), None);
+        }));
+        flag.store(true, std::sync::atomic::Ordering::Release);
+    });
+    if started.is_err() {
+        done.store(true, std::sync::atomic::Ordering::Release);
+    }
+    Some(ReadAhead(done))
+}
+
+impl Drop for ReadAhead {
+    fn drop(&mut self) {
+        rerail_accel::exec::help_until_as("the phases' programs, read ahead", || self.0.load(std::sync::atomic::Ordering::Acquire).then_some(()));
+    }
+}
+
 /// The run's phases under way on a thread of their own (`start`): what `facts` returns, taken by `wait`.
 pub struct UnderWay(std::sync::Arc<parking_lot::Mutex<Option<std::thread::Result<Result<(Facts, Vec<PhaseRun>)>>>>>);
 
