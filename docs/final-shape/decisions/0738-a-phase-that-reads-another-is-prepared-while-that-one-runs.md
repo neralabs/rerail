@@ -97,9 +97,15 @@ The plan of the run's phases (`start`) lowered each phase's program where it fir
 after another on the main thread, 1.2 s of the 50-file data layer's after phase 1. `phases::read_ahead` plans them on
 a thread of its own (`rerail-phases-read`) from the moment the run's program is combined, beside the stages' cut, and
 drops the plan: each program is kept for the process (`lowered_entry`), and `start` reads it kept. The run waits for
-the read before phase 1: phase 1's waves read the store, and the read's own runs wait for their writes
-(`RunUnderWay(false)`), so no write is queued beside a wave. Run inside the outer run's context without that, a
-read-ahead run left its writes queued (the nested-run rule above) and phase 1's SQL-strict waves failed on them.
+the read before phase 1. Both are runs nested in the run, whose writes stay queued to its end (the nested-run rule
+above), and both lower the same modules: run at once, phase 1's waves read entries the read's runs had queued, and
+`RERAIL_SQL_STRICT` refused the run ("a read of a queued write"), two runs of three.
+
+Not done: phase 1 beside the cut too. It reads only the program's settings, scope and `.phase`, which the cut leaves
+as they were, so it could start with the read. Run one after the other on the read's thread (either order), or with
+phase 1's listing and digests on a thread of their own beside the read (they run no wave), the read and phase 1 took
+as long as the cut: the phases started at the same time, and the whole run took the same, four pairs of four. With the
+listing beside the read, one run of four was refused as above, in the program's cone of requests.
 
 Measured as above, against the engine of the previous section: the whole run 11.51 to 10.27 s, 11.53 to 10.16 s,
 15.74 to 13.18 s; phase 1 starts 0.2 s later, the run's preparation ends 1.3 s sooner; the csv the same, cold and warm.

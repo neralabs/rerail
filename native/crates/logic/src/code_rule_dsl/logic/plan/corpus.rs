@@ -2007,8 +2007,6 @@ fn run_observed_within(
     let _waves = crate::content_store::write_back::run_waves();
     // A run inside another (phase 0's answers, the constants' run): its writes left queued, as a phase's are, for the
     // outer run's end to wait for (its waves are sealed as it ends, `run_waves`).
-    let nested = phases::RunUnderWay::nested();
-    let _under_way = phases::RunUnderWay::enter();
     let programs = given.programs;
     let process_cpu = || { let u = usage(); u.0 + u.1 };
     let process_started = process_cpu();
