@@ -190,7 +190,11 @@ pub fn frame_room() -> usize {
 }
 
 /// A wave's scratch blocks, made empty within their reservations: its two frames, its ends frame, the head's set, the
-/// candidates and the recursive component's map.
+/// candidates and the recursive component's map. A run takes the directory's (`kept`) and gives them back (`keep`):
+/// made once, at their first rooms, each grown within its reservation to what a run needed, so the next run starts at
+/// the capacity the runs before it needed (the joins design pass §4.7), not mapped and unmapped a run. A run empties
+/// what it reads itself (its `open` seed, the set's and map's sizing).
+#[derive(Clone, Copy)]
 pub struct Scratch {
     pub frames: [BlockId; 2],
     pub ends: BlockId,
@@ -210,6 +214,19 @@ impl Scratch {
         Self { frames: [a, b], ends, set, cands, map, pick }
     }
 
+    /// The directory's kept scratch blocks, taken for a run; made on the first.
+    pub(crate) fn kept(dir: &mut Directory) -> Self {
+        match dir.wave_scratch.take() {
+            Some(s) => s,
+            None => Self::new(dir),
+        }
+    }
+
+    /// Given back to the directory at a run's end, at the capacity the run grew them to.
+    fn keep(self, dir: &mut Directory) {
+        dir.wave_scratch = Some(self);
+    }
+
     /// The wave's blocks by its program's parameters' names: the chain block, the docs block, the language's table,
     /// these scratch blocks, the relations bound, and the outputs' runs (`r<group>-<k>`, `OUTS` a group).
     pub(crate) fn named(&self, chains: BlockId, docs: BlockId, lang: BlockId, rels: BlockId, runs: &[BlockId]) -> Vec<(String, BlockId)> {
@@ -222,11 +239,6 @@ impl Scratch {
         named
     }
 
-    fn release(self, dir: &mut Directory) {
-        for b in self.frames.into_iter().chain([self.ends, self.set, self.cands, self.map, self.pick]) {
-            dir.release(b);
-        }
-    }
 }
 
 /// A relation a cross-file wave binds: its name's symbol, its trace's arity, its two heads (`None`: the empty state),
@@ -296,13 +308,13 @@ pub fn single_file(ops: &Runner, dir: &mut Directory, chains: &Chains, docs: Blo
     }
     let shapes: Vec<ShapeW> = (0..RELATIONS.len()).map(|k| crate::kform::shape(k).encode()).collect::<Result<_, _>>()?;
     let rels = rels_block(dir, &[], &shapes, None)?;
-    let s = Scratch::new(dir);
+    let s = Scratch::kept(dir);
     let ran = program(chains.answer.longest, RELATIONS.len().div_ceil(OUTS), None, Pass::Single).and_then(|p| {
         let named = s.named(chains.block, docs, lang, rels, runs);
         let named: Vec<(&str, BlockId)> = named.iter().map(|(n, b)| (n.as_str(), *b)).collect();
         crate::program::run(ops, dir, &p, &named, &[])
     });
-    s.release(dir);
+    s.keep(dir);
     dir.release(rels);
     ran.map(|_| ())
 }
@@ -317,7 +329,7 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     let fix = fix_group(shapes)?;
     let rels_id = rels_block(dir, rels, shapes, stratum)?;
     let docs = crate::k0::empty_docs(dir)?;
-    let s = Scratch::new(dir);
+    let s = Scratch::kept(dir);
     let cands = s.cands;
     // Each group's outputs: the run's, then a facts block of none's for the slots past them.
     let groups = shapes.len().div_ceil(OUTS).max(1);
@@ -330,7 +342,7 @@ pub fn cross_file(ops: &Runner, dir: &mut Directory, chains: &Chains, rels: &[Bi
     });
     // The candidates' header, the host's one read after the run: its refusal, and the run's work.
     let head = dir.words::<5>("a wave's candidates", cands, twin::CD_N_AT);
-    s.release(dir);
+    s.keep(dir);
     for b in [rels_id, docs].into_iter().chain(spare) {
         dir.release(b);
     }

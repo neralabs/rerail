@@ -142,6 +142,8 @@ pub struct Directory {
     residency: crate::residency::Residency,
     /// The `.rerail` language's table for `intern` (`intern::language`), made once.
     pub(crate) language: Option<BlockId>,
+    /// The waves' scratch blocks (`wave::Scratch::kept`), kept between runs at the capacity the runs grew them to.
+    pub(crate) wave_scratch: Option<crate::wave::Scratch>,
     /// The validation mode's (`validate`): each operation's work, measured inside its launches.
     work: Work,
     /// The open batch (AD-001): the device launches queued into one command, flushed when the host reaches a block

@@ -447,3 +447,28 @@ fn work_is_the_edits_not_the_state() {
     assert_eq!(works[0][1..], works[1][1..], "each edit's (rows read, probes, rows written), at N and at 2N");
     assert!(works[1][0].2 > works[0][0].2, "the first step loads twice the state: {:?} {:?}", works[0][0], works[1][0]);
 }
+
+/// The joins design pass §4.7: a wave's scratch blocks are kept between its runs, not made a run. Each step of a
+/// chain runs the same blocks, at the capacity the runs before it grew them to.
+#[test]
+fn a_waves_scratch_blocks_are_kept_between_runs() {
+    let mut fx = Fx::new();
+    let op = two_rules_op(&mut fx);
+    let mut bench = crate::contract::Bench { ops: fx.ops, dir: fx.dir, blobs: fx.blobs };
+    let chain: crate::contract::Chain = fact_chain(7, 2, 6);
+    let (ins, heads) = crate::contract::inputs_of(&mut bench, &[pair(), pair()], &chain).unwrap();
+    let mut inst = crate::contract::Instance::new(&op, &mut bench.dir).unwrap();
+    let mut kept: Option<(Vec<crate::dir::BlockId>, Vec<usize>)> = None;
+    for k in 0..chain.len() {
+        let ports: Vec<crate::contract::InPort<'_>> = ins.iter().enumerate().map(|(p, t)| (t, heads[k][p], heads[k + 1][p])).collect();
+        inst.step(&op, &mut bench.cx(), &ports, &[], None).unwrap();
+        let s = bench.dir.wave_scratch.expect("the wave's scratch, kept by the directory after a run");
+        let ids: Vec<crate::dir::BlockId> = s.frames.into_iter().chain([s.ends, s.set, s.cands, s.map, s.pick]).collect();
+        let caps: Vec<usize> = ids.iter().map(|&b| bench.dir.capacity(b)).collect();
+        if let Some((was, was_caps)) = &kept {
+            assert_eq!(&ids, was, "step {k}: the scratch blocks the runs before it used");
+            assert!(caps.iter().zip(was_caps).all(|(c, w)| c >= w), "step {k}: a kept block's capacity never shrinks: {was_caps:?} then {caps:?}");
+        }
+        kept = Some((ids, caps));
+    }
+}
