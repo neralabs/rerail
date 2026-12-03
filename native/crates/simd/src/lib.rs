@@ -27,6 +27,10 @@ fn bin<T: Chunks, const OP: u8, const N: usize>(a: &[T; N], b: &[T; N]) -> [T; N
     unsafe {
         if T::L > 1 && N.is_multiple_of(T::L) {
             let mut i = 0;
+            while i + T::W <= N {
+                T::binw::<OP>(a.as_ptr().add(i), b.as_ptr().add(i), p.add(i));
+                i += T::W;
+            }
             while i < N {
                 T::bin::<OP>(a.as_ptr().add(i), b.as_ptr().add(i), p.add(i));
                 i += T::L;
@@ -48,6 +52,10 @@ fn un<T: Chunks, const OP: u8, const N: usize>(a: &[T; N]) -> [T; N] {
     unsafe {
         if T::L > 1 && N.is_multiple_of(T::L) {
             let mut i = 0;
+            while i + T::W <= N {
+                T::unw::<OP>(a.as_ptr().add(i), p.add(i));
+                i += T::W;
+            }
             while i < N {
                 T::un::<OP>(a.as_ptr().add(i), p.add(i));
                 i += T::L;
@@ -68,6 +76,11 @@ fn test<T: Chunks + PartialEq + Default, const ALL: bool, const N: usize>(a: &[T
         if T::L > 1 && N.is_multiple_of(T::L) {
             let mut r = ALL;
             let mut i = 0;
+            while i + T::W <= N {
+                let c = if ALL { T::allw(a.as_ptr().add(i)) } else { T::anyw(a.as_ptr().add(i)) };
+                r = if ALL { r & c } else { r | c };
+                i += T::W;
+            }
             while i < N {
                 let c = if ALL { T::all(a.as_ptr().add(i)) } else { T::any(a.as_ptr().add(i)) };
                 r = if ALL { r & c } else { r | c };
@@ -651,6 +664,11 @@ where
         }
         if T::L > 1 && N.is_multiple_of(T::L) {
             let mut i = 0;
+            while i + T::W <= N {
+                // SAFETY: a wide chunk of `self`.
+                b |= unsafe { T::bitmaskw(self.0.as_ptr().add(i)) } << i;
+                i += T::W;
+            }
             while i < N {
                 // SAFETY: a chunk of `self`.
                 b |= unsafe { T::bitmask(self.0.as_ptr().add(i)) } << i;

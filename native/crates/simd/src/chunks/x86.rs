@@ -1,7 +1,8 @@
 //! The x86-64 chunks: a lane type's chunk is one 128-bit register (SSE2, every x86-64), its operations SSE2's, or a
 //! later extension's where the build enables it (`target_feature`: SSE4.1's 32-bit products, minimums and 64-bit
 //! equality, SSE4.2's 64-bit compares, AVX2's shifts by each lane's own amount). An operation with no instruction in
-//! the build's set is each lane's (`bin_lanes`), as the generic fallback's.
+//! the build's set is each lane's (`bin_lanes`), as the generic fallback's. With AVX2 (the engine's x86-64-v3 build)
+//! a wide chunk is one 256-bit register, two chunks (`Chunks::W`): the driver takes them first.
 use super::*;
 use core::arch::x86_64::*;
 
@@ -243,6 +244,194 @@ mod w64 {
     }
 }
 
+// ---- AVX2: a wide chunk, one 256-bit register (two chunks). ----
+
+#[cfg(target_feature = "avx2")]
+mod y {
+    use core::arch::x86_64::*;
+    #[inline(always)]
+    pub unsafe fn ld<T>(p: *const T) -> __m256i {
+        unsafe { _mm256_loadu_si256(p.cast()) }
+    }
+    #[inline(always)]
+    pub unsafe fn st<T>(p: *mut T, v: __m256i) {
+        unsafe { _mm256_storeu_si256(p.cast(), v) }
+    }
+    #[inline(always)]
+    pub fn zero() -> __m256i {
+        unsafe { _mm256_setzero_si256() }
+    }
+    #[inline(always)]
+    pub fn not(a: __m256i) -> __m256i {
+        unsafe { _mm256_xor_si256(a, _mm256_set1_epi32(-1)) }
+    }
+    /// `m`'s lanes of `x`, the rest of `y`.
+    #[inline(always)]
+    pub fn sel(m: __m256i, x: __m256i, y: __m256i) -> __m256i {
+        unsafe { _mm256_blendv_epi8(y, x, m) }
+    }
+
+    pub mod w8 {
+        use super::*;
+        #[inline(always)]
+        pub fn add(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_add_epi8(a, b) }
+        }
+        #[inline(always)]
+        pub fn sub(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_sub_epi8(a, b) }
+        }
+        #[inline(always)]
+        pub fn mul(a: __m256i, b: __m256i) -> __m256i {
+            unsafe {
+                let even = _mm256_mullo_epi16(a, b);
+                let odd = _mm256_mullo_epi16(_mm256_srli_epi16::<8>(a), _mm256_srli_epi16::<8>(b));
+                _mm256_or_si256(_mm256_and_si256(even, _mm256_set1_epi16(0xff)), _mm256_slli_epi16::<8>(odd))
+            }
+        }
+        /// No shift of 8-bit lanes by each lane's amount: none.
+        #[inline(always)]
+        pub fn shift(_: __m256i, _: __m256i, _: bool, _: bool) -> Option<__m256i> {
+            None
+        }
+        #[inline(always)]
+        pub fn eq(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_cmpeq_epi8(a, b) }
+        }
+        #[inline(always)]
+        pub fn lt(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe {
+                let f = _mm256_set1_epi8(if signed { 0 } else { i8::MIN });
+                _mm256_cmpgt_epi8(_mm256_xor_si256(b, f), _mm256_xor_si256(a, f))
+            }
+        }
+        #[inline(always)]
+        pub fn min(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe { if signed { _mm256_min_epi8(a, b) } else { _mm256_min_epu8(a, b) } }
+        }
+        #[inline(always)]
+        pub fn max(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe { if signed { _mm256_max_epi8(a, b) } else { _mm256_max_epu8(a, b) } }
+        }
+        /// The zero lanes, a bit each.
+        #[inline(always)]
+        pub fn zeros(a: __m256i) -> u64 {
+            unsafe { _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, zero())) as u32 as u64 }
+        }
+    }
+
+    pub mod w32 {
+        use super::*;
+        #[inline(always)]
+        pub fn add(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_add_epi32(a, b) }
+        }
+        #[inline(always)]
+        pub fn sub(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_sub_epi32(a, b) }
+        }
+        #[inline(always)]
+        pub fn mul(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_mullo_epi32(a, b) }
+        }
+        /// `a` shifted by each lane of `b` (modulo 32).
+        #[inline(always)]
+        pub fn shift(a: __m256i, b: __m256i, left: bool, signed: bool) -> Option<__m256i> {
+            unsafe {
+                let b = _mm256_and_si256(b, _mm256_set1_epi32(31));
+                Some(if left {
+                    _mm256_sllv_epi32(a, b)
+                } else if signed {
+                    _mm256_srav_epi32(a, b)
+                } else {
+                    _mm256_srlv_epi32(a, b)
+                })
+            }
+        }
+        #[inline(always)]
+        pub fn eq(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_cmpeq_epi32(a, b) }
+        }
+        #[inline(always)]
+        pub fn lt(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe {
+                let f = _mm256_set1_epi32(if signed { 0 } else { i32::MIN });
+                _mm256_cmpgt_epi32(_mm256_xor_si256(b, f), _mm256_xor_si256(a, f))
+            }
+        }
+        #[inline(always)]
+        pub fn min(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe { if signed { _mm256_min_epi32(a, b) } else { _mm256_min_epu32(a, b) } }
+        }
+        #[inline(always)]
+        pub fn max(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe { if signed { _mm256_max_epi32(a, b) } else { _mm256_max_epu32(a, b) } }
+        }
+        /// The zero lanes, a bit each.
+        #[inline(always)]
+        pub fn zeros(a: __m256i) -> u64 {
+            unsafe { _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(a, zero()))) as u32 as u64 }
+        }
+    }
+
+    pub mod w64 {
+        use super::*;
+        #[inline(always)]
+        pub fn add(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_add_epi64(a, b) }
+        }
+        #[inline(always)]
+        pub fn sub(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_sub_epi64(a, b) }
+        }
+        /// A 64-bit product from 32-bit ones: the low halves' whole product, the cross products a word up.
+        #[inline(always)]
+        pub fn mul(a: __m256i, b: __m256i) -> __m256i {
+            unsafe {
+                let lo = _mm256_mul_epu32(a, b);
+                let cross = _mm256_add_epi64(_mm256_mul_epu32(_mm256_srli_epi64::<32>(a), b), _mm256_mul_epu32(a, _mm256_srli_epi64::<32>(b)));
+                _mm256_add_epi64(lo, _mm256_slli_epi64::<32>(cross))
+            }
+        }
+        /// `a` shifted by each lane of `b` (modulo 64): an arithmetic shift is the logical one of `a ^ s`, `^ s` again
+        /// (`s` the sign, each lane's high word's spread).
+        #[inline(always)]
+        pub fn shift(a: __m256i, b: __m256i, left: bool, signed: bool) -> Option<__m256i> {
+            unsafe {
+                let b = _mm256_and_si256(b, _mm256_set1_epi64x(63));
+                let s = if signed && !left { _mm256_shuffle_epi32::<0b11_11_01_01>(_mm256_srai_epi32::<31>(a)) } else { zero() };
+                let x = _mm256_xor_si256(a, s);
+                let r = if left { _mm256_sllv_epi64(x, b) } else { _mm256_srlv_epi64(x, b) };
+                Some(_mm256_xor_si256(r, s))
+            }
+        }
+        #[inline(always)]
+        pub fn eq(a: __m256i, b: __m256i) -> __m256i {
+            unsafe { _mm256_cmpeq_epi64(a, b) }
+        }
+        #[inline(always)]
+        pub fn lt(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            unsafe {
+                let f = _mm256_set1_epi64x(if signed { 0 } else { i64::MIN });
+                _mm256_cmpgt_epi64(_mm256_xor_si256(b, f), _mm256_xor_si256(a, f))
+            }
+        }
+        #[inline(always)]
+        pub fn min(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            sel(lt(a, b, signed), a, b)
+        }
+        #[inline(always)]
+        pub fn max(a: __m256i, b: __m256i, signed: bool) -> __m256i {
+            sel(lt(a, b, signed), b, a)
+        }
+        /// The zero lanes, a bit each.
+        #[inline(always)]
+        pub fn zeros(a: __m256i) -> u64 {
+            unsafe { _mm256_movemask_pd(_mm256_castsi256_pd(_mm256_cmpeq_epi64(a, zero()))) as u32 as u64 }
+        }
+    }
+}
+
 /// A lane type's chunk: its width's module `$w`, `$l` lanes.
 macro_rules! x86 {
     (@shift w8, $a:expr, $b:expr, $left:expr, $signed:expr) => { None::<__m128i> };
@@ -312,6 +501,68 @@ macro_rules! x86 {
             #[inline(always)]
             unsafe fn bitmask(a: *const $t) -> u64 {
                 unsafe { (!$w::zeros(ld(a)) & ((1u32 << $l) - 1)) as u64 }
+            }
+            #[cfg(target_feature = "avx2")]
+            const W: usize = 2 * $l;
+            #[cfg(target_feature = "avx2")]
+            #[inline(always)]
+            unsafe fn binw<const OP: u8>(pa: *const $t, pb: *const $t, o: *mut $t) {
+                unsafe {
+                    let (a, b) = (y::ld(pa), y::ld(pb));
+                    let r = match OP {
+                        ADD => y::$w::add(a, b),
+                        SUB => y::$w::sub(a, b),
+                        MUL => y::$w::mul(a, b),
+                        AND => _mm256_and_si256(a, b),
+                        OR => _mm256_or_si256(a, b),
+                        XOR => _mm256_xor_si256(a, b),
+                        SHL | SHR => match y::$w::shift(a, b, OP == SHL, $signed) {
+                            Some(r) => r,
+                            None => {
+                                Self::bin::<OP>(pa, pb, o);
+                                return Self::bin::<OP>(pa.add($l), pb.add($l), o.add($l));
+                            }
+                        },
+                        EQ => y::$w::eq(a, b),
+                        LT => y::$w::lt(a, b, $signed),
+                        LE => y::not(y::$w::lt(b, a, $signed)),
+                        MIN => y::$w::min(a, b, $signed),
+                        MAX => y::$w::max(a, b, $signed),
+                        _ => {
+                            Self::bin::<OP>(pa, pb, o);
+                            return Self::bin::<OP>(pa.add($l), pb.add($l), o.add($l));
+                        }
+                    };
+                    y::st(o, r)
+                }
+            }
+            #[cfg(target_feature = "avx2")]
+            #[inline(always)]
+            unsafe fn unw<const OP: u8>(a: *const $t, o: *mut $t) {
+                unsafe {
+                    match OP {
+                        NOT => y::st(o, y::not(y::ld(a))),
+                        _ => {
+                            Self::un::<OP>(a, o);
+                            Self::un::<OP>(a.add($l), o.add($l))
+                        }
+                    }
+                }
+            }
+            #[cfg(target_feature = "avx2")]
+            #[inline(always)]
+            unsafe fn anyw(a: *const $t) -> bool {
+                unsafe { y::$w::zeros(y::ld(a)) != (1u64 << (2 * $l)) - 1 }
+            }
+            #[cfg(target_feature = "avx2")]
+            #[inline(always)]
+            unsafe fn allw(a: *const $t) -> bool {
+                unsafe { y::$w::zeros(y::ld(a)) == 0 }
+            }
+            #[cfg(target_feature = "avx2")]
+            #[inline(always)]
+            unsafe fn bitmaskw(a: *const $t) -> u64 {
+                unsafe { !y::$w::zeros(y::ld(a)) & ((1u64 << (2 * $l)) - 1) }
             }
             scalar_ops!($t, $bits);
         }

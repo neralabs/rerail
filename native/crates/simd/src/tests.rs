@@ -125,12 +125,13 @@ fn a_mask_of_eight_64_bit_lanes_is_all_only_where_every_lane_is() {
 }
 
 /// Every lane type's operations, each lane its scalar operation's, at a chunk's width and past it: the target's
-/// chunk code (NEON, SSE2 to AVX2), and the per-lane fallback where it has none.
+/// chunk code (NEON, SSE2, AVX2's wide chunks), and the per-lane fallback where it has none. 16 lanes are AVX2's
+/// chunks of 32- and 64-bit lanes and a chunk of one-byte ones, 64 its wide chunks of one-byte lanes too.
 #[test]
 fn every_lane_types_chunks_are_their_scalar_operations() {
     macro_rules! check {
-        ($($t:ty)*) => {$({
-            const N: usize = 16;
+        ($n:literal; $($t:ty)*) => {$({
+            const N: usize = $n;
             let mut x = [0 as $t; N];
             let mut y = [0 as $t; N];
             let mut h = 0x9E37_79B9_7F4A_7C15u64;
@@ -173,7 +174,8 @@ fn every_lane_types_chunks_are_their_scalar_operations() {
             assert_eq!(m.select(a, b).to_array(), each(&|p, q| if p < q { p } else { q }));
         })*};
     }
-    check!(u8 i8 u16 i16 u32 i32 u64 i64 usize isize);
+    check!(16; u8 i8 u16 i16 u32 i32 u64 i64 usize isize);
+    check!(64; u8 i8 u16 i16 u32 i32 u64 i64 usize isize);
 }
 
 /// The cast's chunk code: 4 bytes to 8 (signed: extended), 8 to 4 (truncated).
