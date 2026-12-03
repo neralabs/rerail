@@ -98,7 +98,8 @@ split. Found carrying the split across the stage cut's layers (0729 rule 4), whe
   `RERAIL_SPLIT_CHECK=1` over it finds no carried split differing from a whole one.
 - The carry across the cut's layers itself was built and measured, and not kept: three of its five layers fold into
   a new base (no carry), and a carried layer still keyed and walked all of its ~5,400 rules, so the cut took as long
-  (phase 1 at 2.47 s either way). The cut is made one pass instead (the user's choice, 2026-12-03).
+  (phase 1 at 2.47 s either way). The cut is made in one pass instead (the user's choice, 2026-12-03; 0729, "The stage
+  cut in one pass").
 
 ## What it does not do
 

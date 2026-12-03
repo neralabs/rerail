@@ -311,3 +311,35 @@ a pass made) is printed as `place`. A corpus run records each memo relation's co
 executor's corpus reads a value of a place or `doc` column as naming one document: a lookup on either decodes that
 document's frame alone (`a_corpus_runs_memoised_rows_bind_by_name_from_their_frames`,
 `a_columns_declared_type_is_the_programs_and_prints_as_declared`).
+
+## The stage cut in one pass (2026-12-03)
+
+The user chose, 2026-12-03, to cut a program's stage layers (rule 4) in one pass, fitted to "Cones and executors" (one
+read graph, one split, a stage being the cone of its exports). Before, each layer analysed the program the last one
+left from nothing: its existence reads' fixpoints, a whole split, `stageable`, a second split without its staged
+relations, about 0.25 s a layer of the 50-file data layer's ~6,100 rules, the main thread's alone, before phase 1.
+
+- **Existence reads once**, on the first layer's program: a later layer reads the earlier stages' exports, placeless
+  inputs, and adds none (`RERAIL_CUT_CHECK` runs them and fails on one).
+- **One program for every layer** (`FileLocal::staging_after`): a later layer stages over the first layer's program,
+  the earlier layers' staged and handed-on relations derived by no rule, read as placeless inputs
+  (`Program::without`), and each stage's own relations (`stage_alone`) with no rule, read by none
+  (`Program::without_dropping`), as the program they left holds them. The program's rules' forms (a function of the
+  version and the rule) and its column domains are made once for all layers (`Layered`).
+- **A later layer's split is whole**, over that one program. A cone of what the last layer took is not enough: a
+  relation declared `staged` and made by no stage is every file's rows, so taking one moves relations that do not read
+  it, and a pass reads its own relations (`rr_pass_…`) by name, outside any rule (`RERAIL_SPLIT_CHECK` found both).
+- **The read graph** (`analyses::ReadGraph`, each relation's rules and their reads, held by the version): the cut's
+  walks read it, and a layer's walk of the program it leaves builds the next layer's.
+- The versions are built per layer as before (each stage's program and the program it leaves), from the program the
+  last left, so every stage's program, name, exports, probes and shares are the loop's byte for byte, and the cut's
+  kept rows (`rerail/stage-cut/v1`, decision 0764) are unchanged. Built once over the first program instead, the
+  probes' and shares' walks (0.03 s a layer) would be rewritten over renamed reads: not done.
+- **Checked:** `RERAIL_CUT_CHECK=1` cuts by the loop of whole stages too and fails on any difference in a layer (its
+  name, exports, probes, exports read whole, shares, its program's image) or the program left. The data layer: 43
+  programs, the 5-layer one included, the same, under `RERAIL_SPLIT_CHECK=1` too; the stage tests the same.
+  It is for whole runs: in a session (`a_contexts_staged_read_is_made_again_on_an_edit`) the run holds its session
+  while it waits for its phases' thread, which a phase run under the check asks the session of, and the two wait on
+  each other. That test passes without it, and under `RERAIL_SPLIT_CHECK=1`.
+- **Measured**, the 50-file data layer, same-time pairs against the loop: later layers 0.25 s → 0.15 s each, the cut
+  1.30 s → 0.92 s of the main thread; the run 338–339 G → 331–332 G instructions; the same findings.

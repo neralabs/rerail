@@ -392,3 +392,44 @@ impl Analysis for Components {
         Some(Components::of(out))
     }
 }
+
+/// A version's read graph by name (the stage cut's walks, decision 0729 rule 4; "Cones and executors"' read graph):
+/// each derived relation's rules, in the version's order, and what they read, in their order. Held by the version, so
+/// the stage cut, which walks it for a layer and again for the program the layer leaves (the next layer's), builds it
+/// once a version, not once a walk. The natives' reads and the outputs are their fields' (`Fields::native`,
+/// `Version::outputs`).
+#[derive(Debug, Default, PartialEq)]
+pub struct ReadGraph {
+    /// Each derived relation's rules, by id, in the version's order.
+    pub rules: std::collections::HashMap<String, Vec<super::RuleId>>,
+    /// Each derived relation's rules' reads, rule by rule in order, each rule's in its order.
+    pub reads: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl ReadGraph {
+    pub fn of(v: &Version) -> ReadGraph {
+        let mut g = ReadGraph::default();
+        for r in v.rules() {
+            let head = v.rel_name(r.head().rel()).to_owned();
+            g.reads.entry(head.clone()).or_default().extend(r.reads().map(|a| v.rel_name(a.rel()).to_owned()));
+            g.rules.entry(head).or_default().push(r.id());
+        }
+        g
+    }
+    /// Whether a rule derives `rel`.
+    pub fn derives(&self, rel: &str) -> bool {
+        self.rules.contains_key(rel)
+    }
+    /// What `rel`'s rules read, in order (none for a relation no rule derives).
+    pub fn reads_of(&self, rel: &str) -> &[String] {
+        self.reads.get(rel).map_or(&[][..], Vec::as_slice)
+    }
+}
+
+impl Analysis for ReadGraph {
+    const NAME: &'static str = "read graph";
+    const READS: Reads = Reads::RULES;
+    fn compute(cx: &Cx<'_>) -> Result<ReadGraph, String> {
+        Ok(ReadGraph::of(cx.v()))
+    }
+}

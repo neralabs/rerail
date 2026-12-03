@@ -167,7 +167,36 @@ impl FileLocal {
             None => crate::code_rule_dsl::logic::program_image::manager::analysis::<FileLocal>(v)?,
             Some(_) => std::sync::Arc::new(refuse(p.split(None, None))?),
         };
-        let (mut taken, mut refused) = p.stageable(&whole, requests, constants);
+        Self::staging_in(&p, &whole, &BTreeSet::new(), requests, constants)
+    }
+
+    /// A later layer's staging (decision 0729 rule 4), over `v`, the first layer's program, and not over the program
+    /// the earlier layers left: the earlier layers' staged and handed-on relations `earlier` derived by no rule, read as
+    /// placeless inputs, as that program reads them as the stages' exports (`Program::without`); the relations a stage
+    /// read alone, `alone`, with no rule either, read by none (`Program::without_dropping`). One program, its rules'
+    /// forms and its domains for every layer (`Layered`): each layer's were made again of the program the last left,
+    /// with its existence reads' fixpoints (the one-pass cut).
+    pub fn staging_after(v: &std::sync::Arc<Version>, shared: &Layered, earlier: &BTreeSet<String>, alone: &BTreeSet<String>, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> Result<Staging, String> {
+        let d = crate::code_rule_dsl::logic::program_image::manager::analysis::<FieldsData>(v)?;
+        let f = Fields::over(v, &d);
+        let mut p = Program::without_dropping(v, f, earlier, alone);
+        p.alone = Some(alone);
+        p.shared = Some(shared);
+        // Whole, over the one program (its rules' forms and domains shared, `Layered`): a relation declared `staged` and
+        // made by no stage is every file's rows (`stageable`'s cause), so taking one changes the places of relations
+        // that do not read it, and no cone of `gone`'s readers holds what changed; nor of a pass's relation
+        // (`rr_pass_<pass>_…`), read by its pass by name, outside any rule. `RERAIL_SPLIT_CHECK` found both.
+        let whole = {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: all {} relations of a later layer", p.rels.derived_count));
+            refuse(p.split(None, None))?
+        };
+        Self::staging_in(&p, &whole, earlier, requests, constants)
+    }
+
+    /// `staging` over program `p`, of whole split `whole`, the relations `earlier` already staged (`staging_after`).
+    fn staging_in(p: &Program<'_>, whole: &FileLocal, earlier: &BTreeSet<String>, requests: &BTreeSet<String>, constants: &BTreeSet<String>) -> Result<Staging, String> {
+        let (v, f) = (p.v, p.f);
+        let (mut taken, mut refused) = p.stageable(whole, requests, constants);
         let comp = p.components();
         // A relation whose component holds one not taken reads one of its readers: a cycle, refused, and so each
         // relation of the component that reads it, to the fixed point.
@@ -246,7 +275,7 @@ impl FileLocal {
         }
         let names: BTreeSet<String> = taken.iter().map(|&r| p.name(r).to_owned()).collect();
         let mut split = match names.is_empty() {
-            true => FileLocal::clone(&whole),
+            true => FileLocal::clone(whole),
             false => {
                 // A stage holds its cone's rules alone, not the program's loads: run before the program, it sees no
                 // document the program's requests load. In a program that loads (phase 1), a staged relation reading a
@@ -291,7 +320,12 @@ impl FileLocal {
                         return Err(format!("{} break(s) of decision 0729's rules (placement is declared):\n{}", unseen.len(), unseen.join("\n")));
                     }
                 }
-                refuse(Program::without(v, f, &names).split_without(&whole, &taken))?
+                let mut without = earlier.clone();
+                without.extend(names.iter().cloned());
+                let none = BTreeSet::new();
+                let mut left = Program::without_dropping(v, f, &without, p.alone.unwrap_or(&none));
+                left.shared = p.shared;
+                refuse(left.split_without(whole, &taken))?
             }
         };
         for (r, c) in &refused {
@@ -618,21 +652,45 @@ struct Program<'v> {
     rels: Rels<'v>,
     /// `holds_root`'s answers, by relation, column and root.
     holds: std::cell::RefCell<std::collections::HashMap<(u32, usize, u32), bool>>,
+    /// What every program of the version shares (`Layered`), where the split reads several: a later layer's.
+    shared: Option<&'v Layered>,
+    /// The relations whose rules an earlier layer's stage took alone (`without_dropping`).
+    alone: Option<&'v BTreeSet<String>>,
+}
+
+/// What each layer's program of one version shares (the one-pass cut, `FileLocal::staging_after`): each rule's `Form`,
+/// a function of the version and the rule alone, by rule id, made when first asked; and the version's column domains.
+/// Made again for each layer's program, they were a whole program's work a layer.
+pub struct Layered {
+    forms: Vec<std::sync::OnceLock<Form>>,
+    domains: crate::code_rule_dsl::logic::plan::lower::Domains,
+}
+
+impl Layered {
+    pub fn of(v: &Version) -> Layered {
+        Layered { forms: (0..v.rule_end()).map(|_| std::sync::OnceLock::new()).collect(), domains: crate::code_rule_dsl::logic::plan::lower::domains_of(v).unwrap_or_default() }
+    }
 }
 
 impl<'v> Program<'v> {
     fn of(v: &'v Version, f: Fields<'v>) -> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, &BTreeSet::new());
-        Program { v, f, rules, rels, holds: Default::default() }
+        Program { v, f, rules, rels, holds: Default::default(), shared: None, alone: None }
     }
 
     /// `v` as the program its stage leaves (decision 0709): the relations of `staged` derived by no rule here, read as
     /// placeless inputs, as the stage's exports are read once the program is renamed to read them.
     fn without(v: &'v Version, f: Fields<'v>, staged: &BTreeSet<String>) -> Program<'v> {
-        let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !staged.contains(v.rel_name(r.head().rel())) && !dead(v, *r)).collect();
+        Self::without_dropping(v, f, staged, &BTreeSet::new())
+    }
+
+    /// `without`, the rules of `dropped` taken out too: relations a stage alone reads, which the program it leaves holds
+    /// no rule of, and reads no more (`phases::stage`'s `stage_alone`).
+    fn without_dropping(v: &'v Version, f: Fields<'v>, staged: &BTreeSet<String>, dropped: &BTreeSet<String>) -> Program<'v> {
+        let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !staged.contains(v.rel_name(r.head().rel())) && !dropped.contains(v.rel_name(r.head().rel())) && !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, staged);
-        Program { v, f, rules, rels, holds: Default::default() }
+        Program { v, f, rules, rels, holds: Default::default(), shared: None, alone: None }
     }
 
     /// `self`, a program without staged relations `staged` (`Program::without`), split from `whole`, the whole split of
@@ -797,7 +855,14 @@ impl<'v> Program<'v> {
         let natives_read = self.f.natives_read();
         // A symbol column of another domain than a name (a kind, a field: decision 0270) is branded by the rules that
         // make it; an export reads back as names, so a relation holding one stays the program's.
-        let domains = crate::code_rule_dsl::logic::plan::lower::domains_of(self.v).unwrap_or_default();
+        let own_domains;
+        let domains = match self.shared {
+            Some(s) => &s.domains,
+            None => {
+                own_domains = crate::code_rule_dsl::logic::plan::lower::domains_of(self.v).unwrap_or_default();
+                &own_domains
+            }
+        };
         let branded = |rel: &str| {
             use crate::code_rule_dsl::logic::plan::lower::Domain;
             domains.get(rel).is_none_or(|ds| ds.iter().any(|d| matches!(d, Domain::Kind | Domain::Field)))
@@ -1921,7 +1986,7 @@ impl<'v> Rels<'v> {
         for r in v.rules().filter(|r| dead(v, *r) && !staged.contains(v.rel_name(r.head().rel()))) {
             derived[r.head().rel().0 as usize] = true;
         }
-        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default() };
+        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default(), shared: None, alone: None };
         let name = |r: usize| v.rel_name(RelId(r as u32));
         // A part's relation another part derives is derived (`fields::GIVEN`), by no rule here.
         for (r, d) in derived.iter_mut().enumerate() {
@@ -2006,10 +2071,15 @@ struct Forms<'p, 'v> {
 
 impl<'p, 'v> Forms<'p, 'v> {
     fn new(p: &'p Program<'v>) -> Forms<'p, 'v> {
-        Forms { p, made: (0..p.rules.len()).map(|_| std::sync::OnceLock::new()).collect() }
+        let own = if p.shared.is_some() { 0 } else { p.rules.len() };
+        Forms { p, made: (0..own).map(|_| std::sync::OnceLock::new()).collect() }
     }
     fn get(&self, k: usize) -> &Form {
-        self.made[k].get_or_init(|| Form::of(self.p.v, self.p.rules[k]))
+        let rule = self.p.rules[k];
+        match self.p.shared.and_then(|s| s.forms.get(rule.id().0 as usize)) {
+            Some(made) => made.get_or_init(|| Form::of(self.p.v, rule)),
+            None => self.made[k].get_or_init(|| Form::of(self.p.v, rule)),
+        }
     }
 }
 
