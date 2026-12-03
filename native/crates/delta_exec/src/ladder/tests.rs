@@ -346,6 +346,44 @@ fn r2_grid() {
     grid(2, 16);
 }
 
+/// R3: a filter that a rewrite flips, between two variables (`x < y`, a set head) and against a constant (`y != 3`, a
+/// counted head): a rewrite on a row's key that turns a pass into a fail, one that turns a fail into a pass, and one
+/// that does both on two keys.
+#[test]
+fn r3_a_filter_that_a_rewrite_flips() {
+    named_case(
+        "q(x, y) :- e(x, y), x < y.\np(x) :- e(x, y), y != 3.\n",
+        "+e(1, 2) +e(2, 3) +e(4, 1); -e(2, 3) +e(2, 5); -e(4, 1) +e(4, 9); -e(1, 2) +e(1, 0); -e(2, 5) +e(2, 3)",
+        "+e(5, 6) +e(6, 3); -e(5, 6) +e(5, 4); -e(6, 3)",
+        &[
+            &[("q", &[&[1, 2], &[2, 3]]), ("p", &[&[1], &[4]]), ("p#counts", &[&[1, 1], &[4, 1]])],
+            &[("q", &[&[1, 2], &[2, 5]]), ("p", &[&[1], &[2], &[4]]), ("p#counts", &[&[1, 1], &[2, 1], &[4, 1]])],
+            &[("q", &[&[1, 2], &[2, 5], &[4, 9]]), ("p", &[&[1], &[2], &[4]]), ("p#counts", &[&[1, 1], &[2, 1], &[4, 1]])],
+            &[("q", &[&[2, 5], &[4, 9]]), ("p", &[&[1], &[2], &[4]]), ("p#counts", &[&[1, 1], &[2, 1], &[4, 1]])],
+            &[("q", &[&[2, 3], &[4, 9]]), ("p", &[&[1], &[4]]), ("p#counts", &[&[1, 1], &[4, 1]])],
+        ],
+    );
+}
+
+/// R3: a fully bound atom, a test (a semi-join), whose row comes and goes: `f(y, x)` bound by `e`, and `g(3)`, a
+/// constant's row, under every row of `e`. Its row comes, goes on one key and comes on another, and comes again in the
+/// step that takes a row of the other side.
+#[test]
+fn r3_a_fully_bound_atoms_row_comes_and_goes() {
+    named_case(
+        "q(x, y) :- e(x, y), f(y, x).\nr(x, y) :- e(x, y), g(3).\n",
+        "+e(1, 2) +e(2, 3) +f(2, 1); +g(3); -f(2, 1) +f(3, 2); -g(3) +g(4); +g(3) -e(1, 2)",
+        "+e(5, 6) +f(6, 5); -g(3); +g(3) -f(6, 5)",
+        &[
+            &[("q", &[&[1, 2]])],
+            &[("q", &[&[1, 2]]), ("r", &[&[1, 2], &[2, 3]])],
+            &[("q", &[&[2, 3]]), ("r", &[&[1, 2], &[2, 3]])],
+            &[("q", &[&[2, 3]])],
+            &[("q", &[&[2, 3]]), ("r", &[&[2, 3]])],
+        ],
+    );
+}
+
 /// R3's grid: comparisons and fully bound atoms.
 #[test]
 fn r3_grid() {
@@ -491,11 +529,10 @@ fn r8_a_closure_keeps_every_invariant() {
 /// stratified).
 #[test]
 fn r8_refusals_are_named() {
-    for (text, why) in [("q(x, y) :- e(x, y), !q(y, x).", "negation of its own recursive part")] {
-        let (mut bench, atoms) = bench();
-        let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
-        assert!(e.contains("refused") && e.contains(why), "{text}: {e}");
-    }
+    let (text, why) = ("q(x, y) :- e(x, y), !q(y, x).", "negation of its own recursive part");
+    let (mut bench, atoms) = bench();
+    let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
+    assert!(e.contains("refused") && e.contains(why), "{text}: {e}");
 }
 
 /// R8's grid: a linear recursion, its edits only adding.
