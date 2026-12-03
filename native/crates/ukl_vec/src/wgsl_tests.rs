@@ -333,6 +333,190 @@ fn bytes(@builtin(global_invocation_id) global_id: vec3u) {
 "#);
 }
 
+/// 64-bit values: `vec2u`s, their words written out where a shift's amount is a constant or a cast takes one word,
+/// and the operations WGSL has not as functions written once a kernel uses them.
+#[test]
+fn wide64_as_wgsl() {
+    assert_eq!(written_at(&format!("{KERNELS}/wide64.uglykl")).wgsl, r#"struct WideArgs {
+    n: u32,
+    pad: u32,
+    k: vec2u,
+}
+
+@group(0) @binding(0) var<storage, read> a: array<vec2u>;
+@group(0) @binding(1) var<storage, read> b: array<vec2u>;
+@group(0) @binding(2) var<storage, read> c: array<u32>;
+@group(0) @binding(3) var<storage, read_write> out: array<vec2u>;
+@group(0) @binding(4) var<uniform> args: WideArgs;
+
+override group_x: u32;
+
+// The 64-bit product of two 32-bit words, of their 16-bit halves.
+fn u32_mul_wide(a: u32, b: u32) -> vec2u {
+    let a0 = a & 0xffffu;
+    let a1 = a >> 16u;
+    let b0 = b & 0xffffu;
+    let b1 = b >> 16u;
+    let lh = a0 * b1;
+    let hl = a1 * b0;
+    let mid = ((a0 * b0) >> 16u) + (lh & 0xffffu) + (hl & 0xffffu);
+    return vec2u(a * b, a1 * b1 + (lh >> 16u) + (hl >> 16u) + (mid >> 16u));
+}
+
+fn u64_add(a: vec2u, b: vec2u) -> vec2u {
+    let lo = a.x + b.x;
+    return vec2u(lo, a.y + b.y + select(0u, 1u, lo < a.x));
+}
+
+fn u64_sub(a: vec2u, b: vec2u) -> vec2u {
+    return vec2u(a.x - b.x, a.y - b.y - select(0u, 1u, a.x < b.x));
+}
+
+fn u64_mul(a: vec2u, b: vec2u) -> vec2u {
+    let p = u32_mul_wide(a.x, b.x);
+    return vec2u(p.x, p.y + a.x * b.y + a.y * b.x);
+}
+
+fn u64_shl(a: vec2u, s: u32) -> vec2u {
+    if (s >= 32u) {
+        return vec2u(0u, a.x << (s - 32u));
+    }
+    if (s == 0u) {
+        return a;
+    }
+    return vec2u(a.x << s, (a.y << s) | (a.x >> (32u - s)));
+}
+
+fn u64_shr(a: vec2u, s: u32) -> vec2u {
+    if (s >= 32u) {
+        return vec2u(a.y >> (s - 32u), 0u);
+    }
+    if (s == 0u) {
+        return a;
+    }
+    return vec2u((a.x >> s) | (a.y << (32u - s)), a.y >> s);
+}
+
+fn i64_shr(a: vec2u, s: u32) -> vec2u {
+    let h = bitcast<i32>(a.y);
+    if (s >= 32u) {
+        return vec2u(bitcast<u32>(h >> (s - 32u)), bitcast<u32>(h >> 31u));
+    }
+    if (s == 0u) {
+        return a;
+    }
+    return vec2u((a.x >> s) | (a.y << (32u - s)), bitcast<u32>(h >> s));
+}
+
+fn u64_lt(a: vec2u, b: vec2u) -> bool {
+    return a.y < b.y || (a.y == b.y && a.x < b.x);
+}
+
+fn i64_lt(a: vec2u, b: vec2u) -> bool {
+    return bitcast<i32>(a.y) < bitcast<i32>(b.y) || (a.y == b.y && a.x < b.x);
+}
+
+// The quotient and the remainder: of the words where both are 32-bit, else a bit at a time.
+fn u64_divrem(a: vec2u, b: vec2u) -> array<vec2u, 2> {
+    if (a.y == 0u && b.y == 0u) {
+        return array(vec2u(a.x / b.x, 0u), vec2u(a.x % b.x, 0u));
+    }
+    var q = vec2u();
+    var r = vec2u();
+    for (var i = 63i; i >= 0i; i--) {
+        let k = u32(i);
+        r = vec2u((r.x << 1u) | ((select(a.x, a.y, k >= 32u) >> (k & 31u)) & 1u), (r.y << 1u) | (r.x >> 31u));
+        if (!u64_lt(r, b)) {
+            r = u64_sub(r, b);
+            q[k / 32u] |= 1u << (k & 31u);
+        }
+    }
+    return array(q, r);
+}
+
+fn ukl_popcount64(x: vec2u) -> u32 {
+    return countOneBits(x.x) + countOneBits(x.y);
+}
+
+fn ukl_clz64(x: vec2u) -> u32 {
+    let hi = x.y;
+    return select(32u + countLeadingZeros(x.x), countLeadingZeros(hi), hi != 0u);
+}
+
+fn ukl_umulhi64(a: vec2u, b: vec2u) -> vec2u {
+    let a0 = a.x;
+    let a1 = a.y;
+    let b0 = b.x;
+    let b1 = b.y;
+    let lh = u32_mul_wide(a0, b1);
+    let hl = u32_mul_wide(a1, b0);
+    let mid = u64_add(u64_add(vec2u(u32_mul_wide(a0, b0).y, 0u), vec2u(lh.x, 0u)), vec2u(hl.x, 0u));
+    return u64_add(u64_add(u64_add(u32_mul_wide(a1, b1), vec2u(lh.y, 0u)), vec2u(hl.y, 0u)), vec2u(mid.y, 0u));
+}
+
+fn wide_step(a: vec2u, c: u32) -> vec2u {
+    if ((a.x & 1u) == 0u) {
+        return vec2u(c, 0u);
+    }
+    let s = (a.x >> 2u) | (a.y << 30u);
+    if (s - 1u >= c) {
+        return vec2u(0xffffffffu, 0u);
+    }
+    if ((a.x & 2u) != 0u) {
+        return vec2u(c - s, 0u);
+    }
+    return vec2u(c - s, 1u);
+}
+
+@compute @workgroup_size(group_x)
+fn wide64(@builtin(global_invocation_id) global_id: vec3u) {
+    let i = global_id.x;
+    if (i >= args.n) {
+        return;
+    }
+    let x = a[i];
+    let y = b[i];
+    let z = c[i];
+    let sh = z & 63u;
+    let n = args.n;
+    out[0u * n + i] = u64_add(x, y);
+    out[1u * n + i] = u64_sub(x, y);
+    out[2u * n + i] = u64_shl(x, sh);
+    out[3u * n + i] = u64_shr(x, sh);
+    out[4u * n + i] = i64_shr(x, sh);
+    out[5u * n + i] = vec2u((x.x << 13u) | (y.y >> 19u), (x.y << 13u) | (x.x >> 19u));
+    out[6u * n + i] = vec2u(0u, x.x << 8u);
+    out[7u * n + i] = vec2u(x.y >> 3u, 0u);
+    out[8u * n + i] = vec2u(bitcast<u32>(bitcast<i32>(x.y) >> 8u), bitcast<u32>(bitcast<i32>(x.y) >> 31u));
+    out[9u * n + i] = u64_mul(x, y);
+    out[10u * n + i] = select(vec2u(7u, 0u), u64_divrem(x, y)[0], y.x != 0u || y.y != 0u);
+    out[11u * n + i] = vec2u(u32(u64_lt(x, y)) | (u32(!u64_lt(y, x)) << 1u) | (u32(all(x == y)) << 2u) | (u32(any(x != y)) << 3u) | (u32(i64_lt(x, y)) << 4u) | (u32(!i64_lt(x, y)) << 5u) | (u32(u64_lt(y, x)) << 6u), 0u);
+    out[12u * n + i] = u64_add(vec2u(z, 0u), x);
+    out[13u * n + i] = vec2u(bitcast<u32>(i32(z)), bitcast<u32>(i32(z) >> 31u));
+    out[14u * n + i] = vec2u((x.x >> 3u) | (x.y << 29u), 0u);
+    var r: vec2u;
+    if ((x.x & 1u) != 0) {
+        r = x ^ y;
+    } else {
+        r = u64_add(x, vec2u(z, 0u));
+    }
+    out[15u * n + i] = r;
+    out[16u * n + i] = u64_add(vec2u(ukl_popcount64(x), 0u), vec2u(ukl_clz64(y) << 8u, ukl_clz64(y) >> 24u));
+    out[17u * n + i] = a[z % n];
+    out[18u * n + i] = wide_step(x, z);
+    var acc = x;
+    for (var k = 0u; k < (z & 7u); k++) {
+        acc = u64_add(u64_mul(acc, vec2u(3u, 0u)), y);
+    }
+    out[19u * n + i] = acc;
+    out[20u * n + i] = u64_add(u64_add(x, args.k), vec2u(args.k.x << 3u, (args.k.y << 3u) | (args.k.x >> 29u)));
+    out[21u * n + i] = vec2u(select(2u, 1u, x.x == y.x), 0u);
+    out[22u * n + i] = vec2u(select(6u, 5u, any(x != vec2u())), 0u);
+    out[23u * n + i] = ukl_umulhi64(x, y);
+}
+"#);
+}
+
 /// For a browser, a kernel that uses subgroups asks for them by name, and is otherwise the same text.
 #[test]
 fn a_browsers_wgsl_enables_subgroups() {

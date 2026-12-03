@@ -95,6 +95,11 @@ enum T {
     /// An 8- or 16-bit integer, as declared (a local, an array's element): held in a `u32` (an `i32` if signed), or
     /// packed four or two to a `u32` in an array. Read, it is C's promotion of it (`Small`, or `i32`).
     Narrow { bits: u32, signed: bool },
+    /// A 64-bit integer: a `vec2u`, its low word `x` and its high word `y` (C's layout in memory, as WGSL lays a
+    /// `vec2u`: 8 bytes, 8-aligned). Its operations are WGSL's on both words (`&`, `|`, `^`, `~`), the words
+    /// written out where a shift's amount is a constant or a cast takes one word, and functions written once a
+    /// kernel uses them (`HELPERS`) for the rest.
+    Wide { signed: bool },
 }
 
 impl T {
@@ -108,6 +113,7 @@ impl T {
             T::Struct(s) => s.clone(),
             T::Vec4U32 => "vec4<u32>".into(),
             T::Small | T::Narrow { signed: false, .. } => "u32".into(),
+            T::Wide { .. } => "vec2u".into(),
             T::Narrow { signed: true, .. } => "i32".into(),
         }
     }
@@ -122,7 +128,11 @@ impl T {
     }
 
     fn int(&self) -> bool {
-        matches!(self, T::U32 | T::I32 | T::Abstract | T::Small | T::Narrow { .. })
+        matches!(self, T::U32 | T::I32 | T::Abstract | T::Small | T::Narrow { .. } | T::Wide { .. })
+    }
+
+    fn wide(&self) -> bool {
+        matches!(self, T::Wide { .. })
     }
 
     fn float(&self) -> bool {
@@ -135,6 +145,8 @@ impl T {
             return if *a == T::F32 || *b == T::F32 { T::F32 } else { T::AbstractFloat };
         }
         match (&a.read(), &b.read()) {
+            (T::Wide { signed: false }, _) | (_, T::Wide { signed: false }) => T::Wide { signed: false },
+            (T::Wide { .. }, _) | (_, T::Wide { .. }) => T::Wide { signed: true },
             (T::U32, _) | (_, T::U32) => T::U32,
             (T::I32, _) | (_, T::I32) => T::I32,
             (T::Small, _) | (_, T::Small) => T::Small,
@@ -142,6 +154,146 @@ impl T {
         }
     }
 }
+
+/// The 64-bit operations WGSL has not, as functions: each its name, those it calls, and its text, in an order
+/// where each follows those it calls. A kernel's text has those it calls.
+const HELPERS: &[(&str, &[&str], &str)] = &[
+    (
+        "u32_mul_wide",
+        &[],
+        "// The 64-bit product of two 32-bit words, of their 16-bit halves.
+fn u32_mul_wide(a: u32, b: u32) -> vec2u {
+    let a0 = a & 0xffffu;
+    let a1 = a >> 16u;
+    let b0 = b & 0xffffu;
+    let b1 = b >> 16u;
+    let lh = a0 * b1;
+    let hl = a1 * b0;
+    let mid = ((a0 * b0) >> 16u) + (lh & 0xffffu) + (hl & 0xffffu);
+    return vec2u(a * b, a1 * b1 + (lh >> 16u) + (hl >> 16u) + (mid >> 16u));
+}
+",
+    ),
+    (
+        "u64_add",
+        &[],
+        "fn u64_add(a: vec2u, b: vec2u) -> vec2u {
+    let lo = a.x + b.x;
+    return vec2u(lo, a.y + b.y + select(0u, 1u, lo < a.x));
+}
+",
+    ),
+    (
+        "u64_sub",
+        &[],
+        "fn u64_sub(a: vec2u, b: vec2u) -> vec2u {
+    return vec2u(a.x - b.x, a.y - b.y - select(0u, 1u, a.x < b.x));
+}
+",
+    ),
+    (
+        "u64_mul",
+        &["u32_mul_wide"],
+        "fn u64_mul(a: vec2u, b: vec2u) -> vec2u {
+    let p = u32_mul_wide(a.x, b.x);
+    return vec2u(p.x, p.y + a.x * b.y + a.y * b.x);
+}
+",
+    ),
+    (
+        "u64_shl",
+        &[],
+        "fn u64_shl(a: vec2u, s: u32) -> vec2u {
+    if (s >= 32u) {
+        return vec2u(0u, a.x << (s - 32u));
+    }
+    if (s == 0u) {
+        return a;
+    }
+    return vec2u(a.x << s, (a.y << s) | (a.x >> (32u - s)));
+}
+",
+    ),
+    (
+        "u64_shr",
+        &[],
+        "fn u64_shr(a: vec2u, s: u32) -> vec2u {
+    if (s >= 32u) {
+        return vec2u(a.y >> (s - 32u), 0u);
+    }
+    if (s == 0u) {
+        return a;
+    }
+    return vec2u((a.x >> s) | (a.y << (32u - s)), a.y >> s);
+}
+",
+    ),
+    (
+        "i64_shr",
+        &[],
+        "fn i64_shr(a: vec2u, s: u32) -> vec2u {
+    let h = bitcast<i32>(a.y);
+    if (s >= 32u) {
+        return vec2u(bitcast<u32>(h >> (s - 32u)), bitcast<u32>(h >> 31u));
+    }
+    if (s == 0u) {
+        return a;
+    }
+    return vec2u((a.x >> s) | (a.y << (32u - s)), bitcast<u32>(h >> s));
+}
+",
+    ),
+    (
+        "u64_lt",
+        &[],
+        "fn u64_lt(a: vec2u, b: vec2u) -> bool {
+    return a.y < b.y || (a.y == b.y && a.x < b.x);
+}
+",
+    ),
+    (
+        "i64_lt",
+        &[],
+        "fn i64_lt(a: vec2u, b: vec2u) -> bool {
+    return bitcast<i32>(a.y) < bitcast<i32>(b.y) || (a.y == b.y && a.x < b.x);
+}
+",
+    ),
+    (
+        "u64_divrem",
+        &["u64_lt", "u64_sub"],
+        "// The quotient and the remainder: of the words where both are 32-bit, else a bit at a time.
+fn u64_divrem(a: vec2u, b: vec2u) -> array<vec2u, 2> {
+    if (a.y == 0u && b.y == 0u) {
+        return array(vec2u(a.x / b.x, 0u), vec2u(a.x % b.x, 0u));
+    }
+    var q = vec2u();
+    var r = vec2u();
+    for (var i = 63i; i >= 0i; i--) {
+        let k = u32(i);
+        r = vec2u((r.x << 1u) | ((select(a.x, a.y, k >= 32u) >> (k & 31u)) & 1u), (r.y << 1u) | (r.x >> 31u));
+        if (!u64_lt(r, b)) {
+            r = u64_sub(r, b);
+            q[k / 32u] |= 1u << (k & 31u);
+        }
+    }
+    return array(q, r);
+}
+",
+    ),
+    (
+        "i64_divrem",
+        &["u64_divrem", "u64_sub"],
+        "// C's: the quotient toward zero, the remainder of the dividend's sign.
+fn i64_divrem(a: vec2u, b: vec2u) -> array<vec2u, 2> {
+    let na = bitcast<i32>(a.y) < 0i;
+    let nb = bitcast<i32>(b.y) < 0i;
+    let d = u64_divrem(select(a, u64_sub(vec2u(), a), na), select(b, u64_sub(vec2u(), b), nb));
+    return array(select(d[0], u64_sub(vec2u(), d[0]), na != nb), select(d[1], u64_sub(vec2u(), d[1]), na));
+}
+",
+    ),
+];
 
 /// What a name declared in a kernel is.
 #[derive(Clone, Debug)]
@@ -401,9 +553,9 @@ impl<'a, 't> Unit<'a, 't> {
             ["int8_t"] | ["char"] | ["signed", "char"] => T::Narrow { bits: 8, signed: true },
             ["uint16_t"] | ["unsigned", "short"] | ["ushort"] => T::Narrow { bits: 16, signed: false },
             ["int16_t"] | ["short"] => T::Narrow { bits: 16, signed: true },
-            ["uint64_t" | "int64_t" | "size_t" | "long" | "ulong" | "double"] | ["unsigned", "long"] | ["long", "long"] | ["unsigned", "long", "long"] => {
-                return Err(self.err(at, &format!("a value of the 64-bit type `{name}`")))
-            }
+            ["uint64_t" | "size_t" | "ulong" | "uintptr_t"] | ["unsigned", "long"] | ["unsigned", "long", "long"] => T::Wide { signed: false },
+            ["int64_t" | "long" | "intptr_t" | "ptrdiff_t"] | ["long", "long"] => T::Wide { signed: true },
+            ["double"] => return Err(self.err(at, "a `double`, which WGSL has not")),
             [one] => match self.typedefs.get(*one) {
                 Some(&d) => {
                     let t = self.c.child(d, "type").ok_or_else(|| self.err(d, "a typedef without a type"))?;
@@ -484,11 +636,39 @@ struct E {
     fits: u32,
     /// A packed element read whole: its word's text and its shift, so a signed view of it is one `extractBits`.
     packed: Option<(String, String)>,
+    /// A 64-bit value's words, where they are written out (`vec2u(lo, hi)`): a cast or an operation takes them
+    /// without the vector.
+    halves: Option<Box<(E, E)>>,
 }
 
 impl E {
     fn new(s: impl Into<String>, ty: T, form: Form) -> E {
-        E { s: s.into(), ty, form, fits: 32, packed: None }
+        E { s: s.into(), ty, form, fits: 32, packed: None, halves: None }
+    }
+
+    /// A 64-bit value of its words.
+    fn wide(lo: E, hi: E, signed: bool) -> E {
+        let s = format!("vec2u({}, {})", lo.s, hi.s);
+        E { halves: Some(Box::new((lo, hi))), ..E::new(s, T::Wide { signed }, Form::Primary) }
+    }
+
+    /// A 64-bit value's low and high words.
+    fn words(&self) -> (E, E) {
+        match &self.halves {
+            Some(h) => (h.0.clone(), h.1.clone()),
+            None => {
+                let v = if self.form == Form::Primary { self.s.clone() } else { format!("({})", self.s) };
+                (E::new(format!("{v}.x"), T::U32, Form::Primary), E::new(format!("{v}.y"), T::U32, Form::Primary))
+            }
+        }
+    }
+
+    fn u(s: impl Into<String>) -> E {
+        E::new(s, T::U32, Form::Primary)
+    }
+
+    fn is(&self, s: &str) -> bool {
+        self.s == s
     }
 
     fn fitting(mut self, bits: u32) -> E {
@@ -582,11 +762,13 @@ struct Writer<'u, 'a, 't> {
     /// Whether the kernel calls a subgroup builtin, and reads the thread's lane.
     subgroups: bool,
     lane: bool,
+    /// The 64-bit operations' functions the kernel calls (`HELPERS`).
+    helpers: BTreeSet<&'static str>,
 }
 
 impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn new(u: &'u Unit<'a, 't>, options: Options) -> Self {
-        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), row_elems: HashMap::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false }
+        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), row_elems: HashMap::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false, helpers: BTreeSet::new() }
     }
 
     fn err(&self, i: usize, what: &str) -> Error {
@@ -1100,6 +1282,13 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 out.push('\n');
             }
         }
+        // The 64-bit operations' functions, each after those it calls.
+        for (h, _, text) in HELPERS {
+            if self.helpers.contains(h) {
+                out.push_str(text);
+                out.push('\n');
+            }
+        }
         out.push_str(&functions);
         out.push_str(&text);
         Ok(Kernel { name: kname, wgsl: out, bindings })
@@ -1119,8 +1308,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 continue;
             }
             let t = self.u.ty(self.child(f, "type")?)?;
-            if !matches!(t, T::U32 | T::I32 | T::F32) {
-                return Err(self.err(f, "a structure's field that is not a 32-bit scalar"));
+            if !matches!(t, T::U32 | T::I32 | T::F32 | T::Wide { .. }) {
+                return Err(self.err(f, "a structure's field that is not a 32- or 64-bit scalar"));
             }
             for n in self.c.children_in(f, "declarator") {
                 if self.kind(n) != "field_identifier" {
@@ -1357,7 +1546,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     let line = match value {
                         // The value's own type is the declared one in WGSL (a narrow value read is a `u32`): WGSL
                         // infers it.
-                        Some(v) if v.ty == base || (!matches!(v.ty, T::Abstract | T::AbstractFloat) && convert(&v, &base).ty.wgsl() == v.ty.wgsl()) => {
+                        Some(v) if !matches!(v.ty, T::Abstract | T::AbstractFloat) => {
                             format!("{keyword} {} = {};", name(&n), convert(&v, &base).s)
                         }
                         Some(v) => format!("{keyword} {}: {} = {};", name(&n), base.wgsl(), convert(&v, &base).s),
@@ -1627,6 +1816,16 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     /// An element's text, as a reference (`a[i]`, `x`, `*p`): of a 32-bit element.
     fn word(&self, p: &Place) -> String {
         match &p.base {
+            Base::Global { name, .. } | Base::Private { name } if self.word_ty(&p.base, &p.elem).wide() && !p.elem.wide() => {
+                // A 32-bit word of an array of 64-bit ones: the vector's, then its word.
+                match p.at.as_ref().and_then(|e| literal_value(&e.s)) {
+                    Some(k) => format!("{name}[{}u][{}]", k / 2, k % 2),
+                    None => {
+                        let a = p.at.as_ref().map_or_else(|| "0u".to_string(), |e| e.as_operand(Form::Mul, false));
+                        format!("{name}[{a} / 2u][{a} % 2u]")
+                    }
+                }
+            }
             Base::Global { name, .. } | Base::Private { name } => format!("{name}[{}]", p.at.as_ref().map_or("0", |e| e.s.as_str())),
             Base::Local { deref, .. } => deref.clone(),
             Base::Null => "null".into(),
@@ -1660,14 +1859,16 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn packed_at(&mut self, p: &Place, bits: u32) -> R<(String, E)> {
         let per = 32 / bits;
         let at = p.at.clone().unwrap_or_else(|| E::new("0u", T::U32, Form::Primary));
-        if let Some(k) = literal_value(&at.s) {
-            return Ok((format!("{}u", k / per), E::new(format!("{}u", (k % per) * bits), T::U32, Form::Primary)));
-        }
-        let at = convert(&at, &T::U32);
-        let w = self.binary("/", at.clone(), E::new(format!("{per}u"), T::U32, Form::Primary))?;
-        let m = self.binary("%", at, E::new(format!("{per}u"), T::U32, Form::Primary))?;
-        let sh = self.binary("*", m, E::new(format!("{bits}u"), T::U32, Form::Primary))?;
-        Ok((w.s, sh))
+        let (w, sh) = if let Some(k) = literal_value(&at.s) {
+            (E::u(format!("{}u", k / per)), E::u(format!("{}u", (k % per) * bits)))
+        } else {
+            let at = convert(&at, &T::U32);
+            let w = self.binary("/", at.clone(), E::u(format!("{per}u")))?;
+            let m = self.binary("%", at, E::u(format!("{per}u")))?;
+            (w, self.binary("*", m, E::u(format!("{bits}u")))?)
+        };
+        let word = Place { base: p.base.clone(), elem: T::U32, at: Some(w) };
+        Ok((self.word(&word), sh))
     }
 
     /// An element read: a load of a word atomics touch; a narrow element its bits of its word; an element read as
@@ -1679,11 +1880,11 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         let atomic = matches!(&p.base, Base::Global { row, .. } if self.atomic.contains(row));
         let load = |w: String| if atomic { format!("atomicLoad(&{w})") } else { w };
         match &p.base {
-            Base::Global { name, .. } | Base::Private { name } => {
+            Base::Global { .. } | Base::Private { .. } => {
                 let word_ty = self.word_ty(&p.base, &p.elem);
                 if let T::Narrow { bits, signed } = p.elem {
                     let (w, sh) = self.packed_at(p, bits)?;
-                    let mut word = load(format!("{name}[{w}]"));
+                    let mut word = load(w);
                     if word_ty.wgsl() != if signed { "i32" } else { "u32" } {
                         word = format!("bitcast<{}>({word})", if signed { "i32" } else { "u32" });
                     }
@@ -1693,6 +1894,17 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         e.fits = bits;
                     }
                     return Ok(e);
+                }
+                if p.elem.wide() && !word_ty.wide() {
+                    // A 64-bit element of an array of 32-bit words: its two words.
+                    let T::Wide { signed } = p.elem else { unreachable!() };
+                    let at = convert(&p.at.clone().unwrap_or_else(|| E::u("0u")), &T::U32);
+                    let lo = self.binary("*", at, E::u("2u"))?;
+                    let hi = self.binary("+", lo.clone(), E::u("1u"))?;
+                    let word = |w: &Self, at: E| load(w.word(&Place { base: p.base.clone(), elem: T::U32, at: Some(at) }));
+                    let (lo, hi) = (word(self, lo), word(self, hi));
+                    let as_u32 = |t: String| if word_ty == T::U32 { t } else { format!("bitcast<u32>({t})") };
+                    return Ok(E::wide(E::u(as_u32(lo)), E::u(as_u32(hi)), signed));
                 }
                 let w = load(self.word(p));
                 if p.elem.wgsl() != word_ty.wgsl() {
@@ -1731,9 +1943,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             let mask = if bits == 8 { "0xffu" } else { "0xffffu" };
             let v = convert(&convert(&v, &T::Narrow { bits, signed: false }), &T::U32);
             match &p.base {
-                Base::Global { name, .. } | Base::Private { name } => {
-                    let (w, sh) = self.packed_at(p, bits)?;
-                    let word = format!("{name}[{w}]");
+                Base::Global { .. } | Base::Private { .. } => {
+                    let (word, sh) = self.packed_at(p, bits)?;
                     if matches!(p.base, Base::Private { .. }) {
                         return Ok(vec![format!("{word} = insertBits({word}, {}, {}, {bits}u)", v.s, sh.s)]);
                     }
@@ -1966,6 +2177,18 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 match op {
                     "!" if a.s == "true" || a.s == "false" => E::new(if a.s == "true" { "false" } else { "true" }, T::Bool, Form::Primary),
                     "!" => E::new(format!("!{}", convert(&a, &T::Bool).as_operand(Form::Unary, true)), T::Bool, Form::Unary),
+                    "~" if a.ty.wide() => match &a.halves {
+                        Some(h) => {
+                            let T::Wide { signed } = a.ty else { unreachable!() };
+                            let not = |w: &E| E::u(format!("~{}", w.as_operand(Form::Unary, true)));
+                            E::wide(not(&h.0), not(&h.1), signed)
+                        }
+                        None => E::new(format!("~{}", a.as_operand(Form::Unary, true)), a.ty.clone(), Form::Unary),
+                    },
+                    "-" if a.ty.wide() => {
+                        let zero = E::wide(E::u("0u"), E::u("0u"), false);
+                        self.binary("-", zero, a)?
+                    }
                     "~" => {
                         let a = promote(a);
                         // C's `~` on a promoted narrow value is a negative `int`.
@@ -2043,6 +2266,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         match t {
             T::U32 | T::I32 | T::F32 => Ok(4),
             T::Narrow { bits, .. } => Ok(bits / 8),
+            T::Wide { .. } => Ok(8),
             T::Struct(s) => {
                 let d = *self.u.structs.get(s).ok_or_else(|| self.err(at, &format!("the unknown structure `{s}`")))?;
                 let mut n = 0;
@@ -2079,6 +2303,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
 
     fn binary(&mut self, op: &str, l: E, r: E) -> R<E> {
         let form = Form::of(op);
+        if !matches!(form, Form::And | Form::Or) && (l.ty.wide() || (r.ty.wide() && form != Form::Shift)) {
+            return self.binary_wide(op, promote(l), promote(r));
+        }
+        let r = if form == Form::Shift && r.ty.wide() { r.words().0 } else { r };
         // A negative constant, or a subtraction, can make C's `int` negative: a `Small` is then an `i32`.
         let negative = |e: &E| e.ty == T::Abstract && e.s.starts_with('-');
         Ok(match form {
@@ -2133,6 +2361,130 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 let (l, r) = (convert(&l, &t), convert(&r, &t));
                 E::new(format!("{} {op} {}", l.as_operand(form, false), r.as_operand(form, true)), t, form).fitting(fits)
             }
+        })
+    }
+
+    /// A helper's call, the helper (and those it calls) noted for the kernel.
+    fn helper(&mut self, f: &'static str, args: &[&E], ty: T) -> E {
+        self.use_helper(f);
+        E::new(format!("{f}({})", args.iter().map(|a| a.s.as_str()).collect::<Vec<_>>().join(", ")), ty, Form::Primary)
+    }
+
+    fn use_helper(&mut self, f: &'static str) {
+        if self.helpers.insert(f) {
+            let (_, deps, _) = HELPERS.iter().find(|(h, _, _)| *h == f).expect("a helper");
+            for d in *deps {
+                self.use_helper(d);
+            }
+        }
+    }
+
+    /// A binary operation of which an operand is 64-bit (a shift's left one): C's usual conversions to the 64-bit
+    /// type, then WGSL's operation on the words.
+    fn binary_wide(&mut self, op: &str, l: E, r: E) -> R<E> {
+        let form = Form::of(op);
+        if form == Form::Shift {
+            let T::Wide { signed } = l.ty else { unreachable!() };
+            let r = if r.ty.wide() { r.words().0 } else { shift_amount(&r) };
+            let (lo, hi) = l.words();
+            let k = literal_value(&r.s).filter(|_| r.ty != T::I32 || !r.s.starts_with('-'));
+            // A word shifted: nothing where it is 0, or where its known bits are shifted out.
+            let sh = |w: &E, o: &str, k: u32| {
+                if w.is("0u") || (o == ">>" && w.fits <= k) {
+                    E::u("0u")
+                } else {
+                    let fits = if o == ">>" { w.fits - k } else { (w.fits + k).min(32) };
+                    E::new(format!("{} {o} {k}u", w.as_operand(Form::Shift, false)), T::U32, Form::Shift).fitting(fits)
+                }
+            };
+            let or = |a: E, b: E| {
+                if a.is("0u") {
+                    b
+                } else if b.is("0u") {
+                    a
+                } else {
+                    let fits = a.fits.max(b.fits);
+                    E::new(format!("{} | {}", a.as_operand(Form::BitOr, false), b.as_operand(Form::BitOr, true)), T::U32, Form::BitOr).fitting(fits)
+                }
+            };
+            let sar = |k: u32| E::u(format!("bitcast<u32>(bitcast<i32>({}) >> {k}u)", hi.s));
+            return Ok(match (op, k) {
+                (_, Some(0)) => l,
+                ("<<", Some(k)) if k < 32 => E::wide(sh(&lo, "<<", k), or(sh(&hi, "<<", k), sh(&lo, ">>", 32 - k)), signed),
+                ("<<", Some(k)) if k < 64 => E::wide(E::u("0u"), if k == 32 { lo } else { sh(&lo, "<<", k - 32) }, signed),
+                (">>", Some(k)) if k < 32 => {
+                    let h = if signed { sar(k) } else { sh(&hi, ">>", k) };
+                    E::wide(or(sh(&lo, ">>", k), sh(&hi, "<<", 32 - k)), h, signed)
+                }
+                (">>", Some(k)) if k < 64 => {
+                    if signed {
+                        E::wide(if k == 32 { hi.clone() } else { sar(k - 32) }, sar(31), signed)
+                    } else {
+                        E::wide(if k == 32 { hi } else { sh(&hi, ">>", k - 32) }, E::u("0u"), signed)
+                    }
+                }
+                ("<<", _) => self.helper("u64_shl", &[&l, &r], l.ty.clone()),
+                (_, _) if signed => self.helper("i64_shr", &[&l, &r], l.ty.clone()),
+                _ => self.helper("u64_shr", &[&l, &r], l.ty.clone()),
+            });
+        }
+        let t = T::common(&l.ty, &r.ty);
+        let T::Wide { signed } = t else { unreachable!() };
+        let (l, r) = (convert(&l, &t), convert(&r, &t));
+        let ((ll, lh), (rl, rh)) = (l.words(), r.words());
+        let narrow = lh.is("0u") && rh.is("0u");
+        let word_op = |o: &str, a: &E, b: &E| -> E {
+            let f = Form::of(o);
+            match o {
+                "&" if a.is("0u") || b.is("0u") => E::u("0u"),
+                "&" if a.is("0xffffffffu") => b.clone(),
+                "&" if b.is("0xffffffffu") => a.clone(),
+                "|" | "^" if a.is("0u") => b.clone(),
+                "|" | "^" if b.is("0u") => a.clone(),
+                _ => E::new(format!("{} {o} {}", a.as_operand(f, false), b.as_operand(f, true)), T::U32, f).fitting(if o == "&" { a.fits.min(b.fits) } else { a.fits.max(b.fits) }),
+            }
+        };
+        Ok(match op {
+            "&" | "|" | "^" if l.halves.is_some() || r.halves.is_some() => E::wide(word_op(op, &ll, &rl), word_op(op, &lh, &rh), signed),
+            "&" | "|" | "^" => E::new(format!("{} {op} {}", l.as_operand(form, false), r.as_operand(form, true)), t, form),
+            "==" | "!=" => {
+                let eq = op == "==";
+                if l.halves.is_some() || r.halves.is_some() {
+                    let lo = E::new(format!("{} {op} {}", ll.as_operand(Form::Rel, false), rl.as_operand(Form::Rel, true)), T::Bool, Form::Rel);
+                    if lh.s == rh.s {
+                        lo
+                    } else {
+                        let hi = E::new(format!("{} {op} {}", lh.as_operand(Form::Rel, false), rh.as_operand(Form::Rel, true)), T::Bool, Form::Rel);
+                        self.binary(if eq { "&&" } else { "||" }, lo, hi)?
+                    }
+                } else {
+                    E::new(format!("{}({} {op} {})", if eq { "all" } else { "any" }, l.s, r.s), T::Bool, Form::Primary)
+                }
+            }
+            "<" | ">" | "<=" | ">=" => {
+                if narrow && !signed {
+                    return self.binary(op, ll, rl);
+                }
+                let f = if signed { "i64_lt" } else { "u64_lt" };
+                let (a, b, not) = match op {
+                    "<" => (&l, &r, false),
+                    ">" => (&r, &l, false),
+                    "<=" => (&r, &l, true),
+                    _ => (&l, &r, true),
+                };
+                let lt = self.helper(f, &[a, b], T::Bool);
+                if not { E::new(format!("!{}", lt.s), T::Bool, Form::Unary) } else { lt }
+            }
+            "+" => self.helper("u64_add", &[&l, &r], t),
+            "-" => self.helper("u64_sub", &[&l, &r], t),
+            "*" if narrow => E { ty: t, ..self.helper("u32_mul_wide", &[&ll, &rl], T::Wide { signed }) },
+            "*" => self.helper("u64_mul", &[&l, &r], t),
+            "/" | "%" if narrow && !signed => E::wide(self.binary(op, ll, rl)?, E::u("0u"), signed),
+            "/" | "%" => {
+                let d = self.helper(if signed { "i64_divrem" } else { "u64_divrem" }, &[&l, &r], t.clone());
+                E::new(format!("{}[{}]", d.s, if op == "/" { 0 } else { 1 }), t, Form::Primary)
+            }
+            _ => return Err(Error(format!("WGSL: the operator `{op}` on 64-bit values"))),
         })
     }
 
@@ -2296,6 +2648,9 @@ fn convert(e: &E, to: &T) -> E {
     if matches!(e.ty, T::Narrow { .. }) {
         return convert(&promote(e.clone()), to);
     }
+    if e.ty.wide() || to.wide() {
+        return convert_wide(e, to);
+    }
     match (&e.ty, to) {
         // A store into a narrow place: C's conversion, the low bits (sign-extended where signed).
         (_, T::Narrow { bits, signed: false }) => {
@@ -2330,9 +2685,70 @@ fn convert(e: &E, to: &T) -> E {
         (_, T::Void) => e.clone(),
         _ => {
             let s = e.s.clone();
-            E::new(format!("{}({s})", to.wgsl()), to.clone(), Form::Primary).fitting(e.fits)
+            E::new(format!("{}({s})", to.wgsl()), to.clone(), Form::Primary).fitting(if e.ty == T::Bool { 1 } else { e.fits })
         }
     }
+}
+
+/// A word's constant: decimal while short, else hex.
+fn word_literal(v: u32) -> String {
+    if v < 1 << 16 { format!("{v}u") } else { format!("{v:#x}u") }
+}
+
+/// `convert` where either type is 64-bit.
+fn convert_wide(e: &E, to: &T) -> E {
+    match (&e.ty, to) {
+        (T::Wide { .. }, T::Wide { signed }) => e.clone().retag(*signed),
+        (T::Wide { .. }, T::Bool) => {
+            let (lo, hi) = e.words();
+            if hi.is("0u") {
+                convert(&lo, &T::Bool)
+            } else if e.halves.is_some() {
+                E::new(format!("{} || {}", convert(&lo, &T::Bool).as_operand(Form::Or, false), convert(&hi, &T::Bool).as_operand(Form::Or, true)), T::Bool, Form::Or)
+            } else {
+                E::new(format!("any({} != vec2u())", e.s), T::Bool, Form::Primary)
+            }
+        }
+        (T::Wide { signed }, T::F32) => {
+            let (lo, hi) = e.words();
+            let hi = if *signed { convert(&hi, &T::I32) } else { hi };
+            E::new(format!("f32({}) * 4294967296.0 + f32({})", hi.s, lo.s), T::F32, Form::Add)
+        }
+        (T::Wide { .. }, t) => convert(&e.words().0, t),
+        (T::Abstract, T::Wide { signed }) if let Some(v) = abstract_value(&e.s) => {
+            E::wide(E::u(word_literal(v as u64 as u32)), E::u(word_literal(((v as u64) >> 32) as u32)), *signed)
+        }
+        (T::I32 | T::Abstract, T::Wide { signed }) => {
+            let v = convert(e, &T::I32);
+            let sign = E::new(format!("{} >> 31u", v.as_operand(Form::Shift, false)), T::I32, Form::Shift);
+            E::wide(E::u(format!("bitcast<u32>({})", v.s)), E::u(format!("bitcast<u32>({})", sign.s)), *signed)
+        }
+        (T::F32 | T::AbstractFloat, T::Wide { signed }) => {
+            let hi = E::u(format!("u32({} / 4294967296.0)", e.as_operand(Form::Mul, false)));
+            let lo = E::u(format!("u32({} - f32({}) * 4294967296.0)", e.as_operand(Form::Add, false), hi.s));
+            E::wide(lo, hi, *signed)
+        }
+        (_, T::Wide { signed }) => E::wide(convert(e, &T::U32), E::u("0u"), *signed),
+        _ => unreachable!(),
+    }
+}
+
+impl E {
+    fn retag(mut self, signed: bool) -> E {
+        self.ty = T::Wide { signed };
+        self
+    }
+}
+
+/// The value of a C integer constant written as text (`5`, `-1`, `0x10u`), as a 64-bit integer.
+fn abstract_value(s: &str) -> Option<i64> {
+    let (neg, t) = match s.strip_prefix('-') {
+        Some(t) => (true, t),
+        None => (false, s),
+    };
+    let t = t.trim_end_matches('u');
+    let v = if let Some(h) = t.strip_prefix("0x") { i64::from_str_radix(h, 16).ok()? } else { t.parse::<i64>().ok()? };
+    Some(if neg { -v } else { v })
 }
 
 /// The value of an integer literal as written (`255u`, `0xffu`, `8`).
@@ -2356,9 +2772,6 @@ fn literal(t: &str) -> Option<E> {
     }
     let digits = lower.trim_end_matches(['u', 'l']);
     let suffix = &lower[digits.len()..];
-    if suffix.contains('l') {
-        return None;
-    }
     let value: u64 = if hex {
         u64::from_str_radix(&digits[2..], 16).ok()?
     } else if digits.len() > 1 && digits.starts_with('0') {
@@ -2366,8 +2779,11 @@ fn literal(t: &str) -> Option<E> {
     } else {
         digits.parse().ok()?
     };
-    if value > u32::MAX as u64 {
-        return None;
+    // A 64-bit constant: C's `long` (or `unsigned long`) where its suffix or its value says so.
+    let unsigned = suffix.contains('u');
+    if suffix.contains('l') || value > u32::MAX as u64 || (value > i32::MAX as u64 && !hex && !unsigned) {
+        let signed = !unsigned && !(hex && value > i64::MAX as u64);
+        return Some(E::wide(E::u(word_literal(value as u32)), E::u(word_literal((value >> 32) as u32)), signed));
     }
     let shown = if hex { format!("0x{}", &digits[2..]) } else { value.to_string() };
     if suffix == "u" {

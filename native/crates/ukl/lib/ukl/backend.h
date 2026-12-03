@@ -838,6 +838,32 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { atom
 #define ukl_clz32(x) countLeadingZeros(x)
 #define ukl_ctz32(x) countTrailingZeros(x)
 
+// 64-bit values are two words in WGSL (rerail-ukl-vec's printer: a `vec2u`): their counts of the words', and the high
+// half of a product of the four 32-bit products, which the printer writes of 16-bit halves (WGSL has no `mulhi`).
+UKL_INLINE uint32_t ukl_popcount64(uint64_t x) { return countOneBits((uint32_t)x) + countOneBits((uint32_t)(x >> 32)); }
+UKL_INLINE uint32_t ukl_clz64(uint64_t x)
+{
+    uint32_t hi = (uint32_t)(x >> 32);
+    return hi != 0u ? countLeadingZeros(hi) : 32u + countLeadingZeros((uint32_t)x);
+}
+UKL_INLINE uint32_t ukl_ctz64(uint64_t x)
+{
+    uint32_t lo = (uint32_t)x;
+    return lo != 0u ? countTrailingZeros(lo) : 32u + countTrailingZeros((uint32_t)(x >> 32));
+}
+UKL_INLINE uint64_t ukl_umulhi64(uint64_t a, uint64_t b)
+{
+    uint32_t a0 = (uint32_t)a, a1 = (uint32_t)(a >> 32), b0 = (uint32_t)b, b1 = (uint32_t)(b >> 32);
+    uint64_t lh = (uint64_t)a0 * b1, hl = (uint64_t)a1 * b0;
+    uint64_t mid = (((uint64_t)a0 * b0) >> 32) + (uint32_t)lh + (uint32_t)hl;
+    return (uint64_t)a1 * b1 + (lh >> 32) + (hl >> 32) + (mid >> 32);
+}
+UKL_INLINE int64_t ukl_mulhi64(int64_t a, int64_t b)
+{
+    uint64_t h = ukl_umulhi64((uint64_t)a, (uint64_t)b);
+    return (int64_t)(h - (a < 0 ? (uint64_t)b : 0u) - (b < 0 ? (uint64_t)a : 0u));
+}
+
 #define ukl_tg_barrier() workgroupBarrier()
 #define ukl_tg_barrier_device() (storageBarrier(), workgroupBarrier())
 
