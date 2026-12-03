@@ -7,7 +7,7 @@ description = "The delta executor's device (decision 0736, E3): its UKL versions
 
 [features]
 default = []
-test-hooks = ["rerail-blocks/test-hooks", "rerail-delta-exec/test-hooks", "rerail-ukl-rust/test-hooks"]
+test-hooks = ["rerail-blocks/test-hooks", "rerail-delta-exec/test-hooks"]
 
 [dependencies]
 # The blocks a launch pins, their device descriptor tables (E2) and their copies in a device's memory.
@@ -28,3 +28,5 @@ rerail-delta-device = { path = ".", features = ["test-hooks"] }
 rerail-ukl-vec = { path = "../ukl_vec", features = ["test-hooks"] }
 # The sample operations' twins: the references the UKL versions are checked against.
 rerail-delta-twins = { path = "../delta_twins", features = ["test-hooks"] }
+# The OpenCL gate of the delta headers (`ukl/delta/`) after this crate's prelude (`the_delta_headers_are_opencl_c_1_2`).
+rerail-ukl = { path = "../ukl", features = ["test-hooks"] }

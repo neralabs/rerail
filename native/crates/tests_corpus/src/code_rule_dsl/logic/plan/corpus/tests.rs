@@ -2873,6 +2873,37 @@ fn a_relation_below_a_stage_the_program_reads_is_derived_by_the_stage_alone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A stage holds a relation for the program with every column (decision 0734, `STAGE_KEEPS`), not only those the
+/// program's rules name: `own`'s `i` is `_` in every reader, but the program's count reads `own` whole, so its
+/// preparation keeps `i`, while the stage, its own rules reading `own(d, _, _, x)`, would drop it. Narrowed so, the
+/// stage's rows were not the program's (the data layer's `csa_owner` under CONN300's count), and the program derived
+/// them again (or, without a fallback, refused the stage).
+#[test]
+fn a_stage_holds_a_relation_for_the_program_with_every_column() {
+    let program = r#"
+.decl own(d: doc, f: node, i: node, x: symbol)
+own(d, f, i, x) :- kind(f, "class_definition"), field(f, "name", i), text(i, x), docof(f, d).
+.decl named(d: doc, x: symbol, p: symbol)
+named(d, x, p) :- own(d, _, _, x), doc(d, p, _).
+.decl known(x: symbol) cross_file staged
+known(x) :- named(_, x, _), n = count : { named(_, x, _) }, n = 1.
+.decl known_at(f: node, x: symbol)
+known_at(f, x) :- own(d, f, _, x), known(x), n = count : { own(d, _, _, x) }, n = 1.
+.output known_at
+"#;
+    let dir = staged_count_dir("staged-every-column");
+    let rule = dir.join("program.rerail");
+    std::fs::write(&rule, program).unwrap();
+    let text = crate::code_rule_dsl::logic::rr::print_version(&crate::code_rule_dsl::logic::rr::parse_file_version(&rule).unwrap()).unwrap();
+    crate::install_store_functions();
+    super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(dir.join("store.sqlite")));
+    let report = super::run(&text, &dir.join("ws"), None, &dir.join("out"), "program", crate::code_rule_dsl::typing::file_local::Binding::Cpu, 1 << 18).unwrap();
+    let rows: Vec<Vec<String>> = super::super::output::Outputs::open(&dir.join("out")).unwrap().get("known_at").map(|r| r.shown().into_iter().map(|r| r[1..].to_vec()).collect()).unwrap_or_default();
+    assert_eq!(rows, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "the one class's rows");
+    assert!(report.stage_shared >= 1, "the program takes own from the stage's entries: {}", report.stage_shared);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A count below a bound over a relation of values (decision 0680): p297's `refers` (UP032), a format string's `{}`
 /// field takes the positional argument of its place among the string's `{}` fields. `field_of` is a relation of the
 /// strings' values, so its rank (`rr_rank`, `rank_form`) is the cross part's, `slot`. Since decision 0677 no node

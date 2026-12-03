@@ -244,7 +244,7 @@ pub struct Out16<'a> {
     pub lang: &'a rerail_tape_format::f16::Lang,
     pub numbers: &'a Numbers,
     pub terminators: rerail_tape_format::newlines::Terminators,
-    pub z: bool,
+    pub format: rerail_tape_format::Format,
 }
 
 /// A format 16 run's document (`CompiledStream::write16`): its source, its language, the numbers of its codes, in 16z
@@ -254,7 +254,7 @@ struct Doc16<'a> {
     source: &'a [u8],
     lang: &'a rerail_tape_format::f16::Lang,
     numbers: &'a Numbers,
-    z: bool,
+    format: rerail_tape_format::Format,
     lines: &'a dyn Fn(&mut rerail_tape_format::Vector<u8>),
 }
 
@@ -8516,9 +8516,9 @@ impl CompiledStream {
 
     /// `Parser::image16` over tier 1's run `tier1` (a test's: the interpreter's tier 1, apart from the compiled one).
     #[cfg(any(test, feature = "test-hooks"))]
-    pub fn image16_on(&self, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, tier1: &crate::block::BlockRun, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, z: bool) -> Result<rerail_tape_format::f16::Written, String> {
+    pub fn image16_on(&self, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, tier1: &crate::block::BlockRun, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, format: rerail_tape_format::Format) -> Result<rerail_tape_format::f16::Written, String> {
         let scan = |out: &mut rerail_tape_format::Vector<u8>| rerail_tape_format::newlines::index_into(out, bytes, terminators);
-        let doc = Doc16 { source: bytes, lang, numbers, z, lines: &scan };
+        let doc = Doc16 { source: bytes, lang, numbers, format, lines: &scan };
         self.write16(&mut rerail_tape_format::f16::Writer::empty(), self.tokens(self.records_of(tier1), bytes.len()), &doc, |tape| self.run_raw(bytes, tier1, tape)).map_err(Fail16::text)
     }
 
@@ -8526,15 +8526,15 @@ impl CompiledStream {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn against(&self, bytes: &[u8], tier1: &crate::block::BlockRun, want: Result<Vec<crate::stream::Node>, Refused>) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
         let lang = crate::stream::lang_of(want.as_deref().unwrap_or(&[]), &self.extras);
-        self.against_in(bytes, tier1, want, &lang, false)
+        self.against_in(bytes, tier1, want, &lang, rerail_tape_format::Format::F16)
     }
 
     /// `against`, its keys numbered in `lang`, both in format 16z where `z`.
     #[cfg(any(test, feature = "test-hooks"))]
-    pub fn against_in(&self, bytes: &[u8], tier1: &crate::block::BlockRun, want: Result<Vec<crate::stream::Node>, Refused>, lang: &rerail_tape_format::f16::Lang, z: bool) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
+    pub fn against_in(&self, bytes: &[u8], tier1: &crate::block::BlockRun, want: Result<Vec<crate::stream::Node>, Refused>, lang: &rerail_tape_format::f16::Lang, format: rerail_tape_format::Format) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
         let scan = |out: &mut Vector<u8>| rerail_tape_format::newlines::index_into(out, bytes, rerail_tape_format::newlines::Terminators::Newlines);
-        against_by(self, bytes, want, lang, z, |numbers| {
-            let doc = Doc16 { source: bytes, lang, numbers, z, lines: &scan };
+        against_by(self, bytes, want, lang, format, |numbers| {
+            let doc = Doc16 { source: bytes, lang, numbers, format, lines: &scan };
             self.write16(&mut rerail_tape_format::f16::Writer::empty(), self.tokens(self.records_of(tier1), bytes.len()), &doc, |tape| self.run_raw(bytes, tier1, tape))
         })
     }
@@ -8544,9 +8544,9 @@ impl CompiledStream {
     /// its room (`tokens`). Its line index is the scan's of `terminators`. What a run over another executor's tier 1
     /// (the device's buffers, `rerail_cpu_stream::tier2_on`) writes its tapes by.
     pub fn image16_by(&self, source: &[u8], out: Out16<'_>, tokens: usize, call: impl FnMut(&mut Tape) -> u64) -> Result<rerail_tape_format::f16::Written, String> {
-        let Out16 { lang, numbers, terminators, z } = out;
+        let Out16 { lang, numbers, terminators, format } = out;
         let scan = |out: &mut Vector<u8>| rerail_tape_format::newlines::index_into(out, source, terminators);
-        let doc = Doc16 { source, lang, numbers, z, lines: &scan };
+        let doc = Doc16 { source, lang, numbers, format, lines: &scan };
         self.write16(&mut rerail_tape_format::f16::Writer::empty(), tokens, &doc, call).map_err(Fail16::text)
     }
 
@@ -8560,8 +8560,10 @@ impl CompiledStream {
         loop {
             let nodes = tape.room_nodes();
             // With each block's presence, as every other producer's writer (decision 0434 §4, step 6).
-            let Doc16 { source, lang, numbers, z, lines } = *doc;
-            w.begin_with(&rerail_tape_format::f16::Document { lang, source, tag: self.tag, z, blocks: true, nodes, sha256: None }, lines);
+            let Doc16 { source, lang, numbers, format, lines } = *doc;
+            // In `format`: the program's ops write format 17 by the host's Rust ops (`rerail_clif::writer::OPS17`),
+            // its places counting the language's named codes.
+            w.begin_with(&rerail_tape_format::f16::Document { lang, source, tag: self.tag, z: format.z(), blocks: true, nodes, sha256: None, g17: format.g17(), named: None }, lines);
             // The stack: the program's bound of open nodes where it has one (`open_bound`, which the Rust's run checks
             // once), else a guess, then the nodes' room.
             w.reserve_run(nodes, self.open_bound.map_or(depth.min(nodes), |b| b as usize));
@@ -8709,11 +8711,11 @@ impl Fail16 {
 /// wrote and the interpreter's of `want`, each as its home's bytes, or the word each refused at (a writer's failure:
 /// `usize::MAX`).
 #[cfg(any(test, feature = "test-hooks"))]
-fn against_by(t2: &CompiledStream, bytes: &[u8], want: Result<Vec<crate::stream::Node>, Refused>, lang: &rerail_tape_format::f16::Lang, z: bool, write: impl FnOnce(&Numbers) -> Result<rerail_tape_format::f16::Written, Fail16>) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
+fn against_by(t2: &CompiledStream, bytes: &[u8], want: Result<Vec<crate::stream::Node>, Refused>, lang: &rerail_tape_format::f16::Lang, format: rerail_tape_format::Format, write: impl FnOnce(&Numbers) -> Result<rerail_tape_format::f16::Written, Fail16>) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
     let home = |w: rerail_tape_format::f16::Written| w.extent().to_vec();
     let number = |kind: u16, field: u16, classes: &[u16], extra: bool| lang.number(&crate::stream::entry_of(kind, field, classes, extra));
     let newlines = rerail_tape_format::newlines::Terminators::Newlines;
-    let want = want.map_err(|r| r.pc).map(|nodes| home(crate::stream::image16_by(&nodes, &t2.extras, &number, crate::stream::Form16 { lang, terminators: newlines, tag: t2.tag, z }, bytes).expect("the interpreter's tape")));
+    let want = want.map_err(|r| r.pc).map(|nodes| home(crate::stream::image16_by(&nodes, &t2.extras, &number, crate::stream::Form16 { lang, terminators: newlines, tag: t2.tag, format }, bytes).expect("the interpreter's tape")));
     let got = write(&t2.numbers(lang)).map(home).map_err(|f| match f {
         Fail16::Refused(pc) => pc as usize,
         Fail16::Writer(_) => usize::MAX,
@@ -8797,14 +8799,14 @@ impl Parser {
     /// where it refused); or the word each refused at. What the tests compare: the same tape, or the same refusal.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn against(&self, bytes: &[u8], want: Result<Vec<crate::stream::Node>, Refused>) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
-        self.against_z(bytes, want, false)
+        self.against_as(bytes, want, rerail_tape_format::Format::F16)
     }
 
-    /// `against`, both in format 16z where `z`.
+    /// `against`, both in `format`.
     #[cfg(any(test, feature = "test-hooks"))]
-    pub fn against_z(&self, bytes: &[u8], want: Result<Vec<crate::stream::Node>, Refused>, z: bool) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
+    pub fn against_as(&self, bytes: &[u8], want: Result<Vec<crate::stream::Node>, Refused>, format: rerail_tape_format::Format) -> (Result<Vec<u8>, usize>, Result<Vec<u8>, usize>) {
         let lang = crate::stream::lang_of(want.as_deref().unwrap_or(&[]), &self.tier2.extras);
-        against_by(&self.tier2, bytes, want, &lang, z, |numbers| self.write(&mut rerail_tape_format::f16::Writer::empty(), bytes, rerail_tape_format::newlines::Terminators::Newlines, &lang, numbers, z))
+        against_by(&self.tier2, bytes, want, &lang, format, |numbers| self.write(&mut rerail_tape_format::f16::Writer::empty(), bytes, rerail_tape_format::newlines::Terminators::Newlines, &lang, numbers, format))
     }
 
     /// The tape of `bytes` in `lang` (a test's: format 16, its lines `Newlines`'), or the word that refused it: what
@@ -8813,7 +8815,7 @@ impl Parser {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn parse(&self, bytes: &[u8], lang: &rerail_tape_format::f16::Lang) -> Result<rerail_tape_format::f16::Written, Refused> {
         let numbers = self.tier2.numbers(lang);
-        self.write(&mut rerail_tape_format::f16::Writer::empty(), bytes, rerail_tape_format::newlines::Terminators::Newlines, lang, &numbers, false).map_err(|f| match f {
+        self.write(&mut rerail_tape_format::f16::Writer::empty(), bytes, rerail_tape_format::newlines::Terminators::Newlines, lang, &numbers, rerail_tape_format::Format::F16).map_err(|f| match f {
             Fail16::Refused(pc) => Refused { pc: pc as usize, why: "the compiled words refuse", at: None },
             Fail16::Writer(_) => Refused { pc: usize::MAX, why: "the writer's ops failed", at: None },
         })
@@ -8895,21 +8897,21 @@ impl Parser {
     /// guess of the depth; a run that found a part full (the open nodes past the guess, or tier 2's own room past
     /// its guess) runs again with the bound's room. `Err` for a file tier 2 refuses, or a failure of the ops.
     /// Its line index is of the lines `terminators` end (decision 0612).
-    pub fn image16(&self, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, z: bool) -> Result<rerail_tape_format::f16::Written, String> {
-        self.image16_in(&mut rerail_tape_format::f16::Writer::empty(), bytes, terminators, lang, numbers, z)
+    pub fn image16(&self, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, format: rerail_tape_format::Format) -> Result<rerail_tape_format::f16::Written, String> {
+        self.image16_in(&mut rerail_tape_format::f16::Writer::empty(), bytes, terminators, lang, numbers, format)
     }
 
     /// `image16` in `w`, a writer the caller keeps from one document to the next (`f16::Writer::begin`), as simdjson's
     /// caller keeps its parser: no room made or zeroed for a document no larger than one before. A tape given back
     /// (`f16::Writer::recycle`) is the next one's room.
-    pub fn image16_in(&self, w: &mut rerail_tape_format::f16::Writer, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, z: bool) -> Result<rerail_tape_format::f16::Written, String> {
-        self.write(w, bytes, terminators, lang, numbers, z).map_err(Fail16::text)
+    pub fn image16_in(&self, w: &mut rerail_tape_format::f16::Writer, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, format: rerail_tape_format::Format) -> Result<rerail_tape_format::f16::Written, String> {
+        self.write(w, bytes, terminators, lang, numbers, format).map_err(Fail16::text)
     }
 
-    fn write(&self, w: &mut rerail_tape_format::f16::Writer, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, z: bool) -> Result<rerail_tape_format::f16::Written, Fail16> {
+    fn write(&self, w: &mut rerail_tape_format::f16::Writer, bytes: &[u8], terminators: rerail_tape_format::newlines::Terminators, lang: &rerail_tape_format::f16::Lang, numbers: &Numbers, format: rerail_tape_format::Format) -> Result<rerail_tape_format::f16::Written, Fail16> {
         let mut batch = crate::native_cpu_block::Batch::new(&self.tier1, &[bytes]);
         batch.call(&self.tier1);
-        self.write_on(w, &batch, bytes, Out16 { lang, numbers, terminators, z })
+        self.write_on(w, &batch, bytes, Out16 { lang, numbers, terminators, format })
     }
 
     /// `image16_in`'s second half: tier 2 and the writer over tier 1's buffers in `batch`, one file (`bytes`), which
@@ -8919,7 +8921,7 @@ impl Parser {
     }
 
     fn write_on(&self, w: &mut rerail_tape_format::f16::Writer, batch: &crate::native_cpu_block::Batch, bytes: &[u8], out: Out16<'_>) -> Result<rerail_tape_format::f16::Written, Fail16> {
-        let Out16 { lang, numbers, terminators, z } = out;
+        let Out16 { lang, numbers, terminators, format } = out;
         let t2 = &self.tier2;
         let tokens = t2.tokens(self.records_bound(batch, t2.starts), bytes.len());
         // The line index from tier 1's line-end bits (`CompiledBlock::newlines`), where it has them for the
@@ -8937,7 +8939,7 @@ impl Parser {
         };
         let scan = |out: &mut rerail_tape_format::Vector<u8>| rerail_tape_format::newlines::index_into(out, bytes, terminators);
         let lines: &dyn Fn(&mut rerail_tape_format::Vector<u8>) = if self.tier1.newlines.is_some_and(|(_, set)| set == terminators) { &from_bits } else { &scan };
-        t2.write16(w, tokens, &Doc16 { source: bytes, lang, numbers, z, lines }, |tape| self.words_raw(t2, batch, tape))
+        t2.write16(w, tokens, &Doc16 { source: bytes, lang, numbers, format, lines }, |tape| self.words_raw(t2, batch, tape))
     }
 }
 

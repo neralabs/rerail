@@ -21,6 +21,9 @@
     }
 
     fn python_tape(source: &str) -> TapeDoc {
+        // A run bound to the device, so the document lies where the device reads it: a CPU run's tapes take no device room
+        // (t57 step 3), and the Metal backend refuses a document held apart (`admit_docs`).
+        let _device = crate::code_rule_dsl::logic::plan::placement::set_device(true);
         let source = Arc::new(crate::code_rule_dsl::tape::Text::from(source));
         let grammar = Grammar::new(GrammarDialect::Python).expect("Python grammar");
         let image = TapeImage::parse(&grammar, &source, &|| false)

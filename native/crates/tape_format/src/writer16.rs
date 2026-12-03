@@ -18,6 +18,12 @@ pub const NONE: u32 = u32::MAX;
 /// The state's flag: each node is final as it is written (no `retag` or `set_start`), so the frontier is the count
 /// and a block settles once the node after it opens or its last open node closes, as after a commit each node.
 pub const FINAL_AS_WRITTEN: u32 = 4;
+/// The state's flag: the tape is format 17 (AD-011), each node written into its group by the ops in `g17`, which every
+/// entry below sends it to; `g17::HOLDS_PLACES` and `g17::HOLDS_LINES` say what it holds.
+pub const G17: u32 = 8;
+
+mod g17;
+pub use g17::{HOLDS_LINES, HOLDS_PLACES, KEPT, KEPT_CLOSE, KEPT_NODE, Run17, Vars17, rooms as rooms17};
 pub const MAGIC16: u64 = u64::from_le_bytes(*b"TMPTAPB6");
 pub const MAGIC16Z: u64 = u64::from_le_bytes(*b"TMPTAPBZ");
 /// An open node's frame: its node (u32 at 0), its children so far (4), its last child (8), its start (u64 at 16).
@@ -90,7 +96,16 @@ pub mod part {
     pub const CKPT: usize = 14;
     pub const LZ: usize = 15;
     pub const ERRORS: usize = 16;
-    pub const COUNT: usize = 17;
+    /// Format 17's (AD-011, `g17`): code bytes, line groups, escape masks, kept escapes, named codes, variables.
+    pub const CODES17: usize = 17;
+    pub const LINES17: usize = 18;
+    pub const MASKS17: usize = 19;
+    pub const KEPT17: usize = 20;
+    pub const NAMED17: usize = 21;
+    pub const VARS17: usize = 22;
+    /// Format 17's ops' table (`OPS17`), for the ops a module defines in CLIF (`rerail_clif::writer::define_ops`).
+    pub const OPS17: usize = 23;
+    pub const COUNT: usize = 24;
 }
 
 /// A part: where it lies (an offset from the state's address), its capacity and what it holds, in bytes.
@@ -2228,7 +2243,13 @@ unsafe fn state<'s>(desc: *const u8) -> &'s mut State {
 #[inline(always)]
 pub unsafe fn w_open(desc: *const u8, number: u32, start: u64) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).open_node(number, start, true).map(|_| ())) }
+    unsafe {
+        let s = state(desc);
+        if s.flags & G17 != 0 {
+            return code(s.open17(number, start, true).map(|_| ()));
+        }
+        code(s.open_node(number, start, true).map(|_| ()))
+    }
 }
 
 /// Every block of a tape of `n` nodes made, for cursors from the middle (`State::make_blocks`).
@@ -2237,7 +2258,14 @@ pub unsafe fn w_open(desc: *const u8, number: u32, start: u64) -> u32 {
 /// `desc` is a writer's state, its room reserved (`reserve_run`).
 pub unsafe fn w_make_blocks(desc: *const u8, n: u32) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).make_blocks(n)) }
+    unsafe {
+        let s = state(desc);
+        // Format 17 is written in order (its writers from the middle are format 16's, decision 0726).
+        if s.flags & G17 != 0 {
+            return code(s.fail(fail::OUTSIDE, 0));
+        }
+        code(s.make_blocks(n))
+    }
 }
 
 /// Part 2c (decision 0726): the kept entries of nodes `from..to` each at its rank among its list's mask's rows
@@ -2267,7 +2295,20 @@ pub unsafe fn w_end_middle(desc: *const u8, n: u32, prev_start: u64) {
 #[inline(always)]
 pub unsafe fn w_close(desc: *const u8, end: u64) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).close(end)) }
+    unsafe {
+        let s = state(desc);
+        code(if s.flags & G17 != 0 { s.close17(end) } else { s.close(end) })
+    }
+}
+
+/// Format 17's run of nodes given at once (`State::run17`).
+///
+/// # Safety
+/// `desc` is a format 17 writer's state; `run`'s columns hold its `n` nodes each.
+#[inline(always)]
+pub unsafe fn w_run17(desc: *const u8, run: &Run17) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { code(state(desc).run17(run)) }
 }
 
 /// A closed node with no children: `open` then `close`, without push, pop or settle.
@@ -2277,7 +2318,10 @@ pub unsafe fn w_close(desc: *const u8, end: u64) -> u32 {
 #[inline(always)]
 pub unsafe fn w_leaf(desc: *const u8, number: u32, start: u64, end: u64) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).leaf(number, start, end)) }
+    unsafe {
+        let s = state(desc);
+        code(if s.flags & G17 != 0 { s.leaf17(number, start, end) } else { s.leaf(number, start, end) })
+    }
 }
 
 /// A walk's hold on the writer, as the lean parser's `Walk` holds its tape's columns: the block it writes (its room
@@ -2309,6 +2353,9 @@ pub struct Cursor<X: CellWidths, const MID: bool = false> {
     /// A cursor from the middle's held block's number, and the kept entries' room (`State::mid_entry`).
     hb: u32,
     kept: usize,
+    /// Format 17 (`G17`): each node written by the state's ops (`g17`), the cursor's fields given to them and taken
+    /// back.
+    g17: bool,
     x: core::marker::PhantomData<X>,
 }
 
@@ -2340,7 +2387,7 @@ impl<X: CellWidths> Cursor<X, true> {
                 st32(t + 8, last);
                 st64(t + 16, start);
             }
-            Cursor { s, room: block.room, area: block.area, n, prev_start, source_len: st.source_len, opens, open_len: frames.len() as u32, hb, kept: kept as usize, rec: std::ptr::null_mut(), numbers: std::ptr::null(), numbers_len: 0, x: core::marker::PhantomData }
+            Cursor { s, room: block.room, area: block.area, n, prev_start, source_len: st.source_len, opens, open_len: frames.len() as u32, hb, kept: kept as usize, rec: std::ptr::null_mut(), numbers: std::ptr::null(), numbers_len: 0, g17: false, x: core::marker::PhantomData }
         }
     }
 
@@ -2370,13 +2417,14 @@ impl<X: CellWidths> Cursor<X> {
         // SAFETY: as above; the block of the node before is made.
         unsafe {
             let st = &*s;
-            let (room, area) = if st.n == 0 {
+            let g17 = st.flags & G17 != 0;
+            let (room, area) = if st.n == 0 || g17 {
                 (0, 0)
             } else {
                 let b = st.block((st.n - 1) / Z);
                 (b.room, b.area)
             };
-            Cursor { s, room, area, n: st.n, prev_start: st.prev_start, source_len: st.source_len, opens: st.part(part::OPEN), open_len: st.open_len, hb: 0, kept: 0, rec: std::ptr::null_mut(), numbers: std::ptr::null(), numbers_len: 0, x: core::marker::PhantomData }
+            Cursor { s, room, area, n: st.n, prev_start: st.prev_start, source_len: st.source_len, opens: st.part(part::OPEN), open_len: st.open_len, hb: 0, kept: 0, rec: std::ptr::null_mut(), numbers: std::ptr::null(), numbers_len: 0, g17, x: core::marker::PhantomData }
         }
     }
 
@@ -2449,6 +2497,16 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
             // SAFETY: `recording`'s: the record is the cursor's while held.
             unsafe { (*self.rec).push(code, subtree, start as u32, end as u32) };
         }
+    }
+
+    /// Format 17's op `op` on the state (`g17`), the cursor's fields given to it and taken back. A failure is the
+    /// state's (`Writer::failure`).
+    #[inline(always)]
+    fn op17(&mut self, op: impl FnOnce(&mut State) -> R) {
+        let _ = op(self.give());
+        // SAFETY: `begin`'s: the state is the cursor's while held.
+        let st = unsafe { &*self.s };
+        (self.n, self.prev_start, self.open_len) = (st.n, st.prev_start, st.open_len);
     }
 
     /// The state, its fields the cursor's.
@@ -2595,6 +2653,10 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
     #[inline(always)]
     pub unsafe fn open(&mut self, number: u32, start: u64) {
         self.record(number, u32::MAX, start, 0);
+        if self.g17 {
+            // SAFETY: the caller's.
+            return self.op17(|s| unsafe { s.open17(number, start, true).map(|_| ()) });
+        }
         // SAFETY: the caller's.
         unsafe {
             if self.n == 0 && MID {
@@ -2628,6 +2690,10 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
     pub unsafe fn leaf(&mut self, number: u32, start: u64, end: u64) {
         debug_assert!(end >= start && end <= self.source_len, "a leaf's end past its start, in the source");
         self.record(number, self.n + 1, start, end);
+        if self.g17 {
+            // SAFETY: the caller's.
+            return self.op17(|s| unsafe { s.leaf17(number, start, end) });
+        }
         // SAFETY: the caller's.
         unsafe {
             if self.n == 0 && MID {
@@ -2666,6 +2732,10 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
         debug_assert!(cs >= start && ce >= cs && end >= ce && end <= self.source_len, "the node's and its child's bounds in order");
         self.record(number, self.n + 2, start, end);
         self.record(child, self.n + 2, cs, ce);
+        if self.g17 {
+            // SAFETY: the caller's.
+            return self.op17(|s| unsafe { s.leaf_in17(number, child, start, cs, ce, end) });
+        }
         // SAFETY: the caller's.
         unsafe {
             debug_assert!(!(MID && self.n == 0), "a cursor from the middle's first node is opened");
@@ -2736,6 +2806,9 @@ impl<X: CellWidths, const MID: bool> Cursor<X, MID> {
                 rec.end[i as usize] = self.n;
                 rec.stop[i as usize] = end as u32;
             }
+            if self.g17 {
+                return self.op17(|s| s.close17(end));
+            }
             // The node in the held block: its cells there, and no block to settle.
             if i / Z == (self.n - 1) / Z {
                 self.open_len -= 1;
@@ -2791,7 +2864,13 @@ impl<X: CellWidths, const MID: bool> Drop for Cursor<X, MID> {
 #[inline(always)]
 pub unsafe fn w_open_with<X: CellWidths>(desc: *const u8, number: u32, start: u64) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).open_node_x::<X>(number, start, true).map(|_| ())) }
+    unsafe {
+        let s = state(desc);
+        if s.flags & G17 != 0 {
+            return code(s.open17(number, start, true).map(|_| ()));
+        }
+        code(s.open_node_x::<X>(number, start, true).map(|_| ()))
+    }
 }
 
 /// `w_close`, as `w_open_with`.
@@ -2801,7 +2880,10 @@ pub unsafe fn w_open_with<X: CellWidths>(desc: *const u8, number: u32, start: u6
 #[inline(always)]
 pub unsafe fn w_close_with<X: CellWidths>(desc: *const u8, end: u64) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).close_x::<X>(end)) }
+    unsafe {
+        let s = state(desc);
+        code(if s.flags & G17 != 0 { s.close17(end) } else { s.close_x::<X>(end) })
+    }
 }
 
 /// `w_leaf`, as `w_open_with`.
@@ -2811,7 +2893,10 @@ pub unsafe fn w_close_with<X: CellWidths>(desc: *const u8, end: u64) -> u32 {
 #[inline(always)]
 pub unsafe fn w_leaf_with<X: CellWidths>(desc: *const u8, number: u32, start: u64, end: u64) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).leaf_x::<X>(number, start, end)) }
+    unsafe {
+        let s = state(desc);
+        code(if s.flags & G17 != 0 { s.leaf17(number, start, end) } else { s.leaf_x::<X>(number, start, end) })
+    }
 }
 
 /// A node of one leaf child, both written at once (`leaf_in_x`), as `w_open_with`.
@@ -2821,7 +2906,10 @@ pub unsafe fn w_leaf_with<X: CellWidths>(desc: *const u8, number: u32, start: u6
 #[inline(always)]
 pub unsafe fn w_leaf_in_with<X: CellWidths>(desc: *const u8, number: u32, child: u32, start: u64, cs: u64, ce: u64, end: u64) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).leaf_in_x::<X>(number, child, start, cs, ce, end)) }
+    unsafe {
+        let s = state(desc);
+        code(if s.flags & G17 != 0 { s.leaf_in17(number, child, start, cs, ce, end) } else { s.leaf_in_x::<X>(number, child, start, cs, ce, end) })
+    }
 }
 
 /// The nodes so far final but for the open ones; the blocks the frontier passed settled.
@@ -2831,7 +2919,15 @@ pub unsafe fn w_leaf_in_with<X: CellWidths>(desc: *const u8, number: u32, child:
 #[inline(always)]
 pub unsafe fn w_commit(desc: *const u8) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).commit()) }
+    unsafe {
+        let s = state(desc);
+        if s.flags & G17 != 0 {
+            // Format 17 has no block to make final: a node is in its group as written.
+            s.frontier = s.n;
+            return 0;
+        }
+        code(s.commit())
+    }
 }
 
 /// Node `i`'s code given again; its block not final.
@@ -2840,7 +2936,10 @@ pub unsafe fn w_commit(desc: *const u8) -> u32 {
 /// As `w_open`'s.
 pub unsafe fn w_retag(desc: *const u8, i: u32, number: u32) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).retag(i, number)) }
+    unsafe {
+        let s = state(desc);
+        code(if s.flags & G17 != 0 { s.retag17(i, number) } else { s.retag(i, number) })
+    }
 }
 
 /// Open node `i`'s start given again: its gap, its checkpoint and the next node's gap.
@@ -2849,7 +2948,10 @@ pub unsafe fn w_retag(desc: *const u8, i: u32, number: u32) -> u32 {
 /// As `w_open`'s.
 pub unsafe fn w_set_start(desc: *const u8, i: u32, start: u64) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).set_start(i, start)) }
+    unsafe {
+        let s = state(desc);
+        code(if s.flags & G17 != 0 { s.set_start17(i, start) } else { s.set_start(i, start) })
+    }
 }
 
 /// The tape: `w_finish_blocks`, then `w_finish_tail`.
@@ -2860,6 +2962,9 @@ pub unsafe fn w_finish(desc: *const u8) -> u32 {
     // SAFETY: the caller's.
     unsafe {
         let s = state(desc);
+        if s.flags & G17 != 0 {
+            return code(s.finish17());
+        }
         code(s.finish_blocks().and_then(|()| s.finish_tail()))
     }
 }
@@ -2870,7 +2975,14 @@ pub unsafe fn w_finish(desc: *const u8) -> u32 {
 /// As `w_open`'s.
 pub unsafe fn w_finish_blocks(desc: *const u8) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).finish_blocks()) }
+    unsafe {
+        let s = state(desc);
+        // Format 17's end is one op (`w_finish_tail`'s).
+        if s.flags & G17 != 0 {
+            return if s.bad != 0 { s.bad } else { 0 };
+        }
+        code(s.finish_blocks())
+    }
 }
 
 /// `finish`'s second half: the tail and the header.
@@ -2879,13 +2991,89 @@ pub unsafe fn w_finish_blocks(desc: *const u8) -> u32 {
 /// As `w_finish`'s.
 pub unsafe fn w_finish_tail(desc: *const u8) -> u32 {
     // SAFETY: the caller's.
-    unsafe { code(state(desc).finish_tail()) }
+    unsafe {
+        let s = state(desc);
+        code(if s.flags & G17 != 0 { s.finish17() } else { s.finish_tail() })
+    }
 }
 
 /// The failure `code` at `node`, the first kept; returns `code`.
 ///
 /// # Safety
 /// As `w_open`'s.
+/// Format 17's ops as C functions, in `rerail_clif::writer::OPS17`'s order: what the CLIF ops of a host's module call
+/// where the state is format 17 (the `OPS17` part's start is this table). Each is the entry above, which sends 17 to
+/// `g17`.
+#[repr(C)]
+pub struct Ops17 {
+    open: unsafe extern "C" fn(*const u8, u32, u64) -> u32,
+    close: unsafe extern "C" fn(*const u8, u64) -> u32,
+    leaf: unsafe extern "C" fn(*const u8, u32, u64, u64) -> u32,
+    commit: unsafe extern "C" fn(*const u8) -> u32,
+    retag: unsafe extern "C" fn(*const u8, u32, u32) -> u32,
+    set_start: unsafe extern "C" fn(*const u8, u32, u64) -> u32,
+    finish: unsafe extern "C" fn(*const u8) -> u32,
+    finish_blocks: unsafe extern "C" fn(*const u8) -> u32,
+    finish_tail: unsafe extern "C" fn(*const u8) -> u32,
+    fail: unsafe extern "C" fn(*const u8, u32, u32) -> u32,
+}
+
+pub static OPS17: Ops17 = {
+    unsafe extern "C" fn open(d: *const u8, a: u32, b: u64) -> u32 {
+        // SAFETY: the CLIF op's caller's.
+        unsafe { w_open(d, a, b) }
+    }
+    unsafe extern "C" fn close(d: *const u8, a: u64) -> u32 {
+        // SAFETY: as `open`'s.
+        unsafe { w_close(d, a) }
+    }
+    unsafe extern "C" fn leaf(d: *const u8, a: u32, b: u64, c: u64) -> u32 {
+        // SAFETY: as `open`'s.
+        unsafe { w_leaf(d, a, b, c) }
+    }
+    unsafe extern "C" fn commit(d: *const u8) -> u32 {
+        // SAFETY: as `open`'s.
+        unsafe { w_commit(d) }
+    }
+    unsafe extern "C" fn retag(d: *const u8, a: u32, b: u32) -> u32 {
+        // SAFETY: as `open`'s.
+        unsafe { w_retag(d, a, b) }
+    }
+    unsafe extern "C" fn set_start(d: *const u8, a: u32, b: u64) -> u32 {
+        // SAFETY: as `open`'s.
+        unsafe { w_set_start(d, a, b) }
+    }
+    unsafe extern "C" fn finish(d: *const u8) -> u32 {
+        // SAFETY: as `open`'s.
+        unsafe { w_finish(d) }
+    }
+    unsafe extern "C" fn finish_blocks(d: *const u8) -> u32 {
+        // SAFETY: as `open`'s.
+        unsafe { w_finish_blocks(d) }
+    }
+    unsafe extern "C" fn finish_tail(d: *const u8) -> u32 {
+        // SAFETY: as `open`'s.
+        unsafe { w_finish_tail(d) }
+    }
+    unsafe extern "C" fn fail(d: *const u8, a: u32, b: u32) -> u32 {
+        // SAFETY: as `open`'s.
+        unsafe { w_fail(d, a, b) }
+    }
+    Ops17 { open, close, leaf, commit, retag, set_start, finish, finish_blocks, finish_tail, fail }
+};
+
+/// Whether format 17's finish makes every node's step and place again (a retag changed a closed node's namedness).
+pub unsafe fn w_again17(desc: *const u8) -> bool {
+    // SAFETY: the caller's.
+    unsafe { state(desc).places_again() }
+}
+
+/// The bytes format 17's finish (`w_finish_tail`) lays its tape in at most (`g17`'s `tail17`).
+pub unsafe fn w_tail17(desc: *const u8) -> u64 {
+    // SAFETY: the caller's.
+    unsafe { state(desc).tail17() }
+}
+
 #[cold]
 pub unsafe fn w_fail(desc: *const u8, failure: u32, node: u32) -> u32 {
     // SAFETY: the caller's.

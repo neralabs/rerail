@@ -611,6 +611,36 @@ fn a_layered_sources_chunk_reads_with_values_admitted_are_its_one_rows() {
     assert!(tried >= 3, "layered sources read a chunk at once: {tried}");
 }
 
+/// A layered axis with values admitted (a base made on lookup) answers its solve over the batch and the values'
+/// batches (`in_block_made`) only where a whole read made it: asked first, it makes none (the CPU's classes asked it of
+/// every view they read, a chunk at a time, and solved `within` over every value's batch: 1.7 s on `all`, never read);
+/// made by a whole read (`in_block`), the same block is answered.
+#[test]
+fn a_layered_axis_answers_its_solve_only_where_a_read_made_it() {
+    use crate::code_rule_dsl::facts::nearest::Binding;
+    let store = ContentStore::open(&temp("layered-made")).unwrap();
+    let tests = Arc::new(crate::code_rule_dsl::logic::strings::Vocabulary::default());
+    let projection = Projection::core();
+    let file = |k: u32| document(k, &format!("m{k}.py"), "python", &format!("class C{k}:\n    def f(self, x):\n        return [y for y in x if y]\n"));
+    let (sources, mut grower) = Grower::start(&store, vec![file(20), file(23)], &[], &Matchers::default(), &tests, Binding::Cpu, &projection, &HashMap::new()).unwrap();
+    let values = Arc::new(super::values::Values::default());
+    values.add(&[5], &[], grower.admit(&store, vec![file(5)], &[], &tests, Binding::Cpu, &projection).unwrap());
+    let mut made = 0;
+    for (name, s) in &sources {
+        if !s.made_on_lookup() {
+            continue;
+        }
+        let layered = super::values::Layered::new(name, Arc::clone(s), Arc::clone(&values));
+        assert!(layered.in_block_made().is_none(), "{name}: asked first, no solve");
+        assert!(layered.in_block_made().is_none(), "{name}: asking made none");
+        let Some(whole) = layered.in_block() else { continue };
+        let answered = layered.in_block_made().unwrap_or_else(|| panic!("{name}: the solve a whole read made"));
+        assert_eq!((answered.rows, answered.at), (whole.rows, whole.at), "{name}: the block the whole read made");
+        made += 1;
+    }
+    assert!(made >= 1, "a layered axis solved by a whole read: {made}");
+}
+
 /// The statistics of a relation held as a view of `node` (decision 0329) are its rows' counts, made without reading
 /// them: per column, the distinct values, the squares of their counts and each value's count, as counting every row
 /// gives (`n`, the key: each value once, no counts).
@@ -3238,7 +3268,8 @@ fn the_rust_reads_place_an_embedders_spans_as_its_segments_do() {
     let mut entry = Box::new(rerail_clif::view_reads::ViewDoc { placement: rerail_clif::view_reads::PLACED_SEGMENTS, ..Default::default() });
     // SAFETY: the run points at `words`, which outlive every read of the entry below.
     unsafe { rerail_clif::ids::Run::set(&raw mut entry.segments, words.as_ptr(), words.len()) };
-    let view = rerail_clif::view::TapeView::default();
+    // No tape: the entry's spans are its segments'. A view of format 16 (a view's format is always stated).
+    let view = rerail_clif::view::TapeView { format: rerail_clif::view::F16_FORMAT, ..Default::default() };
     let doc = Doc::new(&entry, Tape::new(&[], &view, std::ptr::null()), &[], &[], (rerail_tape_format::codes_dir::kinds(entry.tag as u8), rerail_tape_format::codes_dir::fields(entry.tag as u8)));
     for s in 0..=36u32 {
         for e in s..=36u32 {
@@ -4196,16 +4227,16 @@ fn a_probe_by_a_node_and_another_document_makes_no_document() {
 #[test]
 fn a_relation_of_runs_reads_them_where_they_lie() {
     let cols = ["a", "b"];
-    let base = Relation::from_rows(&cols, &mut (0..10i64).map(|i| [i, 100 + i].into_iter().collect::<crate::code_rule_dsl::facts::vtab::Row>())).growable();
+    let base = Relation::from_rows(&cols, rerail_blocks::order::Order::on(0, &[]), &mut (0..10i64).map(|i| [i, 100 + i].into_iter().collect::<crate::code_rule_dsl::facts::vtab::Row>())).growable();
     let names: Vec<String> = cols.iter().map(|c| (*c).to_owned()).collect();
     let runs = Relation::of_runs(&names, &[(&base, 2..5), (&base, 7..9)]);
     let rows = |r: &Relation| -> Vec<(i64, i64)> { (0..Source::len(r)).map(|i| (Source::value(r, i, 0), Source::value(r, i, 1))).collect() };
     assert_eq!(rows(&runs), vec![(2, 102), (3, 103), (4, 104), (7, 107), (8, 108)], "the runs' rows, in order");
     assert!(runs.shares_rows(&base), "read in the base's part, not copied");
-    let grown = runs.grown(Relation::from_rows(&cols, &mut [[50, 150].into_iter().collect::<crate::code_rule_dsl::facts::vtab::Row>(), [51, 151].into_iter().collect::<crate::code_rule_dsl::facts::vtab::Row>()].into_iter()));
+    let grown = runs.grown(Relation::from_rows(&cols, rerail_blocks::order::Order::on(0, &[]), &mut [[50, 150].into_iter().collect::<crate::code_rule_dsl::facts::vtab::Row>(), [51, 151].into_iter().collect::<crate::code_rule_dsl::facts::vtab::Row>()].into_iter()));
     assert_eq!(rows(&grown), vec![(2, 102), (3, 103), (4, 104), (7, 107), (8, 108), (50, 150), (51, 151)], "the rows grown after them follow");
     assert_eq!(rows(&base), (0..10).map(|i| (i, 100 + i)).collect::<Vec<_>>(), "the base is as it was");
-    let more = grown.grown(Relation::from_rows(&cols, &mut [[52, 152].into_iter().collect::<crate::code_rule_dsl::facts::vtab::Row>()].into_iter()));
+    let more = grown.grown(Relation::from_rows(&cols, rerail_blocks::order::Order::on(0, &[]), &mut [[52, 152].into_iter().collect::<crate::code_rule_dsl::facts::vtab::Row>()].into_iter()));
     assert_eq!(Source::len(&more), 8);
     assert_eq!(Source::value(&more, 7, 0), 52);
     assert_eq!(more.bound_rows(), Some(8), "a reader binding it whole reads every row");
@@ -4417,7 +4448,7 @@ fn a_value_admitted_into_the_batch_matches_no_file_again() {
         ) -> StoreResult<Vec<(String, Relation)>> {
             self.0.lock().unwrap().extend(tapes.iter().map(|(_, _, path)| path.clone()));
             // A node of each document matched: its key (the test's path `m{key}.py`) above its local id.
-            let mut rows = Relation::new(&["n"]);
+            let mut rows = Relation::new(&["n"], rerail_blocks::order::Order::on(0, &[]));
             for (_, _, path) in tapes {
                 let key: i64 = path.trim_start_matches('m').trim_end_matches(".py").parse().unwrap();
                 rows.push(&[key << 32 | 1]);
@@ -4802,7 +4833,9 @@ fn the_join_programs_view_reads_are_the_jits() {
             docs.push(document(22, "k.ts", "typescript", "import { a } from 'b';\nexport const App = () => 1;\nclass K { x = 1; m(): number { return this.x; } }\n"));
             docs.push(document(40, "last.py", "python", "x = 1\n"));
             let batch = Batch::new(&store, docs, &projection, &[], &[], false, None, &HashMap::new()).unwrap();
-            let views = device_chunk::views_in_place(&batch).expect("a directory");
+            // Its documents' values in its entries, as a reader of them on the host asks (a device's directory makes
+            // them itself).
+            let views = device_chunk::views_valued(&batch).expect("a directory");
             let d = batch.block().ptr::<ViewDir>(views.at).cast_const();
             // SAFETY: the directory in the batch's block, which the batch holds; its documents' tapes and lines.
             let dir = unsafe { &*d };

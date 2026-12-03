@@ -37,6 +37,7 @@ fn program_for(run: &Run<'_, '_>, rels: &[&str]) -> Result<schedule::Program> {
         partitions: vec![],
         lattices: lattices_meta,
         lattice_operations: operations,
+        node_columns: BTreeMap::new(),
         column_types: rels
             .iter()
             .map(|&r| {

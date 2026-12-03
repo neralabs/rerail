@@ -311,6 +311,8 @@ struct Driving {
     /// counts them (`units`): `counted` holds the current order's alone, so a step's counts are never another order's
     /// step at the same place.
     earlier: Vec<Vec<(Vec<Step>, Vec<(u64, u64)>)>>,
+    /// Per line, the work and lead rows its current order ran over its cuts (`joins::UnderOrder`, Q80's measure).
+    under: Vec<joins::UnderOrder>,
     timed: Vector<f64>,
     /// Profiled: per probe line, its current order's CPU seconds per step and last its head's rows made, over the
     /// walks `counted` counts (both start again when a replan changes the order).
@@ -437,11 +439,11 @@ pub struct Run<'a, 'b> {
 /// rows each produced relation gains.
 /// A request's answerer: given a request relation's rows (read where they lie, `component::Asked`), the rows each
 /// produced relation gains.
-pub type Answer<'a> = &'a mut dyn FnMut(&str, &super::native::component::Asked) -> Result<Vec<(String, Vec<Vector<i64>>)>>;
+pub type Answer<'a> = &'a mut dyn FnMut(&str, &super::native::component::Asked) -> Result<Vec<(String, super::native::component::Given)>>;
 
 /// Answers several requests at once (`Hooks::answer_together`): each request relation with its rows, to the rows each
 /// produced relation gains, of them all.
-pub type AnswerTogether<'a> = &'a mut dyn FnMut(&[(String, super::native::component::Asked)]) -> Result<Vec<(String, Vec<Vector<i64>>)>>;
+pub type AnswerTogether<'a> = &'a mut dyn FnMut(&[(String, super::native::component::Asked)]) -> Result<Vec<(String, super::native::component::Given)>>;
 
 /// A request relation's rows where they are: the engine's (a relation it holds, read where its rows lie, decision
 /// 0353 step 8), none (one still to be made: no table, no rows), or its table's (SQL's rows, a relation the engine
@@ -486,7 +488,7 @@ fn request_asked(run: &mut Run<'_, '_>, db: &Connection, f0: Fields<'_>, req: &s
 /// that come meanwhile for strata suspended on their own requests are kept for them (`arrived`).
 /// `asks` answered together by `answer` (`Hooks::answer_together`), the rows an answer held back asked again until
 /// none is: the rows each produced relation gains.
-fn answered_together(answer: &mut dyn FnMut(&[(String, super::native::component::Asked)]) -> Result<Vec<(String, Vec<Vector<i64>>)>>, mut asks: Vec<(String, super::native::component::Asked)>) -> Result<BTreeMap<String, Vec<Vector<i64>>>> {
+fn answered_together(answer: &mut dyn FnMut(&[(String, super::native::component::Asked)]) -> Result<Vec<(String, super::native::component::Given)>>, mut asks: Vec<(String, super::native::component::Asked)>) -> Result<BTreeMap<String, Vec<Vector<i64>>>> {
     let mut produced: BTreeMap<String, Vec<Vector<i64>>> = BTreeMap::new();
     while !asks.is_empty() {
         let mut held: BTreeMap<String, Vec<Vector<i64>>> = BTreeMap::new();
@@ -505,7 +507,7 @@ fn answered_together(answer: &mut dyn FnMut(&[(String, super::native::component:
     Ok(produced)
 }
 
-fn posted_together(run: &mut Run<'_, '_>, asks: Vec<(String, super::native::component::Asked)>, arrived: &mut HashMap<u64, Vec<(String, Vec<Vector<i64>>)>>) -> Result<BTreeMap<String, Vec<Vector<i64>>>> {
+fn posted_together(run: &mut Run<'_, '_>, asks: Vec<(String, super::native::component::Asked)>, arrived: &mut HashMap<u64, Vec<(String, super::native::component::Given)>>) -> Result<BTreeMap<String, Vec<Vector<i64>>>> {
     use super::native::component::Asked;
     let asking = run.asking.as_deref_mut().ok_or_else(|| Error::Plan("requests posted, and no one to answer them".into()))?;
     let mut mine: HashSet<u64> = HashSet::new();
@@ -571,7 +573,7 @@ pub trait Asking {
     fn post(&mut self, rel: &str, rows: &super::native::component::Asked) -> Result<u64>;
     /// The answers that have come, each with its ticket; when none has, waits up to `wait` for one. The rows
     /// each produced relation gains, as `Answer` gives them.
-    fn arrived(&mut self, wait: std::time::Duration) -> Result<Vec<(u64, Vec<(String, Vec<Vector<i64>>)>)>>;
+    fn arrived(&mut self, wait: std::time::Duration) -> Result<Vec<(u64, Vec<(String, super::native::component::Given)>)>>;
 }
 
 fn answer_pending(db: &Connection, direct: bool, answer: &mut Option<Answer<'_>>, answered: &mut BTreeMap<String, Vec<Vector<i64>>>, log: Option<&mut BTreeMap<String, BTreeSet<Vector<i64>>>>, name: &str, scc: &super::front::Comp) -> Result<()> {
@@ -593,10 +595,11 @@ fn answer_pending(db: &Connection, direct: bool, answer: &mut Option<Answer<'_>>
 
 /// Adds a component's answers to its produced relations; rows for a produced relation outside it are kept for the
 /// stratum that holds that relation.
-fn add_answers(db: &Connection, answered: &mut BTreeMap<String, Vec<Vector<i64>>>, log: Option<&mut BTreeMap<String, BTreeSet<Vector<i64>>>>, name: &str, scc: &super::front::Comp, given: Vec<(String, Vec<Vector<i64>>)>) -> Result<()> {
-    let mut by: BTreeMap<String, Vec<Vector<i64>>> = BTreeMap::new();
+fn add_answers(db: &Connection, answered: &mut BTreeMap<String, Vec<Vector<i64>>>, log: Option<&mut BTreeMap<String, BTreeSet<Vector<i64>>>>, name: &str, scc: &super::front::Comp, given: Vec<(String, super::native::component::Given)>) -> Result<()> {
+    // Each relation's answers one after another, each keeping its runs' orders (AD-008).
+    let mut by: BTreeMap<String, super::native::component::Given> = BTreeMap::new();
     for (p, got) in given {
-        by.entry(p).or_default().extend(got);
+        by.entry(p).or_default().append(got);
     }
     if let Some(log) = log {
         // The log lives the run: its rows made in the thread's long room (decision 0342, amended 2026-11-24).
@@ -608,7 +611,7 @@ fn add_answers(db: &Connection, answered: &mut BTreeMap<String, Vec<Vector<i64>>
     }
     for (p, rows) in by {
         if let Some(req) = p.strip_prefix(super::answers::HELD_BACK) {
-            super::native::component::defer(db, name, req, rows)?;
+            super::native::component::defer(db, name, req, rows.into_rows())?;
         } else if scc.contains(&p) {
             super::native::component::add(db, name, &p, &rows)?;
         } else {
@@ -3170,7 +3173,7 @@ impl<'a> Run<'a, '_> {
         });
         let vs = Arc::clone(&self.versions);
         let b = vs.at(k);
-        let snap = match ran { Some((name, line, order)) if joins::may_hold() => WalkSnap::take(self.db, name, line, &b, first, &heavy).map(|s| (s, order.to_vec())), _ => None };
+        let snap = match ran { Some((name, line, order)) if joins::may_hold() => WalkSnap::take(self.db, name, line, &b, first, &heavy, &|r, c| self.model.ndv.at(r, c).copied()).map(|s| (s, order.to_vec())), _ => None };
         let holds = snap.is_some();
         let rels: BTreeSet<String> = (0..b.len()).filter_map(|i| b.atom(i)).map(|a| b.rel(a).to_owned()).collect();
         // The run's versions, shared: the search prices the rule by its handle, under the fields of its version.
@@ -4227,7 +4230,18 @@ impl<'a> Run<'a, '_> {
         let rels: Vec<&str> = scc.iter().collect();
         let ri: BTreeMap<String, usize> = rels.iter().enumerate().map(|(i, r)| ((*r).to_owned(), i)).collect();
         let name = format!("prog_{}", rels[0]);
-        let mut gates: Vec<(&str, &super::program_image::ArchivedGateRef)> = f.gates().iter().map(|g| (f.text(g.key), g)).filter(|(g, _)| scc.contains(g)).collect();
+        // A gate holds a negation or aggregate of its relation back until that relation is quiet in its component. One
+        // whose relation lies below the component waits for nothing: the relation is complete before the component runs,
+        // whatever its quiet relations (what the relation read where the rewrite made the gate). The rewrite gates a
+        // negation where the whole program puts its relation inside the reader's component; a stage's program can hold
+        // that relation in a lower stratum (the data layer's stage over Python's scopes: `cls_late` below `walk`, the
+        // gate's ask inlined into its `done`). Its rule (`done :- ask`) is then an ordinary one, kept and run as
+        // written. A gate with no relation is below when its asks and quiet relations are.
+        let below = |d: &super::program_image::ArchivedGateRef| match d.rel.as_ref() {
+            Some(&r) => !scc.contains(f.rel_name(r)),
+            None => d.src.is_some_and(|s| !scc.contains(f.text(s))) && d.quiet.iter().all(|&q| !scc.contains(f.rel_name(q))),
+        };
+        let mut gates: Vec<(&str, &super::program_image::ArchivedGateRef)> = f.gates().iter().map(|g| (f.text(g.key), g)).filter(|(g, d)| scc.contains(g) && !below(d)).collect();
         gates.sort_by(|a, b| (a.1.level, a.0).cmp(&(b.1.level, b.0)));
         // A gate's rule only placed it here.
         let rules: Vec<RuleKey> = rules.iter().copied().filter(|&r| !gates.iter().any(|(g, _)| *g == vs.head_at(r))).collect();
@@ -4895,6 +4909,7 @@ impl<'a> Run<'a, '_> {
             counted,
             unwalked: Vec::new(),
             earlier: Vec::new(),
+            under: Vec::new(),
             timed,
             stepped: Vec::new(),
             chunk: 1,
@@ -4974,7 +4989,7 @@ impl<'a> Run<'a, '_> {
         let versions = Arc::clone(&self.versions);
         let pf = versions.whole(self.version);
         let fields = vs.whole(self.version);
-        let Driving { scc: scc_owned, solving, sources, name, spec, rels: rels_owned, ri, views, sql_views, sql_probe, mut orders, mut probes, order_rules, nseeds, seeds, ngates, mut explained, mut counted, mut unwalked, mut earlier, mut timed, mut stepped, mut chunk, mut replanned_at, mut searched, keys, started, placed, shape, cpu_own, lab, not_taken, mut unplanned, mut handoff, mut expected, mut walled, mut wholes, mut lazy } = *d;
+        let Driving { scc: scc_owned, solving, sources, name, spec, rels: rels_owned, ri, views, sql_views, sql_probe, mut orders, mut probes, order_rules, nseeds, seeds, ngates, mut explained, mut counted, mut unwalked, mut earlier, mut under, mut timed, mut stepped, mut chunk, mut replanned_at, mut searched, keys, started, placed, shape, cpu_own, lab, not_taken, mut unplanned, mut handoff, mut expected, mut walled, mut wholes, mut lazy } = *d;
         let scc = &scc_owned;
         let rels: Vec<&String> = rels_owned.iter().collect();
         // Each line's rule as the planner reads it: the seeds' orders, then the probes' (their rules fixed, their
@@ -5069,7 +5084,7 @@ impl<'a> Run<'a, '_> {
                     drop(rels);
                     Box::new(Driving {
                         scc: scc_owned, solving, sources, name, spec, rels: rels_owned, ri, views, sql_views, sql_probe, orders, probes, order_rules, nseeds, seeds, ngates,
-                        explained, counted, unwalked, earlier, timed, stepped, chunk, replanned_at, searched, keys, started, placed, shape, lab, not_taken, unplanned, handoff, expected, walled, wholes, lazy,
+                        explained, counted, unwalked, earlier, under, timed, stepped, chunk, replanned_at, searched, keys, started, placed, shape, lab, not_taken, unplanned, handoff, expected, walled, wholes, lazy,
                         cpu_own: if profiling { let (u, s) = crate::code_rule_dsl::prof::thread_usage(); u + s - cpu_at } else { 0.0 },
                     })
                 }};
@@ -5429,6 +5444,7 @@ impl<'a> Run<'a, '_> {
                 if let Some(c) = stepped.get_mut(line) { c.clear(); }
                 if ran.iter().any(|&(a, _)| a > 0) { earlier[line].push((std::mem::replace(&mut probes[k].2, new), units(&ran, unwalked.get(line)))); }
                 else { probes[k].2 = new; }
+                if let Some(u) = under.get_mut(line) { u.placed(); }
             }
             // Decision 0206, the handoff: a join cut at its check, then replaced, reads the rows of its first atom its
             // old order left, under a limit of `slow_factor` times its price for them. Cut again, the order with the
@@ -5445,6 +5461,9 @@ impl<'a> Run<'a, '_> {
                 let order_now = |orders: &Vec<(RuleKey, Vec<Step>)>, probes: &Vec<(RuleKey, usize, Vec<Step>)>, wholes: &HashMap<usize, Vec<Step>>| -> Vec<Step> {
                     if seed { orders[line].1.clone() } else if whole { wholes[&k].clone() } else { probes[k].2.clone() }
                 };
+                // Q80's measure of the order running: every cut of it so far, this one's too (`joins::UnderOrder`).
+                if under.len() <= line { under.resize(line + 1, joins::UnderOrder::default()); }
+                let (ran_order, done_order) = under[line].cut(c.work, c.done);
                 let mut old = if led { Some(order_now(&orders, &probes, &wholes)) } else { before.clone() };
                 let cut_lead = old.as_ref().map_or_else(|| order_now(&orders, &probes, &wholes)[0].at, |o| o[0].at);
                 // Puts `new` in the engine for the line, and in the driver's place for it; its counts so far stay
@@ -5452,6 +5471,7 @@ impl<'a> Run<'a, '_> {
                 macro_rules! place {
                     ($new:expr) => {{
                         let new: Vec<Step> = $new;
+                        if let Some(u) = under.get_mut(line) { u.placed(); }
                         let at = first.map(|ai| new.iter().position(|s| s.at == ai).expect("the delta atom"));
                         match self.whole_join_spec(&b, &new, at, &ri, scc, native_rels) {
                             Some(spec) => {
@@ -5540,7 +5560,7 @@ impl<'a> Run<'a, '_> {
                                     return Some((new, "planned again now"));
                                 }
                                 let others: Vec<(Vec<Step>, f64)> = cx.runners_up.into_iter().filter(|(o, _)| o.len() == b.len() && !same_order(o, &running)).collect();
-                                joins::over_measured(&others, ran, c.done, c.left).map(|o| (o, "planned again into the order it runs: a runner-up priced under what it measured goes on"))
+                                joins::over_measured(&others, ran_order, done_order, c.left).map(|o| (o, "planned again into the order it runs: a runner-up priced under what it measured goes on"))
                             });
                             if let Some((new, why)) = new {
                                 if joins::trials_on() {
@@ -5604,7 +5624,7 @@ impl<'a> Run<'a, '_> {
                     let lead_src = match b.view(lead) { Lit::Atom(a) if hp.is_some() => super::native::component::held(self.db, b.rel(a)), _ => None };
                     let walker = lead_src.as_ref().map(|_| {
                         let db = self.db;
-                        Walker::new(&b, lead, joins::walk_width(), &|rel| super::native::component::held(db, rel), &|x| super::native::component::symbol_id(db, x).ok().flatten())
+                        Walker::new(&b, lead, joins::walk_width(), &|rel| super::native::component::held(db, rel), &|x| super::native::component::symbol_id(db, x).ok().flatten(), &|r, c| self.model.ndv.at(r, c).copied())
                     });
                     let lead_cols = match b.view(lead) { Lit::Atom(_) => b.args(lead).len(), _ => 0 };
                     let values = |ids: &[u32]| -> Vec<Vector<i64>> {
@@ -5726,7 +5746,7 @@ impl<'a> Run<'a, '_> {
                             let x2 = match (b.view(lead_at), w) {
                                 (Lit::Atom(a), Some(_)) => super::native::component::held(this.db, b.rel(a)).map(|src| {
                                     let db = this.db;
-                                    let walker = Walker::new(&b, lead_at, joins::walk_width(), &|rel| super::native::component::held(db, rel), &|x| super::native::component::symbol_id(db, x).ok().flatten());
+                                    let walker = Walker::new(&b, lead_at, joins::walk_width(), &|rel| super::native::component::held(db, rel), &|x| super::native::component::symbol_id(db, x).ok().flatten(), &|r, c| this.model.ndv.at(r, c).copied());
                                     // The walk starts from lead rows: those of the sample matching the lead's constants and
                                     // repeated variables. Per row sampled, as the trial's work is (the fixture's `kind`
                                     // rows walked as calls measured 15 times the trial).
@@ -8179,16 +8199,19 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
                 }
             }
             let types: Vec<u8> = cols.iter().map(|t| sym_char(&run.model.inputs, t) as u8).collect();
-            let mut set: rustc_hash::FxHashSet<&[i64]> = rustc_hash::FxHashSet::default();
+            // The facts written in an order (the design "Planned Row Orders", step 4: inputs are loaded in one): on
+            // every column, the loader's sort counted, a repeat dropped beside the row it repeats.
             let mut unique: Vector<i64> = rerail_blocks::vector::Vector::with_capacity(rows.len());
             if cols.is_empty() {
                 // A relation of no columns holds its one fact or none.
             } else {
-                for row in rows.chunks_exact(cols.len()) {
-                    if set.insert(row) {
-                        unique.extend_from_slice(row);
-                    }
+                let mut sorted: Vec<&[i64]> = rows.chunks_exact(cols.len()).collect();
+                if sorted.windows(2).any(|w| w[0] > w[1]) {
+                    crate::code_rule_dsl::prof::count("input load: a program's facts written sorted", sorted.len());
+                    sorted.sort_unstable();
                 }
+                sorted.dedup();
+                sorted.into_iter().for_each(|row| unique.extend_from_slice(row));
             }
             let n = if cols.is_empty() { usize::from(!facts.is_empty()) } else { unique.len() / cols.len() };
             for c in 0..cols.len() {
@@ -8272,6 +8295,20 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
         }
         pinned.extend(more);
     }
+    // Decision 0622, amended: the relations sealed at their close, those that stay to the run's end or whose last
+    // reader is at least SEAL_SPAN strata after their own (`setfix::seal_only`). One read by the next few strata alone
+    // is gone soon after: its seal's decoding, paid on every read, bought nothing at the peak.
+    {
+        let span = seal_span();
+        let sealed: HashSet<String> = sccs
+            .iter()
+            .enumerate()
+            .flat_map(|(j, scc)| scc.iter().map(move |r| (j, r)))
+            .filter(|&(j, r)| pinned.contains(r) || last.get(r).is_some_and(|&l| l >= j + span))
+            .map(|(_, r)| r.to_owned())
+            .collect();
+        super::native::setfix::seal_only(sealed);
+    }
     // Kept relations given to the caller (`hand_off`) and dropped once no later stratum reads them.
     let mut handed: BTreeSet<String> = BTreeSet::new();
     let mut unindexed: BTreeSet<String> = BTreeSet::new();
@@ -8342,7 +8379,7 @@ fn run_within(program: &body::Placed, db: &Connection, inputs: Inputs, lowering:
     // The produced relations whose requests were posted together (`posted_together`): asked once, their answers taken
     // by their own strata (`Run::answered`), never asked again by a later stratum.
     let mut produced_asked: HashSet<String> = HashSet::new();
-    let mut arrived: HashMap<u64, Vec<(String, Vec<Vector<i64>>)>> = HashMap::new();
+    let mut arrived: HashMap<u64, Vec<(String, super::native::component::Given)>> = HashMap::new();
     // Relations no stratum reads, of strata that finished after the stratum following them ran: released or read
     // out at the next stratum, as they would have been at the one following them.
     let mut carry: Vec<String> = Vec::new();
@@ -10083,7 +10120,7 @@ struct Asked {
 fn take_answers<'a>(
     run: &mut Run<'a, '_>,
     asked: &mut Vec<Asked>,
-    arrived: &mut HashMap<u64, Vec<(String, Vec<Vector<i64>>)>>,
+    arrived: &mut HashMap<u64, Vec<(String, super::native::component::Given)>>,
     waiting: &mut Vec<(usize, String, Box<Driving>)>,
     outcome: &mut Outcome,
     carry: &mut Vec<String>,
@@ -10109,7 +10146,7 @@ fn take_answers<'a>(
         let a = asked.remove(k);
         run_counts().ask_suspensions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         run_counts().ask_suspended.fetch_add(a.since.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
-        let given: Vec<(String, Vec<Vector<i64>>)> = a.tickets.iter().flat_map(|t| arrived.remove(t).unwrap_or_default()).collect();
+        let given: Vec<(String, super::native::component::Given)> = a.tickets.iter().flat_map(|t| arrived.remove(t).unwrap_or_default()).collect();
         let _stratum = super::profile::span(|| format!("stratum {} (after its answers)", if a.key.len() > 80 { format!("{}…", &a.key[..80]) } else { a.key.clone() }));
         let log = run.logs_posted.then(|| run.answer_logs.entry(a.at).or_default());
         add_answers(&run.db, &mut run.answered, log, &a.d.name, &a.d.scc, given)?;
@@ -10309,6 +10346,12 @@ fn release_unread(db: &Connection, run: &mut Run<'_, '_>, gone: Vec<String>, pin
         }
     }
     early.released += done.len();
+}
+
+/// The strata a relation's last reader is past its own for it to be sealed at its close (`setfix::seal_only`):
+/// `RERAIL_SEAL_SPAN`, else 8.
+fn seal_span() -> usize {
+    super::profile::setting(|| std::env::var("RERAIL_SEAL_SPAN").ok().and_then(|v| v.parse().ok()).unwrap_or(8))
 }
 
 /// Per relation, the last stratum (an index into `sccs`) whose rules read it (`first_reads`' reading).
@@ -10597,6 +10640,9 @@ pub struct WalkSnap {
     /// Decision 0245: each body atom's columns whose heavy values were made, by relation and column: the `HEAVY`
     /// most common, as the inline trials split by them (`Run::heavy_parts`).
     pub heavy: HashMap<(String, usize), Vector<i64>>,
+    /// The planner's distinct values of each body atom's columns, where it counts them: a walk plans its steps'
+    /// probes by them (`Reuse`).
+    pub ndv: HashMap<(String, usize), f64>,
 }
 
 /// Orders a background search walks, at most: its best-priced, and the one that ran.
@@ -10636,14 +10682,18 @@ impl WalkSnap {
     /// what a request holds by its line's relations; the line is priced instead. A negated view is not held (a walk
     /// takes a negated relation it does not hold as passing).
     /// Read by the scope alone (`Db`): a stratum off the run's thread asks too, and reads no SQL (decision 0113).
-    pub fn take(db: crate::code_rule_dsl::facts::vtab::Db<'_>, name: &str, line: usize, b: &Body<'_>, first: Option<usize>, heavy_of: &dyn Fn(&str, usize) -> Option<Vector<i64>>) -> Option<WalkSnap> {
+    pub fn take(db: crate::code_rule_dsl::facts::vtab::Db<'_>, name: &str, line: usize, b: &Body<'_>, first: Option<usize>, heavy_of: &dyn Fn(&str, usize) -> Option<Vector<i64>>, ndv_of: &dyn Fn(&str, usize) -> Option<f64>) -> Option<WalkSnap> {
         use super::native::component as engine;
         let mut rels = HashMap::new();
         let mut syms = HashMap::new();
         let mut heavy = HashMap::new();
+        let mut ndv = HashMap::new();
         for i in 0..b.len() {
             let Lit::Atom(a) = b.view(i) else { continue };
             let rel = b.rel(a);
+            for c in 0..b.args(i).len() {
+                if let Some(n) = ndv_of(rel, c) { ndv.insert((rel.to_string(), c), n); }
+            }
             if !a.neg() {
                 for (c, t) in b.args(i).iter().enumerate() {
                     if t.var().is_some() && let Some(h) = heavy_of(rel, c) { heavy.insert((rel.to_string(), c), h); }
@@ -10671,7 +10721,7 @@ impl WalkSnap {
             let rows = v.into_iter().take(16 * joins::walk_rows()).map(|(_, id)| (0..width).map(|c| src.at(id as usize).at(c)).collect()).collect();
             Some((rows, ids.len() as f64))
         });
-        Some(WalkSnap { rels, syms, delta, heavy })
+        Some(WalkSnap { rels, syms, delta, heavy, ndv })
     }
 
     /// The checks right after order `o`'s lead, as body literals: atoms over the lead's variables and constants alone.
@@ -10930,7 +10980,7 @@ impl WalkSnap {
             let Some(lead) = o.first().map(|s| s.at) else { continue };
             let prefix: Vector<usize> = o.iter().take(1 + Self::checks(b, &o).len()).map(|s| s.at).collect();
             let st = starts.entry(prefix).or_insert_with(|| self.starts(b, &o, first)).as_ref();
-            let walker = walkers.entry(lead).or_insert_with(|| Walker::new(b, lead, joins::walk_width(), &|rel| self.rels.get(rel).cloned(), &|x| self.syms.get(x).copied()));
+            let walker = walkers.entry(lead).or_insert_with(|| Walker::new(b, lead, joins::walk_width(), &|rel| self.rels.get(rel).cloned(), &|x| self.syms.get(x).copied(), &|r, c| self.ndv.get(&(r.to_owned(), c)).copied()));
             // From the rows past the checks: the walk tests them again, each passing, and goes on. Its work past the
             // checks is the share passing them times its work less theirs. A walk whose sample ran out before its
             // last step measured nothing past it, and is not ranked.
@@ -10953,7 +11003,7 @@ impl WalkSnap {
                 let mut got = Vec::new();
                 for k in 1..=reps as u64 {
                     WALK_SALT.with(|s| s.set(k));
-                    let w2 = Walker::new(b, lead, joins::walk_width(), &|rel| self.rels.get(rel).cloned(), &|x| self.syms.get(x).copied());
+                    let w2 = Walker::new(b, lead, joins::walk_width(), &|rel| self.rels.get(rel).cloned(), &|x| self.syms.get(x).copied(), &|r, c| self.ndv.get(&(r.to_owned(), c)).copied());
                     let e = self.starts(b, &o, first).and_then(|st| {
                         let k = st.checks as f64;
                         let part = |rows: &[Vector<i64>]| -> Option<f64> { if rows.is_empty() { return Some(0.0) } let per = w2.work(&o, rows); (!w2.emptied()).then(|| (per - k).max(0.0)) };
@@ -10970,6 +11020,11 @@ impl WalkSnap {
                 joins::log(|| format!("walk spread {}: {} of {reps} measured, mean {m:.0}, sd {sd:.0} ({:.0}%), {lo:.0} to {hi:.0}", o.iter().map(|s| s.at.to_string()).collect::<Vec<_>>().join("."), got.len(), 100.0 * sd / m.max(1.0)));
             }
             walked.push((joins::steps(&o), est, price));
+        }
+        // Each walker's probes by literal, those its steps' plans answered by a key probed before (`Reuse`), and the
+        // rows read.
+        for w in walkers.values().filter(|w| w.probes() > 0) {
+            joins::log(|| format!("walks {}: {}", b.head_text(), w.spent()));
         }
         // Without the order that ran walked, the walks have nothing to be compared with: priced, as before.
         let Some(ran_w) = ran_w.filter(|w| *w > 0.0) else {
@@ -11065,6 +11120,43 @@ fn heavy_link(b: &Body<'_>, lead: usize, has: &dyn Fn(&str, usize) -> bool) -> O
 ///
 /// Each step adds the bindings it reads. Exact where the sample holds every binding. A binding is the rule's
 /// variables by their slots.
+/// A walk's probe as read: its estimate of its matches, the rows it read, whether one matched, and an expansion's
+/// matches by its free columns' values.
+#[derive(Default)]
+struct Probed {
+    est: f64,
+    read: u64,
+    found: bool,
+    rows: Vec<Vector<i64>>,
+}
+
+/// How a walk's step reads its probes, planned before it probes: from the order (which variables its key reads) and
+/// the planner's distinct values of the columns that bound them. `reexport`'s `!declared_fq(fq)` has no key the
+/// binding gives (`fq` is a function's value, which a walk does not bind): its 2,048 probes asked one question, and
+/// read whole they read the same 80 K rows each time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reuse {
+    /// The key reads no variable of the binding: one probe for every binding.
+    Once,
+    /// The bindings repeat the key's values, at least two a value: a probe a value, held by its key in a map of
+    /// that many.
+    ByKey(usize),
+    /// A probe a binding: their keys are expected to be distinct, or the planner has no count of them.
+    Each,
+}
+
+impl Reuse {
+    /// The step's reuse, with `bindings` to probe whose key reads variables of `distinct` values together (`None`:
+    /// no key variable, or no count of one).
+    pub fn plan(keyed: bool, distinct: Option<f64>, bindings: usize) -> Reuse {
+        match distinct {
+            _ if !keyed => Reuse::Once,
+            Some(d) if d >= 1.0 && 2.0 * d <= bindings as f64 => Reuse::ByKey(d as usize),
+            _ => Reuse::Each,
+        }
+    }
+}
+
 pub struct Walker<'a, 'v> {
     b: &'a Body<'v>,
     lead: usize,
@@ -11078,18 +11170,24 @@ pub struct Walker<'a, 'v> {
     probes: std::cell::Cell<u64>,
     /// The sampler's state: each thinning draws from it, so walks are unbiased and repeatable.
     seed: std::cell::Cell<u64>,
-    /// Per body literal: its probes, the candidate rows they read, and their CPU seconds (the log's measure).
-    spent: std::cell::RefCell<HashMap<usize, (u64, u64, f64)>>,
+    /// Per body literal: its probes, the candidate rows they read, their CPU seconds (the log's measure), and the
+    /// probes its memo answered (`memo`).
+    spent: std::cell::RefCell<HashMap<usize, (u64, u64, f64, u64)>>,
+    /// Each body atom's columns' distinct values, as the planner counts them (`ndv`): how often a step's key repeats
+    /// among its bindings is planned from them (`Reuse`).
+    ndv: Vec<Vec<Option<f64>>>,
     /// Decision 0243: whether the last walk's sample ran out of bindings before its last step.
     emptied: std::cell::Cell<bool>,
 }
 
 impl<'a, 'v> Walker<'a, 'v> {
-    pub fn new(b: &'a Body<'v>, lead: usize, width: usize, rel: &dyn Fn(&str) -> Option<std::sync::Arc<super::native::component::InRel>>, sym: &dyn Fn(&str) -> Option<i64>) -> Walker<'a, 'v> {
-        let (mut rels, mut consts) = (Vec::new(), Vec::new());
+    /// `ndv`: the planner's distinct values of a relation's column, where it counts them.
+    pub fn new(b: &'a Body<'v>, lead: usize, width: usize, rel: &dyn Fn(&str) -> Option<std::sync::Arc<super::native::component::InRel>>, sym: &dyn Fn(&str) -> Option<i64>, ndv: &dyn Fn(&str, usize) -> Option<f64>) -> Walker<'a, 'v> {
+        let (mut rels, mut consts, mut ndvs) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..b.len() {
-            let Lit::Atom(a) = b.view(i) else { rels.push(None); consts.push(Vec::new()); continue };
+            let Lit::Atom(a) = b.view(i) else { rels.push(None); consts.push(Vec::new()); ndvs.push(Vec::new()); continue };
             rels.push(rel(b.rel(a)));
+            ndvs.push((0..b.args(i).len()).map(|c| ndv(b.rel(a), c)).collect());
             consts.push(b.args(i).iter().enumerate().filter_map(|(c, t)| match *t {
                 TermRef::Int(i) => Some((c, Some(i))),
                 TermRef::Branded(a) => Some((c, Some(a.value()))),
@@ -11097,7 +11195,7 @@ impl<'a, 'v> Walker<'a, 'v> {
                 _ => None,
             }).collect());
         }
-        Walker { b, lead, vars: b.rule.var_count(), rels, consts, width: width.max(1), probes: std::cell::Cell::new(0), seed: std::cell::Cell::new(0x0227_5eed ^ walk_salt("walker")), spent: Default::default(), emptied: std::cell::Cell::new(false) }
+        Walker { b, lead, vars: b.rule.var_count(), rels, consts, width: width.max(1), probes: std::cell::Cell::new(0), seed: std::cell::Cell::new(0x0227_5eed ^ walk_salt("walker")), spent: Default::default(), ndv: ndvs, emptied: std::cell::Cell::new(false) }
     }
 
     /// Whether the last walk's sample ran out of bindings before its last step: where it was a sample, its zero is
@@ -11113,9 +11211,16 @@ impl<'a, 'v> Walker<'a, 'v> {
 
     /// Per body literal probed: its relation, probes and milliseconds.
     pub(super) fn spent(&self) -> String {
-        let mut v: Vec<_> = self.spent.borrow().iter().map(|(&d, &(n, r, t))| (d, n, r, t)).collect();
+        let mut v: Vec<_> = self.spent.borrow().iter().map(|(&d, &(n, r, t, h))| (d, n, r, t, h)).collect();
         v.sort_by_key(|x| x.0);
-        v.iter().map(|(d, n, r, t)| format!("{d} {}: {n} probes reading {r} rows in {:.1} ms CPU", match self.b.view(*d) { Lit::Atom(a) => self.b.rel(a).to_string(), _ => "?".into() }, t * 1e3)).collect::<Vec<_>>().join(", ")
+        v.iter().map(|(d, n, r, t, h)| format!("{d} {}: {n} probes ({h} by a key probed before) reading {r} rows in {:.1} ms CPU", match self.b.view(*d) { Lit::Atom(a) => self.b.rel(a).to_string(), _ => "?".into() }, t * 1e3)).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Per body literal: its probes and those its memo answered, by a key it was probed by before.
+    pub fn repeats(&self) -> Vec<(usize, u64, u64)> {
+        let mut v: Vec<_> = self.spent.borrow().iter().map(|(&d, &(n, _, _, h))| (d, n, h)).collect();
+        v.sort_by_key(|x| x.0);
+        v
     }
 
     /// Order `o`'s work per lead row, from the lead rows `starts` (each its values by the lead's columns).
@@ -11130,6 +11235,11 @@ impl<'a, 'v> Walker<'a, 'v> {
         if starts.is_empty() { return 0.0 }
         let n = self.vars;
         let mut bound = vec![false; n];
+        // Each bound variable's distinct values: the planner's of the column that bound it (`Reuse`).
+        let mut values: Vec<Option<f64>> = vec![None; n];
+        for (c, t) in b.args(self.lead).iter().enumerate() {
+            if let Some(v) = t.var() { values[v.index()] = self.ndv[self.lead].get(c).copied().flatten(); }
+        }
         // Decision 0247: each binding carries the share of a lead row's bindings it stands for; a step's work is
         // their sum.
         let w0 = 1.0 / starts.len() as f64;
@@ -11176,19 +11286,34 @@ impl<'a, 'v> Walker<'a, 'v> {
                 else if free.iter().any(|f| f.1 == i) { repeat.push((c, i)); }
                 else { free.push((c, i)); }
             }
+            // The step's probes, planned (`Reuse`): whether its key reads the binding, and how many values it can take.
+            let keyed = kfrom.iter().any(|k| k.is_err());
+            let distinct = kfrom.iter().filter_map(|k| k.err()).try_fold(1.0f64, |d, i| values[i].map(|v| d * v));
+            let key_of = |bind: &Vector<i64>| -> Vector<i64> { kfrom.iter().map(|k| match *k { Ok(v) => v, Err(i) => bind[i] }).collect() };
             // An expansion samples `width` of its matches, or 16 times that where checks follow it (a filter, the
             // atom closing a cycle): a check passing few rows is measured on enough of them. The sample is thinned
             // back to `width` before the next expansion.
             let expands = !a.neg() && !free.is_empty();
+            // Decision 0236 on a check: a binding passed on whether the sample drew its match. `e(n, j)`'s bucket held
+            // 3 to 5 rows, and drawn 2 of them, the triangle's walk passed 0.67 of its work. A check whose key binds
+            // every column matches at most one row (a relation is a set): its sample's estimate of its matches is its
+            // chance to pass, and the binding is carried at that weight.
+            let weighed = !a.neg() && free.is_empty() && kcols.len() == args.len();
             let reservoir = if expands {
                 // Decision 0247: thinned by the next step's size. At most `16 * width` by weight first, then `width`
                 // by weight times each binding's candidates here (`probe_size`): a uniform thinning of equal weights
                 // dropped a large function's rows as often as a small one's, and walks varied by 27% to 41%.
                 if sample.len() > 16 * width { sample = self.priority(sample, 16 * width); }
                 if sample.len() > width {
+                    let reuse = Reuse::plan(keyed, distinct, sample.len());
+                    let (mut once, mut known) = (None, HashMap::with_capacity(match reuse { Reuse::ByKey(d) => d, _ => 0 }));
                     let sizes: Vector<f64> = sample.iter().map(|(w, bind)| {
-                        let key: Vector<i64> = kfrom.iter().map(|k| match *k { Ok(v) => v, Err(i) => bind[i] }).collect();
-                        w * rel.probe_size(&kcols, &key)
+                        let size = match reuse {
+                            Reuse::Once => *once.get_or_insert_with(|| rel.probe_size(&kcols, &key_of(bind))),
+                            Reuse::ByKey(_) => *known.entry(key_of(bind)).or_insert_with_key(|key| rel.probe_size(&kcols, key)),
+                            Reuse::Each => rel.probe_size(&kcols, &key_of(bind)),
+                        };
+                        w * size
                     }).collect();
                     self.probes.set(self.probes.get() + sample.len() as u64);
                     sample = self.priority_sized(sample, &sizes, width);
@@ -11200,7 +11325,18 @@ impl<'a, 'v> Walker<'a, 'v> {
                     _ => false,
                 });
                 if checked { 16 * width } else { width }
-            } else { width };
+            } else if !free.is_empty() {
+                // A negation over a variable the walk does not bind (a function's value, `fq = @dot(m, n)` before
+                // `!declared_fq(fq)`): no key to read it by, drawn as before (read whole, `reexport`'s 2,048 probes
+                // read 163 M rows).
+                width
+            } else if weighed {
+                width
+            } else {
+                // A negation, or a check with a column its key leaves to any value (`_`), reads all its candidates:
+                // it passes a binding on whether one matches, which a sample of them cannot estimate without bias.
+                usize::MAX
+            };
             // Decision 0247: the matches carried on, each with the share it stands for: its binding's, times the
             // probe's estimate over the rows it read (a probe reads at most `reservoir` of its candidates). They
             // are thinned by priority sampling (`priority`). A uniform draw over the rows read gave a function of
@@ -11209,37 +11345,46 @@ impl<'a, 'v> Walker<'a, 'v> {
             let mut next: Vec<(f64, Vector<i64>)> = Vec::new();
             let t_step = super::native::component::thread_cpu();
             let n_step = sample.len() as u64;
-            let mut r_step = 0u64;
-            for (wb, bind) in &sample {
-                let key: Vector<i64> = kfrom.iter().map(|k| match *k { Ok(v) => v, Err(i) => bind[i] }).collect();
-                let (mut found, mut read) = (false, 0u64);
-                let mut mine: Vec<Vector<i64>> = Vec::new();
-                self.probes.set(self.probes.get() + 1);
-                // Decision 0236: a probe with more candidates than the reservoir reads that many of them, drawn by
-                // position, and its matches are estimated from their share (an order probing `kind` by its
-                // constant alone read every call).
-                let est = rel.probe_sample(&kcols, &key, reservoir, &mut || self.draw(), &mut |row| {
-                    read += 1;
+            let (mut r_step, mut h_step) = (0u64, 0u64);
+            // Decision 0236: a probe with more candidates than the reservoir reads that many of them, drawn by
+            // position, and its matches are estimated from their share (an order probing `kind` by its constant
+            // alone read every call). A sampled outcome a key's bindings share is an unbiased estimate for each.
+            let probe = |key: &Vector<i64>| -> Probed {
+                let mut p = Probed::default();
+                let est = rel.probe_sample(&kcols, key, reservoir, &mut || self.draw(), &mut |row| {
+                    p.read += 1;
                     let ok = repeat.iter().all(|&(c, i)| free.iter().find(|f| f.1 == i).is_some_and(|f| row(f.0) == row(c)));
                     if !ok { return }
-                    found = true;
+                    p.found = true;
                     if expands {
-                        let mut e = bind.clone();
-                        for &(c, i) in &free { e[i] = row(c); }
-                        mine.push(e);
+                        p.rows.push(free.iter().map(|&(c, _)| row(c)).collect());
                     }
                 });
-                r_step += read;
-                if expands {
-                    let w = if read > 0 { wb * est / read as f64 } else { 0.0 };
-                    next.extend(mine.into_iter().map(|e| (w, e)));
-                } else if a.neg() != found {
-                    next.push((*wb, bind.clone()));
-                }
+                p.est = est;
+                p
+            };
+            let reuse = Reuse::plan(keyed, distinct, sample.len());
+            let mut once: Option<Probed> = None;
+            let mut known: HashMap<Vector<i64>, Probed> = HashMap::with_capacity(match reuse { Reuse::ByKey(d) => d, _ => 0 });
+            for (wb, bind) in &sample {
+                self.probes.set(self.probes.get() + 1);
+                let fresh;
+                let p = match reuse {
+                    Reuse::Once => {
+                        if once.is_some() { h_step += 1 } else { let p = probe(&key_of(bind)); r_step += p.read; once = Some(p) }
+                        once.as_ref().expect("probed")
+                    }
+                    Reuse::ByKey(_) => match known.entry(key_of(bind)) {
+                        std::collections::hash_map::Entry::Occupied(e) => { h_step += 1; &*e.into_mut() }
+                        std::collections::hash_map::Entry::Vacant(e) => { let p = probe(e.key()); r_step += p.read; &*e.insert(p) }
+                    },
+                    Reuse::Each => { fresh = probe(&key_of(bind)); r_step += fresh.read; &fresh }
+                };
+                self.push_probed(p, wb, bind, expands, weighed, a.neg(), &free, &mut next);
             }
-            { let mut sp = self.spent.borrow_mut(); let e = sp.entry(s.at).or_default(); e.0 += n_step; e.1 += r_step; e.2 += super::native::component::thread_cpu() - t_step; }
+            { let mut sp = self.spent.borrow_mut(); let e = sp.entry(s.at).or_default(); e.0 += n_step; e.1 += r_step; e.2 += super::native::component::thread_cpu() - t_step; e.3 += h_step; }
             if expands {
-                for &(_, i) in &free { bound[i] = true; }
+                for &(c, i) in &free { bound[i] = true; values[i] = self.ndv[s.at].get(c).copied().flatten(); }
                 // Carried at most `16 * width`: the next expansion thins them by its own size.
                 if next.len() > 16 * width { next = self.priority(next, 16 * width); }
             }
@@ -11254,6 +11399,25 @@ impl<'a, 'v> Walker<'a, 'v> {
 }
 
 impl Walker<'_, '_> {
+    /// The bindings a probe's outcome `p` carries on from binding `bind` of weight `wb`: an expansion's matches at
+    /// its share of the estimate, a check bound on every column at its estimate (`weighed`), another check by
+    /// whether one matched.
+    #[allow(clippy::too_many_arguments)]
+    fn push_probed(&self, p: &Probed, wb: &f64, bind: &Vector<i64>, expands: bool, weighed: bool, neg: bool, free: &[(usize, usize)], next: &mut Vec<(f64, Vector<i64>)>) {
+        if expands {
+            let w = if p.read > 0 { wb * p.est / p.read as f64 } else { 0.0 };
+            next.extend(p.rows.iter().map(|vals| {
+                let mut e = bind.clone();
+                for (&(_, i), &v) in free.iter().zip(vals.iter()) { e[i] = v; }
+                (w, e)
+            }));
+        } else if weighed {
+            if p.est > 0.0 { next.push((wb * p.est, bind.clone())); }
+        } else if neg != p.found {
+            next.push((*wb, bind.clone()));
+        }
+    }
+
     /// Decision 0247: priority sampling (Duffield, Lund and Thorup): `k` of `items`, each a weight and a binding,
     /// whose weights estimate any subset's sum without bias. Each item's priority is its weight over a uniform
     /// draw; the `k` highest are kept. An item heavier than the next priority is always among them, and keeps its
@@ -11324,7 +11488,7 @@ mod ordered_tests {
     fn a_changed_reads_rows_that_agree_on_the_read_columns_are_no_change() {
         use crate::code_rule_dsl::facts::vtab::Source;
         let cols = || ["a", "b", "c"].map(String::from).to_vec();
-        let rel = |rows: &[[i64; 3]]| crate::code_rule_dsl::logic::native::component::columns_source(cols(), (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect());
+        let rel = |rows: &[[i64; 3]]| crate::code_rule_dsl::logic::native::component::columns_source(cols(), (0..3).map(|c| Some(rows.iter().map(|r| r[c]).collect())).collect(), rerail_blocks::order::Order::on(0, &[]));
         let minus = rel(&[[1, 10, 5], [2, 20, 6], [3, 30, 7], [2, 20, 1]]);
         let plus = rel(&[[1, 10, 9], [2, 21, 6], [4, 40, 7], [1, 10, 8]]);
         let rows = |s: &Arc<dyn Source>| (0..s.len()).map(|r| (0..3).map(|c| s.value(r, c)).collect::<Vec<i64>>()).collect::<Vec<_>>();
@@ -11733,7 +11897,7 @@ mod ordered_tests {
                 self.0.extend(&later.0);
             }
         }
-        let read = || filed::read(|base: Option<&Probed>, own: Option<&Probed>| base.into_iter().chain(own).flat_map(|p| p.0.clone()).collect::<Vec<u32>>());
+        let read = || filed::read(|layers: &[&Probed]| layers.iter().flat_map(|p| p.0.clone()).collect::<Vec<u32>>());
         let _run = rerail_prof::code_rule_dsl::logic::profile::test_run();
         let _plans = KeepPlans::start();
         let mut ordered = OrderedPlans::begin(2).expect("a corpus run's plans");
@@ -11894,6 +12058,42 @@ struct Past {
 }
 
 impl crate::code_rule_dsl::facts::vtab::Source for Past {
+    /// Its relation's runs, each read past the columns it skips: a run whose order leads with them (the document) is a
+    /// run each stretch of rows they hold equal, in the order of the columns after them; one ordered by no column it
+    /// reads past them is in order on all its columns, a run where a row falls.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        use rerail_blocks::order::{Laid, Order};
+        let k = self.columns().len();
+        let every = Order::on(0, &(1..k).collect::<Vec<_>>());
+        let mut out = Laid::no_rows();
+        for (a, b, o) in self.of.laid().runs() {
+            let lead: Vec<usize> = if o.by_values() { o.value_cols().take_while(|&c| c < self.skip).collect() } else { Vec::new() };
+            let rest: Vec<usize> = o.value_cols().skip(lead.len()).map_while(|c| c.checked_sub(self.skip)).collect();
+            let rest = match o.hash_cols() {
+                None => Order::of_cols(&rest),
+                Some(h) => {
+                    let h: Option<Vec<usize>> = h.map(|c| c.checked_sub(self.skip)).collect();
+                    h.map(|h| Order::hashed(h[0], &h[1..], &rest))
+                }
+            };
+            let mut lo = a;
+            for r in a..=b {
+                let ends = r == b || r > a && lead.iter().any(|&c| self.of.value(r as usize, c) != self.of.value(r as usize - 1, c));
+                if !ends {
+                    continue;
+                }
+                match &rest {
+                    Some(order) => out.push(r - lo, order.clone()),
+                    None => {
+                        let stretch = Laid::stated(r - lo, every.clone(), &|i, c| self.value((lo + i) as usize, c));
+                        out.extend(&stretch);
+                    }
+                }
+                lo = r;
+            }
+        }
+        out
+    }
     fn columns(&self) -> Vec<String> {
         self.of.columns().split_off(self.skip.min(self.of.columns().len()))
     }

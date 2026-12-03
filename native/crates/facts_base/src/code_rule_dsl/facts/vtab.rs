@@ -448,12 +448,6 @@ pub trait Source: Send + Sync {
     fn as_any(&self) -> Option<&dyn std::any::Any> { None }
     fn columns(&self) -> Vec<String>;
     fn len(&self) -> usize;
-    /// The rows a scan of it lists (decision 0431 §8: no scan lists a value): `len`, but a source whose rows past its
-    /// own are reached only by lookup (a chunk's tape values admitted in the fixpoint, `values::Layered`) lists its
-    /// own alone, the rows it held when bound.
-    fn scan_len(&self) -> usize {
-        self.len()
-    }
     /// Whether it has no row: `len() == 0` by default; a source that counts its rows by a walk (an axis) stops at the
     /// first.
     fn holds_none(&self) -> bool {
@@ -914,11 +908,10 @@ pub trait Source: Send + Sync {
     fn sorts_rows(&self, column: usize) -> bool {
         self.sorted_rows(column, 0).is_some()
     }
-    /// The columns its rows lie in order on, in turn (a kept relation's canonical order, decision 0456 K7), when
-    /// they do: a scan of its rows is in that order, with no sort.
-    fn order(&self) -> Option<rerail_blocks::vector::Vector<usize>> {
-        None
-    }
+    /// How its rows lie (the design "Planned Row Orders", step 4): runs back to back, each in its order, every row
+    /// in one. A scan of its rows reads them so, and a reader's plan reads that order in place. Every source states
+    /// it; none has no order.
+    fn laid(&self) -> rerail_blocks::order::Laid;
     /// Whether its rows are a kept relation's, read where they lie in the store's mapped chain (decision 0456 step
     /// 6b): rows that are work, which a run keeps as it keeps a relation it holds, where a view of an input's columns
     /// or an index's relation is made again in less than reading it back costs.
@@ -995,6 +988,9 @@ impl Source for Metadata {
     fn value(&self, _: usize, _: usize) -> i64 {
         unreachable!("an empty binding has no rows")
     }
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::no_rows()
+    }
 }
 
 /// A hash over each source's size and index shape, in buckets: statements prepared under one
@@ -1067,6 +1063,194 @@ pub trait Cells: Send + Sync + std::any::Any {
     /// view holds alive (these cells). `None` where the batch's directory is on no device.
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn node_view(&self, keep: Arc<dyn std::any::Any + Send + Sync>) -> Option<ViewInPlace>;
+}
+
+/// A chunk's `sources` as their rows leave it (decision 0724 §9: a node leaves its file as `Located`), for a reader that
+/// keeps them past it: each column declared a node's (`node_column(relation, column, its name)`, the declarations' types: a source of no
+/// kinds says only that a column may hold one, and a sibling's `a`, a node or -1, says it holds none) gives its cells located (`Cells::located`), and a probe of
+/// one is asked of the cells it names (`Cells::cell_of`). The chunk's sources share its cells, which a plain relation of
+/// its (`intval`) does not hold: they are the first source's that does. A chunk's cells are its growth's, and the next
+/// chunk's growth hands the same cells to other documents: SQL's waves keep a program's rows in tables across its
+/// chunks, and a session's families hold each file's batch beside the others', where two documents' nodes were one
+/// value and their rows one. The sources as they are where none holds cells.
+pub fn leaving_chunk<N: AsRef<str>>(sources: impl IntoIterator<Item = (N, Arc<dyn Source>)>, node_column: &dyn Fn(&str, usize, &str) -> bool) -> Vec<(N, Arc<dyn Source>)> {
+    let sources: Vec<(N, Arc<dyn Source>)> = sources.into_iter().collect();
+    let Some(cells) = sources.iter().find_map(|(_, s)| s.cells()) else { return sources };
+    sources
+        .into_iter()
+        .map(|(name, source)| {
+            let nodes: Vec<bool> = source.columns().iter().enumerate().map(|(c, col)| node_column(name.as_ref(), c, col)).collect();
+            if !nodes.contains(&true) {
+                return (name, source);
+            }
+            let located: Arc<dyn Source> = Arc::new(LeavingChunk { inner: source, cells: Arc::clone(&cells), nodes });
+            (name, located)
+        })
+        .collect()
+}
+
+/// `leaving_chunk`'s source: `inner`'s rows, their node columns (`nodes`) located by `cells`. Only what maps a node's
+/// value is read through; an order or a range over a node column is not `inner`'s (a located node orders by its
+/// document's key, a cell by its growth's making order), so neither is given.
+struct LeavingChunk {
+    inner: Arc<dyn Source>,
+    cells: Arc<dyn Cells>,
+    nodes: Vec<bool>,
+}
+
+impl LeavingChunk {
+    fn node(&self, column: usize) -> bool {
+        self.nodes.get(column).copied().unwrap_or(false)
+    }
+    /// A probe's value of `column` as `inner` holds it.
+    fn asked(&self, column: usize, v: i64) -> i64 {
+        if self.node(column) { self.cells.cell_of(v) } else { v }
+    }
+}
+
+impl Source for LeavingChunk {
+    /// `inner`'s runs, each order cut before its first node column: a located node does not lie in its cell's order.
+    /// A run led by a node column (or by a hash, which reads the values) is stated again as its located values lie,
+    /// on every column (`Laid::stated`).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        use rerail_blocks::order::{Laid, Lead, Order};
+        let k = self.inner.columns().len();
+        let mut l = Laid::no_rows();
+        for (a, b, o) in self.inner.laid().runs() {
+            match o.lead() {
+                &Lead::Col(c) if !self.node(c) => {
+                    let then: Vec<usize> = o.value_cols().skip(1).take_while(|&c| !self.node(c)).collect();
+                    l.push(b - a, Order::on(c, &then));
+                }
+                _ => l.extend(&Laid::stated(b - a, Order::every(k), &|r, c| self.value((a + r) as usize, c))),
+            }
+        }
+        l
+    }
+    fn columns(&self) -> Vec<String> {
+        self.inner.columns()
+    }
+    // What says nothing of a value is `inner`'s as it is: a source made on lookup (a session family's lazy part) is so
+    // through this one too, its length and documents its own.
+    fn revision(&self) -> Option<u64> {
+        self.inner.revision()
+    }
+    fn made_on_lookup(&self) -> bool {
+        self.inner.made_on_lookup()
+    }
+    fn complete_rows(&self) -> bool {
+        self.inner.complete_rows()
+    }
+    fn estimated_len(&self) -> usize {
+        self.inner.estimated_len()
+    }
+    fn known_len(&self) -> Option<usize> {
+        self.inner.known_len()
+    }
+    fn may_hold_rows(&self) -> bool {
+        self.inner.may_hold_rows()
+    }
+    fn lookup_cost(&self, column: usize) -> f64 {
+        self.inner.lookup_cost(column)
+    }
+    fn scan_cost(&self) -> f64 {
+        self.inner.scan_cost()
+    }
+    fn expect_lookups(&self, column: usize, keys: f64) {
+        self.inner.expect_lookups(column, keys)
+    }
+    fn prepare_lookup(&self, columns: &[usize]) {
+        self.inner.prepare_lookup(columns)
+    }
+    fn prepare_index(&self, columns: &[usize]) {
+        self.inner.prepare_index(columns)
+    }
+    fn doc_column(&self) -> Option<usize> {
+        self.inner.doc_column()
+    }
+    fn kept_to_doc(&self, column: usize) -> bool {
+        self.inner.kept_to_doc(column)
+    }
+    fn rows_of_own_documents(&self) -> bool {
+        self.inner.rows_of_own_documents()
+    }
+    fn rows_of_documents(&self, docs: &std::collections::BTreeSet<u32>) -> Option<rerail_blocks::vector::Vector<usize>> {
+        self.inner.rows_of_documents(docs)
+    }
+    fn failure(&self) -> Option<String> {
+        self.inner.failure()
+    }
+    fn failed(&self) -> Option<String> {
+        self.inner.failed()
+    }
+    // A probe by value is asked of the cells its node columns' values name.
+    fn lookup_in(&self, column: usize, values: &[i64], doc: i64) -> Option<rerail_blocks::vector::Vector<usize>> {
+        let asked: Vec<i64> = values.iter().map(|&v| self.asked(column, v)).collect();
+        self.inner.lookup_in(column, &asked, doc)
+    }
+    fn lookup_all(&self, equal: &[(usize, i64)]) -> Option<rerail_blocks::vector::Vector<usize>> {
+        let equal: Vec<(usize, i64)> = equal.iter().map(|&(c, v)| (c, self.asked(c, v))).collect();
+        self.inner.lookup_all(&equal)
+    }
+    fn holds(&self, equal: &[(usize, i64)]) -> Option<bool> {
+        let equal: Vec<(usize, i64)> = equal.iter().map(|&(c, v)| (c, self.asked(c, v))).collect();
+        self.inner.holds(&equal)
+    }
+    fn has_value(&self, column: usize, value: i64) -> Option<bool> {
+        self.inner.has_value(column, self.asked(column, value))
+    }
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+    fn estimated_matches(&self, column: usize, batch: bool) -> usize {
+        self.inner.estimated_matches(column, batch)
+    }
+    fn indexed(&self, column: usize) -> bool {
+        self.inner.indexed(column)
+    }
+    fn range_indexed(&self, column: usize) -> bool {
+        !self.node(column) && self.inner.range_indexed(column)
+    }
+    fn range_lookup(&self, column: usize, lower: Option<(i64, bool)>, upper: Option<(i64, bool)>) -> Option<Vector<usize>> {
+        if self.node(column) { None } else { self.inner.range_lookup(column, lower, upper) }
+    }
+    fn lookup(&self, column: usize, values: &[i64]) -> Option<Vector<usize>> {
+        if !self.node(column) {
+            return self.inner.lookup(column, values);
+        }
+        let asked: Vec<i64> = values.iter().map(|&v| self.cells.cell_of(v)).collect();
+        self.inner.lookup(column, &asked)
+    }
+    fn keys_rows(&self, column: usize) -> bool {
+        self.inner.keys_rows(column)
+    }
+    fn key_row(&self, column: usize, value: i64) -> Option<usize> {
+        self.inner.key_row(column, self.asked(column, value))
+    }
+    fn keys_nodes(&self, column: usize) -> bool {
+        self.node(column)
+    }
+    fn keys_documents(&self, column: usize) -> bool {
+        self.inner.keys_documents(column)
+    }
+    fn names_one_row(&self, keyed: &[(usize, Option<i64>)]) -> OneRow {
+        let keyed: Vec<(usize, Option<i64>)> = keyed.iter().map(|&(c, v)| (c, v.map(|v| self.asked(c, v)))).collect();
+        self.inner.names_one_row(&keyed)
+    }
+    fn lookup_eq(&self, column: usize, value: i64, eqs: &[(usize, i64)]) -> Option<Vector<usize>> {
+        let eqs: Vec<(usize, i64)> = eqs.iter().map(|&(c, v)| (c, self.asked(c, v))).collect();
+        self.inner.lookup_eq(column, self.asked(column, value), &eqs)
+    }
+    fn text_column(&self, column: usize) -> bool {
+        self.inner.text_column(column)
+    }
+    fn row_id(&self, row: usize) -> i64 {
+        self.inner.row_id(row)
+    }
+    fn value(&self, row: usize, column: usize) -> i64 {
+        let v = self.inner.value(row, column);
+        if self.node(column) { self.cells.located(v) } else { v }
+    }
 }
 
 /// Binds the node cells of the chunk `db`'s per-file program runs over (`Cells`), or none.
@@ -2124,6 +2308,11 @@ pub struct Relation {
     atoms: Box<[bool]>,
     /// Counted where it lies (`counted_in_place`).
     in_place: bool,
+    /// The order its producer writes its rows in (`new`), each run of them.
+    order: rerail_blocks::order::Order,
+    /// How its rows lie (the design "Planned Row Orders", step 4): runs in `order`, a run ending where a row is pushed
+    /// that is below the last in it (the producer's next document, whose ids lie apart), every row in one.
+    laid: rerail_blocks::order::Laid,
 }
 /// A column's sorted order, in the relation's block (t56 step 3), searched by the orders' one search
 /// (`rerail_blocks::order`): its rows in value order (then row), the value at every `FENCE`th, and each row's print of
@@ -2199,9 +2388,13 @@ impl Relation {
         self.cells.get().map_or(0, super::rows::Rows::capacity_bytes)
     }
 
-    pub fn new(columns: &[&str]) -> Self {
+    /// No rows yet, of `columns`, which its producer writes in `order`, a run at a time (`laid`).
+    pub fn new(columns: &[&str], order: rerail_blocks::order::Order) -> Self {
         assert!(!columns.is_empty());
+        assert!(order.value_cols().chain(order.hash_cols().into_iter().flatten()).all(|c| c < columns.len()), "an order of columns it has");
         Self {
+            order,
+            laid: rerail_blocks::order::Laid::no_rows(),
             columns: column_names(columns),
             staged: Default::default(),
             rows: 0,
@@ -2254,7 +2447,7 @@ impl Relation {
     pub fn growable(mut self) -> Self {
         self.grows = true;
         if let Some(cells) = self.cells.take() {
-            let _ = self.cells.set(cells.freeze(self.rows));
+            let _ = self.cells.set(super::rows::frozen_in(cells, self.rows));
         }
         self
     }
@@ -2290,7 +2483,17 @@ impl Relation {
         }
         let cells = super::rows::Rows::of_parts(k, super::rows::Life::Source, parts);
         let rows = cells.rows();
+        // Each run's rows lie as they did in its relation: those runs cut to it, back to back.
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        for (r, range) in runs {
+            for (a, b, o) in r.laid.within(range.start as u32, range.end as u32) {
+                laid.push(b - a, o.clone());
+            }
+        }
+        let order = runs.first().map_or_else(|| rerail_blocks::order::Order::on(0, &[]), |(r, _)| r.order.clone());
         Relation {
+            order,
+            laid,
             columns: column_names(columns),
             staged: Default::default(),
             rows,
@@ -2314,6 +2517,8 @@ impl Relation {
         let k = self.columns.len();
         let base = self.cells();
         let mut r = Relation {
+            order: self.order.clone(),
+            laid: self.laid.clone(),
             columns: self.columns,
             staged: Default::default(),
             rows: self.rows,
@@ -2325,7 +2530,9 @@ impl Relation {
             atoms: self.atoms.clone(),
             in_place: self.in_place,
         };
-        let Relation { staged, cells, rows, .. } = more;
+        // `more`'s rows lie in its producer's order, a run after these.
+        let Relation { staged, cells, rows, order, .. } = more;
+        r.order = order;
         match cells.into_inner() {
             Some(cells) => {
                 let mut row = vec![0; k];
@@ -2337,20 +2544,31 @@ impl Relation {
             None => staged.into_inner().unwrap_or_else(|e| e.into_inner()).chunks_exact(k).for_each(|row| r.push(row)),
         }
         let cells = r.cells.take().expect("the grown rows");
-        let _ = r.cells.set(cells.freeze(r.rows));
+        let _ = r.cells.set(super::rows::frozen_in(cells, r.rows));
+        r
+    }
+    /// A relation of `rows`, which its producer makes in no order of their values (a configuration's settings, each a
+    /// string's atom): written sorted on every column in turn, that order recorded. The sort is its producer's, counted
+    /// as `relation.rows_sorted_by_producer`.
+    pub fn sorted<R: AsRef<[i64]>>(columns: &[&str], mut rows: Vec<R>) -> Self {
+        rows.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        crate::code_rule_dsl::prof::count("relation.rows_sorted_by_producer", rows.len());
+        let then: Vec<usize> = (1..columns.len()).collect();
+        let mut r = Relation::new(columns, rerail_blocks::order::Order::on(0, &then));
+        rows.iter().for_each(|row| r.push(row.as_ref()));
         r
     }
     /// A relation of `rows`, staged (`push`), not yet written into a block: rows a relation that goes on from another
     /// writes once, past that one's (`grown`: a tape value's rows admitted inside a chunk's fixpoint, decision 0431 §8).
-    pub fn staged(columns: &[&str], rows: &mut dyn Iterator<Item = Row>) -> Self {
-        let mut r = Relation::new(columns);
+    pub fn staged(columns: &[&str], order: rerail_blocks::order::Order, rows: &mut dyn Iterator<Item = Row>) -> Self {
+        let mut r = Relation::new(columns, order);
         rows.for_each(|row| r.push(&row));
         r
     }
     /// A relation of `rows`: written straight into its block, at their number, when the iterator knows it exactly
     /// (no staging, no growth or move); else staged, as `push` stages them.
-    pub fn from_rows(columns: &[&str], rows: &mut dyn Iterator<Item = Row>) -> Self {
-        let mut r = Relation::new(columns);
+    pub fn from_rows(columns: &[&str], order: rerail_blocks::order::Order, rows: &mut dyn Iterator<Item = Row>) -> Self {
+        let mut r = Relation::new(columns, order);
         if let (n, Some(m)) = rows.size_hint()
             && n == m
             && n > 0
@@ -2370,8 +2588,12 @@ impl Relation {
         // The last row read where it is: staged, or (pushed after a read) in the block.
         let staged = self.staged.get_mut().unwrap_or_else(|e| e.into_inner());
         let cells = self.cells.get();
+        // A row below the last in its producer's order starts a run (`laid`).
+        let prev_of = |c: usize| last.map(|l| cells.map_or_else(|| staged[l * k + c], |r| r.get(l as u32, c)));
+        let joins = last.is_some() && self.order.le(&|c| prev_of(c).expect("a last row"), &|c| row[c]);
+        self.laid.push_joined(1, self.order.clone(), joins);
         for (c, o) in self.cols.iter_mut().map(|c| &mut c.ordered).enumerate() {
-            let prev = last.map(|l| cells.map_or_else(|| staged[l * k + c], |r| r.get(l as u32, c)));
+            let prev = prev_of(c);
             *o = match (*o, prev) {
                 (Some(d), None) => Some(d + 1),
                 (Some(d), Some(p)) if row[c] > p => Some(d + 1),
@@ -2400,7 +2622,7 @@ impl Relation {
             let mut cells = super::rows::Rows::living(self.columns.len(), super::rows::Life::Source);
             cells.reserve(staged.len());
             cells.extend_from_slice(&staged);
-            if self.grows { cells.freeze(self.rows) } else { cells }
+            if self.grows { super::rows::frozen_in(cells, self.rows) } else { cells }
         })
     }
     fn index(&self, column: usize) -> &ColumnIndex {
@@ -2488,6 +2710,9 @@ fn first_from(n: usize, from: usize, below: impl Fn(usize) -> bool) -> usize {
     a
 }
 impl Source for Relation {
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        self.laid.clone()
+    }
     fn revision(&self)->Option<u64> {Some(0)}
     fn columns(&self) -> Vec<String> {
         self.columns.iter().map(|c| (*c).to_owned()).collect()

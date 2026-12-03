@@ -1784,7 +1784,7 @@ The kernels are mostly one item at a time; their speed is not measured.
 ## Step 4, continued: a launch as one device program, its phases across their items (2026-11-27)
 
 The UKL versions above ran most phases as one item on one thread, and each phase was its own command with a wait
-after it: l0's cold boot run took 440 ms on the device (m1max), against tens of milliseconds on the CPU. Rebuilt:
+after it: l0's cold boot run took 440 ms on the device (the M1 Max), against tens of milliseconds on the CPU. Rebuilt:
 
 **A launch is one command** (`OnDevice::program`, `delta_device`). For each phase it queues the phase's count kernel
 (`{entry}_{phase}_items`, one thread: the phase's items, from what the phases before it wrote, into the control
@@ -1836,14 +1836,14 @@ later phase (`DELTA_STOPPED`), and the executor grows the blocks and runs the la
   so the last pass ends in the entry's ids.
 - `cache_open`, `cache_commit`: one lane: a few header words.
 
-**Checks** (on Metal, m1max): `every_ukl_version_checks_against_its_twin` with a large case for each rebuilt
+**Checks** (on Metal, the M1 Max): `every_ukl_version_checks_against_its_twin` with a large case for each rebuilt
 operation (consolidate: 3000 rows below and 3540 changes; merge at scale; intern cold, the language's names and 60
 rules whose names repeat within and across rounds; k0_pass: documents of 150 and 70 statements, refusals in two
 documents; semi: 300 documents over three layers of each trace; replace_rows: 200 keys given 150 rows; docs_of and
 named_blocks: 200 documents; drop_parts: 150 partitions; order: 5000 rows, two passes), and
 `the_boot_run_on_the_device_or_mixed_is_the_cpus` (the device's K-form, and three mixed runs', the CPU's).
 
-**Measured** (l0's cold boot run on Metal, m1max, `the_boot_run_on_the_device_repeated`; the host is shared, its load
+**Measured** (l0's cold boot run on Metal, the M1 Max, `the_boot_run_on_the_device_repeated`; the host is shared, its load
 10–20, so a run's time moves by up to 1.5× between runs):
 
 | Point | A boot run |
@@ -1904,7 +1904,7 @@ document read since was asked there.
 | 0, the read | `answer_load`, `parse` (host operations, on the CPU), `intern`, `consolidate` ×5 wide (blobs, answers, places, leaves, the set) |
 | 1 | `named_blocks`, `semi_change`, `docs_of`, `cache_open`, `k0_pass`, `consolidate` ×7 wide (the K-form), `cache_commit` |
 
-A boot run on Metal (m1max, `the_boot_run_on_the_device_repeated`, 5 runs): 39 ms each, in the 34–56 ms of the
+A boot run on Metal (the M1 Max, `the_boot_run_on_the_device_repeated`, 5 runs): 39 ms each, in the 34–56 ms of the
 last point: each launch still waits for its command. Queuing a run's launches between the host's two points
 (`answer_load` and `parse`) as one command, the needs and refusals read at its end, is the next step.
 

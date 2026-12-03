@@ -31,10 +31,14 @@ pub(super) struct Held {
     /// Each source column's least and greatest value, taken as its rows are written (`Source::col_bounds`): a column
     /// not held reads 0; `[MAX, MIN]` with no rows.
     bounds: Vec<[i64; 2]>,
+    /// How its rows lie: runs in the order its holder gives (`new`), a run ending where a row is below the last in it.
+    laid: rerail_blocks::order::Laid,
 }
 
 impl Held {
-    pub(super) fn new(columns: Vec<String>, values: Vec<Option<Vector<i64>>>, statistics: Option<Vec<(String, i64, i64, i64, i64)>>) -> Held {
+    /// Rows of `values` by column (`None`: a column no rule reads, which reads as 0), which their holder gives in
+    /// `order`, a run at a time.
+    pub(super) fn new(columns: Vec<String>, values: Vec<Option<Vector<i64>>>, order: rerail_blocks::order::Order, statistics: Option<Vec<(String, i64, i64, i64, i64)>>) -> Held {
         let n = values.iter().flatten().map(|v| v.len()).max().unwrap_or(0);
         let mut slot = Vec::with_capacity(values.len());
         let mut held: Vec<Vector<i64>> = Vec::new();
@@ -60,17 +64,24 @@ impl Held {
                 rows.extend_from_slice(&row);
             }
         }
+        // A row below the last in `order` starts a run; a column not held reads as 0.
+        let val = |r: usize, c: usize| slot.get(c).copied().flatten().and_then(|s| held[usize::from(s)].get(r).copied()).unwrap_or(0);
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        for r in 0..n {
+            laid.push_joined(1, order.clone(), r > 0 && order.le(&|c| val(r - 1, c), &|c| val(r, c)));
+        }
         drop(held);
         let empty = [i64::MAX, i64::MIN];
         let bounds = slot.iter().map(|s| match s { Some(s) => range[usize::from(*s)], None if n > 0 => [0, 0], None => empty }).collect();
-        let rows = rows.freeze(n);
+        // A kept relation's rows read in: sealed only under `RERAIL_SEAL=all` (decision 0622, amended).
+        let rows = crate::code_rule_dsl::facts::rows::frozen_in(rows, n);
         let ib = rows.in_block();
         let k_all = slot.len();
         let kept = OnceLock::new();
         if let Some(st) = statistics {
             let _ = kept.set(st);
         }
-        Held { columns, slot, rows, ib, n, statistics: kept, distinct: (0..k_all).map(|_| OnceLock::new()).collect(), index: (0..k_all).map(|_| OnceLock::new()).collect(), sorted: (0..k_all).map(|_| OnceLock::new()).collect(), bounds }
+        Held { columns, slot, rows, ib, n, statistics: kept, distinct: (0..k_all).map(|_| OnceLock::new()).collect(), index: (0..k_all).map(|_| OnceLock::new()).collect(), sorted: (0..k_all).map(|_| OnceLock::new()).collect(), bounds, laid }
     }
 
     fn at(&self, r: usize, s: u16) -> i64 {
@@ -168,6 +179,7 @@ impl Held {
 
 impl Source for Held {
     fn as_any(&self) -> Option<&dyn std::any::Any> { Some(self) }
+    fn laid(&self) -> rerail_blocks::order::Laid { self.laid.clone() }
     fn columns(&self) -> Vec<String> { self.columns.clone() }
     fn col_bounds(&self, column: usize) -> Option<[i64; 2]> { self.bounds.get(column).copied() }
     fn statistics(&self) -> Option<Vec<(String, i64, i64, i64, i64)>> {
@@ -275,7 +287,7 @@ mod tests {
             .map(|c| if c == 5 { None } else { Some((0..n).map(|r| (r * (c as i64 * 7 + 3) + c as i64) % (c as i64 * 13 + 2) - 4).collect()) })
             .collect();
         let names: Vec<String> = (0..cols).map(|c| format!("c{c}")).collect();
-        let held = Held::new(names, values.clone(), None);
+        let held = Held::new(names, values.clone(), rerail_blocks::order::Order::on(0, &[]), None);
         let at = |r: usize, c: usize| values[c].as_ref().map_or(0, |v| v[r]);
         let scan = |eq: &[(usize, i64)]| (0..n as usize).filter(|&r| eq.iter().all(|&(c, v)| at(r, c) == v)).collect::<rerail_blocks::vector::Vector<_>>();
         for c in 0..cols {

@@ -679,6 +679,52 @@ fn a_launch_on_a_device_holds_its_blocks_until_its_fence_completes() {
     g.complete();
 }
 
+/// 0749 on a device: the device's table binds each row's descriptor to its replica's buffer (`gens::device_rows_in`;
+/// the device layer gives no address). The replicas' buffers are the process's device's, on any backend; with none
+/// there is nothing to bind them to.
+#[test]
+fn a_launchs_device_rows_bind_each_descriptor_to_its_replicas_buffer() {
+    use rerail_blocks::ledger::Fence;
+    use rerail_blocks::region::Mirror;
+    use std::sync::Mutex;
+    let Some(shared) = rerail_device::shared::get() else { return };
+    let mut dir = Directory::default();
+    let a = values_block(&mut dir, &(0..100).collect::<Vec<_>>());
+    let out = dir.make(kind::FACTS, 64);
+    dir.refer(out, a, BODY_AT).unwrap();
+    /// A discrete GPU's copy of a block, in a buffer of its own.
+    struct Copy(Mutex<Vec<u8>>, rerail_device::device::Buffer);
+    impl Mirror for Copy {
+        fn upload(&self, host: &[u8], _: &Fence) {
+            *self.0.lock().unwrap() = host.to_vec();
+        }
+        fn download(&self, at: usize, host: &mut [u8]) {
+            let m = self.0.lock().unwrap();
+            let n = host.len().min(m.len().saturating_sub(at));
+            host[..n].copy_from_slice(&m[at..at + n]);
+        }
+        fn device_buffer(&self) -> Option<rerail_device::device::Buffer> {
+            Some(self.1.clone())
+        }
+    }
+    let buffer = || rerail_device::device::alloc_private(&shared.device, 4096);
+    let copy = |b: &rerail_device::device::Buffer| Box::new(Copy(Mutex::new(Vec::new()), b.clone()));
+    let (out_buf, a_buf) = (buffer(), buffer());
+    dir.replicate(out, 1, copy(&out_buf)).unwrap();
+    dir.replicate(a, 1, copy(&a_buf)).unwrap();
+    let l = dir.launch("k", &[(out, true)]).unwrap();
+    let rows = l.table().rows().to_vec();
+    let (dev, slots) = rerail_blocks::gens::device_rows_in(&rows, &l.pins(), 1).unwrap();
+    // A row's reference names its descriptor (its high word); the slot bound to that descriptor holds the replica.
+    let bound = |id: BlockId| {
+        let d = (dev.iter().find(|d| d.id == id.0)?.addr >> 32) as u32;
+        let k = (0..slots.buffers.len()).find(|&k| slots.row[2 * k] == d)?;
+        Some(slots.buffers[k].clone())
+    };
+    assert!(bound(out).is_some_and(|b| b.same(&out_buf)) && bound(a).is_some_and(|b| b.same(&a_buf)), "each row's slot is its replica's buffer");
+    assert!(dev.iter().zip(&rows).all(|(d, r)| (d.id, d.kind, d.version, d.len) == (r.id, r.kind, r.version, r.len)));
+}
+
 // ---- Bounds (Operations §4, the bounds axis): each held by the executor ---------------------------------------------
 
 /// A values block's `i`th value as an item's report: each item reports its value (steps, a stack's depth).

@@ -5012,6 +5012,7 @@ dependencies = [
  "rerail-delta-exec",
  "rerail-delta-twins",
  "rerail-gpu",
+ "rerail-ukl",
  "rerail-ukl-rust",
  "rerail-ukl-vec",
 ]
@@ -5025,6 +5026,7 @@ dependencies = [
  "rerail-context",
  "rerail-delta-exec",
  "rerail-delta-twins",
+ "rerail-device",
  "rerail-observe",
  "rerail-rr-syntax",
  "rerail-store",
@@ -5629,6 +5631,7 @@ dependencies = [
  "rerail-tape-format",
  "rerail-ukl-rust",
  "rustc-hash",
+ "serde_json",
  "zstd",
 ]
 
@@ -7002,12 +7005,16 @@ dependencies = [
 name = "rerail-python-lean"
 version = "0.1.0"
 dependencies = [
+ "libsais-sys",
+ "lz4-sys",
+ "rerail-json-aot",
  "rerail-python-aot",
  "rerail-python-lean",
  "rerail-python-parser",
  "rerail-simd8",
  "rerail-tape-format",
  "unicode-ident",
+ "zstd",
 ]
 
 [[package]]
@@ -7876,11 +7883,23 @@ dependencies = [
  "rerail-clif",
  "rerail-gpu",
  "rerail-reads",
+ "rerail-simd",
  "rerail-simd8",
  "rerail-tape-format",
  "rerail-vector",
  "rustc-hash",
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "rerail-tape-lab"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "rerail-clif",
+ "rerail-reads",
+ "rerail-tape-format",
+ "rustc-hash",
 ]
 
 [[package]]

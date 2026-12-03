@@ -354,6 +354,36 @@ impl DocsIn {
     /// A run's documents `docs`, written in turn (the tests' documents in hand).
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn of(dir: &mut Directory, docs: &[K0Doc]) -> Result<DocsIn, String> {
+        DocsIn::written(dir, docs)
+    }
+
+    /// Its documents as two runs' docs blocks, its first half and the rest, in its order: a pass that reaches more
+    /// blocks than a kernel binds runs over each in turn (decision 0749 rule 2, `k0_pass`).
+    fn halves(&self, dir: &mut Directory) -> Result<(DocsIn, DocsIn), String> {
+        let docs: Vec<K0Doc> = {
+            let l = dir.read("k0_pass's docs", &[self.first])?;
+            let b = l.block(0);
+            (0..twin::docs_n(b))
+                .map(|i| {
+                    let d = twin::doc(b, i);
+                    let placed = |block: u32, (at, len): (u64, u64)| Placed { block: BlockId(block), at: at as usize, len: len as usize };
+                    K0Doc { module: d.module, src: placed(d.source, d.src), tape: placed(d.tape, d.at), syms: BlockId(d.syms) }
+                })
+                .collect() // copy: not block data (the host's list of the documents it splits)
+        };
+        let (a, b) = docs.split_at(docs.len() / 2);
+        let a = DocsIn::written(dir, a)?;
+        match DocsIn::written(dir, b) {
+            Ok(b) => Ok((a, b)),
+            Err(e) => {
+                a.release(dir);
+                Err(e)
+            }
+        }
+    }
+
+    /// A run's documents `docs` in hand, written in turn into a docs block of their own, its blocks bound.
+    fn written(dir: &mut Directory, docs: &[K0Doc]) -> Result<DocsIn, String> {
         let id = dir.make(kind::CONTROL, twin::docs_bytes(docs.len().max(1)));
         // Their nodes, as their symbols blocks count them.
         let mut nodes = 0u64;
@@ -420,7 +450,10 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
         Some(_) => None,
         None => Some(Parts::write(dir, 0, |_| {}).map_err(fail)?),
     };
+    let given = gone;
     let gone = gone.or(own_gone.as_ref()).expect("a parts block");
+    // Set where the pass reaches more blocks than a kernel binds: it runs over each half of its documents instead.
+    let mut wide = false;
     let ran = (|| {
         {
             let b = dir.block(control).expect("just made");
@@ -436,6 +469,13 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
         slots[twin::RUNS..twin::CACHE].copy_from_slice(runs);
         slots[twin::CACHE] = cache.or(own_cache).expect("a cache");
         slots[twin::LANG] = lang;
+        // Each document's symbols are a block of their own (a pure answer, kept by key), so the blocks a pass reaches
+        // grow with its documents: past a kernel's slots, it runs over halves of them, each halved again while it
+        // does (decision 0749 rule 2: scheduling, the same kernel over fewer documents).
+        if docs.n > 1 && dir.slots_reached(&slots) > rerail_blocks::descriptor::BLOCK_SLOTS {
+            wide = true;
+            return Ok(0);
+        }
         let run = ops.run(dir, &K0_PASS, &slots, &p, Tiling::WHOLE);
         let read = move |dir: &Directory| -> Result<u64, Refused> {
             let l = dir.read("k0_pass", &[control]).map_err(fail)?;
@@ -466,6 +506,18 @@ pub fn k0_pass(ops: &Runner, dir: &mut Directory, atoms: BlockId, docs: &DocsIn,
     }
     if let Some(g) = own_gone {
         g.release(dir);
+    }
+    if wide {
+        // The modules `gone` lets go of, with the first half; its documents' rows, then the second's.
+        let (a, b) = docs.halves(dir).map_err(fail)?;
+        let first = k0_pass(ops, dir, atoms, &a, given, diff, runs, cache);
+        let second = match &first {
+            Ok(_) => k0_pass(ops, dir, atoms, &b, None, diff, runs, cache),
+            Err(_) => Ok(0),
+        };
+        a.release(dir);
+        b.release(dir);
+        return Ok(first? + second?);
     }
     ran
 }

@@ -236,6 +236,10 @@ excluded_method("validate_legacy_delegates"). excluded_method("versioned_read").
 .decl public_candidate(owner: symbol, name: symbol, symbol: symbol, len: number, route: symbol) cross_file
 public_candidate(o, n, id, l, r) :- hierarchy(o, c, r), declarations(c, _, _, cn, _, cm, _), declarations(id, p, d, n, "method", cm, _),
     decl_class(id, cn), @substr(n, 0, 1) != "_", !excluded_method(n), !property_like(p, d), l = @length(r).
+// A method's declaration read by its id once `decl_class` gives it, not every method of the class's module first:
+// 160 K rows against 555 K on the data layer's idc_tree_new. The planner's own order, but for a runner-up a slow
+// line put on (fixed: Q80 measures an order by every cut it ran, 40bb2c2d9a); this holds it (decision 0137).
+.shape declarations bound id
 // row_number() OVER (PARTITION BY owner, name ORDER BY depth, route) = 1, as two aggregates.
 .decl public_len(owner: symbol, name: symbol, len: number) cross_file
 public_len(o, n, l) :- public_candidate(o, n, _, l, _).
@@ -370,16 +374,26 @@ sibling_name(b, n) :- dead_traits(_, _, _, _, _, _, b), n = @concat(b, "_lazy").
 local_name(m, n) :- declarations(_, _, _, n, _, m, _).
 
 // ---- reachable: a set recursion over (symbol, dispatch) states ----
-// flow(node, NULL) is flow0(node); flow(node, method) is flowd(node, method).
+// flow(node, NULL) is flow0(node); flow(node, method) is flowd(node, the method's class).
 .decl flow0(node: symbol) cross_file
+// The walk from a reached method's class reads the method for its class alone, and the step that reaches a method
+// of a class walked to reads it for its name alone: flowd carries the class, and flow_dispatch the reached methods'
+// names by class. Carrying the method walked each class's hierarchy once per reached method of it (RR105).
+.decl flow_dispatch(class: symbol, name: symbol) cross_file
 .decl flowd(node: symbol, dispatch: symbol) cross_file
 flow0(s) :- dead_roots(s).
 flow0(t) :- flow0(n), reach_edges(n, t).
-flowd(o, n) :- flow0(n), dead_traits(n, _, _, _, "method", _, _), class_id(n, cid), base_edges(o, cid, _).
-flowd(o, p) :- flowd(n, p), base_edges(o, n, _).
-flowd(b, p) :- flowd(n, p), base_edges(n, b, _), class_id(p, pc), b != pc.
-flow0(m) :- flowd(n, p), declarations(n, _, _, cn, _, cm, _), dead_traits(p, _, _, pn, _, _, _),
-    dead_traits(m, _, _, pn, _, cm, _), decl_class(m, cn).
+flow_dispatch(c, pn) :- flow0(p), dead_traits(p, _, _, pn, "method", _, _), class_id(p, c).
+flowd(o, c) :- flow_dispatch(c, _), base_edges(o, c, _).
+flowd(o, c) :- flowd(n, c), base_edges(o, n, _).
+flowd(b, c) :- flowd(n, c), base_edges(n, b, _), b != c.
+flow0(m) :- flowd(n, c), flow_dispatch(c, pn), declarations(n, _, _, cn, _, cm, _), dead_traits(m, _, _, pn, _, cm, _),
+    decl_class(m, cn).
+// A class's methods are read by their name and module, then tested for the class: walked from the class
+// (`decl_class` first), each class walked to read all its methods to test each one's name against flow_dispatch,
+// 0.36 s against 0.12 s on idc_tree_new. flow_dispatch is a relation of the rule's own recursion, with no
+// statistics when the order is chosen (decision 0137).
+.shape decl_class bound m
 .decl reachable(symbol: symbol) cross_file
 reachable(s) :- flow0(s).
 

@@ -23,39 +23,47 @@ pub enum Error {
 /// as extras, and an ERROR leaf for each statement that does not parse: a file the engine refuses
 /// to run still has a tape.
 ///
-/// Written by the lean parser (`lean::tape`, docs/parser-generators/30) in format 16 (decisions 0140, 0434, 0631:
-/// `rerail_tape_format::Writer`), each statement's nodes passed to format 16's ops as the parse commits them, with no
-/// statements built and no conversion after it. It is `engine_tape`'s tree written by format 16's reference ops,
-/// byte for byte (`lean_tape_is_the_engines`, every `.rerail` file of the repository and seven cuts of each). `Err`
-/// only for a code the language's table lacks.
-pub fn tape(src: &str) -> Result<rerail_tape_format::f16::Tape16, String> {
+/// Written by the lean parser (`lean::tape`, docs/parser-generators/30) in `RERAIL_TAPE`'s format (decisions 0140,
+/// 0434, 0631, AD-011: `rerail_tape_format::Writer`), each statement's nodes passed to the writer's ops as the parse
+/// commits them, with no statements built and no conversion after it. It is `engine_tape`'s tree written by the same
+/// ops, byte for byte (`lean_tape_is_the_engines`, every `.rerail` file of the repository and seven cuts of each).
+/// `Err` only for a code the language's table lacks.
+pub fn tape(src: &str) -> Result<rerail_tape_format::f16::Written, String> {
     lean::tape(src)
 }
 
 /// The rr grammar's identity, as a store keys a tape by its content and its grammar (decision 0736, *Operations* §5:
 /// "a tape by (content, grammar)"): its tag, its version and its tape format. The version is the parser's own sources
 /// (the lean parser, its scalar and micro-lexers, the tape's kinds and the syntax), hashed: an edit of any of them is
-/// another grammar, whose tapes are made again. The format is format 16's magic.
+/// another grammar, whose tapes are made again. The format is its family's magic (16's, 16z's or 17's), and the
+/// run's format (`RERAIL_TAPE`: 17p, 17, 17b ... lay their tapes apart) is hashed into the version.
 pub fn grammar() -> [i64; 3] {
     use sha2::Digest as _;
+    let format = rerail_tape_format::Format::from_env();
     let mut h = sha2::Sha256::new();
+    h.update(format.name().as_bytes());
     for part in [&include_bytes!("lean.rs")[..], include_bytes!("lean_scalar.rs"), include_bytes!("micro.rs"), include_bytes!("tape.rs"), include_bytes!("syntax.rs")] {
         h.update((part.len() as u64).to_le_bytes());
         h.update(part);
     }
     let d: [u8; 32] = h.finalize().into();
     let word = |b: &[u8]| i64::from_le_bytes(b.try_into().expect("eight bytes")) & i64::MAX;
-    [word(b"rr\0\0\0\0\0\0"), word(&d[..8]), word(rerail_tape_format::f16::MAGIC16)]
+    let magic = match format {
+        rerail_tape_format::Format::F16 => rerail_tape_format::f16::MAGIC16,
+        rerail_tape_format::Format::F16Z => rerail_tape_format::f16::MAGIC16Z,
+        rerail_tape_format::Format::F17(_) => rerail_tape_format::f16::MAGIC17,
+    };
+    [word(b"rr\0\0\0\0\0\0"), word(&d[..8]), word(magic)]
 }
 
 /// [`tape`], written in `room` (`lean::tape_in`): the tape lies where the parser wrote it.
-pub fn tape_in(src: &str, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<rerail_tape_format::f16::Tape16, String> {
-    lean::tape_in(src, room)
+pub fn tape_in(src: &str, format: rerail_tape_format::Format, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<rerail_tape_format::f16::Written, String> {
+    lean::tape_in(src, format, room)
 }
 
 /// [`tape_in`], with the deepest the parser's stack of open nodes went (the `parse` operation bounds it).
-pub fn tape_in_deep(src: &str, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<(rerail_tape_format::f16::Tape16, u32), String> {
-    lean::tape_in_deep(src, room)
+pub fn tape_in_deep(src: &str, format: rerail_tape_format::Format, room: std::sync::Arc<dyn rerail_tape_format::VectorRoom>) -> Result<(rerail_tape_format::f16::Written, u32), String> {
+    lean::tape_in_deep(src, format, room)
 }
 
 /// `text` as the lean parser and the engine read what a checker's parser (the generated parser) read, its leaves

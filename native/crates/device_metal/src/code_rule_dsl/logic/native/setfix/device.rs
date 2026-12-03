@@ -171,9 +171,7 @@ fn reads_names(mode: u32) -> bool {
 /// The batch's atoms directory, made (or made again, the store's atoms grown) for a stage that reads symbols' texts.
 fn dev_atoms(batch: &mut mj::Batch, names: &Interner) -> Result<(), String> {
     let atoms = &names.atoms;
-    let runs = atoms.runs();
-    let end = runs.iter().map(|(r, _)| r.end).max().unwrap_or(0);
-    batch.atoms(end, || mj::DevAtoms::new(runs)).map_err(|e| format!("{e:?}: the atoms directory"))?;
+    batch.atoms(atoms.runs()).map_err(|e| format!("{e:?}: the atoms directory"))?;
     batch.kept(|| mj::DevKept::new(atoms.kept())).map_err(|e| format!("{e:?}: the rolling cache"))
 }
 
@@ -5779,7 +5777,7 @@ fn stats_off() -> bool {
 
 /// A key map where it lies, for the device to bind.
 fn map_at(m: &super::keys::KeyMap) -> mj::LatMap<'_> {
-    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), grows: None, stats: None, codec: mj::SET_IDFP, key: None, method: mj::SetMethod::Claim, filtered: false }
+    mj::LatMap { home: m.facts().expect("a map in a block"), at: m.words().offset(), places: m.places(), bytes: 4 * m.words().len(), grows: None, stats: None, codec: mj::SET_IDFP, key: None, method: mj::SetMethod::Claim, filtered: false }
 }
 
 /// A set head's map where it lies, with its statistics.
@@ -6858,10 +6856,10 @@ fn room_growth(h: usize, l: &LiveHead, new: impl Fn() -> u32 + 'static) -> mj::R
                     // SAFETY: the tail's growth (`lat_hclear_one`) writes every slot before any read.
                     let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&total.home()), places * super::keys::SLOT) };
                     let m = super::keys::KeyMap::of(words, *had);
-                    let at = m.words().offset() as u64;
+                    let (at, addr, bytes) = (m.words().offset() as u64, m.words().as_ptr() as usize, 4 * m.words().len());
                     map.set((at, places));
                     grown.borrow_mut().push(m);
-                    maps.push(mj::MapGrown { key: h, at, places, old_at, old_places });
+                    maps.push(mj::MapGrown { key: h, at, places, old_at, old_places, addr, bytes });
                 }
             }
         }
@@ -6914,13 +6912,13 @@ fn map_growth(h: usize, l: &LiveHead, g: &LatGrowing, had: usize, w: usize, new:
         // SAFETY: the tail's growth (`lat_hclear_one`) writes every slot before any read.
         let words = unsafe { crate::code_rule_dsl::facts::rows::unwritten_in(Some(&total.home()), places * w) };
         let m = super::keys::KeyMap::of_slots(words, had, w);
-        let at = m.words().offset() as u64;
+        let (at, addr, bytes) = (m.words().offset() as u64, m.words().as_ptr() as usize, 4 * m.words().len());
         now.set((at, places));
         grown.borrow_mut().push(m);
         cap.set(places / 2);
         // Its block, wrapped again where the map grew it past its wrap (`Kit::grow_rooms`); no rows of it reserved.
         let rels = vec![(total.facts().clone(), total.rel_at() as u64, 0)];
-        Ok(Some(mj::Grown { cap: places / 2, rels, maps: vec![mj::MapGrown { key: h, at, places, old_at, old_places }] }))
+        Ok(Some(mj::Grown { cap: places / 2, rels, maps: vec![mj::MapGrown { key: h, at, places, old_at, old_places, addr, bytes }] }))
     })
 }
 

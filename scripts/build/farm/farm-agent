@@ -631,9 +631,9 @@ def host_cache(job, env):
         os.replace(tmp, tool)
     import hashlib
     # A Linux host's server listens on the next port: Lima forwards a guest's listening ports to its
-    # Mac's localhost, and the mini's Mac compiles had gone to its Linux guest's server (farm 69).
+    # Mac's localhost, and a Mac mini's compiles had gone to its Linux guest's server (farm 69).
     port = str(int(job.get("cache_port", "4229")) + (0 if sys.platform == "darwin" else 1))
-    # At most a tenth of the host's disk (the mini's is 228 GB, a small guest's 20): sccache removes
+    # At most a tenth of the host's disk (a Mac mini's is 228 GB, a small guest's 20): sccache removes
     # its least recently used entries past it.
     st = os.statvfs(FARM)
     gb = max(1, min(int(job.get("cache_gb", 30)), st.f_blocks * st.f_frsize // 10 // 1024 ** 3))

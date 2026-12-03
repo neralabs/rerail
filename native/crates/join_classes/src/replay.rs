@@ -331,7 +331,7 @@ pub fn run_counting(c: &Capture, atoms: *const u8, class: Runner<'_>, counting: 
             "Anti" => Part::Anti(probe(block(k)?, p, &seen[k])),
             "Agg" => {
                 let col = (p.agg_kind != 0).then_some(p.agg_col as usize);
-                Part::Agg(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default(), folds: Default::default() })
+                Part::Agg(AggSetup { probe: probe(block(k)?, p, &seen[k]), kind: p.agg_kind, col, bind: p.agg_bind != 0, slot: p.agg_slot as usize, over: Default::default(), bound: None, folds: Default::default() })
             }
             "Filter" => Part::Filter(FilterSetup::new(prog(p))),
             "Map" => Part::Map(MapSetup { binds: (0..p.nbinds as usize).map(|i| (read(p, p.bind_src[i]), p.bind_slot[i] as usize)).collect(), docs: None }),
@@ -414,12 +414,19 @@ pub enum Cell {
     Text(Vec<u8>),
 }
 
+/// Rows as compared, each the head's columns.
+pub type Rows = Vec<Vec<Cell>>;
+
 /// The walk's rows and the replay's, each as the head's columns, sorted: equal where the class made the walk's rows.
 /// A made text is compared by its bytes: the walk's an atom (`atoms`' text of it), the replay's a place in its book.
-pub fn rows_of(c: &Capture, r: &Ran, atoms: *const u8) -> Result<(Vec<Vec<Cell>>, Vec<Vec<Cell>>), String> {
+///
+/// # Safety
+///
+/// `atoms` is the root of the capture's atoms' directory (`AtomsDir::root`), its blocks mapped for the call.
+pub unsafe fn rows_of(c: &Capture, r: &Ran, atoms: *const u8) -> Result<(Rows, Rows), String> {
     let w = c.head.len().max(1);
     let atom = |v: i64| -> Cell {
-        // SAFETY: the capture's atoms' directory, its blocks mapped while the capture lives.
+        // SAFETY: `atoms` is the capture's atoms' directory, its blocks mapped (the caller's contract).
         Cell::Text(unsafe { rerail_blocks::atoms::str_in(atoms, v as u32) }.map(<[u8]>::to_vec).unwrap_or_default())
     };
     let walked: Vec<Vec<Cell>> = c.walked.chunks(w).map(|row| row.iter().zip(&c.head).map(|(&v, h)| match h {

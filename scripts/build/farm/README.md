@@ -615,7 +615,7 @@ checkout had built the same crates there an hour before.
 
 Now each host has a shared cache of its own: the farm's patched sccache (`host-sccache` installs it,
 `setup` runs that), its server on port 4229 apart from any sccache of the host's owner (4230 on Linux:
-Lima forwards a guest's listening ports to its Mac's localhost, and until farm 69 the mini's Mac
+Lima forwards a guest's listening ports to its Mac's localhost, and until farm 69 a Mac mini's
 compiles went to its Linux guest's server, which could not run them), its cache in
 the farm's directory there (`sccache-cache`), at most 30 GB or a tenth of the host's disk, whichever is
 less, least recently used entries going first. The job carries the wrapper (`farm.host_wrapper` and
@@ -829,7 +829,7 @@ A live page of each enabled host and this Mac, with five minutes of history:
 - The compile cache: this Mac's shared one, and a host's own (farm 68). Its Rust hits and misses
   over the last hour, its size against its cap, and its problems, each in words, on the card and
   named in the page's header: another server on its port (its compiles do not reach the cache; a
-  Lima guest's forwarded port did that to the mini's), 5 or more cache errors, and fewer than half of 50 or
+  Lima guest's forwarded port did that to a Mac mini's), 5 or more cache errors, and fewer than half of 50 or
   more compiles hitting (red under a quarter). The sampler reads the server's statistics every 15
   seconds, only when its port is open, with the environment the agent started it with
   (`sccache.env` in the farm's directory on a host); a server's counts start again when it does

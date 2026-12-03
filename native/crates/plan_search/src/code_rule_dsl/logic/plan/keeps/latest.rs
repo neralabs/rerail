@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// at one column, its value the head's last column, the head's columns plain variables; and one reader, positive,
 /// whose rule joins `g` back at that value (an atom of `g` with the read's last variable at that column).
 pub fn has_shape(v: &Version, rel: RelId) -> bool {
-    let defs: Vec<RuleRef<'_>> = v.rules().filter(|r| r.head().rel() == rel).collect();
+    let defs: Vec<RuleRef<'_>> = v.heads(rel).collect();
     if defs.is_empty() {
         return false;
     }

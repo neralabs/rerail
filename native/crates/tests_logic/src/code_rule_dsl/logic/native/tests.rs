@@ -331,7 +331,7 @@ fn a_fixpoint_pauses_for_requests_and_resumes_with_their_answers() {
                     assert_eq!(table, "req");
                     answer.extend(rows.iter().filter(|r| r[0] < 5).map(|r| rerail_blocks::vector![r[0], r[0] + 1]));
                 }
-                super::setfix::add(&db, "asks", "got", &answer).unwrap();
+                super::setfix::add(&db, "asks", "got", &super::setfix::Given::from(answer)).unwrap();
             }
             Some("1") => break,
             other => panic!("unexpected status {other:?}: {report}"),

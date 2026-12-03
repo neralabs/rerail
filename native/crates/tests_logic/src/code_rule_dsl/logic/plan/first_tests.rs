@@ -140,7 +140,7 @@ fn a_lattice_stratum_runs_in_a_job() {
     super::super::native::register_symbols(&db).unwrap();
     let modules = crate::code_rule_dsl::facts::vtab::Modules::default();
     let (q, f): (Vec<i64>, Vec<i64>) = (0..400).map(|i| (i % 40, (i * 7919) % 1000 - 3)).unzip();
-    let source = super::super::native::component::columns_source(vec![sql_col("m", 0), sql_col("m", 1)], vec![Some(q.iter().copied().collect::<rerail_blocks::vector::Vector<i64>>()), Some(f.iter().copied().collect::<rerail_blocks::vector::Vector<i64>>())]);
+    let source = super::super::native::component::columns_source(vec![sql_col("m", 0), sql_col("m", 1)], vec![Some(q.iter().copied().collect::<rerail_blocks::vector::Vector<i64>>()), Some(f.iter().copied().collect::<rerail_blocks::vector::Vector<i64>>())], rerail_blocks::order::Order::on(0, &[]));
     let mut stats = Stats::empty_of_lowered(&lowered).unwrap();
     stats.measured("m", crate::code_rule_dsl::facts::vtab::syntax::statistics(source.as_ref()).into_iter().map(|(c, n, d, q, qd)| (c, [n, d, q, qd])), []);
     modules.bind(&db, "m", source).unwrap();

@@ -48,19 +48,19 @@ pub unsafe fn k0_pass_stmts_w8(argv: *const *const u8, l: &Launch) {
 	let x28: u32 = (*argv.add(28) as *const u32).read_unaligned();
 	let mut tg = [0u64; 578];
 	let arg29: *const u8 = tg.as_mut_ptr() as *const u8;
-	let mut t827: bool = !arg27.is_null();
-	if t827 {
-		let mut t828: bool = l.group[0] >= (arg27.wrapping_add((x28 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
-		if !t828 {
-			t828 = l.group[1] >= (arg27.wrapping_add((x28.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+	let mut t984: bool = !arg27.is_null();
+	if t984 {
+		let mut t985: bool = l.group[0] >= (arg27.wrapping_add((x28 as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		if !t985 {
+			t985 = l.group[1] >= (arg27.wrapping_add((x28.wrapping_add(1u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		let mut t829: bool = t828;
-		if !t829 {
-			t829 = l.group[2] >= (arg27.wrapping_add((x28.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
+		let mut t986: bool = t985;
+		if !t986 {
+			t986 = l.group[2] >= (arg27.wrapping_add((x28.wrapping_add(2u32) as u64).wrapping_mul(4u64) as usize) as *const u32).read_unaligned();
 		}
-		t827 = t829;
+		t984 = t986;
 	}
-	if t827 {
+	if t984 {
 		return;
 	}
 	{
@@ -68,7 +68,7 @@ pub unsafe fn k0_pass_stmts_w8(argv: *const *const u8, l: &Launch) {
 		let mut live = splat(u32::MAX);
 		let gid0 = l.group[0] * l.block[0];
 		'chunk: {
-			i6c164a404f051413(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25, arg26, arg29, arg29.wrapping_add(528), l.group[0], lid0, l.block[0]);
+			ib3725d77b3db5523(l, lid0, arg0, arg1, arg2, x3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23, arg24, arg25, arg26, arg29, arg29.wrapping_add(528), l.group[0], lid0, l.block[0]);
 		}
 	}
 }

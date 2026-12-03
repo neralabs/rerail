@@ -63,6 +63,16 @@ impl Run {
             .clone()
     }
 
+    /// A document's entry for an estimate, read before any statement: a frame that does not decode is left for the
+    /// statement that reads it (`entry`) to record and fail, so that one bad frame fails only the statements that need it.
+    fn estimate_entry(&self, doc: usize) -> Option<Arc<memo::Entry>> {
+        if let Some(entry) = self.entries[doc].get() {
+            return entry.clone();
+        }
+        let entry = Arc::new(memo::decode_frame(&self.frames[doc]).ok()?);
+        self.entries[doc].get_or_init(|| Some(entry)).clone()
+    }
+
     pub fn failure(&self) -> Option<String> {
         self.failed.get().cloned()
     }
@@ -80,13 +90,18 @@ pub struct Corpus {
     run: Arc<Run>,
     name: String,
     columns: Vec<String>,
-    /// The `.decl` types: `int` and `node`/`loc` columns of lines are parsed, the rest interned.
+    /// The `.decl` types as the run recorded them: each column's declared type where the engine's names collapse it
+    /// (a place, `doc`, `tape`, …: `Field::ColumnTypes`), else the engine's.
     types: Vec<String>,
+    /// Each column's type in the engine's names (`rr::lower::ty`): an `int` or `node` column of lines is parsed, the
+    /// rest interned.
+    engine: Vec<String>,
     form: Form,
     /// A logically nullary relation: one `present` column, `1` where a document holds it.
     nullary: bool,
     atoms: Arc<Atoms>,
-    /// The columns whose values name a document (`node`, `loc`).
+    /// The columns whose values name a document (`located::document_of`): a place's (a `node` to the engine, `key << 32
+    /// | index`) or a document's key (`doc`, decision 0729).
     locations: Vector<usize>,
     docs: Vec<OnceLock<Arc<[i64]>>>,
     all: OnceLock<Vector<i64>>,
@@ -98,10 +113,11 @@ impl Corpus {
     pub fn new(run: Arc<Run>, name: &str, columns: Vec<String>, types: Vec<String>, form: Form, atoms: Arc<Atoms>) -> Self {
         let nullary = types.is_empty();
         let types = if nullary { vec!["int".to_owned()] } else { types };
-        let locations = types.iter().enumerate().filter(|(_, t)| matches!(t.as_str(), "node" | "place")).map(|(i, _)| i).collect();
+        let engine: Vec<String> = types.iter().map(|t| rerail_rr::code_rule_dsl::logic::rr::lower::ty(t)).collect();
+        let locations = (0..types.len()).filter(|&i| types[i] == "doc" || engine[i] == "node").collect();
         let docs = (0..run.len()).map(|_| OnceLock::new()).collect();
-        let mut source = Self { run, name: name.to_owned(), columns, types, form, nullary, atoms, locations, docs, all: OnceLock::new(), per_doc: 1 };
-        if source.run.len() > 0 {
+        let mut source = Self { run, name: name.to_owned(), columns, types, engine, form, nullary, atoms, locations, docs, all: OnceLock::new(), per_doc: 1 };
+        if source.run.len() > 0 && source.run.estimate_entry(0).is_some() {
             source.per_doc = (source.rows_of(0).len() / source.width()).max(1);
         }
         source
@@ -110,12 +126,12 @@ impl Corpus {
     /// The binding's column types (`bindRelation`'s names): rows keep the run's values, lines are
     /// parsed or interned.
     pub fn bound_types(&self) -> Option<Vec<String>> {
-        self.types
+        self.engine
             .iter()
             .map(|t| match (t.as_str(), self.form) {
                 _ if self.nullary => None,
                 ("int", _) => Some("number".to_owned()),
-                ("node" | "place", _) => Some(t.clone()),
+                ("node", _) => Some(t.clone()),
                 ("sym", _) | (_, Form::Lines) => Some("symbol".to_owned()),
                 _ => None,
             })
@@ -156,10 +172,10 @@ impl Corpus {
         if rows.width() != w {
             return vec![];
         }
-        let integer = |t: &str| matches!(t, "int" | "node" | "line" | "match" | "token" | "place" | "node_path");
+        let integer = |c: usize| matches!(self.engine[c].as_str(), "int" | "node" | "node_path");
         // A text column's values, each shown (an integer a text column holds: as it is written).
         let shown: Vec<String> = (0..rows.len())
-            .flat_map(|i| (0..w).filter(|&c| !integer(&self.types[c])).map(move |c| (i, c)))
+            .flat_map(|i| (0..w).filter(|&c| !integer(c)).map(move |c| (i, c)))
             .map(|(i, c)| match rows.cell(i, c) {
                 Cell::Text(t) => t.to_owned(),
                 Cell::Int(v) => v.to_string(),
@@ -170,7 +186,7 @@ impl Corpus {
         (0..rows.len())
             .filter_map(|i| {
                 let row: Vec<Option<i64>> = (0..w)
-                    .map(|c| match (rows.cell(i, c), integer(&self.types[c])) {
+                    .map(|c| match (rows.cell(i, c), integer(c)) {
                         (Cell::Int(v), true) => Some(v),
                         (Cell::Text(_), true) => None,
                         (_, false) => atoms.next().map(i64::from),
@@ -192,6 +208,10 @@ impl Corpus {
 }
 
 impl Source for Corpus {
+    /// Its rows, one of each, in order on every column (`all`'s set of them).
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        rerail_blocks::order::Laid::one(self.len() as u32, rerail_blocks::order::Order::every(self.width()))
+    }
     fn columns(&self) -> Vec<String> {
         self.columns.clone()
     }
@@ -202,7 +222,12 @@ impl Source for Corpus {
         self.per_doc * self.run.len()
     }
     fn estimated_matches(&self, column: usize, _batch: bool) -> usize {
-        if self.locations.contains(&column) { 1 } else { self.estimated_len() }
+        match self.types.get(column).map(String::as_str) {
+            // A document's key: its document's rows.
+            Some("doc") => self.per_doc,
+            _ if self.locations.contains(&column) => 1,
+            _ => self.estimated_len(),
+        }
     }
     fn indexed(&self, column: usize) -> bool {
         self.locations.contains(&column)
@@ -219,7 +244,9 @@ impl Source for Corpus {
         }
         let w = self.width();
         let mut found = rerail_blocks::vector![];
-        for &v in values.iter().filter(|v| **v > 0) {
+        // A place is `key << 32 | index` (above 0); a document's key is 0 or more.
+        let doc = self.types[column] == "doc";
+        for &v in values.iter().filter(|v| **v > 0 || (doc && **v == 0)) {
             let key = rerail_blocks::located::document_of(v);
             let Some(&doc) = self.run.by_key.get(&key) else { continue };
             let rows = self.rows_of(doc);

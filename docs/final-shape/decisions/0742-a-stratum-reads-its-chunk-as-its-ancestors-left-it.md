@@ -158,6 +158,15 @@ the hub alone. With items 3 and 8 as they are now, same host, load 6–15: 525 /
 time (about 2% over 504 G there); not profiled. With item 9, load 3–5: 527 / 527 G default, 514 / 514 G one chunk at
 a time; not profiled.
 
+The W head here, idc_0677, is older than decision 0729: it declares no relation `cross_file`, so since 0729 every
+relation of it is per file, and its reachability (`resolved_names` over re-exports, `flow0`) stops at each file's
+edge (15,028 findings before the merge, about 65,400 after). The two modes' findings differed there by 5 roots, each a
+dynamic import's (`dead_roots`), whose rule there joins a run-wide relation to per-file names; how the modes come to
+differ on it was not traced, as the program is not the workload. The same workload since 0729 is
+`idc_tree_new` (the tree's data-layer program, 69 `cross_file` declarations). On it, with item 9, M1 Max at load
+4–11: the two modes' outputs are the same row for row (14,668 findings), and the same as the hub alone's; 580 / 582 /
+581 G default against the hub's 577 / 573 / 574 G, 602 / 602 G one chunk at a time against 587 / 586 G. Not profiled.
+
 ## Tests
 
 The rungs, in `planner` `ordered_tests`:
@@ -185,3 +194,11 @@ Also: `filed` `a_snapshot_with_layers_files_them_in_order_over_it`, and `tests_l
   `a_sketch_placed_by_a_statistics_hash_removes_by_it` asserts its counters by the statistic's hash.
 - `logic_core`: `counters_of_different_hashes_are_never_multiplied`. With `RERAIL_CHUNK_SEEN=off`, six rungs fail, as they
 should.
+
+## Amendment (2026-12-02): a binding drawn through the probed column is priced at its fan-out
+
+§1's blend takes the binding's repeats at their mean (`dup`). Where a binding column is the probed column itself (a
+self-join on it, `r(f, a), r(f, b)`), the binding repeats each value exactly as often as the column holds it, and
+the fan-out (sq / rows) is exact: on 0209's skewed key the blend priced the second atom at 169 rows a binding, the
+fan-out 225. Such a probe is priced at its fan-out (`search.rs`). Test:
+`plan::joins::tests::heavy_values_price_a_skewed_three_way_self_join_by_its_third_moment`, red since §1.

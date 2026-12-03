@@ -983,6 +983,14 @@ impl Within {
         }
     }
 
+    /// `Source::value` with the directory's searches' memo `memo`, a reader's of many rows (`lookup_read`).
+    fn value_memo(&self, row: usize, column: usize, memo: &mut u32) -> i64 {
+        if self.solvable() && row < LOOKED_UP {
+            return self.solved_rows().get(row as u32, column.min(1));
+        }
+        let pair = self.pair(row);
+        self.batch.id(if column == 0 { (pair >> 32) as usize } else { (pair & 0xffff_ffff) as usize }, memo) // bits: two node rows
+    }
     /// A row made per looked-up node (not the solve's): inner node row << 32 | outer node row.
     fn pair(&self, row: usize) -> u64 {
         debug_assert!(!(self.solvable() && row < LOOKED_UP), "a solved row is the relation's");
@@ -1156,6 +1164,34 @@ impl Source for Within {
     }
     fn columns(&self) -> Vec<String> {
         self.names().iter().map(|&c| c.to_owned()).collect()
+    }
+    /// By the inner node (column 0). A solvable axis's rows are its solve's, each node row's run in node row order: a
+    /// document's rows a run, its nodes' ids rising with their rows. An axis made by lookup holds each node's run
+    /// where it was made: every node's made (a scan), its runs in the order of their rows, each one node's, joined
+    /// where a node's id follows the last run's.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        use rerail_blocks::order::{Laid, Order};
+        let mut laid = Laid::no_rows();
+        if self.solvable() {
+            let (start, nodes) = (self.starts(), self.batch.nodes());
+            for i in 0..self.batch.docs.len() {
+                laid.push(start[nodes.at(i + 1)] - start[nodes.at(i)], Order::on(0, &[]));
+            }
+            return laid;
+        }
+        let n = Source::len(self);
+        let runs = self.runs[0].get_or_init(|| Pairs::new(self.batch.nodes().total().max(1)));
+        let mut made: Vec<(u32, u32)> = (0..self.batch.nodes().total() as u32).filter_map(|row| made_run(runs, row)).filter(|r| r.1 > 0).collect();
+        made.sort_unstable();
+        let mut last: Option<i64> = None;
+        for (at, len) in made {
+            debug_assert_eq!(at, laid.len(), "within: a node's run where the last ends");
+            let first = self.value(at as usize, 0);
+            laid.push_joined(len, Order::on(0, &[]), last.is_some_and(|l| l <= first));
+            last = Some(first);
+        }
+        debug_assert_eq!(laid.len() as usize, n, "within: every row in a node's run");
+        laid
     }
     fn col_bounds(&self, column: usize) -> Option<[i64; 2]> {
         self.col_kind(column).map(|k| self.batch.bounds_of(k))
@@ -1345,6 +1381,18 @@ impl Source for Within {
     /// found. No list of rows is made, and no row's value is read again (`lookup` then `value`). An axis not solved
     /// for the batch gives nothing here (`false`), and its rows are made per lookup as before.
     fn lookup_read(&self, column: usize, value: i64, columns: &[usize], each: &mut dyn FnMut(usize, &[i64])) -> bool {
+        // By `a`: `lookup_each`'s rows, `a` the key itself and each `n` read through one memo of the directory's
+        // searches (a value read a row searched it afresh: `tp_ref`'s 1.1 M matches by `a`, both columns so read).
+        if column == 1 && columns.len() <= 2 {
+            let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
+            let mut got = [0i64; 2];
+            return self.lookup_each(1, &[value], &mut |r| {
+                for (j, &c) in columns.iter().enumerate() {
+                    got[j] = if c >= 1 { value } else { self.value_memo(r, 0, &mut memo) };
+                }
+                each(r, &got[..columns.len()]);
+            });
+        }
         if column != 0 || !self.reads_solved() || columns.len() > 2 {
             return false;
         }
@@ -1432,11 +1480,7 @@ impl Source for Within {
     fn value(&self, row: usize, column: usize) -> i64 {
         // The directory's searches' memo, this read's (decision 0353 step 3 on the CPU).
         let mut memo = crate::code_rule_dsl::facts::vtab::NO_MEMO;
-        if self.solvable() && row < LOOKED_UP {
-            return self.solved_rows().get(row as u32, column.min(1));
-        }
-        let pair = self.pair(row);
-        self.batch.id(if column == 0 { (pair >> 32) as usize } else { (pair & 0xffff_ffff) as usize }, &mut memo) // bits: two node rows
+        self.value_memo(row, column, &mut memo)
     }
     /// From the tree (`shape`): for containment, as many rows as nodes have containers (their depth + 1), per
     /// inner node its depth + 1, per outer node its subtree. Values never cross documents.
@@ -1829,6 +1873,15 @@ impl NearestChild {
 impl Source for NearestChild {
     fn columns(&self) -> Vec<String> {
         vec!["n".into(), "a".into(), "c".into(), "f".into()]
+    }
+    /// A row a node at most, in node row order: a document's rows a run by `n`, its nodes' ids rising with their rows.
+    fn laid(&self) -> rerail_blocks::order::Laid {
+        let (s, nodes) = (self.starts(), self.axis.batch.nodes());
+        let mut laid = rerail_blocks::order::Laid::no_rows();
+        for i in 0..self.axis.batch.docs.len() {
+            laid.push(s[nodes.at(i + 1)] - s[nodes.at(i)], rerail_blocks::order::Order::on(0, &[]));
+        }
+        laid
     }
     fn len(&self) -> usize {
         let s = self.starts();

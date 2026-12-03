@@ -22,7 +22,8 @@ const COMMON: &str = r#"
 // A binding: mode 1 one node `a`, mode 2 the `n` children of node `a` from its child `from`.
 typedef struct Var { uint32_t mode,a,from,n,multi; } Var;
 // The item's document (decision 0032): nodes are the batch's numbering, read at `node - d.node_base`.
-typedef struct Ctx { UKL_GLOBAL const uint8_t* s; DocView d; UKL_TABLE_SPACE const uint8_t* text; } Ctx;
+// Its documents' blocks (decision 0749: `tape_batch`'s, the kernel's), a document's tape read through them.
+typedef struct Ctx { TapeBlocks s; DocView d; UKL_TABLE_SPACE const uint8_t* text; } Ctx;
 // A pattern pass (its roots: its rule at `root` in `roots`, `LANES` threads a group of 64 nodes) or a fact's
 // findings on a file (at `root` in `facts`: a thread a row, or a word of its bits); its threads from `threadStart`.
 typedef struct Item { uint32_t pattern,target,root,constraintStart,constraintCount,threadStart; } Item;
@@ -127,10 +128,12 @@ pub(super) fn source(patterns: &[&PackedPattern], first: usize, format: u32) -> 
                ROBUFFER, uint32_t, roots,       "[roots]",
                ROBUFFER, uint32_t, facts,       "[facts]",
                ARGS,     Shape,    shape,       ,
-               ROBUFFER, uint8_t,  chunk,       "[block]",
+               UKL_BLOCKS8,
                GID0,     uint32_t, tid,         ,
                LANE,     uint32_t, lane,        )
 {{
+  // The batch's documents' blocks (decision 0749), in registers.
+  TapeBatch chunkBlocks=tape_batch(UKL_BLOCKS8_BOUND,docs,shape.fileCount);TapeBlocks chunk=&chunkBlocks;
   uint64_t mask=0ul;uint32_t at=0u,file=0u,base=0u,group=0u,row=0u;
   if(tid<shape.itemCount&&ukl_atomic_load(&flags[2])==0u){{
   uint32_t low=0u,high=shape.taskCount;while(high-low>1u){{uint32_t middle=(low+high)/2u;if(items[middle].threadStart<=tid)low=middle;else high=middle;}}

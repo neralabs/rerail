@@ -8,9 +8,9 @@
 //! The views no CLIF reads yet (`tape`, `ast_depth`, `node_order`, `next_sibling`, `rr_report_location`) are read here
 //! from the same entry and tape: their first definition, the host's rows the reference.
 
-use crate::tape::{NONE, f16, f16z::Z};
+use crate::tape::{NONE, f16, f16z::Z, f17};
 use crate::ids::{INDEX_BITS, Nodes, Numbering, SLOT_BITS, SPAN_SLOTS};
-use crate::view::{F16Z_FORMAT, TapeView};
+use crate::view::{F16_FORMAT, F16Z_FORMAT, F17_FORMAT, TapeView};
 use crate::views::{NO_ROW, NO_SPAN, PLACED_AT, PLACED_COPIED, PLACED_SEGMENTS, PLACED_TABLE, ViewDoc};
 
 /// A document's tape as the views read it: its bytes from its view's base, its view, in its format; a 16z tape with
@@ -19,6 +19,8 @@ use crate::views::{NO_ROW, NO_SPAN, PLACED_AT, PLACED_COPIED, PLACED_SEGMENTS, P
 pub enum Tape<'a> {
     F16(&'a [u8], &'a TapeView),
     F16Z(Z<'a>),
+    /// A format 17 tape, read in place with no cache (`f17::S`).
+    F17(f17::S<'a>),
 }
 
 impl<'a> Tape<'a> {
@@ -27,13 +29,20 @@ impl<'a> Tape<'a> {
     pub fn new(t: &'a [u8], v: &'a TapeView, cache: *const u8) -> Tape<'a> {
         match v.format {
             F16Z_FORMAT => Tape::F16Z(Z { t, v, cache }),
-            _ => Tape::F16(t, v),
+            F17_FORMAT => Tape::F17(f17::S { t, v }),
+            F16_FORMAT => Tape::F16(t, v),
+            f => panic!("a tape view of format {f}: the formats are 16, 16z and 17"),
         }
+    }
+    /// The format 17 tape `t` of view `v` (its own, `Tape16Z::view`), read in place (`f17::S`, AD-003).
+    pub fn standalone(t: &'a [u8], v: &'a TapeView) -> Tape<'a> {
+        Tape::F17(f17::S { t, v })
     }
     fn view(&self) -> &TapeView {
         match self {
             Tape::F16(_, v) => v,
             Tape::F16Z(z) => z.v,
+            Tape::F17(s) => s.v,
         }
     }
     #[inline]
@@ -41,6 +50,7 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::number(t, v, i),
             Tape::F16Z(z) => z.number(i),
+            Tape::F17(s) => s.number(i),
         }
     }
     #[inline]
@@ -48,6 +58,7 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::size(t, v, i),
             Tape::F16Z(z) => z.size(i),
+            Tape::F17(s) => s.size(i),
         }
     }
     #[inline]
@@ -55,6 +66,7 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::start(t, v, i),
             Tape::F16Z(z) => z.start(i),
+            Tape::F17(s) => s.start(i),
         }
     }
     #[inline]
@@ -62,6 +74,43 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::end(t, v, i),
             Tape::F16Z(z) => z.end(i),
+            Tape::F17(s) => s.end(i),
+        }
+    }
+    /// Nodes `from..to`'s spans in order, `f(node, start, end)`: each start from the one before (a gap's add), as
+    /// `start` and `end` answer, so a scan of a view's rows reads no checkpoint or group start a row. A 16z tape's are
+    /// its point reads (its blocks from its cache).
+    #[inline]
+    pub fn spans(&self, from: u32, to: u32, mut f: impl FnMut(u32, u32, u32)) {
+        let to = to.min(self.view().nodes);
+        if from >= to {
+            return;
+        }
+        let len = self.view().source_len;
+        let mut go = |start_next: &dyn Fn(u32, u32) -> u32, length: &dyn Fn(u32) -> u32, first: u32| {
+            let mut stated = first;
+            for i in from..to {
+                if i != from {
+                    stated = start_next(i, stated);
+                }
+                let start = stated.min(len);
+                f(i, start, stated.wrapping_add(length(i)).max(start).min(len));
+            }
+        };
+        match *self {
+            Tape::F16(t, v) => go(&|i, p| f16::start_next(t, v, i, p), &|i| f16::length(t, v, i), f16::start_stated(t, v, from)),
+            Tape::F17(s) => go(&|i, p| s.start_next(i, p), &|i| s.length(i), s.start_stated(from)),
+            Tape::F16Z(z) => (from..to).for_each(|i| f(i, z.start(i), z.end(i))),
+        }
+    }
+    /// Node `i`'s children in order, `f(child)` until it answers false: `first_child` and `next_in`'s hops. (A
+    /// format 17 group's children in one vector compare was slower: AD-009.)
+    #[inline]
+    pub fn children(&self, i: u32, mut f: impl FnMut(u32) -> bool) {
+        let end = self.end_of(i);
+        let mut c = self.first_child(i);
+        while c != NONE && f(c) {
+            c = self.next_in(c, end);
         }
     }
     /// The node's parent, `NONE` at the root (`tape_parent`).
@@ -73,6 +122,17 @@ impl<'a> Tape<'a> {
         match *self {
             Tape::F16(t, v) => f16::parent(t, v, i),
             Tape::F16Z(z) => z.parent(i),
+            Tape::F17(s) => s.parent(i),
+        }
+    }
+    /// The line (from 0) of the node's start (`end`: of its end), where the tape holds lines (format 17's line groups,
+    /// AD-006), else `None`: a line is then read in the newline index.
+    #[inline(always)]
+    pub fn held_line(&self, i: u32, end: bool) -> Option<u32> {
+        match self {
+            Tape::F17(s) if end => s.end_line(i),
+            Tape::F17(s) => s.line(i),
+            _ => None,
         }
     }
     /// One past the node's subtree, no further than the tape's nodes (`tape_end_of`, `hop`).
@@ -102,9 +162,15 @@ impl<'a> Tape<'a> {
         self.place_by(node, true)
     }
     fn place_by(&self, node: u32, past_comments: bool) -> u32 {
+        if let (Tape::F17(s), false) = (self, past_comments)
+            && let Some(p) = s.place(node)
+        {
+            return p;
+        }
         let t = match *self {
             Tape::F16(t, _) => t,
             Tape::F16Z(z) => z.t,
+            Tape::F17(s) => s.t,
         };
         crate::tape::place(t, self.view(), node, past_comments, |x| self.parent(x), |x| self.number(x), |x| self.end_of(x))
     }
@@ -401,7 +467,10 @@ impl<'a> Doc<'a> {
     pub fn line_at(&self, l: u32, x: u32, col: u32) -> i64 {
         match col {
             0 => self.node_id(l),
-            _ => i64::from(lines_line(self.lines, self.tape.start(self.x_of(l, x)))),
+            _ => {
+                let x = self.x_of(l, x);
+                i64::from(self.tape.held_line(x, false).map_or_else(|| lines_line(self.lines, self.tape.start(x)), |k| k + 1))
+            }
         }
     }
 
@@ -767,16 +836,19 @@ impl<'a> Doc<'a> {
             return i64::from(self.entry.file);
         }
         let (s, e) = self.placed_loc(l);
+        // A node's line where its tape holds it, unless its span is placed elsewhere (an embedder's program's in its
+        // host): the same as the newline index's line of its start or end.
+        let held = |end: bool| (self.entry.placement == 0 && l < self.entry.nodes).then(|| self.tape.held_line(self.tape_node(l), end)).flatten().map(|k| k + 1);
         if place == Place::Report {
             let at = if col <= 2 { s } else { e };
-            let line = self.loc_line(at);
+            let line = held(col > 2).unwrap_or_else(|| self.loc_line(at));
             return i64::from(if col % 2 == 1 { line } else { at.wrapping_sub(self.loc_start(line - 1)).wrapping_add(1) });
         }
-        let line = self.loc_line(s);
+        let line = held(false).unwrap_or_else(|| self.loc_line(s));
         i64::from(match place {
             Place::Line => line,
             // The line holding its end offset: a span ending with a terminator ends on the line after it.
-            Place::EndLine => self.loc_line(e),
+            Place::EndLine => held(true).unwrap_or_else(|| self.loc_line(e)),
             _ => s.wrapping_sub(self.loc_start(line - 1)),
         })
     }

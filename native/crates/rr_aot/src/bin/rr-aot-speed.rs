@@ -35,7 +35,7 @@ fn main() {
         t.elapsed()
     };
     let lex = || bufs.iter().zip(&files).map(|(b, t)| rerail_rr_aot::lex(b, t.len()).recs.len()).sum::<usize>();
-    let parse = || bufs.iter().zip(&files).map(|(b, t)| rerail_rr_aot::parse(b, t.len(), &mut rerail_rr_syntax::lean::Sink16::new(false, true)).map_or(0, |c| c.map_or(0, |f| f.tape.len()))).sum::<usize>();
+    let parse = || bufs.iter().zip(&files).map(|(b, t)| rerail_rr_aot::parse(b, t.len(), &mut rerail_rr_syntax::lean::Sink16::new(rerail_tape_format::Format::from_env(), true)).map_or(0, |c| c.map_or(0, |f| f.tape.len()))).sum::<usize>();
     let mut best = [Duration::MAX; 2];
     // `RR_ONLY=lex`: tier 1 alone, for a count of its work (instructions, cycles) apart from tier 2's.
     if std::env::var("RR_ONLY").as_deref() == Ok("lex") {
@@ -56,7 +56,7 @@ fn main() {
     for _ in 0..rounds {
         whole = whole.min(time(&|| rerail_rr_aot::lex(&one, all.len()).recs.len()));
     }
-    let refused = bufs.iter().zip(&files).filter(|(b, t)| rerail_rr_aot::parse(b, t.len(), &mut rerail_rr_syntax::lean::Sink16::new(false, true)).is_err()).count();
+    let refused = bufs.iter().zip(&files).filter(|(b, t)| rerail_rr_aot::parse(b, t.len(), &mut rerail_rr_syntax::lean::Sink16::new(rerail_tape_format::Format::from_env(), true)).is_err()).count();
     let mb = bytes as f64 / 1e6;
     let row = |name: &str, d: Duration| println!("  {name:<44} {:>9.3} ms  {:>8.1} MB/s  {:>6.2} ns/byte", d.as_secs_f64() * 1e3, mb / d.as_secs_f64(), d.as_secs_f64() * 1e9 / bytes as f64);
     println!("{} files, {mb:.2} MB, {refused} refused, {} records; the least wall time of {rounds} rounds", files.len(), lex());
