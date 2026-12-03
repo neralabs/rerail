@@ -693,17 +693,38 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
             // A piece's runs start at the runs before it.
             p.scan(n, |r| runs_in(v, r), |r, k| {
                 let (mut wv, mut ws) = (BitW::new(d, k * c.bits as usize, c.bits), BitW::new(s, k * c.rbits as usize, c.rbits));
-                // The values read a chunk at a time (`each_in`), each compared with the one before it.
+                // A chunk at a time (`view`): each value compared with the one before it, a run's start written to
+                // the starts' buffers at their count, which a start alone advances (no branch a value: runs of a few
+                // values mispredicted one), then the chunk's starts packed.
                 let mut m = 0;
+                let mut buf = [0i64; CHUNK];
+                let (mut xs_at, mut is_at) = ([0u64; CHUNK], [0u64; CHUNK]);
+                // The value before the piece; the piece's first a start where there is none.
                 let mut before = if r.start == 0 { None } else { Some(v.at(r.start - 1)) };
-                each_in(v, r, |i, x| {
-                    if before != Some(x) {
-                        wv.push(x.wrapping_sub(c.base) as u64);
-                        ws.push(i as u64);
-                        m += 1;
+                let mut i = r.start;
+                while i < r.end {
+                    let k = (r.end - i).min(CHUNK);
+                    let xs = view(v, i, &mut buf[..k]);
+                    let mut prev = before.unwrap_or(xs[0]);
+                    let mut j0 = 0;
+                    if before.is_none() {
+                        (xs_at[0], is_at[0], j0) = (xs[0].wrapping_sub(c.base) as u64, i as u64, 1);
                     }
-                    before = Some(x);
-                });
+                    let mut q = j0;
+                    for (j, &x) in xs.iter().enumerate().skip(j0) {
+                        xs_at[q] = x.wrapping_sub(c.base) as u64;
+                        is_at[q] = (i + j) as u64;
+                        q += usize::from(x != prev);
+                        prev = x;
+                    }
+                    for (&x, &at) in xs_at[..q].iter().zip(&is_at[..q]) {
+                        wv.push(x);
+                        ws.push(at);
+                    }
+                    m += q;
+                    before = Some(prev);
+                    i += k;
+                }
                 wv.flush();
                 ws.flush();
                 m
