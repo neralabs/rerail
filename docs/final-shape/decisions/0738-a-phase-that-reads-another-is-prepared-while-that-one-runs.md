@@ -71,3 +71,22 @@ program prepared ahead, on the test's store; p1, which starts at once, does not.
 rows are the same and no phase's run takes one. `prepared::identity_tests::fresh_and_restored_programs_have_identical_relation_identities`
 holds the report's origin: a phase's program read from the store by its preparation ahead is reported as from the
 store.
+
+## The run's own program (2026-12-03)
+
+The run's own program, the reader of every phase, still waited for all of them and then folded its constants and
+prepared alone. On the 50-file data layer that was 1.2 s of the main thread after the phases' 3.5 s, nothing else
+running.
+
+`phases::start` plans the run's phases and starts `facts` on a thread of its own (`rerail-phases`, in the run's
+context). It hands the run what its preparation reads of them, both the plan's: the relations `facts` will hand it
+(`hand_on` names every planned read, rows or none), and how each is keyed for its readers (`PhaseRun::keys`, bound
+by `phased::bind_keys` for the split's settings). The run adds the names as inputs, folds its constants and prepares
+its program as before, and takes the phases' rows and runs where it first reads them (`under_phased`, the memo's
+digests under their rows). The phase runs' plans and frames are named there too, in the same order in the manifest:
+the run adds no plan of its own between. A debug build checks that the planned keys are the runs'. A run that fails
+before it takes them waits for the phases all the same (`UnderWay`'s drop): they run in its context. A phase's own
+run, a preparation ahead and the constants' run take theirs inline, as before.
+
+Measured on the 50-file data layer, cold, fresh stores, both engines at once, a profiling build: the whole run 15.07
+to 13.74 s, 13.19 to 11.84 s, 13.38 to 12.18 s; the csv the same, cold and warm.

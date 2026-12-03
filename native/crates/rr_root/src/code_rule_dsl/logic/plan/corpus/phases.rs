@@ -2298,6 +2298,67 @@ pub fn facts(prog: &(impl ProgramFields + ?Sized), shape: &super::shape::Shape, 
     Ok((facts, runs))
 }
 
+/// The run's phases under way on a thread of their own (`start`): what `facts` returns, taken by `wait`.
+pub struct UnderWay(std::sync::Arc<parking_lot::Mutex<Option<std::thread::Result<Result<(Facts, Vec<PhaseRun>)>>>>>);
+
+/// What `start` hands the run while its phases run: the relations `facts` will hand it (every planned read, with rows
+/// or none), and how each is keyed for its readers (`PhaseRun::keys`).
+pub type Started = (UnderWay, BTreeSet<String>, Vec<(String, crate::code_rule_dsl::logic::plan::phased::Keyed)>);
+
+/// The run's own phases (`facts`) started on a thread of their own, so the run prepares its program while they run
+/// (decision 0738, for the run's program as for a phase's): its preparation reads their exports' names and how they
+/// are keyed, both the plan's, never their rows. `None` where `facts` takes no thread: a phase's own run (handed its
+/// facts), a preparation ahead, the constants' run, or a program that reads no phase.
+#[allow(clippy::too_many_arguments)]
+pub fn start(prog: &std::sync::Arc<Version>, shape: &std::sync::Arc<super::shape::Shape>, root: &Path, modes: &str, binding: Binding, chunk_nodes: usize, typing: &Typing, options: &serde_json::Value) -> Result<Option<Started>> {
+    if declared(&**prog).is_some() || in_phase() || Ahead::only() || options.get(super::constants::OWN).is_some() {
+        return Ok(None);
+    }
+    let dir = options.get("phase_dir").and_then(|v| v.as_str()).map(PathBuf::from);
+    let plan = plan(&**prog, shape, dir.as_deref(), None)?;
+    if plan.nodes.is_empty() {
+        return Ok(None);
+    }
+    let names: BTreeSet<String> = plan.top.values().flatten().map(|(rel, _)| rel.clone()).collect();
+    let keys = plan.nodes.iter().flat_map(|n| n.read_as.iter().filter_map(|(rel, e)| n.keys.iter().find(|(k, _)| k == e).map(|(_, k)| (rel.clone(), k.clone())))).collect();
+    let slot: std::sync::Arc<parking_lot::Mutex<Option<_>>> = Default::default();
+    let (prog, shape, root, modes, typing, options, left) = (std::sync::Arc::clone(prog), std::sync::Arc::clone(shape), root.to_owned(), modes.to_owned(), typing.clone(), options.clone(), std::sync::Arc::clone(&slot));
+    let (carry, state_here) = (crate::code_rule_dsl::logic::profile::carry(), crate::code_rule_dsl::logic::run_state::Carry::here());
+    let started = rerail_accel::exec::service("rerail-phases", Some(rerail_accel::exec::POOL_STACK), move || {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _in = carry.enter("the run's phases, beside its preparation");
+            let _state = state_here.enter();
+            facts(&*prog, &shape, &root, &modes, binding, chunk_nodes, &typing, &options)
+        }));
+        *left.lock() = Some(r);
+    });
+    if let Err(e) = started {
+        *slot.lock() = Some(Ok(Err(Error::Plan(format!("cannot start the thread of the run's phases: {e}")))));
+    }
+    Ok(Some((UnderWay(slot), names, keys)))
+}
+
+impl UnderWay {
+    /// The phases' facts and runs, once they have run (the caller runs the pool's jobs meanwhile).
+    pub fn wait(self) -> Result<(Facts, Vec<PhaseRun>)> {
+        let r = rerail_accel::exec::help_until_as("the run's phases, beside its preparation", || self.0.lock().take());
+        match r {
+            Ok(r) => r,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+}
+
+impl Drop for UnderWay {
+    /// A run that ends before it waits (an error of its own) waits for its phases all the same: they run in its
+    /// context, and end inside it.
+    fn drop(&mut self) {
+        if std::sync::Arc::strong_count(&self.0) > 1 {
+            let _ = rerail_accel::exec::help_until_as("the run's phases, beside its preparation: their end", || (std::sync::Arc::strong_count(&self.0) == 1).then_some(()));
+        }
+    }
+}
+
 /// The facts handed down to the innermost phase under way on this thread (phase 1's `observer__source_file`), as text:
 /// a phase's run is a function of them as of its program, so the whole-run cutoff keys its record by them too.
 pub(super) fn handed_down_text() -> String {

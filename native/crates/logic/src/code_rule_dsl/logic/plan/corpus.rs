@@ -2277,22 +2277,42 @@ fn run_observed_within(
         })
     })();
     let _phase_one = phase_one?;
-    let (mut phased, mut phase_runs) = if options.get(constants::OWN).is_some() {
-        (Default::default(), Vec::new())
-    } else {
-        phases::facts(&*v, &shape, root, modes, binding, chunk_nodes, typing, options)?
+    // The run's phases run on a thread of their own while this one folds the run's constants and prepares its program
+    // (`phases::start`): preparing reads the names of the phases' exports and how they are keyed, which their plan
+    // says, never their rows (decision 0738). Their rows and runs are taken where the run first reads them
+    // (`under_phased`, below). The program waited for every phase, then prepared alone: on the 50-file data layer, 1.2 s
+    // of the main thread after the phases' 3.5 s.
+    let started = if options.get(constants::OWN).is_some() { None } else { phases::start(&v, &shape, root, modes, binding, chunk_nodes, typing, options)? };
+    let (mut phased, mut phase_runs, phases_under_way, planned_keys) = match started {
+        _ if options.get(constants::OWN).is_some() => (Default::default(), Vec::new(), None, None),
+        Some((under_way, names, keys)) => (names.into_iter().map(|rel| (rel, Vec::new())).collect(), Vec::new(), Some(under_way), Some(keys)),
+        None => {
+            let (facts, runs) = phases::facts(&*v, &shape, root, modes, binding, chunk_nodes, typing, options)?;
+            (facts, runs, None, None)
+        }
     };
     // How the phases' exports are keyed in the per-file memo, as they declare it (decision 0705), for the rest of the
     // run: `file_local::setting_by_path` and `setting_by_folder` read them. A phase's own run keeps its reader's.
-    let _declared_keys = (!phase_runs.is_empty()).then(|| crate::code_rule_dsl::logic::plan::phased::bind_keys(phase_runs.iter().flat_map(|r| r.keys.iter().cloned()).collect::<Vec<_>>()));
-    phased.extend(git::inputs(&*v, root, options, &mut source_checks));
+    let _declared_keys = match &planned_keys {
+        Some(keys) => Some(crate::code_rule_dsl::logic::plan::phased::bind_keys(keys.clone())),
+        None => (!phase_runs.is_empty()).then(|| crate::code_rule_dsl::logic::plan::phased::bind_keys(phase_runs.iter().flat_map(|r| r.keys.iter().cloned()).collect::<Vec<_>>())),
+    };
+    // The inputs the run adds beside the phases' (Git's, the analysis history's, the source languages'): over a phase's
+    // relation of the same name, as before, when the phases' rows are taken.
+    let mut beside_phases: BTreeSet<String> = BTreeSet::new();
+    let git_rows = git::inputs(&*v, root, options, &mut source_checks);
+    beside_phases.extend(git_rows.keys().cloned());
+    phased.extend(git_rows);
     if let Some(history) = analysis_history::Read::needed(&v) {
         let (rows, digest) = history.records()?;
+        beside_phases.extend(rows.keys().cloned());
         phased.extend(rows);
         source_checks.push((analysis_history::INPUT.to_owned(), history.key().to_owned(), digest));
     }
-    phased.extend(source_languages::inputs(&*v, root, options));
-    phase_runs.splice(0..0, phase_one_run);
+    let language_rows = source_languages::inputs(&*v, root, options);
+    beside_phases.extend(language_rows.keys().cloned());
+    phased.extend(language_rows);
+    let mut phase_one_run = phase_one_run;
     // A phase's exports are the run's inputs, not its facts: their rows are bound as relations once the program is
     // prepared, so an edit that changes them leaves the program, its prepared plans and its keys as they were.
     // The split takes them as constants of the run (`file_local::run_constant`).
@@ -2457,16 +2477,6 @@ fn run_observed_within(
     let reads_unpackaged = v.declares("unpackaged");
     given_modules.extend(renamed_modules.iter().map(|(p, m)| (p.clone(), Arc::from(m.as_str()))));
     consulted.extend(folded);
-    // The plans of the runs nested in this one (`Report::plans`): its phases', its constants' and phase 0's.
-    let nested_plans: Vector<[u8; 32]> = {
-        let mut p: Vector<[u8; 32]> = phase_runs.iter().flat_map(|r| r.report.plans.iter().copied())
-            .chain(constants_plans)
-            .chain(given.derived.iter().flat_map(|g| g.plans.iter().copied()))
-            .collect();
-        p.sort();
-        p.dedup();
-        p
-    };
     // Typing may rebuild the combined program. Publish external facts after that rebuild.
     edit_fields(&mut v, |p| external_inputs(p, &shape, root))?;
     // Withholding rules (`inputs::withhold`) changes what they make.
@@ -2748,17 +2758,6 @@ fn run_observed_within(
     if durable.is_some() {
         for key in reuse::naming().into_iter().chain(constants_frames.take()) {
             let (text, plan) = frame::named(&key);
-            memo::named_source(store, text, true, None, &late_sources);
-            if !program_plans.contains(&plan) {
-                program_plans.push(plan);
-            }
-        }
-        for run in &phase_runs {
-            let Some((key, kept)) = &run.frame else { continue };
-            if let Some(kept) = kept {
-                frame::put(store, key, kept);
-            }
-            let (text, plan) = frame::named(key);
             memo::named_source(store, text, true, None, &late_sources);
             if !program_plans.contains(&plan) {
                 program_plans.push(plan);
@@ -3211,6 +3210,46 @@ fn run_observed_within(
     // all of them where it reads one whole (`memo::StageDigests`). Folded into the plan, every row of one keyed every
     // entry: `calls_p3`'s `types__owner`, read per file, made a definition moved to a module of its own a new plan,
     // and the program's part, finding no documents' table under it (0458), took every document as changed.
+    // The phases' rows and runs, where the run first reads them: run beside its preparation (`phases::start`).
+    if let Some(under_way) = phases_under_way {
+        let (facts, runs) = under_way.wait()?;
+        debug_assert_eq!(
+            planned_keys.iter().flatten().cloned().collect::<BTreeSet<_>>(),
+            runs.iter().flat_map(|r| r.keys.iter().cloned()).collect::<BTreeSet<_>>(),
+            "the phases' keys as planned are their runs'"
+        );
+        for (rel, rows) in facts {
+            if !beside_phases.contains(&rel) {
+                phased.insert(rel, rows);
+            }
+        }
+        phase_runs = runs;
+    }
+    phase_runs.splice(0..0, phase_one_run.take());
+    // The plans of the runs nested in this one (`Report::plans`): its phases', its constants' and phase 0's.
+    let nested_plans: Vector<[u8; 32]> = {
+        let mut p: Vector<[u8; 32]> = phase_runs.iter().flat_map(|r| r.report.plans.iter().copied())
+            .chain(constants_plans)
+            .chain(given.derived.iter().flat_map(|g| g.plans.iter().copied()))
+            .collect();
+        p.sort();
+        p.dedup();
+        p
+    };
+    // The phases' frames (`frame`, t33 K4), named in the manifest after the constants' and phase 1's (above).
+    if durable.is_some() {
+        for run in &phase_runs {
+            let Some((key, kept)) = &run.frame else { continue };
+            if let Some(kept) = kept {
+                frame::put(store, key, kept);
+            }
+            let (text, plan) = frame::named(key);
+            memo::named_source(store, text, true, None, &late_sources);
+            if !program_plans.contains(&plan) {
+                program_plans.push(plan);
+            }
+        }
+    }
     let under_phased = |digest: [u8; 32], reads: &BTreeSet<&str>| -> [u8; 32] {
         let by_rows: BTreeSet<&str> = reads
             .iter()
