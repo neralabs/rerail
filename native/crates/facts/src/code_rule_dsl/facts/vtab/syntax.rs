@@ -3018,10 +3018,10 @@ pub struct Batch {
     /// The documents by their paths' root text (`path_root`), for a path read back.
     path_roots: OnceLock<HashMap<String, usize>>,
     /// Each node path read back (`path_at`): its document and node, decoded the first time a rule reads it.
-    path_words: parking_lot::Mutex<rustc_hash::FxHashMap<u64, Option<(usize, u32)>>>,
+    path_words: Shards<u64, Option<(usize, u32)>>,
     /// Each node's path (`node_path`), made the first time a rule asks: a rule asks in every derivation that reaches
     /// the node, and its steps from its granule's start and its base's atom are the same each time.
-    node_words: parking_lot::Mutex<rustc_hash::FxHashMap<i64, Option<i64>>>,
+    node_words: Shards<i64, Option<i64>>,
     /// Its documents' keys by their `doc` rows' modules' atoms (`keys_of_modules`), once a read by a module asked.
     by_module: OnceLock<Option<HashMap<i64, Vec<u32>>>>,
     /// Each host's guests' keys (`Batch::guests_of`), once a read by a host's node asked.
@@ -3307,11 +3307,11 @@ impl Batch {
     /// Node `n`'s path (`@node_path`, decision 0722): its granule's key atom, then its steps. None for a span, an
     /// extra or a node of a document not in the batch.
     pub fn node_path(&self, n: i64) -> Option<i64> {
-        if let Some(&word) = self.node_words.lock().get(&n) {
+        if let Some(word) = self.node_words.get(&n) {
             return word;
         }
         let word = self.node_path_made(n);
-        self.node_words.lock().insert(n, word);
+        self.node_words.insert(n, word);
         word
     }
 
@@ -3319,10 +3319,7 @@ impl Batch {
     /// placed, the new bases of all of them interned in one batch (one take of the atoms' lease, not one each: the
     /// dead-code program's threads queued 10.7 K samples on it), and each word kept for `node_path`.
     pub fn node_paths_ahead(&self, ns: &[i64]) {
-        let mut todo: Vec<i64> = {
-            let words = self.node_words.lock();
-            ns.iter().copied().filter(|n| !words.contains_key(n)).collect()
-        };
+        let mut todo: Vec<i64> = ns.iter().copied().filter(|n| !self.node_words.contains(n)).collect();
         todo.sort_unstable();
         todo.dedup();
         if todo.len() < 2 {
@@ -3366,10 +3363,7 @@ impl Batch {
         }
         #[cfg(any(test, feature = "test-hooks"))]
         NODE_PATHS_AHEAD.fetch_add(done.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        let mut words = self.node_words.lock();
-        for (n, w) in done {
-            words.insert(n, w);
-        }
+        self.node_words.insert_all(done);
     }
 
     /// `node_path`'s word, made: node `n` found by its located key and low bits (no id is decoded by a shift).
@@ -3386,7 +3380,7 @@ impl Batch {
     /// The node path `w` names (`@path_node`): its document is the one of the batch whose root text its base starts
     /// with; none for another's, or one whose granule or steps the tape no longer has.
     pub fn path_node(&self, w: i64) -> Option<i64> {
-        let known = self.path_words.lock().get(&(w as u64)).copied();
+        let known = self.path_words.get(&(w as u64));
         let (i, x) = known.unwrap_or_else(|| self.path_at(w).map(|(i, _, x)| (i, x)))?;
         let p = &self.docs[i];
         let local = p.local_of_node(x);
@@ -3395,12 +3389,12 @@ impl Batch {
 
     /// The node path `w` decoded: its document's index, its paths and its node there (in their projection's ids).
     fn path_at(&self, w: i64) -> Option<(usize, Arc<NodePaths>, u32)> {
-        if let Some(&at) = self.path_words.lock().get(&(w as u64)) {
+        if let Some(at) = self.path_words.get(&(w as u64)) {
             let (i, x) = at?;
             return Some((i, self.node_paths(i)?, x));
         }
         let at = self.path_decoded(w);
-        self.path_words.lock().insert(w as u64, at.as_ref().map(|(i, _, x)| (*i, *x)));
+        self.path_words.insert(w as u64, at.as_ref().map(|(i, _, x)| (*i, *x)));
         at
     }
 
@@ -8583,3 +8577,52 @@ pub mod tree;
 // cratify: `python_core` is rerail-lang-python's (it mounts it)
 // cratify: `ecma_core` is rerail-lang-ecma's (it mounts it)
 // cratify: `rr_core` is rerail-logic's (it mounts it)
+
+/// A memo the batch's rules read on every row from every thread (`node_words`, `path_words`): its entries split over
+/// `SHARDS` maps by their key's hash, each under its own lock. Under one lock, the 50-file data layer's threads were
+/// blocked reading node paths in 829 samples.
+struct Shards<K, V>([parking_lot::Mutex<rustc_hash::FxHashMap<K, V>>; SHARDS]);
+
+const SHARDS: usize = 32;
+
+impl<K, V> Default for Shards<K, V> {
+    fn default() -> Self {
+        Shards(std::array::from_fn(|_| Default::default()))
+    }
+}
+
+impl<K: std::hash::Hash + Eq, V: Copy> Shards<K, V> {
+    fn shard_of(k: &K) -> usize {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        (BuildHasherDefault::<rustc_hash::FxHasher>::default().hash_one(k) >> 32) as usize % SHARDS
+    }
+
+    fn shard(&self, k: &K) -> &parking_lot::Mutex<rustc_hash::FxHashMap<K, V>> {
+        &self.0[Self::shard_of(k)]
+    }
+
+    fn get(&self, k: &K) -> Option<V> {
+        self.shard(k).lock().get(k).copied()
+    }
+
+    fn insert(&self, k: K, v: V) {
+        self.shard(&k).lock().insert(k, v);
+    }
+
+    fn contains(&self, k: &K) -> bool {
+        self.shard(k).lock().contains_key(k)
+    }
+
+    /// Each of `kvs` inserted, a shard's lock taken once for all of its entries.
+    fn insert_all(&self, kvs: Vec<(K, V)>) {
+        let mut by: Vec<Vec<(K, V)>> = (0..SHARDS).map(|_| Vec::new()).collect();
+        for (k, v) in kvs {
+            by[Self::shard_of(&k)].push((k, v));
+        }
+        for (shard, kvs) in self.0.iter().zip(by) {
+            if !kvs.is_empty() {
+                shard.lock().extend(kvs);
+            }
+        }
+    }
+}

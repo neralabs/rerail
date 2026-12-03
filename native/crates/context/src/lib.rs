@@ -60,13 +60,15 @@ pub type AnyArc = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 /// The value of type `T` in `values`, made the first time it is asked for. It is made with the lock let go: a value's
 /// default may ask for another of the same values (a map's room, `rerail_blocks::maps::default_room`), and the lock is
 /// not reentrant. Two threads that both find none may both make one: the first put in is kept, and the other dropped.
-fn made<T: Default + Send + Sync + 'static>(values: &parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>) -> AnyArc {
+/// Found under a read lock: every pool job is a run of its own (`job_run`), whose first read of each value comes here,
+/// and under a mutex the 50-file data layer's jobs waited on one another (with `setting_slow`'s, 480 samples).
+fn made<T: Default + Send + Sync + 'static>(values: &parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>) -> AnyArc {
     let key = std::any::TypeId::of::<T>();
-    if let Some(v) = values.lock().get(&key) {
+    if let Some(v) = values.read().get(&key) {
         return std::sync::Arc::clone(v);
     }
     let fresh: AnyArc = std::sync::Arc::new(T::default());
-    std::sync::Arc::clone(values.lock().entry(key).or_insert(fresh))
+    std::sync::Arc::clone(values.write().entry(key).or_insert(fresh))
 }
 
 
@@ -76,8 +78,8 @@ type SettingPlace = (&'static str, u32, u32, std::any::TypeId);
 /// A run's settings, by the place that reads each, and its own values, by type (decision 0442).
 #[derive(Default)]
 pub struct RunValues {
-    settings: parking_lot::Mutex<std::collections::HashMap<SettingPlace, AnyArc>>,
-    locals: parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>,
+    settings: parking_lot::RwLock<std::collections::HashMap<SettingPlace, AnyArc>>,
+    locals: parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>,
 }
 
 /// What is shared by design (decision 0442): a store's resources, learned models, executors, interners. A caller makes
@@ -86,7 +88,7 @@ pub struct RunValues {
 /// trust hold different objects.
 #[derive(Default)]
 pub struct Shared {
-    values: parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>,
+    values: parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>,
     /// The machine it runs on (`Machine`).
     machine: std::sync::Arc<Machine>,
 }
@@ -97,7 +99,7 @@ pub struct Shared {
 /// `Machine`, with one pool and one model of the machine. A job on the pool carries its own caller's run and `Shared`.
 #[derive(Default)]
 pub struct Machine {
-    values: parking_lot::Mutex<std::collections::HashMap<std::any::TypeId, AnyArc>>,
+    values: parking_lot::RwLock<std::collections::HashMap<std::any::TypeId, AnyArc>>,
 }
 
 impl Machine {
@@ -131,7 +133,7 @@ impl Shared {
     }
     /// Its value of type `T`, if it was made.
     pub fn get_if_any<T: Send + Sync + 'static>(&self) -> Option<std::sync::Arc<T>> {
-        self.values.lock().get(&std::any::TypeId::of::<T>()).cloned()?.downcast::<T>().ok()
+        self.values.read().get(&std::any::TypeId::of::<T>()).cloned()?.downcast::<T>().ok()
     }
 }
 
@@ -1116,13 +1118,13 @@ fn setting_slow<T: Clone + Send + Sync + 'static>(at: &'static std::panic::Locat
     let _ = SETTINGS_MISSED.try_with(|m| m.set(m.get() + 1));
     let Some(run) = run_own() else { return read() };
     let key = (at.file(), at.line(), at.column(), std::any::TypeId::of::<T>());
-    let kept = run.values().settings.lock().get(&key).map(|v| v.downcast_ref::<T>().expect("a setting's type is its key's").clone());
+    let kept = run.values().settings.read().get(&key).map(|v| v.downcast_ref::<T>().expect("a setting's type is its key's").clone());
     let v = match kept {
         Some(v) => v,
         None => {
             // Read outside the lock: a setting's read may read another.
             let v = read();
-            run.values().settings.lock().entry(key).or_insert_with(|| std::sync::Arc::new(v.clone())).downcast_ref::<T>().expect("a setting's type is its key's").clone()
+            run.values().settings.write().entry(key).or_insert_with(|| std::sync::Arc::new(v.clone())).downcast_ref::<T>().expect("a setting's type is its key's").clone()
         }
     };
     let _ = SEEN.try_with(|seen| seen.borrow_mut().of(&run).settings.insert(site, Box::new(v.clone())));
@@ -1191,7 +1193,7 @@ fn with_local_slow<T: Default + Send + Sync + 'static, R>(f: impl FnOnce(&T) -> 
 /// The run's own value of type `T`, if the run under way made it (a report reads what the run wrote, and makes none).
 pub fn local_if_any<T: Send + Sync + 'static>() -> Option<std::sync::Arc<T>> {
     let run = run_own()?;
-    let v = run.values().locals.lock().get(&std::any::TypeId::of::<T>()).cloned()?;
+    let v = run.values().locals.read().get(&std::any::TypeId::of::<T>()).cloned()?;
     v.downcast::<T>().ok()
 }
 
@@ -1680,18 +1682,27 @@ mod stolen_halves {
         let _run = test_run();
         let _tag = bind(Tag(7));
         let mark = local::<Mark>();
-        let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
-            (0..1024)
-                .into_par_iter()
-                .map(|_| {
-                    std::hint::black_box((0..200).sum::<u64>());
-                    (std::sync::Arc::ptr_eq(&local::<Mark>(), &mark), bound::<Tag>().0, std::thread::current().id())
-                })
-                .collect()
-        });
-        assert!(seen.iter().all(|&(same, tag, _)| same && tag == 7), "an item read another run's value or lost the binding");
-        let threads: std::collections::HashSet<_> = seen.iter().map(|s| s.2).collect();
-        assert!(threads.len() > 1 || super::threads() == 1, "the loop ran on one thread: nothing was stolen");
+        // Loops until one has a half stolen: on a loaded machine a loop of 1024 items can end on its own thread before
+        // any other wakes (1 run in 5 here, at a load of 50). Each loop's items are checked.
+        let mut stolen = super::threads() == 1;
+        for _ in 0..50 {
+            let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
+                (0..1024)
+                    .into_par_iter()
+                    .map(|_| {
+                        std::hint::black_box((0..200).sum::<u64>());
+                        (std::sync::Arc::ptr_eq(&local::<Mark>(), &mark), bound::<Tag>().0, std::thread::current().id())
+                    })
+                    .collect()
+            });
+            assert!(seen.iter().all(|&(same, tag, _)| same && tag == 7), "an item read another run's value or lost the binding");
+            let threads: std::collections::HashSet<_> = seen.iter().map(|s| s.2).collect();
+            if threads.len() > 1 {
+                stolen = true;
+                break;
+            }
+        }
+        assert!(stolen, "every loop ran on one thread: nothing was stolen");
         let job = job_run();
         let mark = std::sync::Arc::clone(&mark);
         let all = machine::<Cores>().pool().install(move || {

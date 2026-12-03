@@ -347,7 +347,7 @@ pub mod wave {
     pub struct Suspendable(bool);
 
     pub fn suspendable() -> Suspendable {
-        let on = !std::env::var("RERAIL_WAVES").is_ok_and(|v| v == "off");
+        let on = rerail_prof::code_rule_dsl::logic::profile::setting(|| !std::env::var("RERAIL_WAVES").is_ok_and(|v| v == "off"));
         if on {
             SUSPENDABLE.set(SUSPENDABLE.get() + 1);
         }

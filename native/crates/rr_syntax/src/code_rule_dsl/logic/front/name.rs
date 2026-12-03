@@ -28,16 +28,16 @@ struct Table {
 
 const SHARDS: usize = 64;
 
-struct Tables(Vec<Mutex<Table>>);
+struct Tables(Vec<parking_lot::RwLock<Table>>);
 
 impl Default for Tables {
     fn default() -> Self {
-        Tables((0..SHARDS).map(|_| Mutex::new(Table { names: HashSet::default(), swept_at: 1 << 10 })).collect())
+        Tables((0..SHARDS).map(|_| parking_lot::RwLock::new(Table { names: HashSet::default(), swept_at: 1 << 10 })).collect())
     }
 }
 
 /// `f` of the shard `text` lands in, of the shared object's names (lent: the pool's threads write no shared count).
-fn with_table<R>(text: &str, f: impl FnOnce(&Mutex<Table>) -> R) -> R {
+fn with_table<R>(text: &str, f: impl FnOnce(&parking_lot::RwLock<Table>) -> R) -> R {
     let mut h = rustc_hash::FxHasher::default();
     text.hash(&mut h);
     rerail_context::with_shared::<Tables, _>(|shards| f(&shards.0[(h.finish() >> 32) as usize % SHARDS]))
@@ -48,8 +48,14 @@ impl Name {
         with_table(text, |table| Self::in_table(table, text))
     }
 
-    fn in_table(table: &Mutex<Table>, text: &str) -> Name {
-        let mut t = table.lock().expect("the names");
+    /// A name found under the shard's read lock: a few names (a field's, a common relation's) are most lookups, and
+    /// all of one land in one shard, so a lock each lookup took exclusively had the pool's threads queue on it (425
+    /// samples blocked on the 50-file data layer). Made under its write lock, found again first.
+    fn in_table(table: &parking_lot::RwLock<Table>, text: &str) -> Name {
+        if let Some(found) = table.read().names.get(text) {
+            return Name(Arc::clone(found));
+        }
+        let mut t = table.write();
         if let Some(found) = t.names.get(text) {
             return Name(Arc::clone(found));
         }

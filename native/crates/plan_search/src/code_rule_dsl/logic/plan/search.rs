@@ -1537,24 +1537,35 @@ impl ChunkView {
     /// the chunk's as it began. Ran: the chunk's as it began, with the writes of the strata of `ancestors` (the strata
     /// it reads from, transitively, of its program: each ran before it, whatever the threads' timing) filed over it
     /// in their order.
+    ///
+    /// The view is made outside the chunk's lock, which is held only to find the ancestors' views and to file the
+    /// new one: made under it, every other stratum of the chunk starting meanwhile waited for the composing (the
+    /// 50-file data layer's most contended lock, 1285 of its samples blocked). The views it composes are its
+    /// ancestors', each filed before it, so a view made apart is the one made under the lock; where two threads
+    /// make one at once, the first filed is kept.
     fn layer(self: &Arc<Self>, at: StratumAt, layer: Layer, ancestors: &[u64]) -> Arc<ChunkView> {
-        let mut strata = self.strata.lock();
-        if let Some(v) = strata.get(&(at, layer)) {
-            return Arc::clone(v);
-        }
-        let from: Vec<Arc<ChunkView>> = match layer {
-            Layer::Ahead => Vec::new(),
-            Layer::Ran => strata
-                .range(((at.0, 0), Layer::Ahead)..(at, Layer::Ahead))
-                .filter(|(((_, s), l), _)| *l == Layer::Ran && holds(ancestors, *s))
-                .map(|(_, v)| Arc::clone(v))
-                .collect(),
+        let from: Vec<Arc<ChunkView>> = {
+            let strata = self.strata.lock();
+            if let Some(v) = strata.get(&(at, layer)) {
+                return Arc::clone(v);
+            }
+            match layer {
+                Layer::Ahead => Vec::new(),
+                Layer::Ran => strata
+                    .range(((at.0, 0), Layer::Ahead)..(at, Layer::Ahead))
+                    .filter(|(((_, s), l), _)| *l == Layer::Ran && holds(ancestors, *s))
+                    .map(|(_, v)| Arc::clone(v))
+                    .collect(),
+            }
         };
         let begin = if from.is_empty() { self.begin.clone() } else { compose(&self.begin, &from) };
-        strata_counts().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let v = Arc::new(ChunkView::begun(begin, self.observed.is_some(), Some((at, Arc::downgrade(self)))));
-        strata.insert((at, layer), Arc::clone(&v));
-        v
+        let mut strata = self.strata.lock();
+        let kept = strata.entry((at, layer)).or_insert_with(|| {
+            strata_counts().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            v
+        });
+        Arc::clone(kept)
     }
 
     /// What it planned, learnt and observed, and its writes: drained, for its filing.
@@ -5321,7 +5332,7 @@ impl Model {
         };
         // `RERAIL_PLAN_SHOW=<head>` (dev): what the planner knows of each atom where it orders the head's rules: the
         // search's, and a greedy order's taken without a search.
-        let shown = std::env::var("RERAIL_PLAN_SHOW").is_ok_and(|r| r.split(',').any(|name| name == b.rel(b.head())));
+        let shown = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RERAIL_PLAN_SHOW").ok()).is_some_and(|r| r.split(',').any(|name| name == b.rel(b.head())));
         let show_atoms = |what: &str| {
             eprintln!("plan show {} {what} first {first:?} fixed {} no_size {no_size:b} no_rows {no_rows:b} at {}", b.show_head(), fixed.is_some(), rerail_prof::code_rule_dsl::logic::profile::bound::<PlanSite>().0);
             for &j in &joins {
@@ -5743,7 +5754,7 @@ impl Model {
                 }
             }
         }
-        let explain = std::env::var("RDL_EXPLAIN").is_ok_and(|r| r.split(',').any(|name| name == b.rel(b.head())));
+        let explain = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RDL_EXPLAIN").ok()).is_some_and(|r| r.split(',').any(|name| name == b.rel(b.head())));
         for mask in (0..cells.len() as u64).filter(|&m| cells[m as usize].is_some()) {
             if (mask == full_mask || (explain && mask.count_ones() == 2))
                 && let Some(b) = rebuild(mask) {
@@ -5877,7 +5888,7 @@ impl Model {
             }
         }
         let full: u64 = (0..joins.len()).map(|i| 1u64 << i).sum();
-        if std::env::var("RDL_EXPLAIN").is_ok_and(|r| r.split(',').any(|name| name == b.rel(b.head()))) {
+        if rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var("RDL_EXPLAIN").ok()).is_some_and(|r| r.split(',').any(|name| name == b.rel(b.head()))) {
             // The chosen order's estimates step by step, and every two-step prefix's, for this head's rules.
             // Report the provenance of estimates, without recounting inputs. This
             // distinguishes a missing histogram from a bad cost calculation.
