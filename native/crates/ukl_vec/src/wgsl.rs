@@ -88,6 +88,13 @@ enum T {
     Struct(String),
     /// A ballot's lanes (`subgroupBallot`).
     Vec4U32,
+    /// A C `int` known not negative (a narrow unsigned value promoted, and what C computes from such values without
+    /// a subtraction), held in a `u32`: it is a `u32` where it meets one, with no conversion, and an `i32` where it
+    /// meets one, converted.
+    Small,
+    /// An 8- or 16-bit integer, as declared (a local, an array's element): held in a `u32` (an `i32` if signed), or
+    /// packed four or two to a `u32` in an array. Read, it is C's promotion of it (`Small`, or `i32`).
+    Narrow { bits: u32, signed: bool },
 }
 
 impl T {
@@ -100,11 +107,22 @@ impl T {
             T::F32 | T::AbstractFloat => "f32".into(),
             T::Struct(s) => s.clone(),
             T::Vec4U32 => "vec4<u32>".into(),
+            T::Small | T::Narrow { signed: false, .. } => "u32".into(),
+            T::Narrow { signed: true, .. } => "i32".into(),
+        }
+    }
+
+    /// The type a value of this type is read as: C's integer promotion.
+    fn read(&self) -> T {
+        match self {
+            T::Narrow { signed: false, .. } | T::Bool => T::Small,
+            T::Narrow { signed: true, .. } => T::I32,
+            t => t.clone(),
         }
     }
 
     fn int(&self) -> bool {
-        matches!(self, T::U32 | T::I32 | T::Abstract)
+        matches!(self, T::U32 | T::I32 | T::Abstract | T::Small | T::Narrow { .. })
     }
 
     fn float(&self) -> bool {
@@ -116,9 +134,10 @@ impl T {
         if a.float() || b.float() {
             return if *a == T::F32 || *b == T::F32 { T::F32 } else { T::AbstractFloat };
         }
-        match (a, b) {
+        match (&a.read(), &b.read()) {
             (T::U32, _) | (_, T::U32) => T::U32,
-            (T::I32, _) | (_, T::I32) | (T::Bool, _) | (_, T::Bool) => T::I32,
+            (T::I32, _) | (_, T::I32) => T::I32,
+            (T::Small, _) | (_, T::Small) => T::Small,
             _ => T::Abstract,
         }
     }
@@ -141,9 +160,14 @@ enum Sym {
 
 /// What a pointer points into: one of the kernel's buffers or workgroup arrays (its row), which WGSL names where it
 /// reads it, or a function variable, which WGSL passes as a `ptr<function, T>`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Base {
     Global { name: String, row: usize },
+    /// A local array of the function (`array<T, n>`): indexed where it is, never passed.
+    Private { name: String },
+    /// The null pointer (`0`): a function given it is written for it, its tests of the pointer constants and the code
+    /// they guard left out.
+    Null,
     /// `pass`: the pointer as an argument (`&x`, or a parameter `p`); `deref`: the variable (`x`, `*p`).
     Local { pass: String, deref: String },
 }
@@ -153,6 +177,8 @@ enum Base {
 enum Key {
     Global(usize),
     Local,
+    Private,
+    Null,
 }
 
 impl Base {
@@ -160,6 +186,8 @@ impl Base {
         match self {
             Base::Global { row, .. } => Key::Global(*row),
             Base::Local { .. } => Key::Local,
+            Base::Private { .. } => Key::Private,
+            Base::Null => Key::Null,
         }
     }
 }
@@ -369,9 +397,10 @@ impl<'a, 't> Unit<'a, 't> {
             ["bool"] | ["_Bool"] => T::Bool,
             ["float"] => T::F32,
             ["void"] => T::Void,
-            ["uint8_t" | "int8_t" | "uint16_t" | "int16_t" | "char" | "short" | "unsigned char" | "unsigned short"] => {
-                return Err(self.err(at, &format!("a value of the narrow type `{name}`")))
-            }
+            ["uint8_t"] | ["unsigned", "char"] | ["uchar"] => T::Narrow { bits: 8, signed: false },
+            ["int8_t"] | ["char"] | ["signed", "char"] => T::Narrow { bits: 8, signed: true },
+            ["uint16_t"] | ["unsigned", "short"] | ["ushort"] => T::Narrow { bits: 16, signed: false },
+            ["int16_t"] | ["short"] => T::Narrow { bits: 16, signed: true },
             ["uint64_t" | "int64_t" | "size_t" | "long" | "ulong" | "double"] | ["unsigned", "long"] | ["long", "long"] | ["unsigned", "long", "long"] => {
                 return Err(self.err(at, &format!("a value of the 64-bit type `{name}`")))
             }
@@ -450,11 +479,21 @@ struct E {
     s: String,
     ty: T,
     form: Form,
+    /// The bits its value fits in, unsigned, where that is known to be fewer than its type's (a narrow value read):
+    /// a store into a narrow place needs no mask then.
+    fits: u32,
+    /// A packed element read whole: its word's text and its shift, so a signed view of it is one `extractBits`.
+    packed: Option<(String, String)>,
 }
 
 impl E {
     fn new(s: impl Into<String>, ty: T, form: Form) -> E {
-        E { s: s.into(), ty, form }
+        E { s: s.into(), ty, form, fits: 32, packed: None }
+    }
+
+    fn fitting(mut self, bits: u32) -> E {
+        self.fits = bits;
+        self
     }
 
     fn as_operand(&self, parent: Form, right: bool) -> String {
@@ -531,6 +570,8 @@ struct Writer<'u, 'a, 't> {
     assigned: BTreeSet<usize>,
     /// The rows an atomic touches (by parameter node): `atomic<u32>`.
     atomic: BTreeSet<usize>,
+    /// Each buffer or workgroup row's element type.
+    row_elems: HashMap<usize, T>,
     /// The functions the kernel reaches, each copy once; and the structures its types name.
     specs: Vec<Spec>,
     structs: BTreeSet<String>,
@@ -545,7 +586,7 @@ struct Writer<'u, 'a, 't> {
 
 impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn new(u: &'u Unit<'a, 't>, options: Options) -> Self {
-        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false }
+        Writer { options, u, c: u.c, scopes: Vec::new(), assigned: BTreeSet::new(), atomic: BTreeSet::new(), row_elems: HashMap::new(), specs: Vec::new(), structs: BTreeSet::new(), ret: T::Void, names: BTreeMap::new(), subgroups: false, lane: false }
     }
 
     fn err(&self, i: usize, what: &str) -> Error {
@@ -636,6 +677,19 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 {
                     self.assigned.insert(*decl);
                 }
+                // A store of a packed element into a buffer or workgroup array: other threads write its word's other
+                // bits, so the word is an atomic's.
+                let ptr = match self.kind(target) {
+                    "subscript_expression" => Some(self.child(target, "argument")?),
+                    "pointer_expression" if self.op(target)? == "*" => Some(self.child(target, "argument")?),
+                    _ => None,
+                };
+                if let Some(ptr) = ptr
+                    && let T::Narrow { .. } = self.pointee(ptr)?
+                    && let Base::Global { row, .. } = self.base_of(ptr)?
+                {
+                    self.atomic.insert(row);
+                }
             }
             "call_expression" => {
                 let f = self.bare(self.child(x, "function")?);
@@ -653,7 +707,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         Base::Global { row, .. } => {
                             self.atomic.insert(row);
                         }
-                        Base::Local { .. } => return Err(self.err(p, "an atomic on a function variable")),
+                        Base::Local { .. } | Base::Private { .. } => return Err(self.err(p, "an atomic on a function variable")),
+                        Base::Null => return Err(self.err(p, "an atomic on the null pointer")),
                     }
                 } else if builtin(fname).is_none() {
                     let Some(&d) = self.u.functions.get(fname) else {
@@ -731,13 +786,46 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     }
 
     /// The base a pointer expression points into, found without writing it.
+    /// The type a pointer expression points to.
+    fn pointee(&self, x: usize) -> R<T> {
+        let x = self.bare(x);
+        match self.kind(x) {
+            "identifier" => match self.lookup(self.text(x)) {
+                Some(Sym::Array { elem, .. } | Sym::Ptr { elem, .. } | Sym::LocalArray { elem }) => Ok(elem.clone()),
+                _ => Err(self.err(x, "a value used as a pointer")),
+            },
+            "pointer_expression" => {
+                let a = self.bare(self.child(x, "argument")?);
+                match self.kind(a) {
+                    "subscript_expression" => self.pointee(self.child(a, "argument")?),
+                    "identifier" => match self.lookup(self.text(a)) {
+                        Some(Sym::Value { ty, .. }) => Ok(ty.clone()),
+                        _ => Err(self.err(x, "the address of what is not a local value")),
+                    },
+                    _ => Err(self.err(x, "the address of a structure's field")),
+                }
+            }
+            "binary_expression" => {
+                let l = self.pointee(self.child(x, "left")?);
+                if l.is_ok() { l } else { self.pointee(self.child(x, "right")?) }
+            }
+            "cast_expression" => {
+                let t = self.child(x, "type")?;
+                self.u.ty(self.child(t, "type")?)
+            }
+            "conditional_expression" => self.pointee(self.child(x, "consequence")?),
+            "number_literal" => Ok(T::U32),
+            k => Err(self.err(x, &format!("a pointer computed by a `{k}`"))),
+        }
+    }
+
     fn base_of(&self, x: usize) -> R<Base> {
         let x = self.bare(x);
         match self.kind(x) {
             "identifier" => match self.lookup(self.text(x)) {
                 Some(Sym::Array { row, .. }) => Ok(Base::Global { name: name(self.text(x)), row: *row }),
                 Some(Sym::Ptr { base, .. }) => Ok(base.clone()),
-                Some(Sym::LocalArray { .. }) => Err(self.err(x, "a pointer into a local array")),
+                Some(Sym::LocalArray { .. }) => Ok(Base::Private { name: name(self.text(x)) }),
                 _ => Err(self.err(x, "a value used as a pointer")),
             },
             "pointer_expression" if self.op(x)? == "&" => {
@@ -756,6 +844,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 if l.is_ok() || self.op(x)? == "-" { l } else { self.base_of(self.child(x, "right")?) }
             }
             "cast_expression" => self.base_of(self.child(x, "value")?),
+            "number_literal" if literal_value(self.text(x).trim_end_matches(['u', 'U', 'l', 'L'])) == Some(0) => Ok(Base::Null),
             "conditional_expression" => {
                 let a = self.base_of(self.child(x, "consequence")?)?;
                 let b = self.base_of(self.child(x, "alternative")?)?;
@@ -810,7 +899,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             let n = self.text(self.declarator_name(p)?).to_string();
             let ty = self.u.ty(self.child(p, "type")?)?;
             match kind {
-                "ro" | "rw" | "shared" => self.declare(&n, Sym::Array { elem: ty, row: p }),
+                "ro" | "rw" | "shared" => {
+                    self.row_elems.insert(p, ty.clone());
+                    self.declare(&n, Sym::Array { elem: ty, row: p });
+                }
                 "args" => self.declare(&n, Sym::Uniform { ty }),
                 "local" => return Err(self.err(p, "a `LOCAL` row (threadgroup memory sized by the launch)")),
                 "lane" | "nlanes" => {
@@ -841,13 +933,15 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             let ty = self.u.ty(self.child(p, "type")?)?;
             self.note_type(&ty);
             let at = self.atomic.contains(&p);
+            // A narrow row is packed: its words are `u32`s, four or two elements to each.
+            let word = if let T::Narrow { .. } = ty { T::U32 } else { ty.clone() };
             let elem = if at {
-                if !matches!(ty, T::U32 | T::I32) {
+                if !matches!(word, T::U32 | T::I32) {
                     return Err(self.err(p, "an atomic on a word that is not 32-bit"));
                 }
-                format!("atomic<{}>", ty.wgsl())
+                format!("atomic<{}>", word.wgsl())
             } else {
-                ty.wgsl()
+                word.wgsl()
             };
             let binding = bindings.len() as u32;
             match kind {
@@ -931,11 +1025,13 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             let copies = self.specs.iter().filter(|s| s.func == f).count();
             let mut n = name(&f);
             if copies > 1 {
-                for b in self.specs[k].bases.iter().flatten() {
+                let differs = |j: usize| self.specs.iter().filter(|s| s.func == f).any(|s| s.bases[j] != self.specs[k].bases[j]);
+                for b in self.specs[k].bases.iter().enumerate().filter(|&(j, _)| differs(j)).filter_map(|(_, b)| b.as_ref()) {
                     n.push('_');
                     n.push_str(match b {
                         Base::Global { name, .. } => name,
-                        Base::Local { .. } => "local",
+                        Base::Local { .. } | Base::Private { .. } => "local",
+                        Base::Null => "null",
                     });
                 }
             }
@@ -1068,6 +1164,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                             Some(i)
                         }
                     }
+                    Base::Private { .. } => return Err(self.err(p, "a function's own array passed to a function")),
+                    Base::Null => None,
                     Base::Local { .. } => {
                         if assigned {
                             return Err(self.err(p, "a pointer to a function variable that the function moves"));
@@ -1122,6 +1220,65 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         })
     }
 
+    /// An `if` (`chained`: an `else if` of one before it, whose `}` it writes): a branch its condition decides
+    /// (a pointer's test) written alone, the other left out.
+    fn if_stmt(&mut self, s: usize, depth: usize, out: &mut String, chained: bool) -> R<()> {
+        let c = self.cond(self.child(s, "condition")?)?;
+        let cons = self.child(s, "consequence")?;
+        let alt = self.c.child(s, "alternative").map(|a| self.c.named_children(a).first().copied().unwrap_or(a));
+        let otherwise = |w: &mut Self, a: usize, out: &mut String| -> R<()> {
+            if chained {
+                Self::line(out, depth, "} else {");
+                w.block_body(a, depth + 1, out)?;
+                Self::line(out, depth, "}");
+                Ok(())
+            } else {
+                w.inline(a, depth, out)
+            }
+        };
+        match c.as_str() {
+            "true" => return otherwise(self, cons, out),
+            "false" => {
+                return match alt {
+                    Some(a) if self.kind(a) == "if_statement" => self.if_stmt(a, depth, out, chained),
+                    Some(a) => otherwise(self, a, out),
+                    None => {
+                        if chained {
+                            Self::line(out, depth, "}");
+                        }
+                        Ok(())
+                    }
+                };
+            }
+            _ => {}
+        }
+        Self::line(out, depth, &format!("{}if ({c}) {{", if chained { "} else " } else { "" }));
+        self.block_body(cons, depth + 1, out)?;
+        match alt {
+            None => Self::line(out, depth, "}"),
+            Some(a) if self.kind(a) == "if_statement" => self.if_stmt(a, depth, out, true)?,
+            Some(a) => {
+                Self::line(out, depth, "} else {");
+                self.block_body(a, depth + 1, out)?;
+                Self::line(out, depth, "}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A branch written in place of its `if`: in a block of its own where it declares names.
+    fn inline(&mut self, b: usize, depth: usize, out: &mut String) -> R<()> {
+        let declares = self.kind(b) == "compound_statement" && self.c.named_children(b).iter().any(|&k| self.kind(k) == "declaration");
+        if declares {
+            Self::line(out, depth, "{");
+            self.block_body(b, depth + 1, out)?;
+            Self::line(out, depth, "}");
+            Ok(())
+        } else {
+            self.block_body(b, depth, out)
+        }
+    }
+
     fn line(out: &mut String, depth: usize, s: &str) {
         for _ in 0..depth {
             out.push_str("    ");
@@ -1150,25 +1307,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     }
                 }
             }
-            "if_statement" => {
-                let mut s = s;
-                let mut head = format!("if ({}) {{", self.cond(self.child(s, "condition")?)?);
-                loop {
-                    Self::line(out, depth, &head);
-                    self.block_body(self.child(s, "consequence")?, depth + 1, out)?;
-                    let Some(alt) = self.c.child(s, "alternative") else { break };
-                    let alt = self.c.named_children(alt).first().copied().unwrap_or(alt);
-                    if self.kind(alt) == "if_statement" {
-                        head = format!("}} else if ({}) {{", self.cond(self.child(alt, "condition")?)?);
-                        s = alt;
-                    } else {
-                        Self::line(out, depth, "} else {");
-                        self.block_body(alt, depth + 1, out)?;
-                        break;
-                    }
-                }
-                Self::line(out, depth, "}");
-            }
+            "if_statement" => self.if_stmt(s, depth, out, false)?,
             "for_statement" => self.for_loop(s, depth, out)?,
             "while_statement" => {
                 Self::line(out, depth, &format!("while ({}) {{", self.cond(self.child(s, "condition")?)?));
@@ -1216,8 +1355,11 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     let value = self.c.child(d, "value").map(|v| self.expr(v)).transpose()?;
                     let keyword = if self.assigned.contains(&d) || value.is_none() { "var" } else { "let" };
                     let line = match value {
-                        // The value's own type is the declared one: WGSL infers it.
-                        Some(v) if v.ty == base => format!("{keyword} {} = {};", name(&n), v.s),
+                        // The value's own type is the declared one in WGSL (a narrow value read is a `u32`): WGSL
+                        // infers it.
+                        Some(v) if v.ty == base || (!matches!(v.ty, T::Abstract | T::AbstractFloat) && convert(&v, &base).ty.wgsl() == v.ty.wgsl()) => {
+                            format!("{keyword} {} = {};", name(&n), convert(&v, &base).s)
+                        }
                         Some(v) => format!("{keyword} {}: {} = {};", name(&n), base.wgsl(), convert(&v, &base).s),
                         None => format!("var {}: {};", name(&n), base.wgsl()),
                     };
@@ -1374,16 +1516,17 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     }]);
                 }
                 let right = self.expr(self.child(e, "right")?)?;
-                if let Some(word) = self.atomic_word(left)? {
-                    // A plain write of a word atomics touch.
+                if let Some(p) = self.element_place(left)?
+                    && self.special(&p)
+                {
+                    // A write of a word atomics touch, of a packed element, or through a pointer of another type.
                     let v = if op == "=" {
                         right
                     } else {
-                        let old = E::new(format!("atomicLoad(&{word})"), self.lvalue(left)?.ty, Form::Primary);
+                        let old = self.element(left, &p)?;
                         self.binary(&op[..op.len() - 1], old, right)?
                     };
-                    let t = self.lvalue(left)?.ty;
-                    return Ok(vec![format!("atomicStore(&{word}, {})", convert(&v, &t).s)]);
+                    return self.store(left, &p, v);
                 }
                 let l = self.lvalue(left)?;
                 let r = match op {
@@ -1408,11 +1551,25 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 if let Some(i) = self.moved_pointer(a)? {
                     return Ok(vec![format!("{i}{op}")]);
                 }
-                if let Some(word) = self.atomic_word(a)? {
-                    let f = if op == "++" { "atomicAdd" } else { "atomicSub" };
-                    return Ok(vec![format!("{f}(&{word}, 1)")]);
+                if let Some(p) = self.element_place(a)?
+                    && self.special(&p)
+                {
+                    if let Some(word) = self.atomic_word(a)?
+                        && !matches!(p.elem, T::Narrow { .. })
+                    {
+                        let f = if op == "++" { "atomicAdd" } else { "atomicSub" };
+                        return Ok(vec![format!("{f}(&{word}, 1u)")]);
+                    }
+                    let old = self.element(a, &p)?;
+                    let v = self.binary(&op[..1], old, E::new("1", T::Abstract, Form::Primary))?;
+                    return self.store(a, &p, v);
                 }
                 let l = self.lvalue(a)?;
+                if matches!(l.ty, T::Narrow { .. }) {
+                    // A narrow local wraps at its width.
+                    let v = self.binary(&op[..1], l.clone(), E::new("1", T::Abstract, Form::Primary))?;
+                    return Ok(vec![format!("{} = {}", l.s, convert(&v, &l.ty).s)]);
+                }
                 vec![format!("{}{op}", l.s)]
             }
             "call_expression" => {
@@ -1446,9 +1603,6 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         match self.kind(x) {
             "subscript_expression" => {
                 let a = self.bare(self.child(x, "argument")?);
-                if self.kind(a) == "identifier" && matches!(self.lookup(self.text(a)), Some(Sym::LocalArray { .. })) {
-                    return Ok(None);
-                }
                 let p = self.place(a)?;
                 let i = self.index(x)?;
                 let at = self.offset(p.at.clone(), i, false)?;
@@ -1470,21 +1624,86 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
         }
     }
 
-    /// An element's text, as a reference (`a[i]`, `x`, `*p`).
+    /// An element's text, as a reference (`a[i]`, `x`, `*p`): of a 32-bit element.
     fn word(&self, p: &Place) -> String {
         match &p.base {
-            Base::Global { name, .. } => format!("{name}[{}]", p.at.as_ref().map_or("0", |e| e.s.as_str())),
+            Base::Global { name, .. } | Base::Private { name } => format!("{name}[{}]", p.at.as_ref().map_or("0", |e| e.s.as_str())),
             Base::Local { deref, .. } => deref.clone(),
+            Base::Null => "null".into(),
         }
     }
 
-    /// An element read: a load of a word atomics touch.
-    fn element(&self, x: usize, p: &Place) -> R<E> {
+    /// The type an array's words are in WGSL: a row's element (`u32` for a narrow one, which is packed).
+    fn word_ty(&self, base: &Base, elem: &T) -> T {
+        match base {
+            Base::Global { row, .. } => match self.row_elems.get(row) {
+                Some(T::Narrow { .. }) | None => T::U32,
+                Some(t) => t.clone(),
+            },
+            Base::Private { name } => match self.lookup_array(name) {
+                Some(T::Narrow { .. }) | None => T::U32,
+                Some(t) => t,
+            },
+            Base::Local { .. } | Base::Null => elem.clone(),
+        }
+    }
+
+    fn lookup_array(&self, n: &str) -> Option<T> {
+        self.scopes.iter().rev().find_map(|s| s.iter().find(|(k, _)| name(k) == n).map(|(_, v)| v.clone())).and_then(|s| match s {
+            Sym::LocalArray { elem } => Some(elem),
+            _ => None,
+        })
+    }
+
+    /// Where a narrow element of `p` lies: its word's index and its shift in the word, folded where the index is a
+    /// constant.
+    fn packed_at(&mut self, p: &Place, bits: u32) -> R<(String, E)> {
+        let per = 32 / bits;
+        let at = p.at.clone().unwrap_or_else(|| E::new("0u", T::U32, Form::Primary));
+        if let Some(k) = literal_value(&at.s) {
+            return Ok((format!("{}u", k / per), E::new(format!("{}u", (k % per) * bits), T::U32, Form::Primary)));
+        }
+        let at = convert(&at, &T::U32);
+        let w = self.binary("/", at.clone(), E::new(format!("{per}u"), T::U32, Form::Primary))?;
+        let m = self.binary("%", at, E::new(format!("{per}u"), T::U32, Form::Primary))?;
+        let sh = self.binary("*", m, E::new(format!("{bits}u"), T::U32, Form::Primary))?;
+        Ok((w.s, sh))
+    }
+
+    /// An element read: a load of a word atomics touch; a narrow element its bits of its word; an element read as
+    /// another 32-bit type than its array's, its bits (`bitcast`).
+    fn element(&mut self, x: usize, p: &Place) -> R<E> {
+        if p.base == Base::Null {
+            return Err(self.err(x, "a read through the null pointer"));
+        }
+        let atomic = matches!(&p.base, Base::Global { row, .. } if self.atomic.contains(row));
+        let load = |w: String| if atomic { format!("atomicLoad(&{w})") } else { w };
         match &p.base {
-            Base::Global { row, .. } => {
-                let w = self.word(p);
-                Ok(if self.atomic.contains(row) { E::new(format!("atomicLoad(&{w})"), p.elem.clone(), Form::Primary) } else { E::new(w, p.elem.clone(), Form::Primary) })
+            Base::Global { name, .. } | Base::Private { name } => {
+                let word_ty = self.word_ty(&p.base, &p.elem);
+                if let T::Narrow { bits, signed } = p.elem {
+                    let (w, sh) = self.packed_at(p, bits)?;
+                    let mut word = load(format!("{name}[{w}]"));
+                    if word_ty.wgsl() != if signed { "i32" } else { "u32" } {
+                        word = format!("bitcast<{}>({word})", if signed { "i32" } else { "u32" });
+                    }
+                    let mut e = E::new(format!("extractBits({word}, {}, {bits}u)", sh.s), if signed { T::I32 } else { T::Small }, Form::Primary);
+                    if !signed {
+                        e.packed = Some((word, sh.s));
+                        e.fits = bits;
+                    }
+                    return Ok(e);
+                }
+                let w = load(self.word(p));
+                if p.elem.wgsl() != word_ty.wgsl() {
+                    if matches!(p.elem, T::Struct(_)) || matches!(word_ty, T::Struct(_)) {
+                        return Err(self.err(x, "a structure read through a pointer of another type"));
+                    }
+                    return Ok(E::new(format!("bitcast<{}>({w})", p.elem.wgsl()), p.elem.clone(), Form::Primary));
+                }
+                Ok(E::new(w, p.elem.clone(), Form::Primary))
             }
+            Base::Null => unreachable!(),
             Base::Local { deref, .. } => {
                 if p.at.as_ref().is_some_and(|e| e.s != "0" && e.s != "0u") {
                     return Err(self.err(x, "an element past a function variable"));
@@ -1492,6 +1711,55 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 Ok(E::new(deref.clone(), p.elem.clone(), if deref.starts_with('*') { Form::Unary } else { Form::Primary }))
             }
         }
+    }
+
+    /// Whether a store into `p` is more than `x = v`: an atomic's word, a packed element, a pointer of another type.
+    fn special(&self, p: &Place) -> bool {
+        matches!(p.elem, T::Narrow { .. })
+            || matches!(&p.base, Base::Global { row, .. } if self.atomic.contains(row))
+            || p.elem.wgsl() != self.word_ty(&p.base, &p.elem).wgsl()
+    }
+
+    /// A store of `v` into the element `p` names, as statements: a narrow one into its bits of its word (atomics
+    /// where other threads write the word's other bits; `insertBits` in a function's own array).
+    fn store(&mut self, x: usize, p: &Place, v: E) -> R<Vec<String>> {
+        if p.base == Base::Null {
+            return Err(self.err(x, "a write through the null pointer"));
+        }
+        let atomic = matches!(&p.base, Base::Global { row, .. } if self.atomic.contains(row));
+        if let T::Narrow { bits, .. } = p.elem {
+            let mask = if bits == 8 { "0xffu" } else { "0xffffu" };
+            let v = convert(&convert(&v, &T::Narrow { bits, signed: false }), &T::U32);
+            match &p.base {
+                Base::Global { name, .. } | Base::Private { name } => {
+                    let (w, sh) = self.packed_at(p, bits)?;
+                    let word = format!("{name}[{w}]");
+                    if matches!(p.base, Base::Private { .. }) {
+                        return Ok(vec![format!("{word} = insertBits({word}, {}, {}, {bits}u)", v.s, sh.s)]);
+                    }
+                    if !atomic {
+                        return Err(self.err(x, "a narrow store into an array no atomic was found for"));
+                    }
+                    let (clear, set) = if sh.s == "0u" {
+                        (format!("~{mask}"), v.s.clone())
+                    } else {
+                        let m = self.binary("<<", E::new(mask, T::U32, Form::Primary), sh.clone())?;
+                        let set = self.binary("<<", v.clone(), sh)?;
+                        (format!("~({})", m.s), set.s)
+                    };
+                    return Ok(vec![format!("atomicAnd(&{word}, {clear})"), format!("atomicOr(&{word}, {set})")]);
+                }
+                Base::Local { deref, .. } => return Ok(vec![format!("{deref} = {}", convert(&v, &p.elem).s)]),
+                Base::Null => unreachable!(),
+            }
+        }
+        let word_ty = self.word_ty(&p.base, &p.elem);
+        let mut v = convert(&v, &p.elem);
+        if p.elem.wgsl() != word_ty.wgsl() {
+            v = E::new(format!("bitcast<{}>({})", word_ty.wgsl(), v.s), word_ty.clone(), Form::Primary);
+        }
+        let w = self.word(p);
+        Ok(vec![if atomic { format!("atomicStore(&{w}, {})", v.s) } else { format!("{w} = {}", v.s) }])
     }
 
     /// `at` moved by `k` elements (back, `sub`), as a `u32`.
@@ -1511,6 +1779,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             "identifier" => match self.lookup(self.text(x)).cloned() {
                 Some(Sym::Array { elem, row }) => Ok(Place { base: Base::Global { name: name(self.text(x)), row }, elem, at: None }),
                 Some(Sym::Ptr { elem, base, index, .. }) => Ok(Place { base, elem, at: index.map(|i| E::new(i, T::U32, Form::Primary)) }),
+                Some(Sym::LocalArray { elem }) => Ok(Place { base: Base::Private { name: name(self.text(x)) }, elem, at: None }),
                 _ => Err(self.err(x, "a value used as a pointer")),
             },
             "pointer_expression" if self.op(x)? == "&" => {
@@ -1538,14 +1807,29 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 let at = self.offset(p.at.clone(), k, sub)?;
                 Ok(Place { at: Some(at), ..p })
             }
+            "number_literal" if literal_value(self.text(x).trim_end_matches(['u', 'U', 'l', 'L'])) == Some(0) => Ok(Place { base: Base::Null, elem: T::U32, at: None }),
             "cast_expression" => {
                 let p = self.place(self.child(x, "value")?)?;
                 let t = self.child(x, "type")?;
                 let to = self.u.ty(self.child(t, "type")?)?;
-                if to != p.elem {
+                if p.base == Base::Null {
+                    return Ok(Place { elem: to, ..p });
+                }
+                if to == p.elem {
+                    return Ok(p);
+                }
+                // A view of the same memory as another scalar type: its index in the new type's units.
+                if matches!(to, T::Struct(_)) || matches!(p.elem, T::Struct(_)) || matches!(p.base, Base::Local { .. }) {
                     return Err(self.err(x, &format!("a pointer to {} read as a pointer to {}", p.elem.wgsl(), to.wgsl())));
                 }
-                Ok(p)
+                let (from, into) = (self.size_of(x, &p.elem)?, self.size_of(x, &to)?);
+                let at = match p.at {
+                    None => None,
+                    Some(a) if from > into => Some(self.binary("*", convert(&a, &T::U32), E::new(format!("{}u", from / into), T::U32, Form::Primary))?),
+                    Some(a) if from < into => Some(self.binary("/", convert(&a, &T::U32), E::new(format!("{}u", into / from), T::U32, Form::Primary))?),
+                    Some(a) => Some(a),
+                };
+                Ok(Place { base: p.base, elem: to, at })
             }
             "conditional_expression" => {
                 let c = self.cond(self.child(x, "condition")?)?;
@@ -1576,6 +1860,38 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     }
 
     /// A condition: a `bool`, as C's `x` tests `x != 0`.
+    /// A test of a pointer that the bases decide: `p == 0`, `p != q`, `p` as a condition. `None` where `x` is no
+    /// test of pointers.
+    fn pointer_test(&self, x: usize) -> R<Option<bool>> {
+        let pointer = |w: &Self, e: usize| {
+            let e = w.bare(e);
+            match w.kind(e) {
+                "identifier" => matches!(w.lookup(w.text(e)), Some(Sym::Ptr { .. } | Sym::Array { .. } | Sym::LocalArray { .. })),
+                "number_literal" | "cast_expression" | "null" => w.base_of(e).is_ok(),
+                _ => false,
+            }
+        };
+        match self.kind(x) {
+            "identifier" if pointer(self, x) => Ok(Some(self.base_of(x)? != Base::Null)),
+            "binary_expression" if matches!(self.op(x)?, "==" | "!=") => {
+                let (l, r) = (self.child(x, "left")?, self.child(x, "right")?);
+                let named = |w: &Self, e: usize| w.kind(w.bare(e)) == "identifier";
+                if !(pointer(self, l) && pointer(self, r) && (named(self, l) || named(self, r))) {
+                    return Ok(None);
+                }
+                let (a, b) = (self.base_of(l)?, self.base_of(r)?);
+                let same = match (&a, &b) {
+                    (Base::Null, Base::Null) => true,
+                    (Base::Null, _) | (_, Base::Null) => false,
+                    _ if a.key() != b.key() => false,
+                    _ => return Err(self.err(x, "a comparison of two pointers into one array")),
+                };
+                Ok(Some(same == (self.op(x)? == "==")))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn cond(&mut self, x: usize) -> R<String> {
         let e = self.expr(x)?;
         Ok(convert(&e, &T::Bool).s)
@@ -1598,6 +1914,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn expr(&mut self, x: usize) -> R<E> {
         let x = self.bare(x);
         Ok(match self.kind(x) {
+            "identifier" if let Some(v) = self.pointer_test(x)? => E::new(if v { "true" } else { "false" }, T::Bool, Form::Primary),
             "identifier" => {
                 let n = self.text(x);
                 match self.lookup(n) {
@@ -1617,16 +1934,10 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 }
             }
             "true" | "false" => E::new(self.text(x), T::Bool, Form::Primary),
-            "subscript_expression" => match self.element_place(x)? {
-                Some(p) => self.element(x, &p)?,
-                None => {
-                    // A local array's element.
-                    let a = self.bare(self.child(x, "argument")?);
-                    let Some(Sym::LocalArray { elem }) = self.lookup(self.text(a)).cloned() else { return Err(self.err(x, "an index into what is not an array")) };
-                    let i = self.index(x)?;
-                    E::new(format!("{}[{}]", name(self.text(a)), i.s), elem, Form::Primary)
-                }
-            },
+            "subscript_expression" => {
+                let p = self.element_place(x)?.ok_or_else(|| self.err(x, "an index into what is not an array"))?;
+                self.element(x, &p)?
+            }
             "field_expression" => {
                 let a = if self.op(x)? == "->" {
                     let p = self.place(self.child(x, "argument")?)?;
@@ -1642,6 +1953,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 let ty = self.field_ty(x, s, f)?;
                 E::new(format!("{}.{}", a.as_operand(Form::Primary, false), name(f)), ty, Form::Primary)
             }
+            "binary_expression" if let Some(v) = self.pointer_test(x)? => E::new(if v { "true" } else { "false" }, T::Bool, Form::Primary),
             "binary_expression" => {
                 let op = self.op(x)?;
                 let l = self.expr(self.child(x, "left")?)?;
@@ -1652,13 +1964,17 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 let op = self.op(x)?;
                 let a = self.expr(self.child(x, "argument")?)?;
                 match op {
+                    "!" if a.s == "true" || a.s == "false" => E::new(if a.s == "true" { "false" } else { "true" }, T::Bool, Form::Primary),
                     "!" => E::new(format!("!{}", convert(&a, &T::Bool).as_operand(Form::Unary, true)), T::Bool, Form::Unary),
                     "~" => {
                         let a = promote(a);
+                        // C's `~` on a promoted narrow value is a negative `int`.
+                        let a = if a.ty == T::Small { convert(&a, &T::I32) } else { a };
                         E::new(format!("~{}", a.as_operand(Form::Unary, true)), a.ty, Form::Unary)
                     }
                     "-" => {
                         let a = promote(a);
+                        let a = if a.ty == T::Small { convert(&a, &T::I32) } else { a };
                         if a.ty == T::U32 {
                             // C's negation of an unsigned value wraps: WGSL has no `-` on `u32`.
                             E::new(format!("0u - {}", a.as_operand(Form::Add, true)), T::U32, Form::Add)
@@ -1726,6 +2042,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
     fn size_of(&self, at: usize, t: &T) -> R<u32> {
         match t {
             T::U32 | T::I32 | T::F32 => Ok(4),
+            T::Narrow { bits, .. } => Ok(bits / 8),
             T::Struct(s) => {
                 let d = *self.u.structs.get(s).ok_or_else(|| self.err(at, &format!("the unknown structure `{s}`")))?;
                 let mut n = 0;
@@ -1762,29 +2079,59 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
 
     fn binary(&mut self, op: &str, l: E, r: E) -> R<E> {
         let form = Form::of(op);
+        // A negative constant, or a subtraction, can make C's `int` negative: a `Small` is then an `i32`.
+        let negative = |e: &E| e.ty == T::Abstract && e.s.starts_with('-');
         Ok(match form {
             Form::And | Form::Or => {
                 let (l, r) = (convert(&l, &T::Bool), convert(&r, &T::Bool));
+                // A pointer's test folded: `false && x`, `true || x`, and the side that decides nothing dropped.
+                let (absorb, unit) = if form == Form::And { ("false", "true") } else { ("true", "false") };
+                if l.s == absorb {
+                    return Ok(l);
+                }
+                if l.s == unit {
+                    return Ok(r);
+                }
+                if r.s == unit {
+                    return Ok(l);
+                }
                 E::new(format!("{} {op} {}", l.as_operand(form, false), r.as_operand(form, true)), T::Bool, form)
             }
             Form::Shift => {
                 let l = promote(l);
                 let r = shift_amount(&r);
-                E::new(format!("{} {op} {}", l.as_operand(form, false), r.as_operand(form, true)), l.ty.clone(), form)
+                let fits = if op == ">>" && let Ok(k) = r.s.trim_end_matches('u').parse::<u32>() { l.fits.saturating_sub(k) } else { 32 };
+                let t = if l.ty == T::Abstract && op == ">>" { T::Abstract } else { l.ty.clone() };
+                E::new(format!("{} {op} {}", l.as_operand(form, false), r.as_operand(form, true)), t, form).fitting(fits.max(1))
             }
             Form::Rel => {
-                let t = if l.ty == T::Bool && r.ty == T::Bool { T::Bool } else { T::common(&l.ty, &r.ty) };
+                let (l, r) = if l.ty == T::Bool && r.ty == T::Bool { (l, r) } else { (promote(l), promote(r)) };
+                let mut t = if l.ty == T::Bool && r.ty == T::Bool { T::Bool } else { T::common(&l.ty, &r.ty) };
+                if t == T::Small && (negative(&l) || negative(&r)) {
+                    t = T::I32;
+                }
                 let (l, r) = (convert(&l, &t), convert(&r, &t));
                 E::new(format!("{} {op} {}", l.as_operand(form, false), r.as_operand(form, true)), T::Bool, form)
             }
             Form::Primary | Form::Unary => return Err(Error(format!("WGSL: the operator `{op}`"))),
             _ => {
-                let t = T::common(&l.ty, &r.ty);
+                let (l, r) = (promote(l), promote(r));
+                let mut t = T::common(&l.ty, &r.ty);
+                if t == T::Small && (op == "-" || negative(&l) || negative(&r)) {
+                    t = T::I32;
+                }
                 if t.float() && matches!(op, "%" | "&" | "|" | "^") {
                     return Err(Error(format!("WGSL: `{op}` on a float")));
                 }
+                // What `&` with a constant mask leaves: the mask's bits.
+                let fits = match op {
+                    "&" => [&l, &r].iter().filter_map(|e| literal_value(&e.s)).map(|v| 32 - v.leading_zeros()).min().unwrap_or(32).min(l.fits.max(r.fits)).max(1),
+                    "|" | "^" => l.fits.max(r.fits),
+                    "/" | "%" if t == T::Small || t == T::U32 => l.fits,
+                    _ => 32,
+                };
                 let (l, r) = (convert(&l, &t), convert(&r, &t));
-                E::new(format!("{} {op} {}", l.as_operand(form, false), r.as_operand(form, true)), t, form)
+                E::new(format!("{} {op} {}", l.as_operand(form, false), r.as_operand(form, true)), t, form).fitting(fits)
             }
         })
     }
@@ -1837,6 +2184,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                         }
                     }
                     Base::Local { pass, .. } => out.push(pass.clone()),
+                    Base::Private { .. } => return Err(self.err(a, "a function's own array passed to a function")),
+                    Base::Null => {}
                 },
                 None => {
                     let t = self.u.ty(self.child(p, "type")?)?;
@@ -1920,7 +2269,15 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
 
 /// C's integer promotion: a `bool` operand of arithmetic is an `int`.
 fn promote(e: E) -> E {
-    if e.ty == T::Bool { convert(&e, &T::I32) } else { e }
+    match &e.ty {
+        T::Bool => convert(&e, &T::Small).fitting(1),
+        T::Narrow { bits, signed: false } => {
+            let b = *bits;
+            E { ty: T::Small, fits: e.fits.min(b), ..e }
+        }
+        T::Narrow { signed: true, .. } => E { ty: T::I32, ..e },
+        _ => e,
+    }
 }
 
 /// A shift's amount: WGSL's is a `u32`.
@@ -1936,7 +2293,33 @@ fn convert(e: &E, to: &T) -> E {
     if e.ty == *to {
         return e.clone();
     }
+    if matches!(e.ty, T::Narrow { .. }) {
+        return convert(&promote(e.clone()), to);
+    }
     match (&e.ty, to) {
+        // A store into a narrow place: C's conversion, the low bits (sign-extended where signed).
+        (_, T::Narrow { bits, signed: false }) => {
+            let v = convert(e, &T::U32);
+            if v.fits <= *bits {
+                E { ty: to.clone(), ..v }
+            } else {
+                let mask = if *bits == 8 { "0xffu" } else { "0xffffu" };
+                E::new(format!("{} & {mask}", v.as_operand(Form::BitAnd, false)), to.clone(), Form::BitAnd).fitting(*bits)
+            }
+        }
+        (_, T::Narrow { bits, signed: true }) => {
+            if let Some((word, sh)) = &e.packed
+                && e.fits == *bits
+            {
+                // The element's own bits, sign-extended from its word.
+                return E::new(format!("extractBits(bitcast<i32>({word}), {sh}, {bits}u)"), to.clone(), Form::Primary);
+            }
+            let v = convert(e, &T::I32);
+            E::new(format!("extractBits({}, 0u, {bits}u)", v.s), to.clone(), Form::Primary)
+        }
+        // A `Small` is a `u32` in WGSL already.
+        (T::Small, T::U32) | (T::Abstract, T::Small) => E { ty: to.clone(), ..e.clone() },
+        (T::Bool, T::Small) => E::new(format!("u32({})", e.s), T::Small, Form::Primary).fitting(1),
         (T::Abstract, t) if t.int() => E::new(e.s.clone(), to.clone(), e.form),
         (T::Abstract, T::F32) | (T::AbstractFloat, T::F32) => E::new(e.s.clone(), to.clone(), e.form),
         (T::Abstract, T::Bool) => E::new(if e.s == "0" { "false" } else { "true" }, T::Bool, Form::Primary),
@@ -1947,9 +2330,15 @@ fn convert(e: &E, to: &T) -> E {
         (_, T::Void) => e.clone(),
         _ => {
             let s = e.s.clone();
-            E::new(format!("{}({s})", to.wgsl()), to.clone(), Form::Primary)
+            E::new(format!("{}({s})", to.wgsl()), to.clone(), Form::Primary).fitting(e.fits)
         }
     }
+}
+
+/// The value of an integer literal as written (`255u`, `0xffu`, `8`).
+fn literal_value(s: &str) -> Option<u32> {
+    let t = s.trim_end_matches('u');
+    if let Some(h) = t.strip_prefix("0x") { u32::from_str_radix(h, 16).ok() } else { t.parse().ok() }
 }
 
 /// A C integer or float literal as WGSL's: `u` kept, a decimal without a suffix an abstract integer, octal written in

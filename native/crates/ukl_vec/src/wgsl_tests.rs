@@ -4,12 +4,18 @@
 use crate::wgsl;
 
 const EXPLORER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/explorer");
+/// Kernels made for this printer's tests: constructs the explorer's kernels have not.
+const KERNELS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/wgsl_kernels");
 
 /// The kernel at `examples/explorer/NAME.uglykl` as WGSL, validated by naga.
 fn written(name: &str) -> wgsl::Kernel {
-    let path = format!("{EXPLORER}/{name}.uglykl");
-    let text = std::fs::read_to_string(&path).expect("the kernel's source");
-    let mut ks = wgsl::kernels(&wgsl::preprocess(32).file(path.as_str(), text), &path, wgsl::Options::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    written_at(&format!("{EXPLORER}/{name}.uglykl"))
+}
+
+/// The kernel at `path` as WGSL, validated by naga.
+fn written_at(path: &str) -> wgsl::Kernel {
+    let text = std::fs::read_to_string(path).expect("the kernel's source");
+    let mut ks = wgsl::kernels(&wgsl::preprocess(32).file(path, text), path, wgsl::Options::default()).unwrap_or_else(|e| panic!("{path}: {e}"));
     assert_eq!(ks.len(), 1);
     let k = ks.remove(0);
     validate(&k.wgsl);
@@ -279,6 +285,54 @@ fn ballot_compact(@builtin(subgroup_invocation_id) lane: u32, @builtin(global_in
 "#);
 }
 
+/// Narrow values: packed four or two to a `u32`, read with `extractBits`, stored with atomics on their words where
+/// other threads store the words' other bits; a word buffer read as bytes; a function given a null pointer written
+/// without the stores through it.
+#[test]
+fn bytes_as_wgsl() {
+    assert_eq!(written_at(&format!("{KERNELS}/bytes.uglykl")).wgsl, r#"struct BytesArgs {
+    n: u32,
+    shift: u32,
+}
+
+@group(0) @binding(0) var<uniform> args: BytesArgs;
+@group(0) @binding(1) var<storage, read> text: array<u32>;
+@group(0) @binding(2) var<storage, read> table: array<u32>;
+@group(0) @binding(3) var<storage, read> words: array<u32>;
+@group(0) @binding(4) var<storage, read_write> kinds: array<atomic<u32>>;
+@group(0) @binding(5) var<storage, read_write> out: array<u32>;
+
+override group_x: u32;
+
+fn classify_kinds(c: u32, at: u32) -> u32 {
+    let k = extractBits(table[c / 2u], c % 2u * 16u, 16u);
+    atomicAnd(&kinds[at / 4u], ~(0xffu << (at % 4u * 8u)));
+    atomicOr(&kinds[at / 4u], (k & 0xffu) << (at % 4u * 8u));
+    return k >> 8;
+}
+
+fn classify_null(c: u32, at: u32) -> u32 {
+    let k = extractBits(table[c / 2u], c % 2u * 16u, 16u);
+    return k >> 8;
+}
+
+@compute @workgroup_size(group_x)
+fn bytes(@builtin(global_invocation_id) global_id: vec3u) {
+    let i = global_id.x;
+    if (i >= args.n) {
+        return;
+    }
+    let c = extractBits(text[i / 4u], i % 4u * 8u, 8u);
+    let k = classify_kinds(c, i);
+    let again = classify_null((c + args.shift) & 0xffu, 0u);
+    let s = extractBits(bitcast<i32>(words[i / 4u]), i % 4u * 8u, 8u);
+    var sum = c;
+    sum = (sum + 200u) & 0xffu;
+    out[i] = k + again + u32(s < 0) + sum;
+}
+"#);
+}
+
 /// For a browser, a kernel that uses subgroups asks for them by name, and is otherwise the same text.
 #[test]
 fn a_browsers_wgsl_enables_subgroups() {
@@ -288,13 +342,20 @@ fn a_browsers_wgsl_enables_subgroups() {
     assert_eq!(k[0].wgsl, format!("enable subgroups;\n{}", written("simd_scan").wgsl));
 }
 
-/// The explorer's kernels named in `WGSL_KERNELS` (`a,b,c`) as WGSL, with naga's verdict on each: for reading a
+/// The explorer's kernels named in `WGSL_KERNELS` (`a,b,c`; or programs' paths) as WGSL, with naga's verdict on each: for reading a
 /// kernel's text by hand (`cargo test -p rerail-ukl-vec --lib -- print_wgsl --ignored --nocapture`).
 #[test]
 #[ignore]
 fn print_wgsl() {
     for name in std::env::var("WGSL_KERNELS").unwrap_or_default().split(',') {
-        let path = format!("{EXPLORER}/{name}.uglykl");
+        // A name is an explorer kernel's, or a path (one with a `/`) of any program.
+        let path = if name.contains('/') {
+            name.to_string()
+        } else if std::path::Path::new(&format!("{KERNELS}/{name}.uglykl")).exists() {
+            format!("{KERNELS}/{name}.uglykl")
+        } else {
+            format!("{EXPLORER}/{name}.uglykl")
+        };
         let text = std::fs::read_to_string(&path).expect("the kernel's source");
         match wgsl::kernels(&wgsl::preprocess(32).file(path.as_str(), text), &path, wgsl::Options::default()) {
             Ok(ks) => {
