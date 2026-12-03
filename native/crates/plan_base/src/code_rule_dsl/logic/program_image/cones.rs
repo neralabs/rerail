@@ -52,7 +52,7 @@ pub struct Cone {
     pub found: Found,
     /// The smallest other cone that holds every relation of this one.
     pub parent: Option<usize>,
-    /// Its rules' digest (`key`).
+    /// Its rules' digest (`Graph::key`).
     pub key: [u8; 32],
 }
 
@@ -98,10 +98,16 @@ impl Graph {
     /// `v`'s read graph, the relations `leaves` names leaving the program with its outputs; `module_of` names the module
     /// (a library file's number) that declares a relation, by its name.
     pub fn of(v: &Version, about: &About, leaves: &dyn Fn(RelId) -> bool, module_of: &dyn Fn(&str) -> Option<usize>) -> Result<Graph, crate::code_rule_dsl::logic::front::Error> {
+        Self::taking(v, about, leaves, module_of, &|_| false)
+    }
+
+    /// `of`, the relations `taken` names read as inputs: exits another cone's executor makes (decision 0765 §3), which
+    /// no cone of this graph holds and whose rules it does not follow.
+    pub fn taking(v: &Version, about: &About, leaves: &dyn Fn(RelId) -> bool, module_of: &dyn Fn(&str) -> Option<usize>, taken: &dyn Fn(RelId) -> bool) -> Result<Graph, crate::code_rule_dsl::logic::front::Error> {
         let n = v.rel_end() as usize;
         let s = strata(v, about)?;
         let mut comp = vec![NONE; n];
-        let comps: Vec<Vec<RelId>> = s.sccs.iter().map(|c| c.to_vec()).collect();
+        let comps: Vec<Vec<RelId>> = s.sccs.iter().map(|c| c.iter().copied().filter(|r| !taken(*r)).collect::<Vec<_>>()).filter(|c: &Vec<RelId>| !c.is_empty()).collect();
         for (i, c) in comps.iter().enumerate() {
             for r in c {
                 comp[r.index()] = i;
@@ -150,6 +156,16 @@ impl Graph {
 
     pub fn name(&self, r: RelId) -> &str {
         &self.names[r.index()]
+    }
+
+    /// The relation named `name`.
+    pub fn rel(&self, name: &str) -> Option<RelId> {
+        self.names.iter().position(|n| n == name).map(|i| RelId(i as u32))
+    }
+
+    /// Whether `r` is made by rules (a component's), not an input or a fact.
+    pub fn derived(&self, r: RelId) -> bool {
+        self.comp.get(r.index()).is_some_and(|&c| c != NONE)
     }
 
     /// `cone(exits)`: every live component that reaches `exits` and reaches nothing leaving the program but through
@@ -207,18 +223,17 @@ impl Graph {
                 }
             }
         }
-        let key = self.key(&relations, &exits);
+        let key = self.key(&relations);
         Some(Cone { relations, exits, inputs: inputs.into_iter().collect(), bases: bases.into_iter().collect(), found, parent: None, key })
     }
 
-    /// A cone's key: its relations by name, each with its rules' hashes (their texts), and its exits by name. Two
-    /// programs whose cones have the same rules have the same key, whatever ids their versions give the relations.
-    pub fn key(&self, relations: &[RelId], exits: &[RelId]) -> [u8; 32] {
+    /// A cone's key: its relations by name, each with its rules' hashes (their texts). Two programs whose cones have
+    /// the same rules have the same key, whatever ids their versions give the relations; which of its relations a
+    /// program reads outside it (its exits) is the program's, and an executor makes any it can.
+    pub fn key(&self, relations: &[RelId]) -> [u8; 32] {
         use sha2::Digest as _;
         let mut named: Vec<(&str, &[u64])> = relations.iter().map(|r| (self.name(*r), self.rule_hashes[r.index()].as_slice())).collect();
         named.sort_unstable();
-        let mut exits: Vec<&str> = exits.iter().map(|r| self.name(*r)).collect();
-        exits.sort_unstable();
         let mut h = sha2::Sha256::new();
         for (name, rules) in named {
             h.update(name.as_bytes());
@@ -227,10 +242,6 @@ impl Graph {
                 h.update(k.to_le_bytes());
             }
             h.update([1]);
-        }
-        for e in exits {
-            h.update(e.as_bytes());
-            h.update([2]);
         }
         h.finalize().into()
     }

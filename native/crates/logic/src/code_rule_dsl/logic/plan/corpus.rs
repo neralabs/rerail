@@ -2315,6 +2315,7 @@ fn run_observed_within(
         crate::code_rule_dsl::facts::repository::options(&crate::code_rule_dsl::facts::repository::with_declared(&ProgramFields::settings(&**v), options), &mut rows);
         constants::state_options(v, &rows.option, &rows.option_item)?;
         constants::state_references(v)?;
+        state_cones(v)?;
         match options.get(constants::OWN).and_then(|v| v.as_array()) {
             Some(wanted) => {
                 let wanted: Vec<String> = wanted.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
@@ -13801,6 +13802,110 @@ fn gather_measured(measured: &mut BTreeMap<String, (usize, Vec<Vector<i64>>)>, r
             cols[c].push(*v);
         }
     }
+}
+
+/// A cone an executor makes in a program (`swap_cones`).
+#[derive(Clone, Debug)]
+pub struct Swapped {
+    pub executor: &'static str,
+    /// The cone's relations no longer made.
+    pub dropped: Vec<String>,
+    /// Its exits made as rows, each a form.
+    pub rows: Vec<String>,
+    /// Its exits read only by the executors that call it, by value.
+    pub by_value: Vec<String>,
+}
+
+/// `v` with each cone a registered executor makes (decision 0765) read from it: matched by key, those with no calls
+/// first, each matched cone's exits then inputs of the cones matched after it. A matched cone's relations lose their
+/// rules but for its exits that a rule left reads, or that leave the program: each of those is a form
+/// (`.form EXIT cone.NAME.EXIT reads …`, made one by the Forms pass). `None` where none matched, or under
+/// `RERAIL_CONES=rules`.
+pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<Option<(Arc<crate::code_rule_dsl::logic::program_image::Version>, Vec<Swapped>)>> {
+    use crate::code_rule_dsl::facts::vtab::syntax::cones as exec;
+    use crate::code_rule_dsl::logic::program_image::{RelId, cones};
+    if crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").is_ok_and(|m| m == "rules") {
+        return Ok(None);
+    }
+    let mut all = exec::executors();
+    if all.is_empty() {
+        return Ok(None);
+    }
+    // Callees before their callers: a callee's exits are its callers' inputs.
+    all.sort_by_key(|e| e.calls().len());
+    let about = crate::code_rule_dsl::logic::program_image::About::of(v);
+    let mut taken: std::collections::BTreeSet<RelId> = Default::default();
+    let mut matched: Vec<(&'static dyn exec::Executor, cones::Cone, Vec<&'static str>)> = Vec::new();
+    for e in all {
+        if e.calls().iter().any(|c| !matched.iter().any(|(m, _, _)| m.name() == *c)) {
+            continue;
+        }
+        let g = cones::Graph::taking(v, &about, &|_| false, &|_| None, &|r| taken.contains(&r)).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
+        let exits: Vec<RelId> = e.exits().iter().filter_map(|(n, _)| g.rel(n)).filter(|r| g.derived(*r)).collect();
+        if exits.is_empty() {
+            continue;
+        }
+        let Some(cone) = g.cone_of(&exits).filter(|c| c.key == e.key()) else {
+            crate::code_rule_dsl::logic::profile::decision("cones run by their rules", || e.name().to_owned());
+            continue;
+        };
+        let reads = exec::all_reads(e).map_err(Error::Plan)?;
+        if let Some(r) = reads.iter().find(|r| !v.declares(r)) {
+            return Err(Error::Plan(format!("cone executor {}: it reads {r}, which the program does not declare", e.name())));
+        }
+        taken.extend(cone.exits.iter().copied());
+        matched.push((e, cone, reads));
+    }
+    if matched.is_empty() {
+        return Ok(None);
+    }
+    // What no rule makes now: every matched cone's relations but its exits.
+    let gone: std::collections::BTreeSet<RelId> = matched.iter().flat_map(|(_, c, _)| c.relations.iter().copied().filter(|r| c.exits.binary_search(r).is_err())).collect();
+    let outputs: std::collections::BTreeSet<RelId> = v.outputs().filter_map(|a| v.rel_of(a)).collect();
+    // An exit is read as rows where a rule outside every matched cone reads it (its own cone's exits' rules are the
+    // form's), or it leaves.
+    let in_cone: std::collections::BTreeSet<RelId> = gone.iter().chain(&taken).copied().collect();
+    let mut read_by_rules: std::collections::BTreeSet<RelId> = Default::default();
+    for r in v.rules() {
+        if !in_cone.contains(&r.head().rel()) {
+            read_by_rules.extend(r.reads().map(|a| a.rel()));
+        }
+    }
+    for n in about.natives.iter().filter(|n| !in_cone.contains(&n.rel)) {
+        read_by_rules.extend(n.reads.iter().copied());
+    }
+    let mut b = crate::code_rule_dsl::logic::program_image::Builder::on(v);
+    let mut out = Vec::new();
+    let mut drop: std::collections::BTreeSet<RelId> = gone.clone();
+    for (e, cone, reads) in &matched {
+        let (rows, by_value): (Vec<RelId>, Vec<RelId>) = cone.exits.iter().partition(|r| read_by_rules.contains(r) || outputs.contains(r));
+        for r in &rows {
+            let name = v.rel_name(*r);
+            let reads = if reads.is_empty() { String::new() } else { format!(" reads {}", reads.join(" ")) };
+            b.fields().add_setting("form", &format!("{name} {}{reads}", exec::form_name(*e, name)));
+        }
+        drop.extend(by_value.iter().copied());
+        let names = |rs: &[RelId]| rs.iter().map(|r| v.rel_name(*r).to_owned()).collect::<Vec<_>>();
+        let dropped: Vec<RelId> = cone.relations.iter().copied().filter(|r| cone.exits.binary_search(r).is_err()).collect();
+        out.push(Swapped { executor: e.name(), dropped: names(&dropped), rows: names(&rows), by_value: names(&by_value) });
+    }
+    let ids: Vec<_> = v.rules().filter(|r| drop.contains(&r.head().rel())).map(|r| r.id()).collect();
+    for id in ids {
+        b.remove(id);
+    }
+    let (now, _) = b.finish().map_err(Error::Plan)?;
+    for s in &out {
+        crate::code_rule_dsl::logic::profile::decision("cones made by their executors", || format!("{}: {} relations not made, {} exits as rows, {} by value", s.executor, s.dropped.len(), s.rows.len(), s.by_value.len()));
+    }
+    Ok(Some((now, out)))
+}
+
+/// `v` with its cones swapped for their executors (`swap_cones`), in place.
+fn state_cones(v: &mut Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<()> {
+    if let Some((now, _)) = swap_cones(v)? {
+        *v = now;
+    }
+    Ok(())
 }
 
 /// The program's cones (decision 0765), as a table, where RERAIL_CONES_REPORT names a file: the whole program, before

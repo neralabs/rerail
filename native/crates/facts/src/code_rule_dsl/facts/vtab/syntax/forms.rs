@@ -101,7 +101,7 @@ pub fn install_forms(forms: Vec<&'static dyn Form>) {
 
 /// The form named `name`.
 pub fn form(name: &str) -> Option<&'static dyn Form> {
-    FORMS.try_get().unwrap_or(TAPE).iter().copied().find(|f| f.name() == name)
+    FORMS.try_get().unwrap_or(TAPE).iter().copied().find(|f| f.name() == name).or_else(|| super::cones::exit_form(name))
 }
 
 /// The documents of sorted node cells `keys` (`cell(k)` each's), each one's run of them, in key order: a cell names its

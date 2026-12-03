@@ -497,3 +497,84 @@ fn the_dead_code_programs_cones_hold_scopes_as_one_module() {
     }
     eprintln!("scopes' exits: {exits}");
 }
+
+/// A cone made by its executor (decision 0765): `fn_name` over `fn_node`, made by a toy executor (the tape's field
+/// text) whose key is the cone's. The run reads `fn_name` as its form's rows, `fn_node` (and the core's `kind`, read
+/// by it alone) is not made, no rule of it left, and the outputs are the rules' run's (`RERAIL_CONES=rules`).
+#[test]
+fn a_cone_with_an_executors_key_is_made_by_the_executor() {
+    use crate::code_rule_dsl::facts::vtab::syntax::{cones as exec, forms};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct FnNames {
+        key: [u8; 32],
+        runs: AtomicUsize,
+    }
+    impl exec::Executor for FnNames {
+        fn name(&self) -> &'static str {
+            "test.fn_names"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn key(&self) -> [u8; 32] {
+            self.key
+        }
+        fn exits(&self) -> &'static [(&'static str, &'static [&'static str])] {
+            &[("fn_name", &["node", "sym"])]
+        }
+        fn reads(&self) -> &'static [&'static str] {
+            &[]
+        }
+        fn run(&self, call: &exec::ExecCall<'_>) -> Result<std::sync::Arc<dyn std::any::Any + Send + Sync>, String> {
+            self.runs.fetch_add(1, Ordering::Relaxed);
+            let field_text = forms::form("tape.field_text").ok_or("no tape.field_text")?;
+            let args = ["function_definition", "/", "name"];
+            let sub = forms::FormCall { batch: call.batch(), keys: None, reads: &[], args: &args, texts: call.call.texts };
+            let mut rows = forms::FormRows::new(2);
+            field_text.rows(&sub, 0, &mut rows)?;
+            Ok(std::sync::Arc::new(std::sync::Mutex::new(Some(rows))))
+        }
+        fn rows(&self, value: &(dyn std::any::Any + Send + Sync), _exit: usize, out: &mut forms::FormRows) -> Result<(), String> {
+            let made = value.downcast_ref::<std::sync::Mutex<Option<forms::FormRows>>>().ok_or("a value of another executor")?;
+            let rows = made.lock().unwrap().take().ok_or("fn_name read twice")?;
+            *out = rows;
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src/pkg")).unwrap();
+    std::fs::write(dir.path().join("src/pkg/a.py"), "def helper():\n    return 1\n\n\nclass Base:\n    def run(self):\n        return helper()\n").unwrap();
+    let program = concat!(
+        ".language python\n.scope include \"**/*.py\"\n",
+        ".decl fn_node(n: node)\nfn_node(n) :- kind(n, \"function_definition\").\n",
+        ".decl fn_name(n: node, s: symbol)\nfn_name(n, s) :- fn_node(n), field(n, \"name\", c), text(c, s).\n",
+        ".decl named(s: symbol)\n.output named\nnamed(s) :- fn_name(_, s).\n",
+    );
+    // The cone's key, as the program holds it.
+    let v = crate::code_rule_dsl::logic::plan::corpus::combine_texts(&[program]).unwrap();
+    let about = crate::code_rule_dsl::logic::program_image::About::of(&v);
+    let g = crate::code_rule_dsl::logic::program_image::cones::Graph::of(&v, &about, &|_| false, &|_| None).unwrap();
+    let cone = g.cone_of(&[g.rel("fn_name").unwrap()]).unwrap();
+    // fn_node, fn_name, and what only they read of the core (its `kind`, derived from `node`).
+    let held: BTreeSet<String> = cone.relations.iter().map(|r| g.name(*r).to_owned()).collect();
+    assert!(held.contains("fn_node") && held.contains("fn_name"), "{held:?}");
+    let e: &'static FnNames = Box::leak(Box::new(FnNames { key: cone.key, runs: AtomicUsize::new(0) }));
+    exec::register(e);
+    let (swapped, what) = crate::code_rule_dsl::logic::plan::corpus::swap_cones(&v).unwrap().expect("the cone is swapped");
+    assert_eq!(what[0].rows, ["fn_name"]);
+    assert_eq!(what[0].dropped.iter().cloned().collect::<BTreeSet<_>>(), held.iter().filter(|r| *r != "fn_name").cloned().collect::<BTreeSet<_>>());
+    assert!(swapped.rules().all(|r| swapped.rel_name(r.head().rel()) != "fn_node"), "fn_node keeps no rule");
+    let named = |out: &std::path::Path| {
+        crate::code_rule_dsl::logic::plan::corpus::run(program, &dir.path().join("src"), None, out, "program", Binding::Cpu, 1 << 18).unwrap();
+        let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(out).unwrap();
+        outputs.rows("named").iter().map(|r| r.get(0).to_string()).collect::<BTreeSet<_>>()
+    };
+    let by_executor = named(&dir.path().join("out-exec"));
+    assert!(e.runs.load(Ordering::Relaxed) > 0, "the executor ran");
+    let by_rules = {
+        let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
+        named(&dir.path().join("out-rules"))
+    };
+    assert_eq!(by_executor, by_rules);
+    assert_eq!(by_rules, ["helper".to_owned(), "run".to_owned()].into_iter().collect());
+}

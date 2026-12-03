@@ -1622,6 +1622,12 @@ pub fn cut(v: &mut std::sync::Arc<Version>, options: &serde_json::Value, texts: 
         for switch in CUT_SWITCHES {
             hash.update(format!("\0{switch}={}", std::env::var(switch).unwrap_or_default()).as_bytes());
         }
+        // The cones made by executors (decision 0765, `corpus::swap_cones`): whether they are, and which could be.
+        hash.update(format!("\0RERAIL_CONES={}", crate::code_rule_dsl::logic::profile::var("RERAIL_CONES").unwrap_or_default()).as_bytes());
+        for e in crate::code_rule_dsl::facts::vtab::syntax::cones::executors() {
+            hash.update(format!("\0cone {} {}\0", e.name(), e.version()).as_bytes());
+            hash.update(e.key());
+        }
         hash.finalize().into()
     };
     let layer_key = |i: usize| -> [u8; 32] { sha2::Sha256::new().chain_update(b"rerail/stage-cut/v1/layer\0").chain_update(key).chain_update((i as u64).to_le_bytes()).finalize().into() };
