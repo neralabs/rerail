@@ -233,6 +233,74 @@ fn a_constant_of_static_storage_is_its_value() {
     assert!(f.insts.iter().any(|i| i.op == super::ssa::O::Load), "the table's load:\n{}", s.listing());
 }
 
+/// Kernel `t_rows`: each lane copies a row of `rows` (48 bytes) whole, `rows[pick]`, and reads it: directly, by
+/// value in an inlined function, and through its address in a function that is not (`pick_word`, passed the row and
+/// the tape-like base `rows`). With `write`, the kernel writes `rows` too (after its reads, lane 0, a row no lane
+/// reads). Its result for each of 64 lanes: by the interpreter, then the compiled SSA at each width, which must agree.
+fn rows_run(pick: &str, write: bool) -> (super::ssa::Ssa, Vec<u32>) {
+    let (access, w) = if write { ("RWBUFFER", "    if (lid == 0u) rows[7].w[1] = s;\n") } else { ("ROBUFFER", "") };
+    let text = format!(
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n\
+typedef struct Row {{ uint32_t w[12]; }} Row;\n\
+static __attribute__((noinline)) uint32_t pick_word(UKL_GLOBAL const Row* base, UKL_PRIVATE const Row* r, uint32_t k) {{ return r->w[k % 12u] * (k + 1u) + base[k & 3u].w[2]; }}\n\
+UKL_INLINE uint32_t row_sum(UKL_GLOBAL const Row* base, Row r, uint32_t k) {{ return pick_word(base, &r, k) + r.w[(k + 5u) % 12u]; }}\n\
+UKL_DEFINE_KERNEL(rule, t_rows,\n\
+                  {access}, Row, rows, \"[8]\",\n\
+                  RWBUFFER, uint32_t, out, \"[64]\",\n\
+                  LID0,     uint32_t, lid, ,\n\
+                  LANE,     uint16_t, lane, )\n\
+{{\n\
+    Row r = rows[{pick}];\n\
+    uint32_t s = r.w[lid % 12u] + row_sum(rows, r, lid) + pick_word(rows, &r, lid + 3u);\n\
+{w}    out[lid] = s;\n\
+}}\n"
+    );
+    let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("t_rows").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    let run = |k: &super::vector::Kernel, exec| {
+        let mut rows: Vec<u32> = (0..8 * 12u32).map(|x| x.wrapping_mul(0x9e37_79b9) >> 7).collect();
+        let mut out = vec![0u32; 64];
+        let ptr = |p: *const u8| super::run::Arg::Bytes((p as u64).to_le_bytes().to_vec());
+        let args = [ptr(rows.as_mut_ptr().cast()), ptr(out.as_mut_ptr().cast()), super::run::Arg::Bytes(vec![0; 8]), super::run::Arg::Bytes(vec![0; 4])];
+        super::run::run(&p, k, &args, super::run::Launch { grid: [1, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec }).unwrap_or_else(|e| panic!("{exec:?}: {}", e.0));
+        out
+    };
+    let want = run(&k, super::run::Exec::Interpret);
+    for w in [1u32, 2, 4, 8, 16, 32] {
+        let (c, _) = super::cl::compile(&ssa_of(&p, &k), &k.name, w, &super::exec::places()).unwrap_or_else(|e| panic!("{e}"));
+        let at = super::vector::Kernel::from_bytes(&k.to_bytes()).unwrap();
+        let _ = at.cl.set(Ok(c));
+        assert_eq!(run(&at, super::run::Exec::Ssa), want, "rows[{pick}], written {write}: the compiled SSA at width {w}");
+    }
+    (ssa_of(&p, &k), want)
+}
+
+/// A structure copied whole from a buffer the kernel does not write is read where it lies (`ssa::Fb::aliasable`):
+/// no copy of its bytes, the inlined function's copy of it read there too. A function taking pointers in lanes has a
+/// version taking them uniform, which a call whose running lanes pass one row each calls (`ssa::build`'s `uniform`):
+/// with one row for every lane, one for each 16 and each lane's own of 8, each runs as interpreted at every width.
+#[test]
+fn a_structure_copied_from_a_buffer_is_read_where_it_lies() {
+    for pick in ["3u", "lid / 16u", "lid & 7u"] {
+        let (s, _) = rows_run(pick, false);
+        let f = &s.funcs[0];
+        let copies: Vec<&super::ssa::Inst> = f.insts.iter().filter(|i| i.op == super::ssa::O::Copy).collect();
+        assert!(copies.is_empty(), "rows[{pick}]: no copy of the row:\n{}", s.listing());
+        assert!(s.versions.iter().enumerate().any(|(f, &o)| o as usize != f), "rows[{pick}]: a uniform-pointer version of pick_word:\n{}", s.listing());
+    }
+}
+
+/// The same where the kernel writes the buffer: the row is copied (`ssa::unwritten`), and the kernel runs as
+/// interpreted.
+#[test]
+fn a_structure_copied_from_a_buffer_the_kernel_writes_is_copied() {
+    let (s, _) = rows_run("lid & 7u", true);
+    let f = &s.funcs[0];
+    assert!(f.insts.iter().any(|i| i.op == super::ssa::O::Copy && i.m.0 == 48), "a copy of the row:\n{}", s.listing());
+}
+
 /// Each thread's `out[0..64)` from kernel `k` of `p` run over one group of 64 by `exec`.
 fn run_on(p: &super::lower::Program, k: &super::vector::Kernel, exec: super::run::Exec) -> Vec<u32> {
     let mut out = vec![0u32; 64];

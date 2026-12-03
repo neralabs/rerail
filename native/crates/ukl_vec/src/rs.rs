@@ -923,7 +923,9 @@ fn narrow_calls(prog: &crate::lower::Program, tape: &crate::k::Tape) -> HashSet<
     };
     let mut out = HashSet::new();
     let why = std::env::var_os("RERAIL_RS_NARROW").is_some();
-    for (f, (func, &b)) in ssa.funcs.iter().zip(&all).enumerate().skip(1) {
+    // The vector tape's functions (not their uniform-pointer versions, `Ssa::versions`), each its body's.
+    let own = ssa.versions.iter().enumerate().take_while(|&(f, &o)| o as usize == f).count();
+    for (f, (func, &b)) in ssa.funcs[..own].iter().zip(&all).enumerate().skip(1) {
         let (at8, at32) = (cost(f, k8), cost(f, k32));
         let narrow = !func.cross && at8 < at32;
         if narrow {
