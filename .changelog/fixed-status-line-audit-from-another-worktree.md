@@ -1,0 +1,1 @@
+The status line no longer says "audit unavailable" when a session's latest audit ran in another worktree of the repository, or in one since removed: it shows that audit's result as it does for the session's own folder.
