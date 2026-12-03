@@ -39,6 +39,8 @@ pub trait Syntax<'r>: Clone {
     fn field_children(&self, name: &str) -> impl Iterator<Item = Self> + '_;
     /// The next sibling as Tree-sitter steps: past zero-width ones at this node's end.
     fn next(&self) -> Option<Self>;
+    /// The root of the node's document.
+    fn document(&self) -> Self;
     /// The parent, its parent, and so on.
     fn ancestors(&self) -> impl Iterator<Item = Self> + '_ {
         std::iter::successors(self.parent(), Self::parent)
@@ -113,6 +115,9 @@ impl<'r, D: Doc> Syntax<'r> for Node<'r, D> {
     }
     fn next(&self) -> Option<Self> {
         Node::next(self)
+    }
+    fn document(&self) -> Self {
+        Node::root(self).root()
     }
 }
 
@@ -224,6 +229,9 @@ impl<'a, T: Tape> Syntax<'a> for TNode<'a, T> {
     }
     fn node_id(&self) -> usize {
         self.index as usize
+    }
+    fn document(&self) -> Self {
+        self.node(0)
     }
     fn parent(&self) -> Option<Self> {
         let parent = self.up();

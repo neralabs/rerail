@@ -1,13 +1,15 @@
 //! Python's summary of a file (`Summary`): its definitions and what each calls, read through its scope table.
 
 use super::*;
-use crate::code_rule_dsl::identifier::{python_identifier, python_name};
+use crate::code_rule_dsl::identifier::python_name;
+use crate::code_rule_dsl::scope::python::identifier;
+use rerail_lang::code_rule_dsl::tape::direct::Syntax;
 use crate::code_rule_dsl::scope::options::{DEFAULT_PYTHON_MINOR, PythonOptions};
 
 /// Extracts `root`'s summary through its scope table; without one (it could not be built), a
 /// summary of its definitions alone, which is open.
-pub fn extract<D: Doc>(
-    root: &Node<'_, D>,
+pub fn extract<'r, S: Syntax<'r>>(
+    root: &S,
     table: Option<&ScopeTable>,
     module: Option<&ModulePath>,
     has_errors: bool,
@@ -227,7 +229,7 @@ impl<'t> Extractor<'t> {
     /// Visits nodes in document order (pre-order), so definitions are made by node start. A
     /// lambda's calls are its enclosing definition's: it runs them when it runs the lambda, or
     /// passes the lambda on.
-    fn walk<D: Doc>(&mut self, root: &Node<'_, D>) {
+    fn walk<'r, S: Syntax<'r>>(&mut self, root: &S) {
         let top = Context {
             owner: None,
             reference_owner: None,
@@ -294,7 +296,7 @@ impl<'t> Extractor<'t> {
                 let parameter_value = kind == "identifier"
                     && table.reference(&node.range()).is_some_and(|reference| {
                         table
-                            .resolve(reference, &python_identifier(&node))
+                            .resolve(reference, &identifier(&node))
                             .is_some_and(|binding| {
                                 binding.site.form == Form::Parameter
                                     && parameter_owner(binding, &node).is_some_and(|start| {
@@ -330,7 +332,7 @@ impl<'t> Extractor<'t> {
                         && table
                             .reference(&expression.range())
                             .is_some_and(|reference| {
-                                let name = python_identifier(&expression);
+                                let name = identifier(&expression);
                                 table.resolve_python_index(reference, &name).is_some_and(
                                     |(scope, index)| {
                                         let binding = table.binding_at((scope, index), &name);
@@ -349,11 +351,11 @@ impl<'t> Extractor<'t> {
                     let builtin_value = kind != "call"
                         && expression.kind() == "identifier"
                         && PythonOptions::new(DEFAULT_PYTHON_MINOR)
-                            .declares(&python_identifier(&expression));
+                            .declares(&identifier(&expression));
                     let unqualified =
                         (expression.kind() == "identifier" && !local_value && !builtin_value)
                             .then(|| {
-                                let short = python_identifier(&expression);
+                                let short = identifier(&expression);
                                 let bare = self
                                     .module
                                     .as_ref()
@@ -459,10 +461,10 @@ impl<'t> Extractor<'t> {
     }
 
     /// Makes the definition `node` is and returns the context of its body.
-    fn definition<D: Doc>(
+    fn definition<'r, S: Syntax<'r>>(
         &mut self,
-        root: &Node<'_, D>,
-        node: &Node<'_, D>,
+        root: &S,
+        node: &S,
         outer: &Context,
     ) -> Option<Context> {
         rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::SummaryDefinition, 1, 1);
@@ -470,7 +472,7 @@ impl<'t> Extractor<'t> {
         let qualified = format!(
             "{}{}",
             outer.prefix,
-            python_identifier(&node.field("name")?)
+            identifier(&node.field("name")?)
         );
         let mut flags = if class {
             CLASS
@@ -501,7 +503,7 @@ impl<'t> Extractor<'t> {
                 .filter(|child| child.kind() == "decorator")
             {
                 let Some(expression) = decorator
-                    .first_code()
+                    .named().find(|child| !child.kind().ends_with("comment"))
                 else {
                     continue;
                 };
@@ -518,7 +520,7 @@ impl<'t> Extractor<'t> {
                     Some(expression)
                 };
                 if let Some(terminal) = terminal.filter(|node| node.kind() == "identifier") {
-                    let name = self.intern(&python_identifier(&terminal));
+                    let name = self.intern(&identifier(&terminal));
                     self.reference_decorators.push((def, name));
                 }
             }
@@ -572,10 +574,10 @@ impl<'t> Extractor<'t> {
     /// Whether a decorator of `definition` may bind its name to another value than the
     /// definition: any but `staticmethod`, `classmethod`, the `TRANSPARENT` ones,
     /// `functools.wraps(f)`, and a function of this file that returns its argument.
-    fn replaced<D: Doc>(
+    fn replaced<'r, S: Syntax<'r>>(
         &self,
-        root: &Node<'_, D>,
-        definition: &Node<'_, D>,
+        root: &S,
+        definition: &S,
         outer: &Context,
     ) -> bool {
         let Some(decorated) = definition
@@ -592,7 +594,7 @@ impl<'t> Extractor<'t> {
             .filter(|child| child.kind() == "decorator")
             .any(|decorator| {
                 let Some(expression) = decorator
-                    .first_code()
+                    .named().find(|child| !child.kind().ends_with("comment"))
                 else {
                     return true;
                 };
@@ -613,7 +615,7 @@ impl<'t> Extractor<'t> {
                         !called
                             && callee.kind() == "identifier"
                             && matches!(
-                                python_identifier(&callee).as_ref(),
+                                identifier(&callee).as_ref(),
                                 "staticmethod" | "classmethod"
                             )
                     }
@@ -628,7 +630,7 @@ impl<'t> Extractor<'t> {
 
     /// Whether this file's function at `site` returns its first argument, as it got it, on every
     /// path.
-    fn identity<D: Doc>(&self, root: &Node<'_, D>, site: u32) -> bool {
+    fn identity<'r, S: Syntax<'r>>(&self, root: &S, site: u32) -> bool {
         let Some(def) = self.def_index(site).map(|def| self.defs[def]) else {
             return false;
         };
@@ -644,16 +646,16 @@ impl<'t> Extractor<'t> {
     /// `class`'s bases, in order, and its metaclass, as `supers` entries: a base by the name it
     /// denotes (`builtins.X` for a builtin; `object` is every class's), and a splat or a base no
     /// name denotes as `UNKNOWN_BASE`. Other class keywords go to `__init_subclass__`.
-    fn bases<D: Doc>(&mut self, class: &Node<'_, D>, key: u32, outer: &Context) {
+    fn bases<'r, S: Syntax<'r>>(&mut self, class: &S, key: u32, outer: &Context) {
         let Some(arguments) = class.field("superclasses") else {
             return;
         };
         for argument in arguments
-            .named_code()
+            .named().filter(|child| !child.kind().ends_with("comment"))
         {
             let (expression, kind) = match argument.kind().as_ref() {
                 "keyword_argument" => match (argument.field("name"), argument.field("value")) {
-                    (Some(name), Some(value)) if python_identifier(&name) == "metaclass" => {
+                    (Some(name), Some(value)) if identifier(&name) == "metaclass" => {
                         (value, METACLASS)
                     }
                     _ => continue,
@@ -709,7 +711,7 @@ impl<'t> Extractor<'t> {
                 }
                 Some(Found::Open) => None,
                 None if head.kind() == "identifier" => {
-                    let builtin = python_identifier(&head);
+                    let builtin = identifier(&head);
                     if builtin == "object" || (kind == METACLASS && builtin == "type") {
                         continue;
                     }
@@ -730,7 +732,7 @@ impl<'t> Extractor<'t> {
     /// The module's and its classes' names other code may call through (`aliases`, `opaque`),
     /// from the bindings that may be their last; and the definitions no longer bound once their
     /// scope's body has run (`SHADOWED`).
-    fn members<D: Doc>(&mut self, root: &Node<'_, D>, table: &ScopeTable) {
+    fn members<'r, S: Syntax<'r>>(&mut self, root: &S, table: &ScopeTable) {
         let mut aliases = Vec::new();
         let mut reference_aliases = Vec::new();
         let mut opaque = Vec::new();
@@ -755,7 +757,7 @@ impl<'t> Extractor<'t> {
                                 .then_some(binding.site.annotation)
                                 .flatten()
                                 .filter(|site| {
-                                    site.find(root.clone()).is_some_and(|annotation| {
+                                    site.locate(root).is_some_and(|annotation| {
                                         annotation
                                             .ancestors()
                                             .find(|node| node.kind() == "expression_statement")
@@ -769,7 +771,7 @@ impl<'t> Extractor<'t> {
                                     })
                                 })
                         })
-                        .and_then(|annotation| annotation.find(root.clone()))
+                        .and_then(|annotation| annotation.locate(root))
                 {
                     reference_aliases.push((
                         format!("{prefix}.<field-declaration>.{}:{name}", scope.range.start),
@@ -854,7 +856,7 @@ impl<'t> Extractor<'t> {
                         ) {
                             continue;
                         }
-                        let Some(node) = binding.site.node.and_then(|site| site.find(root.clone()))
+                        let Some(node) = binding.site.node.and_then(|site| site.locate(root))
                         else {
                             continue;
                         };
@@ -914,9 +916,9 @@ impl<'t> Extractor<'t> {
 
     /// Constructor parameter declarations are metadata. A graph opts into a field
     /// naming convention before using them; no assignment inference is implicit.
-    fn constructor_parameters<D: Doc>(
+    fn constructor_parameters<'r, S: Syntax<'r>>(
         &self,
-        root: &Node<'_, D>,
+        root: &S,
         table: &ScopeTable,
     ) -> Vec<(String, String)> {
         let latest = self
@@ -967,11 +969,11 @@ impl<'t> Extractor<'t> {
                 else {
                     continue;
                 };
-                let Some(parameter) = binding.site.node.and_then(|site| site.find(root.clone()))
+                let Some(parameter) = binding.site.node.and_then(|site| site.locate(root))
                 else {
                     continue;
                 };
-                let splat = |node: &Node<'_, D>| {
+                let splat = |node: &S| {
                     matches!(
                         node.kind().as_ref(),
                         "list_splat_pattern" | "dictionary_splat_pattern"
@@ -1004,7 +1006,7 @@ impl<'t> Extractor<'t> {
                 let target = match binding.site.annotation {
                     None => crate::code_rule_dsl::calls::contracts::UNANNOTATED.to_owned(),
                     Some(annotation) => annotation
-                        .find(root.clone())
+                        .locate(root)
                         .map(|annotation| annotation_reference(&annotation.text()))
                         .unwrap_or_else(|| crate::code_rule_dsl::calls::contracts::UNRESOLVED_TYPE.to_owned()),
                 };
@@ -1017,9 +1019,9 @@ impl<'t> Extractor<'t> {
     /// What a module or class member's `binding` makes it: an alias of a name (`Some(Some)`), a
     /// value no name denotes (`Some(None)`), or nothing a call follows (`None`: a definition,
     /// which the graph links by name, a literal, a builtin, a deletion).
-    fn member<D: Doc>(
+    fn member<'r, S: Syntax<'r>>(
         &self,
-        root: &Node<'_, D>,
+        root: &S,
         table: &ScopeTable,
         binding: &Binding,
     ) -> Option<Option<String>> {
@@ -1033,7 +1035,7 @@ impl<'t> Extractor<'t> {
                 let Some(value) = binding
                     .site
                     .value
-                    .and_then(|value| value.find(root.clone()))
+                    .and_then(|value| value.locate(root))
                 else {
                     return Some(None);
                 };
@@ -1050,7 +1052,7 @@ impl<'t> Extractor<'t> {
     }
 
     /// `from m import *` at module level.
-    fn stars<D: Doc>(&mut self, root: &Node<'_, D>) {
+    fn stars<'r, S: Syntax<'r>>(&mut self, root: &S) {
         for statement in root.children() {
             rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Stars, 1, 0);
             if statement.kind() != "import_from_statement"
@@ -1082,11 +1084,11 @@ impl<'t> Extractor<'t> {
 
 /// What the call `call` in `summary`'s file denotes: the same answer extraction recorded for it.
 /// `None` where the call can run no workspace definition.
-pub fn callee_at<D: Doc>(
+pub fn callee_at<'r, S: Syntax<'r>>(
     table: &ScopeTable,
     path: Option<&ModulePath>,
     summary: &Summary,
-    call: &Node<'_, D>,
+    call: &S,
 ) -> Option<Callee> {
     let receiver = enclosing_receiver(summary, call);
     match callee(table, path, call, receiver.as_ref())? {
@@ -1102,7 +1104,7 @@ pub fn callee_at<D: Doc>(
 /// The receiver a call inside a method reads: the method's first parameter, and its class. As in
 /// extraction's contexts, the nearest function or class whose body holds the node decides (its
 /// decorators, defaults and bases are in the context around it); a lambda passes.
-fn enclosing_receiver<D: Doc>(summary: &Summary, node: &Node<'_, D>) -> Option<Receiver> {
+fn enclosing_receiver<'r, S: Syntax<'r>>(summary: &Summary, node: &S) -> Option<Receiver> {
     let function = enclosing_scope(node)?;
     if function.kind() != "function_definition" {
         return None;
@@ -1121,7 +1123,7 @@ fn enclosing_receiver<D: Doc>(summary: &Summary, node: &Node<'_, D>) -> Option<R
 }
 
 /// The nearest function or class definition whose body holds `node`.
-fn enclosing_scope<'r, D: Doc>(node: &Node<'r, D>) -> Option<Node<'r, D>> {
+fn enclosing_scope<'r, S: Syntax<'r>>(node: &S) -> Option<S> {
     let at = node.range().start;
     node.ancestors().find(|scope| {
         matches!(
@@ -1134,10 +1136,10 @@ fn enclosing_scope<'r, D: Doc>(node: &Node<'r, D>) -> Option<Node<'r, D>> {
 }
 
 /// A call's callee.
-fn callee<D: Doc>(
+fn callee<'r, S: Syntax<'r>>(
     table: &ScopeTable,
     path: Option<&ModulePath>,
-    call: &Node<'_, D>,
+    call: &S,
     receiver: Option<&Receiver>,
 ) -> Option<Found> {
     rerail_prof::code_rule_dsl::w_joins::count(rerail_prof::code_rule_dsl::w_joins::Site::Callee, 1, 0);
@@ -1160,10 +1162,10 @@ fn callee<D: Doc>(
 /// them), and they are one binding or definitions alone; or the read comes before a later binding,
 /// outside any loop, and its binding runs unconditionally. Several last bindings of a module's
 /// name are what the graph links for the module's member.
-fn follow<D: Doc>(
+fn follow<'r, S: Syntax<'r>>(
     table: &ScopeTable,
     path: Option<&ModulePath>,
-    expression: &Node<'_, D>,
+    expression: &S,
     receiver: Option<&Receiver>,
     after: Vec<String>,
     depth: u8,
@@ -1177,7 +1179,7 @@ fn follow<D: Doc>(
         else {
             return Some(Found::Open);
         };
-        tail.push(python_identifier(&attribute).into_owned());
+        tail.push(identifier(&attribute).into_owned());
         head = unparenthesized(&object);
     }
     tail.reverse();
@@ -1187,7 +1189,7 @@ fn follow<D: Doc>(
         // subscript, a lambda, `super()`) is known only at run time.
         return (!LITERALS.contains(&head.kind().as_ref())).then_some(Found::Open);
     }
-    let name = python_identifier(&head);
+    let name = identifier(&head);
     let Some(reference) = table.reference(&head.range()) else {
         return Some(Found::Open);
     };
@@ -1212,7 +1214,7 @@ fn follow<D: Doc>(
             },
         );
     }
-    let root = expression.root().root();
+    let root = expression.document();
     if index + 1 < bindings.len() && !crosses_function(table, reference.scope, scope) {
         return if !matches!(binding.import, Some(Import::Definition))
             && unconditional(&root, binding)
@@ -1249,10 +1251,10 @@ fn follow<D: Doc>(
 
 /// A declared parameter type can name the receiver of a reference. This does not
 /// change the conservative, run-time dispatch used by the ordinary call graph.
-fn follow_reference<D: Doc>(
+fn follow_reference<'r, S: Syntax<'r>>(
     table: &ScopeTable,
     path: Option<&ModulePath>,
-    expression: &Node<'_, D>,
+    expression: &S,
     receiver: Option<&Receiver>,
     class: Option<&str>,
     parameter_owner: Option<u32>,
@@ -1262,34 +1264,34 @@ fn follow_reference<D: Doc>(
         (expression.field("object"), expression.field("attribute"))
     {
         if object.kind() == "identifier"
-            && matches!(python_identifier(&object).as_ref(), "self" | "cls")
+            && matches!(identifier(&object).as_ref(), "self" | "cls")
         {
             return class.map(|class| {
-                Found::Name(format!("{class}.<self>.{}", python_identifier(&attribute)))
+                Found::Name(format!("{class}.<self>.{}", identifier(&attribute)))
             });
         }
         if object.kind() == "attribute"
             && object.field("object").is_some_and(|base| {
                 base.kind() == "identifier"
-                    && matches!(python_identifier(&base).as_ref(), "self" | "cls")
+                    && matches!(identifier(&base).as_ref(), "self" | "cls")
             })
             && let Some(field) = object.field("attribute")
         {
             return class.map(|class| {
                 Found::Name(format!(
                     "{class}.<field>.{}.{}",
-                    python_identifier(&field),
-                    python_identifier(&attribute)
+                    identifier(&field),
+                    identifier(&attribute)
                 ))
             });
         }
         if object.kind() == "call"
             && object.field("function").is_some_and(|function| {
-                function.kind() == "identifier" && python_identifier(&function) == "super"
+                function.kind() == "identifier" && identifier(&function) == "super"
             })
         {
             return class.map(|class| {
-                Found::Name(format!("{class}.<super>.{}", python_identifier(&attribute)))
+                Found::Name(format!("{class}.<super>.{}", identifier(&attribute)))
             });
         }
     }
@@ -1299,10 +1301,10 @@ fn follow_reference<D: Doc>(
         }
         if let Some(reference) = table.reference(&object.range())
             && let Some((scope, _)) =
-                table.resolve_python_index(reference, &python_identifier(&object))
+                table.resolve_python_index(reference, &identifier(&object))
             && let Some(binding) = table
                 .bindings
-                .of(scope, python_identifier(&object).as_ref())
+                .of(scope, identifier(&object).as_ref())
                 .and_then(|chain| {
                     chain
                         .iter()
@@ -1318,7 +1320,7 @@ fn follow_reference<D: Doc>(
     }
     if head.kind() == "identifier"
         && let Some(reference) = table.reference(&head.range())
-        && let Some(binding) = table.resolve(reference, &python_identifier(&head))
+        && let Some(binding) = table.resolve(reference, &identifier(&head))
         && binding.import.is_none()
         && matches!(
             binding.site.form,
@@ -1333,15 +1335,15 @@ fn follow_reference<D: Doc>(
     follow(table, path, expression, receiver, Vec::new(), 0)
 }
 
-fn declared_parameter_reference<D: Doc>(
+fn declared_parameter_reference<'r, S: Syntax<'r>>(
     table: &ScopeTable,
     path: Option<&ModulePath>,
-    expression: &Node<'_, D>,
+    expression: &S,
     binding: &Binding,
     parameter_owner: Option<u32>,
 ) -> Option<Found> {
     let attribute = expression.field("attribute")?;
-    let parameter = binding.site.node?.find(expression.root().root())?;
+    let parameter = binding.site.node?.locate(&expression.document())?;
     if parameter_owner.is_some_and(|owner| {
         parameter
             .ancestors()
@@ -1362,34 +1364,34 @@ fn declared_parameter_reference<D: Doc>(
     }) {
         return None;
     }
-    let annotation = binding.site.annotation?.find(expression.root().root())?;
+    let annotation = binding.site.annotation?.locate(&expression.document())?;
     if let Some(module) = path.and_then(ModulePath::import_name) {
         let annotation = annotation_reference(&annotation.text());
         let name = annotation.strip_prefix("<annotation>.")?;
         return Some(Found::Name(format!(
             "{module}.<type>.{name}.{}",
-            python_identifier(&attribute)
+            identifier(&attribute)
         )));
     }
-    let ty = declared_type(table, path, &expression.root().root(), &annotation)?;
+    let ty = declared_type(table, path, &expression.document(), &annotation)?;
     Some(match ty {
         Found::Name(name) => Found::Name(qualify(
             &name,
-            &[python_identifier(&attribute).into_owned()],
+            &[identifier(&attribute).into_owned()],
         )),
         Found::Local(site, mut tail) => {
-            tail.push(python_identifier(&attribute).into_owned());
+            tail.push(identifier(&attribute).into_owned());
             Found::Local(site, tail)
         }
         Found::Open => Found::Open,
     })
 }
 
-fn parameter_owner<D: Doc>(binding: &Binding, node: &Node<'_, D>) -> Option<u32> {
+fn parameter_owner<'r, S: Syntax<'r>>(binding: &Binding, node: &S) -> Option<u32> {
     binding
         .site
         .node?
-        .find(node.root().root())?
+        .locate(&node.document())?
         .ancestors()
         .find(|node| node.kind() == "function_definition")
         .map(|node| node.range().start as u32)
@@ -1403,11 +1405,11 @@ fn annotation_reference(text: &str) -> String {
     format!("<annotation>.{name}")
 }
 
-fn declared_type<D: Doc>(
+fn declared_type<'r, S: Syntax<'r>>(
     table: &ScopeTable,
     path: Option<&ModulePath>,
-    root: &Node<'_, D>,
-    annotation: &Node<'_, D>,
+    root: &S,
+    annotation: &S,
 ) -> Option<Found> {
     let text = annotation.text();
     let name = text.split(['[', '|']).next()?.trim();
@@ -1424,10 +1426,10 @@ fn declared_type<D: Doc>(
 }
 
 /// What one binding makes a callee with attribute names `tail`.
-fn bound<D: Doc>(
+fn bound<'r, S: Syntax<'r>>(
     table: &ScopeTable,
     path: Option<&ModulePath>,
-    root: &Node<'_, D>,
+    root: &S,
     binding: &Binding,
     tail: Vec<String>,
     receiver: Option<&Receiver>,
@@ -1449,7 +1451,7 @@ fn bound<D: Doc>(
             match binding
                 .site
                 .value
-                .and_then(|value| value.find(root.clone()))
+                .and_then(|value| value.locate(root))
             {
                 Some(value) => return follow(table, path, &value, receiver, tail, depth + 1),
                 None => Found::Open,
@@ -1476,7 +1478,7 @@ fn crosses_function(table: &ScopeTable, from: u32, to: u32) -> bool {
 /// The bindings of a name that may be its last once the scope's body has run: those from the
 /// last that runs whenever the body does (`unconditional`). A bare annotation binds nothing; a
 /// binding made from a function body (`global`, `nonlocal`) may run at any time.
-fn last_bindings<D: Doc>(root: &Node<'_, D>, bindings: &[Binding]) -> Vec<usize> {
+fn last_bindings<'r, S: Syntax<'r>>(root: &S, bindings: &[Binding]) -> Vec<usize> {
     let mut last = Vec::new();
     if let [only] = bindings {
         if !only.is_annotation() {
@@ -1498,8 +1500,8 @@ fn last_bindings<D: Doc>(root: &Node<'_, D>, bindings: &[Binding]) -> Vec<usize>
 
 /// Whether `binding`'s statement runs whenever its scope's body runs to its end: no branch, loop,
 /// `try`, `with` or `match` lies between it and the scope.
-fn unconditional<D: Doc>(root: &Node<'_, D>, binding: &Binding) -> bool {
-    let Some(site) = binding.site.node.and_then(|site| site.find(root.clone())) else {
+fn unconditional<'r, S: Syntax<'r>>(root: &S, binding: &Binding) -> bool {
+    let Some(site) = binding.site.node.and_then(|site| site.locate(root)) else {
         return false;
     };
     for ancestor in site.ancestors() {
@@ -1518,7 +1520,7 @@ fn unconditional<D: Doc>(root: &Node<'_, D>, binding: &Binding) -> bool {
 }
 
 /// Whether `node` lies in a loop of the function, class or module whose body holds it.
-fn in_loop<D: Doc>(node: &Node<'_, D>) -> bool {
+fn in_loop<'r, S: Syntax<'r>>(node: &S) -> bool {
     for ancestor in node.ancestors() {
         match ancestor.kind().as_ref() {
             "for_statement" | "while_statement" => return true,
@@ -1530,11 +1532,11 @@ fn in_loop<D: Doc>(node: &Node<'_, D>) -> bool {
 }
 
 /// The node of `kind` spanning exactly `range`.
-fn node_at<'r, D: Doc>(
-    root: &Node<'r, D>,
+fn node_at<'r, S: Syntax<'r>>(
+    root: &S,
     range: std::ops::Range<usize>,
     kind: &str,
-) -> Option<Node<'r, D>> {
+) -> Option<S> {
     let mut node = root.clone();
     loop {
         if node.range() == range && node.kind() == kind {
@@ -1550,12 +1552,12 @@ fn node_at<'r, D: Doc>(
 
 /// Whether `function` returns its first parameter, unrebound, on every path: its body ends in a
 /// `return`, every `return` returns the parameter, and it neither yields nor binds the name.
-fn returns_its_argument<'r, D: Doc>(function: &Node<'r, D>) -> bool {
+fn returns_its_argument<'r, S: Syntax<'r>>(function: &S) -> bool {
     let (Some(parameter), Some(body)) = (first_parameter(function), function.field("body")) else {
         return false;
     };
-    let named = |node: &Node<'r, D>| -> Vec<Node<'r, D>> {
-        node.named_code()
+    let named = |node: &S| -> Vec<S> {
+        node.named().filter(|child| !child.kind().ends_with("comment"))
             .collect::<Vec<_>>()
     };
     if named(&body)
@@ -1564,9 +1566,9 @@ fn returns_its_argument<'r, D: Doc>(function: &Node<'r, D>) -> bool {
     {
         return false;
     }
-    let is_parameter = |node: Option<Node<'r, D>>| {
+    let is_parameter = |node: Option<S>| {
         node.is_some_and(|node| {
-            node.kind() == "identifier" && python_identifier(&node) == parameter.as_str()
+            node.kind() == "identifier" && identifier(&node) == parameter.as_str()
         })
     };
     let mut stack = vec![body];
@@ -1603,11 +1605,11 @@ fn qualify(base: &str, tail: &[String]) -> String {
     name
 }
 
-fn unparenthesized<'r, D: Doc>(node: &Node<'r, D>) -> Node<'r, D> {
+fn unparenthesized<'r, S: Syntax<'r>>(node: &S) -> S {
     let mut node = node.clone();
     while node.kind() == "parenthesized_expression" {
         let mut inner = node
-            .named_code();
+            .named().filter(|child| !child.kind().ends_with("comment"));
         let (Some(expression), None) = (inner.next(), inner.next()) else {
             break;
         };
@@ -1617,7 +1619,7 @@ fn unparenthesized<'r, D: Doc>(node: &Node<'r, D>) -> Node<'r, D> {
     node
 }
 
-fn is_async<D: Doc>(function: &Node<'_, D>) -> bool {
+fn is_async<'r, S: Syntax<'r>>(function: &S) -> bool {
     function
         .children()
         .next()
@@ -1627,7 +1629,7 @@ fn is_async<D: Doc>(function: &Node<'_, D>) -> bool {
 /// A method's receiver parameter, where the method is not a `@staticmethod`, and whether it is
 /// the class: a `@classmethod`'s, or `__new__`'s, `__init_subclass__`'s and
 /// `__class_getitem__`'s, which Python passes the class.
-fn receiver_parameter<D: Doc>(function: &Node<'_, D>) -> Option<(String, bool)> {
+fn receiver_parameter<'r, S: Syntax<'r>>(function: &S) -> Option<(String, bool)> {
     let decorators = function
         .parent()
         .filter(|parent| parent.kind() == "decorated_definition")
@@ -1655,7 +1657,7 @@ fn receiver_parameter<D: Doc>(function: &Node<'_, D>) -> Option<(String, bool)> 
         .any(|decorator| decorator == "classmethod")
         || function.field("name").is_some_and(|name| {
             matches!(
-                python_identifier(&name).as_ref(),
+                identifier(&name).as_ref(),
                 "__new__" | "__init_subclass__" | "__class_getitem__"
             )
         });
@@ -1663,14 +1665,14 @@ fn receiver_parameter<D: Doc>(function: &Node<'_, D>) -> Option<(String, bool)> 
 }
 
 /// A function's first parameter, where it is a plain or typed name.
-fn first_parameter<D: Doc>(function: &Node<'_, D>) -> Option<String> {
+fn first_parameter<'r, S: Syntax<'r>>(function: &S) -> Option<String> {
     let parameters = function.field("parameters")?;
-    let first = parameters.first_named()?;
+    let first = parameters.named().next()?;
     let name = match first.kind().as_ref() {
         "identifier" => first,
         "typed_parameter" => first.children().find(|c| c.kind() == "identifier")?,
         "default_parameter" | "typed_default_parameter" => first.field("name")?,
         _ => return None,
     };
-    Some(python_identifier(&name).into_owned())
+    Some(identifier(&name).into_owned())
 }

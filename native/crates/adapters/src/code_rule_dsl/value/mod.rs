@@ -60,6 +60,18 @@ impl NodeRef {
         }
     }
 
+    /// `find` over any reader of the tree (`Syntax`: ast-grep's nodes, or a tape's read directly, whose preorder is
+    /// by start byte and is searched by bisection). An empty range is only ever the root's, as `find`'s descent
+    /// enters only children of nonempty range.
+    pub fn locate<'r, S: rerail_lang::code_rule_dsl::tape::direct::Syntax<'r>>(&self, root: &S) -> Option<S> {
+        let (start, end) = (self.start as usize, self.end as usize);
+        if start >= end {
+            let range = root.range();
+            return (range.start == start && range.end == end && root.kind_id() == self.kind).then(|| root.clone());
+        }
+        root.locate(start, end, self.kind)
+    }
+
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn range(&self) -> Range<usize> {
         self.start as usize..self.end as usize

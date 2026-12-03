@@ -23,6 +23,11 @@ impl CallRules for Python {
         table: Option<&ScopeTable>,
         has_errors: bool,
     ) -> Summary {
+        // A tape's document is read directly (`tape::direct`), as the scope visit reads it.
+        let doc: &dyn std::any::Any = root.get_doc();
+        if let Some(tape) = doc.downcast_ref::<crate::code_rule_dsl::tape::TapeDoc>() {
+            return tape.direct(DirectSummary { at: root.node_id() as u32, table, module, has_errors });
+        }
         crate::code_rule_dsl::calls::summary::python::extract(root, table, module, has_errors)
     }
 
@@ -77,5 +82,23 @@ impl CallRules for Python {
 
     fn link(graph: &Graph, name: LinkId, hops: u32, followed: &mut Vec<LinkId>) -> Link {
         graph.link_python(&name, hops, followed)
+    }
+}
+
+/// Python's summary of the subtree at `at`, over a tape read directly.
+struct DirectSummary<'a> {
+    at: u32,
+    table: Option<&'a ScopeTable>,
+    module: Option<&'a ModulePath>,
+    has_errors: bool,
+}
+
+impl rerail_lang::code_rule_dsl::tape::direct::OnDirect for DirectSummary<'_> {
+    type Out = Summary;
+    fn on<T: rerail_lang::code_rule_dsl::tape::direct::Tape>(
+        self,
+        root: rerail_lang::code_rule_dsl::tape::direct::TNode<'_, T>,
+    ) -> Summary {
+        crate::code_rule_dsl::calls::summary::python::extract(&root.node(self.at), self.table, self.module, self.has_errors)
     }
 }
