@@ -1102,17 +1102,6 @@ pub(super) unsafe fn i369924d78e255c9f(l: &Launch, lid0: u32, k: R<1>, x0: *cons
 	return res;
 }
 
-/// `clif_f17_end_of`.
-#[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i370cb81b20da4eec(l: &Launch, lid0: u32, k: R<1>, x0: R<2>, x1: &mut [R<2>; 21], x2: R<2>, x3: R<1>) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	let t0 = i9fafa3bafe4ead48(l, lid0, live, x0, &mut (*x1), x2, x3);
-	res = i5bd0f55ea3b629cd(l, lid0, live, x0, &mut (*x1), x2, x3, t0);
-	return res;
-}
-
 /// `clif_f17_end`.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i373911c0ed699705(l: &Launch, lid0: u32, k: R<1>, x0: R<2>, x1: R<2>, x2: R<2>, x3: R<1>) -> R<1> {
@@ -2728,29 +2717,6 @@ pub(super) unsafe fn i3cede4d3b72c3629(l: &Launch, lid0: u32, k: R<1>, x0: *cons
 	res
 }
 
-/// `clif_tape_start`.
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i3d842f93bb4be493(l: &Launch, lid0: u32, k: R<1>, x0: R<2>, x1: &mut [R<2>; 21], x2: R<2>, x3: R<1>) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	if !any(&live) { return res; }
-	let t0 = (12u32.checked_div(4u32).unwrap_or(0) as u64).wrapping_mul(4u64) as usize;
-	let t1 = splat(17u32);
-	let t2: R<1> = R([vceqq_u32((*((*x1)[t0 / 8].as_mut_ptr().add((t0 % 8 / 4) * 1) as *mut R<1>)).0[0], t1[0])]);
-	let t3: R<1> = R([vandq_u32(live[0], t2[0])]);
-	if any(&t3) {
-		let t4 = i4e28afea7f08d02c(l, lid0, t3, x0, &mut (*x1), x2, x3);
-		res = R([vbslq_u32(t3[0], t4[0], res[0])]);
-		live = R([vbicq_u32(live[0], t3[0])]);
-	}
-	if any(&live) {
-		let t5 = i54979a4ed2cd1390(l, lid0, live, x0, &mut (*x1), x2, x3);
-		res = R([vbslq_u32(live[0], t5[0], res[0])]);
-		live = R([vbicq_u32(live[0], live[0])]);
-	}
-	res
-}
-
 /// `state_layers`.
 #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
 pub(super) unsafe fn i3d85760d62816137(l: &Launch, lid0: u32, x0: *const u8, x1: u32, x2: *const u8) -> u32 {
@@ -2900,18 +2866,6 @@ pub(super) unsafe fn i3d894787257a3a37(l: &Launch, lid0: u32, k: R<1>, x0: *cons
 		x3 = x3.wrapping_add(1u32);
 	}
 	res = ((x2.as_mut_ptr() as *const u8) as *const [u8; 36]).read_unaligned();
-	return res;
-}
-
-/// `clif_f17_end_stated`.
-#[inline]
-#[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi1,bmi2,lzcnt,popcnt")]
-pub(super) unsafe fn i3d94d0cf44b8b196(l: &Launch, lid0: u32, k: R<1>, x0: R<2>, x1: &mut [R<2>; 21], x2: R<2>, x3: R<1>) -> R<1> {
-	let mut live = k;
-	let mut res = Z1;
-	let t0 = ia88681fbcb958a6a(l, lid0, live, x0, &mut (*x1), x2, x3);
-	let t1 = i1b2f328c2f5502c4(l, lid0, live, x0, &mut (*x1), x2, x3);
-	res = R([vaddq_u32(t0[0], t1[0])]);
 	return res;
 }
 

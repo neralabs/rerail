@@ -1078,9 +1078,17 @@ fn register_first(t: &str) -> bool {
         let groups: Vec<&str> = e.strip_prefix('[').and_then(|x| x.strip_suffix(']')).map_or(Vec::new(), |x| x.split("][").collect());
         groups.len() >= 2 && groups.iter().all(|g| !g.is_empty() && g.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')) && groups.last().is_some_and(|g| g.bytes().all(|c| c.is_ascii_digit()))
     };
+    // A register of registers read through a pointer cast to them (`(*(x.as_mut_ptr().add(i) as *mut R<n>))[0]`, as
+    // `retype` leaves it): a thread's array of other elements read a register at a time.
+    let cast = |e: &str| {
+        let Some(c) = e.starts_with("(*(").then(|| closing(e, 0)).flatten() else { return false };
+        let ty = e[..c].rfind(" as *mut R<").map(|k| &e[k + " as *mut R<".len()..c]);
+        let index = e[c + 1..].strip_prefix('[').and_then(|x| x.strip_suffix(']'));
+        ty.and_then(|t| t.strip_suffix(">)")).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())) && index.is_some_and(|x| !x.is_empty() && x.bytes().all(|c| c.is_ascii_digit()))
+    };
     if t.starts_with("(*") {
         let list = &t[..closing(&format!("[{t}"), 0).map_or(t.len(), |e| e - 1)];
-        return top_args(list).iter().all(|e| nested(e));
+        return top_args(list).iter().all(|e| nested(e) || cast(e));
     }
     if !name.is_empty() && !name.starts_with('v') && (rest.starts_with('[') || rest.starts_with('.')) {
         let list = &t[..closing(&format!("[{t}"), 0).map_or(t.len(), |e| e - 1)];
@@ -8807,4 +8815,18 @@ fn scalar_bin(op: Op, m: M, x: &str, y: &str) -> R<String> {
         Op::Ge => format!("(({x}) >= ({y}))"),
         op => return err(format!("a binary {op:?} of {t}")),
     })
+}
+
+#[cfg(test)]
+mod typed_tests {
+    /// A list of registers read through a pointer cast to registers (a thread's array of 8-byte elements read 4
+    /// bytes at a time) is an `R`, as a list of an array's registers is: a bare array where `R<n>` is wanted does
+    /// not compile (the AVX2 and AVX-512 delta Rust did not).
+    #[test]
+    fn a_list_of_registers_read_through_a_cast_pointer_is_an_r() {
+        let line = "\tlet t2: [uint32x4_t; 1] = [(*(x1[t0 / 8].as_mut_ptr().add((t0 % 8 / 4) * 1) as *mut [uint32x4_t; 1]))[0]];\n";
+        assert_eq!(super::typed(line, 1, false), "\tlet t2: R<1> = R([(*(x1[t0 / 8].as_mut_ptr().add((t0 % 8 / 4) * 1) as *mut R<1>)).0[0]]);\n");
+        let array = "\tlet t1: [uint32x4_t; 1] = [x3[0]];\n";
+        assert_eq!(super::typed(array, 1, false), "\tlet t1: R<1> = R([x3[0]]);\n");
+    }
 }
