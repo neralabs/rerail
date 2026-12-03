@@ -332,12 +332,13 @@ const sessionId = z.object({ sessionId: z.string().min(1) });
 
 /**
  * A session's violations, each count of distinct violations: a rule and violation key once, however many of the
- * session's audits reported it, as `rules_activity` counts a rule's. `violations_list` lists every audit's report.
+ * session's audits reported it, as `rules_activity` counts a rule's. `violations_list` lists every sighting: one
+ * audit's record of a violation.
  */
 const sessionViolationCountsSchema = z.object({
-  violationCount: z.number().int().nonnegative().describe("Distinct violations the session's audits reported: each rule and violation key once, as `rules_activity` counts `distinctViolations`. `violations_list` with its `sessionId` lists each audit's report of one, so its `total` can be higher."),
+  violationCount: z.number().int().nonnegative().describe("Distinct violations the session's audits reported: each rule and violation key once, as `rules_activity` counts `distinctViolations`. `violations_list` with its `sessionId` lists sightings, one for each audit that reported a violation, so its `total` can be higher."),
   steeredViolations: z.number().int().nonnegative().describe("Of violationCount, those some audit of the session recorded on Steer (or Block): the rest are Log only."),
-  deliveredViolations: z.number().int().nonnegative().describe("Of steeredViolations, those a steer reached the coding agent for, as `violations_list` marks a report of one `delivered`: the rest were dropped or are yet to be sent."),
+  deliveredViolations: z.number().int().nonnegative().describe("Of steeredViolations, those a steer reached the coding agent for, as `violations_list` marks a sighting of one `delivered`: the rest were dropped or are yet to be sent."),
   declinedViolations: z.number().int().nonnegative().describe("Of steeredViolations, those of a steer the coding agent declined, as `sessions_get` counts them in `declined`."),
   declinedDeliveredViolations: z.number().int().nonnegative().describe("Of declinedViolations, those also in deliveredViolations. A note and a receipt each find their audit by time, apart, so a declined violation is not always a delivered one."),
 });

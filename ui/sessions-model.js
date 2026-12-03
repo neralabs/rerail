@@ -246,7 +246,7 @@ export function sessionDeclinedTotal(s) {
 
 /**
  * How many cards the session's timeline has in all, once the first page of them is in; `null` before. One card for
- * each audit's report of a violation: a violation several audits reported has several, and counts once
+ * each sighting (one audit's record of a violation): a violation several audits reported has several, and counts once
  * (`violationCounts`).
  */
 export function sessionViolationTotal(sessionId) {
