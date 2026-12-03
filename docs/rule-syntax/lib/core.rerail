@@ -314,6 +314,16 @@
 // derives the graph, or python/references_w.rerail, W's Rust graph (`RERAIL_REFERENCES`); both include
 // python/references-defs.rerail, which derives reference_def. Those files alone may add to them (`rr::DERIVED_BY`,
 // decision 0263's exception): another file is refused.
+// The program's `.references` setting (W's, decision 0483 R5), as facts its module states where it is lowered
+// (`rr::lower::findings::reference_setting_rows`, from the setting's JSON; stated empty without one), which
+// python/references.rerail says the meaning of. `extensible`, as option_item is: the program's facts reach the
+// library's rules that read them. A program writes none itself. Declared in python/references-defs.rerail, not
+// extensible, and given by the lowering's tail, they never reached those rules: the rules saw no setting (2026-12-03).
+.decl references_given(k: number) extensible
+.decl references_include(g: symbol) extensible
+.decl references_exclude(g: symbol) extensible
+.decl references_sibling(i: number, decorator: symbol, name: symbol, rename: symbol, by: symbol) extensible
+.decl references_field(rename: symbol, by: symbol) extensible
 
 // ---- tree structure (tape arithmetic, never Datalog recursion) -------------------------------------------------
 // These answer ancestor and sibling questions from node offsets. A recursive `ancestor` relation in Datalog
