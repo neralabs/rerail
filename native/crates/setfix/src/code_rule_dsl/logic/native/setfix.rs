@@ -13197,12 +13197,13 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                             }.iter().copied().collect();
                         // The chunk's filter work is charged after its rows run (below): charged first, a chunk
                         // whose filters alone spend the budget cut before its first row, every run (no progress).
+                        let mut all = true;
                         'rows: for (w, &word) in words.iter().enumerate() {
                             let mut m = word;
                             while m != 0 {
                                 // Cut (decision 0206): the rows from here on are left, so the row the cut stopped at
                                 // (`at0`) is the last one run, not one of these never run.
-                                if cx.stop { break 'rows; }
+                                if cx.stop { all = false; break 'rows; }
                                 let r = 64 * w + m.trailing_zeros() as usize;
                                 m &= m - 1;
                                 for &(slot, b) in &f.binds {
@@ -13214,9 +13215,16 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                                     c[if next >= j.steps.len() { 24 } else if j.lookups.get(next).copied().unwrap_or(false) { 25 } else { 26 }].add(1);
                                 }
                                 go(cx, i + 1 + f.steps, slots);
-                                if cut.is_some_and(|made| cx.n > made) { break 'rows; }
+                                if cut.is_some_and(|made| cx.n > made) { all = false; break 'rows; }
                             }
                         }
+                        // Every row of the chunk run, those its filters failed with them: the walk is at its last
+                        // row, so a cut after it leaves the rows from there (decision 0206). `at0` moved only with a
+                        // row that passed: a chunk none of whose rows passed left the walk where it was, and a line
+                        // cut after it was run again from the same row (UP034's `attempt`, 18 lines of
+                        // `child($m, $n, 0)` passing 1 row in 150: each cut about 4,000 times over 5 files, all its
+                        // 100,372 rows of work done again each time).
+                        if all && i == 0 && let Some(&last) = s.ids.last() { cx.at0 = last; cx.seen0 = true; }
                         cx.texts.truncate(mark);
                         cx.work += added.get();
                         if cx.work > cx.budget { cx.stop = true; }
