@@ -1469,14 +1469,16 @@ async function startLookup(home: string, machine: DaemonMachine): Promise<Daemon
 
 /**
  * The `onWaiting` of a start in `home` that a person runs: it says on stderr that the start waits for the daemon `pid`,
- * still in its start, and that it is upgrading the database when it is ({@link daemonUpgrading}). `rerail daemon start`
- * and set-up both pass it, so they say the same.
+ * still in its start, and upgrading the database if it is. `rerail daemon start` and set-up both pass it, so they say
+ * the same.
  */
 export function startingDaemonNoticeTo(home: string): (pid: number) => void {
   return pid => {
     const upgrade = daemonUpgrading(home);
-    const starting = upgrade?.pid === pid ? `is still starting: ${upgradingWords(upgrade)}` : "is still starting";
-    process.stderr.write(`Rerail daemon (pid ${pid}) ${starting}; this start waits for it to answer. See ${join(home, DAEMON_LOG_FILE)}\n`);
+    const log = join(home, DAEMON_LOG_FILE);
+    process.stderr.write(upgrade?.pid === pid
+      ? `Waiting for the Rerail daemon (pid ${pid}): it is ${upgradingWords(upgrade)}. See ${log}\n`
+      : `Rerail daemon (pid ${pid}) is still starting; this start waits for it to answer. See ${log}\n`);
   };
 }
 
@@ -2084,9 +2086,8 @@ async function unansweredLaunch(launched: LaunchedDaemon, records: LaunchRecords
 }
 
 /**
- * A start whose daemon has not answered within `START_TIMEOUT_MS` and has not exited either: the start leaves it running,
- * still in its start as far as the start can tell, and `pid` names it when the launch gave one. What the start says
- * after it, `rerail update`'s line among them, must not tell the person to start a daemon while that one runs.
+ * A start whose daemon (`pid`, when known) neither answered within `START_TIMEOUT_MS` nor exited, and is left running.
+ * Callers such as `rerail update` must not tell the person to start another daemon while it runs.
  */
 export class DaemonStillStartingError extends Error {
   override readonly name = "DaemonStillStartingError";
@@ -2100,24 +2101,22 @@ export class DaemonStillStartingError extends Error {
 
 /**
  * What a start says of the daemon `pid` it launched that has not answered within its wait: it may still be starting,
- * or it is upgrading the database in its start ({@link daemonUpgrading}); the start leaves it running, and `rerail
- * status` shows it running once it answers. It names no second start, which waits for a daemon still in its start only
- * as long as this one did, and names one past its start that does not answer as one to stop.
+ * or is upgrading the database; the start leaves it running, and `rerail status` shows it once it answers. It names no
+ * second start, which would wait only as long as this one did, and names one past its start that does not answer as one
+ * to stop.
  */
 function mayStillStart(pid: number | undefined, { home, logFile }: Pick<LaunchRecords, "home" | "logFile">, machine: DaemonMachine): string {
-  const daemon = `Rerail daemon${pid === undefined ? "" : ` (pid ${pid})`} has not answered within ${START_TIMEOUT_MS / 1_000}s`;
   const upgrade = pid === undefined ? undefined : daemonUpgrading(home, machine);
-  const why = upgrade !== undefined && upgrade.pid === pid
-    ? `: ${upgradingWords(upgrade)}. Hooks leave their events for it to check once it answers`
-    : " and may still be starting";
-  return `${daemon}${why}; this start leaves it running. Once it answers, rerail status shows it running. See ${logFile}`;
+  if (upgrade !== undefined && upgrade.pid === pid) {
+    return `Rerail daemon (pid ${pid}) is ${upgradingWords(upgrade)}; it was left running. ${HOOK_EVENTS_KEPT}. See ${logFile}`;
+  }
+  return `Rerail daemon${pid === undefined ? "" : ` (pid ${pid})`} has not answered within ${START_TIMEOUT_MS / 1_000}s and may `
+    + `still be starting; this start leaves it running. Once it answers, rerail status shows it running. See ${logFile}`;
 }
 
 /**
- * The schema upgrade the daemon of `home` runs in its start (`schema-upgrade.ts`), or undefined: the upgrade the
- * database records names the process the home's lock record says is in its start, and that process holds the lock
- * ({@link homeDaemonInStart}). The daemon upgrades the file before it listens or writes daemon.json, so until the
- * upgrade ends nothing answers for it, and it takes the events hooks leave meanwhile once it answers.
+ * The schema upgrade the daemon of `home` runs in its start, or undefined. Trusted only when the record's pid is the
+ * daemon in its start that holds the home lock ({@link homeDaemonInStart}).
  */
 export function daemonUpgrading(home: string, machine: DaemonMachine = THIS_MACHINE): SchemaUpgrade | undefined {
   const starting = homeDaemonInStart(home, machine);
@@ -2126,11 +2125,13 @@ export function daemonUpgrading(home: string, machine: DaemonMachine = THIS_MACH
   return upgrade?.pid === starting ? upgrade : undefined;
 }
 
-/** What the daemon is doing while it runs `upgrade`, for a line that names the daemon first: "it is upgrading ...". */
+/** "upgrading the database (15 s so far; this can take minutes)", for a line that names the daemon first. */
 export function upgradingWords(upgrade: SchemaUpgrade, now: number = Date.now()): string {
-  return `it is upgrading the Rerail database with ${upgrade.what}, for ${formatDuration(Math.max(0, now - upgrade.since))} so far, `
-    + "which on a large database takes minutes";
+  return `upgrading the database (${formatDuration(Math.max(0, now - upgrade.since))} so far; this can take minutes)`;
 }
+
+/** What hooks do while the daemon upgrades the database in its start. */
+export const HOOK_EVENTS_KEPT = "Hook events are kept until it's ready";
 
 /**
  * The daemon `pid` once the state file, read for `platform`, names it and it answers its probe as itself; undefined

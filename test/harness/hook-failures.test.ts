@@ -539,8 +539,7 @@ describe("a hook that cannot record its event", () => {
 });
 
 describe("a hook beside the daemon upgrading the database in its start (#1391)", () => {
-  // The upgrade runs before the daemon listens or writes daemon.json, for minutes on a large database. The daemon in
-  // its start is the parent of the test's process, which runs: this process holds the home's lock for it.
+  // The test's parent process stands in for the upgrading daemon; this process holds the home's lock for it.
   const upgrader = process.ppid;
 
   /** `rerailHome` held by the daemon `upgrader` in its start, which records an upgrade of the home's database. */
@@ -560,8 +559,7 @@ describe("a hook beside the daemon upgrading the database in its start (#1391)",
     return readdirSync(join(rerailHome, UNTAKEN_EVENTS_DIR)).filter(name => name.endsWith(".json") && name.split("-")[1] === String(pid));
   }
 
-  // Before, each hook found no daemon.json and lost its event ("no Rerail daemon answered"), and a session's start
-  // waited out a start's 15 s for the daemon in its start, then failed.
+  // Before, each hook lost its event, and a session's start waited 15 s first.
   it.each([["a tool call's", false, "UserPromptSubmit"], ["a session's start", true, "SessionStart"]] as const)(
     "leaves %s event for it at once, to check once it answers, and logs nothing lost",
     async (_hook, startsSession, event) => {
@@ -596,7 +594,7 @@ describe("a hook beside the daemon upgrading the database in its start (#1391)",
       expect(await runHostHook("claude-code", rerailHome, "s", false, options, handle, "UserPromptSubmit")).toEqual({ answered: [] });
       expect(readHookFailures(rerailHome, 0).failures).toEqual([expect.objectContaining({
         event: "UserPromptSubmit",
-        reason: `the Rerail daemon (pid ${upgrader}) is upgrading the Rerail database, and ${UNTAKEN_MOST_EVENTS} events already wait for it, the most Rerail keeps, so this event was not recorded`,
+        reason: `event lost: the daemon (pid ${upgrader}) is upgrading the database, and ${UNTAKEN_MOST_EVENTS} events already wait for it, the most Rerail keeps`,
       })]);
     } finally {
       release();

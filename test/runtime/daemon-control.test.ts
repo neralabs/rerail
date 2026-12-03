@@ -3895,9 +3895,7 @@ describe("launching the daemon", () => {
     }
   });
 
-  // #1391: a daemon that upgrades the database in its start holds the home and records itself starting beside the lock,
-  // and the upgrade beside the database, before it listens or writes daemon.json. The start says it is upgrading, for
-  // how long, and that hooks leave their events for it, rather than that it may still be starting.
+  // #1391: the start says the daemon is upgrading and for how long, not just that it may still be starting.
   it("says the daemon it launched is upgrading the database, and for how long, when it has not answered by the end of the start's wait", async () => {
     const records = (): void => {
       mkdirSync(join(home, LOCKS_DIR), { recursive: true });
@@ -3913,9 +3911,8 @@ describe("launching the daemon", () => {
       expect(unanswered).toBeInstanceOf(DaemonStillStartingError);
       expect(unanswered).toMatchObject({ pid: 4242 });
       expect((unanswered as Error).message).toMatch(new RegExp(
-        "^Rerail daemon \\(pid 4242\\) has not answered within 15s: it is upgrading the Rerail database with this Rerail's schema "
-          + "steps \\(audit-attribution\\), for 1\\d s so far, which on a large database takes minutes\\. Hooks leave their events "
-          + "for it to check once it answers; this start leaves it running\\. Once it answers, rerail status shows it running\\. See .*daemon\\.log",
+        "^Rerail daemon \\(pid 4242\\) is upgrading the database \\(1\\d s so far; this can take minutes\\); it was left running\\. "
+          + "Hook events are kept until it's ready\\. See .*daemon\\.log",
         "u",
       ));
     } finally {

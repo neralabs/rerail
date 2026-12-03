@@ -6,7 +6,7 @@
 
 import { formatDuration } from "../engine/storage/duration.js";
 
-/** Re-exported: the storage layer words how long a database upgrade has run with it too. */
+/** Re-exported: it lives in storage, which uses it too. */
 export { formatDuration };
 
 export interface ProgressStream {
@@ -30,7 +30,6 @@ export interface Progress {
 
 /** Reports nothing: for callers with no one to tell, such as tests. */
 export const NO_PROGRESS: Progress = { step: async (_label, run) => await run() };
-
 
 export interface StreamProgressOptions {
   /** Off a terminal, how often a step that is still running says so. */

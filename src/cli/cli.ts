@@ -60,6 +60,7 @@ import {
   startDaemon,
   startingDaemonNoticeTo,
   upgradingWords,
+  HOOK_EVENTS_KEPT,
   STOP_ANSWERS,
   stopDaemon,
   keepAutostartClaim,
@@ -417,16 +418,16 @@ function neverSetUp(home: string, lookup: DaemonLookup, install: ManagedInstall)
 }
 
 /**
- * What `rerail status` says of Rerail in `workspace` ({@link workspaceStatus}), or, while another process holds the
- * database's write lock to upgrade it, that it cannot tell yet and why: the start state is read from the database, and
- * the rest of the status, the daemon's line among them, is not.
+ * {@link workspaceStatus}, or, while another process holds the database's write lock to upgrade it, that it cannot tell
+ * yet and why. Only this line reads the database, so the rest of the status still prints.
  */
 function workspaceStatusBesideUpgrade(workspace: string): string {
   try {
     return workspaceStatus(workspace);
   } catch (error) {
     if (!(error instanceof DatabaseUpgradeWaitError)) throw error;
-    return `Rerail cannot tell yet whether it is on in ${repositoryFolderName(repositoryIdentityLocation(workspace))}: ${error.message}\n`;
+    const until = error.underway === undefined ? "while another process holds the database" : "until the database upgrade finishes";
+    return `Rerail in ${repositoryFolderName(repositoryIdentityLocation(workspace))}: unknown ${until}. Run rerail status again then.\n`;
   }
 }
 
@@ -481,7 +482,7 @@ function printCodingAgentDataAccess(agents: readonly CodingAgentState[]): void {
 function hookHealthLines(home: string, lookup: DaemonLookup, install: ManagedInstall, agents: readonly CodingAgentState[]): string[] {
   const log = readHookFailures(home, Date.now() - HOOK_FAILURE_WINDOW_MS);
   const recorded = log.failures.length === 0 ? null : lastObservedEventAt(join(home, RERAIL_DATABASE_FILE));
-  // A daemon in its start, which has not written daemon.json yet, takes the events left for it once it answers.
+  // A daemon in its start has no daemon.json yet, but takes the events left for it once it answers.
   const daemonPid = lookup.status === "absent" ? homeDaemonInStart(home) : lookup.state.pid;
   const waiting = daemonPid === undefined ? [] : untakenWaitingLines(home, daemonPid);
   return [...claudeScriptLines(install, agents), ...hookFailureLines(log, recorded), ...waiting, ...lateCheckLines(log)];
@@ -505,8 +506,8 @@ function claudeScriptLines(install: ManagedInstall, agents: readonly CodingAgent
 
 /**
  * What `rerail status` says of a daemon still in its start that does not answer yet, with the exit code of a daemon that
- * does not answer: that it is starting, and upgrading the database when it is (`daemonUpgrading`), never to stop it,
- * after the note that the lookup removed a daemon.json naming another process when it did. Undefined when the lookup found it answering, found one of a release before the
+ * does not answer: that it is starting (and upgrading the database, if it is), never to stop it, after the note that
+ * the lookup removed a daemon.json naming another process when it did. Undefined when the lookup found it answering, found one of a release before the
  * engine's proof, which holds no lock and so can run beside a daemon in its start, or none is in its start.
  */
 function printStartingDaemon(home: string, lookup: DaemonLookup): number | undefined {
@@ -514,16 +515,16 @@ function printStartingDaemon(home: string, lookup: DaemonLookup): number | undef
   const pid = homeDaemonInStart(home);
   if (pid === undefined) return undefined;
   if (lookup.status === "absent" && lookup.notDaemon !== undefined) process.stdout.write(`${NOT_HOME_DAEMON_NOTE}\n`);
-  process.stdout.write(`Rerail daemon (pid ${pid}) ${startingWords(home, pid)}. See ${join(home, DAEMON_LOG_FILE)}\n`);
+  process.stdout.write(`Rerail daemon (pid ${pid})${startingWords(home, pid)}. See ${join(home, DAEMON_LOG_FILE)}\n`);
   return 4;
 }
 
-/** What the daemon `pid`, in its start in `home`, is doing: upgrading the database (`daemonUpgrading`), or starting. */
+/** What the daemon `pid`, in its start in `home`, is doing: upgrading the database, or starting. */
 function startingWords(home: string, pid: number): string {
   const upgrade = daemonUpgrading(home);
   return upgrade?.pid === pid
-    ? `is still starting: ${upgradingWords(upgrade)}. Hooks leave their events for it to check once it answers`
-    : "is still starting and does not answer yet";
+    ? `: starting, ${upgradingWords(upgrade)}. ${HOOK_EVENTS_KEPT}`
+    : " is still starting and does not answer yet";
 }
 
 /** What `rerail status` says of the daemon, and the exit code that goes with it. */

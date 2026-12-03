@@ -121,13 +121,11 @@ describe("a writable open while another connection holds the database's write lo
     const holder = holdWriteLock(path);
     const runs = { count: 0 };
 
-    // Once the 5 s wait is over, what the open needed and that another process held the lock, not SQLite's bare
-    // busy answer to the query that took it (#1393); that answer is the cause.
+    // After the 5 s wait: a readable message, not SQLite's bare busy error, which is kept as the cause (#1393).
     const error = thrown(() => opened(path, [...RERAIL_MIGRATIONS, noteStep(runs)]));
     expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
     expect(error).toMatchObject({
-      message: `${path} needs this Rerail's schema steps (add-rule-settings-note), and another process has held its write lock `
-        + "for more than 5 s. Run the command again once that process is done.",
+      message: "The database is locked by another process. Try again once it's done.",
       cause: { cause: { code: "SQLITE_BUSY" } },
     });
     expect({ runs: runs.count, note: hasNote(path) }).toEqual({ runs: 0, note: false });
@@ -188,11 +186,10 @@ function readingStep(seen: { record?: unknown }, fails = false): Migration {
 }
 
 describe("an open that needs a step while another process upgrades the file (#1391, #1393)", () => {
-  // The parent of the test's process runs, as a daemon upgrading the file in its start does.
+  // A running process that stands in for the upgrading daemon.
   const upgrader = process.ppid;
 
-  // It waits even so: a record a killed process left can name a pid another process took since, while some writer holds
-  // the lock for a moment.
+  // It still waits first: a stale record can name a reused pid.
   it("fails once its 5 s wait for the lock is over, naming the process and how long it has upgraded", async () => {
     const path = await currentFile();
     holdWriteLock(path);
@@ -205,14 +202,13 @@ describe("an open that needs a step while another process upgrades the file (#13
     expect(performance.now() - began).toBeGreaterThanOrEqual(4_500);
     expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
     // The record is read after the wait, 65 s and the open's own time after it began; a slow runner rounds that up.
-    expect((error as Error).message.replace(/ for 1 min [56] s so far\./, " for 1 min 5 s so far.")).toBe(
-      `Rerail is upgrading ${path} in another process (pid ${upgrader}) with this Rerail's schema steps (audit-attribution), `
-        + "for 1 min 5 s so far. On a large database this takes minutes; run the command again once it is done.",
+    expect((error as Error).message.replace(/, 1 min [56] s so far\)/, ", 1 min 5 s so far)")).toBe(
+      `The database is being upgraded by another process (pid ${upgrader}, 1 min 5 s so far). Try again once it's done.`,
     );
     expect(runs.count).toBe(0);
   }, 30_000);
 
-  // `rerail status` reads the file read-only, and that open runs this build's steps first in a writable one.
+  // `rerail status` opens read-only, which runs pending steps in a writable open first.
   it("fails the read-only open that would run the steps first the same way", async () => {
     const path = await currentFile();
     holdWriteLock(path);
@@ -222,10 +218,10 @@ describe("an open that needs a step while another process upgrades the file (#13
     const error = thrown(() => openRerailDatabase(path, { readonly: true, migrations: [...RERAIL_MIGRATIONS, noteStep(runs)] }));
 
     expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
-    expect(error).toMatchObject({ underway: { pid: upgrader }, message: expect.stringMatching(/ for [89] s so far\./) });
+    expect(error).toMatchObject({ underway: { pid: upgrader }, message: expect.stringMatching(/, [89] s so far\)/) });
   }, 30_000);
 
-  // A process killed in its upgrade leaves the record, and its pid can be another process's since: the lock is free.
+  // A killed upgrader leaves its record behind, but the lock is free.
   it("runs the steps when the lock is free, whatever process the record left behind names", async () => {
     const path = await currentFile();
     recordUpgradeOf(path, upgrader, 60_000);
@@ -247,7 +243,7 @@ describe("an open that runs this build's steps", () => {
 
     expect(seen.record).toEqual({ pid: process.pid, since: expect.any(Number), what: "this Rerail's schema steps (read-the-upgrade-record)" });
     expect(stderr).toHaveBeenCalledWith(
-      `rerail: upgrading ${path} with this Rerail's schema steps (read-the-upgrade-record); on a large database this takes minutes.\n`,
+      "rerail: upgrading the database (read-the-upgrade-record); this can take minutes.\n",
     );
     expect(existsSync(schemaUpgradeFile(path))).toBe(false);
   });

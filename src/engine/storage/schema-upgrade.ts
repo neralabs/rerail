@@ -2,22 +2,17 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { processState, type ProcessSignal } from "../process-liveness.js";
 
 /**
- * The record of a schema upgrade under way: `<database>.upgrading`, beside the file it upgrades. A writer that runs this
- * build's schema steps on a file writes it once it holds the file's write lock, and removes it as the transaction ends,
- * however it ends. The steps run in one transaction, which on a large history holds the lock for minutes (#1391), and
- * the process running them answers nothing meanwhile: a daemon upgrades the file in its start, before it listens or
- * records itself in daemon.json. The record is how everything else tells that wait from a daemon that is gone or a
- * write lock held for no reason: what a hook does with its event, and what `rerail status`, `rerail update` and a
- * command that waited for the lock say. It names the process, so one killed during the upgrade, which leaves the record,
- * is told by its pid. Its name is the database's with a suffix, so it is private as the file is (`keepFilesPrivate`)
- * and goes where the database goes.
+ * The record of a schema upgrade under way: `<database>.upgrading`, beside the file. A writer running schema steps
+ * writes it once it holds the write lock and removes it when the transaction ends. On a large history the upgrade holds
+ * the lock for minutes, and a daemon runs it in its start, before it answers anything (#1391). The record lets hooks
+ * and commands tell that wait from a daemon that is gone. Its pid tells a record left by a killed process.
  */
 export interface SchemaUpgrade {
   /** The process running the steps. */
   readonly pid: number;
-  /** When it took the write lock to run them, in epoch ms. */
+  /** When it took the write lock, in epoch ms. */
   readonly since: number;
-  /** What it changes, in a person's words: `this Rerail's schema steps (audit-attribution)`, say. */
+  /** What it changes, e.g. `this Rerail's schema steps (audit-attribution)`. */
   readonly what: string;
 }
 
@@ -27,10 +22,8 @@ export function schemaUpgradeFile(path: string): string {
 }
 
 /**
- * Records that this process upgrades the database at `path` with `what`, and returns what removes the record. Both are
- * best-effort: the record only says what the upgrade is, so one that cannot be written is left out and the upgrade runs
- * all the same, and one that cannot be removed fails no upgrade (a reader passes over a record whose process is gone,
- * and the open that waited behind it finds the lock free).
+ * Records that this process upgrades the database at `path` with `what`, and returns what removes the record. Both
+ * are best-effort: a failure to write or remove the record never fails the upgrade.
  */
 export function recordSchemaUpgrade(path: string, what: string): () => void {
   const file = schemaUpgradeFile(path);
@@ -44,17 +37,15 @@ export function recordSchemaUpgrade(path: string, what: string): () => void {
     try {
       rmSync(file, { force: true });
     } catch {
-      // Left for the next upgrade to replace; see above.
+      // Readers skip a record whose process is gone.
     }
   };
 }
 
 /**
- * The upgrade of the database at `path` that another process runs now, or undefined: none is recorded, the record does
- * not read, it is this process's own, or the process it names is gone (one killed during its upgrade leaves the record,
- * and its transaction rolled back), asked with `kill` (`processState`). A pid another process took since reads as
- * running, so a caller says what the record names only once the write lock is held, and acts on it only beside the
- * home's daemon in its start.
+ * The upgrade of the database at `path` another process runs now, or undefined when there is no valid record, it is
+ * this process's own, or its process is gone. A reused pid reads as running, so callers trust the record only while
+ * the write lock is held, and act on it only for the home's daemon in its start.
  */
 export function schemaUpgradeUnderway(path: string, kill?: ProcessSignal): SchemaUpgrade | undefined {
   const upgrade = readUpgrade(schemaUpgradeFile(path));
@@ -73,7 +64,7 @@ function readUpgrade(file: string): SchemaUpgrade | undefined {
   }
 }
 
-/** A pid a record can name: signal 0 answers for 0 and below as for a process group. */
+/** A pid above 0: signal 0 treats 0 and below as process groups. */
 function validPid(pid: unknown): pid is number {
   return Number.isInteger(pid) && (pid as number) > 0;
 }

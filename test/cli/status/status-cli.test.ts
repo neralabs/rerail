@@ -100,9 +100,8 @@ describe("rerail status", () => {
     }
   });
 
-  // #1393: the daemon upgrades the database in its start, holding its write lock for minutes on a large one, and status
-  // escalated its read to a writable open that waited 5 s for the lock and failed with SQLite's bare busy error. Here
-  // the test's process stands in for that daemon: it holds the home and the write lock, with the last step unrecorded.
+  // #1393: status used to fail with SQLite's bare busy error while the daemon upgraded. Here the test's process stands
+  // in for that daemon: it holds the home and the write lock, with the last step unrecorded.
   it("while the daemon upgrades the database in its start, says so, and that it cannot tell yet whether Rerail is on", { timeout: 60_000 }, () => {
     const own = mkdtempSync(join(tmpdir(), "rerail-status-upgrade-home-"));
     const clone = realpathSync(mkdtempSync(join(tmpdir(), "rerail-status-upgrade-clone-")));
@@ -124,16 +123,14 @@ describe("rerail status", () => {
 
       const run = status(clone, { RERAIL_HOME: own, HOME: own });
       // The child takes a few seconds to start, so the time so far is past the 2 min 5 s recorded.
-      const stdout = run.stdout.replaceAll(/for 2 min \d+ s so far/gu, "for 2 min N s so far");
+      const stdout = run.stdout.replaceAll(/\(2 min \d+ s so far/gu, "(2 min N s so far");
 
       expect(stdout, run.stderr).toContain(
-        `Rerail cannot tell yet whether it is on in ${basename(clone)}: Rerail is upgrading ${databasePath} in another process `
-          + `(pid ${process.pid}) with this Rerail's schema steps (${step}), for 2 min N s so far. On a large database this takes minutes; `
-          + "run the command again once it is done.\n",
+        `Rerail in ${basename(clone)}: unknown until the database upgrade finishes. Run rerail status again then.\n`,
       );
       expect(stdout).toContain(
-        `Rerail daemon (pid ${process.pid}) is still starting: it is upgrading the Rerail database with this Rerail's schema steps (${step}), `
-          + "for 2 min N s so far, which on a large database takes minutes. Hooks leave their events for it to check once it answers. See ",
+        `Rerail daemon (pid ${process.pid}): starting, upgrading the database (2 min N s so far; this can take minutes). `
+          + "Hook events are kept until it's ready. See ",
       );
       expect(run.stderr).not.toContain("BEGIN IMMEDIATE");
       expect(run.status).toBe(4);

@@ -26,10 +26,7 @@ async function temporaryDatabase(): Promise<string> {
   return path;
 }
 
-/**
- * The lines an open wrote on this thread's stderr that name a damaged row. It leaves out the line every upgrade starts
- * with, that it runs (`database-open-beside-writer.test.ts` covers that one).
- */
+/** The stderr lines an open wrote that name a damaged row, without the upgrade's opening line. */
 function damagedRowLines(stderr: { mock: { calls: unknown[][] } }): string[] {
   return stderr.mock.calls.map(([chunk]) => String(chunk)).filter(line => !line.startsWith("rerail: upgrading "));
 }

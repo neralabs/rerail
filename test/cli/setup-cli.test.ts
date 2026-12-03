@@ -43,12 +43,13 @@ vi.mock("../../src/runtime/daemon-control.js", async () => {
     },
   };
 });
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { CONSENT_FILE, cleanupCommand, runInstallCommand, setupEnvironment, type SetupContext } from "../../src/cli/setup-cli.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
+import { holdHomeAsDaemon } from "../support/processes/home-lock.js";
 import {
   CLAUDE_STATUS_DATABASE_FILE,
   CURRENT_LINK,
@@ -1258,8 +1259,7 @@ describe("rerail install --refresh", () => {
       expect(output.stderr()).toContain(said);
     });
 
-    // #1392: the new daemon runs, upgrading the database in its start for minutes, and has written no daemon.json yet,
-    // so a look at that file finds none. While the pid the start names runs, the replacement is under way.
+    // #1392: the new daemon is upgrading and has no daemon.json yet. While its pid runs, the replacement is under way.
     it("says the replacement is under way while the daemon the start left running still runs, never to start one", async () => {
       const { context } = await fixture();
       daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
@@ -1275,6 +1275,31 @@ describe("rerail install --refresh", () => {
 
       expect(output.stderr()).toContain(`rerail: Rerail is replacing the daemon of Rerail 0.9.0. ${starting}\n`);
       expect(output.stderr()).not.toContain("run rerail daemon start");
+    });
+
+    it("says the new daemon is upgrading the database, and for how long, when it is", async () => {
+      const { context } = await fixture();
+      daemonRun.found = await running(context.home, daemonOf(join(context.home, "versions", "0.9.0"), "0.9.0"));
+      // The test's parent process stands in for the new daemon, upgrading in its start; this process holds the home for it.
+      const upgrader = process.ppid;
+      const releaseHome = holdHomeAsDaemon(context.home);
+      writeFileSync(join(context.home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: upgrader, starting: true }));
+      writeFileSync(join(context.home, "rerail.sqlite.upgrading"), JSON.stringify({ pid: upgrader, since: Date.now() - 15_000, what: "this Rerail's schema steps (audit-attribution)" }));
+      daemonRun.replace = async () => {
+        daemonRun.found = { status: "absent" };
+        throw new DaemonStillStartingError("unused", upgrader);
+      };
+      const output = captureOutput();
+      try {
+        expect(await runInstallCommand(["--refresh"], context)).toBe(0);
+      } finally {
+        releaseHome();
+      }
+
+      expect(output.stderr().replace(/\(1[56] s so far/u, "(15 s so far")).toContain(
+        `rerail: Replacing the Rerail 0.9.0 daemon. The new one (pid ${upgrader}) is upgrading the database (15 s so far; this can take minutes). `
+          + `Hook events are kept until it's ready. See ${join(context.home, DAEMON_LOG_FILE)}\n`,
+      );
     });
 
     it("says none runs once the daemon the start left running has exited too", async () => {
