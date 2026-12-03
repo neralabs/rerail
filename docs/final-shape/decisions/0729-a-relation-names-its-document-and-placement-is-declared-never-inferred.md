@@ -329,6 +329,12 @@ relations, about 0.25 s a layer of the 50-file data layer's ~6,100 rules, the ma
 - **A later layer's split is whole**, over that one program. A cone of what the last layer took is not enough: a
   relation declared `staged` and made by no stage is every file's rows, so taking one moves relations that do not read
   it, and a pass reads its own relations (`rr_pass_…`) by name, outside any rule (`RERAIL_SPLIT_CHECK` found both).
+  Carried from the last layer's split in waves (`FileLocal::in_waves`, the edit's carry, seeded with what the last
+  layer took, its staging's refusals taken off) it was exact: 9 to 15 of 2,650 relations split again, in four waves.
+  And dearer: each wave splits every relation's columns, causes and places by name, about 7 ms, where a later
+  layer's whole split is 18 ms (sampled: `staging_after` 148 samples carried, 124 whole). Not kept. What a split reads
+  whole of its program, its components, keys and its version's readers, is made once a program (`Program::made`),
+  shared by a layer's staging and split.
 - **The read graph is the cones' one** (`program_image::cones::Graph`, decision 0765, held by the version): its
   components, their reads (rules' and natives') and readers, what leaves the program, and each relation's rules and
   their reads, which the cut's walks read. A layer's walk of the program it leaves builds the next layer's.

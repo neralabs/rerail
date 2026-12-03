@@ -182,10 +182,12 @@ impl FileLocal {
         let mut p = Program::without_dropping(v, f, earlier, alone);
         p.alone = Some(alone);
         p.shared = Some(shared);
-        // Whole, over the one program (its rules' forms and domains shared, `Layered`): a relation declared `staged` and
-        // made by no stage is every file's rows (`stageable`'s cause), so taking one changes the places of relations
-        // that do not read it, and no cone of `gone`'s readers holds what changed; nor of a pass's relation
-        // (`rr_pass_<pass>_…`), read by its pass by name, outside any rule. `RERAIL_SPLIT_CHECK` found both.
+        // Whole, over the one program. Carried from the last layer's split (`in_waves`, seeded with what that layer
+        // took) it was exact, and dearer: each wave a split of every relation's columns, causes and places by name,
+        // about 7 ms a wave and four waves a layer, where the whole split of a later layer's 2,650 relations is 18 ms
+        // (the 50-file data layer, sampled). A cone of the readers of what was taken alone is not exact: a relation
+        // declared `staged` and made by no stage is every file's rows, so taking one changes the causes of relations
+        // that read what reads it, and a relation no longer derived leaves the split (`RERAIL_SPLIT_CHECK` found both).
         let whole = {
             let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: all {} relations of a later layer", p.rels.derived_count));
             refuse(p.split(None, None))?
@@ -208,7 +210,7 @@ impl FileLocal {
         //
         // A relation the lowering made of a staged relation's rule (an aggregate's or a match's context, `rr_h_…`) is
         // that rule's: each relation's source, once (`lowering_source_in`, over the readers indexed once).
-        let readers = super::node_crossings::readers_of(p.v);
+        let readers = p.readers();
         let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
         let source: Vec<Option<u32>> = (0..p.rels.n as u32).map(|x| super::lowering_source_in(p.v, p.name(x), &readers).and_then(|s| p.v.rel(&s)).map(|s| s.0)).collect();
         let local_cone = |r: u32, taken: &BTreeSet<u32>| -> Option<(u32, u32)> {
@@ -484,6 +486,15 @@ impl Analysis for FileLocal {
             p.check_whole(&carried);
             return Some(carried);
         }
+        self.in_waves(&p, &changed, "an edit")
+    }
+}
+
+impl FileLocal {
+    /// This split carried to program `p`, the relations `changed` changed in it (their rules, their declaration, or
+    /// whether a rule makes them), in waves; `None` past half the relations, or where the split breaks: a whole split's
+    /// place. `across`: what changed the program, for the decisions (an edit, decision 0385; a stage layer, 0729 rule 4).
+    fn in_waves(&self, p: &Program<'_>, changed: &[&str], across: &str) -> Option<FileLocal> {
         // The relations split again, in waves (an early cutoff): first those whose rules or declaration changed (a
         // base relation's, its readers), then, after each wave, every relation whose place the wave changed, and its
         // readers. A relation left out has its rules, its declaration and its reads' places as they were, so its place
@@ -520,7 +531,7 @@ impl Analysis for FileLocal {
                 }
             }
             if scope.len() * 2 > p.rels.derived_count {
-                crate::code_rule_dsl::logic::profile::decision("the file-local split made whole, not carried across an edit", || format!("the relations whose places the edit changes, with their readers, {} of {} relations after {waves} waves ({} changed)", scope.len(), p.rels.derived_count, changed.len()));
+                crate::code_rule_dsl::logic::profile::decision(&format!("the file-local split made whole, not carried across {across}"), || format!("the relations whose places {across} changes, with their readers, {} of {} relations after {waves} waves ({} changed)", scope.len(), p.rels.derived_count, changed.len()));
                 return None;
             }
             waves += 1;
@@ -541,7 +552,7 @@ impl Analysis for FileLocal {
                 }
             }
             if seed.is_empty() {
-                crate::code_rule_dsl::logic::profile::decision("the file-local split carried across an edit", || format!("{} of {} relations split again, in {waves} waves ({} changed)", scope.len(), p.rels.derived_count, changed.len()));
+                crate::code_rule_dsl::logic::profile::decision(&format!("the file-local split carried across {across}"), || format!("{} of {} relations split again, in {waves} waves ({} changed)", scope.len(), p.rels.derived_count, changed.len()));
                 p.check_whole(&split);
                 return split.breaks.is_empty().then_some(split);
             }
@@ -569,7 +580,7 @@ fn settle(rank: &[u32], start: impl IntoIterator<Item = u32>, mut step: impl FnM
     use std::cmp::Reverse;
     let mut queued = vec![false; rank.len()];
     let mut todo: std::collections::BinaryHeap<Reverse<(u32, u32)>> = std::collections::BinaryHeap::new();
-    let mut push = |r: u32, queued: &mut [bool], todo: &mut std::collections::BinaryHeap<Reverse<(u32, u32)>>| {
+    let push = |r: u32, queued: &mut [bool], todo: &mut std::collections::BinaryHeap<Reverse<(u32, u32)>>| {
         if !std::mem::replace(&mut queued[r as usize], true) {
             todo.push(Reverse((rank[r as usize], r)));
         }
@@ -656,6 +667,17 @@ struct Program<'v> {
     shared: Option<&'v Layered>,
     /// The relations whose rules an earlier layer's stage took alone (`without_dropping`).
     alone: Option<&'v BTreeSet<String>>,
+    /// What every split of the program reads whole, made once: a carried split's waves split it again and again
+    /// (`FileLocal::in_waves`), each a whole program's work where its scope was a few relations.
+    made: Made<'v>,
+}
+
+/// A program's components, its keys and its version's readers, each made when first asked (`Program::made`).
+#[derive(Default)]
+struct Made<'v> {
+    tarjan: std::cell::OnceCell<(Vec<u32>, Vec<u32>)>,
+    keys: std::cell::OnceCell<Keys>,
+    readers: std::cell::OnceCell<std::collections::HashMap<&'v str, BTreeSet<&'v str>>>,
 }
 
 /// What each layer's program of one version shares (the one-pass cut, `FileLocal::staging_after`): each rule's `Form`,
@@ -676,7 +698,7 @@ impl<'v> Program<'v> {
     fn of(v: &'v Version, f: Fields<'v>) -> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, &BTreeSet::new());
-        Program { v, f, rules, rels, holds: Default::default(), shared: None, alone: None }
+        Program { v, f, rules, rels, holds: Default::default(), shared: None, alone: None, made: Default::default() }
     }
 
     /// `v` as the program its stage leaves (decision 0709): the relations of `staged` derived by no rule here, read as
@@ -690,7 +712,7 @@ impl<'v> Program<'v> {
     fn without_dropping(v: &'v Version, f: Fields<'v>, staged: &BTreeSet<String>, dropped: &BTreeSet<String>) -> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !staged.contains(v.rel_name(r.head().rel())) && !dropped.contains(v.rel_name(r.head().rel())) && !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, staged);
-        Program { v, f, rules, rels, holds: Default::default(), shared: None, alone: None }
+        Program { v, f, rules, rels, holds: Default::default(), shared: None, alone: None, made: Default::default() }
     }
 
     /// `self`, a program without staged relations `staged` (`Program::without`), split from `whole`, the whole split of
@@ -957,13 +979,23 @@ impl<'v> Program<'v> {
 
     /// Each derived relation's strongly connected component of the read graph, by a representative (Tarjan's).
     fn components(&self) -> Vec<u32> {
-        self.tarjan().0
+        self.tarjan().0.clone()
+    }
+
+    /// Each relation's readers in the version (`node_crossings::readers_of`), made once.
+    fn readers(&self) -> &std::collections::HashMap<&'v str, BTreeSet<&'v str>> {
+        self.made.readers.get_or_init(|| super::node_crossings::readers_of(self.v))
     }
 
     /// Each derived relation's component (`components`), and its component's rank in the order Tarjan's walk ends them:
     /// a component after every one its rules read, so the split's fixpoints (`settle`) evaluate a relation after those
     /// it reads.
-    fn tarjan(&self) -> (Vec<u32>, Vec<u32>) {
+    fn tarjan(&self) -> &(Vec<u32>, Vec<u32>) {
+        self.made.tarjan.get_or_init(|| self.tarjan_made())
+    }
+
+    /// `tarjan`, made.
+    fn tarjan_made(&self) -> (Vec<u32>, Vec<u32>) {
         let rels = &self.rels;
         let n = rels.n;
         let succ = |r: usize| -> Vec<usize> { rels.rules[r].iter().flat_map(|&k| self.rules[k].reads().map(|a| a.rel().0 as usize)).filter(|&x| rels.is_derived(x as u32)).collect() };
@@ -1132,6 +1164,11 @@ impl<'v> Program<'v> {
     }
 
     fn keys(&self) -> Keys {
+        self.made.keys.get_or_init(|| self.keys_made()).clone()
+    }
+
+    /// `keys`, made.
+    fn keys_made(&self) -> Keys {
         let mut g = hasher();
         // The inputs a split asks about: derived, facts, or a phase's exports.
         let mut inputs: Vec<&str> = self.f.inputs().filter(|i| self.f.derives(i) || self.fact(i) || crate::code_rule_dsl::logic::plan::phased::is_phased(i)).collect();
@@ -1282,7 +1319,7 @@ impl<'v> Program<'v> {
         let rels = &self.rels;
         let n = rels.n;
         let was = |r: usize| prev.filter(|_| !in_scope[r]);
-        let rank = self.tarjan().1;
+        let rank = &self.tarjan().1;
         // The placing columns, the location columns and the nullable ones, found again with the nullable ones the last
         // round found: a rule testing a nullable column's variable set places it (`Form::set`, decision 0708). Each
         // round is sound, its nullable columns proven over placing columns at least the last round's, and the placing
@@ -1449,7 +1486,7 @@ impl<'v> Program<'v> {
         // it was the cross part's, and every diagnostic reading it with it: each refused for its node (`the data
         // layer is split with no node crossing`, by which reader was found first).
         let passes = super::pass_names(self.v);
-        let readers = super::node_crossings::readers_of(self.v);
+        let readers = self.readers();
         let readers = |rel: &str| readers.get(rel).map_or_else(Vec::new, |hs| hs.iter().map(|h| (*h).to_owned()).collect());
         // Nor an existence read (`rr_any_…`, `phases::existence_reads`): each file's rows of the relation it reads at `_`,
         // their node dropped there, as decision 0677 asks. Found through a finding no file places (`PV2_051`'s
@@ -1542,7 +1579,7 @@ impl<'v> Program<'v> {
                 && !callables.contains(rel)
                 && !rel.starts_with(crate::code_rule_dsl::logic::plan::phased::PROBE)
         };
-        let mut breaks: BTreeMap<String, String> = derived()
+        let breaks: BTreeMap<String, String> = derived()
             .filter(|&r| checked(r))
             .filter_map(|r| {
                 let x = rels.rules[r as usize].iter().filter(|&&k| joins_doc(k)).find_map(|&k| run_read(k))?;
@@ -1986,7 +2023,7 @@ impl<'v> Rels<'v> {
         for r in v.rules().filter(|r| dead(v, *r) && !staged.contains(v.rel_name(r.head().rel()))) {
             derived[r.head().rel().0 as usize] = true;
         }
-        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default(), shared: None, alone: None };
+        let p = Program { v, f, rules: Vec::new(), rels: Rels::empty(), holds: Default::default(), shared: None, alone: None, made: Default::default() };
         let name = |r: usize| v.rel_name(RelId(r as u32));
         // A part's relation another part derives is derived (`fields::GIVEN`), by no rule here.
         for (r, d) in derived.iter_mut().enumerate() {
