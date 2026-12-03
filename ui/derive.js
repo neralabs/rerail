@@ -250,6 +250,8 @@ function storedRule(entry) {
     revision: entry.revision,
     addedAt: entry.addedAt ?? null,
     updatedAt: entry.updatedAt ?? null,
+    // The By Rerail rule an edited copy was made from; null for any other rule (`render/rule-changes.js`).
+    copiedFromRuleId: entry.copiedFromRuleId ?? null,
   };
 }
 

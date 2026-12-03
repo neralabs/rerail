@@ -10,6 +10,7 @@ import { fmt, whenLabel, clock, violationOwner } from "../format.js";
 import { ruleMode, modeLabel, isLog, isFromPack, IN_REPO, ON_COMPUTER, packOriginName, UNKNOWN_PACK_ORIGIN, notRunningReason, scopeText, conditionText, messageText, MODE_PLAIN } from "../derive.js";
 import { data, ui, rangeCaption, fires, allFires, isMeasured, ruleFindings, ruleFindingsTotal, titleOf, packOfRule, attachedPackOf, repoName, isCustomRule, isRepoRule } from "../state.js";
 import { renderPackPanel } from "./pack-panel.js";
+import { editRows, editRowsKey } from "./rule-changes.js";
 import { MODE_READ_ONLY, enforcementTag, updateEnforcementTag } from "./enforcement.js";
 import { outcomesOf } from "../history-model.js";
 import { ASK, ASK_OPEN, LOG_NOTE, askPrompt, agentSeesHint, askHint, fmtDay, canDelete, deleteConsequences, splitPath } from "./rule-sheet-model.js";
@@ -142,19 +143,18 @@ function renderNotRunning(stored) {
 
 /**
  * Where the rule comes from and when it was added here and last edited. A pack's rule names its pack. A custom rule
- * says where it lives, in the repo's own folder or on this computer, never who made it: Rerail cannot know that.
+ * says where it lives, in the repo's own folder or on this computer, never who made it: Rerail cannot know that. A rule
+ * that was edited says what it was edited from, or that its edited copy runs in its place (`rule-changes.js`).
  */
 function renderSource(stored, id) {
   const pack = attachedPackOf(stored) ?? packOfRule(stored);
   const where = !isCustomRule(stored) ? null : isRepoRule(stored) ? IN_REPO : ON_COMPUTER;
   // A third party's pack names its publisher beside it: Rerail has not reviewed it.
   const from = where !== null ? null : pack ? ["Rule pack", packOriginName(pack)] : ["Origin", `${UNKNOWN_PACK_ORIGIN}, added on its own`];
-  const updated = stored.updatedAt ?? null;
-  setContent(p.source, JSON.stringify([id, where, from, stored.addedAt, updated]), () => kv([
+  setContent(p.source, JSON.stringify([id, where, from, editRowsKey(stored)]), () => kv([
     from ?? ["Where it lives", where === IN_REPO ? [IN_REPO, ", in ", h("span.mono", null, ".rerail/rules")] : where],
     ["Rule id", id, "mono"],
-    ["Added", fmtDay(stored.addedAt)],
-    ...(updated === null ? [] : [["Updated", fmtDay(updated)]]),
+    ...editRows(stored, fmtDay),
   ]));
 }
 

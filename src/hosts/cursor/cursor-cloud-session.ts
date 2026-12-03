@@ -87,7 +87,7 @@ export async function cloudSessionStart(hook: string, descriptor: AdapterSession
   const started = await heldSteers(eventLoop, start);
   const prompted = hook === "beforeSubmitPrompt" ? [] : (await heldSteers(eventLoop, notCapturedPrompt(descriptor))).held;
   if (eventLoop.untaken === true) return true;
-  await persistPending(pending, [...started.held, ...prompted]);
+  await persistPending(pending, [...started.held, ...prompted], hook);
   await recordSendsOwnText(storageRoot, descriptor.sessionId, hook);
   await writeCloudStart(pending, { owedNote: await presentedSessionStartNote(descriptor, started.answered) });
   return false;

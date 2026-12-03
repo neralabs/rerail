@@ -375,7 +375,7 @@ async function answerCursorHook(
   switch (hook) {
     case "beforeSubmitPrompt":
       // A steer held for a later event keeps this answer's links, so that event's answer need carry none.
-      await persistPending(path, linkedByAnswer(deliveries.filter(delivery => steers(delivery.requested)), at.answered));
+      await persistPending(path, linkedByAnswer(deliveries.filter(delivery => steers(delivery.requested)), at.answered), hook);
       return cursorHookOutput(hook, []);
     case "sessionEnd":
       await Promise.all([rm(path, { force: true }), forgetToolCalls(path)]);

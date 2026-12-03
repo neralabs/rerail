@@ -5,7 +5,7 @@
  * touches the DOM.
  */
 import { categoryLabel, IN_REPO, isLog, isRunning, ON_COMPUTER, RISK_LABELS } from "./derive.js";
-import { activityOf, dimensionsOf, fires, isRepoRule, matches, RISK_FILTER, ruleSections, titleOf, ui, WHERE_COMPUTER, WHERE_REPO } from "./state.js";
+import { activityOf, dimensionsOf, fires, isAttached, isRepoRule, matches, RISK_FILTER, ruleSections, titleOf, ui, WHERE_COMPUTER, WHERE_REPO } from "./state.js";
 
 /** The Filter select of a pack page: `ui.filter` values `matches()` reads. */
 export const PAGE_FILTERS = [["all", "All rules"], ["on", "On"], ["steer", "Steer"], ["log", "Log only"], ["off", "Off"], ["fired", "Has violations"]];
@@ -138,6 +138,17 @@ export function suggestedSplit(packs, recommendations) {
   if (!recommendations?.length) return null;
   const picked = new Set(recommendations.map(r => r.packId));
   return { suggested: packs.filter(p => picked.has(p.id)), others: packs.filter(p => !picked.has(p.id)) };
+}
+
+/**
+ * The button on the suggested packs: the ones installed and not added yet, added in one click, as `{ packs, label }`.
+ * "Add all 5" while none is added, "Add the other 3" once some are; `null` with one left, or none, since one has its
+ * own Add pack. A pack only published on npm is installed first, so it is not counted.
+ */
+export function suggestedAddition(suggested) {
+  const packs = suggested.filter(pack => !pack.published && !isAttached(pack));
+  if (packs.length < 2) return null;
+  return { packs, label: suggested.some(isAttached) ? `Add the other ${packs.length}` : `Add all ${packs.length}` };
 }
 
 /** A pack sheet gets a filter box once its pack has more rules than this. */
