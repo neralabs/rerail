@@ -723,6 +723,20 @@ describe("the port block state", () => {
     expect(readdirSync(folder)).toEqual([]);
   });
 
+  it("leaves a dead holder's lock while a live worker is breaking it, and clears a break its breaker died in", () => {
+    const folder = mkdtempSync(join(temporary, "lock-"));
+    const lock = join(folder, "lock");
+    writeFileSync(lock, "2147483646");
+    writeFileSync(`${lock}.break`, String(process.pid));
+    removeStale(lock);
+    expect(readdirSync(folder).sort()).toEqual(["lock", "lock.break"]);
+    writeFileSync(`${lock}.break`, "2147483645");
+    removeStale(lock);
+    expect(readdirSync(folder)).toEqual(["lock"]);
+    removeStale(lock);
+    expect(readdirSync(folder)).toEqual([]);
+  });
+
   it("refuses a state folder that is a symlink", async () => {
     const folder = stateFolder();
     rmSync(folder, { recursive: true, force: true });

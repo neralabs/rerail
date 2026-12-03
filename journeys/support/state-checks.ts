@@ -199,7 +199,8 @@ export async function rerailState(sandbox: Sandbox): Promise<string> {
  */
 export function gitPorcelain(sandbox: Sandbox): string {
   const status = spawnSync("git", ["status", "--porcelain"], { cwd: sandbox.repo, env: sandbox.env("person"), encoding: "utf8" });
-  if (status.status !== 0) throw new Error(`git status --porcelain in ${sandbox.repo} exited ${status.status}:\n${status.stderr}`);
+  if (status.error !== undefined) throw new Error(`git status --porcelain in ${sandbox.repo} did not run: ${status.error.message}`);
+  if (status.status !== 0) throw new Error(`git status --porcelain in ${sandbox.repo} ${status.signal === null ? `exited ${status.status}` : `was killed by ${status.signal}`}:\n${status.stderr}`);
   return status.stdout;
 }
 

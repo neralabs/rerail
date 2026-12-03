@@ -69,7 +69,10 @@ describe("rules moved to another machine", () => {
     } catch (error) {
       console.error(`move-rules failed; a sandbox is kept at ${sandbox.root}`);
       await sandbox.rerail(["daemon", "stop"]).catch(() => undefined);
-      await sandbox.close({ keepFiles: true });
+      // A close that fails too is logged, so the set-up error it was cleaning up after is the one thrown.
+      await sandbox.close({ keepFiles: true }).catch((closeError: unknown) => {
+        console.error(`move-rules: closing its sandbox failed too: ${closeError instanceof Error ? closeError.message : String(closeError)}`);
+      });
       throw error;
     }
   }

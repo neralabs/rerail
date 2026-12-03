@@ -339,7 +339,12 @@ describe("journeys.yml", () => {
     // Its own install or download failing must not fail the run, whose success a pass needs; record needs none of it.
     expect(summary["continue-on-error"]).toBe(true);
     expect(jobs.record.needs).not.toContain("summary");
-    expect(summary.steps.at(-1).run).toContain("--jobs scripted-linux,scripted-macos,scripted-windows,agent-linux,agent-windows");
+    expect(summary.steps.at(-1).run).toContain("jobs=scripted-linux,scripted-macos,scripted-windows\n");
+    expect(summary.steps.at(-1).run).toContain('if [ "$AGENT" != skipped ]; then jobs="$jobs,agent-linux"; fi');
+    expect(summary.steps.at(-1).run).toContain('if [ "$AGENT_WINDOWS" != skipped ]; then jobs="$jobs,agent-windows"; fi');
+    expect(summary.steps.at(-1).run).toContain('--jobs "$jobs"');
+    expect(summary.steps.at(-1).env.AGENT).toBe("${{ needs.agent.result }}");
+    expect(summary.steps.at(-1).env.AGENT_WINDOWS).toBe("${{ needs.agent-windows.result }}");
     expect(summary.steps.at(-1).run).toContain('--recorded "$RECORDED"');
     expect(summary.steps.at(-1).env.RECORDED).toBe("${{ needs.record.result }}");
   });

@@ -6,7 +6,7 @@
  * holds the path. A block whose owner process is gone is free again, so a crashed run does not leak ports.
  */
 import { randomUUID } from "node:crypto";
-import { linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 
@@ -76,25 +76,24 @@ function stale(lock: string): boolean {
 }
 
 /**
- * Removes `lock` if it is still a dead holder's. Two workers can both judge it stale, and one can remove it and take the
- * lock before the other acts, so it is first moved aside under a name of this worker's own and judged again there: a
- * live worker's lock moved by mistake is put back (a link, which never replaces a lock taken meanwhile).
+ * Removes `lock` if it is still a dead holder's. Breaking a lock is exclusive: only the worker holding `lock.break` judges
+ * the lock again and removes it, and nothing else removes a dead holder's lock, so the lock it removes is the one it
+ * judged, never one another worker took meanwhile. A `.break` whose holder is gone (it died while breaking) is cleared.
  */
 export function removeStale(lock: string): void {
-  const aside = `${lock}.${process.pid}.${randomUUID()}`;
+  const breaking = `${lock}.break`;
   try {
-    renameSync(lock, aside);
-  } catch {
-    return; // Another worker moved or removed it first.
+    writeFileSync(breaking, String(process.pid), { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    if (stale(breaking)) rmSync(breaking, { force: true });
+    return;
   }
-  if (!stale(aside)) {
-    try {
-      linkSync(aside, lock);
-    } catch {
-      // A third worker took the lock meanwhile; the one moved aside is its holder's to lose.
-    }
+  try {
+    if (stale(lock)) rmSync(lock, { force: true });
+  } finally {
+    rmSync(breaking, { force: true });
   }
-  rmSync(aside, { force: true });
 }
 
 /** Takes the lock, or false when a live process holds it; a dead holder's lock is removed first. */

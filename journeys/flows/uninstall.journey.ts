@@ -69,7 +69,10 @@ async function sandboxWithData(name: string, rerailHome?: "default"): Promise<{ 
   } catch (error) {
     console.error(`uninstall failed; its sandbox is kept at ${sandbox.root}`);
     await sandbox.rerail(["daemon", "stop"]).catch(() => undefined);
-    await sandbox.close({ keepFiles: true });
+    // A close that fails too is logged, so the set-up error it was cleaning up after is the one thrown.
+    await sandbox.close({ keepFiles: true }).catch((closeError: unknown) => {
+      console.error(`uninstall: closing its sandbox failed too: ${closeError instanceof Error ? closeError.message : String(closeError)}`);
+    });
     throw error;
   }
 }
