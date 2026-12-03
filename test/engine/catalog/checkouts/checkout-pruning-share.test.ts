@@ -2,8 +2,8 @@
  * A pruning pass over a checkout on a share that does not answer. The filesystem is faked under one folder, the share:
  * an asynchronous call there never answers, as a request to a share that is down can wait for the system's whole
  * timeout or for ever, and a blocking call there holds its thread {@link HANG_MS} before it fails. Git listing the
- * clone's worktrees, which looks at each one, takes as long. The tests measure how long the real thread is held, so they
- * run on the real clock: fake timers would not see a held thread.
+ * clone's worktrees, which looks at each one, takes as long. The tests count the calls that hold the thread rather than
+ * time the thread: a busy runner can stall it for most of a second with no call held (867 ms in CI on Windows).
  */
 import { execFileSync } from "node:child_process";
 import type * as Fs from "node:fs";
@@ -19,12 +19,12 @@ import { openRerailDatabase, type RerailDatabase } from "../../../../src/engine/
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
 const HANG_MS = 1_000;
-/** The longest a pass may hold the thread it runs on, well below {@link HANG_MS}. */
+/** How long a stopped pass may take to end, well below {@link HANG_MS}. */
 const HELD_BOUND_MS = 250;
 
-/** `lookedAt`: called as a call to the share begins waiting. */
+/** `lookedAt`: called as a call to the share begins waiting. `holds`: how many calls held the thread. */
 const share = vi.hoisted(() => ({
-  root: "\0", waiting: 0, listings: 0, gitHangs: false, lookedAt: undefined as (() => void) | undefined,
+  root: "\0", waiting: 0, listings: 0, holds: 0, gitHangs: false, lookedAt: undefined as (() => void) | undefined,
 }));
 
 function onShare(path: unknown): boolean {
@@ -33,6 +33,7 @@ function onShare(path: unknown): boolean {
 
 /** Holds the thread {@link HANG_MS}, as a blocking call to a share that does not answer does. */
 function holdThread(): void {
+  share.holds += 1;
   const until = Date.now() + HANG_MS;
   while (Date.now() < until) { /* the thread is held */ }
 }
@@ -108,6 +109,7 @@ afterEach(async () => {
   share.root = "\0";
   share.waiting = 0;
   share.listings = 0;
+  share.holds = 0;
   share.gitHangs = false;
   share.lookedAt = undefined;
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -135,23 +137,15 @@ function cloneWithRemovedWorktree() {
   return { root, main, gone, database, recorded };
 }
 
-/** The longest the thread went without running a timer, from now until the returned function is called. */
-function longestHold(): () => number {
-  let last = performance.now();
-  let longest = 0;
-  const timer = setInterval(() => {
-    const now = performance.now();
-    longest = Math.max(longest, now - last);
-    last = now;
-  }, 10);
-  return () => {
-    clearInterval(timer);
-    return Math.max(longest, performance.now() - last);
-  };
-}
-
 async function settledWithin<T>(work: Promise<T>, ms: number): Promise<T | "still waiting"> {
   return await Promise.race([work, sleep(ms, "still waiting" as const)]);
+}
+
+/** Resolves as the next call to the share begins waiting. */
+function nextLook(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  share.lookedAt = resolve;
+  return promise;
 }
 
 /**
@@ -181,15 +175,15 @@ describe("a pruning pass over a share that does not answer", () => {
     git(main, "worktree", "add", "-q", "-b", "away", join(root, "share", "away"));
     const before = recorded();
     share.root = join(root, "share");
-    const held = longestHold();
+    const looked = nextLook();
     const abort = new AbortController();
 
     const pass = pruneCheckouts(database, { signal: abort.signal });
-    await sleep(HANG_MS + 300);
+    await looked;
     abort.abort();
 
     const forgotten = await settledWithin(pass, HELD_BOUND_MS);
-    expect(held()).toBeLessThan(HELD_BOUND_MS);
+    expect(share.holds).toBe(0);
     expect(forgotten).toEqual([]);
     // Git answered, and the pass then waited on the worktree it names on the share, one call at a time.
     expect(share.waiting).toBe(1);
@@ -203,16 +197,18 @@ describe("a pruning pass over a share that does not answer", () => {
     recordCheckout(database, away);
     const before = recorded();
     share.root = join(root, "share");
-    const held = longestHold();
+    const looked = nextLook();
     const abort = new AbortController();
 
     const pass = pruneCheckouts(database, { signal: abort.signal });
+    await looked;
+    // Time for a second look to begin, were the pass to look at two at once.
     await sleep(200);
     expect(share.waiting).toBe(1);
     abort.abort();
 
     const forgotten = await settledWithin(pass, HELD_BOUND_MS);
-    expect(held()).toBeLessThan(HELD_BOUND_MS);
+    expect(share.holds).toBe(0);
     expect(forgotten).toEqual([]);
     expect(recorded()).toEqual(before);
   }, 10_000);
