@@ -4,10 +4,9 @@
 //! deltas? Here a run keeps nothing but the relations themselves: no counts, no levels, no support relations, no
 //! maintained forms. Each relation is a trace (`rerail_delta_exec::trace::Trace`): a chain of frozen layers, each
 //! continuing the one below by block id, so a run writes only its change. The kept state, read in place through a
-//! launch over the traces' heads, is the old state; each stratum's change is committed as its traces' new layers,
+//! launch over the traces' heads, is the old state; each stratum's change is pushed as its traces' new deltas (AD-004),
 //! the new state; a relation's change in this run is read off its trace (`Trace::change`, in the change's size). At
-//! the run's end each trace's layers of the run roll up into one, then the geometric policy merges the layers below
-//! (`Trace::roll_up_run`): nothing is carried from run to run.
+//! the run's end each trace's folds due by size are made (`Trace::roll_up_run`).
 //!
 //! The program, ten traces in five strata, over documents' `def`, `imp` and `call` rows:
 //!
@@ -582,7 +581,7 @@ impl Kept {
             }
         }
         let mut ts: Vec<&mut Trace> = self.traces.iter_mut().enumerate().filter(|(r, _)| rels.contains(r)).map(|(_, t)| t).collect();
-        Trace::commit_open(&self.ops, &mut self.dir, &mut ts, Tiling::WHOLE).expect("the layers committed");
+        Trace::push_open(&self.ops, &mut self.dir, &mut ts, Tiling::WHOLE).expect("the deltas pushed");
     }
 
     /// Each of `rels`' change since `before` (its heads at the run's start), read off its trace in the change's size.
@@ -599,10 +598,10 @@ impl Kept {
         }
     }
 
-    /// The run's end: each trace's layers since `before` rolled up into one, then the geometric policy below it.
-    fn end(&mut self, before: &[Option<BlockId>]) {
-        for (r, t) in self.traces.iter_mut().enumerate() {
-            t.roll_up_run(&self.ops, &mut self.dir, before[r], Tiling::WHOLE).expect("the run rolled up");
+    /// The run's end: each trace's folds due by size (AD-004).
+    fn end(&mut self) {
+        for t in self.traces.iter_mut() {
+            t.roll_up_run(&self.ops, &mut self.dir, Tiling::WHOLE).expect("the run's folds");
         }
     }
 
@@ -745,7 +744,7 @@ fn maintained(kept: &mut Kept, prog: &[Rule], docs: &[Doc], edited: &[usize], lv
     drop(old);
     drop(old_views);
     drop(l_old);
-    kept.end(&before);
+    kept.end();
     (insn, stats)
 }
 
@@ -1390,7 +1389,7 @@ fn main() {
     for s in 0..NSTRATA {
         kept.commit(&in_stratum(s).collect::<Vec<_>>(), &pairs);
     }
-    kept.end(&[None; NREL]);
+    kept.end();
     let cold_insn = retired() - t;
     dump_edges(&rows_of(&mems), 0);
     let sizes: Vec<String> = (0..NREL).map(|r| format!("{} {}", RELS[r].name, mems[r].rows.len())).collect();

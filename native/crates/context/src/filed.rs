@@ -141,6 +141,26 @@ pub fn read<T: Filed, R>(f: impl FnOnce(&[&T]) -> R) -> R {
     })
 }
 
+/// `f` of record `T` as filed when this thread's chunk began (`read`'s layers without the chunk's own writes): what
+/// a chunk plans by. Outside a chunk, the run's.
+pub fn read_filed<T: Filed, R>(f: impl FnOnce(&[&T]) -> R) -> R {
+    fn of<T: Filed>(r: &dyn Record) -> &T {
+        r.as_any().downcast_ref::<T>().expect("a record's type is its key")
+    }
+    crate::with_bound(|c: &InChunk| match &c.0 {
+        Some(c) => {
+            let layers: Vec<&T> = c.at.0.get(&TypeId::of::<T>()).into_iter().flatten().map(|r| of::<T>(&**r)).collect();
+            f(&layers)
+        }
+        None => {
+            let run = crate::local::<Run>();
+            let run = run.0.lock();
+            let layers: Vec<&T> = run.get(&TypeId::of::<T>()).map(|r| of::<T>(&**r)).into_iter().collect();
+            f(&layers)
+        }
+    })
+}
+
 /// Writes record `T` with `f`: in a chunk, its own (filed with it); outside one, the run's. `f` reads no other record.
 pub fn write<T: Filed, R>(f: impl FnOnce(&mut T) -> R) -> R {
     let into = |m: &mut rustc_hash::FxHashMap<TypeId, Box<dyn Record>>| {

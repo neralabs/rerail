@@ -60,6 +60,9 @@ pub enum Mode {
     ReadWrite,
     /// Written and read inside the operation; nothing in it is kept after.
     Scratch,
+    /// An UglyCL program's control words (decision 0731's `WORD` row): read and written, the word's place among them
+    /// in a params field the program passes (`(at w)`).
+    Word,
 }
 
 impl Mode {
@@ -68,7 +71,7 @@ impl Mode {
         match self {
             Mode::Read => "ROBUFFER",
             Mode::Write => "WOBUFFER",
-            Mode::ReadWrite | Mode::Scratch => "RWBUFFER",
+            Mode::ReadWrite | Mode::Scratch | Mode::Word => "RWBUFFER",
         }
     }
 
@@ -298,7 +301,7 @@ impl ParamsLayout {
 /// The facts a written slot holds, read by meaning (F1): its rows as they lie, compared as a multiset (`Facts`), so
 /// two versions agree when they wrote the same facts, whatever their order or ids. Given the slot's index, its bytes
 /// and the launch's table.
-pub type FactsFn = fn(&Table<'_>, usize, &[u8]) -> Vec<Vec<i64>>;
+pub type FactsFn = fn(&Table<'_>, usize, &[u8], Option<usize>) -> Vec<Vec<i64>>;
 
 /// A slot's facts by meaning (F1): each row, with how many times the slot holds it, in no order. Two versions'
 /// facts compare without sorting either (the host sorts nothing).
@@ -361,12 +364,83 @@ impl std::fmt::Debug for Facts {
 pub struct Interface {
     pub name: &'static str,
     pub slots: &'static [SlotSpec],
+    /// Its slots' references (`REFERS` rows), which the operation writes in its header phase.
+    pub refers: &'static [Refers],
+    /// Its δ runs slots (`RUNS` rows), each begun in its header phase by the launch that writes it first.
+    pub runs: &'static [RunsSlot],
     pub params: &'static str,
+}
+
+/// A δ runs slot its operation begins, as its interface declares it (`RUNS, slot, of, "field"` or `RUNS, slot,
+/// shape, "name"`: AD-003 A4): the slot, and where its rows' shape comes from. Its header phase writes the header of
+/// the slot's block when the launch is its first writer (the directory's record, `Directory::begun`), the room the
+/// block's length in the descriptor table (`runs_cap`).
+#[derive(Clone, Copy, Debug)]
+pub struct RunsSlot {
+    pub slot: usize,
+    pub shape: RunsShape,
+}
+
+/// Where a runs slot's rows' shape comes from.
+#[derive(Clone, Copy, Debug)]
+pub enum RunsShape {
+    /// The shape of the layer a params field names by its block id (the trace the rows change: `semi_change`'s A, the
+    /// state `drop_parts` drops from). `NONE` there: no such layer, and the launch writes no rows: it does not begin
+    /// the block.
+    Of(&'static str),
+    /// A shape the operation fixes (`fixed_shape`): a K-form relation's, the asks'.
+    Fixed(&'static str),
+    /// The shape of the runs region the named slot holds at params field `<slot>_at` (`replace_rows`' given rows: a
+    /// runs block, or a plan block's section, AD-003 A5).
+    Like(&'static str),
+    /// Output `K` of the launch's group (its params' `group`): the shape the relations block (its slot `rels`) binds
+    /// for it, in its shapes' table (`rerail_delta_twins::wave::shape_at`): a wave's head and `retract`, whose outputs
+    /// are the run's relations.
+    Rel(&'static str),
+}
+
+/// A `RUNS` row's `rel`: the slot `rels` and the params' `group` field, and output `k` of the group.
+pub(crate) fn rel_slot(sig: &Signature, k: &str) -> Option<(usize, &'static Field, usize)> {
+    let rels = sig.slots.iter().position(|s| s.name == "rels")?;
+    let g = sig.params.fields.iter().find(|x| x.name == "group" && x.c == "uint32_t")?;
+    let k: usize = k.parse().ok().filter(|&k| k < rerail_delta_twins::wave::OUTS)?;
+    Some((rels, g, k))
+}
+
+/// A `RUNS` row's `like` slot and the params field its runs region lies at.
+pub(crate) fn like_slot(sig: &Signature, slot: &str) -> Option<(usize, &'static Field)> {
+    let k = sig.slots.iter().position(|s| s.name == slot)?;
+    let at = format!("{slot}_at");
+    let f = sig.params.fields.iter().find(|x| x.name == at && matches!(x.c, "uint32_t" | "uint64_t"))?;
+    Some((k, f))
+}
+
+/// A shape an operation fixes for a runs slot, by its name in a `RUNS` row: `kform K`, the K-form relation `K`'s
+/// (`kform::shape`); `asks`, an operator's asks' (`contract::asks_shape`); `blobs`, the blobs' rows' (`files::blobs_shape`).
+pub fn fixed_shape(name: &str) -> Option<rerail_blocks::layer::ShapeW> {
+    let shape = match name.split_once(' ') {
+        Some(("kform", k)) => crate::kform::shape(k.parse().ok()?),
+        None if name == "asks" => crate::contract::asks_shape(),
+        None if name == "blobs" => crate::files::blobs_shape(),
+        _ => return None,
+    };
+    shape.encode().ok()
+}
+
+/// A slot's references, as its operation's interface declares them (`REFERS, slot, field, "n"`: AD-003 A4): the
+/// params' `n` pairs from field `field` on, each a block id then the offset in it, written in the slot's block's
+/// reference table in the operation's header phase, the first the runner runs (`header`). A `NONE` id refers to
+/// nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct Refers {
+    pub slot: usize,
+    pub field: &'static str,
+    pub n: usize,
 }
 
 /// The table of interfaces: one an operation, read from `operations.uglykl` (`build.rs`).
 pub mod interfaces {
-    use super::{Interface, Mode, SlotSpec};
+    use super::{Interface, Mode, Refers, RunsShape, RunsSlot, SlotSpec};
     use rerail_blocks::block::kind;
     include!(concat!(env!("OUT_DIR"), "/interfaces.rs"));
 }
@@ -393,6 +467,10 @@ const fn same_name(a: &str, b: &str) -> bool {
 pub struct Signature {
     pub name: &'static str,
     pub slots: &'static [SlotSpec],
+    /// Its slots' references, written in its header phase (`Interface::refers`).
+    pub refers: &'static [Refers],
+    /// Its δ runs slots, begun in its header phase (`Interface::runs`).
+    pub runs: &'static [RunsSlot],
     pub params: ParamsLayout,
     pub shape: &'static [Phase],
     pub independent: Independence,
@@ -404,7 +482,7 @@ impl Signature {
     /// `ARGS` row names, and more than `MAX_SLOTS` slots fail where it is declared (at compile time for a constant).
     pub const fn of(interface: &'static Interface, params: ParamsLayout, shape: &'static [Phase], independent: Independence, facts: FactsFn) -> Signature {
         assert!(same_name(interface.params, params.name), "an operation's params are not the structure its UKL interface names");
-        Signature::parts(interface.name, interface.slots, params, shape, independent, facts)
+        Signature::parts(interface.name, interface.slots, interface.refers, interface.runs, params, shape, independent, facts)
     }
 
     /// A signature not declared in UKL: a test's own operation, never the engine's.
@@ -417,19 +495,27 @@ impl Signature {
         independent: Independence,
         facts: FactsFn,
     ) -> Signature {
-        Signature::parts(name, slots, params, shape, independent, facts)
+        Signature::parts(name, slots, &[], &[], params, shape, independent, facts)
     }
 
+    #[allow(clippy::too_many_arguments)]
     const fn parts(
         name: &'static str,
         slots: &'static [SlotSpec],
+        refers: &'static [Refers],
+        runs: &'static [RunsSlot],
         params: ParamsLayout,
         shape: &'static [Phase],
         independent: Independence,
         facts: FactsFn,
     ) -> Signature {
         assert!(slots.len() <= MAX_SLOTS, "an operation binds at most 30 slots");
-        Signature { name, slots, params, shape, independent, facts }
+        Signature { name, slots, refers, runs, params, shape, independent, facts }
+    }
+
+    /// Whether the runner adds its header phase (AD-003 A4): it declares references or runs blocks to begin.
+    pub const fn has_header(&self) -> bool {
+        !self.refers.is_empty() || !self.runs.is_empty()
     }
 }
 
@@ -580,8 +666,33 @@ impl Registry {
         if self.ops.iter().any(|s| s.name == sig.name) {
             return Err(format!("{}: declared twice", sig.name));
         }
-        if sig.shape.is_empty() {
+        // Its header phase is one (AD-003 A4: `refs` has no other).
+        if sig.shape.is_empty() && !sig.has_header() {
             return Err(format!("{}: an operation's shape has at least one phase", sig.name));
+        }
+        for r in sig.refers {
+            let field = sig.params.fields.iter().find(|f| f.name == r.field);
+            if !sig.slots.get(r.slot).is_some_and(|s| matches!(s.mode, Mode::Write | Mode::ReadWrite)) {
+                return Err(format!("{}: REFERS names slot {}, which it does not write and keep", sig.name, r.slot));
+            }
+            if field.is_none_or(|f| f.at + 8 * r.n > sig.params.size) {
+                return Err(format!("{}: REFERS {}: {} pairs from field {} past its params ({})", sig.name, r.slot, r.n, r.field, sig.params.name));
+            }
+        }
+        for r in sig.runs {
+            // A run's pairs are its trace's facts (AD-004: a runs block is a member of its trace's chain).
+            if !sig.slots.get(r.slot).is_some_and(|s| s.mode.writes() && s.kind == rerail_blocks::block::kind::FACTS) {
+                return Err(format!("{}: RUNS names slot {}, which is not a facts block it writes", sig.name, r.slot));
+            }
+            match r.shape {
+                RunsShape::Of(f) if !sig.params.fields.iter().any(|x| x.name == f && matches!(x.c, "uint32_t" | "uint64_t")) => {
+                    return Err(format!("{}: RUNS {}: the shape of {f}, which is not a block id among its params ({})", sig.name, r.slot, sig.params.name));
+                }
+                RunsShape::Fixed(n) if fixed_shape(n).is_none() => return Err(format!("{}: RUNS {}: {n} is not a shape it fixes", sig.name, r.slot)),
+                RunsShape::Like(n) if like_slot(sig, n).is_none() => return Err(format!("{}: RUNS {}: like {n}, which is not a slot with a {n}_at field among its params", sig.name, r.slot)),
+                RunsShape::Rel(k) if rel_slot(sig, k).is_none() => return Err(format!("{}: RUNS {}: rel {k}, with no slot rels, no params field group, or past a group's outputs", sig.name, r.slot)),
+                _ => {}
+            }
         }
         Self::fits_bounds(sig, sig.shape)?;
         self.ops.push(sig);
@@ -729,10 +840,13 @@ impl Registry {
             Impl::Ukl { .. } => Self::fits_shape(sig, candidate)?,
             Impl::Compiled(_) => return Err(format!("{}: {} is compiled ahead, which is not built", sig.name, candidate.name)),
         }
+        // A launch that refused its data (AD-002) is checked by its facts too: its control says why. Whether it raised
+        // the stop word is not compared: a device's K0 raises it so a batch's later launches bail, its twin needs none.
         let run = |v: &Version, tiling: Tiling| -> Result<Vec<Facts>, String> {
-            let mut dir = Directory::default();
+            // Its small blocks in regions, as a run's are (`Bench::on`; decision 0749 3'a).
+            let mut dir = Directory::default().with_regions();
             let c = case(&mut dir);
-            execute(sig, v, &dir, &[(&c.slots, &c.params)], tiling, device)?;
+            execute_outcome(sig, v, &dir, &[(&c.slots, &c.params)], tiling, device, None)?;
             written_facts(sig, &dir, &c.slots)
         };
         let want = run(reference, Tiling::WHOLE)?;
@@ -745,13 +859,14 @@ impl Registry {
         // Wide: the case made twice, run as one launch of two instances; each writes what the reference wrote when
         // the same two are made the same way (a fact may name a block) and each run alone.
         let two = |wide: bool, v: &Version| -> Result<Vec<Vec<Facts>>, String> {
-            let mut dir = Directory::default();
+            // Its small blocks in regions, as a run's are (`Bench::on`; decision 0749 3'a).
+            let mut dir = Directory::default().with_regions();
             let (a, b) = (case(&mut dir), case(&mut dir));
             if wide {
-                execute(sig, v, &dir, &[(&a.slots, &a.params), (&b.slots, &b.params)], Tiling::WHOLE, device)?;
+                execute_outcome(sig, v, &dir, &[(&a.slots, &a.params), (&b.slots, &b.params)], Tiling::WHOLE, device, None)?;
             } else {
                 for c in [&a, &b] {
-                    execute(sig, v, &dir, &[(&c.slots, &c.params)], Tiling::WHOLE, device)?;
+                    execute_outcome(sig, v, &dir, &[(&c.slots, &c.params)], Tiling::WHOLE, device, None)?;
                 }
             }
             [a, b].iter().map(|c| written_facts(sig, &dir, &c.slots)).collect()
@@ -771,9 +886,23 @@ pub fn written_facts(sig: &Signature, dir: &Directory, slots: &[BlockId]) -> Res
         if !matches!(spec.mode, Mode::Write | Mode::ReadWrite) {
             continue;
         }
+        // A runs slot its launch did not begin (it wrote no rows: AD-003 A4) has no facts.
+        if sig.runs.iter().any(|r| r.slot == i) && !dir.begun(id) {
+            out.push(Facts::of(Vec::new()));
+            continue;
+        }
         let mut l = dir.launch("facts", &[(id, false)])?;
         let (pins, table) = l.parts();
-        out.push(Facts::of((sig.facts)(&table, i, pins[0].bytes())));
+        // The block whole, and the body length its operation sealed (`Ctx::seal`), if it said one.
+        let mut facts = (sig.facts)(&table, i, pins[0].bytes(), dir.sealed_len(id));
+        // The header its operation wrote (AD-003 A4), word by word: its reference table's mark, count and references.
+        if sig.refers.iter().any(|r| r.slot == i) {
+            let b = pins[0].bytes();
+            let n = rerail_blocks::gens::word::<u32>(b, rerail_blocks::gens::REFS_AT + 4) as usize;
+            let words = (0..2 + 2 * n.min(rerail_blocks::gens::MAX_REFS)).map(|k| i64::from(rerail_blocks::gens::word::<u32>(b, rerail_blocks::gens::REFS_AT + 4 * k)));
+            facts.push(std::iter::once(i64::MIN).chain(words).collect());
+        }
+        out.push(Facts::of(facts));
     }
     Ok(out)
 }
@@ -790,6 +919,8 @@ pub struct Runner {
     mix: Option<Mix>,
     /// Its launches so far (`run`, and each `MAX_WIDE` of a `run_wide`), wherever each ran.
     launched: std::sync::atomic::AtomicU64,
+    /// Placement's costs (AD-003 A1): each operation's measured cost per byte on each side, the link's per byte.
+    costs: crate::place::Costs,
 }
 
 /// Each launch of a mixed runner on the CPU or its device, by a seed (`Runner::mixed`).
@@ -799,6 +930,37 @@ struct Mix {
 }
 
 impl Runner {
+    /// A block of `kind` holding the host's own inputs, `bytes` body bytes filled by `fill`: the values the host
+    /// originates (paths it was asked, places it put files at), never one it read from a block. They enter as a
+    /// launch's input, written once at binding (AD-003's rule 4); every other block begins in the operation that
+    /// fills it (A4).
+    pub fn input(&self, dir: &mut Directory, kind: u32, bytes: usize, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
+        let id = dir.make(kind, bytes.max(8));
+        self.fill_input(dir, id, fill)
+    }
+
+    /// `input`, the block placed at `place` (`dir::PLACE_KEPT`: the run's answer kept across processes, AD-003 A6).
+    pub fn input_placed(&self, dir: &mut Directory, place: u32, kind: u32, bytes: usize, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
+        let id = dir.make_placed(place, kind, bytes.max(8), 0)?;
+        self.fill_input(dir, id, fill)
+    }
+
+    fn fill_input(&self, dir: &mut Directory, id: BlockId, fill: impl FnOnce(&mut [u8])) -> Result<BlockId, String> {
+        let b = dir.block(id).expect("just made");
+        let pinned = rerail_blocks::region::pin_block(&b, "a launch's input", true);
+        match pinned {
+            Ok(mut w) => {
+                fill(w.bytes_mut().expect("a write pin"));
+                Ok(id)
+            }
+            Err(e) => {
+                drop(b);
+                dir.release(id);
+                Err(e)
+            }
+        }
+    }
+
     /// The engine's runner: each module's operations declared and their twins registered as references, here alone.
     pub fn new() -> Result<Runner, String> {
         let mut reg = Registry::default();
@@ -809,7 +971,12 @@ impl Runner {
         crate::k0::register(&mut reg)?;
         crate::drop::register(&mut reg)?;
         crate::semi::register(&mut reg)?;
-        Ok(Runner { reg, device: None, mix: None, launched: 0.into() })
+        crate::house::register(&mut reg)?;
+        crate::refs::register(&mut reg)?;
+        crate::chains::register(&mut reg)?;
+        crate::wave::register(&mut reg)?;
+        crate::program::register(&mut reg)?;
+        Ok(Runner { reg, device: None, mix: None, launched: 0.into(), costs: Default::default() })
     }
 
     /// Where the blocks a run on it makes live (`Kernels::memory`): `None`, the host's memory.
@@ -834,7 +1001,7 @@ impl Runner {
     /// A runner of a test's own registry (its own operations and versions).
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn of(reg: Registry) -> Runner {
-        Runner { reg, device: None, mix: None, launched: 0.into() }
+        Runner { reg, device: None, mix: None, launched: 0.into(), costs: Default::default() }
     }
 
     /// A runner on `device` (`Runner::on`) that runs each launch there or on the CPU, picked by `seed`: both read and
@@ -852,6 +1019,11 @@ impl Runner {
         if let Some(d) = &self.device {
             dir.open_batch(std::rc::Rc::clone(d));
         }
+    }
+
+    /// Whether it runs on the CPU alone (its twins): no device, so a read of a block's words costs no flush.
+    pub fn on_cpu(&self) -> bool {
+        self.device.is_none()
     }
 
     /// Its launches so far, wherever each ran: what a test counts a run's launches by (L4: an identity run's are its
@@ -886,6 +1058,16 @@ impl Runner {
     /// Runs the operation `sig` declares on the CPU (`run_cpu`): on the blocks `slots` name, with `params`' bytes,
     /// its phases cut by `tiling`.
     pub fn run(&self, dir: &Directory, sig: &'static Signature, slots: &[BlockId], params: &[u8], tiling: Tiling) -> Result<(), String> {
+        self.run_guarded(dir, sig, slots, params, tiling, None)
+    }
+
+    /// `run` under `guard`: where its words do not hold, the launch runs no item of any phase. On a device its
+    /// command's first kernel reads them there (`delta_guard`), with no wait for the host; on the CPU the host reads
+    /// them first.
+    pub fn run_guarded(&self, dir: &Directory, sig: &'static Signature, slots: &[BlockId], params: &[u8], tiling: Tiling, guard: Option<&Guard>) -> Result<(), String> {
+        if guard.is_some_and(|g| g.words.len() > MAX_GUARD) {
+            return Err(format!("{}: a guard of more than {MAX_GUARD} words", sig.name));
+        }
         self.launched.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let device = self.device.as_ref().filter(|_| {
             let Some(m) = &self.mix else { return true };
@@ -894,9 +1076,11 @@ impl Runner {
             m.on[(s & 1) as usize].fetch_add(1, Relaxed);
             s & 1 == 1
         });
-        match device {
-            Some(d) => run_on(&self.reg, dir, self.op(sig)?, &**d, slots, params, tiling),
-            None => run_cpu(&self.reg, dir, self.op(sig)?, slots, params, tiling),
+        let op = self.op(sig)?;
+        let cpu = || self.reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name));
+        match device.and_then(|d| self.reg.device_version(op, &**d).map(|v| (d, v))) {
+            Some((d, v)) => execute(sig, v, dir, &[(slots, params)], tiling, Some(&**d), guard),
+            None => execute(sig, cpu()?, dir, &[(slots, params)], tiling, None, guard),
         }
     }
 
@@ -907,17 +1091,33 @@ impl Runner {
         let op = self.op(sig)?;
         for part in wide.chunks(MAX_WIDE) {
             self.launched.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let device = self.device.as_ref().filter(|_| {
-                let Some(m) = &self.mix else { return true };
+            let sig_of = self.reg.signature(op);
+            let device = self.device.as_ref().filter(|d| {
+                let Some(m) = &self.mix else {
+                    // Placement (A1): the cheaper side by its measured costs and the inputs' residency.
+                    return self.costs.choose(sig_of.name, need_of(dir, sig_of, part, d.domain())) == crate::place::Side::Device;
+                };
                 use std::sync::atomic::Ordering::Relaxed;
                 let s = rerail_blocks::layer::mix(m.seed.fetch_add(1, Relaxed));
                 m.on[(s & 1) as usize].fetch_add(1, Relaxed);
                 s & 1 == 1
             });
             let sig = self.reg.signature(op);
+            let began = std::time::Instant::now();
+            let work = need_of(dir, sig, part, 0).work;
             match device.and_then(|d| self.reg.device_version(op, &**d).map(|v| (d, v))) {
-                Some((d, v)) => execute(sig, v, dir, part, tiling, Some(&**d))?,
-                None => execute(sig, self.reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name))?, dir, part, tiling, None)?,
+                Some((d, v)) => {
+                    let queued = dir.batching().is_some();
+                    execute(sig, v, dir, part, tiling, Some(&**d), None)?;
+                    // A launch run at once is measured; a queued one's time is its batch's.
+                    if !queued {
+                        self.costs.record(sig.name, crate::place::Side::Device, work, began.elapsed().as_nanos() as u64);
+                    }
+                }
+                None => {
+                    execute(sig, self.reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name))?, dir, part, tiling, None, None)?;
+                    self.costs.record(sig.name, crate::place::Side::Cpu, work, began.elapsed().as_nanos() as u64);
+                }
             }
         }
         Ok(())
@@ -939,7 +1139,7 @@ impl Runner {
 pub(crate) fn run_cpu(reg: &Registry, dir: &Directory, op: OpId, slots: &[BlockId], params: &[u8], tiling: Tiling) -> Result<(), String> {
     let sig = reg.signature(op);
     let v = reg.cpu_version(op).ok_or_else(|| format!("{}: no twin registered", sig.name))?;
-    execute(sig, v, dir, &[(slots, params)], tiling, None)
+    execute(sig, v, dir, &[(slots, params)], tiling, None, None)
 }
 
 /// Runs `op` on `device`: its default UKL version for the device's processors (a version is registered only once
@@ -948,9 +1148,33 @@ pub(crate) fn run_cpu(reg: &Registry, dir: &Directory, op: OpId, slots: &[BlockI
 pub(crate) fn run_on(reg: &Registry, dir: &Directory, op: OpId, device: &dyn Kernels, slots: &[BlockId], params: &[u8], tiling: Tiling) -> Result<(), String> {
     let sig = reg.signature(op);
     match reg.device_version(op, device) {
-        Some(v) => execute(sig, v, dir, &[(slots, params)], tiling, Some(device)),
+        Some(v) => execute(sig, v, dir, &[(slots, params)], tiling, Some(device), None),
         None => run_cpu(reg, dir, op, slots, params, tiling),
     }
+}
+
+/// The words a launch runs under (UglyCL's guard of a loop the device ends, decision 0731): control words of block
+/// `ctl`'s body, each by its place, that must each be non-zero (or zero, where negated) for the launch to run any item.
+#[derive(Clone, Debug)]
+pub struct Guard {
+    pub ctl: BlockId,
+    pub words: Vec<(u32, bool)>,
+}
+
+/// The words a guard reads at most (`<ukl/delta/op.h>`'s `GuardP`).
+pub const MAX_GUARD: usize = 8;
+
+/// Whether `g` holds, its words read on the host (a twin's launch): the batch a queued launch writes them in flushed
+/// first.
+fn guard_holds(dir: &Directory, g: &Guard) -> Result<bool, String> {
+    let (Some(lo), Some(hi)) = (g.words.iter().map(|w| w.0).min(), g.words.iter().map(|w| w.0).max()) else { return Ok(true) };
+    dir.flush_for("a launch's guard", &[g.ctl])?;
+    let r = dir.read_range("a launch's guard", g.ctl, rerail_blocks::gens::BODY_AT + 4 * lo as usize, 4 * (hi - lo + 1) as usize)?;
+    let b = r.bytes();
+    Ok(g.words.iter().all(|&(w, negated)| {
+        let at = 4 * (w - lo) as usize;
+        (u32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes")) != 0) != negated
+    }))
 }
 
 /// A device a UKL version's kernels run on (E3), given by the crate above that holds one (its compiler, its queue):
@@ -985,7 +1209,17 @@ pub trait Kernels {
     }
     /// Commits its open batch's command and waits for it: whether each launch queued (in order) was skipped, an
     /// earlier one of the batch having stopped it (`OnDevice::encode`). No batch open: none.
-    fn flush_batch(&self) -> Result<Vec<bool>, String>;
+    fn flush_batch(&self) -> Result<BatchAnswer, String>;
+}
+
+/// A batch's answer (AD-003 A3), read once at its end: whether each launch queued (in order) was skipped, the launch
+/// whose refusal stopped the batch and how (1 faulted, 2 overflowed: AD-001's stop word, its reason), and the launches
+/// run (a counter).
+#[derive(Default, Debug)]
+pub struct BatchAnswer {
+    pub skipped: Vec<bool>,
+    pub refused: Option<(u32, u32)>,
+    pub launches: u32,
 }
 
 /// A launch bound on a device (`Kernels::bind`).
@@ -999,11 +1233,13 @@ pub trait OnDevice {
     /// `needs`, and no phase of its instance after it did work (0736 D6: the executor grows the blocks and runs that
     /// instance again). The turns each phase ran, the most of any instance's; and each phase's items, every
     /// instance's (its last turn's, for a phase that runs again).
-    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String>;
+    /// Under `guard`, its command's first kernel (`delta_guard`) reads the guard's words, and where they do not hold no
+    /// phase of any instance runs an item.
+    fn program(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter], guard: Option<&Guard>) -> Result<(Vec<u32>, Vec<u64>), String>;
     /// `program`, queued into the device's open batch (one opened for it when none is: AD-001) and not waited for:
     /// the launch's written slots (`written`, by slot) take their fronts from the batch's launches before it, on the
     /// device; an instance that overflows or faults stops every later launch of the batch (each then skipped).
-    fn encode(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool]) -> Result<(), String>;
+    fn encode(&mut self, source: &'static str, entry: &str, phases: &[DevicePhase], rooms: &[Meter], written: &[bool], guard: Option<&Guard>) -> Result<(), String>;
     /// After its batch was flushed, what `program` returns: the meters' needs and fronts read back, each phase's turns
     /// and items.
     fn read_back(&mut self, entry: &str, phases: &[DevicePhase], rooms: &mut [Meter]) -> Result<(Vec<u32>, Vec<u64>), String>;
@@ -1087,7 +1323,20 @@ fn shuffled(n: usize, seed: u64) -> Vec<usize> {
     order
 }
 
-fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>) -> Result<(), String> {
+fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>, guard: Option<&Guard>) -> Result<(), String> {
+    if execute_outcome(sig, v, dir, wide, tiling, device, guard)? { Err(format!("{}: refused its data: its control says how", sig.name)) } else { Ok(()) }
+}
+
+/// `execute`'s launch, and whether an instance refused its data (AD-002: over, its control saying why), on the CPU or
+/// a device alike; `check` runs a refused case to its facts.
+fn execute_outcome(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>, guard: Option<&Guard>) -> Result<bool, String> {
+    execute_from(sig, v, dir, wide, tiling, device, guard, false)
+}
+
+/// `execute_outcome`, over instances whose params already hold their begins (`begun`: a launch run as two narrower
+/// ones, each half's instances begun as the whole launch gave them, decision 0749 rule 2), or not.
+#[allow(clippy::too_many_arguments)]
+fn execute_from(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, tiling: Tiling, device: Option<&dyn Kernels>, guard: Option<&Guard>, begun: bool) -> Result<bool, String> {
     // A launch on the CPU, logged as the device's are (`RERAIL_KERNEL_TIMES`), so a run's launches are counted whole.
     if device.is_none() && std::env::var_os("RERAIL_KERNEL_TIMES").is_some() {
         eprintln!("delta-launch {} on the CPU ({} wide)", sig.name, wide.len());
@@ -1096,13 +1345,13 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
         if slots.len() != sig.slots.len() {
             return Err(format!("{}: {} blocks for {} slots", sig.name, slots.len(), sig.slots.len()));
         }
-        if params.len() != sig.params.size {
+        if params.len() != if begun { begins_at(sig) + 8 } else { sig.params.size } {
             return Err(format!("{}: {} bytes of params for {} ({})", sig.name, params.len(), sig.params.name, sig.params.size));
         }
         for (i, (spec, &id)) in sig.slots.iter().zip(slots).enumerate() {
             let b = dir.block(id).ok_or_else(|| format!("{} could not start: slot {i} ({}): {id} is held by nothing", sig.name, spec.name))?;
             let kind = b.header().kind;
-            if kind != spec.kind {
+            if kind != spec.kind && spec.kind != rerail_blocks::block::kind::ANY {
                 return Err(format!("{} could not start: slot {i} ({}) takes a block of kind {}, given one of kind {kind}", sig.name, spec.name, spec.kind));
             }
         }
@@ -1110,30 +1359,47 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
     if wide.len() > MAX_WIDE {
         return Err(format!("{}: a launch of {} instances, past {MAX_WIDE}", sig.name, wide.len()));
     }
+    // Its runs slots' begins, in each instance's params' tail (AD-003 A4): the header phase writes their headers.
+    let tailed: Vec<Vec<u8>> = if sig.runs.is_empty() || begun { Vec::new() } else { wide.iter().map(|&(s, p)| with_begins(sig, dir, s, p)).collect() };
+    let with: Vec<(&[BlockId], &[u8])> = wide.iter().zip(tailed.iter().map(|p| &p[..]).chain(std::iter::repeat(&[][..]))).map(|(&(s, p), t)| (s, if sig.runs.is_empty() || begun { p } else { t })).collect();
+    let wide = &with[..];
     // Items that are not independent run whole and in order, whatever tiling is asked: only an operation that says
     // the axis its items are independent along is cut into tiles and run in any order.
     let tiling = match sig.independent {
         Independence::Along(_) => tiling,
         Independence::Not(_) => Tiling::WHOLE,
     };
+    // A launch under a guard that runs on the CPU: the host reads its words first, and one that fails runs nothing.
+    let devices = matches!(v.imp, Impl::Ukl { .. }) && device.is_some();
+    if let Some(g) = guard.filter(|_| !devices)
+        && !guard_holds(dir, g)?
+    {
+        return Ok(false);
+    }
+    let guard = guard.filter(|_| devices);
     // A UKL launch with a batch open is queued (AD-001): finished, and run again where it needs room, at the flush.
     if let (Impl::Ukl { source, entry }, Some(_)) = (v.imp, device)
         && let Some(d) = dir.batching()
     {
-        let owned: Vec<(Vec<BlockId>, Vec<u8>)> = wide.iter().map(|&(s, p)| (s.to_vec(), p.to_vec())).collect(); // copy: not block data (the launch's arguments)
-        return queue(dir, Queue { sig, v: *v, wide: owned, tiling, source, entry, reran: 0 }, d);
+        let owned: Vec<(Vec<BlockId>, Vec<u8>)> = wide.iter().map(|&(s, p)| (s.to_vec(), p.to_vec())).collect();
+        return queue(dir, Queue { sig, v: *v, wide: owned, source, entry, reran: 0, guard: guard.cloned() }, d).map(|()| false);
     }
     // Its launches count in the open evaluation, or in one of its own (0601).
     let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
     // The instances still to run: each runs again, alone among those that ran, while it needs room.
-    let mut pending: Vec<usize> = (0..wide.len()).collect(); // copy: not block data (the instances left)
-    let mut reran = 0;
+    let mut pending: Vec<usize> = (0..wide.len()).collect();
+    let (mut reran, mut refused) = (0, false);
     loop {
-        let run: Vec<(&[BlockId], &[u8])> = pending.iter().map(|&j| wide[j]).collect(); // copy: not block data (the instances left)
-        let mut modes: Vec<(BlockId, bool)> = run.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect(); // copy: not block data (the slots' modes)
+        let run: Vec<(&[BlockId], &[u8])> = pending.iter().map(|&j| wide[j]).collect();
+        let mut modes: Vec<(BlockId, bool)> = run.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect();
         // The validation mode, on a device: a word its kernels count their state reads into (`kind::WORK`, the
         // table's last row there), pinned past the slots.
         let work = if matches!(v.imp, Impl::Ukl { .. }) { dir.work_word()? } else { None };
+        // A guard's control block, read through the table by its kernel (`delta_guard`): pinned to read unless a slot
+        // holds it already.
+        if let Some(g) = guard.filter(|g| !modes.iter().any(|m| m.0 == g.ctl)) {
+            modes.push((g.ctl, false));
+        }
         if let Some(w) = work {
             modes.push((w, true));
         }
@@ -1155,8 +1421,22 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
                 for (k, (pins, &(slots, params))) in pins.chunks_mut(ns.max(1)).zip(&run).enumerate() {
                     let mut meter = Meter::new(slots.iter().map(|&id| dir.capacity(id)));
                     let mut slot_views: Vec<Slot<'_>> = pins.iter_mut().map(|p| if p.writes() { Slot::Write(p) } else { Slot::Read(p) }).collect();
-                    let ctx = Ctx { slots: &mut slot_views, blocks: &blocks[k * ns..(k + 1) * ns], table: &table, params, meter: &mut meter };
-                    out.push(drive(sig, v, tiling, dir, slots, &mut TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name })?);
+                    let mut ctx = Ctx { slots: &mut slot_views, blocks: &blocks[k * ns..(k + 1) * ns], table: &table, params, meter: &mut meter };
+                    // The header phase first (AD-003 A4): the references the operation declares, the runs it begins.
+                    if sig.has_header() {
+                        charge_header(sig, dir, reran == 0)?;
+                        twin_header(sig, &mut ctx);
+                    }
+                    let mut runs = TwinRuns { ctx, twin, watched: matches!(v.imp, Impl::Twin(_)), name: sig.name };
+                    let drove = drive(sig, v, tiling, dir, slots, &mut runs, reran == 0)?;
+                    // Each written slot's used body bytes, as the operation said them (AD-003 A4: `Ctx::seal`).
+                    let sealed = runs.ctx.meter.sealed;
+                    for ((spec, &id), &used) in sig.slots.iter().zip(slots).zip(&sealed) {
+                        if spec.mode.writes() && used > 0 {
+                            dir.sealed_at(id, used);
+                        }
+                    }
+                    out.push(drove);
                 }
                 drop(launch);
                 out
@@ -1166,13 +1446,12 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
             Impl::Ukl { .. } if run.len() > 1 && launch.slots_taken() > rerail_blocks::descriptor::BLOCK_SLOTS => {
                 drop(launch);
                 let (a, b) = run.split_at(run.len() / 2);
-                execute(sig, v, dir, a, tiling, device)?;
-                execute(sig, v, dir, b, tiling, device)?;
-                return Ok(());
+                let first = execute_from(sig, v, dir, a, tiling, device, guard, !sig.runs.is_empty())?;
+                return Ok(execute_from(sig, v, dir, b, tiling, device, guard, !sig.runs.is_empty())? || refused || first);
             }
             // Bound to the device and handed to its fence, the launch is the device's: it ends with the work.
             Impl::Ukl { source, entry } => {
-                let drove = on_device(sig, v, dir, &run, device, launch, source, entry);
+                let drove = on_device(sig, v, dir, &run, device, launch, source, entry, reran == 0, guard).map_err(|e| if e.starts_with(sig.name) { e } else { format!("{}: {e}", sig.name) });
                 // The launch's state reads, every phase's (a kernel counts into one word), in the ledger beside its
                 // phases' items and turns.
                 if let Some(w) = work {
@@ -1184,6 +1463,7 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
         };
         let mut next = Vec::new();
         for (&j, d) in pending.iter().zip(drove) {
+            refused |= matches!(d, Drove::Refused);
             if let Drove::Rerun(needs) = d {
                 // Run again from the first phase, each slot that needed room grown to what it needs: a twin's once
                 // (past that, the need was not the exact size, and the launch fails); a device's command up to 32
@@ -1201,7 +1481,7 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
             }
         }
         if next.is_empty() {
-            return Ok(());
+            return Ok(refused);
         }
         pending = next;
         reran += 1;
@@ -1209,16 +1489,17 @@ fn execute(sig: &'static Signature, v: &Version, dir: &Directory, wide: &Wide<'_
 }
 
 /// A UKL version's launch on `device` over the instances `wide`: bound there, handed to its fence, its phases driven:
-/// for each instance, done, or to run again at the capacities its slots need (`execute` grows them).
+/// for each instance, done, or to run again at the capacities its slots need (`execute` grows them). `first`: the
+/// launch's first run (`settle_launch`).
 #[allow(clippy::too_many_arguments)]
-fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, device: Option<&dyn Kernels>, launch: Launch, source: &'static str, entry: &'static str) -> Result<Vec<Drove>, String> {
+fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, device: Option<&dyn Kernels>, launch: Launch, source: &'static str, entry: &'static str, first: bool, guard: Option<&Guard>) -> Result<Vec<Drove>, String> {
     let d = device.ok_or_else(|| format!("{}: {} is a UKL version, and no device was given to run it on", sig.name, v.name))?;
     if !v.devices.has(d.devices()) {
         return Err(format!("{}: {} runs on {:?}, not on the device's {:?}", sig.name, v.name, v.devices, d.devices()));
     }
     place(dir, d, &launch)?;
-    let ids: Vec<Vec<u32>> = wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect(); // copy: not block data (the slots' ids, an argument)
-    let insts: Vec<Instance<'_>> = ids.iter().zip(wide).map(|(ids, &(_, params))| Instance { slots: ids, params }).collect(); // copy: not block data (the launch's arguments)
+    let ids: Vec<Vec<u32>> = wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect();
+    let insts: Vec<Instance<'_>> = ids.iter().zip(wide).map(|(ids, &(_, params))| Instance { slots: ids, params }).collect();
     let fence = Fence::new();
     // Every use the launch hands the fence ends with it, whatever the work did.
     let done = |r: Result<Vec<Drove>, String>| {
@@ -1236,7 +1517,7 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
             }
             room
         })
-        .collect(); // copy: not block data (the instances' meters)
+        .collect();
     let bound = match d.bind(&launch, &fence, &insts, &rooms) {
         Ok(b) => b,
         Err(e) => return done(Err(e)),
@@ -1246,7 +1527,7 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
         return done(Err(b.1));
     }
     let mut bound = bound;
-    let r = program(sig, v, dir, &mut *bound, source, entry, &mut rooms);
+    let r = program(sig, v, dir, &mut *bound, source, entry, &mut rooms, first, guard);
     // The device's buffers over the launch's blocks (the table's, the blocks it reaches) go before the fence lets
     // the blocks go: a wrap held past its block's memory keeps that memory's registration (CUDA's runs, shared by
     // address), and a block made at the same address then took it over, the device reading the old pages (the
@@ -1255,9 +1536,12 @@ fn on_device(sig: &Signature, v: &Version, dir: &Directory, wide: &Wide<'_>, dev
     let r = done(r);
     // What its kernels claimed is the blocks' from now on.
     for (&(slots, _), room) in wide.iter().zip(&rooms) {
-        for ((spec, &id), &front) in sig.slots.iter().zip(slots).zip(&room.fronts) {
+        for (((spec, &id), &front), &used) in sig.slots.iter().zip(slots).zip(&room.fronts).zip(&room.sealed) {
             if let (true, Some(b)) = (spec.mode.writes(), dir.block(id)) {
                 b.claimed_to(front);
+                if used > 0 {
+                    dir.sealed_at(id, used);
+                }
             }
         }
     }
@@ -1282,22 +1566,24 @@ fn place(dir: &Directory, d: &dyn Kernels, launch: &Launch) -> Result<(), String
         // domain's budget: the copies no launch reached for longest go first.
         let len = dir.capacity(id);
         dir.reserve_room(domain, len, launch.ids())?;
-        let m = d.replica(len).ok_or_else(|| format!("a launch in memory domain {domain}, on a device that makes no copy there"))?;
+        // A chunk of a region's copy is a range of the region's there (decision 0749 3'a).
+        let m = dir.copy_for(id, domain, &|n| d.replica(n)).ok_or_else(|| format!("a launch in memory domain {domain}, on a device that makes no copy there"))?;
         dir.place(id, domain, m)?;
     }
     Ok(())
 }
 
-/// A launch to queue (AD-001): its operation, its version, its instances' slots and params, its tiling, its kernels,
+/// A launch to queue (AD-001): its operation, its version, its instances' slots and params, its kernels,
 /// and how many times it ran again already.
 pub(crate) struct Queue {
     sig: &'static Signature,
     v: Version,
     wide: Vec<(Vec<BlockId>, Vec<u8>)>,
-    tiling: Tiling,
     source: &'static str,
     entry: &'static str,
     reran: u32,
+    /// The guard it runs under (`Runner::run_guarded`), on the device.
+    guard: Option<Guard>,
 }
 
 /// A launch queued in the directory's open batch (AD-001): what it is, its meters, the launch bound on the device,
@@ -1330,14 +1616,17 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
     if !d.batch_room(q.wide.len(), ns) {
         flush(dir)?;
     }
-    let modes: Vec<(BlockId, bool)> = q.wide.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect(); // copy: not block data (the slots' modes)
+    let mut modes: Vec<(BlockId, bool)> = q.wide.iter().flat_map(|(slots, _)| slots.iter().zip(sig.slots).map(|(&id, s)| (id, s.mode.writes()))).collect();
+    if let Some(g) = q.guard.as_ref().filter(|g| !modes.iter().any(|m| m.0 == g.ctl)) {
+        modes.push((g.ctl, false));
+    }
     let launch = dir.launch_queued(sig.name, &modes)?;
     // Past a kernel's slots, two narrower launches queued (decision 0749 rule 2, as `execute` runs them).
     if q.wide.len() > 1 && launch.slots_taken() > rerail_blocks::descriptor::BLOCK_SLOTS {
         drop(launch);
         let mut a = q;
         let b = a.wide.split_off(a.wide.len() / 2);
-        let b = Queue { sig: a.sig, v: a.v, wide: b, tiling: a.tiling, source: a.source, entry: a.entry, reran: a.reran };
+        let b = Queue { sig: a.sig, v: a.v, wide: b, source: a.source, entry: a.entry, reran: a.reran, guard: a.guard.clone() };
         queue(dir, a, std::rc::Rc::clone(&d))?;
         return queue(dir, b, d);
     }
@@ -1353,9 +1642,12 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
             }
             room
         })
-        .collect(); // copy: not block data (the instances' meters)
-    let ids: Vec<Vec<u32>> = q.wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect(); // copy: not block data (the slots' ids, an argument)
-    let insts: Vec<Instance<'_>> = ids.iter().zip(&q.wide).map(|(ids, (_, params))| Instance { slots: ids, params }).collect(); // copy: not block data (the launch's arguments)
+        .collect();
+    let ids: Vec<Vec<u32>> = q.wide.iter().map(|(slots, _)| slots.iter().map(|s| s.0).collect()).collect();
+    let insts: Vec<Instance<'_>> = ids.iter().zip(&q.wide).map(|(ids, (_, params))| Instance { slots: ids, params }).collect();
+    // The blocks it reaches, the batch's once it is queued: `place` may have flushed the batch (room in a device
+    // domain), which forgets the blocks its launches touched, this one's among them.
+    let reached: Vec<BlockId> = launch.ids().to_vec();
     let fence = Fence::new();
     let fail = |e: String| {
         fence.mark_committed();
@@ -1370,14 +1662,34 @@ fn queue(dir: &Directory, q: Queue, d: std::rc::Rc<dyn Kernels>) -> Result<(), S
         drop(bound);
         return fail(b.1);
     }
-    let phases: Vec<DevicePhase> = q.v.shape.iter().map(DevicePhase::of).collect(); // copy: not block data (the phases' launch settings)
-    let written: Vec<bool> = sig.slots.iter().map(|s| s.mode.writes()).collect(); // copy: not block data (the slots' modes)
-    if let Err(e) = bound.encode(q.source, q.entry, &phases, &rooms, &written) {
+    let phases = device_phases(sig, &q.v);
+    let written: Vec<bool> = sig.slots.iter().map(|s| s.mode.writes()).collect();
+    if let Err(e) = bound.encode(q.source, q.entry, &phases, &rooms, &written, q.guard.as_ref()) {
         drop(bound);
         return fail(e);
     }
-    dir.queue(Queued { what: q, rooms, bound, fence, held });
+    dir.queue(Queued { what: q, rooms, bound, fence, held }, &reached);
     Ok(())
+}
+
+/// What a launch of `sig` over `wide` needs placed (AD-003 A1): its work, the bytes of the blocks it reads, and those
+/// with no copy in memory domain `domain` (0: none to move).
+fn need_of(dir: &Directory, sig: &Signature, wide: &Wide<'_>, domain: u32) -> crate::place::Need {
+    let mut n = crate::place::Need::default();
+    for (slots, _) in wide {
+        for (spec, &id) in sig.slots.iter().zip(slots.iter()) {
+            if spec.mode == Mode::Write || spec.mode == Mode::Scratch {
+                continue;
+            }
+            let Some(b) = dir.block(id) else { continue };
+            let bytes = b.used() as u64;
+            n.work += bytes;
+            if domain != 0 && !dir.has_copy_in(id, domain) {
+                n.to_device += bytes;
+            }
+        }
+    }
+    n
 }
 
 /// The directory's open batch committed and waited for (AD-001), its launches finished in order as `on_device`
@@ -1399,11 +1711,17 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
         for q in &queued {
             q.fence.mark_committed();
         }
-        let skipped = device.flush_batch();
+        let answer = device.flush_batch();
         let _evaluation = dir.evaluation(crate::dir::LAUNCH_BUDGET);
-        let mut err: Option<String> = skipped.as_ref().err().cloned();
-        // The launch whose refusal is the flush's (its checks, and those before, say why).
+        let mut err: Option<String> = answer.as_ref().err().cloned();
+        if let (Ok(a), true) = (&answer, dir.validating()) {
+            dir.account("batch", "launches", false, u64::from(a.launches), 0);
+        }
+        // The launch whose refusal is the flush's (its checks, and those before, say why): its read-back's. The
+        // answer's refusal word names the launch that stopped the batch, a fault or an overflow (a rerun, not a
+        // refusal), which each launch's read-back then says how.
         let mut refused_at: Option<usize> = None;
+        let skipped = answer.map(|a| a.skipped);
         let mut again: Vec<Queue> = Vec::new();
         for (i, mut q) in queued.into_iter().enumerate() {
             let skip = skipped.as_ref().map_or(true, |s| s.get(i).copied().unwrap_or(true));
@@ -1411,17 +1729,24 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
             let drove = if skip || err.is_some() {
                 None
             } else {
-                let phases: Vec<DevicePhase> = q.what.v.shape.iter().map(DevicePhase::of).collect(); // copy: not block data (the phases' launch settings)
-                Some(q.bound.read_back(q.what.entry, &phases, &mut q.rooms).and_then(|(turns, items)| settle_launch(sig, &q.what.v, dir, &turns, &items, &mut q.rooms)))
+                let phases = device_phases(sig, &q.what.v);
+                Some(q.bound.read_back(q.what.entry, &phases, &mut q.rooms).and_then(|(turns, items)| settle_launch(sig, &q.what.v, dir, &turns, &items, &mut q.rooms, q.what.reran == 0)))
             };
             // The device's buffers go before the fence lets the blocks go (`on_device`).
             drop(q.bound);
             q.fence.complete();
             if drove.is_some() {
                 for ((slots, _), room) in q.what.wide.iter().zip(&q.rooms) {
-                    for ((spec, &id), &front) in sig.slots.iter().zip(slots).zip(&room.fronts) {
+                    for (k, (((spec, &id), &front), &used)) in sig.slots.iter().zip(slots).zip(&room.fronts).zip(&room.sealed).enumerate() {
                         if let (true, Some(b)) = (spec.mode.writes(), dir.block(id)) {
+                            // A runs slot's region is its block's reservation (`open_runs`), its header and its rows
+                            // the launch wrote there (its claims are the runs' own counter, not the block's front):
+                            // all of it is the block's written bytes, which a host read brings back.
+                            let front = if sig.runs.iter().any(|r| r.slot == k) { front.max(b.reserved()) } else { front };
                             b.claimed_to(front);
+                            if used > 0 {
+                                dir.sealed_at(id, used);
+                            }
                         }
                     }
                 }
@@ -1452,7 +1777,7 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
                                     err = err.or(Some(format!("{}: slot {} ({}): {e}", sig.name, s, sig.slots[s].name)));
                                 }
                             }
-                            rerun.push(inst.clone()); // copy: not block data (an instance's arguments, run again)
+                            rerun.push(inst.clone());
                         }
                     }
                     if !rerun.is_empty() {
@@ -1485,12 +1810,26 @@ pub(crate) fn flush(dir: &Directory) -> Result<(), String> {
 
 /// A launch's phases charged (each turn, 0601), and each instance's end: done, or to run again at what its slots need
 /// (a phase that bounds its capacity by growing or by running again; else refused). `program`'s, after its command.
-fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], items: &[u64], rooms: &mut [Meter]) -> Result<Vec<Drove>, String> {
+/// A run again for room (`first` false) is the same launch: its phases' turns are charged, none counted a launch, as
+/// a twin's phase grown and run again within the launch is not.
+fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], items: &[u64], rooms: &mut [Meter], first: bool) -> Result<Vec<Drove>, String> {
+    // No phase ran a turn: its guard failed (`delta_guard`), and the launch ran nothing, as a twin's under a failed
+    // guard is not run: nothing charged.
+    if !turns.is_empty() && turns.iter().all(|&t| t == 0) && rooms.iter().all(|r| r.fault.is_none() && r.no_needs()) {
+        return Ok(rooms.iter().map(|_| Drove::Done).collect());
+    }
+    // The header phase, the runner's, first where the operation has one (`device_phases`).
+    let (turns, items) = if !sig.has_header() {
+        (turns, items)
+    } else {
+        charge_header(sig, dir, first)?;
+        (&turns[1..], &items[1..])
+    };
     for ((p, &n), &m) in v.shape.iter().zip(turns).zip(items) {
         for t in 0..n.max(1) {
             dir.charge(sig.name, p.name)?;
             if dir.validating() {
-                dir.account(sig.name, p.name, t == 0, if t == 0 { m } else { 0 }, 0);
+                dir.account(sig.name, p.name, first && t == 0, if t == 0 { m } else { 0 }, 0);
             }
         }
     }
@@ -1510,7 +1849,7 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
             drove.push(Drove::Done);
             continue;
         }
-        let needs: Vec<(usize, usize)> = room.take_needs().iter().enumerate().filter(|n| *n.1 > 0).map(|(s, &n)| (s, n)).collect(); // copy: not block data (the host's list of the slots to grow)
+        let needs: Vec<(usize, usize)> = room.take_needs().iter().enumerate().filter(|n| *n.1 > 0).map(|(s, &n)| (s, n)).collect();
         if !regrow {
             let (s, need) = needs[0];
             return Err(format!("{}: slot {s} ({}) needs a capacity of {need} bytes, and has {}: refused", sig.name, sig.slots[s].name, room.capacity[s]));
@@ -1523,10 +1862,117 @@ fn settle_launch(sig: &Signature, v: &Version, dir: &Directory, turns: &[u32], i
 /// A UKL version's phases run on its device as one command (`OnDevice::program`), each phase's turns charged: done,
 /// or, where a slot was found too small, to run again at the capacities its slots need (`execute` grows them and binds
 /// the launch again: a phase that bounds its capacity by growing or by running again; else refused).
-fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevice, source: &'static str, entry: &'static str, rooms: &mut [Meter]) -> Result<Vec<Drove>, String> {
-    let phases: Vec<DevicePhase> = v.shape.iter().map(DevicePhase::of).collect(); // copy: not block data (the phases' launch settings)
-    let (turns, items) = bound.program(source, entry, &phases, rooms)?;
-    settle_launch(sig, v, dir, &turns, &items, rooms)
+#[allow(clippy::too_many_arguments)]
+fn program(sig: &Signature, v: &Version, dir: &Directory, bound: &mut dyn OnDevice, source: &'static str, entry: &'static str, rooms: &mut [Meter], first: bool, guard: Option<&Guard>) -> Result<Vec<Drove>, String> {
+    let phases = device_phases(sig, v);
+    let (turns, items) = bound.program(source, entry, &phases, rooms, guard)?;
+    settle_launch(sig, v, dir, &turns, &items, rooms, first)
+}
+
+/// A version's phases as a device queues them: the header phase the runner adds where the operation declares
+/// references (AD-003 A4: `<name>_header`, one item), then its own.
+fn device_phases(sig: &Signature, v: &Version) -> Vec<DevicePhase> {
+    let header = sig.has_header().then_some(DevicePhase { name: HEADER, group: false, turns: 1, rounds: false });
+    header.into_iter().chain(v.shape.iter().map(DevicePhase::of)).collect()
+}
+
+/// The header phase's name: its kernels are `<name>_header` and `<name>_header_items` (`ukl::header_kernels`).
+pub const HEADER: &str = "header";
+
+/// The header phase charged as any phase's turn, and counted in the validation mode (one item; a launch on its first
+/// run, `first`).
+fn charge_header(sig: &Signature, dir: &Directory, first: bool) -> Result<(), String> {
+    dir.charge(sig.name, HEADER)?;
+    if dir.validating() {
+        dir.account(sig.name, HEADER, first, 1, 0);
+    }
+    Ok(())
+}
+
+/// The operation's header phase on the CPU (AD-003 A4: "the operation that fills the block writes its header first"):
+/// each slot's references its interface declares (`Refers`), written in its block's reference table from the params'
+/// pairs, as the UKL version's `<name>_header` writes them (`delta_refer`).
+fn twin_header(sig: &Signature, ctx: &mut Ctx<'_, '_, '_>) {
+    let params: &[u8] = ctx.params;
+    for r in sig.refers {
+        let at = refers_at(sig, r);
+        let out = ctx.pin_mut(r.slot).bytes_mut().expect("a REFERS slot is written (Registry::declare)");
+        rerail_blocks::gens::write_refs(out, &params[at..at + 8 * r.n]);
+    }
+    // Each runs block this launch writes first, begun here (`begins_at`): its rows' shape as its `RUNS` row says, its
+    // room the block's.
+    if sig.runs.is_empty() {
+        return;
+    }
+    let begins = rerail_blocks::gens::word::<u32>(params, begins_at(sig));
+    for (k, r) in sig.runs.iter().enumerate() {
+        if begins >> k & 1 == 0 {
+            continue;
+        }
+        let shape = match r.shape {
+            RunsShape::Fixed(n) => fixed_shape(n).expect("a shape it fixes (Registry::declare)"),
+            RunsShape::Like(n) => {
+                let (k, f) = like_slot(sig, n).expect("a like slot (Registry::declare)");
+                let at = if f.c == "uint64_t" { rerail_blocks::gens::word::<u64>(params, f.at) as usize } else { rerail_blocks::gens::word::<u32>(params, f.at) as usize };
+                rerail_blocks::layer::Runs::new(&ctx.read(k)[at..]).head.shape
+            }
+            RunsShape::Rel(k) => {
+                let (rels, g, k) = rel_slot(sig, k).expect("a rel slot (Registry::declare)");
+                let out = rerail_blocks::gens::word::<u32>(params, g.at) as usize * rerail_delta_twins::wave::OUTS + k;
+                let b = ctx.read(rels);
+                rerail_blocks::gens::word::<rerail_blocks::layer::ShapeW>(b, rerail_delta_twins::wave::shape_at(b, out))
+            }
+            RunsShape::Of(f) => {
+                let id = block_id_in(sig, params, f).expect("a layer the launch begins from (`with_begins`)");
+                let b = ctx.table.block(id).expect("the chain member a RUNS row names, reached by the launch");
+                // A layer's shape, or a delta's (AD-004).
+                match rerail_blocks::layer::Runs::of(b) {
+                    Some(r) => r.head.shape,
+                    None => rerail_blocks::layer::Layer::new(b).expect("a RUNS row names a layer or a delta").head.shape,
+                }
+            }
+        };
+        rerail_blocks::layer::begin_runs(ctx.pin_mut(r.slot).bytes_mut().expect("a RUNS slot is written (Registry::declare)"), &shape);
+    }
+}
+
+/// Where the runs slots' begins lie in a launch's params (AD-003 A4): a word past the operation's params, at 8 bytes,
+/// bit `k` set when the launch writes its `k`th `RUNS` slot's block first. The runner's (`with_begins`).
+pub const fn begins_at(sig: &Signature) -> usize {
+    sig.params.size.next_multiple_of(8)
+}
+
+/// The block id params field `field` holds, or none (`NONE`, of its width).
+fn block_id_in(sig: &Signature, params: &[u8], field: &str) -> Option<u32> {
+    let f = sig.params.fields.iter().find(|x| x.name == field)?;
+    let id = if f.c == "uint64_t" { rerail_blocks::gens::word::<u64>(params, f.at) } else { u64::from(rerail_blocks::gens::word::<u32>(params, f.at)) };
+    (id != u64::MAX && id != u64::from(u32::MAX)).then_some(id as u32)
+}
+
+/// The params of an instance of `sig` over `slots`, with its begins (`begins_at`): each runs slot whose block the
+/// directory has not seen begun, and whose shape the launch has (a layer its `RUNS` row names, or a fixed one), is
+/// begun by this launch, its first writer; the directory notes it begun.
+fn with_begins(sig: &Signature, dir: &Directory, slots: &[BlockId], params: &[u8]) -> Vec<u8> {
+    let mut p = params.to_vec();
+    p.resize(begins_at(sig) + 8, 0);
+    let mut begins = 0u32;
+    for (k, r) in sig.runs.iter().enumerate() {
+        let has = match r.shape {
+            RunsShape::Fixed(_) | RunsShape::Like(_) | RunsShape::Rel(_) => true,
+            RunsShape::Of(f) => block_id_in(sig, params, f).is_some(),
+        };
+        if has && !dir.begun(slots[r.slot]) {
+            dir.set_begun(slots[r.slot]);
+            begins |= 1 << k;
+        }
+    }
+    rerail_blocks::gens::set_word::<u32>(&mut p, begins_at(sig), begins);
+    p
+}
+
+/// Where a `REFERS` row's pairs begin in its operation's params: its field's offset.
+pub fn refers_at(sig: &Signature, r: &Refers) -> usize {
+    sig.params.fields.iter().find(|f| f.name == r.field).map(|f| f.at).expect("a REFERS row names a params field (Registry::declare)")
 }
 
 /// How a launch's phases ended: every one ran, or one asked for the launch to run again at the capacities it needs.
@@ -1547,7 +1993,7 @@ enum Drove {
 ///   depth or a sample fails the launch, as does a report of one its phase does not bound; a slot found too small is
 ///   refused, grown within its reservation and the phase run again, or the launch run again, as its capacity bound
 ///   says; a phase that runs again stops at its bound on turns, past which the launch fails.
-fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &[BlockId], r: &mut dyn Runs) -> Result<Drove, String> {
+fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &[BlockId], r: &mut dyn Runs, first: bool) -> Result<Drove, String> {
     let mut fixed = Vec::with_capacity(v.shape.len());
     for (k, p) in v.shape.iter().enumerate() {
         fixed.push(if p.found == Found::Fixed { Some(r.items(k)?) } else { None });
@@ -1580,19 +2026,22 @@ fn drive(sig: &Signature, v: &Version, tiling: Tiling, dir: &Directory, slots: &
             for k2 in order {
                 let lo = k2 * t;
                 r.run(k, Tile { lo: lo as u32, hi: (lo + t).min(n) as u32 })?;
-                if let Some(f) = r.meter().and_then(|m| m.fault.take()) {
-                    return Err(format!("{}: phase {}: {f}", sig.name, phase.name));
+                match r.meter().and_then(|m| m.fault.take()) {
+                    // Its data refused (AD-002): over, its control saying why, as a device's launch reads back.
+                    Some(Fault::Refused(_)) => return Ok(Drove::Refused),
+                    Some(f) => return Err(format!("{}: phase {}: {f}", sig.name, phase.name)),
+                    None => {}
                 }
             }
             if dir.validating() {
                 let reads = dir.state_reads().load(std::sync::atomic::Ordering::Relaxed) - read0;
-                dir.account(sig.name, phase.name, turn == 1 && grown == 0, n as u64, reads);
+                dir.account(sig.name, phase.name, first && turn == 1 && grown == 0, n as u64, reads);
             }
             if let Some(m) = r.meter()
                 && !m.no_needs()
             {
                 let taken = m.take_needs();
-                let needs: Vec<(usize, usize)> = taken.iter().enumerate().filter(|n| *n.1 > 0).map(|(s, &n)| (s, n)).collect(); // copy: not block data (the host's list of the slots to grow)
+                let needs: Vec<(usize, usize)> = taken.iter().enumerate().filter(|n| *n.1 > 0).map(|(s, &n)| (s, n)).collect();
                 let (s, need) = needs[0];
                 match phase.capacity() {
                     Some(Over::Grow) => {

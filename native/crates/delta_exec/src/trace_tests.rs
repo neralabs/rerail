@@ -8,7 +8,6 @@ use super::*;
 use crate::op::{Status, Tiling};
 use rerail_blocks::bistate::{ColumnIndex, Read, States, check};
 use rerail_blocks::layer::{ColType, RunsW};
-use rerail_blocks::region::pin_block;
 use rerail_blocks::ids::RowId;
 use rerail_blocks::layer::mix;
 use std::collections::BTreeSet;
@@ -41,8 +40,7 @@ fn rng(seed: u64) -> impl FnMut() -> u64 {
 /// A run's δ runs: `pairs` pushed by a writer, in the order given.
 fn runs(dir: &mut Directory, t: &Trace, pairs: &[(Vec<i64>, i32)]) -> BlockId {
     let id = t.open(dir, pairs.len());
-    let b = dir.block(id).unwrap();
-    let pin = pin_block(&b, "writer", true).unwrap();
+    let pin = dir.runs_pin(id, t.shape(), "writer").unwrap();
     let w = RunsW::new(&pin);
     for (r, d) in pairs {
         w.push(r, *d).expect("room");
@@ -145,7 +143,7 @@ fn random_trace(s: &Shape, seed: u64, rounds: usize) {
         let (pairs, next) = random_run_with_history(&mut r, &set, &gone_before);
         gone_before.extend(set.difference(&next).cloned());
         let id = runs(&mut dir, &t, &pairs);
-        let h = t.commit(&reg, &mut dir, id, tilings[step % tilings.len()]).unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"));
+        let h = t.consolidate(&reg, &mut dir, id, tilings[step % tilings.len()]).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"));
         sets.push(next);
         heads.push(Some(h));
     }
@@ -216,6 +214,185 @@ fn random_trace(s: &Shape, seed: u64, rounds: usize) {
     }
 }
 
+/// A delta on the chain (AD-004): `pairs` pushed by a writer into a runs block, which refers to the head below it and
+/// is frozen (a delta that is a before is written no more). Its block, the chain's new head.
+fn delta(reg: &crate::op::Runner, dir: &mut Directory, t: &Trace, below: Option<BlockId>, pairs: &[(Vec<i64>, i32)]) -> BlockId {
+    let id = runs(dir, t, pairs);
+    if let Some(b) = below {
+        reg.refer(dir, id, &[(b, BODY_AT)]).unwrap();
+    }
+    dir.freeze(id).unwrap();
+    id
+}
+
+/// AD-004 step 1: a random chain of layers, then deltas stacked on them (runs blocks as their writers left them, read
+/// by their value index), reads as its set at every state: each state's rows, each partition restricted, a probe, and
+/// each change between two states (L1, its rows gone and added, the least one between neighbours, its partitions).
+#[test]
+fn a_chain_of_layers_and_deltas_reads_as_its_set() {
+    std::thread::scope(|sc| {
+        for seed in [42, 7] {
+            sc.spawn(move || layers_and_deltas(seed, 4, 5));
+        }
+        // Deltas alone: a chain no layer is under.
+        sc.spawn(move || layers_and_deltas(3, 0, 5));
+    });
+}
+
+fn layers_and_deltas(seed: u64, layers: usize, deltas: usize) {
+    let (reg, mut dir, mut t) = setup();
+    let mut r = rng(seed);
+    let mut sets: Vec<Rows> = vec![Rows::new()];
+    let mut heads: Vec<Option<BlockId>> = vec![None];
+    let mut gone_before = Rows::new();
+    for step in 0..layers + deltas {
+        let set = sets.last().unwrap().clone();
+        let (pairs, next) = random_run_with_history(&mut r, &set, &gone_before);
+        gone_before.extend(set.difference(&next).cloned());
+        let h = if step < layers {
+            let id = runs(&mut dir, &t, &pairs);
+            t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"))
+        } else {
+            delta(&reg, &mut dir, &t, *heads.last().unwrap(), &pairs)
+        };
+        sets.push(next);
+        heads.push(Some(h));
+    }
+    let l = t.read(&dir, &[*heads.last().unwrap()]).unwrap();
+    let table = l.table();
+    for (k, set) in sets.iter().enumerate() {
+        let s = t.state(&table, heads[k]).unwrap();
+        assert_eq!(&rows_of(&s), set, "seed {seed}: state {k} is its set");
+        assert_eq!(s.scan().count(), set.len(), "seed {seed}: state {k}: a scan gives each row once");
+        let live = (0..Read::end(&s).get()).filter(|&i| Read::live(&s, RowId::new(i))).count();
+        assert_eq!(live, set.len(), "seed {seed}: state {k}: its live ids are its rows");
+        for p in parts_of(set).into_iter().chain([3, 99]) {
+            let want: Rows = set.iter().filter(|x| x[0] == p).cloned().collect();
+            assert_eq!(rows_of(&States::restrict(&s, p)), want, "seed {seed}: state {k}, partition {p}");
+            assert_eq!(States::restrict(&s, p).scan().count(), want.len(), "seed {seed}: state {k}, partition {p}: each row once");
+        }
+        let cols: Vec<ColumnIndex> = ColumnIndex::all(3).collect();
+        for x in set.iter().step_by(17) {
+            let found: Vec<RowId> = s.matching(&cols, x).collect();
+            assert_eq!(found.len(), 1, "seed {seed}: state {k}: a probe finds the one live row {x:?}");
+            assert_eq!(&row(&s, found[0]), x);
+        }
+        for x in gone_before.iter().filter(|x| !set.contains(*x)).take(20) {
+            assert_eq!(s.matching(&cols, x).count(), 0, "seed {seed}: state {k}: a probe finds no gone row {x:?}");
+        }
+    }
+    for k in 1..sets.len() {
+        for j in [k - 1, k.saturating_sub(4), 0].into_iter().collect::<BTreeSet<_>>() {
+            let b = t.change(&table, heads[j], heads[k]).unwrap();
+            check(&b);
+            let gone: Rows = b.gone().map(|id| row(b.before().unwrap(), id)).collect();
+            let added: Rows = b.added().map(|id| row(b.after(), id)).collect();
+            assert_eq!(b.counts(), (gone.len(), added.len()), "seed {seed}: {j}→{k}: its counts");
+            let back: Rows = gone.intersection(&added).cloned().collect();
+            if j + 1 == k {
+                assert!(back.is_empty(), "seed {seed}: {j}→{k} is the least change");
+            }
+            assert_eq!(gone.difference(&back).cloned().collect::<Rows>(), sets[j].difference(&sets[k]).cloned().collect::<Rows>(), "seed {seed}: {j}→{k}: gone");
+            assert_eq!(added.difference(&back).cloned().collect::<Rows>(), sets[k].difference(&sets[j]).cloned().collect::<Rows>(), "seed {seed}: {j}→{k}: added");
+            let mut ps = Vec::new();
+            b.changed_parts(&mut |p| ps.push(p));
+            ps.sort();
+            assert_eq!(ps, changed(&sets[j], &sets[k]), "seed {seed}: {j}→{k}: the changed partitions");
+            if j + 1 == k {
+                for p in parts_of(&sets[j]).union(&parts_of(&sets[k])) {
+                    check(&b.restrict(*p));
+                }
+            }
+        }
+    }
+    // The state's digest as a set: a delta's pairs' moves on its newest layer's.
+    for (k, set) in sets.iter().enumerate() {
+        let want = set.iter().fold(0u64, |a, x| a.wrapping_add(rerail_blocks::row_digest(x.iter().copied())));
+        assert_eq!(t.state(&table, heads[k]).unwrap().state().digest(), want, "seed {seed}: state {k}'s digest is its set's");
+    }
+}
+
+/// A fold (AD-004 step 2): the newest `count` members of the chain at `head` merged into one layer over `below` (a
+/// layer: a fold takes every delta), as `Trace::roll_up` launches it; its room the members' items (a layer's rows and
+/// kills, a delta's pairs). The new head.
+fn fold(reg: &crate::op::Runner, dir: &mut Directory, t: &Trace, head: BlockId, count: u32, below: Option<BlockId>, tiling: Tiling) -> BlockId {
+    let items: usize = {
+        let l = t.read(dir, &[Some(head)]).unwrap();
+        let table = l.table();
+        let s = t.state(&table, Some(head)).unwrap().state();
+        s.members().take(count as usize).map(|(_, m)| m.n() + m.layer().map_or(0, |l| l.kills().len())).sum()
+    };
+    let out = dir.make_placed(t.shape().placement, kind::FACTS, out_bytes(items), layer_room(t.shape(), items)).unwrap();
+    if let Some(b) = below {
+        dir.refer(out, b, BODY_AT).unwrap();
+    }
+    let scratch = scratch_slot(dir, items);
+    let mut params = [0u8; MergeP::SIZE];
+    MergeP { head: head.0, count, below: below.map_or(NONE, |b| b.0), below_at: BODY_AT as u32 }.write(&mut params);
+    reg.run(dir, &MERGE, &[head, out, scratch], &params, tiling).unwrap_or_else(|e| panic!("a fold of {count}: {e}"));
+    dir.release(scratch);
+    dir.freeze(out).unwrap();
+    out
+}
+
+/// AD-004 step 2: a random chain of layers, then deltas on them, folded at every depth (every delta, and none or
+/// more of the layers below them), at varied tilings: each fold's state is the newest set, its rows one layer over the
+/// layers it kept, and the change from each kept state to it is the sets' (L1).
+#[test]
+fn a_fold_of_deltas_and_layers_reads_as_before_it() {
+    std::thread::scope(|sc| {
+        for seed in [42, 7] {
+            sc.spawn(move || folds(seed, 3, 4));
+        }
+        sc.spawn(move || folds(3, 0, 4));
+    });
+}
+
+fn folds(seed: u64, layers: usize, deltas: usize) {
+    let (reg, mut dir, mut t) = setup();
+    let mut r = rng(seed);
+    let mut sets: Vec<Rows> = vec![Rows::new()];
+    let mut heads: Vec<Option<BlockId>> = vec![None];
+    let mut gone_before = Rows::new();
+    for step in 0..layers + deltas {
+        let set = sets.last().unwrap().clone();
+        let (pairs, next) = random_run_with_history(&mut r, &set, &gone_before);
+        gone_before.extend(set.difference(&next).cloned());
+        let h = if step < layers {
+            let id = runs(&mut dir, &t, &pairs);
+            t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()
+        } else {
+            delta(&reg, &mut dir, &t, *heads.last().unwrap(), &pairs)
+        };
+        sets.push(next);
+        heads.push(Some(h));
+    }
+    let head = heads.last().unwrap().unwrap();
+    let tilings = [Tiling::WHOLE, Tiling { tile: 1, seed: 9 }, Tiling { tile: 5, seed: 0 }];
+    for kept in 0..=layers {
+        let count = (layers + deltas - kept) as u32;
+        let out = fold(&reg, &mut dir, &t, head, count, heads[kept], tilings[kept % tilings.len()]);
+        let l = t.read(&dir, &[Some(out)]).unwrap();
+        let table = l.table();
+        let s = t.state(&table, Some(out)).unwrap();
+        assert_eq!(&rows_of(&s), sets.last().unwrap(), "seed {seed}: a fold over {kept} layers is the newest set");
+        assert_eq!(s.scan().count(), sets.last().unwrap().len(), "seed {seed}: a fold over {kept}: each row once");
+        assert_eq!(s.state().members().count(), kept + 1, "seed {seed}: one layer over the {kept} kept");
+        assert!(s.state().members().all(|(_, m)| m.layer().is_some()), "seed {seed}: a fold leaves layers only");
+        let want = sets.last().unwrap().iter().fold(0u64, |a, x| a.wrapping_add(rerail_blocks::row_digest(x.iter().copied())));
+        assert_eq!(s.state().digest(), want, "seed {seed}: a fold's digest is its set's");
+        let b = t.change(&table, heads[kept], Some(out)).unwrap();
+        check(&b);
+        let gone: Rows = b.gone().map(|id| row(b.before().unwrap(), id)).collect();
+        let added: Rows = b.added().map(|id| row(b.after(), id)).collect();
+        assert!(gone.is_disjoint(&added), "seed {seed}: a fold over {kept} is the least change from it");
+        assert_eq!(gone, sets[kept].difference(sets.last().unwrap()).cloned().collect::<Rows>(), "seed {seed}: {kept}: gone");
+        assert_eq!(added, sets.last().unwrap().difference(&sets[kept]).cloned().collect::<Rows>(), "seed {seed}: {kept}: added");
+        drop(l);
+        dir.release(out);
+    }
+}
+
 /// P§1: compose and invert. Two changes in turn compose to the change across both; a change then its inverse is the
 /// identity; an inverse swaps gone and added.
 #[test]
@@ -227,7 +404,7 @@ fn changes_compose_and_invert() {
     for _ in 0..3 {
         let (pairs, next) = random_run(&mut r, &set);
         let id = runs(&mut dir, &t, &pairs);
-        heads.push(Some(t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap()));
+        heads.push(Some(t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()));
         set = next;
     }
     let l = t.read(&dir, &[t.head()]).unwrap();
@@ -258,11 +435,11 @@ fn the_committed_state_is_readable_while_the_next_is_written() {
     let mut r = rng(11);
     let (pairs, set) = random_run(&mut r, &Rows::new());
     let id = runs(&mut dir, &t, &pairs);
-    let h1 = t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap();
+    let h1 = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     let reader = t.read(&dir, &[Some(h1)]).unwrap();
     let (pairs, next) = random_run(&mut r, &set);
     let id = runs(&mut dir, &t, &pairs);
-    let h2 = t.commit(&reg, &mut dir, id, Tiling { tile: 3, seed: 1 }).expect("a commit beside a reader of the state below");
+    let h2 = t.consolidate(&reg, &mut dir, id, Tiling { tile: 3, seed: 1 }).map(|h| h.expect("a head")).expect("a commit beside a reader of the state below");
     let table = reader.table();
     assert_eq!(rows_of(&t.state(&table, Some(h1)).unwrap()), set, "the reader's state is as it was");
     drop(reader);
@@ -276,28 +453,31 @@ fn the_committed_state_is_readable_while_the_next_is_written() {
 fn consolidate_refuses_what_is_not_a_set_change() {
     let (reg, mut dir, mut t) = setup();
     let id = runs(&mut dir, &t, &[(vec![1, 2, 3], 1), (vec![1, 2, 4], 1)]);
-    let h = t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap();
+    let h = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     for (pairs, why) in [
         (vec![(vec![1, 2, 5], -1)], "a row gone is not live"),
         (vec![(vec![1, 2, 3], 1)], "a row added is already live"),
         (vec![(vec![1, 2, 6], 1), (vec![1, 2, 6], 1)], "diffs sum past ±1"),
     ] {
         let id = runs(&mut dir, &t, &pairs);
-        let e = t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap_err();
+        let e = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_err();
         assert!(e.contains(why), "{e}");
         assert_eq!(t.head(), Some(h), "the head stays");
     }
     let id = t.open(&mut dir, 1);
+    // Its room is the block's (AD-003 A4: at least the one asked).
+    let room = dir.noted(id) as i64;
     {
-        let b = dir.block(id).unwrap();
-        let pin = pin_block(&b, "writer", true).unwrap();
+        let pin = dir.runs_pin(id, t.shape(), "writer").unwrap();
         let w = RunsW::new(&pin);
-        assert!(w.push(&[1, 1, 1], 1).is_some());
+        for k in 0..room {
+            assert!(w.push(&[1, 1, 100 + k], 1).is_some());
+        }
         assert!(w.push(&[1, 1, 2], 1).is_none(), "past its room a push is counted, not written");
         assert!(w.push(&[1, 1, 3], 1).is_none());
     }
-    let e = t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap_err();
-    assert!(e.contains("rerun at 3"), "{e}");
+    let e = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap_err();
+    assert!(e.contains(&format!("rerun at {}", room + 2)), "{e}");
     let l = t.read(&dir, &[t.head()]).unwrap();
     assert_eq!(rows_of(&t.state(&l.table(), t.head()).unwrap()), [vec![1, 2, 3], vec![1, 2, 4]].into_iter().collect());
 }
@@ -314,7 +494,7 @@ fn a_roll_up_merges_layers_and_lets_the_merged_generations_go() {
     for _ in 0..4 {
         let (pairs, next) = random_run(&mut r, &set);
         let id = runs(&mut dir, &t, &pairs);
-        heads.push(t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap());
+        heads.push(t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap());
         set = next;
     }
     assert!(heads.iter().all(|&h| dir.alive(h)), "each generation lives: the head refers to the one below, and so on");
@@ -421,7 +601,7 @@ fn every_index_kind_answers_its_probes() {
         }
         let next: Rows = if step == 0 { next.into_iter().chain((0..200).map(|k| vec![1, 7, k])).collect() } else { next };
         let id = runs(&mut dir, &t, &pairs);
-        t.commit(&reg, &mut dir, id, tilings[step % 3]).unwrap();
+        t.consolidate(&reg, &mut dir, id, tilings[step % 3]).map(|h| h.expect("a head")).unwrap();
         set = next;
     }
     let check_probes = |dir: &Directory, t: &Trace, set: &Rows| {
@@ -474,7 +654,7 @@ fn a_deep_chain_reads_as_its_set() {
     for _ in 0..14 {
         let (pairs, next) = random_run(&mut r, sets.last().unwrap());
         let id = runs(&mut dir, &t, &pairs);
-        heads.push(Some(t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap()));
+        heads.push(Some(t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap()));
         sets.push(next);
     }
     {
@@ -505,7 +685,7 @@ fn a_kill_search_past_64_layers_fails_its_bound() {
         let mut last = Ok(None);
         for k in 0..66 {
             let id = runs(&mut dir, &t, &[(vec![1, k, 0], 1)]);
-            last = t.commit(&reg, &mut dir, id, Tiling::WHOLE).map(Some);
+            last = t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).map(Some);
             if last.is_err() {
                 assert_eq!((roll, k), (RollUp::Never, 65), "the 66th commit searches 65 layers");
                 break;
@@ -550,7 +730,7 @@ fn committed(runs_of: &[Vec<(Vec<i64>, i32)>]) -> (crate::op::Runner, Directory,
     let mut heads = vec![None];
     for (k, pairs) in runs_of.iter().enumerate() {
         let id = runs(&mut dir, &t, pairs);
-        heads.push(Some(t.commit(&reg, &mut dir, id, Tiling { tile: 3, seed: k as u64 }).unwrap_or_else(|e| panic!("run {k}: {e}"))));
+        heads.push(Some(t.consolidate(&reg, &mut dir, id, Tiling { tile: 3, seed: k as u64 }).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("run {k}: {e}"))));
     }
     (reg, dir, t, heads)
 }
@@ -762,7 +942,7 @@ fn a_geometric_trace_keeps_log_layers() {
         let (pairs, next) = if step == 0 { big_run(&mut r, 3000) } else { small_run(&mut r, &set, 60) };
         size += pairs.len() as u64;
         let id = runs(&mut dir, &t, &pairs);
-        t.commit(&reg, &mut dir, id, Tiling { tile: 3, seed: step }).unwrap_or_else(|e| panic!("step {step}: {e}"));
+        t.consolidate(&reg, &mut dir, id, Tiling { tile: 3, seed: step }).map(|h| h.expect("a head")).unwrap_or_else(|e| panic!("step {step}: {e}"));
         set = next;
         let l = t.read(&dir, &[t.head()]).unwrap();
         let table = l.table();
@@ -821,7 +1001,7 @@ fn levels_are_a_column_one_live_a_key() {
     assert_eq!(t.shape().level_col(), Some(2));
     let commit = |t: &mut Trace, dir: &mut Directory, pairs: &[(Vec<i64>, i32)], tile: u32| {
         let id = runs(dir, t, pairs);
-        t.commit(&reg, dir, id, Tiling { tile, seed: 3 })
+        t.consolidate(&reg, dir, id, Tiling { tile, seed: 3 }).map(|h| h.expect("a head"))
     };
     let first: Vec<(Vec<i64>, i32)> = (0..300).map(|k| (vec![k % 5, k, 0], 1)).collect();
     commit(&mut t, &mut dir, &first, 7).unwrap();
@@ -850,7 +1030,8 @@ fn levels_are_a_column_one_live_a_key() {
 /// P§12's placement, a kept file: each layer's block a file in the directory's kept folder, mapped where it lies.
 /// The folder holds the blocks the trace reaches and no others (a rolled-up generation's file goes with it), and a
 /// new directory opened from the folder reads the trace as its set: each block mapped as it lies, its references from
-/// its own table, the head the layer no other refers to. The trace goes on committing there.
+/// its own table, the head the layer no other refers to. The trace goes on committing there. Its runs lie in kept
+/// files too (AD-004: a delta is kept as it lies).
 #[test]
 fn a_kept_trace_lies_in_its_files_and_opens_again() {
     use rerail_blocks::layer::Placement;
@@ -865,13 +1046,13 @@ fn a_kept_trace_lies_in_its_files_and_opens_again() {
     {
         let mut dir = Directory::default();
         let mut t = Trace::new(&s).unwrap();
-        let id = runs(&mut dir, &t, &[(vec![1, 2, 3], 1)]);
-        assert!(t.commit(&reg, &mut dir, id, Tiling::WHOLE).err().unwrap().contains("kept folder"));
+        // A kept trace's runs lie where its members do (AD-004): a directory with no kept folder makes none.
+        assert!(t.try_open(&mut dir, 1).err().unwrap().contains("kept folder"));
         let mut dir = Directory::default().with_kept(&folder);
         for step in 0..12u64 {
             let (pairs, next) = if step == 0 { big_run(&mut r, 2000) } else { small_run(&mut r, &set, 40) };
             let id = runs(&mut dir, &t, &pairs);
-            t.commit(&reg, &mut dir, id, Tiling { tile: 3, seed: step }).unwrap();
+            t.consolidate(&reg, &mut dir, id, Tiling { tile: 3, seed: step }).map(|h| h.expect("a head")).unwrap();
             set = next;
         }
         let l = t.read(&dir, &[t.head()]).unwrap();
@@ -893,7 +1074,7 @@ fn a_kept_trace_lies_in_its_files_and_opens_again() {
     }
     let (pairs, next) = small_run(&mut r, &set, 40);
     let id = runs(&mut dir, &t, &pairs);
-    t.commit(&reg, &mut dir, id, Tiling::WHOLE).unwrap();
+    t.consolidate(&reg, &mut dir, id, Tiling::WHOLE).map(|h| h.expect("a head")).unwrap();
     {
         let l = t.read(&dir, &[t.head()]).unwrap();
         let table = l.table();
@@ -963,7 +1144,7 @@ fn a_slab_trace_lies_in_its_slabs() {
     for step in 0..10u64 {
         let (pairs, next) = if step == 0 { big_run(&mut r, 1500) } else { small_run(&mut r, &set, 40) };
         let id = runs(&mut dir, &t, &pairs);
-        t.commit(&reg, &mut dir, id, Tiling { tile: 2, seed: step }).unwrap();
+        t.consolidate(&reg, &mut dir, id, Tiling { tile: 2, seed: step }).map(|h| h.expect("a head")).unwrap();
         set = next;
         let l = t.read(&dir, &[t.head()]).unwrap();
         let table = l.table();
@@ -1004,7 +1185,7 @@ fn every_encoding_reads_as_its_set() {
         for step in 0..4u64 {
             let (pairs, next) = random_run(&mut r, &set);
             let id = runs(&mut dir, &t, &pairs);
-            t.commit(&reg, &mut dir, id, Tiling { tile: 2, seed: step }).unwrap();
+            t.consolidate(&reg, &mut dir, id, Tiling { tile: 2, seed: step }).map(|h| h.expect("a head")).unwrap();
             set = next;
         }
         t.roll_up(&reg, &mut dir, 3, Tiling { tile: 3, seed: 1 }).unwrap();
@@ -1079,7 +1260,7 @@ fn a_dict_column_past_its_scratch_grows_the_slot_and_runs_again() {
         }
         reg.run(&dir, &CONSOLIDATE, &case.slots, &case.params, Tiling { tile: 1, seed: 3 }).unwrap();
         let l = dir.read("t", &[case.slots[1]]).unwrap();
-        let facts = facts_of(&l.table(), 1, l.block(0));
+        let facts = facts_of(&l.table(), 1, l.block(0), None);
         let tags: Vec<u32> = match Layer::new(l.block(0)).unwrap().own {
             OwnRows::Packed { p, .. } => p.cols.as_slice().iter().map(|c| c.hi.tag).collect(),
             _ => panic!("a Dict layer's rows are packed"),
@@ -1092,4 +1273,126 @@ fn a_dict_column_past_its_scratch_grows_the_slot_and_runs_again() {
     assert!(grown > 4096, "the scratch slot grew: {grown}");
     assert_eq!(small_tags, tags);
     assert_eq!(got, want, "the same layer");
+}
+
+/// AD-004: a delta's key index. A probe of a delta on a key column (here its order's first) reads its key's bucket,
+/// not its pairs: a probe of a chain of two deltas of 8000 and 2000 pairs reads the rows of its key and the few its
+/// buckets share, and finds what the set holds; a probe on another column scans, and finds the same.
+#[test]
+fn a_probe_of_a_delta_reads_its_keys_bucket() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    let s = Shape::run(vec![ColType::I64, ColType::I32], vec![0, 1], None);
+    let (reg, mut dir, t) = setup_of(&s);
+    let n = 4000i64;
+    let first: Vec<(Vec<i64>, i32)> = (0..n).flat_map(|k| [(vec![k, k % 7], 1), (vec![k, 100 + k % 3], 1)]).collect();
+    let base = delta(&reg, &mut dir, &t, None, &first);
+    // Over it: each fourth key's first row gone, and a row come.
+    let second: Vec<(Vec<i64>, i32)> = (0..n).step_by(4).flat_map(|k| [(vec![k, k % 7], -1), (vec![k, 200], 1)]).collect();
+    let head = delta(&reg, &mut dir, &t, Some(base), &second);
+    let mut set: Rows = first.iter().map(|(r, _)| r.clone()).collect();
+    for (r, d) in &second {
+        if *d < 0 { set.remove(r) } else { set.insert(r.clone()) };
+    }
+    let l = t.read(&dir, &[Some(head)]).unwrap();
+    let table = l.table();
+    let st = t.state(&table, Some(head)).unwrap();
+    let reads = AtomicU64::new(0);
+    let (c0, c1) = ([ColumnIndex::new(0)], [ColumnIndex::new(1)]);
+    let (mut most, mut probes) = (0u64, 0u64);
+    for k in (0..n).step_by(13).chain([n, n + 5, -1]) {
+        let want: Rows = set.iter().filter(|r| r[0] == k).cloned().collect();
+        reads.store(0, Relaxed);
+        let got: Rows = st.state().counted(&reads).matching(&c0, &[k]).map(|id| row(&st, id)).collect();
+        assert_eq!(got, want, "key {k}: its rows");
+        most = most.max(reads.load(Relaxed));
+        probes += 1;
+    }
+    assert!(most <= 24, "a probe of a key reads its bucket, not the deltas' 10000 pairs: {most} rows read at most of {probes}");
+    for v in [3, 101, 200, 999] {
+        let want: Rows = set.iter().filter(|r| r[1] == v).cloned().collect();
+        let got: Rows = st.state().matching(&c1, &[v]).map(|id| row(&st, id)).collect();
+        assert_eq!(got, want, "column 1 (no key index) = {v}: a scan finds the same");
+    }
+}
+
+/// AD-004: a state a reader holds is never folded away. A geometric trace folds each push that is due, unless a
+/// reader holds a state below it (`Trace::hold`): its fold is then the members above it, and the held state stays a
+/// member, its change to the head read from the chain. Let go, the trace folds as due again.
+#[test]
+fn a_fold_never_reaches_below_a_held_state() {
+    let (reg, mut dir, _) = setup();
+    let mut t = Trace::new(&shape()).unwrap();
+    let mut r = rng(23);
+    let mut set = Rows::new();
+    let mut step = |t: &mut Trace, dir: &mut Directory, set: &mut Rows| {
+        let (pairs, next) = small_run(&mut r, set, 40);
+        let id = runs(dir, t, &pairs);
+        t.push(&reg, dir, id, Tiling::WHOLE).unwrap();
+        *set = next;
+    };
+    for _ in 0..4 {
+        step(&mut t, &mut dir, &mut set);
+    }
+    let held = t.head();
+    let at_held = set.clone();
+    t.hold(held);
+    for k in 0..6 {
+        step(&mut t, &mut dir, &mut set);
+        assert!(t.chain.contains(&held.unwrap()), "push {k}: the held state is a member");
+        let l = t.read(&dir, &[held, t.head()]).unwrap();
+        let table = l.table();
+        let b = t.change(&table, held, t.head()).unwrap();
+        check(&b);
+        let gone: Rows = b.gone().map(|id| row(b.before().unwrap(), id)).collect();
+        let added: Rows = b.added().map(|id| row(b.after(), id)).collect();
+        assert_eq!(gone, at_held.difference(&set).cloned().collect::<Rows>(), "push {k}: gone since the held state");
+        assert_eq!(added, set.difference(&at_held).cloned().collect::<Rows>(), "push {k}: added since the held state");
+    }
+    let before = t.chain.len();
+    t.let_go(held);
+    for _ in 0..4 {
+        step(&mut t, &mut dir, &mut set);
+    }
+    assert!(t.chain.len() < before + 4, "let go, its pushes fold as due: {} members from {before}", t.chain.len());
+    let l = t.read(&dir, &[t.head()]).unwrap();
+    let table = l.table();
+    assert_eq!(rows_of(&t.state(&table, t.head()).unwrap()), set);
+}
+
+/// AD-004: a delta's bounds, kept by its writers (`RunsHead::bounds`): the planner's bounds of a chain of deltas are
+/// read from their headers, never by a scan. A 32-bit column's are its added rows' exact bounds; a 64-bit column's
+/// hold them, exact where the values share a high word. Rows a delta takes away move no bound.
+#[test]
+fn a_deltas_bounds_are_its_writers() {
+    let s = Shape::run(vec![ColType::I32, ColType::I64], vec![0, 1], None);
+    let (reg, mut dir, t) = setup_of(&s);
+    let mut r = rng(31);
+    let wide = [-(1i64 << 40) - 7, -3, 0, 5, (1 << 33) + 2, i64::MAX - 1, i64::MIN + 9];
+    let first: Vec<(Vec<i64>, i32)> = (0..300).map(|i| (vec![(r() % 2001) as i64 - 1000, wide[i % wide.len()]], 1)).collect();
+    let first: Vec<(Vec<i64>, i32)> = first.into_iter().collect::<std::collections::BTreeMap<_, _>>().into_iter().collect();
+    let base = delta(&reg, &mut dir, &t, None, &first);
+    // Over it: its smallest row gone (no bound moves), and a narrow row come.
+    let second = vec![(first[0].0.clone(), -1), (vec![-1500, 7], 1)];
+    let head = delta(&reg, &mut dir, &t, Some(base), &second);
+    let added: Vec<&Vec<i64>> = first.iter().chain(&second).filter(|(_, d)| *d > 0).map(|(r, _)| r).collect();
+    let l = t.read(&dir, &[Some(head)]).unwrap();
+    let table = l.table();
+    let st = t.state(&table, Some(head)).unwrap();
+    for c in 0..2 {
+        let (lo, hi) = (added.iter().map(|r| r[c]).min().unwrap(), added.iter().map(|r| r[c]).max().unwrap());
+        let got = st.state().stats(ColumnIndex::new(c as u16)).expect("a state's bounds");
+        assert!(got.min <= lo && got.max >= hi, "column {c}: bounds ({}, {}) hold ({lo}, {hi})", got.min, got.max);
+        if c == 0 {
+            assert_eq!((got.min, got.max), (lo, hi), "a 32-bit column's bounds are exact");
+        }
+    }
+    // A 64-bit column whose values share a high word: exact.
+    let s2 = Shape::run(vec![ColType::I64], vec![0], None);
+    let (reg2, mut dir2, t2) = setup_of(&s2);
+    let rows: Vec<(Vec<i64>, i32)> = [17i64, 3, 4_000_000_000, 99].iter().map(|&v| (vec![v], 1)).collect();
+    let h = delta(&reg2, &mut dir2, &t2, None, &rows);
+    let l = t2.read(&dir2, &[Some(h)]).unwrap();
+    let table = l.table();
+    let got = t2.state(&table, Some(h)).unwrap().state().stats(ColumnIndex::new(0)).unwrap();
+    assert_eq!((got.min, got.max), (3, 4_000_000_000));
 }

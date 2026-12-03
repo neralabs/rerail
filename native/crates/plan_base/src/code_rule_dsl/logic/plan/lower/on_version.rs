@@ -1,5 +1,5 @@
-//! The program lowered for one dialect (decision 0281's path, step 6b), by passes over its image. A membership of a kind or field in a set of them is a rule per member
-//! (`Memberships`); then every string becomes its atom, by its column's domain (a name's atom, a kind's or a field's
+//! The program lowered for one dialect (decision 0281's path, step 6b), by passes over its image. A membership of a kind or field in a set of them is an atom of a
+//! relation of its members (`Memberships`); then every string becomes its atom, by its column's domain (a name's atom, a kind's or a field's
 //! id), in rules (`Constants`), facts and kind sets (`FactsAndSets`).
 
 use rerail_blocks::vector::Vector;
@@ -7,6 +7,9 @@ use super::{Constants, Domain, Domains, columns_of, domains_of, functor_domains,
 use crate::code_rule_dsl::facts::core::kind_atom;
 use crate::code_rule_dsl::language::{GrammarDialect, tape_tag};
 use crate::code_rule_dsl::logic::front::EVERY_KIND;
+use crate::code_rule_dsl::logic::front::{List, Value, name::Name};
+use crate::code_rule_dsl::logic::program_image::{Builder, RelId};
+use std::collections::BTreeMap;
 use crate::code_rule_dsl::logic::program_image::manager::{Cx, Pipeline, ProgramPass, ProgramW, RulePass, RuleOut, RuleSet, Select, Step};
 use crate::code_rule_dsl::logic::program_image::{AtomRef, Cell, CmpOp, Lit, LitRef, Rewrite, Rows, RuleRef, Site, Slot, T, TermRef, Version};
 use crate::code_rule_dsl::logic::strings::SET;
@@ -26,7 +29,11 @@ pub fn lowered(v: Arc<Version>, dialect: GrammarDialect, intern: &mut dyn FnMut(
 pub fn lower_version(v: Arc<Version>, dialect: GrammarDialect, intern: &mut dyn FnMut(&[&str]) -> Result<Vector<u32>>) -> Result<(Arc<Version>, Domains, [i64; 3])> {
     let tag = tape_tag(dialect).ok_or_else(|| Error::Plan("the dialect has no tape tag".to_owned()))?;
     let mut p = Pipeline::new("lower", v);
-    p.rules(&mut Memberships::default());
+    // `RERAIL_MEMBERSHIPS=one` (a measurement aid): a membership stays one test of its set (`@in`, `Lowering`), with
+    // no relation of its members to start from.
+    if std::env::var("RERAIL_MEMBERSHIPS").as_deref() != Ok("one") {
+        p.rules(&mut Memberships::default());
+    }
     let v = p.current().map_err(Error::Plan)?.clone();
     let domains = domains_of(&v)?;
     // Every string a name could be, interned in one call: interning a kind's name too costs one atom.
@@ -102,15 +109,42 @@ fn atom_domains<'d>(v: &Version, r: RuleRef<'_>, cols: &'d HashMap<&str, Vec<Opt
     std::iter::once(r.head()).chain(r.body().filter_map(|l| l.atom())).map(|a| cols.get(v.rel_name(a.rel())).map(|v| v.as_slice())).collect()
 }
 
-/// A membership of a kind or field in a set of them (`@equals($k, {"a", "b"}) = 1`) as a rule per member, each
-/// comparing it to one (`$k = "a"`); a membership that must not hold as a comparison per member (`$k != "a"`).
+/// A membership of a kind or field in a set of them (`@equals($k, {"a", "b"}) = 1`) as an atom of a relation of its
+/// members (`rr_members_<digest>($k)`, its facts the members, one relation for each set): one rule, which the planner
+/// starts from the members (each a lookup of the atom reading `$k`) where that is cheapest, else tests `$k` against
+/// them. It was a rule per member, each comparing `$k` to one: every copy walked what the others walked (UP034's
+/// `attempt`, 6 kinds of one node by 3 of another, 18 joins of every first child). A membership that must not hold
+/// is a comparison per member (`$k != "a"`). AD-012.
 #[derive(Default)]
 struct Memberships {
     domains: Option<Domains>,
+    /// Each set's relation and its members, to declare once (`finish`).
+    sets: BTreeMap<String, Vec<String>>,
+}
+
+/// A set's relation: named by its members, so a set written in several rules is one relation.
+fn members_relation(items: &[String]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for item in items {
+        for b in item.bytes().chain([0]) {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("rr_members_{h:016x}")
 }
 
 impl RulePass for Memberships {
-    const NAME: &'static str = "kind and field memberships expanded";
+    const NAME: &'static str = "kind and field memberships as sets";
+    const VERSION: u32 = 2;
+    fn finish(&mut self, _cx: &Cx<'_>, b: &mut Builder<'_>) -> std::result::Result<(), String> {
+        use crate::code_rule_dsl::logic::program_image::fields::FieldsMut as _;
+        for (rel, items) in std::mem::take(&mut self.sets) {
+            b.fields().declare(&rel, &[("v", "sym")]);
+            let rows: Vec<List<Value>> = items.iter().map(|i| vec![Value::Str(Name::new(i))].into()).collect();
+            b.fields().set_facts(&rel, &rows);
+        }
+        Ok(())
+    }
     fn begin(&mut self, cx: &Cx<'_>) -> std::result::Result<Select, String> {
         let v = cx.v();
         if !v.rules().any(|r| r.body().any(|l| membership(v, l).is_some())) {
@@ -132,6 +166,7 @@ impl RulePass for Memberships {
         enum Piece<'v> {
             Lit(LitRef<'v>),
             Cmp(Slot, CmpOp, TermRef<'v>),
+            Set(Slot, RelId),
         }
         let mut bodies: Vec<Vec<Piece<'_>>> = vec![Vec::new()];
         let mut expanded = false;
@@ -139,7 +174,13 @@ impl RulePass for Memberships {
             match membership(v, l) {
                 Some((x, items, holds)) if matches!(vars[x.0 as usize], Some(Domain::Kind | Domain::Field)) => {
                     expanded = true;
-                    if holds {
+                    let texts: Option<Vec<String>> = items.iter().map(|i| match i { TermRef::Str(a) => Some(v.text(*a).to_owned()), _ => None }).collect();
+                    if holds && let Some(texts) = texts && !texts.is_empty() {
+                        let rel = members_relation(&texts);
+                        let id = out.builder().rel(&rel);
+                        self.sets.insert(rel, texts);
+                        bodies.iter_mut().for_each(|b| b.push(Piece::Set(x, id)));
+                    } else if holds {
                         bodies = bodies
                             .iter()
                             .flat_map(|b| {
@@ -147,6 +188,7 @@ impl RulePass for Memberships {
                                     let mut nb: Vec<Piece<'_>> = b.iter().map(|p| match p {
                                         Piece::Lit(l) => Piece::Lit(*l),
                                         Piece::Cmp(x, op, t) => Piece::Cmp(*x, *op, *t),
+                                        Piece::Set(x, rel) => Piece::Set(*x, *rel),
                                     }).collect();
                                     nb.push(Piece::Cmp(x, CmpOp::Eq, item));
                                     nb
@@ -172,6 +214,7 @@ impl RulePass for Memberships {
                 w = match p {
                     Piece::Lit(l) => w.lit(v, r, l),
                     Piece::Cmp(x, op, item) => w.cmp(T::VarAtom(r.var(x)), op, as_is(r, item)),
+                    Piece::Set(x, rel) => w.atom(rel, &[T::VarAtom(r.var(x))]),
                 };
             }
             w.finish()?;

@@ -1786,7 +1786,7 @@ impl ClComputeQueue {
                 let whole: Vec<(usize, usize, usize)> = touched.iter().map(|&(m, n, _)| (m, 0, n)).collect();
                 let held: Vec<(usize, usize, usize)> = touched.clone();
                 let snap = |held: &[(usize, usize, usize)]| -> Vec<Vec<u8>> {
-                    // copy: a diagnostic's snapshot of the host's bytes, compared once and dropped.
+                    // A diagnostic's snapshot of the host's bytes, compared once and dropped.
                     held.iter().map(|&(_, n, at)| if at == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(at as *const u8, n) }.to_vec() }).collect()
                 };
                 let started: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();

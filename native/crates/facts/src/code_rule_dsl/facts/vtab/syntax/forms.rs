@@ -95,7 +95,7 @@ const TAPE: &[&dyn Form] = &[&SameSpan, &Unwrap, &NearestText, &Subtrees, &Reach
 
 /// Registers a language's forms (once, at load), with the tape's.
 pub fn install_forms(forms: Vec<&'static dyn Form>) {
-    // copy: not block data: the forms' table, made once a process.
+    // The forms' table, made once a process.
     FORMS.register("rerail-boot", Box::leak(TAPE.iter().copied().chain(forms).collect::<Vec<_>>().into_boxed_slice()));
 }
 

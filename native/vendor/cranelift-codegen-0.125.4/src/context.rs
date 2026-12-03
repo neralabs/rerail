@@ -186,6 +186,11 @@ impl Context {
             self.egraph_pass(isa, ctrl_plane)?;
         }
 
+        // rerail's patch (decision 0755): 256-bit operations x64 has no lowering for, on their halves.
+        if isa.flags().wide_vectors() {
+            crate::legalizer::split_wide::split_wide(&mut self.func);
+        }
+
         Ok(())
     }
 

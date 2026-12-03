@@ -509,6 +509,41 @@ fn define_simd_lane_access(
         ])
         .operands_out(vec![Operand::new("a", &TxN.lane_of())]),
     );
+
+    // rerail's patch (decision 0755): a vector's halves, and a vector of two, so a 256-bit vector's operation
+    // without a 256-bit lowering runs on its 128-bit halves.
+    let VxN = &TypeVar::new(
+        "VxN",
+        "A SIMD vector type of 2 lanes or more",
+        TypeSetBuilder::new()
+            .ints(Interval::All)
+            .floats(Interval::All)
+            .simd_lanes(2..64)
+            .includes_scalars(false)
+            .build(),
+    );
+    let HxN = &TypeVar::new(
+        "HxN",
+        "A SIMD vector type of 32 lanes or fewer",
+        TypeSetBuilder::new()
+            .ints(Interval::All)
+            .floats(Interval::All)
+            .simd_lanes(2..32)
+            .includes_scalars(false)
+            .build(),
+    );
+    for (name, doc) in [("vlow", "The low half of `x`'s lanes."), ("vhigh", "The high half of `x`'s lanes.")] {
+        ig.push(
+            Inst::new(name, doc, &formats.unary)
+                .operands_in(vec![Operand::new("x", VxN)])
+                .operands_out(vec![Operand::new("a", &VxN.half_vector())]),
+        );
+    }
+    ig.push(
+        Inst::new("vconcat", "A vector of `x`'s lanes, then `y`'s.", &formats.binary)
+            .operands_in(vec![Operand::new("x", HxN), Operand::new("y", HxN)])
+            .operands_out(vec![Operand::new("a", &HxN.double_vector())]),
+    );
 }
 
 #[inline(never)]
@@ -777,6 +812,26 @@ pub(crate) fn define(
             Operand::new("Offset", &imm.offset32).with_doc("Byte offset from base address"),
         ])
         .operands_out(vec![Operand::new("a", Mem).with_doc("Value loaded")])
+        .can_load(),
+    );
+
+    ig.push(
+        Inst::new(
+            "load_lane",
+            r#"
+        ``x`` with lane ``Idx`` loaded from memory at ``p`` (rerail's patch, decision 0756).
+
+        A gather's lane: a load in order with the others, its value into its vector at once, so no lane's value
+        is held apart from it (AArch64's ``ld1 {v.s}[k], [x]``, x86-64's ``pinsrd``).
+        "#,
+            &formats.ternary_imm8,
+        )
+        .operands_in(vec![
+            Operand::new("x", TxN).with_doc("The vector to load a lane of"),
+            Operand::new("p", iAddr),
+            Operand::new("Idx", &imm.uimm8).with_doc("Lane index"),
+        ])
+        .operands_out(vec![Operand::new("a", TxN)])
         .can_load(),
     );
 
@@ -2593,6 +2648,28 @@ pub(crate) fn define(
         ])
         .operands_out(vec![Operand::new("a", Int)]),
     );
+
+    // rerail's patch (decision 0757): shifts of each lane by its own lane's amount.
+    for (name, doc) in [
+        ("ishl_lanes", "``x``'s lanes each shifted left by ``y``'s lane"),
+        ("ushr_lanes", "``x``'s lanes each shifted right, unsigned, by ``y``'s lane"),
+        ("sshr_lanes", "``x``'s lanes each shifted right, signed, by ``y``'s lane"),
+    ] {
+        ig.push(
+            Inst::new(
+                name,
+                &format!(
+                    "{doc} (rerail's patch, decision 0757).\n\nEach amount is below the lane's bits: the caller masks it (a larger one's result is the target's)."
+                ),
+                &formats.binary,
+            )
+            .operands_in(vec![
+                Operand::new("x", Int).with_doc("Vector to shift"),
+                Operand::new("y", Int).with_doc("Each lane's amount"),
+            ])
+            .operands_out(vec![Operand::new("a", Int)]),
+        );
+    }
 
     ig.push(
         Inst::new(

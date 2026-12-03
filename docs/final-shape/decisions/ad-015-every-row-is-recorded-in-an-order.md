@@ -111,12 +111,6 @@ unplanned path, `Arrives::none`, and `members`.
   as the scan read as it lies (`OrderCheck::sorted`): the scan is still put in its probe's key order where that
   derives one. Measured: rows sorted in no planned run 164,129 (240,800), the writers' planned sorts 11,877,770;
   findings identical, no row out of its plan's order.
-- **A class whose head makes texts starts each planned run where its rows start** (`HeadState::plan_run_led`): its
-  rows are held until their texts are interned (`MadeHead`), and a run started while they were held started before
-  any of them, at the head's first row, so the runs of a scan's recorded parts were taken as one, in the first
-  part's order. Each start is now noted at its first held row, and the held rows are offered a run at a time
-  (`HeadState::settle`). Found by the document rules' test programs (`rr_probe_*_rr_dk`: a scan of `dc_key`, a row
-  a run, making node texts).
 - **A lattice's rows are recorded in an order** (item 1): settled into its first order and folded a key at a time
   in the order the keys came, the rows a fold adds lie in that order where it leads with the keys; else each a run
   of its own. Their deltas were read as in no recorded order. **A class over a level's pairs plans its head's runs**
@@ -247,6 +241,38 @@ unplanned path, `Arrives::none`, and `members`.
   relation in order on its key is seldom in order on its nodes past it: its runs were short, and pass 1's candidate
   of the order past the key moved relations off their readers' for none. Kept outside the tree
   (`tmp/ab-spike/keyed-cut-b.patch`).
+- **A class whose head makes texts starts each planned run where its rows start** (`HeadState::plan_run_led`): its
+  rows are held until their texts are interned (`MadeHead`), and a run started while they were held started before
+  any of them, at the head's first row, so the runs of a scan's recorded parts were taken as one, in the first
+  part's order. Each start is now noted at its first held row, and the held rows are offered a run at a time
+  (`HeadState::settle`). Found by the document rules' test programs (`rr_probe_*_rr_dk`: a scan of `dc_key`, a row
+  a run, making node texts).
+
+- **A producer writes the orders its readers asked for in an earlier chunk** (the user's direction of 2026-12-02:
+  "wire the orders through the earlier plans first"; it overrides decision 0706 E5's "an order is wanted by its plan,
+  not by an earlier chunk's use"): a reader whose key no kept order answers, building one at its open (`made_index`
+  paths 10 and 11), notes the key as its plan's (`ReadKeys`, one per run); at the next chunk's open, each relation
+  holding no row takes those keys before its rows (`written_for_readers`, `want_planning`), so its producer writes an
+  order serving each, and its readers read it (path 2). A join's head order stops at an atom that can give one
+  binding again (one binding a `_` column: `arrives::of_join`'s `closed`), so a later probe's rows for it, read
+  again, are not taken as ordering the head (the class `pn_rf_mlive_n_rr_dk`, whose rows broke its plan's order).
+  A probe of a hash-led order starts each run's search where its hash lies by value (`Index::hash_guess`).
+  Measured (profiling build, a Linux farm host, two runs each against `git archive` of f72c9f8328): orders built at
+  open (path 10) 4,482 → 312, their time 2,154 → 581 ms; findings identical (release single- and multi-threaded, a
+  debug build), no row out of its plan's order. Join rows' CPU rose, 57.1–58.0 s → 60.9–61.5 s, in "engine run
+  (joins)" own time: not yet explained.
+
+- **A hash-led order holds its rows' hashes, 32 bits a row by row id** (`Index::hashes`, `row_hash`): each row's key
+  hashed once as its row is ordered, read by every sort, merge, fence and search (`HashLed`), not hashed again at
+  each comparison; trimmed to its rows when the relation freezes. 32 bits suffice: keys sharing them are ordered by
+  their columns, which follow. Measured, the cost of the producers' orders (one build, `RERAIL_READ_KEYS=off`
+  against on, two profiles each, a Linux farm host): join rows 57.6–58.0 s off, 61.3–61.6 s on. Of the rise: the
+  orders' writes 1.35 s (6,822 waves' runs, about 61 ns a row; 22 M rows over about 30 relations, `RERAIL_HASH_ORDERS`),
+  against 1.35 s of open builds saved; their probes slower than the block's hash table they replace
+  (`rf_bind_rr_dk` by (0, 2, 3): 351 ns a probe off, 758–778 on, 659 with the held hashes); the rest spread over walks
+  (+1.3 s), head rows (+0.6 s) and untagged work. The lab `runs::tests::hash_led_order_costs` (1.3 M rows, 64 waves):
+  an order led by the key's columns 39 ns a row written, 43 merged, 74 a probe; led by the hash 33, 81, 213 before
+  the held hashes, 42, 70, 201 after: a hash order's rows and probes land anywhere in it, a key-led one's near the last.
 
 ## Tests
 
@@ -271,3 +297,10 @@ unplanned path, `Arrives::none`, and `members`.
 - `runs::tests::pieces_in_order_are_joined_not_merged`: pieces that come in order compare once a piece and move nothing.
 - `order_at_close_tests::a_made_heads_held_rows_start_their_planned_runs_in_place`: a class making a text over an
   input in five runs writes five planned runs, its rows in order and recorded so.
+- `block_index_tests::a_readers_key_is_written_by_the_next_chunks_producer_and_read_by_both_strata`: the first chunk's
+  reader builds an order and notes its key; the next chunk's producer writes it, and two readers read it, building none.
+- `arrives::tests::a_binding_given_again_ends_the_order_at_its_atom`: a scan skipping a column ends the head's order
+  at its own; an atom binding nothing does not.
+- `runs::tests::a_hash_led_order_finds_each_keys_rows_by_its_hash`.
+- `posted_tests::indexes_are_orders_shared_by_a_maintained_relation`: a frozen hash-led order holds under 9.5 bytes a
+  row (its hashes 4).

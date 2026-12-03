@@ -1,0 +1,145 @@
+// `house` (`rerail_delta_twins::house`, AD-003 B4): a run's new blobs, an item a blob. `hash` names each blob's bytes
+// by their SHA-256 where they lie (a lane a blob, reached through the descriptor table); `probe` (one threadgroup)
+// counts the items new to the blobs' rows and first of their bytes in the launch, claims their rows at once, and
+// writes each at its place (an exclusive scan a round of the group's items), in the items' order, as the twin does.
+#include <ukl/delta/trace.h>
+#include <ukl/delta/runs.h>
+
+UKL_INLINE uint32_t sha_rotr(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
+
+// One 64-byte block of `b` from `at` (`len` the message's bytes; past them, the padding and the length in bits).
+UKL_INLINE void sha_block(UKL_PRIVATE uint32_t* h, CBlk b, uint32_t at, uint32_t len, uint32_t k) {
+    const uint32_t K[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
+    uint32_t w[64];
+    for (uint32_t t = 0u; t < 16u; t++) {
+        uint32_t v = 0u;
+        for (uint32_t j = 0u; j < 4u; j++) {
+            uint32_t i = 64u * k + 4u * t + j, x;
+            if (i < len) x = (uint32_t)b[at + i];
+            else if (i == len) x = 0x80u;
+            else x = 0u;
+            v = (v << 8u) | x;
+        }
+        w[t] = v;
+    }
+    // The length in bits, the last block's last two words.
+    uint32_t blocks = (len + 9u + 63u) / 64u;
+    if (k + 1u == blocks) {
+        w[14] = len >> 29u;
+        w[15] = len << 3u;
+    }
+    for (uint32_t t = 16u; t < 64u; t++) {
+        uint32_t s0 = sha_rotr(w[t - 15u], 7u) ^ sha_rotr(w[t - 15u], 18u) ^ (w[t - 15u] >> 3u);
+        uint32_t s1 = sha_rotr(w[t - 2u], 17u) ^ sha_rotr(w[t - 2u], 19u) ^ (w[t - 2u] >> 10u);
+        w[t] = w[t - 16u] + s0 + w[t - 7u] + s1;
+    }
+    uint32_t a = h[0], bb = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (uint32_t t = 0u; t < 64u; t++) {
+        uint32_t s1 = sha_rotr(e, 6u) ^ sha_rotr(e, 11u) ^ sha_rotr(e, 25u);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = hh + s1 + ch + K[t] + w[t];
+        uint32_t s0 = sha_rotr(a, 2u) ^ sha_rotr(a, 13u) ^ sha_rotr(a, 22u);
+        uint32_t maj = (a & bb) ^ (a & c) ^ (bb & c);
+        hh = g;
+        g = f;
+        f = e;
+        e = d + t1;
+        d = c;
+        c = bb;
+        bb = a;
+        a = t1 + s0 + maj;
+    }
+    h[0] += a;
+    h[1] += bb;
+    h[2] += c;
+    h[3] += d;
+    h[4] += e;
+    h[5] += f;
+    h[6] += g;
+    h[7] += hh;
+}
+
+// The places' runs region in the plan block.
+UKL_INLINE CBlk house_places(UKL_GLOBAL const uint32_t* slots, DT t, UKL_GLOBAL const uint8_t* p) {
+    return SLOT(0) + PARAMS(HouseP).places_at;
+}
+
+DELTA_COUNT(house_hash_items) { return runs_len(house_places(slots, t, p)); }
+DELTA_LANES(house_hash)
+{
+    DELTA_ITEM(i);
+    CBlk pl = house_places(slots, t, p);
+    if (i >= runs_len(pl)) return;
+    CBlk b = blk(t, (uint32_t)runs_get(pl, i, 0u));
+    uint32_t at = (uint32_t)runs_get(pl, i, 1u), len = (uint32_t)runs_get(pl, i, 2u);
+    uint32_t h[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au, 0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+    uint32_t blocks = (len + 9u + 63u) / 64u;
+    for (uint32_t k = 0u; k < blocks; k++) sha_block(h, b, at, len, k);
+    Blk names = SLOT(3);
+    for (uint32_t j = 0u; j < 8u; j++)
+        for (uint32_t x = 0u; x < 4u; x++) names[BODY_AT + 40u * i + 4u * j + x] = (uint8_t)(h[j] >> (24u - 8u * x));
+}
+
+// Item `i`'s name's word `k` (little-endian, as the blobs' rows hold it).
+// An item's place in the names block is 40 bytes: its name's 32, whether it added its row (a word), a word unused.
+UKL_INLINE int64_t house_word(CBlk names, uint32_t i, uint32_t k) { return (int64_t)U64(names, BODY_AT + 40u * i + 8u * k); }
+
+// Whether item `i` adds its row: first of its bytes in the launch, new to the rows' open runs as the launch found
+// them (their first `len0` pairs: blobs housed earlier in the run), and new to the blobs' rows at `head`.
+UKL_INLINE bool house_adds(DT t, CBlk names, CBlk r, uint32_t len0, uint32_t head, uint32_t i) {
+    for (uint32_t j = 0u; j < i; j++) {
+        bool same = true;
+        for (uint32_t k = 0u; k < 4u; k++) same = same && house_word(names, j, k) == house_word(names, i, k);
+        if (same) return false;
+    }
+    for (uint32_t j = 0u; j < len0; j++) {
+        bool same = runs_sign(r, j) > 0;
+        for (uint32_t k = 0u; k < 4u; k++) same = same && runs_get(r, j, k) == house_word(names, i, k);
+        if (same) return false;
+    }
+    if (head == NONE) return true;
+    Probe q = probe_of(t, head, 0u, house_word(names, i, 0u));
+    for (uint32_t id = probe_next(&q); id != NONE; id = probe_next(&q)) {
+        bool same = true;
+        for (uint32_t k = 1u; k < 4u; k++) same = same && state_get(t, head, id, k) == house_word(names, i, k);
+        if (same) return false;
+    }
+    return true;
+}
+
+DELTA_COUNT(house_probe_items) { return 1u; }
+DELTA_GROUPS(house_probe)
+{
+    DELTA_GROUP_ITEM(one);
+    HouseP q = PARAMS(HouseP);
+    CBlk pl = house_places(slots, t, p);
+    Blk names = SLOT(3);
+    Blk r = SLOT(2);
+    uint32_t len = runs_len(pl), n = 0u, len0 = runs_len(r);
+    for (uint32_t i = lid; i < len; i += lsz) n += house_adds(t, names, r, len0, q.head, i) ? 1u : 0u;
+    n = ukl_tg_sum(n, lid, lsz, scratch __UKL_ARGS);
+    if (lid == 0u) sh[0] = runs_claim(r, n);
+    ukl_tg_barrier();
+    uint32_t at = sh[0], run = 0u;
+    for (uint32_t base = 0u; base < len; base += lsz) {
+        uint32_t i = base + lid, m = i < len && house_adds(t, names, r, len0, q.head, i) ? 1u : 0u;
+        UklScan e = ukl_tg_exclusive_sum(m, lid, lsz, scratch __UKL_ARGS);
+        if (m != 0u && at != NONE) {
+            uint32_t o = at + run + e.exclusive;
+            for (uint32_t k = 0u; k < 4u; k++) runs_set(r, o, k, house_word(names, i, k));
+            for (uint32_t k = 0u; k < 3u; k++) runs_set(r, o, 4u + k, runs_get(pl, i, k));
+            runs_diff(r, o, 1);
+        }
+        // Whether it added its row: the host's record of where its bytes lie (AD-003 B6).
+        if (i < len) U32(names, BODY_AT + 40u * i + 32u) = m != 0u && at != NONE ? 1u : 0u;
+        run += e.total;
+    }
+}

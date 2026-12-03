@@ -30,7 +30,10 @@
 //!   they write came up short, what they read and write written its default first (decision 0731 §3).
 //! - **Expressions** are integers, names, `+ - *`, `quotient`, `min` and `max`; conditions are `= < <= > >=`, and
 //!   `not`, `and`, `or` of them. A condition, a loop's end and a grid over a word may read words: the device decides
-//!   them (`gate`). The host reads host scalars only, and the device's words only at the end (decision 1).
+//!   them (`gate`). The host reads host scalars only, and the device's words only at the end and at parks (decision
+//!   1). `(at w)` is word `w`'s place among the control words, a host value.
+//! - **A loop the device ends** is launched in batches of turns (`Launcher::batch`: 1, 1, 2, 4, ...), a park after
+//!   each reading the guards it runs under, never to its most: a loop of `R` turns launches at most `2R + 1`.
 //! - **The checker** (`check`) holds every call to its kernel's declared rows (`rerail_ukl_rows`) or the library's
 //!   (`LIBRARY`): each buffer row is passed a parameter, a word, a room or a queue's, of its type, and a `WORD` row a
 //!   word; a parameter is passed to rows of one element type, and is a buffer or a scalar, never both; each scalar the

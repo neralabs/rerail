@@ -1901,7 +1901,7 @@ impl ProbeOne {
             }
             // SAFETY: `n` pairs at `at`, inside the arena (the device checked the capacity), written by it.
             let flat = unsafe { std::slice::from_raw_parts(arena.pairs.buffer.contents().cast::<[u32; 2]>().add(at as usize), n as usize) };
-            // copy: not block data: the pairs read back from the device arena, as `read` does (gpu/mod.rs)
+            // The pairs read back from the device arena, as `read` does (gpu/mod.rs)
             out.extend_from_slice(flat);
         }
         let _ = self.nl;
@@ -2345,7 +2345,7 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
         use rerail_blocks::bloom::{Bloom, hash};
         let right: Vec<i64> = (0..20_000i64).map(|i| i * 6 - 50_000).collect();
         let left: rerail_blocks::vector::Vector<i64> = (0..60_000i64).map(|i| i * 3 - 80_000).collect();
-        // copy: not block data (a test's literal keys)
+        // A test's literal keys
         let own = Keyed::sort(vec![Column::upload(&right).unwrap()]).unwrap();
         own.settle();
         let words = screen_words(right.len()).unwrap();
@@ -2360,7 +2360,7 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
         // SAFETY: the screen's words, 64 bytes on, written by its sort's submission, which completed.
         let on_device = unsafe { std::slice::from_raw_parts(f.held.buffer.contents().cast::<u8>().add(64).cast::<u64>(), words) };
         assert!((0..words).all(|i| on_device[i] == host.word(i)), "the device's screen is the host's filter");
-        // copy: not block data (a test's literal keys)
+        // A test's literal keys
         let mut kept = Keyed::sort(vec![Column::upload(&right).unwrap()]).unwrap();
         kept.screen_by(block.device_buffer(dev).unwrap(), at, Box::new(block.clone()));
         let mut want = rerail_accel::rows::join(&[&left], &[&right]);
@@ -2368,7 +2368,7 @@ UKL_DEFINE_KERNEL(chaintest, chain_test,\n\
         assert!(!want.is_empty());
         let raw = rerail_accel::col::Col::from(left.clone());
         for right in [&own, &kept] {
-            // copy: not block data (a test's literal keys)
+            // A test's literal keys
             let mut got = probe(&[Column::upload(&left).unwrap()], right, 0).unwrap().pairs;
             got.sort_unstable();
             assert_eq!(got, want, "a probe");

@@ -599,6 +599,59 @@ fn room() -> io::Error {
     io::Error::new(io::ErrorKind::StorageFull, "the kept file's room is spent")
 }
 
+/// `RERAIL_KEPT_CAPTURE=dir`: every put's rows as given, written to `dir` (`capture`) for kept_lab_replay to put
+/// again with the run's own orders (a lab's input; unset, a put reads only this once-read setting).
+fn capture_dir() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::var_os("RERAIL_KEPT_CAPTURE").map(std::path::PathBuf::from)?;
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    })
+    .as_deref()
+}
+
+/// A put's input to `capture_dir`, one file a put, numbered in the order put: words (little-endian) `n`, `a`, the
+/// order (`packed::Order` in its declared order), whether levels follow, the relation's name's bytes; the name; the
+/// columns (column-major); the levels; then its recorded runs where given (`laid`): their count, and each run's end,
+/// its hashed columns' count and columns, its value columns' count and columns (none hashed: the first value column
+/// leads).
+#[allow(clippy::too_many_arguments)]
+fn capture(rel: &str, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order, laid: Option<&crate::order::Laid>) {
+    use crate::packed::Order;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(dir) = capture_dir() else { return };
+    let order = match given {
+        Order::Column => 0u64,
+        Order::Set => 1,
+        Order::Declared => 2,
+        Order::Rows => 3,
+        Order::AsGiven => 4,
+    };
+    let mut b: Vec<u8> = Vec::with_capacity(40 + rel.len() + cols.len() * 8 + n * 4);
+    for w in [n as u64, a as u64, order, u64::from(levels.is_some()), rel.len() as u64] {
+        b.extend_from_slice(&w.to_le_bytes());
+    }
+    b.extend_from_slice(rel.as_bytes());
+    cols.iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+    levels.into_iter().flatten().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+    if let Some(l) = laid {
+        let mut w = vec![l.runs().count() as u64];
+        for (_, end, o) in l.runs() {
+            w.push(u64::from(end));
+            let hashed: Vec<usize> = o.hash_cols().map(|h| h.collect()).unwrap_or_default();
+            let values: Vec<usize> = o.value_cols().collect();
+            w.push(hashed.len() as u64);
+            w.extend(hashed.iter().map(|&c| c as u64));
+            w.push(values.len() as u64);
+            w.extend(values.iter().map(|&c| c as u64));
+        }
+        w.iter().for_each(|v| b.extend_from_slice(&v.to_le_bytes()));
+    }
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::write(dir.join(format!("{seq:08}.kc")), b);
+}
+
 impl KeptW {
     /// A new file at `path` (a name no reader opens, renamed into place once finished), tagged `tag`, with room for
     /// `reserve` bytes (its file is sparse: room not written takes no disk).
@@ -643,19 +696,37 @@ impl KeptW {
     /// (`put`), in the calling thread's scratch, in order `given` (`packed::Order`) with column 0 its sort column:
     /// `Column`, sorted on column 0 only, so a probe of it is a range (`Packed::leads`); `Rows`, sorted on every
     /// column, the first `MAX_KEY` recorded; or as given.
-    pub fn put_cols(&mut self, meta: Meta, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
-        let spec = crate::relation::Spec { widths: vec![8; a], sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
+    /// `laid`: how the rows lie, as their writers recorded them (`packed::prepare_rows`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_cols(&mut self, meta: Meta, cols: &[i64], n: usize, a: usize, levels: Option<&[u32]>, given: crate::packed::Order, laid: Option<&crate::order::Laid>) -> io::Result<Put> {
+        if capture_dir().is_some() {
+            capture(meta.key.rel, cols, n, a, levels, given, laid);
+        }
+        // Packing reads no widths (`packed::prepare` takes the arity): nothing allocated a put.
+        let spec = crate::relation::Spec { widths: Vec::new(), sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         crate::scratch::with(|s| {
-            let prepared = crate::packed::prepare(s, cols, n, a, &spec, levels, given);
+            let prepared = crate::packed::prepare(s, cols, n, a, &spec, levels, given, laid, false);
             self.put(meta, &prepared)
         })
     }
 
     /// `rows`, read where they lie (decision 0353 step 8), packed as `put_cols` packs columns: nothing is read into
     /// columns first.
-    pub fn put_rows(&mut self, meta: Meta, rows: &dyn crate::packed::RowsIn, levels: Option<&[u32]>, given: crate::packed::Order) -> io::Result<Put> {
+    pub fn put_rows(&mut self, meta: Meta, rows: &dyn crate::packed::RowsIn, levels: Option<&[u32]>, given: crate::packed::Order, laid: Option<&crate::order::Laid>) -> io::Result<Put> {
         let a = rows.arity();
-        let spec = crate::relation::Spec { widths: vec![8; a], sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
+        if capture_dir().is_some() {
+            // The rows as given, read a chunk a call (`RowsIn::read`).
+            let n = rows.n();
+            let mut cols = vec![0i64; n * a];
+            for (c, col) in cols.chunks_mut(n.max(1)).enumerate().take(a) {
+                for (k, out) in col.chunks_mut(crate::col::CHUNK).enumerate() {
+                    rows.read(c, crate::packed::At::From(k * crate::col::CHUNK), out);
+                }
+            }
+            capture(meta.key.rel, &cols, n, a, levels, given, laid);
+        }
+        // Packing reads no widths (`packed::prepare` takes the arity): nothing allocated a put.
+        let spec = crate::relation::Spec { widths: Vec::new(), sort: (a > 0).then_some(0), indexes: Vec::new(), min_log: 0 };
         let n = rows.n();
         crate::scratch::with(|s| {
             // A source that decodes a row whole (`RowsIn::decodes_whole`) decoded once, into the scratch.
@@ -665,9 +736,9 @@ impl KeptW {
                 Some(cols) => {
                     rows.columns_into(cols);
                     let decode = crate::packed::ticks() - t0;
-                    (crate::packed::prepare(s, cols, n, a, &spec, levels, given), decode)
+                    (crate::packed::prepare(s, cols, n, a, &spec, levels, given, laid, false), decode)
                 }
-                None => (crate::packed::prepare_rows(s, rows, &spec, levels, given), 0),
+                None => (crate::packed::prepare_rows(s, rows, &spec, levels, given, laid, false), 0),
             };
             let mut put = self.put(meta, &prepared)?;
             put.ticks[0] = decode;
@@ -685,7 +756,6 @@ impl KeptW {
         // files' rows move once into one file, and the files they leave are swept (0353 rule 5).
         // SAFETY: `len` bytes just allocated in this open block; the source is the frozen file's range of the rows,
         // whose references are relative and all within it (`Prepared::place_in`), both 8-aligned.
-        // copy: growth (a merge's move, above)
         unsafe { std::ptr::copy_nonoverlapping(kept.file.base_ptr().add(from), self.block.base_ptr().add(at), len) };
         let reads: Vec<(&str, u64)> = kept.reads().collect();
         let meta = meta.unwrap_or(Meta { key: kept.key, digest: kept.digest, reads: &reads, types: kept.types });
@@ -735,7 +805,7 @@ impl KeptW {
         let mut name = |s: &str, strings: &mut Vec<u8>| {
             *names.entry(s.to_owned()).or_insert_with(|| {
                 let at = strings.len() as u32;
-                // copy: not block data: the relations' names, a string table being built.
+                // The relations' names, a string table being built.
                 strings.extend_from_slice(s.as_bytes());
                 (at, s.len() as u32)
             })
@@ -750,7 +820,7 @@ impl KeptW {
                 reads.push((at, len, *d));
             }
             let types_at = strings.len() as u32;
-            // copy: not block data: the entry's types, the same table.
+            // The entry's types, the same table.
             strings.extend_from_slice(&p.types);
             entries.push((rel_at, rel_len, reads_at, types_at));
         }
@@ -760,7 +830,7 @@ impl KeptW {
         let root: *mut KeptRoot = self.block.ptr(self.root);
         // SAFETY: the arrays were just allocated in this open block, sized as written; the root is its own.
         unsafe {
-            // copy: not block data: the string table built above, into the file it describes.
+            // The string table built above, into the file it describes.
             std::ptr::copy_nonoverlapping(strings.as_ptr(), ss, strings.len());
             for (i, &(at, len, d)) in reads.iter().enumerate() {
                 let r = &mut *rs.add(i);
@@ -832,7 +902,7 @@ mod tests {
     /// Rows of two columns, as columns.
     fn put(w: &mut KeptW, m: Meta, rows: &[(i64, i64)], levels: Option<&[u32]>) -> Put {
         let cols: Vec<i64> = rows.iter().map(|r| r.0).chain(rows.iter().map(|r| r.1)).collect();
-        w.put_cols(m, &cols, rows.len(), 2, levels, crate::packed::Order::Column).unwrap()
+        w.put_cols(m, &cols, rows.len(), 2, levels, crate::packed::Order::Column, None).unwrap()
     }
 
     fn rows_of(k: &Kept) -> Vec<Vec<i64>> {
@@ -841,6 +911,30 @@ mod tests {
 
     const A: [u8; 32] = [1; 32];
     const B: [u8; 32] = [2; 32];
+
+    /// A kept put is written off the run's path, so all its work is on its own thread: a put of many rows out of
+    /// order (sorted, encodings chosen, placed: each past the packer's parallel sizes) hands no job to the pool.
+    #[test]
+    fn a_big_put_runs_on_its_own_thread() {
+        let d = dir("own-thread");
+        let n: i64 = 600_000;
+        let data: Vec<(i64, i64)> = (0..n).map(|i| ((i * 7919) % 600_011, (i * 31) % 70_001)).collect();
+        let mut w = KeptW::create(&d.join("c1.blk"), 12, 256 << 20).unwrap();
+        let account = std::sync::Arc::new(rerail_context::account::Account::default());
+        let p = {
+            let _open = rerail_context::account::open(account.clone());
+            put(&mut w, meta(FactKey { rel: "calls", ident: &A, part: 0 }, 7), &data, None)
+        };
+        assert!(!p.in_order && p.rows == n as usize);
+        assert_eq!(account.jobs(), [0, 0], "no share of the put on another thread");
+        w.finish(Flush::Synced).unwrap();
+        let files = [KeptFacts::open(&d.join("c1.blk"), 12).unwrap()];
+        let chain = KeptChain { files: &files };
+        let got = chain.get(&FactKey { rel: "calls", ident: &A, part: 0 }).unwrap();
+        let mut want: Vec<Vec<i64>> = data.iter().map(|r| vec![r.0, r.1]).collect();
+        want.sort();
+        assert_eq!(rows_of(&got), want);
+    }
 
     /// A kept relation reads from a mapping of its file, its columns lying in that mapping: its rows in canonical
     /// order, its levels following them, what a run checks.

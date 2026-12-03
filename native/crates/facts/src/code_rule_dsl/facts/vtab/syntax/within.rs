@@ -1187,7 +1187,7 @@ impl Source for Within {
         for (at, len) in made {
             debug_assert_eq!(at, laid.len(), "within: a node's run where the last ends");
             let first = self.value(at as usize, 0);
-            laid.push_joined(len, Order::on(0, &[]), last.is_some_and(|l| l <= first));
+            laid.push_joined(len, &Order::on(0, &[]), last.is_some_and(|l| l <= first));
             last = Some(first);
         }
         debug_assert_eq!(laid.len() as usize, n, "within: every row in a node's run");

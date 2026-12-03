@@ -289,7 +289,7 @@ impl Exports {
                                     hashes[..m].iter_mut().zip(&col[..m]).for_each(|(h, &v)| *h = Held::mix(*h, v));
                                 }
                                 if Some(c) == doc_col {
-                                    // copy: not block data: the window's document column, kept for its rows' checks.
+                                    // The window's document column, kept for its rows' checks.
                                     docs[..m].copy_from_slice(&col[..m]);
                                 }
                             }
@@ -421,7 +421,7 @@ impl Exports {
                     held.unset_docs.put(d);
                 }
                 let id = held.len() as u32;
-                // copy: load: the entry's row written once into the export's tail.
+                // The entry's row written once into the export's tail.
                 held.rows.extend_from_slice(row);
                 added += 1;
                 self.tally.entry(rel.to_owned()).or_default()[0] += 1;

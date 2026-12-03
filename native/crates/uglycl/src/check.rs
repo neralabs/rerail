@@ -943,6 +943,13 @@ impl Checker<'_> {
             if vars.contains(&n) {
                 continue;
             }
+            // `(at w)`: a word's place among the control words, the host's.
+            if let Some(w) = n.strip_prefix('@') {
+                if !self.words.iter().any(|x| x.name == w) {
+                    self.errs.push(self.at(line, format!("{what} takes (at {w}), and {w} is no word")));
+                }
+                continue;
+            }
             if let Some((q, "capacity")) = n.split_once('.')
                 && self.queues.iter().any(|x| x.name == q)
             {

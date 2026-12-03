@@ -1,10 +1,13 @@
 // ukl/delta/rr.h: a `.rerail` document read where it lies (`rerail_delta_twins::tape::Reads`): its tape by the reads
-// written once (`<ukl/reads/tape.h>`), through the view its symbols block holds (offsets from the tape's first byte);
+// written once (`<ukl/reads/tape.h>`), through its view, made from its own header (format 16's or 17's) (offsets from the tape's first byte);
 // a node's kind and field by its code's entry in the language's table (`intern::write_language`); its text in its
 // source; its symbols in its symbols block (`intern`'s).
 #pragma once
 #include <ukl/delta/text.h>
 #include <ukl/reads/tape.h>
+
+// A word of a format 16 tape's header, at byte `at` of the tape.
+UKL_INLINE uint32_t rr_tape_u32(CBlk tp, uint64_t at) { return *(CLIF_BLOCK_SPACE const uint32_t*)(tp + at); }
 
 // A document: its source's and its tape's first bytes, its symbols block, the language's table, and the tape's view
 // (the thread's, as the reads take it).
@@ -13,18 +16,65 @@ typedef struct Rr {
     uint32_t v[VIEW_WORDS];
 } Rr;
 
-UKL_INLINE Rr rr_of(CBlk src, uint64_t src_at, CBlk tape, uint64_t tape_at, CBlk syms, CBlk lang) {
+// The view of the tape at `tp` (`len` bytes), from its header where it lies, with the rr language's choices: what its
+// reads read it by (`rerail_clif::view::TapeView`; the twins' `f16::view_in_place`). Format 16's (`f16::Placement::view`
+// at base 0) or format 17's (`g17::Head17::view`), by its magic (AD-011).
+UKL_INLINE void rr_view(CBlk tp, uint64_t len, UKL_PRIVATE uint32_t* v) {
+    for (uint32_t k = 0u; k < VIEW_WORDS; k++) v[k] = 0u;
+    v[1] = rr_tape_u32(tp, TAPE_NODES_AT);
+    v[19] = RR_CUT;
+    v[20] = RR_PER;
+    v[23] = rr_tape_u32(tp, TAPE_SOURCE_LEN_AT);
+    v[25] = rr_tape_u32(tp, TAPE_NEWLINES_AT) + 1u;
+    uint32_t end;
+    if (rr_tape_u32(tp, 0u) == TAPE17_MAGIC_LO && rr_tape_u32(tp, 4u) == TAPE17_MAGIC_HI) {
+        // Its regions' starts (`GROUPS_AT`'s nine words), its groups' nodes by whether it holds places.
+        uint32_t places = rr_tape_u32(tp, TAPE17_GROUPS_AT + 28u) == 1u;
+        v[3] = TAPE17_FORMAT;
+        v[5] = rr_tape_u32(tp, TAPE17_GROUPS_AT);
+        v[6] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 4u);
+        v[7] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 24u);
+        v[8] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 28u);
+        v[9] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 32u);
+        v[10] = places ? TAPE17_GROUP : TAPE17_GROUP_NO_PLACES;
+        v[11] = places ? TAPE17_GROUP_MAGIC : TAPE17_GROUP_NO_PLACES_MAGIC;
+        v[24] = rr_tape_u32(tp, TAPE17_GROUPS_AT + 8u);
+        end = rr_tape_u32(tp, TAPE17_GROUPS_AT + 16u);
+    } else {
+        uint32_t w0 = tp[TAPE_WIDTHS_AT], w1 = tp[TAPE_WIDTHS_AT + 1u], w2 = tp[TAPE_WIDTHS_AT + 2u];
+        uint32_t widths = w0 | (w1 << 4u) | (w2 << 8u) | ((uint32_t)tp[TAPE_CW_AT] << 12u);
+        for (uint32_t k = 0u; k < 4u; k++) widths |= (uint32_t)tp[TAPE_VW_AT + k] << (16u + 4u * k);
+        v[3] = 16u;
+        v[4] = widths;
+        v[5] = rr_tape_u32(tp, TAPE_BLOCKS_AT);
+        v[6] = 1u;
+        v[7] = 1u + w0;
+        v[8] = 1u + w0 + w1;
+        v[9] = 1u + w0 + w1 + w2;
+        v[10] = rr_tape_u32(tp, TAPE_STRIDE_AT);
+        for (uint32_t k = 0u; k < 8u; k++) v[11u + k] = rr_tape_u32(tp, TAPE_TAIL_AT + 4u * k);
+        v[24] = rr_tape_u32(tp, TAPE_TAIL_AT + 32u);
+        end = rr_tape_u32(tp, TAPE_TAIL_AT + 36u);
+    }
+    // Its presence, past its end at the next 8 bytes, where its home holds one.
+    v[30] = len > end ? (end + 7u) / 8u * 8u : 0u;
+}
+
+UKL_INLINE Rr rr_of(CBlk src, uint64_t src_at, CBlk tape, uint64_t tape_at, uint64_t tape_len, CBlk syms, CBlk lang) {
     Rr r;
     r.src = src + src_at;
     r.tape = tape + tape_at;
     r.syms = syms;
     r.lang = lang;
-    for (uint32_t k = 0u; k < VIEW_WORDS; k++) r.v[k] = U32(syms, SYMS_VIEW_AT + 4u * k);
+    rr_view(r.tape, tape_len, r.v);
     return r;
 }
 
 // The tape's reads, each its format's by the view's (`clif_tape_*`: format 16's or 17's, AD-011), take a 16z cache's
 // first byte (decision 0749 step 3'd): a tape read in place passes its own, which no read reaches.
+
+// The document's nodes: its tape's.
+UKL_INLINE uint32_t rr_nodes(UKL_PRIVATE const Rr* r) { return r->v[1]; }
 
 // Node `n`'s entry in the language's table: its kind, its field, whether it is extra (a comment).
 UKL_INLINE uint32_t rr_entry(UKL_PRIVATE const Rr* r, uint32_t n) { return U32(r->lang, LANG_CODES_AT + 4u * clif_tape_number(r->tape, r->v, r->tape, n)); }
@@ -84,9 +134,7 @@ UKL_INLINE bool rr_number(UKL_PRIVATE const Rr* r, uint32_t n, UKL_PRIVATE int64
 }
 
 // Node `n`'s symbols (`intern`'s): its text's, and its value's (a string's), 0 for none.
-UKL_INLINE uint64_t rr_sym_at(UKL_PRIVATE const Rr* r, uint32_t n) {
-    return SYMS_NAMES_AT + ((U32(r->syms, SYMS_PATH_LEN_AT) + U32(r->syms, SYMS_MODULE_LEN_AT) + 7u) & ~7u) + 8u * n;
-}
+UKL_INLINE uint64_t rr_sym_at(UKL_PRIVATE const Rr* r, uint32_t n) { return SYMS_NODES_AT + 8u * n; }
 UKL_INLINE uint32_t rr_sym_text(UKL_PRIVATE const Rr* r, uint32_t n) { return U32(r->syms, rr_sym_at(r, n)); }
 UKL_INLINE uint32_t rr_sym_value(UKL_PRIVATE const Rr* r, uint32_t n) { return U32(r->syms, rr_sym_at(r, n) + 4u); }
 

@@ -710,6 +710,1179 @@ Part 2c 0.1, F1 1.7, F2 + Z1 0.2, Z2 0.9, 16z 1.7 ms. At chunks of 256, Part 2b 
 grows with the files, about 13 ms a file of 2 MB, so the device is full at one file. The CPU's path to 16z is 9.4 ms
 on one thread, and 1,672 MB/s on the M1 Max's 10.
 
+### 21. Step 2 again: Part 1 on runs of records by the table, Part 2a in SUM's launch (2026-11-30)
+
+The step 2 of §17 was removed (its phase code hand-written). Rebuilt in the UKL library (`ukl/part1.h`,
+`ukl/part1_run.h`) over what the generator emits (`STEP_TABLE`, `STEP_REACH`, `STEP_OPENS_MAX`):
+
+- B's and Part 1's spans are runs of `UKL_B_RUN` records (32), never byte spans. Part 1's WALK is a lane a run, the
+  step a table lookup (a word an entry: next place, checks, ops), from only the places a run's first record can be at
+  (`STEP_REACH`, at most `STEP_REACH_MAX` slots); the levels below a run's start found before the walk for the whole
+  SIMD group (`ukl_p1_levels`). Its rows in threadgroup memory, 5 words a slot.
+- Part 1's records carry one more count, in word 7: the frames a run opens and leaves open (`fd - fm` from its
+  place), added up by the composition. Its sum gives each run's place in the frames array, as tier 1's record sums
+  give B its kinds' places; the frames are the writer's (the root, each object and array, each member), not the
+  bracket levels, so they cannot sit beside B's kinds.
+- Part 2a runs in Part 1's SUM launch (the page's launch 6, "from that sum"): each lane walks its run once from its
+  resolved place, the frames it opens kept on a private stack (at most `UKL_B_RUN * STEP_OPENS_MAX`), and pushes those
+  open at its end, outermost first (node, children so far, last child, start), their nodes and places from the
+  chunk's sum plus a SIMD scan of the runs'. The frames' room is the host's (a share of the records' room); the file's
+  count is SUM's, and past the room the host runs the file again with room for it, as for the records.
+
+Found with Nsight Compute on the GB10 (§9's probes had misled): the cursor and the file's view lived in local memory
+because out-of-line functions took their addresses (21 local loads a record); WALK's threadgroup memory then capped it
+at 12 warps a SM. Part 1, ordinary JSON: GB10 200 MB 21.6 → 9.75 ms; M5 20 MB 1.37 → 1.11 ms. Part 2a adds 0.78 ms
+to SUM there (M5 20 MB), not yet looked at.
+
+The frame walk (`ukl_p1_frame_at`, the library's): level `l`'s frame at span `r`'s start is the one pushed by the
+latest span before `r` whose low point reaches `l`, at `l` less that low point among its pushes, with the children the
+spans between start at depth `l + 1` added. Part 2a stores each span's own record from its place (its start depth, low
+point, children there and the last of them, its frames' place); the walk reads the spans before `r` in its chunk, then
+Part 1's tree (each node's record at its start's place, the sum's): up through the left siblings till one reaches `l`,
+then down to its span. Part 2b reads the frames it closes and the one it writes into this way.
+
+Tests: `json_tier2_part1` (54 runs at spans of 32, 3 and 7 records): each span's place and each chunk's sum the
+serial walk's; the 53,084 frames Part 2a pushes the serial walk's (`part2a_serial`: the writer's frames, each with the
+span it opened in), 3 files run again past the frames' room; each span's start depth, and the 759,977 frames open at
+the spans' starts by the frame walk, the serial walk's. On the M5, M3, M1 Max, Mac mini and GB10. Part 2a's top frame is
+in registers (SUM 8.89 -> 8.23 ms, GB10 200 MB); the rest of its cost is the walk of each run again, Part 1's
+per-record work.
+
+### 22. Step 3 on runs: Part 2b writes each run's rows once, Part 2c places the side entries (2026-11-30)
+
+Part 2b (`ukl/part2_run.h`, launch 7) is Part 1's lane again, its `Out` the writer from the middle (`UklP2`, over
+`ukl/writer_mid.h`): the grammar's walk a record at a time (`run_step`, printed for `UklP2` as for Part 1's `UklP1`)
+from the run's place (Part 1's), its first node and the start of the node before it (Part 2a's run record, the latter a
+SIMD scan of the latest start), the last token's end before it (its record before's: a closer's byte past it, or the
+token pass's end), the frames open at its start that it closes or writes into (the frame walk's, from the one below its
+low point; a private stack bounded by `UKL_B_RUN * (STEP_OPENS_MAX + STEP_CLOSES_MAX) + 1`, the generator's), and the
+levels below its start B's, as Part 1 reads them. Each side entry's row is marked in its block's list's mask (an atomic
+or) and the entry kept at its row; the file's last run walks past its last record, so its end closes the root. Part 2c
+(launch 8) places each block's kept entries at their ranks (`ukl_wmid_place`) and sets each list's count.
+
+Test: `json_tier2_part1` makes the writer's blocks on the host (`make_blocks`), runs Part 2b and 2c on the device, then
+the CPU's `end_middle` and finish: 45 tapes (15 files at spans of 32, 3 and 7 records), each the serial tape byte for
+byte, on the M5, M3, M1 Max, Mac mini and GB10. F and Z on the device are step 4.
+
+Found on the way: a CUDA queue that was not concurrent still ran two launches between barriers on its two streams at
+once (its flush forked every group of more than one), so Part 2c ran with Part 2b and lost side entries; a serial
+queue's launch is now a group of its own.
+
+A token of the node alone or the node and its content (a string without escapes, however long: the long pass's answer
+as the token pass's) is written from the token pass's answer (`short`, the generator's: `leaf` or `leaf_in` from its end
+and nodes; a content never starts at a piece's first byte, so a string whose one child is an escape is walked). Part 2 on
+a 4.6 MB file of 70 strings of 66 KB went from 57 ms to 1.15 ms on the M5. A string with escapes is still walked by
+its run's lane: its pieces' places are no answer's.
+
+### 23. Step 4 on runs: the blocks made, F and Z, and 16z on the device, from Part 2's rows (2026-11-30)
+
+`<ukl/finish_run.h>` (by hand: generic over the grammar, the language's widths and code table the writer's) is the
+finish of step 4 as it was built on the old program (§19), over `<ukl/phases_run.h>`'s runner (items by ticket, trees by
+arrival) and laid by the host from the blocks' room (`Fin` in the GPU crate's `lex.rs`), not by a printed layout:
+
+- MAKE: each block made from Part 1's file total (`ukl_p1_sum` past the last chunk: the nodes, the last node's start),
+  before Part 2b writes rows into them; the host no longer makes them.
+- F1: each block (Part 2c ended it) made final, the last one ending the middle; F2 + Z1 the tail from the blocks' tree;
+  Z2 each block's lists and faults where they go, and the newline index.
+- 16z: ZKEY, ZSTORE, ZPLACE, a SIMD group a piece, repeats by the table of keys (no sort).
+
+Two kernels printed beside Part 2's (`{p}fin`, a lane an item; `{p}zfin`, a SIMD group an item, its LZ4 table in
+threadgroup memory). The writer from the middle's read of a run's end (a number: its `{kind}_end`) now asks the token
+pass's answer first, as a string's does (§22): one long number went from 92 ms to 0.04 ms in Part 2b.
+
+Tests: `json_tier2_part1`'s 45 files go from the bytes to the finished tape on the device, each the serial tape byte for
+byte, and to 16z, each the CPU's phases' (`finish_by_phases_with` and `lz4_greedy`) over the same middle-written
+blocks. `json_tier1_pathological` times each phase to the tape and 16z, and checks the tape against the serial one.
+
+Part 2c is now a SIMD group a block (`ukl_wmid_place_sg`, the place and the count at once): the lanes take consecutive
+rows, so their kept entries and stores share lines and pages. A thread a block touched as many pages at once as there
+were blocks; on the GB10 (the host's pageable memory, read through the GPU's page tables) the translations thrashed:
+Part 2c took 10.4 s at 200 MB and 2.8 ms at 20 MB, 161 K cycles a load (ncu). Now 6.4 ms at 200 MB.
+
+200 MB of ordinary JSON (`json_of`, 56 M records, 56 M nodes), each phase's GPU time, a command buffer a phase:
+
+| GPU | tier 1, tokens, B, Part 1 | Part 2b | Part 2c | MAKE, F, Z | the tape | 16z more |
+|---|---|---|---|---|---|---|
+| M5 | 24.4 ms | 102.6 | 0.9 | 3.0 | 131.1 ms (1600 MB/s) | 17.9 ms |
+| M3 | 36.1 | 149.8 | 1.2 | 4.3 | 191.4 (1096 MB/s) | 44.5 |
+| GB10 | 31.0 | 236.7 | 6.4 | 34.4 | 308.5 (680 MB/s) | 47.4 |
+| M1 Max | 104.8 | 674.2 | 4.8 | 27.3 | 811.1 (259 MB/s) | 123.3 |
+
+The Mac mini ran out of GPU memory at 200 MB in Part 2b: its kept entries are laid at 32 bytes a node (`ukl_wmid_kept_at`,
+1.8 GB here), most of them never written. Part 2b is the cost now: three quarters of the tape's time everywhere.
+A string with escapes is still walked by one lane (2 MB of `ab\n` strings: 2.8 s in Part 2b on the M5).
+
+### 24. Part 2's memory: side areas by their entries, the scratch compact (2026-12-01)
+
+At 200 MB Part 2 needed about 4 GB: a side area of 41,488 bytes a block (room for `Z` entries in each of four lists,
+and their masks), 2.3 GB for 55 K blocks, and kept entries laid at 32 bytes a node (1.8 GB), for 267 K side entries
+in all. The Mac mini could not run it. Now:
+
+- **A side area has its own room.** Its head holds the four counts and `C`, the entries each list has room for; then
+  the four lists' values (`C` u64s each) and offsets (`C` u16s each). The table entry holds its byte in SIDES over 8
+  (`SIDE_UNIT`), not an area's number. A writer's own areas have room for `Z` (`SIDE_AREA`) as before, and only those
+  are taken again from the free list. The four copies of the layout are one change: `writer16.rs`, the CLIF ops
+  (`clif/src/writer.rs`, the JIT's and the device's), `f16/ops.rs`'s constants test, and `<ukl/writer.h>`.
+- **The writers from the middle make no area until Part 2c.** `make_blocks` (and MAKE) leave each block's area
+  `NONE`. Part 2b marks each entry's row in its list's mask and keeps the entry in **the scratch** (the binding
+  page's "the chunk's scratch", `writer16::kept_init`): a head (the entries kept, their room, the areas' units, the
+  blocks), each block's four masks (512 bytes), then the entries (16 bytes: node, list, value) at the next place, by
+  an atomic add. Past its room an entry is only counted, and Part 2c fails the run (`FULL` + SIDES): the next is
+  given room for the count (`kept_count`).
+- **Part 2c is two launches.** SIZE, a thread a block: its counts from its masks, its area (24 + 40 C bytes) at the
+  next units of SIDES by an atomic add, its table entry. PLACE, a thread an entry: its rank among its mask's rows, in
+  its block's area. The Rust copy is `State::mid_areas` and `mid_place`; `end_middle` no longer counts.
+- **The region is reserved for the run, once.** `reserve_middle(nodes, depth, entries, faults)` and
+  `reserve_device_finish(nodes, entries, faults)` size the side areas, the laid lists (`laid_most`: 40 bytes a block
+  and 9 an entry) and the faults' lists by the run's rooms, not `Z` a list and a fault a node; and exactly
+  (`reserve_exact`), not by `reserve`'s doubling, which is a host writer's growth. The device's writer starts with no
+  size hint (the host's is half the bytes as nodes).
+
+At 200 MB of ordinary JSON: the writer's region 282 MB (the tape is 258 MB) and the scratch 33 MB, from about 4 GB.
+The tests start the entries' room at a node in 128 and the faults' at a node in 1,024; `escapes_1mb` runs past the
+first (131 K entries for 1 M nodes) and goes again with its count.
+
+| GPU | Part 2b | Part 2c | the tape | region + scratch |
+|---|---|---|---|---|
+| M5 | 67.9 ms | 0.08 + 0.05 | 95.2 ms | 282 + 33 MB |
+| M3 | 92.2 | 0.09 + 0.07 | 132.5 | 282 + 33 |
+| GB10 | 141.3 | 0.22 + 0.19 | 189.4 | 282 + 33 |
+| M1 Max | 534.6 | 0.16 + 0.21 | 664.2 | 282 + 33 |
+| Mac mini | 2156.6 | 0.80 + 0.74 | 2598.8 | 282 + 33 |
+
+(Part 2c was 0.9–6.4 ms; the Mac mini ran out of GPU memory before.)
+
+Part 2b is unchanged by this. Its costs are the next three changes: the frame walk's and B's lookups (a tree climb a
+level, per lane), its code (each string's escape walk inlined at every place a string is read), and its stores (a
+lane's rows about 33 rows from its neighbour's).
+
+### 25. Part 2b's code: the writer's widths constants, the escape walk out of line (2026-12-01)
+
+Part 2b was 141 K instructions on the GB10, and instruction fetch was half its stalls. Attributed by line (NVRTC's
+`-lineinfo`, `nvdisasm -g`), 63 K of the 104 K left after the first change below were the writer's cell store: the
+writer from the middle (`<ukl/writer_mid.h>`) read the arrays' widths from the state, so each put inlined in the walk
+carried a store of every width and a byte loop. The Rust tier 2 writes through `Fixed<1, 1, 1>` (each cell one store
+of its width at a constant offset); the UKL did not.
+
+- **The arrays' widths are the language's, constants.** The printer (`bitlex_lex_rust/ukl.rs`) reads the Rust's
+  `WIDTHS` and defines `UKL_WMID_W0..2`; the writer's escapes and column offsets are `Fixed`'s, from them
+  (`UKL_WMID_ESC`, `UKL_WMID_AT`). A state with other widths fails at Part 2c (`CLIF_W_WIDTHS`, a new failure in
+  the four copies of the writer's constants). The checkpoints' width is the source's (the state's): a byte loop.
+- **A string's escape walk is out of line.** A walk that writes the token pass's answer for a token of one or two nodes
+  (`short`: a string without escapes) is printed as that answer inline, beside `known`, and the rest (a string with
+  escapes) as a function of its own (`UKL_RARE_WALK`), called on copies of the cursor and the records so no address of
+  the caller's state is taken.
+
+| GPU | Part 2b before | escape walk out | + widths | the tape |
+|---|---|---|---|---|
+| M5 | 67.9 ms | 59.4 | 47.4 | 74.5 ms |
+| M3 | 92.2 | — | 72.2 | 112.2 |
+| GB10 | 141.3 | 150.7 | 102.7 | 150.8 |
+| M1 Max | 534.6 | — | 446.7 | 574.8 |
+| Mac mini | 2156.6 | — | 1761.5 | 2198.6 |
+
+(The escape walk out of line alone: on the GB10 104 K instructions, but no faster; its calls copy the cursor.)
+
+Part 2b's code on the GB10: 141 K instructions, 104 K, 58.7 K (the writer 63 K of the middle one). What is left is
+Part 1's cursor (18 K) and B's lookups (14 K): the next change.
+
+### 26. Part 2b's lookups: every level of a run in one walk back (2026-12-01)
+
+A run read each frame open at its start by its own walk (`ukl_p1_frame_at`: back over its chunk's runs, up Part 1's
+tree, down), and each level its walk returned into at a READ by B's search (`ukl_b_open`, the same climb over B's
+tree): a run of `L` levels read the runs and nodes before it `L` times over, and a READ waited on a climb.
+
+- **The frames, at once** (`ukl_p2_frames`). One walk back finds every level from the innermost out: a run or node
+  whose low point reaches the innermost level not yet found finds it there (and the levels below, while it reaches
+  them), and the children of the runs and nodes between count to that level alone (one of a deeper low point is a
+  deeper level's). A level found at a node of the tree is found down from it, as `frame_at` does. The frames are
+  `frame_at`'s, level by level.
+- **B's kinds, at once** (`ukl_p2_kinds`). The levels a run can return into lie from its low point (its start depth
+  less its anti-opens) to its start; their kinds are found in one walk back over B's spans and tree, as `ukl_b_find`
+  finds one, and a READ reads its level's from the run's own (`UKL_P2_KINDS`, a run's records and one). A level past
+  them is still searched at its READ.
+
+| GPU | Part 2b before | after | the tape |
+|---|---|---|---|
+| M5 | 47.4 ms | 45.4 | 73.0 ms |
+| M3 | 72.2 | 74.8 | 115.3 |
+| GB10 | 102.7 | 76.8 | 125.0 |
+| M1 Max | 446.7 | 440.4 | 569.6 |
+| Mac mini | 1761.5 | 1737.2 | 2175.1 |
+
+(One run each, on machines at their usual load.)
+
+Ordinary JSON is shallow, so the lookups were a small part of its Part 2b.
+
+### 27. Part 2b's stores staged per SIMD group: built, measured, not taken (2026-12-01)
+
+A SIMD group's lanes write runs of rows about 33 apart, so each store instruction of the group reaches as many lines
+as lanes. Built: each group's rows of its nodes (1,024 from its first run's first node) written into threadgroup
+memory, 16 bits a cell (the byte and a written bit, a cell being written once), then stored together, a lane a row;
+a cell outside the stage stored at once, and a group storing only the cells it wrote. The tape was the serial one.
+
+| Part 2b at 200 MB | without | stage of 1,024 rows (8 KB) | of 256 (2 KB) |
+|---|---|---|---|
+| M5 | 45.4 ms | 66.5 | 55.2 |
+| GB10 | 76.8 | 74.3 | — |
+
+The scattered stores are not what bounds Part 2b: on the M5 the stage costs more than it saves even when it holds
+a quarter of the rows (its test at every store, the threadgroup memory a group holds), and on the GB10 it saves 3%.
+Not taken.
+
+### 28. Part 2b as map, prefix sum, write: built, measured, slower than the walk (2026-12-01)
+
+Part 2b design v2 (`<ukl/part2_scan_run.h>`): a SIMD group a chunk, in turns of whole runs, 4 records a lane at runs
+of 32. Each lane maps its records into a stack of its levels (`UklFsLane`); the group scans the lanes' frame
+summaries (`ukl_fs_scan`), and each lane finds each level's nodes before it by a walk back over the scan's rounds
+(`ukl_fs_base`), and the frames Part 2a left open at the turn's start, a lane a level; then each lane writes its
+nodes' cells. Strings with escapes and long tokens go on a rare list in the scratch, walked a thread an entry after.
+The tapes are the serial walk's byte for byte (45 tapes, runs of 32, 3 and 7) on the M5, M3, M1 Max, Mac mini and GB10.
+
+Part 2b, the old rows (`RERAIL_P2_OLD_ROWS`, a lane a run) against the new, by GPU time:
+
+| Part 2b | ordinary 200 MB, new | old | short strings 200 MB, new | old |
+|---|---|---|---|---|
+| GB10 (a big core) | 43.6 ms | 73.5 | 35.6 | 15.5 |
+| M5 (load 19) | 47.6 | 44.7 | 39.8 | 17.2 |
+| M3 | 87.5 | 75.4 | 70.1 | 14.4 |
+
+At 2 MB the new kernel was faster on ordinary JSON on every GPU (M5 2.2x, M1 Max 2.1x, Mac mini 1.9x, M3 1.3x, GB10
+1.1x) and slower on short strings (1.7x to 2.8x). A string with escapes is one thread's walk either way: 1 MB of them
+285 ms new, 548 old on the GB10.
+
+ncu on the GB10, 2 MB:
+
+| | warp instructions | thread instructions | threads active a warp | registers |
+|---|---|---|---|---|
+| short strings, new | 26.6 M | 535 M | 20 | 144 |
+| short strings, old | 7.8 M | 218 M | 28 | 125 |
+| ordinary, new | 44.8 M | 679 M | 15 | 144 |
+| ordinary, old | 44.1 M | 240 M | 5.4 | 125 |
+
+The new kernel does 2.5 to 2.8 times the old one's work, about 950 thread instructions a record: each turn's scan,
+its walk back a level at a time, the frames' round and the stack's shifts cost about 2,600 instructions a lane, over
+4 records. It gains that back only where the old walk diverges (ordinary JSON on the GB10, 5 of 32 lanes active); on
+the Apple GPUs and wherever the old walk's lanes agree (short strings), it loses. Occupancy is not the bound: moving
+the bases and the frames' round into threadgroup memory took the registers from 184 to 144 and the active warps from
+7.2 to 10.4 a SM, and the time did not move.
+
+On the way: Part 2c's place and F1 read each block's side area after the size phase failed the state (its scratch
+past its room) and laid out none; on CUDA a fault (error 700), on Metal stray reads. Both now stop on a failed state.
+
+Step 6 (removing the old Part 2b) is not done: the new kernel is not yet the faster one.
+
+### 29. Part 2b v2's cost a record: frames carried, two records a lane (2026-12-01)
+
+Three changes to the map, prefix sum, write kernel, each measured at 200 MB by Part 2b's GPU time:
+
+- **The turn-start frames carried.** Part 2a's frames are read once a chunk, at its first turn; each later turn's
+  come from the turn before, by a walk back from past its last lane (the whole group's round included). Below that
+  walk's reach they are the turn start's own.
+- **A lane's first record found forward** over the lane blocks' masks from its run's first (Part 1's span words), in
+  place of a binary search of the file: at two records a lane, GB10 24.3 and 16.8 ms against 26.0 and 19.2, M5 42.1
+  and 29.3 against 43.1 and 31.6.
+- **Two records a lane**, not four.
+
+| Part 2b, 200 MB | ordinary | short strings |
+|---|---|---|
+| GB10, §28 (four records, frames a turn) | 43.6 ms | 35.6 |
+| GB10, frames carried, four records | 34.1 | 26.2 |
+| GB10, eight records | 57.1 | 37.8 |
+| GB10, one record | 30.8 | 23.3 |
+| **GB10, two records** | **24.3** | **16.8** |
+| GB10, the old rows | 72.5 | 15.3 |
+| M5 (load 5), two records | 42.1 | 29.3 |
+| M5, the old rows | 44.8 | 8.0 |
+| M3, two records | 62.4 | 47.8 |
+| M3, the old rows | 74.7 | 16.5 |
+
+The new kernel is now the faster one on ordinary JSON on all three GPUs (GB10 3.0x, M3 1.2x, M5 1.06x), and on short
+strings it is the slower one (GB10 1.1x, M3 2.9x, M5 3.7x).
+
+Measured and not kept:
+
+- **The cells staged** a turn at a time in threadgroup memory (4 KB a group), each array's rows then stored by the
+  lanes side by side: GB10, four records, 50.1 and 34.6 ms against 34.1 and 26.2.
+- **The bases in the tables' room** once the walk back is done with them (2.3 KB a group less), held in registers until
+  then: M5 40.3 and 28.0 ms against 42.1 and 29.3, GB10 29.6 and 21.7 against 24.3 and 16.8.
+- **The step tables in global memory** on CUDA, for the map's lookups at lanes' own indices: GB10 32.5 and 26.2 ms
+  against 34.1 and 26.2.
+
+What sets the pace is not separated. Two records a lane shrinks a lane's levels (`UKL_FS_J` 9 to 5), and with them
+its threadgroup words (1,920 to 1,152 a group), its stack's shifts and the levels it walks back, while doubling the
+turns and so the scans a record. The bases' room cut threadgroup memory alone and moved the M5 4%. On the M5 the
+kernel spills 464 bytes a thread (Metal System Trace's spill events). Neither GB10's profiler could be had for
+most of the round (another session's). A turn still walks back once a level it reaches and once more for the next
+turn's frames, 5 rounds of a 5-word shuffle each, over two records a lane.
+
+### 30. Part 2b v2's time by part: a lane's records found and read, not the scan (2026-12-01)
+
+ncu could not be had (both GB10s refused it, "a driver resource was unavailable", for hours, with no profiler
+process to be seen; the V100 guest's run never reached Part 2b; the L4's needs a cloud sign-in). The kernel counts
+its own: each warp sums the SM's cycles (`clock64`) between marks over its turns, and adds them into 16 words past
+the file's row (`UKL_P2S_CLK`, off by default; `RERAIL_P2S_CLK` prints them). GB10, 20 MB, two records a lane, a
+turn (a warp, 64 records):
+
+| part | short strings | ordinary |
+|---|---|---|
+| a lane's first record found (forward over the masks from its run's first) | 8,223 cycles (24%) | 7,387 (17%) |
+| the rest of the lane's start (the record before, its token) | 4,245 (12%) | 4,128 (9%) |
+| map, its records' places, starts, bytes and steps | 6,472 (19%) | 7,898 (18%) |
+| map, its records' tokens | 2,061 (6%) | 2,686 (6%) |
+| the scans | 1,618 (4%) | 1,574 (3%) |
+| the walks back and the frames | 5,148 (15%) | 6,074 (14%) |
+| write | 5,234 (15%) | 13,275 (30%) |
+
+A turn takes about 34,000 cycles a warp for 64 records. The kernel ran 2.3 ms on 5.6 M records: about 11 warps
+in flight a SM, each mostly waiting. 61% of a short-strings turn is each lane finding and reading its own records
+in Part 1's layout (record bits in lane blocks, tokens by rank, places by record), a chain of dependent loads a lane;
+the prefix sums the design is built on are 4%. The clock marks the issue of each part's instructions, so a load's
+wait counts in the part that first uses it (the walks back show under the frames).
+
+What Part 2b's data asks of memory at 200 MB of short strings: about 0.5 to 0.7 GB (places, masks, tokens, the
+source bytes at records, a 300 MB tape), 2 to 2.5 ms on the GB10 and about 1 ms on the M5 Max. The new kernel takes
+16.8 ms and 29.3 ms, the old 15.3 and 8.0.
+
+### 31. Part 2b v2 reads Part 1's output as streams: a window a turn, its reads a turn ahead (2026-12-01)
+
+A SIMD group decodes each turn's records from Part 1's lane blocks together: a lane a block, its words loaded at once
+(the record mask, the token-bearing masks, the block's token rank and its chunk's token base), the blocks' record
+counts scanned, and each block's records' starts and token places put in threadgroup memory (the turn's 64 records,
+the one before and the one after: 66 entries each). A round of blocks without a record (a long token's) is passed by
+the ranks. A chunk's first record is found from its run's span word by one round of the group back over the masks.
+The per-lane cursor, its forward select and its back seek are gone. The next turn's first round of blocks, its run's
+words and the lanes' records' places are loaded while a turn works. The tape blocks' rooms a turn writes (four, from
+the one holding the node before its first) are read once by the group into threadgroup memory, bounded by the file's
+blocks; a close further back reads the writer's table.
+
+Part 2b at 200 MB, against the old Part 2b in the same run:
+
+| GPU | ordinary | short strings |
+|---|---|---|
+| GB10 (a big core pinned) | 18.2 ms (24.3 at §29; old 72.5) | 11.7 ms (16.8; old 15.3) |
+| M5 Max (this Mac, load average 31 to 40) | 44.8 (old 52.6) | 30.8 (old 15.9) |
+| M3 Max | 55.7 (62.4; old 72.1) | 40.1 (47.8; old 18.9) |
+
+On the GB10, each step: the window 19.3 and 12.7 ms, its block's words loaded at once and a chunk's first found by
+the group 18.4 and 11.9, the reads ahead 18.3 and 11.8, the rooms 18.2 and 11.7 (the rooms within noise). By the
+kernel's clock (GB10, 20 MB, a turn of 64 records):
+
+| part | short strings | ordinary |
+|---|---|---|
+| the window (decode, the record before) | 6,288 cycles (28%) | 5,937 (18%) |
+| the rest of the start | 2,549 (11%) | 2,416 (7%) |
+| map, without tokens | 2,034 (9%) | 3,600 (11%) |
+| map, its records' tokens | 375 (1%) | 1,038 (3%) |
+| the scans | 1,559 (7%) | 1,401 (4%) |
+| the walks back and the frames | 4,811 (22%) | 5,688 (17%) |
+| write | 4,067 (18%) | 11,933 (37%) |
+
+A short-strings turn is about 22,000 cycles (34,000 at §30): the map's records and tokens fell from 8,500 to 2,400
+and the locate and the start from 12,500 to 8,800. The window itself is the largest part of a short-strings turn: a
+lane writes its block's records into the window one at a time (up to a block's 16), and the group waits on the
+slowest lane's. On the Apple GPUs the change is smaller (the M3 Max 11 to 16%), and short strings stay slower than
+the old kernel there.
+
+### 32. Part 2b reads no source; a turn's time is its own warp's, not shared (2026-12-01)
+
+Part 2b read three bytes of the source a record that earlier passes had: the record's first byte and the next
+record's, for its step's table entry (Part 2a's walk computes that column for every record and kept only the place),
+and the byte after a string's start, to tell its content from an escape (the token pass calls `leaf_in` exactly then,
+and its word dropped it). Part 2a's record entries are now two bytes (the place and the column), and the token word's
+nodes field 0 says a leaf in its delimiters (the long area's last word, for a long token). The window also spreads
+its records over the lanes, a record a lane, its block found by a search of the round's counts.
+
+GB10, 200 MB, Part 2b: ordinary 18.6 ms, short strings 12.0 ms, no change from §31. The map's cycles a turn fell
+(short strings 2,034 to 1,229, ordinary 3,600 to 2,659); the window's and the write's did not.
+
+With threadgroup memory padded so an SM holds 4 of the kernel's warps instead of about 11, a turn's cycles barely
+moved (GB10, 20 MB): short strings 22,000 to 20,000, ordinary 31,000 to 30,000; the write 11,400 to 10,800 a turn in
+ordinary. So a warp's turn is not slowed by the warps beside it (neither the issue slots nor the load-store unit they
+share): it is the length of the warp's own chain of dependent instructions and loads. The write issues no load that
+waits (its rooms are in threadgroup memory, its source bytes gone), so its 10,800 cycles are its instructions: a
+lane's records' ops in a loop of up to 12 steps, each branching on the op (a close, a node, a token and its content,
+the rare list), the group taking every branch any lane takes.
+
+### 33. Part 2b is Part 2a's walk again, writing: count, then write (2026-12-01)
+
+A node's cells are local to its record but for its link (to its parent if its rank among the parent's children is a
+multiple of `CLIF_W_K`, else to its previous sibling) and an open node's size and length (at its close). That context
+is a stack, and Part 2a's walk holds it for every run from its true place (the top frame's node, children, last child
+and start). Part 2b v2 rebuilt it in parallel (lane level states, a scan of the levels, walks back, frames carried
+between turns): 1,070 lines that re-derived what Part 2a had. Part 2a cannot write the cells itself: a child's rank
+counts the children its parent had before the run, known only once every run before it is counted, and in a flat
+array that is nearly every node. So Part 2b walks each run once more, a thread a run, from its first node and the
+start before it (Part 2a's run words) and the frames open at its start (the frame walk), and writes every cell through
+the writer's own frame stack as it makes the node. A record's step is its stored place and byte classes' table entry,
+its token the token pass's word; it reads no source and searches no level. A token of more than its node and content
+is the rare list's, as before. `part2_walk.h` is 262 lines; v2 and the old rows (2,135 lines with their tests and the
+generated walk) are removed.
+
+Part 2b at 200 MB:
+
+| GPU | ordinary: walk / v2 / old | short strings: walk / v2 / old |
+|---|---|---|
+| M5 Max | 11.3 / 35.8 / 45.9 ms | 5.2 / 24.8 / 7.9 ms |
+| M3 Max | 21.3 / 60.0 / 72.0 | 11.7 / 41.8 / 15.4 |
+| GB10 (a big core pinned) | 20.0 / 18.5 / — | 14.1 / 12.0 / — |
+
+Part 1's phases on the GB10 at 200 MB (ordinary, short strings): its walk 9.85 and 6.25 ms, its sum (Part 2a's walk,
+counting) 9.52 and 7.38 ms.
+
+### 34. Part 2b's cells gathered a SIMD group at a time; what is left is the walk's latency (2026-12-01)
+
+Part 2b at 200 MB on the GB10 (a big core pinned), ablations of §33's walk: the walk without the writer 5.2 ms
+(ordinary); its setup alone 2.4; the writer with every store sent to lane-adjacent addresses 5.1; as written 24.0. A
+lane writes its own run's rows, far from its neighbours', so each cell stored was a memory transaction of its own.
+
+Part 2b is now its own kernel (`p2w`, a SIMD group a threadgroup): each lane puts its cells in the group's write image
+in threadgroup memory (1024 rows), and the group stores the image after, a row a lane (`ukl_wmid_img_flush`). A row
+outside the image is stored where it lies, out of line. Arrays 0 and 2 of a row may be a later group's (a node still
+open, the link into the last row): the flush stores them only where not 0, as every such cell written is nonzero and
+a block's room is zeroed when made.
+
+Part 2b, ms, one session each (variants alternated):
+
+| variant | ordinary | short strings |
+|---|---|---|
+| stores where they lie (§33) | 20.9 | 15.1 |
+| the write image | 14.3 | 8.8 |
+| the image, its stores dropped | 13.3 | 7.4 |
+| the walk, no writer | 7.5 | 6.4 |
+
+Image rows: 768 15.7, 1024 14.2, 1280 15.7, 1536 17.3, 2048 22.3 ms (ordinary): past 1024 the threadgroup memory
+takes the core's share. A group makes about 460 nodes in ordinary JSON. Tried, no gain: the image's bytes swizzled
+across banks (14.6 to 15.0); the out-of-image path out of line (the kernel's code 12,232 to 6,112 instructions, the
+same time); the innermost frame held in registers (15.6); registers capped at 64 or 48 (spills: 22.9, 28.8).
+
+The rest is the walk's latency. Nsight Compute on the V100 (5 MB ordinary): 120 registers, occupancy 25%, 25 cycles
+an instruction (11 waiting on loads, 8 on instruction fetch); the most waited-on loads are the frame stack's in local
+memory (14% of samples: the top frame at each node, the node at each close) and each record's place entry, token word
+and mask words (16%).
+
+### 35. Part 2b's instructions by part, on CUDA and Metal; the walk's own writer and records (2026-12-01)
+
+Nsight Compute on the V100, Part 2b's walk (`t2_p2w`) at 5 MB (1.35 M records), at f946cace96:
+
+| | ordinary | short strings |
+|---|---|---|
+| thread instructions a record | about 570 | about 490 |
+| threads active a warp instruction (of 32) | 14.5 | 27.9 |
+| registers, stack a thread | 122, 2,592 B | 122, 2,592 B |
+| occupancy; cycles with no warp ready | 25%; 85% | 25%; 82% |
+| DRAM busy | 23% | 31% |
+| instructions: the writer, Part 1's cursor, the walk, the frames at a run's start | 49, 16, 23, 5% | 29, 24, 25, 9% |
+
+The stack is the walk's frames, `UKL_P2_FRAMES` (5 words × 129). On Metal (the M5 Max), Instruments' GPU counters
+can't be recorded from the command line ("Selected counter profile is not supported on target device", on the M3 Max
+too); a Metal System Trace with each launch in an encoder of its own (`RERAIL_METAL_ENCODER_EACH`, measuring only)
+gives each kernel's GPU time and the shader compiler's spills: Part 2b's walk spills 2,624 bytes (the same frames),
+Part 2a 1,904, tier 1's carry 1,904. The write image of §34 costs on Apple's GPUs: the M3 Max at 200 MB, the walk
+without it 22.2 / 11.4 ms (ordinary / short strings), with it 26.5 / 18.0.
+
+Tried, no gain (GB10, 200 MB, alternated): the frames held to 16 or 129 (14.2, 14.4 ms against 14.2: the stack falls to
+1,584 bytes and the time does not move; at 8, the 3% of runs deeper walked apart cost 2 ms more); the step tables in
+global memory rather than `__constant__` (14.5 against 14.4); registers capped at 80 and 64 (23.0, 30.0 against 16.3;
+at 96 a CUDA illegal memory access); a lane's side entries held four at a time and placed by one atomic (20.4 against
+11.6: the held entries' arrays, indexed by their count, took the writer out of registers).
+
+Two cuts kept. The walk writes through a writer of its own (`UklP2W`): the general writer's cells in its layout, 32-bit
+values, rows by node number into the image, the innermost frame in registers (the frames below it read and written at
+an open or a close). Its records come from an iterator of its own (`UklP2Cur`): a lane block's records' mask in a
+register, a bit cleared a record, the block's token mask and first token's rank read once where it has records.
+
+Part 2b, ms, 200 MB, GB10 (one session each, alternated with the commit before):
+
+| | ordinary | short strings |
+|---|---|---|
+| f946cace96 | 14.4 | 8.74 |
+| the walk's writer | 13.4 | 8.54 |
+| the walk's records | 11.6 | 8.30 |
+
+Also tried after them, no gain: the record before a run's first found below its bit in its block, its token from that
+block's (11.65 / 8.27 against 11.60 / 8.30); the records read two ahead, not one (11.88 / 8.25). With the two cuts,
+on the V100 at 5 MB: ordinary 1.16 to 0.66 ms, about 480 thread instructions a record (570 before); short strings 0.435
+to 0.351 ms, about 405 (490); 106 registers (122). What short strings' warps wait on most now: each record's place entry
+(12% of samples), a side entry's atomic and the room behind it (11%), a block's token masks (7%), the masks of the empty
+blocks inside a token (6%).
+
+### 36. One walk: Part 2b writes the rows, a fix-up the cells on frames open at a run's start (2026-12-02)
+
+SUM no longer walks: WALK stores each run's rows (`ukl_p1_row_stored`), SUM reads them, and Part 2b's walk pushes the
+frames each run leaves open (Part 2a's, at SUM's count). The walk writes every cell but those on the frames open at its
+run's start, which it cannot know (their nodes, their children so far, their starts). Those it keeps as the run's
+deferred cells, in its `UKL_P2D_W` (31) words of SUM's slots' rows: its children's nodes a bit each, its closes, its rare
+tokens' entries. The fix-up (`UKL_P2_PH_FIX`, a thread a run) writes them from the frame walk's frames. A SIMD group
+with a run past its words is listed, and the walk's kernel walks those groups again (`UKL_P2W_PH_FIX`). At 8 words, 3 in
+10 runs of ordinary JSON ran past them. At 31 none did, in the 14 cases at 2 MB or at 200 MB (0 of 122,882 groups
+listed). The tests reach the re-walk with `RERAIL_P2D_KW=1 RERAIL_P2D_ROOM=4` (589 of 1,230 groups at 2 MB, ordinary).
+
+On the GB10, CUDA 13.0 compiled `aux + row[1]` (the file's scratch, `kept`) in the walk's kernel to its low 32 bits
+alone: `ULEA UR14, UR14, UR26, 0x2` after `UMOV UR15, URZ`, with no `ULEA.HI.X` into UR15 (cuda-gdb, at the fault).
+Every kept entry's atomic and read then faulted (error 700). Which code broke varied with unrelated edits, and adding a
+use of the pointer's high half hid it. `ukl_p2_kept` passes the pointer through an empty `asm` that takes it in a 64-bit
+register pair.
+
+The fix-up costs the same whatever was tried (GB10, 200 MB, ms, best of 5 launches; ordinary, then short strings):
+
+| | ordinary | short strings |
+|---|---|---|
+| in the walk's kernel (128 registers, 16 SIMD groups an SM) | 3.71 | 3.58 |
+| a phase of the small kernel (80 registers, 24 an SM) | 3.44 | 3.61 |
+| that, its frames found by the SIMD group together (one tree walk a group, ballots and sums for the runs before) | 3.81 | 3.62 |
+
+On the M3 Max (load 11 to 45): 3.87, then 2.31, then 2.41 for ordinary; 3.74 to 3.95, then 3.67, then 3.58 to 3.72
+for short strings. Its own phase is kept: the re-walk is then 0.01 ms with no run listed, against all of the walk's
+groups walked again to find none. The group's frames are not. Cutting the fix-up short in the walk's kernel gave 1.05 ms
+to the frames' search, 2.07 / 1.78 with it, and 2.70 to 3.30 / 2.28 without its stores. But finding the frames together
+did not lower it, so those cuts do not say where its time goes. Nsight Compute could not count on either GB10 ("a driver
+resource was unavailable").
+
+The rows' three passes, WALK + SUM + Part 2b, ms, 200 MB, against 2bc26f28b9 (SUM's walk), alternated, 3 rounds:
+
+| | | WALK | SUM | Part 2b | sum |
+|---|---|---|---|---|---|
+| GB10 (load 1 to 2), ordinary | before | 9.89 to 10.54 | 9.50 to 9.65 | 11.59 to 11.61 | 31.06 to 31.63 |
+| | one walk | 10.79 to 11.06 | 1.65 to 1.67 | 18.94 to 19.34 | 31.41 to 31.78 |
+| short strings | before | 6.24 to 6.37 | 7.36 to 7.38 | 8.19 to 8.25 | 21.82 to 21.98 |
+| | one walk | 8.43 to 8.46 | 1.87 to 1.88 | 13.67 to 14.05 | 24.01 to 24.35 |
+| M3 Max (load 36 to 38), ordinary | before | 13.73 to 13.74 | 11.98 | 21.53 to 27.09 | 47.24 to 52.80 |
+| | one walk | 14.21 to 14.24 | 0.89 to 0.94 | 33.66 to 34.75 | 48.80 to 49.93 |
+| short strings | before | 7.79 to 7.83 | 7.52 to 7.55 | 16.18 to 18.05 | 31.50 to 33.40 |
+| | one walk | 8.46 to 8.47 | 0.98 to 1.03 | 20.60 to 22.22 | 30.06 to 31.72 |
+
+SUM's walk is gone (8 to 11 ms), but Part 2b gains 5 to 13 ms and WALK up to 2 ms for storing its rows. The sum is
+the same for ordinary JSON on both. Short strings are 2.2 ms slower on the GB10 and about 1.5 ms faster on the M3 Max
+(loaded).
+
+### 37. The frames open at each chunk's start, found once: the fix-up is no faster (2026-12-02)
+
+Two phases of the small kernel run before the walk. STARTS, a thread a chunk, takes the levels from the one below the
+chunk's low point to its start's depth (`UKL_P2_FRAMES` at most) and places them among all the chunks' by a SIMD group's
+sum and one atomic add. OPENERS, a thread a level, finds each level's opener (`ukl_p1_opener_at`, the frame walk's
+search from the chunk's first run), the children the runs between start in it, and the last of them. The fix-up walks
+back over the runs before it in its chunk as before. The levels none of them reaches it reads from its chunk's levels,
+adding the children counted in the chunk. A chunk past the room (4 levels a chunk) searches the tree as before.
+
+The leaves' levels are found directly, not handed down the tree as each node's list of open frames. A down-sweep needs
+each node's frames left open (an up-sweep first), and lists for every node at every level of the tree. The fix-up reads
+only the leaves', and a thread a level puts 32 levels in a SIMD group, where §36's cooperative search made one tree
+walk a group. At 200 MB ordinary JSON places 149,721 levels for 55,300 chunks (2.7 a chunk), short strings 54,614.
+
+Both tests pass on CUDA (GB10, memcheck 0 errors) and Metal (M5), by default and with runs forced over. While it was
+built, the fix-up compared every frame it read from the levels against the tree's search: they were equal at every
+level of the 45 tapes.
+
+GB10, 200 MB, ms, a launch each with waits, warm, and the fix-up's clock64 cycles a warp (§36's probe):
+
+| | ordinary | short strings |
+|---|---|---|
+| STARTS | 0.09 | 0.08 |
+| OPENERS | 0.21 | 0.11 |
+| the fix-up | 3.39 (3.44 before) | 3.62 (3.61 before) |
+| its frames, cycles a warp | 13.3K (29K to 32K before) | 17.3K |
+| its events, cycles a warp | 46K (37K to 42K before) | 38.6K |
+| its prologue, cycles a warp | 10.2K | 13.5K |
+
+The frames' search is less than half its cycles before, but the fix-up's time did not move: its frames were not what
+bounded it. Its events (the deferred cells' writes, from their records) are two thirds of its cycles.
+
+WALK + SUM + Part 2b against 32a867520a (§36), ms, alternated, 3 rounds:
+
+| | | Part 2b | sum |
+|---|---|---|---|
+| GB10 (load 13 at the start), ordinary | before | 19.00 to 19.50 | 31.62 to 32.18 |
+| | levels found once | 19.17 to 19.42 | 31.83 to 32.09 |
+| short strings | before | 13.73 to 13.85 | 24.19 to 24.86 |
+| | levels found once | 13.85 to 14.22 | 24.26 to 24.59 |
+| M3 Max (load 100), ordinary | before | 32.32 to 36.02 | 47.47 to 51.15 |
+| | levels found once | 32.13 to 37.00 | 47.31 to 52.11 |
+| short strings | before | 21.43 to 22.16 | 30.89 to 31.68 |
+| | levels found once | 19.34 to 23.12 | 28.80 to 32.58 |
+
+No change outside the spread on either.
+
+### 38. The deferred records a column a word; the fix-up's own store (2026-12-02)
+
+What the fix-up's time is, on the GB10 at 200 MB, ms, warm, each launch alone (ordinary, then short strings):
+
+| the fix-up | ordinary | short strings |
+|---|---|---|
+| as §37 | 3.39 | 3.62 |
+| its stores inlined, its block's room kept from the last (`ukl_p2fx_put`) | 3.33 to 3.49 | 3.00 |
+| that, no cell written | 2.61 to 2.64 | 2.00 to 2.13 |
+| that, cells written but no side entry kept | 4.13 to 4.19 | 2.43 to 2.46 |
+
+A needing lane has 3.9 children and 1.69 closes in ordinary JSON, 16 children and none in short strings. Its SIMD
+group's lanes are busy 63% and 100% of its events' turns: their spread is not what costs. Every fix-up store went
+through `ukl_p2w_far`, the walk's rare path, a call: the fix-up's own store (`ukl_p2fx_put`) saves 0.6 ms on short
+strings and nothing on ordinary JSON. Without any store it still takes 2.6 and 2.0 ms. Most of its time is reading.
+
+Each run's deferred record was its own 31 words (124 bytes), so a SIMD group's lanes reading or writing one word of
+theirs touched 32 lines: the walk writing the records, the fix-up and the re-walk reading them. They are now a column
+a word within each SIMD group's words (`ukl_p2_deferred`, `UKL_P2D`): run `j`'s word `k` at `k` times the group's
+width past its lane's, one line for the group's lanes. Warm, alone: the walk 15.65 to 14.26 to 14.78 (ordinary) and
+9.82 to 8.56 to 9.28 (short strings), the fix-up 3.33 to 2.98 and 3.00 to 2.69.
+
+Both tests pass on CUDA (GB10, memcheck 0 errors) and Metal (M5), by default and with runs forced over.
+
+WALK + SUM + Part 2b against 5625b154a4 (§37), ms, alternated, 3 rounds:
+
+| | | Part 2b | sum |
+|---|---|---|---|
+| GB10 (load 1.6), ordinary | before | 19.16 to 19.33 | 31.62 to 32.50 |
+| | a column a word | 17.54 to 17.90 | 30.00 to 30.46 |
+| short strings | before | 13.84 to 14.19 | 24.21 to 25.12 |
+| | a column a word | 12.32 to 12.59 | 22.58 to 23.62 |
+| M3 Max (load 2 to 20), ordinary | before | 31.90 to 35.49 | 46.98 to 50.59 |
+| | a column a word | 32.38 to 35.27 | 47.51 to 50.37 |
+| short strings | before | 19.84 to 22.32 | 29.27 to 31.75 |
+| | a column a word | 19.15 to 20.67 | 28.59 to 30.13 |
+
+1.5 ms off Part 2b on the GB10 in both cases; no change outside the spread on the M3 Max.
+
+### 39. The tree by a sort on level, as cuDF and cuJSON build it: timed against Part 2b (2026-12-02)
+
+`gpu/src/tree_sort_tests.rs` (`tree_by_a_sort_on_level`, ignored) builds each token's parent and each open's close
+from a token stream shaped as ordinary JSON's at 200 MB: 67,108,877 tokens, 7,851,531 opens, as many closes, and
+51,405,815 leaves. It does so in two forms, both checked against a stack on the host.
+
+- **All tokens**, as cuDF's `get_tree_representation` does:
+  - the depths, an exclusive scan of +1/-1/0;
+  - each token's level;
+  - a stable radix sort by level, one 8-bit pass of UKL's `radix_sort_pairs`;
+  - an inclusive max-scan, in level order, of each first child's mark (its level over its parent + 1). It carries the
+    parent to the later siblings, and a close's open is the token before it at its level.
+
+  The first child's and the close's flags ride in the sort's payload, so the max-scan reads only the sorted rows:
+  read from the token stream instead, it took 24.7 ms on the GB10, not 17.1.
+- **The structural tokens alone**, 15,703,062 opens and closes:
+  - their bitsets;
+  - the bitsets' popcount scans;
+  - a compaction that writes each structural token's row and level (its depth is twice the opens before it, less its
+    rank);
+  - the same sort and max-scan, in ranks;
+  - a spread to every token: a leaf's parent is the open before it, or, after a close, that close's open's parent.
+
+Device ms, the median of 9 runs:
+
+| | GB10 | M3 Max | M5 Max (load 28 to 37) |
+|---|---|---|---|
+| radix sort, 64M pairs of 32 bits | 41.0 to 42.4 (1.6 Gkeys/s) | 24.4 to 24.8 (2.7) | 17.2 (3.9) |
+| radix sort, 64M pairs of 8 bits (one pass) | 10.8 to 11.0 (6.1) | 5.5 (12.2) | 3.9 (17.0) |
+| **all tokens**: depths scan | 4.9 to 5.0 | 2.8 | 1.7 |
+| levels | 6.6 to 6.7 | 3.1 | 2.1 |
+| sort by level | 10.8 to 11.0 | 5.5 | 3.9 |
+| max-scan and scatter (of which the tiles' maxes) | 17.1 to 17.4 (3.3) | 8.1 to 8.2 (1.4) | 8.0 (1.1) |
+| all, in one flush | 39.5 to 40.2 | 19.2 to 19.5 | 15.6 |
+| **structural alone**: bitsets | 1.8 | 2.4 | 1.6 |
+| their ranks | 0.3 | 0.2 | 0.3 |
+| compaction and rows | 2.2 | 1.1 to 1.2 | 0.8 |
+| sort by level, 15.7M | 2.5 | 1.25 | 2.6 |
+| max-scan | 6.5 | 4.1 | 4.3 |
+| spread to every token | 7.1 to 7.2 | 5.7 | 3.1 |
+| all, in one flush (without the bitsets) | 20.7 to 21.0 (18.8 to 19.1) | 14.6 to 14.8 (12.2 to 12.4) | 9.4 (7.8) |
+| Part 2b, ordinary, §38 | 17.54 to 17.90 | 32.38 to 35.27 | |
+
+These figures are only the parents and the closes. Part 2b also writes the cells. The all-tokens form is twice
+Part 2b on the GB10. On the M3 Max it is 13 to 16 ms less. The structural form is 1 to 1.5 ms over Part 2b on the
+GB10 and 20 to 23 ms under it on the M3 Max.
+
+On every device, the sort is the smaller part of either form. The structural form's sort is 1.25 to 2.6 ms. Its max-scan and spread are 9 to 14 ms, and both are scatters. The max-scan writes each structural token's parent, close
+and next parent at its rank, from level order. The spread gathers through those for each of the 67M tokens.
+
+### 40. The structural form writing format 16's cells (2026-12-02)
+
+§39's structural form now writes Part 2b's cells (`tree_sort_tests.rs`, `tree_by_a_sort_on_level`):
+- each node's code;
+- array 0's link into the row before: the last sibling's distance, or the parent's at every 8th child;
+- array 1's gap from the node before's start;
+- array 2's length;
+- an inner node's size, in its array 0;
+- a checkpoint every 8 rows;
+- a side entry for each value of 255 or more, with its mask's bit set by an atomic or and its place taken by an atomic
+  add, as `ukl_wmid_entry_at` does.
+
+It is checked against `clif_w_open` and `clif_w_close`'s rules, written again on the host. Every node's bytes, every
+side entry and every checkpoint match, before and after the timed runs.
+
+Three changes from §39, whose two forms' code is at fd97e1f11b:
+- **The 8-bit sort key carries more than the level.** Its high 24 bits hold the increment of the node's ordinal among
+  its parent's children, and the value holds the token, a first child's flag and a close's.
+- **The scan carries a second sum.** Besides the max of first children's marks, it takes a sum, segmented at each
+  first child, of those increments. That gives each open its parent and its ordinal, which the 8th-child rule needs.
+  It reads only the sorted keys and values.
+- **Each rank has one record of 16 bytes**: an open's parent, close and ordinal, or a close's open, parent and that
+  open's ordinal. It replaces §39's three arrays.
+
+The cells' pass takes each leaf's parent, ordinal and last sibling from the structural token before it.
+
+The stream has 67,108,877 tokens, 15,703,062 of them structural, 59,257,346 nodes and 4,986,423 side entries. Device
+ms, the median of 9 runs, two runs each:
+
+| | GB10 (load 0.3 to 0.7) | M3 Max (load 11 to 20) | M5 Max (load 10 to 24) |
+|---|---|---|---|
+| bitsets | 1.77 to 1.78 | 2.63 to 2.68 | 1.56 to 1.57 |
+| ranks | 0.31 | 0.18 | 0.31 to 0.32 |
+| compaction and rows | 2.56 to 2.59 | 1.86 to 1.90 | 1.00 to 1.02 |
+| sort by level, 15.7M | 2.45 | 1.27 to 1.32 | 2.56 |
+| the scan and records | 6.32 to 6.34 | 3.28 to 3.40 | 3.20 to 3.51 |
+| the cells | 9.62 to 9.66 | 5.77 to 5.79 | 3.36 to 3.61 |
+| all, in one flush | 24.03 to 24.06 | 14.90 to 15.04 | 9.10 to 9.25 |
+| Part 2b, the 200 MB ordinary file (56,328,124 nodes) | 17.54 to 17.90 (§38) | 32.38 to 35.27 (§38) | 24.07 to 25.51 (load 12 to 22) |
+| WALK + SUM + Part 2b, the same | 30.00 to 30.46 (§38) | 47.51 to 50.37 (§38) | 33.18 to 34.61 |
+
+Three variants were measured on the GB10 and not kept:
+- **The scan blocked**, 16 neighbouring items a thread folded serially and then one group scan: 20.2 to 20.5 ms
+  instead of 6.3. A load of a SIMD group's touched 32 lines.
+- **A SIMD group's 512 items striped over its lanes**, each round scanned by shuffles, with one group scan of the SIMD
+  groups' totals: 7.1 to 7.2 ms.
+- **One atomic add a SIMD group for its escapes' places**, by their sum: the cells took 9.66 to 9.95 ms, against 9.46
+  to 9.59 with an add an entry.
+
+The striped scan's 32 barriers a tile are not its cost. Its two kernels together read 126 MB of sorted rows, and the
+second also scatters a 16-byte record a rank (7.8M of them twice) from level order.
+
+Against Part 2b:
+- **GB10:** 6.1 to 6.5 ms slower.
+- **M3 Max:** 17 to 20 ms faster.
+- **M5 Max:** 15 to 16 ms faster.
+
+The structural form uses neither Part 1's walk nor Part 2a's frames. The spike's stream, though, carries neither the
+grammar's codes nor its checks. Its codes are the token's kind, and it refuses nothing.
+
+### 41. Part 2b and the structural form, profiled: what each device does well (2026-12-02)
+
+**The counters available.**
+- **The GB10s:** Nsight Compute is refused on both ("a driver resource was unavailable"). NVIDIA's DGX Dashboard and
+  telemetry services were running on each.
+- **The M3 Max and the M5 Max:** Instruments' GPU counters are refused, as §35 found.
+- **The M1 Max** gives Instruments' counters.
+- **The V100** gives Nsight Compute's.
+
+**The patterns, the same kernels on every device** (`hw_tests.uglykl`, `tree_sort_tests.rs`'s `hardware_patterns`):
+- a copy;
+- a word gathered at random (64M);
+- a 16-byte record scattered at random (16M);
+- a byte stored a thread;
+- an atomic add on one word (5M);
+- Part 2b's shape: a lane walks its own run of 256 tokens of §39's stream (1 KB from its neighbour's), with a stack of
+  5-word frames in its own memory indexed by its depth, and stores a byte a token. It is also run without the stores,
+  and with the runs interleaved (token `j` of every lane neighbouring).
+
+Device ms, the median of 9:
+
+| | GB10 | V100 | M3 Max | M5 Max |
+|---|---|---|---|---|
+| copy, 256 MB each way | 3.3 (161 GB/s) | 0.68 (787) | 2.7 to 3.0 (182 to 199) | 1.1 to 1.2 (442 to 470) |
+| gather a random word, 64M | 36.7 (1.8 G/s) | 12.1 (5.6) | 12.8 to 13.1 (5.1 to 5.3) | 10.6 (6.3) |
+| scatter a random 16 bytes, 16M | 15.3 (1.1 G/s) | 23.9 (0.7) | 4.2 to 4.3 (3.9 to 4.0) | 4.0 to 4.1 (4.1 to 4.2) |
+| a byte a thread, 64M | 0.59 | 0.37 | 2.1 | 0.59 |
+| an atomic add on one word, 5M | 0.63 to 0.79 | 0.33 | 0.22 to 0.24 | 0.19 |
+| the walk, lanes 1 KB apart, stack of 129 | 79 to 82 | 52 | 4.2 to 4.6 | 1.65 to 1.67 |
+| the same, stack of 8 | 78 to 81 | 52 | 4.3 to 5.2 | 1.6 |
+| stack of 8, no stores | 27.4 | 38.8 | 3.1 | 1.3 |
+| stack of 8, runs interleaved | 13.0 | 33.2 | 2.05 | 1.35 |
+
+**GB10 variations.**
+- **Pinned buffers** (`RERAIL_CUDA_PINNED`, `cuMemHostAlloc`) change neither the gather (37.8) nor the walk (68). They
+  slow the atomic add 100 times (82 ms), as 0580 found.
+- **Outputs the host touched first** changed nothing.
+- **In one session the scatter took 5.0 s.** No later session reproduced it.
+
+**On the V100** (Nsight Compute), the walk with lanes 1 KB apart:
+- 32 sectors a request for loads and for stores, an L1 hit rate of 22%;
+- 13.8 GB read from DRAM for 537 MB of tokens;
+- its warps stalled mostly on the load/store queue (`lg_throttle`).
+
+**On the M1 Max** (Instruments' counters, a launch an encoder):
+
+| kernel | compute occupancy |
+|---|---|
+| the walks | 76 to 86% |
+| the gather and the scatter | 87 to 94% |
+| the structural form's kernels | 53 to 93% |
+| Part 2b's walk (`p2w`), with its write image (5.2 KB of threadgroup memory a SIMD group) | 8.3% |
+| `p2w` without its image (`RERAIL_P2_IMG_ROWS=0`) | 12.4% |
+
+Part 2b's walk, with and without its write image, ms (ordinary / short strings), alternated twice:
+
+| | with | without |
+|---|---|---|
+| M5 Max | 17.0 to 17.3 / 9.9 to 10.0 | 23.7 to 23.8 / 10.2 to 10.3 |
+| M3 Max | 33.8 / 19.8 to 22.2 | 37.0 to 37.6 / 18.5 to 21.3 |
+
+The structural form (§40) against Part 2b, the 200 MB ordinary file:
+
+| | GB10 | V100 | M3 Max | M5 Max |
+|---|---|---|---|---|
+| the structural form | 24.0 | 10.2 | 14.9 to 15.0 | 8.7 to 9.1 |
+| Part 2b | 17.5 to 17.9 (§38) | 34.5 (one run) | 33.8 | 17.0 to 17.3 |
+
+On the M5 the two were alternated three times at load 4 to 10. §40's 24.1 to 25.5 for Part 2b on the M5 was not
+reproduced.
+
+**What each device shows.**
+- **The GB10** is the slowest of the four at random words (a third of the others' rate) and at random 16-byte records
+  (a quarter of the Apple GPUs'). The structural form's cells and records are those accesses.
+- **Both NVIDIA GPUs** pay 6 times (GB10) and 1.6 times (V100) for lanes reading and writing 1 KB apart rather than
+  interleaved. The Apple GPUs pay 2 times (M3 Max) and 1.2 times (M5 Max).
+- **On the M1 Max, Part 2b's walk runs at 8.3% occupancy.** A walk with the same memory pattern and frame stack runs at
+  76 to 86%.
+
+### 42. The GB10's own counters (2026-12-02)
+
+**Why §41 had none.**
+- **Stopping the services did not help:** stopping the DGX Dashboard and telemetry services left Nsight Compute refused.
+  So did running it as root. No process held the device.
+- **After a reboot the counters came,** until a kernel failed under Nsight Compute's kernel replay, which saves and
+  restores the kernel's memory between passes. On one GB10 that was `t3_cells`; on the other, Part 2b's main launch
+  (`LaunchFailed`). From then on every run was refused, until the next reboot.
+- **Application replay works:** with `--replay-mode application` (the test rerun for each pass, nothing saved or
+  restored), every kernel below profiled, and the profiler stayed usable after it. The kernels' buffers are the host's
+  pageable pages (0580).
+
+Nsight Compute's figures, a launch at a time with its caches flushed, so its ms are not §41's. The GB10 gives no DRAM
+counters (`n/a`). Sectors a request: 4 is a warp's 32 words in one 128-byte line; 32 is a line a lane.
+
+| kernel | ms | L2 hit % | sectors a load request | a store request | lanes active of 32 | top stall, cycles an issue |
+|---|---|---|---|---|---|---|
+| gather a random word, 64M | 29.3 | 1.3 | 18 | 4 | 32 | long scoreboard 2,142 |
+| scatter a random 16 bytes, 16M | 16.0 | 49 | 4 | 32 | 32 | long scoreboard 1,236; `lg_throttle` 1,133 |
+| the walk, lanes 1 KB apart, stack of 8 | 87.1 | 33 | 32 | 32 | 15.4 | `lg_throttle` 1,767 |
+| the same, no stores | 28.5 | 60 | 32 | 4 | 15.2 | long scoreboard 442 |
+| the same, runs interleaved | 14.2 | 87 | 4 | 1 | 14.0 | long scoreboard 252 |
+| `t3_tiles` | 5.74 | 51 | 3.3 | 16 | 30.4 | long scoreboard 81 |
+| `t3_compact` | 1.54 | 83 | 4 | 19 | 22.0 | `lg_throttle` 247 |
+| `t3_cells` | 8.71 | 64 | 1.9 | 1.7 | 15.5 | long scoreboard 39 |
+| Part 2b's walk (`p2w`) | 15.6 | 85 | 9.0 | 2.3 | 14.3 | long scoreboard 3.9 |
+| Part 2b's fix-up (`p2`) | 3.06 | 66 | 7.5 | 7.8 | 15.0 | long scoreboard 36.5 |
+
+The last four ran on the 200 MB ordinary file, Part 2b's second run (warm).
+
+**Part 2b on the GB10.**
+- **`p2w`:**
+  - 128 registers a thread and 6,192 bytes of threadgroup memory a 32-thread group;
+  - the SM holds 14 groups by its threadgroup memory and 16 by its registers: 29% occupancy;
+  - its warps rarely wait (3.9 cycles an issue on memory) and issue 1,878M warp instructions at 14.3 lanes of 32;
+  - local memory (its stack and spills): 1.13 GB loaded and 1.15 GB stored for the 200 MB file, and 8.2 GB through
+    the L2 in all.
+- **`p2`:** 76 registers, 44% occupancy, 0.29 GB of local memory each way, 427K atomics.
+
+**The structural form on the GB10.** `t3_cells` (40 registers, 90% occupancy) does 1.97M atomics, issues 773M warp
+instructions at 15.5 lanes of 32, and waits 39 cycles an issue on memory. Its loads and stores are 1.7 to 1.9 sectors a
+request.
+
+**What the counters show.**
+- **The GB10's random accesses wait on latency, not bandwidth.** A gather's warp waits 2,142 cycles an issue, its L2
+  hits 1.3%, and its SMs are 0.8% busy. Without DRAM counters, these figures do not say whether the time is address
+  translation of the pageable pages or the memory.
+- **The walk's lanes 1 KB apart cost a line a lane** for loads and stores: 6.1 times the interleaved walk, 3.1 of it
+  from the stores.
+- **Part 2b's walk on the GB10 is bound by its instructions and local memory, not by waiting:**
+  - 29% occupancy, set by its threadgroup memory, then its registers;
+  - fewer than half its lanes active;
+  - 11 times the file in local-memory traffic.
+
+### 43. What the structural form's atomics cost (2026-12-02)
+
+`t3_cells` takes each escape's entry by an atomic add on one count and marks its bit in its list's mask by an atomic or,
+as Part 2b does (`ukl_wmid_entry_at`). `TreeArgs::flags` 1 leaves the entries out, everything else the same. The 64M
+tokens have 4,986,423 side entries. Device ms, the median of 9, two runs each:
+
+| | the cells | without the entries | the structural form, all at once |
+|---|---|---|---|
+| GB10 | 9.18, 8.80 | 8.10, 7.85 | 23.0, 22.6 |
+| M5 Max (load 76 to 84) | 3.43, 3.42 | 3.12, 3.14 | 9.29, 9.20 |
+
+The entries, their atomics and their stores, are 1.0 ms of the GB10's 23 (12% of the cells) and 0.3 ms of the M5's 9.2
+(9%).
+
+### 44. Where the structural form's cells spend their time (2026-12-02)
+
+**Node numbers through the records, measured slower.** In this version:
+- each rank's compacted row carried its token's node (from the ranks `t3_compact` has at hand);
+- the sorted rows carried their rank;
+- the scan's mark carried a parent's rank;
+- each open's thread wrote its own record and its close's, in nodes;
+- `t3_cells` then turned no far token into its node (`t3_node`).
+
+The cells were checked equal, and the version was slower:
+
+| | compaction and rows | the scan and records | the cells | all at once |
+|---|---|---|---|---|
+| GB10, as §43 | 2.41 to 2.42 | 6.29 to 6.30 | 8.80 to 9.18 | 22.6 to 23.0 |
+| GB10, nodes | 3.71 to 3.76 | 7.49 to 7.50 | 8.84 to 9.33 | 25.8 to 26.1 |
+| M5 Max, as §43 | 0.89 to 0.91 | 3.11 to 3.21 | 3.42 to 3.43 | 9.20 to 9.29 |
+| M5 Max, nodes (load 35 to 61) | 1.17 to 1.23 | 3.63 to 3.64 | 3.31 to 3.89 | 9.67 to 10.75 |
+
+The far tokens' nodes are lookups in the bitsets and their ranks: 8 MB each at 64M tokens.
+
+**Each part of the cells left out** (`TreeArgs::flags`; the timings after the check). Device ms, the median of 9:
+
+| left out | GB10 (two runs) | M5 Max (load 68) |
+|---|---|---|
+| nothing | 8.80 to 9.18 | 3.52 |
+| the escapes' entries (1) | 7.85 to 8.10 | 3.21 |
+| the escapes' values kept in the thread (2) | 7.59 to 8.12 | 3.14 |
+| the walk back to the node before (4) | 8.46 to 9.03 | 3.28 |
+| an open's close's start (8) | 7.97 to 8.61 | 3.46 |
+| the records (16), and with them the links | 6.34 to 6.61 | 2.50 |
+| the far tokens' nodes (32) | 8.16 to 8.80 | 3.39 |
+| all of these (63) | 6.23 to 6.54 | 2.51 |
+
+With every part out, 71% (M5 Max) and 72% (GB10) of the cells' time remains. What remains is the stream:
+- `start` and `len` read, 4 bytes a token each;
+- the bitsets, ranks, `sidx` and records;
+- the tape's 4 bytes a node and its checkpoints written.
+
+That is about 1.2 GB at 64M tokens: about 190 GB/s on the GB10 and 480 GB/s on the M5 Max.
+
+**The GB10's memory kinds** (`hardware_patterns`, two rounds each; `RERAIL_CUDA_HUGE` asks `MADV_HUGEPAGE` for the
+host's pages, with transparent huge pages at `madvise` and 4 KB pages; `RERAIL_CUDA_MANAGED` gives
+`cuMemAllocManaged` blocks):
+
+| | copy, 256 MB each way | gather a random word, 64M |
+|---|---|---|
+| the host's pages (0580) | 3.25 to 3.27 ms (164 to 165 GB/s) | 28.1 to 28.2 |
+| huge pages asked | 3.19 to 3.24 (165 to 168) | 28.1 to 28.2 |
+| managed | 3.21 to 3.22 (167) | 28.1 to 28.3 |
+
+The random 16-byte scatter took 3.35 s and 3.44 s in two of the six runs (once with huge pages asked, once without),
+and 15.0 to 15.6 ms in the others: §41's slow scatter, reproduced.
+
+**What the measurements show.**
+- **The cells' parts that are not streaming are a quarter of their time on both devices.** Of these, the records and
+  links are the largest; the far tokens' nodes are about 0.5 ms on the GB10 and 0.1 ms on the M5 Max.
+- **The GB10's GPU streams about 165 GB/s whatever its memory's kind.** That is a third of the M5 Max's copy rate.
+  The structural form, which streams, is 2.4 times slower there than on the M5 Max.
+- **Part 2b, bound by its instructions and local memory (§42), takes about the same time on both** (17.5 and 17.0 ms).
+
+### 45. The cells without atomics (2026-12-02)
+
+`TreeArgs::flags` 64 takes no atomic in the cells:
+- each escape's entry is stored at a place of its token's (`i / 16 * 4 + e`, modulo the room), as a scan of the
+  threads' counts would place it;
+- each mask's word is stored, not or'd.
+
+Everything else is as before. Device ms, the median of 9:
+
+| | the cells, atomics | no atomics |
+|---|---|---|
+| GB10 (two runs) | 8.56 to 8.87 | 9.29 to 9.60 |
+| M5 Max (load 74) | 3.60 | 4.16 |
+
+The atomic add on one count stores the entries one after another as they come, about 1 in 12 tokens. Placed by their
+tokens, the same stores land spread across the room, and the cells are 0.7 ms (GB10) and 0.6 ms (M5 Max) slower. A
+scan of the counts would also take a pass of its own before the stores.
+
+### 46. The structural form's bytes by stage; the rows fused into the compaction; the records written whole (2026-12-02)
+
+**Two changes, the cells checked equal after each.**
+- **The records written whole.** Each open's thread in `t3_tiles` writes its own record and its close's (sorted right
+  after it), each as two 8-byte words: the open's parent and close, then its ordinal; the close's open and parent, then
+  the ordinal. Before, four 4-byte stores came from the open's thread and the close's, plus one more into the open's
+  record. The cells read the records as before.
+- **The rows fused into the compaction.** `t3_compact` writes each structural token's sort key and value as it compacts
+  it, from the structural token before it (in its word, or found in the words before). `t3_rows`, which read `sidx`
+  and `keys` back and wrote `keys` and `rows`, is gone.
+
+Device ms, the median of 9:
+
+| | the scan and records | compaction and rows | all at once |
+|---|---|---|---|
+| GB10, before (§44, §45) | 6.29 to 6.30 | 2.41 to 2.45 | 22.6 to 23.2 |
+| GB10, records whole | 6.30 to 6.40 | 2.41 to 2.42 | 22.75 to 23.15 |
+| GB10, and the rows fused | 6.30 | 1.88 to 1.91 | 22.31 to 22.78 |
+| M5 Max, before (alternated twice, load 2 to 3) | 2.91 to 2.95 | 0.85 to 0.90 | 8.81 to 8.94 |
+| M5 Max, records whole (alternated twice) | 2.31 to 2.33 | 0.85 | 8.23 to 8.37 |
+| M5 Max, and the rows fused (load 4) | 2.29 | 0.55 | 7.99 |
+
+**The bytes each stage moves at 64M tokens**, from its buffers, against its time now:
+
+| stage | MB | GB10 ms | GB/s | M5 Max ms | GB/s |
+|---|---|---|---|---|---|
+| bitsets | 285 | 1.71 | 167 | 0.68 | 419 |
+| ranks | 34 | 0.31 | 108 | 0.07 | 479 |
+| compaction and rows | 222 | 1.90 | 117 | 0.55 | 404 |
+| sort by level | 314 | 2.36 | 133 | 0.79 | 398 |
+| the scan and records | 502 | 6.30 | 80 | 2.30 | 218 |
+| the cells | 1,181 | 8.70 | 136 | 3.46 | 341 |
+| all | 2,538 | | | | |
+
+At the GB10's 165 GB/s the 2,538 MB take 15.4 ms; at the M5 Max's 450, 5.6 ms. Part 2b takes 17.5 ms on the GB10.
+
+**What the budget shows.**
+- **The bitsets stream at the device's rate.**
+- **The scan and records run furthest below it:** 80 GB/s on the GB10 and 218 on the M5 Max. Its passes read the
+  sorted pairs twice (126 MB each), and each open's thread looks up its own and its close's ranks at tokens in level
+  order, far apart.
+- **The cells' 1,181 MB are 537 MB of `start` and `len`** (4 bytes a token each), 296 MB of the tape and 251 MB of
+  records.
+
+### 47. The spike's inputs against the pipeline's (2026-12-02)
+
+**What the pipeline gives Part 2b for a record** (`<ukl/part1.h>`, `<ukl/part2_walk.h>`, `<ukl/token.h>`; tier 1's
+masks' shape, `UKL_T1_SHAPE` 2):
+- **its start:** a bit of its lane block's 16-bit records' mask;
+- **its first byte:** the source's, which tells an open from a close (`UKL_B_BRACKET`);
+- **its token:** the token pass's word, its end past its start in bits 16 to 31 (a long token's in the long tokens'
+  area).
+
+No list holds a record's start or length. The spike's `delta`, `start` and `len` are 4 bytes a token each: 805 MB at
+64M tokens, read by the bitsets (`delta`) and the cells (`start`, `len`).
+
+**The spike's stream against the file Part 2b is timed on** (`json_tier1_pathological`, ordinary, 200 MB; on the
+M5 Max):
+
+| | the spike | the ordinary file |
+|---|---|---|
+| tokens or records | 67,108,877 | 56,627,065 |
+| nodes | 59,257,346 | 56,328,124 |
+| side entries | 4,986,423 | 266,911 |
+| bytes its starts span | about 1 GB (a gap of 1 to 4 bytes, 300 one in 64; a leaf 1 to 12 bytes, 400 one in 64) | 209.7 MB |
+
+The same run's GPU ms on the M5 Max: tier 1 and the token pass 3.26 at once; B 1.95 and 0.30; Part 1 8.97 and 0.60;
+Part 2b 17.17; Part 2c 0.09 and 0.05.
+
+**What this shows.**
+- **The structural form's inputs in the spike are 805 MB that no list in the pipeline holds.** In the pipeline its
+  starts would be bits of tier 1's masks, its lengths the token words' fields.
+- **Its escapes are 19 times the file's.** The cells' side entries (§43, §45) cost in proportion.
+- **§39 to §46 compare the structural form with Part 2b alone.** Part 1 and B run before Part 2b, and their figures
+  are not in those comparisons.
+
+### 48. The structural form on tier 1's real output; a run's place by its siblings (2026-12-02)
+
+**A record's place is fixed by its level's kind and the two records before it among its siblings.** A level opened
+between two siblings is one step: its opener's, to its kind's return place (`STEP_CONT`), whatever came before it.
+The generator derives this from the step table (`sibling_tables`, `bitlex_lex_rust/ukl.rs`) and refuses a grammar
+where two records do not fix a place:
+- a record's label is its byte's class, the next record's, and whether it bears a token (only `TOKEN_FIRSTS`' classes
+  can);
+- labels that step every place of every kind alike share an id: JSON has 11 ids from 128 labels;
+- `S2_LB` is the place after two ids from any place of the kind, or after one from the kind's first place: 396 bytes
+  for JSON's three kinds (array, object, root);
+- each kind's first place: array 7, object 2, root 0.
+
+In an array the place follows from one record before; in an object from two (a `"` is a key or a value by the
+record before it).
+
+**Part 2b in structural form** (`<ukl/part2_struct.h>`, the kernel `json_t2_s2`, `RERAIL_P2_STRUCT=1` in
+`json_tier1_pathological`) writes the cells and kept entries Part 2b's walk writes, from tier 1's masks and token
+words, with no walk:
+- the records' starts and token words (a lane block a thread), their levels (a scan);
+- each record's place by the two before it in the text (a closer stands for its level), its level's kind from the
+  brackets alone sorted by level;
+- its step's ops; nodes, events, frames and the last end by scans in the text's order;
+- the events sorted by frame depth: a node is a first child where the event before it opens, an open's close is the
+  next event at its depth, a node's rank its count among its depth's run;
+- the cells, an event a thread in the text's order, through the walk's writer's layout.
+
+The rare walk, Part 2c and the finish run unchanged after it. On the 200 MB ordinary file its tape is the serial
+one, byte for byte (258,578,612 bytes), on the M5 Max, M3 Max, GB10 and V100.
+
+**Its time against the walk's** (200 MB ordinary; Part 2b in place of Part 2b's phase 0 and Part 1 both, which it
+does not need; the faster of the runs; the version of commit 869d36d109):
+
+| GPU | structural form | Part 2b | Part 1 | Part 2b and Part 1 |
+|---|---|---|---|---|
+| M5 Max | 68.5 | 17.3 | 9.6 | 26.9 |
+| M3 Max | 103.7 | 32.7 | 15.1 | 47.8 |
+| GB10 | 210.4 | 17.9 | 12.5 | 30.4 |
+| V100 | 68.8 | 34.6 | 14.5 | 49.1 |
+
+**Its steps on the M5 Max** (each awaited alone; the current version, 60.9 to 61.6 ms a run):
+
+| step | ms |
+|---|---|
+| records' starts and token words | 1.9 |
+| levels, their scan, the deepest | 2.4 + 1.3 + 1.1 |
+| the brackets (9,138,918 of 56,627,066 records): compacted, sorted, runs, kinds | 1.3 + 2.4 + 0.5 + 2.0 + 0.2 + 0.9 + 2.1 |
+| places | 3.5 |
+| ops; nodes, events, frames, last ends scanned; the last ends | 3.6 + 5.3 + 2.5 |
+| events written | 6.9 |
+| events sorted by depth | 3.0 |
+| first children, the sort's inverse; two scans; each run's parent | 8.0 + 2.8 + 2.4 |
+| cells | 7.4 |
+
+**What changed its time** (M5 Max, 200 MB):
+- **The cells stored a row's cells whole, its room looked up once, in the rows' order:** 21.2 -> 7.4 ms, and 5.3 ms
+  for the sort's inverse. In the depth-sorted order, stored whole, 20.2 ms. Each node's four facts (parent, last
+  sibling, rank, close) stored in the events' order in place of the inverse: 24.0 ms.
+- **The sorts' keys sized to the deepest level and frame:** one 8-bit pass each, 6.0 -> 3.0 ms a sort.
+- **The places by the text's two records before each, the kinds from the brackets alone,** in place of the records
+  sorted by level: 16.2 -> 12.8 ms.
+
+The current version on the GB10: 175.9 and 177.6 ms (Part 2b 17.6 and 17.7). There every step that gathers or
+scatters by record took 10 to 25 ms (§42: its random reads are latency-bound).
+
+**Part 1 from a run's own place** (`UKL_P1_LOOKBACK`, `RERAIL_P1_LOOKBACK=1`): each run walked from the place its
+siblings give, one slot, in place of every place its first record can be at (`UKL_P1_REACH`, up to 6). The tape is
+the serial one. Part 1's walk (200 MB ordinary, two runs each):
+
+| GPU | from every place | from its own |
+|---|---|---|
+| M5 Max | 8.96 | 6.82 |
+| GB10 | 10.85, 11.05 | 10.57, 9.86 |
+
+**What this shows.**
+- **The structural form is 2.3 to 7 times the walk's time,** Part 1 counted with the walk. Each of its phases reads
+  and writes 4 bytes a record or an event at least once, and its sorts' inverse and runs' gathers are random; the
+  walk reads the source and tier 1's words once and writes the cells.
+- **A sibling's rank needs its siblings counted,** which the sort by depth gives: a leaf's parent and last sibling
+  follow from the frame event before it, its rank does not.
+- **Part 1's time is not its six places.** Walked from one, it is 76% of its time on the M5 Max and about 93% on the
+  GB10.
+
+### 49. Part 2b by chunks in threadgroup memory (2026-12-02)
+
+**Part 2b by chunks** (`<ukl/part2_chunk.h>`, the kernel `json_t2_c2`, `RERAIL_P2_CHUNK=1` in
+`json_tier1_pathological`) takes the structural form's steps into a SIMD group a chunk of Part 1's (its 32 runs of 32
+records), with no sort and no pass over the file between them:
+- a run a round, a lane a record: its level from the run's start (B's) and the lanes' brackets before it; its kind the
+  latest opener of its level among the lanes before it (a ballot a level), else the run's levels below its start
+  (`ukl_p1_levels`'s); its place by the two records before it (§48's tables; the round before's last two carried);
+- its step's events into a ring in threadgroup memory, then a lane an event: its parent, rank and last sibling, a
+  close's open, from a ballot a frame level over the events before it and the frames' state (a word each, a frame
+  level), set after each round of events;
+- pass A keeps the frames each run leaves open, as the walk does, and writes no cell; the frames open at each chunk's
+  start are found from them (`ukl_p2_starts`, unchanged); pass B starts from those and writes every cell, with no
+  deferred cell and no fix-up.
+
+It reads the records' starts and token words from the structural form's REC (8 bytes a record). Its tape is the
+serial one, byte for byte, at 2 MB and 200 MB on the M5 Max and the GB10.
+
+**Its time** (200 MB ordinary; ms; Part 1 runs before both, as before):
+
+| | records | pass A | starts | pass B | in all | the walk's Part 2b |
+|---|---|---|---|---|---|---|
+| M5 Max | 1.9 | 26.0 | 0.09 | 32.8 | 60.7 | 17.3 |
+| GB10 | 5.7 | 21.8 | 0.25 | 25.1 | 52.9 | 17.4, 17.5 |
+
+**Where pass B's time goes on the M5 Max** (the kernel cut short, `RERAIL_C2_PROBE`):
+
+| up to | ms |
+|---|---|
+| the records' loads | 2.0 |
+| their places | 8.1 |
+| their steps and the ring | 14.4 |
+| the events, their cells | 32.8 |
+
+Before the per-level ballots, each lane searched the 31 lanes before it (a shuffle each) for its kind and its event's
+parent, and the frames' state was set a lane at a time: pass A 44.6 ms, pass B 50.3 ms. Carrying the round before's
+last two records in registers (lanes 0 and 1 had read them again, a divergent dependent load a round) and the rows'
+rooms read once a round: 27.0 -> 26.0 and 33.6 -> 32.8 ms.
+
+**What this shows.**
+- **The chunk form's instructions cost more than the walk's.** A round of 32 records issues about 10 SIMD-wide steps
+  (levels, kinds, places, the step, counts, the ring), each a few instructions across all lanes, and the events'
+  round a ballot, shuffles and two barriers a frame level touched; a run's 35 to 40 events take two rounds of 32. The
+  walk's lane does a record's step in its own registers.
+- **The loads are not its cost:** the records' loads alone are 2.0 ms of pass B's 32.8.
+- **Pass A is a second pass over the same work** for the frames each run leaves open (22 to 26 ms).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

@@ -71,7 +71,7 @@ pub static ORDER: Signature = Signature::of(
 
 /// A cache's facts by meaning: its header's state, open mark and what the last open found; then each order it holds,
 /// by its layer and columns, as its ids and fences; and each document's sizes, by the document. Compared as `Facts`.
-pub fn cache_facts(_: &Table<'_>, _: usize, bytes: &[u8]) -> Vec<Vec<i64>> {
+pub fn cache_facts(_: &Table<'_>, _: usize, bytes: &[u8], _: Option<usize>) -> Vec<Vec<i64>> {
     let mut out = vec![vec![-1, twin::state(bytes) as i64, i64::from(twin::is_open(bytes)), i64::from(twin::held(bytes))]];
     out.extend(
         twin::entries(bytes)
@@ -97,7 +97,8 @@ pub struct Sizes;
 pub struct SizesRead<'a>(&'a [u8]);
 
 impl SizesRead<'_> {
-    /// Document `d`'s sizes, if the cache holds them.
+    /// Document `d`'s sizes, if the cache holds them (a test's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn of(&self, d: u32) -> Option<&[u32]> {
         twin::sizes(self.0, d)
     }
@@ -142,6 +143,58 @@ pub(crate) fn register(reg: &mut Registry) -> Result<(), String> {
     Ok(())
 }
 
+/// The state a cache names: its operator's inputs' heads (then its want's), by their state digest words, and the
+/// host's own part, its globals' counts. Its key is read on the host: each head's word, 8 bytes where it lies
+/// (`Directory::read_range`), mixed with the host's part (`digest`), and a cache's operations are given that word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheKey {
+    pub state: u64,
+    pub heads: Vec<Option<BlockId>>,
+}
+
+impl CacheKey {
+    /// A key of no heads: `state` itself (the tests' caches).
+    pub fn state(state: u64) -> CacheKey {
+        CacheKey { state, heads: Vec::new() }
+    }
+
+    /// `op` over the cache block `cache` under this key.
+    fn launch(&self, ops: &Runner, dir: &mut Directory, op: &'static Signature, cache: BlockId) -> Result<(), String> {
+        let mut p = [0u8; CacheP::SIZE];
+        CacheP { state: self.digest(dir)? }.write(&mut p);
+        ops.run(dir, op, &[cache], &p, Tiling::WHOLE)
+    }
+
+    /// Its key: the host's part mixed with each head's state digest (`state_digest`; 0 for ∅), in order.
+    pub fn digest(&self, dir: &Directory) -> Result<u64, String> {
+        let mut d = self.state;
+        for (i, h) in self.heads.iter().enumerate() {
+            d = rerail_blocks::layer::mix(d ^ state_digest(dir, *h)?.wrapping_add(i as u64));
+        }
+        Ok(d)
+    }
+}
+
+/// The digest of the state at `head` (`None`: ∅, 0), one set's whatever its members: its newest layer's state digest
+/// word, plus each delta's above it (AD-004: its pairs' digests), each read as its own word where it lies, a delta's
+/// member below by the directory's record of its reference. The sum of a few words, as counters are read: no rows.
+pub fn state_digest(dir: &Directory, head: Option<BlockId>) -> Result<u64, String> {
+    use rerail_blocks::layer::{DIGEST_LO_AT, RUNS_MAGIC, RUNS_MAGIC_AT};
+    const STATE_AT: usize = rerail_blocks::gens::BODY_AT + core::mem::offset_of!(rerail_blocks::layer::LayerHead, state_digest);
+    let (mut d, mut at) = (0u64, head);
+    while let Some(h) = at {
+        let [magic] = dir.words::<1>("a cache's key", h, RUNS_MAGIC_AT)?;
+        if magic as u32 != RUNS_MAGIC {
+            let [g] = dir.words::<1>("a cache's key", h, STATE_AT)?;
+            return Ok(d.wrapping_add(g));
+        }
+        let [g] = dir.words::<1>("a cache's key", h, DIGEST_LO_AT)?;
+        d = d.wrapping_add(g);
+        at = dir.below(h);
+    }
+    Ok(d)
+}
+
 /// A cache block's first capacity, and its reservation (address space only: nothing is resident until written).
 pub const CACHE_CAPACITY: usize = 64 << 10;
 pub const CACHE_RESERVE: usize = 1 << 30;
@@ -157,24 +210,22 @@ impl OpCache {
     }
 
     /// A run begins: the header marked open, the cache reset to ∅ unless it holds `from`, the state the run starts
-    /// from. True when it held it.
-    pub fn open(self, ops: &Runner, dir: &Directory, from: u64) -> Result<bool, String> {
+    /// from. True when it held it (a test's reading).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn open(self, ops: &Runner, dir: &mut Directory, from: &CacheKey) -> Result<bool, String> {
         self.begin(ops, dir, from)?;
-        Ok(twin::held(dir.read("cache", &[self.0])?.block(0)))
+        let [held] = dir.words("cache", self.0, twin::HELD_AT)?;
+        Ok(held != 0)
     }
 
     /// `open`'s launch alone: whether it held `from` is not read (AD-002: a run's writer opens it, and reads nothing).
-    pub fn begin(self, ops: &Runner, dir: &Directory, from: u64) -> Result<(), String> {
-        let mut p = [0u8; CacheP::SIZE];
-        CacheP { state: from }.write(&mut p);
-        ops.run(dir, &CACHE_OPEN, &[self.0], &p, Tiling::WHOLE)
+    pub fn begin(self, ops: &Runner, dir: &mut Directory, from: &CacheKey) -> Result<(), String> {
+        from.launch(ops, dir, &CACHE_OPEN, self.0)
     }
 
     /// A run ends: `to`, the state it made, in the header, and the mark cleared, last.
-    pub fn commit(self, ops: &Runner, dir: &Directory, to: u64) -> Result<(), String> {
-        let mut p = [0u8; CacheP::SIZE];
-        CacheP { state: to }.write(&mut p);
-        ops.run(dir, &CACHE_COMMIT, &[self.0], &p, Tiling::WHOLE)
+    pub fn commit(self, ops: &Runner, dir: &mut Directory, to: &CacheKey) -> Result<(), String> {
+        to.launch(ops, dir, &CACHE_COMMIT, self.0)
     }
 
     /// Adds layer `layer`'s order by `cols` to the cache, unless it holds it (`order`).

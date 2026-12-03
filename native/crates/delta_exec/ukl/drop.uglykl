@@ -20,6 +20,8 @@ UKL_INLINE uint32_t drop_part(UKL_PRIVATE const Layer* ls, uint32_t n, int64_t q
             if (next[k] < end[k] && (b == NONE || row_before(ls[k], next[k], ls[b], next[b]))) b = k;
         if (b == NONE) return out;
         uint32_t id = next[b]++;
+        // A delta's pairs lie in no order and in every partition (AD-004): its pairs of `q`, as they come.
+        if (ls[b].delta && layer_part_of(ls[b], id) != q) continue;
         if (killed_above(ls, b, q, id)) continue;
         if (r != (Blk)0) {
             for (uint32_t c = 0u; c < ls[b].arity; c++) runs_set(r, at + out, c, layer_get(ls[b], id, c));

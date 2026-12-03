@@ -688,8 +688,8 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
 /// writer's scratch first: that was a second copy of every kept row, at eight bytes a value (blocks are never copied,
 /// decision 0353).
 fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> StoreResult<()> {
-    // A relation's rows sorted on column 0 alone (decision 0678 step 8: one sort column, and nothing sorted that
-    // lies in its order); picked rows in their own order (`KeptPicked::order`).
+    // A relation's rows in the order their writers recorded (`laid_of`), else sorted on one column (decision 0678
+    // step 8); picked rows in their own order (`KeptPicked::order`).
     // A relation of its own's live rows are a set (its dead bits cover the duplicates it dropped): none compared to
     // drop one (`Order::Set`). A continuation's, its base's with its own, are made distinct as they are packed.
     let given = match &p.what {
@@ -700,17 +700,30 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     // The profile's record of the put (`rerail_prof::kept_writes`) from here: the rows found (`rows_of`) included.
     let recorded = rerail_prof::kept_writes::on();
     let clock = recorded && rerail_prof::kept_writes::thread_clock();
-    let (k0, c0) = (if recorded { rerail_prof::kept_writes::ticks() } else { 0 }, if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] });
+    // The put's work wherever it runs: its thread's and its parallel loops' jobs' (`rerail_prof::kept_writes::Account`).
+    let account = clock.then(|| std::sync::Arc::new(rerail_prof::kept_writes::Account::default()));
+    let span = account.clone().map(rerail_prof::kept_writes::open);
+    let k0 = if recorded { rerail_prof::kept_writes::ticks() } else { 0 };
     let (rows, levels) = rows_of(&p.what);
+    let spike = reuse_spike(&rows, map.is_some(), &p.what);
+    // The packer keeps rows in the order their writers recorded, never finds one (AD-015).
+    let laid = laid_of(&p.what, &rows);
     let mapped = map.map(|m| Mapped::of(&rows, &p.types, m)).transpose()?;
     let rows: &dyn RowsIn = match &mapped { Some(m) => m, None => &rows };
     // `RERAIL_KEPT_PUT_TRACE`: each put's relation, its values and the time its rows took to pack and write.
     let traced = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEPT_PUT_TRACE").is_some()).then(std::time::Instant::now);
     let (rows_in, arity) = (rows.n() as u64, rows.arity() as u32);
-    let put = w.put_rows(meta, rows, levels.as_deref(), given).map_err(StoreError::Io)?;
+    let put = w.put_rows(meta, rows, levels.as_deref(), given, laid.as_ref()).map_err(StoreError::Io)?;
+    if let Some((path, kind, sealed, sealed_bytes, chunks, shape)) = spike {
+        use std::io::Write;
+        let [dec, r, d, pl, place] = put.ticks;
+        let line = format!("{}\t{kind}\t{}\t{}\t{:?}\t{}\t{}\t{sealed}\t{chunks}\t{sealed_bytes}\t{}\t{dec}\t{r}\t{d}\t{pl}\t{place}{shape}\n", p.rel, put.rows, rows_in, given, u8::from(put.in_order), arity, put.bytes);
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+    }
     if recorded {
         let whole = rerail_prof::kept_writes::ticks() - k0;
-        let c1 = if clock { rerail_prof::kept_writes::thread_counts() } else { [0; 2] };
+        drop(span);
+        let (counts, pool) = account.map_or(([0; 2], [0; 2]), |a| (a.counts(), a.jobs()));
         let [dec, r, d, pl, place] = put.ticks;
         rerail_prof::kept_writes::add(rerail_prof::kept_writes::Write {
             rel: p.rel.clone(),
@@ -719,7 +732,8 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
             rows: put.rows as u64,
             bytes: put.bytes as u64,
             ticks: [dec, r, d, pl, place, whole],
-            counts: [c1[0] - c0[0], c1[1] - c0[1]],
+            counts,
+            pool,
             digest: p.digest,
         });
     }
@@ -727,6 +741,91 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
         eprintln!("RERAIL_KEPT_PUT {} values {} arity {} us {}", p.rel, expected_bytes(&p.what) / 3, p.types.len(), t0.elapsed().as_micros());
     }
     Ok(())
+}
+
+thread_local! {
+    /// SPIKE: `reuse_spike`'s narrow-width bytes of the put being recorded.
+    static NARROW: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// SPIKE (`RERAIL_KEPT_REUSE_SPIKE=file`, read once): a put's source as chunk re-use would see it: its kind (a
+/// relation's rows whole, by live ids, down a chain, mapped, or picked), and for a relation's own rows its columns'
+/// chunks sealed of all, and the sealed chunks' bytes (`rows::sealed_bytes`); and its live rows' recorded runs (AD-015):
+/// their count, the orders among them, the first's value columns, the hashed runs, the longest run's rows; a whole relation's
+/// columns' bytes at the narrowest byte width each 4,096-row block takes, as is and less its least. A line a put,
+/// appended to the file.
+fn reuse_spike(rows: &PutRows<'_>, mapped: bool, what: &KeptWhat) -> Option<(&'static std::path::Path, &'static str, usize, usize, usize, String)> {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let path = FILE.get_or_init(|| std::env::var_os("RERAIL_KEPT_REUSE_SPIKE").map(std::path::PathBuf::from)).as_deref()?;
+    let (kind, sealed, bytes, chunks) = match rows {
+        PutRows::Picked(_) => ("picked", 0, 0, 0),
+        PutRows::Rel { rel, .. } if rel.continues() => ("chain", 0, 0, 0),
+        PutRows::Rel { rel, ids, .. } => {
+            let r = &rel.rows;
+            let nchunks = r.nchunks.load(std::sync::atomic::Ordering::Relaxed) as usize;
+            let (mut sealed, mut bytes) = (0, 0);
+            for c in 0..r.ncols as usize {
+                for k in 0..nchunks {
+                    if let Some(s) = r.col(c).sealed(k) {
+                        sealed += 1;
+                        bytes += std::mem::size_of_val(s) + s.bytes();
+                    }
+                }
+            }
+            // Bytes at the narrowest byte width a 4,096-row block of a column takes: its values as they are, and
+            // less the block's least.
+            let (mut plain, mut based) = (0usize, 0usize);
+            let n = r.len();
+            let mut buf = vec![0i64; 4096];
+            let width = |span: u64| if span < 1 << 8 { 1 } else if span < 1 << 16 { 2 } else if span < 1 << 32 { 4 } else { 8 };
+            for c in 0..r.ncols as usize {
+                let mut lo = 0u32;
+                while lo < n {
+                    let m = (n - lo).min(4096) as usize;
+                    r.read_range(c, lo, &mut buf[..m]);
+                    let (a, b) = buf[..m].iter().fold((i64::MAX, i64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+                    let mag = buf[..m].iter().map(|v| v.unsigned_abs() << 1).max().unwrap_or(0);
+                    plain += m * width(mag);
+                    based += m * width(b.wrapping_sub(a) as u64);
+                    lo += m as u32;
+                }
+            }
+            NARROW.with(|x| x.set((plain, based)));
+            (if ids.is_some() { "rel_ids" } else { "rel_whole" }, sealed, bytes, nchunks * r.ncols as usize)
+        }
+    };
+    // A relation's live rows' recorded runs: how many, how many orders among them, the first, hashed ones, the
+    // longest run's rows.
+    let shape = laid_of(what, rows).map_or_else(String::new, |l| {
+        let orders: Vec<&rerail_blocks::order::Order> = l.runs().map(|(_, _, o)| o).collect();
+        let mut distinct: Vec<&rerail_blocks::order::Order> = Vec::new();
+        for o in &orders {
+            if !distinct.contains(o) {
+                distinct.push(o);
+            }
+        }
+        let hashed = orders.iter().filter(|o| !o.by_values()).count();
+        let longest = l.runs().map(|(a, b, _)| b - a).max().unwrap_or(0);
+        let first = orders.first().map_or(String::new(), |o| o.value_cols().map(|c| c.to_string()).collect::<Vec<_>>().join(","));
+        let (plain, based) = NARROW.with(std::cell::Cell::take);
+        format!("\t{}\t{}\t{first}\t{hashed}\t{longest}\t{plain}\t{based}", orders.len(), distinct.len())
+    });
+    Some((path, if mapped { "mapped" } else { kind }, sealed, bytes, chunks, shape))
+}
+
+/// How a relation's live rows (`rows_of`) lie as their writers recorded them (AD-015): the relation's runs, those of
+/// its live rows alone where some are dead. `None` for picked rows (their order is `KeptPicked::order`).
+fn laid_of(what: &KeptWhat, rows: &PutRows<'_>) -> Option<rerail_blocks::order::Laid> {
+    match (what, rows) {
+        (KeptWhat::Rows(r), PutRows::Rel { ids, .. }) => {
+            let l = r.laid();
+            Some(match ids {
+                Some(ids) => l.picked(ids),
+                None => l,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The most bytes a put's packed rows take (8 a value, the sort's duplicates included), and their descriptors.
@@ -1077,17 +1176,23 @@ impl KeptGather {
     /// did, and replaced, the wave's last record was the program's, so the next run asked the others' entries again,
     /// and wrote its record (a warm run's write). A held partition is put whole (`HOLDER`): its earlier puts of this
     /// wave go with it, its reader records kept.
-    fn add(&mut self, space: [u8; 32], puts: Vec<KeptPut>) {
+    ///
+    /// The puts it replaces are returned, for the caller to drop: a put's blocks are let go as it drops (a `munmap`), and
+    /// the store's writer holds its state's lock over the add (`ContentStore::gather`), which every input's job of a
+    /// run takes at its end (the 50-file data layer's most waited-on lock once others were cut).
+    fn add(&mut self, space: [u8; 32], puts: Vec<KeptPut>) -> Vec<KeptPut> {
+        let mut gone = Vec::new();
         let (list, at) = self.spaces.entry(space).or_default();
         let held: BTreeSet<i64> = puts.iter().filter(|p| p.rel == HOLDER && !matches!(p.what, KeptWhat::Gone)).map(|p| p.part).collect();
         if !held.is_empty() && list.iter().any(|p| held.contains(&p.part) && p.rel != READERS) {
             let (kept, dropped): (Vec<KeptPut>, Vec<KeptPut>) = std::mem::take(list).into_iter().partition(|p| !held.contains(&p.part) || p.rel == READERS);
             self.bytes -= dropped.iter().map(held_bytes).sum::<usize>();
             self.packing -= dropped.iter().map(|p| expected_bytes(&p.what)).sum::<usize>();
+            gone.extend(dropped);
             *list = kept;
             *at = list.iter().enumerate().map(|(i, p)| ((p.rel.clone(), p.ident, p.part), i)).collect();
         }
-        for p in puts {
+        for mut p in puts {
             self.bytes += held_bytes(&p);
             self.packing += expected_bytes(&p.what);
             let key = (p.rel.clone(), p.ident, p.part);
@@ -1097,13 +1202,15 @@ impl KeptGather {
                     if p.rel == READERS {
                         // A reader record only grows (decision 0401 step 8): two of a wave are one, naming both's.
                         let all: BTreeSet<[u8; 32]> = put_idents(was).into_iter().chain(put_idents(&p)).collect();
-                        *was = readers_put(p.ident, &all);
+                        gone.push(std::mem::replace(was, readers_put(p.ident, &all)));
+                        gone.push(p);
                     } else if matches!(p.what, KeptWhat::Reads) && !matches!(was.what, KeptWhat::Reads | KeptWhat::Gone) {
-                        was.reads = p.reads;
+                        was.reads = std::mem::take(&mut p.reads);
+                        gone.push(p);
                     } else {
                         // A put replaced: its rows are no longer packed.
                         self.packing -= expected_bytes(&was.what);
-                        *was = p;
+                        gone.push(std::mem::replace(was, p));
                     }
                 }
                 None => {
@@ -1112,6 +1219,7 @@ impl KeptGather {
                 }
             }
         }
+        gone
     }
 }
 
@@ -1190,7 +1298,10 @@ impl super::ContentStore {
         }
         let mut puts = Some(puts);
         let forked = self.atoms.forked();
-        if self.gather("kept facts", || KeptGather { forked, ..Default::default() }, |g| g.add(space, puts.take().expect("the puts"))) {
+        // The puts the gather's replace are dropped here, once the writer's state is let go (`KeptGather::add`).
+        let mut gone = Vec::new();
+        if self.gather("kept facts", || KeptGather { forked, ..Default::default() }, |g| gone = g.add(space, puts.take().expect("the puts"))) {
+            drop(gone);
             return;
         }
         // Outside a run's waves (or with no writer): its own job, its puts folded as a wave's are (a later put of a key

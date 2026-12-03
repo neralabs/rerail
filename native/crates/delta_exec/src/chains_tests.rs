@@ -1,0 +1,260 @@
+//! `chains`' checks (J1): l0's chains against hand-written ones, each refusal named, and the lowering of real programs.
+
+use super::*;
+use crate::contract::push_layer;
+use crate::kform::shape;
+use crate::tests::Fx;
+use crate::trace::Trace;
+use rerail_delta_twins::chains::*;
+
+/// The K-form of the documents `docs` (each a module, numbered from 1), read by L1, as eight traces' heads.
+fn program(fx: &mut Fx, docs: &[(String, String)]) -> Result<[Option<BlockId>; 8], String> {
+    let mut rows: [Vec<Vec<i64>>; 8] = Default::default();
+    for (k, (path, src)) in docs.iter().enumerate() {
+        let d = fx.doc(src, path);
+        for (r, got) in fx.rows(&d, k as i64 + 1).map_err(|e| format!("{path}: {e}"))?.into_iter().enumerate() {
+            rows[r].extend(got);
+        }
+    }
+    let mut heads = [None; 8];
+    for (k, rs) in rows.iter().enumerate() {
+        if rs.is_empty() {
+            continue;
+        }
+        let mut t = Trace::new(&shape(k))?;
+        let pairs: Vec<(&[i64], i32)> = rs.iter().map(|r| (&r[..], 1)).collect();
+        heads[k] = Some(push_layer(&fx.ops, &mut fx.dir, &mut t, &pairs)?);
+    }
+    Ok(heads)
+}
+
+/// `chains`' launch over `heads`, its block kept to read.
+fn launch(fx: &mut Fx, heads: &[Option<BlockId>; 8]) -> BlockId {
+    let lang = crate::intern::language(&fx.ops, &mut fx.dir).unwrap();
+    let ch = fx.dir.make_capped(kind::CONTROL, first_room(), 0, CHAINS_RESERVE);
+    let (slots, p, empties) = launch_of(&mut fx.dir, heads, fx.atoms.0, lang, ch);
+    // A refused program's launch is over, its block saying why.
+    if let Err(e) = fx.ops.run(&fx.dir, &CHAINS, &slots, &p, Tiling::WHOLE) {
+        assert!(e.contains("refused its data"), "{e}");
+    }
+    for e in empties {
+        fx.dir.release(e);
+    }
+    ch
+}
+
+/// A chain as text: `head wave[ term t]: step; step -> head(..)`, each step its operator, its relation and its columns
+/// (a variable bound `v@f.c`, at the frame column `f`'s row and column `c`, or `v@doc`; read `v`; tested against its
+/// own row `=v`; a constant; `_`), its side in the cross-file wave and the frame column it adds (`+f`).
+fn render(fx: &Fx, ch: &[u8], x: usize) -> String {
+    let w: Vec<u32> = chain_words_at(ch, chain_at(ch, x)).collect();
+    let name = |s: u32| fx.atoms.name(&fx.dir, i64::from(s));
+    let cross = w[5] != 0;
+    let mut out = format!("{} {}", name(w[2]), ["single", "cross", "recheck"][w[5] as usize]);
+    if w[4] != NONE32 {
+        out += &format!(" term {}", w[4]);
+    }
+    out += ":";
+    let mut s = CHAIN_WORDS;
+    for p in 0..=w[6] as usize {
+        let (op, rel, arity, wh, adds) = (w[s], w[s + 1], w[s + 2] as usize, w[s + 3], w[s + 6]);
+        let cols: Vec<String> = (0..arity)
+            .map(|c| {
+                let e = s + STEP_WORDS + COL_WORDS * c;
+                let val = i64::from(w[e + 2]) | i64::from(w[e + 3]) << 32;
+                let l = w[e + 1];
+                match w[e] {
+                    TAG_BIND if loc_src(l) == SRC_DOC => format!("{}@doc", name(val as u32)),
+                    TAG_BIND => format!("{}@{}.{}", name(val as u32), loc_fcol(l), loc_col(l)),
+                    TAG_READ => name(val as u32),
+                    TAG_SAME => format!("={}", name(val as u32)),
+                    TAG_SYM => format!("{:?}", name(val as u32)),
+                    TAG_NUM => val.to_string(),
+                    TAG_WILD => "_".into(),
+                    t => format!("?{t}"),
+                }
+            })
+            .collect();
+        let opn = ["", "source", "join", "semi", "anti", "filter", "head", "given", "check"];
+        if p == w[6] as usize && op == OP_CHECK {
+            out += " -> check";
+            break;
+        }
+        if p == w[6] as usize {
+            out += &format!(" -> {}({}){}", name(rel), cols.join(", "), if wh & COUNTED != 0 { " counted" } else { "" });
+            break;
+        }
+        out += &format!("{} {} {}({})", if p == 0 { "" } else { ";" }, opn[op as usize], name(rel), cols.join(", "));
+        if cross && op != OP_FILTER {
+            out += [" after", " before", " change", " signed", " kept"][(wh >> 8 & 0xFF) as usize];
+        }
+        if adds != NONE32 {
+            out += &format!(" +{adds}");
+        }
+        s += STEP_WORDS + COL_WORDS * arity;
+    }
+    out
+}
+
+/// Every chain of a block, as text, sorted.
+fn rendered(fx: &Fx, ch: BlockId) -> Vec<String> {
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    let b = l.block(0);
+    let mut all: Vec<String> = (0..answer(b).chains as usize).map(|x| render(fx, b, x)).collect();
+    all.sort();
+    all
+}
+
+/// l0's fourteen rules lowered: each reader rule one single-file chain on its document's tape, `k_order` (which reads
+/// `boot`, a trace) a cold chain and a term each for `boot` and `doc`. Written by hand from the rules.
+#[test]
+fn l0s_chains_are_the_hand_written_ones() {
+    let mut fx = Fx::new();
+    let heads = program(&mut fx, &[("bootstrap-l0.rerail".into(), crate::L0.into())]).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let clause = r#"source kind(d@doc, c@0.1, "clause") +0"#;
+    let body = r#"join field(d, c, "body", b@1.3) +1; join child(d, b, l@2.2, k@2.3) +2"#;
+    let mut want: Vec<String> = [
+        format!(r#"k_rule single: {clause}; join field(d, c, "head", hd@1.3) +1; join field(d, hd, "relation", n@2.3) +2; join text(d, n, h@2.2) -> k_rule(d, c, h)"#),
+        format!(r#"k_arg single: {clause}; join field(d, c, "head", hd@1.3) +1; join field(d, hd, "arguments", l@2.3) +2; join child(d, l, a@3.2, i@3.3) +3 -> k_arg(d, c, -1, -1, i, a)"#),
+        format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "atom"); join field(d, l, "relation", n@3.3) +3; join text(d, n, r@3.2) -> k_step(d, c, k, -1, "atom", r)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "atom"); join field(d, l, "arguments", al@3.3) +3; join child(d, al, a@4.2, i@4.3) +4 -> k_arg(d, c, k, -1, i, a)"#),
+        format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "negation"); join field(d, l, "operand", o@3.3) +3; join field(d, o, "relation", n@4.3) +4; join text(d, n, r@4.2) -> k_step(d, c, k, -1, "not", r)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "negation"); join field(d, l, "operand", o@3.3) +3; join field(d, o, "arguments", al@4.3) +4; join child(d, al, a@5.2, i@5.3) +5 -> k_arg(d, c, k, -1, i, a)"#),
+        format!(r#"k_step single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "operator", o@3.3) +3; join text(d, o, op@3.2) -> k_step(d, c, k, -1, "cmp", op)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "left", a@3.3) +3 -> k_arg(d, c, k, -1, 0, a)"#),
+        format!(r#"k_arg single: {clause}; {body}; semi kind(d, l, "comparison"); join field(d, l, "right", a@3.3) +3 -> k_arg(d, c, k, -1, 1, a)"#),
+        r#"k_var single: source kind(d@doc, t@0.1, "variable") +0; join text(d, t, v@0.2) -> k_var(d, t, v)"#.into(),
+        r#"k_str single: source kind(d@doc, t@0.1, "string") +0; join value(d, t, s@0.2) -> k_str(d, t, s)"#.into(),
+        r#"k_num single: source kind(d@doc, t@0.1, "number") +0; join value(d, t, n@0.2) -> k_num(d, t, n)"#.into(),
+        r#"k_wild single: source kind(d@doc, t@0.1, "wildcard") +0 -> k_wild(d, t)"#.into(),
+        // `k_order` projects `p` away: a counted head. A term's steps before its source in key order read the rows
+        // kept, those after it the side of its tuple's sign.
+        "k_order cross: source boot(p@0.0, k@0.1) after +0; join doc(d@1.0, p, _) after +1 -> k_order(d, k) counted".into(),
+        "k_order cross term 0: source boot(p@0.0, k@0.1) change +0; join doc(d@1.0, p, _) signed +1 -> k_order(d, k) counted".into(),
+        "k_order cross term 1: source doc(d@0.0, p@0.1, _) change +0; join boot(p, k@1.1) kept +1 -> k_order(d, k) counted".into(),
+        "k_order recheck: given k_order(d@0.0, k@0.1) before +0; join boot(p@1.0, k) after +1; semi doc(d, p, _) after -> check".into(),
+    ]
+    .into_iter()
+    .collect();
+    want.sort();
+    assert_eq!(rendered(&fx, ch), want);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    let b = l.block(0);
+    assert_eq!(answer(b), Answer { chains: 17, longest: 7, patterns: 1, refused: 0, first: None, single: 13, unported: 0 });
+    let boot = fx.s("boot") as u32;
+    let mut ps: Vec<_> = patterns(b).collect();
+    ps.sort();
+    assert_eq!(ps, vec![(boot, 2, 0b01)], "boot by its path, from doc's term (the counted head has no recheck to probe it by its stratum)");
+    let lists = |at: usize| rerail_delta_twins::chains::list(b, at).count();
+    assert_eq!([CH_SINGLE_AT, CH_COLD_AT, CH_TERMS_AT, CH_RECHECKS_AT].map(lists), [13, 1, 2, 0], "the chains' lists: a counted head's recheck chain listed in none");
+}
+
+/// Each refusal named on its rule, the rules beside them lowered; the first by module and rule is the answer's.
+#[test]
+fn each_refusal_names_its_rule() {
+    let mut fx = Fx::new();
+    let long: Vec<String> = (0..MAX_STEPS + 1).map(|_| "e(x)".into()).collect();
+    let wide: Vec<String> = (0..MAX_ARITY + 1).map(|i| format!("y{i}")).collect();
+    let src = [
+        "ok(x) :- e(x), !q(x).".to_string(),
+        "p(x) :- e(y), !q(x).".into(),
+        "p(x) :- e(x), x < y.".into(),
+        "p(x) :- e(x), x != _.".into(),
+        "p(x, z) :- e(x).".into(),
+        "p(n) :- kind(d, n, \"atom\"), e(n).".into(),
+        format!("p(x) :- {}.", long.join(", ")),
+        format!("p(y0) :- w({}).", wide.join(", ")),
+    ]
+    .join("\n");
+    let heads = program(&mut fx, &[("m.rerail".into(), src)]).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    let b = l.block(0);
+    let whys: Vec<u32> = (0..word::<u32>(b, CH_RULES_AT) as usize).map(|i| item(b, i).2).collect();
+    assert_eq!(whys, vec![0, WHY_NOT_UNBOUND, WHY_CMP_UNBOUND, WHY_CMP_UNBOUND, WHY_HEAD_UNBOUND, WHY_CROSS_VIEW, WHY_TOO_LONG, WHY_TOO_WIDE], "a rule an item, in node order");
+    let a = answer(b);
+    assert_eq!((a.refused, a.first.map(|f| f.2)), (7, Some(WHY[WHY_NOT_UNBOUND as usize])));
+    // Through the host's call: refused, the first named, and nothing kept.
+    drop(l);
+    let e = chains(&fx.ops, &mut fx.dir, &heads, fx.atoms.0).err().expect("refused");
+    assert!(e.contains("a negation of a variable no earlier step binds") && e.contains("7 rules refused"), "{e}");
+}
+
+/// Real programs: the data layer's lint programs, lowered to Datalog by the engine that runs them today, that are K0
+/// once their declarations are left out (18 files, 1328 statements; up to 57 steps and 32 variables a rule). Each rule
+/// either lowers or is refused for a reason that is its own: they read the engine's views of global node ids
+/// (`node(d, n, ..)` beside relations of nodes), which a cross-file rule may not, and nothing else refuses them.
+#[test]
+fn real_programs_lower_or_name_their_refusals() {
+    let mut fx = Fx::new();
+    let docs = real_programs();
+    assert_eq!(docs.len(), 18);
+    let heads = program(&mut fx, &docs).unwrap();
+    let ch = launch(&mut fx, &heads);
+    let l = fx.dir.read("t", &[ch]).unwrap();
+    let b = l.block(0);
+    let rules = word::<u32>(b, CH_RULES_AT) as usize;
+    let mut by_why = [0usize; 9];
+    for i in 0..rules {
+        by_why[item(b, i).2 as usize] += 1;
+    }
+    let a = answer(b);
+    eprintln!("real programs: {rules} rules, {} chains, longest {}, {} patterns; refused by reason {by_why:?}", a.chains, a.longest, a.patterns);
+    assert_eq!(by_why[0] + by_why[WHY_CROSS_VIEW as usize], rules, "lowered, or refused for stepping on node views across files: {by_why:?}");
+    assert!(by_why[0] > 0 && a.longest as usize <= MAX_STEPS);
+    // Every lowered chain's steps bind before they read: each read column's frame column was added before it.
+    for x in 0..a.chains as usize {
+        let w: Vec<u32> = chain_words_at(b, chain_at(b, x)).collect();
+        let (mut s, mut width) = (CHAIN_WORDS, 0u32);
+        for _ in 0..=w[6] {
+            let arity = w[s + 2] as usize;
+            for c in 0..arity {
+                let e = s + STEP_WORDS + COL_WORDS * c;
+                let f = loc_fcol(w[e + 1]);
+                if matches!(w[e], TAG_READ | TAG_SAME) && f != FCOL_NONE {
+                    assert!(f < width || (w[e] == TAG_SAME && f == width), "chain {x}: a read through frame column {f} of {width}");
+                }
+            }
+            if w[s + 6] != NONE32 {
+                assert_eq!(w[s + 6], width);
+                width += 1;
+            }
+            s += STEP_WORDS + COL_WORDS * arity;
+        }
+        assert_eq!(width, w[7]);
+    }
+}
+
+/// The data layer's lint programs whose statements are all K0 once their declarations (`.`-lines and `#`-lines) are
+/// left out: no aggregate, disjunction, functor (`@concat`) or arithmetic.
+pub(crate) fn real_programs() -> Vec<(String, String)> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../packs/data-layer/upstream/lint/publish/authored/packs/data-layer/candidates/datalog");
+    [
+        "authored/data-layer-async-executor",
+        "authored/data-layer-dynamic-module-loading",
+        "authored/data-layer-executor-publication-repairs",
+        "authored/data-layer-rust-sql-grammar-boundary",
+        "data-layer-async-executor",
+        "data-layer-classvar-check",
+        "data-layer-conn-or-txn-union",
+        "data-layer-dynamic-module-loading",
+        "data-layer-forwardref",
+        "data-layer-grammar-callable-constructors",
+        "data-layer-grammar-mutation-invalidation",
+        "data-layer-no-api-root-imports",
+        "data-layer-raw-execute-regression",
+        "data-layer-render-fstrings",
+        "data-layer-revision-ancestry-invariants",
+        "data-layer-rust-sql-grammar-boundary",
+        "data-layer-schema-architecture",
+        "data-layer-serverplan-bypass",
+    ]
+    .iter()
+    .map(|f| {
+        let text = std::fs::read_to_string(format!("{dir}/{f}.rerail")).unwrap_or_else(|e| panic!("{f}: {e}"));
+        let kept: String = text.lines().filter(|l| !l.trim_start().starts_with(['.', '#'])).map(|l| format!("{l}\n")).collect();
+        (format!("{}.rerail", f.replace('/', "-")), kept)
+    })
+    .collect()
+}
