@@ -7703,6 +7703,7 @@ dependencies = [
  "rerail-run",
  "rerail-section",
  "rerail-setfix",
+ "rerail-simd",
  "rerail-sql-profile",
  "rerail-store",
  "rerail-ukl-rust",

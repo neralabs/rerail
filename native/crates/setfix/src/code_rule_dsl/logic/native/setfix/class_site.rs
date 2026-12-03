@@ -1125,8 +1125,12 @@ impl Ordered<'_> {
                 found_at.clear();
                 found_at.resize(n, (0, 0));
                 let m = perm.len();
+                // By packed keys in lanes (`keysort`), keys already in order as they are; by comparison where even
+                // ranked the packed keys need more than 63 bits.
                 if n > 1 {
                     counted(super::CLASS_MERGED);
+                }
+                if n > 1 && !super::keysort::sorted_slots(kv, perm, n, by) {
                     by.sort_unstable_by(|&a, &b| {
                         let (a, b) = (a as usize, b as usize);
                         (0..m).map(|t| kv[perm[t] * CHUNK + a].cmp(&kv[perm[t] * CHUNK + b])).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal)

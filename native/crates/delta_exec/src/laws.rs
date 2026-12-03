@@ -420,6 +420,10 @@ pub fn let_go_among(bench: &mut Bench, base: &Path, others: usize) -> Result<Vec
     docs.world.commit_leaves(&bench.ops, &mut bench.dir, leaves)?;
     docs.world.end();
     let keys: Vec<i64> = paths.iter().map(|(p, _)| docs.key(&bench.dir, atoms, p)).collect::<Result<_, _>>()?;
+    // AD-017: a set's documents are numbered from 1 as they come, not by their paths' hashes.
+    if keys != (1..=paths.len() as i64).collect::<Vec<_>>() {
+        return Err(format!("the documents' keys {keys:?}, not 1..={}", paths.len()));
+    }
     // The asks: every document, then every one but `e`.
     let mut asks = Trace::new(&asks_shape())?.with_roll_up(RollUp::Never);
     let all: Vec<(Vec<i64>, i32)> = keys.iter().map(|&k| (vec![k], 1)).collect();
