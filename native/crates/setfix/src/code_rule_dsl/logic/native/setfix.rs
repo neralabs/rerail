@@ -13482,8 +13482,8 @@ pub(super) fn ranged_arrives(j: &JoinRule, store: &Store, class: bool, i: usize,
 pub static ORDER_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[allow(clippy::too_many_arguments)]
-fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], collect: Option<&mut Vector<i64>>,
-                    paired: Option<&level::Paired>, each: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, mut limited: Option<&mut Limited>) -> Result<u64> {
+fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mut Interner, fresh: &mut [Fresh], preset: &[(usize, i64)], mut collect: Option<&mut Vector<i64>>,
+                    paired: Option<&level::Paired>, mut each: Option<(&[usize], &mut dyn FnMut(&mut Vector<i64>, &mut [i64]) -> bool)>, mut limited: Option<&mut Limited>) -> Result<u64> {
     // The limit `run` handed this walk (decision 0206). A walk for each value, or from a level's pairs, runs
     // unlimited.
     let t_call = crate::code_rule_dsl::prof::on().then(Instant::now);
@@ -13550,12 +13550,15 @@ fn run_join_in_each_unframed(j: &JoinRule, head: usize, store: &Store, syms: &mu
                     return Ok(n);
                 }
             } else {
-                let drive = match each {
-                    Some((ys, next)) => class_site::Drive::Each(ys, next),
+                let drive = match each.as_mut() {
+                    Some((ys, next)) => class_site::Drive::Each(ys, &mut **next),
                     None => class_site::Drive::Once,
                 };
-                let n = class_site::run(plan, class_site::Args { j, head, store, fresh, preset, collect, paired, syms, screen: screen.as_ref() }, limit.as_ref(), limited, drive)?;
-                return Ok(n.expect("a class with no sum leaves no rows to the walk"));
+                // `None`: its chain has no signature (`Unfit`), it made nothing; the walk below runs.
+                let args = class_site::Args { j, head, store, fresh: &mut *fresh, preset, collect: collect.as_deref_mut(), paired, syms: &mut *syms, screen: screen.as_ref() };
+                if let Some(n) = class_site::run(plan, args, limit.as_ref(), limited.as_deref_mut(), drive)? {
+                    return Ok(n);
+                }
             }
         } else if each.is_some() {
             check = Some(Box::new(class_site::Check { class: None, walked: Vec::new(), each: Some((Vec::new(), 0, Vec::new())), class_ns: 0, walk_t0: thread_cpu() }));

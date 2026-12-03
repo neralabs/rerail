@@ -102,16 +102,13 @@ pub enum Emit {
     /// They arrive led by the first order's first `n` columns: a run whose ties the settle puts in order
     /// (`plan_run_led`, AD-013).
     Led(u8),
-    /// They lead with none of the first order: the writer writes them sorted (`write_sorted`).
+    /// They lead with none of the first order, or its plan derives none: a run the writer writes sorted
+    /// (`write_sorted`, `plan_open`). AD-015: every row is in an order; there is no unplanned write.
     WriterSorted,
-    /// No order derived: offered as they come.
-    Unplanned,
     /// Into a lattice's relation.
     Lattice,
-    /// Collected for the caller.
+    /// Collected: for the caller (a run for each value's), or aside (the check's).
     Collect,
-    /// Kept aside (a check's).
-    Aside,
 }
 
 impl fmt::Display for Emit {
@@ -120,10 +117,8 @@ impl fmt::Display for Emit {
             Emit::Planned => f.write_str("Planned"),
             Emit::Led(n) => write!(f, "Led<{n}>"),
             Emit::WriterSorted => f.write_str("WriterSorted"),
-            Emit::Unplanned => f.write_str("Unplanned"),
             Emit::Lattice => f.write_str("Lattice"),
             Emit::Collect => f.write_str("Collect"),
-            Emit::Aside => f.write_str("Aside"),
         }
     }
 }
@@ -161,6 +156,21 @@ impl fmt::Display for PartSig {
     }
 }
 
+/// Why a run's chain has no signature (the plan's law 5): its step `step` (the plan's) meets a layout no form of its
+/// part reads. A class runs none; the run is counted unfit, and its answer is a new form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unfit {
+    pub step: usize,
+    pub part: &'static str,
+    pub why: &'static str,
+}
+
+impl fmt::Display for Unfit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "step {} ({}): {}", self.step, self.part, self.why)
+    }
+}
+
 /// `Scan<OneRun> · Probe<Search<KeyLed>> · Semi<Search<HashLed>> · Emit<Planned>`.
 impl fmt::Display for ClassSig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -189,5 +199,12 @@ mod tests {
         };
         assert_eq!(sig.to_string(), "Scan<OneRun> · Probe<Search<KeyLed>> · Filter · Witness<NodeOwn, Search<HashLed>> · Emit<Led<1>>");
         assert_eq!(sig.names(), ["Scan", "Probe", "Filter", "Witness"]);
+    }
+
+    /// A chain with no signature names its step, its part and why.
+    #[test]
+    fn an_unfit_chain_names_its_step() {
+        let u = Unfit { step: 3, part: "Probe", why: "a layout no form of its part reads" };
+        assert_eq!(u.to_string(), "step 3 (Probe): a layout no form of its part reads");
     }
 }

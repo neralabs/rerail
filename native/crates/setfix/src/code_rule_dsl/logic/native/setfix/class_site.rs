@@ -2958,8 +2958,8 @@ pub const CHAIN_KEYS: &str = "setfix.class chain keys: ";
 /// as the run's plan opens it (`order`; collected, aside, or a lattice's). `first`: the first atom probed by a key, its
 /// probe's form; `ranged`: the first scan narrowed by a range; `paired`: a level's pairs first.
 #[allow(clippy::too_many_arguments)]
-fn signature(j: &JoinRule, store: &Store, kinds: &[Kind], spans: &[(usize, usize)], parts: &[Part<'_, SetfixSite>], paired: bool, first: Option<rerail_join_forms::Form>, ranged: bool, emit: rerail_join_forms::Emit) -> rerail_join_forms::ClassSig {
-    use rerail_join_forms::{Form as F, PartSig};
+fn signature(j: &JoinRule, store: &Store, kinds: &[Kind], spans: &[(usize, usize)], parts: &[Part<'_, SetfixSite>], paired: bool, first: Option<rerail_join_forms::Form>, ranged: bool, emit: rerail_join_forms::Emit) -> Result<rerail_join_forms::ClassSig, rerail_join_forms::Unfit> {
+    use rerail_join_forms::{Form as F, PartSig, Unfit};
     let scan = |q: usize| -> Vec<F> {
         if paired && q == 0 {
             return vec![F::Pairs];
@@ -2986,19 +2986,23 @@ fn signature(j: &JoinRule, store: &Store, kinds: &[Kind], spans: &[(usize, usize
     let parts = parts
         .iter()
         .enumerate()
-        .map(|(q, p)| PartSig {
-            part: p.name(),
-            forms: match p {
-                Part::Scan(_) => scan(q),
-                Part::Probe(s) | Part::Anti(s) | Part::Semi(s) => vec![s.probed.form.sig()],
-                Part::Agg(a) => vec![a.probe.probed.form.sig()],
-                Part::ViewScan(v) | Part::ViewJoin(v) | Part::ViewSemi(v) | Part::ViewAnti(v) => vec![v.reader().probed.form.sig()],
-                Part::Witness(w) => w.readers().map(|r| r.probed.form.sig()).collect(),
-                _ => Vec::new(),
-            },
+        .map(|(q, p)| {
+            let (reads, forms) = match p {
+                Part::Scan(_) => (true, scan(q)),
+                Part::Probe(s) | Part::Anti(s) | Part::Semi(s) => (true, vec![s.probed.form.sig()]),
+                Part::Agg(a) => (true, vec![a.probe.probed.form.sig()]),
+                Part::ViewScan(v) | Part::ViewJoin(v) | Part::ViewSemi(v) | Part::ViewAnti(v) => (true, vec![v.reader().probed.form.sig()]),
+                Part::Witness(w) => (true, w.readers().map(|r| r.probed.form.sig()).collect()),
+                _ => (false, Vec::new()),
+            };
+            // A part that reads rows reads them by a form (the plan's law 5): none, and the chain has no signature.
+            if reads && forms.is_empty() {
+                return Err(Unfit { step: spans[q].0, part: p.name(), why: "a layout no form of its part reads" });
+            }
+            Ok(PartSig { part: p.name(), forms })
         })
-        .collect();
-    rerail_join_forms::ClassSig { parts, emit }
+        .collect::<Result<Vec<_>, Unfit>>()?;
+    Ok(rerail_join_forms::ClassSig { parts, emit })
 }
 
 /// The probe of step `src` by keys of the columns `kcols`, as the walk's probe takes them (`cands::candidates`):
@@ -3211,15 +3215,20 @@ pub(super) struct Made {
     /// Whether it ran every row for a walk that offers with no cut (`Plan::kinds`): a head row made more times than
     /// the walk's first witness makes it, its steps past the tail counting more.
     pub uncut: bool,
+    /// Whether its chain had no signature (`Unfit`): it ran nothing, the walk's to run.
+    pub unfit: bool,
 }
 
 /// The rule's class run over the walk's arguments, as the walk runs (`run_join_in_each_unframed`): its head rows
 /// offered (or collected), the join's counts added as the walk's are, and its rows made (`n`) or the walk's error.
 /// `None` where a sum passed 64 bits (`Plan::sums`): the walk is to run after it, under the same budget (what the
-/// class spent not handed back).
+/// class spent not handed back); or where its chain has no signature (`Unfit`): it ran nothing, the walk runs.
 pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: Option<&mut Limited>, drive: Drive<'_>) -> Result<Option<u64>> {
     let (j, collecting) = (a.j, a.collect.is_some());
     let made = run_into(plan, a, collecting, false, limit, drive)?;
+    if made.unfit {
+        return Ok(None);
+    }
     j.class_runs.add(1);
     j.class_work.add(made.work);
     for (c, m) in j.counts.iter().zip(&made.counts) {
@@ -4290,31 +4299,53 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
         }
         o
     });
-    if let Some(o) = order.as_ref().filter(|o| o.runs) {
-        fresh[head].plan_run_led(o.led);
-    }
-    // Profiled (and in setfix's own tests), its signature (`signature`): its chain line, which its runs, CPU, rows and
-    // keys are counted under.
-    let chain = (crate::code_rule_dsl::prof::on() || cfg!(test)).then(|| {
+    // Its signature (`signature`, the plan's §2): each part's form and its emit's, made for every run. A chain a form
+    // of which no part has (`Unfit`) runs no class: counted, it is the walk's to run, before any row is made.
+    let emit_form = {
         use rerail_join_forms::Emit;
-        let emit = match &order {
-            _ if collect.is_some() => Emit::Collect,
-            _ if aside => Emit::Aside,
+        match &order {
+            _ if collect.is_some() || aside => Emit::Collect,
             _ if store.rels.get(head).is_some_and(|r| r.lat.is_some()) => Emit::Lattice,
             Some(o) if o.runs => match o.led {
                 None => Emit::Planned,
                 Some(0) => Emit::WriterSorted,
                 Some(m) => Emit::Led(m.min(u8::MAX as usize) as u8),
             },
-            _ => Emit::Unplanned,
+            // Its plan derives no order: its writer's open run, written sorted (`plan_open`).
+            _ => Emit::WriterSorted,
+        }
+    };
+    let first_form = first.as_ref().map(|f| f.probed.form.sig());
+    let sig = match signature(j, store, kinds, &spans, &parts, shift == 1, first_form, ranged_first.is_some(), emit_form) {
+        Ok(sig) => sig,
+        Err(unfit) => {
+            if crate::code_rule_dsl::prof::on() {
+                crate::code_rule_dsl::prof::count_named_args(format_args!("setfix.class unfit: {unfit} :: {}", super::spec_line(j, store)), 1);
+            }
+            return Ok(Made { n: 0, counts: Vec::new(), work: 0, aside: None, ends: Vec::new(), spent: None, repeats: 0, over: false, uncut: false, unfit: true });
+        }
+    };
+    // The plan's chain (its kinds), the site's parts and the generator's built chain are one: checked in debug
+    // builds, and over a corpus where its orders are (`RERAIL_ORDER_VERIFY`).
+    if cfg!(debug_assertions) || super::order_verify() {
+        let plan_kinds: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
+        let why = if paired.is_none() && sig.names() != plan_kinds {
+            Some(format!("the signature's parts {:?}, the plan's {plan_kinds:?}", sig.names()))
+        } else if !rerail_join_classes::class::built(&sig.names()) {
+            Some(format!("the signature's chain not built: {sig}"))
+        } else {
+            None
         };
-        let first = first.as_ref().map(|f| f.probed.form.sig());
-        let sig = signature(j, store, kinds, &spans, &parts, shift == 1, first, ranged_first.is_some(), emit);
-        // The plan's chain (its kinds), the site's parts and the generator's built chain are one.
-        debug_assert!(paired.is_some() || sig.names() == kinds.iter().map(|k| k.name()).collect::<Vec<_>>(), "the signature's parts {:?} the plan's {:?}", sig.names(), kinds);
-        debug_assert!(rerail_join_classes::class::built(&sig.names()), "the signature's chain built: {sig}");
-        sig.to_string()
-    });
+        if let Some(why) = why {
+            assert!(!cfg!(debug_assertions), "{why}");
+            eprintln!("RERAIL_CLASS_VERIFY: {why} :: {}", super::spec_line(j, store));
+        }
+    }
+    if let Some(o) = order.as_ref().filter(|o| o.runs) {
+        fresh[head].plan_run_led(o.led);
+    }
+    // Profiled (and in setfix's own tests), its chain line: its runs, CPU, rows and keys counted under it.
+    let chain = (crate::code_rule_dsl::prof::on() || cfg!(test)).then(|| sig.to_string());
     if let Some(c) = &chain {
         *j.class_chain.lock().unwrap() = Some(format!("{CHAIN}{c}"));
     }
@@ -4610,7 +4641,7 @@ fn run_into(plan: &Plan, a: Args<'_, '_>, collecting: bool, aside: bool, limit: 
     }
     match st.error.take() {
         Some(e) => Err(e),
-        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())), uncut }),
+        None => Ok(Made { n: st.n, counts: out, work, aside: st.aside.take(), ends, spent, repeats: REPEATED.with(Cell::get) - repeated0, over: parts.iter().any(|p| matches!(p, Part::Agg(a) if a.over.get())), uncut, unfit: false }),
     }
 }
 
@@ -4979,6 +5010,10 @@ impl Check {
     /// difference is a defect of the class, named with the rule's steps.
     pub(super) fn compare(self, j: &JoinRule, n: u64, counts: &[[u64; 2]], work: u64) {
         let class = self.class.expect("a checked walk's class run");
+        // A chain with no signature (`Unfit`) ran nothing: the walk's rows alone, nothing to compare.
+        if class.unfit {
+            return;
+        }
         let w = j.out.len().max(1);
         // A class that passed over repeats (`Ordered::repeat`) made a binding's rows fewer times, and one that ran
         // every row of an offering walk with no cut (`Made::uncut`) more: its distinct rows the walk's, its counts
