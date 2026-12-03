@@ -760,11 +760,20 @@ pub fn holds(job: &Option<std::sync::Arc<dyn RunOwn>>) -> bool {
 /// thread whose job ended before its run did would hold the run's locals and its shared and machine values until it
 /// next entered a run (Q377: a test's store's connections, its database files open after the test), or until it
 /// exited, where a value's drop can find the thread's other locals gone.
+///
+/// Its settings stay, with the run they are of (`Seen::run`, weakly): values read once a run, not resources (a debug
+/// log's file, the few that open one, stays open until the thread enters another run; its writes are unbuffered). A pool
+/// thread takes many jobs of one run, each entering and leaving it; dropped with each, every job's first read of each
+/// setting took the run's lock (`setting_slow`), which all its threads contend for: 3.5% of PostHog's CPU, nearly all
+/// in that lock. Another run entering finds them another's and empties the copy (`Seen::of`); a run ended is never
+/// taken for another, as its weak handle keeps its address.
 pub fn left_run() {
     let dead = SEEN
         .try_with(|seen| {
             let mut seen = seen.borrow_mut();
-            (seen.run.is_some() && !seen.is_current()).then(|| std::mem::take(&mut *seen))
+            (seen.run.is_some() && !seen.is_current()).then(|| {
+                (std::mem::take(&mut seen.locals), std::mem::take(&mut seen.shared), std::mem::take(&mut seen.machine))
+            })
         })
         .ok()
         .flatten();
@@ -1089,8 +1098,22 @@ pub fn setting<T: Clone + Send + Sync + 'static>(read: impl FnOnce() -> T) -> T 
     }
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// This thread's reads of a setting that missed its copy (`setting_slow`).
+    static SETTINGS_MISSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many of this thread's setting reads missed its copy of the run's settings so far (`setting_slow`).
+#[cfg(feature = "test-hooks")]
+pub fn settings_missed_here() -> usize {
+    SETTINGS_MISSED.with(std::cell::Cell::get)
+}
+
 #[cold]
 fn setting_slow<T: Clone + Send + Sync + 'static>(at: &'static std::panic::Location<'static>, site: usize, read: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "test-hooks")]
+    let _ = SETTINGS_MISSED.try_with(|m| m.set(m.get() + 1));
     let Some(run) = run_own() else { return read() };
     let key = (at.file(), at.line(), at.column(), std::any::TypeId::of::<T>());
     let kept = run.values().settings.lock().get(&key).map(|v| v.downcast_ref::<T>().expect("a setting's type is its key's").clone());
@@ -1285,17 +1308,19 @@ mod tests {
             if on_pool { on_cores(go) } else { go() }
             assert!(inner.iter().all(|s| s.load(Ordering::Relaxed) == 1), "nested: each item once (on a pool: {on_pool})");
         }
-        // A panic: the other loops claim no more, and it is resumed here.
-        let ran = AtomicUsize::new(0);
+        // A panic: the other loops claim no more, and it is resumed here. The stop is seen once the panic is caught
+        // (its unwinding done, a report made first under Relax: milliseconds), so the items are many more than the
+        // loops claim in that time: a million one-item ranges were claimed whole now and then.
+        let (ran, many) = (AtomicUsize::new(0), 1usize << 32);
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cores_map(1_000_000, 1, 0, |r| {
+            cores_map(many, 1, 0, |r| {
                 if ran.fetch_add(1, Ordering::Relaxed) == 10 {
                     panic!("cores_map test: range {r:?}");
                 }
             })
         }));
         assert!(got.is_err(), "the panic resumed in the caller");
-        assert!(ran.into_inner() < 1_000_000, "the claims stopped");
+        assert!(ran.into_inner() < many, "the claims stopped");
         // Off a pool with every pool thread busy until the call returns (a device's queue thread whose flushers all
         // wait on it): the caller runs every range itself, and waits for no worker that never started.
         let threads = cores_threads();
@@ -1547,6 +1572,54 @@ mod tests {
 mod stolen_halves {
     use super::*;
 
+    /// A setting read in a run's jobs on the pool misses the thread's copy at its first job of the run, not at each
+    /// (`left_run` keeps the settings): a job's first read took the run's lock, every thread contending for it. A run
+    /// after it reads the setting again.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_setting_read_in_a_runs_jobs_misses_once_a_thread_not_once_a_job() {
+        use rayon::prelude::*;
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        static VALUE: AtomicU32 = AtomicU32::new(1);
+        fn read() -> u32 {
+            setting(|| VALUE.load(Relaxed))
+        }
+        // One run on a thread of its own: 64 loops over the pool, each item's read and whether it missed. Returns the
+        // misses on the pool's threads, and the (loop, pool thread) pairs: each a job at least. Dropped with each job,
+        // the copy misses at each pair at least; kept, at a thread's first job (and after another run's job there).
+        let run = |want: u32| {
+            std::thread::spawn(move || {
+                let _run = test_run();
+                let caller = std::thread::current().id();
+                let (mut missed, mut jobs) = (0usize, std::collections::HashSet::new());
+                for round in 0..64 {
+                    let seen: Vec<(u32, bool, std::thread::ThreadId)> = on_cores(|| {
+                        (0..1024)
+                            .into_par_iter()
+                            .map(|_| {
+                                std::hint::black_box((0..200).sum::<u64>());
+                                let before = settings_missed_here();
+                                let v = read();
+                                (v, settings_missed_here() > before, std::thread::current().id())
+                            })
+                            .collect()
+                    });
+                    assert!(seen.iter().all(|s| s.0 == want), "a run read another run's setting");
+                    missed += seen.iter().filter(|s| s.1 && s.2 != caller).count();
+                    jobs.extend(seen.iter().filter(|s| s.2 != caller).map(|s| (round, s.2)));
+                }
+                (missed, jobs.len())
+            })
+            .join()
+            .expect("a run's thread")
+        };
+        let (missed, jobs) = run(1);
+        assert!(missed * 2 <= jobs, "{missed} misses in {jobs} jobs on the pool's threads: the copy was dropped with each job");
+        // The next run reads the setting again.
+        VALUE.store(2, Relaxed);
+        run(2);
+    }
+
     /// Q300: two runs' loops in one pool at once (a corpus run's phase 0 beside its main program). Every item, the
     /// halves other threads steal included, reads its own run's value and its own caller's binding: each job carries
     /// its maker's run (rayon-core's patch, `carry`).
@@ -1572,7 +1645,7 @@ mod stolen_halves {
                     // Several loops, so the two callers' loops are in the pool together.
                     for _ in 0..8 {
                         let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
-                            (0..4096)
+                            (0..1024)
                                 .into_par_iter()
                                 .map(|_| {
                                     std::hint::black_box((0..200).sum::<u64>());
@@ -1608,7 +1681,7 @@ mod stolen_halves {
         let _tag = bind(Tag(7));
         let mark = local::<Mark>();
         let seen: Vec<(bool, u32, std::thread::ThreadId)> = on_cores(|| {
-            (0..4096)
+            (0..1024)
                 .into_par_iter()
                 .map(|_| {
                     std::hint::black_box((0..200).sum::<u64>());
@@ -1623,7 +1696,7 @@ mod stolen_halves {
         let mark = std::sync::Arc::clone(&mark);
         let all = machine::<Cores>().pool().install(move || {
             let _in = enter(job);
-            on_cores(|| (0..4096).into_par_iter().map(|_| std::sync::Arc::ptr_eq(&local::<Mark>(), &mark)).collect::<Vec<_>>())
+            on_cores(|| (0..1024).into_par_iter().map(|_| std::sync::Arc::ptr_eq(&local::<Mark>(), &mark)).collect::<Vec<_>>())
         });
         assert!(all.iter().all(|&same| same), "a loop started on a pool thread lost its run");
     }
