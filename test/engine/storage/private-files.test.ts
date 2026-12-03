@@ -237,6 +237,18 @@ describe.skipIf(process.platform === "win32")("what Rerail keeps private", () =>
     expect(await Promise.all([dirname(held), held].map(mode))).toEqual([0o700, 0o755]);
   });
 
+  it("is a folder under created-rules/ its owner may not list, set 0700 without failing the open", async () => {
+    const home = await temporaryDirectory();
+    const unlisted = join(home, "created-rules", "sha256-rule");
+    await mkdir(unlisted, { recursive: true });
+    await chmod(join(home, "created-rules"), 0o755);
+    await chmod(unlisted, 0o311);
+
+    openRerailDatabase(join(home, "rerail.sqlite")).$client.close();
+
+    expect(await mode(unlisted)).toBe(0o700);
+  });
+
   it("lists the database's folder once when a writer opens it, for the file and the home's other private files alike", async () => {
     const path = join(await temporaryDirectory(), "home", "rerail.sqlite");
     openRerailDatabase(path).$client.close();

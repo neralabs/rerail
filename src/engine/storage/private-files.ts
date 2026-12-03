@@ -306,22 +306,27 @@ function ownStats(path: string): Stats | undefined {
  * Each file in `folder` whose name starts with one of `prefixes`, kept private: a database and its sidecars. One named
  * exactly as a prefix is kept private with all it holds ({@link keepTreePrivate}), as the home's `created-rules/`; one
  * whose name only starts with one, as a folder of backups beside a database, is kept private itself and nothing in it
- * changes ({@link keepPrivate}). On Windows each inherits its folder's ACL, so this does nothing there.
+ * changes ({@link keepPrivate}). A `folder` this user may not list fails the call: its mode is not changed here, so
+ * passing over it would leave what it holds open unseen. On Windows each inherits its folder's ACL, so this does
+ * nothing there.
  */
 export function keepFilesPrivate(folder: string, prefixes: readonly string[]): void {
   if (process.platform === "win32") return;
-  for (const name of namesIn(folder)) {
+  for (const name of namesIn(folder, ["ENOENT"])) {
     if (prefixes.includes(name)) keepTreePrivate(join(folder, name));
     else if (prefixes.some(prefix => name.startsWith(prefix))) keepPrivate(join(folder, name));
   }
 }
 
-/** The names in `folder`; none when it is missing, as one removed since its parent was listed. */
-function namesIn(folder: string): string[] {
+/**
+ * The names in `folder`; none when listing it fails with a code in `noneOn`, as `ENOENT` for one removed since its
+ * parent was listed. Any other failure is thrown.
+ */
+function namesIn(folder: string, noneOn: readonly string[]): string[] {
   try {
     return readdirSync(folder);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (noneOn.includes((error as NodeJS.ErrnoException).code ?? "")) return [];
     throw error;
   }
 }
@@ -330,12 +335,13 @@ function namesIn(folder: string): string[] {
  * Keeps `path` private ({@link keepPrivate}). When it is a folder open to others, as an earlier build left
  * `created-rules/` (folders `0755`, files `0644`), it first keeps each folder and file in it private, so the folder
  * turns `0700` only once all it holds is private, and a walk cut short is taken up again by the next call. A folder
- * already `0700` is not listed: nobody else can reach what it holds.
+ * already `0700` is not listed: nobody else can reach what it holds. Nor is one this user may not list (`EACCES`, as
+ * `0311`) or one swapped for a file since its `lstat` (`ENOTDIR`): it is kept private all the same.
  */
 function keepTreePrivate(path: string): void {
   const stats = ownStats(path);
   if (stats === undefined || (stats.mode & 0o077) === 0) return;
-  if (stats.isDirectory()) for (const name of namesIn(path)) keepTreePrivate(join(path, name));
+  if (stats.isDirectory()) for (const name of namesIn(path, ["ENOENT", "EACCES", "ENOTDIR"])) keepTreePrivate(join(path, name));
   keepPrivate(path);
 }
 
