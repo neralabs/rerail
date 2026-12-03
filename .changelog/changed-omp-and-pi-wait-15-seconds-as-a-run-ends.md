@@ -1,0 +1,1 @@
+OMP and Pi now wait up to 15 seconds, up from 10, at the end of your agent's run for its rule checks, as Claude Code, Codex and Cursor do at turn end, so a slower check can still steer your agent before it reports done.

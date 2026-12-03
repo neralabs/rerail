@@ -1,0 +1,1 @@
+A coding agent's MCP client that lists Rerail's tools no longer waits for the daemon to write every tool's schemas again: the daemon writes them at the first listing after it starts and answers each later listing from them, about a third of a second sooner on one core.
