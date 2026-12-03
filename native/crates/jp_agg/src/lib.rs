@@ -30,7 +30,6 @@ pub struct AggSetup<'a, const S: usize, D: Site = Program> {
 
 impl<const S: usize, D: Site> Step<S> for Agg<D> {
     type Setup<'a> = AggSetup<'a, S, D>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &AggSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         let p = &s.probe;
         // No test of a match against its row: each distinct key's matches folded once (`holding`, a key the chunk's

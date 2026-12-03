@@ -25,7 +25,7 @@ use rerail_join_lab::{Engine, Wave};
 use std::path::Path;
 
 fn usage() -> ! {
-    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log]... [--unfit-min N] [--unfit-min-ms MS] [--walked dumpdir [--walked-min-ms X]] -o classes.rs (and classes.uglykl beside it)\n       join-lab walked <dumpdir> [--work work.tsv] [--top N] [--chains]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
+    eprintln!("usage: join-lab list <capture> [--shapes shapes.yaml]\n       join-lab run <capture> [--engine scalar,metal] [--only <text>]\n       join-lab profile <capture> [--engine scalar,metal] [--repeat N] [--core N] [--sample] [--unsealed] [--only <text>] [-o results.tsv]\n       join-lab diverge <capture> --engine a,b [--only <text>]\n       join-lab script <capture> --engine e [--upto K] [--only <text>]\n       join-lab chains <capture> [--only <text>]\n       join-lab gen-classes <shapes.yaml> [--top N] [--also a,b,..] [--keep classes.rs] [--unfit prof.log]... [--unfit-min N] [--unfit-min-ms MS] [--walked dumpdir [--walked-min-ms X]] -o classes.rs --crates jc_dir (and classes.uglykl beside it)\n       join-lab walked <dumpdir> [--work work.tsv] [--top N] [--chains]\n       join-lab page <results.tsv> [--shapes shapes.yaml] -o page.html");
     std::process::exit(2);
 }
 
@@ -264,15 +264,18 @@ fn main() {
             // Its arguments as the file records them: the catalogue by its name alone (no machine's path).
             // `-o` and its path are left out whatever the path, and every other path is its file's name: a path may be a
             // machine's.
+            // `--crates` and its path are left out as `-o`'s are.
             let out_at = args.iter().position(|a| a == "-o");
+            let crates_at = args.iter().position(|a| a == "--crates");
             let shown: Vec<String> = args[1..]
                 .iter()
                 .enumerate()
-                .filter(|&(i, _)| out_at.is_none_or(|o| i + 1 != o && i + 1 != o + 1))
+                .filter(|&(i, _)| [out_at, crates_at].iter().all(|at| at.is_none_or(|o| i + 1 != o && i + 1 != o + 1)))
                 // A path (the catalogue, `--keep`'s, `--unfit`'s) by its file's name alone.
                 .map(|(i, a)| if i == 0 || matches!(args[i].as_str(), "--keep" | "--unfit" | "--walked") { std::path::Path::new(a).file_name().map_or(a.clone(), |f| f.to_string_lossy().into_owned()) } else { a.clone() })
                 .collect();
-            let (file, kernels, report) = rerail_join_lab::generate::classes(&entries, top, &also, &shown.join(" "));
+            let made = rerail_join_lab::generate::classes(&entries, top, &also, &shown.join(" "));
+            let (file, kernels, report) = (made.file, made.kernels, made.report);
             let mut why: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
             let mut with = 0;
             for (name, p) in &report {
@@ -299,6 +302,26 @@ fn main() {
                 // The device's kernels of the same chains, beside it (`classes.uglykl`).
                 let k = std::path::Path::new(&out).with_file_name("classes.uglykl");
                 std::fs::write(&k, kernels).unwrap_or_else(|e| panic!("{}: {e}", k.display()));
+                // The class crates under `--crates DIR` (`native/crates/jc`): each written, and each an earlier making
+                // wrote that this one does not, removed.
+                let dir = std::path::PathBuf::from(flag(&args, "--crates").unwrap_or_else(|| panic!("-o needs --crates DIR, where the class crates go")));
+                let keep: Vec<&str> = made.crates.iter().map(|c| c.dir.as_str()).collect();
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for e in rd.flatten() {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let ours = std::fs::read_to_string(e.path().join("src/lib.rs")).is_ok_and(|t| t.contains(rerail_join_lab::generate::GENERATED));
+                        if name.starts_with("jc_") && ours && !keep.contains(&name.as_str()) {
+                            std::fs::remove_dir_all(e.path()).unwrap_or_else(|err| panic!("{}: {err}", e.path().display()));
+                        }
+                    }
+                }
+                for c in &made.crates {
+                    let at = dir.join(&c.dir);
+                    std::fs::create_dir_all(at.join("src")).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+                    std::fs::write(at.join("Cargo.toml"), &c.cargo).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+                    std::fs::write(at.join("src/lib.rs"), &c.lib).unwrap_or_else(|e| panic!("{}: {e}", at.display()));
+                }
+                println!("{} class crates in {}", made.crates.len() - 1, dir.display());
             }
         }
         "sealed" => {

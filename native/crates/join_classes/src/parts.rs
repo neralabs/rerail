@@ -24,11 +24,12 @@ mod tests {
     use std::sync::Mutex;
 
     /// A class is one loop over its chain's types: no part reaches the next through `dyn` (the wiring of 0a12b985c5),
-    /// and no chain is wired from its parts' names as it runs.
+    /// no chain is wired from its parts' names as it runs, and no class or step keeps itself out of the loop
+    /// (`#[inline(never)]`: a step's `run` or a source's `each`, or a class's entry).
     #[test]
     fn classes_are_monomorphized_chains_never_wired() {
         let wired = ["dyn FnMut", "dyn Link", "dyn Head", "dyn Step", "dyn Source", "dyn Next", "run_any"];
-        let srcs = [
+        let mut srcs: Vec<(String, String)> = [
             ("classes.rs", include_str!("classes.rs")),
             ("jp_chain", include_str!("../../jp_chain/src/lib.rs")),
             ("join_site", include_str!("../../join_site/src/lib.rs")),
@@ -38,15 +39,32 @@ mod tests {
             ("jp_agg", include_str!("../../jp_agg/src/lib.rs")),
             ("jp_text", include_str!("../../jp_text/src/lib.rs")),
             ("jp_nodes", include_str!("../../jp_nodes/src/lib.rs")),
-        ];
-        for (name, src) in srcs {
+        ]
+        .into_iter()
+        .map(|(n, s)| (n.to_owned(), s.to_owned()))
+        .collect();
+        // The generated class crates (`jc_*`), read where they lie.
+        let jc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../jc");
+        let mut classes = 0;
+        for e in std::fs::read_dir(&jc).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("jc_")) {
+            let src = std::fs::read_to_string(e.path().join("src/lib.rs")).unwrap();
+            classes += src.matches("rerail_jp_chain::run_chain!(").count();
+            srcs.push((e.file_name().to_string_lossy().into_owned(), src));
+        }
+        assert_eq!(classes, crate::classes::BUILT.len(), "each class in a class crate");
+        for (name, src) in &srcs {
+            let code: Vec<&str> = src.lines().filter(|l| !l.trim_start().starts_with("//") && !l.contains("let wired")).collect();
             for w in wired {
-                let hits = src.lines().filter(|l| !l.trim_start().starts_with("//") && !l.contains("let wired") && l.contains(w)).count();
-                assert_eq!(hits, 0, "{name} wires a chain at run time: {w}");
+                assert_eq!(code.iter().filter(|l| l.contains(w)).count(), 0, "{name} wires a chain at run time: {w}");
+            }
+            for (i, l) in code.iter().enumerate() {
+                if l.contains("#[inline(never)]") {
+                    let next = code.get(i + 1).map_or("", |n| n.trim_start());
+                    let step = next.starts_with("fn run<N: Rest<S>>") || next.starts_with("fn each<N: Rest<S>>");
+                    assert!(!name.starts_with("jc_") && !step, "{name} keeps a class or step out of its loop: {next}");
+                }
             }
         }
-        let classes = include_str!("classes.rs");
-        assert!(classes.matches("crate::parts::run_chain!(").count() > 0);
     }
 
     /// `Distinct::of` over chunks of keys all distinct, then of few keys each shared by many rows: every row's place

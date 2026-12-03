@@ -366,7 +366,6 @@ pub struct Probe<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for Probe<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         // The chunk's matches first, each its row's place and the match's place (`pairs`), those its program keeps,
         // then the rows out a column at a time, a chunk of them full at a time.
@@ -407,7 +406,6 @@ pub struct Anti<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for Anti<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, true);
         next.take(c);
@@ -420,7 +418,6 @@ pub struct Semi<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for Semi<D> {
     type Setup<'a> = ProbeSetup<'a, S, D>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &ProbeSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, false);
         next.take(c);

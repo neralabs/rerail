@@ -180,7 +180,6 @@ pub struct ViewJoin<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for ViewJoin<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         let (mut pairs, mut table) = (s.pairs.borrow_mut(), s.table.borrow_mut());
         pairs.clear();
@@ -211,7 +210,6 @@ pub struct ViewSemi<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for ViewSemi<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, false);
         next.take(c);
@@ -223,7 +221,6 @@ pub struct ViewAnti<D: Site = Program>(core::marker::PhantomData<D>);
 
 impl<const S: usize, D: Site> Step<S> for ViewAnti<D> {
     type Setup<'a> = ViewSetup<'a, S, D>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &ViewSetup<'_, S, D>, c: &mut Chunk<S>, next: &mut N) {
         s.exists(c, true);
         next.take(c);
@@ -418,7 +415,6 @@ impl<'a> NodeTextSetup<'a> {
 
 impl<const S: usize> Step<S> for NodeText {
     type Setup<'a> = NodeTextSetup<'a>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &NodeTextSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);

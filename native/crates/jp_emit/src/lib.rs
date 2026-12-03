@@ -14,7 +14,6 @@ pub struct EmitSetup<'o, D: Site = Program> {
 
 impl<const S: usize, D: Site> Step<S> for Emit<D> {
     type Setup<'a> = EmitSetup<'a, D>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &EmitSetup<'_, D>, c: &mut Chunk<S>, _next: &mut N) {
         s.out.take(&s.slots, c);
     }

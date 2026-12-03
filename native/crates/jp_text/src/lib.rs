@@ -117,7 +117,6 @@ pub struct SubTextSetup {
 
 impl<const S: usize> Step<S> for SubText {
     type Setup<'a> = SubTextSetup;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &SubTextSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
@@ -184,7 +183,6 @@ impl TextIsSetup {
 
 impl<const S: usize> Step<S> for TextIs {
     type Setup<'a> = TextIsSetup;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &TextIsSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
@@ -250,7 +248,6 @@ pub struct TextLenSetup {
 
 impl<const S: usize> Step<S> for TextLen {
     type Setup<'a> = TextLenSetup;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &TextLenSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut unheld = 0;
         for r in 0..c.n {
@@ -542,7 +539,6 @@ pub fn lit_replace(x: &[u8], y: &[u8], z: &[u8]) -> Vec<u8> {
 
 impl<const S: usize> Step<S> for MadeText {
     type Setup<'a> = MadeTextSetup;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &MadeTextSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
@@ -626,7 +622,6 @@ pub struct TextCmpSetup {
 
 impl<const S: usize> Step<S> for TextCmp {
     type Setup<'a> = TextCmpSetup;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &TextCmpSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
@@ -668,7 +663,6 @@ pub struct TextTestSetup {
 
 impl<const S: usize> Step<S> for TextTest {
     type Setup<'a> = TextTestSetup;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &TextTestSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
@@ -712,7 +706,6 @@ pub struct TextOpSetup {
 
 impl<const S: usize> Step<S> for TextOp {
     type Setup<'a> = TextOpSetup;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &TextOpSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
@@ -837,7 +830,6 @@ impl<'a> FuncSetup<'a> {
 
 impl<const S: usize> Step<S> for Func {
     type Setup<'a> = FuncSetup<'a>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &FuncSetup<'_>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
@@ -908,7 +900,6 @@ impl<'a, const S: usize> SplitSetup<'a, S> {
 
 impl<const S: usize> Step<S> for Split {
     type Setup<'a> = SplitSetup<'a, S>;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &SplitSetup<'_, S>, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);

@@ -71,7 +71,6 @@ impl Rows for Scanned<'_> {
 
 impl<const S: usize, D: Site> Source<S> for Scan<D> {
     type Setup<'a> = ScanSetup<'a, D>;
-    #[inline(never)]
     fn each<N: Rest<S>>(s: &ScanSetup<'_, D>, c: &mut Chunk<S>, next: &mut N) {
         let rows = &s.rel;
         let n = rows.len();
@@ -158,7 +157,6 @@ impl<const S: usize> Rows for Live<'_, S> {
 
 impl<const S: usize> Step<S> for Filter {
     type Setup<'a> = FilterSetup;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &FilterSetup, c: &mut Chunk<S>, next: &mut N) {
         let mut at = [0u16; CHUNK];
         let n = c.live_rows(&mut at);
@@ -204,7 +202,6 @@ pub struct MapSetup {
 
 impl<const S: usize> Step<S> for Map {
     type Setup<'a> = MapSetup;
-    #[inline(never)]
     fn run<N: Rest<S>>(s: &MapSetup, c: &mut Chunk<S>, next: &mut N) {
         let n = c.n;
         let doc = |v: i64| rerail_jp_rowprog::doc_of(s.docs.as_ref(), v);
@@ -240,7 +237,6 @@ pub struct Pass;
 
 impl<const S: usize> Step<S> for Pass {
     type Setup<'a> = ();
-    #[inline(never)]
     fn run<N: Rest<S>>(_s: &(), c: &mut Chunk<S>, next: &mut N) {
         next.take(c);
     }
