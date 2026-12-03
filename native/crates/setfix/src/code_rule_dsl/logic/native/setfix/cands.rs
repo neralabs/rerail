@@ -568,7 +568,7 @@ pub(super) fn holds(j: &JoinRule, step: &Step, store: &Store, slots: &[i64], ask
 /// step has no such read: the caller asks row by row.
 pub(super) fn ask_chunk(j: &JoinRule, step: &Step, test: &rowcode::Test, chunk: &mut rowcode::Ask<'_>, asked: &mut Asked) -> Option<(u64, u64)> {
     let Step::Atom { src: Src::In(rel, ix), keys, tests, binds, neg } = step else { return None };
-    asked.measured(j, step);
+    if let Some(ks) = asked.measured(j, step) { ks.chunk() }
     // A test of a bound node against a constant (`kind(n, K)`) over a view: its bit in the bits the source built
     // ahead, as a row's test reads it (`value_bits_test`, decision 0723 step 1), no row of the view read.
     if j.src_in(rel, ix).0.view.is_some()

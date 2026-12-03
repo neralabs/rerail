@@ -2261,15 +2261,21 @@ pub struct StepRepeats {
     counts: [u64; REPEAT_COUNTS],
 }
 /// `StepRepeats::counts`: asks by class, then candidates by class.
-pub const REPEAT_COUNTS: usize = 9;
-/// `StepRepeats::counts`'s last: asks a join class answered by a key another row of their chunk asked (`shared`),
+pub const REPEAT_COUNTS: usize = 10;
+/// `StepRepeats::counts`' ninth: asks a join class answered by a key another row of their chunk asked (`shared`),
 /// looked up once: the repeats it saves already.
 const SHARED: usize = 8;
+/// `StepRepeats::counts`' last: asks by a key asked before within their chunk, whatever their class: the searches sharing
+/// within a chunk would save. A step asked a chunk at once (`ask_chunk`) counts against its chunk's earlier rows
+/// (`chunk`); a step the walk asks a row at a time, against its last `rowcode::CHUNK` asks, the rows a chunk would hold.
+const SAME_CHUNK: usize = 9;
 
 /// A step's keys in one run (`repeats_on`): merged into its join's `StepRepeats` when the run lets it go.
 pub(super) struct KeysSeen {
     to: Arc<Mutex<StepRepeats>>,
-    run: rustc_hash::FxHashSet<u64>,
+    /// Each key this run asked, by the number of its last ask (`asks`).
+    run: rustc_hash::FxHashMap<u64, u64>,
+    asks: u64,
     last: Option<u64>,
     /// The class of the ask being read, for its candidates.
     now: usize,
@@ -2278,6 +2284,8 @@ pub(super) struct KeysSeen {
     scan: bool,
     /// The rows this run's scans read.
     rows: rustc_hash::FxHashSet<u32>,
+    /// The keys the chunk being asked at once (`chunk`) has asked so far; `None` where asks come a row at a time.
+    in_chunk: Option<rustc_hash::FxHashSet<u64>>,
 }
 
 impl KeysSeen {
@@ -2288,7 +2296,7 @@ impl KeysSeen {
     }
     /// A run's, counted into `to`.
     fn new(to: Arc<Mutex<StepRepeats>>) -> KeysSeen {
-        KeysSeen { to, run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default() }
+        KeysSeen { to, run: Default::default(), asks: 0, last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default(), in_chunk: None }
     }
     /// An ask by `key`.
     pub(super) fn key(&mut self, key: &[i64]) {
@@ -2306,9 +2314,11 @@ impl KeysSeen {
     }
     /// An ask by a key hashed `h`.
     pub(super) fn hashed(&mut self, h: u64) {
+        let (at, before) = (self.asks, self.run.insert(h, self.asks));
+        self.asks += 1;
         let class = if self.last == Some(h) {
             1
-        } else if !self.run.insert(h) {
+        } else if before.is_some() {
             2
         } else if self.to.lock().unwrap().ever.contains(&h) {
             3
@@ -2318,6 +2328,17 @@ impl KeysSeen {
         self.last = Some(h);
         self.now = class;
         self.counts[class] += 1;
+        let same = match &mut self.in_chunk {
+            Some(c) => !c.insert(h),
+            None => before.is_some_and(|b| at - b < rowcode::CHUNK as u64),
+        };
+        if same {
+            self.counts[SAME_CHUNK] += 1;
+        }
+    }
+    /// A chunk asked at once (`ask_chunk`) starts: its asks are counted against each other (`SAME_CHUNK`).
+    pub(super) fn chunk(&mut self) {
+        self.in_chunk.get_or_insert_default().clear();
     }
     /// The candidates the ask being read read.
     pub(super) fn cands(&mut self, n: u64) {
@@ -2340,7 +2361,7 @@ impl Drop for KeysSeen {
         let mut to = self.to.lock().unwrap();
         for (a, b) in to.counts.iter_mut().zip(self.counts) { *a += b; }
         let run = std::mem::take(&mut self.run);
-        to.ever.extend(run);
+        to.ever.extend(run.into_keys());
         let rows = std::mem::take(&mut self.rows);
         to.rows_ever.extend(rows);
     }
@@ -2363,7 +2384,7 @@ mod repeats_tests {
                 ks.cands(cands);
             }
         }
-        assert_eq!(to.lock().unwrap().counts, [3, 1, 1, 0, 60, 10, 10, 0, 0], "new, adjacent, spread, earlier run; their candidates");
+        assert_eq!(to.lock().unwrap().counts, [3, 1, 1, 0, 60, 10, 10, 0, 0, 2], "new, adjacent, spread, earlier run; their candidates; two asks within a chunk's span");
         {
             let mut ks = KeysSeen::new(to.clone());
             for (k, cands) in [(2, 20), (2, 20), (4, 40)] {
@@ -2371,7 +2392,7 @@ mod repeats_tests {
                 ks.cands(cands);
             }
         }
-        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0]);
+        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0, 3]);
         // A scan (no key) is classed by the rows it reads: a run over the rows a cut left reads new rows; a run that
         // reads rows an earlier run read reads them again.
         let rows: Arc<Mutex<StepRepeats>> = Default::default();
@@ -2381,19 +2402,41 @@ mod repeats_tests {
             for &id in ids { ks.row(id) }
             ks.cands(ids.len() as u64);
         }
-        assert_eq!(rows.lock().unwrap().counts, [3, 0, 0, 0, 6, 0, 1, 2, 0], "a scan's rows: new, read twice in a run, read in an earlier run");
+        assert_eq!(rows.lock().unwrap().counts, [3, 0, 0, 0, 6, 0, 1, 2, 0, 0], "a scan's rows: new, read twice in a run, read in an earlier run");
+        // Asks a chunk at a time: an ask by a key an earlier row of its chunk asked is counted again, beside its class
+        // (same chunk, last); a key asked in an earlier chunk is not. `5 6 5 | 6` is one such ask, of the four.
+        let chunks: Arc<Mutex<StepRepeats>> = Default::default();
+        {
+            let mut ks = KeysSeen::new(chunks.clone());
+            ks.chunk();
+            for k in [5, 6, 5] { ks.key(&[k]) }
+            ks.chunk();
+            ks.key(&[6]);
+        }
+        assert_eq!(chunks.lock().unwrap().counts, [2, 0, 2, 0, 0, 0, 0, 0, 0, 1], "new, spread; one ask its chunk asked before");
+        // Asked a row at a time, a chunk's span is `rowcode::CHUNK` asks of the step: after keys `0..CHUNK`, key 1
+        // is asked within one span of its first ask, key 0 past it.
+        let rows_at_a_time: Arc<Mutex<StepRepeats>> = Default::default();
+        {
+            let mut ks = KeysSeen::new(rows_at_a_time.clone());
+            for k in 0..rowcode::CHUNK as i64 { ks.key(&[k]) }
+            ks.key(&[1]);
+            ks.key(&[0]);
+        }
+        let c = rows_at_a_time.lock().unwrap().counts;
+        assert_eq!((c[0], c[2], c[SAME_CHUNK]), (rowcode::CHUNK as u64, 2, 1), "key 1 within the span, key 0 past it");
         // A copy counts as a run of its own, never twice.
         let ks = KeysSeen::new(to.clone());
         drop(ks.clone());
         drop(ks);
-        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0]);
+        assert_eq!(to.lock().unwrap().counts, [4, 2, 1, 1, 100, 30, 10, 20, 0, 3]);
     }
 }
 
 /// A copy of a step's state starts a run of its own: its counts are not counted twice.
 impl Clone for KeysSeen {
     fn clone(&self) -> Self {
-        KeysSeen { to: self.to.clone(), run: Default::default(), last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default() }
+        KeysSeen { to: self.to.clone(), run: Default::default(), asks: 0, last: None, now: 0, counts: [0; REPEAT_COUNTS], scan: false, rows: Default::default(), in_chunk: None }
     }
 }
 
