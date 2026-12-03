@@ -5376,6 +5376,8 @@ name = "rerail-exec"
 version = "0.1.0"
 dependencies = [
  "rerail-blocks",
+ "rerail-join-forms",
+ "rerail-logic-core",
  "rerail-section",
 ]
 

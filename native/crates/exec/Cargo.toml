@@ -3,8 +3,12 @@ name = "rerail-exec"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "The planning and execution interface below setfix (the Class Executor plan, S1): a component's spec and the order its writers' rows arrive in, which setfix and the class executor both read."
+description = "The planning and execution interface below setfix (the Class Executor plan, §3): the executors' traits, the plan they read, and the spec and arrives it is made of."
 
 [dependencies]
 rerail-blocks = { path = "../blocks" }
 rerail-section = { path = "../section" }
+# A read's priced form (AD-018, `access::Form`).
+rerail-logic-core = { path = "../logic_core", default-features = false }
+# A class's read form, its head's write (`Emit`) and why a chain has none (`Unfit`): plain data, no dependencies.
+rerail-join-forms = { path = "../join_forms" }
