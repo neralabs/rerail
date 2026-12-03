@@ -172,6 +172,30 @@ unplanned path, `Arrives::none`, and `members`.
   required of every source already (steps 1–3). The block-index tests' rows are recorded in order on column 1, so
   their probe of column 0 is one the recorded order does not serve; a key to a relation's index is given in the
   index's column order, its relation's recorded order where it reads in place. Findings identical.
+- **A relation's first order is fixed when it is made, and no reader's key changes it** (`Rel::new` takes the order,
+  a permutation of its columns; `order_planned`, `choose_first_order` and `lost` go). A reader's key gives an extra
+  order (`want`), never the first; pass 1's probe (`want_planning`) is the one that may lead the first order, before
+  any row. A batch's carried order is the first order or none (an empty one: its writer writes its runs sorted);
+  `absorb` takes the first batch's and asserts every other's is the same.
+- **A class's runs are the rows it made in them**: rows held for their made texts (`MadeHead`) are passed on at each
+  binding's run end and each part's start, not at the class's end, where a later run's rows had landed in an
+  earlier run's and broken its order (`rf_field_cand`: the merge trusted the runs, and `flow0` lost rows). A ranged
+  first scan of an input read through its step's order on the range's column (`index_then`) is planned on that
+  order (`ranged_order`), not as it lies (`rf_fn_last_rr_dk`). Under `RERAIL_ORDER_VERIFY` a class's violation names
+  its plan, its scan's recorded runs, and its cut's or range's rows where they are out of order. Measured on the
+  corpus (release single- and multi-threaded, and a debug build): findings identical, no row out of its plan's
+  order.
+- **A reader's key that no order answers is an order led by the key's hash** (`Index::hashed`, the user's
+  direction of 2026-12-02: "why would we resort rather than make it output a hash on the correct column?"): its
+  lead is the key's 64-bit hash (`sorted_hash::hash_key`, the one key hash every index and kernel uses), then the
+  key's columns, then the first order's others. Each wave's rows are written into it as into any order
+  (`set_delta`); a probe gives its key, the order puts the hash in front (`Index::find`). No order holding rows is
+  reordered for a reader (`want`; `Index::reorder` refuses a hash-led order): only the first order, before any row
+  (pass 1, `want_planning`), may lead with a reader's key. A hash-led order is the relation's own, never its block's
+  directory's (`in_block_orders`); a scan is not sorted for its probes (`scan_by`, `scan_order`), its keys in no
+  order of their columns; statistics and leads read its groups of one column's value (`Index::groups_on`). Findings
+  identical, no row out of its plan's order (release single-threaded; a debug build). The inputs' orders built at
+  first probe (`Csr`) are not yet the producer's.
 
 ## Tests
 
