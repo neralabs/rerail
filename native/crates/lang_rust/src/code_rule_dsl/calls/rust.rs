@@ -516,11 +516,10 @@ impl Interner {
         summary.edges.dedup();
         summary.targets.sort_unstable();
         summary.targets.dedup();
-        summary.names = self
-            .names
-            .iter()
-            .map(|name| Name::new(Family::Rust, name))
-            .collect();
+        summary.names = crate::code_rule_dsl::calls::summary::SummaryNames::from_texts(
+            Family::Rust,
+            self.names.iter().map(|name| &name[..]),
+        );
         summary
     }
 }

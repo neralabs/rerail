@@ -138,11 +138,11 @@ impl PhpLinks for Graph {
             return link;
         }
         let suffix = names.segment(*method);
-        let mut seen = HashSet::from([class.clone()]);
-        let mut pending = vec![class.clone()];
+        let mut seen = HashSet::from([*class]);
+        let mut pending = vec![*class];
         while let Some(class) = pending.pop() {
             for (_, child) in self.children.get(&class).into_iter().flatten() {
-                if !seen.insert(child.clone()) {
+                if !seen.insert(*child) {
                     continue;
                 }
                 let name = names.under(*child, suffix);
@@ -150,7 +150,7 @@ impl PhpLinks for Graph {
                 followed.push(name);
                 link.defs.extend(found.defs);
                 link.open |= found.open;
-                pending.push(child.clone());
+                pending.push(*child);
             }
         }
         link.defs.sort_unstable_by_key(|def| self.path_order(*def));

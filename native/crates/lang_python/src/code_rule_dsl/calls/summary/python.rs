@@ -206,7 +206,7 @@ impl<'t> Extractor<'t> {
         }
         Summary {
             module,
-            names: Name::new_all(family, self.names.iter().map(|name| &**name)),
+            names: crate::code_rule_dsl::calls::summary::SummaryNames::from_texts(family, self.names.iter().map(|name| &**name)),
             defs: self.defs,
             edges: self.edges,
             references: self.references,

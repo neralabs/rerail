@@ -232,7 +232,8 @@ impl Contribution {
 
 /// `summary`'s names as the graph's ids, in order.
 fn ids_of(names: &LinkNames, summary: &Summary) -> Box<[LinkId]> {
-    summary.names.iter().map(|name| names.intern(name.family(), name.text())).collect()
+    let family = summary.names.family;
+    summary.names.iter().map(|name| names.intern(family, name)).collect()
 }
 
 /// Entries by name, each with the slot of the file it comes from.
@@ -550,15 +551,28 @@ pub struct GraphStats {
     pub(crate) open_defs: usize,
 }
 
+/// A name of a linked file's summary.
+#[derive(Clone)]
+pub struct NameIn {
+    summary: Arc<Summary>,
+    id: u32,
+}
+
+impl NameIn {
+    pub fn text(&self) -> &str {
+        self.summary.name(self.id)
+    }
+}
+
 #[derive(Clone)]
 #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
 pub struct ReferenceEdge {
     pub path: Arc<str>,
     pub source: super::summary::Def,
-    pub source_name: Name,
+    pub source_name: NameIn,
     pub target_path: Arc<str>,
     pub target: super::summary::Def,
-    pub target_name: Name,
+    pub target_name: NameIn,
 }
 
 #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
@@ -675,10 +689,7 @@ impl Graph {
         self.open_defs()
             .filter_map(|def| {
                 let file = self.slots[def.file as usize].as_ref()?;
-                file.summary
-                    .names
-                    .first()
-                    .is_some_and(|name| name.family() == Family::Python)
+                (!file.summary.names.is_empty() && file.summary.names.family == Family::Python)
                     .then(|| {
                         (
                             Arc::clone(&file.path),
@@ -692,10 +703,7 @@ impl Graph {
     /// The linked files whose summaries are Python's.
     fn python_files(&self) -> impl Iterator<Item = &GraphFile> {
         self.slots.iter().flatten().filter(|file| {
-            file.summary
-                .names
-                .first()
-                .is_some_and(|name| name.family() == Family::Python)
+            !file.summary.names.is_empty() && file.summary.names.family == Family::Python
         })
     }
 
@@ -709,10 +717,10 @@ impl Graph {
         ReferenceEdge {
             path: Arc::clone(&file.path),
             source,
-            source_name: file.summary.interned(source.name).clone(),
+            source_name: NameIn { summary: Arc::clone(&file.summary), id: source.name },
             target_path: Arc::clone(&target_file.path),
             target,
-            target_name: target_file.summary.interned(target.name).clone(),
+            target_name: NameIn { summary: Arc::clone(&target_file.summary), id: target.name },
         }
     }
     /// Links every summary. Definitions are numbered by file path, so the result is independent
@@ -1455,11 +1463,8 @@ impl Graph {
         let summary = self
             .summary_of(def.file)
             .expect("a reached definition is linked");
-        let name = summary.interned(summary.defs[def.local as usize].name);
-        {
-            let pack = language_pack::pack(name.family());
-            pack.calls_label(name.text())
-        }
+        let pack = language_pack::pack(summary.names.family);
+        pack.calls_label(summary.name(summary.defs[def.local as usize].name))
     }
 
     /// What a call of `name` links to, in number order, and whether it may be a module member no

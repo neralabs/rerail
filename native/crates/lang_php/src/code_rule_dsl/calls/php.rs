@@ -1039,11 +1039,10 @@ pub(crate) fn extract<D: Doc>(
     extractor.targets.dedup();
     Summary {
         module: None,
-        names: extractor
-            .names
-            .iter()
-            .map(|name| Name::new(Family::Php, name))
-            .collect(),
+        names: crate::code_rule_dsl::calls::summary::SummaryNames::from_texts(
+            Family::Php,
+            extractor.names.iter().map(|name| &name[..]),
+        ),
         defs: extractor.defs,
         edges: extractor.edges,
         references: Vec::new(),

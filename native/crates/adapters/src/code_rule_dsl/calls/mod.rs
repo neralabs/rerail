@@ -862,14 +862,14 @@ impl CallsView {
     }
 
     /// Term `term`'s answer for a call of `name`.
-    pub fn verdict(&self, name: &Name, term: TermId) -> Verdict {
+    pub fn verdict(&self, name: impl closure::AsLink, term: TermId) -> Verdict {
         let (defs, open) = self.graph(term).link_of(name);
         self.verdict_of(&defs, open, term)
     }
 
     /// The definitions a call of `name` reaches `term`'s seed through, along a shortest chain:
     /// `a.fetch -> b.pause`.
-    pub fn chain(&self, name: &Name, term: TermId) -> String {
+    pub fn chain(&self, name: impl closure::AsLink, term: TermId) -> String {
         let graph = self.graph(term);
         let (defs, _) = graph.link_of(name);
         let answer = self.answer(term);
