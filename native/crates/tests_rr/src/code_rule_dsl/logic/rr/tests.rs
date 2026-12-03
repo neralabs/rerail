@@ -5295,6 +5295,29 @@ fn a_program_adds_only_to_extensible_library_relations() {
     super::read_text(open).unwrap().lower_version(false).expect("cmp_same_ask is extensible");
 }
 
+/// A module's declarations state their fields on its header (`Lowerer::decl`, kept until the walk ends): each one's
+/// qualifiers, tape columns, kept column types and lattice, a later declaration's beside the earlier ones'. Two
+/// qualifiers that refuse each other on one relation are refused, and `widen` on a relation of no lattice column.
+#[test]
+fn a_modules_declarations_state_their_fields() {
+    let text = ".decl a(x: symbol, t: tape) no_inline\n.decl b(d: doc, n: min<>) widen 3\n.decl c(x: symbol) extensible no_magic\n.decl out(x: symbol)\nout(x) :- a(x, _), c(x).\nout(x) :- b(_, n), c(x), n > 0.\n.output out\n";
+    let v = super::read_text(text).unwrap().lower_version(false).unwrap();
+    let qualifiers = ProgramFields::qualifiers(&*v);
+    assert_eq!(qualifiers.get("a").map(|q| q.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["no_inline"]), "{qualifiers:?}");
+    assert_eq!(qualifiers.get("c").map(|q| q.iter().map(String::as_str).collect::<Vec<_>>()), Some(vec!["extensible", "no_magic"]), "{qualifiers:?}");
+    assert_eq!(ProgramFields::tapes(&*v).get("a").map(|c| c.iter().copied().collect::<Vec<_>>()), Some(vec![1]));
+    assert_eq!(ProgramFields::column_types(&*v).get("b").and_then(|c| c.get(&0)).map(String::as_str), Some("doc"));
+    let lattice = ProgramFields::lattice(&*v);
+    let b = lattice.get("b").expect("b's lattice");
+    assert_eq!((b.keys, b.ty.as_str(), b.widen), (1, "min", Some(3)), "{lattice:?}");
+    let both = ".decl a(x: symbol) inline no_inline\n.decl out(x: symbol)\nout(x) :- a(x).\n.output out\n";
+    let refused = super::read_text(both).unwrap().lower_version(false).expect_err("inline and no_inline");
+    assert!(refused.to_string().contains("`inline` and `no_inline` together"), "{refused}");
+    let widened = ".decl a(x: symbol) widen 2\n.decl out(x: symbol)\nout(x) :- a(x).\n.output out\n";
+    let refused = super::read_text(widened).unwrap().lower_version(false).expect_err("widen with no lattice column");
+    assert!(refused.to_string().contains("`widen` on a relation with no lattice column"), "{refused}");
+}
+
 /// Decision 0275: a text's header is kept under its bytes with the library files its includes read, and found again:
 /// the header found is the header read, and another text's is its own.
 #[test]
