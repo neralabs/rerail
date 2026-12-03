@@ -95,8 +95,15 @@ mod w8 {
             if _mm_movemask_epi8(_mm_cmpeq_epi8(b, _mm_set1_epi8(k as i8))) != 0xffff {
                 return None;
             }
+            Some(shift_by(a, k, left, signed))
+        }
+    }
+    /// `a` shifted by `k` (below 8).
+    #[inline(always)]
+    pub fn shift_by(a: __m128i, k: u32, left: bool, signed: bool) -> __m128i {
+        unsafe {
             let c = _mm_cvtsi32_si128(k as i32);
-            Some(if left {
+            if left {
                 _mm_and_si128(_mm_sll_epi16(a, c), _mm_set1_epi8((0xffu8 << k) as i8))
             } else {
                 let u = _mm_and_si128(_mm_srl_epi16(a, c), _mm_set1_epi8((0xffu8 >> k) as i8));
@@ -106,7 +113,7 @@ mod w8 {
                 } else {
                     u
                 }
-            })
+            }
         }
     }
 }
@@ -323,8 +330,15 @@ mod y {
                 if _mm256_movemask_epi8(_mm256_cmpeq_epi8(b, _mm256_set1_epi8(k as i8))) != -1 {
                     return None;
                 }
+                Some(shift_by(a, k, left, signed))
+            }
+        }
+        /// `a` shifted by `k` (below 8).
+        #[inline(always)]
+        pub fn shift_by(a: __m256i, k: u32, left: bool, signed: bool) -> __m256i {
+            unsafe {
                 let c = _mm_cvtsi32_si128(k as i32);
-                Some(if left {
+                if left {
                     _mm256_and_si256(_mm256_sll_epi16(a, c), _mm256_set1_epi8((0xffu8 << k) as i8))
                 } else {
                     let u = _mm256_and_si256(_mm256_srl_epi16(a, c), _mm256_set1_epi8((0xffu8 >> k) as i8));
@@ -334,7 +348,7 @@ mod y {
                     } else {
                         u
                     }
-                })
+                }
             }
         }
         #[inline(always)]
@@ -670,6 +684,94 @@ pub unsafe fn swizzle_dyn<const N: usize>(t: *const u8, ix: *const u8, o: *mut u
                 r = _mm_or_si128(r, _mm_shuffle_epi8(ld(t.add(16 * k)), at));
             }
             st(o.add(16 * j), r);
+        }
+    }
+}
+
+/// `n` one-byte lanes at `a` (a multiple of 16) shifted by `k` (below 8) into `o`: `Simd >> scalar` (`std::simd`'s
+/// shift by one amount), with no test that the amounts are one, as a shift by a vector of them needs.
+///
+/// # Safety
+/// `a` and `o` hold `n` bytes.
+#[inline(always)]
+pub unsafe fn shift_bytes(a: *const u8, o: *mut u8, n: usize, k: u32, left: bool, signed: bool) {
+    unsafe {
+        let mut i = 0;
+        #[cfg(target_feature = "avx2")]
+        while i + 32 <= n {
+            y::st(o.add(i), y::w8::shift_by(y::ld(a.add(i)), k, left, signed));
+            i += 32;
+        }
+        while i < n {
+            st(o.add(i), w8::shift_by(ld(a.add(i)), k, left, signed));
+            i += 16;
+        }
+    }
+}
+
+/// `n` one-byte lanes at `a` (`n` 16 to 64, a multiple of 16) moved by `off` into `o`, as NEON's `shift8`
+/// (`shift_elements_left` and `_right`): each register of `o` is a `palignr` of the two it starts in, at `off mod 16`.
+///
+/// # Safety
+/// `a` and `o` hold `n` bytes.
+#[cfg(target_feature = "ssse3")]
+#[inline(always)]
+pub unsafe fn shift8(a: *const u8, o: *mut u8, n: usize, off: isize, pad: u8) {
+    #[cfg(target_feature = "avx2")]
+    if n.is_multiple_of(32) {
+        return unsafe { shift8_avx2(a, o, n, off, pad) };
+    }
+    unsafe {
+        let padv = _mm_set1_epi8(pad as i8);
+        let regs = n as isize / 16;
+        let reg = |j: isize| if (0..regs).contains(&j) { ld(a.add(16 * j as usize)) } else { padv };
+        let r = off.rem_euclid(16);
+        for k in 0..regs {
+            let j = (16 * k + off).div_euclid(16);
+            let (lo, hi) = (reg(j), reg(j + 1));
+            macro_rules! at {
+                ($($r:literal)*) => {
+                    match r {
+                        $($r => _mm_alignr_epi8::<$r>(hi, lo),)*
+                        _ => lo,
+                    }
+                };
+            }
+            st(o.add(16 * k as usize), at!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15));
+        }
+    }
+}
+
+/// `shift8` of 32-byte registers (AVX2, simdjson haswell's `prev`): output register `k` starts at byte `t = 32 k + off`,
+/// `r = t mod 32` into register `m`. `vpalignr` shifts within each 128-bit half, so its halves are paired across
+/// registers first: `mid` is `m`'s high half and `m + 1`'s low one, and the output is `palignr(mid, m, r)` for `r`
+/// below 16, `palignr(m + 1, mid, r - 16)` above.
+///
+/// # Safety
+/// `a` and `o` hold `n` bytes, a multiple of 32.
+#[cfg(target_feature = "avx2")]
+#[inline(always)]
+unsafe fn shift8_avx2(a: *const u8, o: *mut u8, n: usize, off: isize, pad: u8) {
+    unsafe {
+        let padv = _mm256_set1_epi8(pad as i8);
+        let regs = n as isize / 32;
+        let reg = |j: isize| if (0..regs).contains(&j) { y::ld(a.add(32 * j as usize)) } else { padv };
+        let r = off.rem_euclid(32);
+        for k in 0..regs {
+            let m = (32 * k + off).div_euclid(32);
+            let (lo, hi) = (reg(m), reg(m + 1));
+            let mid = _mm256_permute2x128_si256::<0x21>(lo, hi);
+            macro_rules! at {
+                ($($r:literal $q:literal)*) => {
+                    match r {
+                        0 => lo,
+                        16 => mid,
+                        $($r => _mm256_alignr_epi8::<$r>(mid, lo), $q => _mm256_alignr_epi8::<$r>(hi, mid),)*
+                        _ => unreachable!(),
+                    }
+                };
+            }
+            y::st(o.add(32 * k as usize), at!(1 17 2 18 3 19 4 20 5 21 6 22 7 23 8 24 9 25 10 26 11 27 12 28 13 29 14 30 15 31));
         }
     }
 }

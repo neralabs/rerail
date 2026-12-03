@@ -159,6 +159,8 @@ fn every_lane_types_chunks_are_their_scalar_operations() {
                 let s = Simd::<$t, N>::splat(k);
                 assert_eq!((a << s).to_array(), x.map(|p| p.wrapping_shl(k as u32)), "{} << {k}", stringify!($t));
                 assert_eq!((a >> s).to_array(), x.map(|p| p.wrapping_shr(k as u32)), "{} >> {k}", stringify!($t));
+                assert_eq!((a << k).to_array(), x.map(|p| p.wrapping_shl(k as u32)), "{} << scalar {k}", stringify!($t));
+                assert_eq!((a >> k).to_array(), x.map(|p| p.wrapping_shr(k as u32)), "{} >> scalar {k}", stringify!($t));
             }
             assert_eq!(a.simd_eq(b).to_array(), core::array::from_fn(|i| x[i] == y[i]), "{} ==", stringify!($t));
             assert_eq!(a.simd_lt(b).to_array(), core::array::from_fn(|i| x[i] < y[i]), "{} <", stringify!($t));

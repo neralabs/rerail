@@ -182,6 +182,8 @@ pub mod x86;
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) use neon::{bits8x64, shift8};
+#[cfg(all(target_arch = "x86_64", target_feature = "ssse3"))]
+pub(crate) use x86::shift8;
 
 #[cfg(target_arch = "aarch64")]
 mod neon {
