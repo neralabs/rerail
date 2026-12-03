@@ -339,6 +339,7 @@
 #define CH_ITEM_PROJECTS 1u
 #define CH_ITEM_RECURSIVE 2u
 #define CH_ITEM_MARK 4u
+#define CH_ITEM_NEG 8u
 #define CH_SIDE_AFTER 0u
 #define CH_SIDE_BEFORE 1u
 #define CH_SIDE_CHANGE 2u
@@ -353,6 +354,7 @@
 #define CH_WHY_HEAD_UNBOUND 6u
 #define CH_WHY_BAD_OP 7u
 #define CH_WHY_BAD_TERM 8u
+#define CH_WHY_NEG_RECURSIVE 9u
 #define CH_WIDEST_AT 496u
 #define CH_SINGLE_AT 500u
 #define CH_SLIST_AT 504u

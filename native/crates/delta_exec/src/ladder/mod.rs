@@ -144,19 +144,13 @@ pub fn staged_shapes<const LV: bool>() -> Vec<Shape> {
 
 /// `prog` staged by strata on `bench`: a head's stratum one past the highest of the heads its rules read outside its
 /// own recursive part (0: inputs alone), a part's heads one stratum (Δfix's rounds run it), each stratum a document of
-/// its rules with that stratum in `k_order`, lowered once, a wave each. A part that negates itself is refused (not
-/// stratified).
+/// its rules with that stratum in `k_order`, lowered once, a wave each. A part that negates itself is refused by the
+/// lowering, by name (not stratified: `WHY_NEG_RECURSIVE`).
 pub fn staged<const LV: bool>(bench: &mut Bench, atoms: Atoms, prog: &spec::Program) -> Result<Strata<LV>, String> {
     let heads: Vec<&str> = OUTPUTS.iter().map(|o| o.0).collect();
     let mut level: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for part in prog.strata() {
         let rules = || prog.rules.iter().filter(|r| part.contains(&r.head));
-        for r in rules() {
-            let text = || spec::Program { rules: vec![r.clone()] }.to_string().trim_end().to_string();
-            if r.body.iter().any(|l| matches!(l, spec::Lit::Atom { rel, neg: true, .. } if part.contains(rel))) {
-                return Err(format!("refused: rule {} negates its own recursive part (not stratified)", text()));
-            }
-        }
         let reads = rules().flat_map(|r| &r.body).filter_map(|l| if let spec::Lit::Atom { rel, .. } = l { level.get(rel).map(|l| l + 1) } else { None }).max().unwrap_or(0);
         for h in part.iter() {
             level.insert(h.clone(), reads);

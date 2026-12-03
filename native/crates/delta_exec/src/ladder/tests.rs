@@ -305,7 +305,7 @@ fn r8_a_closure_keeps_every_invariant() {
 /// stratified).
 #[test]
 fn r8_refusals_are_named() {
-    for (text, why) in [("q(x, y) :- e(x, y), !q(y, x).", "negates")] {
+    for (text, why) in [("q(x, y) :- e(x, y), !q(y, x).", "negation of its own recursive part")] {
         let (mut bench, atoms) = bench();
         let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
         assert!(e.contains("refused") && e.contains(why), "{text}: {e}");
@@ -441,4 +441,45 @@ fn r10_a_row_back_at_its_old_level() {
 #[test]
 fn r10_grid() {
     grid(10, 16);
+}
+
+/// Chains over any inputs: each step's rows, each with its input (`INPUTS`' place), its columns and its diff.
+fn edits(steps: &[Vec<(usize, Vec<i64>, i32)>]) -> crate::contract::Chain {
+    steps.iter().map(|rows| {
+        let mut step = vec![Vec::new(); super::INPUTS.len()];
+        for (k, r, d) in rows {
+            step[*k].push((r.clone(), *d));
+        }
+        step
+    }).collect()
+}
+
+/// R11: an edit below the part flips a negation inside it. A path `0 → … → 5`; `g(2)` added makes `p(2)`, so every
+/// `q(_, 2)` and every row through 2 goes (and `r`'s counts and `s`'s negation follow); `g(2)` gone again brings them
+/// back; then `g(4)` comes as `g(7)` goes.
+#[test]
+fn r11_an_edit_below_flips_a_negation() {
+    let prog = parse(super::check::R11_PROGRAM).unwrap();
+    let (e, g) = (0, 2);
+    let path: Vec<(usize, Vec<i64>, i32)> = (0..5).map(|i| (e, vec![i, i + 1], 1)).chain([(e, vec![3, 1], 1), (g, vec![7], 1)]).collect();
+    let chain = edits(&[path, vec![(g, vec![2], 1)], vec![(g, vec![2], -1)], vec![(g, vec![4], 1), (g, vec![7], -1)]]);
+    let (mut bench, atoms) = bench();
+    super::check::strata_run(&mut bench, atoms, &prog, &chain).unwrap_or_else(|b| panic!("{} broken: {}", b.id, b.what));
+}
+
+/// R11: recursion through negation is refused by the lowering, by name: a rule that negates its own head, and one
+/// that negates a head whose rules read its own.
+#[test]
+fn r11_recursion_through_negation_is_refused() {
+    for text in ["q(x, y) :- e(x, y), !q(y, x).", "q(x, y) :- e(x, y), !r(x, y).\nr(x, y) :- q(x, y), f(x, y)."] {
+        let (mut bench, atoms) = bench();
+        let e = super::staged::<true>(&mut bench, atoms, &parse(text).unwrap()).err().unwrap_or_else(|| panic!("{text}: staged"));
+        assert!(e.contains("chains refused") && e.contains("negation of its own recursive part"), "{text}: {e}");
+    }
+}
+
+/// R11's grid: a recursive part over a negated lower stratum, read above it counted or negated.
+#[test]
+fn r11_grid() {
+    grid(11, 16);
 }

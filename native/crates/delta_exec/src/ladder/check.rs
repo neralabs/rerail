@@ -393,6 +393,10 @@ pub const R10_PROGRAMS: [&str; 2] = [
     "q(x, y) :- e(x, y).\nq(x, z) :- q(x, y), q(y, z).\n",
 ];
 
+/// R11's program: a recursive part over a negated lower stratum (`p`), a counted head above it (`r`, a projection of
+/// `q`) and a negation above it (`s`).
+pub const R11_PROGRAM: &str = "p(x) :- g(x).\nq(x, y) :- e(x, y), !p(y).\nq(x, z) :- q(x, y), e(y, z), !p(z).\nr(x, x) :- q(x, _).\ns(x, y, y) :- e(x, y), !q(y, x).\n";
+
 /// R0's programs: J3's four rules and J4's two negations, in the schema's names.
 pub const R0_PROGRAMS: [&str; 2] = [
     "q(x, z) :- e(x, y), e(y, z).\nr(x, t) :- e(x, y), f(y, t), t != 3.\ns(x, y, t) :- e(x, y), f(y, t).\np(x) :- e(x, _).\n",

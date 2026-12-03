@@ -641,6 +641,18 @@ UKL_INLINE bool ch_reaches(Blk ch, uint32_t rules, uint32_t dir, uint32_t h, uin
     return rec;
 }
 
+// Whether rule item `i` negates a relation of its own recursive part: a negated trace step of its first chain whose
+// relation is its head or reaches it (the twin's `negates_own`).
+UKL_INLINE bool ch_negates_own(Blk ch, uint32_t rules, uint32_t dir, uint32_t i) {
+    uint32_t h = ch_item_head(ch, dir, i), o = U32(ch, dir + 4u * U32(ch, CH_ITEMS_AT + CH_ITEM_BYTES * i)), s = o + 4u * CH_CHAIN_WORDS;
+    for (uint32_t q = 0u, steps = U32(ch, o + 24u); q < steps; q++) {
+        uint32_t rel = U32(ch, s + 4u), wh = U32(ch, s + 12u);
+        if ((wh >> 16u & 1u) != 0u && (wh & 0xFFu) == CH_WHERE_TRACE && (rel == h || ch_reaches(ch, rules, dir, rel, h))) return true;
+        s += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, s + 8u));
+    }
+    return false;
+}
+
 // Whether rule item `i`'s head is recursive: the relations its rules read, theirs, and so on, reach it.
 UKL_INLINE bool ch_recursive(Blk ch, uint32_t rules, uint32_t dir, uint32_t i) {
     uint32_t h = ch_item_head(ch, dir, i);
@@ -710,6 +722,16 @@ DELTA_ONE(chains_finish)
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i;
         if ((U32(ch, at + 8u) & CH_ITEM_PROJECTS) != 0u && ch_recursive(ch, rules, dir, i)) U32(ch, at + 8u) = U32(ch, at + 8u) | CH_ITEM_RECURSIVE;
+    }
+    // Each rule that negates its own recursive part, refused (not stratified): marked first, over the rules as
+    // lowered, then each refusal written.
+    for (uint32_t i = 0u; i < rules; i++) {
+        uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i;
+        if (ch_item_live(ch, i) && ch_negates_own(ch, rules, dir, i)) U32(ch, at + 8u) = U32(ch, at + 8u) | CH_ITEM_NEG;
+    }
+    for (uint32_t i = 0u; i < rules; i++) {
+        uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i;
+        if ((U32(ch, at + 8u) & CH_ITEM_NEG) != 0u) U32(ch, at + 12u) = CH_WHY_NEG_RECURSIVE;
     }
     for (uint32_t i = 0u; i < rules; i++) {
         uint32_t at = CH_ITEMS_AT + CH_ITEM_BYTES * i, chain = U32(ch, at), n = U32(ch, at + 4u);

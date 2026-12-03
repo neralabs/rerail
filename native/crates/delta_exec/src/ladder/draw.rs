@@ -58,6 +58,9 @@ pub struct Features {
     /// Mutual and non-linear recursion (R10): two heads in one recursive part, and a recursive rule that reads its part
     /// twice.
     pub mutual: bool,
+    /// Recursion among strata (R11): a recursive part over a negated lower stratum, and a head above it that reads it
+    /// counted (a projection) or negated.
+    pub among: bool,
 }
 
 impl Features {
@@ -73,6 +76,7 @@ impl Features {
             strata: rung >= 6,
             recursion: rung >= 8,
             mutual: rung >= 10,
+            among: rung >= 11,
         }
     }
 }
@@ -100,7 +104,13 @@ fn program_once(rng: &mut Rng, f: Features) -> Program {
     let mut rules = Vec::new();
     let mut heads = BTreeSet::new();
     if f.recursion {
-        let h = rng.below(OUTPUTS.len());
+        // Among strata (R11): the part's head has an output below it and one above.
+        let h = if f.among { 1 + rng.below(OUTPUTS.len() - 2) } else { rng.below(OUTPUTS.len()) };
+        let low = f.among.then(|| rng.below(h));
+        if let Some(low) = low {
+            heads.insert(low);
+            rules.push(rule(rng, f, low, None));
+        }
         heads.insert(h);
         rules.push(rule(rng, f, h, None));
         let (twice, mutual) = if f.mutual { (rng.odds(40), rng.odds(40)) } else { (false, false) };
@@ -112,6 +122,24 @@ fn program_once(rng: &mut Rng, f: Features) -> Program {
         } else {
             rules.push(rule(rng, f, h, Some((h, twice))));
         }
+        if let Some(low) = low {
+            // The part's recursive rule negates the lower stratum; a head above reads the part, counted or negated.
+            let at = rules.len() - 1;
+            let neg = negated(rng, &rules[at], low);
+            rules[at].body.push(neg);
+            let up = h + 1 + rng.below(OUTPUTS.len() - 1 - h);
+            heads.insert(up);
+            let mut r = rule(rng, f, up, None);
+            if rng.odds(50) {
+                let lit = negated(rng, &r, h);
+                r.body.push(lit);
+            } else {
+                // Read whole, its columns projected away: a counted head's derivations.
+                let args = (0..OUTPUTS[h].1).map(|i| if i == 0 { Term::Var("w0".into()) } else { Term::Wild }).collect();
+                r.body.insert(0, Lit::Atom { rel: OUTPUTS[h].0.into(), args, neg: false });
+            }
+            rules.push(r);
+        }
     }
     for _ in 0..n {
         let free: Vec<usize> = (0..OUTPUTS.len()).filter(|h| f.unions || !heads.contains(h)).collect();
@@ -120,6 +148,15 @@ fn program_once(rng: &mut Rng, f: Features) -> Program {
         rules.push(rule(rng, f, h, None));
     }
     Program { rules }
+}
+
+/// A negation of output `out` in rule `r`: each argument a variable its atoms bind, a number or `_`.
+fn negated(rng: &mut Rng, r: &Rule, out: usize) -> Lit {
+    let bound: Vec<String> = r.body.iter().filter_map(|l| if let Lit::Atom { args, neg: false, .. } = l { Some(args) } else { None }).flatten().filter_map(|t| if let Term::Var(v) = t { Some(v.clone()) } else { None }).collect();
+    let args = (0..OUTPUTS[out].1)
+        .map(|_| if !bound.is_empty() && rng.odds(75) { Term::Var(bound[rng.below(bound.len())].clone()) } else if rng.odds(50) { Term::Wild } else { Term::Num(rng.value()) })
+        .collect();
+    Lit::Atom { rel: OUTPUTS[out].0.into(), args, neg: true }
 }
 
 /// A rule of output `head`; `own`, a recursive one: its first atom output `own.0`'s relation (its head's, or another of

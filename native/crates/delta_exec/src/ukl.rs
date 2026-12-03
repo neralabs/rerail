@@ -86,7 +86,7 @@ const VERSIONS: &[Ukl] = &[
     Ukl { sig: &MERGE, module: "trace", cases: &[merge_case, merge_large_case, merge_delta_case, merge_deltas_case, merge_orders_case, merge_packed_case, merge_dict_case, merge_ranged_case], shape: Some(&crate::trace::TRACE_UKL) },
     Ukl { sig: &crate::refs::REFS, module: "refs", cases: &[refs_case], shape: None },
     Ukl { sig: &crate::house::HOUSE, module: "house", cases: &[house_case, house_large_case], shape: None },
-    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case, chains_recursive_case], shape: None },
+    Ukl { sig: &crate::chains::CHAINS, module: "chains", cases: &[chains_l0_case, chains_refused_case, chains_real_case, chains_recursive_case, chains_negrec_case], shape: None },
     Ukl { sig: &crate::wave::SEED, module: "wave", cases: &[wave_seed_l0, wave_seed_five, wave_seed_two, wave_seed_order, wave_seed_fix, wave_seed_remove, wave_seed_square], shape: None },
     Ukl { sig: &crate::wave::SOURCE, module: "wave", cases: &[wave_source_l0, wave_source_five, wave_source_two, wave_source_order, wave_source_neg, wave_source_fix, wave_source_remove, wave_source_readd], shape: None },
     Ukl { sig: &crate::wave::JOIN, module: "wave", cases: &[wave_join_l0, wave_join_five, wave_join_two, wave_join_order, wave_join_fix, wave_join_remove, wave_join_readd, wave_join_square, wave_join_mutual, wave_join_square_gone], shape: None },
@@ -887,6 +887,15 @@ fn chains_recursive_case(dir: &mut Directory) -> Case {
     chains_launch(dir, &[(
         "a.rerail",
         "q(x, y) :- e(x, y).\nr(x, z) :- q(x, y), f(y, z).\nq(x, z) :- r(x, y), e(y, z).\ns(x, z) :- s(x, y), e(y, z).\ns(x, y) :- f(x, y).\nt(x) :- s(x, _), q(x, _).\n",
+    )])
+}
+
+/// Recursion through negation (R11): `q`'s recursive rule negates `q`, and `r` negates `s`, whose rule reads `r`;
+/// both refused by name. `q`'s base rule negates `p`, a stratum below it: not refused.
+fn chains_negrec_case(dir: &mut Directory) -> Case {
+    chains_launch(dir, &[(
+        "a.rerail",
+        "p(x) :- g(x).\nq(x, y) :- e(x, y), !p(y).\nq(x, z) :- q(x, y), e(y, z), !q(z, x).\nr(x, y) :- e(x, y), !s(x, y).\ns(x, y) :- r(x, y), f(x, y).\n",
     )])
 }
 
@@ -2166,6 +2175,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_ITEM_PROJECTS", ch_twin::ITEM_PROJECTS as usize),
         ("CH_ITEM_RECURSIVE", ch_twin::ITEM_RECURSIVE as usize),
         ("CH_ITEM_MARK", ch_twin::ITEM_MARK as usize),
+        ("CH_ITEM_NEG", ch_twin::ITEM_NEG as usize),
         ("CH_SIDE_AFTER", ch_twin::SIDE_AFTER as usize),
         ("CH_SIDE_BEFORE", ch_twin::SIDE_BEFORE as usize),
         ("CH_SIDE_CHANGE", ch_twin::SIDE_CHANGE as usize),
@@ -2180,6 +2190,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("CH_WHY_HEAD_UNBOUND", ch_twin::WHY_HEAD_UNBOUND as usize),
         ("CH_WHY_BAD_OP", ch_twin::WHY_BAD_OP as usize),
         ("CH_WHY_BAD_TERM", ch_twin::WHY_BAD_TERM as usize),
+        ("CH_WHY_NEG_RECURSIVE", ch_twin::WHY_NEG_RECURSIVE as usize),
         ("CH_WIDEST_AT", ch_twin::CH_WIDEST_AT),
         ("CH_SINGLE_AT", ch_twin::CH_SINGLE_AT),
         ("CH_SLIST_AT", ch_twin::CH_SLIST_AT),

@@ -18,7 +18,8 @@
 //! Refused, naming the rule (every refused rule listed, the first by module and rule): a chain longer than
 //! `MAX_STEPS`; a step or head wider than `MAX_ARITY`; a cross-file rule that steps on a view of nodes (node ids never
 //! cross files; `doc` holds none); a `not` or `cmp` that reads a variable no earlier step bound; a head variable no
-//! step binds; a comparison of no known operator; an argument that is no term. A refused program sets the launch's
+//! step binds; a comparison of no known operator; an argument that is no term; a rule that negates its own recursive
+//! part (recursion through negation: no stratum order runs it). A refused program sets the launch's
 //! refusal (AD-002).
 //!
 //! Slots: the eight K-form relations' heads (read; the layers below each by reference), the atoms (read: the names it
@@ -209,9 +210,12 @@ pub const WHY_CMP_UNBOUND: u32 = 5;
 pub const WHY_HEAD_UNBOUND: u32 = 6;
 pub const WHY_BAD_OP: u32 = 7;
 pub const WHY_BAD_TERM: u32 = 8;
+/// A rule that negates a relation of its own recursive part (its head, or one that reaches it): recursion through
+/// negation, which no stratum order can run (R11).
+pub const WHY_NEG_RECURSIVE: u32 = 9;
 
 /// Why a rule is refused, by its code.
-pub const WHY: [&str; 9] = [
+pub const WHY: [&str; 10] = [
     "",
     "a body longer than a chain is built for",
     "a step or head wider than a chain is built for",
@@ -221,6 +225,7 @@ pub const WHY: [&str; 9] = [
     "a head variable no step binds",
     "a comparison of no known operator",
     "an argument that is no term",
+    "a negation of its own recursive part (recursion through negation: not stratified)",
 ];
 
 /// A location's word.
@@ -907,6 +912,20 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
                 set_word::<u32>(ch, at + 8, word::<u32>(ch, at + 8) | ITEM_RECURSIVE);
             }
         }
+        // Each rule that negates its own recursive part, refused (not stratified): marked first, over the rules as
+        // lowered, then each refusal written.
+        for i in 0..rules {
+            if live(ch, i) && negates_own(ch, rules, dir, i) {
+                let at = CH_ITEMS_AT + ITEM_BYTES * i;
+                set_word::<u32>(ch, at + 8, word::<u32>(ch, at + 8) | ITEM_NEG);
+            }
+        }
+        for i in 0..rules {
+            let at = CH_ITEMS_AT + ITEM_BYTES * i;
+            if word::<u32>(ch, at + 8) & ITEM_NEG != 0 {
+                set_word::<u32>(ch, at + 12, WHY_NEG_RECURSIVE);
+            }
+        }
         // Each list's room, back to back in the single-file list's: its chains counted first; the round chains among
         // the terms, first in their list.
         let (mut counts, mut rounds) = ([0u32; 4], 0u32);
@@ -1039,6 +1058,8 @@ fn counted(ch: &[u8], rules: usize, dir: usize, i: usize) -> bool {
 pub const ITEM_PROJECTS: u32 = 1;
 pub const ITEM_RECURSIVE: u32 = 2;
 pub const ITEM_MARK: u32 = 4;
+/// A rule found to negate its own recursive part (`negates_own`), before its refusal is written.
+pub const ITEM_NEG: u32 = 8;
 
 /// Rule item `j`'s head relation.
 fn item_head(ch: &[u8], dir: usize, j: usize) -> u32 {
@@ -1056,6 +1077,22 @@ fn item_reads(ch: &[u8], dir: usize, j: usize, rel: u32) -> bool {
     let mut s = o + 4 * CHAIN_WORDS;
     for _ in 0..word::<u32>(ch, o + 24) {
         if word::<u32>(ch, s + 4) == rel && word::<u32>(ch, s + 12) & 0xFF == WHERE_TRACE {
+            return true;
+        }
+        s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
+    }
+    false
+}
+
+/// Whether rule item `i` negates a relation of its own recursive part: a negated trace step of its first chain whose
+/// relation is its head or reaches it.
+fn negates_own(ch: &mut [u8], rules: usize, dir: usize, i: usize) -> bool {
+    let h = item_head(ch, dir, i);
+    let o = word::<u32>(ch, dir + 4 * word::<u32>(ch, CH_ITEMS_AT + ITEM_BYTES * i) as usize) as usize;
+    let mut s = o + 4 * CHAIN_WORDS;
+    for _ in 0..word::<u32>(ch, o + 24) {
+        let (rel, wh) = (word::<u32>(ch, s + 4), word::<u32>(ch, s + 12));
+        if wh >> 16 & 1 != 0 && wh & 0xFF == WHERE_TRACE && (rel == h || reaches(ch, rules, dir, rel, h)) {
             return true;
         }
         s += 4 * (STEP_WORDS + COL_WORDS * word::<u32>(ch, s + 8) as usize);
