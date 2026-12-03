@@ -638,13 +638,13 @@ pub mod tests {
         let db = connection();
         let shared = symbols(&db).unwrap();
         let mut syms = Interner::for_loading(&shared);
-        let mut input = Rel::new("input", b"i");
+        let mut input = Rel::new("input", b"i", &[0]);
         input.push(&[i64::MAX]);
         input.push(&[1]);
-        let mut values = Rel::new("values", b"ii");
+        let mut values = Rel::new("values", b"ii", &[0, 1]);
         values.push(&[i64::MAX, 7]);
         let mut store = Store {
-            rels: vec![input, values, Rel::new("output", b"i")],
+            rels: vec![input, values, Rel::new("output", b"i", &[0])],
             syms: shared,
             stratum: 0,
         };
@@ -673,11 +673,11 @@ pub mod tests {
         let db = connection();
         let shared = symbols(&db).unwrap();
         let mut syms = Interner::for_loading(&shared);
-        let mut input = Rel::new("input", b"i");
+        let mut input = Rel::new("input", b"i", &[0]);
         input.push(&[i64::MAX]);
         input.push(&[1]);
         let mut store = Store {
-            rels: vec![input, Rel::new("output", b"i")],
+            rels: vec![input, Rel::new("output", b"i", &[0])],
             syms: shared,
             stratum: 0,
         };
@@ -859,7 +859,7 @@ pub mod tests {
         let j = parse_join(&db, &spec, &mut syms).unwrap();
         let j2 = parse_join(&db, &spec.replace("v0", "v5"), &mut syms).unwrap();
         let store = Store {
-            rels: vec![Rel::new("output", b"iiiii"), Rel::new("counts", b"ii")],
+            rels: vec![Rel::new("output", b"iiiii", &[0, 1, 2, 3, 4]), Rel::new("counts", b"ii", &[0, 1])],
             syms: shared,
             stratum: 0,
         };
@@ -899,12 +899,12 @@ pub mod tests {
         let db = connection();
         let shared = symbols(&db).unwrap();
         let mut syms = Interner::for_loading(&shared);
-        let mut input = Rel::new("input", b"ii");
+        let mut input = Rel::new("input", b"ii", &[0, 1]);
         input.push(&[1, 7]);
         input.push(&[1, 3]);
         input.set_delta(0, 2);
         let mut store = Store {
-            rels: vec![input, Rel::new("output", b"iii")],
+            rels: vec![input, Rel::new("output", b"iii", &[0, 1, 2])],
             syms: shared,
             stratum: 0,
         };
@@ -943,13 +943,13 @@ pub mod tests {
         let db = connection();
         let shared = symbols(&db).unwrap();
         let mut syms = Interner::for_loading(&shared);
-        let mut input = Rel::new("input", b"ii");
+        let mut input = Rel::new("input", b"ii", &[0, 1]);
         for row in [[1, 7], [1, 3], [1, 12]] {
             input.push(&row);
         }
         input.set_delta(0, 3);
         let mut store = Store {
-            rels: vec![input, Rel::new("output", b"iii")],
+            rels: vec![input, Rel::new("output", b"iii", &[0, 1, 2])],
             syms: shared,
             stratum: 0,
         };
@@ -984,7 +984,7 @@ pub mod tests {
         let mut syms = Interner::for_loading(&shared);
         let j = parse_join(&db, &spec, &mut syms).unwrap();
         let store = Store {
-            rels: vec![Rel::new("output", b"iiiii")],
+            rels: vec![Rel::new("output", b"iiiii", &[0, 1, 2, 3, 4])],
             syms: shared,
             stratum: 0,
         };
@@ -1057,7 +1057,7 @@ pub mod tests {
         let first = parse_join(&db, &spec, &mut syms).unwrap();
         values.lock().unwrap()[0][1] = 100;
         let store = Store {
-            rels: vec![Rel::new("output", b"ii")],
+            rels: vec![Rel::new("output", b"ii", &[0, 1])],
             syms: shared,
             stratum: 0,
         };

@@ -117,8 +117,97 @@ unplanned path, `Arrives::none`, and `members`.
   part's order. Each start is now noted at its first held row, and the held rows are offered a run at a time
   (`HeadState::settle`). Found by the document rules' test programs (`rr_probe_*_rr_dk`: a scan of `dc_key`, a row
   a run, making node texts).
+- **A lattice's rows are recorded in an order** (item 1): settled into its first order and folded a key at a time
+  in the order the keys came, the rows a fold adds lie in that order where it leads with the keys; else each a run
+  of its own. Their deltas were read as in no recorded order. **A class over a level's pairs plans its head's runs**
+  as the walk's does. Measured: rows sorted in no planned run 68,870 (164,129); findings identical, no row out of
+  its plan's order.
+- **A walk's planned runs hold with its made texts' atoms in place**: a plan orders a made column only as a function
+  of columns before it in the order, or as one value a run (`arrives`: `deps`, `fixed`), and its atom is a function of
+  the same columns; the walk cut each run's lead at the first made column, and a run led by one alone was in no
+  order. A class over a level's pairs reads its left rows' runs from the first step (its parts' steps start at the
+  second). Measured: rows sorted in no planned run 32,885 (rf_sym_rr_dk's 45,256 gone); findings identical, no row
+  out of its plan's order.
+- **A first scan narrowed by a range plans its head's runs** (`ranged_order`, `ranged_as_lies`): read through the
+  component's order that leads with the range's column (one run over every row), a binding's rows lie in that order,
+  a planned run each, in the walk and in the class; read from the range as it lies (no such order), they lie in the
+  range's recorded runs, each run's first place found among the binding's ids. Pass 1 takes the ranged scan's order as
+  its writer's. Measured: rows sorted in no planned run 5,046 (32,885), the writers' planned sorts 12,653,524, every
+  site 40,659,034; findings identical, no row out of its plan's order.
+- **A cut's order is carried through the class, and a ranged scan's through the walk's cut**: a class going on from a
+  cut whose rows it reads in the order the cut recorded (`Rows0::by`) plans its head from that order, and records it
+  again where it cuts (a ranged scan's order where it read through one); the walk's cut records a ranged scan's order.
+  **A walk's scan whose plan writes its run sorted is read as it lies where its next probe names no key order**
+  (`scan_by`): it was put in an order no plan knew. Measured: rows sorted in no planned run 2,193 to 8,163 across
+  runs: what is left differs with where a budget's cuts fall (public_candidate's walk going on from a cut, 0 to
+  5,975); findings identical, no row out of its plan's order.
+- **A class whose first part is a scan through a block's index plans its head's runs**: a bucket holds its rows in
+  id order (`Index::offs`), so a key's rows are some of the relation's as they lie, in its recorded runs; each run's
+  first place is found among them where the scan is windowed, and a scan run whole plans where they lie in one run.
+  Measured: rows sorted in no planned run 106 (the run before: 2,193); findings identical (61af181ed8's run again as
+  the baseline), no row out of its plan's order. Offered in no planned run still: a walk's first atom scanned again
+  (import_package_rr_dk, 54,115), another writer of the relation (2,777), a view read through its source (42).
+- **A later atom with no key keeps the walk's plan** where it is read in the order the plan takes it in
+  (`probe_order`: as it lies in one recorded run, or in no order known): the walk ended the plan at any keyless
+  atom entered again, taking it for the first atom scanned again. **A cut's rows kept as it left them** (ascending,
+  where its next probe's key order was not taken) are planned as the range is. Measured: rows sorted in no planned
+  run 171 (import_package_rr_dk's 54,115 rows offered in no planned run gone; public_candidate's cut, 3,017 sorted
+  in the run before, did not fall in the measured run); findings identical, no row out of its plan's order.
+- **A cut probe's trial rows are written sorted** (`keep_trial_rows`, O169): collected by the trial in no order its
+  plan carried, they were offered to the wave in none; its writer now writes them a run of their own, sorted as
+  planned (item 2). Measured: rows sorted in no planned run 43 (171), the writers' planned sorts 12,538,510, every
+  site 40,908,799; findings identical, no row out of its plan's order.
+- **A class's keyed first scan read through an index's runs plans from its probe's order** (`probed_arrives`, as the
+  class reads it), one run. **A view's range is read by its recorded order** (`cands::scan_within` asked `sorted`,
+  empty for a view, where `InRel::orders` holds a view's laid runs): a range that lies in its column's order is two
+  searches and the rows as they lie, not its source's lookup in no order known. Measured: rows sorted in no planned
+  run 0, rows offered in no planned run 0; the writers' planned sorts 12,699,735, every site 40,842,541; findings
+  identical, no row out of its plan's order.
+- **The settle has no unplanned path**: every row is offered in a run its writer opened, planned (`plan_run`,
+  `plan_run_led`) or sorted (`plan_open`); a row offered in none panics. The batch no longer compares rows to find
+  where they leave the first order (`unplanned`, `scrambled` and the rule counters go), and a stretch between breaks
+  with no run is a panic, not a sort. A wave whose relation was reordered under it (`lost`) is the one batch still
+  sorted whole, counted "sorted again"; the corpus has none. The counter "sorted in no planned run" goes. Each
+  writer opens its run: the walk and its morsels, a class, SQL seed rows, edge rules; `settle`, `settle_as_came`
+  and `absorb` reopen the run the writer had. Measured: rows sorted again 0, the writers' planned sorts 12,025,846;
+  findings identical.
+- **A relation's record of its runs has no default, and covers every row** (`Sorted::no_rows` for a relation of no
+  rows; `Default` goes): a relation frozen with a row in no range panics, naming the relation and its rows
+  (`InRel::moved`). A relation given its rows flat (`InRel::from_flat`) records them as they lie (`stated_sorted`, a
+  run where a row falls below the one before it), and a kept relation with no sort key the same. `Source::laid` is
+  required of every source already (steps 1–3). The block-index tests' rows are recorded in order on column 1, so
+  their probe of column 0 is one the recorded order does not serve; a key to a relation's index is given in the
+  index's column order, its relation's recorded order where it reads in place. Findings identical.
+- **A relation's first order is fixed when it is made, and no reader's key changes it** (`Rel::new` takes the order,
+  a permutation of its columns; `order_planned`, `choose_first_order` and `lost` go). A reader's key gives an extra
+  order (`want`), never the first; pass 1's probe (`want_planning`) is the one that may lead the first order, before
+  any row. A batch's carried order is the first order or none (an empty one: its writer writes its runs sorted);
+  `absorb` takes the first batch's and asserts every other's is the same.
+- **A class's runs are the rows it made in them**: rows held for their made texts (`MadeHead`) are passed on at each
+  binding's run end and each part's start, not at the class's end, where a later run's rows had landed in an
+  earlier run's and broken its order (`rf_field_cand`: the merge trusted the runs, and `flow0` lost rows). A ranged
+  first scan of an input read through its step's order on the range's column (`index_then`) is planned on that
+  order (`ranged_order`), not as it lies (`rf_fn_last_rr_dk`). Under `RERAIL_ORDER_VERIFY` a class's violation names
+  its plan, its scan's recorded runs, and its cut's or range's rows where they are out of order. Measured on the
+  corpus (release single- and multi-threaded, and a debug build): findings identical, no row out of its plan's
+  order.
+- **A reader's key that no order answers is an order led by the key's hash** (`Index::hashed`, the user's
+  direction of 2026-12-02: "why would we resort rather than make it output a hash on the correct column?"): its
+  lead is the key's 64-bit hash (`sorted_hash::hash_key`, the one key hash every index and kernel uses), then the
+  key's columns, then the first order's others. Each wave's rows are written into it as into any order
+  (`set_delta`); a probe gives its key, the order puts the hash in front (`Index::find`). No order holding rows is
+  reordered for a reader (`want`; `Index::reorder` refuses a hash-led order): only the first order, before any row
+  (pass 1, `want_planning`), may lead with a reader's key. A hash-led order is the relation's own, never its block's
+  directory's (`in_block_orders`); a scan is not sorted for its probes (`scan_by`, `scan_order`), its keys in no
+  order of their columns; statistics and leads read its groups of one column's value (`Index::groups_on`). Findings
+  identical, no row out of its plan's order (release single-threaded; a debug build). The inputs' orders built at
+  first probe (`Csr`) are not yet the producer's.
 
 ## Tests
+
+- `a_waves_planned_runs_are_merged_not_sorted` (`setfix.rs`, renamed from decision 0187's
+  `a_waves_rows_in_order_are_merged_not_sorted`): planned runs in the first order and runs their writer sorts
+  between, with repeats and held rows, leave the relation as one sorted run would.
 
 - `plan::tests::a_reader_of_the_producers_arrival_order_builds_no_index_and_sorts_nothing`: the producer alone sorts
   nothing, a reader of its arrival order builds no index.
