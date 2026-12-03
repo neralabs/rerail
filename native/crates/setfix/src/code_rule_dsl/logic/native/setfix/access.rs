@@ -91,7 +91,8 @@ pub(super) fn observe(j: &JoinRule, counts: &[(u64, u64)]) {
             let (rel, _) = j.src_in(rel, ix);
             if rel.view.is_none() && !rel.base && let Some(name) = rel.name.get() {
                 let cols: Vec<usize> = keys.iter().map(|&(c, _)| c).collect();
-                super::serving::note(name, rel.k, &cols, tests, out, rel.len() as u64);
+                let test = matches!(&j.steps[i], Step::Atom { binds, .. } if binds.is_empty());
+                super::serving::note(name, rel.k, &cols, tests, out, test, j.classed.get() > 0, rel.len() as u64);
             }
         }
         // A keyed probe of a held input (E5): the index it reads on its key's columns, whatever its form (the order a

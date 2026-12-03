@@ -212,6 +212,12 @@ pub struct Read {
     pub probes: f64,
     /// The rows they found.
     pub found: f64,
+    /// Of `probes`, those testing the whole key, binding nothing (a reader tests them by a sorted hash of the key where
+    /// its read is an order, `class_site`'s `Form::Hashed`, and by its groups where it is a block hash index).
+    pub tests: f64,
+    /// The share of `probes` (and of `tests`) a join class made (`class_site`), the rest the walk's: each reader reads a
+    /// form at its own prices.
+    pub class: f64,
     /// The distinct values of the key's columns, summed (the bitmaps' count; `rows` a column where unknown).
     pub distinct: f64,
     /// Whether the relation's rows lie in an order the key leads (`Form::InPlace` is an option).
@@ -223,32 +229,59 @@ pub struct Read {
 // The forms' prices, in CPU ns (setfix's `block_index_tests::every_forms_make_and_probe_costs`, the profiling profile
 // on a Linux farm host: 1.1 M rows of 4 columns shaped as `rf_bind_rr_dk`'s, keys of 1 to 3 columns, 1 or 27,500 rows
 // a key; probes at random and in key order within 10% of each other, so a read is not priced by its probes' order).
-/// A block hash index's make, a row: 32 ns for one key column, 61 for two, 95 for three.
-pub const BLOCK_ROW_NS: f64 = 32.0;
-pub const BLOCK_COL_NS: f64 = 31.0;
-/// An order's make from the frozen rows, a row: 32 ns on one column, 134 on two or three.
-pub const ORDER_ONE_NS: f64 = 32.0;
-pub const ORDER_ROW_NS: f64 = 134.0;
-/// An order the producer writes with each wave's rows, merged as `settle` and `tier` merge (64 waves): led by the
-/// key's columns 35 to 60 ns a row, by its hash 66 to 98.
-pub const WAVE_ORDER_NS: f64 = 50.0;
-pub const WAVE_HASH_NS: f64 = 85.0;
+/// A block hash index's make, a row: in the lab 32 ns for one key column, 61 for two, 95 for three; on the all corpus
+/// (unprofiled, `RERAIL_SPIKE_INDEX`'s trace of 2,447 makes fitted) 49, 79, 108, 119 for four. The run's figure.
+pub const BLOCK_ROW_NS: f64 = 49.0;
+pub const BLOCK_COL_NS: f64 = 30.0;
+/// An order's make from the frozen rows, a row: on the all corpus (2,629 makes of 21 M rows, unprofiled) 33 ns on one
+/// column, 38 to 44 on two or four, 83 on three (6 makes); in the lab, of rows in no order, 32 and 134. The rows a
+/// relation holds lie in runs its writer wrote (`add_run_known` merges them), so the run's figure is the price.
+pub const ORDER_ONE_NS: f64 = 33.0;
+pub const ORDER_ROW_NS: f64 = 42.0;
+/// An order the producer writes with each wave's rows, merged as `settle` and `tier` merge: in the lab (64 waves) led
+/// by the key's columns 35 to 60 ns a row, by its hash 66 to 98; on the all corpus its write (`set_delta`, `index_rest`)
+/// 49 ns a row, but the run's join CPU with the planner's orders written against none (`RERAIL_FORMS=no-waves`) 1.7 s
+/// more over 13.6 M rows, five pairs of profiles alike (unprofiled, 1.2 s): 125 ns a row, of which the write is 49 and
+/// the rest is not yet explained (AD-018). The run's figure is the price; a hash-led order's, the lab's in proportion.
+pub const WAVE_ORDER_NS: f64 = 125.0;
+pub const WAVE_HASH_NS: f64 = 210.0;
 /// Value bitmaps' make: 31 ns a row a column, and 330 a distinct value (one bitmap each).
 pub const BITMAP_ROW_NS: f64 = 31.0;
 pub const BITMAP_VALUE_NS: f64 = 330.0;
-/// A probe of a key of one row, by form: an order 120 to 140 ns (in place the same), a block hash index 165 to 230, a
-/// wave's order 170 to 210, a hash-led one 245 to 330, bitmaps 220 (two columns) to 450 (three).
+/// The walk's probe of a key of one row (`InRel::probe_each_in`), by form: an order 120 to 140 ns (in place the same),
+/// a block hash index 165 to 230, a wave's order printed on its whole key 125 to 149 (printed on its lead alone, 170 to
+/// 215), a hash-led one 245 to 330, bitmaps 220 (two columns) to 450 (three).
 pub const ORDER_PROBE_NS: f64 = 130.0;
 pub const BLOCK_PROBE_NS: f64 = 200.0;
-pub const WAVE_PROBE_NS: f64 = 190.0;
+pub const WAVE_PROBE_NS: f64 = 135.0;
 pub const WAVE_HASH_PROBE_NS: f64 = 290.0;
 pub const BITMAP_PROBE_NS: f64 = 80.0;
 pub const BITMAP_COL_PROBE_NS: f64 = 120.0;
-/// A row found, read and checked, past a probe's first, by form (a key of 27,500 rows): an order's 10 to 18 ns, a
-/// block hash index's 31 (its bucket's rows checked), bitmaps' 26 to 44 (roaring's walk under the reader's checks).
+/// The walk's row found, read and checked, past a probe's first, by form (a key of 27,500 rows): an order's 10 to 18
+/// ns, a block hash index's 31 (its bucket's rows checked), bitmaps' 26 to 44 (roaring's walk under the reader's checks).
 pub const ORDER_FOUND_NS: f64 = 14.0;
 pub const BLOCK_FOUND_NS: f64 = 31.0;
 pub const BITMAP_FOUND_NS: f64 = 35.0;
+/// The walk's test of the whole key: by a sorted hash of the key over the rows, made at the first test (25 to 53 ns
+/// a row), 181 to 193 ns a test; by a block hash index's group, 228 to 251.
+pub const SORTED_HASH_ROW_NS: f64 = 40.0;
+pub const SORTED_HASH_TEST_NS: f64 = 190.0;
+pub const BLOCK_TEST_NS: f64 = 235.0;
+/// A class's probe of a key (`class_site::Ordered::spans`), from the run: the all corpus's run, each call's keys,
+/// spans found and time by form (`RERAIL_SPIKE_INDEX`'s `O125 class probes`, unprofiled, a Linux farm host pinned to
+/// its big cores). A call holds 2 or 3 keys (an order's) to 4 to 6 (a block hash index's groups), so its own cost is
+/// most of a key's: an order (`Form::Runs`) 351 to 397 ns a key over the run, a block hash index's groups
+/// (`Form::Group`) 41 to 53; the 2.5 M keys the planner moved from groups to orders cost 214 ns a key more as orders
+/// and 21 less as groups. (The lab's, 64 keys a call at random, 84 to 108 and 54 to 71, are a full call's.) Value
+/// bitmaps (`Form::Bits`) from the lab: 110 on one column, 193 to 216 on two, 429 to 458 on three. A row found past
+/// the first: 14 to 16 in each. A class's whole-key test by a block hash index is its probe (the groups, checked); by
+/// an order, the sorted hash's (`Form::Hashed`, as the walk's). The class reads an order the producer writes as any
+/// order (its runs); a hash-led one's probe is in proportion to the walk's (not measured: no read chooses it).
+pub const CLASS_ORDER_PROBE_NS: f64 = 215.0;
+pub const CLASS_BLOCK_PROBE_NS: f64 = 45.0;
+pub const CLASS_WAVE_HASH_PROBE_NS: f64 = CLASS_ORDER_PROBE_NS * WAVE_HASH_PROBE_NS / ORDER_PROBE_NS;
+pub const CLASS_BITMAP_PROBE_NS: [f64; 3] = [110.0, 205.0, 430.0];
+pub const CLASS_FOUND_NS: f64 = 15.0;
 
 /// The ns `form` costs `read` over a chunk: its make (a row, or a value) and its probes; `None` where it cannot serve
 /// the read (in place where the rows lie in no order the key leads, a wave's order where no producer of the run writes
@@ -256,17 +289,31 @@ pub const BITMAP_FOUND_NS: f64 = 35.0;
 pub fn form_ns(form: Form, r: &Read) -> Option<f64> {
     let cols = f64::from(r.cols.max(1));
     let past = (r.found - r.probes).max(0.0);
-    let (make, probe, row) = match form {
-        Form::InPlace if r.lies => (0.0, ORDER_PROBE_NS, ORDER_FOUND_NS),
+    let bitmap_class = CLASS_BITMAP_PROBE_NS[(r.cols.max(1) as usize).min(3) - 1];
+    // Its make; the walk's probe and row found; the class's.
+    let (make, walk, class) = match form {
+        Form::InPlace if r.lies => (0.0, (ORDER_PROBE_NS, ORDER_FOUND_NS), CLASS_ORDER_PROBE_NS),
         Form::InPlace => return None,
-        Form::Block => (r.rows * (BLOCK_ROW_NS + BLOCK_COL_NS * (cols - 1.0)), BLOCK_PROBE_NS, BLOCK_FOUND_NS),
-        Form::Order => (r.rows * if r.cols == 1 { ORDER_ONE_NS } else { ORDER_ROW_NS }, ORDER_PROBE_NS, ORDER_FOUND_NS),
+        Form::Block => (r.rows * (BLOCK_ROW_NS + BLOCK_COL_NS * (cols - 1.0)), (BLOCK_PROBE_NS, BLOCK_FOUND_NS), CLASS_BLOCK_PROBE_NS),
+        Form::Order => (r.rows * if r.cols == 1 { ORDER_ONE_NS } else { ORDER_ROW_NS }, (ORDER_PROBE_NS, ORDER_FOUND_NS), CLASS_ORDER_PROBE_NS),
         Form::WaveOrder | Form::WaveHashOrder if !r.produced => return None,
-        Form::WaveOrder => (r.rows * WAVE_ORDER_NS, WAVE_PROBE_NS, ORDER_FOUND_NS),
-        Form::WaveHashOrder => (r.rows * WAVE_HASH_NS, WAVE_HASH_PROBE_NS, ORDER_FOUND_NS),
-        Form::Bitmaps => (r.rows * BITMAP_ROW_NS * cols + r.distinct * BITMAP_VALUE_NS, BITMAP_PROBE_NS + BITMAP_COL_PROBE_NS * cols, BITMAP_FOUND_NS),
+        Form::WaveOrder => (r.rows * WAVE_ORDER_NS, (WAVE_PROBE_NS, ORDER_FOUND_NS), CLASS_ORDER_PROBE_NS),
+        Form::WaveHashOrder => (r.rows * WAVE_HASH_NS, (WAVE_HASH_PROBE_NS, ORDER_FOUND_NS), CLASS_WAVE_HASH_PROBE_NS),
+        Form::Bitmaps => (r.rows * BITMAP_ROW_NS * cols + r.distinct * BITMAP_VALUE_NS, (BITMAP_PROBE_NS + BITMAP_COL_PROBE_NS * cols, BITMAP_FOUND_NS), bitmap_class),
     };
-    Some(make + r.probes * probe + past * row)
+    let share = r.class.clamp(0.0, 1.0);
+    let probes = r.probes * ((1.0 - share) * walk.0 + share * class);
+    let rows = past * ((1.0 - share) * walk.1 + share * CLASS_FOUND_NS);
+    // Whole-key tests: an order's read by a sorted hash made for them (either reader's), a block hash index's by its
+    // groups (the walk's a group a test, the class's its probe), bitmaps' as their probe.
+    let tests = r.tests.min(r.probes);
+    let tested = match form {
+        _ if tests <= 0.0 => 0.0,
+        Form::Block => tests * (1.0 - share) * (BLOCK_TEST_NS - walk.0),
+        Form::Bitmaps => 0.0,
+        _ => r.rows * SORTED_HASH_ROW_NS + tests * ((1.0 - share) * (SORTED_HASH_TEST_NS - walk.0) + share * (SORTED_HASH_TEST_NS - class)),
+    };
+    Some(make + probes + rows + tested)
 }
 
 /// The cheapest form of `read`, and its price (ties to the earlier in `Form::ALL`).
@@ -325,7 +372,7 @@ mod tests {
     /// The design "The Order Planner", P3: a read's cheapest form by its prices. A key one row a probe, over a million
     /// rows of a relation the run produces, two columns but where said.
     fn read(probes: f64, cols: u32) -> Read {
-        Read { rows: 1e6, cols, probes, found: probes, distinct: 1e6, lies: false, produced: true }
+        Read { rows: 1e6, cols, probes, found: probes, tests: 0.0, class: 0.0, distinct: 1e6, lies: false, produced: true }
     }
 
     #[test]
@@ -335,30 +382,63 @@ mod tests {
         }
     }
 
+    /// At the run's prices an order made from the frozen rows ahead of the walk costs less, made and probed, than one
+    /// its producer writes each wave (125 ns a row on the all corpus against 33 to 42), led by the key's columns or
+    /// by its hash: the producer's orders stay options, chosen where the prices make them cheapest.
     #[test]
-    fn a_reader_probing_less_than_its_rows_has_the_producer_write_an_order_by_its_key() {
-        assert_eq!(cheapest(&read(1e5, 2)).0, Form::WaveOrder, "a wave's order costs less to write than a block hash index to make");
-        assert_eq!(cheapest(&read(1e5, 3)).0, Form::WaveOrder);
-        // Never one led by the key's hash: an order led by its columns is cheaper to write and to probe.
-        for probes in [1e2, 1e5, 1e7] {
-            assert_ne!(cheapest(&read(probes, 2)).0, Form::WaveHashOrder);
+    fn an_order_made_ahead_costs_less_than_one_its_producer_writes_each_wave() {
+        for cols in 1..=4 {
+            for probes in [1e2, 1e5, 1.2e6, 1e7] {
+                let r = read(probes, cols);
+                assert_eq!(cheapest(&r).0, Form::Order, "{probes} probes of {cols} columns");
+                assert!(form_ns(Form::WaveOrder, &r).unwrap() > form_ns(Form::Order, &r).unwrap());
+                assert!(form_ns(Form::WaveHashOrder, &r).unwrap() > form_ns(Form::WaveOrder, &r).unwrap());
+            }
+        }
+    }
+
+    /// A class's whole-key tests of an order-based read build a sorted hash besides (its rows' make and each test's
+    /// probe of it); a block hash index's tests read its groups.
+    #[test]
+    fn a_test_read_prices_the_sorted_hash_its_class_makes() {
+        let r = Read { tests: 1e6, ..read(1e6, 2) };
+        let order = form_ns(Form::Order, &r).expect("an order");
+        assert_eq!(order, form_ns(Form::Order, &read(1e6, 2)).unwrap() + 1e6 * SORTED_HASH_ROW_NS + 1e6 * (SORTED_HASH_TEST_NS - ORDER_PROBE_NS));
+        let block = form_ns(Form::Block, &r).expect("a block hash index");
+        assert_eq!(block, form_ns(Form::Block, &read(1e6, 2)).unwrap() + 1e6 * (BLOCK_TEST_NS - BLOCK_PROBE_NS));
+    }
+
+    /// A class reads a block hash index's groups for less than an order's runs (45 ns a key against 215), and an order
+    /// makes for less (42 ns a row on two columns, against 79): a class's read probing more keys than its rows is a
+    /// block hash index's, one probing fewer an order's; its whole-key tests, as many as its rows, are a block hash
+    /// index's, as an order's would need a sorted hash besides. The walk's read probing more is an order's.
+    #[test]
+    fn a_classs_read_probing_more_than_its_rows_is_a_block_hash_index() {
+        for cols in 2..=4 {
+            assert_eq!(cheapest(&Read { class: 1.0, ..read(1e7, cols) }).0, Form::Block, "a class's 10 M probes of {cols} columns");
+            assert_eq!(cheapest(&Read { class: 1.0, ..read(1e5, cols) }).0, Form::Order, "a class's 0.1 M probes of {cols} columns");
+            assert_eq!(cheapest(&read(1e7, cols)).0, Form::Order, "the walk's 10 M probes of {cols} columns");
+            for probes in [1e6, 1.2e6, 1e7] {
+                let r = Read { class: 1.0, tests: probes, ..read(probes, cols) };
+                assert_eq!(cheapest(&r).0, Form::Block, "a class's {probes} tests of {cols} columns");
+            }
         }
     }
 
     #[test]
     fn a_reader_probing_more_than_its_rows_has_an_order_made_for_it() {
-        assert_eq!(cheapest(&read(2e6, 2)).0, Form::Order, "an order's probe is the cheapest, its make paid back");
-        // One key column: an order makes as cheaply as a block hash index and probes for less.
-        assert_eq!(cheapest(&read(1e3, 1)).0, Form::Order);
+        assert_eq!(cheapest(&read(4e6, 2)).0, Form::Order, "an order's probe is the cheapest, its make paid back");
+        assert_eq!(cheapest(&read(1e3, 1)).0, Form::Order, "one key column: an order makes and probes for less than a block hash index");
     }
 
+    /// A relation no producer writes has no producer's order; a one-column key of few values, each probe finding a
+    /// row, is read by its value bitmaps (31 ns a row and 330 a value, against an order's 33 a row).
     #[test]
-    fn a_relation_no_producer_writes_is_read_by_a_block_hash_index_or_bitmaps() {
+    fn a_relation_no_producer_writes_is_read_by_an_order_or_bitmaps() {
         let r = Read { produced: false, ..read(1e5, 2) };
         assert_eq!(form_ns(Form::WaveOrder, &r), None);
-        assert_eq!(cheapest(&r).0, Form::Block, "a key of distinct values: a block hash index");
-        // Three columns of 40 values each, probed rarely: one bitmap each value, cheaper than a hash of every row.
-        let few = Read { produced: false, distinct: 120.0, ..read(1e3, 3) };
+        assert_eq!(cheapest(&r).0, Form::Order);
+        let few = Read { produced: false, distinct: 40.0, ..read(1e3, 1) };
         assert_eq!(cheapest(&few).0, Form::Bitmaps);
     }
 
@@ -368,11 +448,11 @@ mod tests {
     fn the_chosen_form_costs_no_more_than_todays() {
         for lies in [false, true] {
             for produced in [false, true] {
-                for cols in 1..=4 {
+                for (cols, class) in (1..=4).flat_map(|c| [(c, 0.0), (c, 0.5), (c, 1.0)]) {
                     for probes in [0.0, 1.0, 1e3, 1e5, 1e6, 1e8] {
                         for per in [1.0, 30.0, 3e4] {
                             for distinct in [10.0, 1e4, 1e6] {
-                                let r = Read { rows: 1e6, cols, probes, found: probes * per, distinct, lies, produced };
+                                let r = Read { rows: 1e6, cols, probes, found: probes * per, tests: probes / 2.0, class, distinct, lies, produced };
                                 let today = form_ns(if lies { Form::InPlace } else { Form::Block }, &r).expect("today's form serves every read");
                                 assert!(cheapest(&r).1 <= today, "{r:?}");
                             }

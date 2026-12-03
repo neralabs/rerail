@@ -461,6 +461,10 @@ enum Form<'a> {
     /// candidate's key checked in place. A key held has one candidate, its answer. `named`'s test of `shared` by
     /// its runs (a search a key) was 574 ms against the walk's 762 by this hash's.
     Hashed(&'a super::sorted_hash::SortedHash, Vec<usize>, &'a [usize]),
+    /// A derived input's value bitmaps (`Csr::value_bits`, the order planner's `Form::Bitmaps`): a key's candidates the
+    /// rows in each bitmapped column's bitmap of its value (`bitmaps::holding`), each entry's place among the probe's
+    /// keys; the step checks every candidate, as a group's.
+    Bits(&'a Csr, Vec<usize>),
     /// No index and no rows.
     None,
 }
@@ -575,16 +579,8 @@ impl At for Ordered<'_> {
     }
 }
 
-impl Probed for Ordered<'_> {
-    const EXACT: bool = false;
-    fn empty(&self) -> bool {
-        matches!(self.form, Form::None)
-    }
-    #[inline(always)]
-    fn exact(&self) -> bool {
-        matches!(self.form, Form::Tested(..) | Form::Hashed(..))
-    }
-    fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+impl<'a> Ordered<'a> {
+    fn spans_by_form(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
         match &self.form {
             Form::Runs { order, perm, wave, pending } => {
                 // The chunk's keys searched in the order's order: each run searched forward from where the key before
@@ -647,6 +643,19 @@ impl Probed for Ordered<'_> {
                 }
             }
             &Form::Group(rel, i) => self.groups(rel, i, nkeys, kv, n, spans),
+            Form::Bits(ix, at) => {
+                let mut keyed: Vec<(&super::bitmaps::ValueBitmaps, i64)> = Vec::with_capacity(at.len());
+                for j in 0..n {
+                    keyed.clear();
+                    keyed.extend(ix.value_bits.iter().zip(at).map(|((_, b), &q)| (&**b, kv[q * CHUNK + j])));
+                    super::bitmaps::holding(&keyed).any(|id| {
+                        if !(self.some_dead && self.dead.of(id)) {
+                            spans.push((j as u16, id, id + 1));
+                        }
+                        false
+                    });
+                }
+            }
             Form::Source(v, cols, lead, buf, grows) => {
                 if let Some((ib, i)) = grows.block(n) {
                     return self.groups(ib.relation(), *i, nkeys, kv, n, spans);
@@ -732,6 +741,27 @@ impl Probed for Ordered<'_> {
             }
             Form::None => {}
         }
+    }
+}
+
+impl Probed for Ordered<'_> {
+    const EXACT: bool = false;
+    fn empty(&self) -> bool {
+        matches!(self.form, Form::None)
+    }
+    #[inline(always)]
+    fn exact(&self) -> bool {
+        matches!(self.form, Form::Tested(..) | Form::Hashed(..))
+    }
+    fn spans(&self, nkeys: usize, kv: &[i64], n: usize, spans: &mut Vec<(u16, u32, u32)>) {
+        // `RERAIL_SPIKE_INDEX`: each form's keys, spans found and time, over the run (a spike, `spike_probe`).
+        if spike_probe::on() {
+            let (t0, s0) = (std::time::Instant::now(), spans.len());
+            self.spans_by_form(nkeys, kv, n, spans);
+            spike_probe::add(&self.form, n, spans.len() - s0, t0.elapsed().as_nanos() as u64);
+            return;
+        }
+        self.spans_by_form(nkeys, kv, n, spans);
     }
 }
 
@@ -1999,6 +2029,8 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
             if test && rel.view.is_none() && kcols.len() == ix.cols.len() && ix.runs_kind() && super::cands::sorted_hash_on() && ix.cols.iter().all(|c| kcols.contains(c)) {
                 let at = ix.cols.iter().map(|c| kcols.iter().position(|x| x == c).expect("a key column")).collect();
                 Form::Hashed(ix.hashed(rel), at, &ix.cols)
+            } else if !ix.value_bits.is_empty() {
+                Form::Bits(ix, ix.value_bits.iter().map(|&(at, _)| kcols.iter().position(|&c| c == ix.cols[at]).expect("a bitmapped key column")).collect())
             } else if let Some(index) = ix.runs(rel) {
                 let m = index.served(|c| ix.cols.contains(c));
                 Form::Runs { order: index, perm: perm(index, m), wave: None, pending: None }
@@ -2012,7 +2044,7 @@ fn ordered_as<'a>(j: &'a JoinRule, store: &'a Store, src: &'a Src, kcols: &[usiz
                 Form::None
             }
         }
-        (_, Some(rel)) => match best_order(&rel.idx, kcols) {
+        (_, Some(rel)) => match rel.best(kcols) {
             Some((ix, m)) => {
                 let pending = (wave.is_none() && rel.indexed < rel.n).then_some((rel.indexed as u32, rel.n as u32));
                 Form::Runs { order: ix, perm: perm(ix, m), wave, pending }
@@ -2075,6 +2107,7 @@ pub(super) fn run(plan: &Plan, a: Args<'_, '_>, limit: Option<&Limit>, limited: 
     let (j, collecting) = (a.j, a.collect.is_some());
     let made = run_into(plan, a, collecting, false, limit, drive)?;
     j.class_runs.add(1);
+    j.classed.add(1);
     j.class_work.add(made.work);
     for (c, m) in j.counts.iter().zip(&made.counts) {
         c[0].add(m[0]);
@@ -4068,4 +4101,154 @@ pub(super) fn device_class(plan: &Plan, j: &JoinRule, preset: &[(usize, i64)], c
     c.parts.push(ClassPart::emit_of(0, &head)?.head_texts(&made)?);
     c.texts |= !made.is_empty();
     Ok(c)
+}
+
+#[cfg(test)]
+mod form_lab {
+    use super::*;
+
+    /// A class's probe of a read made as value bitmaps (`Form::Bits`) finds every key's rows, as its block hash index's
+    /// groups do (`Form::Group`), 64 keys a chunk, candidates checked: keys on two bitmapped columns, held and not.
+    #[test]
+    fn a_classs_probe_by_value_bitmaps_finds_what_a_groups_finds() {
+        let _run = crate::code_rule_dsl::logic::profile::test_run();
+        let (k, n) = (3usize, 5000usize);
+        let flat: Vector<i64> = (0..n as i64).flat_map(|id| [id % 7, (id * 31) % 11, id]).collect();
+        let rel = InRel::from_flat(flat.clone(), n, vec![b'i'; k]);
+        let cols = vec![1usize, 0];
+        let bits = rel.index_by_bitmaps(&cols, &cols);
+        let at: Vec<usize> = bits.value_bits.iter().map(|&(a, _)| cols.iter().position(|&c| c == bits.cols[a]).expect("a key column")).collect();
+        assert_eq!(at.len(), 2, "both key columns bitmapped");
+        let (ib, i) = rel.block_index(&cols, true).expect("its block's index");
+        let by_bits = Ordered { data: Data::Rows(&rel.rows), k, cols: cols.clone(), form: Form::Bits(&bits, at), dead: Dead::None, some_dead: false, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range: None };
+        let by_group = Ordered { data: Data::Rows(&rel.rows), k, cols: cols.clone(), form: Form::Group(ib.relation(), i), dead: Dead::None, some_dead: false, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range: None };
+        let keys: Vec<[i64; 2]> = (-2..13).flat_map(|a| (-1..9).map(move |b| [a, b])).collect();
+        let found = |o: &Ordered<'_>| {
+            let mut out: Vec<(usize, u32)> = Vec::new();
+            let mut kv = vec![0i64; 2 * CHUNK];
+            let mut spans = Vec::new();
+            for (c, chunk) in keys.chunks(CHUNK).enumerate() {
+                for (j, key) in chunk.iter().enumerate() {
+                    kv[j] = key[0];
+                    kv[CHUNK + j] = key[1];
+                }
+                spans.clear();
+                o.spans(2, &kv, chunk.len(), &mut spans);
+                for &(j, lo, hi) in &spans {
+                    for id in lo..hi {
+                        let row = rel.at(id as usize);
+                        if row.at(1) == chunk[j as usize][0] && row.at(0) == chunk[j as usize][1] {
+                            out.push((c * CHUNK + j as usize, id));
+                        }
+                    }
+                }
+            }
+            out.sort_unstable();
+            out
+        };
+        let want = found(&by_group);
+        assert_eq!(found(&by_bits), want);
+        let all: usize = (0..n).filter(|&id| (flat[id * k + 1] >= -2 && flat[id * k + 1] < 13) && flat[id * k] < 9).count();
+        assert_eq!(want.len(), all, "every row of a held key found once");
+    }
+
+    /// Measurement aid (the design "The Order Planner"): a class's keyed probe that returns rows (`Ordered::spans`), by
+    /// an order made from the frozen rows (`Form::Runs`, the planner's `Form::Order`) and by the block hash index's
+    /// groups (`Form::Group`, today's shape), 64 keys a chunk as a class reads them, each candidate's row checked
+    /// against its key; over rows shaped as the forms lab's (`block_index_tests::every_forms_make_and_probe_costs`: a
+    /// node, a kind of 40, a node near the first, an id; 64 waves each sorted), keys at random and in key order. In CPU
+    /// ns a key and a row found. Run in the profiling profile.
+    #[test]
+    #[ignore]
+    fn a_classs_probe_by_an_order_and_by_a_block_hash_index() {
+        let _run = crate::code_rule_dsl::logic::profile::test_run();
+        let (k, n, waves) = (4usize, 1_100_000usize, 64usize);
+        let mut x = 0x2545_F491_4F6C_DD1Du64;
+        let mut rand = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+        let mut rows: Vec<[i64; 4]> = (0..n as i64).map(|i| {
+            let node = ((i / 2000) << 32) | (rand() % 6000) as i64;
+            [node, (rand() % 40) as i64, node + (rand() % 50) as i64, (rand() % 100_000) as i64]
+        }).collect();
+        for w in 0..waves {
+            rows[n * w / waves..n * (w + 1) / waves].sort_unstable();
+        }
+        let flat: Vector<i64> = rows.iter().flatten().copied().collect();
+        let cpu = || { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as f64 * 1e9 + t.tv_nsec as f64 };
+        for cols in [vec![0usize, 2, 3], vec![0, 2], vec![2, 1], vec![0, 1], vec![0], vec![1]] {
+            let rel = InRel::from_flat(flat.clone(), n, vec![b'i'; k]);
+            let mut all: Vec<Vector<i64>> = (0..n).map(|r| cols.iter().map(|&c| flat[r * k + c]).collect()).collect();
+            all.sort_unstable();
+            all.dedup();
+            let per_key = n as f64 / all.len() as f64;
+            let probes = ((3e6 / per_key) as usize).clamp(256, n / 7);
+            let random: Vec<Vector<i64>> = (0..probes).map(|p| { let r = p * (n / probes); cols.iter().map(|&c| flat[r * k + c]).collect() }).collect();
+            let mut sorted = random.clone();
+            sorted.sort_unstable();
+            let ordered = Csr { ordered: Some(true), ..Csr::bare(&cols) };
+            let order = ordered.runs(&rel).expect("its order");
+            let m = order.served(|c| cols.contains(c));
+            assert_eq!(m, cols.len(), "the order leads with the key");
+            let perm: Vec<usize> = order.key_cols()[..m].iter().map(|c| cols.iter().position(|x| x == c).expect("a key column")).collect();
+            let (ib, i) = rel.block_index(&cols, true).expect("its block's index");
+            let by_runs = Ordered { data: Data::Rows(&rel.rows), k, cols: cols.clone(), form: Form::Runs { order, perm, wave: None, pending: None }, dead: Dead::None, some_dead: false, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range: None };
+            let by_group = Ordered { data: Data::Rows(&rel.rows), k, cols: cols.clone(), form: Form::Group(ib.relation(), i), dead: Dead::None, some_dead: false, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range: None };
+            let probe = |o: &Ordered<'_>, keys: &[Vector<i64>]| {
+                let (t0, mut found) = (cpu(), 0u64);
+                let mut kv = vec![0i64; cols.len() * CHUNK];
+                let mut spans = Vec::new();
+                for chunk in keys.chunks(CHUNK) {
+                    for (j, key) in chunk.iter().enumerate() {
+                        for q in 0..cols.len() {
+                            kv[q * CHUNK + j] = key[q];
+                        }
+                    }
+                    spans.clear();
+                    o.spans(cols.len(), &kv, chunk.len(), &mut spans);
+                    for &(j, lo, hi) in &spans {
+                        for id in lo..hi {
+                            let row = rel.at(id as usize);
+                            found += u64::from(cols.iter().enumerate().all(|(q, &c)| row.at(c) == chunk[j as usize][q]));
+                        }
+                    }
+                }
+                (cpu() - t0, found)
+            };
+            let t0 = cpu();
+            let bits = rel.index_by_bitmaps(&cols, &cols);
+            let bits_made = cpu() - t0;
+            let at: Vec<usize> = bits.value_bits.iter().map(|&(a, _)| cols.iter().position(|&c| c == bits.cols[a]).expect("a key column")).collect();
+            let by_bits = Ordered { data: Data::Rows(&rel.rows), k, cols: cols.clone(), form: Form::Bits(&bits, at), dead: Dead::None, some_dead: false, hints: RefCell::new([0; runs::HINTS]), scratch: RefCell::default(), range: None };
+            println!("{cols:?}: {per_key:.1} rows a key, {probes} keys; bitmaps made {:.1} ns a row", bits_made / n as f64);
+            let mut want = None;
+            for (name, o) in [("order (Form::Runs)", &by_runs), ("block hash index (Form::Group)", &by_group), ("value bitmaps (Form::Bits)", &by_bits)] {
+                let ((s, fs), (r, fr)) = (probe(o, &sorted), probe(o, &random));
+                assert_eq!(fs, fr);
+                assert_eq!(*want.get_or_insert(fr), fr, "{name}: every form finds the same rows");
+                println!("{cols:?} {name:<32} in key order {:>7.0} ns a key   at random {:>7.0} ns a key   {:>6.1} ns a row found ({fr} rows)", s / probes as f64, r / probes as f64, r / fr.max(1) as f64);
+            }
+        }
+    }
+}
+
+/// A spike (`RERAIL_SPIKE_INDEX`): a class's probes by form over the run (calls, keys, spans found, ns), printed every
+/// 2^16 calls as `O125 class probes`, the last line the run's.
+mod spike_probe {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    const FORMS: [&str; 11] = ["Runs", "All", "Keyed", "Group", "Bits", "Source", "Tested", "Ranged", "Hashed", "ByValue", "None"];
+    static TOTALS: [[AtomicU64; 4]; 11] = [const { [const { AtomicU64::new(0) }; 4] }; 11];
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    pub(super) fn on() -> bool {
+        rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_SPIKE_INDEX").is_some())
+    }
+    pub(super) fn add(form: &super::Form<'_>, keys: usize, found: usize, ns: u64) {
+        use super::Form as F;
+        let i = match form { F::Runs { .. } => 0, F::All(..) => 1, F::Keyed(..) => 2, F::Group(..) => 3, F::Bits(..) => 4, F::Source(..) => 5, F::Tested(..) => 6, F::Ranged(..) => 7, F::Hashed(..) => 8, F::ByValue(..) => 9, _ => 10 };
+        for (t, v) in TOTALS[i].iter().zip([1, keys as u64, found as u64, ns]) {
+            t.fetch_add(v, Relaxed);
+        }
+        if CALLS.fetch_add(1, Relaxed).trailing_zeros() >= 16 {
+            let line: Vec<String> = FORMS.iter().zip(&TOTALS).filter(|(_, t)| t[0].load(Relaxed) > 0).map(|(f, t)| format!("{f} {} {} {} {}", t[0].load(Relaxed), t[1].load(Relaxed), t[2].load(Relaxed), t[3].load(Relaxed))).collect();
+            eprintln!("O125 class probes (calls keys found ns): {}", line.join(" | "));
+        }
+    }
 }

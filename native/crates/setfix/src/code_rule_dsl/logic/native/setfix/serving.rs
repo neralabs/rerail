@@ -25,6 +25,10 @@ use std::collections::BTreeMap;
 pub(super) struct Seen {
     pub(super) probes: u64,
     pub(super) found: u64,
+    /// Of `probes`, the whole key's tests (the step binds nothing).
+    pub(super) tests: u64,
+    /// Of `probes`, a join class's (`JoinRule::classed`), the rest the walk's.
+    pub(super) class: u64,
     pub(super) rows: u64,
     pub(super) chunks: u32,
 }
@@ -40,6 +44,8 @@ impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Reads {
             let e = self.0.entry(key.clone()).or_default();
             e.probes += s.probes;
             e.found += s.found;
+            e.tests += s.tests;
+            e.class += s.class;
             e.rows += s.rows;
             e.chunks += s.chunks;
         }
@@ -54,13 +60,20 @@ fn set_of(cols: &[usize]) -> Vec<usize> {
     set
 }
 
-/// A read of `name` (`k` columns) by `cols` ran: `probes` probes, `found` rows found, of `rows` it held. Several
+/// A read of `name` (`k` columns) by `cols` ran: `probes` probes, `found` rows found, of `rows` it held; `test`, its
+/// step binds nothing (each probe a test of the whole key); `class`, a join class read it (not the walk). Several
 /// readers of one key in a chunk are one read; the rows it held are the chunk's.
-pub(super) fn note(name: &str, k: usize, cols: &[usize], probes: u64, found: u64, rows: u64) {
+pub(super) fn note(name: &str, k: usize, cols: &[usize], probes: u64, found: u64, test: bool, class: bool, rows: u64) {
     rerail_prof::code_rule_dsl::logic::profile::filed::write(|r: &mut Reads| {
         let e = r.0.entry((name.to_owned(), k, set_of(cols))).or_default();
         e.probes += probes;
         e.found += found;
+        if test {
+            e.tests += probes;
+        }
+        if class {
+            e.class += probes;
+        }
         e.rows = rows;
         e.chunks = 1;
     });
@@ -84,15 +97,69 @@ fn read_of(seen: Seen, cols: usize, distinct: f64, lies: bool, produced: bool) -
         cols: cols as u32,
         probes: seen.probes as f64 / chunks,
         found: seen.found as f64 / chunks,
+        tests: seen.tests as f64 / chunks,
+        class: seen.class as f64 / seen.probes.max(1) as f64,
         distinct,
         lies,
-        produced,
+        produced: produced && waves_on(),
     }
 }
 
 /// `RERAIL_FORMS=today` (a measurement aid): no read is planned, every one served as before the planner.
 pub(super) fn planner_on() -> bool {
     rerail_prof::code_rule_dsl::logic::profile::setting(|| !matches!(std::env::var("RERAIL_FORMS").as_deref(), Ok("today")))
+}
+
+/// The orders producers wrote for later readers in this chunk (`written`), by relation and key set: read by the
+/// measurement aid `RERAIL_FORMS=waves-unread`.
+#[derive(Clone, Default)]
+struct Written(std::collections::BTreeSet<(String, usize, Vec<usize>)>);
+
+impl rerail_prof::code_rule_dsl::logic::profile::filed::Filed for Written {
+    fn absorb(&mut self, later: &Self) {
+        self.0.extend(later.0.iter().cloned());
+    }
+}
+
+/// `RERAIL_FORMS=waves-unread` (a measurement aid): producers write the orders planned for their later readers, and
+/// the readers do not read them (each served as with no planner): what the orders cost their producers alone.
+fn waves_unread() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| matches!(std::env::var("RERAIL_FORMS").as_deref(), Ok("waves-unread")))
+}
+
+/// Whether a reader's open passes over the order its relation's producer wrote it for this chunk (`waves_unread`).
+pub(super) fn unread(rel: &InRel, cols: &[usize]) -> bool {
+    waves_unread() && rel.name.get().is_some_and(|name| {
+        let key = (name.clone(), rel.k, set_of(cols));
+        rerail_prof::code_rule_dsl::logic::profile::filed::read(|_base: Option<&Written>, own: Option<&Written>| own.is_some_and(|w| w.0.contains(&key)))
+    })
+}
+
+/// `RERAIL_FORMS=waves-unshared` (a measurement aid): producers write the orders planned for their later readers, who
+/// read them, and the producer's own probes do not (`Rel::best`).
+pub(super) fn waves_unshared() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| matches!(std::env::var("RERAIL_FORMS").as_deref(), Ok("waves-unshared")))
+}
+
+/// Measurement aids on the reads planned as an order made ahead (`Form::Order`): 0 none; 1 `RERAIL_FORMS=no-orders`,
+/// each read by a block hash index instead; 2 `RERAIL_FORMS=orders-unread`, its order built and dropped, the read by a
+/// block hash index (the order's build alone, against its reads); 3 `RERAIL_FORMS=class-orders`, an order only for a
+/// read mostly a join class's, 4 `walk-orders`, only for one mostly the walk's, each other read a block hash index's
+/// (which reader's reads the planner prices wrong).
+pub(super) fn orders_arm() -> u8 {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| match std::env::var("RERAIL_FORMS").as_deref() {
+        Ok("no-orders") => 1,
+        Ok("orders-unread") => 2,
+        Ok("class-orders") => 3,
+        Ok("walk-orders") => 4,
+        _ => 0,
+    })
+}
+
+/// `RERAIL_FORMS=no-waves` (a measurement aid): no producer writes an order for a later reader; each read is planned
+/// among the forms made from the frozen rows.
+fn waves_on() -> bool {
+    rerail_prof::code_rule_dsl::logic::profile::setting(|| !matches!(std::env::var("RERAIL_FORMS").as_deref(), Ok("no-waves")))
 }
 
 /// Counts a read's form as served, by name (the run's profile).
@@ -107,17 +174,23 @@ pub(super) fn planned(rel: &InRel, cols: &[usize]) -> Option<(Form, f64)> {
         return None;
     }
     let name = rel.name.get()?;
+    if waves_unread() && unread(rel, cols) {
+        return None;
+    }
     let Some(seen) = recorded(name, rel.k, cols) else {
         count("no read recorded (today's shape)");
         return None;
     };
     let distinct = cols.iter().map(|&c| rel.sketches.get(c).map_or(rel.len() as f64, |s| s.ndv() as f64)).sum();
     let read = read_of(seen, cols.len(), distinct, rel.lies_on(cols).is_some(), !rel.base);
-    let (form, ns) = access::cheapest(&read);
+    let (mut form, ns) = access::cheapest(&read);
+    if form == Form::Order && matches!((orders_arm(), read.class >= 0.5), (3, false) | (4, true)) {
+        form = Form::Block;
+    }
     if crate::code_rule_dsl::logic::profile::on() {
         crate::code_rule_dsl::logic::profile::decision("a derived input's read: its form (relation: k, key, form, its price and today's, a chunk)", || {
             let today = access::form_ns(if read.lies { Form::InPlace } else { Form::Block }, &read).unwrap_or(f64::NAN);
-            format!("{name}: k {}, key {cols:?}, {form:?}, {:.2} ms against {:.2} ms ({:.0} probes, {:.0} found, {:.0} rows)", rel.k, ns / 1e6, today / 1e6, read.probes, read.found, read.rows)
+            format!("{name}: k {}, key {cols:?}, {form:?}, {:.2} ms against {:.2} ms ({:.0} probes, {:.0} tests, {:.0} found, {:.0} rows, {:.0}% a class's)", rel.k, ns / 1e6, today / 1e6, read.probes, read.tests, read.found, read.rows, read.class * 100.0)
         });
     }
     Some((form, ns))
@@ -153,6 +226,10 @@ pub(super) fn written(rels: &mut [Rel]) {
     });
     for (i, cols, hashed) in wanted {
         count(if hashed { "an order led by its hash, its producer's" } else { "an order led by its columns, its producer's" });
+        if waves_unread() {
+            let key = (rels[i].table.clone(), rels[i].k, cols.clone());
+            rerail_prof::code_rule_dsl::logic::profile::filed::write(|w: &mut Written| w.0.insert(key));
+        }
         rels[i].want_order(&cols, hashed);
     }
 }

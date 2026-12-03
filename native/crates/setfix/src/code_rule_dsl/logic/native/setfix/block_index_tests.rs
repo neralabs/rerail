@@ -344,20 +344,24 @@ fn a_test_by_two_columns_reads_the_filter_built_ahead() {
     assert!(super::access::items(&reads, |name| (name == "hit").then(|| other.clone()), |_| None).is_empty(), "nothing offered");
 }
 
-/// The design "The Order Planner", P4: a read of `p` by its columns 1 and 2, which its first order (0, 1, 2) does not
-/// lead with. The run's first chunk has no record of it: its reader's open makes today's shape, a block hash index. Its
-/// read recorded (`serving::note`: half as many probes as rows), the next chunk's producer of `p` writes an order led by
-/// the key's columns with its rows, the read's cheapest form (`serving::written`); readers in two strata read it
-/// (`Csr::chain`), every row of a key found. A read probing more than its rows (by columns 2 and 0) is the reader's,
-/// an order made from the frozen rows (`Form::Order`); the producer writes nothing for it.
+/// The design "The Order Planner", P4: reads of `p` by its columns 1 and 2, and by 2 and 0, neither led by its first
+/// order (0, 1, 2). The run's first chunk has no record of them: its reader's open makes today's shape, a block hash
+/// index. Their reads recorded (`serving::note`), the next chunk plans each by its price: at the run's prices an order
+/// made from the frozen rows ahead of the walk (`Form::Order`) for both, the producer writing none
+/// (`serving::written`). An order the producer does write (`Rel::want_order`, as `written` asks where a producer's
+/// form is cheapest) is kept with its rows, led by the key's columns, and readers in two strata read it
+/// (`Csr::chain`), every row of a key found.
 #[test]
 fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer() {
     let _run = crate::code_rule_dsl::logic::profile::test_run();
     let n = 3000usize;
     let all: Vector<i64> = (0..n as i64).flat_map(|id| [id % 7, id, id % 5]).collect();
-    let produced = || {
+    let produced = |asked: Option<&[usize]>| {
         let mut rels = vec![super::Rel::new("p", b"iii", &[0, 1, 2])];
         super::serving::written(&mut rels);
+        if let Some(key) = asked {
+            rels[0].want_order(key, false);
+        }
         let mut rel = rels.pop().expect("p");
         for r in all.as_chunks::<3>().0 {
             rel.push(r);
@@ -367,30 +371,34 @@ fn a_reads_form_is_planned_from_the_earlier_chunks_and_written_by_its_producer()
         std::sync::Arc::new(rel)
     };
     // The first chunk: no record, no order of `p` on the key; its reader's open makes today's shape.
-    let first = produced();
+    let first = produced(None);
     let ix = first.index(&[1, 2]);
     assert!(ix.chain.is_none() && ix.block.is_some(), "the first chunk's reader: a block hash index, as before the planner");
-    super::serving::note("p", 3, &[2, 1], n as u64 / 2, n as u64 / 2, n as u64);
-    super::serving::note("p", 3, &[0, 2], 10 * n as u64, 10 * n as u64, n as u64);
-    // The next chunk: its producer writes the order; two readers (two strata) each read it, making none.
-    let next = produced();
+    super::serving::note("p", 3, &[2, 1], n as u64, n as u64, false, false, n as u64);
+    super::serving::note("p", 3, &[0, 2], 10 * n as u64, 10 * n as u64, false, false, n as u64);
+    // The next chunk: each read an order made ahead of its walk; the producer writes none.
+    let next = produced(None);
+    assert_eq!(next.chains.len(), 1, "its first order alone");
+    for key in [[1usize, 2], [2, 0]] {
+        let ix = next.index(&key);
+        assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by {key:?}: an order made ahead of its walk");
+    }
+    // A producer's order: kept with its rows, read by two strata, making none.
+    let written = produced(Some(&[2, 1]));
     for _stratum in 0..2 {
-        let ix = next.index(&[1, 2]);
+        let ix = written.index(&[1, 2]);
         let i = ix.chain.expect("the producer's order, kept with its rows");
-        let order = &next.chains[i];
+        let order = &written.chains[i];
         assert!(order.answers(&[1, 2]) && !order.is_hashed(), "an order led by the key's columns");
         assert_eq!(order.rows(), n, "every row in it");
         for (a, b) in [(0i64, 0i64), (7, 2), (23, 3), (24, 0)] {
-            let mut got: Vec<u32> = order.find(&next.rows, 3, &[a, b], None).ids().collect();
+            let mut got: Vec<u32> = order.find(&written.rows, 3, &[a, b], None).ids().collect();
             got.sort_unstable();
             let want: Vec<u32> = (0..n as u32).filter(|&id| all[id as usize * 3 + 1] == a && all[id as usize * 3 + 2] == b).collect();
             assert_eq!(got, want, "the rows of key ({a}, {b})");
         }
     }
-    assert_eq!(next.chains.len(), 2, "its first order and the read by (1, 2)'s");
-    assert!(!next.chains.iter().any(|c| c.answers(&[0, 2])), "no order written for the read by (0, 2)");
-    let ix = next.index(&[2, 0]);
-    assert!(ix.chain.is_none() && ix.block.is_none() && ix.ordered.is_some(), "the read by (0, 2): an order made ahead of its walk");
+    assert_eq!(written.chains.len(), 2, "its first order and the producer's");
 }
 
 /// Measurement aid (the design "The Order Planner", P1): every form of a read, made and probed through the reader's
@@ -474,9 +482,50 @@ fn every_forms_make_and_probe_costs() {
         let bits = rel.index_by_bitmaps(&cols, &cols);
         let made = cpu() - t0;
         assert_eq!(report("value bitmaps, every key column", made, &rel, &bits), want);
+        // A class's test of the whole key (`class_site`'s `Form::Hashed` and `Form::Group`), 64 keys at a time: an
+        // order-based read's sorted hash, made from the rows at its first test, or the block hash index's groups; each
+        // candidate's row checked.
+        {
+            let rel = fresh();
+            let ordered = super::Csr { ordered: Some(true), ..super::Csr::bare(&cols) };
+            let t0 = cpu();
+            let h = ordered.hashed(&rel);
+            let made = cpu() - t0;
+            let test = |keys: &[Vector<i64>]| {
+                let (t0, mut hit) = (cpu(), 0u64);
+                let (mut hs, mut out) = ([0u64; 64], [(0u32, 0u32); 64]);
+                for batch in keys.chunks(64) {
+                    for (t, key) in batch.iter().enumerate() {
+                        hs[t] = super::sorted_hash::hash_key(key.iter().copied());
+                    }
+                    let live = if batch.len() == 64 { u64::MAX } else { (1u64 << batch.len()) - 1 };
+                    h.candidates_word(&hs, live, &mut out);
+                    for (t, key) in batch.iter().enumerate() {
+                        hit += u64::from(h.ids(out[t]).iter().any(|&id| cols.iter().zip(key.iter()).all(|(&c, &v)| rel.at(id as usize).at(c) == v)));
+                    }
+                }
+                ((cpu() - t0) / keys.len() as f64, hit)
+            };
+            let ((s, hs), (r, hr)) = (test(&sorted), test(&random));
+            assert_eq!(hs, hr);
+            println!("{cols:?} {:<46} make {:>6.1} ns a row   test in key order {s:>8.0} ns   at random {r:>8.0} ns   ({hr} hits)", "a class's test: sorted hash", made / n as f64);
+            let (ib, i) = rel.block_index(&cols, true).expect("its block's index");
+            let test = |keys: &[Vector<i64>]| {
+                let (t0, mut hit) = (cpu(), 0u64);
+                for key in keys {
+                    let g = ib.relation().group(i, key.iter().fold(rerail_blocks::SEED, |h, &v| rerail_blocks::mix(h, v)));
+                    hit += u64::from(g.iter().any(|&id| cols.iter().zip(key.iter()).all(|(&c, &v)| rel.at(id as usize).at(c) == v)));
+                }
+                ((cpu() - t0) / keys.len() as f64, hit)
+            };
+            let ((s, gs), (r, gr)) = (test(&sorted), test(&random));
+            assert_eq!((gs, gr), (hs, hr), "both find every key");
+            println!("{cols:?} {:<46} make (above)          test in key order {s:>8.0} ns   at random {r:>8.0} ns   ({gr} hits)", "a class's test: block hash index's groups");
+        }
         // Written by the producer, a wave at a time, then read as the frozen relation's chain.
         let rest: Vec<usize> = (0..k).filter(|c| !cols.contains(c)).collect();
-        for (name, mut ix) in [("order led by the key's columns, each wave", Index::led(cols.iter().copied().chain(rest.iter().copied()).collect())), ("order led by the key's hash, each wave", Index::hashed(&cols, rest.clone()))] {
+        let led: Vector<usize> = cols.iter().copied().chain(rest.iter().copied()).collect();
+        for (name, mut ix) in [("order led by the key's columns, each wave", Index::led(led.clone())), ("the same, printed on the whole key", Index::printed_on(led, cols.len())), ("order led by the key's hash, each wave", Index::hashed(&cols, rest.clone()))] {
             let t0 = cpu();
             for w in 0..waves {
                 ix.settle(&flat, k, w as u32 + 1);
