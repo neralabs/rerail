@@ -1,0 +1,23 @@
+[package]
+name = "rerail-ukl-webgpu"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "UglyKL kernels on WebGPU (decision 0765): rerail-ukl-vec's WGSL validated by naga and run by wgpu, against the CPU path's results."
+
+[features]
+# The test-only items of the crates below, for the tests above them (native/Cargo.toml, `test-hooks`).
+test-hooks = ["rerail-ukl-vec/test-hooks"]
+
+[dependencies]
+# The kernels' vector tapes, their WGSL (`wgsl::write`), and the CPU path they are checked against.
+rerail-ukl-vec = { path = "../ukl_vec" }
+# WGSL's parser and validator: a kernel's text checked without a device.
+naga = { version = "30", features = ["wgsl-in"] }
+# A device to run it on (Metal on a Mac, Vulkan elsewhere), and a wait on its futures.
+wgpu = "30"
+pollster = "0.4"
+
+[dev-dependencies]
+# This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
+rerail-ukl-webgpu = { path = ".", features = ["test-hooks"] }

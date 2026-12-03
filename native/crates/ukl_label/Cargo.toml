@@ -28,3 +28,5 @@ rerail-ukl-label = { path = ".", features = ["test-hooks"] }
 # where no code is compiled at run time (Cranelift's JIT has no wasm build).
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 rerail-ukl-vec = { path = "../ukl_vec", features = ["test-hooks"] }
+# The kernel on WebGPU (`paths::the_label_parents_on_webgpu_as_on_the_cpu`): its WGSL run by wgpu.
+rerail-ukl-webgpu = { path = "../ukl_webgpu", features = ["test-hooks"] }
