@@ -172,11 +172,14 @@ hit is named by location only.
 <summary>Setup, for maintainers</summary>
 
 - **Environment `release-prep` and variable `RELEASE_PREP_AWS_ROLE_ARN`:** the IAM role the model reaches Bedrock
-  through, by OIDC: trusted only for `repo:neralabs/rerail:environment:release-prep`, allowed only to invoke the models
-  in `us-east-1`. No Bedrock key is stored.
-- **Variable `RELEASE_PREP_MODEL`:** the Bedrock model id or inference profile of an Opus model. The orchestrator runs
-  on it. The lead and docs agents run on Opus and the per-item agents on Sonnet, as `.claude/agents/release-prep-*.md`
-  set.
+  through, by OIDC: trusted only for `repo:neralabs@212055697/rerail@1407757730:environment:release-prep` (this
+  organization's OIDC subject names the owner and repository by id), allowed only to invoke two inference profiles in
+  `us-east-1`, the Opus one `RELEASE_PREP_MODEL` names and `us.anthropic.claude-sonnet-5-5`. No Bedrock key is stored.
+- **Variable `RELEASE_PREP_MODEL`:** the Bedrock inference profile of an Opus model, `us.anthropic.claude-opus-5-5`.
+  The orchestrator runs on it, and so do the lead and docs agents: their `model: opus` resolves to the run's model. The
+  per-item agents (`release-prep-entry`, `release-prep-pr` and `release-prep-checklist`) name the Sonnet profile
+  `us.anthropic.claude-sonnet-5-5` in their files, since on Bedrock the `sonnet` alias resolves to an older Sonnet the
+  role does not allow. A newer profile means changing those three files and the role together.
 - **Variable `RELEASE_PREP_GUARD`:** `on` turns the merge guard on. Turn it on after the first green run, a full pass
   by hand. Turn it off when the model cannot run at all, such as when Bedrock is down: the ruleset has no bypass.
 - **Variable `REVIEWER_APP_CLIENT_ID` and secret `REVIEWER_APP_PRIVATE_KEY`:** the `neralabs-reviewer` app, which
@@ -249,8 +252,10 @@ real paths), none inside another but the stable tree, inside `$OUT`.
 5. In `$CLONE`, run `node "$TRUSTED/scripts/release/prep/plan.mjs" "$OUT"`.
 6. Set, for the model step only, `TASK_WORK="$CLONE"`, `TASK_OUT="$OUT"`, `TASK_TRUSTED="$TRUSTED"` and
    `TASK_CONFIG="$TRUSTED/.github/release-prep.md"`: the guard and the model's scripts read them. In `$CLONE`, run
-   `claude -p "/release-prep $OUT"` with the flags `scripts/run-task.sh` in `$REVIEWER` passes: `--model` (an Opus
-   model), `--max-turns` set to `$OUT/task.json`'s `maxTurns` (200 for an incremental run, 800 for an entries run or a
+   `claude -p "/release-prep $OUT"` on Bedrock, as `run-task.sh` runs it (`CLAUDE_CODE_USE_BEDROCK=1` and `AWS_REGION`,
+   with credentials that may invoke both profiles above: the per-item agents name a Bedrock profile, which no other
+   provider serves), and with the flags `scripts/run-task.sh` in `$REVIEWER` passes: `--model` (the Opus profile),
+   `--max-turns` set to `$OUT/task.json`'s `maxTurns` (200 for an incremental run, 800 for an entries run or a
    full pass), `--permission-mode dontAsk`, `--tools`, `--disallowedTools`, `--add-dir "$OUT"`,
    `--add-dir "$TRUSTED"`, and `--allowedTools` set to what `node "$REVIEWER/poster/src/cli.ts" task-allowed` prints
    with those variables set. Add `--settings <file>`, a file outside those folders holding `run-task.sh`'s settings:

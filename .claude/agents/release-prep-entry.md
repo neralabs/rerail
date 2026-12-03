@@ -1,7 +1,7 @@
 ---
 name: release-prep-entry
 description: "Release prep: checks a batch of up to six release-note bullets since the stable release against the code on main and the stable tag, and writes its findings and exact text edits to its two files. Started only by the /release-prep skill."
-model: sonnet
+model: us.anthropic.claude-sonnet-5-5
 tools: Read, Grep, Glob, Write
 maxTurns: 100
 ---

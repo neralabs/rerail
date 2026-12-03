@@ -1,7 +1,7 @@
 ---
 name: release-prep-checklist
 description: "Release prep: checks one Release pull request checklist item (not Documentation) over the whole tree on main, and writes its findings and exact text edits to its two files. Started only by the /release-prep skill on a full pass."
-model: sonnet
+model: us.anthropic.claude-sonnet-5-5
 tools: Read, Grep, Glob, Write
 maxTurns: 60
 ---

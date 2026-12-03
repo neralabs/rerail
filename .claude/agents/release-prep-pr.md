@@ -1,7 +1,7 @@
 ---
 name: release-prep-pr
 description: "Release prep: checks one or a few pull requests merged to main for what the Release pull request needs (their entries, the earlier entries they affect, docs, skills and slash commands, package pages, scrub) and writes its findings and exact text edits to its two files. Started only by the /release-prep skill."
-model: sonnet
+model: us.anthropic.claude-sonnet-5-5
 tools: Read, Grep, Glob, Write
 maxTurns: 80
 ---

@@ -99,7 +99,8 @@ Also note, for yourself:
 
 Start subagents with the Agent tool, several per message, at most eight running at once. Give each a name (below) and
 a prompt of the baseline path, its two answer files, `<out>/findings/<name>.json` and `<out>/edits/<name>.json`, its
-items and what this step names for it, nothing else.
+items and what this step names for it, nothing else. Never give the Agent tool a `model`: each agent's file names
+the model it runs on, and a model on the call would replace it with an alias the run's Bedrock role may not allow.
 
 - **Every run:** split `prs`, in order, over at most eight `release-prep-pr` agents: one PR each while there are eight
   or fewer, else runs of consecutive PRs as even as possible (20 PRs: four of three, four of two). Name each

@@ -825,17 +825,25 @@ describe("release-prep subagents", () => {
   /** The frontmatter of `.claude/agents/<name>.md`. */
   const frontmatter = (name) => parse(/^---\n([\s\S]*?)\n---\n/u.exec(readFileSync(join(agents, `${name}.md`), "utf8"))[1]);
 
-  it("runs the lead and the docs agent on Opus and the per-item agents on Sonnet, with turn caps sized to their batches", () => {
+  it("runs the lead and the docs agent on the run's Opus and the per-item agents on the Sonnet profile the role allows, with turn caps sized to their batches", () => {
+    // On Bedrock the `sonnet` alias resolves to an older Sonnet the release-prep role does not allow; `opus` resolves
+    // to the run's own model, RELEASE_PREP_MODEL.
+    const sonnet = "us.anthropic.claude-sonnet-5-5";
     const expected = {
       "release-prep-lead": { model: "opus", maxTurns: 40 },
       "release-prep-docs": { model: "opus", maxTurns: 80 },
-      "release-prep-entry": { model: "sonnet", maxTurns: 100 },
-      "release-prep-pr": { model: "sonnet", maxTurns: 80 },
-      "release-prep-checklist": { model: "sonnet", maxTurns: 60 },
+      "release-prep-entry": { model: sonnet, maxTurns: 100 },
+      "release-prep-pr": { model: sonnet, maxTurns: 80 },
+      "release-prep-checklist": { model: sonnet, maxTurns: 60 },
     };
     for (const [name, { model, maxTurns }] of Object.entries(expected)) {
       expect(frontmatter(name), name).toMatchObject({ name, model, maxTurns });
     }
+  });
+
+  it("has the skill start each agent with no model, which on the Agent call would override the agent's pinned one with an alias", () => {
+    const skill = readFileSync(join(agents, "..", "skills", "release-prep", "SKILL.md"), "utf8");
+    expect(skill).toContain("Never give the Agent tool a `model`");
   });
 
   it("has the lead say a version since stable was never published, as docs/release.md asks, and no other internal event", () => {
