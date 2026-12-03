@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-postgres-migrations",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Rerail rule pack: Postgres migration practice rules for SET NOT NULL, constraints and index builds that lock an existing table in SQL migrations, and for a migration that locks one with no lock_timeout set.",
   "keywords": [
     "rerail",

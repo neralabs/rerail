@@ -325,7 +325,7 @@ describe("rerail scan with no daemon", () => {
   test("lists a changed submodule whose Git folder's config holds no entry as it lists one whose config is whole", async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-no-daemon-"));
     roots.push(root);
-    const env = { ...process.env, RERAIL_HOME: join(root, ".rerail-home"), RERAIL_AUTOSTART: "0", RERAIL_EXPERIMENTAL_HEADLESS_SCAN: "1" };
+    const env = { ...process.env, RERAIL_HOME: join(root, ".rerail-home"), RERAIL_AUTOSTART: "0" };
 
     const scans = [await scannedPaths(await checkoutWithSubmodule(root, "whole"), env), await scannedPaths(await checkoutWithSubmodule(root, "empty"), env)];
 
@@ -336,7 +336,7 @@ describe("rerail scan with no daemon", () => {
   test("answers in a checkout with 150 checked-out submodules, as Git's own diff does there within Git's time limit", async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-no-daemon-"));
     roots.push(root);
-    const env = { ...process.env, RERAIL_HOME: join(root, ".rerail-home"), RERAIL_AUTOSTART: "0", RERAIL_EXPERIMENTAL_HEADLESS_SCAN: "1" };
+    const env = { ...process.env, RERAIL_HOME: join(root, ".rerail-home"), RERAIL_AUTOSTART: "0" };
 
     const scanned = await scannedPaths(await checkoutWithSubmodules(root, 150), env);
 

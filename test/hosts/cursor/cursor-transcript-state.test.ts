@@ -107,19 +107,26 @@ describe("a Cursor transcript state that does not parse", () => {
     expect(JSON.parse(await readFile(state, "utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: false });
   });
 
-  it("keeps a session that sends its own text from recording it again, where the damaged state still says so", async () => {
+  it("reads the transcript of a session that sends its own text only until its next prompt marks it again", async () => {
     const { storage, state, transcript, common } = await session(`${prompt("prompt one")}\n${line("assistant", "answer one")}\n`);
     const hook = { ...common, transcript_path: transcript };
     const loop = recordingLoop();
     await handleCursorEvent({ ...hook, hook_event_name: "beforeSubmitPrompt", prompt: "prompt one" }, loop, storage);
     await handleCursorEvent({ ...hook, hook_event_name: "afterAgentResponse", text: "answer one" }, loop, storage);
     const sent = loop.events.length;
-    // The state no longer parses, but still reads "nativeTextMode":true.
+    // The state no longer parses, though its text still reads "nativeTextMode":true: nothing is read from it.
     await writeFile(state, (await readFile(state, "utf8")).replace('"latestAssistantText":"', '"latestAssistantText":#'));
     await handleCursorEvent({ ...hook, ...tool("t1"), hook_event_name: "preToolUse" }, loop, storage);
 
-    // Before, the reset dropped that mark, and this hook read the transcript's prompt and reply again under new ids.
-    expect(loop.events.slice(sent).map(event => event.kind)).toEqual(["call"]);
-    expect(JSON.parse(await readFile(state, "utf8"))).toEqual({ path: null, offset: 0, latestAssistantText: "", nativeTextMode: true });
+    // The cost the docs name: the prompt and reply its hooks sent come again, under the transcript's ids.
+    expect(loop.events.slice(sent).map(event => event.kind)).toEqual(["user-prompt", "assistant-message", "call"]);
+    const read = loop.events.length;
+    await writeFile(transcript, `${prompt("prompt two")}\n${line("assistant", "answer two")}\n`, { flag: "a" });
+    await handleCursorEvent({ ...hook, hook_event_name: "beforeSubmitPrompt", prompt: "prompt two" }, loop, storage);
+    await handleCursorEvent({ ...hook, ...tool("t2"), hook_event_name: "preToolUse" }, loop, storage);
+
+    // Its next prompt marks it again, and the transcript is read no more.
+    expect(loop.events.slice(read).map(event => event.kind)).toEqual(["user-prompt", "call"]);
+    expect(JSON.parse(await readFile(state, "utf8"))).toMatchObject({ nativeTextMode: true });
   });
 });

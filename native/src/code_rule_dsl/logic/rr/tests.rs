@@ -3314,6 +3314,9 @@ fn files_with_tests() -> Vec<PathBuf> {
 /// Every test a rule file carries passes (`rerail-engine test-rr` over `docs/rule-syntax/`).
 #[test]
 fn rule_files_pass_their_own_tests() {
+    // Every `.test` block of every rule file, one after another: 586 s of the default 600 on CI (run 46947964836),
+    // and each rule test added grows it. It has a CI leg of its own (rule-file-tests), inside the job's 20 minutes.
+    crate::test_watchdog::allow(std::time::Duration::from_secs(900));
     let work = crate::code_rule_dsl::prefilter::tests::temp().with_extension("rr-tests");
     let mut failed = Vec::new();
     let mut ran = 0;
