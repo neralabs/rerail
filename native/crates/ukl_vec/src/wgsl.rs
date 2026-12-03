@@ -975,6 +975,8 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                     self.atomic.insert(row);
                 }
             }
+            // A call that does nothing (`ukl_msg_release(m)` on WebGPU): not written, nor its function.
+            "call_expression" if self.idle(x)? => return Ok(()),
             "call_expression" => {
                 let f = self.bare(self.child(x, "function")?);
                 let fname = self.u.target(self.text(f));
@@ -2311,6 +2313,7 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
                 }
                 vec![format!("{}{op}", l.s)]
             }
+            "call_expression" if self.idle(e)? => Vec::new(),
             "call_expression" => {
                 let v = self.call(e)?;
                 let f = self.text(self.bare(self.child(e, "function")?));
@@ -2329,6 +2332,28 @@ impl<'u, 'a, 't> Writer<'u, 'a, 't> {
             }
             k => return Err(self.err(e, &format!("the expression `{k}` as a statement"))),
         })
+    }
+
+    /// Whether call `x` does nothing: a function of the program whose body only voids its parameters (`(void)m;`),
+    /// its arguments names and constants.
+    fn idle(&self, x: usize) -> R<bool> {
+        let f = self.text(self.bare(self.child(x, "function")?));
+        if builtin(f).is_some() || self.u.forwarders.contains_key(f) || self.u.overloads.contains_key(f) {
+            return Ok(false);
+        }
+        let Some(&d) = self.u.functions.get(f) else { return Ok(false) };
+        let plain = |a: usize| matches!(self.kind(self.bare(a)), "identifier" | "number_literal" | "true" | "false");
+        if !self.c.named_children(self.child(x, "arguments")?).into_iter().all(plain) {
+            return Ok(false);
+        }
+        let Some(body) = self.c.child(d, "body") else { return Ok(false) };
+        Ok(self.c.named_children(body).into_iter().all(|st| match self.kind(st) {
+            "comment" => true,
+            "expression_statement" => self.c.named_children(st).first().is_some_and(|&e| {
+                self.kind(e) == "cast_expression" && self.c.child(e, "type").is_some_and(|t| self.text(t).trim() == "void") && self.c.child(e, "value").is_some_and(plain)
+            }),
+            _ => false,
+        }))
     }
 
     /// The index of the pointer `x` names, where `x` is a pointer that is moved.

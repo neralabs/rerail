@@ -1,21 +1,25 @@
-// ukl/msg.h: a message, the one form in which a thread or a group hands data to another (the WebGPU design page,
-// "Hand-offs between groups"). Its writer sets its values under a tag, then posts it; its reader opens it under the
-// tag it expects and gets each value, either of which may say "not yet" (the reader waits a bounded time, or takes
-// its fallback). Every backend keeps one source; each lowers the message to what is correct on it:
+// ukl/msg.h: a message, the one form in which a thread or a group hands data to another while both run (the WebGPU
+// design page, "Hand-offs"). Its writer sets its values under a tag and releases them before the store that tells
+// others (its own protocol's: a flag, a state, a claim, a count, a queue's slot); its reader, having seen that store,
+// acquires the message and gets each value under the tag it expects. A get may say "not yet": the reader waits a
+// bounded time, or takes its fallback. Every backend keeps one source; each lowers the message to what is correct
+// on it:
 //
-// - Metal, CUDA, HIP, OpenCL, the CPU's: the values are plain words after one flag word. A post is a device fence,
-//   then the tag stored in the flag; an open is the flag loaded, and on its tag a device fence. A get is a plain load.
-// - WebGPU: WGSL has no fence, and its atomics are relaxed, which order no word against another; a single word, though,
-//   is always read whole. So each value is two words, each its 16-bit half under the 16-bit tag, written and read
-//   as atomics: a value is taken only once both of its words carry the tag. Correct under WebGPU's memory model,
-//   with no fence and no barrier; a post is nothing, and an open says yes (its gets say whether each value is there).
+// - Metal, CUDA, HIP, OpenCL, the CPU's: a value is a plain word. A release and an acquire are device fences, and a
+//   get always has its value: the fences order it against the protocol's store and load.
+// - WebGPU: WGSL has no fence, and its atomics are relaxed, which order no word against another; a single word,
+//   though, is always read whole. So a value is two words, each its 16-bit half under the 16-bit tag, written and
+//   read as atomics, and a get has its value only once both of its words carry the tag. A release and an acquire are
+//   nothing. Correct under WebGPU's memory model, with no fence and no barrier.
 //
 // The rules, the same on every backend:
 // - A tag is 1 to 65535. A message's storage is zeroed before its first tag (0 is no tag), and each value is set
-//   once a tag. A tag may follow another in the same storage; a reader of the old tag then gets "not yet".
-// - The writer's sets are done before its post: one thread's own, or a group's after a group barrier, its one
-//   thread posting.
-// - Storage: `UKL_MSG_WORDS(n)` words for `n` values.
+//   once a tag; a later tag may reuse the storage (a reader of the earlier one then gets "not yet" on WebGPU, and
+//   its protocol word says so elsewhere).
+// - What a reader expects a value under is known to it: the run's epoch, a phase, a round, a slot's turn.
+// - A message's words are read and written by these operations only. `ukl_msg_release` and `ukl_msg_acquire` are the
+//   library's only device fences: no other code orders memory between groups.
+// - Storage: `UKL_MSG_WORDS(n)` words for `n` values; a 64-bit value is two.
 #pragma once
 #include <ukl/backend.h>
 
@@ -30,6 +34,9 @@ UKL_INLINE UklMsg ukl_msg(UKL_GLOBAL uint32_t* w)
     return m;
 }
 
+// The tag of `x` (a run's epoch, a round, a turn): 1 to 65535, never 0.
+UKL_INLINE uint32_t ukl_msg_tag(uint32_t x) { return x % 65535u + 1u; }
+
 #if defined(UKL_WEBGPU)
 #define UKL_MSG_WORDS(n) (2u * (n))
 
@@ -39,47 +46,51 @@ UKL_INLINE void ukl_msg_set(UklMsg m, uint32_t i, uint32_t v, uint32_t tag)
     ukl_atomic_store(&m.w[2u * i], t | (v & 0xffffu));
     ukl_atomic_store(&m.w[2u * i + 1u], t | (v >> 16));
 }
-UKL_INLINE void ukl_msg_post(UklMsg m, uint32_t tag)
-{
-    (void)m;
-    (void)tag;
-}
-UKL_INLINE bool ukl_msg_open(UklMsg m, uint32_t tag)
-{
-    (void)m;
-    (void)tag;
-    return true;
-}
 UKL_INLINE bool ukl_msg_get(UklMsg m, uint32_t i, uint32_t tag, UKL_PRIVATE uint32_t* v)
 {
     uint32_t lo = ukl_atomic_load(&m.w[2u * i]), hi = ukl_atomic_load(&m.w[2u * i + 1u]);
     *v = (lo & 0xffffu) | (hi << 16);
     return (lo >> 16) == tag && (hi >> 16) == tag;
 }
+UKL_INLINE void ukl_msg_release(UklMsg m) { (void)m; }
+UKL_INLINE void ukl_msg_acquire(UklMsg m) { (void)m; }
 #else
-#define UKL_MSG_WORDS(n) ((n) + 1u)
+#define UKL_MSG_WORDS(n) (n)
 
 UKL_INLINE void ukl_msg_set(UklMsg m, uint32_t i, uint32_t v, uint32_t tag)
 {
     (void)tag;
-    m.w[1u + i] = v;
-}
-UKL_INLINE void ukl_msg_post(UklMsg m, uint32_t tag)
-{
-    ukl_fence_device();
-    ukl_atomic_store(&m.w[0], tag);
-}
-UKL_INLINE bool ukl_msg_open(UklMsg m, uint32_t tag)
-{
-    if (ukl_atomic_load(&m.w[0]) != tag)
-        return false;
-    ukl_fence_device();
-    return true;
+    m.w[i] = v;
 }
 UKL_INLINE bool ukl_msg_get(UklMsg m, uint32_t i, uint32_t tag, UKL_PRIVATE uint32_t* v)
 {
     (void)tag;
-    *v = m.w[1u + i];
+    *v = m.w[i];
     return true;
 }
+UKL_INLINE void ukl_msg_release(UklMsg m)
+{
+    (void)m;
+    ukl_msg_fence_device();
+}
+UKL_INLINE void ukl_msg_acquire(UklMsg m)
+{
+    (void)m;
+    ukl_msg_fence_device();
+}
 #endif
+
+// The common protocol: one flag word that holds the tag once the values are set (`post`), and is seen holding it
+// before they are read (`open`).
+UKL_INLINE void ukl_msg_post(UklMsg m, UKL_GLOBAL uint32_t* flag, uint32_t tag)
+{
+    ukl_msg_release(m);
+    ukl_atomic_store(flag, tag);
+}
+UKL_INLINE bool ukl_msg_open(UklMsg m, UKL_GLOBAL uint32_t* flag, uint32_t tag)
+{
+    if (ukl_atomic_load(flag) != tag)
+        return false;
+    ukl_msg_acquire(m);
+    return true;
+}

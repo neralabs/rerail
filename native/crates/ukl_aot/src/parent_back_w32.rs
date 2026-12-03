@@ -132,7 +132,7 @@ unsafe fn b1_r3sso4_p(l: &Launch, lid0: u32, k: R<8>, seen: *mut u32, x1: u32, x
 				let t31 = x7;
 				x7 = x7 - t30;
 			}
-			::rerail_ukl_lanes::lib_ukl::ukl_fence_device(::rerail_ukl_lanes::of_mask::<32>(words8(t14)));
+			::rerail_ukl_lanes::lib_ukl::ukl_msg_fence_device(::rerail_ukl_lanes::of_mask::<32>(words8(t14)));
 			let t32 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_add(::rerail_ukl_lanes::of_mask::<32>(words8(t14)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 32>(arg4_x3.wrapping_add(32u64.wrapping_mul(4u64) as usize) as usize), ::rerail_ukl_lanes::V::<u32, ::rerail_ukl_lanes::U, 32>(1u32))));
 		}
 		let t33: R<8> = R(core::array::from_fn(|r| vbicq_u32(vandq_u32(t0[r], live[r]), t1[r])));
@@ -237,7 +237,7 @@ unsafe fn b1_r3sso4_f(l: &Launch, lid0: u32, seen: *mut u32, x1: u32, x2: u32, a
 				let t31 = x7;
 				x7 = x7 - t30;
 			}
-			::rerail_ukl_lanes::lib_ukl::ukl_fence_device(::rerail_ukl_lanes::of_mask::<32>(words8(t14)));
+			::rerail_ukl_lanes::lib_ukl::ukl_msg_fence_device(::rerail_ukl_lanes::of_mask::<32>(words8(t14)));
 			let t32 = regs8(::rerail_ukl_lanes::words32(::rerail_ukl_lanes::lib_ukl::ukl_atomic_add(::rerail_ukl_lanes::of_mask::<32>(words8(t14)), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 32>(arg4_x3.wrapping_add(32u64.wrapping_mul(4u64) as usize) as usize), ::rerail_ukl_lanes::V::<u32, ::rerail_ukl_lanes::U, 32>(1u32))));
 		}
 		let t33: R<8> = R(core::array::from_fn(|r| vbicq_u32(vandq_u32(t0[r], live[r]), t1[r])));

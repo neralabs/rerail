@@ -1,5 +1,5 @@
-// Messages between groups (ukl/msg.h): group g sets its 256 values under the round's tag and posts them; group g
-// reads group g-1's, waiting a bounded time. Before it sets its own, it gets group g-1's once, so a cache that does
+// Messages between groups (ukl/msg.h): group g sets its 256 values under the round's tag and posts them (its flag word
+// the tag); group g reads group g-1's, waiting a bounded time. Before it sets its own, it gets group g-1's once, so a cache that does
 // not see other groups' writes holds the round before's. bad[0] counts values taken wrong, bad[1] waits run out.
 // A group is 256 threads.
 #include <ukl/msg.h>
@@ -10,26 +10,28 @@
 UKL_INLINE uint32_t handoff_value(uint32_t tag, uint32_t g, uint32_t lid) { return (tag * 2654435761u) ^ (g * 40503u) ^ lid; }
 
 UKL_DEFINE_KERNEL(explorer, handoff,
-                  RWBUFFER, uint32_t, words, "[groups * UKL_MSG_WORDS(256)]",
+                  RWBUFFER, uint32_t, words, "[groups * (1 + UKL_MSG_WORDS(256))]",
                   RWBUFFER, uint32_t, bad,   "[3]",
                   ROBUFFER, uint32_t, round, "[1]",
                   TGID0,    uint32_t, g,     ,
                   LID0,     uint32_t, lid,   )
 {
     uint32_t tag = round[0];
-    UklMsg mine = ukl_msg(words + g * UKL_MSG_WORDS(HANDOFF_N));
-    UklMsg prev = ukl_msg(words + (g == 0u ? 0u : g - 1u) * UKL_MSG_WORDS(HANDOFF_N));
+    // A group's flag word, then its message.
+    UKL_GLOBAL uint32_t* at = words + g * (1u + UKL_MSG_WORDS(HANDOFF_N));
+    UKL_GLOBAL uint32_t* before = words + (g == 0u ? 0u : g - 1u) * (1u + UKL_MSG_WORDS(HANDOFF_N));
+    UklMsg mine = ukl_msg(at + 1u), prev = ukl_msg(before + 1u);
     uint32_t early = 0u;
     if (g != 0u)
         (void)ukl_msg_get(prev, lid, tag, &early);
     ukl_msg_set(mine, lid, handoff_value(tag, g, lid), tag);
     ukl_tg_barrier_device();
     if (lid == 0u)
-        ukl_msg_post(mine, tag);
+        ukl_msg_post(mine, at, tag);
     if (g == 0u)
         return;
     uint32_t v = 0u, k = 0u;
-    while (k < HANDOFF_SPIN && !(ukl_msg_open(prev, tag) && ukl_msg_get(prev, lid, tag, &v)))
+    while (k < HANDOFF_SPIN && !(ukl_msg_open(prev, before, tag) && ukl_msg_get(prev, lid, tag, &v)))
         k++;
     if (k == HANDOFF_SPIN)
         ukl_atomic_add(&bad[1], 1u);

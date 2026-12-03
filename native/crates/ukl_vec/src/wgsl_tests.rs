@@ -1021,18 +1021,22 @@ fn ukl_msg_set(m: UklMsg, i: u32, v: u32, tag: u32) {
     atomicStore(&words[m.w + (2u * i + 1u)], t | (v >> 16));
 }
 
-fn ukl_msg_post(m: UklMsg, tag: u32) {
-}
-
-fn ukl_msg_open(m: UklMsg, tag: u32) -> bool {
-    return true;
-}
-
 fn ukl_msg_get(m: UklMsg, i: u32, tag: u32, v: ptr<function, u32>) -> bool {
     let lo = atomicLoad(&words[m.w + 2u * i]);
     let hi = atomicLoad(&words[m.w + (2u * i + 1u)]);
     *v = (lo & 0xffffu) | (hi << 16);
     return lo >> 16 == tag && hi >> 16 == tag;
+}
+
+fn ukl_msg_post(m: UklMsg, flag: u32, tag: u32) {
+    atomicStore(&words[flag], tag);
+}
+
+fn ukl_msg_open(m: UklMsg, flag: u32, tag: u32) -> bool {
+    if (atomicLoad(&words[flag]) != tag) {
+        return false;
+    }
+    return true;
 }
 
 fn handoff_value(tag: u32, g: u32, lid: u32) -> u32 {
@@ -1044,8 +1048,10 @@ fn handoff(@builtin(local_invocation_id) local_id: vec3u, @builtin(workgroup_id)
     let g = group_id.x;
     let lid = local_id.x;
     let tag = round[0];
-    let mine = ukl_msg(g * (2u * 256u));
-    let prev = ukl_msg(select(g - 1u, 0u, g == 0u) * (2u * 256u));
+    let at = g * (1u + 2u * 256u);
+    let before = select(g - 1u, 0u, g == 0u) * (1u + 2u * 256u);
+    let mine = ukl_msg(at + 1u);
+    let prev = ukl_msg(before + 1u);
     var early = 0u;
     if (g != 0u) {
         ukl_msg_get(prev, lid, tag, &early);
@@ -1054,14 +1060,14 @@ fn handoff(@builtin(local_invocation_id) local_id: vec3u, @builtin(workgroup_id)
     storageBarrier();
     workgroupBarrier();
     if (lid == 0u) {
-        ukl_msg_post(mine, tag);
+        ukl_msg_post(mine, at, tag);
     }
     if (g == 0u) {
         return;
     }
     var v = 0u;
     var k = 0u;
-    while (k < 1u << 20 && !(ukl_msg_open(prev, tag) && ukl_msg_get(prev, lid, tag, &v))) {
+    while (k < 1u << 20 && !(ukl_msg_open(prev, before, tag) && ukl_msg_get(prev, lid, tag, &v))) {
         k++;
     }
     if (k == 1u << 20) {
