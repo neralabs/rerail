@@ -857,6 +857,32 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { atom
 #define ukl_atomic_load_local(p) atomicLoad(p)
 #define ukl_atomic_store_local(p, v) atomicStore((p), (v))
 
+// The SIMD group: WGSL's subgroup, at the device's size (`UKL_SIMD_WIDTH`, which the kernel is compiled for), its
+// lanes a 1-D workgroup's invocations in order. Shuffles as Metal's: a lane out of the group reads its own value
+// (WGSL leaves it undefined, so those that can be out say so). The ballot is the first word of WGSL's.
+#define ukl_sg_shuffle(v, l) subgroupShuffle((v), (l))
+#define ukl_sg_shuffle_xor(v, m) subgroupShuffleXor((v), (m))
+UKL_INLINE uint32_t ukl_sg_shuffle_up(uint32_t v, uint32_t d)
+{
+    uint32_t r = subgroupShuffleUp(v, d);
+    return subgroupInvocationId() >= d ? r : v;
+}
+UKL_INLINE uint32_t ukl_sg_shuffle_down(uint32_t v, uint32_t d)
+{
+    uint32_t r = subgroupShuffleDown(v, d);
+    return subgroupInvocationId() + d < UKL_SIMD_WIDTH ? r : v;
+}
+#if UKL_SIMD_WIDTH <= 32
+#define ukl_sg_ballot(b) subgroupBallot(b).x
+#endif
+#define UKL_NATIVE_SG_REDUCE 1
+#define ukl_sg_sum_native(v) subgroupAdd(v)
+#define ukl_sg_min_native(v) subgroupMin(v)
+#define ukl_sg_max_native(v) subgroupMax(v)
+#define UKL_NATIVE_SG_SCAN 1
+#define ukl_sg_inclusive_sum_native(v) subgroupInclusiveAdd(v)
+#define ukl_sg_exclusive_sum_native(v) subgroupExclusiveAdd(v)
+
 #else
 #  error "the UKL library has no intrinsics for this backend (ukl/backend.h)"
 #endif
