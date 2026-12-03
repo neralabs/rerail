@@ -452,6 +452,68 @@ pub fn runs_in<V: Vals + ?Sized>(v: &V, r: Range<usize>) -> usize {
     runs
 }
 
+/// The run starts among `xs` (at most 64 values), bit `j` for `xs[j]`: each value not the one before it (`before`
+/// for the first; none: the first a start). Compared two values a vector where there are vectors (`starts_neon`),
+/// else one at a time; either the same bits.
+#[inline]
+pub fn starts_of(before: Option<i64>, xs: &[i64]) -> u64 {
+    assert!(xs.len() <= 64, "64 values at most");
+    if xs.is_empty() {
+        return 0;
+    }
+    let first = u64::from(before != Some(xs[0]));
+    #[cfg(target_arch = "aarch64")]
+    {
+        first | starts_neon(xs)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        first | starts_scalar(xs)
+    }
+}
+
+/// `starts_of`'s bits past the first, a value at a time.
+#[inline]
+pub fn starts_scalar(xs: &[i64]) -> u64 {
+    let mut m = 0u64;
+    for j in 1..xs.len() {
+        m |= u64::from(xs[j] != xs[j - 1]) << j;
+    }
+    m
+}
+
+/// `starts_of`'s bits past the first, eight values a step: four 64-bit compares of each value with the one before it,
+/// narrowed to a byte each and folded to eight bits (each lane its bit's weight, summed across); the last few values
+/// one at a time (`starts_scalar`'s).
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub fn starts_neon(xs: &[i64]) -> u64 {
+    use core::arch::aarch64::*;
+    let n = xs.len();
+    let mut m = 0u64;
+    // Values 1..=8 in each step `s` are `xs[8s + 1..8s + 9]`, compared with `xs[8s..8s + 8]`.
+    let mut s = 0;
+    // SAFETY: each load reads `xs[8s..8s + 9]`, within `xs` while `8s + 9 <= n`; NEON is aarch64's baseline.
+    unsafe {
+        let weights = vld1_u8([1u8, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+        while 8 * s + 9 <= n {
+            let p = xs.as_ptr().add(8 * s);
+            let eq = |o: usize| vceqq_s64(vld1q_s64(p.add(o + 1)), vld1q_s64(p.add(o)));
+            let (e0, e1, e2, e3) = (eq(0), eq(2), eq(4), eq(6));
+            let w01 = vcombine_u32(vmovn_u64(e0), vmovn_u64(e1));
+            let w23 = vcombine_u32(vmovn_u64(e2), vmovn_u64(e3));
+            let bytes = vmovn_u16(vcombine_u16(vmovn_u32(w01), vmovn_u32(w23)));
+            let same = vaddv_u8(vand_u8(bytes, weights));
+            m |= u64::from(!same) << (8 * s + 1);
+            s += 1;
+        }
+    }
+    for j in 8 * s + 1..n {
+        m |= u64::from(xs[j] != xs[j - 1]) << j;
+    }
+    m
+}
+
 /// The line's residuals over `v`: the words they pack in, their bits and their minimum, or `usize::MAX` words
 /// when the line cannot beat `bits` a value. `sample` is the residuals' range at every 64th row (taken in the
 /// range's read): it is within the full one, so when it already needs `bits`, the full pass is skipped. The pass
@@ -710,14 +772,11 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
             // A piece's runs start at the runs before it.
             p.scan(n, |r| runs_in(v, r), |r, k| {
                 let (mut wv, mut ws) = (BitW::new(d, k * c.bits as usize, c.bits), BitW::new(s, k * c.rbits as usize, c.rbits));
-                // A chunk at a time (`view`): each value compared with the one before it, a run's start written to
-                // the starts' buffers at their count, which a start alone advances (no branch a value: runs of a few
-                // values mispredicted one), then the chunk's starts packed.
-                // The values' buffer cleared as far as the piece reads (`buf_of`); the starts' left unwritten until a
-                // start is (a column of a few values cleared 6 KB a call).
+                // A chunk at a time (`view`), 64 values at a time: each compared with the one before it into a mask
+                // of the run starts among them (`starts_of`, vectorized), then only the starts visited, each written
+                // (a value and its position). A value costs its compare; a run, its writes.
+                // The values' buffer cleared as far as the piece reads (`buf_of`).
                 let mut m = 0;
-                let mut xs_at = [const { core::mem::MaybeUninit::<u64>::uninit() }; CHUNK];
-                let mut is_at = [const { core::mem::MaybeUninit::<u64>::uninit() }; CHUNK];
                 // The value before the piece; the piece's first a start where there is none.
                 let mut before = if r.start == 0 { None } else { Some(v.at(r.start - 1)) };
                 let mut raw = buf();
@@ -726,30 +785,18 @@ pub fn write<V: Vals + ?Sized, P: Pieces>(c: &Choice, v: &V, data: &mut [u64], r
                 while i < r.end {
                     let k = (r.end - i).min(CHUNK);
                     let xs = view(v, i, &mut buf[..k]);
-                    let mut prev = before.unwrap_or(xs[0]);
-                    let mut j0 = 0;
-                    if before.is_none() {
-                        xs_at[0].write(xs[0].wrapping_sub(c.base) as u64);
-                        is_at[0].write(i as u64);
-                        j0 = 1;
-                    }
-                    let mut q = j0;
-                    for (j, &x) in xs.iter().enumerate().skip(j0) {
-                        xs_at[q].write(x.wrapping_sub(c.base) as u64);
-                        is_at[q].write((i + j) as u64);
-                        q += usize::from(x != prev);
-                        prev = x;
-                    }
-                    for (x, at) in xs_at[..q].iter().zip(&is_at[..q]) {
-                        // SAFETY: the first `q` of each were written this chunk (each start's slot written
-                        // before `q` passed it).
-                        unsafe {
-                            wv.push(x.assume_init());
-                            ws.push(at.assume_init());
+                    for (b, block) in xs.chunks(64).enumerate() {
+                        let at = i + b * 64;
+                        let mut starts = starts_of(before, block);
+                        m += starts.count_ones() as usize;
+                        while starts != 0 {
+                            let j = starts.trailing_zeros() as usize;
+                            wv.push(block[j].wrapping_sub(c.base) as u64);
+                            ws.push((at + j) as u64);
+                            starts &= starts - 1;
                         }
+                        before = block.last().copied();
                     }
-                    m += q;
-                    before = Some(prev);
                     i += k;
                 }
                 wv.flush();
