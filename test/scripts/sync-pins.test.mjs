@@ -91,6 +91,12 @@ describe("pinDrift", () => {
     expect(reviewerPin(taskWorkflow(commitA, commitA), taskCaller)).toEqual({ uses: commitA, ref: commitA });
     expect(reviewerPin(taskWorkflow(commitA, commitA, " # v0.3.0"), taskCaller)).toEqual({ uses: commitA, ref: commitA });
   });
+
+  it("matches the called workflow's name literally, every dot in it included", () => {
+    const caller = { file: ".github/workflows/next.yml", called: "task.v2.yml", versioned: false };
+    expect(reviewerPin(reviewer(commitA, commitA, "", "task.v2.yml"), caller)).toEqual({ uses: commitA, ref: commitA });
+    expect(() => reviewerPin(reviewer(commitA, commitA, "", "task.v2-yml"), caller)).toThrow(/full commit SHA/u);
+  });
 });
 
 describe("withOmpHostPin", () => {

@@ -84,7 +84,7 @@ export function withAstGrepReference(text, version) {
  */
 export function reviewerPin(text, { file, called, versioned }) {
   const comment = versioned ? " # v\\S+" : "(?: # v\\S+)?";
-  const uses = new RegExp(`^ +uses: neralabs/reviewer/\\.github/workflows/${called.replace(".", "\\.")}@([0-9a-f]{40})${comment}$`, "mu").exec(text)?.[1];
+  const uses = new RegExp(`^ +uses: neralabs/reviewer/\\.github/workflows/${called.replaceAll(".", "\\.")}@([0-9a-f]{40})${comment}$`, "mu").exec(text)?.[1];
   const ref = REVIEWER_REF.exec(text)?.[2];
   if (uses === undefined) throw new Error(`${file}: \`uses: neralabs/reviewer/...\` must pin a full commit SHA${versioned ? " with a `# vX.Y.Z` comment" : ""}`);
   if (ref === undefined) throw new Error(`${file}: no \`reviewer_ref\` input`);
