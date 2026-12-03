@@ -676,6 +676,13 @@ copies cleaned. Nothing waits on one for long, and anything a host cannot do run
   the other way are closed, and each route has its own. While no address works (the link is
   down) the host is not used, and is tried again every 60 s, not backed off. A route that stops
   answering is dropped, and the host is reached by name, then recovered again.
+- **Away from home: over the tailnet.** When this Mac travels, a host on the home network can still be
+  reached through a tunnel (Tailscale): the host's ssh entry falls back to its tailnet address when neither
+  its fast link nor its network answers (a `ProxyCommand` in `~/.ssh/config`, outside the tree). A probe
+  that arrives on a tunnel's interface (`utun*` on macOS, `tailscale0` on Linux) waives the host's `link`
+  (farm 72): the link cannot be had from elsewhere, so the host is used as any remote one, and its measured
+  throughput puts it after the hosts on fast links. No recovery is tried over a tunnel. Back home, ssh
+  takes the fast link again, and the probe holds the host to it as before.
 - **Cache and back-off.** A healthy record holds 30 s, shared by every worktree (one caller probes,
   the others read). A host is down only when two connections in a row fail, the second with
   10 s to connect and 20 s to answer: one lost or slow probe (this Mac at a load of 90 can take

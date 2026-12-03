@@ -24,7 +24,7 @@ import time
 
 # The farm's version: the mirror daemon, its callers and the agents on the hosts are one version
 # (mirror.py). `setup` installs only a version at least as new as the installed one.
-VERSION = 71
+VERSION = 72
 HOME = os.path.expanduser("~")
 SHARE = os.path.join(HOME, ".local/share/rerail-farm")
 CONFIG = os.path.join(HOME, ".config/rerail-farm")
@@ -1455,6 +1455,10 @@ def probe(host, cfg, fell_back=False, recovered=False):
     # ever lowers a measurement (a PC's 10 MB/s link read 4.6 to 10.5 in one afternoon), so one low
     # sample put a host behind every other until the next probe.
     h["mbps_best"] = max([s[1] for s in h["mbps_seen"]] + [h["mbps"] or 0])
+    # Over a tunnel (Tailscale's utun, tailscale0): this Mac is away from the hosts' network, where
+    # their own link cannot be had; the host is used as any remote one, its throughput ordering it.
+    if tunnel(arrival):
+        link = None
     if link and arrival != link and not recovered and recover(host, arrival):
         return probe(host, cfg, fell_back=fell_back, recovered=True)
     h["route"] = route(name)
@@ -1970,6 +1974,13 @@ def ssh(host, command, channel=None, address=None, alias=None):
         command = f"export RERAIL_FARM_WINDIR={shlex.quote(windows_dir)}; {command}"
     return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "ServerAliveInterval=5",
             "-o", "ServerAliveCountMax=3"] + via + shared + [host, command]
+
+
+def tunnel(interface):
+    """Whether `interface` (a host's, the one an ssh connection arrived on) is a tunnel's: the tailnet's
+    (Tailscale: `utun*` on macOS, `tailscale0` on Linux). ssh takes one only when the host's own
+    network is out of reach (~/.ssh's ProxyCommand falls back to it away from home)."""
+    return bool(interface) and (interface.startswith("utun") or interface.startswith("tailscale"))
 
 
 def recover(host, arrival):
