@@ -128,10 +128,13 @@ interface UnreadList {
 /** Why a stored item lacks a text its list's `store` scrubs, or null when it holds each one. */
 type MissingText = (item: Readonly<Record<string, unknown>>) => string | null;
 
-/** A failure's text, which `storedFailures` scrubs: its message. */
+/** The text a failure holds, which `storedFailures` scrubs with every other string of it: its message. */
 const failureMissingText: MissingText = item => (typeof item.message === "string" ? null : "an item of it has no message text");
 
-/** A violation's texts, which `storedViolations` scrubs: its message, and its fix's text where it has a fix. */
+/**
+ * The texts a violation holds, which `storedViolations` scrubs with every other string of it: its message, and its
+ * fix's text where it has a fix.
+ */
 const violationMissingText: MissingText = item => {
   const { fix } = item;
   const fixText = isStoredItem(fix, "object") ? (fix as { text?: unknown }).text : undefined;

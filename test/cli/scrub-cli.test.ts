@@ -990,6 +990,100 @@ describe("rerail scrub alongside running sessions", () => {
   });
 });
 
+// Every release writes these records under the same keys, so a key the scrub does not know comes from one byte a damaged
+// file changed in a key's name, or from a hand edit that added a key.
+describe("rerail scrub under a key the record's writer does not use", () => {
+  /** `text` with each copy of `token` as the scrub redacts it. */
+  const redacted = (text: string, token: string): string => text.replaceAll(token, `[redacted:github-token:${createHash("sha256").update(token).digest("hex").slice(0, 6)}]`);
+
+  it("scrubs a stored violation's secret under a renamed variables or fix key or an added key, and a failure's, keeps what identifies each, and exits 0", async () => {
+    const { root, home, token, live, printed } = await scrubFixture();
+    try {
+      const path = join(home, "rerail.sqlite");
+      // A file named like a key: the path identifies the violation, so the scrub keeps it, as it always has.
+      const keyFile = `keys/${["AKIA", "Q3EGRVXL", "5TBN2W7K"].join("")}.pem`;
+      const span = { start: { line: 1, column: 1 }, end: { line: 1, column: 6 } };
+      const violation = { id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "log", message: "x", path: keyFile, span, captures: {} };
+      const lists: Array<[string, unknown[], unknown[]]> = [
+        ["b1", [{ ...violation, wariables: { note: `key ${token}` } }], []],
+        ["b2", [{ ...violation, variables: {}, gix: { span, text: `// key ${token}` } }], []],
+        ["b3", [{ ...violation, variables: {}, note: `key ${token}` }], [{ clauseId: "read", code: "adapter-error", stage: "evaluate", message: "read failed", note: `key ${token}` }]],
+      ];
+      const audit = live.$client.prepare(
+        "INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, rule_provenance_json, paths_json, started_at, finished_at, status, violations_json, failures_json) "
+          + "VALUES (?, 's1', ?, 'repository', 'log', 1, '[]', '[]', 1, 2, 'completed', ?, ?)",
+      );
+      for (const [id, violations, failures] of lists) audit.run(id, root, JSON.stringify(violations), JSON.stringify(failures));
+      const history = live.$client.prepare("SELECT audit_id, violation_key FROM audit_violations ORDER BY audit_id, ordinal");
+      const keysBefore = history.all();
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(databaseBytes(path)).not.toContain(token);
+      const stored = live.$client.prepare("SELECT violations_json AS v, failures_json AS f FROM audits ORDER BY audit_id").all() as Array<{ v: string; f: string }>;
+      expect(stored.map(row => [JSON.parse(row.v), JSON.parse(row.f)])).toEqual(lists.map(([, v, f]) => [JSON.parse(redacted(JSON.stringify(v), token)), JSON.parse(redacted(JSON.stringify(f), token))]));
+      expect(history.all()).toEqual(keysBefore);
+      expect(printed()).toContain(", 3 of 3 audits,");
+      expect(printed()).not.toContain(`In ${path}, `);
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(printed()).toContain(", 0 of 3 audits,");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs a ledger line's secret under a renamed or added key of a sample, a delivery and an owed finding, and leaves a conversation rule's line as made", async () => {
+    const { ledger, token, live, printed } = await scrubFixture();
+    try {
+      const sample = (texts: Record<string, string>) => ({ type: "sample", item: { ref: { source: "host:event", id: `e:${randomUUID()}` }, metadata: {}, ...texts } });
+      const delivery = (texts: Record<string, string>) => ({ type: "delivery", delivery: { sessionId: "s1", requested: "steer", mechanism: "additional-context", ruleIds: [], ...texts } });
+      const finding = { id: "v1", ruleId: "acme:no-token", clauseId: "token", code: "TOKEN", mode: "steer", message: "x", path: "a.ts" };
+      const span = { startByte: 0, endByte: 5, startLine: 1, startColumn: 1, endLine: 1, endColumn: 6 };
+      const owed = { type: "owed", steers: [], findings: [{ violation: { ...finding, gix: { span, text: `// key ${token}` } }, source: null, scope: ["a.ts"], digests: {} }] };
+      const rule = { type: "rule-mutation", mutation: { operation: "upsert", replace: false, rule: { id: "r1", title: `never paste ${token}` } } };
+      const lines = [
+        sample({ uext: `key ${token}` }), sample({ text: "clean", note: `key ${token}` }),
+        delivery({ dontent: `key ${token}` }), delivery({ content: "clean", note: `key ${token}` }), owed, rule,
+      ].map(line => JSON.stringify(line));
+      writeFileSync(ledger, lines.map(line => `${line}\n`).join(""));
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      const after = readFileSync(ledger, "utf8");
+      const read = after.split("\n").filter(Boolean);
+      expect(read.slice(0, 5).map(line => JSON.parse(line) as unknown)).toEqual(lines.slice(0, 5).map(line => JSON.parse(redacted(line, token)) as unknown));
+      // A session opened again gives the rule back as it was made.
+      expect(read[5]).toBe(lines[5]);
+      expect(printed()).toContain("Scrubbed 5 lines in 1 session ledger and 0 held steer files across 1 checkout;");
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(readFileSync(ledger, "utf8")).toBe(after);
+      expect(printed()).toContain("Scrubbed 0 lines in 0 session ledgers and 0 held steer files across 1 checkout;");
+    } finally {
+      live.$client.close();
+    }
+  });
+
+  it("scrubs a held steer's secret under a renamed content key or an added key", async () => {
+    const { sessions, token, live, printed } = await scrubFixture();
+    try {
+      const file = join(sessions, "claude-code-pending", `${createHash("sha256").update("s1").digest("hex")}.json`);
+      mkdirSync(join(file, ".."), { recursive: true });
+      const steer = { sessionId: "s1", requested: "steer", mechanism: "additional-context", ruleIds: [] };
+      const held = JSON.stringify([{ ...steer, dontent: `key ${token}` }, { ...steer, content: "clean", note: `key ${token}` }]);
+      writeFileSync(file, held);
+
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(JSON.parse(redacted(held, token)));
+      expect(printed()).toContain("Scrubbed 0 lines in 0 session ledgers and 1 held steer file across 1 checkout;");
+      expect(await runScrubCommand([], () => "usage")).toBe(0);
+      expect(printed()).toContain("Scrubbed 0 lines in 0 session ledgers and 0 held steer files across 1 checkout;");
+    } finally {
+      live.$client.close();
+    }
+  });
+});
+
 // SQLite keeps a type with each value: one changed byte in a damaged file, or the SQL edit each case runs, stores a text
 // as a BLOB of the same bytes (or a BLOB as a text), which better-sqlite3 reads back as a Buffer (or a string).
 describe("rerail scrub over a value stored as another type than its column's", () => {

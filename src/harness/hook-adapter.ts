@@ -12,7 +12,7 @@ import { asLateSteer } from "../engine/code-rule/rerail-steer.js";
 import { heldOnWindows, nameTaken, removeWithRetry } from "../engine/file-replace.js";
 import { powershellLiteral, shellWord } from "../engine/command-line.js";
 import { ENTRY_POINTS, REQUIRED_NODE_MAJOR } from "../engine/package-root.js";
-import { scrubSecrets } from "../engine/secret-scrub.js";
+import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
 import { makeLedgerFolder, readLedgerFile, writeLedgerFile } from "../engine/storage/ledger-paths.js";
 import { CURRENT_LINK, defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { launcherRecordedNode } from "./launcher-node.js";
@@ -193,8 +193,9 @@ export async function replacePending(path: string, deliveries: readonly HeldDeli
 }
 
 /**
- * A pending file's text as `rerail scrub` rewrites it: each entry's `content` scrubbed of secrets, every other part of
- * the file as it was; undefined when nothing changes or the text is not a JSON array.
+ * A pending file's text as `rerail scrub` rewrites it: every string of each entry scrubbed of secrets (`scrubValue`),
+ * under whatever key and at whatever depth, keys included, so a text under a key a damaged byte or a hand edit renamed
+ * or added is scrubbed as a steer's `content` is; undefined when nothing changes or the text is not a JSON array.
  */
 export function scrubbedPendingText(text: string): string | undefined {
   let parsed: unknown;
@@ -204,15 +205,8 @@ export function scrubbedPendingText(text: string): string | undefined {
     return undefined;
   }
   if (!Array.isArray(parsed)) return undefined;
-  let changed = false;
-  const scrubbed = parsed.map((entry: unknown) => {
-    if (entry === null || typeof entry !== "object" || !("content" in entry) || typeof entry.content !== "string") return entry;
-    const content = scrubSecrets(entry.content);
-    if (content === entry.content) return entry;
-    changed = true;
-    return { ...entry, content };
-  });
-  return changed ? JSON.stringify(scrubbed) : undefined;
+  const scrubbed = scrubValue(parsed);
+  return scrubbed === parsed ? undefined : JSON.stringify(scrubbed);
 }
 
 /**

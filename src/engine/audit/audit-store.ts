@@ -8,7 +8,7 @@ import { flushRecordWrites, openRecordWriter, type RecordWriter } from "../stora
 import { holdsTable } from "../storage/table-probe.js";
 import { isStoredItem, ITEMS, nameOnce, storedList, type StoredItem, type StoredListLog } from "../storage/stored-list.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
-import { scrubSecrets, scrubValue } from "../secret-scrub.js";
+import { scrubValue } from "../secret-scrub.js";
 import {
   blindFilePaths,
   type AuditAttribution,
@@ -45,29 +45,46 @@ import {
 } from "../storage/schema.js";
 
 /**
- * Violations as the database keeps them: each one's message, captured variables and fix text scrubbed of secrets
- * (`scrubSecrets`). What identifies a violation across audits (`violationKeySql`: clause, path, span, code) is kept
- * as it is, so history counts it as before. Steers render the live violations, never these.
+ * The values that identify a violation across audits (`violationKeySql`: clause, path, span, code), and its id, rule
+ * and mode: `storedViolations` keeps them as they are, so history counts it as before.
  */
-export function storedViolations(violations: readonly CodeRuleViolation[]): CodeRuleViolation[] {
-  return violations.map(violation => {
-    const message = scrubSecrets(violation.message);
-    const variables = scrubValue(violation.variables);
-    const fixText = violation.fix === undefined ? undefined : scrubSecrets(violation.fix.text);
-    if (message === violation.message && variables === violation.variables && fixText === violation.fix?.text) return violation;
-    return {
-      ...violation, message, variables,
-      ...(violation.fix === undefined || fixText === undefined ? {} : { fix: { ...violation.fix, text: fixText } }),
-    };
-  });
+const VIOLATION_IDENTITY: ReadonlySet<string> = new Set(
+  ["id", "ruleId", "clauseId", "code", "mode", "path", "span"] satisfies Array<keyof CodeRuleViolation>,
+);
+/** The values that say which rule, clause, file and stage a failure is of, and why a file was blind. */
+const FAILURE_IDENTITY: ReadonlySet<string> = new Set(
+  ["ruleId", "clauseId", "code", "path", "stage", "blind"] satisfies Array<keyof AuditFailure>,
+);
+
+/**
+ * `item` with every string in it scrubbed of secrets (`scrubValue`), under whatever key and at whatever depth, keys
+ * included, but the values of its own keys in `identity`; `item` itself when nothing changes. The scrub reads an item
+ * as a damaged file or a hand edit left it, so a text under a key it renamed or added is scrubbed as the message is.
+ */
+function scrubbedItem<Item extends object>(item: Item, identity: ReadonlySet<string>): Item {
+  const entries = Object.entries(item);
+  // Each identity value stands aside as null while the rest is scrubbed, so the copy keeps the item's order of keys.
+  const texts = Object.fromEntries(entries.map(([key, value]) => [key, identity.has(key) ? null : value]));
+  const scrubbed = scrubValue(texts);
+  if (scrubbed === texts) return item;
+  const kept = new Map(entries);
+  const stored = Object.entries(scrubbed).map(([key, value]) => [key, identity.has(key) ? kept.get(key) : value] as const);
+  // `item`'s keys, an identity key being a plain word the scrub leaves as it is, each with its value or a scrubbed copy.
+  return Object.fromEntries(stored) as Item;
 }
 
-/** Failures as the database keeps them: each message scrubbed of secrets (`scrubSecrets`). */
+/**
+ * Violations as the database keeps them: every string of each one scrubbed of secrets (`scrubbedItem`), the message,
+ * captured variables and fix text among them, but what identifies it (`VIOLATION_IDENTITY`). Steers render the live
+ * violations, never these.
+ */
+export function storedViolations(violations: readonly CodeRuleViolation[]): CodeRuleViolation[] {
+  return violations.map(violation => scrubbedItem(violation, VIOLATION_IDENTITY));
+}
+
+/** Failures as the database keeps them: every string of each one scrubbed of secrets but its `FAILURE_IDENTITY`. */
 export function storedFailures(failures: readonly AuditFailure[]): AuditFailure[] {
-  return failures.map(failure => {
-    const message = scrubSecrets(failure.message);
-    return message === failure.message ? failure : { ...failure, message };
-  });
+  return failures.map(failure => scrubbedItem(failure, FAILURE_IDENTITY));
 }
 
 /**

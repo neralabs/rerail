@@ -730,9 +730,38 @@ function storedLedgerEntry(entry: LedgerEntry): LedgerEntry {
   return entry.type === "owed" ? owedForDisk(entry) : ledgerEntryForDisk(entry);
 }
 
+/** A line that says it is a conversation rule's, whether or not this build reads the rest of it. */
+const RuleMutationTypeSchema = z.object({ type: z.literal("rule-mutation") });
+/** A line that says it is a code-rule call with preimages, whether or not this build reads the rest of it. */
+const PreimagesLineSchema = z.object({ type: z.literal("policy-call"), preimages: z.record(z.string(), z.unknown()) });
+/** A preimage whose text `ledgerPreimage` judges. */
+const PreimageTextSchema = z.object({ text: z.string(), readError: z.string().optional() });
+
 /**
- * One line of an existing session ledger as `rerail scrub` rewrites it: an entry this build reads, in its disk form
- * (`storedLedgerEntry`); undefined when the line stays as it is (unchanged, or not an entry this build knows).
+ * A ledger line's value with each code-rule call's preimage that has a text in its ledger form (`ledgerPreimage`): one
+ * whose text holds a secret keeps only its SHA-256 and size, as the session writes it, never a redacted text that a
+ * rewind would put back as the file. `value` itself when no preimage changes.
+ */
+function withLedgerPreimageTexts(value: unknown): unknown {
+  if (!PreimagesLineSchema.safeParse(value).success) return value;
+  // An object whose `preimages` is one, as the schema checked; its other keys stay as the line holds them.
+  const line = value as { readonly preimages: Readonly<Record<string, unknown>> };
+  const preimages = Object.entries(line.preimages);
+  const stored = preimages.map(([path, preimage]) => {
+    // A preimage with a text, as the schema checked.
+    const text = PreimageTextSchema.safeParse(preimage).success ? ledgerPreimage(preimage as Preimage) : preimage;
+    return [path, text] as const;
+  });
+  return stored.every(([, preimage], index) => preimage === preimages[index]![1]) ? value : { ...line, preimages: Object.fromEntries(stored) };
+}
+
+/**
+ * One line of an existing session ledger as `rerail scrub` rewrites it: every string of its value scrubbed of secrets
+ * (`scrubValue`), under whatever key and at whatever depth, keys included, so a text under a key this build does not
+ * know, or one a damaged byte or a hand edit renamed or added, is scrubbed as a sample's text is. A code-rule call's
+ * preimages take their ledger form first (`withLedgerPreimageTexts`). A conversation rule's line stays as it is: a
+ * session opened again gives the rule back as it was made. Undefined when the line stays as it is (unchanged, or no
+ * JSON).
  */
 export function scrubbedLedgerLine(line: string): string | undefined {
   let value: unknown;
@@ -741,11 +770,9 @@ export function scrubbedLedgerLine(line: string): string | undefined {
   } catch {
     return undefined;
   }
-  const parsed = LedgerEntrySchema.safeParse(value);
-  if (!parsed.success) return undefined;
-  const entry = compactValidated<LedgerEntry>(parsed.data);
-  const stored = storedLedgerEntry(entry);
-  return stored === entry ? undefined : JSON.stringify(stored);
+  if (RuleMutationTypeSchema.safeParse(value).success) return undefined;
+  const stored = scrubValue(withLedgerPreimageTexts(value));
+  return stored === value ? undefined : JSON.stringify(stored);
 }
 
 /**
