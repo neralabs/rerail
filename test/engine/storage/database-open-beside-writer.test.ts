@@ -191,23 +191,25 @@ describe("an open that needs a step while another process upgrades the file (#13
   // The parent of the test's process runs, as a daemon upgrading the file in its start does.
   const upgrader = process.ppid;
 
-  it("fails at once, naming the process and how long it has upgraded, rather than waiting 5 s for the lock", async () => {
+  // It waits even so: a record a killed process left can name a pid another process took since, while some writer holds
+  // the lock for a moment.
+  it("fails once its 5 s wait for the lock is over, naming the process and how long it has upgraded", async () => {
     const path = await currentFile();
     holdWriteLock(path);
-    recordUpgradeOf(path, upgrader, 65_000);
+    recordUpgradeOf(path, upgrader, 60_000);
     const runs = { count: 0 };
 
     const began = performance.now();
     const error = thrown(() => opened(path, [...RERAIL_MIGRATIONS, noteStep(runs)]));
 
-    expect(performance.now() - began).toBeLessThan(2_000);
+    expect(performance.now() - began).toBeGreaterThanOrEqual(4_500);
     expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
     expect((error as Error).message).toBe(
       `Rerail is upgrading ${path} in another process (pid ${upgrader}) with this Rerail's schema steps (audit-attribution), `
         + "for 1 min 5 s so far. On a large database this takes minutes; run the command again once it is done.",
     );
     expect(runs.count).toBe(0);
-  });
+  }, 30_000);
 
   // `rerail status` reads the file read-only, and that open runs this build's steps first in a writable one.
   it("fails the read-only open that would run the steps first the same way", async () => {
@@ -219,8 +221,8 @@ describe("an open that needs a step while another process upgrades the file (#13
     const error = thrown(() => openRerailDatabase(path, { readonly: true, migrations: [...RERAIL_MIGRATIONS, noteStep(runs)] }));
 
     expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
-    expect(error).toMatchObject({ underway: { pid: upgrader }, message: expect.stringContaining("for 3 s so far") });
-  });
+    expect(error).toMatchObject({ underway: { pid: upgrader }, message: expect.stringMatching(/ for [89] s so far\./) });
+  }, 30_000);
 
   // A process killed in its upgrade leaves the record, and its pid can be another process's since: the lock is free.
   it("runs the steps when the lock is free, whatever process the record left behind names", async () => {

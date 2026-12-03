@@ -27,8 +27,10 @@ export function schemaUpgradeFile(path: string): string {
 }
 
 /**
- * Records that this process upgrades the database at `path` with `what`, and returns what removes the record. A record
- * that cannot be written is left out: it only says what the upgrade is, and the upgrade runs all the same.
+ * Records that this process upgrades the database at `path` with `what`, and returns what removes the record. Both are
+ * best-effort: the record only says what the upgrade is, so one that cannot be written is left out and the upgrade runs
+ * all the same, and one that cannot be removed fails no upgrade (a reader passes over a record whose process is gone,
+ * and the open that waited behind it finds the lock free).
  */
 export function recordSchemaUpgrade(path: string, what: string): () => void {
   const file = schemaUpgradeFile(path);
@@ -38,14 +40,21 @@ export function recordSchemaUpgrade(path: string, what: string): () => void {
   } catch {
     return () => undefined;
   }
-  return () => rmSync(file, { force: true });
+  return () => {
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      // Left for the next upgrade to replace; see above.
+    }
+  };
 }
 
 /**
  * The upgrade of the database at `path` that another process runs now, or undefined: none is recorded, the record does
  * not read, it is this process's own, or the process it names is gone (one killed during its upgrade leaves the record,
  * and its transaction rolled back), asked with `kill` (`processState`). A pid another process took since reads as
- * running; a caller that acts on the record where that would mislead asks the write lock too.
+ * running, so a caller says what the record names only once the write lock is held, and acts on it only beside the
+ * home's daemon in its start.
  */
 export function schemaUpgradeUnderway(path: string, kill?: ProcessSignal): SchemaUpgrade | undefined {
   const upgrade = readUpgrade(schemaUpgradeFile(path));
@@ -57,7 +66,7 @@ export function schemaUpgradeUnderway(path: string, kill?: ProcessSignal): Schem
 function readUpgrade(file: string): SchemaUpgrade | undefined {
   try {
     const { pid, since, what } = JSON.parse(readFileSync(file, "utf8")) as Partial<Record<keyof SchemaUpgrade, unknown>>;
-    return validPid(pid) && Number.isFinite(since) && typeof what === "string" ? { pid, since: since as number, what } : undefined;
+    return validPid(pid) && typeof since === "number" && Number.isFinite(since) && typeof what === "string" ? { pid, since, what } : undefined;
   } catch {
     // No record, or JSON that is no object (null included).
     return undefined;

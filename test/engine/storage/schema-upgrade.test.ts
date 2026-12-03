@@ -1,7 +1,7 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { recordSchemaUpgrade, schemaUpgradeFile, schemaUpgradeUnderway } from "../../../src/engine/storage/schema-upgrade.js";
 import { DEAD_PID } from "../../support/processes/daemon-home.js";
@@ -48,6 +48,18 @@ describe("the record of a schema upgrade under way", () => {
     expect(existsSync(schemaUpgradeFile(path))).toBe(true);
     ended();
     expect(existsSync(schemaUpgradeFile(path))).toBe(false);
+  });
+
+  it("fails no upgrade when the record cannot be removed", async () => {
+    const path = await databasePath();
+    const ended = recordSchemaUpgrade(path, WHAT);
+    // A folder no file can be removed from, as a read-only folder or Windows' sharing violations leave it.
+    chmodSync(dirname(path), 0o500);
+    try {
+      expect(() => ended()).not.toThrow();
+    } finally {
+      chmodSync(dirname(path), 0o700);
+    }
   });
 
   it("leaves the upgrade to run when the record cannot be written", async () => {

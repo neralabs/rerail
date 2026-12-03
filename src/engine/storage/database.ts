@@ -422,7 +422,8 @@ function applySchema(database: RerailDatabase, path: string, migrations: readonl
   if (migrations === undefined || (change === undefined && UNNAMED_SCHEMA_STATEMENTS.length === 0)) return;
   beginUpgrade(database, path, change);
   const said = runSteps(database, path, migrations, checkedStamp(database, path, supported).version);
-  // Only now is each step that said a line recorded as run: an open that failed before this rolled it back and said nothing.
+  // Only now is each step that said a line recorded as run: an open that failed before this rolled it back and said
+  // nothing of its steps, only that the upgrade began ({@link announceUpgrade}).
   for (const line of said) process.stderr.write(line);
 }
 
@@ -440,6 +441,10 @@ function runSteps(database: RerailDatabase, path: string, migrations: readonly M
     const floor = migrate(database, { fresh: version === 0, floor: version, say: line => said.push(line) }, RERAIL_SCHEMA_STATEMENTS, migrations);
     if (floor !== version) database.run(sql.raw(`PRAGMA user_version = ${floor}`));
     database.run(sql.raw("COMMIT"));
+  } catch (error) {
+    // Rolled back while the record still says why the lock is held, which on a large file takes a while too.
+    rollbackQuietly(database);
+    throw error;
   } finally {
     ended();
   }
@@ -449,30 +454,17 @@ function runSteps(database: RerailDatabase, path: string, migrations: readonly M
 /**
  * Takes the write lock to change the file at `path`, which needs `change` (undefined while only a statement the shape
  * check cannot name is left). A lock another process holds past `busy_timeout` fails the open with what that process is
- * doing ({@link DatabaseUpgradeWaitError}), not SQLite's bare busy error. While a recorded upgrade runs
- * ({@link schemaUpgradeUnderway}), the lock is asked once, without the wait: the upgrade holds it for as long as its
- * steps take, which on a large file is minutes, and every command that opens the file would wait out its whole
- * `busy_timeout` for nothing. A lock that is free then says the record was left by a process killed in its upgrade,
- * whose pid another process took since: the open goes on.
+ * doing ({@link DatabaseUpgradeWaitError}), not SQLite's bare busy error: the upgrade it recorded
+ * ({@link schemaUpgradeUnderway}), read once the wait is over. The open waits even while an upgrade is recorded: a
+ * record left by a process killed in its upgrade names a pid another process may have taken since, and a writer that
+ * holds the lock for a moment then would fail the open for nothing.
  */
 function beginUpgrade(database: RerailDatabase, path: string, change: ShapeChange | undefined): void {
-  const underway = change === undefined ? undefined : schemaUpgradeUnderway(path);
   try {
-    withBusyWait(database, underway === undefined, () => database.run(sql.raw("BEGIN IMMEDIATE")));
+    database.run(sql.raw("BEGIN IMMEDIATE"));
   } catch (error) {
     if (change === undefined || !isBusy(error)) throw error;
-    throw new DatabaseUpgradeWaitError(path, change.what, underway, { cause: error });
-  }
-}
-
-/** Runs `run` on `database` with its `busy_timeout` wait, or, unless `waits`, with none, and gives the wait back after. */
-function withBusyWait(database: RerailDatabase, waits: boolean, run: () => void): void {
-  if (waits) return run();
-  database.$client.pragma("busy_timeout = 0");
-  try {
-    run();
-  } finally {
-    database.$client.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
+    throw new DatabaseUpgradeWaitError(path, change.what, schemaUpgradeUnderway(path), { cause: error });
   }
 }
 

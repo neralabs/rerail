@@ -865,9 +865,9 @@ rerail: Rerail is upgrading ~/.rerail/rerail.sqlite in another process (pid 6588
 
 A new version upgrades the database the first time it opens it, usually in the daemon's start after
 `rerail update`, and on a long history that takes minutes ([how migrations run](how-setup-works.md#database-compatibility)).
-A command that needs the upgrade itself, such as `rerail stop`, waits for nothing and says so; run it again once the
-upgrade is done. `rerail status` still prints what it can, says it cannot tell yet whether Rerail is on in the
-repository, and that the daemon is still starting and upgrading the database. Hook events are not lost meanwhile:
+A command that needs the upgrade itself, such as `rerail stop`, waits 5 s for the database and then says so; run it
+again once the upgrade is done. `rerail status` still prints what it can, says it cannot tell yet whether Rerail is on
+in the repository, and that the daemon is still starting and upgrading the database. Hook events are not lost meanwhile:
 they wait in `untaken-events` for the daemon, which checks them once it answers. When no process records an upgrade,
 the line reads `… needs this Rerail's schema steps (…), and another process has held its write lock for more than 5 s`:
 another program held the file, as `rerail scrub` does for seconds on a large one.
