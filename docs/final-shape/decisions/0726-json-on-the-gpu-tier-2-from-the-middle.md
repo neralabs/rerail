@@ -1836,6 +1836,53 @@ the serial one. Part 1's walk (200 MB ordinary, two runs each):
 - **Part 1's time is not its six places.** Walked from one, it is 76% of its time on the M5 Max and about 93% on the
   GB10.
 
+### 49. Part 2b by chunks in threadgroup memory (2026-12-02)
+
+**Part 2b by chunks** (`<ukl/part2_chunk.h>`, the kernel `json_t2_c2`, `RERAIL_P2_CHUNK=1` in
+`json_tier1_pathological`) takes the structural form's steps into a SIMD group a chunk of Part 1's (its 32 runs of 32
+records), with no sort and no pass over the file between them:
+- a run a round, a lane a record: its level from the run's start (B's) and the lanes' brackets before it; its kind the
+  latest opener of its level among the lanes before it (a ballot a level), else the run's levels below its start
+  (`ukl_p1_levels`'s); its place by the two records before it (§48's tables; the round before's last two carried);
+- its step's events into a ring in threadgroup memory, then a lane an event: its parent, rank and last sibling, a
+  close's open, from a ballot a frame level over the events before it and the frames' state (a word each, a frame
+  level), set after each round of events;
+- pass A keeps the frames each run leaves open, as the walk does, and writes no cell; the frames open at each chunk's
+  start are found from them (`ukl_p2_starts`, unchanged); pass B starts from those and writes every cell, with no
+  deferred cell and no fix-up.
+
+It reads the records' starts and token words from the structural form's REC (8 bytes a record). Its tape is the
+serial one, byte for byte, at 2 MB and 200 MB on the M5 Max and the GB10.
+
+**Its time** (200 MB ordinary; ms; Part 1 runs before both, as before):
+
+| | records | pass A | starts | pass B | in all | the walk's Part 2b |
+|---|---|---|---|---|---|---|
+| M5 Max | 1.9 | 26.0 | 0.09 | 32.8 | 60.7 | 17.3 |
+| GB10 | 5.7 | 21.8 | 0.25 | 25.1 | 52.9 | 17.4, 17.5 |
+
+**Where pass B's time goes on the M5 Max** (the kernel cut short, `RERAIL_C2_PROBE`):
+
+| up to | ms |
+|---|---|
+| the records' loads | 2.0 |
+| their places | 8.1 |
+| their steps and the ring | 14.4 |
+| the events, their cells | 32.8 |
+
+Before the per-level ballots, each lane searched the 31 lanes before it (a shuffle each) for its kind and its event's
+parent, and the frames' state was set a lane at a time: pass A 44.6 ms, pass B 50.3 ms. Carrying the round before's
+last two records in registers (lanes 0 and 1 had read them again, a divergent dependent load a round) and the rows'
+rooms read once a round: 27.0 -> 26.0 and 33.6 -> 32.8 ms.
+
+**What this shows.**
+- **The chunk form's instructions cost more than the walk's.** A round of 32 records issues about 10 SIMD-wide steps
+  (levels, kinds, places, the step, counts, the ring), each a few instructions across all lanes, and the events'
+  round a ballot, shuffles and two barriers a frame level touched; a run's 35 to 40 events take two rounds of 32. The
+  walk's lane does a record's step in its own registers.
+- **The loads are not its cost:** the records' loads alone are 2.0 ms of pass B's 32.8.
+- **Pass A is a second pass over the same work** for the frames each run leaves open (22 to 26 ms).
+
 ## Tests
 
 Tier 2 as phases (§12): `rerail-json-aot`'s `tier2_by_phases_is_the_serial_tape`: 720 tapes by phases, each the serial

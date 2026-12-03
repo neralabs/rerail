@@ -2265,6 +2265,31 @@ DEFINE_KERNEL2(tier2, {p}s2,
                   a13, a14, a15);
 #endif
 }}
+
+// Part 2b by chunks (`<ukl/part2_chunk.h>`): a SIMD group a chunk of Part 1's, a run a round; its phase pass A (the
+// frames each run leaves open) or B (the cells).
+#include <ukl/part2_chunk.h>
+
+DEFINE_KERNEL2(tier2, {p}c2,
+               ARGS,     {p}BArgs, args,   ,
+               RWBUFFER, uint32_t, blk,    "[n]",
+               ROBUFFER, uint32_t, files,  "[6 * nf]",
+               RWBUFFER, uint8_t,  wt,     "[n]",
+               RWBUFFER, uint32_t, aux,    "[n]",
+               ROBUFFER, uint32_t, rows,   "[3 * nf]",
+               ROBUFFER, uint32_t, redo,   "[n]",
+               ROBUFFER, uint32_t, rpos,   "[n]",
+               ROBUFFER, uint32_t, rtok,   "[n]",
+               RWBUFFER, uint32_t, hd,     "[n]",
+               SHARED,   uint32_t, sh,     UKL_C2_SHARED,
+               TGID0,    uint32_t, c,      ,
+               TGID1,    uint32_t, file,   ,
+               LANE,     uint16_t, lane,   )
+{{
+#if UKL_T1_SHAPE == 2
+    ukl_c2_group(blk, files + 6u * file, wt, aux, rows + UKL_P2_ROW * file, redo, rpos, rtok, hd, args.phase, c, lane, sh __UKL_ARGS);
+#endif
+}}
 "#,
         list(&ids),
         lb.len(),

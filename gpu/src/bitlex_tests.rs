@@ -670,6 +670,9 @@ fn json_tier1_pathological() {
                 match k {
                     0 => lx.fin(&mut q, &mut kept, &lex, &wt, &fin, 0),
                     // Part 2b in structural form in place of its walk (decision 0726 §48): `RERAIL_P2_STRUCT=1`.
+                    1 if std::env::var_os("RERAIL_P2_CHUNK").is_some() => {
+                        lx.part2_chunk(&mut q, &mut kept, &lex, &wt, &aux, &rows, count, fs[0].len(), room);
+                    }
                     1 if structural => {
                         lx.part2_struct(&mut q, &mut kept, &lex, &wt, &aux, &rows, count, fs[0].len(), nodes, room);
                     }

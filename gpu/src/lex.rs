@@ -109,7 +109,7 @@ impl Options {
             _ => "write",
         };
         o.by_type = var("RERAIL_T2_BY_TYPE").is_none_or(|v| v != "0");
-        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE"), ("RERAIL_P1_PROBE", "UKL_P1_PROBE"), ("RERAIL_P1_LOOKBACK", "UKL_P1_LOOKBACK"), ("RERAIL_P2D_KW", "UKL_P2D_KW"), ("RERAIL_P2D_ROOM", "UKL_P2D_ROOM"), ("RERAIL_P2_IMG_ROWS", "UKL_P2_IMG_ROWS")] {
+        for (env, define) in [("RERAIL_T1_RESIDENT", "UKL_T1_RESIDENT"), ("RERAIL_T1_UNI", "UKL_T1_UNI"), ("RERAIL_T1_RC", "UKL_T1_RC"), ("RERAIL_T1_WG_WRITE", "UKL_T1_WG_WRITE"), ("RERAIL_T1_BALLOT", "UKL_L_BALLOT"), ("RERAIL_T1_STAGE", "UKL_T1_STAGE"), ("RERAIL_P1_PROBE", "UKL_P1_PROBE"), ("RERAIL_P1_LOOKBACK", "UKL_P1_LOOKBACK"), ("RERAIL_C2_PROBE", "UKL_C2_PROBE"), ("RERAIL_P2D_KW", "UKL_P2D_KW"), ("RERAIL_P2D_ROOM", "UKL_P2D_ROOM"), ("RERAIL_P2_IMG_ROWS", "UKL_P2_IMG_ROWS")] {
             if let Some(v) = var(env) {
                 o.defines.push((define, v));
             }
@@ -350,6 +350,82 @@ impl Lexer {
             .unwrap();
         done(q);
         e
+    }
+
+    /// Part 2b by chunks (`<ukl/part2_chunk.h>`, decision 0726 §49), in place of phase 0's walk: the records' starts
+    /// and tokens' words (the structural form's REC), pass A (the frames each run leaves open), the frames open at each
+    /// chunk's start, pass B (the cells), the rare walk. Each step awaited.
+    #[allow(clippy::too_many_arguments)]
+    pub fn part2_chunk(&self, q: &mut crate::device::ComputeQueue, kept: &mut Kept, lex: &Lex, wt: &crate::device::Buffer, aux: &crate::device::Buffer, rows: &crate::device::Buffer, count: usize, len: usize, room: usize) {
+        let sw = crate::device::simd_width() as usize;
+        let file = kept.get("Part 2's file", 24);
+        words_of(&file, 6).copy_from_slice(&words_of(&lex.table, 6 * (lex.row + 1))[6 * lex.row..]);
+        let (chunks, levels, level_room) = (REDO_LIST + lex.rchunks, REDO_LIST + lex.rchunks + S_CW * lex.rchunks, START_LEVELS * lex.rchunks);
+        let redo = kept.get("Part 2b's lists", 4 * (levels + S_EW * level_room));
+        words_of(&redo, REDO_LIST).copy_from_slice(&[0, 0, level_room as u32, chunks as u32, levels as u32]);
+        let r = count + 1;
+        let (rpos, rtok, hd) = (kept.get("s2 rpos", 4 * (r + 1)), kept.get("s2 rtok", 4 * (r + 1)), kept.get("s2 hd", 16));
+        words_of(&hd, 4).fill(0);
+        let steps = std::env::var_os("RERAIL_S2_STEPS").is_some();
+        let done = |q: &mut crate::device::ComputeQueue, what: &str| {
+            let g = crate::device::gpu_seconds_awaited();
+            q.flush().await_().unwrap_or_else(|e| panic!("Part 2b by chunks, {what}: {e}"));
+            if steps {
+                eprintln!("    c2 {what:10}: {:7.3} ms", 1e3 * (crate::device::gpu_seconds_awaited() - g));
+            }
+        };
+        let mut l = crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_s2", self.grammar.name)).unwrap())
+            .value("args", &BArgs { n: (len / 16 + 2) as u32, phase: 0 })
+            .buffer("blk", &lex.src)
+            .buffer("files", &file)
+            .buffer("wt", wt)
+            .buffer("aux", aux)
+            .buffer("rows", rows)
+            .buffer("a0", &rpos)
+            .buffer("a1", &rtok);
+        for k in 2..16 {
+            l = l.buffer(&format!("a{k}"), &hd);
+        }
+        l.run(&[(len / 16 + 2).div_ceil(64) as u64, 1], &[64, 1]).unwrap();
+        done(q, "records");
+        let c2 = |q: &mut crate::device::ComputeQueue, pass: u32| {
+            crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_c2", self.grammar.name)).unwrap())
+                .value("args", &BArgs { n: lex.rchunks as u32, phase: pass })
+                .buffer("blk", &lex.src)
+                .buffer("files", &file)
+                .buffer("wt", wt)
+                .buffer("aux", aux)
+                .buffer("rows", rows)
+                .buffer("redo", &redo)
+                .buffer("rpos", &rpos)
+                .buffer("rtok", &rtok)
+                .buffer("hd", &hd)
+                .run(&[lex.rchunks as u64, 1], &[sw as u64, 1])
+                .unwrap();
+        };
+        let p2 = |q: &mut crate::device::ComputeQueue, groups: usize, phase: u32| {
+            crate::kernels::launch(q, self.tier2.function(&format!("{}_t2_p2", self.grammar.name)).unwrap())
+                .value("args", &BArgs { n: groups as u32, phase })
+                .buffer("blk", &lex.src)
+                .buffer("files", &file)
+                .buffer("wt", wt)
+                .buffer("aux", aux)
+                .buffer("rows", rows)
+                .buffer("redo", &redo)
+                .run(&[groups as u64, 1], &[sw as u64, 1])
+                .unwrap();
+        };
+        c2(q, 0);
+        done(q, "pass A");
+        p2(q, lex.rchunks.div_ceil(sw), PART2_STARTS);
+        q.barrier();
+        p2(q, lex.rchunks.clamp(1, REWALK_GROUPS), PART2_OPENERS);
+        done(q, "starts");
+        c2(q, 1);
+        done(q, "pass B");
+        p2(q, room.div_ceil(sw).max(1), PART2_RARE);
+        done(q, "rare");
+        assert_eq!(words_of(&hd, 1)[0], 0, "Part 2b by chunks: chunks refused");
     }
 
     pub fn fin_lay(&self, kept: &mut Kept, most: usize, region: usize) -> Fin {
