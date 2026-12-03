@@ -1490,6 +1490,21 @@ describe("Rerail daemon", () => {
   /** The definitions of a tool's output schema, by name; the SDK types the schema's other keywords as unknown. */
   const outputDefinitions = (tool: Tool): Record<string, unknown> => (tool.outputSchema?.["definitions"] ?? {}) as Record<string, unknown>;
 
+  /** The definition named by each `#/definitions/` reference in `node`'s JSON text. */
+  const definitionRefs = (node: unknown): string[] => [...JSON.stringify(node ?? null).matchAll(/"\$ref":"#\/definitions\/([^"]+)"/gu)].map(match => match[1]!);
+
+  /** The definitions of a tool's output schema that its body reaches through `$ref`, directly or through one reached, sorted. */
+  function reachedDefinitions(tool: Tool): string[] {
+    const definitions = outputDefinitions(tool);
+    const reached = new Set<string>();
+    const pending = definitionRefs({ ...tool.outputSchema, definitions: {} });
+    for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+      if (!reached.has(name)) pending.push(...definitionRefs(definitions[name]));
+      reached.add(name);
+    }
+    return [...reached].sort();
+  }
+
   it("lists each MCP tool as the SDK itself writes it, but for the code rule document's recursive parts, declared open", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
@@ -1506,6 +1521,8 @@ describe("Rerail daemon", () => {
       const ownOutput = own.get(tool.name)!.outputSchema!;
       expect(Object.keys(tool.outputSchema!.properties ?? {}), tool.name).toEqual(Object.keys(ownOutput.properties ?? {}));
       expect(tool.outputSchema!.required, tool.name).toEqual(ownOutput.required);
+      // Each definition left is one the answer reaches: none that only an open part reached.
+      expect(Object.keys(outputDefinitions(tool)).sort(), tool.name).toEqual(reachedDefinitions(tool));
     }
   });
 
