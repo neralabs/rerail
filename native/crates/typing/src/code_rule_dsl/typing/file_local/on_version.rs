@@ -291,7 +291,7 @@ impl FileLocal {
                         return Err(format!("{} break(s) of decision 0729's rules (placement is declared):\n{}", unseen.len(), unseen.join("\n")));
                     }
                 }
-                refuse(Program::without(v, f, &names).split(None, None))?
+                refuse(Program::without(v, f, &names).split_without(&whole, &taken))?
             }
         };
         for (r, c) in &refused {
@@ -604,6 +604,49 @@ impl<'v> Program<'v> {
         let rules: Vec<RuleRef<'v>> = v.rules().filter(|r| !staged.contains(v.rel_name(r.head().rel())) && !dead(v, *r)).collect();
         let rels = Rels::of(v, f, &rules, staged);
         Program { v, f, rules, rels, holds: Default::default() }
+    }
+
+    /// `self`, a program without staged relations `staged` (`Program::without`), split from `whole`, the whole split of
+    /// the program with them: a relation's place follows its declaration and what it reads (decision 0729), so only the
+    /// cone of the staged relations' readers is split again, each with its component, as `FileLocal::maintain` splits
+    /// an edit's. Whole past half the relations. Made whole each time, it was a layer's second whole split of a program
+    /// of the 50-file data layer's 2,700 relations, the main thread's alone.
+    fn split_without(&self, whole: &FileLocal, staged: &BTreeSet<u32>) -> FileLocal {
+        let comp = self.components();
+        let mut members: std::collections::HashMap<u32, Vector<u32>> = std::collections::HashMap::new();
+        for r in (0..self.rels.n as u32).filter(|&r| self.rels.is_derived(r)) {
+            members.entry(comp[r as usize]).or_default().push(r);
+        }
+        let mut scope: BTreeSet<u32> = BTreeSet::new();
+        let mut todo: Vec<u32> = staged.iter().copied().collect();
+        while let Some(x) = todo.pop() {
+            for &k in self.rels.reading(x) {
+                let h = self.rels.head[k];
+                if self.rels.is_derived(h) && !scope.contains(&h) {
+                    for &m in members.get(&comp[h as usize]).map_or(&[][..], |m| m.as_slice()) {
+                        if scope.insert(m) {
+                            todo.push(m);
+                        }
+                    }
+                }
+            }
+        }
+        if scope.len() * 2 > self.rels.derived_count {
+            return self.split(None, None);
+        }
+        let split = {
+            let _span = crate::code_rule_dsl::logic::profile::span(|| format!("split: {} of {} relations below a stage's", scope.len(), self.rels.derived_count));
+            self.split(Some(&scope), Some(whole))
+        };
+        if cfg!(debug_assertions) || std::env::var_os("RERAIL_SPLIT_CHECK").is_some() {
+            let made = self.split(None, None);
+            if made != split {
+                let (a, b) = (split.rows(self.v).unwrap_or_default(), made.rows(self.v).unwrap_or_default());
+                let only = |x: &[crate::code_rule_dsl::logic::program_image::manager::Row], y: &[crate::code_rule_dsl::logic::program_image::manager::Row]| x.iter().filter(|r| !y.contains(r)).take(8).map(|r| format!("{r:?}")).collect::<Vec<_>>();
+                panic!("the split below a stage's ({} of {} relations) is not the whole split: its own rows {:?}, the whole's {:?}", scope.len(), self.rels.derived_count, only(&a, &b), only(&b, &a));
+            }
+        }
+        split
     }
 
     /// Each relation's columns that may hold a position (`POSITIONS`' values, decision 0649), to their fixed point: a
