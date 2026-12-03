@@ -3358,12 +3358,18 @@ pub fn regions(f: &Func, dec: &[bool]) -> (Vec<Option<Lab>>, Vec<bool>) {
 const OWN_BODY: usize = usize::MAX;
 
 /// Whether a region of a chunked kernel makes value `x` again rather than keep it: a constant, an argument, an
-/// address, the group's sizes, a thread's ids, and casts of them (so their steps are known again).
+/// address, the group's sizes, a thread's ids, and casts and integer arithmetic of them (so their steps are known
+/// again: `lid * 32 + k`'s lanes evenly apart, `cl::Cg::strided`).
 pub fn remade(f: &Func, x: V) -> bool {
     let i = f.inst(x);
     match i.op {
         O::Const | O::Global | O::Shared | O::NoLanes | O::AllLanes | O::Undef | O::Lane | O::FrameAddr | O::Arg => true,
         O::Lid | O::Gid | O::GroupInfo | O::Cast => reads(f, x).into_iter().all(|u| remade(f, u)),
+        O::Bin if !i.m.float()
+            && matches!(Op::of(u32::from(i.sub)), Op::Add | Op::Sub | Op::Mul | Op::Shl | Op::Shr | Op::And | Op::Or | Op::Xor) =>
+        {
+            reads(f, x).into_iter().all(|u| remade(f, u))
+        }
         _ => false,
     }
 }

@@ -312,6 +312,24 @@ fn loads_and_stores_evenly_apart_are_each_a_constant_past_the_first() {
     assert!(counts.iter().all(|&c| c <= 5), "addresses of a lane's index scaled at 4, 8, 16, 32 lanes: {counts:?}");
 }
 
+/// A lane's index made before a barrier (`lid * 12`), its region's value made again after it in a chunked kernel
+/// (`ssa::remade`: integer arithmetic of the thread's ids and constants), not kept: its lanes known evenly apart
+/// there, so its loads and stores are each a constant past lane 0's (no lane's index scaled into an address).
+#[test]
+fn an_index_made_before_a_barrier_is_evenly_apart_after_it() {
+    let mut counts = Vec::new();
+    rows_kernel_runs(
+        "    uint32_t r = lid * 12u;\n    uint32_t s = rows[r + 3u];\n    ukl_tg_barrier();\n    s = s * 3u + rows[r + 7u];\n    rows[r + 5u] = s;\n    out[lid] = s;",
+        &mut |w, code| {
+            if w >= 4 && cfg!(target_arch = "aarch64") {
+                counts.push(code.lines().filter(|l| l.contains("LSL 2") || l.contains("LSL #2") || l.contains("UXTW #2")).count());
+            }
+        },
+    );
+    // The chunk's and its group's places: at most 4; a lane's index scaled is 1 to 3 a lane (kept: 11, 20, 36).
+    assert!(counts.iter().all(|&c| c <= 4), "addresses of a lane's index scaled at 4, 8, 16, 32 lanes: {counts:?}");
+}
+
 /// Masked loads whose lanes are evenly apart: where a chunk's lanes all run (`lid < 37`: some chunks, not others),
 /// each lane's place a constant past lane 0's; else each running lane's own (a lane that does not run may have no
 /// place: `lid % 3`, in no chunk all). Each runs as interpreted at every width.
