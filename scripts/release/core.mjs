@@ -665,7 +665,8 @@ export function packedPackRefusals(folder, { commit, coreVersion, published = pu
 /** Why the tarball of manifest entry `entry` in `folder` can't be published (packedPackRefusals), each naming the pack. */
 function packedRefusals(folder, { id, name, version, file }, context) {
   const unpacked = mkdtempSync(join(tmpdir(), `rerail-packed-${id}-`));
-  execFileSync("tar", ["-xzf", join(folder, file), "-C", unpacked]);
+  // The archive relative to its folder: GNU tar reads a drive letter's colon as a remote host.
+  execFileSync("tar", ["-xzf", file, "-C", unpacked], { cwd: folder });
   const directory = join(unpacked, "package");
   const range = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).peerDependencies?.[CORE_NAME];
   const pack = `${name}@${version}`;

@@ -239,7 +239,8 @@ describe("packedPackRefusals", () => {
       const directory = pack(rules, extra, join(source, "package"));
       write(join(directory, "package.json"), JSON.stringify({ name: `@neralabs/rerail-pack-${id}`, version: "1.0.0", peerDependencies: { "@neralabs/rerail": range } }));
       const file = `neralabs-rerail-pack-${id}-1.0.0.tgz`;
-      execFileSync("tar", ["-czf", join(folder, file), "-C", source, "package"]);
+      // The archive relative to its folder: GNU tar reads a drive letter's colon as a remote host.
+      execFileSync("tar", ["-czf", file, "-C", source, "package"], { cwd: folder });
       return { id, name: `@neralabs/rerail-pack-${id}`, version: "1.0.0", file };
     });
     write(join(folder, "manifest.json"), JSON.stringify(manifest));
