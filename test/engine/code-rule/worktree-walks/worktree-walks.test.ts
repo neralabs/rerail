@@ -784,10 +784,12 @@ describe("a walk's take on the session's lane", () => {
       await writeFile(join(worktrees[2]!, "src", "a.py"), "old\nw3\n");
     }, dirname(main));
     await held.entered;
-    // The first session's tool call begins while its take of that walk is held on its first worktree's audit.
-    const call = first.bridge.begin("shell-2", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }).then(() => order.push("tool call begun"));
+    // The first session's tool call begins while its take of that walk is held on its first worktree's audit. A
+    // command's start takes no turn of the lane, so it ends while that audit is still held: released before it ended,
+    // the next worktree's audit could start first on a loaded runner (CI on Linux, 2026-12-01).
+    await first.bridge.begin("shell-2", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" });
+    order.push("tool call begun");
     held.release();
-    await call;
     await first.bridge.settleWorktreeWalk();
     expect({ between: order[1], audits: order.filter(entry => entry !== "tool call begun").toSorted() }).toEqual({
       between: "tool call begun", audits: ["audit ../main/src/a.py", "audit ../w3/src/a.py"],
