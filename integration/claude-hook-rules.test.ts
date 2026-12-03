@@ -171,27 +171,31 @@ interface Session {
 }
 
 /**
- * Every answer each session's hooks gave (`sessionHook`), in order. A PreToolUse's answer reaches the agent as a
- * PostToolUse's does, so a later edit's PreToolUse may carry an earlier edit's steer.
+ * Every answer each session's hooks gave (`sessionHook`), in order, each with the agent it answered: the event's
+ * `agent_id`, none for the session's own agent. A PreToolUse's answer reaches the agent as a PostToolUse's does, so a
+ * later edit's PreToolUse may carry an earlier edit's steer.
  */
-const sessionAnswers = new WeakMap<Session, HookAnswer[]>();
+const sessionAnswers = new WeakMap<Session, Array<{ agent: unknown; answer: HookAnswer }>>();
 
 /** One hook event of `session`, in its folder and with its environment unless `extra` gives another; its answer, kept. */
 async function sessionHook(session: Session, input: Record<string, unknown>, extra = session.env): Promise<HookAnswer> {
   const answer = await hook(input, session.projectDir, extra);
   const answers = sessionAnswers.get(session) ?? [];
-  answers.push(answer);
+  answers.push({ agent: input.agent_id, answer });
   sessionAnswers.set(session, answers);
   return answer;
 }
 
-/** `session`'s answers from `first` to `stop`, its turn's Stop's, both kept: all that reached the agent between. */
+/**
+ * `session`'s answers to the agent `first` answered, from `first` to `stop`, its turn's Stop's: all that reached that
+ * agent between. For a subagent they leave out the Stop, which answers the session's own agent.
+ */
 function answersFrom(session: Session, first: HookAnswer, stop: HookAnswer): HookAnswer[] {
   const answers = sessionAnswers.get(session) ?? [];
-  const [from, to] = [answers.indexOf(first), answers.indexOf(stop)];
+  const [from, to] = [answers.findIndex(kept => kept.answer === first), answers.findIndex(kept => kept.answer === stop)];
   expect(from).toBeGreaterThanOrEqual(0);
   expect(to).toBeGreaterThanOrEqual(from);
-  return answers.slice(from, to + 1);
+  return answers.slice(from, to + 1).filter(kept => kept.agent === answers[from]!.agent).map(kept => kept.answer);
 }
 
 /** A Write of `file` with a function that breaks the rule: PreToolUse, the write, PostToolUse; the PostToolUse answer. */
@@ -208,8 +212,7 @@ async function writeTooComplex(session: Session, file: string, agent?: string): 
   return await sessionHook(session, { ...common, hook_event_name: "PostToolUse", tool_response: { type: "create", filePath: file, content } });
 }
 
-/** Starts `session` and waits for its code rules to open; the SessionStart answer, the first the session keeps. */
-async function startSession(session: Session): Promise<HookAnswer> {
+async function startSession(session: Session): Promise<void> {
   const common = { session_id: session.id, cwd: session.projectDir };
   const start = await sessionHook(session, { ...common, hook_event_name: "SessionStart", source: "startup" });
   // The session-start note counts the rules on: the session's rules are available.
@@ -224,7 +227,6 @@ async function startSession(session: Session): Promise<HookAnswer> {
     await sessionHook(session, { ...read, hook_event_name: "PreToolUse" }, {});
     await sessionHook(session, { ...read, hook_event_name: "PostToolUse", tool_response: { type: "text" } }, {});
   });
-  return start;
 }
 
 /** The end of the turn of prompt `promptId`: `Stop`'s answer. */
@@ -340,15 +342,17 @@ function expectSteeredInOne(answers: readonly HookAnswer[], file: string): void 
 }
 
 /**
- * Each file's steer reached the coding agent at its edit's answer or a later answer of `session`, up to the Stop's:
- * `answers` holds the edits' answers in the order of `files`, then the Stop's. An edit's result waits at most a second
- * for its check, and while a check runs past that the results behind it answer at once, so a slow check's steer rides a
- * later answer, a later edit's PreToolUse among them. The Stop waits for every check of the turn (within
- * `HOOK_TURN_END_WAIT_MS`), so its answer is the last a steer of the session's own agent needs; a subagent's steer
- * rides that subagent's answers alone, up to its stop (`endSubagent`), which a case sends before the Stop.
+ * Each file's steer reached the agent that made its edit, at the edit's answer or a later answer of `session` to that
+ * agent (`answersFrom`), up to the Stop's, which answered without an error: `answers` holds the edits' answers in the
+ * order of `files`, then the Stop's. An edit's result waits at most a second for its check, and while a check runs past
+ * that the results behind it answer at once, so a slow check's steer rides a later answer, a later edit's PreToolUse
+ * among them. The Stop waits for every check of the turn (within `HOOK_TURN_END_WAIT_MS`), so its answer is the last a
+ * steer of the session's own agent needs; a subagent's steer rides that subagent's answers alone, up to its stop
+ * (`endSubagent`), which a case sends before the Stop.
  */
 function expectSteeredByStop(session: Session, answers: readonly HookAnswer[], files: readonly string[]): void {
   const stop = answers[answers.length - 1]!;
+  expect(stop.stderr).toBe("");
   files.forEach((file, index) => expectSteeredInOne(answersFrom(session, answers[index]!, stop), file));
 }
 
@@ -468,15 +472,15 @@ describe("the Claude Code hook against a daemon of this build", () => {
     // Eight subagents' hooks, each event held 4 s: hooks that waited on each other's whole round trip passed 30 s.
     const session: Session = { id: "parallel-subagents-session", projectDir: repo, env: { RERAIL_ENGINE_SOCKET: slowEnginePath } };
     const files = Array.from({ length: 8 }, (_, agent) => join(repo, "src", "app", `parallel_edit_${agent}.py`));
-    const start = await startSession(session);
-    await Promise.all(files.map(async (file, agent) => {
-      await writeTooComplex(session, file, `agent-${agent}`);
+    await startSession(session);
+    const edits = await Promise.all(files.map(async (file, agent) => {
+      const edit = await writeTooComplex(session, file, `agent-${agent}`);
       await endSubagent(session, `agent-${agent}`);
+      return edit;
     }));
-    // The eight edits reach the daemon in any order, so each file's steer may ride any answer of its subagent up to
-    // that subagent's stop, the last a steer of its edit needs (`endSubagent`).
-    const answers = answersFrom(session, start, await endTurn(session));
-    for (const file of files) expectSteeredInOne(answers, file);
+    // The eight edits reach the daemon in any order, and each file's steer rides an answer of its own subagent, up to
+    // that subagent's stop (`expectSteeredByStop`).
+    expectSteeredByStop(session, [...edits, await endTurn(session)], files);
     await expectRulesFired(session, files);
   }, 180_000);
 
