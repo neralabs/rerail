@@ -1538,37 +1538,47 @@ describe("Rerail daemon", () => {
   });
 
   /**
-   * The CPU time on this thread the SDK's own Ajv provider takes to compile a check of each of `schemas` in turn, as
-   * an SDK client compiles one for each listed output schema in `listTools()`.
+   * The JSON text, in characters, a validator compiles of a tool's output schema: its body, and each definition the
+   * body reaches once. The SDK client's Ajv compiles a check of each tool's output schema by itself and a definition
+   * once in each check; a definition nothing reaches it never compiles.
    */
-  function compileMs(schemas: readonly unknown[]): number {
-    const compiler = new AjvJsonSchemaValidator();
-    const before = process.threadCpuUsage();
-    // As the SDK client, a check of each output schema a tool lists; the SDK types it more loosely.
-    for (const schema of schemas) compiler.getValidator(schema as JsonSchemaType);
-    const { user, system } = process.threadCpuUsage(before);
-    return (user + system) / 1_000;
-  }
+  const compiledSize = (tool: Tool): number => {
+    const definitions = outputDefinitions(tool);
+    const reached = reachedDefinitions(tool).filter(name => name in definitions).map(name => definitions[name]);
+    return [{ ...tool.outputSchema, definitions: undefined }, ...reached].reduce<number>((size, part) => size + JSON.stringify(part).length, 0);
+  };
 
-  // CPU time, not the wall clock, against the SDK's own listing of the same tools in the same process. Each side is timed
-  // as one block, since Windows counts a thread's CPU time in steps of about 16 ms. A ratio is taken of two blocks timed
-  // back to back, so a stretch of contention on a loaded machine that slows one block slows the other with it; there are
-  // two such rounds, the daemon's listing first in one and the SDK's own first in the other, and the lower ratio is kept,
-  // so neither side alone pays the first compile's colder start or a garbage collection.
-  it("has an MCP client compile the rule tools' answer checks in less than half the CPU time of the SDK's own listing", async () => {
+  /**
+   * The most the five rule tools' answer checks may give a validator to compile. With each part declared open they give
+   * 138,212 characters, and 432,667 with each part written out. The ceiling leaves about 5% for the rule document to
+   * grow, less than the 8,260 the evidence predicates add when written out in each check, the smallest part whose own
+   * fields a client would compile again. A utility, an AST rule with parameters beside it, adds little when written out
+   * and leaves its AST rule open.
+   */
+  const RULE_CHECKS_MAX_SIZE = 145_000;
+
+  // What a client is given to compile, which no load on the machine changes: an SDK client compiles a check of every
+  // listed output schema as it lists the tools, and its compile time follows the size of what it compiles.
+  it("lists the rule tools' answer checks with each code rule part declared open once, within a size a client compiles", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-daemon-"));
     const daemon = await start();
-    const ruleTools = new Set<string>(RULE_TOOLS);
-    const outputs = (tools: Iterable<Tool>): unknown[] => [...tools].filter(tool => ruleTools.has(tool.name)).map(tool => tool.outputSchema);
-    const listed = outputs(await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url)))));
-    const own = outputs((await sdkOwnListing(RULE_TOOLS)).values());
-    expect([listed.length, own.length]).toEqual([RULE_TOOLS.length, RULE_TOOLS.length]);
-    const listedFirst = { listed: compileMs(listed), own: compileMs(own) };
-    const ownFirstMs = compileMs(own);
-    const ownFirst = { listed: compileMs(listed), own: ownFirstMs };
-    const { listed: listedMs, own: ownMs } = listedFirst.listed / listedFirst.own <= ownFirst.listed / ownFirst.own ? listedFirst : ownFirst;
-    expect(listedMs / ownMs, `${Math.round(listedMs)} ms of CPU against the SDK's own ${Math.round(ownMs)} ms`).toBeLessThan(0.5);
-  }, 120_000);
+    const listed = await listedTools(await globalThis.fetch(toolsListRequest(new URL("/mcp", daemon.url))));
+    const ruleTools = listed.filter(tool => (RULE_TOOLS as readonly string[]).includes(tool.name));
+    expect(ruleTools.map(tool => tool.name).sort()).toEqual([...RULE_TOOLS]);
+    for (const tool of ruleTools) {
+      const definitions = outputDefinitions(tool);
+      const refs = refNames(tool.outputSchema, "#/definitions/");
+      const defined = OPEN_RULE_PARTS.filter(name => name in definitions).sort();
+      // Each part the check names is a definition declared open that a $ref names, and each $ref to a part lands on one.
+      expect.soft(defined.length, `${tool.name} declares no code rule part open`).toBeGreaterThan(0);
+      const open = defined.filter(name => declaredOpen(definitions[name]));
+      const referred = OPEN_RULE_PARTS.filter(name => refs.includes(name)).sort();
+      expect.soft({ open, referred }, tool.name).toEqual({ open: defined, referred: defined });
+    }
+    // A part written out where it is used is no definition: what it adds to compile counts here.
+    const size = ruleTools.reduce((sum, tool) => sum + compiledSize(tool), 0);
+    expect.soft(size, `the rule tools' answer checks give ${size} characters to compile`).toBeLessThanOrEqual(RULE_CHECKS_MAX_SIZE);
+  });
 
   /** The code rule documents in an answer: the rule of each record of a code rule. */
   function codeRulesIn(node: unknown): Array<Record<string, unknown>> {
