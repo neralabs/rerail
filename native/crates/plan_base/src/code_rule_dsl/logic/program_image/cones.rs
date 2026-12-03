@@ -87,8 +87,8 @@ pub struct Graph {
     live: Vec<bool>,
     /// Each relation's module: the library file that declares it (`of`'s `module_of`).
     module: Vec<Option<usize>>,
-    /// Each relation's rule hashes, sorted (`RuleRef::hash`: its texts).
-    rule_hashes: Vec<Vec<u64>>,
+    /// Each relation's rules' canonical texts, sorted (`canonical`).
+    rule_texts: Vec<Vec<String>>,
     names: Vec<String>,
 }
 
@@ -115,10 +115,10 @@ impl Graph {
         }
         let m = comps.len();
         let mut reads: Vec<BTreeSet<RelId>> = vec![BTreeSet::new(); m];
-        let mut rule_hashes: Vec<Vec<u64>> = vec![Vec::new(); n];
+        let mut rule_texts: Vec<Vec<String>> = vec![Vec::new(); n];
         for r in v.rules() {
             let h = r.head().rel();
-            rule_hashes[h.index()].push(r.hash());
+            rule_texts[h.index()].push(canonical(&v.show_rule(r)));
             if comp[h.index()] != NONE {
                 reads[comp[h.index()]].extend(r.reads().map(|a| a.rel()));
             }
@@ -128,8 +128,8 @@ impl Graph {
                 reads[comp[nat.rel.index()]].extend(nat.reads.iter().copied());
             }
         }
-        for h in &mut rule_hashes {
-            h.sort_unstable();
+        for t in &mut rule_texts {
+            t.sort_unstable();
         }
         let reads: Vec<Vec<RelId>> = reads.into_iter().map(|r| r.into_iter().collect()).collect();
         let mut readers: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); m];
@@ -151,7 +151,7 @@ impl Graph {
         }
         let names: Vec<String> = (0..n as u32).map(|r| v.rel_name(RelId(r)).to_owned()).collect();
         let module = names.iter().map(|n| module_of(n)).collect();
-        Ok(Graph { comp, comps, readers, reads, leaving, live, module, rule_hashes, names })
+        Ok(Graph { comp, comps, readers, reads, leaving, live, module, rule_texts, names })
     }
 
     pub fn name(&self, r: RelId) -> &str {
@@ -227,19 +227,20 @@ impl Graph {
         Some(Cone { relations, exits, inputs: inputs.into_iter().collect(), bases: bases.into_iter().collect(), found, parent: None, key })
     }
 
-    /// A cone's key: its relations by name, each with its rules' hashes (their texts). Two programs whose cones have
+    /// A cone's key: its relations by name, each with its rules' canonical texts (`canonical`). Two programs whose cones have
     /// the same rules have the same key, whatever ids their versions give the relations; which of its relations a
     /// program reads outside it (its exits) is the program's, and an executor makes any it can.
     pub fn key(&self, relations: &[RelId]) -> [u8; 32] {
         use sha2::Digest as _;
-        let mut named: Vec<(&str, &[u64])> = relations.iter().map(|r| (self.name(*r), self.rule_hashes[r.index()].as_slice())).collect();
+        let mut named: Vec<(&str, &[String])> = relations.iter().map(|r| (self.name(*r), self.rule_texts[r.index()].as_slice())).collect();
         named.sort_unstable();
         let mut h = sha2::Sha256::new();
         for (name, rules) in named {
             h.update(name.as_bytes());
             h.update([0]);
             for k in rules {
-                h.update(k.to_le_bytes());
+                h.update(k.as_bytes());
+                h.update([0]);
             }
             h.update([1]);
         }
@@ -466,4 +467,37 @@ pub fn table(g: &Graph, cones: &Cones) -> String {
         let _ = writeln!(s, "call\t{}\t{}\t{}", c.caller, c.callee, names(&c.through));
     }
     s
+}
+
+/// A rule's text (`Version::show_rule`) as a cone's key reads it: the engine's own id-range tests that the split adds
+/// (`$d < 1610612736`, `$n < 6917529027641081856`; `profile::dropped`'s `engine_test`) dropped, and the body's
+/// literals sorted: the rule as written, whatever passes ordered or guarded it in a program.
+pub fn canonical(rule: &str) -> String {
+    let Some((head, body)) = rule.split_once(" :- ") else { return rule.to_owned() };
+    let mut lits: Vec<&str> = Vec::new();
+    let (mut depth, mut quoted, mut start) = (0i32, false, 0usize);
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if quoted => i += 1,
+            b'"' => quoted = !quoted,
+            b'(' | b'[' | b'{' if !quoted => depth += 1,
+            b')' | b']' | b'}' if !quoted => depth -= 1,
+            b',' if !quoted && depth == 0 => {
+                lits.push(body[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    lits.push(body[start..].trim());
+    let engine_test = |l: &str| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        matches!(w.as_slice(), [v, "<", n] if (v.starts_with('$') || v.starts_with("@doc(")) && n.len() >= 9 && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut kept: Vec<&str> = lits.into_iter().filter(|l| !l.is_empty() && !engine_test(l)).collect();
+    kept.sort_unstable();
+    format!("{head} :- {}", kept.join(", "))
 }

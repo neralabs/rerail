@@ -49,8 +49,14 @@ pub trait Executor: Send + Sync {
     /// The exits it can make, each with its columns' types in the engine's names (`node`, `int`, `sym`). A program's
     /// cone of them exits by those its other rules read, or that leave it: only those are made as rows.
     fn exits(&self) -> &'static [(&'static str, &'static [&'static str])];
-    /// The relations it reads (the cone's inputs and stated facts, not the tape's).
+    /// The relations it reads as rows (not the tape's): its cone's inputs, made outside it by rules or by another
+    /// executor, the cone drawn with them as inputs (`corpus::swap_cones`).
     fn reads(&self) -> &'static [&'static str];
+    /// The relations it answers from the batch's tapes itself (`kind`, a node's kind): inputs of its cone, as `reads`
+    /// are, but not read as rows; made only where another rule reads them.
+    fn tape(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// The executors whose values it reads (`ExecCall::value`): each one's exits it reads are its inputs.
     fn calls(&self) -> &'static [&'static str] {
         &[]

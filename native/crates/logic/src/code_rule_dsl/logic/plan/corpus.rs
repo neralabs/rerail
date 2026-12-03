@@ -13840,13 +13840,29 @@ pub fn swap_cones(v: &Arc<crate::code_rule_dsl::logic::program_image::Version>) 
         if e.calls().iter().any(|c| !matched.iter().any(|(m, _, _)| m.name() == *c)) {
             continue;
         }
-        let g = cones::Graph::taking(v, &about, &|_| false, &|_| None, &|r| taken.contains(&r)).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
+        // What it reads as rows is an input of its cone, made by rules (or another executor) outside it.
+        // So is what it answers from the tape.
+        let reads_as_rows: std::collections::BTreeSet<RelId> = e.reads().iter().chain(e.tape()).filter_map(|n| v.find(n).and_then(|a| v.rel_of(a))).collect();
+        let g = cones::Graph::taking(v, &about, &|_| false, &|_| None, &|r| taken.contains(&r) || reads_as_rows.contains(&r)).map_err(|e| Error::Plan(format!("the cones: {e}")))?;
         let exits: Vec<RelId> = e.exits().iter().filter_map(|(n, _)| g.rel(n)).filter(|r| g.derived(*r)).collect();
         if exits.is_empty() {
             continue;
         }
         let Some(cone) = g.cone_of(&exits).filter(|c| c.key == e.key()) else {
             crate::code_rule_dsl::logic::profile::decision("cones run by their rules", || e.name().to_owned());
+            // Where RERAIL_CONES_REPORT names a file, the cone as the program has it: its key (to pin an executor's),
+            // its relations and inputs, and its rules.
+            if let (Ok(to), Some(cone)) = (crate::code_rule_dsl::logic::profile::var("RERAIL_CONES_REPORT"), g.cone_of(&exits)) {
+                let names = |rs: &[RelId]| rs.iter().map(|r| g.name(*r)).collect::<Vec<_>>().join(" ");
+                let key: String = cone.key.iter().map(|b| format!("{b:02x}")).collect();
+                let mut text = format!("# executor {}: the program's cone has key {key}\nrelations: {}\nexits: {}\ninputs: {}\nbases: {}\n", e.name(), names(&cone.relations), names(&cone.exits), names(&cone.inputs), names(&cone.bases));
+                for r in v.rules().filter(|r| cone.relations.binary_search(&r.head().rel()).is_ok()) {
+                    text.push_str(&v.show_rule(r));
+                    text.push('\n');
+                }
+                use std::io::Write as _;
+                std::fs::OpenOptions::new().create(true).append(true).open(&to).and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| Error::Plan(format!("{to}: {e}")))?;
+            }
             continue;
         };
         let reads = exec::all_reads(e).map_err(Error::Plan)?;

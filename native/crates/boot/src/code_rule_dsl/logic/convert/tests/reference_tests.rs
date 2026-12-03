@@ -578,3 +578,133 @@ fn a_cone_with_an_executors_key_is_made_by_the_executor() {
     assert_eq!(by_executor, by_rules);
     assert_eq!(by_rules, ["helper".to_owned(), "run".to_owned()].into_iter().collect());
 }
+
+/// The reference graph (decision 0765) is the same with `look` made by `python.look` as by its rules
+/// (`RERAIL_CONES=rules`), under `internal_dead_code`'s policy (its scope's `data_layer/`), and the executor's cone in that program has its key: the
+/// run reports no cone of it (`RERAIL_CONES_REPORT`).
+#[test]
+fn the_reference_graph_is_the_same_with_the_look_executor() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/a.py", "def helper():\n    return 1\n\n\nclass Base:\n    def run(self):\n        return self.step()\n\n    def step(self):\n        return helper()\n\n\ndef helper():\n    return 2\n"),
+        (
+            "pkg/b.py",
+            "from pkg.a import Base, helper\n\n\nclass Child(Base):\n    def step(self):\n        return super().step()\n\n\ndef main():\n    return helper() + Child().run()\n\n\ndef outer():\n    def inner():\n        return main()\n\n    return inner\n",
+        ),
+    ];
+    for (path, text) in files {
+        let at = dir.path().join("src/data_layer").join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let idc = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/code_rule_dsl/logic/programs/data_layer/internal_dead_code.rerail")).unwrap();
+    let policy = idc.lines().find(|l| l.starts_with(".policy")).unwrap();
+    let report = dir.path().join("cones.tsv");
+    let by_executor = {
+        let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
+        bare_graph(policy, "python/references.rerail", &dir.path().join("src"), &dir.path().join("out-exec"))
+    };
+    let reported = std::fs::read_to_string(&report).unwrap_or_default();
+    assert!(!reported.contains("# executor python.look:"), "the executor's cone has another key:\n{}", reported.split("# executor python.look:").nth(1).unwrap_or_default());
+    let by_rules = {
+        let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
+        bare_graph(policy, "python/references.rerail", &dir.path().join("src"), &dir.path().join("out-rules"))
+    };
+    assert!(!by_rules.0.is_empty());
+    assert_eq!(by_executor.0, by_rules.0, "edges");
+    assert_eq!(by_executor.1, by_rules.1, "open definitions");
+}
+
+/// `python.look` (decision 0765) makes the rules' `look`: on files with each case its rules tell apart (globals bound
+/// before and after a read, nonlocal, a class body's late binding, `__qualname__`, comprehensions and their first
+/// iterable, lambda defaults, PEP 695 type parameters, imports in a function, a walrus in a comprehension, string
+/// annotations), the rows of a run reading the executor and of one reading the rules (`RERAIL_CONES=rules`) are
+/// equal, and the executor's cone has its key (no report of it).
+#[test]
+fn the_look_executor_makes_the_rules_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/a.py",
+            r#"import os
+from typing import Optional
+counter = 0
+def bump():
+    global counter
+    print(counter)
+    counter = counter + 1
+    return counter
+def later():
+    print(total)
+    global total
+    total = 1
+def outer():
+    x = 1
+    def inner():
+        nonlocal x
+        x = x + 1
+        return x
+    return inner
+class C:
+    f = len
+    f = f
+    name = __qualname__
+    def m(self):
+        return f, C, self.f
+    g = m
+def comp(xs):
+    ys = [y for y in xs if y]
+    zs = [[a for a in y] for y in ys]
+    w = [(t := v) for v in xs]
+    return ys, zs, w, t
+lam = lambda q, r=os.sep: q + r
+def tp[T](v: T) -> T:
+    return v
+class K[U]:
+    def get(self, u: U) -> U:
+        return u
+def imp():
+    import json
+    from os import path as p
+    return json, p
+def ann(v: "Optional[C]") -> "K[int]":
+    return v
+try:
+    pass
+except ValueError as e:
+    print(e)
+for i, j in []:
+    print(i, j)
+with open("x") as fh:
+    print(fh)
+del lam
+"#,
+        ),
+    ];
+    for (path, text) in files {
+        let at = dir.path().join("src").join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let program = ".language python\n.scope include \"**/*.py\"\n#include \"python/scopes.rerail\"\n.decl look_at(n: number, x: symbol, s: number)\nlook_at(ns, x, ss) :- look(n, x, s), node(_, n, _, ns, _), node(_, s, _, ss, _).\n.output look_at\n";
+    let report = dir.path().join("cones.tsv");
+    let look = |out: &std::path::Path| {
+        crate::code_rule_dsl::logic::plan::corpus::run(program, &dir.path().join("src"), None, out, "program", Binding::Cpu, 1 << 18).unwrap();
+        let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(out).unwrap();
+        outputs.rows("look_at").iter().map(|r| (r.get(0).to_string(), r.get(1).to_string(), r.get(2).to_string())).collect::<BTreeSet<_>>()
+    };
+    let by_executor = {
+        let _report = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES_REPORT", report.to_str().unwrap())]);
+        look(&dir.path().join("out-exec"))
+    };
+    let reported = std::fs::read_to_string(&report).unwrap_or_default();
+    assert!(!reported.contains("# executor python.look:"), "the executor's cone has another key:\n{}", reported.split("# executor python.look:").nth(1).unwrap_or_default());
+    let by_rules = {
+        let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
+        look(&dir.path().join("out-rules"))
+    };
+    assert!(by_rules.len() > 40, "{by_rules:?}");
+    assert!(by_executor == by_rules, "executor only {:?}\nrules only {:?}", by_executor.difference(&by_rules).collect::<Vec<_>>(), by_rules.difference(&by_executor).collect::<Vec<_>>());
+}
