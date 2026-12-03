@@ -378,7 +378,9 @@ struct Phi {
 }
 
 /// The SSA of the vector tape `vt`.
-pub fn build(vt: &Tape, names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool) -> R<Ssa> {
+/// `data` is the program's constant memory (`Program::data`): a scalar of it a kernel loads is its value. Empty, every
+/// load of it is a load.
+pub fn build(vt: &Tape, data: &[u8], names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> bool) -> R<Ssa> {
     let v = View::new(vt);
     let n = v.len();
     let mut exits = vec![false; n];
@@ -453,7 +455,7 @@ pub fn build(vt: &Tape, names: &dyn Fn(u32) -> String, called: &dyn Fn(u32) -> b
         };
         let uni = if k == 0 { vec![true; args.len()] } else { uniform_arg.get(&body_id).cloned().unwrap_or_else(|| vec![false; args.len()]) };
         let name = if k == 0 { names(u32::MAX) } else { names(v.w(f, 1)) };
-        let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0);
+        let mut b = Fb::new(&v, &exits, &bodies, &funcs, root, k == 0, data);
         b.region = region;
         b.promote(root, &args);
         let func = b.function(k as u32, name, region, FnSig { args: &args, uni: &uni, ret }, root)?;
@@ -498,6 +500,8 @@ struct Fb<'a, 't> {
     bodies: &'a HashMap<u32, (usize, usize)>,
     built: &'a [Option<Func>],
     kernel: bool,
+    /// The program's constant memory (`build`'s `data`).
+    data: &'a [u8],
     insts: Vec<Inst>,
     /// Each value's block (a parameter's too).
     at: Vec<u32>,
@@ -558,13 +562,14 @@ struct Fb<'a, 't> {
 }
 
 impl<'a, 't> Fb<'a, 't> {
-    fn new(v: &'a View<'t>, exits: &'a [bool], bodies: &'a HashMap<u32, (usize, usize)>, built: &'a [Option<Func>], _root: usize, kernel: bool) -> Self {
+    fn new(v: &'a View<'t>, exits: &'a [bool], bodies: &'a HashMap<u32, (usize, usize)>, built: &'a [Option<Func>], _root: usize, kernel: bool, data: &'a [u8]) -> Self {
         Fb {
             v,
             exits,
             bodies,
             built,
             kernel,
+            data,
             insts: Vec::new(),
             at: Vec::new(),
             blocks: Vec::new(),
@@ -1843,6 +1848,16 @@ impl<'a, 't> Fb<'a, 't> {
                 let m = M(p[0]);
                 if m.is_agg() {
                     return self.expr(kids[0]);
+                }
+                // A scalar of constant memory (a `const` variable of static storage's, which nothing writes: a
+                // specialization constant among them, `UKL_CONSTANT_U32`): its value, as the AOT's Rust takes it.
+                if v.kind(kids[0]) == Kind::Global
+                    && !m.float()
+                    && m != M::PTR
+                    && let Some(b) = self.data.get(v.w(kids[0], 0) as usize..).and_then(|d| d.get(..m.bytes() as usize))
+                {
+                    let x = b.iter().rev().fold(0u64, |x, &y| x << 8 | u64::from(y));
+                    return Ok(Some(self.konst(m, crate::ops::norm(m, x))));
                 }
                 if let Some(var) = self.kept(kids[0]) {
                     let x = self.read_var(var, m);

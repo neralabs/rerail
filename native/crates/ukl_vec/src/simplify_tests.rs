@@ -27,7 +27,7 @@ fn ssas(name: &str, text: &str) -> Vec<(String, Ssa)> {
     for (id, f) in p.funcs.iter().enumerate().filter(|(_, f)| f.kernel) {
         let vk = crate::vector::vectorize(&p, id as u32).unwrap_or_else(|e| panic!("{}: {}", f.name, e.0));
         let names = |i: u32| if i == u32::MAX { vk.name.clone() } else { p.funcs[i as usize].name.clone() };
-        let ssa = crate::ssa::build(&vk.tape, &names, &|i| p.funcs[i as usize].called).unwrap_or_else(|e| panic!("{}: {}", f.name, e.0));
+        let ssa = crate::ssa::build(&vk.tape, p.data(), &names, &|i| p.funcs[i as usize].called).unwrap_or_else(|e| panic!("{}: {}", f.name, e.0));
         if let Ok(dir) = std::env::var("RERAIL_UKL_VEC_SSA") {
             std::fs::write(format!("{dir}/{}.ssa", f.name), ssa.listing()).unwrap();
         }

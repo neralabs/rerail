@@ -904,7 +904,7 @@ fn helpers(t: Target, p: u32, generic: bool) -> String {
 /// NEON core's registers): where 32 lanes' values spill.
 fn narrow_calls(prog: &crate::lower::Program, tape: &crate::k::Tape) -> HashSet<u32> {
     let names = |f: u32| prog.funcs.get(f as usize).map_or_else(|| "kernel".to_string(), |f| f.name.clone());
-    let Ok(ssa) = crate::ssa::build(tape, &names, &|_| true) else { return HashSet::new() };
+    let Ok(ssa) = crate::ssa::build(tape, prog.data(), &names, &|_| true) else { return HashSet::new() };
     let v = View::new(tape);
     let all: Vec<usize> = v.children(0).collect();
     let ps = crate::pressure::of(&ssa);

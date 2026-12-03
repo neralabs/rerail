@@ -167,7 +167,7 @@ fn the_written_sources_lower_and_vectorize() {
                     let vt = t.elapsed().as_secs_f64();
                     let t = std::time::Instant::now();
                     let names = |id: u32| if id == u32::MAX { vk.name.clone() } else { p.funcs[id as usize].name.clone() };
-                    let ssa = super::ssa::build(&vk.tape, &names, &|id| p.funcs[id as usize].called);
+                    let ssa = super::ssa::build(&vk.tape, p.data(), &names, &|id| p.funcs[id as usize].called);
                     if let (Ok(dir), Ok(s)) = (std::env::var("RERAIL_UKL_VEC_SSA"), &ssa) {
                         std::fs::write(format!("{dir}/{f}.ssa"), s.listing()).unwrap();
                     }
@@ -208,6 +208,29 @@ fn ran_with(prelude: &str, body: &str) -> Vec<u32> {
     assert_eq!(run_on(&p, &k, super::run::Exec::Jit), interpreted, "compiled against interpreted");
     ssa_runs_equal(&p, &k, &interpreted);
     interpreted
+}
+
+/// A scalar `const` variable of static storage (a specialization constant's, `UKL_CONSTANT_U32`) is its value in the
+/// SSA, as the AOT's Rust takes it: no load of constant memory, and the kernel runs as interpreted.
+#[test]
+fn a_constant_of_static_storage_is_its_value() {
+    let prelude = "static const uint32_t fmt = 16u;\nstatic const int32_t neg = -3;\nstatic const uint32_t table[2] = {5u, 7u};\n";
+    let body = "    out[lid] = (fmt != 0u && lid == 12u ? fmt : lid) + (uint32_t)neg + table[lid & 1u];";
+    let want: Vec<u32> = (0..64u32).map(|l| (if l == 12 { 16 } else { l }).wrapping_add((-3i32) as u32).wrapping_add([5, 7][l as usize & 1])).collect();
+    assert_eq!(ran_with(prelude, body), want);
+    let text = format!(
+        "#include <ukl/memory.h>\n#include <ukl/group.h>\n{prelude}\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
+    );
+    let src = super::source("/<kernels>/rule.uglykl", &text, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("t_rule").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    let s = ssa_of(&p, &k);
+    let f = &s.funcs[0];
+    let loads = f.insts.iter().filter(|i| i.op == super::ssa::O::Load && f.inst(i.a).op == super::ssa::O::Global).count();
+    assert_eq!(loads, 0, "a load of a scalar constant's own address:\n{}", s.listing());
+    // The table's element at a lane's index stays a load.
+    assert!(f.insts.iter().any(|i| i.op == super::ssa::O::Load), "the table's load:\n{}", s.listing());
 }
 
 /// Each thread's `out[0..64)` from kernel `k` of `p` run over one group of 64 by `exec`.
@@ -496,7 +519,7 @@ fn compiled_code_kept_as_bytes_runs_the_same() {
 /// Kernel `k`'s SSA (`ssa`), built and checked, or the test fails with why; its listing to `RERAIL_UKL_VEC_SSA`'s
 /// directory when set.
 pub(crate) fn ssa_of(p: &super::lower::Program, k: &super::vector::Kernel) -> super::ssa::Ssa {
-    let s = super::ssa::build(&k.tape, &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).unwrap_or_else(|e| panic!("{}: {e}", k.name));
+    let s = super::ssa::build(&k.tape, p.data(), &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).unwrap_or_else(|e| panic!("{}: {e}", k.name));
     if let Ok(dir) = std::env::var("RERAIL_UKL_VEC_SSA") {
         std::fs::write(format!("{dir}/{}.ssa", k.name), s.listing()).unwrap();
     }
