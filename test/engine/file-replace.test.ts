@@ -1,10 +1,11 @@
-import { existsSync, readdirSync, readFileSync, renameSync, type RmOptions } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
+// node:fs is spied on, as itself, so a case can see replaceFileSync sync its new file.
+import { existsSync, fsyncSync, readdirSync, readFileSync, renameSync, type RmOptions } from "node:fs";
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FOLDER_REMOVAL_RETRIES,
   removeScratch,
@@ -16,8 +17,11 @@ import {
 } from "../../src/engine/file-replace.js";
 import { REMOVAL_RETRIES, removeFolder } from "../support/platform/remove-folder.js";
 
+vi.mock("node:fs", { spy: true });
+
 const roots: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map(root => removeFolder(root)));
 });
 
@@ -167,6 +171,46 @@ describe("replaceFile", () => {
       process.umask(umask);
     }
     expect((await stat(target)).mode & 0o777).toBe(0o775);
+  });
+});
+
+describe("replacing a file after a crash", () => {
+  // Without the sync, a power cut or system crash just after the rename can leave the file empty or cut short.
+  it("syncs the new file before replaceFile renames it over the old one", async () => {
+    const root = await scratch();
+    const target = join(root, "daemon.json");
+    // FileHandle is not exported: its prototype is that of any open handle.
+    const probe = await open(join(root, "probe"), "w");
+    const sync = vi.spyOn(Object.getPrototypeOf(probe) as { sync: () => Promise<void> }, "sync");
+    await probe.close();
+    await rm(join(root, "probe"));
+    const steps: string[] = [];
+    sync.mockImplementation(async () => {
+      steps.push("sync");
+    });
+    await replaceFile(target, "{\"port\":1}\n", { mode: 0o600, rename: async (from, to) => {
+      steps.push("rename");
+      await fsRename(from, to);
+    } });
+
+    expect(steps).toEqual(["sync", "rename"]);
+    expect(await readFile(target, "utf8")).toBe("{\"port\":1}\n");
+  });
+
+  it("syncs the new file before replaceFileSync renames it over the old one", async () => {
+    const root = await scratch();
+    const target = join(root, "remote.json");
+    const steps: string[] = [];
+    vi.mocked(fsyncSync).mockImplementationOnce(() => {
+      steps.push("sync");
+    });
+    replaceFileSync(target, "{\"remotes\":[]}\n", { mode: 0o600, rename: (from, to) => {
+      steps.push("rename");
+      renameSync(from, to);
+    } });
+
+    expect(steps).toEqual(["sync", "rename"]);
+    expect(readFileSync(target, "utf8")).toBe("{\"remotes\":[]}\n");
   });
 });
 
