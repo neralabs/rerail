@@ -422,6 +422,9 @@ impl Step {
 /// Chain `x`'s step at position `p`: its end (its head, or a recheck's check) at its steps' count and at every
 /// position past it.
 pub fn step_of(chb: &[u8], x: u32, p: u32) -> Option<Step> {
+    if x == HOLE {
+        return None;
+    }
     let o = ch::chain_at(chb, x as usize);
     let steps = word::<u32>(chb, o + 24);
     let mut s = o + 4 * CHAIN_WORDS;
@@ -788,20 +791,31 @@ fn xexists(env: &Env<'_>, t: &[u32], st: &Step, side: u32) -> bool {
     found
 }
 
+/// Step `st`'s known columns for tuple `t` over relation `e`, and its probe: its first two known columns that lie in
+/// the trace, as the device probes (`wv_xprobe`); the rest by `fits`.
+struct XKey {
+    kv: [Option<i64>; ch::MAX_ARITY],
+    pc: [ColumnIndex; ch::MAX_ARITY],
+    pv: [i64; ch::MAX_ARITY],
+    n: usize,
+}
+
+fn xkey(env: &Env<'_>, t: &[u32], st: &Step, e: usize) -> XKey {
+    let mut k = XKey { kv: [None; ch::MAX_ARITY], pc: [ColumnIndex::new(0); ch::MAX_ARITY], pv: [0i64; ch::MAX_ARITY], n: 0 };
+    for i in 0..st.arity {
+        k.kv[i] = xknown(env, t, st, i);
+        if let (Some(v), Some(tc), true) = (k.kv[i], env.probe_col(e, i), k.n < 2) {
+            (k.pc[k.n], k.pv[k.n]) = (ColumnIndex::new(tc as u16), v);
+            k.n += 1;
+        }
+    }
+    k
+}
+
 /// `each_xmatch` on side `side`.
 fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn FnMut(u32, i32) -> bool) {
     let Some(e) = rel_find(env.rels, st.rel) else { return };
-    let mut kv = [None; ch::MAX_ARITY];
-    let (mut pc, mut pv, mut n) = ([ColumnIndex::new(0); ch::MAX_ARITY], [0i64; ch::MAX_ARITY], 0usize);
-    // Probed by its first two known columns that lie in the trace, as the device probes (`wv_xprobe`); the rest by
-    // `fits`.
-    for (i, k) in kv.iter_mut().enumerate().take(st.arity) {
-        *k = xknown(env, t, st, i);
-        if let (Some(v), Some(tc), true) = (*k, env.probe_col(e, i), n < 2) {
-            (pc[n], pv[n]) = (ColumnIndex::new(tc as u16), v);
-            n += 1;
-        }
-    }
+    let XKey { kv, pc, pv, n } = xkey(env, t, st, e);
     let fits = |s: &View<'_>, id: RowId| {
         (0..st.arity).all(|i| match st.col(env.chb, i) {
             (ch::TAG_SAME, l, _) => env.cell(e, s, id, i) == env.cell(e, s, id, ch::loc_col(l) as usize),
@@ -946,11 +960,8 @@ fn each_xmatch_on(env: &Env<'_>, t: &[u32], st: &Step, side: u32, f: &mut dyn Fn
 /// repeats, found by its pattern's index (`px_*`: one bucket walked), until `f` says stop; in a removal round's check,
 /// those below the level decided. A pattern the run's terms do not probe (a check's) has none: its rows come by rounds.
 fn each_run_match(env: &Env<'_>, k: u32, st: &Step, kv: &[Option<i64>; ch::MAX_ARITY], f: &mut dyn FnMut(u32, i32) -> bool) {
-    let (map, cap) = (env.fix.map, word::<u32>(env.fix.cands, CD_MAPCAP_AT) as usize);
-    let Some(r) = env.fix.runs(k as usize).filter(|_| cap != 0) else { return };
-    let mask = known_mask(env.chb, st);
-    let Some(p) = (0..word::<u32>(map, px_at(cap)) as usize).find(|&p| px_word(map, cap, p, PX_K) == k && px_word(map, cap, p, PX_MASK) == mask) else { return };
-    let (nb, nx) = (px_word(map, cap, p, PX_NB), px_word(map, cap, p, PX_NEXT) as usize);
+    let Some((r, b, nx)) = run_bucket(env, k, st, kv) else { return };
+    let map = env.fix.map;
     let level = r.head.shape.arity() - 1;
     let fits = |i: usize| {
         (0..st.arity).all(|c| match st.col(env.chb, c) {
@@ -958,7 +969,6 @@ fn each_run_match(env: &Env<'_>, k: u32, st: &Step, kv: &[Option<i64>; ch::MAX_A
             _ => kv[c].is_none_or(|v| r.get(i, c) == v),
         })
     };
-    let b = px_word(map, cap, p, PX_BUCKETS) as usize + 4 * (px_hash(k, mask, |c| kv[c].expect("a known column")) & (nb - 1)) as usize;
     let mut x = word::<u32>(map, b);
     while x != 0 {
         let i = (x - 1) as usize;
@@ -972,6 +982,87 @@ fn each_run_match(env: &Env<'_>, k: u32, st: &Step, kv: &[Option<i64>; ch::MAX_A
         }
         x = word::<u32>(map, nx + 4 * i);
     }
+}
+
+/// Output `k`'s runs, and the byte of the bucket of its pattern's index (`px_*`) that holds step `st`'s key `kv`, with
+/// where the index keeps each place's next (`None`: no index, or no pattern the run's terms probe).
+fn run_bucket<'r>(env: &Env<'r>, k: u32, st: &Step, kv: &[Option<i64>; ch::MAX_ARITY]) -> Option<(Runs<'r>, usize, usize)> {
+    let (map, cap) = (env.fix.map, word::<u32>(env.fix.cands, CD_MAPCAP_AT) as usize);
+    let r = env.fix.runs(k as usize).filter(|_| cap != 0)?;
+    let mask = known_mask(env.chb, st);
+    let p = (0..word::<u32>(map, px_at(cap)) as usize).find(|&p| px_word(map, cap, p, PX_K) == k && px_word(map, cap, p, PX_MASK) == mask)?;
+    let (nb, nx) = (px_word(map, cap, p, PX_NB), px_word(map, cap, p, PX_NEXT) as usize);
+    let b = px_word(map, cap, p, PX_BUCKETS) as usize + 4 * (px_hash(k, mask, |c| kv[c].expect("a known column")) & (nb - 1)) as usize;
+    Some((r, b, nx))
+}
+
+/// The places of the key in the bucket `each_run_match` walks: its links followed and its keys compared, as a hash
+/// index's lookup compares them (the rows' signs, levels and repeats are the walk's: the bound's slack).
+fn run_bound(env: &Env<'_>, k: u32, st: &Step, kv: &[Option<i64>; ch::MAX_ARITY]) -> u32 {
+    let Some((r, b, nx)) = run_bucket(env, k, st, kv) else { return 0 };
+    let (map, mut x, mut n) = (env.fix.map, word::<u32>(env.fix.map, b), 0);
+    while x != 0 {
+        let i = (x - 1) as usize;
+        n += u32::from((0..st.arity).all(|c| kv[c].is_none_or(|v| r.get(i, c) == v)));
+        x = word::<u32>(map, nx + 4 * i);
+    }
+    n
+}
+
+/// An upper bound on `each_xmatch_on`'s matches for tuple `t` on side `side`, from the indexes and the change's
+/// extents alone (the joins design pass's F6: a count phase counts each tuple's run, found through the index, and visits
+/// no row; the write walks it once): the round's rows, a probe's runs (`View::matching_bound`) and the component's
+/// bucket, the change's new ids and the members' kills or pairs above the before state (or its ids). A candidate the
+/// walk turns down is the bound's slack: a hole of the frame.
+fn xmatch_bound(env: &Env<'_>, t: &[u32], st: &Step, side: u32) -> u32 {
+    let Some(e) = rel_find(env.rels, st.rel) else { return 0 };
+    let XKey { kv, pc, pv, n } = xkey(env, t, st, e);
+    if side == ch::SIDE_CHANGE {
+        if let Some(k) = env.own(e) {
+            let (lo, n) = env.fix.range[k];
+            return if env.fix.runs(k).is_some() && lo < n { n - lo } else { 0 };
+        }
+        if !env.fix.inputs() {
+            return 0;
+        }
+    }
+    if side != ch::SIDE_CHANGE {
+        let own = env.rounds_own(e);
+        let run = |k: Option<u32>| k.map_or(0, |k| run_bound(env, k, st, &kv));
+        let Some(s) = env.state(e, env.head(e, side, t[T_SIGN] as i32)) else { return run(own) };
+        if side == ch::SIDE_KEPT && env.state(e, rel(env.rels, e, RL_BEFORE)).is_none() {
+            return 0;
+        }
+        return s.matching_bound(&pc[..n], &pv[..n]) + run(own);
+    }
+    let (bh, ah) = (rel(env.rels, e, RL_BEFORE), rel(env.rels, e, RL_AFTER));
+    let (before, after) = (env.state(e, bh), env.state(e, ah));
+    let up = if st.neg() { -1 } else { 1 };
+    let oc = own_set_chain(env, t[T_CHAIN]);
+    let (adds, goes) = (env.fix.wants(up, oc), env.fix.wants(-up, oc));
+    let Some(a) = after else {
+        return before.filter(|_| goes).map_or(0, |b| b.matching_bound(&[], &[]));
+    };
+    let bend = before.as_ref().map_or(0, |b| Read::end(b).get());
+    let mut bound = if adds { Read::end(&a).get() - bend } else { 0 };
+    if before.is_none() || !goes {
+        return bound;
+    }
+    let arity = rel(env.rels, e, RL_ARITY) as usize;
+    let chain = |h: Option<u32>| rerail_blocks::layer::State::chain(env.table, h, arity).expect("a bound relation's state, its layers reached by reference");
+    let sa = chain(Some(ah));
+    match sa.above(Some(&chain(Some(bh)))) {
+        Some(above) => {
+            for &m in above.as_slice() {
+                bound += match sa.member(m) {
+                    rerail_blocks::layer::Member::Layer(l) => l.kills().len() as u32,
+                    rerail_blocks::layer::Member::Delta(d) => d.n() as u32,
+                };
+            }
+        }
+        None => bound += bend,
+    }
+    bound
 }
 
 /// The lowest row of relation `e`'s state at `head` that agrees with row `id` of its state at `mine` on negated step
@@ -1306,6 +1397,38 @@ fn outputs(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32, f: &mut dyn F
     }
 }
 
+/// A frame's hole: a place a step's count gave a tuple and its write did not fill (F6: the count is the tuple's runs'
+/// length, the write its matches). Its chain is none, so no step reads it (`step_of`); its other words are 0.
+pub const HOLE: u32 = NONE32;
+
+/// An upper bound on tuple `t`'s outputs at position `p` under kernel `k`, what its write fills: the count phase's
+/// (the joins design pass's F6). A source's or a join's matches by its runs' lengths through the indexes, no row
+/// visited (`xmatch_bound`); a semi-join's or an anti-join's one; a filter's, a given row's and a chain's end, exact
+/// (no row walked); a single-file chain's matches, exact (its document's nodes).
+fn bound(env: &Env<'_>, cands: &[u8], t: &[u32], p: u32, k: u32) -> u32 {
+    let chb = env.chb;
+    let Some(st) = step_of(chb, t[T_CHAIN], p) else { return 0 };
+    if owner(&st) != k || k == K_HEAD || !of_stratum(chb, env.rels, t[T_CHAIN]) {
+        return 0;
+    }
+    let exact = || {
+        let mut n = 0u32;
+        outputs(env, cands, t, p, k, &mut |_, _| {
+            n += 1;
+            true
+        });
+        n
+    };
+    if is_end(&st) || wave_of(chb, t[T_CHAIN]) == ch::WAVE_SINGLE {
+        return exact();
+    }
+    match st.op {
+        ch::OP_SOURCE | ch::OP_JOIN => xmatch_bound(env, t, &st, st.side()),
+        ch::OP_SEMI | ch::OP_ANTI => 1,
+        _ => exact(),
+    }
+}
+
 /// `outputs` of a cross-file tuple (a cold chain's, a term's, a recheck's).
 fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: &mut dyn FnMut(&[u32], i32) -> bool) {
     match st.op {
@@ -1369,7 +1492,7 @@ fn xoutputs(env: &Env<'_>, cands: &[u8], t: &[u32], cols: &[u32], st: &Step, f: 
     }
 }
 
-/// `count`: a lane a tuple of the frame: the tuple's outputs under kernel `k`, its tag.
+/// `count`: a lane a tuple of the frame: its outputs' bound under kernel `k` (`bound`: no row walked), its tag.
 /// A frame operator's reads: the chain block, the docs, the relations, the candidates, then the group's runs.
 const FRAME_READS: [usize; 5 + OUTS] = [F_CHAIN, F_DOCS, F_RELS, F_CANDS, F_RUNS, F_RUNS + 1, F_RUNS + 2, F_RUNS + 3, F_RUNS + 4, F_RUNS + 5, F_RUNS + 6, F_RUNS + 7, F_MAP];
 const _: () = assert!(OUTS == 8, "FRAME_READS lists a runs slot for each output of a group");
@@ -1400,18 +1523,13 @@ fn op_count<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     for i in tile.items() {
         let t = tuple(fin, i);
         let Some(_) = step_of(chb, t[T_CHAIN], p).filter(|st| owner(st) == K && K != K_HEAD && of_stratum(chb, rels, t[T_CHAIN])) else { continue };
-        let mut n = 0u32;
-        outputs(&env, cands, &t, p, K, &mut |_, _| {
-            n += 1;
-            true
-        });
-        set_tuple_word(fin, i, T_TAG, K << TAG_SHIFT | n);
+        set_tuple_word(fin, i, T_TAG, K << TAG_SHIFT | bound(&env, cands, &t, p, K));
     }
 }
 
 /// `scan`: one item. Each tuple kernel `k` owns, its place from its count: a chain's end in the ends frame (after its
 /// tuples so far), any other in the next frame (after its tuples so far, or from none when the launch opens it); both
-/// grown to them. The run's work: the rows its steps read, and a probe a tuple a step that probes.
+/// grown to them. The run's work: a probe a tuple a step that probes (the rows its steps read: `write`'s).
 fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     let w = wave_p(c);
     let stride = stride_of(c.read(F_CHAIN));
@@ -1454,39 +1572,57 @@ fn op_scan<const K: u32>(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     set_word::<u32>(endf, FR_STRIDE_AT, stride as u32);
     if probes(K) {
         add_work(cands, CD_PROBES_AT, owned);
-        if K != K_SEMI {
-            add_work(cands, CD_READ_AT, total as u64);
-        }
     }
 }
 
 /// `write`: a lane a tuple kernel `k` owns: its outputs, at its place (a chain's end in the ends frame), each its sign
-/// times the factor its row gave.
+/// times the factor its row gave; then a hole at each place its bound gave it past them (`HOLE`). The run's work: the
+/// rows a source's or a join's step read, its outputs (a chain's end carried on reads none).
 fn op_write<const K: u32>(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
     let w = wave_p(c);
     let p = w.p;
     let table = c.table;
     let mut reads = [F_IN; 6 + OUTS];
     reads[..5 + OUTS].copy_from_slice(&FRAME_READS);
-    let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, fin], [out, endf]) = c.views(reads, [F_OUT, F_ENDS]);
-    let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode));
-    let stride = frame_stride(out);
-    for i in tile.items() {
-        let t = tuple(fin, i);
-        if t[T_TAG] >> TAG_SHIFT != K {
-            continue;
-        }
-        let dest: &mut [u8] = if ends_here(chb, fin, i, p) { &mut *endf } else { &mut *out };
-        let mut at = (t[T_TAG] & TAG_MASK) as usize;
-        outputs(&env, cands, &t, p, K, &mut |cols, sign| {
-            let o = FR_TUPLES_AT + 4 * stride * at;
-            let s = (t[T_SIGN] as i32 * sign) as u32;
-            for (w, v) in [t[T_CHAIN], t[T_DOC], s, 0].into_iter().chain(cols.iter().copied()).enumerate() {
-                set_word::<u32>(dest, o + 4 * w, v);
+    let mut read = 0u64;
+    {
+        let ([chb, docs, rels, cands, r0, r1, r2, r3, r4, r5, r6, r7, map, fin], [out, endf]) = c.views(reads, [F_OUT, F_ENDS]);
+        let env = Env::new(chb, table, docs, rels, Fix::of(cands, w.group, [r0, r1, r2, r3, r4, r5, r6, r7], map, w.mode));
+        let stride = frame_stride(out);
+        for i in tile.items() {
+            let t = tuple(fin, i);
+            if t[T_TAG] >> TAG_SHIFT != K {
+                continue;
             }
-            at += 1;
-            true
-        });
+            let end_here = ends_here(chb, fin, i, p);
+            let dest: &mut [u8] = if end_here { &mut *endf } else { &mut *out };
+            let first = (t[T_TAG] & TAG_MASK) as usize;
+            let end = first + bound(&env, cands, &t, p, K) as usize;
+            let mut at = first;
+            outputs(&env, cands, &t, p, K, &mut |cols, sign| {
+                assert!(at < end, "a tuple's outputs past its count's bound (F6: its runs' length)");
+                let o = FR_TUPLES_AT + 4 * stride * at;
+                let s = (t[T_SIGN] as i32 * sign) as u32;
+                for (w, v) in [t[T_CHAIN], t[T_DOC], s, 0].into_iter().chain(cols.iter().copied()).enumerate() {
+                    set_word::<u32>(dest, o + 4 * w, v);
+                }
+                at += 1;
+                true
+            });
+            if probes(K) && K != K_SEMI && !end_here {
+                read += (at - first) as u64;
+            }
+            for h in at..end {
+                let o = FR_TUPLES_AT + 4 * stride * h;
+                for w in 0..stride {
+                    set_word::<u32>(dest, o + 4 * w, if w == T_CHAIN { HOLE } else { 0 });
+                }
+            }
+        }
+    }
+    if read > 0 {
+        let ([], [cands]) = c.views([], [F_CANDS]);
+        add_work(cands, CD_READ_AT, read);
     }
 }
 

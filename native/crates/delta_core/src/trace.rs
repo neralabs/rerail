@@ -684,6 +684,54 @@ impl<'a> State<'a> {
         ProbeIter { chain: *self, cs, k, n: cols.len(), inner: None, layer: self.head }
     }
 
+    /// An upper bound on the rows `matching(cols, key)` gives, from its indexes alone (the joins design pass's F6: a
+    /// count phase counts a run's length, found through the index, and visits no row): each layer's candidates as the
+    /// probe takes them (a prefix range's length, an order's or a permutation's run, a hash group's), every row of a
+    /// layer no index answers; a delta's key bucket's places of the key (its links followed and its keys compared, each
+    /// a read, as a hash index's lookup) or all its pairs. Candidates not live, or not of the key past what the index
+    /// keys on, are the bound's slack.
+    pub fn matching_bound(&self, cols: &[ColumnIndex], key: &[i64]) -> u32 {
+        assert!(cols.len() <= MAX_COLS && cols.len() == key.len(), "a key of at most MAX_COLS columns");
+        let cs: [u16; MAX_COLS] = core::array::from_fn(|i| cols.get(i).map_or(0, |c| c.get() as u16));
+        let (cs, ks) = (&cs[..cols.len()], key);
+        let mut total = 0usize;
+        let mut at = self.head;
+        while let Some(id) = at {
+            let m = self.member(id);
+            at = m.below();
+            total += match m {
+                Member::Delta(d) => match (!cs.is_empty()).then(|| d.runs.key_first(cs[0] as usize, ks[0])).flatten() {
+                    // The bucket's places of the key: its keys compared, as a hash index's lookup compares them.
+                    Some(mut next) => {
+                        let mut n = 0;
+                        while let Some(i) = next.checked_sub(1) {
+                            self.touch(1);
+                            n += usize::from(m.cmp_key(d.start + i, cs, ks) == Ordering::Equal);
+                            next = d.runs.key_next(cs[0] as usize, i);
+                        }
+                        n
+                    }
+                    None => self.span(&m).len(),
+                },
+                Member::Layer(l) if !l.may_hold(cs, ks) => 0,
+                Member::Layer(l) => {
+                    if let Some(r) = l.prefix_range_counted(cs, ks, self.span(&m), &|| self.touch(1)) {
+                        r.len()
+                    } else if let Some(p) = l.order_range(cs, ks) {
+                        p.len()
+                    } else if let Some((_, at)) = l.perm_range(cs, ks) {
+                        at.len()
+                    } else if let Some(x) = l.rows.find_index(cs, l.n() as u32) {
+                        l.rows.group(x, key_hash(ks)).len()
+                    } else {
+                        self.span(&m).len()
+                    }
+                }
+            };
+        }
+        u32::try_from(total).expect("a state's rows within u32")
+    }
+
     /// Its live rows in canonical order (`Scan`).
     pub fn scan(&self) -> Scan<'a> {
         Scan::new(self)
