@@ -21,7 +21,7 @@ function createRow(stored) {
   const enforcement = enforcementTag();
   const stopped = h("span.badge", { hidden: true }, "Not running");
   // A rule that is off while its edited copy runs in its place, from Custom rules.
-  const edited = h("span.badge", { hidden: true, title: "Your edited copy of this rule runs in its place, from Custom rules. Open the rule to see it." }, "Edited");
+  const edited = h("span.badge", { hidden: true, title: "Your edited copy of this rule runs from Custom rules. Open the rule to see it." }, "Edited");
   const internal = h("span.badge", { hidden: true, title: "Not in this release." }, INTERNAL_TESTING);
   // On Custom rules, a rule that is not in the repo: usually the few among many, and the ones nobody else gets.
   const local = h("span.badge", { hidden: true }, ON_COMPUTER);
