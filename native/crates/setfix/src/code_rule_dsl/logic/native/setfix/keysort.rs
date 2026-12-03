@@ -6,8 +6,9 @@
 //! 13 to 17 of 285 to 301.
 //!
 //! Each key's columns less their least, and its slot, are packed side by side in a u64 (as `runs::sort_keyed` packs a
-//! run's rows), so the packed keys order as the keys do, ties by slot. A column too wide for that (ids from across a
-//! document) is replaced by its values' ranks in the chunk, found by the same sort of that column alone. Keys already
+//! run's rows), so the packed keys order as the keys do, ties by slot. A column whose high half varies (a `node_path`,
+//! its base's atom above its steps) is packed as its two halves, each less its least. A column still too wide is
+//! replaced by its values' ranks in the chunk, found by the same sort of that column alone. Keys already
 //! in order (a chunk's bindings that arrive in the order's order) are taken as they are. Else blocks of 128 are sorted
 //! in lanes: sixteen vectors of eight, a sorting network across the vectors (each lane's sixteen keys sorted), each
 //! lane then a run of sixteen; the runs merged in pairs, without branches, until one.
@@ -57,6 +58,25 @@ const fn net() -> [(u8, u8); 63] {
     out
 }
 
+/// A column packed as its two halves (`sorted_slots`): the high half's least, the low half's least, and the low half's
+/// bits.
+#[derive(Clone, Copy)]
+struct Split {
+    high: i64,
+    low: i64,
+    wl: u32,
+}
+
+/// A value's halves: the high one its bits from `HALF`, the low one under `LOW_MASK`.
+const HALF: u32 = 32;
+const LOW_MASK: i64 = 0xffff_ffff;
+
+/// A column's span: its greatest value less its least.
+fn column_span(col: &[i64]) -> u64 {
+    let (l, h) = col.iter().fold((i64::MAX, i64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+    h.wrapping_sub(l) as u64
+}
+
 /// The bits a span of `span` needs.
 fn bits(span: u64) -> u32 {
     64 - span.leading_zeros()
@@ -69,9 +89,10 @@ pub(super) fn sorted_slots(kv: &[i64], cols: &[usize], n: usize, by: &mut [u16])
     if n == 0 {
         return true;
     }
-    // Each column's least and greatest value, eight slots at a time.
+    // Each column's least and greatest value, eight slots at a time, and its halves' (`Split`).
     let mut lo = [0i64; 8];
     let mut w = [0u32; 8];
+    let mut split: [Option<Split>; 8] = [None; 8];
     if cols.len() > lo.len() {
         return false;
     }
@@ -80,36 +101,59 @@ pub(super) fn sorted_slots(kv: &[i64], cols: &[usize], n: usize, by: &mut [u16])
     for (t, &q) in cols.iter().enumerate() {
         let col = &kv[q * CHUNK..q * CHUNK + n];
         let (mut l, mut h) = (i64x8::splat(i64::MAX), i64x8::splat(i64::MIN));
+        let (mut hl, mut hh) = (l, h);
+        let (mut ll, mut lh) = (l, h);
+        let (high, low) = (i64x8::splat(HALF as i64), i64x8::splat(LOW_MASK));
         let mut lanes = col.chunks_exact(LANES);
         for c in &mut lanes {
             let v = i64x8::from_slice(c);
             l = l.simd_min(v);
             h = h.simd_max(v);
+            let (a, b) = (v >> high, v & low);
+            hl = hl.simd_min(a);
+            hh = hh.simd_max(a);
+            ll = ll.simd_min(b);
+            lh = lh.simd_max(b);
         }
-        let (mut l, mut h) = (l.to_array().into_iter().min().unwrap_or(i64::MAX), h.to_array().into_iter().max().unwrap_or(i64::MIN));
+        let least = |x: i64x8| x.to_array().into_iter().min().unwrap_or(i64::MAX);
+        let most = |x: i64x8| x.to_array().into_iter().max().unwrap_or(i64::MIN);
+        let (mut l, mut h, mut hl, mut hh, mut ll, mut lh) = (least(l), most(h), least(hl), most(hh), least(ll), most(lh));
         for &v in lanes.remainder() {
             l = l.min(v);
             h = h.max(v);
+            hl = hl.min(v >> HALF);
+            hh = hh.max(v >> HALF);
+            ll = ll.min(v & LOW_MASK);
+            lh = lh.max(v & LOW_MASK);
         }
         lo[t] = l;
         w[t] = bits(h.wrapping_sub(l) as u64);
+        // A value orders as its high half and then its low (`node_path`'s base atom above its steps): packed as two
+        // fields where they take fewer bits than the value's span, which a varying high half puts past 32.
+        let (wh, wl) = (bits(hh.wrapping_sub(hl) as u64), bits(lh.wrapping_sub(ll) as u64));
+        if wh + wl < w[t] {
+            split[t] = Some(Split { high: hl, low: ll, wl });
+            w[t] = wh + wl;
+        }
         total += w[t];
     }
-    // Past 63 bits u64::MAX is no longer above every key (a block's padding): the widest columns (ids from across a
-    // document, 30 bits over a chunk of 818 keys in the dead-code program) each replaced by its values' ranks in the
-    // chunk, which take no more bits than the slot does.
+    // Past 63 bits u64::MAX is no longer above every key (a block's padding): the widest columns each replaced by
+    // its values' ranks in the chunk, which take no more bits than the slot does. (Hashed document keys needed it in
+    // thousands of the dead-code program's chunks, before AD-017; a `node_path`'s whole value in under 64, before its
+    // halves.)
     let mut ranked: Vec<i64> = if total > 63 { Vec::with_capacity(RANKED * n) } else { Vec::new() };
     let mut rank_of = [0usize; RANKED];
     let mut nranked = 0;
     while total > 63 {
         let t = (0..cols.len()).max_by_key(|&t| w[t]).unwrap_or(0);
-        if nranked == RANKED || w[t] <= ib || w[t] + ib > 63 {
+        let whole = if split[t].is_some() { bits(column_span(&kv[cols[t] * CHUNK..cols[t] * CHUNK + n])) } else { w[t] };
+        if nranked == RANKED || w[t] <= ib || whole + ib > 63 {
             return false;
         }
         ranked.resize((nranked + 1) * n, 0);
         let rw = rank(&kv[cols[t] * CHUNK..cols[t] * CHUNK + n], lo[t], ib, &mut ranked[nranked * n..]);
         total = total - w[t] + rw;
-        (w[t], lo[t]) = (rw, 0);
+        (w[t], lo[t], split[t]) = (rw, 0, None);
         rank_of[nranked] = t;
         nranked += 1;
     }
@@ -133,10 +177,15 @@ pub(super) fn sorted_slots(kv: &[i64], cols: &[usize], n: usize, by: &mut [u16])
     for b in (0..full).step_by(LANES) {
         let mut k = slots + u64x8::splat(b as u64);
         for t in 0..cols.len() {
-            if w[t] > 0 {
-                let v = i64x8::from_slice(&src[t][b..b + LANES]) - i64x8::splat(lo[t]);
-                k |= v.cast::<u64>() << u64x8::splat(u64::from(shift[t]));
+            if w[t] == 0 {
+                continue;
             }
+            let v = i64x8::from_slice(&src[t][b..b + LANES]);
+            let v = match split[t] {
+                None => v - i64x8::splat(lo[t]),
+                Some(sp) => ((v >> i64x8::splat(HALF as i64)) - i64x8::splat(sp.high)) << i64x8::splat(i64::from(sp.wl)) | ((v & i64x8::splat(LOW_MASK)) - i64x8::splat(sp.low)),
+            };
+            k |= v.cast::<u64>() << u64x8::splat(u64::from(shift[t]));
         }
         k.copy_to_slice(&mut keys[b..b + LANES]);
     }
@@ -145,7 +194,12 @@ pub(super) fn sorted_slots(kv: &[i64], cols: &[usize], n: usize, by: &mut [u16])
         let mut k = i as u64;
         for t in 0..cols.len() {
             if w[t] > 0 {
-                k |= (src[t][i].wrapping_sub(lo[t]) as u64) << shift[t];
+                let v = src[t][i];
+                let v = match split[t] {
+                    None => v.wrapping_sub(lo[t]),
+                    Some(sp) => ((v >> HALF) - sp.high) << sp.wl | ((v & LOW_MASK) - sp.low),
+                };
+                k |= (v as u64) << shift[t];
             }
         }
         *key = k;
@@ -268,7 +322,7 @@ mod tests {
             seed
         };
         for n in [0, 1, 2, 7, 8, 9, 31, 32, 33, 127, 128, 129, 300, 640, 1000, 1024] {
-            for (ncols, spread, shape) in [(1, 1 << 40, 0), (3, 1 << 30, 0), (2, 1 << 50, 0), (3, 1 << 25, 3), (2, 1000, 0), (2, 3, 0), (3, 50, 0), (2, 1 << 20, 1), (2, 1 << 20, 2), (1, 1, 0)] {
+            for (ncols, spread, shape) in [(1, 1 << 40, 0), (3, 1 << 30, 0), (2, 1 << 50, 0), (3, 1 << 25, 3), (2, 0, 4), (3, 0, 4), (1, 0, 5), (2, 0, 5), (2, 1000, 0), (2, 3, 0), (3, 50, 0), (2, 1 << 20, 1), (2, 1 << 20, 2), (1, 1, 0)] {
                 let mut kv = vec![0i64; 3 * CHUNK];
                 for q in 0..ncols {
                     for i in 0..n {
@@ -276,6 +330,8 @@ mod tests {
                             1 => i as i64 * 7 - 500,
                             2 => (n - i) as i64 * 3,
                             3 => ((rand() % 40) as i64) << 30,
+                            4 => ((rand() % 300_000) as i64 + 100_000) << 32 | (rand() % 4) as i64,
+                            5 => -(((rand() % 300) as i64) << 32 | (rand() % 70_000) as i64),
                             _ => (rand() % spread) as i64 - (spread / 2) as i64,
                         };
                     }
