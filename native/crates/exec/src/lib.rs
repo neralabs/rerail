@@ -1,6 +1,7 @@
 //! The planning and execution interface below setfix (the Class Executor plan, §3). Setfix is one executor of a
 //! component's plan and the join classes another; the planner's `Run::native_stratum_in` asks them in order, once a
-//! stratum, and runs the first that prepares. Both read the same plan (`CompPlan`, its `OrderPlan`), and neither calls
+//! stratum, and runs the first that prepares. The interface is generic over the run (`R`): a class's executor runs
+//! over any run through `RunAt` alone, setfix's over the planner's own run, so nothing of setfix is named here. Both read the same plan (`CompPlan`, its `OrderPlan`), and neither calls
 //! the other. Its values are the ones the run already has: the component's spec, the rows' `Laid` and `Arrives`, a
 //! read's priced `access::Form` and a reader's `access::Prices`, a class's read `Form`, `Emit` and `Unfit`, a writer's
 //! `RelW`, and the run's named counts (`prof`).
@@ -61,7 +62,9 @@ pub struct Request {
     pub rel: usize,
 }
 
-/// The order plan (§4): one value, computed before an executor is chosen, read by both.
+/// The order plan (§4): one value, computed before an executor is chosen, read by both. Empty until the planner
+/// fills it (plan step S3).
+#[derive(Default)]
 pub struct OrderPlan {
     /// Each input's runs and orders, as recorded (`Source::laid`).
     pub laid: Vec<Laid>,
@@ -100,25 +103,28 @@ pub struct ProducerWrite {
     pub form: access::Form,
 }
 
-/// An executor of components: planning (its prices, whether it runs a component as planned) and execution
-/// (`Prepared::run`).
-pub trait Executor: Sync {
+/// An executor of components over the run `R`: planning (its prices, whether it runs a component as planned) and
+/// execution (`Prepared::run`). A class's executor is one of any run (`R: RunAt`); setfix's, of the planner's.
+pub trait Executor<R: ?Sized>: Sync {
     fn name(&self) -> &'static str;
     /// Planning: what a read costs this executor, by form (AD-018's "by reader").
     fn prices(&self) -> &dyn access::Prices;
     /// Planning: whether it runs this component as planned. Pure in the plan, cached by its digest.
-    fn prepare(&self, c: &CompPlan) -> Result<Box<dyn Prepared>, Unfit>;
+    fn prepare(&self, c: &CompPlan) -> Result<Box<dyn Prepared<R>>, Unfit>;
 }
 
-/// A component an executor prepared.
-pub trait Prepared: Send {
+/// A component an executor prepared: kept, while it waits (on its device wave, on its requests), to run again.
+pub trait Prepared<R: ?Sized>: Send {
     /// Execution: one stratum, one chunk. Its state is kept to resume it (`run` again) where it waits.
-    fn run(&mut self, at: &mut dyn RunAt) -> anyhow::Result<Ran>;
+    fn run(&mut self, at: &mut R) -> anyhow::Result<Ran>;
 }
 
 /// A stratum's run, as the planner's `Native` records it.
 pub enum Ran {
     Done,
+    /// It found, running, that it does not run the component (setfix's: a rule with a literal it has no step for,
+    /// found by the order planning it does in its run): nothing ran, and the stratum goes to the next executor.
+    Declined,
     /// It waits on its device wave (`lanes::wave`), resumed once the wave ran.
     Waiting,
     /// Its component posted requests (decision 0114 §3): their tickets, resumed once every one is answered.
@@ -223,7 +229,7 @@ impl Counts {
     }
 }
 
-/// The run, as an executor sees it (implemented by the planner's `Run`).
+/// The run, as a class's executor sees it (implemented by the planner's `Run`, plan step S5).
 pub trait RunAt {
     /// A relation the component reads (`Source::Input`, `Native`, `Version`): its block as it lies, its built forms in
     /// it.

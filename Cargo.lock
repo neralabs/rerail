@@ -7134,6 +7134,7 @@ name = "rerail-planner"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
+ "anyhow",
  "arc-swap",
  "ast-grep-core",
  "ast-grep-language",
@@ -7173,6 +7174,7 @@ dependencies = [
  "rerail-accel",
  "rerail-blocks",
  "rerail-context",
+ "rerail-exec",
  "rerail-facts",
  "rerail-lang",
  "rerail-logic-core",
