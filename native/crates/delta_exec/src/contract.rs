@@ -742,6 +742,15 @@ impl Instance {
         dir.release(old.0);
     }
 
+    #[cfg(any(test, feature = "test-hooks"))]
+    /// A run over `ins` that opened its cache for their before and stopped before its commit: the cache left open
+    /// (L5, P§11.3), read as ∅ by the next run.
+    pub fn leave_cache_open(&mut self, cx: &mut Cx<'_>, ins: &[InPort<'_>], globals: &[GlobalIn], want: WantIn) -> Result<(), String> {
+        let befores: Vec<Option<BlockId>> = ins.iter().map(|p| p.1).collect();
+        let gb: Vec<Global> = globals.iter().map(|g| g.side(false)).collect();
+        self.cache.begin(cx.ops, cx.dir, &inputs_key(&befores, &gb, want.map(|w| w.0)))
+    }
+
     /// One run of `op` over `ins`, each input port's trace between two heads, under `want` (its want trace between two
     /// heads; `None`: every output wanted): its outputs' change pushed into a runs block a port and its asks' change a
     /// runs block an asked port, each then pushed as its trace's delta (one holding no pair is not: the trace stays
@@ -1428,6 +1437,31 @@ pub fn push_with(ops: &Runner, dir: &mut Directory, t: &mut Trace, n: usize, fil
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
+/// Where the harness takes a run's cache away (L5): dropped at one step; or at each step, and left open at each.
+#[derive(Clone, Copy, Debug)]
+pub enum Drops {
+    At(usize),
+    Each,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl From<usize> for Drops {
+    fn from(k: usize) -> Drops {
+        Drops::At(k)
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// Whether a trace's state at `head` is a set: no key live twice, a recursive relation's at one level at most (S2,
+/// 0364); the first key that is not.
+pub fn live_twice(dir: &Directory, t: &Trace, head: Option<BlockId>) -> Result<Option<Vec<i64>>, String> {
+    let key = t.shape().arity() - usize::from(t.shape().level_col().is_some());
+    let rows: Vec<Vec<i64>> = t.reading(dir, head, |s| s.live_ids().map(|id| ColumnIndex::all(Read::arity(s)).take(key).map(|c| Read::get(s, id, c)).collect()).collect())?;
+    let mut seen = BTreeSet::new();
+    Ok(rows.into_iter().find(|r| !seen.insert(r.clone())))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
 /// A chain's wants: the want at each state of the chain (`(port, key)`), the first the state before it (its inputs ∅, so
 /// its output is ∅ under any want).
 pub type Wants = [BTreeSet<(usize, i64)>];
@@ -1444,7 +1478,8 @@ pub type Wants = [BTreeSet<(usize, i64)>];
 /// - over-demand is sound: an instance under no want (every output) gives the same rows where the want asks;
 /// - the asks suffice: the plain function on the inputs restricted to what the operator asks of each asked port gives
 ///   the same wanted output.
-pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], drop_at: usize, wants: Option<&Wants>) -> Result<(), Broken> {
+pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], heads: &[Vec<Option<BlockId>>], globals: &[Vec<Global>], drops: impl Into<Drops>, wants: Option<&Wants>) -> Result<(), Broken> {
+    let drops = drops.into();
     let fail = |law, step, what: String| Broken { law, step, what };
     let setup = |e: String| fail("setup", 0, e);
     let ports = ports_of(op).map_err(|e| fail("setup", 0, e))?;
@@ -1464,7 +1499,11 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
     let outs_of = |cx: &Cx<'_>, inst: &Instance| -> Result<Vec<BTreeSet<Vec<i64>>>, String> { inst.outs.iter().map(|t| oracle_rows(cx.dir, t, t.head())).collect() };
     let mut full = vec![apply(op, &mut cx, &at(0), &globals[0]).map_err(setup)?];
     let mut threaded = Instance::new(op, cx.dir).map_err(setup)?;
+    // L5's: dropped at `Drops::At`'s step, or at each odd step; at each even step; left open before each step.
     let mut dropped = Instance::new(op, cx.dir).map_err(setup)?;
+    let mut dropped_even = Instance::new(op, cx.dir).map_err(setup)?;
+    let mut opened = Instance::new(op, cx.dir).map_err(setup)?;
+    let each = matches!(drops, Drops::Each);
     let mut over = Instance::new(op, cx.dir).map_err(setup)?;
     // Each instance's want moved to state `k`'s: the heads its run is between.
     let move_want = |cx: &mut Cx<'_>, inst: &mut Instance, k: usize| -> Result<WantIn, String> { wants.map(|w| inst.set_want(cx, &w[k])).transpose() };
@@ -1498,6 +1537,12 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
         let w = move_want(&mut cx, &mut threaded, k).map_err(|e| fail("L1", k, e))?;
         let work = threaded.step(op, &mut cx, &step, &gstep, w).map_err(|e| fail("L1", k, e))?;
         let rows_after = outs_of(&cx, &threaded).map_err(|e| fail("L1", k, e))?;
+        // S2: every output's state a set, each key live once (a layer that is no set change leaves a key live twice).
+        for (p, t) in threaded.outs.iter().enumerate() {
+            if let Some(r) = live_twice(cx.dir, t, t.head()).map_err(|e| fail("S2", k, e))? {
+                return Err(fail("S2", k, format!("port {}: row {r:?} is live twice", ports.outs[p].name)));
+            }
+        }
         let reference: Vec<Change> = if wants.is_none() {
             reference(op, &mut cx, &step, &gstep).map_err(|e| fail("reference", k, e))?
         } else {
@@ -1540,7 +1585,13 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
         }
         // L4: identity is free.
         let want_same = wants.is_none_or(|w| w[k] == w[k - 1]);
-        if want_same && (0..ins.len()).all(|p| heads[k][p] == heads[k - 1][p]) && gstep.iter().all(GlobalIn::is_identity) {
+        // Every input the identity by value: its head unchanged, or its layers between the heads cancel (a module read
+        // again whole, its rows equal by value).
+        let mut same = true;
+        for (p, t) in ins.iter().enumerate() {
+            same &= heads[k][p] == heads[k - 1][p] || levelled_rows(cx.dir, t, heads[k][p]).map_err(setup)? == levelled_rows(cx.dir, t, heads[k - 1][p]).map_err(setup)?;
+        }
+        if want_same && same && gstep.iter().all(GlobalIn::is_identity) {
             if !work.is_checks_only() {
                 return Err(fail("L4", k, format!("every input the identity, and its work is {work:?}")));
             }
@@ -1555,15 +1606,30 @@ pub fn harness_on<O: DeltaOp>(op: &O, bench: &mut Bench, ins: &mut [Trace], head
                 return Err(fail("L4", k, "every input the identity, and its cache changed".into()));
             }
         }
-        // L5: a run whose cache was dropped gives the same output.
-        if k == drop_at {
-            dropped.drop_cache(cx.dir);
-        }
-        let w = move_want(&mut cx, &mut dropped, k).map_err(|e| fail("L5", k, e))?;
-        dropped.step(op, &mut cx, &step, &gstep, w).map_err(|e| fail("L5", k, e))?;
-        let rows_dropped = outs_of(&cx, &dropped).map_err(|e| fail("L5", k, e))?;
-        if narrow(&rows_dropped, k) != na {
-            return Err(fail("L5", k, format!("with its cache dropped at step {drop_at}, the output differs")));
+        // L5: a run whose cache was dropped, or left open, gives the same output. Under `Drops::Each`, one instance
+        // drops it at the odd steps and one at the even, so every step runs after a drop, and warm on the cache a drop
+        // rebuilt; and one is left open before every step.
+        let at = match drops {
+            Drops::At(d) => d == k,
+            Drops::Each => k % 2 == 1,
+        };
+        let label = [if each { "dropped at the odd steps".to_string() } else { format!("dropped at step {drops:?}") }, "dropped at the even steps".into(), "left open before each step".into()];
+        for ((inst, used, drop, open), how) in [(&mut dropped, true, at, false), (&mut dropped_even, each, k % 2 == 0, false), (&mut opened, each, false, true)].into_iter().zip(&label) {
+            if !used {
+                continue;
+            }
+            if drop {
+                inst.drop_cache(cx.dir);
+            }
+            let w = move_want(&mut cx, inst, k).map_err(|e| fail("L5", k, e))?;
+            if open {
+                inst.leave_cache_open(&mut cx, &step, &gstep, w).map_err(|e| fail("L5", k, e))?;
+            }
+            inst.step(op, &mut cx, &step, &gstep, w).map_err(|e| fail("L5", k, e))?;
+            let rows = outs_of(&cx, inst).map_err(|e| fail("L5", k, e))?;
+            if narrow(&rows, k) != na {
+                return Err(fail("L5", k, format!("with its cache {how}, step {k}'s output differs")));
+            }
         }
         // L3: the chain's output is a cold run's.
         let nc = narrow(&cold_rows, k);

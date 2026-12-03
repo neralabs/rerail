@@ -269,7 +269,8 @@ UKL_INLINE uint32_t entry_col(CBlk ix, uint32_t t) { return *(CLIF_BLOCK_SPACE c
 #define PROBE_LISTED 4u
 #define PROBE_PERM 5u
 // The key lies where it was given, in no private array: its columns 4 bits each in one word, its values in the row
-// they were taken from (row `gk` of runs `g`, its column `from`'s field), or one value or two (`v`, `v1`). With the
+// they were taken from (row `gk` of runs `g`, its column `from`'s field), in a block's words (`flat`: the byte of the
+// first, a column's value 8 bytes on), or one value or two (`v`, `v1`). With the
 // key as private arrays of `MAX_COLS` (16) entries, indexed by its loops, the M5's Metal back end died compiling
 // `replace_rows` and `anti_rows` (XPC_ERROR_CONNECTION_INTERRUPTED), as the M3's miscompiles private arrays (decision
 // 0540).
@@ -278,7 +279,7 @@ typedef struct Probe {
     Layer l;
     int64_t v, v1;
     uint64_t cols, from;
-    uint32_t gk;
+    uint32_t gk, flat;
     // `ranged`: the key's columns a `PROBE_RANGE` lies in (past them, the range ends); `ids`: a `PROBE_LISTED`'s
     // order's ids, in its layer's rows, or a `PROBE_PERM`'s positions (`PIndex::perm`), in its encoded form; `x`: a
     // bucket's entry.
@@ -308,6 +309,7 @@ UKL_INLINE Probe probe_none(CBlk t, uint32_t head) {
     p.cap = 0;
     p.g = (CBlk)0;
     p.gk = 0u;
+    p.flat = NONE;
     p.v = 0;
     p.v1 = 0;
     p.cols = 0u;
@@ -318,7 +320,9 @@ UKL_INLINE Probe probe_none(CBlk t, uint32_t head) {
 // The probe's key's column `j`, and its value.
 UKL_INLINE uint32_t probe_col(UKL_PRIVATE const Probe* p, uint32_t j) { return (uint32_t)(p->cols >> (4u * j)) & (MAX_COLS - 1u); }
 UKL_INLINE int64_t probe_val(UKL_PRIVATE const Probe* p, uint32_t j) {
-    return p->g == (CBlk)0 ? (j == 0u ? p->v : p->v1) : runs_get(p->g, p->gk, (uint32_t)(p->from >> (4u * j)) & (MAX_COLS - 1u));
+    if (p->g == (CBlk)0) return j == 0u ? p->v : p->v1;
+    if (p->flat != NONE) return I64(p->g, p->flat + 8u * j);
+    return runs_get(p->g, p->gk, (uint32_t)(p->from >> (4u * j)) & (MAX_COLS - 1u));
 }
 
 // A probe of column `c` for `v`.
@@ -349,6 +353,17 @@ UKL_INLINE Probe probe_of_cols(CBlk t, uint32_t head, CBlk g, uint32_t gk, uint6
     p.gk = gk;
     p.cols = cols;
     p.from = cols;
+    return p;
+}
+
+// A probe of the state's first `n` columns for the `n` values at byte `at` of block `g`, 8 bytes each: the whole key,
+// however many columns (a head's row, its set entry's: the canonical order's range).
+UKL_INLINE Probe probe_of_words(CBlk t, uint32_t head, CBlk g, uint32_t at, uint32_t n) {
+    Probe p = probe_none(t, head);
+    p.n = n;
+    p.g = g;
+    p.flat = at;
+    for (uint32_t j = 0u; j < n; j++) p.cols |= (uint64_t)j << (4u * j);
     return p;
 }
 

@@ -2,7 +2,7 @@
 //! against their own oracles, through the ladder's), and each rung's grid.
 
 use super::check::{R0_PROGRAMS, grid_case, laws_against, program_case};
-use super::draw::{Rng, chain};
+use super::draw::Rng;
 use super::spec::parse;
 use crate::contract::Bench;
 use crate::sym::Atoms;
@@ -29,9 +29,10 @@ fn the_oracle_joins_counts_filters_and_negates() {
     assert_eq!(e.counts["p"], [(vec![1], 1)].into_iter().collect::<BTreeMap<_, _>>());
     assert_eq!(e.rows["r"], rows(&[&[3, 3]]));
     assert!(!p.counted("r"), "a head that reads every variable is a set head");
-    // `g(_)` binds nothing: s is not counted, though each of g's rows is a derivation.
+    // `g(_)` projects g's column away: s is counted, each of g's two rows a derivation of each of its rows.
     assert_eq!(e.rows["s"], rows(&[&[1, 2, 7], &[2, 3, 7], &[1, 3, 7], &[3, 3, 7]]));
-    assert!(!p.counted("s"));
+    assert!(p.counted("s"));
+    assert!(e.counts["s"].values().all(|&c| c == 2), "{:?}", e.counts["s"]);
 }
 
 /// The oracle's levels: a closure's rows by the pass that made them, the ring's, and a witness only from below.
@@ -84,6 +85,29 @@ fn r0_refusals_are_named() {
     }
 }
 
+/// C14 at R1: a program refused for each reason a rule's text over the schema can have (`chains::WHY`), each refusal
+/// naming its reason. A step or head wider than a chain is built for, a comparison of no known operator and an argument
+/// that is no term have no text over the schema (its arities are 1 to 3; the parser takes no other); recursion through
+/// negation is R11's (`r11_recursion_through_negation_is_refused`).
+#[test]
+fn r1_each_refusal_names_its_reason() {
+    use rerail_delta_twins::chains::{MAX_STEPS, WHY, WHY_CMP_UNBOUND, WHY_CROSS_VIEW, WHY_HEAD_UNBOUND, WHY_NOT_UNBOUND, WHY_TOO_LONG};
+    let long = format!("p(x) :- {}.", vec!["e(x, y)"; MAX_STEPS + 1].join(", "));
+    let cases = [
+        ("p(x) :- e(x, y), !f(z, _).".to_string(), WHY_NOT_UNBOUND),
+        ("p(x) :- e(x, y), z < 3.".into(), WHY_CMP_UNBOUND),
+        ("p(z) :- e(x, y).".into(), WHY_HEAD_UNBOUND),
+        ("p(n) :- kind(d, n, 4), e(n, n).".into(), WHY_CROSS_VIEW),
+        (long, WHY_TOO_LONG),
+    ];
+    for (text, why) in cases {
+        let (mut bench, atoms) = bench();
+        let prog = parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let e = super::op(&mut bench, atoms, &prog).err().unwrap_or_else(|| panic!("{text}: lowered"));
+        assert!(e.contains(WHY[why as usize]) && e.contains("refused"), "{text}: want {:?}, got {e}", WHY[why as usize]);
+    }
+}
+
 fn bench() -> (Bench, Atoms) {
     let mut bench = Bench::new().unwrap();
     let atoms = Atoms::new(&mut bench.dir);
@@ -132,10 +156,11 @@ fn the_checkers_catch_a_wrong_engine() {
         ("q(x, y) :- e(x, y), !f(y, _).", "q(x, y) :- e(x, y)."),
         ("p(x) :- e(x, y).", "p(x) :- e(x, x)."),
     ];
+    // Rows each flaw shows on: e not symmetric, f(y, 3) beside e(x, y), f(y, _) beside e(x, y), e(1, 2) not e(1, 1).
+    let c = super::draw::parse_chain("+e(1, 2) +e(2, 3) +e(3, 3) +f(2, 3) +f(3, 1); -e(3, 3); +e(4, 2)").unwrap();
     for (right, engine) in wrong {
         let (mut bench, atoms) = bench();
-        let (c, _) = chain(&mut Rng::new(3), 6);
-        let b = laws_against(&mut bench, atoms, &parse(engine).unwrap(), &parse(right).unwrap(), &c, 2).expect_err(engine);
+        let b = laws_against(&mut bench, atoms, &parse(engine).unwrap(), &parse(right).unwrap(), &c).expect_err(engine);
         assert_eq!(b.id, "C1", "{engine}: {}", b.what);
     }
 }
@@ -166,6 +191,116 @@ fn grid(rung: u32, seeds: u64) {
 #[test]
 fn r1_grid() {
     grid(1, 16);
+}
+
+/// A state's outputs by hand: each output's name and its rows.
+type Hand<'a> = &'a [(&'a str, &'a [&'a [i64]])];
+
+/// A named case (§1): `program` over `chain` (`draw::chain_text`'s form), its outputs at each state after the first
+/// written by hand (`hand`: each output's rows, by name, `p` to `s` and `p#counts` to `s#counts`; one not named holds
+/// none), the oracle held to them; then every checker over the chain, and `edits` over its last state at N and 2N.
+fn named_case(program: &str, chain: &str, edits: &str, hand: &[Hand<'_>]) {
+    let prog = parse(program).unwrap();
+    let states = super::draw::states(&super::draw::parse_chain(chain).unwrap());
+    assert_eq!(states.len() - 1, hand.len(), "a hand-written state for each step");
+    let names: Vec<String> = super::OUTPUTS.iter().map(|o| o.0.to_string()).chain(super::OUTPUTS.iter().map(|o| format!("{}#counts", o.0))).collect();
+    for (k, (live, want)) in states[1..].iter().zip(hand).enumerate() {
+        let got = super::check::expected(&prog, live).unwrap();
+        for (name, rows_got) in names.iter().zip(&got) {
+            let w = want.iter().find(|(n, _)| n == name).map_or_else(BTreeSet::new, |(_, rs)| rows(rs));
+            assert_eq!(*rows_got, w, "state {k}: {name}");
+        }
+    }
+    let (mut bench, atoms) = bench();
+    super::check::named(&mut bench, atoms, program, chain, edits).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// R1: a projection's counts (a counted head) through an add, a remove and two rewrites: one that keeps the count,
+/// its derivation swapped, and one that moves a derivation from one row to another.
+#[test]
+fn r1_a_projections_counts_through_add_remove_and_rewrite() {
+    named_case(
+        "p(x) :- e(x, _).\n",
+        "+e(1, 2) +e(1, 3) +e(2, 5); +e(1, 4); -e(2, 5); -e(1, 2) +e(1, 6); -e(1, 3) +e(3, 3); -e(1, 4) -e(1, 6)",
+        "+e(7, 1) +e(7, 2); -e(7, 1); +e(3, 4) -e(3, 3)",
+        &[
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 2], &[2, 1]])],
+            &[("p", &[&[1], &[2]]), ("p#counts", &[&[1, 3], &[2, 1]])],
+            &[("p", &[&[1]]), ("p#counts", &[&[1, 3]])],
+            &[("p", &[&[1]]), ("p#counts", &[&[1, 3]])],
+            &[("p", &[&[1], &[3]]), ("p#counts", &[&[1, 2], &[3, 1]])],
+            &[("p", &[&[3]]), ("p#counts", &[&[3, 1]])],
+        ],
+    );
+}
+
+/// R1: a repeated variable filters its atom's rows, in a pair and in a triple: rows whose columns differ derive
+/// nothing, and a row removed that passed takes its head row.
+#[test]
+fn r1_a_repeated_variables_filter() {
+    named_case(
+        "p(x) :- e(x, x).\nr(x, y) :- h(x, y, x).\n",
+        "+e(1, 1) +e(1, 2) +e(2, 2) +h(1, 2, 1) +h(1, 2, 3) +h(4, 4, 4); +e(3, 4) +h(2, 3, 4); -e(2, 2) -h(4, 4, 4)",
+        "+e(5, 5) +h(5, 6, 5); -e(5, 5); +h(6, 6, 7)",
+        &[
+            &[("p", &[&[1], &[2]]), ("r", &[&[1, 2], &[4, 4]])],
+            &[("p", &[&[1], &[2]]), ("r", &[&[1, 2], &[4, 4]])],
+            &[("p", &[&[1]]), ("r", &[&[1, 2]])],
+        ],
+    );
+}
+
+/// R1: `e(x, x)` on the change side: a step whose change holds rows that pass the filter and rows that do not; a
+/// rewrite that turns a match into none on its key, and one that turns none into a match; then every row gone.
+#[test]
+fn r1_a_repeated_variable_on_the_change_side() {
+    named_case(
+        "p(x) :- e(x, x).\n",
+        "+e(1, 1) +e(2, 3); +e(2, 2) +e(3, 4); -e(2, 2) +e(2, 4); -e(2, 3) +e(3, 3); -e(1, 1) -e(2, 4) -e(3, 3) -e(3, 4)",
+        "+e(6, 6) +e(6, 7); -e(6, 6) +e(7, 7); -e(6, 7)",
+        &[&[("p", &[&[1]])], &[("p", &[&[1], &[2]])], &[("p", &[&[1]])], &[("p", &[&[1], &[3]])], &[]],
+    );
+}
+
+/// R1: a constant in the head, before its variables. Its counts and its rows are found by the whole row, not by its
+/// first columns, which every row of the head shares: the work of an edit is the same over the state doubled (the grid's
+/// R1 seed 12, C8: the head's probe walked every row the constants began).
+#[test]
+fn r1_a_constant_in_the_head_is_found_by_its_whole_row() {
+    named_case(
+        "s(3, 0, x) :- f(x, y).\nq(2, x) :- e(x, 3).\n",
+        "+f(1, 2) +f(1, 3) +f(2, 2) +e(4, 3) +e(5, 3) +e(6, 1); -f(1, 2) +e(6, 3); -f(1, 3) -e(4, 3)",
+        "+f(1, 7) +f(8, 8) +e(9, 3); -f(8, 8); -e(9, 3) +e(9, 4)",
+        &[
+            &[("q", &[&[2, 4], &[2, 5]]), ("s", &[&[3, 0, 1], &[3, 0, 2]]), ("s#counts", &[&[3, 0, 1, 2], &[3, 0, 2, 1]])],
+            &[("q", &[&[2, 4], &[2, 5], &[2, 6]]), ("s", &[&[3, 0, 1], &[3, 0, 2]]), ("s#counts", &[&[3, 0, 1, 1], &[3, 0, 2, 1]])],
+            &[("q", &[&[2, 5], &[2, 6]]), ("s", &[&[3, 0, 2]]), ("s#counts", &[&[3, 0, 2, 1]])],
+        ],
+    );
+}
+
+/// R1: a set head whose first column is a constant, its rows gone and added again on their keys (the grid's R1 seed
+/// 123, C8: a probe of the before state by the constant and one variable walked the rows that shared them).
+#[test]
+fn r1_a_set_head_after_a_constant_is_found_by_its_whole_row() {
+    named_case(
+        "s(2, y, x) :- f(x, y).\n",
+        "+f(7, 1) +f(6, 2) +f(5, 0) +f(0, 4); +f(1, 2) +f(1, 7); -f(0, 4) -f(1, 2) -f(1, 7) -f(5, 0) -f(6, 2) -f(7, 1); +f(0, 4) +f(1, 2) +f(1, 7) +f(5, 0) +f(6, 2) +f(7, 1)",
+        "+f(3, 6) +f(5, 8); -f(3, 6) -f(5, 8); +f(3, 6)",
+        &[
+            &[("s", &[&[2, 1, 7], &[2, 2, 6], &[2, 0, 5], &[2, 4, 0]])],
+            &[("s", &[&[2, 1, 7], &[2, 2, 6], &[2, 0, 5], &[2, 4, 0], &[2, 2, 1], &[2, 7, 1]])],
+            &[],
+            &[("s", &[&[2, 1, 7], &[2, 2, 6], &[2, 0, 5], &[2, 4, 0], &[2, 2, 1], &[2, 7, 1]])],
+        ],
+    );
+}
+
+/// C12: no step of R1's grid takes the heap, the executor's path or a twin's (`heap_watch` around each step).
+#[test]
+#[ignore = "R1: the executor's path allocates at every step (51,105 allocations over R1's grid: the directory's pins, refs and sweeps, execute_outcome's slots, the ledger, the ports' shapes, uglycl's launch walk)"]
+fn r1_steps_take_no_heap() {
+    super::check::watching_steps(|| grid(1, 16));
 }
 
 /// R2's grid: two atoms (a key, two keys, none).
@@ -308,8 +443,8 @@ fn r8_a_closure_keeps_every_invariant() {
     for seed in 0..4 {
         let prog = parse(CLOSURE).unwrap();
         let mut rng = Rng::new(seed);
-        let (chain, kinds) = super::draw::adding(&mut rng, 8);
-        let (edits, _) = super::draw::adding(&mut rng, 5);
+        let (chain, kinds) = super::draw::chain_of(&mut rng, 8, &super::draw::kinds(super::draw::Features::of(8)));
+        let (edits, _) = super::draw::chain_of(&mut rng, 5, &super::draw::kinds(super::draw::Features::of(8)));
         let (mut bench, atoms) = bench();
         super::check::strata_laws(&mut bench, atoms, &prog, &chain, &edits, &format!("closure seed {seed}")).unwrap_or_else(|b| panic!("seed {seed}: {} broken: {}\nkinds: {kinds:?}\nchain: {chain:?}", b.id, b.what));
     }
@@ -580,3 +715,4 @@ fn trace_sweep() {
     }
     eprintln!("the sweep: {} cases broke (each a row of the trace):\n{}", failed.len(), failed.join("\n"));
 }
+

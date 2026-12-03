@@ -1072,7 +1072,9 @@ fn finish(c: &mut Ctx<'_, '_, '_>, _: Tile) {
     }
 }
 
-/// Whether the chain at byte `o` (a cold chain) binds a body variable its head does not read: its rule projects.
+/// Whether the chain at byte `o` (a cold chain) projects a body column away: a variable it binds that its head does not
+/// read, or a `_` of a positive atom (a join's column, each of its rows a derivation: `h(x) :- e(x, _)` counted, the
+/// *Delta Join Ladder*'s R1). A negation's `_` multiplies nothing.
 fn projects(ch: &[u8], o: usize) -> bool {
     let steps = word::<u32>(ch, o + 24) as usize;
     let mut s = o + 4 * CHAIN_WORDS;
@@ -1084,10 +1086,10 @@ fn projects(ch: &[u8], o: usize) -> bool {
     let head_arity = word::<u32>(ch, head + 8) as usize;
     let read = |name: i64| (0..head_arity).any(|c| entry(head + 4 * (STEP_WORDS + COL_WORDS * c)) == (TAG_READ, name));
     for _ in 0..steps {
-        let arity = word::<u32>(ch, s + 8) as usize;
+        let (op, arity) = (word::<u32>(ch, s), word::<u32>(ch, s + 8) as usize);
         for c in 0..arity {
             let (tag, name) = entry(s + 4 * (STEP_WORDS + COL_WORDS * c));
-            if tag == TAG_BIND && !read(name) {
+            if (tag == TAG_BIND && !read(name)) || (tag == TAG_WILD && (op == OP_SOURCE || op == OP_JOIN)) {
                 return true;
             }
         }

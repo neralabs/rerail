@@ -1248,32 +1248,26 @@ UKL_INLINE uint32_t wv_row_hash(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels
     return h ^ h >> 15u;
 }
 
-// The row of the state at `h` whose first columns hold tuple `i`'s head row, or NONE: a probe by its first two
-// columns, each candidate compared on all.
-UKL_INLINE uint32_t wv_held_at(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t h) {
-    uint32_t ar = st_arity(ch, s);
-    if (h == NONE) return NONE;
-    // The key's columns (at most two) in one probe: its values set on the probe itself, no struct chosen by a lane.
-    Probe p = probe_none(t, h);
-    p.n = ar < 2u ? ar : 2u;
-    p.cols = (uint64_t)1u << 4u;
-    if (ar > 0u) p.v = wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, 0u);
-    if (ar > 1u) p.v1 = wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, 1u);
-    for (uint32_t id = probe_next(&p); id != NONE; id = probe_next(&p)) {
-        bool same = true;
-        for (uint32_t c = 2u; c < ar && same; c++) same = state_get(t, h, id, c) == wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, c);
-        if (same) return id;
-    }
-    return NONE;
+// Where set entry `h` keeps its claimant's head row (`claim`'s, every column), past the table of `cap` entries, the
+// set's width of columns an entry (the twin's `set_row_at`): the key the head's probes of a before state take whole.
+UKL_INLINE uint32_t wv_set_row(CBlk set, uint32_t h) {
+    return SET_TABLE_AT + 4u * SET_WORDS * U32(set, SET_CAP_AT) + 8u * U32(set, SET_WIDTH_AT) * h;
 }
-// The row of relation `e`'s before state that holds tuple `i`'s head row, or NONE.
-UKL_INLINE uint32_t wv_held_before(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t e) {
-    return wv_held_at(t, ch, docs, lang, rels, f, fin, i, s, rl(rels, e, RL_BEFORE));
+// The row of the state at `head` whose first `ar` columns hold set entry `h`'s row, or NONE: one probe by the whole
+// key, whatever its first columns hold (a constant of the head's: every row's).
+UKL_INLINE uint32_t wv_held_in(CBlk t, CBlk set, uint32_t h, uint32_t ar, uint32_t head) {
+    if (head == NONE) return NONE;
+    Probe p = probe_of_words(t, head, set, wv_set_row(set, h), ar);
+    return probe_next(&p);
 }
-// A counted row's count in its counts' (entry `ce`'s) before state: 0 for none.
-UKL_INLINE int64_t wv_count_before(CBlk t, CBlk ch, CBlk docs, CBlk lang, CBlk rels, Fx f, CBlk fin, uint32_t i, uint32_t s, uint32_t ce) {
-    uint32_t h = rl(rels, ce, RL_BEFORE), id = wv_held_at(t, ch, docs, lang, rels, f, fin, i, s, h);
-    return id == NONE ? 0 : state_get(t, h, id, st_arity(ch, s));
+// The row of relation `e`'s before state that holds set entry `h`'s row, or NONE.
+UKL_INLINE uint32_t wv_held_before(CBlk t, CBlk rels, CBlk set, uint32_t h, uint32_t ar, uint32_t e) {
+    return wv_held_in(t, set, h, ar, rl(rels, e, RL_BEFORE));
+}
+// A counted row's count in its counts' (entry `ce`'s) before state, set entry `h`'s row: 0 for none.
+UKL_INLINE int64_t wv_count_before(CBlk t, CBlk rels, CBlk set, uint32_t h, uint32_t ar, uint32_t ce) {
+    uint32_t b = rl(rels, ce, RL_BEFORE), id = wv_held_in(t, set, h, ar, b);
+    return id == NONE ? 0 : state_get(t, b, id, ar);
 }
 
 // The set's entry `e`'s word `w`.
@@ -1364,18 +1358,24 @@ DELTA_LANES(wave_head_count)
     else if (end == WV_MISBOUND) wv_refuse(cands, meter, WHY_COUNTS_GROUP);
 }
 
-// `size`: one item. The set's table, twice the candidates (a power of two, 16 the least), emptied.
+// `size`: one item. The set's table, twice the candidates (a power of two, 16 the least), emptied, and its rows as
+// wide as the widest head row.
 DELTA_ONE(wave_head_size)
 {
     DELTA_ITEM(one);
-    CBlk fin = SLOT(H_IN);
-    uint32_t cand = 0u, cap = 16u;
+    CBlk fin = SLOT(H_IN), ch = SLOT(H_CHAIN);
+    uint32_t cand = 0u, cap = 16u, width = 0u, at = PARAMS(WaveP).p;
     for (uint32_t i = 0u; i < fr_len(fin); i++)
-        if (FT(fin, i, T_TAG) >> TAG_SHIFT == CH_OP_HEAD) cand++;
+        if (FT(fin, i, T_TAG) >> TAG_SHIFT == CH_OP_HEAD) {
+            uint32_t a = st_arity(ch, wv_step(ch, FT(fin, i, T_CHAIN), at));
+            cand++;
+            if (a > width) width = a;
+        }
     while (cap < 2u * cand) cap *= 2u;
-    if (!REACH(H_SET, SET_TABLE_AT + 4u * SET_WORDS * cap)) return;
+    if (!REACH(H_SET, SET_TABLE_AT + 4u * SET_WORDS * cap + 8u * width * cap)) return;
     Blk set = SLOT(H_SET);
     U32(set, SET_CAP_AT) = cap;
+    U32(set, SET_WIDTH_AT) = width;
     for (uint32_t e = 0u; e < SET_WORDS * cap; e++) U32(set, SET_TABLE_AT + 4u * e) = 0u;
 }
 
@@ -1404,6 +1404,9 @@ DELTA_LANES(wave_head_claim)
         if (seen == 0u) seen = ukl_atomic_cas(key, 0u, i + 1u);
         if (seen == 0u) {
             claimed = true;
+            // Its row, the key its probes take whole (`wv_set_row`).
+            uint32_t r = wv_set_row(set, h);
+            for (uint32_t c = 0u; c < st_arity(ch, s); c++) I64(set, r + 8u * c) = wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, c);
             break;
         }
         // Another candidate's row: the same key, a duplicate (it writes nothing).
@@ -1429,10 +1432,10 @@ DELTA_LANES(wave_head_claim)
             int64_t key[CH_MAX_ARITY];
             uint32_t ar = wv_head_key(t, ch, docs, lang, rels, f, fin, i, s, key), x = wv_map_entry(t, rels, f, out, key, ar);
             if (sign < 0) writes = x == 0u;
-            else if (x == 0u) writes = e == NONE || wv_held_before(t, ch, docs, lang, rels, f, fin, i, s, e) == NONE;
+            else if (x == 0u) writes = e == NONE || wv_held_before(t, rels, set, h, ar, e) == NONE;
             else writes = (x & MAP_CAND) == 0u && runs_sign(fx_runs(t, f, out), (x & MAP_PLACE) - 1u) < 0;
         } else {
-            writes = e == NONE || (wv_held_before(t, ch, docs, lang, rels, f, fin, i, s, e) != NONE) == (sign < 0);
+            writes = e == NONE || (wv_held_before(t, rels, set, h, st_arity(ch, s), e) != NONE) == (sign < 0);
         }
     }
     if (!writes) FT(fin, i, T_TAG) = CH_OP_HEAD << TAG_SHIFT | UNPLACED;
@@ -1455,7 +1458,7 @@ DELTA_LANES(wave_head_settle)
     Fx f = fx_of(slots, SLOT(H_CANDS), SLOT(H_MAP), H_RUNS, group, MODE_TERMS);
     if (ce != NONE) {
         uint32_t h = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, port, at, group);
-        int64_t c0 = wv_count_before(t, ch, docs, lang, rels, f, fin, i, s, ce), c1 = c0 + (int64_t)(int32_t)SW(set, h, SET_SUM);
+        int64_t c0 = wv_count_before(t, rels, set, h, st_arity(ch, s), ce), c1 = c0 + (int64_t)(int32_t)SW(set, h, SET_SUM);
         if (c1 < 0) {
             wv_refuse(SLOT(H_CANDS), meter, WHY_COUNT_BELOW);
             return;
@@ -1466,7 +1469,7 @@ DELTA_LANES(wave_head_settle)
         uint32_t e = wv_end_rel(ch, rels, fin, i, at), out = port & 0x7FFFFFFFu;
         bool gain = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, out, at, group) != NONE, unheld = false;
         if (wv_levelled(rels, group * OUTS + out) && f.round != 0u) {
-            uint32_t h = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, port, at, group), id = wv_held_before(t, ch, docs, lang, rels, f, fin, i, s, e);
+            uint32_t h = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, port, at, group), id = wv_held_before(t, rels, set, h, st_arity(ch, s), e);
             int64_t least = (int64_t)(LEVEL_TOP - SW(set, h, SET_LEVEL));
             unheld = id == NONE || least > state_get(t, rl(rels, e, RL_BEFORE), id, rl(rels, e, RL_ARITY) - 1u);
         }
@@ -1672,6 +1675,8 @@ DELTA_LANES(wave_head_write)
     }
     if (place == UNPLACED) return;
     int32_t sign = (int32_t)FT(fin, i, T_SIGN);
+    // Its claimant's entry (a set row's writer is its claimant), whose row its probes of the before state take.
+    uint32_t h = wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, wv_port(ch, rels, fin, i, at, group), at, group);
     // A component's key (a levelled row in a run of rounds) goes into the map: a candidate's, or its row's latest.
     bool mine = lv && f.round != 0u;
     int64_t key[CH_MAX_ARITY];
@@ -1679,7 +1684,7 @@ DELTA_LANES(wave_head_write)
     if (sign < 0) {
         // A candidate: a component's pending, with its kept level.
         Blk cands = SLOT(H_CANDS);
-        uint32_t id = wv_held_before(t, ch, docs, lang, rels, f, fin, i, s, e);
+        uint32_t id = wv_held_before(t, rels, set, h, ar, e);
         CD(cands, place, CW_REL) = e;
         CD(cands, place, CW_ROW) = id;
         CD(cands, place, CW_DERIVED) = 0u;
@@ -1694,11 +1699,10 @@ DELTA_LANES(wave_head_write)
     Blk runs = SLOT(H_RUNS + out);
     for (uint32_t c = 0u; c < ar; c++) runs_set(runs, place, c, wv_head_col(t, ch, docs, lang, rels, f, fin, i, s, c));
     // The least level its round's claimants gave the row (`claim`'s): its claimant's entry holds it.
-    uint32_t h = lv ? wv_find(t, ch, docs, lang, rels, f, fin, set, i, s, wv_port(ch, rels, fin, i, at, group), at, group) : NONE;
     if (lv) runs_set(runs, place, ar, (int64_t)(LEVEL_TOP - SW(set, h, SET_LEVEL)));
     runs_diff(runs, place, sign);
     // A key the run knew is a row gone for now, levelled again here (its kept row's: `claim`'s), its entry replaced.
-    if (mine) wv_map_set(t, rels, f, SLOT(H_MAP), out, key, ar, wv_held_before(t, ch, docs, lang, rels, f, fin, i, s, e) != NONE, out << MAP_SHIFT | (place + 1u));
+    if (mine) wv_map_set(t, rels, f, SLOT(H_MAP), out, key, ar, wv_held_before(t, rels, set, h, ar, e) != NONE, out << MAP_SHIFT | (place + 1u));
     // A row the run added, on its patterns' buckets.
     if (mine && sign > 0) px_insert(SLOT(H_MAP), U32(SLOT(H_CANDS), CD_MAPCAP_AT), out, runs, place);
 }

@@ -198,12 +198,13 @@ impl Program {
         self.rules.iter().flat_map(|r| &r.body).filter(|l| matches!(l, Lit::Atom { .. })).count()
     }
 
-    /// Whether `rel` is counted: one of its rules binds a body variable its head does not read ("Changes in their
-    /// size" §A), and it is not recursive (a recursive head is levelled, never counted).
+    /// Whether `rel` is counted: one of its rules projects a body column away, a variable its head does not read or a
+    /// `_` of a positive atom ("Changes in their size" §A; the ladder's R1: `h(x) :- e(x, _)` counted), and it is not
+    /// recursive (a recursive head is levelled, never counted).
     pub fn counted(&self, rel: &str) -> bool {
         !self.recursive(rel) && self.rules.iter().filter(|r| r.head == rel).any(|r| {
             let read: BTreeSet<&str> = r.args.iter().filter_map(|t| if let Term::Var(v) = t { Some(v.as_str()) } else { None }).collect();
-            r.body.iter().any(|l| matches!(l, Lit::Atom { args, neg: false, .. } if args.iter().any(|t| matches!(t, Term::Var(v) if !read.contains(v.as_str())))))
+            r.body.iter().any(|l| matches!(l, Lit::Atom { args, neg: false, .. } if args.iter().any(|t| matches!(t, Term::Wild) || matches!(t, Term::Var(v) if !read.contains(v.as_str())))))
         })
     }
 

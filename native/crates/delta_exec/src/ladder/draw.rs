@@ -7,20 +7,31 @@ use super::{INPUTS, OUTPUTS};
 use crate::contract::Chain;
 use std::collections::BTreeSet;
 
-/// The values facts and constants take: small, so rows join, repeat and form cycles.
-pub const DOMAIN: i64 = 5;
+/// The fewest and most values a case's facts and constants take (§2: 8 to 32), drawn for each seed: small, so rows
+/// join, repeat and form cycles.
+pub const DOMAIN: (i64, i64) = (8, 32);
 
-/// A seeded stream of numbers.
-pub struct Rng(u64);
+/// A seeded stream of numbers, and the case's domain of values (`DOMAIN`), the stream's first draw.
+pub struct Rng {
+    state: u64,
+    domain: i64,
+}
 
 impl Rng {
     pub fn new(seed: u64) -> Rng {
-        Rng(seed.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(1))
+        let mut r = Rng { state: seed.wrapping_mul(0x2545_f491_4f6c_dd1d).wrapping_add(1), domain: DOMAIN.0 };
+        r.domain = DOMAIN.0 + r.below((DOMAIN.1 - DOMAIN.0 + 1) as usize) as i64;
+        r
+    }
+
+    /// How many values the case's facts and constants take: `0..domain`.
+    pub fn domain(&self) -> i64 {
+        self.domain
     }
 
     pub fn word(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        rerail_blocks::layer::mix(self.0)
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        rerail_blocks::layer::mix(self.state)
     }
 
     /// A number below `n`.
@@ -34,7 +45,7 @@ impl Rng {
     }
 
     pub fn value(&mut self) -> i64 {
-        self.below(DOMAIN as usize) as i64
+        self.below(self.domain as usize) as i64
     }
 }
 
@@ -244,6 +255,9 @@ pub enum Kind {
     Remove,
     Both,
     Identity,
+    /// The identity by value (§4): every live row read again, each gone and added in one step, as a module read again
+    /// whole whose rows are equal; its layer cancels.
+    Again,
     ToEmpty,
     Rewrite,
     Undo,
@@ -260,26 +274,30 @@ pub enum Kind {
     Moves,
 }
 
-/// A chain of `steps` edits of the schema's inputs, the first from ∅, each step's kind drawn from the rest; each a set
-/// change of the live rows.
+/// The edit kinds a rung's chains draw after their first (§4): R1's add, remove, identity (by value too), to ∅,
+/// rewrite and undo; both sides from R2's two atoms; another support from R10; the documents' from R12. R8's
+/// recursion only adds (Δfix's adds).
+pub fn kinds(f: Features) -> Vec<Kind> {
+    if f.recursion && !f.neg {
+        return vec![Kind::Add, Kind::Identity, Kind::Again];
+    }
+    let mut k = vec![Kind::Add, Kind::Remove, Kind::Identity, Kind::Again, Kind::ToEmpty, Kind::Rewrite, Kind::Undo];
+    if f.atoms >= 2 {
+        k.push(Kind::Both);
+    }
+    if f.mutual {
+        k.push(Kind::Support);
+    }
+    if f.docs {
+        k.extend([Kind::Document, Kind::DocumentGone, Kind::Moves]);
+    }
+    k
+}
+
+/// A chain of `steps` edits of the schema's inputs, the first from ∅, each step's kind drawn from R7's (`kinds`);
+/// each a set change of the live rows.
 pub fn chain(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
-    chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo])
-}
-
-/// A chain whose edits add, remove and take a row's support while another derivation holds (R10).
-pub fn supported(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
-    chain_of(rng, steps, &[Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo, Kind::Support])
-}
-
-/// A chain whose edits are R10's and the documents' (R12): one edited, one gone, a row moved from one to another.
-pub fn documents(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
-    let kinds = [Kind::Add, Kind::Remove, Kind::Both, Kind::Identity, Kind::ToEmpty, Kind::Rewrite, Kind::Undo, Kind::Support, Kind::Document, Kind::DocumentGone, Kind::Moves];
-    chain_of(rng, steps, &kinds)
-}
-
-/// A chain whose edits only add (R8: Δfix's adds), the first from ∅.
-pub fn adding(rng: &mut Rng, steps: usize) -> (Chain, Vec<Kind>) {
-    chain_of(rng, steps, &[Kind::Add, Kind::Identity])
+    chain_of(rng, steps, &kinds(Features::of(7)))
 }
 
 /// A chain whose steps after the first are of the kinds `draw`.
@@ -328,6 +346,11 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                 add(rng, &mut live, &mut step, a, 1);
             }
             Kind::Identity => {}
+            Kind::Again => {
+                for (p, rows) in live.iter().enumerate() {
+                    step[p] = rows.iter().flat_map(|r| [(r.clone(), -1), (r.clone(), 1)]).collect();
+                }
+            }
             Kind::ToEmpty => {
                 let p = rng.below(INPUTS.len());
                 step[p] = live[p].iter().map(|r| (r.clone(), -1)).collect();
@@ -338,7 +361,7 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                 if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
                     let mut n = r.clone();
                     let last = n.len() - 1;
-                    n[last] = (n[last] + 1 + rng.value()) % DOMAIN;
+                    n[last] = (n[last] + 1 + rng.value()) % rng.domain();
                     step[p].push((r, -1));
                     if !live[p].contains(&n) {
                         step[p].push((n, 1));
@@ -382,7 +405,8 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                 let p = rng.below(INPUTS.len());
                 if let Some(r) = live[p].iter().nth(rng.below(live[p].len().max(1))).cloned() {
                     let mut n = r.clone();
-                    n[0] = (r[0] + 1 + rng.below(DOMAIN as usize - 1) as i64) % DOMAIN;
+                    let d = rng.domain();
+                    n[0] = (r[0] + 1 + rng.below(d as usize - 1) as i64) % d;
                     if !live[p].contains(&n) {
                         step[p].push((r, -1));
                         step[p].push((n, 1));
@@ -394,6 +418,10 @@ pub fn chain_of(rng: &mut Rng, steps: usize, draw: &[Kind]) -> (Chain, Vec<Kind>
                     step = last.iter().map(|rows| rows.iter().map(|(r, d)| (r.clone(), -d)).collect()).collect();
                 }
             }
+        }
+        // A set change: its rows gone, then its rows added (a row read again is both).
+        for rows in &mut step {
+            rows.sort_by_key(|(_, d)| *d);
         }
         for (p, rows) in step.iter().enumerate() {
             for (r, d) in rows {
@@ -430,9 +458,11 @@ pub fn states(chain: &Chain) -> Vec<Vec<BTreeSet<Vec<i64>>>> {
     out
 }
 
-/// `chain` with each pair of steps from the first composed into one (L8): a pair that undoes itself is the identity.
-pub fn coalesced(chain: &Chain) -> Chain {
-    chain
+/// `chain` with its first `alone` steps as they are, then each pair of steps composed into one (L8): a pair that
+/// undoes itself is the identity.
+pub fn coalesced(chain: &Chain, alone: usize) -> Chain {
+    let (first, rest) = chain.split_at(alone.min(chain.len()));
+    first.iter().cloned().chain(rest
         .chunks(2)
         .map(|pair| {
             (0..pair[0].len())
@@ -446,6 +476,59 @@ pub fn coalesced(chain: &Chain) -> Chain {
                     sum.into_iter().filter(|(_, d)| *d != 0).collect()
                 })
                 .collect()
-        })
+        }))
         .collect()
+}
+
+/// Whether a step changes its inputs by value: a pair whose row is not also gone and added again (a layer that does
+/// not cancel).
+pub fn changes(step: &[Vec<(Vec<i64>, i32)>]) -> bool {
+    step.iter().any(|rows| {
+        let mut sum: std::collections::BTreeMap<&[i64], i32> = std::collections::BTreeMap::new();
+        for (r, d) in rows {
+            *sum.entry(r).or_default() += d;
+        }
+        sum.values().any(|&d| d != 0)
+    })
+}
+
+/// A chain as text, a case's to paste (`parse_chain`): its steps split by `;`, each a pair `+rel(v, ...)` (added) or
+/// `-rel(v, ...)` (gone) of the schema's inputs; an empty step, the identity.
+pub fn chain_text(chain: &Chain) -> String {
+    let step = |s: &Vec<Vec<(Vec<i64>, i32)>>| -> String {
+        let pairs: Vec<String> = s.iter().enumerate().flat_map(|(p, rows)| rows.iter().map(move |(r, d)| format!("{}{}({})", if *d > 0 { '+' } else { '-' }, INPUTS[p].0, r.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")))).collect();
+        pairs.join(" ")
+    };
+    chain.iter().map(step).collect::<Vec<_>>().join("; ")
+}
+
+/// The chain `chain_text` wrote: its steps by `;`, each pair `+rel(v, ...)` or `-rel(v, ...)`, a step's rows gone
+/// before its rows added.
+pub fn parse_chain(text: &str) -> Result<Chain, String> {
+    let mut chain: Chain = Vec::new();
+    for st in text.split(';') {
+        let mut step: Vec<Vec<(Vec<i64>, i32)>> = vec![Vec::new(); INPUTS.len()];
+        let mut rest = st.trim();
+        while !rest.is_empty() {
+            let d = match rest.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return Err(format!("a pair starts with + or -: {rest}")),
+            };
+            let (head, tail) = rest[1..].split_once(')').ok_or_else(|| format!("a pair ends with ): {rest}"))?;
+            let (rel, vals) = head.split_once('(').ok_or_else(|| format!("a pair is rel(values): {head}"))?;
+            let p = INPUTS.iter().position(|i| i.0 == rel.trim()).ok_or_else(|| format!("{rel}: no input of the schema"))?;
+            let row: Vec<i64> = vals.split(',').map(|v| v.trim().parse::<i64>().map_err(|e| format!("{v}: {e}"))).collect::<Result<_, _>>()?;
+            if row.len() != INPUTS[p].1 {
+                return Err(format!("{rel} has {} columns: {head})", INPUTS[p].1));
+            }
+            step[p].push((row, d));
+            rest = tail.trim_start();
+        }
+        for rows in &mut step {
+            rows.sort_by_key(|(_, d)| *d);
+        }
+        chain.push(step);
+    }
+    Ok(chain)
 }

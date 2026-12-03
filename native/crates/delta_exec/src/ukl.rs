@@ -1052,9 +1052,9 @@ fn cols_shape(n: usize) -> Shape {
     s
 }
 
-/// Four cross-file rules over an edit of `edge` and `label` that gains rows and loses some: a self-join and a join with
-/// a filter (counted heads: `y` projected away), whose counts change, leave 0 and reach it; a join keeping every
-/// variable and a source of `_` (set heads), whose lost rows a recheck derives again (`starts`) or does not.
+/// Four cross-file rules over an edit of `edge` and `label` that gains rows and loses some: a self-join, a join with a
+/// filter and a source of `_` (counted heads: `y` or `_` projected away), whose counts change, leave 0 and reach it;
+/// and a join keeping every variable (a set head), whose lost rows a recheck does not derive again.
 fn two_rules(dir: &mut Directory) -> Cross {
     let p = kform_of(dir, &[("two.rerail", "two(x, z) :- edge(x, y), edge(y, z).\ntagged(x, t) :- edge(x, y), label(y, t), t != 3.\nlink(x, y, t) :- edge(x, y), label(y, t).\nstarts(x) :- edge(x, _).\n")]);
     let cpu = Runner::new().expect("the CPU's runner");
@@ -1067,7 +1067,8 @@ fn two_rules(dir: &mut Directory) -> Cross {
     let rows = |n: &[Vec<i64>]| n.iter().map(|r| r[..r.len() - 1].to_vec()).collect::<Vec<_>>();
     let (two, tagged) = (rows(&two_n), rows(&tagged_n));
     let link: Vec<Vec<i64>> = edge.iter().flat_map(|a| label.iter().filter(move |b| b[0] == a[1]).map(move |b| vec![a[0], a[1], b[1]])).collect();
-    let starts: Vec<Vec<i64>> = edge.iter().map(|a| vec![a[0]]).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let starts_n = counts_of(edge.iter().map(|a| vec![a[0]]));
+    let starts = rows(&starts_n);
     let e = two_states(dir, &pair_shape(), &edge, &[(vec![1, 2], -1), (vec![3, 2], -1), (vec![1, 4], 1), (vec![4, 2], 1), (vec![0, 3], 1)]);
     let l = two_states(dir, &pair_shape(), &label, &[(vec![2, 5], -1), (vec![1, 6], 1)]);
     let (two_b, _) = two_states(dir, &pair_shape(), &two, &[] as &[(Vec<i64>, i32)]);
@@ -1076,6 +1077,7 @@ fn two_rules(dir: &mut Directory) -> Cross {
     let (starts_b, _) = two_states(dir, &cols_shape(1), &starts, &[] as &[(Vec<i64>, i32)]);
     let (two_nb, _) = two_states(dir, &cols_shape(3), &two_n, &[] as &[(Vec<i64>, i32)]);
     let (tagged_nb, _) = two_states(dir, &cols_shape(3), &tagged_n, &[] as &[(Vec<i64>, i32)]);
+    let (starts_nb, _) = two_states(dir, &cols_shape(2), &starts_n, &[] as &[(Vec<i64>, i32)]);
     let out = |sym: u32, arity: usize, before, k: usize, counts: Option<usize>| crate::wave::Bind { sym, arity, before, after: None, out: Some(k), docs: None, counts };
     let binds = vec![
         crate::wave::Bind { sym: sym(dir, "edge"), arity: 2, before: e.0, after: e.1, out: None, docs: None, counts: None },
@@ -1083,11 +1085,12 @@ fn two_rules(dir: &mut Directory) -> Cross {
         out(sym(dir, "two"), 2, two_b, 0, Some(6)),
         out(sym(dir, "tagged"), 2, tagged_b, 1, Some(7)),
         out(sym(dir, "link"), 3, link_b, 2, None),
-        out(sym(dir, "starts"), 1, starts_b, 3, None),
+        out(sym(dir, "starts"), 1, starts_b, 3, Some(8)),
         out(u32::MAX - 1, 3, two_nb, 4, None),
         out(u32::MAX - 1, 3, tagged_nb, 5, None),
+        out(u32::MAX - 1, 2, starts_nb, 6, None),
     ];
-    let shapes: Vec<Shape> = vec![pair_shape(), pair_shape(), cols_shape(3), cols_shape(1), cols_shape(3), cols_shape(3)];
+    let shapes: Vec<Shape> = vec![pair_shape(), pair_shape(), cols_shape(3), cols_shape(1), cols_shape(3), cols_shape(3), cols_shape(2)];
     let runs = shapes.iter().map(|s| Trace::new(s).expect("a trace").open(dir, 256)).collect();
     Cross { chains, binds, shapes: shapes.iter().map(|s| s.encode().expect("a shape")).collect(), runs, fix: None, round: 0, mode: None, phase: None }
 }
@@ -2299,6 +2302,7 @@ pub fn layout() -> Vec<(&'static str, usize)> {
         ("NOROW", wave_twin::NOROW as usize),
         ("SET_CAP_AT", wave_twin::SET_CAP_AT),
         ("SET_TABLE_AT", wave_twin::SET_TABLE_AT),
+        ("SET_WIDTH_AT", wave_twin::SET_WIDTH_AT),
         ("SET_WORDS", wave_twin::SET_WORDS),
         ("SET_CLAIM", wave_twin::SET_CLAIM),
         ("SET_SUM", wave_twin::SET_SUM),

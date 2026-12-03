@@ -109,10 +109,12 @@ pub const fn frame_bytes(stride: usize, n: usize) -> usize {
     FR_TUPLES_AT + 4 * stride * n
 }
 
-/// The head's set: its table's entries (a power of two), then the table, `SET_WORDS` words an entry: its claimant's
-/// place plus one (0 empty), and for a counted row the sum of its derivations' signs, its count before (`settle`'s)
-/// and its counts' place in their runs (`scan`'s).
+/// The head's set: its table's entries (a power of two) and its rows' width, then the table, `SET_WORDS` words an
+/// entry: its claimant's place plus one (0 empty), and for a counted row the sum of its derivations' signs, its count
+/// before (`settle`'s) and its counts' place in their runs (`scan`'s); then each entry's row (`set_row_at`).
 pub const SET_CAP_AT: usize = BODY_AT;
+/// The most columns of the set's candidates' head rows: the width of each entry's row.
+pub const SET_WIDTH_AT: usize = BODY_AT + 4;
 pub const SET_TABLE_AT: usize = BODY_AT + 64;
 pub const SET_WORDS: usize = 4;
 pub const SET_CLAIM: usize = 0;
@@ -2052,18 +2054,29 @@ pub const fn slot_at(e: usize, w: usize) -> usize {
     SET_TABLE_AT + 4 * (SET_WORDS * e + w)
 }
 
-/// `size`: one item. The set's table, twice the candidates (a power of two, 16 the least), emptied.
+/// The byte of the set's entry `e`'s row: its claimant's head row, every column (`claim`'s), past the table of `cap`
+/// entries, `width` columns an entry. The key the head's probes of a before state take whole, so that a probe finds
+/// its row, whatever its first columns hold (a constant of the head's: every row's).
+pub const fn set_row_at(cap: usize, width: usize, e: usize) -> usize {
+    slot_at(cap, 0) + 8 * width * e
+}
+
+/// `size`: one item. The set's table, twice the candidates (a power of two, 16 the least), emptied, and its rows as
+/// wide as the widest head row.
 fn head_size(c: &mut Ctx<'_, '_, '_>, _: Tile) {
-    let cand = {
-        let fin = c.read(H_IN);
-        (0..frame_len(fin)).filter(|&i| tag(fin, i) >> TAG_SHIFT == K_HEAD).count()
+    let p = wave_p(c).p;
+    let (cand, width) = {
+        let (fin, chb) = (c.read(H_IN), c.read(H_CHAIN));
+        let heads = (0..frame_len(fin)).filter(|&i| tag(fin, i) >> TAG_SHIFT == K_HEAD);
+        heads.fold((0usize, 0usize), |(n, w), i| (n + 1, w.max(step_of(chb, tuple(fin, i)[T_CHAIN], p).map_or(0, |st| st.arity))))
     };
     let cap = (2 * cand).max(16).next_power_of_two();
-    if !c.reach(H_SET, slot_at(cap, 0)) {
+    if !c.reach(H_SET, set_row_at(cap, width, cap)) {
         return;
     }
     let ([], [set]) = c.views([], [H_SET]);
     set_word::<u32>(set, SET_CAP_AT, cap as u32);
+    set_word::<u32>(set, SET_WIDTH_AT, width as u32);
     for e in 0..cap * SET_WORDS {
         set_word::<u32>(set, SET_TABLE_AT + 4 * e, 0);
     }
@@ -2132,6 +2145,11 @@ fn head_claim(c: &mut Ctx<'_, '_, '_>, tile: Tile) {
             let x = word::<u32>(set, at);
             if x == 0 {
                 set_word::<u32>(set, at, i as u32 + 1);
+                // Its row, the key its probes take whole (`set_row_at`).
+                let (cap, width) = (mask + 1, word::<u32>(set, SET_WIDTH_AT) as usize);
+                for (j, &v) in row.iter().enumerate() {
+                    set_word::<i64>(set, set_row_at(cap, width, h) + 8 * j, v);
+                }
                 break true;
             }
             let o = key_of(&env, rels, fin, x as usize - 1, w.p, w.group);
@@ -2181,12 +2199,11 @@ pub fn count_before(env: &Env<'_>, ce: usize, row: &[i64]) -> i64 {
     held_in(&s, row).map_or(0, |id| Read::get(&s, id, ColumnIndex::new(row.len() as u16)))
 }
 
-/// The row of state `s` whose first columns hold `row`: a probe by its first two columns, each candidate compared on
-/// all (as the device probes: `wv_held_at`).
+/// The row of state `s` whose first columns hold `row`: one probe by all of them (the device's from the set's entry,
+/// `wv_held_in`), the canonical order's range on the whole key.
 fn held_in(s: &View<'_>, row: &[i64]) -> Option<RowId> {
     let cols: [ColumnIndex; ch::MAX_ARITY] = core::array::from_fn(|c| ColumnIndex::new(c as u16));
-    let n = row.len().min(2);
-    Read::matching(s, &cols[..n], &row[..n]).find(|&id| (n..row.len()).all(|c| Read::get(s, id, cols[c]) == row[c]))
+    Read::matching(s, &cols[..row.len()], row).next()
 }
 
 /// `settle`: a lane a claimant, once every sign is summed. A counted row: its count before, by one probe of its counts;

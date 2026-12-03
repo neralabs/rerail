@@ -597,15 +597,17 @@ DELTA_LANES(chains_place)
     }
 }
 
-// Whether the chain at byte `o` (a cold chain) binds a body variable its head does not read: its rule projects.
+// Whether the chain at byte `o` (a cold chain) projects a body column away: a variable it binds that its head does not
+// read, or a `_` of a positive atom (a join's column: the twin's `projects`). A negation's `_` multiplies nothing.
 UKL_INLINE bool ch_projects(CBlk ch, uint32_t o) {
     uint32_t steps = U32(ch, o + 24u), s = o + 4u * CH_CHAIN_WORDS, head = s;
     for (uint32_t q = 0u; q < steps; q++) head += 4u * (CH_STEP_WORDS + CH_COL_WORDS * U32(ch, head + 8u));
     uint32_t head_arity = U32(ch, head + 8u);
     for (uint32_t q = 0u; q < steps; q++) {
-        uint32_t arity = U32(ch, s + 8u);
+        uint32_t op = U32(ch, s), arity = U32(ch, s + 8u);
         for (uint32_t c = 0u; c < arity; c++) {
             uint32_t e = s + 4u * (CH_STEP_WORDS + CH_COL_WORDS * c);
+            if (U32(ch, e) == CH_TAG_WILD && (op == CH_OP_SOURCE || op == CH_OP_JOIN)) return true;
             if (U32(ch, e) != CH_TAG_BIND) continue;
             bool read = false;
             for (uint32_t h = 0u; h < head_arity && !read; h++) {
