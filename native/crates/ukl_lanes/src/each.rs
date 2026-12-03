@@ -1,15 +1,135 @@
-//! Each x86 operation held to its lanes' meaning (NEON's, `rerail_ukl_vec::rs`'s vocabulary), lane by lane, on
-//! values that cross every edge (0, 1, the top bit, all ones, counts past 31 and negative ones); at each width the
-//! processor has.
+//! The operations every target that names NEON's operations on its own registers writes the same way (`x86`,
+//! `wasm`): those of a register's lanes one at a time, or that move lanes.
 
-/// The tests of one module (`$m`) of `$l` lanes.
+/// The operations of a register of `$l` lanes that are its lanes' one at a time, or that move lanes: written once,
+/// over the register as an array of its lanes (`arr`, `reg`), for each target that names NEON's operations on its own
+/// registers (`x86`, `wasm`). LLVM writes each as the target's
+/// shuffles and extracts where it has them.
+macro_rules! lanes {
+    ($l:literal) => {
+        /// A register's lanes as an array, and an array as a register.
+        #[inline(always)]
+        pub unsafe fn arr(a: Reg) -> [u32; $l] {
+            unsafe { core::mem::transmute::<Reg, [u32; $l]>(a) }
+        }
+        #[inline(always)]
+        pub unsafe fn reg(a: [u32; $l]) -> Reg {
+            unsafe { core::mem::transmute::<[u32; $l], Reg>(a) }
+        }
+        /// Lane `K`'s value; the register with lane `K` set to `v`; and loaded from `p`, and stored to `p`.
+        #[inline(always)]
+        pub unsafe fn vgetq_lane_u32<const K: i32>(a: Reg) -> u32 {
+            unsafe { arr(a)[K as usize] }
+        }
+        #[inline(always)]
+        pub unsafe fn vsetq_lane_u32<const K: i32>(v: u32, a: Reg) -> Reg {
+            unsafe {
+                let mut x = arr(a);
+                x[K as usize] = v;
+                reg(x)
+            }
+        }
+        #[inline(always)]
+        pub unsafe fn vld1q_lane_u32<const K: i32>(p: *const u32, a: Reg) -> Reg {
+            unsafe { vsetq_lane_u32::<K>(p.read_unaligned(), a) }
+        }
+        #[inline(always)]
+        pub unsafe fn vst1q_lane_u32<const K: i32>(p: *mut u32, a: Reg) {
+            unsafe { p.write_unaligned(vgetq_lane_u32::<K>(a)) }
+        }
+        /// The largest, the least and the sum of the lanes.
+        #[inline(always)]
+        pub unsafe fn vmaxvq_u32(a: Reg) -> u32 {
+            unsafe { arr(a).into_iter().fold(0, u32::max) }
+        }
+        #[inline(always)]
+        pub unsafe fn vminvq_u32(a: Reg) -> u32 {
+            unsafe { arr(a).into_iter().fold(u32::MAX, u32::min) }
+        }
+        #[inline(always)]
+        pub unsafe fn vaddvq_u32(a: Reg) -> u32 {
+            unsafe { arr(a).into_iter().fold(0, u32::wrapping_add) }
+        }
+        /// Each lane's leading zeros (32 for 0).
+        #[inline(always)]
+        pub unsafe fn vclzq_u32(a: Reg) -> Reg {
+            unsafe { reg(arr(a).map(u32::leading_zeros)) }
+        }
+        /// The even lanes of `a` then of `b` (`vuzp1q_u32`), and the odd ones (`vuzp2q_u32`).
+        #[inline(always)]
+        pub unsafe fn vuzp1q_u32(a: Reg, b: Reg) -> Reg {
+            unsafe {
+                let (a, b) = (arr(a), arr(b));
+                reg(core::array::from_fn(|j| if j < $l / 2 { a[2 * j] } else { b[2 * j - $l] }))
+            }
+        }
+        #[inline(always)]
+        pub unsafe fn vuzp2q_u32(a: Reg, b: Reg) -> Reg {
+            unsafe {
+                let (a, b) = (arr(a), arr(b));
+                reg(core::array::from_fn(|j| if j < $l / 2 { a[2 * j + 1] } else { b[2 * j + 1 - $l] }))
+            }
+        }
+        /// A pair of registers: `$l` 64-bit values' low halves, then their high halves (`vld2q_u32`'s).
+        #[derive(Clone, Copy)]
+        pub struct Reg2(pub Reg, pub Reg);
+        /// `2 * $l` words from `p`, the even ones the pair's first and the odd its second; and stored so.
+        #[inline(always)]
+        pub unsafe fn vld2q_u32(p: *const u32) -> Reg2 {
+            unsafe {
+                let x = (p as *const [u32; 2 * $l]).read_unaligned();
+                Reg2(reg(core::array::from_fn(|j| x[2 * j])), reg(core::array::from_fn(|j| x[2 * j + 1])))
+            }
+        }
+        #[inline(always)]
+        pub unsafe fn vst2q_u32(p: *mut u32, v: Reg2) {
+            unsafe {
+                let (a, b) = (arr(v.0), arr(v.1));
+                let x: [u32; 2 * $l] = core::array::from_fn(|j| if j % 2 == 0 { a[j / 2] } else { b[j / 2] });
+                (p as *mut [u32; 2 * $l]).write_unaligned(x);
+            }
+        }
+        /// Each lane's top bit, lane `j` bit `j`, where the target has no one instruction of it.
+        #[inline(always)]
+        pub unsafe fn mask_bits(a: Reg) -> u32 {
+            unsafe { arr(a).iter().enumerate().fold(0, |b, (j, &x)| b | (x >> 31) << j) }
+        }
+        /// `$l` bytes from `p`, each widened to its lane: zero-extended (`vldw_u8`) or sign-extended (`vldw_s8`).
+        #[inline(always)]
+        pub unsafe fn vldw_u8(p: *const u8) -> Reg {
+            unsafe { reg((p as *const [u8; $l]).read_unaligned().map(u32::from)) }
+        }
+        #[inline(always)]
+        pub unsafe fn vldw_s8(p: *const u8) -> Reg {
+            unsafe { reg((p as *const [i8; $l]).read_unaligned().map(|x| x as i32 as u32)) }
+        }
+        /// Each lane's signed view and back: the same bits.
+        #[inline(always)]
+        pub unsafe fn vreinterpretq_s32_u32(a: Reg) -> RegI {
+            a
+        }
+        #[inline(always)]
+        pub unsafe fn vreinterpretq_u32_s32(a: RegI) -> Reg {
+            a
+        }
+        #[inline(always)]
+        pub unsafe fn vreinterpretq_u8_u32(a: Reg) -> Reg {
+            a
+        }
+    };
+}
+pub(crate) use lanes;
+
+/// Each operation held to its lanes' meaning (NEON's, `rerail_ukl_vec::rs`'s vocabulary), lane by lane: the tests of
+/// module `$m` of `$l` lanes, run where `$has` says the processor has its features (`x86/tests.rs`, `wasm/tests.rs`).
+#[cfg(test)]
 macro_rules! vocabulary {
     ($name:ident, $m:ident, $l:literal, $has:path) => {
         #[test]
         fn $name() {
             use super::$m::*;
             if !$has() {
-                eprintln!("{}: the processor has not its features; not run", stringify!($m));
+                std::eprintln!("{}: the processor has not its features; not run", stringify!($m));
                 return;
             }
             const V: [u32; 12] = [0, 1, 2, 31, 32, 0x7fff_ffff, 0x8000_0000, 0x8000_0001, 0xffff_fffe, 0xffff_ffff, 0x1234_5678, 0xdead_beef];
@@ -70,7 +190,7 @@ macro_rules! vocabulary {
                     each(vuzp2q_u32(a, b), &|j| if j < $l / 2 { x[2 * j + 1] } else { y[2 * j + 1 - $l] }, "uzp2");
                     each(vdupq_n_u32(x[0]), &|_| x[0], "dup");
                     each(vsetq_lane_u32::<3>(77, a), &|j| if j == 3 { 77 } else { x[j] }, "set lane");
-                    assert_eq!(vgetq_lane_u32::<5>(a), x[5], "get lane");
+                    assert_eq!(vgetq_lane_u32::<{ $l - 3 }>(a), x[$l - 3], "get lane");
                     assert_eq!(vmaxvq_u32(a), x.iter().copied().max().unwrap(), "maxv");
                     assert_eq!(vminvq_u32(a), x.iter().copied().min().unwrap(), "minv");
                     assert_eq!(vaddvq_u32(a), x.iter().fold(0u32, |s, &v| s.wrapping_add(v)), "addv");
@@ -99,13 +219,12 @@ macro_rules! vocabulary {
                     each(vldw_s8(bytes.as_ptr()), &|j| bytes[j] as i8 as i32 as u32, "ldw s8");
                     each(vld1q_lane_u32::<2>(&99u32, a), &|j| if j == 2 { 99 } else { x[j] }, "ld1 lane");
                     let mut one = 0u32;
-                    vst1q_lane_u32::<4>(&mut one, a);
-                    assert_eq!(one, x[4], "st1 lane");
+                    vst1q_lane_u32::<{ $l / 2 }>(&mut one, a);
+                    assert_eq!(one, x[$l / 2], "st1 lane");
                 }
             }
         }
     };
 }
-
-vocabulary!(avx2_operations_are_neons_at_8_lanes, avx2, 8, super::avx2);
-vocabulary!(avx512_operations_are_neons_at_16_lanes, avx512, 16, super::avx512);
+#[cfg(test)]
+pub(crate) use vocabulary;

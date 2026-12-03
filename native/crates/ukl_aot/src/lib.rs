@@ -54,9 +54,9 @@ pub mod parent_link_w32;
 pub mod parent_step_w32;
 #[cfg(target_arch = "aarch64")]
 pub mod wide_lanes_w32;
-pub mod counts;
-pub mod label;
-pub mod parent;
+// The label passes' batch and format 16's documents and parent read, and the thread's instruction counter: the label
+// kernels' crate's (`rerail-ukl-label`), which holds their instruction gate apart from this crate's kernels.
+pub use rerail_ukl_label::{counts, label, parent};
 pub mod scalar;
 #[cfg(test)]
 mod tests;

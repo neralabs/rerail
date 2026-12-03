@@ -1,0 +1,13 @@
+// A histogram: each thread counts one node's kind into a shared table of counts.
+// The smallest useful kernel: one read, one atomic, no group work.
+#include <ukl/backend.h>
+
+UKL_DEFINE_KERNEL(explorer, count_kinds,
+                  ROBUFFER, uint32_t, kinds, "[n]",   // read-only: n kinds
+                  RWBUFFER, uint32_t, hist,  "[k]",   // read-write: k bins
+                  ARGS,     uint32_t, n,     ,        // a scalar, by value
+                  GID0,     uint32_t, i,     )        // this thread's index
+{
+    if (i < n)
+        ukl_atomic_add(&hist[kinds[i]], 1u);          // relaxed, every backend
+}

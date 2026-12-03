@@ -465,7 +465,7 @@ UKL_INLINE void ukl_atomic_store_local(UKL_LOCAL uint32_t* p, uint32_t v) { __at
 #define UKL_INLINE static inline
 #define UKL_FUNC static
 // A rare case (`UKL_COLD`, and `UKL_RARE`'s body inlined): `cold`, so a call of it under lanes is each lane's call of
-// its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`), not the lanes' instance.
+// its scalar version in turn (rerail-ukl-vec's rs.rs, `one_calls`; decision 0739), not the lanes' instance.
 #ifndef UKL_COLD
 #define UKL_COLD static __attribute__((noinline, cold))
 #endif

@@ -499,6 +499,44 @@ pub(crate) mod tests {
         assert_eq!(all[4], s(&["\r\n", "\r", "\n", "\r", "\x0c", "\n"]), "CSS's");
     }
 
+    /// The line index's reads in UglyKL, as their generated Rust (rerail-reads' `lanes`, what kernels' Rust calls),
+    /// are the Rust reads' (`lines`), a byte or a line each lane and one for every lane. The CLIF's reads count lines
+    /// from 1 (a byte's line, and the count of lines), the Rust's from 0 (its newlines before).
+    #[test]
+    fn the_reads_generic_rust_is_the_rust_reads() {
+        use rerail_reads::lanes::{clif_lines_count, clif_lines_line, clif_lines_start};
+        use rerail_ukl_lanes::{L, V, every, u};
+        for s in sources() {
+            // The index with its word's room after it, as the reads take it.
+            let lines = Lines::of(&s, Terminators::Lf);
+            let index = lines.bytes();
+            let t = u::<usize, 8>(index.as_ptr() as usize);
+            let n = count(index).unwrap();
+            // SAFETY: each read is of the index, within it (its room after it included).
+            unsafe {
+                // The lines' count: a line more than the newlines.
+                assert_eq!(clif_lines_count(every::<8>(), t, u(0u32)).0, n + 1);
+                // A byte of the source's (the Rust's `line` reads no further).
+                for base in (0..s.len() as u32).step_by(97) {
+                    let x: [u32; 8] = core::array::from_fn(|i| (base + 13 * i as u32).min(s.len() as u32 - 1));
+                    let got = clif_lines_line(every::<8>(), t, u(0u32), V::<u32, L, 8>(x)).lanes();
+                    for i in 0..8 {
+                        assert_eq!(got[i], line(index, x[i]) + 1, "{} bytes: the line of {}", s.len(), x[i]);
+                    }
+                    let one: u32 = clif_lines_line(every::<8>(), t, u(0u32), u(x[3])).0;
+                    assert_eq!(one, line(index, x[3]) + 1);
+                }
+                for base in (0..=n).step_by(31) {
+                    let k: [u32; 8] = core::array::from_fn(|i| (base + i as u32).min(n));
+                    let got = clif_lines_start(every::<8>(), t, u(0u32), V::<u32, L, 8>(k)).lanes();
+                    for i in 0..8 {
+                        assert_eq!(got[i], start(index, k[i]), "{} bytes: line {}'s start", s.len(), k[i]);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_index_checks_against_its_source() {
         for s in sources() {

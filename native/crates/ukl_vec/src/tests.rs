@@ -190,7 +190,7 @@ fn the_written_sources_lower_and_vectorize() {
 }
 
 /// Each thread's `out[0..64)` from a kernel of `body` (`out`, `lid`, `lane` its parameters) run over one group of 64.
-fn ran(body: &str) -> Vec<u32> {
+pub(crate) fn ran(body: &str) -> Vec<u32> {
     ran_with("", body)
 }
 
@@ -217,6 +217,40 @@ fn run_on(p: &super::lower::Program, k: &super::vector::Kernel, exec: super::run
     let args = [super::run::Arg::Bytes(ptr), super::run::Arg::Bytes(vec![0; 8]), super::run::Arg::Bytes(vec![0; 4])];
     super::run::run(p, k, &args, super::run::Launch { grid: [1, 1, 1], block: [64, 1, 1], local: 0, resident: 1, exec }).unwrap_or_else(|e| panic!("{exec:?}: {}", e.0));
     out
+}
+
+/// A structure copied into a lane's frame (a parameter passed by value, as `phase_parents`' view) and read through its
+/// address after a barrier, directly and by a function called with it, is each lane's at every width. Before it, a
+/// smaller structure's copies (`tape_batch`'s), dead by then, whose bytes the frame gives the later one: each lane's
+/// at its own stride, so chunked code that ran a region for one chunk after another on one frame wrote a later chunk's
+/// temporaries over an earlier chunk's kept structure (`cl::Places::cframe`, a frame for each chunk).
+#[test]
+fn a_structure_in_the_frame_read_after_a_barrier_is_each_lanes() {
+    let out = ran_with(
+        "typedef struct Sm { uint32_t w[18]; } Sm;\n\
+         typedef struct Dv { uint32_t w[34]; } Dv;\n\
+         UKL_INLINE Sm sm_make(uint32_t lid) { Sm s; for (uint32_t k = 0u; k < 18u; k++) s.w[k] = lid * 0x9e3779b9u + k; return s; }\n\
+         UKL_INLINE Sm sm_pass(Sm s) { Sm t = s; t.w[3] ^= 0x55u; return t; }\n\
+         UKL_INLINE uint32_t sm_sum(Sm s) { uint32_t a = 0u; for (uint32_t k = 0u; k < 18u; k++) a += s.w[k] * (k + 1u); return a; }\n\
+         uint32_t dv_pick(UKL_PRIVATE const Dv* d, uint32_t k) { return d->w[k % 34u] ^ k; }\n\
+         UKL_INLINE uint32_t dv_use(Dv d, uint32_t lid) {\n\
+             uint32_t pre = dv_pick(&d, lid);\n\
+             ukl_tg_barrier();\n\
+             uint32_t s = pre;\n\
+             for (uint32_t b = 0u; b < 4u; b++) s += ((UKL_PRIVATE const uint32_t*)&d)[(lid + b * 7u) % 34u] * (b + 1u) + dv_pick(&d, lid + b);\n\
+             return s;\n\
+         }\n",
+        concat!(
+            "    out[lid] = lid * 2654435761u + 17u;\n",
+            "    ukl_tg_barrier();\n",
+            "    uint32_t a = sm_sum(sm_pass(sm_pass(sm_make(lid))));\n",
+            "    Dv d = *(UKL_GLOBAL const Dv*)(out + (lid % 29u));\n",
+            "    uint32_t s = dv_use(d, lid) + a;\n",
+            "    ukl_tg_barrier();\n",
+            "    out[lid] = s;",
+        ),
+    );
+    assert!(out.iter().collect::<std::collections::HashSet<_>>().len() > 32, "{out:?}");
 }
 
 /// Uniform 32-bit values whose readers read only their low 32 bits are held with the bits past 32 not made
@@ -461,7 +495,7 @@ fn compiled_code_kept_as_bytes_runs_the_same() {
 
 /// Kernel `k`'s SSA (`ssa`), built and checked, or the test fails with why; its listing to `RERAIL_UKL_VEC_SSA`'s
 /// directory when set.
-fn ssa_of(p: &super::lower::Program, k: &super::vector::Kernel) -> super::ssa::Ssa {
+pub(crate) fn ssa_of(p: &super::lower::Program, k: &super::vector::Kernel) -> super::ssa::Ssa {
     let s = super::ssa::build(&k.tape, &|id| if id == u32::MAX { k.name.clone() } else { p.funcs[id as usize].name.clone() }, &|id| p.funcs[id as usize].called).unwrap_or_else(|e| panic!("{}: {e}", k.name));
     if let Ok(dir) = std::env::var("RERAIL_UKL_VEC_SSA") {
         std::fs::write(format!("{dir}/{}.ssa", k.name), s.listing()).unwrap();
@@ -494,7 +528,7 @@ fn ssa_runs_equal(p: &super::lower::Program, k: &super::vector::Kernel, want: &[
 }
 
 /// Kernel `t_rule` of a source whose body is `body`, lowered and vectorized.
-fn kernel_of(body: &str) -> (super::lower::Program, super::vector::Kernel) {
+pub(crate) fn kernel_of(body: &str) -> (super::lower::Program, super::vector::Kernel) {
     let text = format!(
         "#include <ukl/memory.h>\n#include <ukl/group.h>\nUKL_DEFINE_KERNEL(rule, t_rule,\n                  RWBUFFER, uint32_t, out, \"[64]\",\n                  LID0,     uint32_t, lid, ,\n                  LANE,     uint16_t, lane, )\n{{\n{body}\n}}\n"
     );
@@ -542,8 +576,12 @@ fn the_width_is_the_one_whose_registers_hold_the_values_live() {
     // accumulators at 4 lanes, where they fit the registers; the split-float product at 32.
     assert_eq!(w_many, 4, "one of many values runs at 4 lanes ({:?})", ats(&many));
     let (p3, k3) = split_floats();
-    let w_split = super::pressure::width(&super::pressure::of(&ssa_of(&p3, &k3)), files);
-    assert_eq!(w_split, 32, "the split-float product runs at 32 lanes");
+    let split = super::pressure::of(&ssa_of(&p3, &k3));
+    let w_split = super::pressure::width(&split, files);
+    let costs: Vec<(u32, f64)> = super::pressure::WIDTHS.iter().enumerate().map(|(k, &w)| (w, super::pressure::lane_cost(&split, k, files))).collect();
+    // Measured (`width_times`, the profiling build, 2026-12-01, at a load of 6 to 21): 12.2, 8.0, 6.9 and 6.7 us a
+    // launch at 4, 8, 16 and 32 lanes. Its two fastest widths are 3% apart, and the model's costs of them 2%: either.
+    assert!(matches!(w_split, 16 | 32), "the split-float product runs at 16 or 32 lanes: a lane's cost at each width {costs:?} ({:?})", ats(&split));
     // Both run as the interpreter does at the width chosen.
     for (p, k) in [(&p, &k), (&p2, &k2)] {
         let want = run_on(p, k, super::run::Exec::Interpret);
@@ -586,6 +624,34 @@ fn width_times() {
                 .fold(f64::MAX, f64::min);
             eprintln!("BENCH w{w}: {best:.1} us a launch (chosen w{chosen})");
         }
+    }
+    // The split-float product (`split_floats`): one group of 32 by 32, its inputs' bytes zero.
+    let (p, k) = split_floats();
+    let ssa = ssa_of(&p, &k);
+    let chosen = super::pressure::width(&super::pressure::of(&ssa), super::pressure::Files::host());
+    let (asg, aex, amt) = (vec![0u32; 32], vec![0u8; 1024], vec![0u8; 3072]);
+    let (mut csg, mut cex, mut cmt) = (vec![0u32; 32], vec![0u8; 1024], vec![0u8; 3072]);
+    let ptr = |p: *const u8| super::run::Arg::Bytes((p as u64).to_le_bytes().to_vec());
+    let args = [
+        ptr(asg.as_ptr().cast()), ptr(aex.as_ptr()), ptr(amt.as_ptr()),
+        ptr(asg.as_ptr().cast()), ptr(aex.as_ptr()), ptr(amt.as_ptr()),
+        ptr(csg.as_mut_ptr().cast()), ptr(cex.as_mut_ptr()), ptr(cmt.as_mut_ptr()),
+        super::run::Arg::Bytes(vec![0; 8]), super::run::Arg::Bytes(vec![0; 4]),
+    ];
+    for w in [4u32, 8, 16, 32] {
+        let (c, _) = super::cl::compile(&ssa, &k.name, w, &super::exec::places()).unwrap();
+        let kk = super::vector::Kernel::from_bytes(&k.to_bytes()).unwrap();
+        let _ = kk.cl.set(Ok(c));
+        let go = || super::run::run(&p, &kk, &args, super::run::Launch { grid: [1, 1, 1], block: [32, 32, 1], local: 0, resident: 1, exec: super::run::Exec::Ssa }).unwrap();
+        go();
+        let best = (0..200)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                go();
+                t.elapsed().as_secs_f64() * 1e6
+            })
+            .fold(f64::MAX, f64::min);
+        eprintln!("BENCH split-float w{w}: {best:.1} us a launch (chosen w{chosen})");
     }
 }
 
@@ -987,10 +1053,11 @@ fn the_split_float_products_loop_is_vector_code() {
             assert_eq!(count("mul "), w as usize / 4, "w{w}: the sign bits' products:\n{text}");
             assert_eq!(count("ushl "), 0, "w{w}: the sign word (one for the SIMD group) shifted as a vector:\n{text}");
         }
-        // The back edge: the counter's increment, then a test of it against 0.
-        let (inc, br) = (body[body.len() - 2].trim_start(), body[body.len() - 1].trim_start());
-        let reg = br.strip_prefix("cbnz ").and_then(|r| r.split(',').next()).unwrap();
-        assert!(inc.starts_with(&format!("add {reg}, {reg}, #1")), "w{w}: the loop's end:\n{inc}\n{br}");
+        // The back edge: a test against 0 of the counter, which the loop adds 1 to (no compare).
+        let br = body[body.len() - 1].trim_start();
+        let reg = br.strip_prefix("cbnz ").and_then(|r| r.split(',').next()).unwrap_or_else(|| panic!("w{w}: the loop's end:\n{br}\nthe loop:\n{text}"));
+        assert!(body.iter().any(|l| l.trim_start().starts_with(&format!("add {reg}, {reg}, #1"))), "w{w}: the counter {reg}'s increment:\n{text}");
+        assert_eq!(count("cmp "), 0, "w{w}: no compare for the back edge:\n{text}");
     }
 }
 
@@ -1385,8 +1452,13 @@ fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
             i += 1;
         }
     }
-    // `nearest_jump`'s own, its load of `state[cell]` and its maximum: the gather and the store run in the loop only.
-    assert!(full == 3, "{full} functions of all lanes:\n{rust}");
+    // `nearest_jump`'s own: its accesses are the library's, each lane's atomic. `state[cell]`, of the thread's id, is
+    // passed as an address of consecutive lanes (`At<Seq, ..>`), owned once every lane read its own (`OWN`); its
+    // maximum, at one address, is of all lanes (one atomic of the lanes' largest).
+    assert!(full == 1, "{full} functions of all lanes:\n{rust}");
+    assert!(rust.contains("lib_ukl::ukl_atomic_load(::rerail_ukl_lanes::every::<8>(), ::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, false, 8>("), "the load of the thread's own cell not of consecutive lanes:\n{rust}");
+    assert!(rust.contains("::rerail_ukl_lanes::addr::<::rerail_ukl_lanes::Seq, 4, true, 8>("), "the store of the thread's own cell not owned:\n{rust}");
+    assert!(rust.contains("lib_ukl::ukl_atomic_max(::rerail_ukl_lanes::every::<8>(), ::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>("), "the maximum not the library's of all lanes at one address:\n{rust}");
     // Its loop's lanes part early, and it says nothing of them: no full rounds, whose test would be a second branch.
     assert!(!rust.contains("// Full rounds"), "full rounds of a loop not said to go on together:\n{rust}");
     // A chunk whose lanes all return runs nothing after.
@@ -1395,22 +1467,21 @@ fn the_nearest_kernels_rust_masks_only_where_its_lanes_part() {
     // (2) The bounds check decided for a chunk at once.
     assert!(lines.iter().any(|l| l.contains("as u64 + 7")), "`cell >= args.cells` not decided for the chunk:\n{rust}");
     // (3) Mask tests of the mask's bits.
-    assert!(rust.contains("fn any(") && !own_code(&rust).contains("minv(&") && !own_code(&rust).contains("vmaxvq_u32(vorrq_u32"), "mask tests by reductions:\n{rust}");
+    assert!(rust.contains("use rerail_ukl_lanes::neon::w8::*;") && !own_code(&rust).contains("minv(&") && !own_code(&rust).contains("vmaxvq_u32(vorrq_u32"), "mask tests by reductions:\n{rust}");
     // (4) No variable set by a mask's select; `steps` counted by its mask.
     let selected: Vec<&&str> = lines.iter().filter(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = R([vbslq_u32(") }).collect();
     assert!(selected.is_empty(), "variables set by a select: {selected:?}\n{rust}");
     assert!(lines.iter().any(|l| { let t = l.trim_start(); t.starts_with('x') && t.contains(" = R([vsubq_u32(x") }), "`steps` not counted by its mask:\n{rust}");
-    // (5) In the loop, after every lane read its own cell of `state` (`_v0`, its address valid in each): the gather
-    // of a lane that does not run reads its own cell, not a running lane's (no reduction for one); and the store of
-    // `state[cell]`, whose every write is a thread's own cell (no other thread writes a lane's), writes back what is
-    // there in a lane that does not run: a load, a select and the registers' store, no store of each lane.
-    let funcs: Vec<(&str, String)> = rust.split("\nunsafe fn ").skip(1).map(|f| (f.split('(').next().unwrap(), f.split("\n}\n").next().unwrap().to_string())).collect();
-    let owned: Vec<&(&str, String)> = funcs.iter().filter(|(n, _)| n.contains("_v0")).collect();
-    assert!(owned.len() >= 2, "functions of lanes whose own cells are valid: {:?}\n{rust}", funcs.iter().map(|f| f.0).collect::<Vec<_>>());
-    for (n, f) in &owned {
-        assert!(!f.contains("vdupq_n_u32(vmaxvq_u32(") && !f.contains("select_unpredictable"), "{n}: a running lane's address for one that does not run, or a store of each lane:\n{f}");
-    }
-    assert!(owned.iter().any(|(_, f)| f.contains("vst1q_u32(") && f.contains("vbslq_u32(") && f.contains("vld1q_u32(")), "no store of the registers, its lanes that do not run what is there:\n{rust}");
+    // (5) In the loop, after every lane read its own cell of `state` (its address valid in each): the atomic store of
+    // `state[cell]` is the library's of an owned address (`OWN`), each running lane's own atomic store, and no lane that
+    // does not run writes; before it, and where a lane may not have read its own, not owned. The gather is each lane's
+    // address, with no reduction.
+    let ul = "::rerail_ukl_lanes";
+    let owned = format!("{ul}::addr::<{ul}::Seq, 4, true, 8>(");
+    assert!(lines.iter().any(|l| l.contains("lib_ukl::ukl_atomic_store(") && l.contains(&owned)), "the store after every lane read its own cell not owned:\n{rust}");
+    assert_eq!(rust.matches(&owned).count(), 1, "an owned address before every lane read its own:\n{rust}");
+    assert!(rust.contains(&format!("{ul}::addr::<{ul}::L, 4, false, 8>(")), "the gather not of each lane's address:\n{rust}");
+    assert!(!own_code(&rust).contains("vdupq_n_u32(vmaxvq_u32(") && !own_code(&rust).contains("select_unpredictable"), "a running lane's address for one that does not run, or a store of each lane:\n{rust}");
 }
 
 /// `mix.uglykl` (rerail-ukl-aot's test kernel) as Rust at 8 lanes, checked in as `nearest` is.
@@ -1562,6 +1633,29 @@ fn a_barrier_not_at_the_top_of_the_kernels_function_is_refused() {
     assert!(e.0.contains("Barrier"), "{}", e.0);
 }
 
+/// The label passes' `label_parents` as Rust on the other targets, as checked in beside NEON's
+/// (`the_label_parents_kernels_rust_is_the_checked_in_one`): AVX2 at 8 lanes and AVX-512 at 16 (a register each), and
+/// wasm's SIMD at 8, the same text over each target's operations (`rs::kernel_for`). rerail-ukl-label's gate runs the
+/// one of the processor it is on.
+#[test]
+fn the_label_parents_kernels_rust_on_other_targets_is_the_checked_in_one() {
+    use super::rs::Target;
+    let src = label_passes_source();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("label_parents").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    for (t, w, file) in [(Target::Avx2, 8, "label_parents_avx2_w8"), (Target::Avx512, 16, "label_parents_avx512_w16"), (Target::Wasm, 8, "label_parents_wasm_w8")] {
+        let rust = super::rs::kernel_for(&p, &k, w, t).unwrap_or_else(|e| panic!("{file}: {}", e.0));
+        assert!(rust.contains(&format!("use {}::*;", t.prelude_module(w).unwrap())), "{file}: not the library's prelude");
+        let at = format!("{}/../ukl_rust/src/{file}.rs", env!("CARGO_MANIFEST_DIR"));
+        if std::env::var_os("UKL_RS_WRITE").is_some() {
+            std::fs::write(&at, &rust).unwrap();
+        }
+        let kept = std::fs::read_to_string(&at).unwrap_or_default();
+        assert!(kept == rust, "{at} is not the kernel's Rust (UKL_RS_WRITE=1 writes it)");
+    }
+}
+
 /// Spike: `f16_parent`'s look-back kernel (no barrier) as Rust at 8 lanes, as checked in.
 #[test]
 fn the_f16_parent_back_kernels_rust_is_the_checked_in_one() {
@@ -1613,8 +1707,9 @@ fn a_lanes_loop_of_few_lanes_ends_as_each_ones_rounds() {
     assert!(!mark.contains("_j: u32 = "), "a loop that stores to memory run a lane at a time:\n{mark}");
 }
 
-/// An atomic add of one value at one address is each running thread's, as in C: one atomic of the value times the
-/// running lanes, and each lane's old value its own (the first plus the value times the running lanes below it).
+/// An atomic add of one value at one address is each running thread's, as in C: the library's `ukl_atomic_add`, at
+/// one address and one value, which is one atomic of the value times the running lanes, each lane's old value its own
+/// (`rerail_ukl_lanes::atomic`, tested there).
 #[test]
 fn a_uniform_atomic_add_is_each_lanes() {
     let text = "#include <ukl/backend.h>\n\
@@ -1625,9 +1720,10 @@ fn a_uniform_atomic_add_is_each_lanes() {
     let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
     let k = super::vector::vectorize(&p, p.kernel("take").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}", e.0));
-    assert!(rust.contains(".wrapping_mul(8u32), Relaxed)"), "no add of every lane where all run:\n{rust}");
-    assert!(rust.contains("vmlaq_u32(vdupq_n_u32("), "the lanes' old values are not their own:\n{rust}");
-    assert!(rust.contains("+= ") && rust.contains("& 1; }"), "no count of the running lanes where some run:\n{rust}");
+    let one = "::rerail_ukl_lanes::V::<usize, ::rerail_ukl_lanes::U, 8>(";
+    assert!(rust.contains(&format!("lib_ukl::ukl_atomic_add(::rerail_ukl_lanes::every::<8>(), {one}")), "no add of every lane at one address where all run:\n{rust}");
+    assert!(rust.contains("lib_ukl::ukl_atomic_add(::rerail_ukl_lanes::of_mask::<8>("), "no add of the running lanes where some run:\n{rust}");
+    assert!(rust.contains("::rerail_ukl_lanes::V::<u32, ::rerail_ukl_lanes::U, 8>(3u32)"), "the value not one value:\n{rust}");
 }
 
 /// The label passes' source (`label_passes.uglykl`) as the engine assembles it for a batch of format 16
@@ -1659,7 +1755,7 @@ fn the_label_parents_kernels_rust_is_the_checked_in_one() {
     let k = super::vector::vectorize(&p, p.kernel("label_parents").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
     let rust = super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}\n{}", e.0, super::k::View::new(&k.tape).listing()));
     assert!(rust.contains("if phase == 4 {") && !rust.contains("Barrier"), "not the kernel's phases:\n{rust}");
-    // What keeps it under the CPU device's c++ (rerail-ukl-aot's `the_label_passes_parents_take_no_more_instructions`):
+    // What keeps it under the CPU device's c++ (rerail-ukl-label's `the_label_passes_parents_take_no_more_instructions`):
     // each round of the pointer jumps (phases 3 to 5, a loop whose `continue`s are some lanes') is rounds of one
     // condition; `up[lane * 32 + b]` is a load and a store of each lane at its step, not a gather of indexes; a
     // view's field at one file for all lanes is one load; and `/ 32` of lanes is a shift.
@@ -1770,7 +1866,7 @@ fn arrays_of_one_name_in_sibling_blocks_are_each_their_own() {
 
 /// Every kernel of each source in the directory `RERAIL_UKL_VEC_RS` names (the device's libraries, written by
 /// `rerail-gpu`'s `vec::library` with `RERAIL_UKL_VEC_SOURCES`) is Rust of a group of one SIMD group (`rs::kernel_group`):
-/// the delta operations' kernels, which the CPU device runs as that Rust.
+/// the kernels the CPU device runs as that Rust (the delta operations' among them).
 #[test]
 fn the_written_sources_are_rust() {
     let Ok(dir) = std::env::var("RERAIL_UKL_VEC_RS") else { return };
@@ -1987,4 +2083,117 @@ fn results_through_pointer_parameters_are_rust_of_a_group() {
             panic!("{name}: {e}");
         }
     }
+}
+
+/// The libraries' functions as generic Rust, checked in: the UglyKL library's in rerail-ukl-lanes (`lib_ukl`), the
+/// engine's reads in rerail-reads (`lanes`), each written once over its elements, its arguments' shapes and the lanes,
+/// for every kernel's Rust to call.
+#[test]
+fn the_librarys_generic_rust_is_the_checked_in_one() {
+    let libs = super::lib_rs::libraries();
+    let (ukl, reads) = (&libs.ukl, &libs.reads);
+    for (lib, at) in [(ukl, concat!(env!("CARGO_MANIFEST_DIR"), "/../ukl_lanes/src/lib_ukl.rs")), (reads, concat!(env!("CARGO_MANIFEST_DIR"), "/../reads/src/lanes.rs"))] {
+        if std::env::var_os("UKL_RS_WRITE").is_some() {
+            std::fs::write(at, &lib.text).unwrap();
+        }
+        eprintln!("{at}: {} written, {} refused", lib.written.len(), lib.refused.len());
+        let kept = std::fs::read_to_string(at).unwrap_or_default();
+        assert!(kept == lib.text, "{at} is not the library's Rust (UKL_RS_WRITE=1 writes it)");
+    }
+}
+
+/// The libraries take and return structures by value, and read their constant memory (the design "Structs and a Lean
+/// SSA", part 1): the tape's reads of a document's view, a document of a batch, and the UglyKL blocks are written
+/// generic, and the f16 view reads its constant memory.
+#[test]
+fn the_libraries_write_structures_by_value_and_constant_memory() {
+    let libs = super::lib_rs::libraries();
+    let written = |lib: &super::lib_rs::Library, name: &str| lib.text.contains(&format!("pub unsafe fn {name}<"));
+    for name in ["tape_parent", "tape_next_in", "tape_doc", "doc_of", "tape_batch"] {
+        assert!(written(&libs.reads, name), "{name} written: {:?}", libs.reads.refused.iter().find(|(n, _)| n == name));
+    }
+    assert!(written(&libs.ukl, "ukl_blocks8"), "ukl_blocks8 written: {:?}", libs.ukl.refused.iter().find(|(n, _)| n == "ukl_blocks8"));
+    assert!(written(&libs.reads, "clif_f16_view"), "clif_f16_view written: {:?}", libs.reads.refused.iter().find(|(n, _)| n == "clif_f16_view"));
+    // Constant memory read at a fixed place is its value; any other read, the library's own `static`.
+    for lib in [&libs.ukl, &libs.reads] {
+        assert!(lib.refused.iter().all(|(_, why)| !why.contains("constant memory") && !why.contains("zeroed or copied")), "{:?}", lib.refused);
+    }
+    // A rare call (a `?:`'s arm), as the kernels' Rust makes it: each running lane's call of one value where few run.
+    let get = libs.reads.text.split("pub unsafe fn clif_f16_get<").nth(1).unwrap_or_default();
+    assert!(get.split("\n}\n").next().unwrap_or_default().contains("few("), "clif_f16_get's side call, once a lane where few run:\n{get}");
+    // A structure's result is copied to the place its caller passes (`r`), last.
+    let doc = libs.reads.text.split("pub unsafe fn doc_of<").nth(1).unwrap_or_default();
+    assert!(doc.split('{').next().unwrap_or_default().contains("r: V<usize, R, N>"), "doc_of's result through `r`:\n{doc}");
+}
+
+/// The prelude of kernels' Rust at each target and width, checked in as rerail-ukl-lanes' `neon::w{w}` and
+/// `x86::avx2_w{w}`/`avx512_w{w}`, which each kernel's module reads; each is the text a kernel's module wrote before it read
+/// the library's.
+#[test]
+fn the_preludes_are_the_checked_in_ones() {
+    use super::rs::Target;
+    for (t, w) in [Target::Neon, Target::Avx2, Target::Avx512, Target::Wasm].into_iter().flat_map(|t| t.widths().iter().map(move |&w| (t, w))) {
+        let text = super::rs::prelude(t, w);
+        let at = format!("{}/../ukl_lanes/src/{}", env!("CARGO_MANIFEST_DIR"), t.prelude_file(w));
+        if std::env::var_os("UKL_RS_WRITE").is_some() {
+            std::fs::write(&at, &text).unwrap();
+        }
+        let kept = std::fs::read_to_string(&at).unwrap_or_default();
+        assert!(kept == text, "{at} is not the prelude's Rust (UKL_RS_WRITE=1 writes it)");
+    }
+}
+
+/// A kernel whose atomics are the builtins themselves, which rs lowers (no library function between): its own load,
+/// a gather of others' cells, and a store of its own where some lanes run.
+const ATOMIC_CELLS: &str = r#"
+#include <ukl/backend.h>
+
+typedef struct CellArgs { uint32_t n, pad0, pad1, pad2; } CellArgs;
+UKL_REFLECT_STRUCT(CellArgs, n, pad0, pad1, pad2)
+
+UKL_DEFINE_KERNEL(cells, atomic_cells,
+                  RWBUFFER, uint32_t, cells, "[args.n]",
+                  RWBUFFER, uint32_t, out,   "[args.n]",
+                  ARGS,     CellArgs, args,  ,
+                  GID0,     uint32_t, i,     )
+{
+  if(i>=args.n)return;
+  uint32_t v=__ukl_atomic_load(&cells[i]);
+  uint32_t w=__ukl_atomic_load(&cells[v%args.n]);
+  if(v&1u){ __ukl_atomic_store(&cells[i], w); }
+  out[i]=v+w;
+}
+"#;
+
+fn atomic_cells_rust() -> String {
+    let src = super::source("/<kernels>/atomic_cells.uglykl", ATOMIC_CELLS, &[]).unwrap();
+    let tape = super::c_tape(&src).unwrap();
+    let p = super::lower::lower(&src, &tape).unwrap_or_else(|e| panic!("{e}"));
+    let k = super::vector::vectorize(&p, p.kernel("atomic_cells").unwrap()).unwrap_or_else(|e| panic!("{}", e.0));
+    super::rs::kernel(&p, &k, 8).unwrap_or_else(|e| panic!("{}", e.0))
+}
+
+/// rs's lowering of the atomic builtins: each access of `cells` is each running lane's atomic
+/// (`rerail_ukl_lanes::atomic`), never a plain load or store of the lanes (a data race the compiler may hoist, sink,
+/// merge, tear or reorder) and never a store of lanes that do not run (a load, a choice and a store of all of them,
+/// which races another thread's read): its own cell, a gather of others', and its own cell's store where some run.
+#[test]
+fn rs_lowers_the_atomic_builtins_to_each_lanes_atomic() {
+    let rust = atomic_cells_rust();
+    let own = own_code(&rust);
+    let atomic = "::rerail_ukl_lanes::atomic::<u32, _, _, _, _, 8>(";
+    // Every line that reaches `cells` (`arg0`) is an atomic of it, but the functions' parameters and calls.
+    for l in own.lines().filter(|l| l.contains("arg0")) {
+        let t = l.trim_start();
+        let passes = t.starts_with("unsafe fn ") || t.starts_with("pub unsafe fn ") || t.starts_with("let arg0: *const u8 = ") || t.contains("(l, lid0, ");
+        assert!(passes || l.contains(atomic), "a plain access of an atomic's buffer: {l}\n{rust}");
+    }
+    for (op, at_least) in [("Load", 2), ("Store", 1)] {
+        let n = own.lines().filter(|l| l.contains(atomic) && l.contains(&format!("::rerail_ukl_lanes::Rmw::{op}, "))).count();
+        assert!(n >= at_least, "{n} atomic {op}s where the kernel makes {at_least} in each function:\n{rust}");
+    }
+    // The store where some lanes run: of those lanes alone.
+    assert!(own.lines().any(|l| l.contains(atomic) && l.contains("Rmw::Store") && l.contains("::rerail_ukl_lanes::of_mask::<8>(")), "no store of some lanes:\n{rust}");
+    let blend: Vec<&str> = own.lines().filter(|l| l.contains("vbslq_u32(") && l.contains("vld1q_u32(") && l.contains("vst1q_u32(")).collect();
+    assert!(blend.is_empty(), "a store of lanes that do not run: {blend:?}\n{rust}");
 }

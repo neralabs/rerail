@@ -24,11 +24,11 @@ pub unsafe fn vdupq_n_s32(x: i32) -> RegI {
 }
 #[inline(always)]
 pub unsafe fn vld1q_u32(p: *const u32) -> Reg {
-    unsafe { _mm256_loadu_si256(p as *const __m256i) }
+    unsafe { (p as *const __m256i).read_unaligned() }
 }
 #[inline(always)]
 pub unsafe fn vst1q_u32(p: *mut u32, a: Reg) {
-    unsafe { _mm256_storeu_si256(p as *mut __m256i, a) }
+    unsafe { (p as *mut __m256i).write_unaligned(a) }
 }
 
 #[inline(always)]
@@ -209,11 +209,11 @@ pub unsafe fn vmaskq_u32(a: Reg) -> u32 {
 /// those stored to `p`.
 #[inline(always)]
 pub unsafe fn vld1_u16(p: *const u16) -> Half {
-    unsafe { _mm_loadu_si128(p as *const __m128i) }
+    unsafe { (p as *const __m128i).read_unaligned() }
 }
 #[inline(always)]
 pub unsafe fn vld1_s16(p: *const i16) -> Half {
-    unsafe { _mm_loadu_si128(p as *const __m128i) }
+    unsafe { (p as *const __m128i).read_unaligned() }
 }
 #[inline(always)]
 pub unsafe fn vmovl_u16(a: Half) -> Reg {
@@ -229,5 +229,5 @@ pub unsafe fn vmovn_u32(a: Reg) -> Half {
 }
 #[inline(always)]
 pub unsafe fn vst1_u16(p: *mut u16, a: Half) {
-    unsafe { _mm_storeu_si128(p as *mut __m128i, a) }
+    unsafe { (p as *mut __m128i).write_unaligned(a) }
 }
