@@ -3312,6 +3312,10 @@ impl Batch {
     /// Node `n`'s path (`@node_path`, decision 0722): its granule's key atom, then its steps. None for a span, an
     /// extra or a node of a document not in the batch.
     pub fn node_path(&self, n: i64) -> Option<i64> {
+        if paths::e_tape() {
+            // SPIKE: every ask makes its word; none is kept.
+            return self.node_path_made(n);
+        }
         if let Some(word) = self.node_words.get(&n) {
             return word;
         }
@@ -3324,6 +3328,9 @@ impl Batch {
     /// placed, the new bases of all of them interned in one batch (one take of the atoms' lease, not one each: the
     /// dead-code program's threads queued 10.7 K samples on it), and each word kept for `node_path`.
     pub fn node_paths_ahead(&self, ns: &[i64]) {
+        if paths::e_tape() {
+            return;
+        }
         let mut todo: Vec<i64> = ns.iter().copied().filter(|n| !self.node_words.contains(n)).collect();
         todo.sort_unstable();
         todo.dedup();
